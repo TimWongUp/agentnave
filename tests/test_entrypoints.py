@@ -370,6 +370,9 @@ async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or
         assert "fast" not in plain
         on = await run(session_id="session-e2e", provider_options={**model, "fast": True})
         assert on["fast"] is True
+        # The finished task's row says so too, ahead of the answer it belongs to.
+        waited = await client.call_tool("wait", {"ids": [on["invocation_id"]]})
+        assert _first(waited)["fast"] is True
         # A resume that names nothing keeps the thread's model, effort and speed.
         kept = await run(session_id="session-e2e")
         assert kept["fast"] is True
@@ -3259,7 +3262,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         cancel_iso = _payload(cancelled["isolation"])
         assert (
             cancel_iso["summary_status"] == "complete"
-            and cancel_iso["changed_files_from_base"] == []
+            and cancel_iso["task_changed_files"] == []
             and cancel_iso["uncommitted"] is False
         )
 

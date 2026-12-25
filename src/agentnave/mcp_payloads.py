@@ -131,7 +131,8 @@ class TaskIsolationSummaryPayload(TypedDict):
     nested_repos: NotRequired[list[str]]  # their contents were not checked
     head_oid: NotRequired[str]
     actual_branch: NotRequired[str]
-    changed_files_from_base: NotRequired[list[str]]
+    diff_base_oid: NotRequired[str]
+    task_changed_files: NotRequired[list[str]]
     truncated: NotRequired[bool]
     uncommitted: NotRequired[bool]
     auto_released: NotRequired[bool]
@@ -423,6 +424,7 @@ class WaitPayload(TypedDict):
     cursor_lifetime: NotRequired[str]
     transport_items: NotRequired[list[dict[str, object]]]
     file_conflicts: NotRequired[list[FileConflict]]
+    file_conflicts_total: NotRequired[int]
 
 
 class CancelPayload(TypedDict):

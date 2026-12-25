@@ -537,7 +537,7 @@ async def test_group_end_drops_worker_lineage(swarm: Path, monkeypatch: pytest.M
         result = await _result(client, handle)
         child = result["swarm"]["children"][0]
         assert child["status"] == "succeeded"
-        assert child["parent_invocation_id"] == handle
+        assert "parent_invocation_id" not in child
         (coordinator,) = coordinators
         assert not coordinator.is_child(child["invocation_id"])
         assert not coordinator.parents and not coordinator.groups
@@ -598,7 +598,7 @@ async def test_native_prompt_yields_the_only_slot_and_resumes(
             assert output["answer"]["answers"] == {"Which?": "B"}
         # The parent's turn ran while the worker waited, and the worker holds a slot again
         # before it reads its answer.
-        assert json.loads((swarm / "parent-slots").read_text()) == 1
+        assert json.loads((swarm / "parent-slots").read_text(encoding="utf-8")) == 1
         assert output["slots"] == 1
 
         [child] = result["swarm"]["children"]
@@ -717,8 +717,7 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         first, again = result["swarm"]["children"]
         assert first["session_id"] == again["session_id"]
         assert first["conversation_id"] == again["conversation_id"]
-        assert first["dispatched_by"] == "worker-easy"
-        assert first["dispatched_by_invocation_id"] == start["invocation_id"]
+        assert "dispatched_by" not in first and "dispatched_by_invocation_id" not in first
         assert json.loads(result["output"])["events"][0]["output"] == "again"
         child_history = await _call(
             client, "read_conversation", conversation_id=first["conversation_id"]
@@ -818,7 +817,7 @@ async def test_auto_leader_uses_hard_but_leaf_still_scores(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].append({**easy, "id": "worker-hard", "difficulty": "hard"})
     file.write_text(json.dumps({**doc, "picker": "decision"}))
@@ -843,7 +842,7 @@ async def test_auto_leader_skips_blocked_hard_tier_and_records_only_eligible_dir
 ) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     file = root / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].extend(
         [
@@ -884,7 +883,7 @@ async def test_auto_leader_skips_blocked_hard_tier_and_records_only_eligible_dir
     [pick] = [
         json.loads(line)
         for path in (root / "seat-picks").glob("*.jsonl")
-        for line in path.read_text().splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
     ]
     assert pick["picked"] == "worker-medium" and pick["decider"] is None
     seats = {seat["id"]: seat["candidates"] for seat in pick["seats"]}
@@ -901,7 +900,7 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].extend(
         [
@@ -948,13 +947,14 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
 
 async def test_a_worker_of_a_fast_seat_runs_and_resumes_fast(swarm: Path) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     doc["seats"][0].update(model="claude-opus-5-5", fast=True)
     file.write_text(json.dumps(doc))
     async with Client(mcp) as client:
         start = await _start(client, swarm, "boss-first")
         assert start["fast"] is True
         children = (await _result(client, start["invocation_id"]))["swarm"]["children"]
+    assert [child["fast"] for child in children] == [True, True]
     # The worker, and its resume by session id, both keep the seat's speed.
     [saved] = {child["conversation_id"] for child in children}
     assert [task.fast for task in _saved_turns(saved)] == [True, True]
@@ -964,7 +964,7 @@ async def test_auto_decision_single_ordinary_seat(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     file.write_text(json.dumps({**doc, "picker": "decision"}))
     async with Client(mcp) as client:
         refused = await client.call_tool(
@@ -1013,7 +1013,7 @@ async def test_auto_leader_selects_medium_or_hard_by_complexity_and_falls_back_b
 ) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     file = root / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].extend(
         [
@@ -1394,3 +1394,40 @@ async def test_sub_boss_retry_keeps_unsaved_record_locked_until_close(
         assert attempts == [2]
     # Closing retries the rolled-back state with its original lock and snapshots.
     assert attempts == [2, 1]
+
+
+async def test_swarm_receipt_children_omit_only_redundant_parent_lineage(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    main = {
+        "provider": "claude",
+        "model": "unavailable",
+        "fallbacks": [{"provider": "claude", "model": "opus"}],
+    }
+    (root / "review-slots.json").write_text(
+        json.dumps({"version": 1, "local": {"review-main": main}}), encoding="utf-8"
+    )
+    provider_health.record(root, "claude", "auth", "unavailable")
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-group review-quick", access="write")
+        handle = start["invocation_id"]
+        result = await _result(client, handle)
+        first, _resumed = result["swarm"]["children"]
+        for removed in (
+            "parent_invocation_id",
+            "root_invocation_id",
+            "dispatched_by",
+            "dispatched_by_invocation_id",
+        ):
+            assert removed not in first
+        assert first["invocation_id"]
+        assert first["conversation_id"]
+        assert first["session_id"]
+        assert first["model"] == "opus"
+        assert first["inherited_from"] == "review-main"
+        assert first["seat_fallback"]["position"] == 1
+        # Persisted lineage in read_conversation remains intact.
+        history = await _call(client, "read_conversation", conversation_id=first["conversation_id"])
+        task = history["tasks"][0]
+        assert task["parent_invocation_id"] == handle == task["root_invocation_id"]
+        assert task["dispatched_by_invocation_id"] == handle
+        assert task["dispatched_by"]
