@@ -1283,7 +1283,7 @@ for line in sys.stdin:
     )
     script.chmod(0o755)
     if os.name == "nt":
-        (tmp_path / "zcode.cmd").write_text(f'@"{sys.executable}" "%~dp0zcode.py" %*\n')
+        (tmp_path / "zcode.cmd").write_text(f'@"{sys.executable}" -X utf8 "%~dp0zcode.py" %*\n')
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
     manager = InvocationManager()
     try:

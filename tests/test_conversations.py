@@ -104,7 +104,7 @@ def data_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     script.chmod(0o755)
     if os.name == "nt":
         (bin_dir / "claude.cmd").write_text(
-            f'@"{sys.executable}" "%~dp0claude.py" %*\n', encoding="utf-8"
+            f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n', encoding="utf-8"
         )
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     return root
@@ -968,7 +968,7 @@ async def test_isolated_show_runs_seats_in_own_directories(
     agy_script.chmod(0o755)
     if os.name == "nt":
         (bin_dir / "agy.cmd").write_text(
-            f'@"{sys.executable}" "%~dp0agy.py" %*\n', encoding="utf-8"
+            f'@"{sys.executable}" -X utf8 "%~dp0agy.py" %*\n', encoding="utf-8"
         )
     monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
     data_root.mkdir()

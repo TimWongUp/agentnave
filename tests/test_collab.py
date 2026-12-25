@@ -7,6 +7,7 @@ import asyncio
 import http.client
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from typing import Literal
 
 import pytest
 import pytest_asyncio
+from fs_links import link_dir
 
 from agentnave import adapters
 from agentnave.adapters.base import AdapterHooks, ParsedProviderResult, PreparedCommand
@@ -1803,13 +1805,27 @@ def test_v2_and_v3_dropbox_symlink_guard_and_concurrent_leases(tmp_path: Path) -
     assert not drop_a.exists()
     assert drop_b.is_dir()
 
-    # V2: Symlinked outbox must refuse writing outside managed parent.
+    # V2: Linked outbox must refuse writing outside managed parent.
     (drop_b / "outbox").rmdir()
-    (drop_b / "outbox").symlink_to(outside)
+    link_dir(drop_b / "outbox", outside)
     assert write_dropbox_response(drop_b, parent_b, "req1", b"{}") is False
     assert not (outside / "req1.json").exists()
-    assert claim_dropbox_requests(drop_b, parent_b, max_bytes=1024) == []
     assert secret_file.read_text(encoding="utf-8") == "untouched"
+
+    # A linked inbox must not hand out, or claim away, a request lying outside.
+    drop_c, parent_c = ensure_dropbox_dir(
+        data_root=tmp_path, invocation_id="inv-c", isolated_root=wt
+    )
+    request = json.dumps({"token": "t", "payload": {}})
+    (drop_c / "inbox" / "req2.json").write_text(request, encoding="utf-8")
+    assert [item[0] for item in claim_dropbox_requests(drop_c, parent_c, max_bytes=1024)] == [
+        "req2"
+    ]
+    (outside / "req2.json").write_text(request, encoding="utf-8")
+    shutil.rmtree(drop_c / "inbox")
+    link_dir(drop_c / "inbox", outside)
+    assert claim_dropbox_requests(drop_c, parent_c, max_bytes=1024) == []
+    assert (outside / "req2.json").read_text(encoding="utf-8") == request
 
 
 @pytest.mark.asyncio

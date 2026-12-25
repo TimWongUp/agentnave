@@ -132,7 +132,7 @@ def _install_fake_dream_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     script.chmod(script.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     if os.name == "nt":
         wrapper = tmp_path / "claude.cmd"
-        wrapper.write_text(f'@"{sys.executable}" "%~dp0claude.py" %*\r\n', encoding="utf-8")
+        wrapper.write_text(f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\r\n', encoding="utf-8")
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(AdapterHooks, "is_installed", _always_installed)
     return trace_file, mode_file
