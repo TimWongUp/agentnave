@@ -331,6 +331,15 @@ fn kill_tree_windows(root_pid: u32) {
         return;
     };
     let root_handle = WinProcessHandle(raw_root);
+    // Match `taskkill /T /F`: if the root process has already exited (even while a caller still
+    // holds a handle, such as `Session::killer` before ConPTY EOF), do not kill its descendants
+    // (for example, a browser launched directly by a login CLI).
+    // SAFETY: `root_handle.0` is an owned handle opened with `PROCESS_SYNCHRONIZE`.
+    if unsafe { WaitForSingleObject(root_handle.0, 0) }
+        == ::windows::Win32::Foundation::WAIT_OBJECT_0
+    {
+        return;
+    }
     let Some(root_created) = process_creation_time(root_handle.0) else {
         return;
     };
@@ -747,7 +756,7 @@ mod tests {
         }
 
         #[test]
-        fn kill_tree_cleans_surviving_child_when_root_exited_with_held_handle() {
+        fn kill_tree_skips_surviving_child_when_root_exited_with_held_handle() {
             let dir = tempfile::tempdir().expect("tempdir");
             let child_file = dir.path().join("child.pid");
             let child_ps = dir.path().join("child.ps1");
@@ -771,11 +780,11 @@ mod tests {
             .expect("write root script");
 
             // Keep `root` alive as an open handle even after the process exits (matches
-            // `kill_group(&mut child)` and `Session::stop()`).
+            // `kill_group(&mut child)` and `Session::stop()` before ConPTY EOF).
             let mut root = spawn_ps_file(&root_ps);
             let root_guard = PidGuard::open(root.id());
             let child_pid = wait_pid_file(&child_file, Duration::from_secs(8));
-            let mut child_guard = PidGuard::open(child_pid);
+            let child_guard = PidGuard::open(child_pid);
 
             assert!(
                 root_guard.wait_exit(Duration::from_secs(5)),
@@ -784,12 +793,13 @@ mod tests {
             assert!(child_guard.is_alive(), "child should still be alive");
 
             kill_tree(root.id());
-            assert!(
-                child_guard.wait_exit(Duration::from_secs(3)),
-                "surviving child {child_pid} of exited root with held handle must be terminated"
-            );
-            child_guard.disarm();
             let _ = root.wait();
+
+            assert!(
+                child_guard.is_alive(),
+                "surviving child {child_pid} of already-exited root must survive (matches taskkill rc=128 and browser case)"
+            );
+            // Drop of `child_guard` terminates and waits for our test child.
 
             // Protected PIDs must be ignored without panic or self-termination.
             kill_tree(0);
