@@ -176,6 +176,10 @@ globalThis.ChatTimeline = (() => {
       rec.progressParts = new Map();
       setHidden(rec.progress, true);
       setHidden(rec.divider, true);
+      rec.bub?.classList?.remove?.("has-progress");
+      rec.progress.classList?.remove?.("fold");
+      rec.md?.classList?.remove?.("fold");
+      rec.detail?.classList?.remove?.("fold");
       if (rec.kind === "notice") {
         rec.el.classList?.remove?.("has-progress");
         if (rec.more) setHidden(rec.more, true);
@@ -195,6 +199,8 @@ globalThis.ChatTimeline = (() => {
       );
       setHidden(rec.progress, false);
       setHidden(rec.divider, false);
+      rec.bub?.classList?.add?.("has-progress");
+      rec.bub?.classList?.remove?.("fold");
       if (rec.kind === "notice") rec.el.classList?.add?.("has-progress");
     }
     rec.dirty = true;

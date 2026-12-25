@@ -16,14 +16,23 @@
 @keyframes caret { to { visibility: hidden; } }
 .run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); animation: caret 1s steps(2, start) infinite; }
 
-/* Finished bubble: intermediate text above an explicit divider, visually softer than the final result. */
-.bub-progress { color: var(--muted); font-size: 12px; line-height: 1.55; }
+/* Finished bubble: intermediate text above an explicit divider, visually softer than the final result.
+   When folded, intermediate text caps separately with a subtle fade so the divider and start of the
+   final result (or failure reason) always remain visible. */
+.bub-progress { position: relative; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .bub-progress[hidden] { display: none; }
+.bub-progress.fold { max-height: 82px; overflow: hidden; }
+.bub-progress.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px; background: linear-gradient(to bottom, transparent, var(--im-bub, var(--im-member)) 88%); pointer-events: none; }
 .bub-progress > .md + .md { margin-top: 6px; }
 .bub-progress .md p { margin: 0; }
 .bub-progress .md p + p { margin-top: 4px; }
 .bub-divider { border: 0; border-top: 1px solid var(--line-strong); margin: 9px 0; }
 .bub-divider[hidden] { display: none; }
+.bub.has-progress.fold { max-height: none; overflow: visible; }
+.bub.has-progress.fold::after { display: none; }
+.bub.has-progress > .md { position: relative; }
+.bub.has-progress > .md.fold { max-height: 320px; overflow: hidden; }
+.bub.has-progress > .md.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-bub, var(--im-member)) 78%); pointer-events: none; }
 
 /* Failed or cancelled task with recorded intermediate text keeps it in a member bubble above the reason. */
 .note:not(.has-progress) > .note-head,
@@ -34,8 +43,11 @@
 .tp-im .note.has-progress > .note-head > .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; font-size: 13px; }
 .tp-im .note.has-progress > .note-head > .m-ava .head { background: var(--im-member) center / cover; }
 .tp-im .note.has-progress > .bub { width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border-radius: 6px; background: var(--im-member); color: var(--im-member-ink); font-size: 13px; line-height: 1.6; text-align: left; }
-.tp-im .note.has-progress > .bub.fold::after { height: 76px; background: linear-gradient(to bottom, transparent, var(--im-member) 58%); }
 .tp-im .note.has-progress > .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
 .tp-im .note.has-progress > .bub > .note-text { display: block; font-size: 13px; font-weight: 600; color: var(--tone, var(--bad)); }
 .tp-im .note.has-progress > .bub > .note-detail { display: block; margin-top: 2px; font-size: 12px; color: var(--soft); }
+.tp-im .note.has-progress > .bub > .note-detail.fold { position: relative; max-height: 320px; overflow: hidden; }
+.tp-im .note.has-progress > .bub > .note-detail.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-member) 78%); pointer-events: none; }
 .tp-im .note.has-progress > .dlg-tree { order: 3; }
+.tp-im .note.has-progress.flash::before { display: none; }
+.tp-im .note.has-progress.flash > .bub::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); pointer-events: none; animation: flash-ring 1.5s var(--ease-out) forwards; }

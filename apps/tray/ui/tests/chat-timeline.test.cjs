@@ -439,23 +439,117 @@ test("failed or cancelled tasks preserve intermediate text above the divider and
   assert.equal(partial.node(errNotice).el.classList.contains("has-progress"), false);
 });
 
-test("long combined intermediate text and final result reuse the existing bubble fold", async () => {
-  const c = createTimelineEnv();
-  const { prompt, reply } = c.message;
-  c.draw(prompt("t1", true), reply("t1", "最终总结"));
-  const done = c.node(reply("t1", "最终总结"));
-  done.bub.scrollHeight = 520;
-  await c.answer({
-    ...page([], { status: "succeeded", final: { output: "最终总结" } }),
-    task_id: "t1",
-    events: [{ ...at(1, "assistant", "finish", "succeeded", "a1", { text: "很长的中间说明\n".repeat(40) }), task_id: "t1" }],
-  });
-  assert.equal(done.more.hidden, false);
-  assert.equal(done.more.textContent, "展开全文");
-  assert.equal(done.bub.classList.contains("fold"), true);
-  await done.more.click();
-  assert.equal(done.bub.classList.contains("fold"), false);
-  assert.equal(done.more.textContent, "收起");
+test("folded finished bubbles keep divider and final result visible across all four overflow combinations and failed long progress", async () => {
+  const chatSrc = fs.readFileSync(path.join(__dirname, "../chat.js"), "utf8");
+  const applyFoldsSrc = chatSrc.slice(chatSrc.indexOf("function applyFolds("), chatSrc.indexOf("function measureAll("));
+  const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
+
+  const runCase = async ({ kind = "reply", progHeight, bodyHeight, truncated = false, hasProgress = true }) => {
+    const c = createTimelineEnv();
+    c.context.FOLD_PX = 320;
+    c.context.PROGRESS_FOLD_PX = 82;
+    vm.runInContext(applyFoldsSrc, c.context);
+    const { prompt, reply, notice } = c.message;
+    const msg =
+      kind === "notice"
+        ? notice("t1", { status: "failed", text: "失败", detail: "测试失败原因", has_timeline: hasProgress })
+        : reply("t1", "最终结论开头", { truncated, has_timeline: hasProgress });
+    c.draw(prompt("t1", hasProgress), msg);
+    const rec = c.node(msg);
+    rec.el.offsetParent = c.tl;
+    rec.progress.scrollHeight = progHeight;
+    if (rec.md) rec.md.scrollHeight = bodyHeight;
+    if (rec.detail) rec.detail.scrollHeight = bodyHeight;
+    rec.bub.scrollHeight = progHeight + bodyHeight + 24;
+    if (hasProgress) {
+      await c.answer({
+        ...page([], { status: kind === "notice" ? "failed" : "succeeded", final: { output: kind === "notice" ? "" : "最终结论开头", truncated } }),
+        task_id: "t1",
+        events: [{ ...at(1, "assistant", "finish", "succeeded", "a1", { text: "很长的中间过程文字" }), task_id: "t1" }],
+      });
+    } else {
+      c.context.applyFolds([rec]);
+    }
+    return { c, rec };
+  };
+
+  // 1. Only intermediate text overflows -> progress folds separately, whole bubble is NOT clipped, divider & result stay visible.
+  const onlyProg = await runCase({ progHeight: 420, bodyHeight: 40 });
+  assert.equal(onlyProg.rec.bub.classList.contains("has-progress"), true);
+  assert.equal(onlyProg.rec.bub.classList.contains("fold"), false, "whole bubble must not clip divider & final result");
+  assert.equal(onlyProg.rec.progress.classList.contains("fold"), true, "long progress folds separately");
+  assert.equal(onlyProg.rec.md.classList.contains("fold"), false, "short result must not fold or fade");
+  assert.equal(onlyProg.rec.divider.hidden, false);
+  assert.deepEqual([onlyProg.rec.more.hidden, onlyProg.rec.more.textContent], [false, "展开全文"]);
+  await onlyProg.rec.more.click();
+  assert.equal(onlyProg.rec.progress.classList.contains("fold"), false, "single button expands progress");
+  assert.equal(onlyProg.rec.more.textContent, "收起");
+
+  // 2. Only final result overflows -> progress stays full, result folds at FOLD_PX, single button expands both.
+  const onlyBody = await runCase({ progHeight: 40, bodyHeight: 480 });
+  assert.equal(onlyBody.rec.bub.classList.contains("fold"), false);
+  assert.equal(onlyBody.rec.progress.classList.contains("fold"), false);
+  assert.equal(onlyBody.rec.md.classList.contains("fold"), true);
+  assert.equal(onlyBody.rec.more.hidden, false);
+  await onlyBody.rec.more.click();
+  assert.equal(onlyBody.rec.md.classList.contains("fold"), false);
+
+  // 3. Both overflow -> progress folds separately AND result folds at FOLD_PX; single button expands both.
+  const both = await runCase({ progHeight: 420, bodyHeight: 480 });
+  assert.equal(both.rec.bub.classList.contains("fold"), false);
+  assert.equal(both.rec.progress.classList.contains("fold"), true);
+  assert.equal(both.rec.md.classList.contains("fold"), true);
+  assert.equal(both.rec.more.hidden, false);
+  await both.rec.more.click();
+  assert.equal(both.rec.progress.classList.contains("fold"), false);
+  assert.equal(both.rec.md.classList.contains("fold"), false);
+
+  // 4. Neither overflows -> no fold, button hidden.
+  const neither = await runCase({ progHeight: 40, bodyHeight: 40 });
+  assert.equal(neither.rec.bub.classList.contains("fold"), false);
+  assert.equal(neither.rec.progress.classList.contains("fold"), false);
+  assert.equal(neither.rec.md.classList.contains("fold"), false);
+  assert.equal(neither.rec.more.hidden, true);
+
+  // 5. Truncated final result with short progress still shows expand button, loads full body on click, and folds back on collapse.
+  const trunc = await runCase({ progHeight: 36, bodyHeight: 120, truncated: true });
+  let fetchedUrl = null;
+  trunc.c.context.AN.messageBody = {
+    path: () => "/app/body/t1",
+    fetchText: async (url) => {
+      fetchedUrl = url;
+      return "完整最终结果正文内容";
+    },
+  };
+  trunc.rec.bodyKey = "k-trunc";
+  assert.equal(trunc.rec.progress.classList.contains("fold"), false);
+  assert.equal(trunc.rec.md.classList.contains("fold"), true);
+  assert.equal(trunc.rec.more.hidden, false);
+  await trunc.rec.more.click();
+  await tick();
+  assert.equal(fetchedUrl, "/app/body/t1");
+  assert.equal(trunc.rec.md.textContent, "完整最终结果正文内容");
+  assert.equal(trunc.rec.md.classList.contains("fold"), false);
+  assert.equal(trunc.rec.more.textContent, "收起");
+  await trunc.rec.more.click();
+  assert.equal(trunc.rec.md.classList.contains("fold"), true);
+  assert.equal(trunc.rec.more.textContent, "展开全文");
+
+  // 6. Failed notice with very long progress keeps divider & failure reason visible below folded progress.
+  const failedLong = await runCase({ kind: "notice", progHeight: 420, bodyHeight: 28 });
+  assert.equal(failedLong.rec.el.classList.contains("has-progress"), true);
+  assert.equal(failedLong.rec.bub.classList.contains("fold"), false);
+  assert.equal(failedLong.rec.progress.classList.contains("fold"), true);
+  assert.equal(failedLong.rec.divider.hidden, false);
+  assert.equal(failedLong.rec.more.hidden, false);
+  await failedLong.rec.more.click();
+  assert.equal(failedLong.rec.progress.classList.contains("fold"), false);
+  assert.equal(failedLong.rec.more.textContent, "收起");
+
+  // 7. CSS caps .bub-progress.fold separately with a fade, and never clips .bub.has-progress as a whole.
+  assert.match(css, /\.bub-progress\.fold \{[^}]*max-height:/);
+  assert.match(css, /\.bub-progress\.fold::after \{/);
+  assert.match(css, /\.bub\.has-progress > \.md\.fold \{[^}]*max-height: 320px/);
 });
 
 test("multi-turn continuations isolate intermediate text per turn and reset the reused typing bubble", async () => {

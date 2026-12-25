@@ -8,18 +8,32 @@ setInterval(() => {
 function applyFolds(records) {
   // Keep geometry reads together: alternating styles and scrollHeight for each message
   // forces the browser to lay out the whole conversation again for every bubble.
+  const progLimit = typeof PROGRESS_FOLD_PX === "number" ? PROGRESS_FOLD_PX : 82;
   const visible = [...records]
     .filter((rec) => rec.more && rec.bub && (rec.kind !== "notice" || rec.el.classList?.contains?.("has-progress")) && rec.el.isConnected && rec.el.offsetParent)
-    .map((rec) => ({ rec, open: state.expanded.has(rec.id) }));
-  for (const { rec, open } of visible)
-    rec.bub.classList.toggle("fold", !open);
-  const measured = visible.map(({ rec, open }) => ({
-    rec,
-    open,
+    .map((rec) => ({
+      rec,
+      open: state.expanded.has(rec.id),
+      hasProgress: Boolean(rec.progress && !rec.progress.hidden),
+      body: rec.kind === "notice" ? rec.detail : rec.md,
+    }));
+  for (const { rec, open, hasProgress, body } of visible) {
+    rec.bub.classList.toggle("has-progress", hasProgress);
+    rec.bub.classList.toggle("fold", !open && !hasProgress);
+    rec.progress?.classList.toggle("fold", !open && hasProgress);
+    body?.classList.toggle("fold", !open && hasProgress);
+  }
+  const measured = visible.map(({ rec, open, hasProgress, body }) => {
+    if (hasProgress) {
+      const progOver = rec.progress.scrollHeight > progLimit + 4;
+      const bodyOver = rec.message?.truncated === true || (body ? body.scrollHeight > FOLD_PX + 6 : false);
+      return { rec, open, hasProgress, body, progOver, bodyOver, overflows: progOver || bodyOver };
+    }
     // A peer always has more to show than its one line.
-    overflows: rec.message?.truncated === true || rec.el.dataset.peer !== undefined || rec.el.dataset.brief !== undefined || rec.bub.scrollHeight > FOLD_PX + 6,
-  }));
-  for (const { rec, open, overflows } of measured) {
+    const overflows = rec.message?.truncated === true || rec.el.dataset.peer !== undefined || rec.el.dataset.brief !== undefined || rec.bub.scrollHeight > FOLD_PX + 6;
+    return { rec, open, hasProgress, body, progOver: false, bodyOver: false, overflows };
+  });
+  for (const { rec, open, hasProgress, body, progOver, bodyOver, overflows } of measured) {
     rec.more.hidden = !overflows;
     rec.more.textContent = open ? L("收起", "Show less")
       : rec.bodyLoading ? L("加载中…", "Loading…")
@@ -27,7 +41,9 @@ function applyFolds(records) {
       : L("展开全文", "Show more");
     rec.more.disabled = Boolean(rec.bodyLoading);
     rec.more.setAttribute("aria-expanded", open ? "true" : "false");
-    rec.bub.classList.toggle("fold", !open && overflows);
+    rec.bub.classList.toggle("fold", !open && !hasProgress && overflows);
+    rec.progress?.classList.toggle("fold", !open && hasProgress && progOver);
+    body?.classList.toggle("fold", !open && hasProgress && bodyOver);
     rec.dirty = false;
   }
 }

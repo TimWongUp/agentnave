@@ -858,5 +858,5 @@ function renderMessageBody(rec, m, peer) {
     renderMarkdown(rec.md, body);
   }
   rec.dirty = true;
-  rec.bub?.classList?.toggle?.("fold", !open);
+  rec.bub?.classList?.toggle?.("fold", !open && !rec.bub.classList?.contains?.("has-progress"));
 }
