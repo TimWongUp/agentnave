@@ -1326,3 +1326,127 @@ def test_outcome_json_quota_reset_time() -> None:
     assert outcome is not None and outcome[0] == "BLOCKED" and "QUOTA_EXHAUSTED" in outcome[1]
     ts = reset_at(json_err, datetime(2026, 12, 8, 12, 0, tzinfo=UTC))
     assert ts == datetime(2026, 12, 8, 18, 30, tzinfo=UTC)
+
+
+_FAKE_PROGRESS_AGY = r"""
+import json, sys
+
+def send(**message):
+    print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+
+def update(update_type, **fields):
+    send(method="session/update", params={"sessionId": "agy-progress",
+         "update": {"sessionUpdate": update_type, **fields}})
+
+assert sys.argv[1] == "acp", sys.argv
+for line in sys.stdin:
+    req = json.loads(line)
+    method, params, rid = req["method"], req["params"], req["id"]
+    if method == "initialize":
+        send(id=rid, result={"protocolVersion": 1, "agentInfo": {"version": "agy_acp_server_1.5.21"}})
+    elif method == "session/new":
+        send(id=rid, result={"sessionId": "agy-progress", "configOptions": [],
+             "models": {"availableModels": [{"modelId": "gemini-example-low"}]}})
+    elif method == "session/prompt":
+        prompt_text = "".join(block.get("text", "") for block in params["prompt"])
+        assert "每完成一个阶段或换方向时，在调用工具前用一句话说明刚得到什么、接下来做什么。" in prompt_text, prompt_text
+        update("agent_thought_chunk", content={"type": "text", "text": "PRIVATE_THOUGHT_1"})
+        update("agent_message_chunk", content={"type": "text", "text": "已看完配置，接下来检查适配器。"})
+        update("tool_call", toolCallId="t1", kind="read", title="read_file", status="in_progress")
+        update("tool_call_update", toolCallId="t1", status="completed")
+        update("agent_message_chunk", content={"type": "text", "text": "适配器逻辑确认无误，接下来运行测试。"})
+        update("tool_call", toolCallId="t2", kind="execute", title="run_command", status="in_progress")
+        update("tool_call_update", toolCallId="t2", status="completed")
+        update("agent_thought_chunk", content={"type": "text", "text": "PRIVATE_THOUGHT_2"})
+        update("agent_message_chunk", content={"type": "text", "text": "最终结论：检查通过。"})
+        update("usage_update")
+        send(id=rid, result={"stopReason": "end_turn"})
+    else:
+        send(id=rid, error={"code": -32601, "message": "Method not found"})
+"""
+
+
+@pytest.mark.asyncio
+async def test_progress_text_before_tools_is_isolated_from_final_reply_and_thinking(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    program = tmp_path / ("agy.py" if os.name == "nt" else "agy")
+    program.write_text(f"#!{sys.executable}\n" + _FAKE_PROGRESS_AGY, encoding="utf-8")
+    program.chmod(0o755)
+    executable = program
+    if os.name == "nt":
+        executable = tmp_path / "agy.cmd"
+        executable.write_text(f'@"{sys.executable}" "{program}" %*\r\n', encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("GEMINI_HOME", raising=False)
+
+    def resolve(_self: AntigravityAdapter) -> str:
+        return str(executable)
+
+    monkeypatch.setattr(AntigravityAdapter, "executable_path", resolve)
+    manager = InvocationManager()
+    try:
+        invocation = manager.start(InvocationRequest("antigravity", "检查适配器实现", tmp_path))
+        observations: list[Update] = []
+        manager.observe_timeline(invocation, lambda update, _: observations.append(update))
+        result = await finished(manager, invocation)
+        assert result.status is InvocationStatus.SUCCEEDED
+        assert result.output == "最终结论：检查通过。"
+        assert "已看完配置" not in result.output
+        assert "适配器逻辑确认无误" not in result.output
+        assert "PRIVATE_THOUGHT" not in result.output
+
+        assistant_texts = [u.data.get("text") for u in observations if u.kind == "assistant"]
+        assert assistant_texts == [
+            "已看完配置，接下来检查适配器。",
+            "适配器逻辑确认无误，接下来运行测试。",
+            "最终结论：检查通过。",
+        ]
+        thinking_updates = [u for u in observations if u.kind == "thinking"]
+        assert thinking_updates and all(u.data == {} for u in thinking_updates)
+        assert "PRIVATE_THOUGHT" not in repr(observations)
+        tool_names = [u.data.get("name") for u in observations if u.kind == "tool"]
+        assert "read_file" in tool_names and "run_command" in tool_names
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_meeting_seat_excludes_antigravity_progress_instruction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.group import Groups, GroupSeat
+    from agentnave.isolated.manager import IsolatedDirs
+
+    captured: list[InvocationRequest] = []
+    manager = InvocationManager()
+    real_prepare = manager.prepare
+
+    def record_start(request: InvocationRequest, **_: object) -> str:
+        captured.append(request)
+        prepared = real_prepare(request)
+        assert prepared.stdin is not None
+        prompt = json.loads(prepared.stdin.decode("utf-8"))["prompt"]
+        assert f"`{tmp_path}`" in prompt
+        assert "每完成一个阶段或换方向时" not in prompt
+        assert "After finishing a phase or changing direction" not in prompt
+        return "inv-meeting-1"
+
+    monkeypatch.setattr(manager, "start", record_start)
+    groups = Groups(manager, IsolatedDirs())
+    seat = GroupSeat(id="agy-seat", provider="antigravity", cwd=tmp_path, provider_options={})
+    group = groups.open(tmp_path, [seat])
+    round_ = groups.run(group.id, ["agy-seat"], "parallel", "讨论方案", {})
+    try:
+        assert round_.runs[0].invocation_id == "inv-meeting-1"
+        assert len(captured) == 1
+        assert captured[0].meeting is True and captured[0].user_direct is False
+    finally:
+        if round_.task is not None:
+            round_.task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await round_.task
+        await manager.shutdown()

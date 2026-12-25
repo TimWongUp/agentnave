@@ -145,6 +145,7 @@ class InvocationRequest:
     bot_context: str | None = None
     # A turn the user started in a Bot room; every other run is a task handed out (ADR-0152).
     user_direct: bool = False
+    meeting: bool = False  # A meeting seat turn; excludes task-only instructions.
     dispatch_role: str | None = None  # Identity change invalidates ordinary dispatch notes.
     swarm_role: Literal["worker", "sub_boss"] | None = (
         None  # Task-scoped swarm authority (ADR-0160).

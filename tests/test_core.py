@@ -1535,30 +1535,79 @@ def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
     agy_req = InvocationRequest("antigravity", "task", tmp_path)
     extra = agy.extra_task_instructions(agy_req)
     assert extra is not None and f"`{tmp_path}`" in extra
+    assert "After finishing a phase or changing direction" in extra
     zh_extra = agy.extra_task_instructions(replace(agy_req, prompt="检查 src/core.py"))
     assert (
         zh_extra
         and f"工作目录 `{tmp_path}`" in zh_extra
         and "Cwd" in zh_extra
         and "pwd" in zh_extra
+        and "每完成一个阶段或换方向时，在调用工具前用一句话说明刚得到什么、接下来做什么。"
+        in zh_extra
     )
-    # Windows backslash paths must stay literal (never double-escaped) and control chars are rejected.
+    # Windows backslash paths must stay literal (never double-escaped); control chars drop only
+    # the path anchor while preserving the task progress instruction.
     win_extra = agy.extra_task_instructions(
         cast(
             InvocationRequest,
-            SimpleNamespace(prompt="task", cwd=PureWindowsPath(r"D:\Code\agentnave")),
+            SimpleNamespace(
+                prompt="task",
+                cwd=PureWindowsPath(r"D:\Code\agentnave"),
+                meeting=False,
+                user_direct=False,
+            ),
         )
     )
-    assert win_extra is not None and r"`D:\Code\agentnave`" in win_extra
     assert (
-        agy.extra_task_instructions(
-            cast(InvocationRequest, SimpleNamespace(cwd=PureWindowsPath("C:\\bad\npath")))
-        )
-        is None
+        win_extra is not None
+        and r"`D:\Code\agentnave`" in win_extra
+        and "After finishing a phase or changing direction" in win_extra
     )
+    bad_cwd_extra = agy.extra_task_instructions(
+        cast(
+            InvocationRequest,
+            SimpleNamespace(
+                prompt="检查路径",
+                cwd=PureWindowsPath("C:\\bad\npath"),
+                meeting=False,
+                user_direct=False,
+            ),
+        )
+    )
+    assert bad_cwd_extra == (
+        "每完成一个阶段或换方向时，在调用工具前用一句话说明刚得到什么、接下来做什么。"
+    )
+    assert "bad" not in bad_cwd_extra and "\n" not in bad_cwd_extra
+    # Meeting seats and user-direct Bot rooms exclude the progress instruction; bad cwd then yields None.
+    for excluded in (replace(agy_req, meeting=True), replace(agy_req, user_direct=True)):
+        seat_extra = agy.extra_task_instructions(excluded)
+        assert seat_extra is not None and f"`{tmp_path}`" in seat_extra
+        assert "After finishing a phase or changing direction" not in seat_extra
+    for flags in (
+        {"meeting": True, "user_direct": False},
+        {"meeting": False, "user_direct": True},
+    ):
+        assert (
+            agy.extra_task_instructions(
+                cast(
+                    InvocationRequest,
+                    SimpleNamespace(
+                        prompt="检查路径",
+                        cwd=PureWindowsPath("C:\\bad\npath"),
+                        **flags,
+                    ),
+                )
+            )
+            is None
+        )
     prepared = InvocationManager().prepare(agy_req)
     assert prepared.stdin is not None
     assert extra in json.loads(prepared.stdin.decode("utf-8"))["prompt"]
+    meeting_prepared = InvocationManager().prepare(replace(agy_req, meeting=True))
+    assert meeting_prepared.stdin is not None
+    meeting_prompt = json.loads(meeting_prepared.stdin.decode("utf-8"))["prompt"]
+    assert f"`{tmp_path}`" in meeting_prompt
+    assert "After finishing a phase or changing direction" not in meeting_prompt
     assert claude.extra_task_instructions(InvocationRequest("claude", "task", tmp_path)) is None
     agy = get_adapter("antigravity")
     for options in ({"mode": "auto"}, {"dangerously_skip_permissions": True}):
