@@ -1,0 +1,148 @@
+# 性能基线与优化记录
+
+本文档记录 AgentNave 的关键性能基线与优化前后对比，是仓库内性能数字的唯一存放处，其他文档只引用本文件，不重复罗列数字。凡涉及性能优化的 PR，合入前须按相同条件补齐前后对比并同步更新本文档。
+
+## 测量方法
+
+### macOS 托盘空闲 CPU（实测）
+
+- 条件：托盘启动满 3 分钟后开始采样；切换状态后等待 20 秒稳定；每种状态连续测 3 次取中位数。
+- 固定三种状态：办公室、设置页「应用」、窗口关闭。
+- 测法：用 `ps -o time= -p <pid>` 间隔 50 秒取两次累计 CPU 时间，差值除以 50 秒得单核百分比：
+
+```bash
+t1=$(ps -o time= -p <pid>)
+sleep 50
+t2=$(ps -o time= -p <pid>)
+echo "$t1 -> $t2"
+```
+
+### Windows 托盘空闲 CPU（实测）
+
+- 条件：**必须记录窗口是否最小化以及当前所在页面**，不同窗口状态不可直接比较。
+- 测法：用 PowerShell 间隔约 60 秒读取两次 `TotalProcessorTime`，按实际耗时间隔（秒）计算单核百分比：
+
+```powershell
+$p = Get-Process -Id <pid>
+$t0 = Get-Date; $c0 = $p.TotalProcessorTime.TotalSeconds
+Start-Sleep -Seconds 60
+$p.Refresh()
+$t1 = Get-Date; $c1 = $p.TotalProcessorTime.TotalSeconds
+$dt = ($t1 - $t0).TotalSeconds
+"{0:N3}% (dt={1:N2}s)" -f ((($c1 - $c0) / $dt) * 100), $dt
+```
+
+### 模拟基准（仅定位单项路径）
+
+以下命令定义在托盘测试源码中，用于隔离评估单条代码路径的改动收益；**不能替代真机实测**。
+
+- 真实规模空闲扫描与 5 轮中位数基准（`apps/tray/src/data/tests/idle_cpu.rs`）：
+  ```bash
+  cargo test --manifest-path apps/tray/Cargo.toml --release data::tests::idle_cpu::benchmark_idle_data_scan_realistic -- --ignored --nocapture
+  ```
+- 命中共享扫描后的 `route()` 分段耗时剖析（`apps/tray/src/data/tests/idle_cpu.rs`）：
+  ```bash
+  cargo test --manifest-path apps/tray/Cargo.toml --release data::tests::idle_cpu::profile_route_hit_breakdown -- --ignored --nocapture
+  ```
+- 宿主配置读取与空闲请求耗时基准（`apps/tray/src/hosts/tests/idle_cpu.rs`）：
+  ```bash
+  cargo test --manifest-path apps/tray/Cargo.toml --release hosts::tests::idle_cpu::bench_idle_cpu_requests -- --ignored --nocapture
+  ```
+
+## 记录规则
+
+- 每条记录须注明：**日期、PR、受测版本、平台、状态、测法、改前、改后、实测或模拟、局限**。
+- **实测与模拟分开记录，不混比**。
+- 不同窗口状态、不同配置体积或不同采样口径的数据不可直接横向比较，必须写明局限。
+- 采样中的异常值（如短暂后台任务）照实列出，不剔除。
+
+## 实测记录
+
+### macOS 托盘空闲 CPU（2026-12-25）
+
+- **性质**：实测
+- **平台**：Apple Silicon、macOS 27.2
+- **单位与目标**：单核百分比；目标 `< 4.5%`
+- **测法**：`ps -o time= -p <pid>` 间隔 50 秒，启动满 3 分钟、切换状态后等 20 秒，每状态测 3 次取中位数（括号内为 3 次原始值）
+- **PR 与受测版本**：`#779`（`f3731d6c`）对比含 `#783` 的 `main`（`b3f39437`）
+
+| 状态 | 改前 `f3731d6c`（#779） | 改后 `b3f39437`（含 #783） | 局限说明 |
+| --- | --- | --- | --- |
+| 办公室 | 8.8% | 3.24%（3.24 / 3.24 / 3.32） | — |
+| 设置页「应用」 | 10.5% | 1.40%（1.38 / 1.40 / 1.40） | — |
+| 窗口关闭 | 约 11.5%（仅参考） | 0.96%（3.46 / 0.96 / 0.96） | 改前窗口关闭口径仅参考；改后第 1 次 3.46% 照实保留 |
+
+- **历史参照（未分状态）**：`#779` 之前的旧版 `466c4a38` 为 `22.3%`，当时未分状态，只能大致对比；同口径下的 `f3731d6c` 为 `9.4%`。
+
+### Windows 托盘空闲 CPU（2026-12-25）
+
+- **性质**：实测
+- **平台**：Windows（锁屏状态）
+- **单位**：单核百分比
+- **测法**：`TotalProcessorTime` 差值除以实际采样间隔（秒）
+- **PR 与受测版本**：`466c4a38` → `f3731d6c`（`#779`）→ `b3f39437`（含 `#783`）
+
+| 状态 | 改前 | 改后 | 测法与局限 |
+| --- | --- | --- | --- |
+| 未最小化 | `466c4a38`：3.999% → `f3731d6c`：2.249% | `b3f39437`：1.306%（1.312 / 1.251 / 1.306） | 前两版各测 1 次、50 秒、办公室页；`b3f39437` 间隔约 65–70 秒且页面未能确认，只能大致对比 |
+| 最小化 | `f3731d6c`：0.357%（0.405 / 0.356 / 0.357） | `b3f39437`：0.091%（2.712 / 0.071 / 0.091） | `b3f39437` 第 1 次 2.712% 为短暂后台任务，照实列出、不剔除 |
+
+### #785 启动 `git` 多耗的进程（2026-12-25）
+
+- **性质**：实测
+- **平台**：macOS
+- **PR 与受测版本**：`#785`（head `e066b42f` / merge `85d622fb`）
+
+| 场景 | 状态与测法 | 改前 | 改后 | 局限 |
+| --- | --- | --- | --- | --- |
+| 单条代表性用例 | `isolated::tests::clean_isolated_directory_is_deleted_along_with_branch_ignored_files_and_registry`（`--test-threads=1`），运行前后进程号差值 | 700 个进程号 | 69 个进程号 | 仅反映本机测试环境 `PATH` 顺序（`git` 前有 10 个目录） |
+| 托盘整套 Rust 测试 | 统计一整遍 `cargo test` 时间段内 macOS 系统日志中由测试程序发起、主要来自逐目录查找失败的新进程条数（`kernel` / `AppleSystemPolicy`，命令见下） | 约 24,600 | 99 | 两次运行的 `PATH` 与代码版本不同，不是严格对比；该日志不一定覆盖所有成功启动的进程，只适合看同一方法下的变化；修复后整套 `960 passed`、约 60 秒（合并前在 PR 最终 head `e066b42f` 上实测） |
+
+整套测试系统日志统计命令（起止时间与测试程序名按当次运行替换）：
+
+```bash
+/usr/bin/log show --start '<开始时间>' --end '<结束时间>' --style compact \
+  --predicate 'process == "kernel" AND sender == "AppleSystemPolicy" AND eventMessage CONTAINS "Unable to apply provenance sandbox" AND eventMessage CONTAINS "<托盘测试程序名>"' \
+  | wc -l
+```
+
+### #786 Windows 结束进程树耗时（2026-12-25）
+
+- **性质**：实测
+- **平台**：Windows
+- **PR 与受测版本**：`#786`（最终 head `36d39f21` / merge `b3f39437`）
+- **测法**：同一 Windows 机器对比原外部 `taskkill /T /F` 与进程内 `kill_tree` 耗时（中位 / 最大）
+
+| 状态 | 改前（`taskkill /T /F`） | 改后（进程内实现，`36d39f21`） | 局限 |
+| --- | --- | --- | --- |
+| 空闲（n=20） | 235.1 / 249.6 ms | 13.50 / 15.40 ms | 受测为单机样本，不含极端系统负载 |
+| 8 路并行（n=16） | 370.9 / 395.4 ms | 28.42 / 43.39 ms | 同上 |
+
+## 模拟基准记录
+
+> 模拟基准仅覆盖单条 Rust 请求或扫描路径，不包含 WebView 渲染、IPC 序列化、系统安全检查及其他后台线程开销，**不得与上方实测记录混比**。
+
+### #779 宿主配置请求耗时（2026-12-25）
+
+- **性质**：模拟
+- **平台**：macOS ARM64（`--release`）
+- **PR 与受测版本**：`#779`（head `30c30e34` / merge `f3731d6c`）
+- **测法**：`hosts::tests::idle_cpu::bench_idle_cpu_requests`（自造合成配置；单请求耗时取 20 次采样中位数，估算空闲 CPU 按 20 次平均值以「应用页 10s + 后台办公室 5s」口径推算）
+
+| 指标 | 改前（519 KB + 368 KB） | 改后（447 KB + 316 KB） | 局限 |
+| --- | --- | --- | --- |
+| `GET /app/hosts` 中位耗时 | 233.2 ms | 4.05 ms | 前后合成配置体积不同，PR 中有按体积折算说明（~58x，折算约 ~50x） |
+| `GET /app/orchestration` 中位耗时 | 233.6 ms | 3.20 ms | 同上（~73x，折算约 ~63x） |
+| 模拟估算空闲 CPU | 4.68%（2808.1 ms/min） | 0.076%（45.5 ms/min） | **严重低估真机占用**：同版本 `f3731d6c` 真机实测为未分状态 9.4%、设置页「应用」10.5%（见「macOS 托盘空闲 CPU（2026-12-25）」），模拟未覆盖真实数据规模与其他热点 |
+
+### #783 路由请求耗时与空闲扫描基准（2026-12-25）
+
+- **性质**：模拟（真实规模夹具：2,424 views / 23.0 MB DB / 467 workspaces / 3,622 会话文件）
+- **平台**：macOS ARM64（`--release`）
+- **PR 与受测版本**：`#783`（PR 内部优化对比 `792305eb` → `46dd01c8`，merge `9e6a1be7`）
+
+| 指标 | 测法与状态 | 改前（`792305eb`） | 改后（`46dd01c8`） | 局限 |
+| --- | --- | --- | --- | --- |
+| `GET /app/chats` | `profile_route_hit_breakdown`（20 次平均） | 6.56 ms | 3.34 ms | 仅为 PR 内部单次优化前后对比，非与 `main` 对比 |
+| `GET /app/chats/<id>` | `profile_route_hit_breakdown`（20 次平均） | 5.78 ms | 3.41 ms | 同上 |
+| 最终版模拟空闲 CPU | `benchmark_idle_data_scan_realistic`（5 轮中位数，开窗按聚焦态 1.5s 轮询，含 4 次/分 15s TTL 重扫） | — | 开窗 0.56%、隐藏 0.02% | 仍显著低于含 `#783` 的 `b3f39437` 真机实测（办公室 3.24%、窗口关闭 0.96%，见「macOS 托盘空闲 CPU（2026-12-25）」），不可代替真机验收 |

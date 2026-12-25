@@ -17,4 +17,4 @@
 - 新增 Provider 须同时接员工与主管，且取得当次授权后至少完成一次真实调用验收（平时测试一律用 fake executable，任何真实 CLI 调用须先获配额授权）。
 - 改动通过任务分支和 PR 交付，不直提 `main`。工作区隔离遵循全局流程。合并前按 `agn-review` 和 `REVIEW.md` 完成独立评审。
 - 发版须先读 `docs/agents/release-process.md`，只经 `.github/workflows/python.yml` 自动发布，不手动建/移 tag。
-- 仅在边界或合同变化时同步文档（`README.md` 与 `README.en.md` 成对改）；不写临时路线、分支、commit 或实时状态进长期文档。GitHub Issue 仓库为 `TimWongUp/agentnave`。
+- 仅在边界或合同变化时同步文档（`README.md` 与 `README.en.md` 成对改）；不写临时路线、分支、commit 或实时状态进长期文档。性能优化须在 PR 附同条件的前后对比并更新 `docs/testing/performance.md`（性能记录需写受测版本 commit 以便复现，属本条例外）。GitHub Issue 仓库为 `TimWongUp/agentnave`。

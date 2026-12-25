@@ -2,6 +2,8 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 仅凭模拟基准估算空闲 CPU 会严重低估真实占用，容易误判优化已达标：模拟估算曾远低于目标值，但同版本真机实测仍高出数倍乃至两个数量级（具体对比数据见 `docs/testing/performance.md`）。原因是合成夹具只测单条 Rust 请求或局部扫描，没有覆盖真实数据规模、未计入的其他轮询热点（如遮盖态未停的前端轮询、后台常驻线程）、WebView 渲染、IPC 与系统开销。避免方法：模拟基准只用来定位和验证单条代码路径的相对变化，不与真机实测混比；涉及整体空闲占用的优化必须按固定状态做真机前后实测，并同步登记到 `docs/testing/performance.md`。适用范围：所有托盘与服务的性能优化及验收。（出处：PR #779、PR #783 与 `docs/testing/performance.md`） [2026-12-25]
+
 - 测试里再起嵌套 pytest 却不给独立 `cwd`、`--basetemp` 和 `cache_dir` 时，收集与临时目录管理会扫描公共临时目录（如 Windows 的 `%TEMP%`），撞上其他进程正在删除的目录会报 `WinError 2` 导致收集失败（退出码 2，Windows 实测 14/20 失败）。避免方法：嵌套拉起 pytest 时始终将 `cwd`、`--basetemp` 与 `-o cache_dir=...` 隔离在当前用例的 `tmp_path` 下。适用范围：所有在测试中以子进程运行 pytest 的用例。（出处：PR #781、`tests/test_collab.py::test_pytest_isolates_inherited_worker_channel`） [2026-12-25]
 
 - 托盘办公室的蜂巢图在普通静态预览里有组色，加上托盘的 `style-src 'self'` 后各组全变灰。SVG 上的 `setAttribute("style", …)` 会被拦截，假 DOM 不执行 CSP。动态组色改用 `style.setProperty`，验收静态页面时从 `data.rs` 取实际 CSP 作为响应头，核对各组的计算样式。2026-12-25，PR #763，WebKit 27.2 与 Chromium 148 对照复现。
