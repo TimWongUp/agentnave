@@ -224,6 +224,42 @@ async def test_cancelled_windows_startup_reaps_supervisor_and_tempfiles(
 
 
 @pytest.mark.asyncio
+async def test_windows_startup_survives_a_ready_marker_still_open_in_the_supervisor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", "input()", stdin=asyncio.subprocess.PIPE
+    )
+    unlink = Path.unlink
+    refused: list[Path] = []
+
+    async def spawn(*args: object, **_kwargs: object) -> asyncio.subprocess.Process:
+        ready = Path(str(args[4]))
+        ready.touch()
+
+        def still_open(path: Path, missing_ok: bool = False) -> None:
+            if path == ready:
+                refused.append(path)
+                raise PermissionError(13, "used by another process")
+            unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", still_open)
+        return process
+
+    monkeypatch.setattr(processes, "server_identity", lambda: 1)
+    monkeypatch.setattr(processes.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(processes.asyncio, "create_subprocess_exec", spawn)
+    try:
+        started = await processes._spawn_windows_process(("unused",), tmp_path)  # pyright: ignore[reportPrivateUsage]
+        assert started.process is process and process.returncode is None
+        assert refused
+    finally:
+        process.kill()
+        await process.communicate()
+    await started.completion
+
+
+@pytest.mark.asyncio
 async def test_cancelled_windows_startup_drains_full_output_pipes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

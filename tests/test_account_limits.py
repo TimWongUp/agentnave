@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from collections.abc import Generator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -319,6 +320,10 @@ def test_slots_count_across_processes_and_a_dead_one_gives_them_back() -> None:
         process.kill()  # no cleanup of its own: the kernel drops the lock
         process.wait(timeout=30)
         [stale] = slot_files("codex")
+        # Windows may drop a dead process's lock a little after the process is gone.
+        deadline = time.monotonic() + 10
+        while full_accounts([("codex", None)]) and time.monotonic() < deadline:
+            time.sleep(0.01)
         assert full_accounts([("codex", None)]) == {}
         assert not stale.exists()
     acquire_slot("codex", None).release()
