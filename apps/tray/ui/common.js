@@ -69,7 +69,7 @@
       for (const table of localizedTables) for (const entry of Object.values(table)) if (lookup.has(entry[0])) entry[0] = lookup.get(entry[0]);
       for (const node of document.querySelectorAll("*")) {
         // Conversation text and names belong to the workspace, not the interface language.
-        if (node.closest?.("#tl-inner, .zone, .floor-head, .voice-queue-line, .voice-album-title, .voice-album-who, .voice-queue-who, .voice-queue-album, .gi-label, .gi-prev, .dr-title, .dr-sub, textarea, input")) continue;
+        if (node.closest?.("#tl-inner, .zone, .floor-head, .voice-queue-line, .voice-album-title, .voice-album-who, .voice-queue-who, .voice-queue-album, .gi-label, .dr-title, .dr-sub, textarea, input")) continue;
         for (const text of node.childNodes || []) if (text.nodeType === 3 && lookup.has(text.nodeValue)) text.nodeValue = lookup.get(text.nodeValue);
         for (const name of ["title", "aria-label", "placeholder"]) {
           const value = node.getAttribute(name);

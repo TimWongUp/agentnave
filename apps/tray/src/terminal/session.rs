@@ -123,6 +123,7 @@ pub(crate) struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    #[cfg(unix)]
     pid: Option<u32>,
     output: Mutex<Output>,
     changed: Condvar,
@@ -158,6 +159,7 @@ impl Session {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let session = Arc::new(Self {
             killer: Mutex::new(child.clone_killer()),
+            #[cfg(unix)]
             pid: child.process_id(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
