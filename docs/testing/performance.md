@@ -146,3 +146,15 @@ $dt = ($t1 - $t0).TotalSeconds
 | `GET /app/chats` | `profile_route_hit_breakdown`（20 次平均） | 6.56 ms | 3.34 ms | 仅为 PR 内部单次优化前后对比，非与 `main` 对比 |
 | `GET /app/chats/<id>` | `profile_route_hit_breakdown`（20 次平均） | 5.78 ms | 3.41 ms | 同上 |
 | 最终版模拟空闲 CPU | `benchmark_idle_data_scan_realistic`（5 轮中位数，开窗按聚焦态 1.5s 轮询，含 4 次/分 15s TTL 重扫） | — | 开窗 0.56%、隐藏 0.02% | 仍显著低于含 `#783` 的 `b3f39437` 真机实测（办公室 3.24%、窗口关闭 0.96%，见「macOS 托盘空闲 CPU（2026-12-25）」），不可代替真机验收 |
+
+### ChatGPT 语音摘要模型列表缓存（2026-12-25）
+
+- **性质**：模拟（本地 `127.0.0.1` 假 HTTP 服务器计数，非真实网络请求）
+- **平台**：macOS ARM64（`cargo test --manifest-path apps/tray/Cargo.toml voice::summary::`）
+- **受测版本**：基线 `2dadd72c` 对比 `1d6ffa20`
+- **测法**：`voice::summary::tests::chatgpt_summary_reuses_cached_models_and_refresh_still_hits_network`——同一 ChatGPT 账号、同一模型在 5 分钟 TTL 内连续发起 2 次不同文本摘要（第二次前模拟 `access` token 轮换）+ 1 次命中摘要缓存的同文本重播，统计本地假服务器收到的 `GET /models` 与 `POST /responses` 请求次数（设置页主动刷新另计 1 次 `GET /models`，不走缓存）
+
+| 场景（同一账号、同一模型，5 分钟内） | 改前（`2dadd72c`） | 改后（`1d6ffa20`） | 局限 |
+| --- | --- | --- | --- |
+| 连续 2 次不同文本摘要 | `GET /models` 2 次 + `POST /responses` 2 次（共 4 次） | `GET /models` 1 次 + `POST /responses` 2 次（共 3 次） | 模拟假服务器仅验证请求次数变化，不反映真实网络延迟或端到端耗时 |
+| 第 3 次同文本摘要（命中本地摘要缓存） | `GET /models` 1 次 + `POST /responses` 0 次（共 1 次） | `GET /models` 0 次 + `POST /responses` 0 次（共 0 次） | 同上；超过 5 分钟 TTL、换账号、重新登录或登出后会重新请求 1 次 `GET /models` |
