@@ -202,21 +202,27 @@ def validate_provider_options(request: InvocationRequest) -> None:
             model = request.provider_options.get("model")
             if not isinstance(model, str) or not model:
                 raise ValueError("fast needs a named model: pass provider_options.model with it")
-            if refusal := fast_refusal(request.provider, model, request.cwd):
+            if refusal := fast_refusal(request.provider, request.account, model, request.cwd):
                 raise ValueError(refusal)
     except ValueError as exc:
         raise AdapterOptionsError(str(exc)) from exc
 
 
-def fast_refusal(provider: str, model: str, cwd: Path) -> str | None:
-    """Why `fast` cannot be on for this CLI and model; None when it can (ADR-0171)."""
+def fast_refusal(provider: str, account: str | None, model: str, cwd: Path) -> str | None:
+    """Why `fast` cannot be on for this CLI, account and model; None when it can (ADR-0171)."""
+    try:
+        named = accounts.resolve(provider, account)
+    except ValueError as exc:
+        return str(exc)
     names = _field(_cli_defaults(provider), "fast")
     published = [
         name
         for name in cast(list[object], names if isinstance(names, list) else [])
         if isinstance(name, str)
     ]
-    return get_adapter(provider).fast_refusal(model, cwd, published)
+    return get_adapter(provider).fast_refusal(
+        model, cwd, published, None if named is None else named.dir
+    )
 
 
 class MemberConfig(StrictModel):
@@ -1409,7 +1415,7 @@ def single_review_status[Role: str](
             reason = full_reason(seat.provider, seat.account, limit)
             blocked_by = "limit"
         elif seat.fast:
-            reason = fast_refusal(seat.provider, seat.model, Path.cwd())
+            reason = fast_refusal(seat.provider, seat.account, seat.model, Path.cwd())
         else:
             reason = None
         same_model: list[tuple[ProviderName, str | None, str]] = [

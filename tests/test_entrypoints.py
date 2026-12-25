@@ -320,6 +320,38 @@ async def test_resume_does_not_inherit_a_declared_access(
 
 
 @pytest.mark.asyncio
+async def test_a_seat_does_not_turn_fast_back_on_after_the_user_turned_it_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    seat = {"provider": "claude", "model": "claude-opus-5-5", "fast": True}
+    write_group_seats(
+        root / "orchestration.json",
+        {"version": 1, "preset": "split", "worker": {"easy": seat}},
+    )
+    async with Client(mcp) as client:
+        first = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
+        assert first["fast"] is True
+        off = await _start_and_wait(
+            client, session_id="session-e2e", provider_options={"fast": False}
+        )
+        assert off["fast"] is False
+        for _ in range(2):
+            kept = await _start_and_wait(client, session_id="session-e2e")
+            assert kept["fast"] is False
+            assert "fast (session_id history)" in cast(list[str], kept["defaults_applied"])
+        on = await _start_and_wait(
+            client, session_id="session-e2e", provider_options={"fast": True}
+        )
+        assert on["fast"] is True
+        # With no explicit off, the seat's own switch decides.
+        assert (await _start_and_wait(client, session_id="session-e2e"))["fast"] is True
+
+
+@pytest.mark.asyncio
 async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or_off(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -9194,9 +9226,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         assert "list_members(provider=...)" in str(
             task_props["provider_options"].get("description")
         )
-        assert "fast costs more, only if the user asks" in str(
-            task_props["provider_options"].get("description")
-        )
+        assert "costly fast only if asked" in str(task_props["provider_options"].get("description"))
         published_bytes = len(
             json.dumps(start_tool.model_dump(by_alias=True, exclude_none=True)).encode("utf-8")
         )

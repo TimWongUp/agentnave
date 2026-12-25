@@ -821,6 +821,7 @@
     if (!cliUsable(scene)(provider)) return true;
     if (pick.account && !accountLabel(pick.account)) return true;
     if (!seatModels(provider).length) return true;
+    if (pick.fast && !S.takesFast(provider, pick.model)) return true;
     if (scene === "discussion") return S.meetings.pinIssue(pick);
     return Boolean(pick.model) && (outOfPool(provider, pick.model) || unlisted(provider, pick.model));
   }

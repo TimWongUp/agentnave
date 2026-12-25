@@ -3797,6 +3797,8 @@ test("a review slot offers fast only for a model that has it, off by default, an
   // One saved on a model that has no fast mode stays in sight, so it can be turned off.
   assert.equal(find("review-quick/fast").checked, true);
   assert.match(find("review-quick/fast").attrs["aria-label"], /当前模型不支持/);
+  assert.equal(app.run(`seatPickIssue({ provider: "codex", model: "plain", fast: true })`), true, "the folded card says so too");
+  assert.equal(app.run(`seatPickIssue({ provider: "codex", model: "other", fast: true })`), false);
   change("review-quick/fast", { checked: false });
   assert.equal(find("review-quick/fast"), null);
   assert.equal("fast" in seat("review-quick"), false);

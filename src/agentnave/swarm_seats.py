@@ -162,6 +162,7 @@ async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
             account=opt.target.account,
             model=opt.target.model,
             effort=opt.target.effort,
+            fast=opt.target.fast,
             bot=bot.id,
             bot_name=bot.name,
             account_kind=opt.target.account_kind,
@@ -391,7 +392,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     assert args.provider and args.seat
     accounts.resolve(args.provider, args.account)
     chosen = effective_seat(args, args.seat, spec.host)
-    options, seat_applied = apply_seat(chosen, args.provider, {})
+    options, seat_applied = apply_seat(chosen, args.provider, args.keep_fast_off(None, chosen))
     options, _ = apply_task_defaults(
         args.provider,
         args.seat,

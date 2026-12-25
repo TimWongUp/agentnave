@@ -303,7 +303,12 @@ class Groups:
             # Validate options without launching or probing the CLI; a missing CLI or
             # launch-time probe error fails when its seat launches.
             request = InvocationRequest(
-                seat.provider, "validate", seat.cwd, None, seat.provider_options
+                seat.provider,
+                "validate",
+                seat.cwd,
+                None,
+                seat.provider_options,
+                account=seat.account,
             )
             validate_provider_options(request)
         group = Group(group_id or uuid.uuid4().hex, cwd, {seat.id: seat for seat in seats})

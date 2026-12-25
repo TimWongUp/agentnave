@@ -440,9 +440,13 @@ class CodexAdapter(AdapterHooks):
             unkept=once,
         )
 
-    def fast_refusal(self, model: str, cwd: Path, published: Collection[str]) -> str | None:
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
         # Codex drops a tier its model does not advertise without a word, so it is refused here.
-        fast = codex_models.fast_models(home := model_list_home(cwd))
+        # Each account keeps a list of its own.
+        home = Path(account_dir) if account_dir is not None else model_list_home(cwd)
+        fast = codex_models.fast_models(home)
         if fast is None:
             return (
                 f"Codex's model list could not be read under {home}, so whether {model} has a "

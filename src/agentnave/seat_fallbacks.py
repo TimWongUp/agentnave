@@ -503,7 +503,7 @@ def _discussion_choice_state(
     if bad_member is not None:
         return effective, applied, model, effort, bad_member.error
     if effective.get("fast") is True and model is not None:
-        refusal = fast_refusal(choice.provider, model, Path.cwd())
+        refusal = fast_refusal(choice.provider, choice.account, model, Path.cwd())
         return effective, applied, model, effort, refusal
     return effective, applied, model, effort, None
 

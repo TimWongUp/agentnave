@@ -190,7 +190,9 @@ def _unavailable_reason(
         return block.reason
     if (limit := full.get((choice.provider, account.id))) is not None:
         return full_reason(choice.provider, account.id, limit)
-    return fast_refusal(choice.provider, choice.model, Path.cwd()) if choice.fast else None
+    return (
+        fast_refusal(choice.provider, account.id, choice.model, Path.cwd()) if choice.fast else None
+    )
 
 
 def _skipped(choice: SeatChoice, reason: str) -> SkippedChoice:

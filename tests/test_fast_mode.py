@@ -9,10 +9,11 @@ from typing import cast
 import pytest
 
 from agentnave import claude_tui
-from agentnave.adapters import codex, get_adapter
+from agentnave.adapters import codex, codex_models, get_adapter
 from agentnave.adapters.claude import ClaudeAdapter
 from agentnave.adapters.codex import CodexAdapter
 from agentnave.bots import BotConfig
+from agentnave.dream import _validate_dream_seat  # pyright: ignore[reportPrivateUsage]
 from agentnave.members import (
     AdapterOptionsError,
     apply_seat,
@@ -160,21 +161,66 @@ def test_an_unreadable_codex_catalog_refuses_fast(tmp_path: Path) -> None:
     validate_provider_options(_request(tmp_path, "codex", model="gpt-fast"))
 
 
+@pytest.mark.parametrize("damaged", [b"\xff\xfe not text", b"{", b"[]", b'{"models": null}'])
+def test_a_damaged_codex_catalog_refuses_fast_instead_of_raising(
+    tmp_path: Path, damaged: bytes
+) -> None:
+    (tmp_path / "codex-home" / "models_cache.json").write_bytes(damaged)
+    refusal = fast_refusal("codex", None, "gpt-fast", tmp_path)
+    assert refusal is not None and "could not be read" in refusal
+    assert codex_models.listed_models(tmp_path / "codex-home") is None
+
+
+def test_a_named_codex_account_is_judged_by_its_own_catalog(tmp_path: Path) -> None:
+    _catalog(tmp_path)
+    own = tmp_path / "work-codex"
+    own.mkdir()
+    (tmp_path / "data" / "accounts.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "codex",
+                        "label": "Work",
+                        "dir": str(own),
+                        "managed": True,
+                        "kind": "clean",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert fast_refusal("codex", None, "gpt-fast", tmp_path) is None
+    unread = fast_refusal("codex", "work", "gpt-fast", tmp_path)
+    assert unread is not None and str(own) in unread
+    (own / "models_cache.json").write_text(
+        json.dumps({"models": [{"slug": "gpt-work", "service_tiers": [FAST_TIER]}]}),
+        encoding="utf-8",
+    )
+    assert fast_refusal("codex", "work", "gpt-work", tmp_path) is None
+    assert fast_refusal("codex", "work", "gpt-fast", tmp_path) is not None
+    assert fast_refusal("codex", "gone", "gpt-fast", tmp_path) is not None
+
+
 def test_a_claude_alias_is_fast_once_the_app_published_it(tmp_path: Path) -> None:
-    assert fast_refusal("claude", "fable", tmp_path) is not None
+    assert fast_refusal("claude", None, "fable", tmp_path) is not None
     (tmp_path / "data" / "cli-defaults.json").write_text(
         json.dumps({"version": 1, "clis": {"claude": {"model": "opus", "fast": ["fable"]}}}),
         encoding="utf-8",
     )
-    assert fast_refusal("claude", "fable", tmp_path) is None
-    assert fast_refusal("claude", "opus", tmp_path) is not None
+    assert fast_refusal("claude", None, "fable", tmp_path) is None
+    assert fast_refusal("claude", None, "fable[1m]", tmp_path) is None
+    assert fast_refusal("claude", None, "opus", tmp_path) is not None
 
 
 @pytest.mark.parametrize("provider", ["codebuddy", "grok", "antigravity", "pi"])
 def test_other_clis_have_no_fast_option(tmp_path: Path, provider: ProviderName) -> None:
     with pytest.raises(AdapterOptionsError, match="fast"):
         validate_provider_options(_request(tmp_path, provider, model="any", fast=True))
-    assert fast_refusal(provider, "claude-opus-5-5", tmp_path) is not None
+    assert fast_refusal(provider, None, "claude-opus-5-5", tmp_path) is not None
     assert "fast" not in get_adapter(provider).options_description
 
 
@@ -191,6 +237,33 @@ def test_a_seat_saves_fast_only_when_on_and_gives_it_with_its_own_model() -> Non
     # The caller's word wins, and another model does not take the seat's setting along.
     assert apply_seat(on, "claude", {"fast": False})[0]["fast"] is False
     assert "fast" not in apply_seat(on, "claude", {"model": "sonnet"})[0]
+
+
+def test_a_dream_on_a_fast_seat_does_not_run_fast(tmp_path: Path) -> None:
+    (tmp_path / "data" / "seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "enabled_roles": ["explorer"],
+                "seats": [
+                    {
+                        "id": "explorer-easy",
+                        "kind": "explorer",
+                        "role": "通用探索",
+                        "description": "找资料",
+                        "access": "read",
+                        "difficulty": "easy",
+                        "provider": "claude",
+                        "model": "claude-opus-5-5",
+                        "fast": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    seat = _validate_dream_seat("explorer-easy")
+    assert apply_seat(seat, "claude", {})[0] == {"model": "claude-opus-5-5"}
 
 
 def test_every_seat_kind_keeps_its_fast_setting() -> None:

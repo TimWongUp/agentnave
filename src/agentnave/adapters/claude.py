@@ -253,8 +253,10 @@ class ClaudeAdapter(AdapterHooks):
             temp_dir_env="AGENTNAVE_CLAUDE_TMP" if os.name == "nt" else None,
         )
 
-    def fast_refusal(self, model: str, cwd: Path, published: Collection[str]) -> str | None:
-        if model.removesuffix("[1m]") in _FAST_MODELS or model in published:
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
+        if model.removesuffix("[1m]") in {*_FAST_MODELS, *published}:
             return None
         return (
             f"{model} has no fast mode in Claude Code; models with it: "

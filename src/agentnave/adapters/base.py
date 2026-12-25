@@ -225,7 +225,9 @@ class ProviderAdapter(Protocol):
 
     def model_spellings(self, model: str) -> tuple[str, ...]: ...
 
-    def fast_refusal(self, model: str, cwd: Path, published: Collection[str]) -> str | None: ...
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None: ...
 
     def activity(self, event: dict[str, object]) -> ProviderActivity | None: ...
 
@@ -372,9 +374,12 @@ class AdapterHooks:
     def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
         return None
 
-    def fast_refusal(self, model: str, cwd: Path, published: Collection[str]) -> str | None:
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
         """Why this CLI cannot run `model` with the `fast` option, None when it can (ADR-0171).
-        `published` are the names the App read from the CLI's own model picker."""
+        `published` are the names the App read from the CLI's own model picker; `account_dir` is a
+        named account's configuration directory, None for the default account."""
         return f"{self.name} has no fast option"
 
     def account_warnings(self, environment: Mapping[str, str]) -> list[str]:

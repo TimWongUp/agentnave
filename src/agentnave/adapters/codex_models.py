@@ -50,17 +50,17 @@ def _entries(home: Path) -> dict[str, dict[str, object]] | None:
     """What Codex under `home` lists, by name: its configured catalog, else its own cache; None
     when neither can be read."""
     catalog = _catalog(home)
-    text: str | None = None
+    text: bytes | None = None
     for path in (*(() if catalog is None else (catalog,)), home / "models_cache.json"):
         try:
-            text = path.read_text(encoding="utf-8")
+            text = path.read_bytes()
             break
         except OSError:
             continue
     if text is None:
         return None
     try:
-        loaded = cast(object, json.loads(text))
+        loaded = cast(object, json.loads(text.decode("utf-8")))
     except (ValueError, RecursionError):
         return None
     entries = cast(dict[str, object], loaded).get("models") if isinstance(loaded, dict) else None

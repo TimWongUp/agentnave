@@ -381,6 +381,22 @@ class StartArguments:
                 self.defaults.append(f"{key} (session_id history)")
         return result
 
+    def keep_fast_off(
+        self, options: Mapping[str, ProviderOption] | None, seat: ReviewSeat | None
+    ) -> dict[str, ProviderOption]:
+        """A resumed thread whose user turned fast off stays off: its seat does not turn it back
+        on (ADR-0171). Only an explicit choice records False, so nothing else is held back."""
+        result = dict(options or {})
+        if (
+            seat is not None
+            and self.history.get("fast") is False
+            and "fast" not in result
+            and result.get("model", seat.model) == self.history["model"]
+        ):
+            result["fast"] = False
+            self.defaults.append("fast (session_id history)")
+        return result
+
     def _inherited[T](self, explicit: T | None, saved: T | None, key: str) -> T | None:
         if explicit is not None or saved is None:
             return explicit

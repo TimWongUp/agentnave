@@ -43,8 +43,10 @@ class CodeBuddyAdapter(ClaudeAdapter):
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
         return option_args(request, self._options)
 
-    def fast_refusal(self, model: str, cwd: Path, published: Collection[str]) -> str | None:
-        return AdapterHooks.fast_refusal(self, model, cwd, published)
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
+        return AdapterHooks.fast_refusal(self, model, cwd, published, account_dir)
 
     def can_answer_questions(self, request: InvocationRequest) -> bool:
         return False
