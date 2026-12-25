@@ -1360,47 +1360,62 @@ class WorkerSidecar:
             return exc.status, {"ok": False, "code": exc.code, "error": exc.message}
 
     async def _poll_dropboxes(self) -> None:
+        failing: set[str] = set()  # Channels whose current outage is already logged.
         while True:
             await asyncio.sleep(DROPBOX_POLL_INTERVAL)
             for slot in list(self._slots.values()):
-                binding = slot.active_binding
-                if binding is None or not binding.active:
-                    continue
-                async with slot.dropbox_lock:
-                    binding = slot.active_binding
-                    if binding is None or not binding.active:
-                        continue
-                    claimed = await asyncio.to_thread(
-                        claim_dropbox_requests,
+                try:
+                    await self._poll_dropbox(slot)
+                except Exception:
+                    if slot.channel_id not in failing:
+                        failing.add(slot.channel_id)
+                        _LOG.warning(
+                            "Polling worker dropbox %s failed; retrying",
+                            slot.channel_id,
+                            exc_info=True,
+                        )
+                else:
+                    failing.discard(slot.channel_id)
+
+    async def _poll_dropbox(self, slot: _ChannelSlot) -> None:
+        binding = slot.active_binding
+        if binding is None or not binding.active:
+            return
+        async with slot.dropbox_lock:
+            binding = slot.active_binding
+            if binding is None or not binding.active:
+                return
+            claimed = await asyncio.to_thread(
+                claim_dropbox_requests,
+                slot.dropbox_dir,
+                slot.managed_parent,
+                max_bytes=MAX_REQUEST_BYTES,
+            )
+            for req_id, raw, err in claimed:
+                if not binding.active or slot.active_binding is not binding:
+                    break
+                if len(binding.inflight_tasks) >= MAX_INFLIGHT_DROPBOX_TASKS:
+                    resp = json.dumps(
+                        {
+                            "ok": False,
+                            "code": "busy",
+                            "error": "Too many concurrent dropbox requests",
+                        },
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    await asyncio.to_thread(
+                        write_dropbox_response,
                         slot.dropbox_dir,
                         slot.managed_parent,
-                        max_bytes=MAX_REQUEST_BYTES,
+                        req_id,
+                        resp,
                     )
-                    for req_id, raw, err in claimed:
-                        if not binding.active or slot.active_binding is not binding:
-                            break
-                        if len(binding.inflight_tasks) >= MAX_INFLIGHT_DROPBOX_TASKS:
-                            resp = json.dumps(
-                                {
-                                    "ok": False,
-                                    "code": "busy",
-                                    "error": "Too many concurrent dropbox requests",
-                                },
-                                ensure_ascii=False,
-                            ).encode("utf-8")
-                            await asyncio.to_thread(
-                                write_dropbox_response,
-                                slot.dropbox_dir,
-                                slot.managed_parent,
-                                req_id,
-                                resp,
-                            )
-                            continue
-                        task = asyncio.create_task(
-                            self._run_dropbox_request(slot, binding, req_id, raw, err)
-                        )
-                        binding.inflight_tasks.add(task)
-                        task.add_done_callback(binding.inflight_tasks.discard)
+                    continue
+                task = asyncio.create_task(
+                    self._run_dropbox_request(slot, binding, req_id, raw, err)
+                )
+                binding.inflight_tasks.add(task)
+                task.add_done_callback(binding.inflight_tasks.discard)
 
     async def _run_dropbox_request(
         self,
