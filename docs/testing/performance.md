@@ -151,12 +151,12 @@ $dt = ($t1 - $t0).TotalSeconds
 
 - **性质**：模拟（本地 `127.0.0.1` 假 HTTP 服务器计数，非真实网络请求）
 - **平台**：macOS ARM64（`cargo test --manifest-path apps/tray/Cargo.toml voice::summary::`）
-- **受测版本**：基线 `2dadd72c` 对比 `1d6ffa20`
+- **受测版本**：基线 `2dadd72c` 对比 `04517440`
 - **测法**：
   - **改前（`2dadd72c`）**：由基线源码路径核对得出——`summary::summarize_at` 在查摘要缓存前每次都会调用 `chatgpt::effort`，而 `chatgpt::effort` 每次无条件调用 `chatgpt::models` 发起 1 次 `GET /models`（基线未提供测试端点覆盖接缝，未对基线直接运行假服务器）。
-  - **改后（`1d6ffa20`）**：运行 `voice::summary::tests::chatgpt_summary_reuses_cached_models_and_refresh_still_hits_network`——同一 ChatGPT 账号、同一模型在 5 分钟 TTL 内连续发起 2 次不同文本摘要（第二次前模拟 `access` token 轮换）+ 1 次命中摘要缓存的同文本重播，统计本地假服务器收到的 `GET /models` 与 `POST /responses` 请求次数（设置页主动刷新另计 1 次 `GET /models`，不走缓存）。
+  - **改后（`04517440`）**：运行 `voice::summary::tests::chatgpt_summary_reuses_cached_models_and_refresh_still_hits_network`——同一 ChatGPT 账号、同一模型在 5 分钟 TTL 内连续发起 2 次不同文本摘要（第二次前模拟 `access` token 轮换）+ 1 次命中摘要缓存的同文本重播，统计本地假服务器收到的 `GET /models` 与 `POST /responses` 请求次数（设置页主动刷新另计 1 次 `GET /models` 并更新缓存）。
 
-| 场景（同一账号、同一模型，5 分钟内） | 改前（`2dadd72c`，源码路径核对） | 改后（`1d6ffa20`，假服务器实跑） | 局限 |
+| 场景（同一账号、同一模型，5 分钟内） | 改前（`2dadd72c`，源码路径核对） | 改后（`04517440`，假服务器实跑） | 局限 |
 | --- | --- | --- | --- |
 | 连续 2 次不同文本摘要 | `GET /models` 2 次 + `POST /responses` 2 次（共 4 次） | `GET /models` 1 次 + `POST /responses` 2 次（共 3 次） | 模拟假服务器仅验证请求次数变化，不反映真实网络延迟或端到端耗时 |
-| 第 3 次同文本摘要（命中本地摘要缓存） | `GET /models` 1 次 + `POST /responses` 0 次（共 1 次） | `GET /models` 0 次 + `POST /responses` 0 次（共 0 次） | 同上；超过 5 分钟 TTL、换账号、重新登录或登出后会重新请求 1 次 `GET /models` |
+| 第 3 次同文本摘要（命中本地摘要缓存） | `GET /models` 1 次 + `POST /responses` 0 次（共 1 次） | `GET /models` 0 次 + `POST /responses` 0 次（共 0 次） | 同上；超过 5 分钟 TTL、换账号、换套餐或设置页主动刷新后会重新请求 1 次 `GET /models` |
