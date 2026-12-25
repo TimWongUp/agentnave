@@ -59,7 +59,7 @@ from agentnave.bots import (
 )
 from agentnave.dream_ledger import prune_old_records, read_run_record, text_sha, write_run_record
 from agentnave.members import data_root as app_data_root
-from agentnave.memory import HISTORY_DIR
+from agentnave.memory import HISTORY_DIR, record_change
 from agentnave.memory_md import (
     description_line,
     frontmatter_line_count,
@@ -788,6 +788,44 @@ def _write_specialist_run_record(
     prune_old_records(data_root, when)
 
 
+def _reconcile_entry_present(
+    item: Mapping[str, object], page_lines: Mapping[str, set[str]]
+) -> bool:
+    action = str(item.get("action", ""))
+    page = str(item.get("page", METHODS_FILE))
+    lines = page_lines.get(page, set())
+    if action == "promote":
+        new_text = item.get("new_text")
+        return isinstance(new_text, str) and bool(new_text) and new_text in lines
+    if action == "replace":
+        new_text = item.get("new_text")
+        old_text = item.get("old_text")
+        return (
+            isinstance(new_text, str)
+            and bool(new_text)
+            and new_text in lines
+            and (not isinstance(old_text, str) or not old_text or old_text not in lines)
+        )
+    if action == "retract":
+        old_text = item.get("old_text")
+        return isinstance(old_text, str) and bool(old_text) and old_text not in lines
+    if action == "split":
+        subpage = item.get("subpage")
+        moved = item.get("moved_lines")
+        index_line = item.get("index_line")
+        if not isinstance(subpage, str) or not isinstance(moved, list) or not moved:
+            return False
+        sub_lines = page_lines.get(subpage, set())
+        moved_strs = [str(line) for line in cast(list[object], moved)]
+        methods_lines = page_lines.get(METHODS_FILE, set())
+        return (
+            all(line in sub_lines for line in moved_strs)
+            and all(line not in methods_lines for line in moved_strs)
+            and (not isinstance(index_line, str) or not index_line or index_line in methods_lines)
+        )
+    return False
+
+
 def _reconcile_locked(
     bot: BotConfig,
     scope: str,
@@ -812,9 +850,38 @@ def _reconcile_locked(
     current_sha = _sha256(current_bytes)
     current_lines = set((current_bytes or b"").decode("utf-8", "ignore").splitlines())
     pending_commits = cast(dict[str, object], state.setdefault("pending_commits", {}))
+    consumed_ids = tuple(
+        f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
+    )
+
+    # If the original run already wrote its completed run record before crashing prior to
+    # _save_state, all file writes and history succeeded. Finish state bookkeeping without
+    # overwriting the completed record or flagging a false conflict on later user edits.
+    raw_run_id = pending.get("run_id")
+    existing_record: dict[str, object] | None = None
+    if isinstance(raw_run_id, str) and raw_run_id:
+        with suppress(ValueError):
+            existing_record = read_run_record(data_root, raw_run_id)
+    if existing_record is not None and existing_record.get("status") == "completed":
+        assert isinstance(raw_run_id, str)
+        _mark_consumed(state, scope, consume_facts)
+        pending_commits.pop(scope, None)
+        _save_state(data_root, bot.id, state)
+        return True, SpecialistDreamResult(
+            status="completed",
+            summary=f"completed: recovered_partial_commit (scope={scope})",
+            bot_id=bot.id,
+            scope=scope,
+            day=day,
+            consumed_sources=consumed_ids,
+            recovered=True,
+            new_methods_sha=current_sha,
+            run_id=raw_run_id,
+        )
 
     # A subpage-only commit leaves methods.md unchanged. Distinguish all-before,
     # all-after and interrupted multi-file writes before consuming observations.
+    page_lines: dict[str, set[str]] = {METHODS_FILE: current_lines}
     sub_before = sub_after = True
     for entry in cast(list[dict[str, object]], pending.get("audit_files", [])):
         page = entry.get("file")
@@ -825,6 +892,7 @@ def _reconcile_locked(
         ):
             raise ValueError("运行记录包含非法子页路径")
         data = _read_bytes(resolve_within_dir(home, page))
+        page_lines[page] = set((data or b"").decode("utf-8", "ignore").splitlines())
         sha = _sha256(data) if data is not None else None
         sub_before &= sha == entry.get("before")
         sub_after &= sha == entry.get("after")
@@ -840,32 +908,60 @@ def _reconcile_locked(
     if not landed or not sub_after:
         # Target lines or subpages diverged (e.g. edited by the user, another project, or an
         # interrupted multi-file write). Never overwrite current files or mark observations
-        # consumed: record the conflict for audit, drop the stale checkpoint, and unblock future
-        # runs.
-        run_id = str(pending.get("run_id") or _new_run_id(bot.id, day))
-        sources = tuple(
-            f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
+        # consumed; record which lines actually remain on disk vs diverged, never overwrite an
+        # existing run record, drop the stale checkpoint, and unblock future runs.
+        conflict_run_id = (
+            raw_run_id
+            if isinstance(raw_run_id, str) and raw_run_id and existing_record is None
+            else _new_run_id(bot.id, day)
         )
+        confirmed_applied: list[dict[str, object]] = []
         abandoned_unapplied: list[dict[str, object]] = []
+        present_diff_by_page: dict[str, tuple[list[str], list[str]]] = {}
         raw_applied = pending.get("applied")
         if isinstance(raw_applied, list):
             for entry in cast(list[object], raw_applied):
                 if not isinstance(entry, dict):
                     continue
                 item = cast(dict[str, object], entry)
-                abandoned_unapplied.append(
-                    {
-                        "page": str(item.get("page", METHODS_FILE)),
-                        "action": str(item.get("action", "")),
-                        "old_text": item.get("old_text"),
-                        "new_text": item.get("new_text"),
-                        "reason": str(item.get("reason", "")),
-                        "refs": list(cast(list[object], item.get("refs", [])))
-                        if isinstance(item.get("refs"), list)
-                        else [],
-                        "adoptable": False,
-                        "reject_reason": "partial_write_diverged",
-                    }
+                if _reconcile_entry_present(item, page_lines):
+                    confirmed_applied.append(dict(item))
+                    page = str(item.get("page", METHODS_FILE))
+                    page_added, page_removed = present_diff_by_page.setdefault(page, ([], []))
+                    new_text = item.get("new_text")
+                    old_text = item.get("old_text")
+                    if isinstance(new_text, str) and new_text:
+                        page_added.append(new_text)
+                    if isinstance(old_text, str) and old_text:
+                        page_removed.append(old_text)
+                else:
+                    abandoned_unapplied.append(
+                        {
+                            "page": str(item.get("page", METHODS_FILE)),
+                            "action": str(item.get("action", "")),
+                            "old_text": item.get("old_text"),
+                            "new_text": item.get("new_text"),
+                            "reason": str(item.get("reason", "")),
+                            "refs": list(cast(list[object], item.get("refs", [])))
+                            if isinstance(item.get("refs"), list)
+                            else [],
+                            "adoptable": False,
+                            "reject_reason": "partial_write_diverged",
+                        }
+                    )
+        for page, (page_added, page_removed) in present_diff_by_page.items():
+            page_rel = PurePosixPath("bots", bot.id, page).as_posix()
+            if (page_added or page_removed) and not _history_has_entry(
+                data_root, bot.id, by=by, file=page_rel, added=page_added, removed=page_removed
+            ):
+                record_change(
+                    data_root,
+                    f"bot-{bot.id}",
+                    by=by,
+                    file=page_rel,
+                    added=page_added,
+                    removed=page_removed,
+                    now=now,
                 )
         result = _status_result(
             "conflict",
@@ -873,20 +969,20 @@ def _reconcile_locked(
             bot_id=bot.id,
             scope=scope,
             day=day,
-            run_id=run_id,
+            run_id=conflict_run_id,
         )
         _write_specialist_run_record(
             data_root,
-            run_id=run_id,
+            run_id=conflict_run_id,
             bot_id=bot.id,
             scope=scope,
             day=day,
             when=now,
             status=result.status,
             summary=result.summary,
-            sources=sources,
+            sources=consumed_ids,
             digests=[],
-            applied=[],
+            applied=confirmed_applied,
             unapplied=abandoned_unapplied,
             files=[],
         )
@@ -928,9 +1024,6 @@ def _reconcile_locked(
                         new=sub_new,
                         now=now,
                     )
-    consumed_ids = tuple(
-        f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
-    )
     run_id = str(pending.get("run_id") or _new_run_id(bot.id, day))
     recovered_applied = (
         [

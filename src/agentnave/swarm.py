@@ -725,8 +725,14 @@ class SwarmCoordinator:
                     if not ready:
                         break
                     probed = True
-                if not cancel.is_set() and self._claim(handle):
+                    # Re-check events and queue head: queued guidance may have been withdrawn
+                    # while probing, so never wake the sub-boss with an empty update.
+                    continue
+                if self._claim(handle):
                     break
+            else:
+                probed = False
+                probed_launch = None
             await _pause(cancel)
         if cancel.is_set():
             await self.settle(handle)

@@ -1659,7 +1659,7 @@ def test_reconcile_diverged_partial_write_abandons_checkpoint_and_unblocks_futur
     state_path = data_root / "dreams" / "specialist-state" / f"{bot.id}.json"
     saved = json.loads(state_path.read_text(encoding="utf-8"))
     assert scope not in saved.get("pending_commits", {})
-    assert saved.get("scopes", {}).get(scope, {}).get("consumed", {}) == {}
+    assert saved.get("scopes", {}).get(scope, {}).get("consumed_facts", {}) == {}
     # An auditable conflict run record exists with applied=[] and the abandoned proposal in unapplied.
     assert first.run_id is not None
     run_file = data_root / "dreams" / "runs" / f"{first.run_id}.json"
@@ -1779,3 +1779,134 @@ def test_reconcile_diverged_subpage_write_does_not_overwrite_or_consume(
     assert (methods_dir / "b.md").read_text(encoding="utf-8") == b_after_crash
     # Observation remains unconsumed so a later run can re-evaluate against current files.
     assert prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root) is not None
+
+
+def test_reconcile_diverged_partial_write_keeps_still_present_lines_accurate(
+    tmp_path: Path,
+) -> None:
+    """When two lines were promoted and only one was edited externally, audit reflects both."""
+    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
+    bot = bots["reviewer"]
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-13", "f-aaaa1111", "task:t-1", "Check builds and locks.")],
+    )
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prepared is not None
+
+    def _crash(stage: str) -> None:
+        if stage == "after_methods_write":
+            raise RuntimeError("crash before history")
+
+    payload = _envelope(
+        prepared,
+        [
+            {
+                "action": "promote",
+                "text": "Keep line A intact in methods.",
+                "sources": [f"{scope}/f-aaaa1111"],
+                "reason": "Rule A",
+            },
+            {
+                "action": "promote",
+                "text": "Line B will be edited by user.",
+                "sources": [f"{scope}/f-aaaa1111"],
+                "reason": "Rule B",
+            },
+        ],
+    )
+    with pytest.raises(RuntimeError, match="crash before history"):
+        finish_specialist_dream(
+            bot, prepared, payload, data_root=data_root, now=NOW, _fault_hook=_crash
+        )
+
+    methods_path = bot.local_dir() / "methods.md"
+    edited = methods_path.read_text(encoding="utf-8").replace(
+        "Line B will be edited by user.",
+        "User replaced line B with custom wording.",
+    )
+    methods_path.write_text(edited, encoding="utf-8")
+
+    res = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+    assert res is not None and res.status == "conflict" and res.run_id is not None
+    record = json.loads(
+        (data_root / "dreams" / "runs" / f"{res.run_id}.json").read_text(encoding="utf-8")
+    )
+    assert len(record["applied"]) == 1
+    assert "Keep line A intact in methods." in record["applied"][0]["new_text"]
+    assert len(record["unapplied"]) == 1
+    assert "Line B will be edited by user." in record["unapplied"][0]["new_text"]
+    assert record["unapplied"][0]["reject_reason"] == "partial_write_diverged"
+    # History records only the line that actually remained on disk.
+    history = _read_history(data_root, bot.id)
+    assert len(history) == 1
+    added_raw = history[0]["added"]
+    assert isinstance(added_raw, list)
+    added_text = json.dumps(added_raw, ensure_ascii=False)
+    assert "Keep line A intact in methods." in added_text
+    assert "Line B" not in added_text
+    assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None
+
+
+def test_reconcile_after_completed_record_written_does_not_overwrite_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Crash after writing the completed run record but before _save_state keeps the record."""
+    import agentnave.specialist_dream as sd
+
+    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
+    bot = bots["reviewer"]
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-13", "f-aaaa1111", "task:t-1", "Complete run before state save.")],
+    )
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    assert prepared is not None
+
+    orig_save = sd._save_state  # pyright: ignore[reportPrivateUsage]
+    saves = 0
+
+    def fail_final_state_save(root: Path, bot_id: str, state: dict[str, object]) -> None:
+        nonlocal saves
+        saves += 1
+        # Save 1 writes pending_commits; save 2 clears pending_commits after writing run record.
+        if saves == 2:
+            raise RuntimeError("crash before final state save")
+        orig_save(root, bot_id, state)
+
+    payload = _envelope(
+        prepared,
+        [
+            {
+                "action": "promote",
+                "text": "Completed run method line.",
+                "sources": [f"{scope}/f-aaaa1111"],
+                "reason": "Completed check",
+            }
+        ],
+    )
+    with monkeypatch.context() as patch:
+        patch.setattr(sd, "_save_state", fail_final_state_save)
+        with pytest.raises(RuntimeError, match="crash before final state save"):
+            finish_specialist_dream(bot, prepared, payload, data_root=data_root, now=NOW)
+
+    # User edits the landed line before reconciliation runs.
+    methods_path = bot.local_dir() / "methods.md"
+    user_text = methods_path.read_text(encoding="utf-8").replace(
+        "Completed run method line.", "User refined completed line."
+    )
+    methods_path.write_text(user_text, encoding="utf-8")
+
+    res = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
+    assert res is not None and res.status == "completed" and res.run_id is not None
+    record = json.loads(
+        (data_root / "dreams" / "runs" / f"{res.run_id}.json").read_text(encoding="utf-8")
+    )
+    assert record["status"] == "completed"
+    assert len(record["applied"]) == 1
+    assert methods_path.read_text(encoding="utf-8") == user_text
+    assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None

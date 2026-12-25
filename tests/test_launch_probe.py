@@ -517,3 +517,115 @@ async def test_swarm_continuation_cancel_during_probe_releases_immediately(
             while not rt.conversations.restart_safe():
                 await asyncio.sleep(0.01)
         assert probe.on_loop == 0
+
+
+_HOLD_CHILD_DSH = """
+import json, pathlib, sys, time
+prompt = sys.stdin.read()
+if "dispatch_hold" in prompt and "<swarm_updates>" not in prompt:
+    from agentnave.collab import worker_cli
+    res = worker_cli.call_channel(
+        {"action": "dispatch", "seat": "worker-easy", "prompt": "hold_child", "access": "read"},
+        timeout=12,
+    )
+    assert res.get("status") == "queued_for_launch", res
+    text = "dispatched"
+elif "hold_child" in prompt:
+    pathlib.Path("child_running").touch()
+    while not pathlib.Path("release_child").exists():
+        time.sleep(0.02)
+    text = "child_finished"
+elif "<swarm_updates>" in prompt:
+    pathlib.Path("sub_boss_turns").write_text(
+        (pathlib.Path("sub_boss_turns").read_text("utf-8") if pathlib.Path("sub_boss_turns").exists() else "")
+        + prompt + "\\n===\\n",
+        encoding="utf-8",
+    )
+    text = "sub_boss_done"
+else:
+    text = "done"
+for event in (
+    {"type": "session", "sessionId": "dsh-hold-1"},
+    {"type": "final", "text": text},
+    {"type": "status", "phase": "turn_end", "reason": {"kind": "completed"}},
+):
+    print(json.dumps(event), flush=True)
+"""
+
+
+@pytest.mark.asyncio
+async def test_swarm_continuation_withdrawn_guidance_during_probe_does_not_wake(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe: _Probe,
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    bin_dir = tmp_path / "bin"
+    write_fake_cli(bin_dir, "dsh", _HOLD_CHILD_DSH)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    limits = {"version": 1, "max_running": 4, "account_concurrency": {"deepseek": 4}}
+    (root / "settings.json").write_text(json.dumps(limits), encoding="utf-8")
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "enabled_roles": ["worker"],
+            "worker": {"easy": {"provider": "deepseek", "model": "gw/flash"}},
+        },
+    )
+
+    async with Client(mcp) as client:
+        [rt] = runtimes
+        probe.release.set()
+        started = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "provider": "deepseek",
+                        "prompt": "dispatch_hold",
+                        "access": "read",
+                        "swarm_role": "sub_boss",
+                    }
+                ],
+                "cwd": str(tmp_path),
+                "manager_session_id": "boss",
+            },
+        )
+        assert not started.is_error, started.content
+        inv_id = cast(dict[str, Any], started.structured_content)["invocation_id"]
+        async with asyncio.timeout(10):
+            while not (tmp_path / "child_running").exists():
+                await asyncio.sleep(0.01)
+            while not rt.conversations.collab.swarm.groups[inv_id].sleeping:
+                await asyncio.sleep(0.01)
+
+        # Hold the probe triggered by queued guidance, then withdraw the guidance mid-probe.
+        probe.release.clear()
+        await rt.conversations.collab.send_to_agent(
+            invocation_id=inv_id,
+            mode="steer",
+            fallback="queue",
+            manager_session_id="boss",
+            message="temporary guidance",
+        )
+        await probe.started(3)
+        withdrawn = await rt.conversations.collab.send_to_agent(
+            invocation_id=inv_id, mode="cancel_queue", manager_session_id="boss"
+        )
+        assert len(cast(list[Any], withdrawn["voided"])) == 1
+        probe.release.set()
+        await asyncio.sleep(0.15)
+        # Sub-boss must stay asleep with no empty wake turn.
+        assert not (tmp_path / "sub_boss_turns").exists()
+        assert inv_id not in rt.conversations.run_slots
+
+        # Now let the child finish; sub-boss wakes once with the real child_result.
+        (tmp_path / "release_child").touch()
+        result = await rt.conversations.manager.wait(inv_id, 20)
+        assert result is not None and result.output == "sub_boss_done", result
+        turns = (tmp_path / "sub_boss_turns").read_text(encoding="utf-8")
+        assert "child_finished" in turns and "temporary guidance" not in turns
+        await rt.conversations.wait_settled(inv_id)
