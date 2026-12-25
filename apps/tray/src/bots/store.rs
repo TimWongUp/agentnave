@@ -1606,7 +1606,7 @@ where
     // failure aborts cleanly without deleting the specialist or leaving an orphaned binding.
     let mut library = crate::library::read_library(root).map_err(|err| {
         StoreError::conflict(format!(
-            "未删除员工：{err}。请修复或移走 {} 后重试，移走会清空技能库和 MCP 库",
+            "未删除员工：{err}。请修复或移走 {} 后重试；移走会清空技能库、MCP 库和所有员工的 MCP 绑定，已存密钥仍留在 library-keys.json",
             root.join("library.json").display()
         ))
     })?;
