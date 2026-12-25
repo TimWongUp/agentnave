@@ -2,8 +2,9 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
 struct Reply {
@@ -20,6 +21,7 @@ struct Recorded {
 
 struct FakeServer {
     root: String,
+    stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<Vec<Recorded>>>,
 }
 
@@ -91,40 +93,55 @@ impl FakeServer {
     where
         F: FnMut(&Recorded) -> Reply + Send + 'static,
     {
+        const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
         let worker = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut last_activity = Instant::now();
             let mut requests = Vec::new();
-            while requests.len() < count && Instant::now() < deadline {
+            while requests.len() < count
+                && !worker_stop.load(Ordering::Acquire)
+                && last_activity.elapsed() < IDLE_TIMEOUT
+            {
                 let Ok((mut stream, _)) = listener.accept() else {
-                    thread::sleep(Duration::from_millis(10));
+                    thread::sleep(Duration::from_millis(2));
                     continue;
                 };
+                if worker_stop.load(Ordering::Acquire) {
+                    break;
+                }
                 stream.set_nonblocking(false).unwrap();
                 stream
-                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .set_read_timeout(Some(Duration::from_secs(5)))
                     .unwrap();
                 let request = match read_request(&mut stream) {
                     Ok(request) => request,
                     Err(_) => continue,
                 };
                 let reply = respond(&request);
-                let body = reply.body.to_string();
+                let (content_type, body) = match &reply.body {
+                    Value::String(raw) => ("text/event-stream", raw.clone()),
+                    value => ("application/json", value.to_string()),
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {} X\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     reply.status,
+                    content_type,
                     body.len(),
                     body
                 );
                 requests.push(request);
+                last_activity = Instant::now();
             }
             requests
         });
         Self {
             root: format!("http://{address}"),
+            stop,
             worker: Some(worker),
         }
     }
@@ -136,6 +153,7 @@ impl FakeServer {
 
 impl Drop for FakeServer {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
         if let Some(worker) = self.worker.take() {
             let _ = TcpStream::connect(
                 self.root
@@ -428,7 +446,8 @@ fn a_summary_cut_to_only_symbols_is_rejected_without_caching() {
 
 #[test]
 fn summary_cache_deduplicates_and_model_or_effort_changes_invalidate() {
-    let server = FakeServer::start(10, |request| {
+    let first_chat = AtomicBool::new(true);
+    let server = FakeServer::start(10, move |request| {
         if request.path.ends_with("/models") {
             return Reply {
                 status: 200,
@@ -439,7 +458,9 @@ fn summary_cache_deduplicates_and_model_or_effort_changes_invalidate() {
             };
         }
         let _: Value = serde_json::from_slice(&request.body).unwrap();
-        thread::sleep(Duration::from_millis(150));
+        if first_chat.swap(false, Ordering::AcqRel) {
+            thread::sleep(Duration::from_millis(150));
+        }
         chat("摘要完成：相同长发言。理由清楚。分歧保留。")
     });
     let directory = Arc::new(tempfile::tempdir().unwrap());
@@ -809,4 +830,184 @@ fn openai_chat_gets_its_own_token_limit_field() {
     let body = for_openai(raw);
     assert!(body.get("temperature").is_none() && body.get("max_tokens").is_none());
     assert_eq!(body["max_completion_tokens"], 1000);
+}
+
+fn save_chatgpt_account(root: &Path, user: &str, client: &str, plan: &str, access: &str) {
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    storage::edit_keys(root, |keys| {
+        keys["chatgpt"] = json!({
+            "client": client,
+            "host": "urn:uuid:test-host",
+            "user": user,
+            "plan": plan,
+            "access": access,
+            "refresh": "refresh-token",
+            "expires": expires,
+        });
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn responses_sse(text: &str) -> Reply {
+    Reply {
+        status: 200,
+        body: Value::String(format!(
+            "data: {}\n\ndata: {{\"type\":\"response.completed\"}}\n",
+            json!({"type":"response.output_text.delta","delta":text})
+        )),
+    }
+}
+
+#[test]
+fn chatgpt_summary_reuses_cached_models_and_refresh_still_hits_network() {
+    let server = FakeServer::start(4, |request| match request.path.as_str() {
+        "/models" => Reply {
+            status: 200,
+            body: json!({"models":[
+                {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}
+            ]}),
+        },
+        "/responses" => responses_sse("摘要结果清楚。"),
+        _ => Reply {
+            status: 404,
+            body: json!({}),
+        },
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_chatgpt_account(root, "u1@example.com", "client-1", "plus", "access-token-1");
+    let settings = json!({"enabled":true,"provider":"chatgpt","model":"gpt-5.4-mini"});
+
+    assert_eq!(
+        summarize_at(root, "第一段原话", &settings, "", Some(&server.root)).unwrap(),
+        "摘要结果清楚。"
+    );
+    // Access token rotates for the same account: cached models stay valid.
+    save_chatgpt_account(root, "u1@example.com", "client-1", "plus", "access-token-2");
+    assert_eq!(
+        summarize_at(root, "第二段原话", &settings, "", Some(&server.root)).unwrap(),
+        "摘要结果清楚。"
+    );
+    // Cached summary replay hits neither /models nor /responses.
+    assert_eq!(
+        summarize_at(root, "第二段原话", &settings, "", Some(&server.root)).unwrap(),
+        "摘要结果清楚。"
+    );
+    // Settings refresh still hits /models directly.
+    let account = chatgpt::access_token(root).unwrap();
+    let refreshed = chatgpt::models_at(&server.root, &account).unwrap();
+    assert!(refreshed.iter().any(|model| model.id == "gpt-5.4-mini"));
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0].path, "/models");
+    assert_eq!(requests[1].path, "/responses");
+    assert_eq!(requests[2].path, "/responses");
+    assert!(
+        requests[2]
+            .headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer access-token-2")
+    );
+    assert_eq!(requests[3].path, "/models");
+}
+
+#[test]
+fn chatgpt_model_fetch_failure_is_not_cached_and_keeps_effort_behavior() {
+    let calls = AtomicUsize::new(0);
+    let server = FakeServer::start(3, move |_| {
+        let attempt = calls.fetch_add(1, Ordering::AcqRel);
+        if attempt < 2 {
+            Reply {
+                status: 500,
+                body: json!({"error":"temporary"}),
+            }
+        } else {
+            Reply {
+                status: 200,
+                body: json!({"models":[
+                    {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}
+                ]}),
+            }
+        }
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    save_chatgpt_account(root, "fail@example.com", "client-f", "plus", "tok-f");
+    let account = chatgpt::access_token(root).unwrap();
+
+    // Unselected effort degrades silently on /models failure; failure is not cached.
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "").unwrap(),
+        None
+    );
+    // Explicit effort errors on /models failure; failure is still not cached.
+    assert!(
+        chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "high")
+            .unwrap_err()
+            .contains("不支持")
+    );
+    // Once /models recovers, the next call fetches and caches it.
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "high").unwrap(),
+        Some("high".into())
+    );
+    // Subsequent lookup reuses the cache without hitting /models again.
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "").unwrap(),
+        Some("low".into())
+    );
+    assert_eq!(server.finish().len(), 3);
+}
+
+#[test]
+fn chatgpt_models_cache_isolates_different_accounts() {
+    let server = FakeServer::start(2, |request| {
+        if request
+            .headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer tok-a")
+        {
+            Reply {
+                status: 200,
+                body: json!({"models":[
+                    {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"low"}]}
+                ]}),
+            }
+        } else {
+            Reply {
+                status: 200,
+                body: json!({"models":[
+                    {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"high"}]}
+                ]}),
+            }
+        }
+    });
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    save_chatgpt_account(dir_a.path(), "a@example.com", "client-a", "plus", "tok-a");
+    save_chatgpt_account(dir_b.path(), "b@example.com", "client-b", "pro", "tok-b");
+    let account_a = chatgpt::access_token(dir_a.path()).unwrap();
+    let account_b = chatgpt::access_token(dir_b.path()).unwrap();
+
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account_a, "gpt-5.4-mini", "").unwrap(),
+        Some("low".into())
+    );
+    // Switching to another account must not reuse account A's cached levels.
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account_b, "gpt-5.4-mini", "high").unwrap(),
+        Some("high".into())
+    );
+    // Account A still hits its own cache without a third request.
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account_a, "gpt-5.4-mini", "").unwrap(),
+        Some("low".into())
+    );
+    assert_eq!(server.finish().len(), 2);
 }
