@@ -137,6 +137,7 @@ impl Group {
         (prompt_id, order): (&str, Turn),
         raw_start: &str,
         (desk, time, status): (&str, &str, &str),
+        name: Option<&str>,
     ) {
         let Some(invocation) = opt_text(task, "invocation_id") else {
             return;
@@ -172,7 +173,7 @@ impl Group {
                     "swarm_role": Value::Null,
                     "kind": kind,
                     "target": target,
-                    "label": desk_role(task).unwrap_or_else(|| model(task).to_owned()),
+                    "label": name.unwrap_or_else(|| model(task)),
                     "source_result_ids": [],
                 }),
             });

@@ -1745,7 +1745,8 @@ fn desks_stay_persistent_ordered_and_split_by_identity() {
     // A thread desk names the task keys its calls had before the session was known.
     assert_eq!(desks[0]["aliases"], json!(["task:r1:t-r1", "task:r3:t-r3"]));
     assert_eq!(desks[1]["aliases"], json!([]));
-    assert_eq!(desks[3]["role"], Value::Null);
+    // Dispatched without a role: its title says what it is for.
+    assert_eq!(desks[3]["role"], "任务 c1");
 }
 
 /// Rust passes identities through, so a test only needs what tells them apart.
