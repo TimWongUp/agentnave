@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -1681,7 +1682,7 @@ async def test_group_and_task_resumes_share_one_session_guard(
 
 # Another server: each line on stdin asks it to start, or cancel, a SLEEP task on one session.
 _OTHER_SERVER = """
-import asyncio, sys
+import asyncio, os, sys
 from pathlib import Path
 from agentnave.conversations import Conversations
 from agentnave.core import InvocationManager
@@ -1697,6 +1698,9 @@ async def main():
         if command == "cancel":
             await studio.manager.cancel(started)
             print("cancelled", flush=True)
+            continue
+        if command == "pid":
+            print(os.getpid(), flush=True)
             continue
         try:
             started = studio.start_task(
@@ -1784,7 +1788,9 @@ async def test_servers_exclude_one_native_session_until_its_run_ends(
                 None,
                 manager_session_id="same-boss",
             )
-        crashed.kill()
+        # Kill the server itself: on Windows `crashed` is only the venv launcher, which ends
+        # once the real interpreter is gone.
+        os.kill(int(await ask(crashed, "pid")), signal.SIGTERM)
         await asyncio.to_thread(crashed.wait)
 
         # The crash released the session; now this server's seat holds it.
