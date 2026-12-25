@@ -29,6 +29,7 @@ from agentnave.collab.dropbox import (
 )
 from agentnave.collab.mail_db import MailDB, MailRecord
 from agentnave.collab.worker_cli import MUTATING_ACTIONS
+from agentnave.json_text import json_text
 from agentnave.models import Host
 from agentnave.native_prompts import (
     mask_secrets,
@@ -1294,7 +1295,7 @@ class WorkerSidecar:
     ) -> None:
         try:
             status, body = await self._process_http_request(reader)
-            encoded = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            encoded = json_text(body).encode("utf-8")
             reason = "OK" if status == 200 else "Error"
             header = (
                 f"HTTP/1.1 {status} {reason}\r\n"
@@ -1445,7 +1446,7 @@ class WorkerSidecar:
             response = {"ok": False, "code": "bad_request", "error": "Malformed dropbox request"}
         if not binding.active or slot.active_binding is not binding:
             return
-        encoded = json.dumps(response, ensure_ascii=False).encode("utf-8")
+        encoded = json_text(response).encode("utf-8")
         await slot.dropbox_lock.acquire()
         write_task: asyncio.Task[bool] | None = None
         lock_owned_by_writer = False

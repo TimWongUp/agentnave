@@ -22,6 +22,7 @@ from typing import Any, cast
 
 from agentnave import __version__
 from agentnave.adapters.base import resolve_executable
+from agentnave.json_text import json_text
 from agentnave.library import (
     LibraryConfigError,
     ResolvedBotMcp,
@@ -520,7 +521,7 @@ class McpBridge:
 
 
 def _write_stdout(payload: dict[str, Any]) -> bool:
-    data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+    data = (json_text(payload) + "\n").encode("utf-8")
     try:
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
