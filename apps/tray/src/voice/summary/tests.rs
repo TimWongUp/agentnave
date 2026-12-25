@@ -865,13 +865,21 @@ fn responses_sse(text: &str) -> Reply {
 
 #[test]
 fn chatgpt_summary_reuses_cached_models_and_refresh_still_hits_network() {
-    let server = FakeServer::start(4, |request| match request.path.as_str() {
-        "/models" => Reply {
-            status: 200,
-            body: json!({"models":[
-                {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}
-            ]}),
-        },
+    let model_calls = AtomicUsize::new(0);
+    let server = FakeServer::start(4, move |request| match request.path.as_str() {
+        "/models" => {
+            let levels = if model_calls.fetch_add(1, Ordering::AcqRel) == 0 {
+                json!([{"effort":"low"},{"effort":"high"}])
+            } else {
+                json!([{"effort":"medium"}])
+            };
+            Reply {
+                status: 200,
+                body: json!({"models":[
+                    {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":levels}
+                ]}),
+            }
+        }
         "/responses" => responses_sse("摘要结果清楚。"),
         _ => Reply {
             status: 404,
@@ -898,10 +906,14 @@ fn chatgpt_summary_reuses_cached_models_and_refresh_still_hits_network() {
         summarize_at(root, "第二段原话", &settings, "", Some(&server.root)).unwrap(),
         "摘要结果清楚。"
     );
-    // Settings refresh still hits /models directly.
+    // Settings refresh still hits /models directly and updates the cache.
     let account = chatgpt::access_token(root).unwrap();
     let refreshed = chatgpt::models_at(&server.root, &account).unwrap();
     assert!(refreshed.iter().any(|model| model.id == "gpt-5.4-mini"));
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "").unwrap(),
+        Some("medium".into())
+    );
 
     let requests = server.finish();
     assert_eq!(requests.len(), 4);
@@ -966,37 +978,38 @@ fn chatgpt_model_fetch_failure_is_not_cached_and_keeps_effort_behavior() {
 }
 
 #[test]
-fn chatgpt_models_cache_isolates_different_accounts() {
-    let server = FakeServer::start(2, |request| {
-        if request
-            .headers
-            .to_ascii_lowercase()
-            .contains("authorization: bearer tok-a")
-        {
-            Reply {
-                status: 200,
-                body: json!({"models":[
-                    {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"low"}]}
-                ]}),
-            }
+fn chatgpt_models_cache_isolates_different_accounts_and_plans() {
+    let server = FakeServer::start(3, |request| {
+        let headers = request.headers.to_ascii_lowercase();
+        let effort = if headers.contains("authorization: bearer tok-a-plus") {
+            "low"
+        } else if headers.contains("authorization: bearer tok-a-pro") {
+            "medium"
         } else {
-            Reply {
-                status: 200,
-                body: json!({"models":[
-                    {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"high"}]}
-                ]}),
-            }
+            "high"
+        };
+        Reply {
+            status: 200,
+            body: json!({"models":[
+                {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":effort}]}
+            ]}),
         }
     });
     let dir_a = tempfile::tempdir().unwrap();
     let dir_b = tempfile::tempdir().unwrap();
-    save_chatgpt_account(dir_a.path(), "a@example.com", "client-a", "plus", "tok-a");
+    save_chatgpt_account(
+        dir_a.path(),
+        "a@example.com",
+        "client-a",
+        "plus",
+        "tok-a-plus",
+    );
     save_chatgpt_account(dir_b.path(), "b@example.com", "client-b", "pro", "tok-b");
-    let account_a = chatgpt::access_token(dir_a.path()).unwrap();
+    let account_a_plus = chatgpt::access_token(dir_a.path()).unwrap();
     let account_b = chatgpt::access_token(dir_b.path()).unwrap();
 
     assert_eq!(
-        chatgpt::effort_at(&server.root, &account_a, "gpt-5.4-mini", "").unwrap(),
+        chatgpt::effort_at(&server.root, &account_a_plus, "gpt-5.4-mini", "").unwrap(),
         Some("low".into())
     );
     // Switching to another account must not reuse account A's cached levels.
@@ -1004,40 +1017,62 @@ fn chatgpt_models_cache_isolates_different_accounts() {
         chatgpt::effort_at(&server.root, &account_b, "gpt-5.4-mini", "high").unwrap(),
         Some("high".into())
     );
-    // Account A still hits its own cache without a third request.
+    // Same account on a different plan must not reuse the previous plan's cached levels.
+    save_chatgpt_account(
+        dir_a.path(),
+        "a@example.com",
+        "client-a",
+        "pro",
+        "tok-a-pro",
+    );
+    let account_a_pro = chatgpt::access_token(dir_a.path()).unwrap();
     assert_eq!(
-        chatgpt::effort_at(&server.root, &account_a, "gpt-5.4-mini", "").unwrap(),
+        chatgpt::effort_at(&server.root, &account_a_pro, "gpt-5.4-mini", "").unwrap(),
+        Some("medium".into())
+    );
+    // Original account/plan still hits its own cache without a fourth request.
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account_a_plus, "gpt-5.4-mini", "").unwrap(),
         Some("low".into())
     );
-    assert_eq!(server.finish().len(), 2);
+    assert_eq!(server.finish().len(), 3);
 }
 
 #[test]
 fn chatgpt_models_cache_refetches_after_ttl_expires() {
-    let server = FakeServer::start(1, |_| Reply {
-        status: 200,
-        body: json!({"models":[
-            {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":"high"}]}
-        ]}),
+    let calls = AtomicUsize::new(0);
+    let server = FakeServer::start(2, move |_| {
+        let effort = if calls.fetch_add(1, Ordering::AcqRel) == 0 {
+            "low"
+        } else {
+            "high"
+        };
+        Reply {
+            status: 200,
+            body: json!({"models":[
+                {"slug":"gpt-5.4-mini","visibility":"list","supported_reasoning_levels":[{"effort":effort}]}
+            ]}),
+        }
     });
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     save_chatgpt_account(root, "ttl@example.com", "client-ttl", "plus", "tok-ttl");
     let account = chatgpt::access_token(root).unwrap();
-    chatgpt::seed_expired_models_cache(
-        &server.root,
-        &account,
-        vec![SummaryModel {
-            id: "gpt-5.4-mini".into(),
-            display_name: "gpt-5.4-mini".into(),
-            owned_by: None,
-            reasoning_levels: vec!["low".into()],
-        }],
-    );
 
     assert_eq!(
         chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "").unwrap(),
+        Some("low".into())
+    );
+    // Fresh cache entry is reused within TTL.
+    assert_eq!(
+        chatgpt::effort_at(&server.root, &account, "gpt-5.4-mini", "").unwrap(),
+        Some("low".into())
+    );
+    // Zero TTL treats the entry as expired without clock subtraction.
+    assert_eq!(
+        chatgpt::effort_with_ttl(&server.root, &account, "gpt-5.4-mini", "", Duration::ZERO)
+            .unwrap(),
         Some("high".into())
     );
-    assert_eq!(server.finish().len(), 1);
+    assert_eq!(server.finish().len(), 2);
 }

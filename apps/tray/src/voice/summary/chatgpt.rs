@@ -47,42 +47,34 @@ static FLOW: Mutex<Flow> = Mutex::new(Flow {
     error: None,
 });
 static REFRESH: Mutex<()> = Mutex::new(());
-type AccountModels = HashMap<String, (Instant, Vec<SummaryModel>)>;
-static MODELS: LazyLock<Mutex<HashMap<String, AccountModels>>> =
+type CachedModels = (Instant, Vec<SummaryModel>);
+static MODELS: LazyLock<Mutex<HashMap<String, CachedModels>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 pub(super) struct Account {
     pub token: String,
-    pub id: String,
+    id: String,
 }
 
 impl Account {
     fn from(account: &Value, token: &str) -> Self {
+        let id = storage::hash(
+            &json!([
+                account["user"].as_str().unwrap_or(""),
+                account["client"].as_str().unwrap_or(""),
+                account["plan"].as_str().unwrap_or(""),
+            ])
+            .to_string(),
+        );
         Self {
             token: token.to_string(),
-            id: account_id(account),
+            id,
         }
     }
 }
 
-fn account_id(account: &Value) -> String {
-    storage::hash(
-        &json!([
-            account["user"].as_str().unwrap_or(""),
-            account["client"].as_str().unwrap_or(""),
-            account["plan"].as_str().unwrap_or(""),
-        ])
-        .to_string(),
-    )
-}
-
-fn evict_models_cache(account: &Value) {
-    if account.is_object() {
-        MODELS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&account_id(account));
-    }
+fn models_cache_key(base: &str, account: &Account) -> String {
+    storage::hash(&json!([base, &account.id]).to_string())
 }
 
 fn flow() -> std::sync::MutexGuard<'static, Flow> {
@@ -292,8 +284,6 @@ fn save_login(root: &Path, generation: u64, account: Value) -> Result<(), String
         if flow.generation != generation {
             return Err("请先用 ChatGPT 账号登录".into());
         }
-        evict_models_cache(&keys["chatgpt"]);
-        evict_models_cache(&account);
         keys["chatgpt"] = account;
         Ok(())
     })
@@ -495,7 +485,6 @@ pub(in crate::voice) fn sign_out(root: &Path) -> Result<(), String> {
         if let Some(keys) = keys.as_object_mut() {
             account = keys.remove("chatgpt").unwrap_or(Value::Null);
         }
-        evict_models_cache(&account);
         Ok(())
     })?;
     std::thread::spawn(move || {
@@ -532,14 +521,6 @@ fn revoke(refresh: &str, client: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
-fn respond_client(base: &str) -> Result<reqwest::blocking::Client, String> {
-    if reqwest::Url::parse(base).is_ok_and(|url| crate::endpoint::is_loopback_url(&url)) {
-        LOCAL_SUMMARY_CLIENT.clone()
-    } else {
-        client()
-    }
-}
-
 /// Sign in with ChatGPT takes Responses only: stored nowhere, streamed, with no token limit.
 pub(super) fn respond_at(
     base: &str,
@@ -563,9 +544,15 @@ pub(super) fn respond_at(
     if let Some(effort) = reasoning_effort {
         body["reasoning"] = json!({"effort":effort});
     }
+    let http_client =
+        if reqwest::Url::parse(base).is_ok_and(|url| crate::endpoint::is_loopback_url(&url)) {
+            LOCAL_SUMMARY_CLIENT.clone()?
+        } else {
+            client()?
+        };
     // OpenAI finds a conversation's cached prompt by these headers, not by the body's key.
     let bytes = http(
-        respond_client(base)?
+        http_client
             .post(format!("{base}/responses"))
             .bearer_auth(token)
             .header("session-id", session)
@@ -630,30 +617,14 @@ pub(super) fn models(account: &Account) -> Result<Vec<SummaryModel>, String> {
 }
 
 pub(super) fn models_at(base: &str, account: &Account) -> Result<Vec<SummaryModel>, String> {
-    let fetched = fetch_models(base, &account.token);
+    let models = fetch_models(base, &account.token)?;
     let mut cache = MODELS.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|_, entries| {
-        entries.retain(|_, (at, _)| at.elapsed() < MODELS_CACHE_TTL);
-        !entries.is_empty()
-    });
-    match fetched {
-        Ok(models) => {
-            cache
-                .entry(account.id.clone())
-                .or_default()
-                .insert(base.to_string(), (Instant::now(), models.clone()));
-            Ok(models)
-        }
-        Err(error) => {
-            if let Some(entries) = cache.get_mut(&account.id) {
-                entries.remove(base);
-                if entries.is_empty() {
-                    cache.remove(&account.id);
-                }
-            }
-            Err(error)
-        }
-    }
+    cache.retain(|_, (at, _)| at.elapsed() < MODELS_CACHE_TTL);
+    cache.insert(
+        models_cache_key(base, account),
+        (Instant::now(), models.clone()),
+    );
+    Ok(models)
 }
 
 fn fetch_models(base: &str, token: &str) -> Result<Vec<SummaryModel>, String> {
@@ -686,41 +657,22 @@ fn fetch_models(base: &str, token: &str) -> Result<Vec<SummaryModel>, String> {
     Ok(models)
 }
 
-fn cached_models(base: &str, account: &Account) -> Result<Vec<SummaryModel>, String> {
-    let cached = {
-        let mut cache = MODELS.lock().unwrap_or_else(|e| e.into_inner());
-        let found = cache
-            .get_mut(&account.id)
-            .and_then(|entries| match entries.get(base) {
-                Some((at, models)) if at.elapsed() < MODELS_CACHE_TTL => Some(models.clone()),
-                Some(_) => {
-                    entries.remove(base);
-                    None
-                }
-                None => None,
-            });
-        if cache.get(&account.id).is_some_and(HashMap::is_empty) {
-            cache.remove(&account.id);
-        }
-        found
-    };
-    if let Some(models) = cached {
+fn cached_models(
+    base: &str,
+    account: &Account,
+    ttl: Duration,
+) -> Result<Vec<SummaryModel>, String> {
+    let key = models_cache_key(base, account);
+    if let Some(models) = MODELS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .filter(|(at, _)| at.elapsed() < ttl)
+        .map(|(_, models)| models.clone())
+    {
         return Ok(models);
     }
     models_at(base, account)
-}
-
-#[cfg(test)]
-pub(super) fn seed_expired_models_cache(base: &str, account: &Account, models: Vec<SummaryModel>) {
-    let expired = Instant::now()
-        .checked_sub(MODELS_CACHE_TTL + Duration::from_secs(1))
-        .expect("monotonic clock past TTL");
-    MODELS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(account.id.clone())
-        .or_default()
-        .insert(base.to_string(), (expired, models));
 }
 
 /// The models Codex CLI last cached, in its order.
@@ -751,7 +703,17 @@ pub(super) fn effort_at(
     model: &str,
     selected: &str,
 ) -> Result<Option<String>, String> {
-    let levels = cached_models(base, account)
+    effort_with_ttl(base, account, model, selected, MODELS_CACHE_TTL)
+}
+
+pub(super) fn effort_with_ttl(
+    base: &str,
+    account: &Account,
+    model: &str,
+    selected: &str,
+    ttl: Duration,
+) -> Result<Option<String>, String> {
+    let levels = cached_models(base, account, ttl)
         .ok()
         .and_then(|models| models.into_iter().find(|m| m.id == model))
         .map(|m| m.reasoning_levels);
@@ -795,38 +757,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path();
         let generation = flow().generation;
-        let login = json!({"refresh":"old","user":"signout-test@example.com","client":"c-so","plan":"plus"});
-        let id = account_id(&login);
-        MODELS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.clone())
-            .or_default()
-            .insert("http://127.0.0.1:1".into(), (Instant::now(), Vec::new()));
         // No client: sign_out cannot send a revocation request in this test.
-        save_login(root, generation, login).unwrap();
-        assert!(
-            !MODELS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&id)
-        );
-        let fresh = json!({"refresh":"new","access":"new-access","user":"signout-test@example.com","client":"c-so","plan":"plus"});
+        save_login(root, generation, json!({"refresh":"old"})).unwrap();
+        let fresh = json!({"refresh":"new","access":"new-access"});
         save_refresh(root, "old", &fresh).unwrap();
         assert!(save_refresh(root, "old", &fresh).is_err());
-        MODELS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(id.clone())
-            .or_default()
-            .insert("http://127.0.0.1:1".into(), (Instant::now(), Vec::new()));
         sign_out(root).unwrap();
-        assert!(
-            !MODELS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains_key(&id)
-        );
         let signed_out = std::fs::read(root.join("voice-keys.json")).unwrap();
         assert_eq!(
             save_refresh(root, "new", &fresh).unwrap_err(),
