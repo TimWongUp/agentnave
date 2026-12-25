@@ -38,3 +38,4 @@
 .tp-im .note.has-progress > .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
 .tp-im .note.has-progress > .bub > .note-text { display: block; font-size: 13px; font-weight: 600; color: var(--tone, var(--bad)); }
 .tp-im .note.has-progress > .bub > .note-detail { display: block; margin-top: 2px; font-size: 12px; color: var(--soft); }
+.tp-im .note.has-progress > .dlg-tree { order: 3; }

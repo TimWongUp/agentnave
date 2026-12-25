@@ -689,3 +689,60 @@ test("someone reading inside the steps lands on the result, someone below them d
     assert.equal(c.tl.scrollTop - 1000, moved);
   }
 });
+
+test("stale in-flight missing response from running phase cannot suppress finished intermediate text", async () => {
+  const c = createTimelineEnv();
+  const { prompt, typing, reply } = c.message;
+  // Task starts running; first fetch is still in flight while the 250ms timeline buffer has not flushed yet.
+  c.draw(prompt("t456", false), typing("t456", ""));
+  assert.equal(c.requests.length, 1);
+
+  // Task settles and flushes its timeline before the in-flight running fetch returns.
+  c.draw(prompt("t456", true), reply("t456", "最终答复", { has_timeline: true }));
+  assert.ok(c.requests[0].signal.aborted, "in-flight running fetch is aborted on transition to finished");
+  assert.equal(c.requests.length, 2, "fresh settled fetch starts immediately");
+
+  // Even if the stale running-phase missing response resolves afterward, it is ignored.
+  await c.answer({ ...page([], { status: "running" }), missing: true }, 0);
+  // Fresh fetch returns the newly flushed intermediate text; bubble renders it above the divider.
+  await c.answer(
+    page(
+      [
+        at(1, "assistant", "finish", "succeeded", "a1", { text: "先核对配置。" }),
+        at(2, "assistant", "finish", "succeeded", "a2", { text: "最终答复" }),
+        at(3, "phase", "finish", "", "p", { phase: "finished" }),
+      ],
+      { status: "succeeded", final: { output: "最终答复" } },
+    ),
+    1,
+  );
+  const done = c.node(reply("t456", "最终答复"));
+  assert.deepEqual(c.progressWords(done), ["先核对配置。"]);
+  assert.equal(done.divider.hidden, false);
+
+  // Also verify unsettled missing response directly does not mark a finished bubble done.
+  const c2 = createTimelineEnv();
+  c2.draw(c2.message.prompt("t9", true), c2.message.reply("t9", "结论", { has_timeline: true }));
+  await c2.answer({ ...page([], { status: "running" }), task_id: "t9", missing: true }, 0);
+  c2.api.refresh();
+  assert.equal(c2.requests.length, 2, "unsettled missing response keeps the finished bubble eligible to retry");
+  await c2.answer({ ...page([], { status: "succeeded" }), task_id: "t9", missing: true }, 1);
+  c2.api.refresh();
+  assert.equal(c2.requests.length, 2, "settled missing response stops polling");
+});
+
+test("expanded truncated reply deduplicates using full cached text instead of 200-char prefix", () => {
+  const c = createTimelineEnv();
+  const prefix = "A".repeat(210);
+  const flow = { ...task, snapshot: { status: "succeeded", final: { output: prefix, truncated: true } } };
+  c.api.merge(flow, page([at(1, "assistant", "finish", "succeeded", "a1", { text: prefix + "中间版本" })], flow.snapshot));
+  const rec = { id: "r1", kind: "reply", bodyKey: "k1", message: { text: prefix, truncated: true } };
+  // Before full text is cached, 200-char prefix match deduplicates as expected.
+  assert.deepEqual([...c.api.progress(flow, rec)], []);
+  // Once full text is cached and differs after 200 chars, intermediate text is preserved.
+  c.state.messageBodies.set("r1", { key: "k1", text: prefix + "最终版本" });
+  assert.deepEqual(
+    [...c.api.progress(flow, rec)].map((x) => x.text),
+    [prefix + "中间版本"],
+  );
+});

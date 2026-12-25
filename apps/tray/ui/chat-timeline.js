@@ -152,11 +152,12 @@ globalThis.ChatTimeline = (() => {
     if (!said.length) return [];
     if (rec?.kind === "reply") {
       const m = rec.message;
-      const finalText = (typeof cachedMessage === "function" ? cachedMessage(rec) : undefined) ?? m?.text ?? flow.snapshot?.final?.output ?? "";
+      const cached = typeof cachedMessage === "function" ? cachedMessage(rec) : undefined;
+      const finalText = cached ?? m?.text ?? flow.snapshot?.final?.output ?? "";
       const told = String(finalText || "").trim();
       if (told) {
         const last = said.at(-1).text.trim();
-        const truncated = Boolean(m?.truncated || flow.snapshot?.final?.truncated);
+        const truncated = cached === undefined && Boolean(m?.truncated || flow.snapshot?.final?.truncated);
         const same = last === told || (truncated && told.length >= 200 && last.startsWith(told.slice(0, 200)));
         if (same) said.pop();
       }
@@ -350,9 +351,11 @@ globalThis.ChatTimeline = (() => {
           if (flow.dirty) paint(flow);
           flow.dirty = false;
           // A lead may save its result before its wait for children ends.
+          // Only settle on missing when the server snapshot itself is settled, so a stale
+          // running-phase missing response never suppresses a newly flushed finished record.
           flow.done =
-            (page.missing && !running(flow)) ||
-            (settled(page.snapshot) && (flow.finished || !page.snapshot.waiting_for_children));
+            settled(page.snapshot) &&
+            (page.missing || flow.finished || !page.snapshot.waiting_for_children);
           if (flow.done) active.delete(flow);
           break;
         }
@@ -403,6 +406,10 @@ globalThis.ChatTimeline = (() => {
       if (flow.items?.size) drawProgress(host, flow);
       if (was === "typing") {
         flow.visible = true;
+        if (flow.controller) {
+          flow.controller.abort();
+          flow.controller = null;
+        }
         if (flow.left) {
           const { box } = flow.left;
           flow.left = null;
