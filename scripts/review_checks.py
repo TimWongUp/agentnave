@@ -494,6 +494,17 @@ def _tail_lines(text: str, max_lines: int = MAX_FAILURE_LINES) -> str:
     return "\n".join([f"... ({omitted} earlier lines omitted)", *lines[-max_lines:]])
 
 
+CARGO_TEST_RESULT = re.compile(r"^test result:.*?(\d+)\s+passed;", re.M)
+
+
+def _safe_print(text: str) -> None:
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        enc = sys.stdout.encoding or "utf-8"
+        print(text.encode(enc, errors="replace").decode(enc, errors="replace"))
+
+
 def _run_command_check(
     name: str,
     cmd: list[str],
@@ -508,7 +519,8 @@ def _run_command_check(
             cmd,
             cwd=cwd,
             env=env,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
             encoding="utf-8",
             errors="replace",
@@ -516,8 +528,7 @@ def _run_command_check(
     except FileNotFoundError as exc:
         return CheckResult(name, 127, time.monotonic() - started, f"{cmd[0]}: {exc}")
     elapsed = time.monotonic() - started
-    parts = [part.rstrip() for part in (proc.stdout, proc.stderr) if part and part.strip()]
-    output = "\n".join(parts)
+    output = (proc.stdout or "").rstrip()
     note = ""
     if extract_note and proc.returncode == 0 and output:
         note = output.splitlines()[-1].strip()
@@ -536,25 +547,46 @@ def _run_review_static(
     return CheckResult("review_checks", 1 if failed else 0, elapsed, "\n".join(lines)), hints
 
 
+def _annotate_cargo_test(res: CheckResult, filt: str | None) -> CheckResult:
+    if res.returncode != 0:
+        return res
+    summary_lines = [
+        line.strip() for line in res.output.splitlines() if line.strip().startswith("test result:")
+    ]
+    if summary_lines:
+        res.note = summary_lines[-1]
+    if filt is not None:
+        passed = sum(int(m.group(1)) for m in CARGO_TEST_RESULT.finditer(res.output))
+        if passed == 0:
+            res.returncode = 1
+            res.note = ""
+            extra = f"error: cargo test filter {filt!r} matched 0 tests"
+            res.output = f"{res.output}\n{extra}" if res.output else extra
+    return res
+
+
 def _run_cargo_checks(root: Path, run_all: bool, cargo_tests: list[str]) -> list[CheckResult]:
     tray_dir = root / "apps" / "tray"
     cargo, env = _find_cargo(dict(os.environ))
-    steps: list[tuple[str, list[str]]] = []
+    steps: list[tuple[str, list[str], str | None]] = []
     if run_all:
-        steps.append(("cargo fmt", ["fmt", "--check"]))
-        steps.append(("cargo clippy", ["clippy", "--all-targets", "--", "-D", "warnings"]))
+        steps.append(("cargo fmt", ["fmt", "--check"], None))
+        steps.append(("cargo clippy", ["clippy", "--all-targets", "--", "-D", "warnings"], None))
     if cargo_tests:
         for filt in cargo_tests:
-            steps.append((f"cargo test {filt}", ["test", filt]))
+            steps.append((f"cargo test {filt}", ["test", filt], filt))
     elif run_all:
-        steps.append(("cargo test", ["test"]))
+        steps.append(("cargo test", ["test"], None))
     if cargo is None:
         msg = "cargo not found in PATH or ~/.cargo/bin or ~/.rustup/toolchains/*/bin"
-        return [CheckResult(name, 127, 0.0, msg) for name, _ in steps]
-    return [
-        _run_command_check(name, [cargo, *cargo_args], tray_dir, env=env)
-        for name, cargo_args in steps
-    ]
+        return [CheckResult(name, 127, 0.0, msg) for name, _, _ in steps]
+    results: list[CheckResult] = []
+    for name, cargo_args, filt in steps:
+        res = _run_command_check(name, [cargo, *cargo_args], tray_dir, env=env)
+        if cargo_args and cargo_args[0] == "test":
+            res = _annotate_cargo_test(res, filt)
+        results.append(res)
+    return results
 
 
 def _run_parallel_checks(args: argparse.Namespace) -> int:
@@ -604,18 +636,18 @@ def _run_parallel_checks(args: argparse.Namespace) -> int:
             results.extend(futures[key].result())
 
     for hint in hints_box:
-        print(f"hint: {hint}")
+        _safe_print(f"hint: {hint}")
     failed: list[CheckResult] = []
     for res in results:
         status = "PASS" if res.returncode == 0 else "FAIL"
         suffix = f" — {res.note}" if res.note else ""
-        print(f"[{status}] {res.name} (exit={res.returncode}, {res.elapsed:.1f}s){suffix}")
+        _safe_print(f"[{status}] {res.name} (exit={res.returncode}, {res.elapsed:.1f}s){suffix}")
         if res.returncode != 0:
             failed.append(res)
     for res in failed:
-        print(f"\n--- FAIL: {res.name} (exit={res.returncode}) ---")
+        _safe_print(f"\n--- FAIL: {res.name} (exit={res.returncode}) ---")
         if res.output:
-            print(_tail_lines(res.output))
+            _safe_print(_tail_lines(res.output))
     return 1 if failed else 0
 
 

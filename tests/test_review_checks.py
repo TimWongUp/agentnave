@@ -348,7 +348,12 @@ def test_parallel_cargo_runs_only_when_requested_and_clears_claude_config_dir(
     ) -> review_checks.CheckResult:
         del cwd, extract_note
         seen.append((name, cmd, env))
-        return review_checks.CheckResult(name, 0, 0.2, "")
+        out_text = (
+            "test result: ok. 1 passed; 0 failed; 0 ignored; 949 filtered out;"
+            if "test" in cmd
+            else ""
+        )
+        return review_checks.CheckResult(name, 0, 0.2, out_text)
 
     monkeypatch.setattr(review_checks, "_find_cargo", fake_find_cargo)
     monkeypatch.setattr(review_checks, "_run_command_check", fake_run)
@@ -361,7 +366,58 @@ def test_parallel_cargo_runs_only_when_requested_and_clears_claude_config_dir(
         "cargo test reload_guidance",
     ]
     assert seen[2][1] == ["/fake/cargo", "test", "reload_guidance"]
+    assert "test result: ok. 1 passed;" in out
     assert all(env is not None and "CLAUDE_CONFIG_DIR" not in env for _, _, env in seen)
+
+
+def test_cargo_test_filter_matching_zero_tests_fails(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write_repo(tmp_path)
+    (tmp_path / "apps" / "tray").mkdir(parents=True)
+
+    def fake_find(
+        env: dict[str, str], home: Path | None = None
+    ) -> tuple[str | None, dict[str, str]]:
+        del home
+        return "/fake/cargo", dict(env)
+
+    def fake_run(
+        name: str,
+        cmd: list[str],
+        cwd: Path,
+        env: dict[str, str] | None = None,
+        *,
+        extract_note: bool = False,
+    ) -> review_checks.CheckResult:
+        del cmd, cwd, env, extract_note
+        return review_checks.CheckResult(
+            name, 0, 0.1, "test result: ok. 0 passed; 0 failed; 950 filtered out;"
+        )
+
+    monkeypatch.setattr(review_checks, "_find_cargo", fake_find)
+    monkeypatch.setattr(review_checks, "_run_command_check", fake_run)
+    code, out = run(tmp_path, capsys, "--cargo-test", "no_such_test_typo")
+    assert code == 1
+    assert "[FAIL] cargo test no_such_test_typo (exit=1," in out
+    assert "matched 0 tests" in out
+
+
+def test_run_command_check_merges_stderr_and_stdout_in_order(tmp_path: Path) -> None:
+    script = (
+        "import sys; "
+        "[print(f'Compiling crate {i}', file=sys.stderr, flush=True) for i in range(80)]; "
+        "print('FAILED test_panic_here', flush=True); "
+        "sys.exit(101)"
+    )
+    res = review_checks._run_command_check(  # pyright: ignore[reportPrivateUsage]
+        "cargo test", [sys.executable, "-c", script], tmp_path
+    )
+    assert res.returncode == 101
+    tail = review_checks._tail_lines(res.output)  # pyright: ignore[reportPrivateUsage]
+    assert "FAILED test_panic_here" in tail
 
 
 def test_xdist_requires_pytest(tmp_path: Path) -> None:
