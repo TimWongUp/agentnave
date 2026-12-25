@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -61,7 +61,6 @@ class WorktreeEntry:
     head_oid: str | None
     branch_ref: str | None
     bare: bool = False
-    detached: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,11 +204,9 @@ def run_git(
     *,
     cwd: Path,
     allowed_exit_codes: Sequence[int] = (0,),
-    extra_env: Mapping[str, str] | None = None,
     config_overrides: Sequence[str] = (),
     stdin: bytes | None = None,
     timeout: float = DEFAULT_GIT_TIMEOUT,
-    max_output_bytes: int = MAX_GIT_OUTPUT_BYTES,
     disable_hooks: bool = True,
     neutralize_filters: bool = True,
     filters_from: Sequence[Path] = (),
@@ -266,8 +263,6 @@ def run_git(
     # Hooks and filters may start their own children; give them a group to kill on timeout.
     runs_repo_code = not disable_hooks or not neutralize_filters
     sanitize_temp_env(env)
-    if extra_env:
-        env.update(extra_env)
     try:
         proc = subprocess.Popen(
             cmd,
@@ -287,8 +282,10 @@ def run_git(
         with suppress(subprocess.TimeoutExpired):
             proc.communicate(timeout=KILL_WAIT_SECONDS)
         raise IsolationError(f"git {args[0] if args else ''} timed out after {timeout}s") from exc
-    if len(stdout) > max_output_bytes:
-        raise IsolationError(f"git {args[0] if args else ''} output exceeded {max_output_bytes}B")
+    if len(stdout) > MAX_GIT_OUTPUT_BYTES:
+        raise IsolationError(
+            f"git {args[0] if args else ''} output exceeded {MAX_GIT_OUTPUT_BYTES}B"
+        )
     stderr = stderr_bytes.decode("utf-8", errors="replace").strip()
     if proc.returncode not in allowed_exit_codes:
         detail = stderr or f"exit status {proc.returncode}"
@@ -321,17 +318,15 @@ def parse_worktrees(porcelain_z: bytes) -> list[WorktreeEntry]:
     head_oid: str | None = None
     branch_ref: str | None = None
     bare = False
-    detached = False
 
     def flush() -> None:
-        nonlocal path, head_oid, branch_ref, bare, detached
+        nonlocal path, head_oid, branch_ref, bare
         if path is not None:
-            entries.append(WorktreeEntry(path, head_oid, branch_ref, bare=bare, detached=detached))
+            entries.append(WorktreeEntry(path, head_oid, branch_ref, bare=bare))
         path = None
         head_oid = None
         branch_ref = None
         bare = False
-        detached = False
 
     for token in porcelain_z.split(b"\x00"):
         if not token:
@@ -346,8 +341,6 @@ def parse_worktrees(porcelain_z: bytes) -> list[WorktreeEntry]:
             branch_ref = decode_git_path(token[len(b"branch ") :])
         elif token == b"bare":
             bare = True
-        elif token == b"detached":
-            detached = True
     flush()
     return entries
 

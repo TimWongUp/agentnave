@@ -426,30 +426,6 @@ class MailDB:
             ).fetchone()
             return _row_to_mail(row) if row is not None else None
 
-    def list_notes(
-        self, *, workspace_id: str, invocation_id: str | None = None
-    ) -> list[MailRecord]:
-        with self._read_conn() as conn:
-            if conn is None:
-                return []
-            if invocation_id is not None:
-                rows = conn.execute(
-                    "SELECT id, workspace_id, conversation_id, invocation_id, kind, status, "
-                    "content_source, payload_json, reply_text, replied_by, notified, created_at, updated_at "
-                    "FROM mail_messages WHERE workspace_id = ? AND invocation_id = ? AND kind = 'note' "
-                    "ORDER BY created_at ASC",
-                    (workspace_id, invocation_id),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT id, workspace_id, conversation_id, invocation_id, kind, status, "
-                    "content_source, payload_json, reply_text, replied_by, notified, created_at, updated_at "
-                    "FROM mail_messages WHERE workspace_id = ? AND kind = 'note' "
-                    "ORDER BY created_at ASC",
-                    (workspace_id,),
-                ).fetchall()
-            return [_row_to_mail(row) for row in rows]
-
     def insert_fact(
         self,
         *,
@@ -511,7 +487,6 @@ class MailDB:
         self,
         workspace_id: str,
         *,
-        fact_key: str | None = None,
         status: FactStatus | None = None,
     ) -> list[FactRecord]:
         with self._read_conn() as conn:
@@ -519,9 +494,6 @@ class MailDB:
                 return []
             clauses = ["workspace_id = ?"]
             params: list[object] = [workspace_id]
-            if fact_key is not None:
-                clauses.append("fact_key = ?")
-                params.append(fact_key)
             if status is not None:
                 clauses.append("status = ?")
                 params.append(status)
@@ -643,53 +615,5 @@ class MailDB:
             cur2 = conn.execute(
                 f"DELETE FROM workspace_facts WHERE workspace_id IN ({placeholders})",
                 tuple(target_ids),
-            )
-            return cur1.rowcount + cur2.rowcount
-
-    def delete_orphan_workspaces(
-        self,
-        live_workspace_ids: Iterable[str],
-        *,
-        min_age_seconds: float = 86400.0,
-        now_utc: datetime | None = None,
-    ) -> int:
-        """Remove mail/fact rows only for workspaces absent from live_workspace_ids AND stale."""
-        if not self.exists():
-            return 0
-        live = set(live_workspace_ids)
-        cutoff_dt = (now_utc or datetime.now(UTC)).timestamp() - min_age_seconds
-        with self._write_tx() as conn:
-            rows = conn.execute(
-                "SELECT workspace_id, MAX(updated_at) FROM ("
-                "  SELECT workspace_id, updated_at FROM mail_messages "
-                "  UNION ALL "
-                "  SELECT workspace_id, updated_at FROM workspace_facts"
-                ") GROUP BY workspace_id"
-            ).fetchall()
-            orphans: list[str] = []
-            for ws_id, latest_raw in rows:
-                ws = str(ws_id)
-                if ws in live:
-                    continue
-                if min_age_seconds > 0:
-                    try:
-                        parsed = datetime.fromisoformat(str(latest_raw))
-                        if parsed.tzinfo is None:
-                            parsed = parsed.replace(tzinfo=UTC)
-                        if parsed.timestamp() > cutoff_dt:
-                            continue
-                    except ValueError:
-                        continue
-                orphans.append(ws)
-            if not orphans:
-                return 0
-            placeholders = ",".join("?" for _ in orphans)
-            cur1 = conn.execute(
-                f"DELETE FROM mail_messages WHERE workspace_id IN ({placeholders})",
-                tuple(orphans),
-            )
-            cur2 = conn.execute(
-                f"DELETE FROM workspace_facts WHERE workspace_id IN ({placeholders})",
-                tuple(orphans),
             )
             return cur1.rowcount + cur2.rowcount

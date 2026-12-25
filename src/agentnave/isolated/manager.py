@@ -583,29 +583,6 @@ class IsolatedDirs:
             if not lease.closed:
                 lease.release()
 
-    def rebuild_auto_released(
-        self,
-        *,
-        isolation_id: str,
-        worktree_path: Path | str,
-        cwd: Path | str,
-        base_oid: str,
-        main_root: Path | str,
-        source_root: Path | str | None,
-        workspace_id: str,
-    ) -> CreatedIsolation | ClaimedIsolation:
-        """Rebuild an auto-released isolated directory in place, or claim if already ready."""
-        return self.rebuild_resumed(
-            isolation_id=isolation_id,
-            worktree_path=worktree_path,
-            cwd=cwd,
-            base_oid=base_oid,
-            main_root=main_root,
-            source_root=source_root,
-            workspace_id=workspace_id,
-            auto_released=True,
-        )
-
     def rebuild_resumed(
         self,
         *,

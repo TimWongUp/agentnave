@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -20,6 +21,38 @@ from agentnave.models import InvocationRequest, InvocationStatus
 from agentnave.processes import spawn_process, terminate_process_tree
 
 pytestmark = pytest.mark.claude_tui
+
+
+def _fake_terminal(
+    screen: tui.Screen | None = None,
+    *,
+    outgoing: bytearray | None = None,
+    poll: Callable[[], str] | None = None,
+) -> tui.Terminal:
+    buf = bytearray() if outgoing is None else outgoing
+    scr = tui.Screen() if screen is None else screen
+
+    def _cancel_unsent_paste(expected: bytes) -> bool:
+        if expected and bytes(buf) == expected:
+            buf.clear()
+            return True
+        return False
+
+    return cast(
+        tui.Terminal,
+        SimpleNamespace(
+            outgoing=buf,
+            screen=scr,
+            poll=(lambda *, write=True: poll())
+            if poll is not None
+            else (lambda *, write=True: scr.text()),
+            flush_outgoing=lambda: None,
+            has_pending_outgoing=lambda: bool(buf),
+            cancel_pending_enter=lambda: buf.clear() if bytes(buf) == b"\r" else None,
+            cancel_unsent_paste=_cancel_unsent_paste,
+            process=SimpleNamespace(poll=lambda: None),
+        ),
+    )
 
 
 def test_timeline_separates_transcript_rows_of_the_same_message() -> None:
@@ -187,12 +220,12 @@ def test_startup_trust_checks_displayed_directory(
     monkeypatch.chdir(tmp_path)
     alias = tmp_path.parent / (tmp_path.name + "-alias")
     alias.symlink_to(tmp_path)
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    terminal = _fake_terminal()
     turn = tui.Turn("sid")
     screen = (
         f"Accessing workspace:\n{alias}\n❯ No, exit\n  Yes, I trust this folder\nEnter to confirm"
     )
-    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=0)
+    startup = tui.Startup(terminal, turn, previous=screen, stable_since=0)
     assert startup.step(screen) is None
     assert bytes(terminal.outgoing) == b"\x1b[B"
     terminal.outgoing.clear()
@@ -240,10 +273,10 @@ def test_startup_trusts_a_worktree_only_with_its_own_repository(
             "❯ No, exit\n  Yes, I trust this folder and its repository\nEnter to confirm"
         )
 
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    terminal = _fake_terminal()
     turn = tui.Turn("sid")
     screen = dialog(main)
-    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=0)
+    startup = tui.Startup(terminal, turn, previous=screen, stable_since=0)
     assert startup.step(screen) is None
     assert bytes(terminal.outgoing) == b"\x1b[B"
     terminal.outgoing.clear()
@@ -255,7 +288,7 @@ def test_startup_trusts_a_worktree_only_with_its_own_repository(
     # Another repository's root is never trusted for this folder.
     terminal.outgoing.clear()
     bad = dialog(other)
-    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=bad, stable_since=0)
+    startup = tui.Startup(terminal, turn, previous=bad, stable_since=0)
     assert startup.step(bad) is False
     assert "does not match cwd" in str(turn.error)
     assert not terminal.outgoing
@@ -264,10 +297,10 @@ def test_startup_trusts_a_worktree_only_with_its_own_repository(
 def test_login_screen_blocks_as_unauthenticated_and_cools_the_account() -> None:
     from agentnave import provider_health
 
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    terminal = _fake_terminal()
     turn = tui.Turn("sid")
     screen = "Select login method:\n❯ 1. Claude account with subscription\n  2. Anthropic Console"
-    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=0)
+    startup = tui.Startup(terminal, turn, previous=screen, stable_since=0)
     assert startup.step(screen) is False
     parsed = ClaudeAdapter().parse(1, json.dumps(turn.result()).encode(), b"")
     assert parsed.status is InvocationStatus.BLOCKED
@@ -316,9 +349,9 @@ def test_fatal_startup_screen_waits_for_end_settle(monkeypatch: pytest.MonkeyPat
     clock = 1.0
     monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
     screen = "Select login method:\n❯ 1. Claude account with subscription"
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    terminal = _fake_terminal()
     turn = tui.Turn("sid")
-    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=1.0)
+    startup = tui.Startup(terminal, turn, previous=screen, stable_since=1.0)
     clock = 1.5  # Past SETTLE but not END_SETTLE: a redraw may still be painting the resume text.
     assert startup.step(screen) is None
     assert turn.error is None and not terminal.outgoing
@@ -331,9 +364,9 @@ def test_summary_resume_retries_esc_then_blocks(monkeypatch: pytest.MonkeyPatch)
     clock = 5.0
     monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
     screen = "Resume from summary\nResuming from a summary uses less."
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    terminal = _fake_terminal()
     turn = tui.Turn("sid")
-    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=screen, stable_since=0.0)
+    startup = tui.Startup(terminal, turn, previous=screen, stable_since=0.0)
     for _ in range(tui.STARTUP_TRIES):
         assert startup.step(screen) is None
         assert bytes(terminal.outgoing) == b"\x1b"  # Esc resumes the full session as-is.
@@ -362,10 +395,8 @@ def test_summary_resume_retries_esc_then_blocks(monkeypatch: pytest.MonkeyPatch)
     ],
 )
 def test_startup_confirmation_reads_only_the_open_dialog(screen: str) -> None:
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
-    startup = tui.Startup(
-        cast(tui.Terminal, terminal), tui.Turn("sid"), previous=screen, stable_since=0
-    )
+    terminal = _fake_terminal()
+    startup = tui.Startup(terminal, tui.Turn("sid"), previous=screen, stable_since=0)
     assert startup.step(screen) is False
     assert not terminal.outgoing
 
@@ -373,9 +404,9 @@ def test_startup_confirmation_reads_only_the_open_dialog(screen: str) -> None:
 def test_startup_holds_the_first_paste_while_a_menu_cursor_looks_like_the_prompt() -> None:
     menu = "─" * 40 + "\n Select an account\n ❯ Personal\n   Work\n\n Esc to cancel"
     assert tui.classify_screen(menu) == "ready" and tui.dialog_open(menu)
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=tui.Screen())
+    terminal = _fake_terminal()
     turn = tui.Turn("sid")
-    startup = tui.Startup(cast(tui.Terminal, terminal), turn, previous=menu, stable_since=0)
+    startup = tui.Startup(terminal, turn, previous=menu, stable_since=0)
     assert startup.step(menu) is None
     assert not terminal.outgoing and turn.error is None
     prompt = "─" * 40 + "\n❯ \n" + "─" * 40 + "\n  ? for shortcuts"
@@ -387,8 +418,8 @@ def test_ready_waits_for_complete_quiet_input(monkeypatch: pytest.MonkeyPatch) -
     clock = 1.0
     monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
     screen = tui.Screen()
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=screen)
-    startup = tui.Startup(cast(tui.Terminal, terminal), tui.Turn("sid"))
+    terminal = _fake_terminal(screen)
+    startup = tui.Startup(terminal, tui.Turn("sid"))
     rule = "─" * 40
     screen.feed(f"{rule}\r\n❯ ".encode())
     assert startup.step(screen.text()) is None
@@ -432,8 +463,8 @@ def test_ready_settles_while_snow_redraws_above_input(monkeypatch: pytest.Monkey
     clock = 0.0
     monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
     screen = tui.Screen()
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=screen)
-    startup = tui.Startup(cast(tui.Terminal, terminal), tui.Turn("sid"))
+    terminal = _fake_terminal(screen)
+    startup = tui.Startup(terminal, tui.Turn("sid"))
     screen.feed(_SNOW_FRAME)
     assert startup.step(screen.text()) is None
     for flake in ("*", "❄"):
@@ -463,8 +494,8 @@ def test_ready_restarts_settle_after_interrupted_snow(
     clock = 0.0
     monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
     screen = tui.Screen()
-    terminal = SimpleNamespace(outgoing=bytearray(), screen=screen)
-    startup = tui.Startup(cast(tui.Terminal, terminal), tui.Turn("sid"))
+    terminal = _fake_terminal(screen)
+    startup = tui.Startup(terminal, tui.Turn("sid"))
     screen.feed(_SNOW_FRAME)
     assert startup.step(screen.text()) is None
     clock = 0.36
@@ -498,15 +529,7 @@ def _replay_startup(
             screen.feed(b"\x1b[0m")  # Text-identical terminal update.
         return screen.text()
 
-    terminal = cast(
-        tui.Terminal,
-        SimpleNamespace(
-            screen=screen,
-            outgoing=bytearray(),
-            poll=poll,
-            process=SimpleNamespace(poll=lambda: None),
-        ),
-    )
+    terminal = _fake_terminal(screen, poll=poll)
     monkeypatch.setattr(tui.time, "monotonic", lambda: now)
     turn = tui.Turn("sid")
     ready = tui.await_ready(terminal, turn)
@@ -644,13 +667,8 @@ def test_delivery_uses_live_echo_size_and_transcript_ack(
         return []
 
     monkeypatch.setattr(transcript, "read", read)
-    terminal = SimpleNamespace(
-        outgoing=outgoing,
-        poll=poll,
-        screen=start_screen,
-        process=SimpleNamespace(poll=lambda: None),
-    )
-    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, prompt)
+    terminal = _fake_terminal(start_screen, outgoing=outgoing, poll=poll)
+    tui.await_turn(terminal, turn, transcript, tmp_path, prompt)
     assert turn.done and turn.user_seen and turn.error is None
     assert sent == ([submit_at, submit_at + 3.4] if retry else [submit_at])
 
@@ -2149,13 +2167,8 @@ def test_delivery_ignores_same_width_history_rule_when_live_echo_is_partial(
         return [{"type": "user", "message": {"content": "wanted message"}}]
 
     monkeypatch.setattr(transcript, "read", read)
-    terminal = SimpleNamespace(
-        outgoing=outgoing,
-        poll=poll,
-        screen=screen,
-        process=SimpleNamespace(poll=lambda: None),
-    )
-    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, "wanted message")
+    terminal = _fake_terminal(screen, outgoing=outgoing, poll=poll)
+    tui.await_turn(terminal, turn, transcript, tmp_path, "wanted message")
     assert turn.done and turn.user_seen and turn.error is None
     assert sent == [1.15]
 
@@ -2237,13 +2250,8 @@ def test_delivery_matches_wrapped_badges_and_embedded_rules_with_cursors(
         return [{"type": "user", "message": {"content": prompt}}]
 
     monkeypatch.setattr(transcript, "read", read)
-    terminal = SimpleNamespace(
-        outgoing=outgoing,
-        poll=poll,
-        screen=screen,
-        process=SimpleNamespace(poll=lambda: None),
-    )
-    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, prompt)
+    terminal = _fake_terminal(screen, outgoing=outgoing, poll=poll)
+    tui.await_turn(terminal, turn, transcript, tmp_path, prompt)
     assert turn.done and turn.user_seen and turn.error is None
     assert sent == [expected_submit]
 
@@ -2285,13 +2293,8 @@ def test_delivery_does_not_submit_on_control_only_redraw_of_matching_placeholder
         return []
 
     monkeypatch.setattr(transcript, "read", no_rows)
-    terminal = SimpleNamespace(
-        outgoing=outgoing,
-        poll=poll,
-        screen=screen,
-        process=SimpleNamespace(poll=lambda: None),
-    )
-    tui.await_turn(cast(tui.Terminal, terminal), turn, transcript, tmp_path, 'Try "work"')
+    terminal = _fake_terminal(screen, outgoing=outgoing, poll=poll)
+    tui.await_turn(terminal, turn, transcript, tmp_path, 'Try "work"')
     assert turn.error == "stop-after-check"
     assert sent == []
 
@@ -2701,14 +2704,9 @@ def test_await_ready_and_await_turn_reject_steers_during_startup_dialogs_and_emp
         tick += 20
         return ready_screen.text()
 
-    terminal = SimpleNamespace(
-        outgoing=outgoing,
-        poll=poll_ready,
-        screen=ready_screen,
-        process=SimpleNamespace(poll=lambda: None),
-    )
+    terminal = _fake_terminal(ready_screen, outgoing=outgoing, poll=poll_ready)
     turn = tui.Turn("sess-mutex")
-    assert tui.await_ready(cast(tui.Terminal, terminal), turn, answers) is True
+    assert tui.await_ready(terminal, turn, answers) is True
     assert outgoing == bytearray()
     startup_acks = [e for e in emitted if e.get("type") == "agentnave_steer_ack"]
     assert len(startup_acks) == 1 and startup_acks[0]["status"] == "rejected"
@@ -2751,13 +2749,8 @@ def test_await_ready_and_await_turn_reject_steers_during_startup_dialogs_and_emp
             turn.error = "done-checking"
         return screen_text
 
-    terminal_turn = SimpleNamespace(
-        outgoing=outgoing,
-        poll=poll_turn,
-        screen=ready_screen,
-        process=SimpleNamespace(poll=lambda: None),
-    )
-    tui.await_turn(cast(tui.Terminal, terminal_turn), turn, transcript, tmp_path, "init", answers)
+    terminal_turn = _fake_terminal(ready_screen, outgoing=outgoing, poll=poll_turn)
+    tui.await_turn(terminal_turn, turn, transcript, tmp_path, "init", answers)
     acks = {
         str(e["steer_id"]): (e["status"], str(e["reason"]))
         for e in emitted
@@ -2903,7 +2896,7 @@ def test_terminal_poll_write_false_does_not_flush_enter_into_dialog_and_pause_re
         assert bytes(term.outgoing) == b"\r"
 
         sender = tui._SteerSender(  # pyright: ignore[reportPrivateUsage]
-            steer_id="s-1", payload_len=10, pasted_at=1.0, submitted_at=None, retried=False
+            steer_id="s-1", payload_len=10, pasted_at=1.0, submitted_at=None
         )
         sender.on_dialog_pause(term, tui.Turn("s"))
         assert term.outgoing == bytearray()
@@ -3906,15 +3899,7 @@ def test_session_start_hook_emits_init_model_cleanly_and_ignores_invalid_or_fore
         tick += 20
         return screen.text()
 
-    terminal = cast(
-        tui.Terminal,
-        SimpleNamespace(
-            outgoing=bytearray(),
-            poll=poll_ready,
-            screen=screen,
-            process=SimpleNamespace(poll=lambda: None),
-        ),
-    )
+    terminal = _fake_terminal(screen, poll=poll_ready)
     assert tui.await_ready(terminal, turn, None, tmp_path) is True
     assert emitted == [
         {

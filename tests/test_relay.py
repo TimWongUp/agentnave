@@ -708,6 +708,15 @@ def test_host_eof_ends_observation_and_prevents_swap_while_child_exits(tmp_path:
         assert gate.exists()  # Child deliberately remains alive after stdin EOF.
         # A host that closes within the tray's poll interval still leaves proof that it loaded
         # the tools; marked ended, it no longer counts as a running connection.
+        # host_left() closes the child's stdin before writing the ended connection record.
+        # Do not open the record file while waiting: on Windows, an open read handle can block
+        # os.replace() and cause _write_connection() to skip its single ended_ms write.
+        receipt_deadline = time.monotonic() + 5
+        while time.monotonic() < receipt_deadline:
+            written = host.relay.connection_written
+            if written is not None and b"ended_ms" in written:
+                break
+            time.sleep(0.01)
         (path,) = data.glob("connections/*.json")
         receipt = json.loads(path.read_bytes())
         assert receipt["ended_ms"] >= receipt["started_ms"]

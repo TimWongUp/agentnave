@@ -268,14 +268,6 @@ def read_project_observations(bot: BotConfig, key: str) -> list[Observation]:
     return [item for path in paths for item in _parse_observations(_text(path), path)]
 
 
-def methods_fingerprint(bot: BotConfig) -> str:
-    try:
-        raw = _read(resolve_within_dir(bot.local_dir(), METHODS_FILE))
-    except ValueError:
-        raw = None
-    return hashlib.sha256(raw or b"").hexdigest()
-
-
 def read_methods(bot: BotConfig) -> tuple[str, list[Method]]:
     """The cross-project methods (including one-level `methods/*.md`) and the `methods.md`
     fingerprint a later write must quote."""
@@ -480,108 +472,6 @@ def apply_project_observations(
                 root_data, bot.id, by=source, file=relative, old=old, new=text[path], now=when
             )
     return result
-
-
-def promote_method(
-    bot: BotConfig,
-    text: str,
-    *,
-    sources: Sequence[tuple[str, str]],
-    evidence: str,
-    expected_sha: str,
-    by: str,
-    data_root: Path | None = None,
-    now: datetime | None = None,
-) -> str:
-    """Add one verified, project-free method to methods.md and return the new fingerprint.
-
-    sources name existing observations as (project key, fact id); evidence names where the
-    verification lives. The text must not carry a source project's path or identity. Refuses
-    when methods.md changed since expected_sha was read (no overwrite)."""
-    if os.environ.get("AGENTNAVE_PREVIEW"):
-        raise ValueError("Preview builds never write specialist methods")
-    if not sources:
-        raise ValueError("A method needs at least one source observation")
-    _source(evidence)
-    _source(by)
-    cleaned, blocked = sanitize_memory_text(text)
-    if blocked:
-        raise ValueError("The method contains sensitive credentials")
-    line = _one_line(cleaned)
-    if not line:
-        raise ValueError("The method text is empty")
-    root_data = data_root if data_root is not None else app_data_root()
-    home = bot.local_dir()
-    when = _now(now)
-    with bot_assets_fence(root_data, bot), bot_dir_lock(home, root_data):
-        projects = {item["key"]: item for item in list_projects(bot)}
-        refs: list[str] = []
-        for key, fact_id in sources:
-            info = projects.get(_check_key(key))
-            if info is None:
-                raise ValueError(f"Unknown source project {key}")
-            if not any(item["fact_id"] == fact_id for item in read_project_observations(bot, key)):
-                raise ValueError(f"Source observation {key}/{fact_id} does not exist")
-            folded = line.casefold()
-            for detail in (info["identity"], info["root"]):
-                if detail and detail.casefold() in folded:
-                    raise ValueError("A method must not carry its source project's paths")
-            refs.append(f"{key}/{fact_id}")
-        path = resolve_within_dir(home, METHODS_FILE)
-        before = _read(path)
-        if hashlib.sha256(before or b"").hexdigest() != expected_sha:
-            raise ValueError("methods.md changed since it was read; read it again")
-        old = (before or b"").decode("utf-8")
-        if any(_one_line(item["text"]) == line for item in _parse_methods(old)):
-            return hashlib.sha256(before or b"").hexdigest()
-        new = _append(
-            old,
-            f"- [{when.date().isoformat()}] [m-{uuid4().hex[:8]}] [from:{','.join(refs)}] "
-            f"[evidence:{evidence}] {line}\n",
-        )
-        if not _write_if_unchanged(path, before, new.encode("utf-8")):
-            raise ValueError("methods.md changed while saving; read it again")
-        record_bot_change(
-            root_data, bot.id, by=by, file=_relative(bot, home, path), old=old, new=new, now=when
-        )
-        return hashlib.sha256(new.encode("utf-8")).hexdigest()
-
-
-def retract_method(
-    bot: BotConfig,
-    method_id: str,
-    *,
-    expected_sha: str,
-    by: str,
-    data_root: Path | None = None,
-    now: datetime | None = None,
-) -> str:
-    """Remove one method by id unless methods.md changed since expected_sha; returns the new
-    fingerprint."""
-    if os.environ.get("AGENTNAVE_PREVIEW"):
-        raise ValueError("Preview builds never write specialist methods")
-    _source(by)
-    root_data = data_root if data_root is not None else app_data_root()
-    home = bot.local_dir()
-    with bot_assets_fence(root_data, bot), bot_dir_lock(home, root_data):
-        path = resolve_within_dir(home, METHODS_FILE)
-        before = _read(path)
-        if hashlib.sha256(before or b"").hexdigest() != expected_sha:
-            raise ValueError("methods.md changed since it was read; read it again")
-        old = (before or b"").decode("utf-8")
-        new = "".join(
-            row
-            for row in old.splitlines(keepends=True)
-            if not ((m := _METHOD.fullmatch(row.rstrip("\r\n"))) and m[2] == method_id)
-        )
-        if new == old:
-            raise ValueError(f"Unknown method {method_id!r}")
-        if not _write_if_unchanged(path, before, new.encode("utf-8")):
-            raise ValueError("methods.md changed while saving; read it again")
-        record_bot_change(
-            root_data, bot.id, by=by, file=_relative(bot, home, path), old=old, new=new, now=now
-        )
-        return hashlib.sha256(new.encode("utf-8")).hexdigest()
 
 
 type RecallScope = Literal["method", "project", "legacy"]

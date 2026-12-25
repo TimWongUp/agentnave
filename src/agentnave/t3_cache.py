@@ -379,22 +379,3 @@ def probe_for(
         return _check_with_state(instance, model, resolved_home, state, moment)
 
     return probe
-
-
-def check_instance(
-    instance: str,
-    model: str,
-    *,
-    home: Path | None = None,
-    now: datetime | None = None,
-) -> InstanceAvailability:
-    """Check whether a T3 instance should be excluded for `model` based on its cache file.
-
-    Missing files, invalid JSON, or unexpected field types are treated as unknown (not excluded)
-    so T3 remains the final judge.
-    """
-    resolved_home = t3_home() if home is None else home
-    moment = datetime.now(UTC) if now is None else now.astimezone(UTC)
-    return _check_with_state(
-        instance, model, resolved_home, _load_home_state(resolved_home), moment
-    )

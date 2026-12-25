@@ -9,8 +9,7 @@ from collections.abc import Collection, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from types import TracebackType
-from typing import IO, Self
+from typing import IO
 from uuid import uuid4
 
 from agentnave.isolated.store import ID_PATTERN
@@ -117,17 +116,6 @@ class IsolationLease:
 
     def release(self) -> None:
         release_and_remove(self._handle, self.path)
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(
-        self,
-        _exc_type: type[BaseException] | None,
-        _exc: BaseException | None,
-        _tb: TracebackType | None,
-    ) -> None:
-        self.release()
 
 
 def acquire_lease_locked(repo_common_dir: Path, isolation_id: str) -> IsolationLease:

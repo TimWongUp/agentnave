@@ -13,7 +13,6 @@ from agentnave.isolated.repo import is_link, is_same_or_subpath
 from agentnave.locks import contained_directory
 
 MAIL_DIR_NAME = ".agentnave-mail"
-MAIL_EXCLUDE_RULE = b"/.agentnave-mail/"
 DATA_DROP_DIR_NAME = "mail-drop"
 SAFE_DROP_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\Z")
 MAX_CLAIMS_PER_TICK = 16
@@ -474,11 +473,3 @@ def cleanup_invocation_dropbox(dropbox: Path, managed_parent: Path) -> bool:
         with suppress(OSError):
             managed_parent.rmdir()
     return True
-
-
-def remove_worktree_mail_dir(worktree_root: Path) -> None:
-    """Remove .agentnave-mail only if it is already empty (never wipes concurrent leases)."""
-    mail_dir = worktree_root / MAIL_DIR_NAME
-    if mail_dir.is_dir() and contained_directory(mail_dir):
-        with suppress(OSError):
-            mail_dir.rmdir()

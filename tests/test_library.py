@@ -169,7 +169,7 @@ def test_skill_frontmatter_summary_is_concise(tmp_path: Path) -> None:
     bot = BotConfig(id="demo", description="Demo")
     context = build_bot_context(
         bot,
-        resolved_skills=[ResolvedBotSkill(str(tmp_path), "SKILL.md", str(skill), str(tmp_path))],
+        resolved_skills=[ResolvedBotSkill(str(tmp_path), "SKILL.md", str(skill))],
     )
     assert "Demo: Short summary" in context
     assert "SECRET BODY" not in context

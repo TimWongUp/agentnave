@@ -20,6 +20,7 @@ from agentnave.decision_model import (
     Score,
     ScoreAnswer,
 )
+from agentnave.host import Host
 from agentnave.t3_cache import InstanceAvailability
 from agentnave.t3_recommend import (
     T3_CHILD_IDENTITY_SUFFIX,
@@ -1115,7 +1116,7 @@ async def test_t3_candidates_follow_the_tray_snapshot_only_when_t3_allows_and_th
         doc,
         probe_instance=probe,
         read_models=lambda name: None,
-        host="claude",
+        host_obj=Host(name="claude", source="env"),
     )
     [result] = payload.get("results", [])
     assert [c["target"]["providerInstanceId"] for c in result.get("candidates", [])] == ["stranger"]

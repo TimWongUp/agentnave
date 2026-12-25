@@ -420,12 +420,9 @@ def unavailable_review_message(
         return None
     reasons: list[str] = []
     # statuses() already evaluated every candidate (including native_seat_dispatch and image checks).
-    items = (
-        list(zip(choices, (choice.reason for choice in slot_status.choices), strict=True))
-        if slot_status.choices
-        else [(choices[0], slot_status.reason)]
-    )
-    for choice, reason in items:
+    for choice, reason in zip(
+        choices, (choice.reason for choice in slot_status.choices), strict=True
+    ):
         label = f"{choice.provider}/{choice.model}"
         if choice.account is not None:
             label += f" (account {choice.account!r})"

@@ -57,8 +57,6 @@ type T3Boss = Literal["claude", "codex", "antigravity", "codebuddy", "pi"]
 type LegacyT3Boss = Literal["grok"]
 T3_BOSS_IDS: frozenset[str] = frozenset(get_args(T3Boss.__value__))
 
-REVIEW_ROLES: frozenset[str] = frozenset(get_args(ReviewRole.__value__))
-
 
 class T3SeatsFileError(MemberFileError):
     """t3-seats.json cannot be read or validated."""
@@ -278,8 +276,3 @@ def t3_active_mode(host: Host) -> T3OrchestrationMode | None:
     """Mode for MCP discovery. A broken catalog is inactive."""
     doc, mode, _ = t3_state_for_host(host)
     return mode if doc is not None else None
-
-
-def t3_orchestration_active(host: Host) -> bool:
-    """Whether T3 orchestration is active on this connection; broken files read as inactive here."""
-    return t3_call_state(host)[0] is not None

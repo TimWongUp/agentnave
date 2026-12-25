@@ -1156,26 +1156,6 @@ class ConversationStore(Groups):
         self._ensure_live_writer(record)
         self._release_idle(record)
 
-    def _commit(self, round_: Round, run: SeatRun, approved: set[str]) -> None:
-        super()._commit(round_, run, approved)
-        if (
-            run.status == "succeeded"
-            and not run.skipped
-            and run.seat_id in approved
-            and run.result is not None
-            and run.result.output
-        ):
-            seat = round_.group.seats.get(run.seat_id)
-            if seat is not None and seat.bot_id:
-                notes = settle_bot_memory(
-                    seat.bot_id,
-                    run.result.output,
-                    self.root,
-                    by=f"room:{seat.room_id or round_.group.id}",
-                )
-                if notes:
-                    run.transport_warnings.extend(notes)
-
     def bot_memory_dirs(
         self, bot: BotConfig, *, include_general: bool = False, project: str | None = None
     ) -> BotMemoryScope:

@@ -949,7 +949,7 @@ def _watch_outcomes(*, gather: bool = False) -> str:
 def watch_guidance(
     command: str,
     *,
-    cli: WatchHostName = "antigravity",
+    cli: WatchHostName,
     again: bool = False,
     gather: bool = False,
 ) -> str:
@@ -981,11 +981,7 @@ def watch_guidance(
             f"{outcomes}"
         )
     else:
-        body = (
-            "run this command verbatim (it moves to the background automatically after 10s; do "
-            f"not call a blocking wait): {command}. If it returns in the foreground within 10s, "
-            f"handle its output immediately without waiting for a background wake-up. {outcomes}"
-        )
+        raise ValueError(f"Unsupported watch CLI: {cli!r}")
     if again:
         return (
             "Still pending: reply to any new user message first, and handle any prompt_pending or "

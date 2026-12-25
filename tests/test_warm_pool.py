@@ -278,7 +278,7 @@ async def test_serves_and_take_reject_a_process_past_its_keep_period(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     now = 1000.0
-    monkeypatch.setattr(warm_pool, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(warm_pool, "time", SimpleNamespace(monotonic=lambda: now, time=lambda: now))
     pool = WarmPool(keep_seconds=5)
     supervised = await spawn_process(
         (sys.executable, "-c", "import time; time.sleep(60)"), tmp_path
@@ -317,7 +317,10 @@ async def test_resume_falls_back_when_the_kept_process_idle_expires_before_launc
             return True
 
         monkeypatch.setattr(WarmPool, "serves", serves)
-        later = SimpleNamespace(monotonic=lambda: time.monotonic() + warm_pool.KEEP_SECONDS + 1)
+        later = SimpleNamespace(
+            monotonic=lambda: time.monotonic() + warm_pool.KEEP_SECONDS + 1,
+            time=lambda: time.time() + warm_pool.KEEP_SECONDS + 1,
+        )
         monkeypatch.setattr(warm_pool, "time", later)
         request = InvocationRequest("codex", "again", tmp_path, session_id=first.session_id)
         resume = replace(
@@ -420,29 +423,6 @@ async def test_parent_cancelled_while_waiting_on_children_ends_its_kept_process(
         assert len(manager._pool) == 1  # pyright: ignore[reportPrivateUsage]
         cancelled = await manager.cancel(parent)
         assert cancelled.status is InvocationStatus.CANCELLED
-        assert len(manager._pool) == 0  # pyright: ignore[reportPrivateUsage]
-        assert await _gone(_pid(first[0]))
-    finally:
-        await manager.shutdown()
-
-
-@pytest.mark.asyncio
-@posix_only
-async def test_evicting_a_waiting_parents_session_ends_its_kept_process(tmp_path: Path) -> None:
-    manager = InvocationManager()
-    first: list[InvocationResult] = []
-
-    async def fall_asleep(invocation_id: str, result: InvocationResult) -> None:
-        first.append(result)
-        await manager.evict_warm_session(invocation_id)
-
-    try:
-        request = InvocationRequest("codex", "work", tmp_path)
-        parent = manager.start(
-            request, prepared=_turn(tmp_path, "work", None), on_turn_complete=fall_asleep
-        )
-        result = await manager.wait(parent, 30)
-        assert result is not None and result.status is InvocationStatus.SUCCEEDED
         assert len(manager._pool) == 0  # pyright: ignore[reportPrivateUsage]
         assert await _gone(_pid(first[0]))
     finally:

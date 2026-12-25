@@ -20,7 +20,14 @@ from mcp import Client, StdioServerParameters
 from mcp.server import MCPServer
 from mcp_types import CallToolResult, TextContent
 
-from agentnave import __version__, decision_engine, mcp_runtime, mcp_server, seat_recommendation
+from agentnave import (
+    __version__,
+    decision_engine,
+    mcp_runtime,
+    mcp_server,
+    seat_recommendation,
+    wait_guidance,
+)
 from agentnave.adapters.base import AdapterHooks
 from agentnave.core import TASK_SEPARATOR
 from agentnave.decision_model import (
@@ -36,6 +43,11 @@ from agentnave.mcp_projection import without_empty_fields
 from agentnave.mcp_server import mcp
 from agentnave.orchestration_roles import role_catalog
 from agentnave.processes import spawn_process, terminate_process_tree
+
+
+def _native_seat_guidance(host: Host, model: str | None, effort: str | None) -> str:
+    return mcp_runtime.native_seat_dispatch(host, model, effort)[1]
+
 
 EXPECTED_TOOLS = [
     "start_agent",
@@ -631,9 +643,7 @@ async def test_start_agent_provider_inference_reports_unusable_seats_and_require
         assert native["status"] == "not_started" and native["reason"] == "native_seat"
         assert native["seat"] == "worker-easy" and native["provider"] == "claude"
         assert native["model"] == "chosen" and "effort" not in native
-        assert native["message"] == mcp_runtime.native_seat_guidance(
-            Host("claude", "env"), "chosen", None
-        )
+        assert native["message"] == _native_seat_guidance(Host("claude", "env"), "chosen", None)
         assert "nothing to wait for" in cast(str, native["next"])
         assert "invocation_id" not in native and "conversation_id" not in native
         assert "error" not in native and "recommendation" not in native
@@ -2426,9 +2436,9 @@ def test_host_startup_merges_exclusions_and_reports_identity(tmp_path: Path) -> 
         [
             sys.executable,
             "-c",
-            "import asyncio, json; from agentnave import mcp_server as s; "
+            "import asyncio, json; from agentnave import mcp_runtime as r, mcp_server as s; "
             "print(json.dumps([asyncio.run(s.list_members('codebuddy')).model_dump(mode='json'), "
-            "sorted(s.EXCLUDED_PROVIDERS), s.provider_selection()]))",
+            "sorted(r.EXCLUDED_PROVIDERS), r.provider_selection()]))",
         ],
         env=environment,
         cwd=tmp_path,
@@ -4737,7 +4747,7 @@ async def test_start_agent_auto_never_starts_when_the_decision_fails(
         assert native["status"] == "not_started" and native["reason"] == "native_seat"
         assert native["seat"] == "codex-w" and native["provider"] == "codex"
         assert native["model"] == "model-codex-w"
-        assert native["message"] == mcp_runtime.native_seat_guidance(
+        assert native["message"] == _native_seat_guidance(
             Host("codex", "env"), "model-codex-w", None
         )
         picked = _payload(native["recommendation"])
@@ -4974,7 +4984,7 @@ async def test_start_agent_chooses_every_seat_in_one_decision_request(
         ] == [["medium", "hard"], ["easy", "medium"], ["hard", "medium"]]
         assert all(one["decision_model_called"] is True for one in picked)
         assert [item["access"] for item in results] == ["write", "read", "write"]
-        assert payload["next"] == mcp_runtime.CODEX_WAIT_NEXT
+        assert payload["next"] == wait_guidance.CODEX_WAIT_NEXT
         await _finish(client, results)
 
 
@@ -5027,7 +5037,7 @@ async def test_one_task_that_cannot_start_does_not_stop_the_others(
         # The same receipt start_agent gives: the host's subagent needs the seat and its settings.
         assert native["seat"] == "codex-w" and native["provider"] == "codex"
         assert native["model"] == "model-codex-w"
-        assert native["message"] == mcp_runtime.native_seat_guidance(
+        assert native["message"] == _native_seat_guidance(
             Host("codex", "env"), "model-codex-w", None
         )
         assert "invocation_id" not in native and "conversation_id" not in native
@@ -5771,7 +5781,7 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         assert native["status"] == "not_started" and native["reason"] == "native_seat"
         assert native["seat"] == "review-main" and native["provider"] == "codex"
         assert native["model"] == "native-model" and native["effort"] == "high"
-        assert native["message"] == mcp_runtime.native_seat_guidance(
+        assert native["message"] == _native_seat_guidance(
             Host("codex", "env"), "native-model", "high"
         )
         assert "seat_fallback" not in native and "error" not in native
@@ -5802,7 +5812,7 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         )
         assert overridden["reason"] == "native_seat"
         assert overridden["model"] == "explicit-model" and overridden["effort"] == "low"
-        assert overridden["message"] == mcp_runtime.native_seat_guidance(
+        assert overridden["message"] == _native_seat_guidance(
             Host("codex", "env"), "explicit-model", "low"
         )
         provider_health.record(root, "codex", "auth", "explicit-model")
@@ -5851,7 +5861,7 @@ async def test_native_review_role_receipt_names_the_seat_model_and_effort(
         assert fallback_native["reason"] == "native_seat"
         assert fallback_native["provider"] == "codex" and "effort" not in fallback_native
         assert fallback_native["model"] == "native-backup"
-        assert fallback_native["message"] == mcp_runtime.native_seat_guidance(
+        assert fallback_native["message"] == _native_seat_guidance(
             Host("codex", "env"), "native-backup", None
         )
         skipped = _payload(fallback_native["seat_fallback"])
@@ -6723,14 +6733,14 @@ def test_native_seat_guidance_by_boss_host() -> None:
     # Claude: family alias mapping (including [1m] on family aliases), omit empty effort,
     # and pinned-version [1m] unavailability.
     claude = Host("claude", "env")
-    opus_msg = mcp_runtime.native_seat_guidance(claude, "claude-opus-5-5", "high")
+    opus_msg = _native_seat_guidance(claude, "claude-opus-5-5", "high")
     assert "Agent tool" in opus_msg and "model=opus" in opus_msg and "effort=high" in opus_msg
     assert "long context" not in opus_msg and "requires [1m]" not in opus_msg
-    alias_msg = mcp_runtime.native_seat_guidance(claude, "sonnet", None)
+    alias_msg = _native_seat_guidance(claude, "sonnet", None)
     assert "model=sonnet" in alias_msg and "omit effort" in alias_msg
     assert "long context" not in alias_msg and "requires [1m]" not in alias_msg
-    opus_1m_msg = mcp_runtime.native_seat_guidance(claude, "  OPUS[1M] ", "high")
-    assert opus_1m_msg == mcp_runtime.native_seat_guidance(claude, "opus", "high")
+    opus_1m_msg = _native_seat_guidance(claude, "  OPUS[1M] ", "high")
+    assert opus_1m_msg == _native_seat_guidance(claude, "opus", "high")
     assert "model=opus" in opus_1m_msg and "effort=high" in opus_1m_msg
     assert "long context" not in opus_1m_msg and "requires [1m]" not in opus_1m_msg
     for raw, family in (
@@ -6739,39 +6749,39 @@ def test_native_seat_guidance_by_boss_host() -> None:
         ("haiku[1m]", "haiku"),
         ("fable[1m]", "fable"),
     ):
-        msg = mcp_runtime.native_seat_guidance(claude, raw, None)
+        msg = _native_seat_guidance(claude, raw, None)
         assert f"model={family}" in msg and "omit effort" in msg
         assert "long context" not in msg and "requires [1m]" not in msg
-    none_msg = mcp_runtime.native_seat_guidance(claude, None, None)
+    none_msg = _native_seat_guidance(claude, None, None)
     assert "long context" not in none_msg and "requires [1m]" not in none_msg
     assert "alias is rejected" in none_msg
-    long_ctx_msg = mcp_runtime.native_seat_guidance(claude, "claude-sonnet-4-5[1m]", "medium")
+    long_ctx_msg = _native_seat_guidance(claude, "claude-sonnet-4-5[1m]", "medium")
     assert "[1m]" in long_ctx_msg and "unavailable" in long_ctx_msg
     assert "another version" in long_ctx_msg and "long context" not in long_ctx_msg
     assert "model=sonnet" not in long_ctx_msg
 
     # Codex: spawn_agent with model and optional reasoning_effort.
     codex = Host("codex", "env")
-    codex_with_effort = mcp_runtime.native_seat_guidance(codex, "gpt-6.1-sol", "high")
+    codex_with_effort = _native_seat_guidance(codex, "gpt-6.1-sol", "high")
     assert "spawn_agent" in codex_with_effort
     assert "model=gpt-6.1-sol" in codex_with_effort
     assert "reasoning_effort=high" in codex_with_effort
-    codex_no_effort = mcp_runtime.native_seat_guidance(codex, "gpt-6.1-sol", None)
+    codex_no_effort = _native_seat_guidance(codex, "gpt-6.1-sol", None)
     assert "spawn_agent" in codex_no_effort and "model=gpt-6.1-sol" in codex_no_effort
     assert "omit reasoning_effort" in codex_no_effort and "reasoning_effort=" not in codex_no_effort
 
     # Antigravity: invoke_subagent only allows inherit when effort is empty.
     agy = Host("antigravity", "env")
-    agy_no_effort = mcp_runtime.native_seat_guidance(agy, "gemini-3.8-pro", None)
+    agy_no_effort = _native_seat_guidance(agy, "gemini-3.8-pro", None)
     assert "invoke_subagent" in agy_no_effort and 'model="inherit"' in agy_no_effort
     assert "exact current model" in agy_no_effort and "unavailable" in agy_no_effort
-    agy_with_effort = mcp_runtime.native_seat_guidance(agy, "gemini-3.8-pro", "high")
+    agy_with_effort = _native_seat_guidance(agy, "gemini-3.8-pro", "high")
     assert "invoke_subagent" in agy_with_effort and 'model="inherit"' not in agy_with_effort
     assert "unavailable" in agy_with_effort and "effort=high" in agy_with_effort
 
     # Other hosts keep the generic built-in subagent guidance.
     for other in (Host("pi", "env"), Host("grok", "env"), Host()):
-        msg = mcp_runtime.native_seat_guidance(other, "m", "low")
+        msg = _native_seat_guidance(other, "m", "low")
         assert msg == "Dispatch it with the host's built-in subagent using model m, effort low."
 
 
@@ -6800,7 +6810,7 @@ async def test_native_seat_receipt_uses_antigravity_host_guidance(
             ).structured_content
         )
     assert receipt["status"] == "not_started" and receipt["reason"] == "native_seat"
-    assert receipt["message"] == mcp_runtime.native_seat_guidance(
+    assert receipt["message"] == _native_seat_guidance(
         Host("antigravity", "env"), "gemini-3.8-pro", None
     )
 

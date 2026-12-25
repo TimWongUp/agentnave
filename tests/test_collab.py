@@ -35,7 +35,6 @@ from agentnave.collab.dropbox import (
     MAIL_DIR_NAME,
     cleanup_invocation_dropbox,
     ensure_dropbox_dir,
-    remove_worktree_mail_dir,
 )
 from agentnave.collab.mail_db import MAIL_DB_NAME, MAIL_SCHEMA_VERSION, MailDB, MailRecord
 from agentnave.collab.queue import MAX_QUEUE_PER_TASK, TurnQueue
@@ -64,6 +63,17 @@ from agentnave.core import (
 from agentnave.models import Host, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import NativePrompt, encode_answer, mask_secrets
 from agentnave.store import Conversation, TaskRecord
+
+
+def _note_count(db: MailDB, workspace_id: str) -> int:
+    with db._read_conn() as conn:  # pyright: ignore[reportPrivateUsage]
+        if conn is None:
+            return 0
+        row = conn.execute(
+            "SELECT COUNT(*) FROM mail_messages WHERE workspace_id = ? AND kind = 'note'",
+            (workspace_id,),
+        ).fetchone()
+        return int(row[0]) if row is not None else 0
 
 
 def test_pytest_isolates_inherited_worker_channel(tmp_path: Path) -> None:
@@ -150,9 +160,9 @@ def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:
         proposed_by="boss",
     )
     assert db.delete_conversations(["c1"]) == 1
-    assert db.list_notes(workspace_id="ws1") == []
+    assert _note_count(db, "ws1") == 0
     assert len(db.list_facts("ws1")) == 1
-    assert db.delete_orphan_workspaces(["ws_other"], min_age_seconds=0) == 1
+    assert db.delete_workspaces(["ws1"]) == 1
     assert db.list_facts("ws1") == []
 
     import sqlite3
@@ -279,7 +289,8 @@ def test_turn_queue_bounds_restart_safe_and_voiding() -> None:
         front=True,
     )
     assert q.peek_next("inv2") == head_item
-    assert [item.message for item in q.pending_for("inv2")] == [
+    popped = [q.pop_next("inv2"), q.pop_next("inv2"), q.pop_next("inv2")]
+    assert [item.message for item in popped if item is not None] == [
         "urgent-restart",
         "queued-1",
         "queued-2",
@@ -659,11 +670,6 @@ def test_dropbox_cleanup_handles_readonly_and_symlinks(tmp_path: Path) -> None:
     os.chmod(ro_file, 0o444)
     cleanup_invocation_dropbox(dropbox, parent)
     assert not dropbox.exists()
-    assert not (wt / MAIL_DIR_NAME).exists()
-
-    # Worktree mail dir cleanup removes empty container without touching non-empty siblings.
-    (wt / MAIL_DIR_NAME).mkdir(parents=True)
-    remove_worktree_mail_dir(wt)
     assert not (wt / MAIL_DIR_NAME).exists()
 
 
@@ -1677,7 +1683,7 @@ def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
         )
         conn.commit()
     cleanup(tmp_path)
-    assert mail.list_notes(workspace_id="expired-ws") == []
+    assert _note_count(mail, "expired-ws") == 0
     assert mail.list_facts("expired-ws") == []
     assert len(mail.list_facts("live-ws")) == 1
     assert len(mail.list_facts("board-only-ws")) == 1
@@ -2054,8 +2060,8 @@ async def test_m5_bind_conversation_updates_workspace_after_handoff(tmp_path: Pa
             "inv-m5", env[ENV_AUTH], {"action": "note", "body": "bound to ws-new"}
         )
         assert res["ok"] is True
-        assert len(db.list_notes(workspace_id="ws-new")) == 1
-        assert db.list_notes(workspace_id="ws-old") == []
+        assert _note_count(db, "ws-new") == 1
+        assert _note_count(db, "ws-old") == 0
     finally:
         await sidecar.close()
 
@@ -2475,7 +2481,7 @@ async def test_v11_concurrent_quota_reservation_prevents_overshoot(tmp_path: Pat
             *[_try({"action": "note", "body": f"n{i}"}) for i in range(12)]
         )
         assert sum(note_results) == MAX_NOTES_PER_INVOCATION
-        assert len(db.list_notes(workspace_id="ws-burst")) == MAX_NOTES_PER_INVOCATION
+        assert _note_count(db, "ws-burst") == MAX_NOTES_PER_INVOCATION
 
         ask_results = await asyncio.gather(
             *[_try({"action": "ask", "question": f"q{i}", "wait_reply": False}) for i in range(8)]

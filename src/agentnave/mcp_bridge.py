@@ -49,27 +49,26 @@ def _sorted_secrets(secrets: Sequence[str]) -> tuple[str, ...]:
     return tuple(sorted(unique, key=len, reverse=True))
 
 
-def redact_secrets(text: str, secrets: Sequence[str], *, min_len: int = 1) -> str:
+def redact_secrets(text: str, secrets: Sequence[str]) -> str:
     """Replace any known secret values in ``text`` with ``[REDACTED]``."""
     out = text
     for secret in _sorted_secrets(secrets):
-        if len(secret) >= min_len:
-            out = out.replace(secret, "[REDACTED]")
+        out = out.replace(secret, "[REDACTED]")
     return out
 
 
-def _redact_value(value: Any, secrets: Sequence[str], *, min_len: int = 1) -> Any:
+def _redact_value(value: Any, secrets: Sequence[str]) -> Any:
     if not secrets:
         return value
     if isinstance(value, str):
-        return redact_secrets(value, secrets, min_len=min_len)
+        return redact_secrets(value, secrets)
     if isinstance(value, list):
-        return [_redact_value(item, secrets, min_len=min_len) for item in cast(list[Any], value)]
+        return [_redact_value(item, secrets) for item in cast(list[Any], value)]
     if isinstance(value, dict):
         return {
-            (
-                redact_secrets(key, secrets, min_len=min_len) if isinstance(key, str) else key
-            ): _redact_value(item, secrets, min_len=min_len)
+            (redact_secrets(key, secrets) if isinstance(key, str) else key): _redact_value(
+                item, secrets
+            )
             for key, item in cast(dict[Any, Any], value).items()
         }
     return value
@@ -144,7 +143,7 @@ class _DownstreamClient:
         self._closed = False
 
     def _redact(self, text: str) -> str:
-        return redact_secrets(text, self.all_secrets, min_len=1)
+        return redact_secrets(text, self.all_secrets)
 
     def _fail_pending(self, reason: str) -> None:
         safe = self._redact(reason)
@@ -345,7 +344,7 @@ class _DownstreamClient:
                 ],
                 "isError": True,
             }
-        return cast(dict[str, Any], _redact_value(result, self.all_secrets, min_len=1))
+        return cast(dict[str, Any], _redact_value(result, self.all_secrets))
 
     async def close(self) -> None:
         self._closed = True
@@ -429,12 +428,12 @@ class McpBridge:
                     raw_name = raw.get("name")
                     if not isinstance(raw_name, str) or not raw_name:
                         continue
-                    safe_name = redact_secrets(raw_name, self.all_secrets, min_len=1)
+                    safe_name = redact_secrets(raw_name, self.all_secrets)
                     public_name = expose_tool_name(mcp_id, safe_name, used)
                     routes[public_name] = (mcp_id, raw_name)
                     raw_schema = raw.get("inputSchema")
                     schema: dict[str, Any] = (
-                        cast(dict[str, Any], _redact_value(raw_schema, self.all_secrets, min_len=1))
+                        cast(dict[str, Any], _redact_value(raw_schema, self.all_secrets))
                         if isinstance(raw_schema, dict)
                         else {"type": "object", "properties": {}}
                     )
@@ -444,9 +443,7 @@ class McpBridge:
                     }
                     description = raw.get("description")
                     if isinstance(description, str) and description:
-                        entry["description"] = redact_secrets(
-                            description, self.all_secrets, min_len=1
-                        )
+                        entry["description"] = redact_secrets(description, self.all_secrets)
                     exposed.append(entry)
             self._exposed_tools = exposed
             self._routes = routes

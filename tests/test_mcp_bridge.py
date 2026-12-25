@@ -29,10 +29,8 @@ from agentnave.agy_acp import _check_turn  # pyright: ignore[reportPrivateUsage]
 from agentnave.agy_acp.protocol import open_session
 from agentnave.conversations import Conversations
 from agentnave.core import InvocationManager
-from agentnave.group import GroupSeat
 from agentnave.library import (
     LibraryConfigError,
-    bridge_command,
     resolve_bot_mcp_bridge,
     resolve_bot_mcps,
 )
@@ -267,7 +265,7 @@ def test_resolve_bot_mcp_bridge_fingerprint_and_fail_closed(tmp_path: Path) -> N
     spec1 = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec1 is not None
     assert spec1.server_name == "agentnave-lib"
-    cmd, args = bridge_command(spec1)
+    cmd, args = spec1.bridge_command()
     assert cmd == sys.executable
     assert "top-secret-1" not in " ".join((cmd, *args, spec1.fingerprint))
 
@@ -322,7 +320,7 @@ def test_mcp_bridge_stdio_e2e_isolation_redaction_large_payload_and_cleanup(tmp_
 
     spec = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec is not None
-    cmd, bridge_args = bridge_command(spec)
+    cmd, bridge_args = spec.bridge_command()
     proc = subprocess.Popen(
         [cmd, *bridge_args],
         stdin=subprocess.PIPE,
@@ -457,7 +455,7 @@ def test_mcp_bridge_stdin_eof_cancels_inflight_call_and_cleans_children(tmp_path
     )
     spec = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec is not None
-    cmd, bridge_args = bridge_command(spec)
+    cmd, bridge_args = spec.bridge_command()
     proc = subprocess.Popen(
         [cmd, *bridge_args],
         stdin=subprocess.PIPE,
@@ -665,7 +663,7 @@ def test_mcp_bridge_sigterm_cancels_inflight_call_and_cleans_children(tmp_path: 
     )
     spec = resolve_bot_mcp_bridge(tmp_path, "editor")
     assert spec is not None
-    cmd, bridge_args = bridge_command(spec)
+    cmd, bridge_args = spec.bridge_command()
     proc = subprocess.Popen(
         [cmd, *bridge_args],
         stdin=subprocess.PIPE,
@@ -991,19 +989,7 @@ def test_conversations_attaches_mcp_bridge_and_respects_boundaries(tmp_path: Pat
             )
         assert seen_requests[-1].mcp_bridge is None
 
-    # 4. GroupSeat hook attaches bridge for specialist seats only.
-    seat_spec = conversations._seat_mcp_bridge(  # pyright: ignore[reportPrivateUsage]
-        GroupSeat("s1", "claude", {}, work_dir, bot_id="editor")
-    )
-    assert seat_spec is not None and seat_spec.bot_id == "editor"
-    assert (
-        conversations._seat_mcp_bridge(  # pyright: ignore[reportPrivateUsage]
-            GroupSeat("s2", "claude", {}, work_dir, bot_id="steward")
-        )
-        is None
-    )
-
-    # 5. Corrupted library.json fails closed for specialists.
+    # 4. Corrupted library.json fails closed for specialists.
     (data_dir / "library.json").write_text("{corrupt", encoding="utf-8")
     with pytest.raises(ValueError, match="library.json"):
         conversations.start_task(

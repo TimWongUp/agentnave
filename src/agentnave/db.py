@@ -627,7 +627,6 @@ class Database:
         boss: str,
         host: str | None,
         file: str | None,
-        claimed_at: str | None = None,
         account: str | None = None,
     ) -> tuple[Workspace, Workspace, ClaimStatus]:
         """Link a waiting workspace (or withdraw one's own); the row before, after, and status."""
@@ -664,7 +663,7 @@ class Database:
                         "workspace_links.target_workspace), "
                         "target_host = coalesce(excluded.target_host, workspace_links.target_host), "
                         "claimed_at = excluded.claimed_at",
-                        (workspace_id, boss, target_ws, host, claimed_at or now()),
+                        (workspace_id, boss, target_ws, host, now()),
                     )
                 else:
                     existing = connection.execute(

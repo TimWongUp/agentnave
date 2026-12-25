@@ -247,8 +247,6 @@ class DeepSeekAdapter(AdapterHooks):
     def prepare(self, request: InvocationRequest) -> PreparedCommand:
         options = dict(request.provider_options)
         route = options.get("provider")
-        if "model" not in options and route is not None:
-            raise ValueError("deepseek provider requires model")
         if route is None:
             # The profile's default model keeps its own route (a gateway, say), a model a
             # configured provider declares takes that provider's route, and any other bare

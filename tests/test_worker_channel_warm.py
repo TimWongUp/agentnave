@@ -283,7 +283,7 @@ async def test_bot_resume_reuses_kept_process_and_its_idle_channel(
         await _assert_idle(sidecar, token)
 
         # Once the kept process is gone, so is its slot: secret, directory and token.
-        await manager.evict_warm_session(second_id)
+        await manager._pool.release("antigravity", first["sid"])  # pyright: ignore[reportPrivateUsage]
         assert token not in native_prompts._EPHEMERAL_SECRETS
         assert not dropbox.exists()
         with pytest.raises(SidecarError):

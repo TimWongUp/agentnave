@@ -29,7 +29,6 @@ from agentnave.members import (
     SettingsFileError,
     data_root,
     read_account_concurrencies,
-    read_account_concurrency,
 )
 
 
@@ -100,7 +99,7 @@ def test_every_cli_defaults_to_six_and_null_means_unlimited() -> None:
     assert read_account_concurrencies() == dict.fromkeys(providers, 6)
     write_settings(account_concurrency={"claude": None, "codex": 1, "grok": 10, "future": 2})
     limits = read_account_concurrencies()
-    assert limits["claude"] is None and read_account_concurrency("claude") is None
+    assert limits["claude"] is None
     assert (limits["codex"], limits["grok"], limits["antigravity"], limits["pi"]) == (
         1,
         10,
@@ -125,7 +124,7 @@ def test_an_invalid_limit_refuses_the_whole_file(value: object) -> None:
 def test_the_limit_map_must_be_an_object(value: object) -> None:
     write_settings(account_concurrency=value)
     with pytest.raises(SettingsFileError):
-        read_account_concurrency("codex")
+        read_account_concurrencies()
 
 
 def test_buckets_follow_the_account_a_run_really_uses(

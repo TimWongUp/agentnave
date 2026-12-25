@@ -35,9 +35,6 @@ from agentnave.host import detect_host, host_session_id, tray_private_client
 from agentnave.host_choice import (
     native_seat_dispatch as native_seat_dispatch,
 )
-from agentnave.host_choice import (
-    native_seat_guidance as native_seat_guidance,
-)
 from agentnave.inbox_events import InboxTracker, collect_inbox_state
 from agentnave.inbox_snapshot import InboxSnapshot
 from agentnave.isolated import ChangeSummary
@@ -118,25 +115,13 @@ from agentnave.t3_seats import T3OrchestrationMode, t3_call_state
 from agentnave.t3_seats import t3_active_mode as _t3_active_mode
 from agentnave.transport.packer import Snapshots
 from agentnave.wait_guidance import (
-    AGY_WAIT_AGAIN,
-    AGY_WAIT_NEXT,
-    BLOCKING_WAIT_AGAIN,
-    CLAUDE_LONG_WAIT_AGAIN,
-    CLAUDE_LONG_WAIT_NEXT,
-    CLAUDE_SHORT_WAIT_AGAIN,
-    CLAUDE_SHORT_WAIT_NEXT,
-    CODEX_WAIT_AGAIN,
-    CODEX_WAIT_NEXT,
     LONG_WAIT_SECONDS,
     LONG_WAIT_SENTENCE,
     TASK_ALREADY_WAITING,
-    WAIT_AGAIN,
-    WAIT_NEXT,
     WAIT_SECONDS,
     AgyWaitConfig,
     blocking_wait_again,
     build_wait_guidance,
-    claude_background_disabled,
     long_wait_enabled_for_host,
     read_agy_wait_config,
     watch_host_cli_supported,
@@ -1504,24 +1489,11 @@ __all__ = [
     "HOST",
     "LONG_WAIT_SENTENCE",
     "long_wait_enabled",
-    "claude_background_disabled",
     "_restrict_wait_windows",
-    "WAIT_AGAIN",
     "ALREADY_WAITING",
-    "WAIT_NEXT",
-    "CODEX_WAIT_NEXT",
-    "CODEX_WAIT_AGAIN",
-    "CLAUDE_LONG_WAIT_NEXT",
-    "CLAUDE_LONG_WAIT_AGAIN",
-    "CLAUDE_SHORT_WAIT_NEXT",
-    "CLAUDE_SHORT_WAIT_AGAIN",
-    "AGY_WAIT_NEXT",
-    "AGY_WAIT_AGAIN",
-    "BLOCKING_WAIT_AGAIN",
     "blocking_wait_again",
     "NATIVE_SEAT_NEXT",
     "native_seat_dispatch",
-    "native_seat_guidance",
     "build_mcp_instructions",
     "WAIT_SECONDS",
     "LONG_WAIT_SECONDS",

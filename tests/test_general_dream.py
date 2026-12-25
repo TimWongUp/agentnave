@@ -126,7 +126,7 @@ def _add(page: str, text: str, refs: list[str], *, stated: bool = False) -> dict
 
 def _run(plan: DreamPlan, *replies: str | None) -> DreamResult:
     """Drive a ready plan like the service does, with fake model replies per batch."""
-    assert plan.ready
+    assert plan.state == "ready"
     apply_pending_ops(plan)
     for index in range(len(plan.batches)):
         build_batch_prompt(plan, index)
@@ -482,7 +482,7 @@ def test_concurrent_edit_keeps_pending_ops_and_lands_them_without_a_model(
     assert has_pending_work(data, [], WINDOW)
 
     retry = _plan(data, memory, [_source(path)])
-    assert retry.ready and retry.batches == []
+    assert retry.state == "ready" and retry.batches == []
     done = _run(retry)
     assert done.status == "completed"
     text = env.read_text(encoding="utf-8")
@@ -763,7 +763,7 @@ def test_sources_are_validated_and_runs_conflict_while_locked(
     with pytest.raises(ValueError, match="预览版"):
         finish(first, now=WHEN)
     monkeypatch.delenv("AGENTNAVE_PREVIEW")
-    assert _plan(data, memory, [_source(path)]).ready
+    assert _plan(data, memory, [_source(path)]).state == "ready"
 
 
 def test_broken_state_refuses_instead_of_rereading(
@@ -2309,7 +2309,7 @@ def test_pending_root_and_per_page_checkpoint(
     other.mkdir()
     (other / names[0]).write_bytes(b"other")
     assert not has_pending_work(data, [], WINDOW, now=WHEN, memory_root=other)
-    assert not _plan(data, other, []).ready
+    assert _plan(data, other, []).state != "ready"
     other_src = _session(
         tmp_path, "other_root", [_event("user", "其他目录聊聊", "2026-12-14T02:00:00Z")]
     )
@@ -2474,7 +2474,7 @@ def test_same_root_rejects_symlinked_old_root_and_legacy_adopt_ignores_uppercase
     except OSError:
         pytest.skip("Symlinks unavailable")
     assert not has_pending_work(data, [], WINDOW, now=WHEN, memory_root=root_b)
-    assert not _plan(data, root_b, []).ready
+    assert _plan(data, root_b, []).state != "ready"
 
     # Legacy record without memory_root must not write into uppercase preferences.MD.
     (root_b / "preferences.MD").write_bytes(b"# legacy\n")
@@ -2746,7 +2746,7 @@ def test_over_500_sources_across_seven_days_slices_bounded_without_failing(
     assert has_pending_work(data, many_sources, WINDOW, memory_root=memory, min_sessions=3)
     plan = _plan(data, memory, many_sources)
     try:
-        assert plan.ready
+        assert plan.state == "ready"
         total_slices = sum(len(batch.slices) for batch in plan.batches)
         assert total_slices == MAX_SOURCES
     finally:

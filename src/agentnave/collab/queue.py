@@ -145,9 +145,6 @@ class TurnQueue:
     def peek_voided(self, invocation_id: str) -> list[dict[str, object]]:
         return list(self._voided.get(invocation_id, ()))
 
-    def pending_for(self, invocation_id: str) -> list[QueuedTurn]:
-        return list(self._queues.get(invocation_id, ()))
-
     def pending_count(self, invocation_id: str) -> int:
         return len(self._queues.get(invocation_id, ()))
 

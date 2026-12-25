@@ -32,7 +32,6 @@ from agentnave.decision_model import (
 )
 
 type Verdict = Literal["keep", "drop", "review"]
-type CheckFailureReason = Literal["none", "assertion", "error"]
 type CheckKind = Literal["yes_no", "choice", "score"]
 
 _QUESTION_KEY = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -146,8 +145,6 @@ class CheckEvaluation:
 
     passed: bool
     unscored: bool
-    failure_reason: CheckFailureReason
-    score: float | None = None
     reason: str | None = None
     # Structured counterpart of `reason` for the tray: {"check", "code", ...threshold}.
     why: dict[str, Any] | None = None
@@ -333,7 +330,6 @@ def _check_confidence(
         return CheckEvaluation(
             passed=False,
             unscored=True,
-            failure_reason="error",
             reason=f"{key}: confidence missing (need >= {min_confidence:g})",
             why={"check": key, "code": "missing_confidence", "min": min_confidence},
         )
@@ -341,7 +337,6 @@ def _check_confidence(
         return CheckEvaluation(
             passed=False,
             unscored=True,
-            failure_reason="error",
             reason=f"{key}: confidence {confidence:.2f} < {min_confidence:g}",
             why={"check": key, "code": "low_confidence", "min": min_confidence},
         )
@@ -359,7 +354,6 @@ def evaluate_check(
         return CheckEvaluation(
             passed=False,
             unscored=True,
-            failure_reason="error",
             reason=f"{key}: missing answer",
             why={"check": key, "code": "missing_answer"},
         )
@@ -367,7 +361,6 @@ def evaluate_check(
         return CheckEvaluation(
             passed=False,
             unscored=True,
-            failure_reason="error",
             reason=f"{key}: {answer.code}: {answer.message}",
             why={"check": key, "code": "provider_error", "error_code": answer.code},
         )
@@ -384,14 +377,10 @@ def evaluate_check(
             return CheckEvaluation(
                 passed=False,
                 unscored=False,
-                failure_reason="assertion",
-                score=answer.probability,
                 reason=f"{key}: probability {answer.probability:.2f} < {rule.min_probability:g}",
                 why={"check": key, "code": "below_min_probability", "min": rule.min_probability},
             )
-        return CheckEvaluation(
-            passed=True, unscored=False, failure_reason="none", score=answer.probability
-        )
+        return CheckEvaluation(passed=True, unscored=False)
     if isinstance(question, Choice) and isinstance(answer, ChoiceAnswer):
         chosen_prob = answer.probabilities.get(answer.choice)
         if low_conf := _check_confidence(
@@ -403,8 +392,6 @@ def evaluate_check(
                 return CheckEvaluation(
                     passed=False,
                     unscored=False,
-                    failure_reason="assertion",
-                    score=chosen_prob,
                     reason=f"{key}: choice {answer.choice!r} not in {rule.allowed}",
                     why={"check": key, "code": "choice_not_allowed", "allowed": list(rule.allowed)},
                 )
@@ -413,7 +400,6 @@ def evaluate_check(
                     return CheckEvaluation(
                         passed=False,
                         unscored=True,
-                        failure_reason="error",
                         reason=f"{key}: probability missing for choice {answer.choice!r}",
                         why={"check": key, "code": "missing_choice_probability"},
                     )
@@ -421,8 +407,6 @@ def evaluate_check(
                     return CheckEvaluation(
                         passed=False,
                         unscored=False,
-                        failure_reason="assertion",
-                        score=chosen_prob,
                         reason=f"{key}: probability {chosen_prob:.2f} < {rule.min_probability:g}",
                         why={
                             "check": key,
@@ -430,9 +414,7 @@ def evaluate_check(
                             "min": rule.min_probability,
                         },
                     )
-        return CheckEvaluation(
-            passed=True, unscored=False, failure_reason="none", score=chosen_prob
-        )
+        return CheckEvaluation(passed=True, unscored=False)
     if isinstance(question, Score) and isinstance(answer, ScoreAnswer):
         if low_conf := _check_confidence(
             key, answer.confidence, rule.min_confidence if rule else None
@@ -442,18 +424,13 @@ def evaluate_check(
             return CheckEvaluation(
                 passed=False,
                 unscored=False,
-                failure_reason="assertion",
-                score=answer.score,
                 reason=f"{key}: score {answer.score:.2f} < {rule.min_score:g}",
                 why={"check": key, "code": "below_min_score", "min": rule.min_score},
             )
-        return CheckEvaluation(
-            passed=True, unscored=False, failure_reason="none", score=answer.score
-        )
+        return CheckEvaluation(passed=True, unscored=False)
     return CheckEvaluation(
         passed=False,
         unscored=True,
-        failure_reason="error",
         reason=f"{key}: answer type mismatch",
         why={"check": key, "code": "answer_type_mismatch"},
     )

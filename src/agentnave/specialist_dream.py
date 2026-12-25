@@ -21,21 +21,35 @@ from __future__ import annotations
 
 import difflib
 import hashlib
-import importlib
 import json
 import os
 import re
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, suppress
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path, PurePosixPath
-from typing import Literal, NotRequired, Protocol, TypedDict, cast
+from typing import Literal, TypedDict, cast
 from uuid import uuid4
 
-from agentnave import bot_memory
-from agentnave.bot_memory import bot_dir_lock, bot_memory_lock
+from agentnave.bot_memory import (
+    bot_assets_fence,
+    bot_dir_lock,
+    bot_memory_lock,
+    record_bot_change,
+)
+from agentnave.bot_projects import (
+    Observation,
+    ProjectInfo,
+    list_projects,
+    read_project_observations,
+)
+from agentnave.bot_roots import (
+    BotAssetsBlocked,
+    ensure_no_bots_migration,
+    verify_bot_home,
+)
 from agentnave.bots import (
     DEFAULT_PROFILE_LIMIT_BYTES,
     STEWARD_BOT_ID,
@@ -95,71 +109,11 @@ UNTRUSTED_ORIGIN_PREFIXES: tuple[str, ...] = (
 )
 
 type DreamStatus = Literal["completed", "skipped", "failed", "conflict"]
-type _FenceFn = Callable[[Path, BotConfig | None], AbstractContextManager[None]]
 
 
 class SpecialistDreamItem(TypedDict):
     bot: str
     scope: str
-
-
-class _ProjectInfo(TypedDict):
-    key: str
-    identity: str
-    root: str
-
-
-class _Observation(TypedDict):
-    date: str
-    fact_id: str
-    source: str
-    text: str
-    file: str
-
-
-class _Method(TypedDict):
-    date: str
-    method_id: str
-    sources: list[str]
-    evidence: str
-    text: str
-    section: NotRequired[str]
-    file: NotRequired[str]
-
-
-class _BotProjectsAPI(Protocol):
-    def list_projects(self, bot: BotConfig) -> list[_ProjectInfo]: ...
-    def read_project_observations(self, bot: BotConfig, key: str) -> list[_Observation]: ...
-    def read_methods(self, bot: BotConfig) -> tuple[str, list[_Method]]: ...
-
-
-class _BotRootsAPI(Protocol):
-    BotAssetsBlocked: type[ValueError]
-
-    def ensure_no_bots_migration(self, data_root: Path, *, action: str) -> None: ...
-    def verify_bot_home(self, bot: BotConfig, data_root: Path) -> Path: ...
-
-
-class _RecordBotChangeFn(Protocol):
-    def __call__(
-        self,
-        data_root: Path,
-        bot_id: str,
-        *,
-        by: str,
-        file: str,
-        old: str,
-        new: str,
-        now: datetime | None = None,
-    ) -> None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class _Phase4Deps:
-    projects: _BotProjectsAPI
-    roots: _BotRootsAPI
-    assets_fence: _FenceFn
-    record_bot_change: _RecordBotChangeFn
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,9 +153,7 @@ class SpecialistDreamSnapshot:
     state_sha: str
     pending_sources: tuple[DreamSourceRef, ...]
     known_sources: tuple[DreamSourceRef, ...]
-    known_method_ids: tuple[str, ...]
     known_methods: tuple[MethodRef, ...] = ()
-    has_pending_recovery: bool = False
     subpage_shas: Mapping[str, str] = field(default_factory=dict[str, str])
 
 
@@ -236,9 +188,6 @@ class SpecialistDreamResult:
     new_methods_sha: str | None = None
     rejected_reasons: tuple[str, ...] = ()
     run_id: str | None = None
-
-    def to_wire(self) -> dict[str, str]:
-        return {"status": self.status, "summary": self.summary}
 
 
 @dataclass(frozen=True, slots=True)
@@ -290,23 +239,6 @@ def _status_result(
         scope=scope,
         day=day,
         run_id=run_id,
-    )
-
-
-def _load_phase4() -> _Phase4Deps:
-    try:
-        projects = cast(_BotProjectsAPI, importlib.import_module("agentnave.bot_projects"))
-        roots = cast(_BotRootsAPI, importlib.import_module("agentnave.bot_roots"))
-    except ModuleNotFoundError as exc:
-        raise RuntimeError(
-            "Specialist dreaming requires Phase 4 modules (bot_projects, bot_roots)."
-        ) from exc
-    fence = cast(_FenceFn | None, getattr(bot_memory, "bot_assets_fence", None))
-    recorder = cast(_RecordBotChangeFn | None, getattr(bot_memory, "record_bot_change", None))
-    if fence is None or recorder is None:
-        raise RuntimeError("Specialist dreaming requires Phase 4 bot_memory helpers.")
-    return _Phase4Deps(
-        projects=projects, roots=roots, assets_fence=fence, record_bot_change=recorder
     )
 
 
@@ -416,12 +348,12 @@ def _parse_method_refs(
     return tuple(found)
 
 
-def _observation_sha(item: _Observation) -> str:
+def _observation_sha(item: Observation) -> str:
     raw = f"{item['date']}|{item['fact_id']}|{item['source']}|{_one_line(item['text'])}"
     return _sha256(raw.encode("utf-8"))
 
 
-def _logs_fingerprint(observations: Sequence[_Observation]) -> str:
+def _logs_fingerprint(observations: Sequence[Observation]) -> str:
     digest = hashlib.sha256()
     for item in observations:
         digest.update(_observation_sha(item).encode("ascii") + b"\n")
@@ -490,7 +422,7 @@ def _pending_commit_for(state: dict[str, object], scope: str) -> dict[str, objec
 
 
 def _source_refs(
-    scope: str, observations: Sequence[_Observation], consumed: Mapping[str, Mapping[str, str]]
+    scope: str, observations: Sequence[Observation], consumed: Mapping[str, Mapping[str, str]]
 ) -> tuple[tuple[DreamSourceRef, ...], tuple[DreamSourceRef, ...]]:
     known: list[DreamSourceRef] = []
     pending: list[DreamSourceRef] = []
@@ -504,31 +436,30 @@ def _source_refs(
     return tuple(pending), tuple(known)
 
 
-def _ensure_eligible_bot(bot: BotConfig, data_root: Path, deps: _Phase4Deps) -> Path:
+def _ensure_eligible_bot(bot: BotConfig, data_root: Path) -> Path:
     if bot.id == STEWARD_BOT_ID:
         raise ValueError("Steward bot is excluded from specialist dreaming")
     if not _is_scoped_bot(bot):
         raise ValueError(f"Specialist {bot.id!r} does not use v3 project-scoped memory")
-    deps.roots.ensure_no_bots_migration(data_root, action="员工做梦")
-    return deps.roots.verify_bot_home(bot, data_root)
+    ensure_no_bots_migration(data_root, action="员工做梦")
+    return verify_bot_home(bot, data_root)
 
 
 def list_pending_scopes(bot: BotConfig, *, data_root: Path | None = None) -> list[str]:
     """Opaque project scopes of `bot` that have new unconsumed observations or pending recovery."""
     if _is_preview() or bot.id == STEWARD_BOT_ID or not _is_scoped_bot(bot):
         return []
-    deps = _load_phase4()
     root_data = data_root if data_root is not None else app_data_root()
-    deps.roots.ensure_no_bots_migration(root_data, action="规划员工做梦")
-    deps.roots.verify_bot_home(bot, root_data)
+    ensure_no_bots_migration(root_data, action="规划员工做梦")
+    verify_bot_home(bot, root_data)
     _, state = _load_state(root_data, bot.id)
     scopes: list[str] = []
-    for project in deps.projects.list_projects(bot):
+    for project in list_projects(bot):
         key = project["key"]
         if _pending_commit_for(state, key) is not None:
             scopes.append(key)
             continue
-        observations = deps.projects.read_project_observations(bot, key)
+        observations = read_project_observations(bot, key)
         if observations and _source_refs(key, observations, _consumed_map(state, key))[0]:
             scopes.append(key)
     return sorted(scopes)
@@ -544,9 +475,8 @@ def plan_specialist_dreams(
     _check_day(day)
     if _is_preview():
         return []
-    deps = _load_phase4()
     root_data = data_root if data_root is not None else app_data_root()
-    deps.roots.ensure_no_bots_migration(root_data, action="规划员工做梦")
+    ensure_no_bots_migration(root_data, action="规划员工做梦")
     if bots is None:
         doc = read_bots(root_data)
         candidates: Sequence[BotConfig] = doc.bots if doc is not None else ()
@@ -625,7 +555,7 @@ def _render_prompt(
     methods_sha: str,
     logs_sha: str,
     methods: Sequence[MethodRef],
-    pending_obs: Sequence[_Observation],
+    pending_obs: Sequence[Observation],
     *,
     methods_oversized: bool = False,
     has_methods_dir: bool = False,
@@ -706,15 +636,14 @@ def prepare_specialist_dream(
     _check_scope(scope)
     if _is_preview():
         raise ValueError("Preview builds never run specialist dreaming")
-    deps = _load_phase4()
     root_data = data_root if data_root is not None else app_data_root()
-    home = _ensure_eligible_bot(bot, root_data, deps)
-    if scope not in {item["key"] for item in deps.projects.list_projects(bot)}:
+    home = _ensure_eligible_bot(bot, root_data)
+    if scope not in {item["key"] for item in list_projects(bot)}:
         raise ValueError(f"Unknown project scope {scope!r} for specialist {bot.id!r}")
 
     methods_bytes = _read_bytes(resolve_within_dir(home, METHODS_FILE))
     methods_sha = _sha256(methods_bytes)
-    observations = deps.projects.read_project_observations(bot, scope)
+    observations = read_project_observations(bot, scope)
     logs_sha = _logs_fingerprint(observations)
     state_sha, state = _load_state(root_data, bot.id)
     pending_commit = _pending_commit_for(state, scope)
@@ -751,10 +680,8 @@ def prepare_specialist_dream(
         state_sha=state_sha,
         pending_sources=pending_refs,
         known_sources=known_refs,
-        known_method_ids=tuple(item.method_id or item.ref for item in method_refs),
         known_methods=method_refs,
         subpage_shas={page: _sha256(data) for page, data in subpages.items()},
-        has_pending_recovery=pending_commit is not None,
     )
     return PreparedSpecialistDream(bot.id, scope, day, prompt, snapshot)
 
@@ -866,7 +793,6 @@ def _reconcile_locked(
     scope: str,
     home: Path,
     data_root: Path,
-    deps: _Phase4Deps,
     now: datetime,
 ) -> tuple[bool, SpecialistDreamResult | None]:
     _, state = _load_state(data_root, bot.id)
@@ -918,7 +844,7 @@ def _reconcile_locked(
     if (added or removed) and not _history_has_entry(
         data_root, bot.id, by=by, file=rel_file, added=added, removed=removed
     ):
-        deps.record_bot_change(
+        record_bot_change(
             data_root,
             bot.id,
             by=by,
@@ -941,7 +867,7 @@ def _reconcile_locked(
                 if (sub_added or sub_removed) and not _history_has_entry(
                     data_root, bot.id, by=by, file=sub_rel, added=sub_added, removed=sub_removed
                 ):
-                    deps.record_bot_change(
+                    record_bot_change(
                         data_root,
                         bot.id,
                         by=by,
@@ -1021,11 +947,10 @@ def reconcile_specialist_dream(
     _check_scope(scope)
     if _is_preview():
         raise ValueError("Preview builds never reconcile specialist dreaming")
-    deps = _load_phase4()
     root_data = data_root if data_root is not None else app_data_root()
-    home = _ensure_eligible_bot(bot, root_data, deps)
-    with deps.assets_fence(root_data, bot), bot_dir_lock(home, root_data):
-        return _reconcile_locked(bot, scope, home, root_data, deps, _now(now))[1]
+    home = _ensure_eligible_bot(bot, root_data)
+    with bot_assets_fence(root_data, bot), bot_dir_lock(home, root_data):
+        return _reconcile_locked(bot, scope, home, root_data, _now(now))[1]
 
 
 def _parse_model_payload(raw: str | Mapping[str, object]) -> dict[str, object]:
@@ -1053,7 +978,7 @@ def _is_trusted_origin(source: str) -> bool:
     )
 
 
-def _contains_project_leak(text: str, projects: Sequence[_ProjectInfo]) -> bool:
+def _contains_project_leak(text: str, projects: Sequence[ProjectInfo]) -> bool:
     folded = text.casefold()
     for info in projects:
         for detail in (info["identity"], info["root"]):
@@ -1068,7 +993,7 @@ def _contains_project_leak(text: str, projects: Sequence[_ProjectInfo]) -> bool:
 
 
 def _check_safe_text(
-    raw: object, projects: Sequence[_ProjectInfo], *, empty_err: str
+    raw: object, projects: Sequence[ProjectInfo], *, empty_err: str
 ) -> tuple[str | None, str | None]:
     if not isinstance(raw, str):
         return None, empty_err
@@ -1084,7 +1009,7 @@ def _check_safe_text(
 
 
 def _parse_digests(
-    payload: Mapping[str, object], *, scope: str, projects: Sequence[_ProjectInfo]
+    payload: Mapping[str, object], *, scope: str, projects: Sequence[ProjectInfo]
 ) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     raw_digests = payload.get("digests")
@@ -1251,7 +1176,7 @@ def _parse_sources(
     *,
     scope: str,
     known_by_key: Mapping[tuple[str, str], DreamSourceRef],
-    disk_by_key: Mapping[tuple[str, str], _Observation],
+    disk_by_key: Mapping[tuple[str, str], Observation],
 ) -> tuple[list[tuple[str, str, str]], str | None]:
     if not isinstance(raw_sources, list) or not raw_sources:
         return [], "missing_sources"
@@ -1287,8 +1212,8 @@ class _ValidationCtx:
     snapshot: SpecialistDreamSnapshot
     known_by_key: Mapping[tuple[str, str], DreamSourceRef]
     pending_keys: set[tuple[str, str]]
-    disk_by_key: Mapping[tuple[str, str], _Observation]
-    projects: Sequence[_ProjectInfo]
+    disk_by_key: Mapping[tuple[str, str], Observation]
+    projects: Sequence[ProjectInfo]
     methods_by_ref: Mapping[str, MethodRef]
     methods_by_legacy_id: Mapping[str, MethodRef]
     disk_methods_by_line: Mapping[tuple[str, int], MethodRef]
@@ -1511,8 +1436,8 @@ def _validate_proposals(
     proposals: Sequence[object],
     *,
     snapshot: SpecialistDreamSnapshot,
-    disk_obs: Sequence[_Observation],
-    projects: Sequence[_ProjectInfo],
+    disk_obs: Sequence[Observation],
+    projects: Sequence[ProjectInfo],
     disk_methods: Sequence[MethodRef],
     home: Path | None = None,
     allow_split: bool = True,
@@ -1818,7 +1743,6 @@ def _commit_methods_with_checkpoint(
     run_id: str,
     home: Path,
     data_root: Path,
-    deps: _Phase4Deps,
     state: dict[str, object],
     old_bytes: bytes | None,
     old_text: str,
@@ -1884,7 +1808,7 @@ def _commit_methods_with_checkpoint(
     if (added or removed) and not _history_has_entry(
         data_root, bot.id, by=by, file=rel_file, added=added, removed=removed
     ):
-        deps.record_bot_change(
+        record_bot_change(
             data_root, bot.id, by=by, file=rel_file, old=old_text, new=new_text, now=when
         )
     if before_write_hook is not None:
@@ -2040,16 +1964,15 @@ def _apply_and_commit_locked(
     raw_proposals: Sequence[object],
     run_id: str,
     root_data: Path,
-    deps: _Phase4Deps,
     when: datetime,
     fault_hook: Callable[[str], None] | None,
 ) -> tuple[SpecialistDreamResult, _RunAudit | None]:
-    had_pending, recovered = _reconcile_locked(bot, snap.scope, home, root_data, deps, when)
+    had_pending, recovered = _reconcile_locked(bot, snap.scope, home, root_data, when)
     if recovered is not None:
         return recovered, None
     methods_bytes = _read_bytes(resolve_within_dir(home, METHODS_FILE))
     methods_sha = _sha256(methods_bytes)
-    disk_obs = deps.projects.read_project_observations(bot, snap.scope)
+    disk_obs = read_project_observations(bot, snap.scope)
     state_sha, state = _load_state(root_data, bot.id)
     if methods_sha != snap.methods_sha or _logs_fingerprint(disk_obs) != snap.project_logs_sha:
         return (
@@ -2100,7 +2023,7 @@ def _apply_and_commit_locked(
         if _sha256(subpages[name]) != sha:
             raise ValueError("methods_changed_before_write")
     disk_methods = _all_method_refs(old_text, subpages)
-    projects = deps.projects.list_projects(bot)
+    projects = list_projects(bot)
     digests = _parse_digests(payload, scope=snap.scope, projects=projects)
     allow_split = len(methods_bytes or b"") > DEFAULT_PROFILE_LIMIT_BYTES or bool(subpages)
     promotes, retracts, splits, kept_in_log, rejected, unapplied = _validate_proposals(
@@ -2152,7 +2075,6 @@ def _apply_and_commit_locked(
             run_id=run_id,
             home=home,
             data_root=root_data,
-            deps=deps,
             state=state,
             old_bytes=methods_bytes,
             old_text=old_text,
@@ -2172,7 +2094,7 @@ def _apply_and_commit_locked(
             if (sub_added or sub_removed) and not _history_has_entry(
                 root_data, bot.id, by=by, file=rel_file, added=sub_added, removed=sub_removed
             ):
-                deps.record_bot_change(
+                record_bot_change(
                     root_data, bot.id, by=by, file=rel_file, old=sub_old, new=sub_new, now=when
                 )
         result = _build_outcome_result(
@@ -2279,7 +2201,6 @@ def finish_specialist_dream(
     *,
     data_root: Path | None = None,
     now: datetime | None = None,
-    write_diary: bool = True,
     _fault_hook: Callable[[str], None] | None = None,
 ) -> SpecialistDreamResult:
     """Verify model proposals against `prepared.snapshot` and commit under lock on the server."""
@@ -2298,14 +2219,13 @@ def finish_specialist_dream(
             scope=snap.scope,
             day=snap.day,
         )
-    deps = _load_phase4()
     root_data = data_root if data_root is not None else app_data_root()
     when = _now(now)
     run_id = _new_run_id(bot.id, snap.day)
     pending_source_ids = [f"{ref.fact_id}@{ref.source}" for ref in snap.pending_sources]
     try:
-        home = _ensure_eligible_bot(bot, root_data, deps)
-    except deps.roots.BotAssetsBlocked:
+        home = _ensure_eligible_bot(bot, root_data)
+    except BotAssetsBlocked:
         return _status_result(
             "conflict", "bot_assets_blocked", bot_id=bot.id, scope=snap.scope, day=snap.day
         )
@@ -2399,7 +2319,7 @@ def finish_specialist_dream(
         return failed
     audit: _RunAudit | None = None
     try:
-        with deps.assets_fence(root_data, bot), bot_dir_lock(home, root_data):
+        with bot_assets_fence(root_data, bot), bot_dir_lock(home, root_data):
             result, audit = _apply_and_commit_locked(
                 bot=bot,
                 home=home,
@@ -2408,11 +2328,10 @@ def finish_specialist_dream(
                 raw_proposals=raw_proposals,
                 run_id=run_id,
                 root_data=root_data,
-                deps=deps,
                 when=when,
                 fault_hook=_fault_hook,
             )
-    except deps.roots.BotAssetsBlocked:
+    except BotAssetsBlocked:
         result = _status_result(
             "conflict", "bot_assets_blocked", bot_id=bot.id, scope=snap.scope, day=snap.day
         )
@@ -2442,7 +2361,7 @@ def finish_specialist_dream(
             unapplied=audit.unapplied,
             files=audit.files,
         )
-    if write_diary and result.status in ("completed", "skipped"):
+    if result.status in ("completed", "skipped"):
         append_specialist_diary(root_data, snap.day, result)
     return result
 
@@ -2698,11 +2617,10 @@ def undo_specialist_dream(
     if bot is None:
         raise ValueError(f"未找到专业员工：{bot_id}")
 
-    deps = _load_phase4()
     when = _now(now)
     try:
-        home = _ensure_eligible_bot(bot, data_root, deps)
-        with deps.assets_fence(data_root, bot), bot_dir_lock(home, data_root):
+        home = _ensure_eligible_bot(bot, data_root)
+        with bot_assets_fence(data_root, bot), bot_dir_lock(home, data_root):
             current_texts: dict[str, str] = {}
             for rel_path, expected_after in expected_files.items():
                 if rel_path != METHODS_FILE and not (
@@ -2863,7 +2781,7 @@ def undo_specialist_dream(
                 raise
 
             for rel_path, cur_text, restored, _should_delete, _exp in write_steps:
-                deps.record_bot_change(
+                record_bot_change(
                     data_root,
                     bot.id,
                     by=f"dream-undo:{run_id}",
@@ -2875,7 +2793,7 @@ def undo_specialist_dream(
             record["undone"] = True
             record["undone_at"] = _iso(when)
             write_run_record(data_root, record)
-    except deps.roots.BotAssetsBlocked as exc:
+    except BotAssetsBlocked as exc:
         return {"status": "conflict", "summary": str(exc)}
     except TimeoutError:
         return {"status": "conflict", "summary": f"员工 {bot.id} 目录锁超时，未撤销。"}
