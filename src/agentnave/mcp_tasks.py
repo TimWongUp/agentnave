@@ -586,6 +586,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         caller_options = dict(provider_options or {})
         if session_id is not None and arguments.explicit_model and "model" not in caller_options:
             caller_options = arguments.apply_history(caller_options)
+        caller_options = arguments.keep_fast_off(caller_options, seat)
         options, seat_applied = apply_seat(seat, provider, caller_options)
         options = arguments.apply_history(options)
         options, defaults_applied = apply_task_defaults(

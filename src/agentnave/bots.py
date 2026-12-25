@@ -227,6 +227,7 @@ class BotConfig(_BotDocument):
     account: Nonblank | None = None
     model: Nonblank | None = None
     effort: str | None = None
+    fast: bool = Field(default=False, exclude_if=lambda v: not v)
     fallbacks: list[SeatChoice] = Field(default_factory=list[SeatChoice], max_length=3)
     profile_limit_bytes: MemoryLimit | None = None
     log_window_bytes: MemoryLimit | None = None
@@ -324,6 +325,7 @@ class BotConfig(_BotDocument):
             account=self.account,
             model=self.model,
             effort=self.effort or "",
+            fast=self.fast,
             fallbacks=self.fallbacks,
         )
 

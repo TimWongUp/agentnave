@@ -161,6 +161,8 @@ def recommendation_payload(
             payload["model"] = model
         if effort:
             payload["effort"] = effort
+        if (fast := found.fast if started is None else started.get("fast")) is not None:
+            payload["fast"] = fast
     if found.note:
         payload["note"] = found.note
     return payload

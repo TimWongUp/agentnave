@@ -821,11 +821,30 @@
     if (!cliUsable(scene)(provider)) return true;
     if (pick.account && !accountLabel(pick.account)) return true;
     if (!seatModels(provider).length) return true;
+    if (pick.fast && !S.takesFast(provider, pick.model)) return true;
     if (scene === "discussion") return S.meetings.pinIssue(pick);
     return Boolean(pick.model) && (outOfPool(provider, pick.model) || unlisted(provider, pick.model));
   }
 
-  // A seat's CLI, then one of that CLI's models, then an effort or the member's default.
+  // The pick's fast switch, off by default; only for a model that has a fast mode. One saved on a
+  // model that no longer has it still shows, so it can be turned off (ADR-0171).
+  function fastSwitch(key, name, seat, onSet) {
+    const takes = S.takesFast(seat?.provider, seat?.model);
+    if (!takes && !seat?.fast) return null;
+    const note = takes ? AN.L("更耗额度", "Uses more quota") : AN.L("当前模型不支持", "Not on this model");
+    return el("label", { className: "seat-fast", title: takes && seat.provider === "claude" ? AN.L("订阅账号从用量额度另外扣费", "Subscription accounts pay for it from usage credits") : "" },
+      el("input", {
+        type: "checkbox", className: "switch-input", dataset: { focusKey: `${key}/fast` }, checked: Boolean(seat.fast), "aria-label": AN.L(`${name}的 Fast（${note}）`, `Fast for ${name} (${note})`),
+        onChange: (e) => {
+          const { fast, ...rest } = seat;
+          onSet(e.target.checked ? { ...rest, fast: true } : rest);
+        },
+      }),
+      el("span", {}, "Fast"), el("span", { className: `s-muted${takes ? "" : " is-bad"}` }, note));
+  }
+
+  // A seat's CLI, then one of that CLI's models, then an effort or the member's default, and the
+  // fast switch under them where the model has one.
   function seatSelects(key, name, seat, onSet, unset = AN.L("自动", "Auto"), modelLabel = AN.L(`${name}的模型`, `Model for ${name}`), scene = "task", taken = new Set((seat?.fallbacks || []).map((pick) => choiceKey(pick, scene)))) {
     const provider = seat?.provider || "";
     const usable = cliUsable(scene);
@@ -880,6 +899,7 @@
       reviewSelect(`${key}/model`, modelLabel, shownModel,
         seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),
+      fastSwitch(key, name, seat, onSet),
     ];
   }
 

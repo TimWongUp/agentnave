@@ -207,8 +207,9 @@ def _validate_dream_seat(seat_name: str) -> ReviewSeat:
         seat_cfg, _ = lookup_tray_seat_with_access(seat_name)
     except (MemberFileError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
-    # Never randomize or fall back to secondary choices on a legacy dream seat.
-    return seat_cfg.alone()
+    # Never randomize or fall back to secondary choices on a legacy dream seat, and never pay for
+    # speed: nobody waits for a dream (ADR-0171).
+    return seat_cfg.alone().model_copy(update={"fast": False})
 
 
 def _strip_optional(value: str | None, *, name: str, hint: str) -> str | None:

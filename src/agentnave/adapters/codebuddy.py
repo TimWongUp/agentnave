@@ -2,10 +2,18 @@
 
 import json
 import os
+from collections.abc import Collection
 from dataclasses import replace
 from datetime import datetime
+from pathlib import Path
 
-from agentnave.adapters.base import PreparedCommand, SteerAck, object_dict, option_args
+from agentnave.adapters.base import (
+    AdapterHooks,
+    PreparedCommand,
+    SteerAck,
+    object_dict,
+    option_args,
+)
 from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.models import InvocationRequest
 
@@ -34,6 +42,11 @@ class CodeBuddyAdapter(ClaudeAdapter):
 
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
         return option_args(request, self._options)
+
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
+        return AdapterHooks.fast_refusal(self, model, cwd, published, account_dir)
 
     def can_answer_questions(self, request: InvocationRequest) -> bool:
         return False

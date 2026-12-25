@@ -26,6 +26,7 @@ from agentnave.members import (
     _member_modes,  # pyright: ignore[reportPrivateUsage]
     check_cli_model,
     data_root,
+    fast_refusal,
     orchestration_enabled,
     read_members,
 )
@@ -49,6 +50,7 @@ class SpecialistTarget:
     account: str | None
     model: str
     effort: str | None = None
+    fast: bool | None = None
     seat_fallback: SeatFallback | None = None
     account_kind: Literal["clean"] | None = None
 
@@ -188,7 +190,9 @@ def _unavailable_reason(
         return block.reason
     if (limit := full.get((choice.provider, account.id))) is not None:
         return full_reason(choice.provider, account.id, limit)
-    return None
+    return (
+        fast_refusal(choice.provider, account.id, choice.model, Path.cwd()) if choice.fast else None
+    )
 
 
 def _skipped(choice: SeatChoice, reason: str) -> SkippedChoice:
@@ -278,6 +282,7 @@ def resolve_bot_target(
                     account=account.id,
                     model=choice.model,
                     effort=choice.effort.strip() or None,
+                    fast=True if choice.fast else None,
                     seat_fallback=SeatFallback(
                         position=position, skipped=skipped, note=ORDERED_FALLBACK_NOTE
                     )

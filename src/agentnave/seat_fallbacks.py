@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from agentnave import accounts, provider_health, quota_snapshot
@@ -161,6 +162,7 @@ def statuses[Role: str](
                 provider=c.provider,
                 model=c.model,
                 effort=c.effort,
+                fast=c.fast,
                 account=c.account,
                 available=item.reason is None,
                 reason=item.reason,
@@ -456,7 +458,7 @@ def _discussion_choice_state(
     mode_members: Sequence[object] = (),
 ) -> tuple[dict[str, ProviderOption], list[str], str | None, str | None, str | None]:
     """Evaluate one meeting seat candidate; return (options, applied, model, effort, reason)."""
-    from agentnave.members import MemberStatus, apply_member
+    from agentnave.members import MemberStatus, apply_member, fast_refusal
 
     try:
         accounts.resolve(choice.provider, choice.account)
@@ -500,6 +502,9 @@ def _discussion_choice_state(
     )
     if bad_member is not None:
         return effective, applied, model, effort, bad_member.error
+    if effective.get("fast") is True and model is not None:
+        refusal = fast_refusal(choice.provider, choice.account, model, Path.cwd())
+        return effective, applied, model, effort, refusal
     return effective, applied, model, effort, None
 
 

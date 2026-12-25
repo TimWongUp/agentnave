@@ -320,6 +320,205 @@ async def test_resume_does_not_inherit_a_declared_access(
 
 
 @pytest.mark.asyncio
+async def test_a_seat_does_not_turn_fast_back_on_after_the_user_turned_it_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    seat = {"provider": "claude", "model": "claude-opus-5-5", "fast": True}
+    write_group_seats(
+        root / "orchestration.json",
+        {"version": 1, "preset": "split", "worker": {"easy": seat}},
+    )
+    async with Client(mcp) as client:
+        first = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
+        assert first["fast"] is True
+        off = await _start_and_wait(
+            client, session_id="session-e2e", provider_options={"fast": False}
+        )
+        assert off["fast"] is False
+        for _ in range(2):
+            kept = await _start_and_wait(client, session_id="session-e2e")
+            assert kept["fast"] is False
+            assert "fast (session_id history)" in cast(list[str], kept["defaults_applied"])
+        on = await _start_and_wait(
+            client, session_id="session-e2e", provider_options={"fast": True}
+        )
+        assert on["fast"] is True
+        # With no explicit off, the seat's own switch decides.
+        assert (await _start_and_wait(client, session_id="session-e2e"))["fast"] is True
+
+
+@pytest.mark.asyncio
+async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.db import Database
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    model = {"model": "claude-opus-5-5"}
+    async with Client(mcp) as client:
+
+        async def run(**arguments: object) -> dict[str, object]:
+            return await _start_and_wait(client, cwd=str(tmp_path), **arguments)
+
+        plain = await run(provider="claude", provider_options=model)
+        assert "fast" not in plain
+        on = await run(session_id="session-e2e", provider_options={**model, "fast": True})
+        assert on["fast"] is True
+        # The finished task's row says so too, ahead of the answer it belongs to.
+        waited = await client.call_tool("wait", {"ids": [on["invocation_id"]]})
+        assert _first(waited)["fast"] is True
+        # A resume that names nothing keeps the thread's model, effort and speed.
+        kept = await run(session_id="session-e2e")
+        assert kept["fast"] is True
+        assert "fast (session_id history)" in cast(list[str], kept["defaults_applied"])
+        off = await run(session_id="session-e2e", provider_options={"fast": False})
+        assert off["fast"] is False and off["model"] == "claude-opus-5-5"
+        # Another model leaves the old one's speed behind.
+        moved = await run(session_id="session-e2e", provider_options={"model": "sonnet"})
+        assert "fast" not in moved
+        refused = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "ok",
+                        "provider": "claude",
+                        "provider_options": {"model": "sonnet", "fast": True},
+                    }
+                ],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert refused.is_error and "no fast mode" in str(refused.content)
+        listed = _payload(
+            (await client.call_tool("list_members", {"provider": "claude"})).structured_content
+        )
+        assert "fast" in str(_payload(listed["provider_details"])["supported_options"])
+    database = Database(root)
+    try:
+        tasks = database.load(str(plain["conversation_id"]))[0].tasks
+    finally:
+        database.close()
+    assert [task.fast for task in tasks] == [None, True, True, False, None]
+
+
+@pytest.mark.asyncio
+async def test_a_fast_seat_shows_dispatches_and_gives_way_when_its_model_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    fast = {"provider": "claude", "model": "claude-opus-5-5", "fast": True}
+    stale = {"provider": "claude", "model": "sonnet", "fast": True}
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "worker": {
+                "easy": fast,
+                "medium": {**stale, "fallbacks": [fast]},
+                "hard": {"provider": "claude", "model": "claude-opus-5-5"},
+            },
+        },
+    )
+    (root / "review-slots.json").write_text(
+        json.dumps({"version": 1, "local": {"review-main": fast, "review-quick": stale}})
+    )
+    async with Client(mcp) as client:
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        worker = _payload(_payload(listed["orchestration"])["worker"])
+        assert _payload(worker["easy"])["fast"] is True
+        assert _payload(worker["medium"])["fast"] is True
+        assert _payload(worker["medium"])["fallback_position"] == 1
+        assert "fast" not in _payload(worker["hard"])
+        review = _payload(listed["review"])
+        assert _payload(review["review-main"])["fast"] is True
+        assert "no fast mode" in str(_payload(review["review-quick"])["reason"])
+
+        started = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
+        assert started["fast"] is True and "fast" in cast(list[str], started["defaults_applied"])
+        moved = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-medium")
+        assert (moved["model"], moved["fast"]) == ("claude-opus-5-5", True)
+        assert "no fast mode" in str(moved["seat_fallback"])
+        assert "fast" not in await _start_and_wait(client, cwd=str(tmp_path), seat="worker-hard")
+        off = await _start_and_wait(
+            client, cwd=str(tmp_path), seat="worker-easy", provider_options={"fast": False}
+        )
+        assert off["fast"] is False
+        refused = await client.call_tool(
+            "start_agent",
+            {"tasks": [{"prompt": "ok", "seat": "review-quick"}], "cwd": str(tmp_path)},
+        )
+        assert refused.is_error and "no fast mode" in str(refused.content)
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_seat_takes_fast_and_refuses_it_like_a_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+
+    def meeting(model: str) -> dict[str, object]:
+        def seat(name: str, **options: object) -> dict[str, object]:
+            return {"id": name, "provider": "claude", "provider_options": options}
+
+        return {
+            "title": "提速",
+            "cwd": str(tmp_path),
+            "isolated": True,
+            "members": [seat("a", model=model, fast=True), seat("b", model=model)],
+        }
+
+    async with Client(mcp) as client:
+        opened = await client.call_tool("run_round", meeting("claude-opus-5-5"))
+        assert not opened.is_error, opened.content
+        seats = cast(list[dict[str, object]], _payload(opened.structured_content)["members"])
+        assert seats[0]["fast"] is True and "fast" not in seats[1]
+        refused = await client.call_tool("run_round", meeting("sonnet"))
+        assert refused.is_error and "no fast mode" in str(refused.content)
+
+
+@pytest.mark.asyncio
+async def test_a_native_seat_says_its_fast_setting_cannot_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {"review-main": {"provider": "claude", "model": "fable", "fast": True}},
+            }
+        )
+    )
+    async with Client(mcp) as client:
+        receipt = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {"tasks": [{"prompt": "ok", "seat": "review-main"}], "cwd": str(tmp_path)},
+                )
+            ).structured_content
+        )
+    assert receipt["status"] == "not_started" and "fast" not in receipt
+    assert "fast" in str(receipt["warnings"])
+
+
+@pytest.mark.asyncio
 async def test_resume_keeps_the_threads_last_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -9030,6 +9229,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         assert "list_members(provider=...)" in str(
             task_props["provider_options"].get("description")
         )
+        assert "costly fast only if asked" in str(task_props["provider_options"].get("description"))
         published_bytes = len(
             json.dumps(start_tool.model_dump(by_alias=True, exclude_none=True)).encode("utf-8")
         )

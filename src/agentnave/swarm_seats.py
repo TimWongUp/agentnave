@@ -162,6 +162,7 @@ async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
             account=opt.target.account,
             model=opt.target.model,
             effort=opt.target.effort,
+            fast=opt.target.fast,
             bot=bot.id,
             bot_name=bot.name,
             account_kind=opt.target.account_kind,
@@ -245,6 +246,7 @@ def _resolve_bot_swarm_target(
         account = resumed.account
         model = resumed.model or choice.model
         effort = (resumed.effort or "").strip() or None
+        fast = resumed.fast
         fallback: SeatFallback | None = None
     else:
         picked = None
@@ -266,10 +268,13 @@ def _resolve_bot_swarm_target(
         account = picked.account
         model = picked.model
         effort = picked.effort
+        fast = picked.fast
         fallback = picked.seat_fallback
     options: dict[str, ProviderOption] = {"model": model}
     if effort:
         options["effort"] = effort
+    if fast is not None:
+        options["fast"] = fast
     applied: list[str] = []
     if (members := read_members()) is not None:
         members.add_model_options("task", provider, model, options, applied)
@@ -387,7 +392,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     assert args.provider and args.seat
     accounts.resolve(args.provider, args.account)
     chosen = effective_seat(args, args.seat, spec.host)
-    options, seat_applied = apply_seat(chosen, args.provider, {})
+    options, seat_applied = apply_seat(chosen, args.provider, args.keep_fast_off(None, chosen))
     options, _ = apply_task_defaults(
         args.provider,
         args.seat,

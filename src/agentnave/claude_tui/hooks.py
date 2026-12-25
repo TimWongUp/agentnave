@@ -136,7 +136,10 @@ INTERACTION_TOOLS = ("AskUserQuestion", "ExitPlanMode")
 
 
 def write_settings(
-    directory: Path, extra: list[str] | None = None, check_mode: bool = False
+    directory: Path,
+    extra: list[str] | None = None,
+    check_mode: bool = False,
+    fast: bool | None = None,
 ) -> Path:
     hooks: dict[str, object] = mode_hook(directory) if check_mode else {}
     for name in (
@@ -162,6 +165,8 @@ def write_settings(
         hooks[name] = [rule]
     path = directory / "settings.json"
     settings = {"hooks": hooks, **PRINT_PARITY, **tier_consent(extra or [])}
+    if fast is not None:  # Left out, the user's own setting decides (ADR-0171).
+        settings["fastMode"] = fast
     path.write_text(json.dumps(settings), encoding="utf-8")
     return path
 

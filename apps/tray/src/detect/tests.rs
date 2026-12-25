@@ -30,11 +30,12 @@ fn ids(models: &[Value]) -> Vec<&str> {
 fn codex_cache_lists_visible_models_by_priority_with_their_efforts() {
     let cache = json!({"models": [
         {"slug": "gpt-6-luna", "display_name": "GPT-6-Luna", "visibility": "list", "priority": 4,
-         "default_reasoning_level": "medium",
+         "default_reasoning_level": "medium", "service_tiers": [{"id": "priority", "name": "Fast"}],
          "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "max"}]},
         {"slug": "hidden", "visibility": "hide", "priority": 1,
          "supported_reasoning_levels": [{"effort": "secret"}]},
-        {"id": "legacy", "priority": 2, "supported_reasoning_levels": ["low", "ultra"]},
+        {"id": "legacy", "priority": 2, "service_tiers": [{"id": "ultrafast"}],
+         "supported_reasoning_levels": ["low", "ultra"]},
         {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1-Sol", "visibility": "list", "priority": 1}
     ]});
     let (models, efforts) = parse_codex_cache(&cache.to_string()).unwrap();
@@ -45,6 +46,7 @@ fn codex_cache_lists_visible_models_by_priority_with_their_efforts() {
     assert_eq!(models[1]["efforts"], json!(["low", "ultra"]));
     assert_eq!(models[2]["efforts"], json!(["medium", "max"]));
     assert_eq!(models[2]["effort"], "medium");
+    assert!(models[2]["fast"] == true && models[1]["fast"].is_null());
     assert_eq!(efforts, ["low", "medium", "max", "ultra"]);
     assert!(parse_codex_cache("{").is_err());
     assert!(parse_codex_cache("{}").is_err());
@@ -254,7 +256,7 @@ fn command_listings_are_parsed_from_their_fixed_formats() {
     let initialize = json!({"type": "control_response", "response": {"response": {"models": [
             {"value": "default", "displayName": "Default", "supportedEffortLevels": ["low"]},
             {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
-             "supportedEffortLevels": ["low", "max"]},
+             "supportedEffortLevels": ["low", "max"], "supportsFastMode": true},
             {"value": "claude-haiku-4-5", "displayName": "Haiku 4.5"}]}}});
     let picker = claude_picker(&initialize);
     assert_eq!(ids(&picker), ["opus", "claude-haiku-4-5"]);
@@ -262,6 +264,7 @@ fn command_listings_are_parsed_from_their_fixed_formats() {
     assert_eq!(picker[1]["efforts"], json!([]));
     assert_eq!(picker[0]["resolved"], "claude-opus-5-5");
     assert!(picker[1]["resolved"].is_null());
+    assert!(picker[0]["fast"] == true && picker[1]["fast"].is_null());
     assert_eq!(
         claude_name("claude-haiku-4-5-20251001").as_deref(),
         Some("claude-haiku-4-5")
@@ -310,7 +313,8 @@ fn published_defaults_keep_a_failed_probe_and_drop_what_is_gone() {
             "codex": {"installed": true, "error": null,
                       "native": {"model": "gpt-6.1-sol", "effort": "medium"},
                       "models": [{"id": "gpt-6.1-sol", "effort": "medium"}, {"id": "gpt-x"}]},
-            "claude": {"installed": true, "error": null, "native": {"model": null, "effort": null}},
+            "claude": {"installed": true, "error": null, "native": {"model": null, "effort": null},
+                       "models": [{"id": "opus"}, {"id": "fable", "fast": true}]},
             "codebuddy": {"installed": true, "error": null, "native": {"model": null, "effort": null},
                           "models": [{"id": "glm-5.3", "effort": "high"}]},
             "grok": {"installed": true, "error": "超时", "native": {"model": null, "effort": null}},
@@ -320,6 +324,7 @@ fn published_defaults_keep_a_failed_probe_and_drop_what_is_gone() {
         json!({"version": 1, "clis": {
                 "codex": {"model": "gpt-6.1-sol", "effort": "medium",
                           "efforts": {"gpt-6.1-sol": "medium"}},
+                "claude": {"model": null, "effort": null, "efforts": {}, "fast": ["fable"]},
                 "codebuddy": {"model": null, "effort": null, "efforts": {"glm-5.3": "high"}},
                 "grok": {"model": "grok-4.6", "effort": "high"}}})
     );

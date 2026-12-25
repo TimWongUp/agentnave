@@ -717,6 +717,7 @@ def run_attempt(
     prompt: str,
     check_mode: bool,
     answers: Answers | None = None,
+    fast: bool | None = None,
 ) -> None:
     terminal: Terminal | None = None
     turn_finished = False
@@ -726,7 +727,7 @@ def run_attempt(
         base_dir = str(usable_temp_dir())
     directory = Path(tempfile.mkdtemp(prefix="agentnave-claude-", dir=base_dir))
     try:
-        args = [*args, "--settings", str(write_settings(directory, args, check_mode))]
+        args = [*args, "--settings", str(write_settings(directory, args, check_mode, fast))]
         if sys.platform == "win32":
             from agentnave.claude_tui.windows_terminal import WindowsTerminal
 
@@ -757,6 +758,7 @@ def run_main(
     extra: list[str],
     prompt: str,
     fallback: str | None = None,
+    fast: bool | None = None,
 ) -> int:
     turn = Turn(session_id or str(uuid.uuid4()))
     answers = Answers()
@@ -773,7 +775,9 @@ def run_main(
         for mode in modes:
             session = ["--resume" if session_id else "--session-id", turn.session_id]
             args = [*session, *(with_mode(extra, mode) if mode != requested else extra)]
-            run_attempt(executable, turn, transcript, args, prompt, fallback is not None, answers)
+            run_attempt(
+                executable, turn, transcript, args, prompt, fallback is not None, answers, fast
+            )
             if not turn.mode_blocked or mode == modes[-1]:
                 break
             if session_id is None:
@@ -813,6 +817,7 @@ def main() -> int:
     run.add_argument("--claude", required=True)
     run.add_argument("--resume")
     run.add_argument("--fallback")
+    run.add_argument("--fast", choices=("on", "off"))
     run.add_argument("extra", nargs=argparse.REMAINDER)
     hook = sub.add_parser("hook")
     hook.add_argument("directory", type=Path)
@@ -822,4 +827,5 @@ def main() -> int:
     signal.signal(signal.SIGTERM, terminate)
     extra = cast(list[str], args.extra)
     extra = extra[1:] if extra[:1] == ["--"] else extra
-    return run_main(args.claude, args.resume, extra, read_initial_prompt(), args.fallback)
+    fast = None if args.fast is None else args.fast == "on"
+    return run_main(args.claude, args.resume, extra, read_initial_prompt(), args.fallback, fast)

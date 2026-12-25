@@ -347,6 +347,7 @@ impl Group {
             created,
             text(identity, "model"),
             opt_text(identity, "effort"),
+            identity["fast"] == true,
             desk_role(identity),
         );
         desk.seen(created);

@@ -3768,3 +3768,70 @@ test("the mode control still moves a boss that was set apart while a first custo
   const [, doc] = state.posts.at(-1);
   assert.equal(doc.apps?.codex ?? doc.preset, "off");
 });
+
+// ---- Fast mode of a seat (ADR-0171) ----
+
+test("a review slot offers fast only for a model that has it, off by default, and drops it with the model", async () => {
+  const app = reviewEditor({
+    "review-main": { provider: "codex", model: "chat-model", fallbacks: [{ provider: "codex", model: "plain" }] },
+    "review-quick": { provider: "codex", model: "plain", fast: true },
+  });
+  app.run(`detected.codex.models = [{ id: "chat-model", fast: true }, { id: "plain" }, { id: "other", fast: true }];`);
+  await app.run("loadReviewSlots()");
+  const seat = (slot = "review-main") => JSON.parse(app.run(`JSON.stringify(seatsShown()["${slot}"])`));
+  const find = (key) => findKey(app.run('$("review-seats")'), key);
+  const change = (key, target) => find(key).listeners.change({ target });
+
+  assert.equal(find("review-main/fast").checked, false);
+  assert.match(find("review-main/fast").attrs["aria-label"], /更耗额度/);
+  assert.equal(find("review-main/fb0/fast"), null, "no switch for a model without fast");
+  change("review-main/fast", { checked: true });
+  assert.equal(seat().fast, true);
+  assert.equal(find("review-main/fast").checked, true);
+  change("review-main/fast", { checked: false });
+  assert.equal("fast" in seat(), false, "off is left out of the file");
+
+  change("review-main/fast", { checked: true });
+  change("review-main/model", { value: "other" });
+  assert.equal("fast" in seat(), false, "another model starts off");
+  // One saved on a model that has no fast mode stays in sight, so it can be turned off.
+  assert.equal(find("review-quick/fast").checked, true);
+  assert.match(find("review-quick/fast").attrs["aria-label"], /当前模型不支持/);
+  assert.equal(app.run(`seatPickIssue({ provider: "codex", model: "plain", fast: true })`), true, "the folded card says so too");
+  assert.equal(app.run(`seatPickIssue({ provider: "codex", model: "other", fast: true })`), false);
+  change("review-quick/fast", { checked: false });
+  assert.equal(find("review-quick/fast"), null);
+  assert.equal("fast" in seat("review-quick"), false);
+  app.run("discardAdvanced()");
+});
+
+test("fast on a task seat and its candidate is saved, read back and turned off again", async () => {
+  const table = JSON.parse(readFileSync(`${FIXTURES}/seats/valid-fast.json`, "utf8"));
+  const { app, seats, S } = tableEditor(table);
+  app.run(`detected.claude = { installed: true, models: [{ id: "claude-opus-5-5", fast: true }] };
+    detected.codex.models = [{ id: "gpt-6.2-sol", fast: true }];`);
+  await app.run("loadOrchestration()");
+  assert.equal(S((s) => s.changed()), false);
+  const saved = () => S((s) => s.document()).seats[0];
+  assert.deepEqual([saved().fast, ...saved().fallbacks.map((pick) => pick.fast)], [true, true, undefined]);
+  const rows = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.dataset?.focusKey) rows.push(node);
+    for (const child of [node.children].flat(Infinity)) walk(child);
+  };
+  walk(app.run('$("orchestration-roles")'));
+  rows.find((node) => /\/toggle$/.test(node.dataset.focusKey) && !/worker|explorer/.test(node.dataset.focusKey))?.listeners.click();
+  rows.length = 0;
+  walk(app.run('$("orchestration-roles")'));
+  const control = (end) => rows.find((node) => node.dataset.focusKey.endsWith(end));
+  assert.equal(control("easy/fast").checked, true);
+  assert.equal(control("easy/fb0/fast").checked, true);
+  control("easy/fast").listeners.change({ target: { checked: false } });
+  await app.run("settled()");
+  assert.deepEqual(seats.posts.at(-1).seats.seats[0].fallbacks[0], { provider: "codex", model: "gpt-6.2-sol", fast: true });
+  assert.equal("fast" in seats.posts.at(-1).seats.seats[0], false);
+  await app.run("window.AgentNaveSeats.load()");
+  assert.equal("fast" in saved(), false);
+  assert.equal(saved().fallbacks[0].fast, true);
+});

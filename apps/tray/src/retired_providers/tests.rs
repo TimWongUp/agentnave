@@ -47,7 +47,7 @@ fn files_naming_a_retired_cli_read_without_it() {
     );
 
     let mut table = json!({"seats": [
-        {"id": "a", "provider": "devin", "model": "swe", "fallbacks": [claude]},
+        {"id": "a", "provider": "devin", "model": "swe", "fast": true, "fallbacks": [claude]},
         {"id": "b", "provider": "devin", "model": "swe"},
     ]});
     super::seats(&mut table);

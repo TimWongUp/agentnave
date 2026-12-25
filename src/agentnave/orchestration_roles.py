@@ -134,6 +134,8 @@ class SeatChoice(StrictModel):
     provider: ProviderName
     model: str = Field(pattern=r"\S")
     effort: str = ""
+    # Runs the model in the CLI's fast mode, which costs more; saved only when on (ADR-0171).
+    fast: bool = Field(default=False, exclude_if=lambda v: not v)
     # A registered account of the CLI; None is the default account. Whether it is registered is
     # known only at dispatch, so a file naming a missing one stays valid.
     account: str | None = Field(default=None, pattern=ACCOUNT_ID, exclude_if=lambda v: v is None)
@@ -298,6 +300,7 @@ class CustomSeat(SeatMetadata):
     provider: ProviderName
     model: str = Field(pattern=r"\S")
     effort: str = ""
+    fast: bool = Field(default=False, exclude_if=lambda v: not v)
     account: str | None = Field(default=None, pattern=ACCOUNT_ID, exclude_if=lambda v: v is None)
     weight: int = weight_field()
     fallbacks: list[SeatChoice] = Field(
@@ -317,6 +320,7 @@ class CustomSeat(SeatMetadata):
             provider=self.provider,
             model=self.model,
             effort=self.effort,
+            fast=self.fast,
             account=self.account,
             weight=self.weight,
             fallbacks=self.fallbacks,
@@ -598,6 +602,7 @@ class ReviewSeatStatus(StrictModel):
     provider: ProviderName
     model: str
     effort: str | None = None
+    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = None
     reason: str | None = None
@@ -623,6 +628,7 @@ class ReviewSlotStatus(StrictModel):
     provider: ProviderName | None = None
     model: str | None = None
     effort: str | None = None
+    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = None
     reason: str | None = None

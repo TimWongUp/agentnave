@@ -301,6 +301,8 @@ class SwarmCoordinator:
             )
         if model := child.target.options.get("model"):
             info["model"] = model
+        if (fast := child.target.options.get("fast")) is not None:
+            info["fast"] = fast
         if task and task.reported_model:
             info["reported_model"] = task.reported_model
         if child.target.inherited_from:

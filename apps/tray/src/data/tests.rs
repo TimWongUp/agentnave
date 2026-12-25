@@ -2177,11 +2177,15 @@ fn desk_effort_follows_latest_call_without_rewriting_message_efforts() {
         let mut task = task_snapshot(id, "succeeded", &format!("2099-01-01T{hour}:00:00Z"));
         task["director"]["tasks"][0]["thread"] = json!("same-thread");
         task["director"]["tasks"][0]["effort"] = json!(effort);
+        if id == "b" {
+            task["director"]["tasks"][0]["fast"] = json!(true);
+        }
         save(dir.path(), &task);
         let chat = state(&reader, &format!("/app/chats/{MANAGER}"));
         assert_eq!(chat["desks"].as_array().unwrap().len(), 1);
         assert_eq!(chat["desks"][0]["model"], "m");
         assert_eq!(chat["desks"][0]["effort"], json!(effort));
+        assert_eq!(chat["desks"][0]["fast"], json!(id == "b"));
         let answers: Vec<_> = chat["messages"]
             .as_array()
             .unwrap()
@@ -2206,6 +2210,7 @@ fn office_messages_keep_identity_routes_and_review_id_when_published() {
     show["director"]["cwd"] = json!("/work/project-name");
     show["director"]["seats"][0]["model"] = json!("");
     show["director"]["seats"][0]["effort"] = json!("high");
+    show["director"]["seats"][0]["fast"] = json!(true);
     show["director"]["seats"][0]["identity"] = named("seat:show:a", "@a #1");
     show["director"]["seats"].as_array_mut().unwrap().push(
         json!({"id": "c", "provider": "claude", "model": "", "role": "reviewer",
@@ -2255,6 +2260,7 @@ fn office_messages_keep_identity_routes_and_review_id_when_published() {
     assert_eq!(desk["art_model"], "claude-opus-5-5");
     assert_eq!(desk["identity"]["handle"], "@a #1");
     assert_eq!(desk["effort"], "high");
+    assert_eq!(desk["fast"], true);
     assert_eq!(
         chat["rooms"][0]["round"],
         json!({"number": 1, "order": "serial", "status": "review"})

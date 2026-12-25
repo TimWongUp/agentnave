@@ -37,7 +37,7 @@ const TOP_FIELDS: [&str; 5] = [
     "enabled_roles",
     "seats",
 ];
-const SEAT_FIELDS: [&str; 12] = [
+const SEAT_FIELDS: [&str; 13] = [
     "id",
     "kind",
     "role",
@@ -46,6 +46,7 @@ const SEAT_FIELDS: [&str; 12] = [
     "account",
     "model",
     "effort",
+    "fast",
     "weight",
     "fallbacks",
     "access",
@@ -116,6 +117,7 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
     {
         return Err(format!("{what} 的 effort 必须为字符串"));
     }
+    crate::members::validate_fast(fields, what)?;
     crate::members::validate_account(fields, what)?;
     // An image seat keeps its order even while candidates are drawn at random.
     let weighted = kind != IMAGE_KIND;
@@ -125,7 +127,7 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
 
 /// seats.json: `{"version": 1, "picker"?: "boss" | "decision", "random_candidates"?: bool,
 /// "enabled_roles"?: [group], "seats"?: [{id, kind, role, description, provider, account?, model,
-/// effort?, fallbacks?, access, difficulty?}]}`. A missing `picker` is `boss`, a missing
+/// effort?, fast?, fallbacks?, access, difficulty?}]}`. A missing `picker` is `boss`, a missing
 /// `enabled_roles` the catalog's default groups.
 pub fn validate(document: &Value) -> Result<(), String> {
     let top = object(document, FILE)?;

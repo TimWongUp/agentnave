@@ -139,6 +139,7 @@ class CompactSeatStatus(StrictModel):
     provider: ProviderName
     model: str
     effort: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
     native: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -167,6 +168,7 @@ class CompactImageSeatStatus(StrictModel):
     provider: ProviderName
     model: str
     effort: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
     native: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -200,6 +202,7 @@ class CompactReviewSlotStatus(StrictModel):
     provider: ProviderName | None = Field(default=None, exclude_if=lambda v: v is None)
     model: str | None = Field(default=None, exclude_if=lambda v: v is None)
     effort: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
     native: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -263,6 +266,7 @@ def _compact_seat(card: CustomSeatStatus, *, include_id: bool) -> CompactSeatSta
         provider=card.provider,
         model=card.model,
         effort=card.effort,
+        fast=card.fast,
         account=card.account,
         native=card.native,
         available=card.available,
@@ -318,6 +322,7 @@ def project_orchestration(status: OrchestrationStatus) -> CompactOrchestrationSt
                 provider=card.provider,
                 model=card.model,
                 effort=card.effort,
+                fast=card.fast,
                 account=card.account,
                 native=card.native,
                 available=card.available,
@@ -356,6 +361,7 @@ def project_review(
             provider=status.provider,
             model=status.model,
             effort=status.effort,
+            fast=status.fast,
             account=status.account,
             native=status.native,
             available=status.available,

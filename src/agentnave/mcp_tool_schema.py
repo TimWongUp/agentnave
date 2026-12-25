@@ -87,8 +87,8 @@ def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
                         tp["provider_options"] = {
                             "type": "object",
                             "description": (
-                                "User-named CLI options (model, effort, etc.); "
-                                "see list_members(provider=...)."
+                                "User-named CLI options (model, effort; costly fast only if "
+                                "asked); see list_members(provider=...)."
                             ),
                         }
                     for key, field in tp.items():

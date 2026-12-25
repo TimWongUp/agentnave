@@ -93,6 +93,7 @@ class SeatRecommendationPayload(TypedDict):
     native: NotRequired[bool]  # the host's own CLI: dispatch with its built-in subagent
     model: NotRequired[str]  # a native seat's or specialist's saved model
     effort: NotRequired[str]  # a native seat's or specialist's saved effort, when set
+    fast: NotRequired[bool]  # set when the specialist runs its model in fast mode
     decision_model_called: bool
     candidates: list[SeatCandidatePayload]  # the choice first, at most three
     note: NotRequired[str]
@@ -174,6 +175,7 @@ class InvocationFields(DeliveryFields):
     account_kind: NotRequired[Literal["clean"]]
     model: NotRequired[str]
     effort: NotRequired[str]
+    fast: NotRequired[bool]  # the fast option as passed; absent leaves the CLI's own setting
     defaults_applied: NotRequired[list[str]]
     isolation: NotRequired[TaskIsolationPayload | TaskIsolationSummaryPayload]
     activity: NotRequired[ActivityPayload]
@@ -303,6 +305,7 @@ class GroupSeatPayload(TypedDict):
     cwd: str
     model: NotRequired[str | None]
     effort: NotRequired[str | None]
+    fast: NotRequired[bool]
     role: NotRequired[str | None]
     access: NotRequired[str | None]
     defaults_applied: NotRequired[list[str]]

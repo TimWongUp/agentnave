@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from agentnave import __version__, provider_health
 from agentnave.adapters import get_adapter
+from agentnave.adapters.base import fast_option
 from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots_safe
 from agentnave.conversations import (
     CommittedEntry,
@@ -984,6 +985,8 @@ def started_payload(
     }
     if "effort" in request.provider_options:
         payload["effort"] = str(request.provider_options["effort"])
+    if (fast := fast_option(request)) is not None:
+        payload["fast"] = fast
     if "model" in request.provider_options:
         payload["model"] = str(request.provider_options["model"])
     if request.account is not None:
@@ -1134,6 +1137,8 @@ def update_payload(
             response["identity"] = identity
         if bot_id := conversations.task_bot(invocation_id):
             response["bot"] = bot_id
+        if (fast := conversations.task_fast(invocation_id)) is not None:
+            response["fast"] = fast
         message_id = conversations.task_message_id(invocation_id)
         if message_id is not None:
             response["message_id"] = message_id
