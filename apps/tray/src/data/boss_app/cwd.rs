@@ -60,25 +60,20 @@ pub(super) fn resolve_cwds(
     out
 }
 
-/// The creating boss of each workspace (and older conversations before `workspaces`), skipping
-/// legacy handoffs whose original boss was overwritten without saving `previous_host`.
-pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
+/// Strict load for cacheable scans: returns `None` if any query fails.
+pub(super) fn bosses_strict(connection: &Connection) -> Option<Vec<Boss>> {
     let mut bosses = HashMap::new();
     let has_origin = has_column(connection, "workspaces", "origin");
     let has_previous = has_column(connection, "workspaces", "previous_host")
         && has_column(connection, "workspaces", "previous_file");
 
     let mut replaced = HashSet::new();
-    if let Ok(mut stmt) = connection.prepare("SELECT id FROM workspaces")
-        && let Ok(rows) = stmt.query_map([], |row| row.get::<_, String>(0))
-    {
-        for id in rows.flatten() {
-            replaced.insert(id);
-        }
+    let mut stmt = connection.prepare("SELECT id FROM workspaces").ok()?;
+    let id_rows = stmt.query_map([], |row| row.get::<_, String>(0)).ok()?;
+    for id in id_rows {
+        replaced.insert(id.ok()?);
     }
 
-    // An older schema cannot tell the creating boss from one that took over, so its workspaces
-    // read no boss directory and fall back to their earliest dispatch.
     let ws_sql = "SELECT id, \
          CASE WHEN previous_host IS NOT NULL THEN coalesce(origin, id) ELSE owner END, \
          CASE WHEN previous_host IS NOT NULL THEN previous_host ELSE owner_host END, \
@@ -87,7 +82,7 @@ pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
          WHERE (previous_host IS NOT NULL AND previous_host != '') \
             OR (owner = coalesce(origin, id) AND owner_host IS NOT NULL)";
     let rows = if has_origin && has_previous {
-        query_boss_rows(connection, ws_sql)
+        query_boss_rows_strict(connection, ws_sql)?
     } else {
         Vec::new()
     };
@@ -103,7 +98,7 @@ pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
     let older_sql = "SELECT DISTINCT manager_session, manager_session, host, NULL \
                      FROM conversations \
                      WHERE manager_session IS NOT NULL AND host IS NOT NULL";
-    for (workspace, key, host, file) in query_boss_rows(connection, older_sql) {
+    for (workspace, key, host, file) in query_boss_rows_strict(connection, older_sql)? {
         if !replaced.contains(&workspace) {
             bosses.entry(workspace.clone()).or_insert(Boss {
                 workspace,
@@ -113,7 +108,13 @@ pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
             });
         }
     }
-    bosses.into_values().collect()
+    Some(bosses.into_values().collect())
+}
+
+/// The creating boss of each workspace (and older conversations before `workspaces`), skipping
+/// legacy handoffs whose original boss was overwritten without saving `previous_host`.
+pub(super) fn bosses(connection: &Connection) -> Vec<Boss> {
+    bosses_strict(connection).unwrap_or_default()
 }
 
 fn has_column(connection: &Connection, table: &str, column: &str) -> bool {
@@ -126,10 +127,9 @@ fn has_column(connection: &Connection, table: &str, column: &str) -> bool {
         .is_ok_and(|cols| cols.iter().any(|name| name == column))
 }
 
-fn query_boss_rows(
-    connection: &Connection,
-    sql: &str,
-) -> Vec<(String, String, String, Option<String>)> {
+type BossRowTuple = (String, String, String, Option<String>);
+
+fn query_boss_rows_strict(connection: &Connection, sql: &str) -> Option<Vec<BossRowTuple>> {
     connection
         .prepare(sql)
         .and_then(|mut stmt| {
@@ -138,7 +138,7 @@ fn query_boss_rows(
             })?
             .collect()
         })
-        .unwrap_or_default()
+        .ok()
 }
 
 fn is_other_transcript_host(host: &str) -> bool {

@@ -781,3 +781,119 @@ fn unfinished_conversation_bypasses_cached_scan_for_orphan_recovery() {
     // Unfinished conversations must keep probing lock files on every scan.
     assert_eq!(DB_SCAN_COUNT.with(|c| c.get()), 2);
 }
+
+#[test]
+fn probe_stamp_preserves_sqlite_write_lock_against_other_processes() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let cwd = repo.to_string_lossy().into_owned();
+
+    let group = boss_app::boss_key("claude", &fake_uuid(4601));
+    let conn = crate::db::create(&root);
+    put_view_row(&conn, "c-init", &group, "claude", "succeeded", "Init", &cwd);
+    drop(conn);
+
+    let reader = Reader::new(root.clone());
+    assert_eq!(reader.overview().items.len(), 1);
+
+    // Hold an active uncommitted write transaction in the same process.
+    let writer = crate::db::write(&root).unwrap().unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    put_view_row(
+        &writer,
+        "c-in-tx",
+        &group,
+        "claude",
+        "succeeded",
+        "In Tx",
+        &cwd,
+    );
+
+    // Polling while the write transaction is open must not drop the process's POSIX SQLite lock.
+    let _ = reader.overview();
+
+    let db_path = crate::db::path(&root);
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let script = [
+        "import sqlite3, sys",
+        "c = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)",
+        "try:",
+        "    c.execute('BEGIN IMMEDIATE')",
+        "    print('ACQUIRED')",
+        "except sqlite3.OperationalError as e:",
+        "    print('LOCKED:', e)",
+    ]
+    .join("\n");
+    let output = std::process::Command::new(python)
+        .args(["-c", &script])
+        .arg(&db_path)
+        .output()
+        .expect("python sqlite3 probe should run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("LOCKED:"),
+        "another process acquired the SQLite write lock while our transaction was open (stdout={stdout:?}, stderr={stderr:?})"
+    );
+
+    writer.execute_batch("COMMIT").unwrap();
+    drop(writer);
+    let after = reader.overview();
+    assert_eq!(after.items.len(), 2);
+    assert!(after.items.iter().any(|item| item.id == "c-in-tx"));
+}
+
+#[test]
+fn open_writer_wal_commits_and_checkpoint_invalidate_cached_scan() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let cwd = repo.to_string_lossy().into_owned();
+
+    let group = boss_app::boss_key("claude", &fake_uuid(4701));
+    // Keep the writer connection open to simulate a live MCP server with an active WAL.
+    let writer = crate::db::create(&root);
+    put_view_row(&writer, "c-1", &group, "claude", "succeeded", "First", &cwd);
+
+    let reader = Reader::new(root);
+    reset_scan_counters();
+    assert_eq!(reader.overview().items.len(), 1);
+    let _ = reader.alert_observations().unwrap();
+    assert_eq!(reader.request("GET", "/app/chats", None, &[]).status, 200);
+    assert_eq!(
+        reader
+            .request("GET", &format!("/app/chats/{group}"), None, &[])
+            .status,
+        200
+    );
+    assert_eq!(DB_SCAN_COUNT.with(|c| c.get()), 1);
+
+    // Second idle round with open writer still shares the cached scan.
+    reset_scan_counters();
+    assert_eq!(reader.overview().items.len(), 1);
+    let _ = reader.alert_observations().unwrap();
+    assert_eq!(DB_SCAN_COUNT.with(|c| c.get()), 0);
+
+    // Commit another row while writer stays open (active WAL append).
+    put_view_row(
+        &writer,
+        "c-2",
+        &group,
+        "claude",
+        "succeeded",
+        "Second",
+        &cwd,
+    );
+    assert_eq!(reader.overview().items.len(), 2);
+
+    // Checkpoint WAL and write again (WAL reset).
+    let _ = writer.pragma_update(None, "wal_checkpoint", "TRUNCATE");
+    put_view_row(&writer, "c-3", &group, "claude", "succeeded", "Third", &cwd);
+    assert_eq!(reader.overview().items.len(), 3);
+    drop(writer);
+}

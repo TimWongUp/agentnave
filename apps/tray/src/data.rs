@@ -13,7 +13,6 @@ pub(crate) use git_pr::is_non_isolated_in_dir;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,81 +52,52 @@ pub const TERMINAL_CSP: &str = "default-src 'none'; script-src 'self'; style-src
 type Cached = (SystemTime, u64, u64, Option<Arc<Value>>);
 
 /// Pre-extracted immutable metadata for one saved view revision, so unchanged rows skip
-/// repeated JSON traversals (`summary`, `unfinished`, `call_counts`, `is_hidden_from_office`).
+/// repeated JSON traversals (`summary`, `unfinished`, `call_counts`).
 struct ParsedView {
     rev: i64,
     view: Arc<Value>,
     item: Item,
     unfinished: bool,
     counts: (usize, usize),
-    hidden: bool,
 }
 
 /// (view revision, parsed view) for orphaned recovery cache.
 type CachedView = (i64, Arc<Value>);
 
-/// On-disk fingerprint of `agentnave.db`, its WAL/SHM headers, and `live/` directory.
-/// Any SQLite commit updates either the DB change counter (bytes 24..28), WAL size/header,
-/// or SHM WAL-index header (`mxFrame`, `salt1`, `salt2`).
+#[cfg(unix)]
+type DbIdentity = (u64, u64);
+#[cfg(not(unix))]
+type DbIdentity = Option<SystemTime>;
+
+fn db_identity(meta: &fs::Metadata) -> DbIdentity {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        meta.created().ok()
+    }
+}
+
+/// Persistent read-only SQLite connection used solely for O(1) `PRAGMA data_version` change
+/// detection. Never opens SQLite files via `std::fs::File` (which on POSIX releases the process's
+/// `fcntl` locks when closed). Cleared when uninstall starts so Windows can remove the DB file.
+pub(super) struct DbProbe {
+    conn: rusqlite::Connection,
+    identity: DbIdentity,
+    last_version: i64,
+}
+
+/// Logical fingerprint of `agentnave.db` (via `PRAGMA data_version`) and `live/` directory mtime.
 #[derive(Clone, PartialEq, Eq)]
 struct DbStamp {
-    db: (u64, Option<SystemTime>, [u8; 4]),
-    wal: Option<(u64, Option<SystemTime>, [u8; 32])>,
-    shm: Option<[u8; 48]>,
+    db_epoch: u64,
     live_dir: Option<SystemTime>,
 }
 
 impl DbStamp {
-    fn read(root: &Path) -> Option<Self> {
-        let db_path = crate::db::path(root);
-        let db_meta = fs::metadata(&db_path).ok()?;
-        let db_len = db_meta.len();
-        let db_mod = db_meta.modified().ok();
-        let mut change_counter = [0u8; 4];
-        {
-            let mut file = fs::File::open(&db_path).ok()?;
-            if db_len >= 28 {
-                file.seek(SeekFrom::Start(24)).ok()?;
-                file.read_exact(&mut change_counter).ok()?;
-            }
-        }
-        let mut wal_name = db_path.as_os_str().to_owned();
-        wal_name.push("-wal");
-        let wal_path = PathBuf::from(wal_name);
-        let wal = fs::metadata(&wal_path)
-            .ok()
-            .filter(|meta| meta.len() > 0)
-            .map(|meta| {
-                let len = meta.len();
-                let modified = meta.modified().ok();
-                let mut hdr = [0u8; 32];
-                if len >= 32
-                    && let Ok(mut file) = fs::File::open(&wal_path)
-                {
-                    let _ = file.read_exact(&mut hdr);
-                }
-                (len, modified, hdr)
-            });
-        let shm = wal.as_ref().and_then(|_| {
-            let mut shm_name = db_path.as_os_str().to_owned();
-            shm_name.push("-shm");
-            let shm_path = PathBuf::from(shm_name);
-            let mut file = fs::File::open(&shm_path).ok()?;
-            let mut hdr = [0u8; 48];
-            file.read_exact(&mut hdr).ok()?;
-            Some(hdr)
-        });
-        let live_dir = fs::metadata(root.join("live"))
-            .and_then(|meta| meta.modified())
-            .ok();
-        Some(Self {
-            db: (db_len, db_mod, change_counter),
-            wal,
-            shm,
-            live_dir,
-        })
-    }
-
     /// Live files can be created or updated within the same filesystem mtime tick, so only
     /// trust a cached scan when `live/` does not exist or its mtime has settled past `RACY_CLEAN`.
     fn live_settled(&self) -> bool {
@@ -215,6 +185,8 @@ pub struct Reader {
     merged: Mutex<HashMap<String, Merged>>,
     routes: Mutex<HashMap<String, RouteAnswer>>,
     alerts: Mutex<alerts::Cache>,
+    db_probe: Mutex<Option<DbProbe>>,
+    db_epoch: AtomicU64,
     cached_scan: Mutex<Option<Arc<CachedScan>>>,
     scan_gen: AtomicU64,
     boss_apps: BossApps,
@@ -244,6 +216,8 @@ impl Reader {
             merged: Mutex::new(HashMap::new()),
             routes: Mutex::new(HashMap::new()),
             alerts: Mutex::new(alerts::Cache::default()),
+            db_probe: Mutex::new(None),
+            db_epoch: AtomicU64::new(1),
             cached_scan: Mutex::new(None),
             scan_gen: AtomicU64::new(1),
             boss_apps: BossApps::new(),
@@ -407,12 +381,62 @@ impl Reader {
         }
     }
 
+    /// Probe `agentnave.db` via a persistent read-only connection's `PRAGMA data_version` and
+    /// `live/` directory mtime. Returns `None` if uninstalling, the DB is absent, or probing fails.
+    fn probe_stamp(&self) -> Option<DbStamp> {
+        if self.uninstalling() {
+            *self.db_probe.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            return None;
+        }
+        let db_path = crate::db::path(&self.root);
+        let Ok(meta) = fs::metadata(&db_path) else {
+            *self.db_probe.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            return None;
+        };
+        let identity = db_identity(&meta);
+        let mut probe_guard = self.db_probe.lock().unwrap_or_else(|p| p.into_inner());
+        let needs_open = probe_guard
+            .as_ref()
+            .is_none_or(|probe| probe.identity != identity);
+        if needs_open {
+            *probe_guard = None;
+            let conn = crate::db::read(&self.root).ok()??;
+            let _ = conn.busy_timeout(Duration::from_millis(50));
+            let version: i64 = conn
+                .query_row("PRAGMA data_version", [], |row| row.get(0))
+                .ok()?;
+            *probe_guard = Some(DbProbe {
+                conn,
+                identity,
+                last_version: version,
+            });
+            self.db_epoch.fetch_add(1, Ordering::Relaxed);
+        } else if let Some(probe) = probe_guard.as_mut() {
+            let Ok(version) = probe
+                .conn
+                .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            else {
+                *probe_guard = None;
+                return None;
+            };
+            if version != probe.last_version {
+                probe.last_version = version;
+                self.db_epoch.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let db_epoch = self.db_epoch.load(Ordering::Relaxed);
+        let live_dir = fs::metadata(self.root.join("live"))
+            .and_then(|meta| meta.modified())
+            .ok();
+        Some(DbStamp { db_epoch, live_dir })
+    }
+
     /// Scan `agentnave.db` once and store a shared `CachedScan` when the database is idle
     /// (no active live files, no unfinished conversations needing lock probes, and no errors).
     /// When the scan cannot be cached, returns the already-computed fresh result so callers
     /// never scan twice.
     pub(super) fn scan_or_cache(&self) -> ScanOutcome {
-        let stamp_before = DbStamp::read(&self.root);
+        let stamp_before = self.probe_stamp();
         if let Some(ref stamp) = stamp_before
             && stamp.live_settled()
             && let Some(hit) = self
@@ -443,19 +467,21 @@ impl Reader {
         };
         let handoffs_opt = handoffs(connection);
         let links_opt = links(connection);
+        let boss_rows_opt = BossRows::load(connection);
         let complete = handoffs_opt.is_some() && links_opt.is_some();
-        let handoffs = handoffs_opt.unwrap_or_default();
-        let links = links_opt.unwrap_or_default();
+        let (Some(handoffs), Some(links), Some(boss_rows)) =
+            (handoffs_opt, links_opt, boss_rows_opt)
+        else {
+            *self.cached_scan.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            return ScanOutcome::Fresh(database, Box::new(overview), snapshots);
+        };
         let handoff_map: HashMap<_, _> = handoffs.iter().cloned().collect();
-        let boss_rows = BossRows::load(connection);
         let mut visible_snapshots = snapshots;
         visible_snapshots.retain(|s| !snapshot::is_hidden_from_office(s));
         let (origin_chats, origin_fallback) = crate::stage::fallback_origins(&visible_snapshots);
         let stage_ids = crate::stage::stage_ids_of(&visible_snapshots, &handoff_map);
-        // Drop the read-only connection before reading `stamp_after` so a transient WAL `-shm`
-        // created by opening an otherwise idle database is released first.
         drop(database);
-        let stamp_after = DbStamp::read(&self.root);
+        let stamp_after = self.probe_stamp();
         let gen_id = self.scan_gen.fetch_add(1, Ordering::Relaxed);
         let cached = Arc::new(CachedScan {
             stamp: stamp_after
@@ -543,14 +569,12 @@ impl Reader {
                         let item = summary(&value).filter(|item| item.id == id)?;
                         let unfinished = orphaned::unfinished(&value);
                         let counts = call_counts_value(&value);
-                        let hidden = snapshot::is_hidden_from_office_parts(&item, &value);
                         Some(ParsedView {
                             rev,
                             view: Arc::new(value),
                             item,
                             unfinished,
                             counts,
-                            hidden,
                         })
                     });
                 if let Some(entry) = parsed {
@@ -588,7 +612,6 @@ impl Reader {
                 }
             } else if let Some(entry) = saved_entry {
                 if !entry.unfinished {
-                    let _ = entry.hidden;
                     overview.running += entry.counts.0;
                     overview.review += entry.counts.1;
                     items.push((modified, entry.item.clone()));
@@ -655,7 +678,7 @@ impl Reader {
             Ok(Some(connection)) => {
                 let h = handoffs(connection);
                 let l = links(connection);
-                let rows = BossRows::load(connection);
+                let rows = BossRows::load_best_effort(connection);
                 let (apps, titles, cwds) =
                     self.boss_apps.route_data_from(&rows, || self.boss_homes());
                 (h, l, apps, titles, cwds)

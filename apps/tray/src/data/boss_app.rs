@@ -157,7 +157,53 @@ pub(super) struct BossRows {
 }
 
 impl BossRows {
-    pub(super) fn load(connection: &rusqlite::Connection) -> Self {
+    /// Strict load for cacheable scans: returns `None` if any query fails so transient SQLite
+    /// errors are never cached until the next DB write.
+    pub(super) fn load(connection: &rusqlite::Connection) -> Option<Self> {
+        let hosts = other::HOSTS.map(|host| format!("'{host}'")).join(", ");
+        let sql = format!(
+            "SELECT id, owner_host, owner_file FROM workspaces \
+             WHERE owner_host IN ({hosts}) AND owner_file IS NOT NULL"
+        );
+        let other_title_rows = connection
+            .prepare(&sql)
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect()
+            })
+            .ok()?;
+        let missing_grok = connection
+            .prepare(
+                "SELECT id, owner FROM workspaces WHERE owner_host = 'grok' AND owner_file IS NULL",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect()
+            })
+            .ok()?;
+        let agy_rows = connection
+            .prepare(
+                "SELECT id, owner, owner_file FROM workspaces WHERE owner_host = 'antigravity'",
+            )
+            .and_then(|mut statement| {
+                statement
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                    .collect()
+            })
+            .ok()?;
+        Some(Self {
+            bosses: bosses_strict(connection)?,
+            other_title_rows,
+            missing_grok,
+            agy_rows,
+            cwd_bosses: cwd::bosses_strict(connection)?,
+        })
+    }
+
+    /// Best-effort load for uncached fallback paths.
+    pub(super) fn load_best_effort(connection: &rusqlite::Connection) -> Self {
         let hosts = other::HOSTS.map(|host| format!("'{host}'")).join(", ");
         let sql = format!(
             "SELECT id, owner_host, owner_file FROM workspaces \
@@ -314,7 +360,7 @@ impl BossApps {
         connection: &rusqlite::Connection,
         homes: impl FnOnce() -> Homes,
     ) -> Vec<(String, CliTitle)> {
-        let rows = BossRows::load(connection);
+        let rows = BossRows::load_best_effort(connection);
         let homes = homes();
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
         self.refresh_all(&mut found, &rows.bosses, &rows.missing_grok, &[], &homes);
@@ -352,6 +398,17 @@ impl BossApps {
         cwd_bosses: &[Boss],
         homes: &Homes,
     ) {
+        let roots_changed = found.homes.as_ref() != Some(homes);
+        if roots_changed {
+            found.searched.clear();
+            found.transcripts.clear();
+            found.desktop.clear();
+            found.desktop_cwds.clear();
+            found.other_transcripts.clear();
+            found.cache = SweepCache::default();
+            found.homes = Some(homes.clone());
+        }
+
         let mut missing_swept = false;
         let mut missing_agy = HashSet::new();
         let mut missing_other = HashSet::new();
@@ -427,7 +484,6 @@ impl BossApps {
         if missing_keys.is_empty() {
             return;
         }
-        let roots_changed = found.homes.as_ref() != Some(homes);
         let now = Instant::now();
         if !roots_changed
             && missing_keys.iter().all(|key| {
@@ -440,15 +496,7 @@ impl BossApps {
             return;
         }
 
-        if roots_changed {
-            found.searched.clear();
-            found.transcripts.clear();
-            found.desktop.clear();
-            found.desktop_cwds.clear();
-            found.other_transcripts.clear();
-            found.cache = SweepCache::default();
-            found.homes = Some(homes.clone());
-        } else {
+        if !roots_changed {
             found
                 .searched
                 .retain(|_, at| now.duration_since(*at) < NEGATIVE_TTL);
@@ -598,8 +646,10 @@ fn rollout_id(path: &Path) -> Option<String> {
 
 /// The current boss of every workspace, and of older chats saved before workspaces were
 /// recorded, whose group id is their boss's key.
-fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
-    let rows = |sql: &str| -> Vec<(String, String, String, Option<String>)> {
+type BossRowTuple = (String, String, String, Option<String>);
+
+fn bosses_strict(connection: &rusqlite::Connection) -> Option<Vec<Boss>> {
+    let query = |sql: &str| -> Option<Vec<BossRowTuple>> {
         connection
             .prepare(sql)
             .and_then(|mut statement| {
@@ -609,17 +659,17 @@ fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
                     })?
                     .collect()
             })
-            .unwrap_or_default()
+            .ok()
     };
     let mut bosses = HashMap::new();
-    let older = rows(
+    let older = query(
         "SELECT manager_session, manager_session, host, NULL FROM conversations \
          WHERE manager_session IS NOT NULL AND host IN ('claude', 'codex')",
-    );
-    let recorded = rows(
+    )?;
+    let recorded = query(
         "SELECT id, owner, owner_host, owner_file FROM workspaces \
          WHERE owner_host IN ('claude', 'codex', 'antigravity')",
-    );
+    )?;
     let replaced: HashSet<String> = recorded.iter().map(|row| row.0.clone()).collect();
     for (workspace, key, host, file) in older
         .into_iter()
@@ -633,7 +683,11 @@ fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
             file: file.map(PathBuf::from),
         });
     }
-    bosses.into_values().collect()
+    Some(bosses.into_values().collect())
+}
+
+fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
+    bosses_strict(connection).unwrap_or_default()
 }
 
 fn sweep(homes: &Homes) -> Found {
@@ -684,6 +738,8 @@ fn sweep_cached(homes: &Homes, found: &mut Found) {
         }
     }
     let (desktop, desktop_cwds) = desktop_keys_cached(homes, cache);
+    cache.dirs.retain(|dir, _| dir.is_dir());
+    cache.desktop_dirs.retain(|dir, _| dir.is_dir());
     found.transcripts = transcripts;
     found.desktop = desktop;
     found.desktop_cwds = desktop_cwds;

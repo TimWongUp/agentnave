@@ -133,15 +133,6 @@ pub(crate) fn is_retired_bot_room_host(host: Option<&str>) -> bool {
     host == Some("bot-room")
 }
 
-pub(crate) fn is_hidden_from_office_parts(item: &Item, view: &Value) -> bool {
-    is_background_dream_parts(
-        &item.mode,
-        item.host.as_deref(),
-        item.manager_session.as_deref(),
-        Some(view),
-    ) || is_retired_bot_room_host(item.host.as_deref())
-}
-
 pub(crate) fn is_hidden_from_office(snapshot: &Snapshot) -> bool {
     is_background_dream(snapshot) || is_retired_bot_room_host(snapshot.item.host.as_deref())
 }
