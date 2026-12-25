@@ -4061,3 +4061,623 @@ async def test_fake_claude_session_start_model_and_late_steer_ack_end_to_end(
         assert len(late_acks) == 1 and late_acks[0]["delivery_status"] == "delivered_to_runtime"
     finally:
         await manager.shutdown()
+
+
+_LSP_DIALOG_BODY = (
+    "  LSP plugin recommendation\n\n"
+    "  LSP provides code intelligence like go-to-definition and error checking\n\n"
+    "  Plugin: pyright-lsp\n"
+    "  Marketplace: claude-plugins-official\n"
+    "  Triggered by: .py files\n"
+    "  Description: Python language server (Pyright) for type checking and code intelligence\n\n"
+    "  Plugins can run code on your computer, with access to your files and shell.\n"
+    "  Install this LSP plugin?\n"
+    "  ❯ 1. Not now\n"
+    "    2. Yes, install\n"
+    "    3. Never for this plugin\n"
+    "    4. Disable all LSP recommendations\n\n"
+    "  enter to confirm · esc to cancel"
+)
+
+
+def test_lsp_recommendation_detection_requires_bottom_dialog_and_options() -> None:
+    rule = "─" * 60
+    real_dialog = f"⏺ Write(hello.py)\n{rule}\n{_LSP_DIALOG_BODY}"
+    assert tui.dialog_open(real_dialog)
+    assert tui.is_lsp_recommendation(real_dialog)
+    assert tui.classify_screen(real_dialog) == "lsp_recommendation"
+    warning = tui.lsp_recommendation_warning(real_dialog)
+    assert "pyright-lsp" in warning and ".py files" in warning
+
+    # Even if focus moves off "1. Not now", still recognized so Esc dismisses safely.
+    focused_install = real_dialog.replace(
+        "  ❯ 1. Not now\n    2. Yes, install", "    1. Not now\n  ❯ 2. Yes, install"
+    )
+    assert tui.is_lsp_recommendation(focused_install)
+
+    # Conversation body above the input box quoting the full dialog must not trigger.
+    quoted_in_prose = (
+        f"⏺ Here is the text:\n{_LSP_DIALOG_BODY}\n{rule}\n❯ \n{rule}\n  ? for shortcuts"
+    )
+    assert not tui.dialog_open(quoted_in_prose)
+    assert not tui.is_lsp_recommendation(quoted_in_prose)
+
+    # Pasted text inside the input box quoting the full dialog must not trigger.
+    quoted_in_input = f"{rule}\n❯ {_LSP_DIALOG_BODY}\n{rule}\n  ? for shortcuts"
+    assert not tui.dialog_open(quoted_in_input)
+    assert not tui.is_lsp_recommendation(quoted_in_input)
+
+    # Real Write/Edit permission dialog whose file diff quotes the full LSP dialog must not trigger.
+    perm_quoting_lsp = (
+        f"{rule}\n"
+        "  Write(test_lsp.py)\n"
+        f"{_LSP_DIALOG_BODY}\n"
+        " Do you want to create test_lsp.py?\n"
+        " ❯ 1. Yes\n"
+        "   2. Yes, and switch to accept edits\n"
+        "   3. No\n\n"
+        " tab to amend · esc to cancel"
+    )
+    assert tui.dialog_open(perm_quoting_lsp)
+    assert not tui.is_lsp_recommendation(perm_quoting_lsp)
+    assert tui.classify_screen(perm_quoting_lsp) == "permission"
+
+    # Real Bash permission dialog with "enter to confirm · esc to cancel" quoting LSP text.
+    bash_perm_quoting_lsp = (
+        f"{rule}\n"
+        "  Bash command\n"
+        f"{_LSP_DIALOG_BODY}\n"
+        " Do you want to proceed?\n"
+        " ❯ 1. Yes\n"
+        "   2. No\n\n"
+        " enter to confirm · esc to cancel"
+    )
+    assert tui.dialog_open(bash_perm_quoting_lsp)
+    assert not tui.is_lsp_recommendation(bash_perm_quoting_lsp)
+
+    # Unknown dialog with the same footer must not match.
+    unknown_dialog = f"{rule}\n  New feature prompt\n  ❯ 1. Continue\n  2. Cancel\n  enter to confirm · esc to cancel"
+    assert tui.dialog_open(unknown_dialog)
+    assert not tui.is_lsp_recommendation(unknown_dialog)
+
+
+def _ignore_answers(_answers: tui.Answers, _directory: Path | None, _turn: tui.Turn) -> None:
+    pass
+
+
+def _empty_rows() -> list[dict[str, object]]:
+    return []
+
+
+def test_await_turn_dismisses_lsp_recommendation_with_windows_async_flush(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mid-turn LSP dialog is dismissed with Esc even while spinner redraws above it,
+    including WindowsTerminal's async flush_outgoing/has_pending_outgoing flow."""
+    clock = 0.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(tui.Answers, "poll", _ignore_answers)
+
+    rule = "─" * 60
+    outgoing = bytearray()
+    writing = False
+    flushed_keys: list[bytes] = []
+    dismissed = False
+    submitted = False
+    delivered_user = False
+    done_emitted = False
+    spinner = ["✶ Spelunking…", "✻ Spelunking…", "✽ Spelunking…"]
+    step_no = 0
+    screen_obj = tui.Screen()
+    screen_obj.feed(f"{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts".encode())
+
+    def flush_outgoing() -> None:
+        nonlocal writing
+        if not writing and outgoing:
+            writing = True
+
+    def poll(*, write: bool = True) -> str:
+        nonlocal clock, writing, dismissed, submitted, step_no
+        assert write is False
+        # Simulate WindowsTerminal._harvest_write finishing the previous async flush.
+        if writing:
+            data = bytes(outgoing)
+            outgoing.clear()
+            writing = False
+            flushed_keys.append(data)
+            if data == b"\r":
+                submitted = True
+            elif data == b"\x1b":
+                dismissed = True
+        clock += 0.05
+        step_no += 1
+        if not submitted:
+            if flushed_keys and flushed_keys[0].startswith(b"\x1b[200~"):
+                return f"{rule}\n❯ create py\n{rule}\n  ? for shortcuts"
+            return f"{rule}\n❯ \n{rule}\n  ? for shortcuts"
+        if not dismissed:
+            # Spinner above the dialog keeps animating every tick while LSP dialog stays stable.
+            return f"{spinner[step_no % len(spinner)]}\n{rule}\n{_LSP_DIALOG_BODY}"
+        return f"⏺ Done\n{rule}\n❯ \n{rule}\n  ? for shortcuts"
+
+    turn = tui.Turn("sid-lsp")
+    transcript = tui.Transcript("sid-lsp")
+
+    def read() -> list[dict[str, object]]:
+        nonlocal delivered_user, done_emitted
+        if submitted and not delivered_user:
+            delivered_user = True
+            return [
+                {
+                    "type": "user",
+                    "uuid": "u1",
+                    "promptId": "p1",
+                    "message": {"content": "create py"},
+                }
+            ]
+        if dismissed and not done_emitted:
+            done_emitted = True
+            turn.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, clock)
+            return [
+                {
+                    "type": "assistant",
+                    "uuid": "a1",
+                    "parentUuid": "u1",
+                    "message": {"content": [{"type": "text", "text": "created hello.py"}]},
+                },
+                {"type": "system", "subtype": "turn_duration", "uuid": "d1", "parentUuid": "a1"},
+            ]
+        return []
+
+    def cancel_unsent(expected: bytes) -> bool:
+        if expected and not writing and bytes(outgoing) == expected:
+            outgoing.clear()
+            return True
+        return False
+
+    monkeypatch.setattr(transcript, "read", read)
+    terminal = cast(
+        tui.Terminal,
+        SimpleNamespace(
+            outgoing=outgoing,
+            screen=screen_obj,
+            poll=poll,
+            flush_outgoing=flush_outgoing,
+            has_pending_outgoing=lambda: bool(outgoing) or writing,
+            cancel_pending_enter=lambda: (
+                outgoing.clear() if (not writing and bytes(outgoing) == b"\r") else None
+            ),
+            cancel_unsent_paste=cancel_unsent,
+            process=SimpleNamespace(poll=lambda: None),
+        ),
+    )
+
+    tui.await_turn(terminal, turn, transcript, tmp_path, "create py")
+    assert turn.done and turn.error is None
+    assert turn.reply_text() == "created hello.py"
+    assert b"\x1b" in flushed_keys
+    assert any("pyright-lsp" in w and "Esc" in w for w in turn.warnings)
+
+
+def test_await_turn_blocks_when_lsp_dialog_refuses_to_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = 0.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(tui.Answers, "poll", _ignore_answers)
+
+    rule = "─" * 60
+    outgoing = bytearray()
+    esc_count = 0
+    screen_obj = tui.Screen()
+
+    def flush_outgoing() -> None:
+        nonlocal esc_count
+        if bytes(outgoing) == b"\x1b":
+            esc_count += 1
+            outgoing.clear()
+
+    def poll(*, write: bool = True) -> str:
+        nonlocal clock
+        clock += 0.1
+        if outgoing.startswith(b"\x1b[200~"):
+            outgoing.clear()
+        return f"{rule}\n{_LSP_DIALOG_BODY}"
+
+    turn = tui.Turn("sid-stuck-lsp")
+    turn.user_seen = True
+    transcript = tui.Transcript("sid-stuck-lsp")
+    monkeypatch.setattr(transcript, "read", _empty_rows)
+    terminal = _fake_terminal(screen_obj, outgoing=outgoing, poll=lambda: poll(write=False))
+    terminal.flush_outgoing = flush_outgoing  # type: ignore[method-assign]
+    terminal.outgoing.clear()
+
+    # Start after prompt already seen; simulate stubborn LSP dialog.
+    tui.await_turn(terminal, turn, transcript, tmp_path, "work")
+    assert turn.error is not None
+    assert esc_count == tui.STARTUP_TRIES
+    assert any(
+        w.startswith("Claude interactive runtime screen:") and "LSP plugin recommendation" in w
+        for w in turn.warnings
+    )
+
+
+def test_await_turn_unknown_dialog_blocks_with_screen_excerpt_and_neutral_wording(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = 0.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(tui.Answers, "poll", _ignore_answers)
+
+    rule = "─" * 60
+    unknown = f"{rule}\n  Enable experimental remote control?\n  ❯ 1. Keep off\n    2. Turn on\n  enter to confirm · esc to cancel"
+    outgoing = bytearray()
+    sent_after_dialog: list[bytes] = []
+
+    def poll() -> str:
+        nonlocal clock
+        clock += 0.2
+        if outgoing.startswith(b"\x1b[200~"):
+            outgoing.clear()
+        return unknown
+
+    def flush_outgoing() -> None:
+        if outgoing:
+            sent_after_dialog.append(bytes(outgoing))
+            outgoing.clear()
+
+    turn = tui.Turn("sid-unknown")
+    turn.user_seen = True
+    transcript = tui.Transcript("sid-unknown")
+    monkeypatch.setattr(transcript, "read", _empty_rows)
+    terminal = _fake_terminal(outgoing=outgoing, poll=poll)
+    terminal.flush_outgoing = flush_outgoing  # type: ignore[method-assign]
+
+    tui.await_turn(terminal, turn, transcript, tmp_path, "work")
+    assert turn.error is not None
+    assert "without a corresponding hook" in turn.error
+    assert "permission dialog" not in turn.error
+    assert not sent_after_dialog
+    assert any(
+        w.startswith("Claude interactive runtime screen:")
+        and "Enable experimental remote control?" in w
+        for w in turn.warnings
+    )
+
+
+def test_await_turn_real_permission_dialog_waits_for_slow_hook_over_one_second(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real Claude Code draws the permission dialog ~0.4s after spawning PermissionRequest hook;
+    if the hook process takes >1s to start and write prompt-*.json on a busy machine, await_turn
+    must not falsely block before the hook arrives and must never send a keypress."""
+    clock = 0.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(tui.Answers, "poll", _ignore_answers)
+
+    rule = "─" * 60
+    perm_screen = f"{rule}\n  Do you want to create hello.py?\n  ❯ 1. Yes\n    2. No\n\n  tab to amend · esc to cancel"
+    outgoing = bytearray()
+    sent_keys: list[bytes] = []
+    hook_arrived = False
+    hook_answered = False
+    dialog_started_at: float | None = None
+
+    def flush_outgoing() -> None:
+        if outgoing:
+            sent_keys.append(bytes(outgoing))
+            outgoing.clear()
+
+    def poll() -> str:
+        nonlocal clock, dialog_started_at, hook_arrived, hook_answered
+        clock += 0.1
+        if outgoing.startswith(b"\x1b[200~"):
+            outgoing.clear()
+        if dialog_started_at is None:
+            dialog_started_at = clock
+        # Hook process finishes cold startup 1.6s after the dialog was drawn (> old 1s limit).
+        if not hook_arrived and clock - dialog_started_at >= 1.6:
+            hook_arrived = True
+            turn.pending_prompts.add("slow-hook-1")
+        elif hook_arrived and not hook_answered and clock - dialog_started_at >= 2.0:
+            hook_answered = True
+            turn.pending_prompts.discard("slow-hook-1")
+            turn.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, clock)
+        return perm_screen if not hook_answered else f"{rule}\n❯ \n{rule}\n  ? for shortcuts"
+
+    turn = tui.Turn("sid-slow-hook")
+    turn.user_seen = True
+    turn._start_subturn("p1")  # pyright: ignore[reportPrivateUsage]
+    transcript = tui.Transcript("sid-slow-hook")
+
+    def read() -> list[dict[str, object]]:
+        if hook_answered:
+            return [
+                {
+                    "type": "assistant",
+                    "uuid": "a1",
+                    "message": {"content": [{"type": "text", "text": "allowed after slow hook"}]},
+                },
+                {"type": "system", "subtype": "turn_duration", "uuid": "d1", "parentUuid": "a1"},
+            ]
+        return []
+
+    monkeypatch.setattr(transcript, "read", read)
+    terminal = _fake_terminal(outgoing=outgoing, poll=poll)
+    terminal.flush_outgoing = flush_outgoing  # type: ignore[method-assign]
+
+    tui.await_turn(terminal, turn, transcript, tmp_path, "work")
+    assert turn.done and turn.error is None
+    assert turn.reply_text() == "allowed after slow hook"
+    assert not sent_keys
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+def test_fake_claude_slow_permission_hook_and_lsp_dialog_end_to_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real subprocess fake CLI: slow PermissionRequest hook (1.5s) is not killed,
+    and subsequent LSP recommendation dialog is dismissed with Esc so the turn succeeds."""
+    fake = tmp_path / "fake-claude"
+    fake.write_text(
+        f"#!{sys.executable}\n"
+        r"""
+import json, os, select, subprocess, sys, threading, time, tty
+from pathlib import Path
+
+tty.setraw(0)
+args = sys.argv[1:]
+sid = args[args.index("--session-id") + 1]
+settings = json.loads(Path(args[args.index("--settings") + 1]).read_text())
+transcript = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "p" / (sid + ".jsonl")
+transcript.parent.mkdir(parents=True, exist_ok=True)
+rule = "─" * 60
+
+def out(text):
+    os.write(1, text.encode("utf-8"))
+
+def read_until(marker, timeout=12):
+    data = b""
+    deadline = time.monotonic() + timeout
+    while marker not in data and time.monotonic() < deadline:
+        if select.select([0], [], [], 0.05)[0]:
+            data += os.read(0, 65536)
+    assert marker in data, (marker, data)
+    return data
+
+out(f"{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts\x1b[6n")
+read_until(b"\x1b[1;1R")
+read_until(b"\x1b[201~")
+out(f"\x1b[2J\x1b[H{rule}\r\n❯ create py\r\n{rule}\r\n  ? for shortcuts")
+read_until(b"\r")
+with transcript.open("a", encoding="utf-8") as f:
+    f.write(json.dumps({"type": "user", "uuid": "u1", "promptId": "p1", "message": {"content": "create py"}}) + "\n")
+
+# 1. Draw real permission dialog BEFORE slow PermissionRequest hook finishes starting (1.5s).
+out(
+    f"\x1b[2J\x1b[H{rule}\r\n"
+    "  Do you want to create hello.py?\r\n"
+    "  ❯ 1. Yes\r\n"
+    "    2. No\r\n\r\n"
+    "  tab to amend · esc to cancel"
+)
+hook_result = {}
+def run_slow_hook():
+    time.sleep(1.5)
+    cmd = settings["hooks"]["PermissionRequest"][0]["hooks"][0]
+    res = subprocess.run(
+        [cmd["command"], *cmd["args"]],
+        input=json.dumps({"hook_event_name": "PermissionRequest", "tool_name": "Write", "tool_input": {"file_path": "hello.py"}}).encode(),
+        capture_output=True,
+        timeout=10,
+    )
+    hook_result["rc"] = res.returncode
+    hook_result["out"] = res.stdout
+
+t = threading.Thread(target=run_slow_hook)
+t.start()
+# Must receive ZERO keypresses while waiting for the slow permission hook.
+while t.is_alive():
+    if select.select([0], [], [], 0.05)[0]:
+        Path(os.environ["UNEXPECTED_PERM_KEY"]).write_bytes(os.read(0, 65536))
+assert hook_result.get("rc") == 0
+assert json.loads(hook_result["out"])["hookSpecificOutput"]["decision"]["behavior"] == "allow"
+
+# 2. Show real LSP plugin recommendation dialog; expect Esc (never Enter).
+out(
+    f"\x1b[2J\x1b[H{rule}\r\n"
+    "  LSP plugin recommendation\r\n\r\n"
+    "  LSP provides code intelligence like go-to-definition and error checking\r\n\r\n"
+    "  Plugin: pyright-lsp\r\n"
+    "  Marketplace: claude-plugins-official\r\n"
+    "  Triggered by: .py files\r\n"
+    "  Description: Python language server (Pyright) for type checking and code intelligence\r\n\r\n"
+    "  Plugins can run code on your computer, with access to your files and shell.\r\n"
+    "  Install this LSP plugin?\r\n"
+    "  ❯ 1. Not now\r\n"
+    "    2. Yes, install\r\n"
+    "    3. Never for this plugin\r\n"
+    "    4. Disable all LSP recommendations\r\n\r\n"
+    "  enter to confirm · esc to cancel"
+)
+dismiss = read_until(b"\x1b", timeout=10)
+assert b"\r" not in dismiss
+out(f"\x1b[2J\x1b[H{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts")
+
+with transcript.open("a", encoding="utf-8") as f:
+    f.write(json.dumps({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"content": [{"type": "text", "text": "all good"}]}}) + "\n")
+cmd = settings["hooks"]["Stop"][0]["hooks"][0]
+subprocess.run(
+    [cmd["command"], *cmd["args"]],
+    input=json.dumps({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}).encode(),
+    capture_output=True,
+    check=True,
+    timeout=5,
+)
+with transcript.open("a", encoding="utf-8") as f:
+    f.write(json.dumps({"type": "system", "subtype": "turn_duration", "uuid": "d1", "parentUuid": "a1"}) + "\n")
+time.sleep(5)
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    unexpected_key = tmp_path / "unexpected-perm-key"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("UNEXPECTED_PERM_KEY", str(unexpected_key))
+    adapter = ClaudeAdapter()
+    monkeypatch.setattr(adapter, "executable_path", lambda: str(fake))
+    command = adapter.prepare(InvocationRequest("claude", "create py", tmp_path))
+    process = subprocess.Popen(
+        command.argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        cwd=tmp_path,
+    )
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    process.stdin.write(command.stdin or b"")
+    process.stdin.flush()
+    lines: list[bytes] = []
+    saw_perm_prompt = False
+    try:
+        for line in process.stdout:
+            lines.append(line)
+            event = json.loads(line)
+            if event.get("type") == "agentnave_prompt":
+                saw_perm_prompt = True
+                answer = {
+                    "type": "agentnave_answer",
+                    "prompt_id": event["prompt_id"],
+                    "decision": "allow",
+                }
+                process.stdin.write((json.dumps(answer) + "\n").encode())
+                process.stdin.flush()
+        process.wait(timeout=20)
+        stderr = process.stderr.read()
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        process.stdin.close()
+        process.stdout.close()
+        process.stderr.close()
+    assert stderr == b"", stderr.decode()
+    assert saw_perm_prompt
+    assert not unexpected_key.exists()
+    capture = command.capture_line
+    assert capture is not None
+    retained = b"".join(capture(line) for line in b"".join(lines).splitlines())
+    parsed = adapter.parse(process.returncode, retained, stderr)
+    assert parsed.status is InvocationStatus.SUCCEEDED, parsed.error_message
+    assert parsed.output == "all good"
+    assert any("pyright-lsp" in w for w in parsed.warnings)
+
+
+@pytest.mark.parametrize(
+    ("sent", "echoed"),
+    [
+        # Decomposed accent (e + combining acute) -> NFC é (magpie 540eb47d).
+        ("check cafe\u0301", "check café"),
+        # Decomposed Korean Hangul Jamo (macOS filename NFD) -> NFC syllable.
+        ("open \u1112\u1161\u11ab\u1100\u1173\u11af.txt", "open 한글.txt"),
+        # Decomposed Japanese dakuten -> NFC.
+        ("read か\u3099.md", "read が.md"),
+        # Invisible variation selector dropped on screen.
+        ("status \u2600\ufe0f ok", "status \u2600 ok"),
+        # Mid-word wrapped CJK (magpie 8a2dce81 verification).
+        ("这是一段会在输入框中间折行的中文测试文本", "这是一段会在输入框\n中间折行的中文测试文本"),
+    ],
+    ids=["accent-nfd", "hangul-nfd", "japanese-nfd", "variation-selector", "cjk-mid-word-wrap"],
+)
+def test_delivery_and_steer_match_decomposed_unicode_and_wrapped_cjk(
+    sent: str,
+    echoed: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = 0.0
+    monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
+    monkeypatch.setattr(tui.Answers, "poll", _ignore_answers)
+
+    rule = "─" * 40
+    outgoing = bytearray()
+    submitted = False
+    delivered = False
+    screen_obj = tui.Screen()
+    screen_obj.feed(f"{rule}\r\n❯ \r\n{rule}".encode())
+
+    def flush_outgoing() -> None:
+        nonlocal submitted
+        if outgoing.startswith(b"\x1b[200~"):
+            # Pasted text sent to Claude stays verbatim as written.
+            assert outgoing == b"\x1b[200~" + sent.encode("utf-8") + b"\x1b[201~"
+            outgoing.clear()
+        elif bytes(outgoing) == b"\r":
+            submitted = True
+            outgoing.clear()
+
+    def poll() -> str:
+        nonlocal clock
+        clock += 0.1
+        return f"{rule}\n❯ {echoed}\n{rule}" if not submitted else f"{rule}\n❯ \n{rule}"
+
+    turn = tui.Turn("sid-unicode")
+    transcript = tui.Transcript("sid-unicode")
+
+    def read() -> list[dict[str, object]]:
+        nonlocal delivered
+        if submitted and not delivered:
+            delivered = True
+            turn.hook({"hook_event_name": "Stop", "prompt_id": "p1", "background_tasks": []}, clock)
+            return [
+                {"type": "user", "uuid": "u1", "promptId": "p1", "message": {"content": echoed}},
+                {
+                    "type": "assistant",
+                    "uuid": "a1",
+                    "parentUuid": "u1",
+                    "message": {"content": [{"type": "text", "text": "ok"}]},
+                },
+                {"type": "system", "subtype": "turn_duration", "uuid": "d1", "parentUuid": "a1"},
+            ]
+        return []
+
+    monkeypatch.setattr(transcript, "read", read)
+    terminal = _fake_terminal(screen_obj, outgoing=outgoing, poll=poll)
+    terminal.flush_outgoing = flush_outgoing  # type: ignore[method-assign]
+
+    tui.await_turn(terminal, turn, transcript, tmp_path, sent)
+    assert turn.done and turn.error is None
+    assert clock < 5.0  # Must submit promptly without waiting out the 30s delivery timeout.
+
+    # Steer fingerprint also matches NFD sent vs NFC recorded, without folding NFKC lookalikes.
+    if "\n" not in echoed:
+        assert tui.steer_fingerprint(sent) == tui.steer_fingerprint(echoed)
+    assert tui.steer_fingerprint("²") != tui.steer_fingerprint("2")
+    assert tui.steer_fingerprint("ﬁ") != tui.steer_fingerprint("fi")
+
+
+def test_long_nfd_echo_evidence_and_steer_confirmation_with_nfc_transcript() -> None:
+    # >1024-byte NFD prompt: compose BEFORE slicing the 40-char tail, and strip any leading
+    # combining mark so the needle never starts mid-grapheme (yetone/magpie, MIT, 540eb47d).
+    long_nfd = "a" * 1040 + "cafe\u0301 \u1112\u1161\u11ab"
+    long_nfc = "a" * 1040 + "café 한"
+    evidence = tui.echo_evidence(long_nfd, short=False)
+    assert evidence in tui.normalized_echo(long_nfc)
+    # Combining mark right at the 40-char slice boundary is stripped cleanly.
+    hindi_like = "x" * 1020 + "क\u093e" * 30
+    tail = tui.echo_evidence(hindi_like, short=False)
+    assert tail and tui.normalized_echo(hindi_like).endswith(tail)
+
+    # Mid-turn steer sent in NFD matches NFC queue-operation in transcript.
+    turn = tui.Turn("sid-steer-nfd")
+    turn.register_steer_sent("st-1", "update cafe\u0301 \u1112\u1161\u11ab", now=1.0)
+    turn.transcript(
+        {
+            "type": "queue-operation",
+            "operation": "enqueue",
+            "content": "update café 한",
+            "origin": {"kind": "human"},
+        },
+        now=1.1,
+    )
+    assert turn.is_steer_confirmed("st-1")
