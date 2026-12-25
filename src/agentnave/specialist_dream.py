@@ -926,14 +926,43 @@ def _reconcile_locked(
                 item = cast(dict[str, object], entry)
                 if _reconcile_entry_present(item, page_lines):
                     confirmed_applied.append(dict(item))
-                    page = str(item.get("page", METHODS_FILE))
-                    page_added, page_removed = present_diff_by_page.setdefault(page, ([], []))
-                    new_text = item.get("new_text")
-                    old_text = item.get("old_text")
-                    if isinstance(new_text, str) and new_text:
-                        page_added.append(new_text)
-                    if isinstance(old_text, str) and old_text:
-                        page_removed.append(old_text)
+                    action = str(item.get("action", ""))
+                    if action == "split":
+                        parent_added, parent_removed = present_diff_by_page.setdefault(
+                            METHODS_FILE, ([], [])
+                        )
+                        moved_raw = item.get("moved_lines")
+                        moved_lines = (
+                            [str(line) for line in cast(list[object], moved_raw)]
+                            if isinstance(moved_raw, list)
+                            else []
+                        )
+                        parent_removed.extend(moved_lines)
+                        prev_idx = item.get("prev_index_line")
+                        if isinstance(prev_idx, str) and prev_idx:
+                            parent_removed.append(prev_idx)
+                        idx_line = item.get("index_line")
+                        if isinstance(idx_line, str) and idx_line:
+                            parent_added.append(idx_line)
+                        subpage = item.get("subpage")
+                        if isinstance(subpage, str) and subpage:
+                            sub_added, _ = present_diff_by_page.setdefault(subpage, ([], []))
+                            added_sub_raw = item.get("added_to_subpage")
+                            if isinstance(added_sub_raw, list):
+                                sub_added.extend(
+                                    str(line) for line in cast(list[object], added_sub_raw)
+                                )
+                            else:
+                                sub_added.extend(moved_lines)
+                    else:
+                        page = str(item.get("page", METHODS_FILE))
+                        page_added, page_removed = present_diff_by_page.setdefault(page, ([], []))
+                        new_text = item.get("new_text")
+                        old_text = item.get("old_text")
+                        if isinstance(new_text, str) and new_text:
+                            page_added.append(new_text)
+                        if isinstance(old_text, str) and old_text:
+                            page_removed.append(old_text)
                 else:
                     abandoned_unapplied.append(
                         {
@@ -949,11 +978,39 @@ def _reconcile_locked(
                             "reject_reason": "partial_write_diverged",
                         }
                     )
+        full_diff_by_rel: dict[str, tuple[list[str], list[str]]] = {rel_file: (added, removed)}
+        raw_sub_hist = pending.get("sub_history")
+        if isinstance(raw_sub_hist, list):
+            for entry in cast(list[object], raw_sub_hist):
+                if not isinstance(entry, dict):
+                    continue
+                item = cast(dict[str, object], entry)
+                sub_rel = item.get("file")
+                sub_old = item.get("old")
+                sub_new = item.get("new")
+                if (
+                    isinstance(sub_rel, str)
+                    and isinstance(sub_old, str)
+                    and isinstance(sub_new, str)
+                ):
+                    full_diff_by_rel[sub_rel] = _line_diff(sub_old, sub_new)
         for page, (page_added, page_removed) in present_diff_by_page.items():
             page_rel = PurePosixPath("bots", bot.id, page).as_posix()
-            if (page_added or page_removed) and not _history_has_entry(
+            full_added, full_removed = full_diff_by_rel.get(page_rel, ([], []))
+            already_recorded = (
+                bool(full_added or full_removed)
+                and _history_has_entry(
+                    data_root,
+                    bot.id,
+                    by=by,
+                    file=page_rel,
+                    added=full_added,
+                    removed=full_removed,
+                )
+            ) or _history_has_entry(
                 data_root, bot.id, by=by, file=page_rel, added=page_added, removed=page_removed
-            ):
+            )
+            if (page_added or page_removed) and not already_recorded:
                 record_change(
                     data_root,
                     f"bot-{bot.id}",
