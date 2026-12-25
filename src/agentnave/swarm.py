@@ -267,10 +267,18 @@ class SwarmCoordinator:
             else "processing_updates"
             if group.children
             else "running",
-            "children": [self._detail(c) for c in group.children.values()],
+            "children": [
+                self._detail(c, include_parent_lineage=False) for c in group.children.values()
+            ],
         }
 
-    def _detail(self, child: _Child, *, page: _OutputPage | None = None) -> dict[str, object]:
+    def _detail(
+        self,
+        child: _Child,
+        *,
+        page: _OutputPage | None = None,
+        include_parent_lineage: bool = True,
+    ) -> dict[str, object]:
         task = self._task(child.id)
         status = task.status if task else "queued_for_launch"
         if child.cancelled:
@@ -279,14 +287,18 @@ class SwarmCoordinator:
             status = "failed"
         info: dict[str, object] = {
             "invocation_id": child.id,
-            "parent_invocation_id": self.parents.get(child.id),
-            "root_invocation_id": self.parents.get(child.id),
-            "dispatched_by": _dispatcher_name(self._task(self.parents.get(child.id, ""))),
-            "dispatched_by_invocation_id": self.parents.get(child.id),
             "provider": child.target.provider,
             "access": child.request.access,
             "status": status,
         }
+        if include_parent_lineage:
+            parent_id = self.parents.get(child.id)
+            info.update(
+                parent_invocation_id=parent_id,
+                root_invocation_id=parent_id,
+                dispatched_by=_dispatcher_name(self._task(parent_id or "")),
+                dispatched_by_invocation_id=parent_id,
+            )
         if model := child.target.options.get("model"):
             info["model"] = model
         if task and task.reported_model:

@@ -1049,12 +1049,14 @@ def _isolation_summary_payload(summary: ChangeSummary) -> TaskIsolationSummaryPa
     }
     if summary.summary_status != "error":
         if summary.summary_status == "complete":
-            payload["changed_files_from_base"] = list(summary.changed_files_from_base)
+            payload["task_changed_files"] = list(summary.task_changed_files)
+            if summary.diff_base_oid is not None:
+                payload["diff_base_oid"] = summary.diff_base_oid
         if summary.head_oid is not None:
             payload["head_oid"] = summary.head_oid
         if summary.actual_branch is not None:
             payload["actual_branch"] = summary.actual_branch
-        if summary.truncated:
+        if summary.task_changed_files_truncated:
             payload["truncated"] = True
         if summary.uncommitted is not None:
             payload["uncommitted"] = summary.uncommitted

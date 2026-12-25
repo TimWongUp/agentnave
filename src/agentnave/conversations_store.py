@@ -309,7 +309,12 @@ class ConversationStore(Groups):
         from agentnave.collab.service import CollabHub
 
         self.collab = CollabHub(cast("Conversations", self), self.root)
+        from agentnave.transport.artifacts import FileConflictDedup
+
         self.isolation_summaries: dict[str, ChangeSummary] = {}
+        # Per-(workspace, repository) dedup cache for wait file_conflicts. Deliberately outside
+        # restart_safe: losing it on restart only causes at most one repeat conflict reminder.
+        self.file_conflict_dedup = FileConflictDedup()
         self.settlement_warnings: dict[str, list[str]] = {}
         self.locks = self.root / "locks"
         # Runs hold their native session's lock here, so servers on one data root exclude
