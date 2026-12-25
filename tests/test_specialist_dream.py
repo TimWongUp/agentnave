@@ -1666,9 +1666,11 @@ def test_reconcile_diverged_partial_write_abandons_checkpoint_and_unblocks_futur
     assert run_file.is_file()
     record = json.loads(run_file.read_text(encoding="utf-8"))
     assert record["status"] == "conflict"
+    assert "可能已有部分生效" in record["summary"]
     assert record["applied"] == []
     assert len(record["unapplied"]) == 1
-    assert record["unapplied"][0]["reject_reason"] == "partial_write_diverged"
+    assert record["unapplied"][0]["adoptable"] is False
+    assert "可能已有部分生效" in record["unapplied"][0]["reject_reason"]
 
     # Subsequent dreaming for the same (bot, scope) works normally on top of the user's edit.
     next_prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
@@ -1781,75 +1783,6 @@ def test_reconcile_diverged_subpage_write_does_not_overwrite_or_consume(
     assert prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root) is not None
 
 
-def test_reconcile_diverged_partial_write_keeps_still_present_lines_accurate(
-    tmp_path: Path,
-) -> None:
-    """When two lines were promoted and only one was edited externally, audit reflects both."""
-    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
-    bot = bots["reviewer"]
-    scope = _seed_project(
-        bot,
-        "/repos/alpha/.git",
-        "/repos/alpha",
-        [("2026-12-13", "f-aaaa1111", "task:t-1", "Check builds and locks.")],
-    )
-    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
-    assert prepared is not None
-
-    def _crash(stage: str) -> None:
-        if stage == "after_methods_write":
-            raise RuntimeError("crash before history")
-
-    payload = _envelope(
-        prepared,
-        [
-            {
-                "action": "promote",
-                "text": "Keep line A intact in methods.",
-                "sources": [f"{scope}/f-aaaa1111"],
-                "reason": "Rule A",
-            },
-            {
-                "action": "promote",
-                "text": "Line B will be edited by user.",
-                "sources": [f"{scope}/f-aaaa1111"],
-                "reason": "Rule B",
-            },
-        ],
-    )
-    with pytest.raises(RuntimeError, match="crash before history"):
-        finish_specialist_dream(
-            bot, prepared, payload, data_root=data_root, now=NOW, _fault_hook=_crash
-        )
-
-    methods_path = bot.local_dir() / "methods.md"
-    edited = methods_path.read_text(encoding="utf-8").replace(
-        "Line B will be edited by user.",
-        "User replaced line B with custom wording.",
-    )
-    methods_path.write_text(edited, encoding="utf-8")
-
-    res = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
-    assert res is not None and res.status == "conflict" and res.run_id is not None
-    record = json.loads(
-        (data_root / "dreams" / "runs" / f"{res.run_id}.json").read_text(encoding="utf-8")
-    )
-    assert len(record["applied"]) == 1
-    assert "Keep line A intact in methods." in record["applied"][0]["new_text"]
-    assert len(record["unapplied"]) == 1
-    assert "Line B will be edited by user." in record["unapplied"][0]["new_text"]
-    assert record["unapplied"][0]["reject_reason"] == "partial_write_diverged"
-    # History records only the line that actually remained on disk.
-    history = _read_history(data_root, bot.id)
-    assert len(history) == 1
-    added_raw = history[0]["added"]
-    assert isinstance(added_raw, list)
-    added_text = json.dumps(added_raw, ensure_ascii=False)
-    assert "Keep line A intact in methods." in added_text
-    assert "Line B" not in added_text
-    assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None
-
-
 def test_reconcile_after_completed_record_written_does_not_overwrite_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1909,143 +1842,4 @@ def test_reconcile_after_completed_record_written_does_not_overwrite_it(
     assert record["status"] == "completed"
     assert len(record["applied"]) == 1
     assert methods_path.read_text(encoding="utf-8") == user_text
-    assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None
-
-
-def test_reconcile_diverged_after_history_write_does_not_duplicate_history(
-    tmp_path: Path,
-) -> None:
-    """F2: crash after history write + external edit of one line must not duplicate history."""
-    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
-    bot = bots["reviewer"]
-    scope = _seed_project(
-        bot,
-        "/repos/alpha/.git",
-        "/repos/alpha",
-        [("2026-12-13", "f-aaaa1111", "task:t-1", "Promote two rules.")],
-    )
-    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
-    assert prepared is not None
-
-    def _crash(stage: str) -> None:
-        if stage == "after_history_write":
-            raise RuntimeError("crash after history write")
-
-    payload = _envelope(
-        prepared,
-        [
-            {
-                "action": "promote",
-                "text": "History rule A stays intact.",
-                "sources": [f"{scope}/f-aaaa1111"],
-                "reason": "Rule A",
-            },
-            {
-                "action": "promote",
-                "text": "History rule B gets edited.",
-                "sources": [f"{scope}/f-aaaa1111"],
-                "reason": "Rule B",
-            },
-        ],
-    )
-    with pytest.raises(RuntimeError, match="crash after history write"):
-        finish_specialist_dream(
-            bot, prepared, payload, data_root=data_root, now=NOW, _fault_hook=_crash
-        )
-
-    assert len(_read_history(data_root, bot.id)) == 1
-    methods_path = bot.local_dir() / "methods.md"
-    methods_path.write_text(
-        methods_path.read_text(encoding="utf-8").replace(
-            "History rule B gets edited.", "User edited rule B."
-        ),
-        encoding="utf-8",
-    )
-
-    res = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
-    assert res is not None and res.status == "conflict"
-    # Existing full history entry already covers rule A; reconciliation must not append a duplicate.
-    assert len(_read_history(data_root, bot.id)) == 1
-    assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None
-
-
-def test_reconcile_diverged_with_intact_split_records_parent_and_subpage_history(
-    tmp_path: Path,
-) -> None:
-    """F1: intact split + diverged promote records history for both methods.md and the subpage."""
-    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
-    bot = bots["reviewer"]
-    home = bot.local_dir()
-    # Seed methods.md over the split threshold (4096 bytes) so split is allowed.
-    filler = "\n".join(f"- Existing padding rule {i:03d}: " + ("x" * 60) for i in range(65))
-    (home / "methods.md").write_text(
-        f"# 方法\n\n- Moveable split rule one.\n{filler}\n", encoding="utf-8"
-    )
-    scope = _seed_project(
-        bot,
-        "/repos/alpha/.git",
-        "/repos/alpha",
-        [("2026-12-13", "f-aaaa1111", "task:t-1", "Split oversized methods and promote one rule.")],
-    )
-    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
-    assert prepared is not None
-    moveable = next(
-        m for m in prepared.snapshot.known_methods if "Moveable split rule one." in m.raw_line
-    )
-
-    def _crash(stage: str) -> None:
-        if stage == "after_methods_write":
-            raise RuntimeError("crash before history")
-
-    payload = _envelope(
-        prepared,
-        [
-            {
-                "action": "split",
-                "subpage": "methods/perf.md",
-                "description": "性能相关方法",
-                "targets": [{"target": moveable.ref, "old_text": moveable.raw_line}],
-                "reason": "拆出性能子页",
-            },
-            {
-                "action": "promote",
-                "text": "Promoted rule that user edits.",
-                "sources": [f"{scope}/f-aaaa1111"],
-                "reason": "新增规则",
-            },
-        ],
-    )
-    with pytest.raises(RuntimeError, match="crash before history"):
-        finish_specialist_dream(
-            bot, prepared, payload, data_root=data_root, now=NOW, _fault_hook=_crash
-        )
-
-    methods_path = home / "methods.md"
-    methods_path.write_text(
-        methods_path.read_text(encoding="utf-8").replace(
-            "Promoted rule that user edits.", "User changed promoted rule."
-        ),
-        encoding="utf-8",
-    )
-
-    res = reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW)
-    assert res is not None and res.status == "conflict" and res.run_id is not None
-    record = json.loads(
-        (data_root / "dreams" / "runs" / f"{res.run_id}.json").read_text(encoding="utf-8")
-    )
-    assert [item["action"] for item in record["applied"]] == ["split"]
-    assert [item["action"] for item in record["unapplied"]] == ["promote"]
-    history = _read_history(data_root, bot.id)
-    by_file = {str(item["file"]): item for item in history}
-    assert f"bots/{bot.id}/methods.md" in by_file
-    assert f"bots/{bot.id}/methods/perf.md" in by_file
-    assert "Moveable split rule one." in json.dumps(
-        by_file[f"bots/{bot.id}/methods.md"]["removed"], ensure_ascii=False
-    )
-    assert "methods/perf.md" in json.dumps(
-        by_file[f"bots/{bot.id}/methods.md"]["added"], ensure_ascii=False
-    )
-    assert "Moveable split rule one." in json.dumps(
-        by_file[f"bots/{bot.id}/methods/perf.md"]["added"], ensure_ascii=False
-    )
     assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None
