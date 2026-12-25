@@ -351,60 +351,196 @@ fn benchmark_idle_data_scan_realistic() {
     // Wait >2s so fixture mtimes represent an idle system.
     std::thread::sleep(Duration::from_millis(2200));
 
-    let _ = reader.overview();
-    let _ = reader.alert_observations();
+    let median_range = |mut vals: Vec<f64>| -> (f64, f64, f64) {
+        vals.sort_by(|a, b| a.total_cmp(b));
+        (vals[vals.len() / 2], vals[0], vals[vals.len() - 1])
+    };
+
+    let run_5x = |label: &str| {
+        // Warm up
+        for _ in 0..3 {
+            let _ = reader.overview();
+            let _ = reader.alert_observations();
+            let _ = reader.request("GET", "/app/chats", None, &[]);
+            let _ = reader.request("GET", &chat_path, None, &[]);
+        }
+        let mut ov_v = Vec::new();
+        let mut al_v = Vec::new();
+        let mut ch_v = Vec::new();
+        let mut dt_v = Vec::new();
+        let mut ttl_v = Vec::new();
+        let mut hid_v = Vec::new();
+        let mut opn_v = Vec::new();
+        let iters = 15;
+        let measure = |f: &dyn Fn()| -> f64 {
+            let start = Instant::now();
+            for _ in 0..iters {
+                f();
+            }
+            start.elapsed().as_secs_f64() * 1000.0 / (iters as f64)
+        };
+        for _ in 0..5 {
+            let ov = measure(&|| {
+                let _ = reader.overview();
+            });
+            let al = measure(&|| {
+                let _ = reader.alert_observations();
+            });
+            let ch = measure(&|| {
+                let resp = reader.request("GET", "/app/chats", None, &[]);
+                assert_eq!(resp.status, 200);
+            });
+            let dt = measure(&|| {
+                let resp = reader.request("GET", &chat_path, None, &[]);
+                assert_eq!(resp.status, 200);
+            });
+            let start = Instant::now();
+            for _ in 0..4 {
+                reader.boss_apps.clear_searched_for_test();
+                let resp = reader.request("GET", "/app/chats", None, &[]);
+                assert_eq!(resp.status, 200);
+            }
+            let ttl = start.elapsed().as_secs_f64() * 1000.0 / 4.0;
+            let hid = (ov * 30.0 + al * 30.0) / 1000.0;
+            let opn = hid + (ch * 36.0 + ttl * 4.0 + dt * 40.0) / 1000.0;
+            ov_v.push(ov);
+            al_v.push(al);
+            ch_v.push(ch);
+            dt_v.push(dt);
+            ttl_v.push(ttl);
+            hid_v.push(hid);
+            opn_v.push(opn);
+        }
+        let (ov_m, _, _) = median_range(ov_v);
+        let (al_m, _, _) = median_range(al_v);
+        let (ch_m, _, _) = median_range(ch_v);
+        let (dt_m, _, _) = median_range(dt_v);
+        let (ttl_m, ttl_lo, ttl_hi) = median_range(ttl_v);
+        let (hid_m, hid_lo, hid_hi) = median_range(hid_v);
+        let (opn_m, opn_lo, opn_hi) = median_range(opn_v);
+        println!(
+            "{label:<24} | ov={ov_m:4.2}ms al={al_m:4.2}ms chats={ch_m:4.2}ms det={dt_m:4.2}ms ttl={ttl_m:5.2}ms [{ttl_lo:.2}..{ttl_hi:.2}] | hidden={hid_m:.3}s/m [{hid_lo:.3}..{hid_hi:.3}] ({:4.2}%) | open={opn_m:.3}s/m [{opn_lo:.3}..{opn_hi:.3}] ({:4.2}%)",
+            hid_m / 60.0 * 100.0,
+            opn_m / 60.0 * 100.0,
+        );
+    };
+
+    println!(
+        "\n=== Real-Scale 5x Median Benchmark (DB {:.1} MB, 2424 views, 467 ws, {files} files, 4x/min 15s TTL) ===",
+        db_bytes as f64 / (1024.0 * 1024.0),
+    );
+    run_5x("FINAL");
+}
+
+#[test]
+#[ignore = "manual profiler: run with --release -- --ignored --nocapture"]
+fn profile_route_hit_breakdown() {
+    let (_temp, reader, selected, _db_bytes, _files) = build_realistic_fixture();
+    let chat_path = format!("/app/chats/{selected}");
+    std::thread::sleep(Duration::from_millis(2200));
+
+    // Warm up
     let _ = reader.request("GET", "/app/chats", None, &[]);
     let _ = reader.request("GET", &chat_path, None, &[]);
 
-    let iters = 10;
-    let measure = |f: &dyn Fn()| -> f64 {
-        let start = Instant::now();
+    let iters = 20;
+    let avg = |f: &dyn Fn()| -> f64 {
+        let t = Instant::now();
         for _ in 0..iters {
             f();
         }
-        start.elapsed().as_secs_f64() * 1000.0 / (iters as f64)
+        t.elapsed().as_secs_f64() * 1000.0 / (iters as f64)
     };
 
-    let ov_ms = measure(&|| {
-        let _ = reader.overview();
+    let scan = reader.scan_snapshot(true);
+    let homes = reader.boss_homes();
+    let t_scan = avg(&|| {
+        let _ = reader.scan_snapshot(true);
     });
-    let al_ms = measure(&|| {
-        let _ = reader.alert_observations();
+    let t_route_data = avg(&|| {
+        let _ = reader
+            .boss_apps
+            .route_data_from(&scan.boss_rows, || reader.boss_homes());
     });
-    let chats_ms = measure(&|| {
+    let t_apps_only = avg(&|| {
+        let conn = crate::db::read(&reader.root).unwrap().unwrap();
+        let _ = reader.boss_apps.of(&conn, || homes.clone());
+    });
+    let t_titles_only = avg(&|| {
+        let conn = crate::db::read(&reader.root).unwrap().unwrap();
+        let _ = reader.boss_apps.titles(&conn, || homes.clone());
+    });
+    let t_cwds_only = avg(&|| {
+        let conn = crate::db::read(&reader.root).unwrap().unwrap();
+        let _ = reader.boss_apps.cwds(&conn, || homes.clone());
+    });
+    let (_, _, boss_cwds) = reader
+        .boss_apps
+        .route_data_from(&scan.boss_rows, || homes.clone());
+    let t_origins = avg(&|| {
+        let _ = crate::stage::origin_cwds_with_fallback(
+            &scan.origin_chats,
+            &scan.origin_fallback,
+            &scan.handoff_map,
+            &boss_cwds,
+        );
+    });
+    let origins = crate::stage::origin_cwds_with_fallback(
+        &scan.origin_chats,
+        &scan.origin_fallback,
+        &scan.handoff_map,
+        &boss_cwds,
+    );
+    let t_projects = avg(&|| {
+        let _ = crate::projects::lookup(&origins, scan.complete);
+    });
+    let t_misc = avg(&|| {
+        let _ = crate::settings::office_desk_limit(&reader.root);
+        let _ = crate::accounts::Names::read(&reader.root);
+        let _ = crate::manage::renamed_titles(&reader.projects_dir);
+        let _ = crate::isolated::read(&reader.root);
+        let _ = crate::projects::manual::list(&reader.projects_dir);
+        let _ = crate::projects::sidebar::load(&reader.projects_dir);
+    });
+    let t_sources = avg(&|| {
+        let _s: Vec<_> = scan
+            .visible_snapshots
+            .iter()
+            .map(crate::stage::source_key)
+            .collect();
+        let _v: Vec<_> = scan
+            .visible_snapshots
+            .iter()
+            .map(|s| s.view.clone())
+            .collect();
+    });
+    let t_chats_total = avg(&|| {
         let resp = reader.request("GET", "/app/chats", None, &[]);
         assert_eq!(resp.status, 200);
     });
-    let detail_ms = measure(&|| {
+    let t_detail_total = avg(&|| {
         let resp = reader.request("GET", &chat_path, None, &[]);
         assert_eq!(resp.status, 200);
     });
-    let ttl_iters = 4;
-    let start = Instant::now();
-    for _ in 0..ttl_iters {
-        reader.boss_apps.clear_searched_for_test();
-        let resp = reader.request("GET", "/app/chats", None, &[]);
-        assert_eq!(resp.status, 200);
-    }
-    let chats_ttl_ms = start.elapsed().as_secs_f64() * 1000.0 / (ttl_iters as f64);
 
-    let hidden_s = (ov_ms * 30.0 + al_ms * 30.0) / 1000.0;
-    let open_s = hidden_s + (chats_ms * 36.0 + chats_ttl_ms * 4.0 + detail_ms * 40.0) / 1000.0;
     println!(
-        "\n=== Real-Scale Idle Benchmark (DB {:.1} MB, 2424 views, 467 ws, {files} files, 4x/min 15s TTL sweep) ===\n\
-         ov={ov_ms:5.2}ms al={al_ms:5.2}ms chats={chats_ms:5.2}ms ttl={chats_ttl_ms:6.2}ms det={detail_ms:5.2}ms\n\
-         Est. CPU (hidden): {hidden_s:.3} s/min ({:.2}% of 1 core)\n\
-         Est. CPU (open)  : {open_s:.3} s/min ({:.2}% of 1 core)\n",
-        db_bytes as f64 / (1024.0 * 1024.0),
-        hidden_s / 60.0 * 100.0,
-        open_s / 60.0 * 100.0,
+        "\n=== Route Hit Stage Breakdown (ms/call, 2424 views, 467 ws) ===\n\
+         GET /app/chats total : {t_chats_total:6.2} ms\n\
+         GET /app/chats/id    : {t_detail_total:6.2} ms\n\
+         ----------------------------------------------\n\
+         1. scan_snapshot     : {t_scan:6.2} ms\n\
+         2. route_data_from   : {t_route_data:6.2} ms\n\
+            (ref: of={t_apps_only:.2}ms, titles={t_titles_only:.2}ms, cwds={t_cwds_only:.2}ms)\n\
+         3. origins_fallback  : {t_origins:6.2} ms\n\
+         4. projects::lookup  : {t_projects:6.2} ms\n\
+         5. misc reads        : {t_misc:6.2} ms\n\
+         6. source_key+views  : {t_sources:6.2} ms\n"
     );
 }
 
 fn reset_scan_counters() {
     DB_SCAN_COUNT.with(|c| c.set(0));
     boss_app::SWEEP_COUNT.with(|c| c.set(0));
-    boss_app::DIR_READ_COUNT.with(|c| c.set(0));
 }
 
 fn small_view(
@@ -653,101 +789,6 @@ fn db_changes_invalidate_cached_scan_on_next_refresh() {
             .and_then(|v| v.as_ref())
             .is_some_and(|v| !v.is_empty())
     );
-}
-
-#[test]
-fn sweep_dir_cache_skips_unchanged_dirs_and_sees_new_session_files() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("data");
-    fs::create_dir_all(&root).unwrap();
-    let repo = temp.path().join("repo");
-    fs::create_dir_all(repo.join(".git")).unwrap();
-    let cwd = repo.to_string_lossy().into_owned();
-
-    let claude_home = temp.path().join("claude_home");
-    let proj_dir = claude_home.join("projects/proj-a");
-    fs::create_dir_all(&proj_dir).unwrap();
-    let existing_uuid = fake_uuid(4301);
-    let existing_file = proj_dir.join(format!("{existing_uuid}.jsonl"));
-    fs::write(
-        &existing_file,
-        format!(
-            "{{\"entrypoint\":\"cli\",\"cwd\":{}}}\n",
-            serde_json::to_string(&cwd).unwrap()
-        ),
-    )
-    .unwrap();
-
-    let desktop_dir = temp.path().join("desktop");
-    let desktop_leaf = desktop_dir.join("claude-code-sessions/org1/acct1");
-    fs::create_dir_all(&desktop_leaf).unwrap();
-    let desktop_file = desktop_leaf.join(format!("local_{existing_uuid}.json"));
-    fs::write(
-        &desktop_file,
-        json!({"sessionId": format!("local_{existing_uuid}"), "cliSessionId": existing_uuid, "originCwd": cwd}).to_string(),
-    )
-    .unwrap();
-
-    // Treat current mtimes as settled for this deterministic test so it needs no sleep.
-    struct RestoreRacy;
-    impl Drop for RestoreRacy {
-        fn drop(&mut self) {
-            boss_app::RACY_WINDOW.with(|w| w.set(Duration::from_secs(2)));
-        }
-    }
-    boss_app::RACY_WINDOW.with(|w| w.set(Duration::ZERO));
-    let _restore = RestoreRacy;
-
-    let missing_uuid = fake_uuid(4302);
-    let missing_key = boss_app::boss_key("claude", &missing_uuid);
-    let conn = crate::db::create(&root);
-    conn.execute(
-        "INSERT INTO workspaces (id, owner, owner_host, owner_file, origin) VALUES (?1, ?1, 'claude', NULL, ?1)",
-        [&missing_key],
-    )
-    .unwrap();
-
-    let homes = boss_app::Homes {
-        claude: vec![claude_home],
-        desktop: vec![desktop_dir],
-        ..boss_app::Homes::default()
-    };
-    let apps = boss_app::BossApps::new();
-
-    // First sweep reads the leaf dirs.
-    reset_scan_counters();
-    let _ = apps.of(&conn, || homes.clone());
-    assert_eq!(boss_app::SWEEP_COUNT.with(|c| c.get()), 1);
-    assert!(boss_app::DIR_READ_COUNT.with(|c| c.get()) >= 2);
-
-    // Expire negative cache to force another sweep while nothing on disk changed:
-    // settled leaf dirs must not be re-read.
-    apps.clear_searched_for_test();
-    reset_scan_counters();
-    let _ = apps.of(&conn, || homes.clone());
-    assert_eq!(boss_app::SWEEP_COUNT.with(|c| c.get()), 1);
-    assert_eq!(boss_app::DIR_READ_COUNT.with(|c| c.get()), 0);
-
-    // Restore the 2s racy window before writing the new session file (fresh mtimes always rescan).
-    boss_app::RACY_WINDOW.with(|w| w.set(Duration::from_secs(2)));
-    let new_file = proj_dir.join(format!("{missing_uuid}.jsonl"));
-    fs::write(
-        &new_file,
-        format!(
-            "{{\"entrypoint\":\"cli\",\"cwd\":{}}}\n",
-            serde_json::to_string(&cwd).unwrap()
-        ),
-    )
-    .unwrap();
-    apps.clear_searched_for_test();
-    reset_scan_counters();
-    let resolved = apps.of(&conn, || homes.clone());
-    assert!(
-        resolved
-            .iter()
-            .any(|(ws, app)| ws == &missing_key && *app == boss_app::CLAUDE_CLI)
-    );
-    assert!(boss_app::DIR_READ_COUNT.with(|c| c.get()) >= 1);
 }
 
 #[test]

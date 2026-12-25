@@ -27,29 +27,19 @@ const WINDOW: u64 = 256 * 1024;
 const RECORD_LIMIT: u64 = 8 << 20;
 /// Retry missing transcripts periodically so sessions created slightly after workspace creation resolve.
 const NEGATIVE_TTL: Duration = Duration::from_secs(15);
-/// Only trust a directory or file mtime cache once its last write is older than this window, so
+/// Only trust a `live/` directory mtime once its last write is older than this window, so
 /// same-tick writes on coarse filesystems (and fast tests) never see stale listings.
 const RACY_CLEAN: Duration = Duration::from_secs(2);
 
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static SWEEP_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static DIR_READ_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    pub(crate) static RACY_WINDOW: std::cell::Cell<Duration> = const { std::cell::Cell::new(RACY_CLEAN) };
 }
 
 pub(super) fn is_settled(modified: SystemTime) -> bool {
-    #[cfg(test)]
-    let window = RACY_WINDOW.with(|w| w.get());
-    #[cfg(not(test))]
-    let window = RACY_CLEAN;
     SystemTime::now()
         .duration_since(modified)
-        .is_ok_and(|age| age >= window)
-}
-
-fn dir_modified(dir: &Path) -> Option<SystemTime> {
-    fs::metadata(dir).and_then(|meta| meta.modified()).ok()
+        .is_ok_and(|age| age >= RACY_CLEAN)
 }
 
 mod antigravity;
@@ -113,15 +103,6 @@ pub(super) type RouteData = (
     HashMap<String, String>,
 );
 
-/// Cached per-directory listings keyed by settled mtime so periodic sweeps skip unchanged folders.
-#[derive(Default)]
-struct SweepCache {
-    /// Leaf session directory -> (settled mtime, extracted `(boss_key, path)` entries).
-    dirs: HashMap<PathBuf, (SystemTime, Vec<(String, PathBuf)>)>,
-    /// Leaf Claude Desktop directory -> (settled mtime, `local_*.json` paths).
-    desktop_dirs: HashMap<PathBuf, (SystemTime, Vec<PathBuf>)>,
-}
-
 /// What a sweep of the session folders found, by boss key.
 #[derive(Default)]
 struct Found {
@@ -135,7 +116,6 @@ struct Found {
     /// Bosses already looked for with when they missed, so gone records do not sweep on every poll
     /// while newly created transcripts still resolve once `NEGATIVE_TTL` passes.
     searched: HashMap<String, Instant>,
-    cache: SweepCache,
 }
 
 type CachedCwd = (u64, Option<SystemTime>, Option<String>);
@@ -368,7 +348,6 @@ impl BossApps {
             found.desktop.clear();
             found.desktop_cwds.clear();
             found.other_transcripts.clear();
-            found.cache = SweepCache::default();
             found.homes = Some(homes.clone());
         }
 
@@ -481,15 +460,13 @@ impl BossApps {
         }
 
         if missing_swept {
-            sweep_cached(homes, found);
+            let swept = sweep(homes);
+            found.transcripts = swept.transcripts;
+            found.desktop = swept.desktop;
+            found.desktop_cwds = swept.desktop_cwds;
         }
         if !missing_other.is_empty() {
-            cwd::sweep_other(
-                homes,
-                &missing_other,
-                &mut found.other_transcripts,
-                &mut found.cache,
-            );
+            cwd::sweep_other(homes, &missing_other, &mut found.other_transcripts);
         }
         for key in missing_keys {
             found.searched.insert(key, now);
@@ -578,13 +555,7 @@ fn other_titles_from(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(Stri
     }
     if !rows.agy_rows.is_empty() {
         let roots = antigravity::roots(homes);
-        for (workspace, owner, file) in &rows.agy_rows {
-            if let Some(title) =
-                antigravity::title_for_workspace(&roots, owner, file.as_deref().map(Path::new))
-            {
-                titles.push((workspace.clone(), title));
-            }
-        }
+        titles.extend(antigravity::titles_for_workspaces(&roots, &rows.agy_rows));
     }
     titles
 }
@@ -654,233 +625,96 @@ fn bosses(connection: &rusqlite::Connection) -> Vec<Boss> {
 }
 
 fn sweep(homes: &Homes) -> Found {
-    let mut found = Found::default();
-    sweep_cached(homes, &mut found);
-    found
-}
-
-fn sweep_cached(homes: &Homes, found: &mut Found) {
     #[cfg(test)]
     SWEEP_COUNT.with(|c| c.set(c.get() + 1));
 
-    let mut transcripts = HashMap::new();
-    let cache = &mut found.cache;
+    let mut found = Found::default();
     for claude in &homes.claude {
-        dirs_at(&claude.join("projects"), 1, &mut |dir| {
-            scan_leaf_dir(cache, dir, &mut transcripts, |path| {
-                let id = file_name(path)
-                    .strip_suffix(".jsonl")
-                    .filter(|id| is_uuid(id))?;
-                Some(boss_key("claude", id))
-            });
+        files_at(&claude.join("projects"), 1, &mut |path| {
+            let name = file_name(path);
+            if let Some(id) = name.strip_suffix(".jsonl").filter(|id| is_uuid(id)) {
+                keep_newest(&mut found.transcripts, boss_key("claude", id), path);
+            }
         });
     }
     for codex in &homes.codex {
-        let extract = |path: &Path| {
+        let mut rollout = |path: &Path| {
             let name = file_name(path);
             let stem = name
                 .strip_suffix(".jsonl.zst")
-                .or_else(|| name.strip_suffix(".jsonl"))?;
-            Some(boss_key("codex", codex_rollout_id(stem)?))
+                .or_else(|| name.strip_suffix(".jsonl"));
+            if let Some(id) = stem.and_then(codex_rollout_id) {
+                keep_newest(&mut found.transcripts, boss_key("codex", id), path);
+            }
         };
-        dirs_at(&codex.join("sessions"), 3, &mut |dir| {
-            scan_leaf_dir(cache, dir, &mut transcripts, extract);
-        });
-        scan_leaf_dir(
-            cache,
-            &codex.join("archived_sessions"),
-            &mut transcripts,
-            extract,
-        );
+        files_at(&codex.join("sessions"), 3, &mut rollout);
+        files_at(&codex.join("archived_sessions"), 0, &mut rollout);
     }
     for (host, home) in &homes.other {
         if host == "grok" {
-            dirs_at(&home.join("sessions"), 1, &mut |parent| {
-                scan_grok_parent(cache, parent, &mut transcripts);
+            files_at(&home.join("sessions"), 2, &mut |path| {
+                if file_name(path) == "summary.json"
+                    && let Some(id) = path
+                        .parent()
+                        .and_then(Path::file_name)
+                        .and_then(|name| name.to_str())
+                        .filter(|id| is_uuid(id))
+                {
+                    keep_newest(&mut found.transcripts, boss_key("grok", id), path);
+                }
             });
         }
     }
-    let (desktop, desktop_cwds) = desktop_keys_cached(homes, cache);
-    cache.dirs.retain(|dir, _| dir.is_dir());
-    cache.desktop_dirs.retain(|dir, _| dir.is_dir());
-    found.transcripts = transcripts;
+    let (desktop, desktop_cwds) = desktop_keys(homes);
     found.desktop = desktop;
     found.desktop_cwds = desktop_cwds;
-}
-
-/// Walk directories at `depth` levels below `dir`, invoking `each` on every leaf directory.
-fn dirs_at(dir: &Path, depth: usize, each: &mut dyn FnMut(&Path)) {
-    if depth == 0 {
-        if dir.is_dir() {
-            each(dir);
-        }
-        return;
-    }
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if depth == 1 {
-            if path.is_dir() {
-                each(&path);
-            }
-        } else {
-            dirs_at(&path, depth - 1, each);
-        }
-    }
-}
-
-/// Shared directory-mtime cache shell: reuses cached `(boss_key, path)` entries when `dir`'s
-/// mtime is unchanged and settled past `RACY_CLEAN`, otherwise calls `read_dir` via `collect`.
-fn cached_dir_scan(
-    cache: &mut SweepCache,
-    dir: &Path,
-    transcripts: &mut HashMap<String, PathBuf>,
-    collect: impl FnOnce(&Path) -> (Vec<(String, PathBuf)>, bool),
-) {
-    let Some(modified) = dir_modified(dir) else {
-        cache.dirs.remove(dir);
-        return;
-    };
-    let settled = is_settled(modified);
-    if settled
-        && let Some((seen_mod, entries)) = cache.dirs.get(dir)
-        && *seen_mod == modified
-    {
-        for (key, path) in entries {
-            keep_newest(transcripts, key.clone(), path);
-        }
-        return;
-    }
-    #[cfg(test)]
-    DIR_READ_COUNT.with(|c| c.set(c.get() + 1));
-
-    let (entries, cacheable) = collect(dir);
-    for (key, path) in &entries {
-        keep_newest(transcripts, key.clone(), path);
-    }
-    if settled && cacheable {
-        cache.dirs.insert(dir.to_owned(), (modified, entries));
-    }
-}
-
-/// Scan one leaf directory of session files, reusing cached `(boss_key, path)` pairs when the
-/// directory's mtime is unchanged and settled past `RACY_CLEAN`.
-fn scan_leaf_dir(
-    cache: &mut SweepCache,
-    dir: &Path,
-    transcripts: &mut HashMap<String, PathBuf>,
-    extract: impl Fn(&Path) -> Option<String>,
-) {
-    cached_dir_scan(cache, dir, transcripts, |dir| {
-        let entries = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let path = entry.path();
-                Some((extract(&path)?, path))
-            })
-            .collect();
-        (entries, true)
-    });
-}
-
-/// Grok keeps `<sessions>/<group>/<uuid>/summary.json`; cache per `<group>` dir when settled
-/// and every UUID subdir already has its `summary.json`.
-fn scan_grok_parent(
-    cache: &mut SweepCache,
-    parent: &Path,
-    transcripts: &mut HashMap<String, PathBuf>,
-) {
-    cached_dir_scan(cache, parent, transcripts, |parent| {
-        let mut entries = Vec::new();
-        let mut all_present = true;
-        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
-            let session_dir = entry.path();
-            let id = file_name(&session_dir);
-            if !is_uuid(id) {
-                continue;
-            }
-            let summary = session_dir.join("summary.json");
-            if summary.is_file() {
-                entries.push((boss_key("grok", id), summary));
-            } else if session_dir.is_dir() {
-                all_present = false;
-            }
-        }
-        (entries, all_present)
-    });
-}
-
-fn list_desktop_records(dir: &Path) -> Vec<PathBuf> {
-    #[cfg(test)]
-    DIR_READ_COUNT.with(|c| c.set(c.get() + 1));
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            let name = file_name(path);
-            name.starts_with("local_") && name.ends_with(".json")
-        })
-        .collect()
+    found
 }
 
 /// The keys of the Claude chats Claude Desktop's own records count as its chats, and any startup
 /// directory each record names.
-fn desktop_keys_cached(
-    homes: &Homes,
-    cache: &mut SweepCache,
-) -> (HashSet<String>, HashMap<String, String>) {
+fn desktop_keys(homes: &Homes) -> (HashSet<String>, HashMap<String, String>) {
     let mut keys = HashSet::new();
     let mut cwds = HashMap::new();
     for data in &homes.desktop {
         for kind in ["claude-code-sessions", "local-agent-mode-sessions"] {
-            dirs_at(&data.join(kind), 2, &mut |dir| {
-                let paths = match dir_modified(dir) {
-                    Some(modified) if is_settled(modified) => {
-                        if let Some((seen_mod, cached_paths)) = cache.desktop_dirs.get(dir)
-                            && *seen_mod == modified
-                        {
-                            cached_paths.clone()
-                        } else {
-                            let listed = list_desktop_records(dir);
-                            cache
-                                .desktop_dirs
-                                .insert(dir.to_owned(), (modified, listed.clone()));
-                            listed
+            files_at(&data.join(kind), 2, &mut |path| {
+                let name = file_name(path);
+                if name.starts_with("local_")
+                    && name.ends_with(".json")
+                    && fs::metadata(path).is_ok_and(|file| file.len() <= RECORD_LIMIT)
+                    && let Ok(text) = fs::read_to_string(path)
+                    && let Ok(record) = serde_json::from_str::<Value>(&text)
+                {
+                    let cwd = ["originCwd", "cwd"]
+                        .iter()
+                        .filter_map(|field| record[*field].as_str())
+                        .map(str::trim)
+                        .find(|dir| !dir.is_empty() && Path::new(dir).is_absolute())
+                        .map(str::to_owned);
+                    for id in desktop_session_ids(&record) {
+                        let key = boss_key("claude", id);
+                        if let Some(cwd) = &cwd {
+                            cwds.entry(key.clone()).or_insert_with(|| cwd.clone());
                         }
-                    }
-                    Some(_) => list_desktop_records(dir),
-                    None => {
-                        cache.desktop_dirs.remove(dir);
-                        Vec::new()
-                    }
-                };
-                for path in paths {
-                    if fs::metadata(&path).is_ok_and(|file| file.len() <= RECORD_LIMIT)
-                        && let Ok(text) = fs::read_to_string(&path)
-                        && let Ok(record) = serde_json::from_str::<Value>(&text)
-                    {
-                        let cwd = ["originCwd", "cwd"]
-                            .iter()
-                            .filter_map(|field| record[*field].as_str())
-                            .map(str::trim)
-                            .find(|dir| !dir.is_empty() && Path::new(dir).is_absolute())
-                            .map(str::to_owned);
-                        for id in desktop_session_ids(&record) {
-                            let key = boss_key("claude", id);
-                            if let Some(cwd) = &cwd {
-                                cwds.entry(key.clone()).or_insert_with(|| cwd.clone());
-                            }
-                            keys.insert(key);
-                        }
+                        keys.insert(key);
                     }
                 }
             });
         }
     }
     (keys, cwds)
+}
+
+fn files_at(dir: &Path, depth: usize, each: &mut dyn FnMut(&Path)) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if depth > 0 {
+            files_at(&path, depth - 1, each);
+        } else {
+            each(&path);
+        }
+    }
 }
 
 /// The CLI sessions Claude Desktop counts as one of its chats.

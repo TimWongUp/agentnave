@@ -12,8 +12,7 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
 
 use super::{
-    Boss, BossApps, Found, Homes, SweepCache, antigravity, boss_key, dirs_at, file_name, is_uuid,
-    scan_leaf_dir, session_cwd,
+    Boss, BossApps, Found, Homes, antigravity, boss_key, file_name, files_at, is_uuid, session_cwd,
 };
 
 type Stamp = (u64, Option<SystemTime>);
@@ -181,7 +180,6 @@ pub(super) fn sweep_other(
     homes: &Homes,
     wanted: &HashSet<String>,
     out: &mut HashMap<String, PathBuf>,
-    cache: &mut SweepCache,
 ) {
     for (host, home) in &homes.other {
         if !wanted.contains(host) {
@@ -189,43 +187,39 @@ pub(super) fn sweep_other(
         }
         match host.as_str() {
             "codebuddy" | "workbuddy" => {
-                let host_name = host.as_str();
-                dirs_at(&home.join("projects"), 1, &mut |dir| {
-                    scan_leaf_dir(cache, dir, out, |path| {
-                        let id = file_name(path)
-                            .strip_suffix(".jsonl")
-                            .filter(|id| is_uuid(id))?;
-                        Some(boss_key(host_name, id))
-                    });
+                files_at(&home.join("projects"), 1, &mut |path| {
+                    let name = file_name(path);
+                    if let Some(id) = name.strip_suffix(".jsonl").filter(|id| is_uuid(id)) {
+                        super::keep_newest(out, boss_key(host, id), path);
+                    }
                 });
             }
             "pi" => {
-                dirs_at(&home.join("sessions"), 1, &mut |dir| {
-                    scan_leaf_dir(cache, dir, out, |path| {
-                        let stem = file_name(path).strip_suffix(".jsonl")?;
-                        let (_, id) = stem.rsplit_once('_')?;
-                        is_uuid(id).then(|| boss_key("pi", id))
-                    });
+                files_at(&home.join("sessions"), 1, &mut |path| {
+                    let name = file_name(path);
+                    if let Some(stem) = name.strip_suffix(".jsonl")
+                        && let Some((_, id)) = stem.rsplit_once('_')
+                        && is_uuid(id)
+                    {
+                        super::keep_newest(out, boss_key("pi", id), path);
+                    }
                 });
             }
             "deepseek" => {
-                dirs_at(&home.join("sessions"), 2, &mut |dir| {
-                    scan_leaf_dir(cache, dir, out, |path| {
-                        let name = file_name(path);
-                        if !(name.starts_with("session")
-                            && (name.ends_with(".jsonl")
-                                || name.ends_with(".jsonl.zstd")
-                                || name.ends_with(".jsonl.zst")))
-                        {
-                            return None;
-                        }
-                        let id = path
+                files_at(&home.join("sessions"), 2, &mut |path| {
+                    let name = file_name(path);
+                    if name.starts_with("session")
+                        && (name.ends_with(".jsonl")
+                            || name.ends_with(".jsonl.zstd")
+                            || name.ends_with(".jsonl.zst"))
+                        && let Some(id) = path
                             .parent()
                             .and_then(Path::file_name)
                             .and_then(|dir| dir.to_str())
-                            .filter(|id| !id.is_empty())?;
-                        Some(boss_key("deepseek", id))
-                    });
+                            .filter(|id| !id.is_empty())
+                    {
+                        super::keep_newest(out, boss_key("deepseek", id), path);
+                    }
                 });
             }
             _ => {}
