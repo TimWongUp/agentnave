@@ -191,7 +191,11 @@ jobs:
           if [ -z "$tests" ]; then echo "No Python tests for this change"; exit 0; fi
           # Plain test paths checked by scripts/ci_scope.py; split on spaces, never globbed.
           set -f
-          uv run pytest $tests
+          if [ "$tests" = tests ]; then
+            uv run pytest -n 4 --dist worksteal $tests
+          else
+            uv run pytest $tests
+          fi
       - name: Review checks
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
