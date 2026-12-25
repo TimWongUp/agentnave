@@ -53,29 +53,42 @@
   ]);
   const mockLoginAccounts = new Map();
   let nextLoginSession = 99;
-  const onMockTerminalFrame = (frame, session, label) => {
+  const mockLoginOutputs = {
+    antigravity: "Open this link in a browser to log in with Google:\r\n\r\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=DEMO&response_type=code&state=DEMO\r\n\r\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\r\n",
+    claude: "Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n\x1b]8;;https://claude.ai/oauth/authorize?client_id=DEMO&response_type=code&state=DEMO\x07\x1b[94mhttps://claude.ai/oauth/authorize?client_id=DEMO&response_type=code&state=DEMO\x1b[39m\x1b]8;;\x07\r\nPaste code here if prompted > ",
+    codex: "Starting local login server on http://localhost:1455.\r\nIf your browser did not open, navigate to this URL to authenticate:\r\n\r\nhttps://auth.openai.com/oauth/authorize?response_type=code&client_id=DEMO&state=DEMO\r\n",
+  };
+  const onMockTerminalFrame = (frame, session, label, provider = "claude") => {
     const accountId = mockLoginAccounts.get(session);
     const theme = document.documentElement.dataset.theme === "light" ? "light" : "dark";
     const bg = theme === "light" ? "#f7f7f8" : "#14161a";
     const fg = theme === "light" ? "#1c2026" : "#e6eaf2";
     const muted = theme === "light" ? "#5f6875" : "#9aa4b2";
     const btnBg = theme === "light" ? "#1f6feb" : "#3b82f6";
+    const cmd = provider === "antigravity" ? "agy acp --login" : provider === "codex" ? "codex login" : "claude auth login";
+    const out = mockLoginOutputs[provider] || mockLoginOutputs.claude;
     frame.removeAttribute("src");
     frame.srcdoc = `<!doctype html><html><body style="margin:0;padding:16px;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:${bg};color:${fg};display:flex;flex-direction:column;justify-content:space-between;min-height:100vh;box-sizing:border-box;">
       <div>
-        <div style="color:${muted}">$ claude auth login  # ${String(label || accountId || "default").replace(/[<>&]/g, "")}</div>
-        <div style="margin-top:8px">Opening browser to authenticate with Claude.ai…</div>
-        <div style="margin-top:4px;color:${muted}">Waiting for browser callback…</div>
+        <div style="color:${muted}">$ ${cmd}  # ${String(label || accountId || "default").replace(/[<>&]/g, "")}</div>
+        <pre style="margin:8px 0 0;white-space:pre-wrap;word-break:break-all;font:inherit">${out.replace(/\x1b\][^\x07]*\x07|\x1b\[[0-9;]*m/g, "").replace(/[<>&]/g, "")}</pre>
       </div>
-      <div>
+      <div style="display:flex;gap:8px;margin-top:12px">
         <button id="mock-complete" type="button" style="padding:6px 12px;border:0;border-radius:6px;background:${btnBg};color:#fff;font:12px/1.4 sans-serif;cursor:pointer;">模拟登录成功</button>
+        <button id="mock-fail" type="button" style="padding:6px 12px;border:1px solid ${muted};border-radius:6px;background:transparent;color:${fg};font:12px/1.4 sans-serif;cursor:pointer;">模拟失败</button>
       </div>
       <script>
         document.getElementById("mock-complete").addEventListener("click", () => {
           window.parent.postMessage({ type: "agentnave:mock-login-complete", session: ${Number(session)}, id: ${JSON.stringify(accountId || "default")} }, "*");
         });
+        document.getElementById("mock-fail").addEventListener("click", () => {
+          window.parent.postMessage({ type: "agentnave:terminal", action: "exited", session: ${Number(session)}, code: 1 }, "*");
+        });
       </script>
     </body></html>`;
+    setTimeout(() => {
+      window.postMessage({ type: "agentnave:terminal", action: "output", session: Number(session), text: out }, "*");
+    }, 60);
   };
   window.addEventListener("message", (event) => {
     if (event.data?.type !== "agentnave:mock-login-complete") return;
@@ -1996,6 +2009,16 @@ All checks passed!
     if (path === "/app/isolated/delete") return { status: "deleted", id: body.id, message: "已删除隔离目录" };
     if (path.startsWith("/app/projects/")) return projectPost(path, body);
     if (path.split("?")[0] === "/app/terminal/close") return { ok: true };
+    if (path.split("?")[0] === "/app/terminal/input") {
+      const qs = new URLSearchParams(path.split("?")[1] || "");
+      const session = Number(qs.get("session"));
+      const id = mockLoginAccounts.get(session) || "default";
+      setTimeout(() => {
+        mockAccountStates.set(id, { logged_in: true, method: "claude.ai", email: `${id}@example.com`, plan: "max", error: null });
+        window.postMessage({ type: "agentnave:terminal", action: "exited", session, code: 0 }, "*");
+      }, 120);
+      return { ok: true };
+    }
     if (path.startsWith("/app/accounts/")) return accountPost(path, body);
     if (path === "/app/voice/player") { mockPlayer = structuredClone(body); window.dispatchEvent(new CustomEvent("agentnave:voice-player", { detail: mockPlayer })); return { ok: true }; }
     if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true, opening: false }; }
@@ -2299,7 +2322,8 @@ All checks passed!
     const path = url.pathname + url.search;
     if (!url.pathname.startsWith("/app/") && url.pathname !== "/settings/members" && url.pathname !== "/avatars/avatar-settings") return realFetch(input, options);
     try {
-      const value = options.method === "POST" ? await post(path, JSON.parse(options.body || "{}")) : await p3Fetch(path);
+      const isJson = !options.headers || String(options.headers["Content-Type"] || "application/json").includes("json");
+      const value = options.method === "POST" ? await post(path, isJson ? JSON.parse(options.body || "{}") : options.body) : await p3Fetch(path);
       return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
     } catch (error) {
       return new Response(JSON.stringify({ error: error.message, ...(error.elsewhere ? { elsewhere: error.elsewhere } : {}) }), { status: error.status || 500 });

@@ -206,7 +206,8 @@ body.settings-page { overflow-x: clip; }
 .accounts-add-btn { min-height: var(--control-height); padding: 0 12px; font-size: 12px; }
 .account-delete { flex: 1 1 100%; display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; }
 dialog.account-add-dialog { width: min(440px, 92vw); }
-dialog.account-add-dialog.is-login-step { width: min(780px, 94vw); height: min(560px, 86vh); max-height: none; }
+dialog.account-add-dialog.is-login-step { width: min(440px, 92vw); max-height: 88vh; }
+dialog.account-add-dialog.is-login-step.is-terminal-open { width: min(760px, 94vw); }
 .account-wizard-steps { display: flex; align-items: center; gap: 16px; margin-top: 10px; padding-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
 .account-wizard-step { display: inline-flex; align-items: center; gap: 6px; }
 .account-wizard-num { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); font-size: 11px; font-weight: 600; color: var(--muted); }
@@ -215,8 +216,6 @@ dialog.account-add-dialog.is-login-step { width: min(780px, 94vw); height: min(5
 .account-wizard-step.is-done { color: var(--run); }
 .account-wizard-step.is-done .account-wizard-num { border-color: var(--run); color: var(--run); }
 .account-wizard-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
-.account-wizard-status { display: flex; align-items: center; min-height: 28px; margin: 12px 0 8px; }
-.account-wizard-frame-slot { display: flex; flex: 1; min-height: 0; }
 .account-add-form { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; }
 .account-add-field { display: flex; flex-direction: column; gap: 6px; }
 .account-add-field > label { font-size: 12.5px; font-weight: 550; color: var(--soft); }
@@ -224,10 +223,36 @@ dialog.account-add-dialog.is-login-step { width: min(780px, 94vw); height: min(5
 .account-add-form .segment-btn { flex: 1 1 0; }
 .account-add-note { margin: 0; font-size: 12.5px; color: var(--soft); }
 .account-add-error { padding-left: 0; margin-top: 10px; }
-dialog.account-login { width: min(780px, 94vw); height: min(540px, 86vh); max-height: none; }
-dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
-.account-login-hint { margin: 0 0 8px; font-size: 12.5px; line-height: 1.5; color: var(--soft); }
-.account-login-frame { flex: 1; min-height: 0; width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+dialog.account-login { width: min(440px, 92vw); max-height: 88vh; }
+dialog.account-login.is-terminal-open { width: min(760px, 94vw); }
+dialog.account-login > h2 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
+.account-login-panel { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; min-width: 0; }
+.account-login-subtitle { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+.account-login-subtitle:empty { display: none; }
+.account-login-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.account-login-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.account-login-grow { flex: 1 1 0; justify-content: center; }
+.account-login-code-input { flex: 1 1 0; min-width: 0; height: var(--control-height, 34px); }
+.account-login-status-row { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 13px; color: var(--soft); }
+.account-login-spinner { width: 13px; height: 13px; border: 2px solid var(--line-strong); border-top-color: var(--ink); border-radius: 50%; flex: none; animation: account-login-spin 0.8s linear infinite; }
+@keyframes account-login-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .account-login-spinner { animation: none; } }
+:root[data-motion="reduce"] .account-login-spinner { animation: none; }
+.account-login-success { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13.5px; font-weight: 560; color: var(--run); padding: 4px 0; }
+.account-login-check { font-weight: 700; }
+.account-login-success-meta { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; font-size: 12.5px; color: var(--muted); }
+.account-login-failed { font-size: 13px; font-weight: 560; color: var(--bad); }
+.account-login-error { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--bad); }
+.account-login-error[hidden] { display: none; }
+.account-login-terminal-wrap { display: flex; flex-direction: column; margin-top: 2px; }
+.account-login-terminal-wrap[hidden] { display: none; }
+.account-login-frame-slot { display: flex; height: 260px; min-height: 200px; }
+.account-login-frame { flex: 1; min-height: 0; width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--term-bg, var(--bg)); }
+.account-login-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 4px; }
+.account-login-footer-actions { display: flex; align-items: center; gap: 8px; }
+.account-login-footer-spacer { flex: 1; }
+.account-login-term-toggle { border: 0; background: transparent; padding: 4px 2px; color: var(--muted); font-size: 12.5px; font-weight: 450; }
+.account-login-term-toggle:hover:enabled { border-color: transparent; background: transparent; color: var(--ink); }
 
 #orchestration-alerts code { display: block; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #orchestration-others:empty { display: none; }

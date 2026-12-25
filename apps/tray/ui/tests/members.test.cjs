@@ -2272,6 +2272,7 @@ function accountCardsEditor(fetch) {
     markSaved();
   `);
   app.load("member-updates.js");
+  app.load("account-login.js");
   app.load("account-settings.js");
   app.load("member-cards.js");
   return app;
@@ -2895,7 +2896,7 @@ test("the Antigravity add dialog says only the usual Google account can sign in,
   app.run('__dialogs[0].children[2].children[0].listeners.submit({ preventDefault() {} })');
   await new Promise(setImmediate);
   await new Promise(setImmediate);
-  assert.match(JSON.stringify(app.run("__dialogs[0]")), /验证码粘贴到终端里，按回车/);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /登录后，把网页上的验证码粘贴到这里/);
 });
 
 test("account removal confirmation shows folder deletion only for managed accounts", async () => {

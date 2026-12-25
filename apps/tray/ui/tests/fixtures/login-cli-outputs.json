@@ -1,0 +1,21 @@
+{
+  "_comment": "Sanitized real PTY outputs captured from isolated temp config dirs (state, code_challenge, client_id, redirect_uri, opaque tokens redacted).",
+  "claude": {
+    "command": ["claude", "auth", "login"],
+    "opensBrowser": true,
+    "output": "Opening browser to sign in…\r\nIf the browser didn't open, visit:\r\n\u001b]8;;https://claude.ai/oauth/authorize?client_id=REDACTED&response_type=code&state=REDACTED\u0007\u001b[94mhttps://claude.ai/oauth/authorize?client_id=REDACTED&response_type=code&state=REDACTED\u001b[39m\u001b]8;;\u0007\r\nPaste code here if prompted > ",
+    "expectedUrl": "https://claude.ai/oauth/authorize?client_id=REDACTED&response_type=code&state=REDACTED"
+  },
+  "codex": {
+    "command": ["codex", "login"],
+    "opensBrowser": true,
+    "output": "Starting local login server on http://localhost:1455.\r\nIf your browser did not open, navigate to this URL to authenticate:\r\n\r\nhttps://auth.openai.com/oauth/authorize?response_type=code&client_id=REDACTED&redirect_uri=REDACTED&code_challenge=REDACTED&code_challenge_method=S256&state=REDACTED&scope=openid+profile+email+offline_access&originator=codex_cli_rs\r\n\r\nOn a remote or headless machine? Use `codex login --device-auth` instead.\r\n",
+    "expectedUrl": "https://auth.openai.com/oauth/authorize?response_type=code&client_id=REDACTED&redirect_uri=REDACTED&code_challenge=REDACTED&code_challenge_method=S256&state=REDACTED&scope=openid+profile+email+offline_access&originator=codex_cli_rs"
+  },
+  "antigravity": {
+    "command": ["agy", "acp", "--login"],
+    "opensBrowser": false,
+    "output": "Open this link in a browser to log in with Google:\r\n\r\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=REDACTED&code_challenge=REDACTED&code_challenge_method=S256&prompt=consent&redirect_uri=REDACTED&response_type=code&scope=openid&state=REDACTED\r\n\r\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\r\n",
+    "expectedUrl": "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=REDACTED&code_challenge=REDACTED&code_challenge_method=S256&prompt=consent&redirect_uri=REDACTED&response_type=code&scope=openid&state=REDACTED"
+  }
+}

@@ -63,9 +63,11 @@ window.TerminalView = (() => {
   });
 
   class TerminalView {
-    constructor(id, onExit) {
+    constructor(id, onExit, onOutput) {
       this.id = id;
       this.onExit = onExit;
+      this.onOutput = onOutput;
+      this.decoder = typeof TextDecoder === "function" ? new TextDecoder("utf-8") : null;
       this.view = typeof crypto !== "undefined" && crypto.randomUUID
         ? crypto.randomUUID()
         : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
@@ -91,6 +93,18 @@ window.TerminalView = (() => {
 
     open() {
       this.term.open(this.element);
+      // On Windows/Linux, xterm turns Ctrl+V into \x16 and Ctrl+C with a selection into \x03 and
+      // calls preventDefault(), blocking native paste/copy. Returning false lets the browser fire
+      // its native paste/copy events, preserving bracketed paste with no duplicate input while
+      // leaving macOS Cmd+V and empty-selection Ctrl+C (SIGINT) untouched.
+      const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+      this.term.attachCustomKeyEventHandler?.(event => {
+        if (isMac || !event.ctrlKey || event.altKey || event.metaKey) return true;
+        const key = String(event.key || "").toLowerCase();
+        if (key === "v") return false;
+        if (key === "c" && !event.shiftKey && this.term.hasSelection?.()) return false;
+        return true;
+      });
       // Don't let standalone Shift keydowns arm xterm's _keyDownSeen before IME insertText (xtermjs/xterm.js#6200).
       this.element.addEventListener?.("keydown", event => {
         if (event.key === "Shift" && !event.ctrlKey && !event.altKey && !event.metaKey) event.stopPropagation();
@@ -182,6 +196,12 @@ window.TerminalView = (() => {
         const appearance = response.headers.get("X-Terminal-Appearance");
         if (appearance != null) this.notify = appearance === "1";
         if (bytes.length) {
+          if (this.onOutput) {
+            const text = this.decoder
+              ? this.decoder.decode(bytes, { stream: true })
+              : String.fromCharCode(...bytes);
+            if (text) this.onOutput(this.id, text);
+          }
           if (replay) this.replaying = true;
           try {
             await new Promise(resolve => {

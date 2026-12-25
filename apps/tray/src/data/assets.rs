@@ -276,6 +276,10 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/advanced.js").to_vec(),
         ),
+        "account-login.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/account-login.js").to_vec(),
+        ),
         "account-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/account-settings.js").to_vec(),
