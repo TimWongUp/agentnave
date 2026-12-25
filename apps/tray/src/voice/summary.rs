@@ -648,17 +648,21 @@ fn summarize_at(
     text: &str,
     settings: &Value,
     key: &str,
-    magpie_root: Option<&str>,
+    root_override: Option<&str>,
 ) -> Result<String, String> {
     let subscribed = settings["provider"] == "chatgpt";
-    let (base, effective_key, from_magpie) = if subscribed {
+    let (base, effective_key, chatgpt_account, from_magpie) = if subscribed {
+        let account = chatgpt::access_token(root)?;
+        let token = account.token.clone();
         (
-            chatgpt::API.to_string(),
-            chatgpt::access_token(root)?,
+            root_override.unwrap_or(chatgpt::API).to_string(),
+            token,
+            Some(account),
             false,
         )
     } else {
-        endpoint_at(settings, key, magpie_root)?
+        let (base, key, from_magpie) = endpoint_at(settings, key, root_override)?;
+        (base, key, None, from_magpie)
     };
     let model = settings["model"]
         .as_str()
@@ -671,8 +675,8 @@ fn summarize_at(
         .unwrap_or(DEFAULT_PROMPT);
     let persona = settings["persona"].as_str().unwrap_or("");
     let identity = settings["identity"].as_str().unwrap_or("");
-    let effective_effort = if subscribed {
-        chatgpt::effort(&effective_key, model, selected_effort)?
+    let effective_effort = if let Some(account) = &chatgpt_account {
+        chatgpt::effort_at(&base, account, model, selected_effort)?
     } else {
         reasoning_effort(&base, &effective_key, model, selected_effort, from_magpie)?
     };
@@ -709,7 +713,8 @@ fn summarize_at(
     let message = user_message(text, settings);
     let session = chatgpt::conversation_key(&fixed_prompt(prompt, settings), &json!([]));
     let summary = if subscribed {
-        chatgpt::respond(
+        chatgpt::respond_at(
+            &base,
             &effective_key,
             model,
             &message,
