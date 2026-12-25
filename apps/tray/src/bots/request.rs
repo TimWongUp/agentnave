@@ -213,14 +213,16 @@ pub(crate) fn request_with(
 fn post_library_skill_scan(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let root = match payload.get("root").and_then(Value::as_str) {
         Some(value) => PathBuf::from(value),
-        None => match ctx
-            .picker
-            .and_then(|picker| picker.pick_root().ok())
-            .flatten()
-        {
-            Some(value) => value,
-            None => return Response::json(&json!({"cancelled": true, "skills": []})),
-        },
+        None => {
+            let Some(picker) = ctx.picker else {
+                return Response::error(500, "无法打开技能库文件夹选择器");
+            };
+            match picker.pick_root() {
+                Ok(Some(value)) => value,
+                Ok(None) => return Response::json(&json!({"cancelled": true, "skills": []})),
+                Err(error) => return Response::error(500, &error),
+            }
+        }
     };
     let root_meta = match std::fs::symlink_metadata(&root) {
         Ok(meta) => meta,
@@ -265,7 +267,25 @@ fn post_library_mcp_delete(ctx: &RequestContext<'_>, payload: &Value) -> Respons
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
         return Response::error(400, "缺少 MCP ID");
     };
-    let mut library = match crate::library::read_library(ctx.root) {
+    delete_library_mcp_with(
+        ctx.root,
+        id,
+        crate::library::save_keys,
+        crate::library::save_library,
+    )
+}
+
+pub(super) fn delete_library_mcp_with<FKeys, FLib>(
+    root: &Path,
+    id: &str,
+    save_keys: FKeys,
+    save_lib: FLib,
+) -> Response
+where
+    FKeys: Fn(&Path, &crate::library::LibraryKeysFile) -> Result<(), String>,
+    FLib: FnOnce(&Path, &crate::library::LibraryFile) -> Result<(), String>,
+{
+    let mut library = match crate::library::read_library(root) {
         Ok(value) => value,
         Err(error) => return Response::error(409, &error),
     };
@@ -277,14 +297,46 @@ fn post_library_mcp_delete(ctx: &RequestContext<'_>, payload: &Value) -> Respons
     for ids in library.bot_mcps.values_mut() {
         ids.retain(|value| value != id);
     }
-    if let Err(error) = crate::library::save_library(ctx.root, &library) {
-        return Response::error(409, &error);
+    if let Err(error) = crate::library::validate_library(&library) {
+        return Response::error(400, &error);
     }
-    if !crate::PREVIEW
-        && let Ok(mut keys) = crate::library::read_keys(ctx.root)
+    // Mirror `post_library_mcp_save`: read and update `library-keys.json` before committing
+    // `library.json`, and roll back the keys file if saving the library fails.
+    let keys_update = if !crate::PREVIEW {
+        let mut keys = match crate::library::read_keys(root) {
+            Ok(value) => value,
+            Err(error) => {
+                return Response::error(409, &format!("无法读取密钥文件，MCP 密钥未清理：{error}"));
+            }
+        };
+        if keys.mcps.contains_key(id) {
+            let prev = keys.clone();
+            keys.mcps.remove(id);
+            if let Err(error) = crate::library::validate_keys(&keys) {
+                return Response::error(400, &error);
+            }
+            Some((prev, keys))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some((_, keys)) = keys_update.as_ref()
+        && let Err(error) = save_keys(root, keys)
     {
-        keys.mcps.remove(id);
-        let _ = crate::library::save_keys(ctx.root, &keys);
+        return Response::error(409, &format!("无法写入密钥文件，MCP 密钥未清理：{error}"));
+    }
+    if let Err(error) = save_lib(root, &library) {
+        if let Some((prev, _)) = keys_update.as_ref()
+            && let Err(rollback_err) = save_keys(root, prev)
+        {
+            return Response::error(
+                409,
+                &format!("{error}（且回滚密钥文件失败：{rollback_err}）"),
+            );
+        }
+        return Response::error(409, &error);
     }
     Response::json(&json!({"ok": true, "library": library}))
 }

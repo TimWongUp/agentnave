@@ -276,23 +276,40 @@ fn dst_midnight_gap_and_project_unpriced_and_thread_golden() {
         .timestamp_millis();
     assert_eq!(query::start_in(&SpringForwardTz, date), expected);
 
-    // Project by_provider exposes unpriced_tokens.
-    let mut projects = std::collections::BTreeMap::new();
+    // Project by_provider exposes unpriced_tokens via the production bucket query path.
+    let unpriced_dir = tempfile::tempdir().unwrap();
+    let now_ms = expected;
+    let conn = db::open_at_time(&unpriced_dir.path().join("usage.db"), now_ms).unwrap();
     let proj = crate::projects::Project {
         key: "p1".into(),
         label: "Proj".into(),
         path: "/tmp/p1".into(),
     };
     let unpriced = Event {
+        key: "claude:unpriced-1".into(),
         provider: "claude".into(),
         model: "unknown-model".into(),
+        ts: now_ms,
         fresh: 42,
         output: 8,
         ..Default::default()
     };
-    query::add_project(&mut projects, &proj, false, &unpriced);
-    let val = query::project_value(projects.into_values().next().unwrap());
+    db::save_event(&conn, &unpriced, &proj, "boss", now_ms).unwrap();
+    let resp = query::respond_db(
+        &conn,
+        &parse_usage_query(Some("range=30d")).unwrap(),
+        now_ms,
+        vec![],
+    )
+    .unwrap();
+    let val = &resp["projects"][0];
+    assert_eq!(val["key"], "p1");
+    assert_eq!(val["label"], "Proj");
+    assert_eq!(val["path"], "/tmp/p1");
+    assert_eq!(val["boss"]["unpriced_tokens"], 50);
+    assert_eq!(val["by_provider"][0]["provider"], "claude");
     assert_eq!(val["by_provider"][0]["unpriced_tokens"], 50);
+    assert_eq!(val["by_provider"][0]["boss_tokens"], 50);
 
     // Python naming.thread golden assertion.
     assert_eq!(

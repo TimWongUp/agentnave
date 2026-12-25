@@ -169,7 +169,7 @@ struct ProjectProviderAgg {
 }
 
 #[derive(Default)]
-pub(super) struct ProjectAgg {
+struct ProjectAgg {
     project: Option<Project>,
     boss: Aggregate,
     workers: Aggregate,
@@ -261,30 +261,6 @@ pub(super) fn assign<'a>(
     None
 }
 
-#[cfg(test)]
-pub(super) fn add_project(
-    projects: &mut BTreeMap<String, ProjectAgg>,
-    project: &Project,
-    worker: bool,
-    e: &Event,
-) {
-    let p = projects.entry(project.key.clone()).or_default();
-    p.project = Some(project.clone());
-    let cost = pricing::cost(e).unwrap_or(0.0);
-    let tokens = e.total();
-    let entry = p.providers.entry(e.provider.clone()).or_default();
-    entry.total.add(e);
-    if worker {
-        p.workers.add(e);
-        entry.worker_tokens = entry.worker_tokens.saturating_add(tokens);
-        entry.worker_cost += cost;
-    } else {
-        p.boss.add(e);
-        entry.boss_tokens = entry.boss_tokens.saturating_add(tokens);
-        entry.boss_cost += cost;
-    }
-}
-
 fn add_project_bucket(
     projects: &mut BTreeMap<String, ProjectAgg>,
     catalog: &BTreeMap<String, Project>,
@@ -335,7 +311,7 @@ fn add_project_bucket(
     }
 }
 
-pub(super) fn project_value(p: ProjectAgg) -> Value {
+fn project_value(p: ProjectAgg) -> Value {
     let mut total = p.boss.clone();
     total.add_agg(&p.workers);
     total.add_agg(&p.native);

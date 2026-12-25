@@ -3565,3 +3565,310 @@ fn phase4_v3_validation_and_scoped_memory_overview_and_recall() {
     assert_eq!(v2_hits[0]["scope"], "private");
     assert_eq!(v2_hits[0]["fact_id"], "f-00000001");
 }
+
+#[test]
+fn delete_bot_keeps_bots_and_library_consistent_on_save_or_read_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let bot_dir = home.join(".agentnave-bots/writer");
+    fs::create_dir_all(&bot_dir).unwrap();
+    fs::write(bot_dir.join("PERSONA.md"), "persona").unwrap();
+    seed_v3(
+        &root,
+        &home,
+        json!([{"id": "writer", "description": "写作"}]),
+    );
+
+    let seed_library = || {
+        let lib = crate::library::LibraryFile {
+            version: 1,
+            skills: vec![],
+            mcps: vec![crate::library::LibraryMcp {
+                id: "chatcut".into(),
+                name: "ChatCut".into(),
+                description: String::new(),
+                command: "npx".into(),
+                args: vec!["-y".into(), "@chatcut/mcp".into()],
+                env: Default::default(),
+                secret_env_keys: vec!["CHATCUT_API_KEY".into()],
+                cwd: None,
+                source_host: None,
+            }],
+            bot_mcps: std::collections::BTreeMap::from([("writer".into(), vec!["chatcut".into()])]),
+        };
+        crate::library::save_library(&root, &lib).unwrap();
+    };
+    seed_library();
+
+    // 1. Failing to save library.json must abort before deleting the bot or its directory.
+    let err = store::delete_bot_with(
+        &root,
+        &home,
+        "writer",
+        true,
+        |_, _| Err("模拟 library.json 写入失败".into()),
+        store::save_bots_doc,
+    )
+    .unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(store::find_bot(&root, "writer").is_ok());
+    assert!(bot_dir.is_dir());
+    assert_eq!(
+        crate::library::read_library(&root).unwrap().bot_mcps["writer"],
+        vec!["chatcut"]
+    );
+
+    // 2. Failing to save bots.json after library.json succeeded must roll back library.json.
+    let err = store::delete_bot_with(
+        &root,
+        &home,
+        "writer",
+        true,
+        crate::library::save_library,
+        |_, _| Err(store::StoreError::internal("模拟 bots.json 写入失败")),
+    )
+    .unwrap_err();
+    assert_eq!(err.status, 500);
+    assert!(store::find_bot(&root, "writer").is_ok());
+    assert!(bot_dir.is_dir());
+    assert_eq!(
+        crate::library::read_library(&root).unwrap().bot_mcps["writer"],
+        vec!["chatcut"]
+    );
+
+    // 3. Corrupted library.json must fail rather than silently leaving a dangling binding.
+    fs::write(root.join("library.json"), b"{corrupt").unwrap();
+    let err = store::delete_bot(&root, &home, "writer", true).unwrap_err();
+    assert_eq!(err.status, 409);
+    assert!(err.message.starts_with("未删除员工"), "{}", err.message);
+    assert!(store::find_bot(&root, "writer").is_ok());
+    assert!(bot_dir.is_dir());
+
+    // 4. When both files are healthy, deletion cleans bot_mcps, bots.json, and the folder.
+    seed_library();
+    let removed_dir = store::delete_bot(&root, &home, "writer", true).unwrap();
+    assert!(removed_dir);
+    assert!(store::find_bot(&root, "writer").is_err());
+    assert!(!bot_dir.exists());
+    assert!(
+        !crate::library::read_library(&root)
+            .unwrap()
+            .bot_mcps
+            .contains_key("writer")
+    );
+}
+
+#[test]
+fn delete_library_mcp_reports_key_errors_rolls_back_and_never_leaks_secrets() {
+    if crate::PREVIEW {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let secret = "sk-secret-do-not-leak-9999";
+
+    let seed = || {
+        let lib = crate::library::LibraryFile {
+            version: 1,
+            skills: vec![],
+            mcps: vec![
+                crate::library::LibraryMcp {
+                    id: "chatcut".into(),
+                    name: "ChatCut".into(),
+                    description: String::new(),
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@chatcut/mcp".into()],
+                    env: Default::default(),
+                    secret_env_keys: vec!["CHATCUT_API_KEY".into()],
+                    cwd: None,
+                    source_host: None,
+                },
+                crate::library::LibraryMcp {
+                    id: "other".into(),
+                    name: "Other".into(),
+                    description: String::new(),
+                    command: "npx".into(),
+                    args: vec![],
+                    env: Default::default(),
+                    secret_env_keys: vec!["OTHER_KEY".into()],
+                    cwd: None,
+                    source_host: None,
+                },
+            ],
+            bot_mcps: std::collections::BTreeMap::from([("writer".into(), vec!["chatcut".into()])]),
+        };
+        crate::library::save_library(&root, &lib).unwrap();
+        let keys = crate::library::LibraryKeysFile {
+            version: 1,
+            mcps: std::collections::BTreeMap::from([
+                (
+                    "chatcut".into(),
+                    std::collections::BTreeMap::from([("CHATCUT_API_KEY".into(), secret.into())]),
+                ),
+                (
+                    "other".into(),
+                    std::collections::BTreeMap::from([(
+                        "OTHER_KEY".into(),
+                        "other-secret-value".into(),
+                    )]),
+                ),
+            ]),
+        };
+        crate::library::save_keys(&root, &keys).unwrap();
+    };
+    seed();
+
+    // 1. Unreadable/corrupted library-keys.json must fail without deleting MCP or leaking secrets.
+    fs::write(
+        root.join("library-keys.json"),
+        format!("{{\"version\":1,\"mcps\":{{\"chatcut\":{{\"CHATCUT_API_KEY\":\"{secret}\""),
+    )
+    .unwrap();
+    let corrupt_resp = post(
+        &ctx,
+        "/app/bots/library/mcps/delete",
+        &json!({ "id": "chatcut" }),
+    );
+    assert_eq!(corrupt_resp.status, 409);
+    let corrupt_text = String::from_utf8_lossy(&corrupt_resp.body);
+    assert!(corrupt_text.contains("密钥"), "{corrupt_text}");
+    assert!(!corrupt_text.contains(secret), "{corrupt_text}");
+    assert!(
+        crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+
+    // 2. Failing to write library-keys.json must fail without deleting MCP or leaking secrets.
+    seed();
+    let save_keys_fail = super::request::delete_library_mcp_with(
+        &root,
+        "chatcut",
+        |_, _| Err("无法保存 library-keys.json".into()),
+        crate::library::save_library,
+    );
+    assert_eq!(save_keys_fail.status, 409);
+    let fail_text = String::from_utf8_lossy(&save_keys_fail.body);
+    assert!(fail_text.contains("密钥"), "{fail_text}");
+    assert!(!fail_text.contains(secret), "{fail_text}");
+    assert!(
+        crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+    assert_eq!(
+        crate::library::read_keys(&root).unwrap().mcps["chatcut"]["CHATCUT_API_KEY"],
+        secret
+    );
+
+    // 3. Failing to write library.json after clearing keys must roll back library-keys.json.
+    seed();
+    let save_lib_fail = super::request::delete_library_mcp_with(
+        &root,
+        "chatcut",
+        crate::library::save_keys,
+        |_, _| Err("模拟 library.json 写入失败".into()),
+    );
+    assert_eq!(save_lib_fail.status, 409);
+    let lib_fail_text = String::from_utf8_lossy(&save_lib_fail.body);
+    assert!(!lib_fail_text.contains(secret), "{lib_fail_text}");
+    assert_eq!(
+        crate::library::read_keys(&root).unwrap().mcps["chatcut"]["CHATCUT_API_KEY"],
+        secret
+    );
+    assert!(
+        crate::library::read_library(&root)
+            .unwrap()
+            .mcps
+            .iter()
+            .any(|m| m.id == "chatcut")
+    );
+
+    // 4. Healthy deletion removes the MCP, its bot bindings, and only its saved keys.
+    seed();
+    let ok_resp = post(
+        &ctx,
+        "/app/bots/library/mcps/delete",
+        &json!({ "id": "chatcut" }),
+    );
+    assert_eq!(ok_resp.status, 200);
+    let after_lib = crate::library::read_library(&root).unwrap();
+    assert!(!after_lib.mcps.iter().any(|m| m.id == "chatcut"));
+    assert!(after_lib.bot_mcps["writer"].is_empty());
+    let after_keys = crate::library::read_keys(&root).unwrap();
+    assert!(!after_keys.mcps.contains_key("chatcut"));
+    assert_eq!(after_keys.mcps["other"]["OTHER_KEY"], "other-secret-value");
+}
+
+#[test]
+fn scan_library_skill_folder_surfaces_picker_errors_and_keeps_cancel_quiet() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    let lib = temp.path().join("skills-lib");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(lib.join("demo")).unwrap();
+    fs::write(lib.join("demo/SKILL.md"), "---\nname: Demo\n---\nBody\n").unwrap();
+
+    let runtime = BotRuntime::default();
+    let mut ctx = test_ctx(&root, &home, &runtime);
+
+    // 1. Missing picker is a 500 error, not a user cancel.
+    let no_picker = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(no_picker.status, 500);
+    assert!(
+        parse_body(&no_picker)["error"]
+            .as_str()
+            .unwrap()
+            .contains("文件夹选择器")
+    );
+
+    // 2. Picker error must return 500 with the underlying reason.
+    let err_picker = FakeSkillPicker {
+        root_result: Err("打开文件夹选择器失败：COM 异常".into()),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&err_picker);
+    let failed = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(failed.status, 500);
+    assert_eq!(
+        parse_body(&failed)["error"],
+        "打开文件夹选择器失败：COM 异常"
+    );
+
+    // 3. User cancel remains quiet 200 with cancelled: true.
+    let cancel_picker = FakeSkillPicker {
+        root_result: Ok(None),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&cancel_picker);
+    let cancelled = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(cancelled.status, 200);
+    assert_eq!(
+        parse_body(&cancelled),
+        json!({"cancelled": true, "skills": []})
+    );
+
+    // 4. Picked folder scans normally.
+    let ok_picker = FakeSkillPicker {
+        root_result: Ok(Some(lib)),
+        files_result: Ok(vec![]),
+    };
+    ctx.picker = Some(&ok_picker);
+    let scanned = post(&ctx, "/app/bots/library/skills/scan-folder", &json!({}));
+    assert_eq!(scanned.status, 200);
+    let body = parse_body(&scanned);
+    assert_eq!(body["cancelled"], false);
+    assert_eq!(body["skills"].as_array().unwrap().len(), 1);
+}
