@@ -2675,16 +2675,27 @@ async def test_v7_mark_asks_notified_retries_after_transient_failure(
         orig_mark(ask_ids)  # type: ignore[arg-type]
 
     monkeypatch.setattr(db, "mark_asks_notified", _flaky_mark)
+    loop = asyncio.get_running_loop()
     try:
         sidecar.mark_asks_notified_async([ask.id])
-        await asyncio.sleep(0.05)
+        deadline = loop.time() + 5.0
+        while (attempts < 1 or sidecar._bg_tasks) and loop.time() < deadline:  # pyright: ignore[reportPrivateUsage]
+            await asyncio.sleep(0.01)
         first = db.get_mail(ask.id)
         assert first is not None and first.notified is False
 
         # Second attempt must not be suppressed by stale _notified_asks cache.
         sidecar.mark_asks_notified_async([ask.id])
-        await asyncio.sleep(0.05)
+        deadline = loop.time() + 5.0
         second = db.get_mail(ask.id)
+        while (
+            attempts < 2
+            or sidecar._bg_tasks  # pyright: ignore[reportPrivateUsage]
+            or second is None
+            or not second.notified
+        ) and loop.time() < deadline:
+            await asyncio.sleep(0.01)
+            second = db.get_mail(ask.id)
         assert second is not None and second.notified is True
         assert attempts == 2
     finally:
