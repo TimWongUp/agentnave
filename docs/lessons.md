@@ -2,6 +2,8 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- Windows 并行测试里偶发超时的用例，在空闲或等核负载下往往完全不复现，容易被误判成逻辑竞态或直接盲调大超时：例如 16 逻辑核 Windows 上，`test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end` 在空闲与 16 负载下均为 10/10 通过，直到 32 负载（2 倍逻辑核数）才以 1/10 复现；临时放宽等待上限后 6/6 在 10.03–14.64s 完成换代且 `update_failed` 始终为 False，才确认是冷启动慢而非换代失败；`test_dispatched_entrypoint_keeps_tools_with_unreadable_host_ancestry` 同样在 32 负载下才暴露启动与退出共用 15s 导致 `stdin.close()` 后等退出超时。避免方法：复现高负载偶发超时时把负载压到约 2 倍逻辑核数；先临时放宽上限（并记录关键状态如 `update_failed` 与分段耗时），分清是单纯慢、多段共用预算还是真实卡死/缺陷，再决定是删冗余启动层、拆段计时还是调整防挂死上限，避免未查明根因就盲目放大超时。适用范围：Windows 高负载下偶发超时的跨进程与子进程测试排查。（出处：PR #792，16 逻辑核 Windows 32 负载实测） [2026-12-25]
+
 - 仅凭模拟基准估算空闲 CPU 会严重低估真实占用，容易误判优化已达标：模拟估算曾远低于目标值，但同版本真机实测仍高出数倍乃至两个数量级（具体对比数据见 `docs/testing/performance.md`）。原因是合成夹具只测单条 Rust 请求或局部扫描，没有覆盖真实数据规模、未计入的其他轮询热点（如遮盖态未停的前端轮询、后台常驻线程）、WebView 渲染、IPC 与系统开销。避免方法：模拟基准只用来定位和验证单条代码路径的相对变化，不与真机实测混比；涉及整体空闲占用的优化必须按固定状态做真机前后实测，并同步登记到 `docs/testing/performance.md`。适用范围：所有托盘与服务的性能优化及验收。（出处：PR #779、PR #783 与 `docs/testing/performance.md`） [2026-12-25]
 
 - 测试里再起嵌套 pytest 却不给独立 `cwd`、`--basetemp` 和 `cache_dir` 时，收集与临时目录管理会扫描公共临时目录（如 Windows 的 `%TEMP%`），撞上其他进程正在删除的目录会报 `WinError 2` 导致收集失败（退出码 2，Windows 实测 14/20 失败）。避免方法：嵌套拉起 pytest 时始终将 `cwd`、`--basetemp` 与 `-o cache_dir=...` 隔离在当前用例的 `tmp_path` 下。适用范围：所有在测试中以子进程运行 pytest 的用例。（出处：PR #781、`tests/test_collab.py::test_pytest_isolates_inherited_worker_channel`） [2026-12-25]

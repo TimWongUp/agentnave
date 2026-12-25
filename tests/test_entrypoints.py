@@ -1871,6 +1871,7 @@ main()
             tools_reply = await receive(2)
             assert "result" in tools_reply, tools_reply
             assert [tool["name"] for tool in tools_reply["result"]["tools"]] == EXPECTED_TOOLS
+        async with asyncio.timeout(15):
             stdin.close()
             completion = await supervised.completion
             assert completion.returncode == 0

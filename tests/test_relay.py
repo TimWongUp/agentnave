@@ -1469,10 +1469,12 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
         assert update["status"] == "succeeded"
 
         # Delivered and ended, nothing is lost any more: the new install takes over.
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while host.relay.child.process.pid == first and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert host.relay.child.process.pid != first
+        assert host.relay.child.process.pid != first, (
+            f"relay did not swap within 30s (update_failed={host.relay.update_failed})"
+        )
         unknown = reply("tasks/get", {"taskId": task["taskId"]})
         assert unknown["error"]["code"] == -32602
     finally:
