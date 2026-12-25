@@ -2,6 +2,8 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 测试里再起嵌套 pytest 却不给独立 `cwd`、`--basetemp` 和 `cache_dir` 时，收集与临时目录管理会扫描公共临时目录（如 Windows 的 `%TEMP%`），撞上其他进程正在删除的目录会报 `WinError 2` 导致收集失败（退出码 2，Windows 实测 14/20 失败）。避免方法：嵌套拉起 pytest 时始终将 `cwd`、`--basetemp` 与 `-o cache_dir=...` 隔离在当前用例的 `tmp_path` 下。适用范围：所有在测试中以子进程运行 pytest 的用例。（出处：PR #781、`tests/test_collab.py::test_pytest_isolates_inherited_worker_channel`） [2026-12-25]
+
 - 托盘办公室的蜂巢图在普通静态预览里有组色，加上托盘的 `style-src 'self'` 后各组全变灰。SVG 上的 `setAttribute("style", …)` 会被拦截，假 DOM 不执行 CSP。动态组色改用 `style.setProperty`，验收静态页面时从 `data.rs` 取实际 CSP 作为响应头，核对各组的计算样式。2026-12-25，PR #763，WebKit 27.2 与 Chromium 148 对照复现。
 
 - 用 Playwright 验收环绕画布时，Chromium 无头浏览器把 `mouse.wheel(40, -30)` 送到页面只剩 20 和 -15，看起来像平移只走了一半。它会把滚轮位移除以 `deviceScaleFactor`（实测 1 倍不变，2 倍减半，3 倍剩三分之一），WebKit 不受影响，页面代码没有问题。避免方法：高分屏上下文里的滚轮断言只比方向和比例，要核对像素位移时改用 1 倍，或直接派发 `WheelEvent`。适用范围：用 Playwright 验证滚轮平移、缩放的界面验收。（出处：环绕画布双浏览器验收，chromium_headless_shell-1223 实测） [2026-12-24]
