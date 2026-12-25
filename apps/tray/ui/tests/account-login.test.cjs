@@ -196,7 +196,6 @@ test("parser extracts real sanitized URLs for Claude (OSC 8), Codex, and Antigra
     parser.feed(fixtures[provider].output);
     const snap = parser.snapshot();
     assert.equal(snap.url, fixtures[provider].expectedUrl, provider);
-    assert.equal(snap.browserOpenedByCli, fixtures[provider].opensBrowser, provider);
   }
 });
 
@@ -268,14 +267,17 @@ test("Antigravity flow (Mode A): open link, copy link, submit trimmed code once,
   assert.equal(ctrl.phase(), "starting");
   assert.equal(findByRoleOrKey(ctrl.root, "terminal-wrap").hidden, true);
 
-  // Feed Antigravity output -> transitions to waiting (Mode A)
+  // Feed Antigravity output -> transitions to waiting (Mode A: code required, browser already opened by CLI)
   env.emitMessage({ type: "agentnave:terminal", action: "output", session: 11, text: fixtures.antigravity.output });
   assert.equal(ctrl.phase(), "waiting");
-  // Antigravity does not auto-open browser; primary button opens validated URL
+  // CLI already opens browser: frontend does not auto-open, button is secondary "重新打开登录页", no waiting spinner
   assert.equal(env.opened.length, 0);
   const openBtn = findByRoleOrKey(ctrl.root, "open-url");
-  assert.match(openBtn.className, /primary/);
-  assert.match(textOf(openBtn), /打开登录页/);
+  assert.doesNotMatch(openBtn.className, /\bprimary\b/);
+  assert.match(textOf(openBtn), /重新打开登录页/);
+  assert.doesNotMatch(textOf(ctrl.root), /等待登录完成/);
+  assert.match(textOf(ctrl.root), /登录后，把网页上的验证码粘贴到这里/);
+  assert.equal(findByRoleOrKey(ctrl.root, "code-input").attrs.placeholder, "粘贴验证码");
   openBtn.listeners.click[0]();
   assert.equal(env.opened.length, 1);
   assert.equal(env.opened[0].url, fixtures.antigravity.expectedUrl);
@@ -473,7 +475,7 @@ test("cancel/dispose stops session and English copy renders cleanly", async () =
     onClose: () => { onCloseCalled++; },
   });
   env.emitMessage({ type: "agentnave:terminal", action: "output", session: 61, text: fixtures.antigravity.output });
-  assert.match(textOf(ctrl.root), /Open sign-in page/);
+  assert.match(textOf(ctrl.root), /Reopen sign-in page/);
   assert.match(textOf(ctrl.root), /Copy link/);
   assert.match(textOf(ctrl.root), /Show terminal/);
   assert.match(textOf(ctrl.root), /Cancel/);

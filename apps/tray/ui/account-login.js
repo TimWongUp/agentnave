@@ -12,22 +12,20 @@
   const DEFAULT_POLL_INTERVAL_MS = 3000;
 
   // Known HTTPS sign-in hosts per CLI, verified against real isolated CLI outputs.
+  // All three CLIs open the system browser themselves during sign-in.
   const PROVIDERS = {
     antigravity: {
       hosts: ["accounts.google.com"],
-      opensBrowser: false,
       needsCode: true,
       showsCodeInWaiting: true,
     },
     claude: {
       hosts: ["claude.ai", "claude.com", "console.anthropic.com"],
-      opensBrowser: true,
       needsCode: false,
       showsCodeInWaiting: true,
     },
     codex: {
       hosts: ["auth.openai.com", "chatgpt.com"],
-      opensBrowser: true,
       needsCode: false,
       showsCodeInWaiting: false,
     },
@@ -40,7 +38,6 @@
   const ESC_RE = /\x1b[@-Z\\-_]/g;
   const URL_CONT_LINE_RE = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/;
   const TRAILING_PUNCT_RE = /[.,;)\]>'"]+$/;
-  const BROWSER_OPENED_RE = /opening browser|if (?:the|your) browser did(?:n't| not) open/i;
   const CODE_PROMPT_RE = /paste (?:the )?(?:authorization )?code|enter (?:the )?(?:authorization )?code|verification code/i;
   const CODE_REJECTED_RE = /invalid|incorrect|expired|failed|error|try again|re-?enter|paste.*code|enter.*code/i;
   const INTERACTIVE_PROMPT_RE = /\(y\/n\)|\[y\/n\]|press enter to continue|select (?:a |an )?account|choose (?:a |an )?|do you want to|trust this folder/i;
@@ -119,7 +116,6 @@
     let raw = "";
     let clean = "";
     let latestUrl = null;
-    let browserOpenedByCli = cfg.opensBrowser;
     let codePrompted = cfg.needsCode;
     let needsFallbackPrompt = false;
     let submittedAt = -1;
@@ -135,7 +131,6 @@
         if (isValidLoginUrl(provider, u)) nextUrl = u;
       }
       if (nextUrl) latestUrl = nextUrl;
-      if (BROWSER_OPENED_RE.test(clean)) browserOpenedByCli = true;
       if (CODE_PROMPT_RE.test(clean)) codePrompted = true;
       if (INTERACTIVE_PROMPT_RE.test(clean)) needsFallbackPrompt = true;
       if (submittedAt >= 0 && clean.length > submittedAt) {
@@ -168,7 +163,6 @@
       snapshot() {
         return {
           url: latestUrl,
-          browserOpenedByCli,
           codePrompted,
           needsFallbackPrompt,
           codeRejected,
@@ -216,7 +210,6 @@
     let errorMessage = options.initialError || "";
     let parser = createParser(provider);
     let url = null;
-    let browserOpenedByCli = cfg.opensBrowser;
     let terminalOpen = false;
     let submitting = false;
     let disposed = false;
@@ -405,7 +398,6 @@
       session = null;
       closeTerminalSession(prevSession);
       url = null;
-      browserOpenedByCli = cfg.opensBrowser;
       submitting = false;
       codeDraft = "";
       parser = createParser(provider);
@@ -500,14 +492,14 @@
             el("span", {}, L("正在启动登录…", "Starting sign-in…"))),
         );
       } else if (phase === "waiting" || phase === "verifying") {
-        const isModeA = cfg.needsCode && !browserOpenedByCli;
-        const showCodeInput = cfg.showsCodeInWaiting || cfg.needsCode;
-        subtitleEl.textContent = isModeA
+        const needsCode = cfg.needsCode;
+        const showCodeInput = cfg.showsCodeInWaiting || needsCode;
+        subtitleEl.textContent = needsCode
           ? L("登录后，把网页上的验证码粘贴到这里", "After signing in, paste the code from the page here")
           : L("请在浏览器里完成登录", "Complete sign-in in your browser");
 
         const rows = [];
-        if (!isModeA || phase === "verifying") {
+        if (!needsCode || phase === "verifying") {
           rows.push(el("div", { className: "account-login-status-row" },
             el("span", { className: "account-login-spinner", "aria-hidden": "true" }),
             el("span", {}, phase === "verifying"
@@ -518,11 +510,11 @@
         if (url) {
           const openBtn = el("button", {
             type: "button",
-            className: isModeA ? "primary account-login-grow" : "account-login-grow",
+            className: "account-login-grow",
             dataset: { loginRole: "open-url" },
             disabled: phase === "verifying",
             onClick: () => openValidatedUrl(),
-          }, isModeA ? L("打开登录页", "Open sign-in page") : L("重新打开登录页", "Reopen sign-in page"));
+          }, L("重新打开登录页", "Reopen sign-in page"));
 
           const copyBtn = el("button", {
             type: "button",
@@ -551,7 +543,7 @@
             autocorrect: "off",
             autocapitalize: "off",
             spellcheck: "false",
-            placeholder: isModeA
+            placeholder: needsCode
               ? L("粘贴验证码", "Paste code")
               : L("如需验证码，粘贴到这里", "Paste code here if prompted"),
             dataset: { loginRole: "code-input" },
@@ -627,7 +619,6 @@
         const snap = parser.snapshot();
         if (snap.url && snap.url !== url) {
           url = snap.url;
-          browserOpenedByCli = snap.browserOpenedByCli;
           clearTimer(fallbackTimer); fallbackTimer = null;
           if (phase === "starting") setPhase("waiting", "");
           else render();
