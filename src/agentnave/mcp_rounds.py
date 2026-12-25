@@ -442,6 +442,7 @@ def _open_show(
                 provider_options=seat.provider_options,
                 read_only=seat.access == "read",
                 account=seat.account,
+                meeting=True,
             )
             provider_instructions_applied = bool(
                 get_adapter(seat.provider).extra_task_instructions(probe_req)

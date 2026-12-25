@@ -800,6 +800,7 @@ class Groups:
                 account=seat.account,
                 bot_context=seat.bot_context,
                 user_direct=seat.room_id is not None,
+                meeting=seat.room_id is None,
                 launch_probe=launch_probe,
             )
             if slot is None:

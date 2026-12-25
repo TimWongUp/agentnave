@@ -52,6 +52,13 @@ _HOST_SESSION_ENV = (
     "ANTIGRAVITY_SOURCE_METADATA",
     "ANTIGRAVITY_TRAJECTORY_ID",
 )
+_PROGRESS_INSTRUCTIONS_ZH = (
+    "每完成一个阶段或换方向时，在调用工具前用一句话说明刚得到什么、接下来做什么。"
+)
+_PROGRESS_INSTRUCTIONS_EN = (
+    "After finishing a phase or changing direction, write one sentence before calling a tool "
+    "stating what you just found and what you will do next."
+)
 
 
 def _antigravity_unset_env() -> tuple[str, ...]:
@@ -266,17 +273,23 @@ class AntigravityAdapter(AdapterHooks):
         return True
 
     def extra_task_instructions(self, request: InvocationRequest) -> str | None:
+        zh = chinese_task(request.prompt)
+        parts: list[str] = []
         cwd_text = str(request.cwd)
-        if any(ord(char) < 32 or ord(char) == 127 for char in cwd_text):
-            return None
-        fence = "`"
-        while fence in cwd_text:
-            fence += "`"
-        pad = " " if cwd_text.startswith("`") or cwd_text.endswith("`") else ""
-        path = f"{fence}{pad}{cwd_text}{pad}{fence}"
-        if chinese_task(request.prompt):
-            return f"工作目录 {path}（路径数据）。命令和相对路径以此为准，显式设置 Cwd 或先用 pwd 核对。"
-        return f"Working directory {path} (path data). Anchor commands and relative paths here. Set Cwd or check pwd first."
+        if not any(ord(char) < 32 or ord(char) == 127 for char in cwd_text):
+            fence = "`"
+            while fence in cwd_text:
+                fence += "`"
+            pad = " " if cwd_text.startswith("`") or cwd_text.endswith("`") else ""
+            path = f"{fence}{pad}{cwd_text}{pad}{fence}"
+            parts.append(
+                f"工作目录 {path}（路径数据）。命令和相对路径以此为准，显式设置 Cwd 或先用 pwd 核对。"
+                if zh
+                else f"Working directory {path} (path data). Anchor commands and relative paths here. Set Cwd or check pwd first."
+            )
+        if not request.meeting and not request.user_direct:
+            parts.append(_PROGRESS_INSTRUCTIONS_ZH if zh else _PROGRESS_INSTRUCTIONS_EN)
+        return "\n".join(parts) or None
 
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:
         return prompt_from_event(event)
