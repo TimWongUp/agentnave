@@ -2,15 +2,6 @@
 use super::super::account;
 
 #[cfg(unix)]
-fn active(dir: &str) -> account::Active {
-    account::Active {
-        id: "a1".to_owned(),
-        label: "工作".to_owned(),
-        dir: std::path::PathBuf::from(dir),
-    }
-}
-
-#[cfg(unix)]
 #[test]
 fn each_cli_signs_in_with_its_own_folder_variable() {
     use std::path::{Path, PathBuf};
@@ -123,14 +114,12 @@ fn a_sign_in_terminal_is_no_agent_of_the_office() {
     let wanted = format!("login:auth login:{}", dir.display());
     let (text, _) = super::output_until(&session, &wanted);
     assert!(text.contains(&wanted), "{text:?}");
-    // Nothing that lists or wakes agents knows it, and it ends when its page closes it.
-    assert!(terminals.lock().open.is_empty());
+    // The sign-in terminal ends when its page closes it.
     assert_eq!(terminals.lock().logins.len(), 1);
     assert_eq!(terminals.close(Some(id)).status, 200);
     assert!(terminals.session(Some(id)).is_none());
 
-    // The default account runs `claude auth login` in the default environment and also stays out
-    // of the office.
+    // The default account runs `claude auth login` in the default environment.
     let default_id = terminals
         .login(
             &super::super::LoginTarget {
@@ -149,45 +138,6 @@ fn a_sign_in_terminal_is_no_agent_of_the_office() {
         default_text.contains("login:auth login:"),
         "{default_text:?}"
     );
-    assert!(terminals.lock().open.is_empty());
     assert_eq!(terminals.lock().logins.len(), 1);
     assert_eq!(terminals.close(Some(default_id)).status, 200);
-}
-
-#[cfg(unix)]
-#[test]
-fn a_named_accounts_terminal_reports_only_its_own_default_model() {
-    let root = tempfile::tempdir().unwrap();
-    let named = root.path().join("named");
-    let bare = root.path().join("bare");
-    std::fs::create_dir_all(&named).unwrap();
-    std::fs::create_dir_all(&bare).unwrap();
-    std::fs::write(named.join("settings.json"), r#"{"model":"opus"}"#).unwrap();
-    // The data root's published default must not stand in for an account that names none.
-    std::fs::write(
-        root.path().join(crate::detect::NATIVE_FILE),
-        r#"{"version":1,"clis":{"claude":{"model":"sonnet"}}}"#,
-    )
-    .unwrap();
-    let session = super::Session::start(super::shell("sleep 30"), 80, 24).unwrap();
-    let terminals = super::super::Terminals::default();
-    for (id, dir) in [(1, &named), (2, &bare)] {
-        terminals.lock().open.push(super::Running {
-            id,
-            provider: "claude".to_owned(),
-            cwd: std::env::temp_dir(),
-            session: session.clone(),
-            workspaces: Vec::new(),
-            native: None,
-            title_located: false,
-            title_searched: None,
-            started: std::time::SystemTime::now(),
-            pending: 0,
-            account: Some(active(dir.to_str().unwrap())),
-        });
-    }
-    let open = terminals.snapshot(root.path());
-    assert_eq!(open[0].2["art_model"], "opus");
-    assert!(open[1].2["art_model"].is_null());
-    session.stop();
 }

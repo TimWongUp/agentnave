@@ -87,8 +87,6 @@ pub(crate) struct Env<'a> {
     pub now: i64,
     pub rules: Rules,
     pub inputs: &'a Inputs,
-    /// An open terminal in the directory or a CLI working there, from the terminal registry.
-    pub terminal_busy: &'a dyn Fn(&Record) -> bool,
 }
 
 impl Env<'_> {
@@ -107,7 +105,6 @@ impl Env<'_> {
             .running
             .iter()
             .any(|cwd| super::leases::is_same_or_subpath(cwd, path))
-            || (self.terminal_busy)(record)
     }
 }
 

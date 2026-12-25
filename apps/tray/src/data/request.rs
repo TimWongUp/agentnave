@@ -79,9 +79,9 @@ impl Reader {
                     Err(error) => Response::error(500, &error),
                 }
             }),
-            (_, "/app/projects/add") => crate::response::post(method, action, body, |payload| {
-                self.add_project(app, &payload)
-            }),
+            (_, "/app/projects/add") => {
+                crate::response::post(method, action, body, |payload| self.add_project(&payload))
+            }
             (_, "/app/projects/remove") => crate::response::post(method, action, body, |payload| {
                 self.remove_project(&payload)
             }),
@@ -98,7 +98,7 @@ impl Reader {
         }
     }
 
-    fn add_project(&self, app: Option<&tauri::AppHandle>, payload: &Value) -> Response {
+    fn add_project(&self, payload: &Value) -> Response {
         let cwd = payload["cwd"]
             .as_str()
             .or_else(|| payload["path"].as_str())
@@ -119,14 +119,10 @@ impl Reader {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        let mut cwds: Vec<String> = self
+        let cwds: Vec<String> = self
             .workspace_origins(&database, &snapshots, &handoffs)
             .into_values()
             .collect();
-        if let Some(app) = app {
-            use tauri::Manager;
-            cwds.extend(app.state::<crate::terminal::Terminals>().cwds());
-        }
         let existing = crate::projects::resolve_all(cwds);
         match crate::projects::manual::add(&self.projects_dir, project, &existing) {
             Ok((entry, added, projects)) => {

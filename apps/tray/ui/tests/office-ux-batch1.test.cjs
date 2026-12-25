@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const vm = require("node:vm");
+const { common } = require("./helpers/common.cjs");
 
 const source = (name) => readFileSync(`${__dirname}/../${name}`, "utf8");
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -207,7 +208,7 @@ test("the usage line names the cache figure and always explains itself", async (
   const context = vm.createContext({
     window: {}, Intl,
     document: { documentElement: { get lang() { return lang; } }, createElementNS: () => h("svg") },
-    AN: { h, L: (zh, en) => (lang === "zh" ? zh : en), load: async () => next },
+    AN: { h, L: (zh, en) => (lang === "zh" ? zh : en), load: async () => next, usageFormat: common().usageFormat },
   });
   vm.runInContext(source("chat-usage.js"), context);
   const root = context.window.ChatUsage.mount();

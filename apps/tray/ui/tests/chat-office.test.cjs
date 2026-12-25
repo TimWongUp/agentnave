@@ -17,7 +17,7 @@ test("typing status measures the current activity and formats minutes", () => {
   assert.equal(context.typingStatus({ doing: "tool:" }), "使用工具中");
 });
 
-function office(character = (_host, model) => model || "default", terminal = undefined) {
+function office(character = (_host, model) => model || "default") {
   const node = () => ({
     dataset: {}, classList: { toggle() {} }, children: [],
     replaceChildren(...children) { this.children = children; },
@@ -33,7 +33,6 @@ function office(character = (_host, model) => model || "default", terminal = und
     setText: (element, text) => { element.textContent = text; },
     setHidden: (element, hidden) => { element.hidden = Boolean(hidden); },
     setAttr: (element, key, value) => { if (key.startsWith("data-")) element.dataset[key.slice(5)] = value; else element[key] = value; },
-    ChatTerminal: terminal,
   });
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, node()]));
@@ -41,71 +40,21 @@ function office(character = (_host, model) => model || "default", terminal = und
   return { rec, boss: context.el.boss, update: (c, n = { running: 0, review: 0 }) => context.updateBoss(rec, c, n) };
 }
 
-test("a boss whose terminal CLI runs shows as working", () => {
-  let open = true;
-  let act = "working";
-  const { rec, boss, update } = office(undefined, {
-    running: group => open && group === "ws",
-    bossActivity: group => (open && group === "ws" ? act : null),
-  });
-  update({ group: "ws", host: "claude", label: "Claude Code", messages: [] });
-  assert.equal(boss.dataset.mood, "working");
-  assert.equal(rec.st.textContent, "工作中");
-  act = "idle";
-  update({ group: "ws", host: "claude", label: "Claude Code", messages: [] });
-  assert.notEqual(boss.dataset.mood, "working");
-  assert.equal(rec.st.textContent, "空闲");
-  act = "unknown";
-  update({ group: "ws", host: "claude", label: "Claude Code", messages: [] });
-  assert.notEqual(boss.dataset.mood, "working");
-  assert.equal(rec.st.textContent, "终端运行中");
-  open = false;
-  update({ group: "ws", host: "claude", label: "Claude Code", messages: [] });
-  assert.notEqual(boss.dataset.mood, "working");
-  assert.equal(rec.st.textContent, "空闲");
-});
-
-test("boss office status follows the ADR-0128 §4 priority table", () => {
-  let activity = "blocked";
-  const { rec, boss, update } = office(undefined, {
-    running: () => activity !== null,
-    bossActivity: () => activity,
-  });
+test("boss office status follows waiting tasks, meetings, and idle priority", () => {
+  const { rec, boss, update } = office();
   const base = { group: "ws", host: "codex", label: "Codex CLI", messages: [] };
 
-  // 1. Blocked confirmation outranks running tasks and meetings.
-  update(base, { running: 2, review: 1 });
-  assert.equal(boss.dataset.mood, "review");
-  assert.equal(rec.st.textContent, "等待确认");
-
-  // 2. Waiting on tasks outranks review and working terminal.
-  activity = "working";
+  // 1. Waiting on tasks outranks review meetings.
   update(base, { running: 2, review: 1 });
   assert.equal(boss.dataset.mood, "working");
   assert.equal(rec.st.textContent, "等 2 个回复");
 
-  // 3. Review meeting outranks working terminal.
+  // 2. Review meeting.
   update(base, { running: 0, review: 1 });
   assert.equal(boss.dataset.mood, "working");
   assert.equal(rec.st.textContent, "会议进行中");
 
-  // 4. Working terminal.
-  update(base, { running: 0, review: 0 });
-  assert.equal(boss.dataset.mood, "working");
-  assert.equal(rec.st.textContent, "工作中");
-
-  // 5. Idle terminal.
-  activity = "idle";
-  update(base, { running: 0, review: 0 });
-  assert.equal(rec.st.textContent, "空闲");
-
-  // 6. Live terminal without an explicit signal.
-  activity = "unknown";
-  update(base, { running: 0, review: 0 });
-  assert.equal(rec.st.textContent, "终端运行中");
-
-  // 7. No App terminal.
-  activity = null;
+  // 3. Idle when nothing is running.
   update(base, { running: 0, review: 0 });
   assert.equal(rec.st.textContent, "空闲");
 });
@@ -161,7 +110,6 @@ test("office resizing ignores height feedback and still lays out changed desks a
   const chatContext = vm.createContext({
     AN: {}, state: { loaded: "ws-a", selected: "ws-b", groupsData: [], auto: false },
     narrow: { matches: false }, el: { banner: {}, app: { dataset: {} } },
-    ChatTerminal: { refresh: async () => {}, pending: () => [], follow: (group) => group, pendingId: () => null, displayState: () => null, column() {}, readMessages() {} },
     contextOf: c => c, followAlias() {}, counts: () => ({}),
     renderHead() {}, renderConv() { drawer.hidden = false; }, renderSideToggle() {}, renderTicker() {},
     renderOffice() { measuredWithDrawerHidden = drawer.hidden; },
@@ -480,11 +428,10 @@ function refreshing() {
   const source = readFileSync(`${__dirname}/../chat.js`, "utf8");
   const start = source.indexOf("function renderAll(");
   const calls = { list: 0, all: 0, voice: 0 };
-  let groups = [{ group: "ws", updated: "2026-11-10T00:00:00Z" }], chat = { group: "ws", rooms: [], desks: [], messages: [] }, tick = 1, busy = false, terminal = null;
+  let groups = [{ group: "ws", updated: "2026-11-10T00:00:00Z" }], chat = { group: "ws", rooms: [], desks: [], messages: [] }, tick = 1, busy = false;
   const context = vm.createContext({
     AN: { voice: { ingest() { calls.voice++; } } }, state: { loaded: null, selected: "ws", groupsData: [], auto: false },
     narrow: { matches: false }, el: { banner: {}, app: { dataset: {} } },
-    ChatTerminal: { refresh: async () => {}, pending: () => [], follow: (group) => group, pendingId: () => null, displayState: () => terminal, column() {}, readMessages() {} },
     contextOf: c => c, followAlias() {}, counts: () => ({}), renderHead() {}, renderConv() {}, renderSideToggle() {}, renderTicker() {},
     renderOffice() { calls.all++; }, showBlank() {}, renderList() { calls.list++; }, ingest() {},
     ART: { version: () => 1 }, document: { documentElement: { lang: "zh" } }, tickOf: () => tick, timeDriven: () => busy,
@@ -494,7 +441,7 @@ function refreshing() {
   return {
     calls, refresh: () => context.refresh(),
     change: patch => { chat = { ...chat, ...patch }; }, rename: () => { groups = [{ ...groups[0], preview: "new" }]; },
-    tick: () => { tick++; }, busy: on => { busy = on; }, terminal: value => { terminal = value; },
+    tick: () => { tick++; }, busy: on => { busy = on; },
   };
 }
 
@@ -517,13 +464,6 @@ test("a poll draws the workspace list once, and an unchanged poll draws nothing 
   app.busy(true);
   await app.refresh();
   assert.equal(app.calls.all, 4, "a desk holding its done frame is drawn every poll");
-  app.busy(false);
-  for (const value of [[1, false], [1, true], [2, true], null]) {
-    const before = app.calls.all;
-    app.terminal(value);
-    await app.refresh();
-    assert.equal(app.calls.all, before + 1, "terminal appearance, exit, replacement and removal redraw the office");
-  }
 });
 
 test("an unfocused window polls every five seconds and refreshes the moment it returns", async () => {
@@ -657,14 +597,14 @@ test("walking, flights and folds are drawn in place while the window is hidden o
   assert.equal(context.canAnimate(), false, "a window the App hid is as good as a hidden page");
 });
 
-test("a flight under way stands still with the pause and goes on after it; a fold and a teleport due during the pause do not wait", () => {
-  const classes = new Set(), listeners = {}, timers = [], warps = [], calls = [];
+test("a flight under way stands still with the pause and goes on after it; a fold due during the pause does not wait", () => {
+  const classes = new Set(), listeners = {}, calls = [];
   const context = vm.createContext({
     AN: { isHidden: () => false }, ResizeObserver: class { observe() {} }, reduceMotion: { matches: false }, el: { floor: {} },
     window: { addEventListener: (name, fn) => { listeners[name] = fn; } },
     document: { documentElement: { classList: { contains: name => classes.has(name) } } },
-    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout: fn => timers.push(fn), clearTimeout() {}, h: () => token,
-    ART: { warp: (_fig, kind) => warps.push(kind) }, FOLD_MS: 1, WALK_MS: 1, HOLD_MS: 1,
+    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout() {}, clearTimeout() {}, h: () => token,
+    ART: { warp() {} }, FOLD_MS: 1, WALK_MS: 1, HOLD_MS: 1,
   });
   const box = { left: 0, top: 0, width: 10, height: 10 };
   const spot = { isConnected: true, getBoundingClientRect: () => box };
@@ -679,13 +619,6 @@ test("a flight under way stands still with the pause and goes on after it; a fol
   classes.clear();
   listeners["agentnave:pause"]();
   assert.deepEqual(calls, ["flight pause", "flight play"], "the fold runs on: the room leaves on a wall-clock timer");
-
-  const end = { dataset: { char: "x" }, style: {}, isConnected: true };
-  context.teleport(Object.assign(new context.Element(), { dataset: {} }), end, "x");
-  classes.add("blurred");
-  timers.splice(0).forEach(fn => fn());
-  assert.deepEqual(warps, [], "no entrance plays while the window stands still");
-  assert.equal(end.style.visibility, "", "the figure is shown in place");
 });
 
 test("a side list patches its relative times in place and lays out only when desks or seats change", () => {
@@ -923,10 +856,9 @@ test("deleteIsolated keeps its button disabled until completion or cancel and ig
   });
   let resolveInspect, resolveDelete, dialogNode;
   const posts = [];
-  const cleanupBtn = h("button#cleanup");
   const context = vm.createContext({
     AN: {
-      h, $: id => (id === "cleanup" ? cleanupBtn : null), L: zh => zh, load: async () => ({}), chatName: () => "",
+      h, $: () => null, L: zh => zh, load: async () => ({}), chatName: () => "",
       post: (path, body) => {
         posts.push([path, body]);
         if (path === "/app/isolated/inspect") return new Promise(r => { resolveInspect = r; });
@@ -1066,7 +998,6 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
   };
   const posts = [];
   let dialogNode;
-  const cleanupBtn = h("button#cleanup");
   const recentClaimMs = Date.now() - 10 * 864e5;
   const oldConvIso = new Date(Date.now() - 45 * 864e5).toISOString();
   const oldClaimMs = Date.now() - 45 * 864e5;
@@ -1086,7 +1017,7 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
   };
   const context = vm.createContext({
     AN: {
-      h, $: id => (id === "cleanup" ? cleanupBtn : null), L: zh => zh,
+      h, $: () => null, L: zh => zh,
       at: Date.parse,
       load: async () => statePayload,
       chatName: g => g.title || g.group,
@@ -1098,8 +1029,8 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
     refresh: async () => {}, renderList() {}, go() {}, openScope() {},
     setTimeout, clearTimeout, innerWidth: 1000, innerHeight: 800,
   });
-  vm.runInContext(readFileSync(`${__dirname}/../actions.js`, "utf8"), context);
-  const cleanupPromise = cleanupBtn.listeners.click();
+  vm.runInContext(`${readFileSync(`${__dirname}/../actions.js`, "utf8")}\nglobalThis.Actions = Actions;`, context);
+  const cleanupPromise = context.Actions.cleanup();
   await new Promise(r => setImmediate(r));
   // 30d default: s-recent-claim (10d claim), s-pending, s-empty-pending are excluded; s-old and s-empty-old qualify.
   const countLine = dialogNode.children.find(n => n?.tag === "p.act-note" && String(n.textContent).includes("没有动静。"));
@@ -1117,89 +1048,6 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
   assert.equal(posts[1][0], "/app/workspaces/forget");
   assert.equal(posts[1][1].group, "s-empty-old");
   assert.equal(typeof posts[1][1].updated_before, "number");
-});
-
-test("ChatTerminal matches only the latest confirmed workspace and keeps exited dispatched terminals out of pending", async () => {
-  const node = (tag = "div") => ({
-    tag, hidden: false, textContent: "", title: "", dataset: {}, attributes: {}, children: [],
-    classList: { toggle() {}, remove() {} },
-    setAttribute(k, v) { this.attributes[k] = v; },
-    append(...items) { this.children.push(...items); },
-    before() {}, after() {},
-    replaceChildren(...items) { this.children = items; },
-    addEventListener() {}, remove() {},
-  });
-  const h = (tag, attributes = {}, ...children) => Object.assign(node(tag), { attributes, children });
-  let sessions = [];
-  const drawer = node("aside");
-  let modes;
-  const drAll = Object.assign(node("button"), { after(first) { modes = first; } });
-  const tl = node("div");
-  const context = vm.createContext({
-    AN: {
-      h, L: zh => zh, load: async () => ({ sessions, cwd: "/repo" }),
-      cliName: p => p, hostTile: p => node(p), href: p => p,
-    },
-    el: {
-      drawer, drAll, tl, drIco: node("span"), drTitle: node("span"), drSub: node("span"), convToggle: node("button"),
-    },
-    state: { loaded: null, convCollapsed: false },
-    Actions: { openMenu() {}, say() {} },
-    go() {},
-    setText: (el, v) => { el.textContent = v; },
-    setAttr: (el, k, v) => { el.attributes[k] = v; },
-    addEventListener() {},
-    requestAnimationFrame() {},
-    location: { origin: "null" },
-    Date,
-  });
-  vm.runInContext(`${readFileSync(`${__dirname}/../chat-terminal.js`, "utf8")}\nglobalThis.ChatTerminal = ChatTerminal;`, context);
-  const { ChatTerminal } = context;
-
-  // Term 1 confirmed ws-old then ws-new and exited; Term 2 never confirmed any workspace and exited.
-  sessions = [
-    { id: 1, provider: "codex", cwd: "/repo/a", exit: 0, active: false, workspaces: ["ws-old", "ws-new"], project_key: "/repo/a" },
-    { id: 2, provider: "claude", cwd: "/repo/b", exit: 0, active: false, workspaces: [], project_key: "/repo/b" },
-    { id: 3, provider: "claude", cwd: "/repo/c", exit: null, active: true, workspaces: ["ws-prev", "ws-curr"], project_key: "/repo/c" },
-  ];
-  await ChatTerminal.refresh();
-
-  assert.deepEqual(ChatTerminal.pending().map(x => x.group), ["term-2"]);
-  assert.equal(ChatTerminal.pending()[0].status, "idle");
-  sessions[1].exit = null;
-  await ChatTerminal.refresh();
-  assert.equal(ChatTerminal.pending()[0].status, "running");
-  assert.equal(ChatTerminal.pending()[0].live, true);
-  sessions[1].exit = 0;
-  await ChatTerminal.refresh();
-  assert.equal(ChatTerminal.pending()[0].live, false);
-  assert.equal(ChatTerminal.bossOpensTerminal("ws-new"), false);
-  assert.equal(ChatTerminal.bossOpensTerminal("term-2"), true);
-  assert.equal(ChatTerminal.bossOpensTerminal("ws-curr"), true);
-
-  // ws-old and ws-prev must NOT fall back to terminals whose latest workspace moved on.
-  const recPrev = { label: node(), term: null };
-  ChatTerminal.decorate(recPrev, { group: "ws-prev" });
-  assert.equal(recPrev.term.hidden, true);
-  const recCurr = { label: node(), term: null };
-  ChatTerminal.decorate(recCurr, { group: "ws-curr" });
-  assert.equal(recCurr.term.hidden, false);
-  assert.equal(ChatTerminal.running("ws-curr"), true);
-  assert.equal(ChatTerminal.running("ws-prev"), false);
-  assert.equal(ChatTerminal.running("ws-new"), false);
-
-  ChatTerminal.column("ws-old");
-  assert.equal(modes.hidden, true);
-  ChatTerminal.column("ws-prev");
-  assert.equal(modes.hidden, true);
-  ChatTerminal.column("ws-new");
-  assert.equal(modes.hidden, false);
-  ChatTerminal.column("ws-curr");
-  assert.equal(modes.hidden, false);
-  assert.equal(ChatTerminal.follow("term-1"), "ws-new");
-  // A project's header no longer starts an agent here (ADR-0153).
-  assert.equal(ChatTerminal.headAction, undefined);
-  assert.equal(ChatTerminal.newAgent, undefined);
 });
 
 test("sidebar ignores legacy groupBy storage, renders empty manual projects, reveals hidden added projects, and restricts remove menu", () => {
@@ -1263,11 +1111,6 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
     document: { addEventListener() {}, documentElement: { lang: "zh" } },
     location: { search: "", pathname: "/", hash: "" },
     history: { pushState() {}, replaceState() {} },
-    ChatTerminal: {
-      headAction(rec) { rec.add ||= makeNode("span.gl-grp-add"); },
-      decorate() {},
-      menu() { return false; },
-    },
     Actions: {
       picked: new Set(), pick: () => false,
       workspaceMenu(id, e) { rowMenus.push([id, e.clientX, e.clientY]); },
@@ -1417,11 +1260,10 @@ test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and
   let refreshes = 0;
   let nextAddError = null;
   const addBtn = h("button#add-project");
-  const cleanupBtn = h("button#cleanup");
   const state = { groupsData: [], projects: [], listKey: "cached", order: [] };
   const context = vm.createContext({
     AN: {
-      h, $: id => (id === "add-project" ? addBtn : id === "cleanup" ? cleanupBtn : null),
+      h, $: id => (id === "add-project" ? addBtn : null),
       L: zh => zh, load: async () => ({}), chatName: () => "",
       post: async (path, body) => {
         posts.push([path, body]);
@@ -1449,7 +1291,6 @@ test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and
     renderList() {}, go() {}, openScope() {},
     revealProject: key => revealed.push(key),
     requestAnimationFrame: fn => setTimeout(fn, 0),
-    ChatTerminal: { newAgent: (_e, cwd) => started.push(cwd) },
     setTimeout, clearTimeout, innerWidth: 1000, innerHeight: 800,
   });
   vm.runInContext(`${readFileSync(`${__dirname}/../actions.js`, "utf8")}\nglobalThis.Actions = Actions;`, context);
@@ -1503,308 +1344,16 @@ test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and
   assert.deepEqual(plain(state.projects), []);
   assert.equal(refreshes, 2);
 
-  // Pin project, pin group (skipping term-*), and reorder projects update state.sidebar.
+  // Pin project, pin group, and reorder projects update state.sidebar.
   await context.Actions.pinProject("/tmp/repo", true);
   assert.deepEqual(plain(state.sidebar.pinned_projects), ["/tmp/repo"]);
-  await context.Actions.pinGroup("term-9", true);
-  assert.deepEqual(plain(state.sidebar.pinned_groups), []);
   await context.Actions.pinGroup("ws-1", true);
   assert.deepEqual(plain(state.sidebar.pinned_groups), ["ws-1"]);
   await context.Actions.reorderProjects(["/b", "/a"]);
   assert.deepEqual(plain(state.sidebar.project_order), ["/b", "/a"]);
 });
 
-test("clicking boss desk returns to terminal with focus, and at most one selection box follows the right column", async () => {
-  const makeClasses = () => {
-    const set = new Set();
-    return {
-      set,
-      add: (...n) => n.forEach(x => set.add(x)),
-      remove: (...n) => n.forEach(x => set.delete(x)),
-      toggle: (n, on) => { if (on === undefined ? !set.has(n) : on) set.add(n); else set.delete(n); },
-      contains: n => set.has(n),
-    };
-  };
-  const makeNode = (tag = "div") => ({
-    tag, hidden: false, textContent: "", title: "", dataset: {}, attributes: {}, children: [], style: {},
-    classList: makeClasses(), listeners: {},
-    setAttribute(k, v) { if (v == null) delete this.attributes[k]; else this.attributes[k] = v; },
-    append(...items) { this.children.push(...items.flat()); },
-    prepend(...items) { this.children.unshift(...items.flat()); },
-    before() {}, after() {}, remove() {},
-    insertBefore(c, b) { c.parentNode = this; c.nextSibling = b; },
-    replaceChildren(...items) { this.children = items.flat(); },
-    addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); },
-    focus() { this.focused = true; },
-    querySelector: () => null,
-    querySelectorAll: () => [],
-    getBoundingClientRect: () => ({ width: 100, height: 100 }),
-  });
-  const h = (tag, attrs = {}, ...children) => Object.assign(makeNode(tag), {
-    attributes: { ...attrs }, children: children.flat(Infinity).filter(x => x != null && x !== false),
-  });
-  const posted = [];
-  const drawer = makeNode("aside");
-  let modes;
-  const drAll = Object.assign(makeNode("button"), {
-    after(first) { modes = first; },
-  });
-  const frameProto = () => {
-    const f = makeNode("iframe");
-    f.dataset.loaded = "1";
-    f.contentWindow = { postMessage: (msg) => posted.push(msg) };
-    return f;
-  };
-  const el = {
-    app: makeNode("div"),
-    boss: makeNode("section#boss"),
-    desks: Object.assign(makeNode("div"), { clientWidth: 600 }),
-    rooms: makeNode("div"),
-    fx: makeNode("div"),
-    deskCount: makeNode("span"),
-    head: makeNode("header"),
-    drawer,
-    drAll,
-    tl: makeNode("div"),
-    drIco: makeNode("span"),
-    drTitle: makeNode("span"),
-    drSub: makeNode("span"),
-    convToggle: makeNode("button"),
-  };
-  const state = {
-    selected: "ws-1", loaded: "ws-1", groupsData: [], drawer: { kind: "all" },
-    bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(),
-    away: new Map(), closing: new Map(), known: new Set(), ready: true, convCollapsed: false, convPeek: false,
-  };
-  const ctxObj = {
-    c: null, seatDesk: new Map(), desks: new Map([["d1", { key: "d1", provider: "codex", model: "gpt-6.1", first_seen: "2026-11-19T00:00:00Z", last_active: "2026-11-19T00:00:00Z" }]]),
-    drawn: new Set(["d1"]), aliases: new Map(), rooms: new Map(), fullRooms: new Set(), sources: new Set(),
-  };
-  const context = vm.createContext({
-    AN: {
-      h, L: zh => zh, at: Date.parse, dozing: () => false, ongoing: s => s,
-      load: async () => ({ sessions: [{ id: 7, provider: "claude", cwd: "/repo", exit: null, active: true, workspaces: ["ws-1"], display_title: null }], cwd: "/repo" }),
-      cliName: p => (p === "claude" ? "Claude Code" : p),
-      hostTile: p => makeNode(p), href: p => p, activities: () => [],
-      GROUP: { idle: ["空闲", "idle"] }, pick: () => ["空闲", "idle"], urgent: () => false,
-    },
-    h, L: zh => zh, el, state, FIG: 100,
-    ART: { character: () => "c", figure: makeNode, head: makeNode, roundHead: makeNode, lid: makeNode, url: p => p, version: () => 1, canWarp: () => false },
-    Laptop: { create: () => ({ laptop: { dress() {} } }) },
-    Actions: { openMenu() {}, say() {}, roomMenu() {} },
-    activities: () => [], cliOf: () => "Codex", accountOf: () => "", deskChar: () => "c", modelName: model => model, deskName: d => d.model, deskParts: d => ({ name: d.model, effort: "" }),
-    fullHandle: d => d.key, relTime: () => "刚刚", fullTime: () => "2026", chatName: g => g.display_title || g.title || g.label,
-    shownName: g => g.display_title || g.title || g.label,
-    setText: (n, v) => { n.textContent = v; },
-    setAttr: (n, k, v) => n.setAttribute(k, v),
-    setHidden: (n, hidden) => { n.hidden = Boolean(hidden); },
-    setClass: (n, v) => {
-      n.className = v;
-      n.classList.set.clear();
-      for (const cls of String(v).split(/\s+/).filter(Boolean)) n.classList.set.add(cls);
-    },
-    reconcile: (p, nodes) => { p.children = nodes; },
-    setCollapsed(on) { state.convCollapsed = on; },
-    openScope(scope) { state.drawer = scope; context.ChatTerminal.readMessages(); context.renderAll(state.chat); },
-    go() {},
-    window: { addEventListener() {} },
-    ResizeObserver: class { observe() {} },
-    getComputedStyle: () => ({ getPropertyValue: () => "2", columnGap: "10px" }),
-    requestAnimationFrame: fn => fn(),
-    addEventListener() {},
-    location: { origin: "null" },
-    Date,
-    document: { createElementNS: (_, tag) => makeNode(tag) },
-    overlay: { matches: false },
-  });
-  context.h = (tag, attrs = {}, ...children) => (tag.startsWith("iframe") ? frameProto() : h(tag, attrs, ...children));
-  context.AN.h = context.h;
-  vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
-  vm.runInContext(`${readFileSync(`${__dirname}/../chat-terminal.js`, "utf8")}\nglobalThis.ChatTerminal = ChatTerminal;`, context);
-
-  const chat = {
-    group: "ws-1", host: "claude", label: "Claude Code", display_title: "统一标题", project: "repo",
-    desks: [{ key: "d1", provider: "codex", model: "gpt-6.1", first_seen: "2026-11-19T00:00:00Z", last_active: "2026-11-19T00:00:00Z" }],
-    rooms: [], messages: [],
-  };
-  state.chat = chat;
-  context.renderAll = (c) => {
-    context.ChatTerminal.prepare(c.group, c.host);
-    context.ChatTerminal.column(c.group, c.host);
-    context.renderOffice(c, ctxObj, { running: 0, review: 0 }, false);
-  };
-  await context.ChatTerminal.refresh();
-  context.renderAll(chat);
-
-  const deskEl = state.deskRecs.get("d1").el;
-  const selCount = () => [el.boss.classList.contains("sel"), deskEl.classList.contains("sel")].filter(Boolean).length;
-
-  assert.equal(drawer.classList.contains("term-mode"), true);
-  assert.equal(el.drTitle.textContent, "主管");
-  assert.equal(el.drSub.textContent, "Claude Code");
-  assert.equal(el.drSub.attributes.title, "/repo");
-  assert.equal(el.boss.classList.contains("sel"), true, "terminal mode highlights boss office");
-  assert.equal(selCount(), 1);
-
-  // Clicking a desk switches right column to messages and highlights ONLY that desk.
-  deskEl.listeners.click[0]();
-  assert.equal(drawer.classList.contains("term-mode"), false);
-  assert.equal(deskEl.classList.contains("sel"), true);
-  assert.equal(el.boss.classList.contains("sel"), false);
-  assert.equal(selCount(), 1);
-
-  // Switching back via mode toggle highlights boss office again, clearing desk highlight.
-  modes.children[1].listeners.click[0]();
-  assert.equal(drawer.classList.contains("term-mode"), true);
-  assert.equal(el.boss.classList.contains("sel"), true);
-  assert.equal(deskEl.classList.contains("sel"), false);
-  assert.equal(selCount(), 1);
-
-  // Clicking boss desk from messages mode returns to terminal and sends "shown" to focus it.
-  deskEl.listeners.click[0]();
-  posted.length = 0;
-  el.boss.onclick();
-  assert.equal(drawer.classList.contains("term-mode"), true);
-  assert.equal(el.boss.classList.contains("sel"), true);
-  assert.equal(selCount(), 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ type: "agentnave:terminal", action: "shown" }]);
-  // Behind the terminal, and once it is put away, is every message: the boss opens no other list.
-  assert.deepEqual({ ...state.drawer }, { kind: "all" });
-  modes.children[0].listeners.click[0]();
-  assert.deepEqual({ ...state.drawer }, { kind: "all" });
-  assert.equal(el.boss.classList.contains("sel"), true);
-  assert.equal(deskEl.classList.contains("sel"), false);
-
-  // When drawer is hidden, 0 selection highlights show on the floor.
-  drawer.hidden = true;
-  context.renderOffice(chat, ctxObj, { running: 0, review: 0 }, false);
-  assert.equal(selCount(), 0);
-});
-
-test("terminal stop rules and exited header updates; no resume, restart or hand-over to a CLI (ADR-0153)", async () => {
-  const node = (tag = "div") => ({
-    tag, hidden: false, textContent: "", title: "", dataset: {}, attributes: {}, children: [],
-    classList: { set: new Set(), toggle(n, on) { if (on) this.set.add(n); else this.set.delete(n); }, contains(n) { return this.set.has(n); }, remove(n) { this.set.delete(n); } },
-    setAttribute(k, v) { if (v == null) delete this.attributes[k]; else this.attributes[k] = v; },
-    append(...items) { this.children.push(...items.flat()); },
-    before() {}, after() {}, remove() {},
-    replaceChildren(...items) { this.children = items.flat(); },
-    addEventListener(name, fn) { (this.listeners[name] ||= []).push(fn); },
-    listeners: {},
-  });
-  const h = (tag, attrs = {}, ...children) => Object.assign(node(tag), {
-    attributes: { ...attrs }, children: children.flat(Infinity).filter(x => x != null && x !== false),
-    textContent: children.flat(Infinity).filter(x => typeof x === "string").join(""),
-  });
-  let sessions = [
-    { id: 1, provider: "claude", cwd: "/repo/a", exit: null, active: true, workspaces: ["ws-idle"], display_title: null },
-    { id: 2, provider: "pi", cwd: "/repo/b", exit: null, active: true, workspaces: ["ws-pi"], display_title: null },
-    { id: 3, provider: "claude", cwd: "/repo/c", exit: null, active: true, workspaces: [], display_title: null },
-    { id: 4, provider: "claude", cwd: "/repo/d", exit: null, active: true, workspaces: ["ws-busy"], display_title: null },
-    { id: 5, provider: "grok", cwd: "/repo/e", exit: null, active: true, workspaces: ["ws-idle"], display_title: null },
-    { id: 6, provider: "antigravity", cwd: "/repo/f", exit: null, active: true, workspaces: ["ws-idle"], display_title: null },
-  ];
-  const calls = [];
-  const asks = [];
-  let nextAnswer = null;
-  let resume409 = true;
-  const msgListeners = [];
-  let stopButton;
-  const drAll = Object.assign(node("button"), { after(_modes, stop) { stopButton = stop; } });
-  const context = vm.createContext({
-    AN: {
-      h, L: zh => zh, load: async () => ({ sessions, cwd: "/repo" }),
-      cliName: p => ({ claude: "Claude Code", grok: "Grok", antigravity: "Antigravity", pi: "Pi" }[p] || p),
-      hostTile: p => node(p), href: p => p,
-      activities: d => d.activities || [],
-    },
-    el: {
-      app: node("div"), drawer: node("aside"), drAll, tl: node("div"),
-      drIco: node("span"), drTitle: node("span"), drSub: node("span"), convToggle: node("button"),
-    },
-    state: {
-      loaded: "ws-idle", selected: "ws-idle", convCollapsed: false,
-      groupsData: [{ group: "ws-busy", status: "running" }, { group: "ws-idle", status: "idle" }],
-      chat: { group: "ws-idle", desks: [] },
-    },
-    Actions: {
-      openMenu() {}, say() {},
-      ask: async (opts) => { asks.push(opts); return nextAnswer; },
-    },
-    fetch: async (url) => {
-      calls.push(url);
-      if (url.startsWith("/app/terminal/resume") && resume409 && !url.includes("confirm=1")) {
-        return {
-          ok: false, status: 409,
-          json: async () => ({ error: "这段聊天正在Ghostty里打开（运行中）", elsewhere: { app: "Ghostty", paused: false } }),
-        };
-      }
-      return { ok: true, status: 200, json: async () => ({ session: { id: 9, provider: "claude", cwd: "/repo/x", exit: null, active: true, workspaces: ["ws-x"] } }) };
-    },
-    go() {}, window: { refresh() {} }, refresh() {}, document: { documentElement: { lang: "zh", dataset: {} } },
-    setText: (el, v) => { el.textContent = v; },
-    setAttr: (el, k, v) => el.setAttribute(k, v),
-    addEventListener(name, fn) { if (name === "message") msgListeners.push(fn); },
-    requestAnimationFrame() {},
-    location: { origin: "null" },
-    Date,
-  });
-  vm.runInContext(`${readFileSync(`${__dirname}/../chat-terminal.js`, "utf8")}\nglobalThis.ChatTerminal = ChatTerminal;`, context);
-  await context.ChatTerminal.refresh();
-
-  // A dispatched, idle terminal ends with one question: it can no longer be resumed here.
-  nextAnswer = { value: "stop" };
-  for (const id of [1, 5, 6]) {
-    asks.length = 0;
-    await context.ChatTerminal.close(id);
-    assert.equal(asks.length, 1);
-    assert.equal(calls.at(-1), `/app/terminal/close?session=${id}`);
-  }
-
-  // Un-dispatched, non-resumable pi, and resumable with running members all require confirmation with Cancel focused.
-  nextAnswer = null;
-  for (const [id, expectedReason] of [[3, "还没有派过活"], [2, "宿主里继续"], [4, "仍有组员在运行"]]) {
-    asks.length = 0;
-    const before = calls.length;
-    await context.ChatTerminal.close(id);
-    assert.equal(asks.length, 1);
-    assert.equal(asks[0].buttons[0].label, "取消");
-    assert.equal(asks[0].buttons[0].focus, true);
-    assert.equal(asks[0].buttons[1].label, "结束终端");
-    assert.ok(asks[0].body.some(p => p.textContent.includes(expectedReason)));
-    assert.equal(calls.length, before, "cancelling must not end");
-  }
-
-  // Exited postMessage updates header immediately.
-  context.ChatTerminal.column("ws-idle", "claude");
-  assert.equal(stopButton.textContent, "结束终端");
-  assert.equal(stopButton.attributes.title, "结束主管（Claude Code）的终端", "the button names whose terminal it ends");
-  assert.equal(stopButton.attributes["aria-label"], stopButton.attributes.title);
-  assert.equal(context.el.drSub.textContent, "Claude Code");
-  msgListeners[0]({ data: { type: "agentnave:terminal", action: "exited", session: 1, code: 0 } });
-  assert.equal(context.el.drSub.textContent, "Claude Code · 已结束");
-  assert.equal(stopButton.textContent, "关闭终端");
-  assert.equal(stopButton.attributes.title, "关闭主管（Claude Code）的终端");
-  asks.length = 0;
-  await context.ChatTerminal.close(1);
-  assert.equal(asks.length, 0, "a terminal whose CLI has exited closes without asking");
-
-  // With no terminal of its own, a workspace offers nothing to start, resume or hand over.
-  sessions = [];
-  await context.ChatTerminal.refresh();
-  for (const [host, app] of [["claude", "claude-desktop"], ["antigravity", "antigravity-desktop"], ["claude", "claude-cli"], ["grok", null]]) {
-    context.ChatTerminal.column("ws-x", host, app);
-    assert.equal(stopButton.hidden, true, `${host} ${app}`);
-  }
-  calls.length = 0;
-  stopButton.listeners.click[0]();
-  await new Promise(r => setImmediate(r));
-  assert.equal(calls.length, 0);
-  assert.equal(context.ChatTerminal.start, undefined);
-  assert.equal(context.ChatTerminal.clis, undefined);
-});
-
-test("display_title unifies names across sidebar/office/right column, directory shows 全部消息 with room context menu, and exited workspace terminal can close", async () => {
+test("display_title unifies names across sidebar/office/right column, directory shows 全部消息 with room context menu", async () => {
   const AN = common(false);
   assert.equal(AN.chatName({ display_title: "CLI 标题", title: "旧标题", label: "Claude Code" }), "CLI 标题");
   assert.equal(AN.chatName({ display_title: null, title: "旧标题", label: "Claude Code" }), "旧标题");
@@ -1923,7 +1472,7 @@ test("removing the last ended meeting recomputes boss office layout", () => {
   assert.equal(state.bossRec.scene.style.width, "334px");
 });
 
-test("leaving terminal mode clears .term-mode before applyFolds and long/peer/brief bubbles default folded while short bubbles clean up", async () => {
+test("long/peer/brief bubbles default folded while short bubbles clean up", async () => {
   const AN = common(false);
   const makeNode = (tagName = "div") => {
     const classSet = new Set();
@@ -1960,11 +1509,9 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
         return false;
       },
       get offsetParent() {
-        // Mimic .conv.term-mode :is(.tl, .jump) { display: none; } and [hidden].
         let cur = node;
         while (cur) {
           if (cur.hidden) return null;
-          if (cur.classList?.contains?.("tl") && drawer.classList.contains("term-mode")) return null;
           cur = cur.parentNode;
         }
         return root;
@@ -2045,8 +1592,6 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
   const tl = makeNode("div.tl");
   const inner = makeNode("div.tl-inner");
   const drAll = makeNode("button.dr-all");
-  let modesNode = null;
-  drAll.after = (first) => { modesNode = first; };
   drawer.append(drAll, tl);
   tl.append(inner);
   const sideHandle = makeNode("div");
@@ -2097,14 +1642,13 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
     away: new Map(), closing: new Map(), known: new Set(), ready: true,
     chat: null, ctx: null,
   };
-  let termSessions = [{ id: 1, provider: "claude", cwd: "/repo", exit: null, active: true, workspaces: ["ws-1"], display_title: null }];
   const context = vm.createContext({
     AN: {
       ...AN,
       h,
       reconcile: (p, nodes) => { p.replaceChildren(...nodes); },
       $: id => byId[id] || null,
-      load: async () => ({ sessions: termSessions, cwd: "/repo" }),
+      load: async () => ({}),
       cliName: p => p,
       hostTile: p => makeNode(p),
       href: p => p,
@@ -2203,17 +1747,14 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
 
   vm.runInContext(readFileSync(`${__dirname}/../chat-topics.js`, "utf8"), context);
   vm.runInContext(readFileSync(`${__dirname}/../chat-messages.js`, "utf8"), context);
-  vm.runInContext(`${readFileSync(`${__dirname}/../chat-terminal.js`, "utf8")}\nglobalThis.ChatTerminal = ChatTerminal;`, context);
   const chatSrc = readFileSync(`${__dirname}/../chat.js`, "utf8");
   vm.runInContext(chatSrc.slice(0, chatSrc.indexOf("for (const link of")), context);
 
-  // Wrap applyFolds to observe exact .term-mode state and visible records on every call.
   const foldCalls = [];
   const origApplyFolds = context.applyFolds;
   context.applyFolds = (records) => {
     const list = [...records];
     foldCalls.push({
-      termModeDuringFold: drawer.classList.contains("term-mode"),
       count: list.length,
       visibleCount: list.filter(r => r.more && r.el.isConnected && r.el.offsetParent).length,
     });
@@ -2239,18 +1780,10 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
     ],
   };
   state.chat = chat;
-  await context.ChatTerminal.refresh();
 
-  // Start in terminal mode.
-  context.renderAll(chat);
-  assert.equal(drawer.classList.contains("term-mode"), true);
-
-  // Switch from terminal mode to desk messages via openScope (single renderAll pass).
   foldCalls.length = 0;
   context.openScope({ kind: "desk", key: "d1" });
-  assert.equal(drawer.classList.contains("term-mode"), false);
   assert.equal(foldCalls.length, 1, "applyFolds runs synchronously inside the same renderAll pass");
-  assert.equal(foldCalls[0].termModeDuringFold, false, ".term-mode must already be removed before applyFolds runs");
   assert.equal(foldCalls[0].visibleCount, 5, "all five foldable messages are visible and measured immediately");
 
   // Short message: no .fold left, button hidden.
@@ -2295,44 +1828,6 @@ test("leaving terminal mode clears .term-mode before applyFolds and long/peer/br
   assert.equal(unmeasured.bub.classList.contains("fold"), true);
   assert.equal(unmeasured.more.hidden, true);
 
-  // Direct ChatTerminal.column() transition out of term-mode also flushes dirty folds synchronously.
-  drawer.classList.add("term-mode");
-  longRec.bub.classList.remove("fold");
-  longRec.dirty = true;
-  context.ChatTerminal.readMessages();
-  foldCalls.length = 0;
-  context.ChatTerminal.column("ws-1", "claude");
-  assert.equal(drawer.classList.contains("term-mode"), false);
-  assert.ok(foldCalls.length >= 1);
-  assert.equal(longRec.bub.classList.contains("fold"), true);
-  assert.equal(longRec.dirty, false);
-
-  // Switching to terminal mode while on a desk, receiving a new long message while hidden in term-mode,
-  // then returning to messages via renderAll folds the new message immediately without flashing expanded.
-  const termSwitchBtn = modesNode?.children?.[1];
-  const msgSwitchBtn = modesNode?.children?.[0];
-  assert.ok(termSwitchBtn && msgSwitchBtn);
-  termSwitchBtn.click();
-  assert.equal(drawer.classList.contains("term-mode"), true);
-
-  chat.messages.push({
-    id: "m-while-term", kind: "reply", desk: "d1", conversation: "c1", time: "2026-11-19T01:05:00Z",
-    text: "LONG_BUBBLE ".repeat(60), speaker: { role: "member", provider: "codex", model: "gpt-6.1" }, thread: { kind: "desk", key: "d1" },
-  });
-  context.renderAll(chat);
-  const whileTermRec = state.nodes.get("m-while-term");
-  assert.equal(whileTermRec.dirty, true, "skipped while in term-mode");
-  assert.equal(whileTermRec.bub.classList.contains("fold"), true, "already clamped even before measurement");
-
-  foldCalls.length = 0;
-  msgSwitchBtn.click();
-  assert.equal(drawer.classList.contains("term-mode"), false);
-  assert.equal(foldCalls.at(-1).termModeDuringFold, false);
-  assert.equal(whileTermRec.dirty, false);
-  assert.equal(whileTermRec.bub.classList.contains("fold"), true);
-  assert.equal(whileTermRec.more.hidden, false);
-  assert.equal(whileTermRec.more.textContent, "展开全文");
-
   // CSS hides ::after fade mask when .more is still [hidden] so short unmeasured bubbles never show a bottom fade.
   const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(chatCss, /\.bub\.fold:has\(~\s*\.more\[hidden\]\)::after\s*\{\s*display:\s*none;\s*\}/);
@@ -2367,7 +1862,6 @@ test("ChatGit prioritizes PR tones, hides desktop sessions and PRs when gh unava
     node.parentNode = null;
     return node;
   };
-  const jumped = [];
   const opened = [];
   const context = vm.createContext({
     AN: {
@@ -2387,11 +1881,6 @@ test("ChatGit prioritizes PR tones, hides desktop sessions and PRs when gh unava
       addEventListener() {},
     },
     window: { addEventListener() {}, innerWidth: 1200, innerHeight: 800 },
-    ChatTerminal: {
-      hasTerminal: (group) => group === "ws-term",
-      all: () => [{ id: 9, provider: "claude", cwd: "/repo/.agentnave-worktrees/wt-1", display_title: "隔离修 Bug", active: true, exit: null }],
-    },
-    go: (path) => jumped.push(path),
     openScope: (scope) => opened.push(scope),
     setTimeout,
     clearTimeout,
@@ -2409,14 +1898,11 @@ test("ChatGit prioritizes PR tones, hides desktop sessions and PRs when gh unava
 
   // CLI vs desktop eligibility.
   assert.equal(ChatGit.isCliSession({ group: "ws-cli", cli_session: true }), true);
-  assert.equal(ChatGit.isCliSession({ group: "ws-term", cli_session: false }), true);
-  assert.equal(ChatGit.isCliSession({ group: "term-1", terminal: 1 }), true);
   assert.equal(ChatGit.isCliSession({ group: "ws-desktop", app: "claude-desktop", cli_session: false }), false);
   assert.equal(ChatGit.isCliSession({ group: "ws-unknown" }), false);
 
   ChatGit._applyForTest({
     gh_status: "ready",
-    terminals: {},
     workspaces: {
       "ws-cli": {
         git: { is_git: true, branch: "feat/x", changed_files: 2, additions: 10, deletions: 3 },
@@ -2448,18 +1934,19 @@ test("ChatGit prioritizes PR tones, hides desktop sessions and PRs when gh unava
   ChatGit.decorateItem(deskRec, { group: "ws-desktop", app: "claude-desktop", cli_session: false });
   assert.equal(deskRec.prBadge.hidden, true);
 
-  // Isolated card nodes: git status + PR + clickable active terminal jump.
-  const isoRes = ChatGit.isolatedNodes({ id: "wt-1", path: "/repo/.agentnave-worktrees/wt-1", branch: "agentnave/wt-1", status: "idle" }, { desks: new Map() });
-  assert.equal(isoRes.hasActiveTerminal, true);
+  // Isolated card nodes: git status + PR + clickable desk jump.
+  const isoRes = ChatGit.isolatedNodes(
+    { id: "wt-1", path: "/repo/.agentnave-worktrees/wt-1", branch: "agentnave/wt-1", status: "using", task: { desk: "d1", text: "修 Bug" } },
+    { desks: new Map([["d1", { key: "d1", label: "Codex" }]]) },
+  );
   const userNode = isoRes.nodes.find((n) => n.className === "iso-user");
   assert.ok(userNode);
   userNode.children[0].listeners.click();
-  assert.deepEqual(jumped, ["/chat/term-9"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(opened)), [{ kind: "desk", key: "d1" }]);
 
   // When gh is not installed, PRs are hidden while Git status remains visible.
   ChatGit._applyForTest({
     gh_status: "not_installed",
-    terminals: {},
     workspaces: {
       "ws-cli": {
         git: { is_git: true, branch: "feat/x", changed_files: 2, additions: 10, deletions: 3 },
@@ -3216,14 +2703,6 @@ test("office retires legacy bot rooms on restart and recovers from legacy bot-ro
         chatKey: null, listKey: null, ready: false, refreshing: false, again: false,
         locate: null, wantIsolated: null, drawer: { kind: "all" }, convOpen: false,
       },
-      ChatTerminal: {
-        refresh: async () => {},
-        pending: () => [],
-        follow: (id) => id,
-        pendingId: () => null,
-        displayState: () => null,
-        consumeOpen: () => false,
-      },
       ART: { version: () => 1 },
       href: (path) => path,
       L: (zh) => zh,
@@ -3338,7 +2817,7 @@ test("dragging a column's border measures once, writes once a frame, holds the p
 
 test("nothing on the office page restyles all of it: no inherited width, no size container around the canvas, no far-reaching :has", () => {
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""), html = readFileSync(`${__dirname}/../chat.html`, "utf8");
-  for (const name of ["--side-w", "--conv-w", "--conv-term-w", "--side-used", "--conv-track"]) assert.ok(css.includes(`@property ${name} { syntax: "*"; inherits: false; }`), name);
+  for (const name of ["--side-w", "--conv-w", "--side-used", "--conv-track"]) assert.ok(css.includes(`@property ${name} { syntax: "*"; inherits: false; }`), name);
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
   const containers = rules.filter(([, body]) => /container-type/.test(body)).map(([selector]) => selector);
   assert.deepEqual(containers, [".floor-top, .office:not(.stage)"]);

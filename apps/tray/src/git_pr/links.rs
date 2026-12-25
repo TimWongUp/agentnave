@@ -21,52 +21,6 @@ const MAX_ZSTD_BYTES: u64 = 16 * 1024 * 1024;
 /// Upper bound on distinct PR links collected from one session file.
 const MAX_LINKS_PER_FILE: usize = 16;
 
-/// Locates native session log files for an open embedded/derived terminal.
-pub(crate) fn terminal_log_files(
-    homes: &Homes,
-    provider: &str,
-    native: Option<&str>,
-    account_dir: Option<&Path>,
-) -> Vec<PathBuf> {
-    let Some(native) = native.filter(|s| !s.is_empty()) else {
-        return Vec::new();
-    };
-    let mut files = Vec::new();
-    match provider {
-        "claude" => {
-            let roots = account_dir
-                .map(|dir| vec![dir.to_owned()])
-                .unwrap_or_else(|| homes.claude.clone());
-            if let Some(path) = crate::data::boss_app::claude_transcript_in(&roots, native) {
-                files.push(path);
-            }
-        }
-        "codex" => {
-            if let Some(path) = codex_rollout_in(&homes.codex, native) {
-                files.push(path);
-            }
-        }
-        "antigravity" => {
-            for (_, root) in homes.other.iter().filter(|(h, _)| h == "antigravity") {
-                push_agy_transcripts(root, native, &mut files);
-            }
-        }
-        "grok" => {
-            for (_, home) in homes.other.iter().filter(|(h, _)| h == "grok") {
-                push_grok_logs(home, native, &mut files);
-            }
-        }
-        "codebuddy" | "pi" | "deepseek" => {
-            let path = PathBuf::from(native);
-            if path.is_file() {
-                files.push(path);
-            }
-        }
-        _ => {}
-    }
-    files
-}
-
 /// Locates native session log files for a CLI boss workspace.
 pub(crate) fn workspace_log_files(
     homes: &Homes,
@@ -227,41 +181,6 @@ fn read_bounded(path: &Path, len: u64) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn codex_rollout_in(homes: &[PathBuf], thread_id: &str) -> Option<PathBuf> {
-    if thread_id.is_empty()
-        || thread_id.contains(['/', '\\'])
-        || thread_id == "."
-        || thread_id == ".."
-    {
-        return None;
-    }
-    let suffix_plain = format!("-{thread_id}.jsonl");
-    let suffix_zst = format!("-{thread_id}.jsonl.zst");
-    for home in homes {
-        let mut stack = vec![home.join("sessions"), home.join("archived_sessions")];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|name| {
-                        name.ends_with(&suffix_plain) || name.ends_with(&suffix_zst)
-                    })
-                {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
-}
-
 fn push_agy_transcripts(root: &Path, cid: &str, out: &mut Vec<PathBuf>) {
     if !crate::data_files::valid_uuid(cid) {
         return;
@@ -291,28 +210,4 @@ fn agy_root_from_record(record: &Path) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn push_grok_logs(home: &Path, id: &str, out: &mut Vec<PathBuf>) {
-    if id.is_empty() || id.contains(['/', '\\']) || id == "." || id == ".." {
-        return;
-    }
-    for entry in fs::read_dir(home.join("sessions"))
-        .into_iter()
-        .flatten()
-        .flatten()
-    {
-        let dir = entry.path().join(id);
-        let history = dir.join("chat_history.jsonl");
-        let summary = dir.join("summary.json");
-        if history.is_file() {
-            out.push(history);
-        }
-        if summary.is_file() {
-            out.push(summary);
-        }
-        if !out.is_empty() {
-            break;
-        }
-    }
 }

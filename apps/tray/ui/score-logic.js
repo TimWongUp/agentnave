@@ -225,14 +225,12 @@ window.ScoreLogic = (() => {
     return (row?.reasons || []).some(reason => reason.startsWith(`${key}:`));
   }
 
-  const reasonOf = (row, checksMeta, L = zh => zh) => formatWhy(row, checksMeta, L)[0] || "";
-
   // Rows already shown stay; rows of the same task that arrived since are appended.
   const mergeRows = (rows, incoming) => (incoming.length ? rows.concat(incoming) : rows);
 
   return {
     checkList, checkLabel, mainKey, scoreOf, theoreticalLevels, levelHistogram,
     histogram, sliderStep, clamp, passes, topRows, topChoices, pending,
-    isFile, mediaUrl, baseName, formatWhy, failing, reasonOf, percent, confidence, mergeRows,
+    isFile, mediaUrl, baseName, formatWhy, failing, percent, confidence, mergeRows,
   };
 })();
