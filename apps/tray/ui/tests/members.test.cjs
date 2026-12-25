@@ -2272,6 +2272,7 @@ function accountCardsEditor(fetch) {
     markSaved();
   `);
   app.load("member-updates.js");
+  app.load("account-login.js");
   app.load("account-settings.js");
   app.load("member-cards.js");
   return app;
@@ -2384,6 +2385,9 @@ test("employees render as a compact left CLI list, with Claude default status at
   defaultLoginBtn.listeners.click();
   await new Promise(setImmediate);
   assert.deepEqual(loginCalls[0], { id: "default", cols: 96, rows: 22 });
+  // Close the modal login dialog before interacting with the cards behind it.
+  app.run('__dialogs.at(-1).listeners.cancel({ preventDefault() {} })');
+  await new Promise(setImmediate);
 
   // Clicking account a1 collapses default and expands a1; clicking a2 collapses a1 and expands a2.
   app.run('findKey($("cli-cards").children, "claude/accounts/a1/toggle").listeners.click()');
@@ -2416,8 +2420,13 @@ test("employees render as a compact left CLI list, with Claude default status at
   // When default is signed out, both top status and left list show 未登录.
   defaultSignedIn = false;
   app.run('findKey($("cli-cards").children, "claude/accounts/default/toggle").listeners.click()');
-  // Re-reading via mock message for session 55 triggers readState("default", true).
+  app.run('findKey($("cli-cards").children, "claude/accounts/default/login").listeners.click()');
+  await new Promise(setImmediate);
+  // Re-reading via mock message for session 55 triggers readState("default", true); closing flushes cards.
   app.listeners.message({ data: { type: "agentnave:terminal", action: "exited", session: 55, code: 0 } });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  app.run('__dialogs.at(-1).listeners.cancel({ preventDefault() {} })');
   await new Promise(setImmediate);
   await new Promise(setImmediate);
   assert.match(JSON.stringify(topBar()), /未登录/);
@@ -2566,7 +2575,8 @@ test("add account wizard creates a managed account in step 1 and runs in-dialog 
   assert.match(JSON.stringify(addDlg()), /\/terminal\/\?session=77/);
   assert.equal(app.run("selectedMember"), "cli:claude");
   assert.equal(app.run("expandedAccountId"), "a1");
-  assert.ok(app.run('findKey($("cli-cards").children, "claude/accounts/a1/label-input")'));
+  // While the modal wizard is open, #cli-cards redraws are deferred so WKWebView AXWebArea stays intact.
+  assert.equal(app.run('findKey($("cli-cards").children, "claude/accounts/a1/label-input")'), null);
   const finishBtn = () => app.run('findKey(__dialogs[0].children, "claude/accounts/wizard-finish")');
   assert.equal(finishBtn().children[0], "稍后登录");
   assert.equal(finishBtn().className, "");
@@ -2580,11 +2590,74 @@ test("add account wizard creates a managed account in step 1 and runs in-dialog 
   assert.equal(finishBtn().className, "primary");
   assert.match(JSON.stringify(addDlg()), /wo\*\*\*@\*\*\*\.com/);
 
-  // Closing the wizard closes the login terminal session.
+  // Closing the wizard closes the login terminal session and flushes the deferred #cli-cards render.
   finishBtn().listeners.click();
   await new Promise(setImmediate);
   assert.equal(addDlg().open, false);
   assert.ok(calls.some(([u]) => u === "/app/terminal/close?session=77"));
+  assert.ok(app.run('findKey($("cli-cards").children, "claude/accounts/a1/label-input")'));
+});
+
+test("account modals defer #cli-cards redraws while open and flush once with latest state on any close path", async () => {
+  let signedIn = false;
+  const app = accountCardsEditor(async (url, options = {}) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    if (url === "/app/accounts/create") {
+      const account = { id: "a9", provider: "claude", label: body.label, dir: "/m/a9", managed: true };
+      return { ok: true, json: async () => ({ account, sync: { ok: true }, state: { accounts: [account], error: null } }) };
+    }
+    if (url === "/app/accounts/login") return { ok: true, json: async () => ({ session: 99 }) };
+    if (url.startsWith("/app/accounts/status?id=a9")) {
+      return {
+        ok: true,
+        json: async () => signedIn
+          ? { logged_in: true, method: "claude.ai", email: "new@example.com", plan: "pro", error: null }
+          : { logged_in: false, method: "none", email: null, plan: null, error: null },
+      };
+    }
+    return { ok: true, json: async () => ({ logged_in: false, method: "none" }) };
+  });
+  app.run(`
+    renderCards();
+    findKey($("cli-cards").children, "select/cli:claude").listeners.click();
+    const cardsEl = $("cli-cards");
+    const origReplace = cardsEl.replaceChildren.bind(cardsEl);
+    globalThis.__cardRedraws = 0;
+    cardsEl.replaceChildren = (...args) => { globalThis.__cardRedraws += 1; return origReplace(...args); };
+  `);
+
+  // 1. Wizard: open -> create -> step 2 -> status change -> Escape closes and flushes once with latest state
+  app.run('findKey($("cli-cards").children, "claude/accounts/add").listeners.click()');
+  await new Promise(setImmediate);
+  const nameInput = app.run('findKey(__dialogs[0].children, "claude/accounts/new")');
+  nameInput.value = "新账号";
+  nameInput.listeners.input({ target: nameInput });
+  app.run('__dialogs[0].children[2].children[0].listeners.submit({ preventDefault() {} })');
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  signedIn = true;
+  app.listeners.message({ data: { type: "agentnave:terminal", action: "exited", session: 99, code: 0 } });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(app.run("__cardRedraws"), 0, "no #cli-cards redraw while wizard modal is open");
+
+  // Escape closes the wizard and flushes the deferred redraw with the new expanded account
+  app.run('__dialogs[0].listeners.cancel({ preventDefault() {} })');
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.ok(app.run("__cardRedraws") >= 1);
+  assert.equal(app.run("expandedAccountId"), "a9");
+  assert.ok(app.run('findKey($("cli-cards").children, "claude/accounts/a9/label-input")'));
+  assert.match(JSON.stringify(app.run('findKey($("cli-cards").children, "claude/accounts/a9/toggle")')), /ne\*\*\*@\*\*\*\.com/);
+
+  // 2. Standalone login dialog: defers redraws while open, flushes on cancel
+  app.run('findKey($("cli-cards").children, "claude/accounts/a9/login").listeners.click()');
+  await new Promise(setImmediate);
+  app.run("globalThis.__cardRedraws = 0; renderCards(); renderCards();");
+  assert.equal(app.run("__cardRedraws"), 0, "no #cli-cards redraw while standalone login dialog is open");
+  app.run('__dialogs.at(-1).listeners.cancel({ preventDefault() {} })');
+  await new Promise(setImmediate);
+  assert.ok(app.run("__cardRedraws") >= 1);
 });
 
 test("add account wizard links a discovered or typed folder as an external account", async () => {
@@ -2895,7 +2968,7 @@ test("the Antigravity add dialog says only the usual Google account can sign in,
   app.run('__dialogs[0].children[2].children[0].listeners.submit({ preventDefault() {} })');
   await new Promise(setImmediate);
   await new Promise(setImmediate);
-  assert.match(JSON.stringify(app.run("__dialogs[0]")), /验证码粘贴到终端里，按回车/);
+  assert.match(JSON.stringify(app.run("__dialogs[0]")), /登录后，把网页上的验证码粘贴到这里/);
 });
 
 test("account removal confirmation shows folder deletion only for managed accounts", async () => {
