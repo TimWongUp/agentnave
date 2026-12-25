@@ -72,7 +72,6 @@
   const visible = () => !$("pane-general")?.hidden && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
-  addEventListener("hashchange", () => visible() && refresh());
   window.AgentNaveLanguageSettings = { load: refresh };
   render();
   if (!$("pane-general")?.hidden) void refresh();

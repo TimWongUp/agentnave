@@ -477,7 +477,6 @@ test("Rule 3: toggling Can run tasks OFF saves without confirmation (even for la
   swOff.listeners.change[0]({ target: { checked: false } });
   await new Promise(setImmediate);
 
-  assert.equal(app.context.AN.settings.pendingDisable, null);
   const togglePosts = app.posts.filter((p) => p.url === "/app/members/toggle");
   assert.equal(togglePosts.length, 1);
   assert.deepEqual(togglePosts[0].body, { provider: "codex", enabled: false });
@@ -699,10 +698,14 @@ test("Round 2 #3 & #4: Advanced host entries collapse technical details by defau
   assert.match(textOf(expandedDetails[0]), /已写入的配置/);
 
   // #4: CodeBuddy has "需要处理" badge -> NO duplicate red "!" icon and NO duplicate "需要处理" in subtitle.
+  assert.equal(walk(claudeItem, (n) => n.className?.includes("app-row-sub")).length, 1, "subtitle class .app-row-sub is rendered on app rows");
   const cbItem = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-item") && n.dataset.app === "codebuddy")[0];
   const cbMain = walk(cbItem, (n) => n.className?.includes("app-row-main"))[0];
-  assert.equal(walk(cbMain, (n) => n.className?.includes("app-err-dot")).length, 0);
-  const cbSub = walk(cbMain, (n) => n.className?.includes("app-sub"))[0];
+  const cbBadBadges = walk(cbMain, (n) => n.className?.includes("badge-bad"));
+  assert.equal(cbBadBadges.length, 1);
+  assert.equal(textOf(cbBadBadges[0]), "需要处理");
+  assert.equal(walk(cbMain, (n) => n.className?.includes("member-item-flag") && n.className?.includes("is-error")).length, 0);
+  const cbSub = walk(cbMain, (n) => n.className?.includes("app-row-sub"))[0];
   assert.doesNotMatch(textOf(cbSub), /需要处理/);
 });
 

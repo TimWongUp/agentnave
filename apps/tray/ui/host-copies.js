@@ -1,7 +1,8 @@
 "use strict";
 {
   const { h, L, post } = AN;
-  const shortPath = (p) => String(p || "").replace(/^(\/Users|\/home)\/[^/]+/, "~");
+  const shortPath = (p) =>
+    String(p || "").replace(/^(\/Users|\/home)\/[^/]+|^[A-Za-z]:\\Users\\[^\\/]+/, "~");
 
   const copyAct = (copy) => (copy.kind === "cli" ? `copy-cli-${copy.pid}` : `copy-${copy.kind}`);
   const sameCopy = (a, b) =>
@@ -92,5 +93,5 @@
       return r;
     });
 
-  AN.hostCopies = { copyAct, sameCopy, cliCopyAction, cliCopyCwd, copyConfirmState, stopCopy, faultCopy, reopenFallback };
+  AN.hostCopies = { copyAct, sameCopy, cliCopyAction, cliCopyCwd, copyConfirmState, stopCopy, faultCopy, reopenFallback, shortPath };
 }

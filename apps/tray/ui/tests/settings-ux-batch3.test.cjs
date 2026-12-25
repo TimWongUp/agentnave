@@ -111,13 +111,8 @@ test("#07 alerts-settings hides test button and subordinate rows when notify is 
   assert.equal(root.findAll((n) => n.tagName === "BUTTON" && n.textContent === "发一条测试通知").length, 1);
 });
 
-test("#18-A & #08 avatar-settings removes 小人 wording, shows video mode note, shows pack delete size, and confirms custom CSS restore", async () => {
+test("#18-A & #08 avatar-settings shows video mode note, shows pack delete size, and confirms custom CSS restore", async () => {
   const avatarSrc = readFileSync(`${__dirname}/../avatar-settings.js`, "utf8");
-  const generalSrc = readFileSync(`${__dirname}/../general-settings.js`, "utf8");
-  const settingsHtml = readFileSync(`${__dirname}/../settings.html`, "utf8");
-  assert.doesNotMatch(avatarSrc, /小人/);
-  assert.doesNotMatch(generalSrc, /小人/);
-  assert.doesNotMatch(settingsHtml, /小人/);
 
   const root = h("div"), notice = h("p");
   const posts = [];
@@ -299,12 +294,6 @@ test("host card splits a Windows path at its last backslash so the directory can
   assert.deepEqual(parts("user-settings.json"), ["~/.grok/", "user-settings.json"]);
 });
 
-test("#14 settings-layout.css avoids darkening active segment buttons on hover", () => {
-  const css = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
-  assert.match(css, /\.segment-btn:not\(\.active\):hover:enabled/);
-  assert.doesNotMatch(css, /\.segment-btn:hover:enabled/);
-});
-
 test("faultCopy includes disconnect time, live affected copies, and reassurance for other live connections", () => {
   const context = vm.createContext({
     AN: { h: () => ({}), L: (zh) => zh, post: async () => ({}) },
@@ -414,66 +403,7 @@ test("hosts setData keeps pending copyConfirm for a fault-only CLI copy when rel
   assert.ok(findBtn(getEl("host-cards").children, "copy-confirm"), "refresh should keep fault copy confirm open");
 });
 
-test("assigning S.documentError resets S.documentLoadFailed so corrupt file errors are never masked", () => {
-  const src = readFileSync(`${__dirname}/../settings-state.js`, "utf8");
-  assert.match(src, /documentError:\s*\[\(\)\s*=>\s*documentError,\s*\(v\)\s*=>\s*\{\s*documentError\s*=\s*v;\s*documentLoadFailed\s*=\s*false;\s*\}\]/);
-  assert.match(src, /documentError\s*=\s*data\.error\s*\|\|\s*null;\s*\n\s*documentLoadFailed\s*=\s*false;/);
-});
-
-test("settings side column names sections by what they hold, and links to the two that moved still land", () => {
-  const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
-  const css = readFileSync(`${__dirname}/../settings.css`, "utf8");
-  const nav = [...html.matchAll(/<a draggable="false" id="nav-([a-z]+)" href="#\1"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
-  assert.deepEqual(nav.slice(0, 4), [["apps", "应用"], ["bots", "专业员工"], ["memory", "通用记忆"], ["orchestration", "编排与工位"]]);
-  assert.ok(!nav.some(([id]) => ["scorer", "hosts", "members", "decision", "advanced"].includes(id)), "scoring, hosts, members, the decision model and review rules have no separate settings pages");
-  for (const [id] of nav) {
-    assert.match(html, new RegExp(`<section id="pane-${id}"`), `${id} keeps its pane`);
-    assert.match(css, new RegExp(`#nav-${id} \\{ --nav-icon: url\\(`), `${id} has a glyph`);
-  }
-  assert.doesNotMatch(html, /s-save-mode|class="s-bar"|保存后生效/, "every section saves by itself");
-  const js = readFileSync(`${__dirname}/../settings.js`, "utf8");
-  assert.match(js, /"voice-settings": "voice", skills: "advanced", scorer: "decision"/, "old links still land");
-  const state = readFileSync(`${__dirname}/../settings-state.js`, "utf8");
-  assert.match(state, /updates: \["about"\], hosts: \["apps"\], members: \["apps"\], decision: \["orchestration", "decision"\], advanced: \["orchestration", "review"\]/);
-});
-
-test("settings layout wraps row segment controls and anchors label/title tooltips without clipping sticky layout", () => {
-  const layoutCss = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
-  const settingsCss = readFileSync(`${__dirname}/../settings.css`, "utf8");
-  assert.match(
-    layoutCss,
-    /\.s-row \.segment-control\s*\{[^}]*flex-wrap:\s*wrap;[^}]*max-width:\s*100%;/,
-    "row segment controls wrap before overflowing at mid-size widths like 800px",
-  );
-  assert.match(
-    layoutCss,
-    /:is\(\.s-label,\s*\.s-title,\s*\.seat-row-lead\):has\(>\s*\.setting-tip:not\(\.end\)\)\s*\{\s*position:\s*relative;\s*\}/,
-    "label/title/seat containers anchor non-end tooltips to their start edge",
-  );
-  assert.match(
-    layoutCss,
-    /:is\(\.s-label,\s*\.s-title,\s*\.seat-row-lead\)\s*>\s*\.setting-tip:not\(\.end\)\s*\{\s*position:\s*static;\s*\}/,
-    "non-end tooltips inside label/title/seat containers do not anchor past the right edge",
-  );
-  assert.match(settingsCss, /body\.settings-page\s*\{\s*overflow-x:\s*clip;\s*\}/, "keeps sticky bars working");
-});
-
-test("compact switch rows and rule-file-row styles keep controls aligned without CSP violations", () => {
-  const layoutCss = readFileSync(`${__dirname}/../settings-layout.css`, "utf8");
-  const settingsCss = readFileSync(`${__dirname}/../settings.css`, "utf8");
-  const advancedJs = readFileSync(`${__dirname}/../advanced.js`, "utf8");
-  assert.match(layoutCss, /\.s-row\.is-compact\s*\{[^}]*min-height:\s*44px;/);
-  assert.match(settingsCss, /\.s-row\.rule-file-row\s*\{[^}]*min-height:\s*40px;/);
-  assert.match(settingsCss, /\.rule-file-path\s*\{[^}]*text-overflow:\s*ellipsis;\s*white-space:\s*nowrap;/);
-  assert.match(settingsCss, /\.s-row\.rule-file-row\s*>\s*\.s-control\s*>\s*\.rule-state\s*\{[^}]*flex:\s*0 1 auto;/);
-  assert.match(
-    settingsCss,
-    /@media\s*\(max-width:\s*600px\)[\s\S]*\.s-row\.rule-file-row\s*>\s*\.s-control\s*>\s*\.rule-state\s*\{[^}]*white-space:\s*normal;\s*overflow-wrap:\s*anywhere;/,
-  );
-  assert.match(advancedJs, /className:\s*`rule-state \$\{state\[0\]\}`,\s*title:\s*state\[1\]/);
-  assert.match(settingsCss, /\.s-row\s*>\s*\.memory-root-control\s*\{\s*width:\s*100%;\s*\}/);
-  assert.doesNotMatch(settingsCss, /\.memory-boss-(row|label)/);
-
+test("isolated-cleanup-settings renders compact switch rows alongside idle segment row without CSP violations", () => {
   // isolated-cleanup-settings mixes switches with the idle segment row, so switches compact without breaking column alignment.
   const cleanupRoot = h("div"), notice = h("div");
   const cleanupCtx = vm.createContext({

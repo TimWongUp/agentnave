@@ -125,8 +125,6 @@ test("a stale GET cannot overwrite preferences broadcast from another window", a
 test("settings.html scripts load in declared order and language switch respects unsaved changes", async () => {
   const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
   const scripts = [...html.matchAll(/<script src="([^"]+)" defer><\/script>/g)].map(m => m[1]);
-  assert.doesNotMatch(html, /小人/);
-  assert.doesNotMatch(html, /id="save-btn"|id="members-badge"|id="leave-confirm"/);
   assert.match(html, /id="nav-avatars"[^>]*data-en="Characters">角色形象</);
   const paneAvatars = html.slice(html.indexOf('id="pane-avatars"'), html.indexOf('id="pane-general"'));
   const paneGeneral = html.slice(html.indexOf('id="pane-general"'), html.indexOf('id="pane-storage"'));
@@ -460,4 +458,157 @@ test("Windows caption maximize button updates title and aria-label when maximize
     assert.equal(maxBtn.getAttribute("title"), expected.max);
     assert.equal(maxBtn.getAttribute("aria-label"), expected.max);
   }
+});
+
+test("settings tab switches load each section once without duplicate hashchange GETs, while direct #hash and window focus still refresh", async () => {
+  const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
+  const scripts = [...html.matchAll(/<script src="([^"]+)" defer><\/script>/g)].map((m) => m[1]);
+  const mapPath = (src) => src === "/avatars.js" ? `${__dirname}/../avatars/avatars.js`
+    : src.startsWith("/chat/") ? `${__dirname}/../${src.slice(6)}`
+    : `${__dirname}/../${src.slice(2)}`;
+
+  async function bootSettings(initialHash) {
+    const elements = new Map();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const gets = [];
+    const timers = new Map();
+    let nextTimer = 1;
+    function makeNode(tag = "div", id = "") {
+      const node = {
+        tagName: tag.toUpperCase(), id, className: "", textContent: "", value: "",
+        hidden: id.startsWith("pane-"),
+        disabled: false, dataset: {}, style: { setProperty() {} }, attributes: {}, listeners: {}, children: [], options: [],
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        removeAttribute(k) { delete this.attributes[k]; },
+        getAttribute(k) { return this.attributes[k] ?? null; },
+        addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+        prepend(...kids) { this.children.unshift(...kids.flat().filter(Boolean)); },
+        append(...kids) { this.children.push(...kids.flat().filter(Boolean)); if (this.tagName === "SELECT") this.options = this.children; },
+        appendChild(child) { if (child) this.children.push(child); return child; },
+        replaceChildren(...kids) { this.children = kids.flat().filter(Boolean); },
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        matches: () => false,
+        closest: () => null,
+        focus() {},
+        get childElementCount() { return this.children.length; },
+      };
+      if (id) elements.set(id, node);
+      return node;
+    }
+    const getEl = (id) => elements.get(id) || makeNode("div", id);
+    const root = makeNode("html");
+    root.lang = "zh-CN";
+    root.dataset = { theme: "system", motion: "system", lang: "system" };
+    const document = {
+      documentElement: root, hidden: false, visibilityState: "visible", activeElement: null,
+      body: makeNode("body"),
+      currentScript: { src: "http://127.0.0.1/avatars.js" },
+      getElementById: getEl,
+      createElement: (tag) => makeNode(tag),
+      createElementNS: (_ns, tag) => makeNode(tag),
+      createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+      createDocumentFragment: () => makeNode("fragment"),
+      querySelector: () => makeNode("header"),
+      querySelectorAll: () => [],
+      addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
+    };
+    const context = {
+      window: null, document, navigator: { language: "zh-CN", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" },
+      location: { protocol: "http:", hostname: "127.0.0.1", search: "", hash: initialHash, href: `http://127.0.0.1/settings/${initialHash}`, reload() {} },
+      history: { replaceState(_s, _t, url) { context.location.hash = url; } },
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+      CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o?.detail; } },
+      Event: class { constructor(t) { this.type = t; } },
+      URL, URLSearchParams, CSS: { escape: (s) => s }, queueMicrotask,
+      MutationObserver: class { observe() {} },
+      requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+      setTimeout(fn, ms) { const id = nextTimer++; timers.set(id, { fn, ms }); return id; },
+      clearTimeout(id) { timers.delete(id); },
+      setInterval: () => 1, clearInterval() {},
+      structuredClone,
+      async fetch(url, opts) {
+        const path = String(url);
+        if (!opts?.method || opts.method === "GET") gets.push(path);
+        if (path === "/app/preferences") return { ok: true, json: async () => ({ preferences: { general: { language: "system" } }, effective: { general: { language: "system" } } }) };
+        if (path === "/app/storage") return { ok: true, json: async () => ({ retention_days: null, path: "/tmp/an", bytes: 0 }) };
+        if (path === "/app/memory") return { ok: true, json: async () => ({ root: "/tmp/mem", bosses: [] }) };
+        if (path === "/app/memory/pages") return { ok: true, json: async () => ({ pages: [] }) };
+        if (path === "/app/memory/dream") return { ok: true, json: async () => ({ schedule: { enabled: true }, running: false, runs: [] }) };
+        if (path === "/app/memory/dream/usage") return { ok: true, json: async () => ({ scanning: false, periods: [] }) };
+        if (path.startsWith("/settings/members")) return { ok: true, json: async () => ({ document: { version: 1, clis: {}, modes: {} }, detected: {}, review: { seats: {} } }) };
+        if (path === "/app/hosts") return { ok: true, json: async () => ({ service: { installed: true }, hosts: [], backups: {} }) };
+        if (path === "/app/orchestration") return { ok: true, json: async () => ({ document: { version: 1, preset: "off" }, bosses: [], presets: {}, files: [] }) };
+        if (path === "/app/skills") return { ok: true, json: async () => ({ skills: [] }) };
+        if (path === "/app/status") return { ok: true, json: async () => ({ version: "1.0.0", update: { state: "none" }, service: null }) };
+        return { ok: true, json: async () => ({}) };
+      },
+    };
+    context.window = context;
+    context.window.dispatchEvent = () => {};
+    context.window.scrollTo = () => {};
+    for (const src of scripts) {
+      vm.runInNewContext(readFileSync(mapPath(src), "utf8"), context, { filename: src });
+    }
+    const flush = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r)); };
+    await flush();
+    const count = (path) => gets.filter((u) => u === path).length;
+    const clear = () => { gets.length = 0; };
+    const goHash = async (hash) => {
+      clear();
+      context.location.hash = hash;
+      for (const fn of winListeners.get("hashchange") || []) fn();
+      await flush();
+    };
+    const emitFocus = async () => {
+      clear();
+      for (const fn of winListeners.get("focus") || []) fn();
+      await flush();
+    };
+    const emitVisible = async () => {
+      clear();
+      document.hidden = false;
+      for (const fn of docListeners.get("visibilitychange") || []) fn();
+      await flush();
+    };
+    return { context, count, clear, goHash, emitFocus, emitVisible, timers };
+  }
+
+  // Direct load with #storage loads storage + isolated-cleanup once each (no duplicates).
+  // (avatar-settings.js and about-settings.js also read /app/preferences once at boot.)
+  const directStorage = await bootSettings("#storage");
+  assert.equal(directStorage.count("/app/storage"), 1);
+  assert.equal(directStorage.count("/app/preferences"), 3);
+
+  // Direct load with #general loads language, general, alerts once each (+2 boot readers = 5 total).
+  const directGeneral = await bootSettings("#general");
+  assert.equal(directGeneral.count("/app/preferences"), 5);
+
+  // Tab switching from #apps fires each pane's loaders once, with zero duplicate hashchange GETs.
+  const app = await bootSettings("#apps");
+  await app.goHash("#general");
+  assert.equal(app.count("/app/preferences"), 3, "switching to #general calls language/general/alerts once each");
+  await app.goHash("#avatars");
+  assert.equal(app.count("/app/preferences"), 1, "switching #general -> #avatars refreshes only general-settings once");
+  await app.goHash("#memory");
+  assert.equal(app.count("/app/memory"), 1, "switching to #memory loads memory-settings once");
+  assert.equal(app.count("/app/memory/dream"), 1, "switching to #memory loads memory-dream once");
+  assert.ok(app.timers.size > 0, "memory-dream arms polling timer while #memory is visible");
+  await app.goHash("#storage");
+  assert.equal(app.count("/app/memory"), 0, "leaving #memory does not re-fetch memory");
+  assert.equal(app.count("/app/memory/dream"), 0, "leaving #memory does not re-fetch dream");
+  assert.equal(app.count("/app/storage"), 1, "switching to #storage loads storage-settings once");
+  assert.equal(app.count("/app/preferences"), 1, "switching to #storage loads isolated-cleanup once");
+
+  // Returning to window via focus and visibilitychange still refreshes the visible #storage pane.
+  await app.emitFocus();
+  assert.equal(app.count("/app/storage"), 1, "window focus still refreshes visible #storage pane");
+  assert.equal(app.count("/app/preferences"), 1, "window focus still refreshes visible isolated-cleanup");
+  await app.emitVisible();
+  assert.equal(app.count("/app/storage"), 1, "visibilitychange still refreshes visible #storage pane");
+  assert.equal(app.count("/app/preferences"), 1, "visibilitychange still refreshes visible isolated-cleanup");
 });

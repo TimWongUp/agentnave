@@ -149,36 +149,15 @@ test("cooldown clear removes only the chosen CLI from the displayed list", async
   assert.match(app.run('$("provider-health").children[1].children[0].children[0]'), /Claude Code · Gemini Models · 额度用完/);
 });
 
-test("only a tier-governed option whose default loosens permissions is counted", () => {
-  const app = editor();
-  app.run(`currentDoc.clis = {
-    claude: { models: { a: { options: { permission_mode: "default" } }, b: { options: { permission_mode: "plan" } } } },
-    codex: { models: { a: { options: { sandbox: "read-only", approve_for_me: false, dangerously_bypass_approvals_and_sandbox: false } } } },
-    antigravity: { models: { a: { options: { dangerously_skip_permissions: false, sandbox: true, mode: "ask" } } } },
-    zcode: { models: { a: { options: { permission_mode: "guarded" } } } },
-  }`);
-  assert.equal(app.run("countPermissionOptions()"), 0);
-  app.run(`currentDoc.clis.claude.models.a.options.permission_mode = "bypassPermissions";
-    currentDoc.clis.codex.models.a.options.sandbox = "danger-full-access";
-    currentDoc.clis.antigravity.models.a.options.dangerously_skip_permissions = true;
-    currentDoc.clis.pi = { models: { a: { options: { permission_mode: "auto" } } } };
-    currentDoc.modes.task.codex.overrides = { x: { options: { approve_for_me: true, unrelated_permission: true } } }`);
-  assert.equal(app.run("countPermissionOptions()"), 4);
-  assert.equal(app.run('grantsPermission("claude", "permission_mode", "auto")'), true);
-});
-
-test("the service's permission key table replaces the built-in one, and a refresh is a POST action", async () => {
+test("refreshing members uses a POST action with X-AgentNave-Action", async () => {
   const calls = [];
   const app = editor(async (url, options = {}) => {
     calls.push([url, options.method || "GET", options.headers?.["X-AgentNave-Action"]]);
-    return { ok: true, json: async () => ({ permission_keys: { pi: ["tier"], claude: [] } }) };
+    return { ok: true, json: async () => ({}) };
   });
   await app.run("apiGetMembers()");
   await app.run("apiGetMembers(true)");
   assert.deepEqual(calls, [["/settings/members", "GET", undefined], ["/settings/members", "POST", "1"]]);
-  assert.equal(app.run('grantsPermission("pi", "tier", "auto")'), true);
-  assert.equal(app.run('grantsPermission("claude", "permission_mode", "auto")'), false);
-  assert.equal(app.run('grantsPermission("codex", "sandbox", "danger-full-access")'), true);
 });
 
 test("image cards add from the title's +, take a name, duty and model, stay out of the file until complete, save and reload", async () => {
@@ -3367,7 +3346,6 @@ test("both shared samples of seats.json read as saved, and a valid one goes back
 
 test("who picks and the decision model sit together in every mode, and the random switch under 高级", async () => {
   const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
-  assert.ok(!html.includes('data-preset="decision"'));
   assert.ok(html.indexOf('id="orchestration-presets"') < html.indexOf('id="seats-front"'));
   assert.ok(html.indexOf('id="seats-front"') < html.indexOf('id="decision-settings"'));
   assert.ok(html.indexOf('id="orchestration-advanced"') < html.indexOf('id="orchestration-random"'));

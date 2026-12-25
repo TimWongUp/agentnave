@@ -9,12 +9,11 @@
   // other half of review-slots.json (advanced.js). Never writes T3 Code's own files.
 
   const S = AN.settings ||= {};
-  const { $, el, sameJson } = S;
+  const { $, DIFFICULTIES, el, sameJson } = S;
   const L = AN.L || ((zh) => zh);
 
   const CUSTOM = "custom";
   const IMAGE = "image";
-  const DIFFICULTIES = [["easy", L("简单", "Easy")], ["medium", L("中等", "Medium")], ["hard", L("困难", "Hard")]];
   const ACCESS = [["read", L("只读", "Read-only")], ["write", L("可写", "Writable")]];
   const accessName = (access) => ACCESS.find(([value]) => value === access)[1];
   const MAX_SEATS = 255;

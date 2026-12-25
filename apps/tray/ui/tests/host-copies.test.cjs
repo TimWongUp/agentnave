@@ -26,3 +26,14 @@ test("ending a session names the window and working directory", () => {
   assert.match(consequence, /PowerShell/);
   assert.match(consequence, /D:\/Code\/agentnave/);
 });
+
+test("Windows user paths are shortened to ~ in both copy action text and cwd display", () => {
+  const { cliCopyAction, cliCopyCwd } = load();
+  const winCopy = { ...copy, cwd: "C:\\Users\\Tim\\repo" };
+  const [, , , consequence] = cliCopyAction({ cli_copy_stop: true, reopen: { cli: "重开" } }, winCopy);
+  assert.match(consequence, /~\\repo/);
+  assert.doesNotMatch(consequence, /C:\\Users\\Tim/);
+  const cwdNode = cliCopyCwd(winCopy);
+  assert.equal(cwdNode.kids[0].attrs.title, "C:\\Users\\Tim\\repo");
+  assert.equal(cwdNode.kids[0].kids[0], "~\\repo");
+});

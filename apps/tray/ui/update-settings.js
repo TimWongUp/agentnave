@@ -217,7 +217,7 @@
   }
 
   async function triggerCheckUpdate(quiet = false) {
-    if (appStatus?.dogfood) return;
+    if (!appStatus || appStatus.dogfood) return;
     const btnCheck = $("btn-check-update");
     btnCheck.disabled = true;
     const previous = appStatus;

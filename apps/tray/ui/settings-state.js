@@ -60,35 +60,6 @@
   const PROVIDERS = ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "zcode"];
   const PROVIDER_NAMES = AN.providerHealth.names;
 
-  // The options each CLI's permission tier governs. The service sends its own table as `permission_keys`;
-  // this one answers until it does.
-  const PERMISSION_KEYS = {
-    zcode: ["permission_mode"],
-    claude: ["permission_mode", "permission_fallback"],
-    codebuddy: ["permission_mode"],
-    grok: ["permission_mode", "sandbox"],
-    antigravity: ["mode", "sandbox", "dangerously_skip_permissions"],
-    codex: ["approve_for_me", "dangerously_bypass_approvals_and_sandbox", "sandbox"],
-    deepseek: ["permission_mode"],
-    pi: [],
-  };
-  let permissionKeys = null;
-  // Values of a permission option that ask before acting or only read; any other string loosens it.
-  const CAUTIOUS_VALUES = new Set(["", "default", "plan", "read-only", "normal", "suggest", "ask", "guarded"]);
-
-  function isPermissionOptionKey(cli, key) {
-    return Boolean(key) && (permissionKeys?.[cli] ?? PERMISSION_KEYS[cli] ?? []).includes(key);
-  }
-
-  // A permission option only counts when its default loosens the tier: `true` (except boolean `sandbox`,
-  // which turns sandboxing on), or a mode string that acts unasked.
-  function grantsPermission(cli, key, value) {
-    if (!isPermissionOptionKey(cli, key)) return false;
-    if (key === "sandbox" && typeof value === "boolean") return false;
-    if (typeof value === "string") return !CAUTIOUS_VALUES.has(value.toLowerCase());
-    return value === true;
-  }
-
   // Application state
   let currentDoc = {
     version: 1,
@@ -159,7 +130,6 @@
   // Keep unfinished option edits across drawer/mode changes without writing invalid values.
   const optionDrafts = new WeakMap();
   let operatedControl = null;
-  let pendingDisable = null;
 
   const DEFAULT_SYNC_TIMEOUT_MS = 5000;
 
@@ -184,7 +154,6 @@
       if (!res.ok) throw new Error(formatStatus(res.status));
       data = await res.json();
     }
-    permissionKeys = data.permission_keys && typeof data.permission_keys === "object" ? data.permission_keys : null;
     accounts = data.accounts?.accounts || [];
     cleanAccounts = data.accounts?.clean || [];
     cleanProviders = data.accounts?.clean_providers || [];
@@ -447,7 +416,6 @@
   function discardMembersDraft() {
     if (savedSnapshot) currentDoc = JSON.parse(savedSnapshot);
     savedVersion = docVersion;
-    pendingDisable = null;
     validationNoticeShown = false;
     S.refreshDirty();
     S.renderCards?.();
@@ -692,38 +660,6 @@
     return p;
   }
 
-  // Count permission-related options across entire document
-  function countPermissionOptions() {
-    let count = 0;
-    for (const [name, cli] of Object.entries(currentDoc.clis || {})) {
-      for (const m of Object.values(cli.models || {})) {
-        if (m.options && typeof m.options === "object") {
-          for (const [k, v] of Object.entries(m.options)) {
-            if (grantsPermission(name, k, v)) count++;
-          }
-        }
-      }
-    }
-    for (const modeObj of Object.values(currentDoc.modes || {})) {
-      for (const [name, provObj] of Object.entries(modeObj || {})) {
-        for (const override of Object.values(provObj.overrides || {})) {
-          if (override.options && typeof override.options === "object") {
-            for (const [k, v] of Object.entries(override.options)) {
-              if (grantsPermission(name, k, v)) count++;
-            }
-          }
-        }
-      }
-    }
-    return count;
-  }
-
-  // The first scene that uses no CLI at all, if any.
-  function emptyScene() {
-    return Object.entries(currentDoc.modes || {})
-      .find(([, selection]) => selection && typeof selection === "object" && !Object.keys(selection).length)?.[0];
-  }
-
   function optionRows(config) {
     return optionDrafts.get(config) || Object.entries(config.options || {}).map(([key, value]) => ({
       key, type: typeof value, raw: String(value),
@@ -847,7 +783,8 @@
     }
     const hostsRefreshing = Boolean(AN.hosts?.isRefreshing?.());
     const refreshing = probing || hostsRefreshing;
-    for (const refreshBtn of [$("refresh-apps"), $("refresh-detection")].filter(Boolean)) {
+    const refreshBtn = $("refresh-apps");
+    if (refreshBtn) {
       refreshBtn.disabled = busy || refreshing || S.cliBusy() || Boolean(AN.hosts?.isBatch?.());
       refreshBtn.textContent = refreshing ? L("刷新中…", "Refreshing…") : L("刷新", "Refresh");
       refreshBtn.classList?.toggle?.("pending", refreshing);
@@ -862,7 +799,7 @@
     }
 
     // Readonly state if document error
-    const paneApps = $("pane-apps") || $("pane-members");
+    const paneApps = $("pane-apps");
     if (paneApps) {
       paneApps.classList.toggle("pane-readonly", Boolean(documentError));
     }
@@ -1032,6 +969,8 @@
     if (tab === "memory") {
       window.AgentNaveMemorySettings?.load();
       window.AgentNaveMemoryDream?.load();
+    } else {
+      window.AgentNaveMemoryDream?.sync?.();
     }
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
@@ -1065,8 +1004,8 @@
     $, L, el, textNode, settingTip, PROVIDERS, PROVIDER_NAMES, apiGetMembers,
     apiGetReviewSlots, postJson, takeReview, renderPermission, apiPostMembers, apiPostMemberToggle, apiGetStatus, apiCheckUpdate, SCENES,
     bossMode, withModes, memberValidationError, TABS, MOVED_TABS,
-    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, emptyScene, configurationErrors,
-    updateControls, countPermissionOptions, grantsPermission, limitChanged, loadLimit, saveLimit, saveLimitImmediate, saveOfficeLimit, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
+    showNotice, enqueueMemberOp, isMemberOpBusy, rebaseMembers, applyServerMembers, formatDroppedNotice, deferIfPressed, isPointerPressed, syncHosts, markSaved, discardMembersDraft, sameJson, refreshDirty, incDocVersion, configurationErrors,
+    updateControls, limitChanged, loadLimit, saveLimit, saveLimitImmediate, saveOfficeLimit, setAccountConcurrency, unsaved, setTab, SCENE_IDS, OFF
   });
   S.share({
     currentDoc: [() => currentDoc, (v) => { currentDoc = v; }],
@@ -1096,7 +1035,6 @@
     providerHealth: [() => providerHealth, (v) => { providerHealth = v; }],
     reviewSaves: [() => reviewSaves, (v) => { reviewSaves = v; }],
     operatedControl: [() => operatedControl, (v) => { operatedControl = v; }],
-    pendingDisable: [() => pendingDisable, (v) => { pendingDisable = v; }],
     limitDoc: [() => limitDoc, (v) => { limitDoc = v; }],
     limitError: [() => limitError],
   });

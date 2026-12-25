@@ -374,3 +374,36 @@ test("About surfaces service_upgraded guard and deferred blockers with retry act
   assert.match(nodes.get("update-error-text").textContent, /本机服务已升级至 v1\.20\.0/);
   assert.equal(nodes.get("btn-retry-update").hidden, false);
 });
+
+test("clicking Check now before initial /app/status lands does not write a partial status or drop the initial load", async () => {
+  const html = readFileSync(`${__dirname}/../settings.html`, "utf8");
+  assert.match(html, /<button id="btn-check-update"[^>]*\bdisabled\b/, "#btn-check-update starts disabled until status loads");
+
+  const nodes = new Map();
+  const element = () => ({ textContent: "", hidden: false, disabled: true, className: "", addEventListener() {}, setAttribute() {}, removeAttribute() {} });
+  let releaseInitial;
+  let checks = 0;
+  const S = {
+    $: id => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); },
+    L: zh => zh,
+    apiGetStatus: () => new Promise((resolve) => { releaseInitial = resolve; }),
+    apiCheckUpdate: async () => { checks++; return { version: "2.0.0", update: { state: "none" }, service: { version: "2.0.0" } }; },
+    bindAdvanced() {},
+    showNotice() {},
+  };
+  vm.runInNewContext(readFileSync(`${__dirname}/../update-settings.js`, "utf8"), {
+    AN: { settings: S }, window: { addEventListener() {}, dispatchEvent() {} },
+    document: { addEventListener() {} }, CustomEvent: class {},
+  });
+
+  const initialLoad = S.loadStatus();
+  await S.triggerCheckUpdate();
+  assert.equal(checks, 0, "early check must not fire before initial status loads");
+  assert.equal(nodes.get("app-version")?.textContent ?? "", "", "partial status must not render before initial status lands");
+
+  releaseInitial({ version: "2.0.0", update: { state: "none" }, service: { version: "2.0.0" }, last_checked: new Date().toISOString() });
+  await initialLoad;
+  assert.equal(nodes.get("app-version").textContent, "v2.0.0");
+  assert.equal(nodes.get("service-version").textContent, "v2.0.0");
+  assert.equal(nodes.get("btn-check-update").disabled, false);
+});

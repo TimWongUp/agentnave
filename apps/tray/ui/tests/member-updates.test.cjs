@@ -299,12 +299,12 @@ test("updating disables refresh controls and skips both manual and focus detecti
     cliUpdating.add('codex');
   `);
   ui.run("productionUpdateControls()");
-  assert.equal(ui.run("$('refresh-detection').disabled"), true);
+  assert.equal(ui.run("$('refresh-apps').disabled"), true);
   await ui.run("refreshDetection()");
   ui.run("probeWhenStale()");
   assert.equal(requests, 0);
   ui.run("cliUpdating.clear(); productionUpdateControls()");
-  assert.equal(ui.run("$('refresh-detection').disabled"), false);
+  assert.equal(ui.run("$('refresh-apps').disabled"), false);
 });
 
 test("a check with nothing new leaves the cards alone", async () => {

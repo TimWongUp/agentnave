@@ -92,7 +92,6 @@
   const visible = () => !$("pane-storage")?.hidden && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
-  addEventListener("hashchange", () => visible() && refresh());
   window.AgentNaveIsolatedCleanupSettings = { load: refresh };
   if (!$("pane-storage")?.hidden) void refresh();
 }

@@ -185,21 +185,6 @@
   localizedTables.push(MEMBER, GROUP);
   const pick = (table, status) => table[status] || [status || "—", "idle"];
   const urgent = (status) => status === "running" || status === "review";
-  // What a desk is doing, in one word and tone. A desk in a meeting and a desk chatting privately are
-  // different threads; both can run at once. `room` is the meeting room the desk sits in, or null.
-  function deskState(d, room) {
-    const privRun = d.private.running > 0;
-    const inReview = d.meeting.status === "review";
-    if (d.status === "running") {
-      if (room) return { word: `${L("会议中", "In meeting")}${inReview ? L(" · 待审核", " · Review") : ""} · ${room.title}`, tone: inReview && !privRun ? "review" : "run", working: !inReview || privRun };
-      if (privRun) return { word: L("私聊处理中", "In private chat"), tone: "run", working: true };
-      return { word: L("待审核", "Review"), tone: "review", working: false };
-    }
-    if (d.status === "pending") return { word: L("等待中", "Pending"), tone: "idle", working: false };
-    if (d.status === "failed") return { word: L("上次失败", "Last failed"), tone: "bad", working: false };
-    if (d.status === "unknown") return { word: L("结果未知", "Result unknown"), tone: "idle", working: false };
-    return { word: L("空闲", "Idle"), tone: "idle", working: false };
-  }
 
   function avatar(provider, model, cls) {
     return Avatars.create("model", provider, model, cls);
@@ -1236,5 +1221,5 @@
   };
   const roleTag = (key) => h(`span.role-tag.${ROLES[key].required ? "is-required" : "is-optional"}`, {},
     ROLES[key].required ? L("必选", "Required") : L("可选", "Optional"));
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, deskState, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames };
 }

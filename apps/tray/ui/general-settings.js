@@ -301,7 +301,6 @@
   const visible = () => (!$("pane-general")?.hidden || !$("pane-avatars")?.hidden) && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
-  addEventListener("hashchange", () => visible() && refresh());
   window.AgentNaveGeneralSettings = { load: refresh };
   if (!$("pane-general")?.hidden || !$("pane-avatars")?.hidden) void refresh();
 }

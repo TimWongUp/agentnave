@@ -7,6 +7,7 @@
   const S = AN.settings ||= {};
   const { $, el } = S;
   const L = AN.L || ((zh) => zh);
+  const DIFFICULTIES = [["easy", L("简单", "Easy")], ["medium", L("中等", "Medium")], ["hard", L("困难", "Hard")]];
 
   let scope = "general"; // "general" | "t3", kept in memory only.
   const t3Visible = () => Boolean(window.AgentNaveT3Seats?.visible?.());
@@ -346,6 +347,7 @@
   }
 
   Object.assign(S, {
+    DIFFICULTIES,
     weightOf,
     withWeight,
     weightShares: shares,

@@ -1535,10 +1535,10 @@
 
   document.addEventListener("visibilitychange", onVisibilityOrRoute);
   addEventListener("focus", () => visible() && void refresh());
-  addEventListener("hashchange", onVisibilityOrRoute);
+  addEventListener("hashchange", () => { if (!visible()) watch(); });
   addEventListener("agentnave:accounts-changed", () => render());
   addEventListener("agentnave:model-names", () => render());
   addEventListener("agentnave:memory-apps-changed", () => render());
-  window.AgentNaveMemoryDream = { load: refresh, render };
+  window.AgentNaveMemoryDream = { load: refresh, render, sync: watch };
   if (!$("pane-memory")?.hidden) void refresh();
 }

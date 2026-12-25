@@ -13,7 +13,6 @@
 .badge-bad { background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); }
 .badge-run { background: color-mix(in srgb, var(--run) 18%, transparent); color: var(--run); }
 
-.cli-name { font-size: 14px; font-weight: 620; color: var(--ink); }
 .cli-chevron { width: 7px; height: 7px; margin: 0 3px 0 1px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(-45deg); transition: transform var(--dur-in) var(--ease-out); }
 
 .tag { font-size: 11px; padding: 2px 8px; border-radius: 99px; font-weight: 550; }
@@ -172,7 +171,6 @@ body.settings-page { overflow-x: clip; }
 .cli-missing-toggle:hover:enabled { color: var(--ink); border-color: transparent; }
 .cli-missing-toggle[aria-expanded="true"] .cli-chevron { transform: rotate(45deg); }
 
-.detail-head > .cli-update-slot { justify-content: flex-end; }
 .detail-account-text { font-weight: 550; color: var(--ink); }
 .detail-account-plan { color: var(--muted); }
 .account-email-toggle { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 1px 5px; border: 0; border-radius: 5px; background: color-mix(in srgb, var(--ink) 5%, transparent); font: 12px/1.4 var(--mono); color: var(--soft); cursor: pointer; }
@@ -294,7 +292,6 @@ dialog.account-login > h2 { margin: 0 0 10px; font-size: 15px; font-weight: 650;
 
 .cli-update-slot { display: inline-flex; flex: 0 0 132px; min-width: 0; height: 26px; }
 .cli-update { max-width: 100%; padding: 3px 8px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.member-title > .cli-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cli-update-error { height: 32px; line-height: 16px; overflow: auto; white-space: pre-wrap; }
 .cli-install-methods { display: grid; gap: 8px; min-width: 0; }
 .cli-install-command { display: grid; grid-template-columns: 76px minmax(0, 1fr) 64px; align-items: center; gap: 8px; }
