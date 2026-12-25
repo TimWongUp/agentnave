@@ -1,19 +1,19 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::{Duration, Instant};
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use portable_pty::CommandBuilder;
 
 #[cfg(unix)]
 use super::Terminals;
 #[cfg(unix)]
 use super::account::Login;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use super::session::Session;
 use super::session::{KEPT, Output, parent_session_names};
 
 /// Reads until `wanted` shows up in the output or the CLI exits, within a few seconds.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn output_until(session: &Session, wanted: &str) -> (String, Option<u32>) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let (mut text, mut from) = (String::new(), 0);
@@ -39,7 +39,7 @@ fn exit_of(session: &Session) -> Option<u32> {
 }
 
 /// Waits up to `limit` for the CLI to exit, draining any remaining output.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn wait_exit(session: &Session, limit: Duration) -> Option<u32> {
     let deadline = Instant::now() + limit;
     let mut from = 0;
@@ -129,6 +129,73 @@ fn stop_terminates_a_cli_and_children_that_ignore_sighup() {
         exit.is_some(),
         "a CLI and child ignoring SIGHUP must still exit after stop()"
     );
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let mut code = 0u32;
+    let ok = unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    ok && code == STILL_ACTIVE.0.cast_unsigned()
+}
+
+#[cfg(windows)]
+#[test]
+fn stop_terminates_a_cmd_shell_and_its_child_process() {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+
+    struct KillPidOnDrop(Option<u32>);
+    impl Drop for KillPidOnDrop {
+        fn drop(&mut self) {
+            if let Some(pid) = self.0.filter(|&pid| pid > 0)
+                && let Ok(handle) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) }
+            {
+                unsafe {
+                    let _ = TerminateProcess(handle, 1);
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+    }
+
+    let mut command = CommandBuilder::new("cmd.exe");
+    command.args([
+        "/c",
+        "powershell.exe -NoProfile -NonInteractive -Command \"Write-Output ('ch' + 'ild:' + $PID + ':e' + 'nd'); Start-Sleep -Seconds 30\"",
+    ]);
+    command.cwd(std::env::temp_dir());
+
+    let session = Session::start(command, 80, 24).unwrap();
+    let (text, _) = output_until(&session, ":end");
+    let child_pid: u32 = text
+        .split("child:")
+        .nth(1)
+        .and_then(|rest| rest.split(":end").next())
+        .and_then(|raw| raw.trim().parse().ok())
+        .unwrap_or_else(|| panic!("missing child pid in {text:?}"));
+    let mut cleanup = KillPidOnDrop(Some(child_pid));
+
+    session.stop();
+    let exit = wait_exit(&session, Duration::from_secs(4));
+    let alive = process_alive(child_pid);
+    if exit.is_some() && !alive {
+        cleanup.0 = None;
+    }
+    assert!(
+        exit.is_some(),
+        "the cmd shell and its child holding ConPTY must both exit after stop()"
+    );
+    assert!(!alive, "child process {child_pid} must not survive stop()");
 }
 
 #[test]
