@@ -125,6 +125,8 @@ pub(crate) struct Session {
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(any(unix, windows))]
     pid: Option<u32>,
+    #[cfg(windows)]
+    job: Mutex<Option<crate::process::ProcessTreeGuard>>,
     output: Mutex<Output>,
     changed: Condvar,
 }
@@ -157,10 +159,16 @@ impl Session {
             .try_clone_reader()
             .map_err(|error| error.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let job = child
+            .as_raw_handle()
+            .and_then(crate::process::attach_windows_job_tree);
         let session = Arc::new(Self {
             killer: Mutex::new(child.clone_killer()),
             #[cfg(any(unix, windows))]
             pid: child.process_id(),
+            #[cfg(windows)]
+            job: Mutex::new(job),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
             output: Mutex::default(),
@@ -238,9 +246,9 @@ impl Session {
     /// Ends the CLI with its whole process group or tree:
     /// - Unix: hang up first, as closing a terminal would, then follow with SIGTERM so CLIs that
     ///   ignore SIGHUP (such as `agy`) still exit.
-    /// - Windows: terminate the whole process tree while the direct child is still alive, then
-    ///   fall back to `ChildKiller::kill()` (which only kills the direct child and would otherwise
-    ///   orphan descendants such as `claude.exe` under `cmd.exe` and keep `OpenConsole.exe` alive).
+    /// - Windows: terminate the attached kill-on-close Job Object so every descendant (such as
+    ///   `claude.exe` under `cmd.exe`) exits immediately and `OpenConsole.exe` closes cleanly;
+    ///   if Job Object attachment failed, fall back to `process::kill_tree` + `ChildKiller::kill()`.
     pub(crate) fn stop(&self) {
         if self.exit().is_some() {
             return;
@@ -259,10 +267,16 @@ impl Session {
             return;
         }
         #[cfg(windows)]
-        if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
-            // `self.killer` holds an open process handle for `Session`'s lifetime so `pid` cannot
-            // be reused here; walk the tree before killing the direct child so descendants are found.
-            crate::process::kill_tree(pid);
+        {
+            if let Some(mut job) = self.job.lock().unwrap_or_else(|p| p.into_inner()).take() {
+                job.terminate();
+                return;
+            }
+            if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
+                // Fallback when Job Object attachment failed: `self.killer` still holds an open
+                // handle preventing PID reuse; walk the tree before killing the direct child.
+                crate::process::kill_tree(pid);
+            }
         }
         let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
     }

@@ -132,38 +132,51 @@ fn stop_terminates_a_cli_and_children_that_ignore_sighup() {
 }
 
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
-    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-    use windows::Win32::System::Threading::{
-        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
-        return false;
-    };
-    let mut code = 0u32;
-    let ok = unsafe { GetExitCodeProcess(handle, &mut code) }.is_ok();
-    unsafe {
-        let _ = CloseHandle(handle);
-    }
-    ok && code == STILL_ACTIVE.0.cast_unsigned()
-}
-
-#[cfg(windows)]
 #[test]
 fn stop_terminates_a_cmd_shell_and_its_child_process() {
-    use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        TerminateProcess,
+    };
 
-    struct KillPidOnDrop(Option<u32>);
-    impl Drop for KillPidOnDrop {
+    struct ChildHandleGuard {
+        handle: HANDLE,
+        terminate_on_drop: bool,
+    }
+
+    impl ChildHandleGuard {
+        fn open(pid: u32) -> Self {
+            let handle = unsafe {
+                OpenProcess(
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                    false,
+                    pid,
+                )
+            }
+            .unwrap_or_else(|err| panic!("failed to open child process {pid}: {err}"));
+            Self {
+                handle,
+                terminate_on_drop: true,
+            }
+        }
+
+        fn is_alive(&self) -> bool {
+            let mut code = 0u32;
+            let ok = unsafe { GetExitCodeProcess(self.handle, &mut code) }.is_ok();
+            ok && code == STILL_ACTIVE.0.cast_unsigned()
+        }
+    }
+
+    impl Drop for ChildHandleGuard {
         fn drop(&mut self) {
-            if let Some(pid) = self.0.filter(|&pid| pid > 0)
-                && let Ok(handle) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) }
-            {
+            if self.terminate_on_drop {
                 unsafe {
-                    let _ = TerminateProcess(handle, 1);
-                    let _ = CloseHandle(handle);
+                    let _ = TerminateProcess(self.handle, 1);
                 }
+            }
+            unsafe {
+                let _ = CloseHandle(self.handle);
             }
         }
     }
@@ -171,7 +184,11 @@ fn stop_terminates_a_cmd_shell_and_its_child_process() {
     let mut command = CommandBuilder::new("cmd.exe");
     command.args([
         "/c",
-        "powershell.exe -NoProfile -NonInteractive -Command \"Write-Output ('ch' + 'ild:' + $PID + ':e' + 'nd'); Start-Sleep -Seconds 30\"",
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Write-Output ('ch' + 'ild:' + $PID + ':e' + 'nd'); Start-Sleep -Seconds 30",
     ]);
     command.cwd(std::env::temp_dir());
 
@@ -183,13 +200,14 @@ fn stop_terminates_a_cmd_shell_and_its_child_process() {
         .and_then(|rest| rest.split(":end").next())
         .and_then(|raw| raw.trim().parse().ok())
         .unwrap_or_else(|| panic!("missing child pid in {text:?}"));
-    let mut cleanup = KillPidOnDrop(Some(child_pid));
+    // Hold an open handle before stop() so Windows cannot reuse child_pid while we inspect/clean it.
+    let mut child_guard = ChildHandleGuard::open(child_pid);
 
     session.stop();
     let exit = wait_exit(&session, Duration::from_secs(4));
-    let alive = process_alive(child_pid);
-    if exit.is_some() && !alive {
-        cleanup.0 = None;
+    let alive = child_guard.is_alive();
+    if !alive {
+        child_guard.terminate_on_drop = false;
     }
     assert!(
         exit.is_some(),

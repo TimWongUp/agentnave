@@ -137,21 +137,13 @@ pub(crate) fn spawn_process_tree(command: &mut Command) -> io::Result<(Child, Pr
 }
 
 #[cfg(windows)]
-fn spawn_windows_job_tree(command: &mut Command) -> io::Result<(Child, ProcessTreeGuard)> {
-    use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use ::windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
-    };
+fn create_kill_on_close_job() -> io::Result<WinJobHandle> {
     use ::windows::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
+        CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
-    use ::windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
     use ::windows::core::PCWSTR;
     use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
 
     // SAFETY: Creating an unnamed Job Object and setting KILL_ON_JOB_CLOSE is a standard Win32 call.
     let job = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
@@ -170,6 +162,37 @@ fn spawn_windows_job_tree(command: &mut Command) -> io::Result<(Child, ProcessTr
         )
     }
     .map_err(|err| io::Error::other(format!("SetInformationJobObject failed: {err}")))?;
+
+    Ok(job)
+}
+
+/// Best-effort attachment of an already-spawned Windows child (e.g. from `portable-pty`, which
+/// does not expose `CREATE_SUSPENDED`) to a kill-on-close Job Object.
+#[cfg(windows)]
+pub(crate) fn attach_windows_job_tree(
+    raw_handle: std::os::windows::io::RawHandle,
+) -> Option<ProcessTreeGuard> {
+    use ::windows::Win32::Foundation::HANDLE;
+    use ::windows::Win32::System::JobObjects::AssignProcessToJobObject;
+
+    let job = create_kill_on_close_job().ok()?;
+    // SAFETY: `job.0` is an owned Job Object handle and `raw_handle` is a live child process handle.
+    unsafe { AssignProcessToJobObject(job.0, HANDLE(raw_handle)) }.ok()?;
+    Some(ProcessTreeGuard { job: Some(job) })
+}
+
+#[cfg(windows)]
+fn spawn_windows_job_tree(command: &mut Command) -> io::Result<(Child, ProcessTreeGuard)> {
+    use ::windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use ::windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
+    use ::windows::Win32::System::JobObjects::AssignProcessToJobObject;
+    use ::windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+    use std::os::windows::io::AsRawHandle;
+    use std::os::windows::process::CommandExt;
+
+    let job = create_kill_on_close_job()?;
 
     command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     let mut child = command.spawn()?;
