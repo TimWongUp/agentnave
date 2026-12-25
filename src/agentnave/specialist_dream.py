@@ -838,9 +838,61 @@ def _reconcile_locked(
         and all(line not in current_lines for line in removed)
     )
     if not landed or not sub_after:
-        return True, _status_result(
-            "conflict", "partial_write_diverged", bot_id=bot.id, scope=scope, day=day
+        # Target lines or subpages diverged (e.g. edited by the user, another project, or an
+        # interrupted multi-file write). Never overwrite current files or mark observations
+        # consumed: record the conflict for audit, drop the stale checkpoint, and unblock future
+        # runs.
+        run_id = str(pending.get("run_id") or _new_run_id(bot.id, day))
+        sources = tuple(
+            f"{fid}@{meta.get('source', '')}" for fid, meta in sorted(consume_facts.items())
         )
+        abandoned_unapplied: list[dict[str, object]] = []
+        raw_applied = pending.get("applied")
+        if isinstance(raw_applied, list):
+            for entry in cast(list[object], raw_applied):
+                if not isinstance(entry, dict):
+                    continue
+                item = cast(dict[str, object], entry)
+                abandoned_unapplied.append(
+                    {
+                        "page": str(item.get("page", METHODS_FILE)),
+                        "action": str(item.get("action", "")),
+                        "old_text": item.get("old_text"),
+                        "new_text": item.get("new_text"),
+                        "reason": str(item.get("reason", "")),
+                        "refs": list(cast(list[object], item.get("refs", [])))
+                        if isinstance(item.get("refs"), list)
+                        else [],
+                        "adoptable": False,
+                        "reject_reason": "partial_write_diverged",
+                    }
+                )
+        result = _status_result(
+            "conflict",
+            "partial_write_diverged",
+            bot_id=bot.id,
+            scope=scope,
+            day=day,
+            run_id=run_id,
+        )
+        _write_specialist_run_record(
+            data_root,
+            run_id=run_id,
+            bot_id=bot.id,
+            scope=scope,
+            day=day,
+            when=now,
+            status=result.status,
+            summary=result.summary,
+            sources=sources,
+            digests=[],
+            applied=[],
+            unapplied=abandoned_unapplied,
+            files=[],
+        )
+        pending_commits.pop(scope, None)
+        _save_state(data_root, bot.id, state)
+        return True, result
     if (added or removed) and not _history_has_entry(
         data_root, bot.id, by=by, file=rel_file, added=added, removed=removed
     ):
