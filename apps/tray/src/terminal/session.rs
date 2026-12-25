@@ -123,7 +123,7 @@ pub(crate) struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     writer: Mutex<Box<dyn Write + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pid: Option<u32>,
     output: Mutex<Output>,
     changed: Condvar,
@@ -159,7 +159,7 @@ impl Session {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let session = Arc::new(Self {
             killer: Mutex::new(child.clone_killer()),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             pid: child.process_id(),
             master: Mutex::new(pair.master),
             writer: Mutex::new(writer),
@@ -235,8 +235,12 @@ impl Session {
             .map_err(|error| error.to_string())
     }
 
-    /// Ends the CLI with its whole process group: hang up first, as closing a terminal would,
-    /// then follow with SIGTERM so CLIs that ignore SIGHUP (such as `agy`) still exit.
+    /// Ends the CLI with its whole process group or tree:
+    /// - Unix: hang up first, as closing a terminal would, then follow with SIGTERM so CLIs that
+    ///   ignore SIGHUP (such as `agy`) still exit.
+    /// - Windows: terminate the whole process tree while the direct child is still alive, then
+    ///   fall back to `ChildKiller::kill()` (which only kills the direct child and would otherwise
+    ///   orphan descendants such as `claude.exe` under `cmd.exe` and keep `OpenConsole.exe` alive).
     pub(crate) fn stop(&self) {
         if self.exit().is_some() {
             return;
@@ -253,6 +257,12 @@ impl Session {
                 libc::kill(-pid, libc::SIGTERM);
             }
             return;
+        }
+        #[cfg(windows)]
+        if let Some(pid) = self.pid.filter(|&pid| pid > 0) {
+            // `self.killer` holds an open process handle for `Session`'s lifetime so `pid` cannot
+            // be reused here; walk the tree before killing the direct child so descendants are found.
+            crate::process::kill_tree(pid);
         }
         let _ = self.killer.lock().unwrap_or_else(|p| p.into_inner()).kill();
     }
