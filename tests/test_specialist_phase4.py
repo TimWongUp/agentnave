@@ -20,11 +20,9 @@ from agentnave.bot_memory import (
 from agentnave.bot_projects import (
     apply_project_observations,
     list_projects,
-    promote_method,
     read_methods,
     read_project_observations,
     resolve_project,
-    retract_method,
 )
 from agentnave.bot_roots import (
     BOTS_MIGRATION_FILENAME,
@@ -298,7 +296,7 @@ def test_roots_must_not_overlap_or_escape_through_links(env: dict[str, Path]) ->
         check_bot_start(_v3(env["data"], env["root"]), env["data"], action="启动")
 
 
-def test_methods_protocol_requires_sources_and_compares_before_write(
+def test_methods_reach_other_projects_while_observations_stay_scoped(
     env: dict[str, Path],
 ) -> None:
     bot = _v3(env["data"], env["root"])
@@ -306,57 +304,17 @@ def test_methods_protocol_requires_sources_and_compares_before_write(
     project = _record(alpha)
     settle_bot_memory("video", WRITE, env["data"], by="task:a", layout=3, project=project)
     fact = read_project_observations(bot, project.key)[0]["fact_id"]
-    sha, methods = read_methods(bot)
-    assert methods == []
-    with pytest.raises(ValueError, match="does not exist"):
-        promote_method(
-            bot,
-            "先跑检查",
-            sources=[(project.key, "f-deadbeef")],
-            evidence="dream:1",
-            expected_sha=sha,
-            by="dream:1",
-            data_root=env["data"],
-        )
-    with pytest.raises(ValueError, match="paths"):
-        promote_method(
-            bot,
-            f"在 {project.root} 下先跑检查",
-            sources=[(project.key, fact)],
-            evidence="dream:1",
-            expected_sha=sha,
-            by="dream:1",
-            data_root=env["data"],
-        )
-    new_sha = promote_method(
-        bot,
-        "发布前先跑完整检查",
-        sources=[(project.key, fact)],
-        evidence="dream:1",
-        expected_sha=sha,
-        by="dream:1",
-        data_root=env["data"],
+    assert read_methods(bot)[1] == []
+    (bot.local_dir() / "methods.md").write_text(
+        f"- [2026-01-03] [m-11223344] [from:{project.key}/{fact}] [evidence:dream:1] 发布前先跑完整检查\n",
+        encoding="utf-8",
     )
-    with pytest.raises(ValueError, match="changed since"):
-        promote_method(
-            bot,
-            "另一条",
-            sources=[(project.key, fact)],
-            evidence="dream:2",
-            expected_sha=sha,
-            by="dream:2",
-            data_root=env["data"],
-        )
     _, [method] = read_methods(bot)
     assert method["sources"] == [f"{project.key}/{fact}"] and method["evidence"] == "dream:1"
     # Only verified methods reach a different project.
     other = _repo(env["tmp"] / "other")
     context = build_bot_context(bot, project=_record(other).key)
     assert "发布前先跑完整检查" in context and "用 uv 管理环境" not in context
-    retract_method(
-        bot, method["method_id"], expected_sha=new_sha, by="dream:3", data_root=env["data"]
-    )
-    assert read_methods(bot)[1] == []
 
 
 def test_resume_and_continuation_keep_layout_and_project(env: dict[str, Path]) -> None:

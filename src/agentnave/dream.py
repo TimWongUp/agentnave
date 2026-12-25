@@ -159,9 +159,6 @@ class DreamTracker:
         if self._active.get(key) == token:
             del self._active[key]
 
-    def active_count(self) -> int:
-        return len(self._active)
-
     def restart_safe(self) -> bool:
         return not self._active
 
@@ -204,16 +201,12 @@ def load_dream_skill() -> str:
     raise ToolError("未找到内置的 agn-dream Skill 文件。")
 
 
-def _validate_dream_seat(seat_name: str, *, access: Literal["read", "write"]) -> ReviewSeat:
-    """Validate that `seat_name` is a configured local non-image seat permitted for `access`."""
+def _validate_dream_seat(seat_name: str) -> ReviewSeat:
+    """Validate that `seat_name` is a configured local non-image seat."""
     try:
-        seat_cfg, seat_access = lookup_tray_seat_with_access(seat_name)
+        seat_cfg, _ = lookup_tray_seat_with_access(seat_name)
     except (MemberFileError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
-    if access == "write" and seat_access == "read":
-        raise ToolError(
-            f"工位 {seat_name.strip()!r} 为只读工位（access='read'），不能用于需要写权限的做梦，请改选可写工位或直选模型。"
-        )
     # Never randomize or fall back to secondary choices on a legacy dream seat.
     return seat_cfg.alone()
 
@@ -234,7 +227,6 @@ def _resolve_dream_target(
     account: str | None,
     model: str | None,
     effort: str | None,
-    access: Literal["read", "write"],
 ) -> _DreamTarget:
     """Resolve and strictly validate either a direct model target or a legacy `seat` target."""
     has_seat = seat is not None
@@ -249,7 +241,7 @@ def _resolve_dream_target(
         cleaned_seat = seat.strip()
         if not cleaned_seat:
             raise ToolError("seat 不能为空白。")
-        chosen = _validate_dream_seat(cleaned_seat, access=access)
+        chosen = _validate_dream_seat(cleaned_seat)
         return _DreamTarget(
             provider=chosen.provider,
             account=chosen.account,
@@ -365,7 +357,6 @@ async def run_dream_target(
     access: Literal["read", "write"],
     title: str,
     manager_session_id: str | None,
-    timeout_seconds: float | None = None,
 ) -> InvocationResult:
     """Run one validated direct model target or legacy local seat once and wait until settled.
 
@@ -379,18 +370,6 @@ async def run_dream_target(
     request = _build_dream_request(ctx, target=target, prompt=prompt, cwd=cwd, access=access)
     request = await conversations.probe_launch(request)
     try:
-        hold = await conversations.acquire_task_isolation(
-            request,
-            manager_session_id,
-            isolation_requested=False,
-            isolation_ref=None,
-            resumed_task=None,
-            manager_workspace=None,
-        )
-    except AccountCapacityError as exc:
-        raise ToolError(str(exc)) from exc
-
-    try:
         started = conversations.start_task(
             request,
             title,
@@ -402,24 +381,23 @@ async def run_dream_target(
             access=access,
             isolation_requested=False,
             isolation_ref=None,
-            hold=hold,
             keep_warm=False,
             explicit_model=target.seat_name is None,
         )
-    except BaseException:
-        await conversations.give_back_isolation(hold)
-        raise
+    except AccountCapacityError as exc:
+        raise ToolError(str(exc)) from exc
 
     invocation_id = started.invocation_id
-    eff_timeout = DREAM_ITEM_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds
     try:
-        result = await manager.wait(invocation_id, eff_timeout)
+        result = await manager.wait(invocation_id, DREAM_ITEM_TIMEOUT_SECONDS)
     except asyncio.CancelledError:
         await manager.cancel(invocation_id, mark_read=True)
         raise
     if result is None:
         await manager.cancel(invocation_id, mark_read=True)
-        raise TimeoutError(f"做梦运行超时（{int(eff_timeout)} 秒），已取消且未落盘。")
+        raise TimeoutError(
+            f"做梦运行超时（{int(DREAM_ITEM_TIMEOUT_SECONDS)} 秒），已取消且未落盘。"
+        )
     manager.mark_result_read(invocation_id)
     return result
 
@@ -797,7 +775,6 @@ async def handle_dream_action(
         account=account,
         model=model,
         effort=effort,
-        access=access,
     )
     _build_dream_request(
         ctx,

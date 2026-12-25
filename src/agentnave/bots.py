@@ -42,7 +42,6 @@ MAX_SKILLS = 32
 BOTS_SCHEMA_VERSION = 3
 BOTS_DIR_NAME = "bots"
 STEWARD_BOT_ID = "steward"
-STEWARD_DEFAULT_NAME = "总管"
 _SLUG = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _SEAT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _RESERVED = {"all", "everyone", STEWARD_BOT_ID}
@@ -151,9 +150,7 @@ def _short_text(value: str, limit: int) -> str:
     return value
 
 
-validate_slug = _slug
 is_native_absolute = _is_native_absolute
-validate_short_text = _short_text
 
 
 type Slug = Annotated[str, AfterValidator(_slug)]
@@ -219,7 +216,6 @@ class ResolvedBotSkill:
     root: str
     path: str
     entry_path: str
-    skill_dir: str
 
 
 class BotConfig(_BotDocument):
@@ -544,8 +540,8 @@ def _verify_one_skill(ref: BotSkillRef) -> ResolvedBotSkill:
         raise ValueError("skill library root is not a directory")
 
     cur = root_path
-    segments = ref.path.split("/")
-    for seg in segments:
+    resolved_cur = canonical_root
+    for seg in ref.path.split("/"):
         cur = cur / seg
         try:
             resolved_cur = _strip_win_extended(cur.resolve(strict=True))
@@ -554,9 +550,7 @@ def _verify_one_skill(ref: BotSkillRef) -> ResolvedBotSkill:
         if not resolved_cur.is_relative_to(canonical_root):
             raise ValueError("link escapes the selected skill library root")
 
-    canonical_entry = _strip_win_extended(cur.resolve(strict=True))
-    if not canonical_entry.is_relative_to(canonical_root):
-        raise ValueError("resolved skill entry escapes the selected skill library root")
+    canonical_entry = resolved_cur
     try:
         st = os.stat(canonical_entry)
     except OSError as exc:
@@ -580,7 +574,6 @@ def _verify_one_skill(ref: BotSkillRef) -> ResolvedBotSkill:
         root=str(canonical_root),
         path=ref.path,
         entry_path=str(canonical_entry),
-        skill_dir=str(canonical_entry.parent),
     )
 
 
@@ -643,9 +636,7 @@ def general_memory_authorized(host: Host, root: Path | None = None) -> bool:
 
 def _is_link(path: Path) -> bool:
     try:
-        if path.is_symlink():
-            return True
-        if hasattr(path, "is_junction") and path.is_junction():
+        if path.is_symlink() or path.is_junction():
             return True
         st = os.lstat(path)
         if getattr(st, "st_reparse_tag", 0):

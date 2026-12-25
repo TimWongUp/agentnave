@@ -378,7 +378,7 @@ def _edit_private(
     month = _log_file(private, when)
     paths = dict.fromkeys([*log_paths(private), month])
     if any(
-        _parse_fact(line) and _one_line(_profile_entry(line)) == text
+        _parse_fact(line) and _profile_entry(line) == text
         for path in paths
         for line in edits.read(path).splitlines()
     ):

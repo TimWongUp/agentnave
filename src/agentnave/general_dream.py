@@ -593,10 +593,6 @@ class DreamPlan:
     project_cache: dict[str, ProjectScope | None] = field(default_factory=lambda: {})
 
     @property
-    def ready(self) -> bool:
-        return self.state == "ready"
-
-    @property
     def session_count(self) -> int:
         return sum(len(batch.slices) for batch in self.batches)
 
@@ -1300,7 +1296,7 @@ class _Checker:
     pages: Mapping[str, str]
     refs: Mapping[str, RefInfo]
     provenance: Mapping[str, Provenance]
-    memory_root: Path | None = None
+    memory_root: Path
     repo_lessons: bool = False
     projects: Mapping[str, RepoProject] = field(default_factory=lambda: {})
     repo_snapshots: Mapping[str, str | None] = field(default_factory=lambda: {})
@@ -1527,10 +1523,7 @@ class _Checker:
             subpage=subpage if isinstance(subpage, str) else None,
             description=desc or None,
         )
-        if self.memory_root is not None:
-            sub_err = _subpage_problem(self.memory_root, page, subpage)
-        else:
-            sub_err = _subpage_problem(Path("."), page, subpage)
+        sub_err = _subpage_problem(self.memory_root, page, subpage)
         if sub_err is not None:
             return None, _record(op, adoptable=False, reject_reason=sub_err)
         if len(self.pages[page]) <= PAGE_LIMIT_CHARS:
@@ -2416,16 +2409,6 @@ def finish(
             at = _iso(when)
             _write_state(plan.data_root, plan.store, when)
             write_run_record(plan.data_root, _run_record(plan, status, text, at))
-            memory_landed = {
-                page: lines for page, lines in plan.landed.items() if not is_repo_page(page)
-            }
-            if memory_landed and plan.manifest_seq == 0:
-                write_landed_manifest(
-                    plan.data_root,
-                    plan.run_id,
-                    at,
-                    [{"file": page, **lines} for page, lines in memory_landed.items()],
-                )
             prune_old_records(plan.data_root, when)
             journal: Path | None = None
             if status != "failed":
