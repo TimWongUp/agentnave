@@ -310,17 +310,7 @@ impl Hosts {
     /// Shared directories take manager if any connected row using them is not meetings-only.
     /// None when the orchestration file cannot be read, so nothing is switched on a guess.
     pub(super) fn main_skill_is_meeting(&self, host: &Host) -> Option<bool> {
-        let document = crate::members::read_orchestration(&self.context.data).ok()?;
-        let modes = &document["effective_apps"];
-        if modes[host.id] != "meetings" {
-            return Some(false);
-        }
-        Some(!self.registry().iter().any(|other| {
-            other.id != host.id
-                && other.skill == host.skill
-                && self.has_managed_entry(other).unwrap_or(false)
-                && modes[other.id] != "meetings"
-        }))
+        self.main_skill_is_meeting_in(&self.registry(), None, host)
     }
 
     /// Reuses already-parsed per-row documents within a single snapshot request.
