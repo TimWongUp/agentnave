@@ -203,6 +203,8 @@ class ProviderAdapter(Protocol):
 
     def is_installed(self) -> bool: ...
 
+    def launch_probe(self, request: InvocationRequest) -> Callable[[], object] | None: ...
+
     def prepare(self, request: InvocationRequest) -> PreparedCommand: ...
 
     def can_answer_questions(self, request: InvocationRequest) -> bool: ...
@@ -295,6 +297,11 @@ class AdapterHooks:
 
     def executable_path(self) -> str:
         return resolve_executable(self.executable_name or self.name)
+
+    def launch_probe(self, request: InvocationRequest) -> Callable[[], object] | None:
+        """What prepare must ask the CLI itself first, if anything. It runs on a worker thread and
+        must neither raise nor leave anything behind: a cancelled dispatch abandons it."""
+        return None
 
     def is_installed(self) -> bool:
         """Resolve the launch executable without preparing a command or starting a process."""

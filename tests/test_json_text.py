@@ -15,7 +15,7 @@ from fake_cli import write_fake_cli
 from mcp import Client
 from mcp_types import CallToolResult
 
-from agentnave import agy_acp, mcp_runtime, pi_rpc
+from agentnave import agy_acp, mcp_bridge, mcp_runtime, pi_rpc
 from agentnave.adapters import codex_app_server, zcode_protocol
 from agentnave.adapters.base import AdapterHooks
 from agentnave.claude_tui import hooks, turn
@@ -47,11 +47,18 @@ def test_an_emoji_split_over_two_joined_parts_is_whole_again() -> None:
 
 @pytest.mark.parametrize(
     "emit",
-    [agy_acp.emit, pi_rpc.emit, turn.emit, zcode_protocol.emit, codex_app_server.emit],
-    ids=["agy", "pi", "claude", "zcode", "codex"],
+    [
+        agy_acp.emit,
+        pi_rpc.emit,
+        turn.emit,
+        zcode_protocol.emit,
+        codex_app_server.emit,
+        mcp_bridge._write_stdout,  # pyright: ignore[reportPrivateUsage]
+    ],
+    ids=["agy", "pi", "claude", "zcode", "codex", "mcp-bridge"],
 )
 def test_helpers_still_write_an_event_with_a_lone_half(
-    emit: Callable[[dict[str, Any]], None], monkeypatch: pytest.MonkeyPatch
+    emit: Callable[[dict[str, Any]], object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     buffer = io.BytesIO()
     monkeypatch.setattr("sys.stdout", SimpleNamespace(buffer=buffer))

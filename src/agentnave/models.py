@@ -152,6 +152,8 @@ class InvocationRequest:
     worker_channel: str | None = None  # Current turn only, never inherited by a queued turn.
     context_data: str = ""  # Labelled forwarding and board data, separate from the brief.
     mcp_bridge: BotMcpBridgeSpec | None = None  # Per-task local stdio MCP bridge (ADR-0162).
+    # What the adapter's launch_probe() returned for this one launch; None: prepare asks itself.
+    launch_probe: object = None
 
     def __post_init__(self) -> None:
         provider, cwd = validate_invocation_inputs(

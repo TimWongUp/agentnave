@@ -35,7 +35,6 @@ from agentnave.mcp_runtime import (
     EXCLUDED_PROVIDERS,
     HOST,
     PROVIDER_OPTIONS,
-    PROVIDER_SELECTION,
     TITLE_WIDTH,
     WAIT_SECONDS,
     GroupSeatSpec,
@@ -57,6 +56,7 @@ from agentnave.mcp_runtime import (
     finished_payload,
     invocation_request_error,
     mcp,
+    provider_selection,
     round_payload,
     started_payload,
     update_payload,
@@ -95,7 +95,7 @@ __all__ = [
     "ACCESS",
     "EXCLUDED_PROVIDERS",
     "HOST",
-    "PROVIDER_SELECTION",
+    "provider_selection",
     "TITLE_WIDTH",
     "WAIT_SECONDS",
     "GroupSeatSpec",
@@ -282,7 +282,7 @@ mcp.tool(
 )(workspace_board)
 
 mcp.tool(
-    title="Score text or local images with the decision engine",
+    title="Score text or local images, audio, video or PDFs with the decision engine",
     annotations=ToolAnnotations(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
     ),

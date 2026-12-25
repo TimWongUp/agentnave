@@ -1021,3 +1021,71 @@ def test_conversations_attaches_mcp_bridge_and_respects_boundaries(tmp_path: Pat
         )
     assert seen_requests[-1].mcp_bridge is None
     asyncio.run(conversations.close())
+
+
+_HALF_EMOJI_MCP = r"""
+import json, sys
+
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    method, req_id = msg.get("method"), msg.get("id")
+    if req_id is None:
+        continue
+    if method == "initialize":
+        result = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "cut", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [{"name": "cut", "description": "cut \ud83d end",
+                             "inputSchema": {"type": "object"}}]}
+    else:
+        result = {"content": [{"type": "text", "text": "reply \ud83d end"}]}
+    print(json.dumps({"jsonrpc": "2.0", "id": req_id, "result": result}), flush=True)
+"""
+
+
+def test_mcp_bridge_survives_half_an_emoji_in_a_tool_description_and_result(tmp_path: Path) -> None:
+    script = tmp_path / "cut_mcp.py"
+    script.write_text(_HALF_EMOJI_MCP, encoding="utf-8")
+    _write_library(
+        tmp_path,
+        mcps=[{"id": "cut", "name": "Cut", "command": sys.executable, "args": [str(script)]}],
+        bot_mcps={"editor": ["cut"]},
+    )
+    requests: list[dict[str, Any]] = [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "cut__cut", "arguments": {}},
+        },
+        {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+    ]
+    process = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import asyncio, sys; from pathlib import Path; "
+            "from agentnave.mcp_bridge import serve_stdio; "
+            "sys.exit(asyncio.run(serve_stdio(Path(sys.argv[1]), 'editor')))",
+            str(tmp_path),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert process.stdin is not None and process.stdout is not None
+    replies: list[dict[str, Any]] = []
+    try:
+        for item in requests:
+            process.stdin.write(json.dumps(item).encode() + b"\n")
+            process.stdin.flush()
+            line = process.stdout.readline()
+            assert line, "the bridge exited"
+            replies.append(json.loads(line.decode("utf-8")))
+    finally:
+        process.kill()
+        process.communicate(timeout=10)
+    assert replies[0]["result"]["tools"][0]["description"] == "cut \ufffd end"
+    assert replies[1]["result"]["content"][0]["text"] == "reply \ufffd end"
+    assert replies[2]["result"] == {}

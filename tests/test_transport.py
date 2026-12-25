@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, cast
 
@@ -472,3 +475,50 @@ def test_history_and_forward_authorization_ordering_and_error_priority(
     assert frozen.head_source == "author" and frozen.card == {"conclusion": "body-a"}
     with pytest.raises(ToolError, match="is not in this manager workspace"):
         forwarded_decision_brief(ctx, "do work", [ref_hop2, "not-a-valid-ref"], "ws-main")
+
+
+# The single pattern refs used before; correct, but quadratic on runs of backslashes.
+_ONE_PATTERN_REF = re.compile(r"(?<![\w/])((?:[\w./\\-]+[/\\])?[\w.-]+\.[\w-]+):([1-9]\d*)")
+
+
+def _refs_of(line: str) -> list[str]:
+    return [ref for section in index_message(line).sections for ref in section["refs"]]
+
+
+@pytest.mark.parametrize(
+    ("line", "refs"),
+    [
+        (r"见 C:\Users\tim\app.py:12", [r"\Users\tim\app.py:12"]),
+        (r"\\server\share\a.py:3", [r"\\server\share\a.py:3"]),
+        (r"..\src\a.py:3 ./b/c.ts:40", [r"..\src\a.py:3", "./b/c.ts:40"]),
+        ("src/a.py:23, src/b.py:4 和 src/a.py:23", ["src/a.py:23", "src/b.py:4"]),
+        ("/abs/path/a.py:7", ["/abs/path/a.py:7"]),
+        ("/a-b.py:3", ["b.py:3"]),
+        ("a.py:12b/c.py:3", ["a.py:12"]),
+        ("a.py:1.5/b.py:3", ["a.py:1", "5/b.py:3"]),
+        ("foo:12/b.py:3 x.py:0 .py:1 a.:2 https://h.io:80", ["12/b.py:3", "//h.io:80"]),
+        ("目录/文件.py:9", ["目录/文件.py:9"]),
+    ],
+)
+def test_refs_of_ordinary_lines(line: str, refs: list[str]) -> None:
+    assert _refs_of(line) == refs
+    assert list(dict.fromkeys(":".join(ref) for ref in _ONE_PATTERN_REF.findall(line))) == refs
+
+
+def test_refs_match_the_single_pattern_they_replace() -> None:
+    rng = random.Random(20261225)
+    pieces = [*"ab_.-/\\:: 105\t\n中", "a.py", ":1", ":12", "\\\\", "../", "C:\\", "src/", "٣"]
+    for _ in range(60_000):
+        line = "".join(rng.choices(pieces, k=rng.randint(1, 14)))
+        expected = dict.fromkeys(f"{p}:{n}" for p, n in _ONE_PATTERN_REF.findall(line))
+        assert _refs_of(line) == list(expected), repr(line)
+
+
+@pytest.mark.parametrize("unit", ["\\", "a\\", "a-", "a.", "a/b.c\\"])
+def test_refs_of_a_huge_line_take_no_quadratic_time(unit: str) -> None:
+    # 60,000 characters: tens of seconds with the single pattern, milliseconds now. The wide
+    # limit only tells those two apart, so a busy machine does not fail it.
+    line = (unit * 60_000)[:60_000]
+    started = time.perf_counter()
+    _refs_of(line + " src/a.py:1")
+    assert time.perf_counter() - started < 5

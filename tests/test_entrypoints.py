@@ -2376,7 +2376,9 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             "start_agent", {"tasks": [{"provider": "claude", "prompt": "ok"}], "cwd": str(tmp_path)}
         )
         assert rejected.is_error and "excluded by this host" in str(rejected.content)
-        assert mcp_server.PROVIDER_SELECTION in str(rejected.content)
+        assert mcp_runtime.provider_selection() in str(rejected.content)
+        # The list names what the refusal was based on, not what was allowed at startup.
+        assert "Excluded providers: claude." in str(rejected.content)
         grouped = await client.call_tool(
             "run_round",
             {
@@ -2426,7 +2428,7 @@ def test_host_startup_merges_exclusions_and_reports_identity(tmp_path: Path) -> 
             "-c",
             "import asyncio, json; from agentnave import mcp_server as s; "
             "print(json.dumps([asyncio.run(s.list_members('codebuddy')).model_dump(mode='json'), "
-            "sorted(s.EXCLUDED_PROVIDERS), s.PROVIDER_SELECTION]))",
+            "sorted(s.EXCLUDED_PROVIDERS), s.provider_selection()]))",
         ],
         env=environment,
         cwd=tmp_path,
@@ -5995,6 +5997,7 @@ async def test_host_cli_modes_and_group_fallback(
         (root / "orchestration.json").write_text(
             json.dumps({"version": 1, "host_cli": {"claude": "launch"}})
         )
+        assert "Excluded providers: none." in mcp_runtime.provider_selection()
         started = await _start_and_wait(client, **args)
         assert started["provider"] == "claude"
         # A leftover manual self-exclusion no longer overrides the App's launch choice.
@@ -6018,6 +6021,7 @@ async def test_host_cli_modes_and_group_fallback(
         (root / "orchestration.json").write_text(
             json.dumps({"version": 1, "host_cli": {"claude": "skip"}})
         )
+        assert "Excluded providers: claude." in mcp_runtime.provider_selection()
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         status = _payload(_payload(listed["review"])["review-main"])
         assert status["available"] is False

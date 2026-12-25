@@ -548,6 +548,7 @@ class SwarmCoordinator:
                     read_only=not writing,
                     swarm_role="worker",
                 )
+                request = await conversations.probe_launch(request)
                 if acquired and target.resumed:
                     hold = conversations.bind_resumed_isolation(request, acquired, target.resumed)
                     acquired = None
