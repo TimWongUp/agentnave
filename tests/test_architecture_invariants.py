@@ -976,3 +976,23 @@ def test_tray_never_spawns_bare_git_command() -> None:
     assert not offenders, (
         f'Use `isolated::git::git_command()` instead of bare `Command::new("git")`: {offenders}'
     )
+
+
+def test_tray_terminal_initializes_libnotify_before_macos_fork() -> None:
+    """`Session::start` must pre-initialize macOS `libsystem_notify` before `portable-pty` forks."""
+    session_rs = _strip_rust_comments(
+        (TRAY_SRC / "terminal" / "session.rs").read_text(encoding="utf-8")
+    )
+    assert re.search(r"\bnotify_is_valid_token\b", session_rs), (
+        "apps/tray/src/terminal/session.rs must initialize libsystem_notify via notify_is_valid_token"
+    )
+    start_match = re.search(r"fn\s+start\s*\(.*?\n\s*\}\n", session_rs, re.S)
+    assert start_match is not None, "Session::start not found in apps/tray/src/terminal/session.rs"
+    start_body = start_match.group(0)
+    preinit_pos = start_body.find("ensure_libnotify_initialized()")
+    spawn_pos = start_body.find("spawn_command(")
+    assert preinit_pos != -1, "Session::start must call ensure_libnotify_initialized() on macOS"
+    assert spawn_pos != -1, "Session::start must call spawn_command()"
+    assert preinit_pos < spawn_pos, (
+        "ensure_libnotify_initialized() must run before spawn_command() forks"
+    )

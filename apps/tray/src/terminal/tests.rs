@@ -64,6 +64,43 @@ fn shell(script: &str) -> CommandBuilder {
 
 #[cfg(unix)]
 #[test]
+fn a_started_session_leads_its_own_session_and_has_a_controlling_terminal() {
+    let session = Session::start(
+        shell(
+            "printf 'ids:%s:%s:%s:' \"$$\" \"$(ps -o pgid= -p $$ | tr -d ' ')\" \"$(ps -o stat= -p $$ | tr -d ' ')\"; tty; [ -r /dev/tty ] && printf 'ctty:ok\\n'",
+        ),
+        80,
+        24,
+    )
+    .unwrap();
+    let (text, exit) = output_until(&session, "ctty:ok");
+    assert!(text.contains("ctty:ok"), "{text:?}");
+    let line = text
+        .split("ids:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("missing ids in {text:?}"));
+    let mut parts = line.split(':');
+    let pid = parts.next().unwrap();
+    let pgid = parts.next().unwrap();
+    let stat = parts.next().unwrap();
+    assert_eq!(pid, pgid, "child must lead its own process group: {text:?}");
+    assert!(
+        stat.contains('s'),
+        "child must be a session leader (stat={stat:?}): {text:?}"
+    );
+    assert!(text.contains("/dev/"), "missing controlling tty: {text:?}");
+    assert_eq!(exit.or_else(|| exit_of(&session)), Some(0));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ensure_libnotify_initialized_is_idempotent() {
+    super::session::ensure_libnotify_initialized();
+    super::session::ensure_libnotify_initialized();
+}
+
+#[cfg(unix)]
+#[test]
 fn a_cli_reads_keys_and_its_output_and_exit_are_kept() {
     let session = Session::start(shell("printf ready; read line; echo got:$line"), 80, 24).unwrap();
     assert!(output_until(&session, "ready").0.contains("ready"));
