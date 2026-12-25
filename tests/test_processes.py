@@ -268,10 +268,12 @@ async def test_cancelled_windows_startup_drains_full_output_pipes(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX process-group grace cleanup")
+@pytest.mark.real_exit_tail
 @pytest.mark.asyncio
 async def test_terminate_process_tree_stops_early_when_cli_exits_on_sigterm(
     tmp_path: Path,
 ) -> None:
+    assert processes._EXIT_TAIL_SECONDS == 0.2  # pyright: ignore[reportPrivateUsage]
     cli = write_fake_cli(
         tmp_path,
         "fake-cli",
@@ -286,7 +288,7 @@ async def test_terminate_process_tree_stops_early_when_cli_exits_on_sigterm(
             supervised.process, grace_seconds=5.0, completion=supervised.completion
         )
         elapsed = time.monotonic() - started
-        assert elapsed < 2.0
+        assert 0.18 <= elapsed < 2.0
         assert supervised.process.returncode is not None
         assert supervised.completion.done()
     finally:

@@ -31,7 +31,7 @@ agentnave_host.read_process_argv = _no_process
 for _name in ("AGENTNAVE_HOST", "AGENTNAVE_HOST_APP", "AGENTNAVE_EXCLUDED_PROVIDERS"):
     os.environ.pop(_name, None)
 
-from agentnave import mcp_server, t3, t3_cache, t3_recommend
+from agentnave import mcp_server, processes, t3, t3_cache, t3_recommend
 from agentnave.adapters import base, codex
 from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.adapters.base import PreparedCommand, UsageQuery
@@ -43,6 +43,9 @@ from agentnave.models import InvocationRequest
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers", "claude_tui: run Claude's real interactive helper, not the fakes' print mode"
+    )
+    config.addinivalue_line(
+        "markers", "real_exit_tail: keep the real POSIX exit-tail delay after provider exit"
     )
 
 
@@ -65,6 +68,14 @@ def claude_over_print(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
 @pytest.fixture(autouse=True)
 def no_spawn_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(InvocationManager, "spawn_interval", (0.0, 0.0))
+
+
+@pytest.fixture(autouse=True)
+def short_exit_tail(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep POSIX post-exit cleanup fast in tests; `real_exit_tail` tests keep the real delay."""
+    node = cast(pytest.Item, request.node)  # pyright: ignore[reportUnknownMemberType]
+    if node.get_closest_marker("real_exit_tail") is None:
+        monkeypatch.setattr(processes, "_EXIT_TAIL_SECONDS", 0.02)
 
 
 @pytest.fixture(autouse=True)
