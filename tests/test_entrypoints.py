@@ -2436,9 +2436,9 @@ def test_host_startup_merges_exclusions_and_reports_identity(tmp_path: Path) -> 
         [
             sys.executable,
             "-c",
-            "import asyncio, json; from agentnave import mcp_server as s; "
+            "import asyncio, json; from agentnave import mcp_runtime as r, mcp_server as s; "
             "print(json.dumps([asyncio.run(s.list_members('codebuddy')).model_dump(mode='json'), "
-            "sorted(s.EXCLUDED_PROVIDERS), s.provider_selection()]))",
+            "sorted(r.EXCLUDED_PROVIDERS), r.provider_selection()]))",
         ],
         env=environment,
         cwd=tmp_path,
