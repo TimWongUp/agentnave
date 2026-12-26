@@ -1394,7 +1394,9 @@ class ConversationStore(Groups):
                 except (OSError, ValueError):
                     continue
                 if isinstance(data, dict):
-                    active.update(key for key in data if isinstance(key, str))
+                    active.update(
+                        key for key in cast(dict[object, object], data) if isinstance(key, str)
+                    )
         return active
 
     def recover_orphaned_tasks(
