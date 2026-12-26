@@ -320,14 +320,22 @@ class AntigravityAdapter(AdapterHooks):
         return event.get("event") == "result"
 
     def event_model(self, event: dict[str, object]) -> str | None:
-        # The runtime names the model in its result.
-        if event.get("event") == "agentnave_background_tasks":
+        if event.get("event") in ("session_model", "agentnave_background_tasks"):
             model = event.get("model")
             return model if isinstance(model, str) and model else None
         if event.get("event") != "result":
             return None
         model = object_dict(event.get("result")).get("model")
         return model if isinstance(model, str) and model else None
+
+    def event_effort(self, event: dict[str, object]) -> str | None:
+        if event.get("event") == "session_model":
+            effort = event.get("effort")
+            return effort if isinstance(effort, str) and effort else None
+        if event.get("event") != "result":
+            return None
+        effort = object_dict(event.get("result")).get("effort")
+        return effort if isinstance(effort, str) and effort else None
 
     def background_tasks_event(self, event: dict[str, object]) -> BackgroundTasksState | None:
         if event.get("event") != "agentnave_background_tasks":

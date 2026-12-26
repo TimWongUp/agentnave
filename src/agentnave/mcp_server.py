@@ -18,6 +18,13 @@ from agentnave.mcp_library import specialist_library
 from agentnave.mcp_prompts import answer_prompt
 from agentnave.mcp_recommend import recommend_seat
 from agentnave.mcp_rounds import decide_answers, run_round
+from agentnave.mcp_run_card import (
+    RUN_CARD_MIME_TYPE,
+    RUN_CARD_RESOURCE_META,
+    RUN_CARD_RESOURCE_URI,
+    run_card_html,
+    run_card_state,
+)
 from agentnave.mcp_runtime import (
     WAIT_SECONDS,
     Runtime,
@@ -48,6 +55,8 @@ __all__ = [
     "read_conversation",
     "recommend_seat",
     "round_payload",
+    "run_card_html",
+    "run_card_state",
     "run_round",
     "score",
     "send_to_agent",
@@ -215,6 +224,22 @@ mcp.tool(
         read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
     ),
 )(score)
+
+mcp.tool(
+    title="Read-only status refresh for an active AGN run card",
+    annotations=ToolAnnotations(
+        read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    ),
+)(run_card_state)
+
+mcp.resource(
+    RUN_CARD_RESOURCE_URI,
+    name="agn-run-card",
+    title="AGN Run Card",
+    description="Interactive status card for AgentNave start_agent runs.",
+    mime_type=RUN_CARD_MIME_TYPE,
+    meta=RUN_CARD_RESOURCE_META,
+)(run_card_html)
 
 
 def main() -> None:

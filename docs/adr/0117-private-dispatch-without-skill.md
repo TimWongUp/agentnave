@@ -9,6 +9,7 @@
 - 2026-12-04 修订：合并派发入口，精简发现和常规派发说明；多项派发对所有档位开放，服务说明写明本宿主怎样分开派与整批派，`manager_session_id` 字段描述写出本宿主的 ID 来源。
 - 2026-12-14 修订：在 `start_agent` 默认可见的工具描述和精简输入 schema 中恢复 `forward` 说明。用户可引用前序结果，并与 `session_id` 续接一起使用。
 - 2026-12-15 修订：服务说明与 `start_agent` 工具描述解耦派发与收取方式——区分逐个收（`wait`）与整批等齐（`wait(gather=true)`／`start_agent(wait=true)`），并按宿主后台化机制差异推荐路径：开启 `tools.wait.background="always"` 的 Antigravity 主推 `wait=false` + `wait`／`wait(gather=true)`；已核实后台 `inbox_watch` 的非 T3 宿主（Grok CLI、CodeBuddy 交互 CLI、macOS DeepSeek 桌面版）引导照回执挂后台监听（整批等齐直接 `start_agent(wait=true)` 获取 `--gather` 监听命令）；Claude Code／Codex 等其他宿主一次派齐直接等主推 `start_agent(wait=true)`、先派后等或分次混派用 `wait(gather=true)`。
+- 2026-12-26 修订：非 T3 Codex 的 MCP 服务说明与普通／MCP Tasks 回执 `next` 复用同一条简短条件化 `functions.exec`／`functions.wait` 提示（覆盖调用前即可能发起的 `start_agent(wait=true)` 与后续等待／整批续等；仅在可用 `functions.exec` 且无其他工作时向 `functions.exec` 传 `yield_time_ms=300000` 或宿主上限直接等，拿到运行中 `cell_id` 时用 `functions.wait` 同号长等、不短查也不重复开 AgentNave `wait`，仅新开 AgentNave `wait` 时递增 `seq`），不改变 270 秒等待、MCP Tasks 协议、T3 专用路径（服务说明、后台监听与 Tasks 路径）及其他宿主（既有返回 `CODEX_WAIT_*` 的 T3 回退路径继续复用该提示正文）。
 
 ## 背景
 

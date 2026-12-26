@@ -50,7 +50,7 @@ from agentnave.t3_seats import t3_call_state
 from agentnave.t3_seats import t3_state_for_host as t3_state_for_host
 from agentnave.transport.read_api import reading_scope
 
-T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
+T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "run_card_state"})
 
 _RECOMMEND_DESC = (
     "Omit tasks to list T3 seats, review slots, and specialists. Pass 1–8 tasks to get "

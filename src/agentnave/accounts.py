@@ -408,6 +408,22 @@ def dispatch_warnings(host: Host, targets: Iterable[tuple[str, str | None]]) -> 
 CLEAN_MARK = "干净"
 
 
+def default_label_of(provider: str) -> str | None:
+    """The user's display name for a CLI's default account, or None when unset or unreadable."""
+    if provider not in ACCOUNT_PROVIDERS:
+        return None
+    try:
+        document = read_accounts()
+    except ValueError:
+        return None
+    if document is None:
+        return None
+    for key, label in document.default_labels.items():
+        if key == provider:
+            return label
+    return None
+
+
 def label_of(account: str | None) -> str | None:
     """The display name of a registered account, or its id when it is gone or the file is broken.
     A clean account's carries a mark, so it never passes for the account it shares quota with."""

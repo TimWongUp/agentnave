@@ -35,6 +35,9 @@ from agentnave.native_prompts import NativePrompt
 from agentnave.transport import wait_delivery
 from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
 from agentnave.wait_guidance import (
+    CODEX_EXEC_HINT,
+    CODEX_TASK_WAIT_AGAIN,
+    CODEX_TASK_WAIT_NEXT,
     GATHER_NOTE,
     TASK_ALREADY_WAITING,
     TASK_FOREGROUND_WAIT_AGAIN,
@@ -2168,3 +2171,114 @@ async def test_wait_file_conflicts_deduplicated_and_retriggered_on_new_overlap(
             gate_b.touch()
             await runtimes[0].manager.wait(a["invocation_id"])
             await runtimes[0].manager.wait(b["invocation_id"])
+
+
+@pytest.mark.asyncio
+async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_and_seq(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    tasks = _Tasks()
+    flags = [tmp_path / f"f{i}" for i in range(7)]
+    first, second, third, fourth, fifth, sixth, seventh = flags
+    try:
+        async with _client(tasks) as client:
+            # 1. Dispatch (wait=false) on Codex Tasks carries CODEX_TASK_WAIT_NEXT.
+            started = _data(
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {"provider": "claude", "prompt": f"WAIT:{first}"},
+                            {"provider": "claude", "prompt": f"WAIT:{second}"},
+                        ],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "codex-tasks-a",
+                    },
+                )
+            )
+            assert started["next"] == CODEX_TASK_WAIT_NEXT
+
+            # 2. Inbox wait(seq=1) keeps TASK_ALREADY_WAITING on duplicate wait, and preserves
+            #    CODEX_TASK_WAIT_AGAIN + Next wait: seq=2. after Codex 16 KB pagination.
+            await client.call_tool("wait", {"seq": 1, "manager_session_id": "codex-tasks-a"})
+            task_id = tasks.created[-1]["taskId"]
+            refused = _data(await client.call_tool("wait", {"manager_session_id": "codex-tasks-a"}))
+            assert refused["reason"] == "already_waiting"
+            assert refused["next"] == TASK_ALREADY_WAITING
+
+            long_body = "x" * 20000
+            first.write_text(f"RESULT:{long_body}", encoding="utf-8")
+            page = (await _completed(client, task_id))["result"]["structuredContent"]
+            assert page["reason"] == "ready" and page["seq"] == 1 and page.get("cursor")
+            assert str(page["next"]).startswith('wait(cursor="')
+            collected = page["updates"][0]["output"]
+            while page.get("cursor"):
+                page = _data(
+                    await client.call_tool(
+                        "wait",
+                        {"cursor": page["cursor"], "manager_session_id": "codex-tasks-a"},
+                    )
+                )
+                collected += "".join(u.get("output", "") for u in page["updates"])
+            assert collected == long_body and page["all_finished"] is False
+            assert page["next"] == f"{CODEX_TASK_WAIT_AGAIN} Next wait: seq=2."
+
+            # 3. Whole-inbox wait(gather=true, seq=2) keeps GATHER_NOTE + Next wait: seq=3.
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"provider": "claude", "prompt": f"WAIT:{third}"}],
+                    "cwd": str(tmp_path),
+                    "manager_session_id": "codex-tasks-a",
+                },
+            )
+            await client.call_tool(
+                "wait", {"gather": True, "seq": 2, "manager_session_id": "codex-tasks-a"}
+            )
+            gather_task_id = tasks.created[-1]["taskId"]
+            third.write_text("FAIL")
+            gather_done = (await _completed(client, gather_task_id))["result"]["structuredContent"]
+            assert gather_done["all_finished"] is False
+            assert gather_done["next"] == f"{CODEX_TASK_WAIT_AGAIN} {GATHER_NOTE} Next wait: seq=3."
+
+            # 4. start_agent(wait=true) early failure with only batch pending keeps GATHER_NOTE.
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {"provider": "claude", "prompt": f"WAIT:{fourth}"},
+                        {"provider": "claude", "prompt": f"WAIT:{fifth}"},
+                    ],
+                    "cwd": str(tmp_path),
+                    "wait": True,
+                    "manager_session_id": "codex-tasks-b",
+                },
+            )
+            batch_task_id = tasks.created[-1]["taskId"]
+            fourth.write_text("FAIL")
+            batch_done = (await _completed(client, batch_task_id))["result"]["structuredContent"]
+            assert batch_done["next"] == f"{CODEX_TASK_WAIT_AGAIN} {GATHER_NOTE}"
+
+            # 5. Explicit batch wait(ids=[...], gather=true, seq=3) keeps batch prefix, omits
+            #    "ids and", carries CODEX_EXEC_HINT, and appends Next wait: seq=4.
+            batch_ids = await _start_batch(client, tmp_path, sixth, seventh)
+            await client.call_tool("wait", {"ids": batch_ids, "gather": True, "seq": 3})
+            explicit_task_id = tasks.created[-1]["taskId"]
+            sixth.write_text("FAIL")
+            explicit_done = (await _completed(client, explicit_task_id))["result"][
+                "structuredContent"
+            ]
+            expected_explicit = (
+                "Continue this batch with wait(ids=pending_ids, gather=true). "
+                + CODEX_TASK_WAIT_AGAIN.replace("omit ids and wait_seconds", "omit wait_seconds")
+                + " Next wait: seq=4."
+            )
+            assert explicit_done["next"] == expected_explicit
+            assert "omit ids and wait_seconds" not in explicit_done["next"]
+            assert "omit wait_seconds" in explicit_done["next"]
+            assert CODEX_EXEC_HINT in explicit_done["next"]
+    finally:
+        for flag in flags:
+            if not flag.exists():
+                flag.touch()

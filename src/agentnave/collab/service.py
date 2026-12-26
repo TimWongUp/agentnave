@@ -143,6 +143,9 @@ class CollabHub:
             on_ask_read=self._on_ask_read,
         )
         self.continuations: dict[str, dict[str, object]] = {}
+        # Non-consumed mirror of old_invocation_id -> next_invocation_id for live run-card
+        # tracking after wait() pops `continuations`; cleaned up when invocations are forgotten.
+        self._continuation_links: dict[str, str] = {}
         self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
         self._restarting_steers: set[str] = set()
         # queue_id -> next invocation, read once by the steer that asked for the restart; wait
@@ -151,6 +154,7 @@ class CollabHub:
         self._boss_bot_invocations: set[str] = set()
 
     def restart_safe(self) -> bool:
+        active = self._conversations.manager.active_ids()
         return (
             self.swarm.restart_safe()
             and self.queue.restart_safe()
@@ -158,10 +162,30 @@ class CollabHub:
             and not self.in_flight_steers
             and not self._restarting_steers
             and not self._restart_outcomes
-            and not self._boss_bot_invocations.intersection(
-                self._conversations.manager.active_ids()
-            )
+            and not self._boss_bot_invocations.intersection(active)
+            and not set(self._continuation_links.values()).intersection(active)
         )
+
+    def continuation_next(self, invocation_id: str) -> str | None:
+        cont = self.continuations.get(invocation_id)
+        if isinstance(cont, dict):
+            nxt = cont.get("next_invocation_id")
+            if isinstance(nxt, str) and nxt:
+                return nxt
+        return self._continuation_links.get(invocation_id)
+
+    def is_continuing(self, invocation_id: str) -> bool:
+        return (
+            invocation_id in self._restarting_steers
+            or self.queue.is_transitioning(invocation_id)
+            or self.queue.pending_count(invocation_id) > 0
+        )
+
+    def forget_continuation_link(self, invocation_id: str) -> None:
+        active = self._conversations.manager.active_ids()
+        for prev, nxt in list(self._continuation_links.items()):
+            if nxt == invocation_id or (prev == invocation_id and nxt not in active):
+                del self._continuation_links[prev]
 
     def register_boss_bot_invocation(self, invocation_id: str) -> None:
         self._boss_bot_invocations.add(invocation_id)
@@ -930,6 +954,7 @@ class CollabHub:
                     "authorized_by": queued.authorized_by,
                     "source": queued.source,
                 }
+                self._continuation_links[invocation_id] = started.invocation_id
             except Exception as exc:
                 if reserved_id is not None:
                     self.revoke_worker_channel(reserved_id)

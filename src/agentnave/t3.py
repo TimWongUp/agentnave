@@ -20,6 +20,7 @@ T3_CHILD_REFUSED_TOOLS = frozenset(
     {
         "score",
         "start_agent",
+        "run_card_state",
         "bot_memory_action",
         "run_round",
         "decide_answers",

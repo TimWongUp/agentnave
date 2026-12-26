@@ -31,7 +31,12 @@ from agentnave.agy_acp.connection import (
 from agentnave.agy_acp.native import NativeTurn
 from agentnave.agy_acp.outcome import failure
 from agentnave.agy_acp.prompts import Prompts
-from agentnave.agy_acp.protocol import TURN_OPTIONS, configure, current_model, open_session
+from agentnave.agy_acp.protocol import (
+    TURN_OPTIONS,
+    configure,
+    current_model_effort,
+    open_session,
+)
 from agentnave.json_text import json_text
 from agentnave.native_prompts import mask_secrets
 
@@ -56,6 +61,7 @@ class Turn:
     connection: Connection
     native: NativeTurn
     fallback_model: str | None
+    fallback_effort: str | None = None
     work: Work = field(init=False)
     prompts: Prompts = field(init=False)
     _reply: list[str] = field(default_factory=list[str])
@@ -154,16 +160,21 @@ class Turn:
     def result(
         self, status: str, error: str | None = None, *, warnings: tuple[str, ...] = ()
     ) -> Message:
+        native_model = self.native.model()
+        model = native_model or self.fallback_model
+        payload: Message = {
+            "conversation_id": self.sid,
+            "status": status,
+            "error": error,
+            "response": self.reply,
+            "warnings": warnings,
+            "model": model,
+        }
+        if self.fallback_effort and (native_model is None or native_model == self.fallback_model):
+            payload["effort"] = self.fallback_effort
         return {
             "event": "result",
-            "result": {
-                "conversation_id": self.sid,
-                "status": status,
-                "error": error,
-                "response": self.reply,
-                "warnings": warnings,
-                "model": self.native.model() or self.fallback_model,
-            },
+            "result": payload,
         }
 
 
@@ -470,7 +481,23 @@ def serve(command: list[str], allowed: frozenset[str], keep_alive: bool) -> int:
             assert isinstance(sid, str)
             emit({"event": "init", "conversation_id": sid})
             configure(connection, sid, session, data, on_stdin=_reject_startup_steer)
-            turn = Turn(sid, connection, NativeTurn.before(sid), current_model(session))
+            confirmed_model, confirmed_effort = current_model_effort(session)
+            if confirmed_model:
+                model_event: Message = {
+                    "event": "session_model",
+                    "conversation_id": sid,
+                    "model": confirmed_model,
+                }
+                if confirmed_effort:
+                    model_event["effort"] = confirmed_effort
+                emit(model_event)
+            turn = Turn(
+                sid,
+                connection,
+                NativeTurn.before(sid),
+                confirmed_model,
+                confirmed_effort,
+            )
             result = run_turn(turn, data["prompt"], turn_seq=turn_seq)
             turn.prompts.close()
             okay = obj(result["result"])["status"] == "SUCCESS"

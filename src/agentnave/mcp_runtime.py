@@ -119,6 +119,7 @@ from agentnave.t3_seats import T3OrchestrationMode, t3_call_state
 from agentnave.t3_seats import t3_active_mode as _t3_active_mode
 from agentnave.transport.packer import Snapshots
 from agentnave.wait_guidance import (
+    CODEX_EXEC_HINT,
     LONG_WAIT_SECONDS,
     LONG_WAIT_SENTENCE,
     TASK_ALREADY_WAITING,
@@ -836,8 +837,25 @@ class _Server(MCPServer[Runtime]):
             # description and byte count on 3.12, including mode-specific tool variants.
             if description := update.get("description", tool.description):
                 update["description"] = inspect.cleandoc(description)
+            meta = dict(tool.meta or {})
+            if name == "start_agent":
+                meta["ui"] = {"resourceUri": "ui://agn/run-card.html"}
+                if HOST.name == "codex":
+                    meta["openai/outputTemplate"] = "ui://agn/run-card.html"
+            elif name == "run_card_state":
+                meta["ui"] = {
+                    "resourceUri": "ui://agn/run-card.html",
+                    "visibility": ["app"],
+                }
+                if HOST.name == "codex":
+                    meta["openai/widgetAccessible"] = True
+                    meta["openai/visibility"] = "private"
+            elif HOST.name == "codex" and name in ("send_to_agent", "answer_prompt", "cancel"):
+                meta["openai/widgetAccessible"] = True
             if HOST.name == "claude" and name == dispatch_entry:
-                update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
+                meta["anthropic/alwaysLoad"] = True
+            if meta:
+                update["meta"] = meta
             published.append(tool.model_copy(update=update))
         return published
 
@@ -966,6 +984,8 @@ def build_mcp_instructions(
             text += _WATCH_DISPATCH_GUIDE
         else:
             text += _DEFAULT_DISPATCH_GUIDE
+    if host.name == "codex" and t3_mode == "none":
+        text += f" {CODEX_EXEC_HINT}"
     return text
 
 
@@ -1511,6 +1531,7 @@ __all__ = [
     "_Server",
     "_manager",
     "_conversations",
+    "_pending_worker_asks",
     "_scores",
     "_active_inbox_waits",
     "_active_waits",

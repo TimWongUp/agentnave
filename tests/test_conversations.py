@@ -2083,6 +2083,7 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
             "send_to_agent",
             "workspace_board",
             "score",
+            "run_card_state",
             "specialist_library",
         }
 

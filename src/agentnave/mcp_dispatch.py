@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -34,6 +35,7 @@ from agentnave.mcp_recommend import (
     forwarded_decision_brief,
     recommendation_payload,
 )
+from agentnave.mcp_run_card import RUN_CARD_RESOURCE_URI, build_initial_run_card
 from agentnave.mcp_runtime import (
     ManagerModel,
     ManagerSessionId,
@@ -187,11 +189,10 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """1-8 tasks (`prompt`, abs `cwd`). Use `access` + `seat` or `bot`.
-    picker=decision: `seat="auto"` uses an external model. No secrets.
-    `session_id` resumes non-bots. Data: `forward`. Swarm: `sub_boss`.
-    `isolation: {}` or parallel writes isolate. `wait=true` gathers.
-    Per wave: `wait(ids=[...], gather=true)`. See `agn-manager`.
+    """1-8 tasks (`prompt`, abs `cwd`), `access`+`seat`/`bot`. No secrets.
+    `seat="auto"` (picker=decision) uses external model.
+    `session_id` resumes non-bots; `forward`=data; `sub_boss`=swarm.
+    `isolation:{}`/parallel writes isolate. `wait=true` gathers. See `agn-manager`.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -231,7 +232,29 @@ async def start_agent(
                     "For independent leads collect as ready (gather=false) via the inbox: "
                     + payload["next"]
                 )
-    return CallToolResult(content=[], structured_content=dict(payload))
+    meta: dict[str, Any] | None = None
+    if not wait:
+        try:
+            card = build_initial_run_card(
+                ctx,
+                payload=payload,
+                roles=[task.role for task in tasks],
+                explicit_title=title,
+                manager_session_id=manager_session_id,
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "Could not build initial run card; returning dispatch receipt without UI metadata",
+                exc_info=True,
+            )
+        else:
+            meta = {
+                "ui": {"resourceUri": RUN_CARD_RESOURCE_URI},
+                "agnRunCard": card,
+            }
+            if manager_session_id and manager_session_id.strip():
+                meta["agnRunCardSessionId"] = manager_session_id.strip()
+    return CallToolResult(content=[], structured_content=dict(payload), _meta=meta)
 
 
 def _bot_task_conflict(task: StartTask, *, matched_bot: str | None = None) -> str | None:

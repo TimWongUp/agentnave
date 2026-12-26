@@ -86,13 +86,16 @@ def _value(session: Message, key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def current_model(session: Message) -> str | None:
+def current_model_effort(session: Message) -> tuple[str | None, str | None]:
+    """Return the confirmed (model_id, thought_level) from an ACP session payload."""
     family, effort = _value(session, "model"), _value(session, "thought_level")
     models = obj(session.get("models"))
     native = models.get("currentModelId")
     if not family:
-        return native if isinstance(native, str) else None
-    if effort and not family.endswith("-" + effort):
+        return (native if isinstance(native, str) else None), None
+    if effort:
+        if family.endswith("-" + effort):
+            return family, effort
         full = f"{family}-{effort}"
         available = {
             item["modelId"]
@@ -101,12 +104,16 @@ def current_model(session: Message) -> str | None:
         }
         if available:
             if full in available:
-                return full
+                return full, effort
             if family in available:
-                return family
+                return family, None
         if not isinstance(native, str) or native != family:
-            return full
-    return family
+            return full, effort
+    return family, None
+
+
+def current_model(session: Message) -> str | None:
+    return current_model_effort(session)[0]
 
 
 def _available(session: Message, key: str) -> str:
