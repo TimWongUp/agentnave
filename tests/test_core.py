@@ -1522,6 +1522,48 @@ def test_read_only_tasks_get_the_read_only_instruction(
     assert prompts[-1] == prompts[1]
 
 
+def test_antigravity_isolated_account_macos_keychain_browser_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.adapters import get_adapter
+
+    agy = get_adapter("antigravity")
+    claude = get_adapter("claude")
+    codex = get_adapter("codex")
+    # Only antigravity replaces HOME for named accounts.
+    assert agy.account_env == "HOME"
+    assert claude.account_env == "CLAUDE_CONFIG_DIR"
+    assert codex.account_env == "CODEX_HOME"
+
+    monkeypatch.setattr("agentnave.adapters.antigravity.sys.platform", "darwin")
+    zh = agy.extra_task_instructions(
+        InvocationRequest("antigravity", "打开页面截图", tmp_path, account="a3")
+    )
+    en = agy.extra_task_instructions(
+        InvocationRequest("antigravity", "open page screenshot", tmp_path, account="a3")
+    )
+    default_acct = agy.extra_task_instructions(
+        InvocationRequest("antigravity", "打开页面截图", tmp_path, account=None)
+    )
+    assert zh is not None and "Playwright" in zh and "--use-mock-keychain" in zh
+    assert en is not None and "Playwright" in en and "--use-mock-keychain" in en
+    assert default_acct is not None and "--use-mock-keychain" not in default_acct
+    assert (
+        claude.extra_task_instructions(InvocationRequest("claude", "task", tmp_path, account="a1"))
+        is None
+    )
+    assert (
+        codex.extra_task_instructions(InvocationRequest("codex", "task", tmp_path, account="a1"))
+        is None
+    )
+
+    monkeypatch.setattr("agentnave.adapters.antigravity.sys.platform", "linux")
+    linux_note = agy.extra_task_instructions(
+        InvocationRequest("antigravity", "打开页面截图", tmp_path, account="a3")
+    )
+    assert linux_note is not None and "--use-mock-keychain" not in linux_note
+
+
 @pytest.mark.claude_tui
 def test_adapter_can_answer_questions_declarations(tmp_path: Path) -> None:
     from agentnave.adapters import get_adapter
