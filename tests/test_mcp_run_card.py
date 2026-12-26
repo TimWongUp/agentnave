@@ -1552,6 +1552,30 @@ confirmSteer.dispatchEvent({ type: 'click' });
   assert.equal(api.getApp().card.terminal, true);
   assert.ok(shadow.innerHTML.includes('Invalid cwd'));
 
+  // R4 & R6: wait=true with unfinished active workers shows static snapshot notice (not frozen running);
+  // isError with private account/provider names masks them from default banner!
+  api.ingestToolResult({
+    structuredContent: {
+      invocation_id: 'inv-sync-2',
+      status: 'running',
+      wait: {
+        all_finished: false,
+        updates: [{ invocation_id: 'inv-sync-2', status: 'running', elapsed_ms: 270000 }],
+      },
+    },
+  });
+  assert.equal(api.getApp().card.status, 'disconnected');
+  assert.equal(api.getApp().card.terminal, true);
+  assert.ok(shadow.innerHTML.includes('静态快照'));
+
+  api.ingestToolResult({
+    isError: true,
+    content: [{ type: 'text', text: "Account 'alice-private' is not registered for claude" }],
+  });
+  assert.equal(api.getApp().card.status, 'failed');
+  assert.ok(!shadow.innerHTML.includes('alice-private'));
+  assert.ok(!shadow.innerHTML.includes('claude'));
+
   // 4g. V7: openai:set_globals theme toggle must NOT regress terminal card back to running!
   api.applyCardSnapshot({ ...sampleCard, status: 'done', terminal: true, active_count: 0, done_count: 2, waiting: [] }, false);
   sandbox.openai = {
@@ -1675,6 +1699,35 @@ def test_prompt_formatting_preserves_full_permission_and_exact_question_keys_or_
         is False
     )
 
+    # R5: multiSelect option containing a comma must block card reply (prevents agy comma-split cancel).
+    comma_multi = NativePrompt(
+        "f" * 32,
+        "question",
+        "AskUserQuestion",
+        "",
+        questions=[
+            {
+                "question": "Pick modes",
+                "multiSelect": True,
+                "options": [{"label": "Yes, all"}, {"label": "No"}],
+            }
+        ],
+    )
+    comma_summary = mcp_run_card._format_prompt_summary(mgr, "no-such-inv", comma_multi)  # pyright: ignore[reportPrivateUsage]
+    assert comma_summary["can_reply_prompt"] is False
+    assert "逗号" in comma_summary["reply_blocked_reason"]
+
+    # R6: frozen/cooldown precedence before account, and generic fallback without leaking provider slug.
+    frozen_msg = mcp_run_card._summarize_not_started_error(  # pyright: ignore[reportPrivateUsage]
+        "invalid_request", "codex CLI (all accounts) is frozen by the user"
+    )
+    assert "冷却" in frozen_msg or "配额" in frozen_msg
+    assert "codex" not in frozen_msg.lower()
+    fast_msg = mcp_run_card._summarize_not_started_error(  # pyright: ignore[reportPrivateUsage]
+        "invalid_request", "codex has no fast option"
+    )
+    assert "codex" not in fast_msg.lower()
+
 
 def test_path_redaction_tool_sanitization_token_budget_and_partial_disconnect() -> None:
     from agentnave.core import InvocationManager
@@ -1751,17 +1804,184 @@ def test_run_card_follows_continuation_non_destructively(tmp_path: Path) -> None
     mgr = InvocationManager()
     convs = Conversations(mgr, tmp_path)
     convs.collab.continuations["inv-old"] = {"next_invocation_id": "inv-new", "source": "queue"}
+    convs.collab._continuation_links["inv-old"] = "inv-new"  # pyright: ignore[reportPrivateUsage]
     owners: dict[str, str | None] = {"inv-old": "ws-1", "inv-new": "ws-1", "inv-other": "ws-2"}
-    followed, restarting = mcp_run_card._resolve_followed_invocation_id(  # pyright: ignore[reportPrivateUsage]
+    followed, transitioning = mcp_run_card._resolve_followed_invocation_id(  # pyright: ignore[reportPrivateUsage]
         convs, "inv-old", owners, "ws-1"
     )
     assert followed == "inv-new"
-    assert restarting is False
+    assert transitioning is False
     # Must NOT consume collab.continuations (wait() still needs it)!
     assert "inv-old" in convs.collab.continuations
+    # R1: Even AFTER supervisor wait() pops collab.continuations, card STILL follows inv-old -> inv-new!
+    convs.collab.continuations.pop("inv-old")
+    followed_after_wait, _ = mcp_run_card._resolve_followed_invocation_id(  # pyright: ignore[reportPrivateUsage]
+        convs, "inv-old", owners, "ws-1"
+    )
+    assert followed_after_wait == "inv-new"
+    # R1/F2: Queue transition gap is detected as continuing so card never prematurely freezes as done!
+    convs.collab.queue.mark_transitioning("inv-new")
+    _, in_gap = mcp_run_card._resolve_followed_invocation_id(  # pyright: ignore[reportPrivateUsage]
+        convs, "inv-old", owners, "ws-1"
+    )
+    assert in_gap is True
+    convs.collab.queue.clear_transitioning("inv-new")
+    # Forget cleanup removes finished continuation links cleanly.
+    convs.collab.forget_continuation_link("inv-new")
+    assert "inv-old" not in convs.collab._continuation_links  # pyright: ignore[reportPrivateUsage]
     # Cross-workspace continuation must NOT be followed!
     convs.collab.continuations["inv-old"] = {"next_invocation_id": "inv-other", "source": "queue"}
     blocked_follow, _ = mcp_run_card._resolve_followed_invocation_id(  # pyright: ignore[reportPrivateUsage]
         convs, "inv-old", owners, "ws-1"
     )
     assert blocked_follow == "inv-old"
+
+
+def test_worker_ask_keeps_repo_paths_and_blocks_account_dirs_or_truncation(
+    tmp_path: Path,
+) -> None:
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+
+    mgr = InvocationManager()
+    convs = Conversations(mgr, tmp_path)
+    # Normal repo paths stay intact so the user sees exact delete/edit targets before replying!
+    items = mcp_run_card._collect_waiting_items(  # pyright: ignore[reportPrivateUsage]
+        mgr,
+        convs,
+        "inv-ask-1",
+        worker_label="Opus",
+        role="清理",
+        prompts=[],
+        asks=[
+            {
+                "ask_id": "ask-repo",
+                "question": "可以删除 /Users/tim/Code/app/build 还是 /Users/tim/Code/app/src？",
+                "context": "目标目录：\n/Users/tim/Code/app/build",
+            }
+        ],
+        session_bound=True,
+        has_explicit_session=True,
+    )
+    assert len(items) == 1
+    assert items[0]["can_reply"] is True
+    assert "/Users/tim/Code/app/build" in items[0]["modal_question"]
+    assert "/Users/tim/Code/app/src" in items[0]["modal_question"]
+    assert "/Users/tim/Code/app/build" in items[0]["context"]
+
+    # Account directory path or >4000-char question/context blocks card reply!
+    acct_items = mcp_run_card._collect_waiting_items(  # pyright: ignore[reportPrivateUsage]
+        mgr,
+        convs,
+        "inv-ask-2",
+        worker_label="Opus",
+        role="检查",
+        prompts=[],
+        asks=[
+            {
+                "ask_id": "ask-acct",
+                "question": "是否修改 /Users/tim/.agentnave-accounts/claude/work/config？",
+                "context": "",
+            }
+        ],
+        session_bound=True,
+        has_explicit_session=True,
+    )
+    assert acct_items[0]["can_reply"] is False
+    assert ".agentnave-accounts" not in acct_items[0]["modal_question"]
+
+    long_items = mcp_run_card._collect_waiting_items(  # pyright: ignore[reportPrivateUsage]
+        mgr,
+        convs,
+        "inv-ask-3",
+        worker_label="Opus",
+        role="检查",
+        prompts=[],
+        asks=[{"ask_id": "ask-long", "question": "长问题" * 2000, "context": ""}],
+        session_bound=True,
+        has_explicit_session=True,
+    )
+    assert long_items[0]["can_reply"] is False
+
+
+@pytest.mark.asyncio
+async def test_card_cancel_preserves_voided_queue_for_supervisor_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    work = tmp_path / "repo"
+    work.mkdir()
+    gate = tmp_path / "queue.gate"
+    fake_claude = _write_fake_claude_cli(tmp_path, _FAKE_CLAUDE_BATCH)
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("HOLD_GATE", str(gate))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+
+    def _claude_exe(_self: ClaudeAdapter) -> str:
+        return str(fake_claude)
+
+    def _is_installed(_self: AdapterHooks) -> bool:
+        return True
+
+    def _no_tui(_self: ClaudeAdapter, _req: InvocationRequest) -> bool:
+        return False
+
+    def _print_prepare(_self: ClaudeAdapter, req: InvocationRequest) -> Any:
+        from agentnave.adapters.base import PreparedCommand
+
+        return PreparedCommand((str(fake_claude),), req.cwd, req.prompt.encode("utf-8"))
+
+    monkeypatch.setattr(ClaudeAdapter, "executable_path", _claude_exe)
+    monkeypatch.setattr(AdapterHooks, "is_installed", _is_installed)
+    monkeypatch.setattr(ClaudeAdapter, "_use_tui", _no_tui, raising=False)
+    monkeypatch.setattr(ClaudeAdapter, "prepare", _print_prepare)
+
+    async with Client(mcp_server.mcp) as client:
+        started = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"provider": "claude", "role": "排队测试", "prompt": "HOLD_ME"}],
+                "cwd": str(work),
+                "manager_session_id": "boss-void-1",
+                "wait": False,
+            },
+        )
+        assert not started.is_error
+        inv_id = str(_as_dict(started.structured_content)["invocation_id"])
+        token = str(_as_dict(_as_dict(started.meta)["agnRunCard"])["token"])
+
+        queued = await client.call_tool(
+            "send_to_agent",
+            {
+                "invocation_id": inv_id,
+                "mode": "queue",
+                "message": "下一轮补充要求",
+                "manager_session_id": "boss-void-1",
+            },
+        )
+        assert not queued.is_error
+
+        # Card cancel must NOT consume voided_queue!
+        cancelled = await client.call_tool(
+            "cancel",
+            {"id": inv_id, "card_token": token, "manager_session_id": "boss-void-1"},
+        )
+        assert not cancelled.is_error
+        cancel_inv = _as_dict(_as_dict(cancelled.structured_content)["invocation"])
+        assert "voided_queue" not in cancel_inv
+
+        # Supervisor's subsequent wait() MUST receive BOTH cancelled status AND voided_queue!
+        waited = _as_dict(
+            (
+                await client.call_tool(
+                    "wait", {"wait_seconds": 0, "manager_session_id": "boss-void-1"}
+                )
+            ).structured_content
+        )
+        updates = _as_list(waited["updates"])
+        matched = [u for u in updates if u.get("invocation_id") == inv_id]
+        assert len(matched) == 1
+        assert matched[0]["status"] == "cancelled"
+        assert _as_list(matched[0].get("voided_queue"))

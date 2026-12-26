@@ -2,6 +2,7 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- MCP Apps 的工具级 `_meta.ui.resourceUri` 由宿主按工具名触发渲染，不仅覆盖 `wait=false` 异步派发，也可能在 `wait=true`（含未等齐或后台监听直返）与 `isError` 报错时打开卡片；同时，宿主能发现并读取 `ui://` 资源不等于原生对话界面一定直接内嵌渲染 iframe（如 Codex app-server 可读资源但官方仅明确 ChatGPT iframe）。此外 MCP SDK 2.1.1 会自动在 `CallToolResult.meta` 注入 `io.modelcontextprotocol/serverInfo`，断言无 UI 回退时不能写 `result.meta is None`。避免方法：前端卡片的回退路径必须同时处理 `isError`（对账号/平台/路径脱敏）、`wait.updates` 终态与“有活跃项但无实时令牌”的静态快照提示；公开文档只说明“支持 MCP Apps 卡片渲染的宿主”并保留无 UI 文本回执，不把单宿主资源读取写成原生必然出卡；测试无 UI 回退时检查 `"ui" not in (res.meta or {})` 与 `"agnRunCard" not in (res.meta or {})`。适用范围：所有 MCP Apps 资源挂载、前端回退视图与宿主兼容性文档。（出处：运行卡片接入评审与 Codex app-server / 预览宿主实测）[2026-12-26]
 - 跨进程重读长回执时，同一段号可能漏字或重字。诊断字段、标题或宿主预算变化会改变每段可用字节。恢复时按已交付的原文字符偏移续读，测试要跨进程并逐字核对全文，不能只对段号。适用于按剩余空间分页的传输。（出处：回执改造反证评审、`test_report_cursor_restarts_and_preserves_text`）[2026-12-26]
 - 查主管是否收全 MCP 返回时，Codex 的原始工具事件可能完整而模型收到的 `exec` 输出已截断，agy 的简版会话日志也可能截断而模型实际已收全。用逐行随机码核对模型回答和 Codex 的 `custom_tool_call_output`、agy 的 `transcript_full.jsonl`，同时检查嵌套转义及 `structuredContent` 是否重复计量。适用于更换宿主版本、测算工具返回预算。（出处：[三家 CLI 实测](testing/wait-receipts.md)）[2026-12-26]
 

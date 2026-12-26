@@ -868,6 +868,7 @@ class ConversationStore(Groups):
     def _forget_invocation(self, invocation_id: str) -> None:
         self.collab.swarm.forget(invocation_id)
         self.collab.forget_boss_bot_invocation(invocation_id)
+        self.collab.forget_continuation_link(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)
         self.isolation_summaries.pop(invocation_id, None)

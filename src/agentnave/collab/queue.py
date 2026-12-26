@@ -181,5 +181,8 @@ class TurnQueue:
     def clear_transitioning(self, invocation_id: str) -> None:
         self._transitioning.discard(invocation_id)
 
+    def is_transitioning(self, invocation_id: str) -> bool:
+        return invocation_id in self._transitioning
+
     def restart_safe(self) -> bool:
         return not self._queues and not self._transitioning

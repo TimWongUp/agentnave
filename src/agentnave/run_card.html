@@ -156,6 +156,7 @@ textarea:focus-visible {
   margin: 0;
   font-size: 13px;
   color: var(--text-2);
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
@@ -984,6 +985,18 @@ textarea:focus-visible {
     return '操作未完成，请在对话中核对任务状态';
   }
 
+  function sanitizeStartError(msg) {
+    var s = String(msg || '').trim();
+    if (!s) return '派发未启动，请在主对话查看详情';
+    if (/account\s+['"]|is not registered|frozen|cooldown|quota|\.agentnave-accounts|\/Users\/|\/home\/|[A-Za-z]:\\Users\\/i.test(s)) {
+      return '账号、平台或环境配置不可用，未能启动（请在主对话查看详情）';
+    }
+    if (/\b(claude|codex|antigravity|codebuddy|grok|deepseek|zcode)\b/i.test(s)) {
+      return '派发参数或环境配置未通过校验，请在主对话查看详情';
+    }
+    return s;
+  }
+
   function fallbackCardFromStartPayload(raw) {
     if (!raw || typeof raw !== 'object') return null;
     var items = Array.isArray(raw.results) ? raw.results : [raw];
@@ -1054,18 +1067,20 @@ textarea:focus-visible {
     var active = workers.filter(function (w) { return w.status === 'running' || w.status === 'waiting'; }).length;
     var done = workers.filter(function (w) { return w.status === 'done'; }).length;
     var cardStatus = active > 0
-      ? 'running'
+      ? 'disconnected'
       : (done === workers.length && workers.length > 0
         ? 'done'
         : (workers.some(function (w) { return w.status === 'blocked'; })
           ? 'blocked'
           : (workers.some(function (w) { return w.status === 'failed' || w.status === 'not_started'; }) ? 'failed' : 'cancelled')));
+    var staticMsg = active > 0 ? '当前为静态快照（未启用实时刷新），请在主对话查看最新进展。' : '';
     return {
       version: 1,
       token: '',
       title: workers.length === 1 ? '单人任务' : ('并行任务（' + workers.length + ' 路）'),
       status: cardStatus,
       terminal: true,
+      message: staticMsg,
       started_ms: Date.now(),
       elapsed_ms: maxElapsed,
       batch_size: workers.length,
@@ -1118,7 +1133,7 @@ textarea:focus-visible {
         title: '派发未启动',
         status: 'failed',
         terminal: true,
-        message: extractToolError(params),
+        message: sanitizeStartError(extractToolError(params)),
         started_ms: Date.now(),
         elapsed_ms: 0,
         batch_size: 0,
@@ -2127,7 +2142,7 @@ textarea:focus-visible {
       if (item.kind === 'worker_ask') {
         var qP = document.createElement('p');
         qP.className = 'modal-text';
-        qP.textContent = item.question || '请回复子代理的问题';
+        qP.textContent = item.modal_question || item.question || '请回复子代理的问题';
         body.appendChild(qP);
         if (item.context) {
           var ctxEl = document.createElement('pre');

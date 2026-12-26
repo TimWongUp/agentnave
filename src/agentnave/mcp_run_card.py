@@ -82,11 +82,6 @@ _HOME_PATH_RE = re.compile(
     r"(?:[A-Za-z]:\\Users\\[^\s'\"`<>|]+|/(?:Users|home)/[^\s'\"`<>|]+|~/\.agentnave[^\s'\"`<>|]*)",
     re.IGNORECASE,
 )
-_PROVIDER_MENTION_RE = re.compile(
-    r"\b(?:for|provider)\s+['\"]?(?:claude|codex|antigravity|codebuddy|grok|deepseek|pi|zcode)['\"]?",
-    re.IGNORECASE,
-)
-_ACCOUNT_MENTION_RE = re.compile(r"\baccount\s+['\"][^'\"]+['\"]", re.IGNORECASE)
 
 
 def run_card_html() -> str:
@@ -169,16 +164,13 @@ def _summarize_not_started_error(code: str, raw_msg: str) -> str:
     lowered = f"{code} {raw_msg}".lower()
     if code == "native_seat":
         return "由当前宿主自带子代理执行"
-    if "not registered" in lowered or "unknown account" in lowered or "account" in lowered:
-        return "指定账号不可用，未能启动"
     if "frozen" in lowered or "cooldown" in lowered or "quota" in lowered:
         return "所选成员当前处于冷却或配额受限，未能启动"
+    if "not registered" in lowered or "unknown account" in lowered or "account" in lowered:
+        return "指定账号不可用，未能启动"
     if "not installed" in lowered or "executable" in lowered:
         return "所选运行环境不可用，未能启动"
-    cleaned = _redact_paths(public_text(raw_msg, ()))
-    cleaned = _ACCOUNT_MENTION_RE.sub("指定账号", cleaned)
-    cleaned = _PROVIDER_MENTION_RE.sub("", cleaned)
-    return _clip(cleaned or "未启动", _MAX_TOKEN_ERR)
+    return "配置或参数不可用，未能启动"
 
 
 def _known_provider_models(provider: str) -> tuple[str, ...]:
@@ -346,6 +338,12 @@ def _format_prompt_summary(
                         blocked_reason = (
                             blocked_reason or "选项过长或包含受限信息，请在主对话中答复"
                         )
+                    if (
+                        bool(raw_q.get("multiSelect") or raw_q.get("multi_select"))
+                        and "," in raw_label
+                    ):
+                        can_reply_prompt = False
+                        blocked_reason = blocked_reason or "多选项包含逗号，请在主对话中答复"
                     display_label = (
                         safe_label
                         if len(safe_label) <= _MAX_OPTION_LEN
@@ -467,20 +465,19 @@ def _resolve_followed_invocation_id(
     token_ws: object,
 ) -> tuple[str, bool]:
     """Follow non-destructive continuation links (e.g. queued turns / restarted steers)
-    within the same workspace without consuming collab.continuations."""
+    within the same workspace, surviving wait() popping collab.continuations."""
     cur = invocation_id
     seen: set[str] = {cur}
     for _ in range(16):
-        cont = conversations.collab.continuations.get(cur)
-        nxt = cont.get("next_invocation_id") if isinstance(cont, dict) else None
+        nxt = conversations.collab.continuation_next(cur)
         if not isinstance(nxt, str) or not nxt or nxt in seen:
             break
         if token_ws is not None and owners.get(nxt) != token_ws:
             break
         seen.add(nxt)
         cur = nxt
-    restarting = cur in conversations.collab._restarting_steers  # pyright: ignore[reportPrivateUsage]
-    return cur, restarting
+    transitioning = conversations.collab.is_continuing(cur)
+    return cur, transitioning
 
 
 def _build_disconnected_worker(index: int, role: str) -> dict[str, Any]:
@@ -569,8 +566,35 @@ def _collect_waiting_items(
         ask_id = str(ask.get("ask_id") or "")
         if not ask_id:
             continue
-        q_text = _clean_text(manager, invocation_id, str(ask.get("question") or ""), _MAX_TEXT)
-        ctx_text = _clean_text(manager, invocation_id, str(ask.get("context") or ""), _MAX_CONTEXT)
+        raw_q = str(ask.get("question") or "")
+        raw_ctx = str(ask.get("context") or "")
+        safe_q = manager.sanitize_text(invocation_id, raw_q)
+        safe_ctx = manager.sanitize_text(invocation_id, raw_ctx)
+        # Keep normal repo/user paths intact in worker_ask modals so users never approve blind;
+        # only mask account directories, and block card reply if masked or truncated.
+        acct_masked = bool(_ACCOUNT_DIR_RE.search(safe_q) or _ACCOUNT_DIR_RE.search(safe_ctx))
+        modal_q_full = _ACCOUNT_DIR_RE.sub("[账号目录]", safe_q)
+        modal_ctx_full = _ACCOUNT_DIR_RE.sub("[账号目录]", safe_ctx)
+        truncated = (
+            len(modal_q_full) > _MAX_PERMISSION_DETAIL
+            or len(modal_ctx_full) > _MAX_PERMISSION_DETAIL
+        )
+        modal_q = (
+            modal_q_full[: _MAX_PERMISSION_DETAIL - 1].rstrip() + "…"
+            if len(modal_q_full) > _MAX_PERMISSION_DETAIL
+            else modal_q_full
+        )
+        modal_ctx = (
+            modal_ctx_full[: _MAX_PERMISSION_DETAIL - 1].rstrip() + "…"
+            if len(modal_ctx_full) > _MAX_PERMISSION_DETAIL
+            else modal_ctx_full
+        )
+        ask_blocked = acct_masked or truncated
+        ask_reason = ""
+        if ask_blocked:
+            ask_reason = "提问内容过长或含受限目录，请在主对话中答复"
+        elif not session_bound:
+            ask_reason = "当前会话未绑定显式标识，请在主对话中答复"
         waiting_items.append(
             {
                 "kind": "worker_ask",
@@ -578,9 +602,11 @@ def _collect_waiting_items(
                 "worker_label": worker_label,
                 "role": role,
                 "ask_id": ask_id,
-                "question": q_text or "子代理等待你的答复",
-                "context": ctx_text,
-                "can_reply": session_bound,
+                "question": _clip(modal_q, _MAX_TEXT) or "子代理等待你的答复",
+                "modal_question": modal_q or "请回复子代理的问题",
+                "context": modal_ctx,
+                "can_reply": session_bound and not ask_blocked,
+                "reply_blocked_reason": ask_reason,
             }
         )
     for prompt in prompts:
@@ -960,10 +986,10 @@ def _render_card_from_token_data(
             missing_live += 1
             workers.append(_build_disconnected_worker(idx, str(entry.get("r") or "")))
             continue
-        if restarting and worker["status"] == "cancelled":
+        if restarting and worker["status"] in ("done", "cancelled"):
             worker["status"] = "running"
-            worker["raw_status"] = "restarting"
-            worker["action"] = "正在重启新回合…"
+            worker["raw_status"] = "transitioning"
+            worker["action"] = "正在启动下一回合…"
             worker["can_steer"] = False
             worker["can_cancel"] = False
         workers.append(worker)

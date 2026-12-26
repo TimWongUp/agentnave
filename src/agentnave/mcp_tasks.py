@@ -63,6 +63,7 @@ from agentnave.mcp_runtime import (
     _scores,
     _unknown_handle,
     _unreceived,
+    finished_payload,
     invocation_request_error,
     round_payload,
     started_payload,
@@ -1756,9 +1757,12 @@ async def cancel(
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
             await conversations.wait_settled(id)
-            if not from_card:
-                conversations.delivered_tasks.add(id)
-                delivered = True
+            if from_card:
+                # Never call update_payload here: it destructively consumes voided_queue and
+                # queued_continuation, which must stay intact for the supervisor's wait().
+                return {"invocation": finished_payload(id, result)}
+            conversations.delivered_tasks.add(id)
+            delivered = True
             return {"invocation": update_payload(manager, conversations, id, result)}
         try:
             round_ = await conversations.cancel(id)
