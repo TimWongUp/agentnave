@@ -867,7 +867,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor :is(.pod-toggle, .desk:not(.compact) .role:not(:empty), .desk:not(.compact, [data-named]) .nm) { max-width: var(--line1, calc(1.60 * var(--R))); }
 .stage > .floor .pod-toggle { width: fit-content; }
 .stage > .floor :is(.pod[data-wrap] .pod-toggle, .desk[data-wrap]:not(.compact) .role:not(:empty), .desk[data-wrap]:not(.compact, [data-named]) .nm) { max-width: var(--line2, calc(1.12 * var(--R))); }
-.stage > .floor[data-compact-text] :is(.pod-name, .desk:not(.compact) .role:not(:empty), .desk:not(.compact, [data-named]) .nm) { line-height: calc(14.5 * var(--tu, var(--u))); }
+.stage > .floor[data-compact-text] :is(.pod-name, .desk:not(.compact) .role:not(:empty), .desk:not(.compact, [data-named]) .nm) { line-height: calc(13.8 * var(--tu, var(--u))); }
 
 /* level two: a figure at its desk, filling the ring; the name of the team or the task and its model under the desk */
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }

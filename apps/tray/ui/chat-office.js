@@ -1458,11 +1458,11 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, bias = 0.35, rows, free }) {
+function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
-  const arcU = Math.min(u, 3.05);
+  const arcU = Math.min(u, arcMaxU);
   const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
-  const room = end * wide - least - lines * u;
+  const room = end * wide - least - lines * Math.min(u, linesMaxU);
   const fitCircle = deskFit(R, least, rSafe);
   const scene = Math.min(most * wide, room / (DESK_FOOT - HAIR), fitCircle || Infinity);
   const legHalf = 0.47 * scene;
@@ -1483,21 +1483,21 @@ function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10,
 }
 const TEXTS = {
   lead: { lines: 26.5, most: 0.92, end: 0.945, off: -0.016, rows: [15, 13.5], free: 135, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.25 },
-  boss: { lines: 36, most: 0.94, end: 0.952, off: 0.004, rows: [20, 16], free: 221, arc: true, arcTop: 10, arcGap: 5.5, arcSlope: 14.2, bias: 0.22 },
+  boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 23.5, most: 0.92, end: 0.945, off: -0.026, rows: [14.5, 13], free: 135, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.22 },
-  boss: { lines: 34, most: 0.94, end: 0.956, off: -0.009, rows: [18, 13], free: 221, arc: true, arcTop: 8, arcGap: 4.0, arcSlope: 13.2, bias: 0.22 },
+  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.036, rows: [13.8, 12.2], free: 135, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
+  boss: { lines: 28.0, most: 0.94, end: 0.953, off: -0.038, rows: [18, 13], free: 221, arc: true, arcTop: 13, arcGap: 10.5, arcSlope: 14.3, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
   lead: { lines: 26.5, most: 0.92, end: 0.941, off: -0.024, rows: [15, 13.5], free: 130.5, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.25 },
-  boss: { lines: 36, most: 0.94, end: 0.952, off: -0.004, rows: [20, 16], free: 221, arc: true, arcTop: 10, arcGap: 5.5, arcSlope: 14.2, bias: 0.22 },
+  boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 23.5, most: 0.92, end: 0.945, off: -0.034, rows: [14.5, 13], free: 134, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.22 },
-  boss: { lines: 34, most: 0.94, end: 0.956, off: -0.015, rows: [18, 13], free: 221, arc: true, arcTop: 8, arcGap: 4.0, arcSlope: 13.2, bias: 0.22 },
+  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.044, rows: [13.8, 12.2], free: 135, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
+  boss: { lines: 28.0, most: 0.94, end: 0.953, off: -0.040, rows: [18, 13], free: 221, arc: true, arcTop: 13, arcGap: 10.5, arcSlope: 14.3, arcMaxU: 3.35, bias: 0.22 },
 };
 function inPlate(R, u, plate) {
   return inRing(R, u, plate);
@@ -1561,12 +1561,12 @@ const Orbit = (() => {
     const raw = Math.max(0.55, 1 / safeK);
     return OfficeLook.geared() ? raw : Math.min(raw, tu);
   };
-  const arcUnit = (safeK, tu) => Math.min(tu, Math.max(0.55, 1.01 / safeK));
+  const arcUnit = (safeK) => Math.min(4.2, Math.max(0.55, 1.01 / safeK));
   function syncTextScale(k = cam.k, force = false) {
     const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
     const tu = Math.min(base, MAX_READ / safeK);
     const su = sayUnit(safeK, tu);
-    const au = arcUnit(safeK, tu);
+    const au = arcUnit(safeK);
     textUnit = tu;
     if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
     lastScaleK = safeK;
@@ -1586,7 +1586,7 @@ const Orbit = (() => {
     const geared = OfficeLook.geared();
     const pitch = OfficeGears.TABLE.seat * 0.94;
     const tightSay = geared && su * 64 > pitch;
-    const hideSay = geared && su * 44 > pitch;
+    const hideSay = geared && su * 45 > pitch;
     for (const room of el.rooms.children) {
       if (!room.hasAttribute("data-crowd")) {
         setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
@@ -1668,7 +1668,7 @@ const Orbit = (() => {
     flight = null;
   }
   const flightFrame = (p) => {
-    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK, tu), au = arcUnit(safeK, tu);
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK, tu), au = arcUnit(safeK);
     return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px`, "--au": `${au.toFixed(3)}px` };
   };
   // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
@@ -2086,9 +2086,10 @@ const Orbit = (() => {
     }
     setAttr(node, "data-wrap", null);
     const roleEl = node.querySelector(".role");
+    // For nameless desks, balance only the model child span so .nm keeps its [model, effort] children intact.
     const labelEl = node.classList.contains("pod")
       ? node.querySelector(".pod-name")
-      : (roleEl?.textContent ? roleEl : node.querySelector(".nm"));
+      : (roleEl?.textContent ? roleEl : model);
     if (!labelEl || !text) return;
     if (labelEl.textContent !== labelEl.dataset.balancedText) labelEl.dataset.fullName = labelEl.textContent;
     const raw = labelEl.dataset.fullName || "";

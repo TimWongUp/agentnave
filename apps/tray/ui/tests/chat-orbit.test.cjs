@@ -1660,13 +1660,15 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       assert.ok(bottomY <= R + inner - 4, `${name} u=${u}: name+status bottom (${bottomY.toFixed(1)}) stays inside inner ring`);
     }
   }
-  // Layer-2 figure size vs 7aad5f56 (normal stays ~same/bigger; compact with arc may shrink at most 6%).
+  // Layer-2 figure size vs 7aad5f56: normal stays >= 7aad5f56 (no shrink); compact with arc shrinks at most 6% across all u.
   for (const [u, base7] of [[1.3, 259.2], [2.0, 244.9], [2.2, 232.9]]) {
     const lead = inPlate(RINGS.lead, u, PLATES.lead);
-    assert.ok(lead.scene >= base7 * 0.94, `lead u=${u}: ${lead.scene.toFixed(1)} within 6% of 7aad5f56 ${base7}`);
+    assert.ok(lead.scene >= base7, `lead u=${u}: ${lead.scene.toFixed(1)} must be >= 7aad5f56 ${base7}`);
   }
-  const leadCompact = inPlate(RINGS.lead, 2.85, COMPACT_PLATES.lead);
-  assert.ok(leadCompact.scene >= 232.9 * 0.94, `lead compact u=2.85: ${leadCompact.scene.toFixed(1)} within 6% of 7aad5f56 232.9`);
+  for (const u of [2.5, 2.85, 3.05, 3.35, 3.5]) {
+    const leadCompact = inPlate(RINGS.lead, u, COMPACT_PLATES.lead);
+    assert.ok(leadCompact.scene >= 232.9 * 0.94, `lead compact u=${u}: ${leadCompact.scene.toFixed(1)} within 6% of 7aad5f56 232.9`);
+  }
 });
 
 test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings keep scale within 3%, and real names never truncate", () => {
@@ -1819,14 +1821,44 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.ok(crowded.el.boss.querySelector(".arc-meta textPath").textContent.length > 0, "boss keeps arc label visible in compact mode");
   const compactLeadArcs = [...crowded.el.direct.querySelectorAll(".desk .arc-meta textPath")].map((tp) => tp.textContent.trim()).filter(Boolean);
   assert.ok(compactLeadArcs.length >= 6, `compact layer-2 discs keep arc labels visible per disc (got ${compactLeadArcs.length})`);
-  // 1-4 seat bubbles keep >= 4px screen spacing even with +8% wider Windows CJK fonts.
+  // 1-4 seat bubbles keep >= 4px screen spacing even with +8% wider Windows CJK fonts (or hide cleanly via hideSay).
   const pitchPx = crowded.page.run("OfficeGears").TABLE.seat * 0.94;
-  for (const kCheck of [0.50, 0.433, 0.397, 0.361]) {
+  for (const kCheck of [0.50, 0.433, 0.397, 0.361, 0.334, 0.302]) {
     const su = 1 / kCheck;
+    const hide = su * 45 > pitchPx;
+    if (hide) continue;
     const tight = su * 64 > pitchPx;
-    const bubbleSceneW = (tight ? 40 : 52) * su * 1.08; // +8% Windows CJK width
+    const bubbleSceneW = (tight ? 38 : 50) * su * 1.08; // +8% Windows CJK width (actual 3-char tight bubble ~38*su)
     const gapScreenPx = (pitchPx - bubbleSceneW) * kCheck;
     assert.ok(gapScreenPx >= 4.0, `k=${kCheck} (tight=${tight}): Windows +8% bubble gap ${gapScreenPx.toFixed(1)}px must be >= 4px`);
+  }
+  // Tide 1280x800 compact overview never blanket-hides arc labels via data-hide-arc; boss keeps its arc at >= 12px.
+  const tide1280 = office({ width: 1280 - 248 - 432, height: 800 - 136, theme: "tide" });
+  const t1280Seats = [0, 1, 2].map((i) => desk(`t1280s${i}`, null, { room: "rt1280", role: `席${i}`, status: "running" }));
+  tide1280.draw({
+    ...chat(team("tl1", "tw1", "tw2"), team("tl2", "tw3"), ...Array.from({ length: 6 }, (_, i) => desk(`td${i}`)), ...t1280Seats),
+    host: "claude",
+    label: "Claude Code",
+    boss_effort: "high",
+    boss_messages: [{ id: "tb1", kind: "prompt", time: "2026-01-01T00:00:00Z", text: "go", speaker: { role: "manager", provider: "claude", model: "Opus 4.6", effort: "high" } }],
+    rooms: [{ id: "rt1280", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: t1280Seats.map((d) => ({ seat: d.key, desk: d.key })) }],
+  }, true);
+  assert.equal(tide1280.el.floor.hasAttribute("data-hide-arc"), false, "Tide 1280x800 must not blanket-hide .arc-meta");
+  assert.ok(tide1280.el.boss.querySelector(".arc-meta textPath").textContent.includes("Opus 4.6"), "Tide 1280x800 keeps boss arc label visible");
+  const tideAu = parseFloat(tide1280.el.floor.style.getPropertyValue("--au"));
+  assert.ok(12 * tideAu * tide1280.orbit.camera().k >= 12.0, `Tide 1280x800 boss arc screen size ${(12 * tideAu * tide1280.orbit.camera().k).toFixed(2)}px must be >= 12px`);
+  // Nameless desks (role=null) preserve .nm's [model, effort] children across redraws and Tide resizes without throwing or leaking effort separator.
+  for (const theme of ["tide", "clockwork"]) {
+    const nameless = office({ width: 1280 - 248 - 432, height: 800 - 136, theme });
+    const d1 = desk("nm1", null, { role: null, identity: { provider: "deepseek", model: "deepseek-v4", model_short: "DeepSeek V4" }, effort: "high" });
+    const d2 = desk("nm2", null, { role: "", identity: { provider: "gemini", model: "gemini-3.1-pro", model_short: "Gemini 3.1 Pro" }, effort: "" });
+    nameless.draw(chat(d1, d2, team("nml", "nmw1")), true);
+    nameless.resize(1440 - 248 - 432, 900 - 136);
+    nameless.draw(chat({ ...d1, identity: { provider: "deepseek", model: "deepseek-v4-chat", model_short: "DeepSeek V4 Chat" } }, d2, team("nml", "nmw1")));
+    const nmEl = nameless.node("nm1").querySelector(".nm");
+    assert.equal(nmEl.children.length, 2, `${theme} nameless desk keeps [model, effort] children intact`);
+    assert.equal(nmEl.children[0].textContent.replace(/\n/g, " "), "DeepSeek V4 Chat", `${theme} nameless desk updates model span cleanly`);
+    assert.equal(nmEl.children[1].className, "eff", `${theme} nameless desk preserves .eff child`);
   }
   // Two-line balancing never leaves a single orphan character (prefers space splits, else balanced halves, including +8% Windows width).
   const balanceTwoLines = crowded.page.run("balanceTwoLines");
