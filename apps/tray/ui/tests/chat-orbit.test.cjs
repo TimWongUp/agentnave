@@ -1805,13 +1805,34 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
   const tableDeep = crowded.page.run("OfficeGears").TABLE.deep;
   assert.ok(tableDeep >= 96, `Clockwork curved bench deep=${tableDeep} holds 2-line name + 12px plate inside front face`);
-  // Verify twoLines clears data-wrap before re-measuring and only narrows when line 2 exceeds --line2,
-  // and that reset() removes --k and --tu when leaving orbit mode.
+  // Verify twoLines clears stale data-wrap, sets data-wrap when line 2 exceeds --line2 (for leads AND direct reports),
+  // safely ignores empty-office nodes without .nm during zoom, and reset() removes --k and --tu.
   const pod0 = crowded.el.desks.querySelector(".pod") || crowded.el.direct.querySelector(".desk");
   assert.ok(pod0);
   pod0.setAttribute("data-wrap", "");
   crowded.orbit.place();
   assert.equal(pod0.hasAttribute("data-wrap"), false, "twoLines clears stale data-wrap when line 2 does not exceed --line2");
+  const direct0 = crowded.el.direct.querySelector(".desk");
+  assert.ok(direct0, "direct report present");
+  const origRange = crowded.page.document.createRange;
+  crowded.page.document.createRange = () => ({
+    selectNodeContents(target) { this._t = target; },
+    getClientRects() {
+      const k = crowded.orbit.camera().k || 1;
+      const line2 = parseFloat(crowded.el.floor.style.getPropertyValue("--line2")) || 120;
+      const w = (line2 + 30) * k;
+      return this._t?.classList?.contains("role")
+        ? [{ top: 0, left: 0, right: w, width: w, height: 18 }, { top: 20, left: 0, right: w, width: w, height: 18 }]
+        : [];
+    },
+  });
+  crowded.orbit.place();
+  assert.equal(direct0.hasAttribute("data-wrap"), true, "direct report measures visible .role (not hidden .nm) and sets data-wrap when line 2 exceeds --line2");
+  crowded.page.document.createRange = origRange;
+  const emptyOffice = office({ width: 760, height: 764, theme: "clockwork", motion: true });
+  emptyOffice.draw(chat(), true);
+  emptyOffice.arrive();
+  assert.doesNotThrow(() => { emptyOffice.orbit.zoom(1.2); emptyOffice.arrive(); }, "zooming in an empty office does not throw in twoLines");
   crowded.orbit.reset();
   assert.equal(crowded.el.floor.style.getPropertyValue("--k"), "", "reset clears --k");
   assert.equal(crowded.el.floor.style.getPropertyValue("--tu"), "", "reset clears --tu");

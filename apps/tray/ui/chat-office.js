@@ -1974,17 +1974,22 @@ const Orbit = (() => {
   // always clear data-wrap before measuring so widening the window restores single-line layout cleanly.
   const measured = new WeakMap();
   function twoLines(node) {
-    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm"), [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
+    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm");
+    if (!nm) return;
+    const [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
     if (measured.get(node) !== key) {
       measured.set(node, key);
       setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
     }
     setAttr(node, "data-wrap", null);
-    const labelEl = node.classList.contains("pod") ? node.querySelector(".pod-name") : node.querySelector(".role:not(:empty), .nm");
+    const roleEl = node.querySelector(".role");
+    const labelEl = node.classList.contains("pod")
+      ? node.querySelector(".pod-name")
+      : (roleEl?.textContent ? roleEl : node.querySelector(".nm"));
     if (!labelEl || !text) return;
     let overLine2 = false;
     const line2 = parseFloat(world.style.getPropertyValue("--line2")) || 0;
-    if (line2 > 0 && typeof document !== "undefined" && typeof document.createRange === "function" && labelEl.firstChild) {
+    if (line2 > 0 && typeof document !== "undefined" && typeof document.createRange === "function" && (labelEl.firstChild || labelEl.textContent)) {
       const range = document.createRange();
       range.selectNodeContents(labelEl);
       const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
