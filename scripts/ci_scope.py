@@ -84,6 +84,7 @@ SKILL_TESTS = (*CONTRACT_TESTS, "tests/test_skill_sync.py")
 # Every Python change is also type-checked as Windows and macOS on Linux.
 PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "src/agentnave/accounts.py": ("tests/test_members.py",),
+    "src/agentnave/adapters/antigravity.py": ("tests/test_core.py",),
     "src/agentnave/adapters/claude.py": (
         "tests/test_adapters.py",
         "tests/test_windows_claude_terminal.py",
@@ -128,6 +129,7 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
         "tests/test_inbox_watch.py",
         "tests/test_wait_guidance.py",
     ),
+    "src/agentnave/process_owner.py": ("tests/test_orphan_recovery.py",),
     "src/agentnave/processes.py": ("tests/test_processes.py",),
     "src/agentnave/relay.py": ("tests/test_relay.py",),
     # Removes seat junctions through locks.py; only its Windows test covers them.

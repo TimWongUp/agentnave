@@ -304,6 +304,20 @@ class Database:
             raise OSError(str(exc)) from exc
         return None if row is None else str(row[0])
 
+    def running_task_conversations(self) -> list[str]:
+        """Ids of conversations that still have at least one task row in 'running' status."""
+        connection = self._read()
+        if connection is None:
+            return []
+        try:
+            rows = connection.execute(
+                "SELECT DISTINCT conversation_id FROM tasks WHERE status = 'running' "
+                "ORDER BY conversation_id"
+            ).fetchall()
+        except sqlite3.Error as exc:
+            raise OSError(str(exc)) from exc
+        return [str(row[0]) for row in rows]
+
     def workspace_conversations(self, workspace: str) -> list[str]:
         """Ids of a workspace's conversations, oldest first."""
         connection = self._read()
