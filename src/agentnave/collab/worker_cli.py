@@ -12,6 +12,7 @@ import contextlib
 import http.client
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -28,6 +29,62 @@ ENV_DROPBOX = "AGENTNAVE_WORKER_DROPBOX"
 MUTATING_ACTIONS = frozenset(
     {"ask", "milestone", "note", "dispatch", "recommend-seat", "cancel", "reply", "answer-prompt"}
 )
+
+
+# The channel takes 32 KiB per request; the rest covers its envelope and request id.
+MAX_REVIEW_REQUEST_BYTES = 30 * 1024
+_REVIEW_TITLE_CHARS = 1000
+_REVIEW_DESCRIPTION_HEAD = 1500
+_REVIEW_DESCRIPTION_TAIL = 490
+_NUMSTAT_LINE = re.compile(r"(\d+|-)\t(\d+|-)\t(\S.*)")
+
+
+def _payload_bytes(payload: dict[str, object]) -> int:
+    return len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+
+def _fit_review(title: str, numstat: str, review: dict[str, object]) -> dict[str, object]:
+    """A review-depth request within the channel's size. What is cut is said, so the service
+    never waives a change it did not see in full; the minimum depth always goes along."""
+    base: dict[str, object] = {"action": "recommend-seat", "access": "read", "isolation": False}
+    payload = {**base, "prompt": title, "review": {**review, "numstat": numstat}}
+    if _payload_bytes(payload) <= MAX_REVIEW_REQUEST_BYTES:
+        return payload
+    lines = [line.strip() for line in numstat.splitlines() if line.strip()]
+    if not all(_NUMSTAT_LINE.fullmatch(line) for line in lines):
+        # Checked here because cutting could hide a diff the service would refuse.
+        raise ValueError("--numstat takes `git diff --numstat` lines only: added, deleted, path")
+    short = {**review}
+    clipped = len(title) > _REVIEW_TITLE_CHARS
+    description = review.get("description")
+    kept_chars = _REVIEW_DESCRIPTION_HEAD + _REVIEW_DESCRIPTION_TAIL
+    if isinstance(description, str) and len(description) > kept_chars:
+        head = description[:_REVIEW_DESCRIPTION_HEAD]
+        short["description"] = f"{head}\n…\n{description[-_REVIEW_DESCRIPTION_TAIL:]}"
+        clipped = True
+
+    def fitted(kept: list[str], omitted: int, clipped: bool) -> dict[str, object]:
+        return {
+            **base,
+            "prompt": title[:_REVIEW_TITLE_CHARS],
+            "review": {
+                **short,
+                "numstat": "\n".join(kept),
+                "omitted_files": omitted,
+                "clipped": clipped,
+            },
+        }
+
+    room = MAX_REVIEW_REQUEST_BYTES - _payload_bytes(fitted([], len(lines), clipped))
+    kept: list[str] = []
+    for line in lines:
+        room -= len(json.dumps(line, ensure_ascii=False).encode("utf-8")) + 2
+        if room < 0:
+            break
+        kept.append(line)
+    if not kept and lines:  # one absurdly long path
+        kept, clipped = [lines[0][:_REVIEW_TITLE_CHARS]], True
+    return fitted(kept, len(lines) - len(kept), clipped)
 
 
 def _send_http(
@@ -255,13 +312,17 @@ def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], floa
         if args.bot is not None:
             payload["bot"] = args.bot
         if args.numstat is not None:
-            numstat = sys.stdin.read() if args.numstat == "-" else args.numstat
-            review: dict[str, object] = {"numstat": numstat}
+            if args.isolation or args.bot is not None or args.access != "read":
+                raise ValueError("--numstat takes --access read, and no --bot or --isolation")
+            numstat = args.numstat
+            if numstat == "-":  # paths are UTF-8 whatever the console's code page
+                numstat = sys.stdin.buffer.read().decode("utf-8", errors="replace")
+            review: dict[str, object] = {}
             if args.description is not None:
                 review["description"] = args.description
             if args.minimum is not None:
                 review["minimum"] = args.minimum
-            payload["review"] = review
+            return _fit_review(args.prompt, numstat, review), 60.0
         elif args.description is not None or args.minimum is not None:
             raise ValueError("--description and --minimum need --numstat")
         return payload, 60.0

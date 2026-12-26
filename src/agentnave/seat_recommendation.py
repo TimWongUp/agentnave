@@ -31,6 +31,7 @@ from agentnave.members import (
     SettingsFileError,
     auto_specialists_enabled,
     list_members,
+    orchestration_enabled,
 )
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
@@ -41,7 +42,7 @@ from agentnave.orchestration_roles import (
     SeatMetadata,
 )
 from agentnave.read_snapshot import scoped
-from agentnave.seats import read_decision_model, safe_seats
+from agentnave.seats import read_decision_model, read_seats, safe_seats
 from agentnave.transport.sections import opening
 
 # What the decision model reads of a task: all of it up to this many characters, otherwise
@@ -592,12 +593,22 @@ def _only(option: _DecisionOption) -> Recommendation:
     raise AssertionError("a lone option is an ordinary seat")
 
 
-def review_depth_refusal() -> RecommendationError:
-    return RecommendationError(
-        "not_enabled",
-        "The decision model does not judge review depth with picker=boss; set the depth yourself "
-        "per agn-review.",
-    )
+REVIEW_DEPTH_NOT_ENABLED = (
+    "The decision model does not judge review depth with picker=boss; set the depth yourself "
+    "per agn-review."
+)
+
+
+def check_decision_picker(host: Host, refusal: str) -> None:
+    """Refuse unless the decision model picks seats; a broken file is reported as
+    such rather than read as picker=boss."""
+    try:
+        auto_specialists_enabled()  # reads orchestration.json
+        picker = read_seats().picker
+    except (ValueError, OSError) as exc:
+        raise RecommendationError("config_error", str(exc)) from exc
+    if picker != "decision" or not orchestration_enabled(host):
+        raise RecommendationError("not_enabled", refusal)
 
 
 @scoped
@@ -1026,7 +1037,7 @@ __all__ = [
     "decide_seats",
     "decision_config",
     "recommend",
-    "review_depth_refusal",
+    "check_decision_picker",
     "recommend_many",
     "seat_request",
     "task_question",

@@ -26,7 +26,6 @@ from agentnave.members import (
     apply_permission,
     apply_seat,
     auto_specialists_enabled,
-    decision_picker,
     list_members,
     orchestration_enabled,
     read_members,
@@ -35,7 +34,7 @@ from agentnave.members import (
 )
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import IMAGE_KIND, ReviewSeat
-from agentnave.review_depth import REVIEW_WAIVED_NEXT, ReviewBrief, decide_depth
+from agentnave.review_depth import REVIEW_WAIVED_NEXT, FittedReviewBrief, decide_depth
 from agentnave.review_family import (
     MAX_IMPLEMENTERS,
     Implementer,
@@ -52,10 +51,11 @@ from agentnave.seat_fallbacks import (
     unavailable_review_message,
 )
 from agentnave.seat_recommendation import (
+    REVIEW_DEPTH_NOT_ENABLED,
     Recommendation,
     RecommendationError,
+    check_decision_picker,
     recommend,
-    review_depth_refusal,
     specialist_options,
 )
 from agentnave.store import Conversation, TaskRecord
@@ -89,7 +89,7 @@ class Brief(BaseModel):
 
 class SeatBrief(Brief):
     # Judge only the review depth of the change whose title is prompt.
-    review: ReviewBrief | None = None
+    review: FittedReviewBrief | None = None
 
 
 class Dispatch(Brief):
@@ -168,6 +168,14 @@ def check_access(spec: SwarmSpec, brief: Brief) -> None:
         )
 
 
+def check_implementers(req: Dispatch) -> None:
+    """Before any decision-model call: implementers only fit a new review in a named slot."""
+    if req.implementers is not None and (
+        req.session_id is not None or req.bot is not None or not is_review_slot(req.seat)
+    ):
+        raise ValueError("implementers needs a review slot as seat, for a new review")
+
+
 async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
     check_access(spec, brief)
     if brief.bot is not None:
@@ -194,8 +202,9 @@ async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
             bot_name=bot.name,
             account_kind=opt.target.account_kind,
         )
-    if not decision_picker(spec.host):
-        raise ValueError("Use list-seats and choose an explicit seat or bot with picker=boss")
+    check_decision_picker(
+        spec.host, "Use list-seats and choose an explicit seat or bot with picker=boss"
+    )
     return await recommend(
         brief.prompt,
         brief.access,
@@ -213,8 +222,7 @@ async def review_depth(spec: SwarmSpec, brief: SeatBrief) -> dict[str, object]:
     assert brief.review is not None
     if brief.access != "read" or brief.bot is not None or brief.isolation:
         raise ValueError("Review depth takes a title with read access, and no bot or isolation")
-    if not decision_picker(spec.host):
-        raise review_depth_refusal()
+    check_decision_picker(spec.host, REVIEW_DEPTH_NOT_ENABLED)
     found = await decide_depth(brief.prompt, brief.review)
     return {
         "review": found,
@@ -394,8 +402,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     selectors = sum(bool(x) for x in (req.seat, req.bot, req.session_id))
     if selectors != 1 or (req.session_id and req.isolation):
         raise ValueError("Pass seat or bot for new work, or session_id alone for rework")
-    if req.implementers is not None and not is_review_slot(req.seat):
-        raise ValueError("implementers needs a review slot as seat")
+    check_implementers(req)
     resumed = group_session(conversations, spec, req.session_id) if req.session_id else None
     cwd = Path(resumed.cwd) if resumed else spec.cwd_boundary
     if req.bot is not None or (resumed is not None and resumed.bot is not None):

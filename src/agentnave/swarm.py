@@ -31,6 +31,7 @@ from agentnave.swarm_seats import (
     Dispatch,
     SeatBrief,
     Target,
+    check_implementers,
     choose,
     group_session,
     list_seats,
@@ -221,6 +222,7 @@ class SwarmCoordinator:
         self, group: _Group, binding: WorkerBinding, req: Dispatch
     ) -> dict[str, object]:
         ensure_new_work_allowed(self.conversations.root, action="派发蜂群模式任务")
+        check_implementers(req)
         if req.seat == "auto":
             if req.session_id or req.bot:
                 raise ValueError("Omit seat when resuming a session or naming a bot")

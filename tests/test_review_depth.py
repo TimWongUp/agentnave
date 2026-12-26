@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -13,7 +15,9 @@ from fake_cli import write_fake_cli
 from mcp import Client
 from pydantic import ValidationError
 
-from agentnave import decision_engine, mcp_runtime, provider_health
+from agentnave import decision_engine, mcp_runtime, provider_health, review_implementers
+from agentnave.adapters.base import PreparedCommand
+from agentnave.core import InvocationManager
 from agentnave.decision_model import (
     Answer,
     Answers,
@@ -24,9 +28,12 @@ from agentnave.decision_model import (
 )
 from agentnave.host import Host
 from agentnave.mcp_server import mcp
+from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.review_depth import ReviewBrief, decide_depth
 from agentnave.review_family import Implementer, family_first, model_family, review_family
-from agentnave.t3_cache import InstanceAvailability
+from agentnave.review_implementers import group_implementers, workspace_implementers
+from agentnave.store import TaskRecord
+from agentnave.t3_cache import InstanceAvailability, InstanceModels
 from agentnave.t3_recommend import T3RecommendTask, recommend_t3_seats
 from agentnave.t3_seats import T3SeatsFile
 
@@ -335,6 +342,13 @@ async def test_named_and_forwarded_writers_outrank_the_shared_checkout(
             assert [item["model"] for item in named["review_family"]["implementers"]] == [
                 "gpt-6-mini"
             ]
+        # A model name alone does not say whose change it is: the newest writer still counts.
+        added = await _run(client, boss, seat="review-main", implementers=["sonnet"])
+        assert added["review_family"]["relation"] == "same", added
+        assert {
+            item["model"]: item["source"] for item in added["review_family"]["implementers"]
+        } == {"sonnet": "caller", "gpt-6-mini": "latest_task"}
+        assert "only the newest writing task" in added["review_family"]["note"]
         both = await _run(
             client,
             boss,
@@ -380,6 +394,167 @@ async def test_implementers_are_checked_before_anything_starts(boss: Path, root:
 
 
 @pytest.mark.asyncio
+async def test_auto_seat_with_implementers_asks_no_decision_model(
+    boss: Path, root: Path, decider: _Decider
+) -> None:
+    (root / "seats.json").write_text('{"version": 1, "picker": "decision"}')
+    item = {"prompt": "go", "seat": "auto", "access": "read", "implementers": ["gpt-6"]}
+    async with Client(mcp) as client:
+        for tasks in ([item], [item, {"prompt": "go", "access": "read"}]):
+            result = await client.call_tool(
+                "start_agent",
+                {"tasks": tasks, "cwd": str(boss), "manager_session_id": "boss-1"},
+            )
+            assert result.is_error and "review slot" in str(result.content)
+    task = T3RecommendTask(task="t", access="read", seat="auto", implementers=["gpt-6"])
+    with pytest.raises(Exception, match="review slot"):
+        await recommend_t3_seats([task], _t3(root, "gpt-6"))
+    assert not decider.requests
+
+
+@pytest.mark.asyncio
+async def test_shared_checkout_counts_its_own_undeclared_and_failed_writers(
+    boss: Path, root: Path, tmp_path: Path
+) -> None:
+    _local_slots(root, "opus", "gpt-6")
+
+    async def implementers(client: Client, cwd: Path) -> list[str]:
+        review = await _run(client, cwd, seat="review-main")
+        return [item["model"] for item in review["review_family"].get("implementers", [])]
+
+    async with Client(mcp) as client:
+        # Without a declared access the task was free to write.
+        await _run(client, boss, provider="claude", provider_options={"model": "gpt-6-mini"})
+        assert await implementers(client, boss) == ["gpt-6-mini"]
+        # A plain parent directory is not the checkout of the repository inside it.
+        assert await implementers(client, tmp_path) == []
+
+        launched = tmp_path / "launched"
+        write_fake_cli(
+            tmp_path,
+            "claude",
+            f"import pathlib, sys\nsys.stdin.read()\npathlib.Path({str(launched)!r}).touch()\n"
+            "sys.exit(3)\n",
+        )
+        failed = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "go",
+                        "provider": "claude",
+                        "provider_options": {"model": "sonnet"},
+                        "access": "write",
+                    }
+                ],
+                "cwd": str(boss),
+                "manager_session_id": "boss-1",
+            },
+        )
+        handle = cast(dict[str, Any], failed.structured_content)["invocation_id"]
+        await client.call_tool("wait", {"ids": [handle], "manager_session_id": "boss-1"})
+        assert launched.exists()
+        started = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "go", "seat": "review-main"}],
+                "cwd": str(boss),
+                "manager_session_id": "boss-1",
+            },
+        )
+        family = cast(dict[str, Any], started.structured_content)["review_family"]
+        assert [item["model"] for item in family["implementers"]] == ["sonnet"]
+
+
+def _saved(**task: Any) -> TaskRecord:
+    return TaskRecord.model_validate(
+        {
+            "id": "t",
+            "provider": "claude",
+            "model": "m",
+            "cwd": "/",
+            "prompt": "",
+            "time": "",
+            **task,
+        }
+    )
+
+
+def test_only_a_task_that_certainly_never_ran_is_left_out() -> None:
+    wrote = review_implementers._wrote  # pyright: ignore[reportPrivateUsage]
+    assert wrote(_saved(access="write", status="failed", error="provider_error: x"))
+    assert wrote(_saved(access="write", status="failed", error="launch_error: pipe closed"))
+    assert not wrote(_saved(access="write", status="failed", never_started=True))
+    assert not wrote(_saved(access="write", status="failed", error="start_failed"))
+    assert not wrote(_saved(access="read")) and not wrote(_saved(seat="review-main"))
+    assert "never_started" not in _saved().model_dump()
+
+
+@pytest.mark.asyncio
+async def test_newest_writer_is_this_bosss_own_and_a_worker_brings_its_whole_team(
+    boss: Path,
+) -> None:
+    def record(key: str, *tasks: TaskRecord) -> SimpleNamespace:
+        return SimpleNamespace(state=SimpleNamespace(id=key, kind="task", tasks=list(tasks)))
+
+    def wrote(model: str, time: str, **task: Any) -> TaskRecord:
+        return _saved(id=model, model=model, time=time, cwd=str(boss), access="write", **task)
+
+    team = [
+        wrote("lead", "2", swarm_role="sub_boss", invocation_id="L"),
+        wrote("sonnet", "3", swarm_role="worker", parent_invocation_id="L"),
+        wrote("gpt-6", "4", swarm_role="worker", parent_invocation_id="L"),
+    ]
+    records = {
+        "own": [record("a", wrote("grok-5", "1")), record("b", *team)],
+        "handed-over": [record("c", wrote("kimi-k3", "9"))],
+    }
+
+    def workspace_records(key: str) -> list[SimpleNamespace]:
+        return records[key]
+
+    conversations = cast(
+        Any, SimpleNamespace(task_invocations={}, workspace_records=workspace_records)
+    )
+
+    async def models(*names: str, own: str) -> set[str]:
+        found = await workspace_implementers(conversations, records, names, own=own, cwd=boss)
+        return {item.model for item in found}
+
+    assert await models(own="own") == {"sonnet", "gpt-6"}
+    assert await models("opus", own="own") == {"opus", "sonnet", "gpt-6"}
+    assert await models(own="handed-over") == {"kimi-k3"}
+
+    # A lead without writing workers wrote the change itself, whatever model it adds.
+    def group(*parents: str) -> set[str]:
+        found = group_implementers(conversations, "own", team[0], parents, ["opus"])
+        return {item.model for item in found}
+
+    assert group("L") == {"opus", "sonnet", "gpt-6"}
+    assert group("no-workers") == {"opus", "lead"}
+
+
+@pytest.mark.asyncio
+async def test_missing_executable_is_recorded_as_never_started(tmp_path: Path) -> None:
+    manager = InvocationManager()
+
+    async def run(spawned: bool) -> InvocationResult:
+        request = InvocationRequest(provider="claude", prompt="x", cwd=tmp_path)
+        argv = (sys.executable, "-c", "raise SystemExit(3)") if spawned else (str(tmp_path / "no"),)
+        handle = manager.start(request, prepared=PreparedCommand(argv=argv, cwd=tmp_path))
+        result = await manager.wait(handle)
+        assert result is not None
+        return result
+
+    try:
+        missing = await run(spawned=False)
+        assert missing.status is InvocationStatus.FAILED and missing.never_started
+        assert not (await run(spawned=True)).never_started
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_recommend_seat_judges_depth_without_a_seat(
     boss: Path, root: Path, decider: _Decider
 ) -> None:
@@ -415,6 +590,12 @@ async def test_recommend_seat_judges_depth_without_a_seat(
 
         write = await client.call_tool("recommend_seat", {**arguments, "access": "write"})
         assert write.is_error
+
+        asked = len(decider.requests)
+        (root / "seats.json").write_text("{")
+        broken = await client.call_tool("recommend_seat", arguments)
+        assert broken.is_error and "config_error" in str(broken.content)
+        assert "picker=boss" not in str(broken.content) and len(decider.requests) == asked
 
 
 # --- T3 Code path -----------------------------------------------------------------------------
@@ -469,6 +650,28 @@ async def test_t3_review_targets_follow_the_same_family_rule(root: Path) -> None
     models, relations, family = await pick()
     assert models == ["claude-opus-5-5", "gpt-6", "gemini-3.5-pro"]
     assert set(relations) == {"unknown"} and "configured order" in family["note"]
+
+
+@pytest.mark.asyncio
+async def test_t3_family_comes_from_the_target_t3_receives(root: Path) -> None:
+    doc = _t3(root, "claude-opus-5-5", "unreleased")
+    listed = InstanceModels("codex", frozenset({"codex/unreleased"}))
+
+    def models(_instance: str) -> InstanceModels:
+        return listed
+
+    def ok(_instance: str, _model: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    payload = await recommend_t3_seats(
+        [_review("sonnet")], doc, probe_instance=ok, read_models=models
+    )
+    [item] = payload.get("results", [])
+    assert [
+        (entry["target"]["model"], entry.get("family_relation"))
+        for entry in item.get("candidates", [])
+    ] == [("codex/unreleased", "different"), ("claude-opus-5-5", "same")]
+    assert item.get("review_family", {}).get("reviewer_model") == "codex/unreleased"
 
 
 @pytest.mark.asyncio

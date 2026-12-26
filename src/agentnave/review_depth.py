@@ -111,6 +111,14 @@ class ReviewBrief(BaseModel):
         return value
 
 
+class FittedReviewBrief(ReviewBrief):
+    """A brief the team lead's client may have cut to fit its channel. It says what it left out,
+    so a cut change is never waived."""
+
+    omitted_files: int = Field(0, ge=0)
+    clipped: bool = False
+
+
 class DepthErrorPayload(TypedDict):
     code: str
     message: str
@@ -153,6 +161,9 @@ def depth_request(title: str, brief: ReviewBrief) -> tuple[DecisionRequest, bool
     """The question for one change, and whether the model sees all of it."""
     files, omitted = _file_lines(brief.numstat)
     description, clipped = _description(brief.description)
+    if isinstance(brief, FittedReviewBrief):
+        omitted += brief.omitted_files
+        clipped = clipped or brief.clipped
     short_title = " ".join(title.split())
     clipped = clipped or len(short_title) > _MAX_TITLE
     text = (

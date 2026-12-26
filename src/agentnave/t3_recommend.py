@@ -1160,7 +1160,7 @@ def _build_item_payload(
     # one is unusable (ADR-0093). Reviewers of another family than the implementers' go first,
     # in the saved order within each group (ADR-0172).
     ordered = (
-        family_first(resolved.filtered.usable, lambda cand: cand.model, families(implementers))
+        family_first(resolved.filtered.usable, target_model, families(implementers))
         if image or review
         else order_candidates(resolved.filtered.usable, randomize=randomize, randrange=randrange)
     )
@@ -1176,7 +1176,7 @@ def _build_item_payload(
     ]
     if review:
         for entry, cand in zip(candidates_payload, ordered, strict=True):
-            entry["family_relation"] = relation_to(cand.model, implementers)
+            entry["family_relation"] = relation_to(target_model(cand), implementers)
     payload = {
         "task": summary,
         "status": "selected",
@@ -1188,7 +1188,7 @@ def _build_item_payload(
     if resolved.difficulty is not None:
         payload["difficulty"] = resolved.difficulty
     if review:
-        payload["review_family"] = review_family(ordered[0].model, implementers)
+        payload["review_family"] = review_family(target_model(ordered[0]), implementers)
     zh = chinese_task(item.task)
     if item.swarm_role == "sub_boss":
         suffix = T3_SUB_BOSS_ZH if zh else T3_SUB_BOSS_SUFFIX
@@ -1278,8 +1278,7 @@ async def recommend_t3_seats(
         return t3_slots_cache
 
     if not decision and any(item.review is not None for item in tasks):
-        refused = seat_recommendation.review_depth_refusal()
-        raise ToolError(f"{refused.code}: {refused.message}")
+        raise ToolError(f"not_enabled: {seat_recommendation.REVIEW_DEPTH_NOT_ENABLED}")
     if has_local and not decision:
         missing = [
             item
@@ -1766,4 +1765,7 @@ def normalize_t3_recommend_args(arguments: dict[str, Any]) -> dict[str, Any]:
     ):
         if key in arguments:
             one[key] = arguments[key]
-    return {"tasks": [one]}
+    normalized: dict[str, Any] = {"tasks": [one]}
+    if "manager_session_id" in arguments:
+        normalized["manager_session_id"] = arguments["manager_session_id"]
+    return normalized

@@ -10,8 +10,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from agentnave.conversations_store import task_message_id
+from agentnave.isolated.repo import isolated_worktree_root
 from agentnave.review_family import Implementer
-from agentnave.task_isolation import sharing_work_tree
+from agentnave.review_slots import resolve_review_slot_name
+from agentnave.task_isolation import in_same_checkout
 
 if TYPE_CHECKING:
     from agentnave.conversations import Conversations
@@ -19,10 +21,11 @@ if TYPE_CHECKING:
 
 
 def _unique(implementers: Iterable[Implementer]) -> list[Implementer]:
-    """One entry per model; what a task records outranks the caller naming the same model."""
+    """One entry per model, with the source that tells most."""
+    rank = {"caller": 0, "latest_task": 1, "task": 2}
     found: dict[str, Implementer] = {}
     for item in implementers:
-        if item.model not in found or item.source == "task":
+        if item.model not in found or rank[item.source] > rank[found[item.model].source]:
             found[item.model] = item
     return list(found.values())
 
@@ -31,6 +34,7 @@ def _unique(implementers: Iterable[Implementer]) -> list[Implementer]:
 class _SavedTask:
     task: TaskRecord
     ids: frozenset[str]
+    workspace: str
 
 
 def _saved_tasks(conversations: Conversations, workspaces: Iterable[str]) -> list[_SavedTask]:
@@ -51,6 +55,7 @@ def _saved_tasks(conversations: Conversations, workspaces: Iterable[str]) -> lis
                     ),
                 )
             ),
+            workspace,
         )
         for workspace in sorted(set(workspaces))
         for record in conversations.workspace_records(workspace)
@@ -61,6 +66,14 @@ def _saved_tasks(conversations: Conversations, workspaces: Iterable[str]) -> lis
 
 def _actual_model(task: TaskRecord) -> str:
     return task.reported_model or task.model
+
+
+def _wrote(task: TaskRecord) -> bool:
+    """Whether the task may have changed files. Without a declared access it ran unrestricted,
+    unless its seat only reviews; a failure counts unless its CLI certainly never ran."""
+    if task.never_started or task.error == "start_failed" or task.access == "read":
+        return False
+    return task.access == "write" or resolve_review_slot_name(task.seat or task.role) is None
 
 
 def _writers(tasks: Iterable[TaskRecord], saved: Sequence[_SavedTask]) -> list[TaskRecord]:
@@ -81,7 +94,7 @@ def _writers(tasks: Iterable[TaskRecord], saved: Sequence[_SavedTask]) -> list[T
         workers = [
             item.task
             for item in saved
-            if item.task.access == "write" and item.task.parent_invocation_id in turns
+            if _wrote(item.task) and item.task.parent_invocation_id in turns
         ]
         found.extend(workers or [task])
     return found
@@ -93,6 +106,11 @@ def _named_implementers(names: Sequence[str], saved: Sequence[_SavedTask]) -> li
         key = _handle(name)
         tasks = [item.task for item in saved if key in item.ids]
         if tasks:
+            tasks = [
+                task for task in tasks if not task.never_started and task.error != "start_failed"
+            ]
+            if not tasks:
+                raise ValueError(f"implementer {name!r} is a task that never started")
             found.extend(
                 Implementer(_actual_model(task), "task") for task in _writers(tasks, saved)
             )
@@ -114,6 +132,21 @@ def _looks_like_handle(name: str) -> bool:
     return bool(re.fullmatch(r"[0-9a-f]{8}-?([0-9a-f]{4}-?){3}[0-9a-f]{12}(:t:.*)?", name))
 
 
+def _latest_change(tasks: Sequence[_SavedTask], saved: Sequence[_SavedTask]) -> list[TaskRecord]:
+    """The newest writing task; for a team's worker its lead, which stands for all of them."""
+    if not tasks:
+        return []
+    latest = max(tasks, key=lambda item: item.task.time).task
+    if latest.parent_invocation_id is not None:
+        for item in saved:
+            if (
+                item.task.swarm_role == "sub_boss"
+                and item.task.invocation_id == latest.parent_invocation_id
+            ):
+                return [item.task]
+    return [latest]
+
+
 def _directory(task: TaskRecord) -> Path:
     return Path(task.isolation_path or task.cwd)
 
@@ -123,28 +156,37 @@ async def workspace_implementers(
     workspaces: Iterable[str],
     names: Sequence[str],
     *,
+    own: str | None = None,
     cwd: Path | None = None,
     forwarded: Sequence[str] = (),
 ) -> list[Implementer]:
     """Who wrote the change under review, from what the caller names and this workspace's records.
 
     names: model names, or invocation, session or message ids of tasks. Writing tasks whose
-    results are forwarded to the reviewer count too, and so does every writing task that ran in
-    the reviewer's isolated directory, which holds one change. A shared checkout gathers unrelated
-    changes, so its writers count only when nothing else tells.
+    results are forwarded to the reviewer count too. In an isolated directory, which holds one
+    change, every task that wrote there counts. A shared checkout gathers unrelated changes: named
+    or forwarded tasks settle whose change it is, and otherwise only the newest task that wrote
+    there for this boss's own workspace counts, beside any model names given.
     """
     saved = _saved_tasks(conversations, workspaces)
     found = _named_implementers(names, saved)
     keys = {_handle(ref) for ref in forwarded}
-    related = [item.task for item in saved if item.task.access == "write" and item.ids & keys]
+    wrote = [item for item in saved if _wrote(item.task)]
+    related = [item.task for item in wrote if item.ids & keys]
+    settled = bool(related) or any(item.source == "task" for item in found)
+    latest: list[TaskRecord] = []
     if cwd is not None:
-        writers = [item.task for item in saved if item.task.access == "write"]
-        directories = {path for task in writers if (path := _directory(task)).is_dir()}
-        here = await asyncio.to_thread(lambda: set(sharing_work_tree(cwd, directories)))
-        local = [task for task in writers if _directory(task) in here]
-        isolated = [task for task in local if task.isolation_path is not None]
-        related += isolated or ([] if found or related else local)
+        isolated = await asyncio.to_thread(isolated_worktree_root, cwd) is not None
+        if isolated or not settled:
+            directories = {path for item in wrote if (path := _directory(item.task)).is_dir()}
+            here = await asyncio.to_thread(in_same_checkout, cwd, directories)
+            local = [item for item in wrote if _directory(item.task) in here]
+            if isolated:
+                related += [item.task for item in local]
+            else:
+                latest = _latest_change([item for item in local if item.workspace == own], saved)
     found += [Implementer(_actual_model(task), "task") for task in _writers(related, saved)]
+    found += [Implementer(_actual_model(task), "latest_task") for task in _writers(latest, saved)]
     return _unique(found)
 
 
@@ -155,17 +197,16 @@ def group_implementers(
     group: Iterable[str],
     names: Sequence[str],
 ) -> list[Implementer]:
-    """Who wrote a team lead's change: its writing workers, or the lead when it had none and
-    nobody was named. group: the invocations of the lead's thread."""
+    """Who wrote a team lead's change: its writing workers, or the lead when no task of the
+    group is known to have written; model names given only add to them.
+    group: the invocations of the lead's thread."""
     saved = _saved_tasks(conversations, [workspace] if workspace is not None else [])
     parents = set(group)
     members = [item for item in saved if item.task.parent_invocation_id in parents]
     found = _named_implementers(names, members)
     found += [
-        Implementer(_actual_model(item.task), "task")
-        for item in members
-        if item.task.access == "write"
+        Implementer(_actual_model(item.task), "task") for item in members if _wrote(item.task)
     ]
-    if not found and lead.access == "write":
+    if all(item.source == "caller" for item in found) and _wrote(lead):
         found.append(Implementer(_actual_model(lead), "task"))
     return _unique(found)

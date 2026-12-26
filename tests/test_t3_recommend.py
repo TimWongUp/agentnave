@@ -536,10 +536,13 @@ async def test_t3_staged_may_implement_validation_selection_and_receipts(
             probe_instance=ok,
         )
 
-    # Legacy single-item normalization keeps may_implement.
+    # Legacy single-item normalization keeps may_implement and the chat id.
     assert normalize_t3_recommend_args(
         {"task": "check", "access": "read", "may_implement": True, "manager_session_id": "boss-1"}
-    ) == {"tasks": [{"task": "check", "access": "read", "may_implement": True}]}
+    ) == {
+        "tasks": [{"task": "check", "access": "read", "may_implement": True}],
+        "manager_session_id": "boss-1",
+    }
 
     (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
     # Decision picker auto-selection for may_implement=True excludes image seats and uses staged text.

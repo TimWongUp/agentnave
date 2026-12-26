@@ -15,16 +15,16 @@ from agentnave.mcp_payloads import (
     TaskStartPayload,
 )
 from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations
-from agentnave.members import decision_picker
 from agentnave.orchestration_roles import ProviderName
 from agentnave.review_depth import REVIEW_WAIVED_NEXT, ReviewBrief, decide_depth
 from agentnave.seat_recommendation import (
+    REVIEW_DEPTH_NOT_ENABLED,
     Candidate,
     Recommendation,
     RecommendationError,
     brief_with_forward_heads,
+    check_decision_picker,
     recommend,
-    review_depth_refusal,
 )
 from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import ForwardSpecs, parse_reference
@@ -100,9 +100,10 @@ async def _review_depth(
 ) -> SeatRecommendationPayload:
     if access != "read":
         raise ToolError("review needs access='read'.")
-    if not decision_picker(runtime.HOST):
-        refused = review_depth_refusal()
-        raise ToolError(f"{refused.code}: {refused.message}")
+    try:
+        check_decision_picker(runtime.HOST, REVIEW_DEPTH_NOT_ENABLED)
+    except RecommendationError as exc:
+        raise ToolError(f"{exc.code}: {exc.message}") from None
     found = await decide_depth(title, brief)
     return {
         "role": "review",

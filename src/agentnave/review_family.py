@@ -17,6 +17,8 @@ from agentnave.naming import MODEL_FAMILIES
 MAX_IMPLEMENTERS = 16
 
 type Relation = Literal["different", "same", "unknown"]
+# latest_task: only the newest writing task of a shared checkout, so others may be missing.
+type ImplementerSource = Literal["caller", "task", "latest_task"]
 
 # Names that carry no family word of MODEL_FAMILIES, matched from the start of the name.
 _NAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -30,6 +32,7 @@ _NAME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 _VENDORS = {
     "anthropic": "Claude",
     "openai": "GPT",
+    "codex": "GPT",  # how a gateway lists Codex's own OpenAI models (adapters/codex_models.py)
     "google": "Gemini",
     "x-ai": "Grok",
     "xai": "Grok",
@@ -65,7 +68,7 @@ def model_family(model: str | None) -> str | None:
 @dataclass(frozen=True)
 class Implementer:
     model: str
-    source: Literal["caller", "task"]
+    source: ImplementerSource
 
     @property
     def family(self) -> str | None:
@@ -75,7 +78,7 @@ class Implementer:
 class ImplementerPayload(TypedDict):
     model: str
     family: NotRequired[str]
-    source: Literal["caller", "task"]
+    source: ImplementerSource
 
 
 class ReviewFamily(TypedDict):
@@ -145,6 +148,11 @@ def review_family(
         if family is None:
             unrecognized.insert(0, model or "unnamed reviewer model")
         note = f"Cannot confirm a cross-family review; unrecognized: {', '.join(unrecognized)}."
+    if any(item.source == "latest_task" for item in implementers):
+        note += (
+            " In this shared checkout only the newest writing task was counted; if others wrote "
+            "the change, pass their task ids as implementers."
+        )
     if named:
         note += " The caller named this reviewer; candidates were not reordered."
     if relation != "different":

@@ -316,6 +316,7 @@ async def _review_implementers(
         conversations,
         reading_scope(conversations, launch.manager_session_id),
         launch.implementers or (),
+        own=conversations.reading_workspace(launch.manager_session_id),
         cwd=Path(launch.cwd) if launch.cwd is not None else None,
         forwarded=[
             item if isinstance(item, str) else item.message_id for item in launch.forward or ()

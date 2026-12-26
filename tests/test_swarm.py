@@ -21,13 +21,16 @@ from mcp.client import Client
 from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
+from agentnave.collab.sidecar import SwarmSpec
 from agentnave.core import TASK_SEPARATOR, InvocationManager
 from agentnave.db import Database
 from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
 from agentnave.models import Host, InvocationRequest
+from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import Conversation, TaskRecord
 from agentnave.swarm import SwarmCoordinator
+from agentnave.swarm_seats import SeatBrief, choose, review_depth
 
 pytestmark = pytest.mark.asyncio
 
@@ -189,11 +192,13 @@ if task=='family-lead':
     dispatch('wrote',seat='worker-easy',access='write')
     done('sent')
 if task.startswith('depth '):
-    numstat='3\t1\tsrc/a.py\n'
+    numstat=Path('numstat').read_text(encoding='utf-8') if Path('numstat').exists() else '3\t1\tsrc/a.py\n'
     title,*extra=json.loads(task[6:])
     out=subprocess.run([sys.executable,'-m','agentnave.collab.worker_cli','recommend-seat',title,
         '--access','read','--numstat','-',*extra],input=numstat.encode(),capture_output=True,timeout=10)
     done(out.stdout.decode())
+if task.startswith('misplaced '):
+    done(json.dumps(call('dispatch',prompt='x',access='read',seat='auto',implementers=['gpt-6'])))
 if task.startswith('review-group '):
     slot=task.split()[1]
     seats=call('list-seats')
@@ -1531,3 +1536,36 @@ async def test_swarm_judges_review_depth_without_dispatching(
         raised = await judge(client, "--minimum", "deep")
         assert raised["review"]["slots"] == ["review-main", "review-verify"]
         assert raised["review"]["decided_by"] == "minimum"
+
+        # Past the channel's 32 KiB the client cuts, says so, and nothing is waived.
+        rows = "".join(f"1\t0\tdocs/说明-{index:04}.md\n" for index in range(3000))
+        (swarm / "numstat").write_text(rows, encoding="utf-8")
+        cut = await judge(client, "--description", "改" * 6000)
+        assert cut["ok"] and cut["review"]["depth"] == "quick", cut
+        assert "too long" in cut["review"]["reason"]
+        assert "more files" in str(asked[-1].input) and "说明-0000" in str(asked[-1].input)
+        deep = await judge(client, "--minimum", "deep")
+        assert deep["review"]["depth"] == "deep"
+        calls = len(asked)
+        (swarm / "numstat").write_text(rows + "+secret = 1\n", encoding="utf-8")
+        assert (await judge(client))["code"] == "invalid_argument"
+
+        start = await _start(client, swarm, "misplaced x")
+        refused = json.loads((await _result(client, start["invocation_id"]))["output"])
+        assert not refused["ok"] and "review slot" in refused["error"]
+
+        file.write_text("{")
+        # A file that breaks while the lead runs is reported as broken, not as picker=boss.
+        spec = SwarmSpec(
+            1, "root", "group", "read", swarm, isolated=False, host=Host("codex", "env", "codex")
+        )
+        brief = {"prompt": "t", "access": "read"}
+        for request in (
+            review_depth(spec, SeatBrief.model_validate({**brief, "review": {"numstat": rows}})),
+            choose(spec, SeatBrief.model_validate(brief)),
+        ):
+            with pytest.raises(RecommendationError) as broken:
+                await request
+            assert broken.value.code == "config_error"
+            assert "picker=boss" not in broken.value.message
+        assert len(asked) == calls

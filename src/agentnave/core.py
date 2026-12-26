@@ -2180,6 +2180,7 @@ class InvocationManager:
                 record.request.session_id,
                 _duration_ms(started),
                 InvocationError("launch_error", str(exc)),
+                never_started=supervised is None,
             )
         finally:
             record.finish_steers()
@@ -2410,6 +2411,8 @@ class InvocationManager:
                 error,
                 capture_incomplete=capture_incomplete,
                 progress_heads=tuple(record.progress_heads),
+                # Only the supervisor reports this code here: it could not start the provider.
+                never_started=error is not None and error.code == "launch_error",
             )
             return _scrub(
                 await self._observe(
@@ -2483,6 +2486,7 @@ def _cancelled_before_spawn(
         prepared.session_id or record.request.session_id,
         _duration_ms(record.started_at),
         InvocationError("cancelled", "invocation was cancelled"),
+        never_started=True,
     )
 
 

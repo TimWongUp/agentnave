@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentnave import provider_health
 from agentnave.accounts import AccountListing
 from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
-from agentnave.host import HostName, HostSource, host_session_id
+from agentnave.host import HostName, HostSource
 from agentnave.mcp_payloads import BotSummary, ProviderDetails
 from agentnave.member_summary import (
     CompactMeetingStatus,
@@ -102,6 +102,14 @@ class T3MemberListPayload(BaseModel):
 async def t3_recommend_seat(
     tasks: Annotated[list[T3RecommendTask] | None, Field(max_length=MAX_T3_TASKS)] = None,
     *,
+    manager_session_id: Annotated[
+        str | None,
+        Field(
+            min_length=1,
+            max_length=200,
+            description="Supervisor chat ID given to start_bot; finds its tasks in implementers.",
+        ),
+    ] = None,
     ctx: Context[Any],
 ) -> T3RecommendSeatPayload:
     """List T3 Code seats and local specialists, or resolve per-item delegate_task targets or
@@ -120,7 +128,7 @@ async def t3_recommend_seat(
 
         async def find_implementers(names: Sequence[str]) -> list[Implementer]:
             conversations = runtime._conversations(ctx)  # pyright: ignore[reportPrivateUsage]
-            session = t3_child_session_id() if child else host_session_id(runtime.HOST)
+            session = t3_child_session_id() if child else manager_session_id
             return await workspace_implementers(
                 conversations, reading_scope(conversations, session), names
             )
