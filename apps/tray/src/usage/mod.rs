@@ -239,6 +239,18 @@ pub(crate) fn request(
             Err(e) => Response::error(500, &e.to_string()),
         };
     }
+    if path == "/app/usage/desk" {
+        let Some(group) = query_decoded(query, "group") else {
+            return Response::error(400, "缺少工作区");
+        };
+        let Some(desk) = query_decoded(query, "desk") else {
+            return Response::error(400, "缺少工位");
+        };
+        return match query::desk(reader, &group, &desk) {
+            Ok(v) => Response::json(&v),
+            Err(e) => Response::error(500, &e.to_string()),
+        };
+    }
     let spec = match parse_usage_query(query) {
         Ok(spec) => spec,
         Err(msg) => return Response::error(400, msg),
@@ -250,10 +262,14 @@ pub(crate) fn request(
     }
 }
 
+fn query_decoded(query: Option<&str>, key: &str) -> Option<String> {
+    let raw = query_param(query, key)?;
+    let value = percent_decode(raw)?;
+    (!value.is_empty()).then_some(value)
+}
+
 fn query_group(query: Option<&str>) -> Option<String> {
-    let raw = query_param(query, "group")?;
-    let group = percent_decode(raw)?;
-    (!group.is_empty()).then_some(group)
+    query_decoded(query, "group")
 }
 
 pub(crate) fn percent_decode(input: &str) -> Option<String> {

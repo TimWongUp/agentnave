@@ -3,8 +3,8 @@ use crate::data::{Reader, snapshot::Snapshot};
 use crate::projects::{OTHER, Project};
 use chrono::{Days, Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::Connection;
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::Ordering;
 
 use buckets::{BucketRow, DAY, HOUR};
@@ -862,5 +862,322 @@ pub(super) fn workspace_of(snapshots: &[Snapshot], events: &[Event], group: &str
         "total": total.value(),
         "boss": boss.value(),
         "workers": workers.value(),
+    })
+}
+
+const TASK_WINDOW_SLACK_MS: i64 = 2_000;
+
+struct DeskTask {
+    conv_id: String,
+    task_id: String,
+    thread: Option<String>,
+    start: i64,
+    end: i64,
+    invocation_id: Option<String>,
+    parent_invocation_id: Option<String>,
+    root_invocation_id: Option<String>,
+    swarm_role: Option<String>,
+}
+
+fn opt_str(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn group_desk_tasks(snapshots: &[Snapshot], group: &str, now_ms: i64) -> Vec<DeskTask> {
+    let mut out = Vec::new();
+    for s in snapshots {
+        if s.item.mode != "task" || crate::stage::chat_group(&s.item).as_deref() != Some(group) {
+            continue;
+        }
+        for (index, task) in s.view["director"]["tasks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let Some(start) = task["time"].as_str().and_then(at) else {
+                continue;
+            };
+            let task_id = opt_str(task, "id").unwrap_or_else(|| index.to_string());
+            let end = if task["status"] == "running" {
+                now_ms.max(start)
+            } else {
+                start.saturating_add(task["elapsed_ms"].as_i64().unwrap_or(0).max(0))
+            };
+            out.push(DeskTask {
+                conv_id: s.item.id.clone(),
+                task_id,
+                thread: opt_str(task, "thread"),
+                start,
+                end,
+                invocation_id: opt_str(task, "invocation_id"),
+                parent_invocation_id: opt_str(task, "parent_invocation_id"),
+                root_invocation_id: opt_str(task, "root_invocation_id"),
+                swarm_role: opt_str(task, "swarm_role"),
+            });
+        }
+    }
+    out
+}
+
+fn resolve_target_thread<'a>(desk_key: &'a str, tasks: &'a [DeskTask]) -> Option<&'a str> {
+    if let Some(thread) = desk_key.strip_prefix("thread:") {
+        return (!thread.is_empty()).then_some(thread);
+    }
+    let rest = desk_key.strip_prefix("task:")?;
+    let (conv_id, task_id) = rest.split_once(':')?;
+    tasks
+        .iter()
+        .find(|t| t.conv_id == conv_id && t.task_id == task_id)
+        .and_then(|t| t.thread.as_deref())
+}
+
+struct DeskPlan<'a> {
+    target_thread: &'a str,
+    own_tasks: Vec<&'a DeskTask>,
+    worker_tasks: Vec<&'a DeskTask>,
+    is_lead: bool,
+}
+
+fn plan_desk<'a>(tasks: &'a [DeskTask], desk_key: &'a str) -> Option<DeskPlan<'a>> {
+    let target_thread = resolve_target_thread(desk_key, tasks)?;
+    let mut own_tasks: Vec<&DeskTask> = tasks
+        .iter()
+        .filter(|t| t.thread.as_deref() == Some(target_thread))
+        .collect();
+    if own_tasks.is_empty() {
+        return None;
+    }
+    own_tasks.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then_with(|| a.end.cmp(&b.end))
+            .then_with(|| a.conv_id.cmp(&b.conv_id))
+            .then_with(|| a.task_id.cmp(&b.task_id))
+    });
+
+    // Follow stage/group/swarm.rs: a desk is a team lead if it has a sub_boss call and its latest
+    // invocation is not a worker assignment.
+    let latest_inv = own_tasks
+        .iter()
+        .rev()
+        .find_map(|t| t.invocation_id.as_deref());
+    let latest_is_worker = latest_inv.is_some_and(|inv| {
+        own_tasks.iter().any(|t| {
+            t.invocation_id.as_deref() == Some(inv) && t.swarm_role.as_deref() == Some("worker")
+        })
+    });
+    let lead_invs: HashSet<&str> = own_tasks
+        .iter()
+        .filter(|t| t.swarm_role.as_deref() == Some("sub_boss"))
+        .filter_map(|t| t.invocation_id.as_deref())
+        .collect();
+    let is_lead = !lead_invs.is_empty() && !latest_is_worker;
+
+    let mut worker_tasks = Vec::new();
+    if is_lead {
+        let mut team_invs = lead_invs.clone();
+        loop {
+            let before = team_invs.len();
+            for t in tasks {
+                let belongs = t
+                    .parent_invocation_id
+                    .as_deref()
+                    .is_some_and(|p| team_invs.contains(p))
+                    || t.root_invocation_id
+                        .as_deref()
+                        .is_some_and(|r| team_invs.contains(r));
+                if belongs && let Some(inv) = t.invocation_id.as_deref() {
+                    team_invs.insert(inv);
+                }
+            }
+            if team_invs.len() == before {
+                break;
+            }
+        }
+        worker_tasks = tasks
+            .iter()
+            .filter(|t| {
+                t.thread.is_some()
+                    && t.invocation_id
+                        .as_deref()
+                        .is_some_and(|inv| team_invs.contains(inv) && !lead_invs.contains(inv))
+            })
+            .collect();
+    }
+
+    Some(DeskPlan {
+        target_thread,
+        own_tasks,
+        worker_tasks,
+        is_lead,
+    })
+}
+
+fn matches_task(e: &Event, task: &DeskTask) -> bool {
+    task.thread.as_deref() == Some(e.thread.as_str())
+        && e.ts >= task.start.saturating_sub(TASK_WINDOW_SLACK_MS)
+        && e.ts <= task.end.saturating_add(TASK_WINDOW_SLACK_MS)
+}
+
+fn split_turns(own_tasks: &[&DeskTask], own_events: &[&Event]) -> Option<Map<String, Value>> {
+    if own_tasks.len() <= 1 || own_events.is_empty() {
+        return None;
+    }
+    if own_events
+        .iter()
+        .any(|e| matches!(e.provider.as_str(), "hermes" | "devin"))
+    {
+        return None;
+    }
+    if own_tasks.windows(2).any(|w| w[0].end > w[1].start) {
+        return None;
+    }
+    let mut per_turn: Vec<Aggregate> = vec![Aggregate::default(); own_tasks.len()];
+    for &e in own_events {
+        let mut exact_idx = None;
+        let mut exact_hits = 0usize;
+        for (i, t) in own_tasks.iter().enumerate() {
+            if e.ts >= t.start && e.ts <= t.end {
+                exact_idx = Some(i);
+                exact_hits += 1;
+            }
+        }
+        let chosen = if exact_hits == 1 {
+            exact_idx?
+        } else if exact_hits > 1 {
+            return None;
+        } else {
+            let mut loose_idx = None;
+            let mut loose_hits = 0usize;
+            for (i, t) in own_tasks.iter().enumerate() {
+                if e.ts >= t.start.saturating_sub(TASK_WINDOW_SLACK_MS)
+                    && e.ts <= t.end.saturating_add(TASK_WINDOW_SLACK_MS)
+                {
+                    loose_idx = Some(i);
+                    loose_hits += 1;
+                }
+            }
+            if loose_hits != 1 {
+                return None;
+            }
+            loose_idx?
+        };
+        per_turn[chosen].add(e);
+    }
+    let mut map = Map::new();
+    for (task, agg) in own_tasks.iter().zip(per_turn.iter()) {
+        if agg.calls > 0 {
+            map.insert(
+                format!("{}:task:{}", task.conv_id, task.task_id),
+                agg.value(),
+            );
+        }
+    }
+    Some(map)
+}
+
+fn empty_desk(group: &str, desk_key: &str) -> Value {
+    let zero = Aggregate::default();
+    json!({
+        "group": group,
+        "desk": desk_key,
+        "has_data": false,
+        "is_lead": false,
+        "total": zero.value(),
+        "team": Value::Null,
+        "turn_split": false,
+        "turns": {},
+    })
+}
+
+pub(super) fn desk(
+    reader: &Reader,
+    group: &str,
+    desk_key: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let now_ms = now();
+    let snapshots = reader.usage_views().0;
+    let tasks = group_desk_tasks(&snapshots, group, now_ms);
+    let Some(plan) = plan_desk(&tasks, desk_key) else {
+        return Ok(empty_desk(group, desk_key));
+    };
+    let mut threads = BTreeSet::new();
+    threads.insert(plan.target_thread.to_owned());
+    for t in &plan.worker_tasks {
+        if let Some(th) = &t.thread {
+            threads.insert(th.clone());
+        }
+    }
+    let thread_list: Vec<String> = threads.into_iter().collect();
+    let conn = db::open(reader.root())?;
+    let events = db::events_by_threads(&conn, &thread_list)?;
+    Ok(desk_with_plan(&plan, &events, group, desk_key))
+}
+
+#[cfg(test)]
+pub(super) fn desk_of(
+    snapshots: &[Snapshot],
+    events: &[Event],
+    group: &str,
+    desk_key: &str,
+    now_ms: i64,
+) -> Value {
+    let tasks = group_desk_tasks(snapshots, group, now_ms);
+    let Some(plan) = plan_desk(&tasks, desk_key) else {
+        return empty_desk(group, desk_key);
+    };
+    desk_with_plan(&plan, events, group, desk_key)
+}
+
+fn desk_with_plan(plan: &DeskPlan<'_>, events: &[Event], group: &str, desk_key: &str) -> Value {
+    let mut seen_own: HashSet<&str> = HashSet::new();
+    let mut own_events: Vec<&Event> = Vec::new();
+    let mut self_agg = Aggregate::default();
+    for e in events {
+        if e.thread != plan.target_thread {
+            continue;
+        }
+        if plan.own_tasks.iter().any(|t| matches_task(e, t)) && seen_own.insert(e.key.as_str()) {
+            self_agg.add(e);
+            own_events.push(e);
+        }
+    }
+
+    let turns_map = split_turns(&plan.own_tasks, &own_events);
+    let turn_split = turns_map.is_some();
+
+    let mut team_agg = self_agg.clone();
+    let mut seen_team = seen_own;
+    let mut worker_events = 0usize;
+    if plan.is_lead {
+        for e in events {
+            if seen_team.contains(e.key.as_str()) {
+                continue;
+            }
+            if plan.worker_tasks.iter().any(|t| matches_task(e, t))
+                && seen_team.insert(e.key.as_str())
+            {
+                team_agg.add(e);
+                worker_events += 1;
+            }
+        }
+    }
+
+    let show_team =
+        plan.is_lead && team_agg.calls > 0 && (worker_events > 0 || self_agg.calls == 0);
+    let has_data = self_agg.calls > 0 || show_team;
+    json!({
+        "group": group,
+        "desk": desk_key,
+        "has_data": has_data,
+        "is_lead": plan.is_lead,
+        "total": self_agg.value(),
+        "team": if show_team { team_agg.value() } else { Value::Null },
+        "turn_split": turn_split,
+        "turns": Value::Object(turns_map.unwrap_or_default()),
     })
 }
