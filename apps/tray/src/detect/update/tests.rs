@@ -395,6 +395,136 @@ fn fake_update_receives_arguments_environment_and_empty_stdin() {
     );
 }
 
+#[test]
+fn error_tail_prefers_error_line_for_homebrew_and_npm_and_falls_back_to_last_three_lines() {
+    let brew = "\
+Warning: The following taps are not trusted:
+  tencent-codebuddy/tap
+==> Upgrading tencent-codebuddy/tap/codebuddy-code
+  2.190.0 -> 2.191.6
+\x1b[31mError:\x1b[0m Your Command Line Tools (CLT) does not support macOS 27.
+It is either outdated or was modified.
+Please update your Command Line Tools (CLT) or delete it if no updates are available.
+Update them from Software Update in System Settings.
+If that doesn't show you any updates, run:
+  sudo rm -rf /Library/Developer/CommandLineTools
+  sudo xcode-select --install
+Alternatively, manually download them from:
+  https://developer.apple.com/download/all/.
+You should download the Command Line Tools for Xcode 27.0.
+";
+    assert_eq!(
+        error_tail(brew),
+        "Error: Your Command Line Tools (CLT) does not support macOS 27.\nIt is either outdated or was modified.\nPlease update your Command Line Tools (CLT) or delete it if no updates are available."
+    );
+
+    let brew_with_auto_update_error = "\
+Error: Failed to download https://formulae.brew.sh/api/formula.jws.json!
+Warning: The following taps are not trusted:
+  tencent-codebuddy/tap
+Error: Your Command Line Tools (CLT) does not support macOS 27.
+It is either outdated or was modified.
+Please update your Command Line Tools (CLT).
+";
+    assert_eq!(
+        error_tail(brew_with_auto_update_error),
+        "Error: Your Command Line Tools (CLT) does not support macOS 27.\nIt is either outdated or was modified.\nPlease update your Command Line Tools (CLT)."
+    );
+
+    let npm_postinstall = "\
+npm error code 1
+npm error path /tmp/node_modules/fakepkg
+npm error command failed
+npm error command sh -c node install.js
+npm error Error: could not find native binary for darwin-arm64
+npm error Reinstall without --omit=optional
+npm error A complete log of this run can be found in: /Users/tim/.npm/_logs/debug.log
+";
+    assert_eq!(
+        error_tail(npm_postinstall),
+        "npm error Error: could not find native binary for darwin-arm64\nnpm error Reinstall without --omit=optional\nnpm error A complete log of this run can be found in: /Users/tim/.npm/_logs/debug.log"
+    );
+
+    let npm_postinstall_uncaught = "\
+npm error code 1
+npm error path /tmp/node_modules/fakepkg
+npm error command failed
+npm error command sh -c node install.js
+npm error node:internal/modules/cjs/loader:1607
+npm error   throw err;
+npm error   ^
+npm error
+npm error Error: Cannot find module 'fakepkg-darwin-arm64'
+npm error Require stack:
+npm error - /tmp/node_modules/fakepkg/install.js
+npm error A complete log of this run can be found in: /Users/tim/.npm/_logs/debug.log
+";
+    assert_eq!(
+        error_tail(npm_postinstall_uncaught),
+        "npm error Error: Cannot find module 'fakepkg-darwin-arm64'\nnpm error Require stack:\nnpm error - /tmp/node_modules/fakepkg/install.js"
+    );
+
+    let npm_v10_meta_only = "\
+npm warn deprecated inflight@1.0.6: This module is not supported
+npm error code EACCES
+npm error syscall rename
+npm error path /usr/local/lib/node_modules/@openai/codex
+npm error errno -13
+npm error A complete log of this run can be found in: /Users/tim/.npm/_logs/debug.log
+";
+    assert_eq!(
+        error_tail(npm_v10_meta_only),
+        "npm error code EACCES\nnpm error syscall rename\nnpm error path /usr/local/lib/node_modules/@openai/codex"
+    );
+
+    let npm_v9 = "\
+npm WARN old lockfile
+npm ERR! code E404
+npm ERR! 404 Not Found - GET https://registry.npmjs.org/@openai/codex
+npm ERR! 404  '@openai/codex@latest' is not in this registry.
+npm ERR! A complete log of this run can be found in:
+npm ERR!     /Users/tim/.npm/_logs/debug.log
+";
+    assert_eq!(
+        error_tail(npm_v9),
+        "npm ERR! 404 Not Found - GET https://registry.npmjs.org/@openai/codex\nnpm ERR! 404  '@openai/codex@latest' is not in this registry.\nnpm ERR! A complete log of this run can be found in:"
+    );
+
+    // Without a recognized error marker, keep the existing last-3-lines fallback.
+    assert_eq!(
+        error_tail("line 1\nline 2\nline 3\nline 4\nline 5\n"),
+        "line 3\nline 4\nline 5"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn execute_surfaces_stderr_error_line_after_stdout_progress() {
+    let temp = TempDir::new().unwrap();
+    let program = file(temp.path(), "fake-brew");
+    fs::write(
+        &program,
+        "#!/bin/sh\nprintf '==> Upgrading tencent-codebuddy/tap/codebuddy-code\\n  2.190.0 -> 2.191.6\\n'\nprintf 'Warning: The following taps are not trusted:\\nError: Your Command Line Tools (CLT) does not support macOS 27.\\nIt is either outdated or was modified.\\nPlease update your Command Line Tools (CLT).\\nAlternatively, manually download them from:\\n  https://developer.apple.com/download/all/.\\n' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let plan = Plan {
+        program: program.clone(),
+        args: vec!["upgrade".into(), "codebuddy-code".into()],
+        command: "brew upgrade codebuddy-code".into(),
+        via: "homebrew",
+        channel: Channel::Brew {
+            program: program.clone(),
+            name: "codebuddy-code".into(),
+            cask: false,
+        },
+        environment: locks::Environment::Native(program.clone()),
+    };
+    assert_eq!(
+        execute(&plan, Duration::from_secs(5)).unwrap_err(),
+        "brew upgrade codebuddy-code: Error: Your Command Line Tools (CLT) does not support macOS 27.\nIt is either outdated or was modified.\nPlease update your Command Line Tools (CLT)."
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn fake_npm_updates_the_original_prefix_even_with_spaces() {

@@ -2321,11 +2321,18 @@ test("employees render as a compact left CLI list, with Claude default status at
   assert.match(claudeListJson, /已登录 · max/);
   assert.doesNotMatch(claudeListJson, /tim@example\.com|ti\*\*\*/);
 
-  // Default expanded app is the first active row (codex); each executable row has a single switch.
-  assert.equal(listItems[0].attrs["aria-expanded"], "true");
+  // All apps start collapsed on initial render; each executable row still has a single switch.
+  for (const item of listItems) {
+    assert.equal(item.attrs["aria-expanded"], "false");
+  }
+  assert.equal(app.run('collectByClass($("cli-cards").children, "detail-panel").length'), 0);
+  assert.ok(app.run('findKey($("cli-cards").children, "codex/membership")'));
+
+  // Clicking Codex expands only Codex detail without Claude account rows.
+  app.run('findKey($("cli-cards").children, "select/cli:codex").listeners.click()');
+  assert.equal(app.run('findKey($("cli-cards").children, "select/cli:codex").attrs["aria-expanded"]'), "true");
   const codexDetail = app.run('collectByClass($("cli-cards").children, "detail-panel")[0]');
   assert.equal(codexDetail.dataset.provider, "codex");
-  assert.ok(app.run('findKey($("cli-cards").children, "codex/membership")'));
   assert.equal(app.run('collectByClass(collectByClass($("cli-cards").children, "detail-panel")[0], "claude-accounts-row").length'), 0);
 
   // Selecting Claude Code shows default account status bar at top and Default row in Accounts list even with 0 named accounts.
