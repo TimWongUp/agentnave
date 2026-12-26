@@ -1,3 +1,4 @@
+const look = require("./helpers/look.cjs");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
@@ -34,6 +35,7 @@ function office(character = (_host, model) => model || "default") {
     setHidden: (element, hidden) => { element.hidden = Boolean(hidden); },
     setAttr: (element, key, value) => { if (key.startsWith("data-")) element.dataset[key.slice(5)] = value; else element[key] = value; },
   });
+  context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, node()]));
   rec.laptop = { laptop: { dress(set) { rec.laptop.set = set; } } };
@@ -81,6 +83,7 @@ test("office resizing ignores height feedback and still lays out changed desks a
     state: { bossRec: { scene: { style } }, roomRecs: new Map() },
     FIG: 100,
   });
+  context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   resize([{ contentRect: { width: 800, height: 700 } }]);
   assert.equal(writes.length, 0, "resize delivery must not change the observed floor's height");
@@ -588,6 +591,7 @@ test("walking, flights and folds are drawn in place while the window is hidden o
     AN: { isHidden: () => hidden }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} }, reduceMotion: { matches: false }, el: { floor: {} },
     document: { documentElement: { classList: { contains: name => classes.has(name) } } },
   });
+  context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8") + "\nglobalThis.canAnimate = canAnimate;", context);
   context.Element = { prototype: { animate() {} } };
   assert.equal(context.canAnimate(), true);
@@ -611,6 +615,7 @@ test("a flight under way stands still with the pause and goes on after it; a fol
   const run = name => ({ finished: new Promise(() => {}), pause: () => calls.push(`${name} pause`), play: () => calls.push(`${name} play`) });
   const token = { style: {}, animate: () => run("flight"), remove() {} };
   context.el.fx = { getBoundingClientRect: () => box, append() {} };
+  context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   context.fly("dispatch", spot, spot, 0);
   context.foldRoom({ offsetHeight: 40, animate: () => run("fold") });
@@ -630,6 +635,7 @@ test("a side list patches its relative times in place and lays out only when des
     getComputedStyle: () => ({ getPropertyValue: () => "", columnGap: "" }),
     el: { desks: { querySelector: () => { read.push("desk"); return null; } } }, state: { bossRec: null, roomRecs: new Map() }, FIG: 100,
   });
+  context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   let built = 0;
   const node = { dataset: {}, querySelector: () => null, replaceChildren() { built++; } };
@@ -709,12 +715,14 @@ test("boss office keeps only the meetings list (including ended meetings) and om
   const context = vm.createContext({
     openScope: (scope, opener) => opened.push([{ ...scope }, opener]),
     AN: { at: Date.parse, dozing: () => false, ongoing: s => s }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
+    document: { createElementNS: (_, tag) => Object.assign(h(tag), { setAttribute() {}, append() {} }) },
     state: { groupsData: [], drawer: { kind: "all" } }, el: { boss }, FIG: 100, L: zh => zh, h,
     ART: { head: d => d, roundHead: d => d, url: p => p, version: () => 1 }, Laptop: { create: () => h("div.laptop") },
     deskChar: d => d.key, activities: () => [], cliOf: () => "Codex", relTime: () => "刚刚", fullRoom: r => r.status === "running",
     urgent: s => s === "running", pick: (_m, s) => [s, s], GROUP: {},
     setText: (n, t) => { n.textContent = t; }, setAttr: (n, k, v) => { n.attrs[k] = v; },
   });
+  context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   const rec = context.createBoss();
   assert.equal(rec.chats, undefined, "private chat side list is removed");
@@ -920,6 +928,7 @@ test("linked handoff workspaces keep boss character intact and render plain stat
     setText: (element, text) => { element.textContent = text; },
       setAttr: (element, key, value) => { element[key] = value; },
     });
+    context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
     vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
     const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, h("span")]));
     rec.laptop = { laptop: { dress() {} } };
@@ -1440,7 +1449,7 @@ test("removing the last ended meeting recomputes boss office layout", () => {
       for (const cls of String(v).split(/\s+/).filter(Boolean)) n.classList.set.add(cls);
     },
     reconcile: (p, nodes) => { p.children = nodes; },
-    openScope() {}, go() {}, window: { addEventListener() {} }, document: { documentElement: { classList: { contains: () => false } } },
+    openScope() {}, go() {}, window: { addEventListener() {} }, document: { createElementNS: (_, tag) => makeNode(tag), documentElement: { classList: { contains: () => false } } },
     ResizeObserver: class { observe() {} },
     reduceMotion: { matches: false },
     getComputedStyle: target => ({
@@ -1450,6 +1459,7 @@ test("removing the last ended meeting recomputes boss office layout", () => {
     }),
     Date,
   });
+  context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
   const ctx = {
     desks: new Map(), drawn: new Set(), rooms: new Map([["r1", { id: "r1" }]]),
@@ -2644,7 +2654,7 @@ test("GROUP.waiting localizes derived waiting status with review tone without ch
 test("a desk tells finished, result unknown and failed apart", () => {
   const source = readFileSync(`${__dirname}/../chat-office.js`, "utf8");
   const start = source.indexOf("function deskMood");
-  const end = source.indexOf("function setSay", start);
+  const end = source.indexOf("const img = ", start);
   const context = vm.createContext({
     L: (zh) => zh,
     activities: (d) => d.activities || [],

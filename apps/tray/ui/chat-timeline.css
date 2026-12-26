@@ -2,9 +2,7 @@
    Finished bubble: intermediate text (visually softer), explicit divider, then final result or failure reason. */
 .tp-im .msg.typing-msg .bub { width: 100%; }
 .run-strip { display: flex; align-items: center; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.run-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--run); animation: run-dot 1.6s infinite var(--ease-loop); }
-@keyframes run-dot { 50% { opacity: .35; } }
-[data-state="waiting"] > .run-strip .run-dot { background: var(--review); }
+.run-dot { flex: none; }
 .run-window { flex: 1; min-width: 0; height: 20px; overflow: hidden; }
 .run-step { height: 20px; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 550; }
 .run-step[data-state="failed"] { color: var(--bad); }
@@ -13,8 +11,7 @@
 .run-text { max-height: min(44vh, 380px); margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line-strong); overflow: hidden auto; scrollbar-width: thin; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .run-text[hidden] { display: none; }
 .run-text > * + * { margin-top: 6px; }
-@keyframes caret { to { visibility: hidden; } }
-.run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); animation: caret 1s steps(2, start) infinite; }
+.run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); }
 
 /* Finished bubble: intermediate text above an explicit divider, visually softer than the final result.
    When folded, intermediate text caps separately with a subtle fade so the divider and start of the

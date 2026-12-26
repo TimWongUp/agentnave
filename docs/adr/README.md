@@ -19,7 +19,7 @@
 | 0015 | [App 定点编辑宿主配置，保留外部 Skill 所有权](0015-app-host-integration.md) | 部分取代 | 0029、0036、0040、0066、0067、0096 |
 | 0016 | [统一核心与 MCP 入口](0016-single-core-and-mcp-entrypoint.md) | 部分取代 | 0024、0031、0033、0045 |
 | 0017 | [按主控聊天归集 App 群聊](0017-manager-chat-session-identity.md) | 部分取代 | 0018、0033、0050、0099 |
-| 0018 | [主控工作区、工位与会议室](0018-office-workspace-desks-and-meeting-rooms.md) | 部分取代 | 0023、0024、0025、0038、0050 |
+| 0018 | [主控工作区、工位与会议室](0018-office-workspace-desks-and-meeting-rooms.md) | 部分取代 | 0023、0024、0025、0038、0050、0173 |
 | 0019 | [不提供运行中消息](0019-no-running-messages.md) | 部分取代 | 0024、0056、0057、0143 |
 | 0021 | [关闭自选时保留各 CLI 的默认模型](0021-keep-default-models-when-unrestricted.md) | 部分取代 | 0028、0035、0054 |
 | 0022 | [新会话自动消除宿主重新加载提醒](0022-auto-clear-host-reload.md) | 部分修订 | 0097、0118、0164 |
@@ -160,10 +160,11 @@
 | 0166 | [开会席位可固定模型，编排相关设置并成一页并改完即存](0166-orchestration-page-and-pinned-meeting-seats.md) | 部分修订 | 0167、0172 |
 | 0167 | [统一主管、组长、员工称呼和舰队模式入口](0167-supervisor-team-lead-and-fleet-mode.md) | 已接受 | — |
 | 0168 | [办公室按任务只读展示执行过程](0168-read-only-office-task-timeline.md) | 已接受 | — |
-| 0169 | [办公室按直属关系显示，完整小人数独立设置](0169-office-desk-limit.md) | 已接受 | — |
+| 0169 | [办公室按直属关系显示，完整小人数独立设置](0169-office-desk-limit.md) | 已接受 | 0173 |
 | 0170 | [账号登录弹窗改为原生界面优先、内嵌终端作后备](0170-native-account-login-dialog.md) | 已接受 | — |
 | 0171 | [Codex 与 Claude 共用一个 `fast` 选项，默认不开，只在有依据的模型上可用](0171-one-fast-option-for-codex-and-claude.md) | 已接受 | — |
 | 0172 | [评审独立成页，自动定深与跨系列优先分别设置](0172-review-depth-and-family.md) | 已接受 | — |
+| 0173 | [办公室有机芯与潮汐两套主题，只换画法](0173-office-themes.md) | 已接受 | — |
 
 ## 已取代或撤销
 

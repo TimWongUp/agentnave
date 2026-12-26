@@ -110,6 +110,59 @@ const isUser = (m) => m.speaker?.role === "user";
 // A task a bot dispatched (ADR-0144 §8) speaks as that bot.
 const isDelegator = (m) => m.speaker?.role === "delegator";
 const isSender = (m) => isBoss(m) || isUser(m) || isDelegator(m);
+// Members handing in to their lead comes as a turn of the lead's; the supervisor said none of it (message-body.js).
+const reports = new WeakMap();
+function reportOf(m) {
+  if (m?.kind !== "prompt" || !isBoss(m)) return null;
+  if (!reports.has(m)) reports.set(m, AN.messageBody?.report?.(m.text, m.truncated === true) || null);
+  return reports.get(m);
+}
+const isReport = (m) => Boolean(reportOf(m)?.events.length);
+// Who hands in: the name on their desk, else what the report calls their task.
+function reporter(e, ctx) {
+  const key = ctx?.delegations?.get(e.invocation_id)?.desk, desk = key && ctx.desks.get(key), title = e.title || "";
+  if (desk?.role) return { desk, name: desk.role, note: deskName(desk) };
+  return desk ? { desk, name: deskName(desk), note: title } : { name: title || L("组员", "Member"), note: "" };
+}
+function reporterNames(m, ctx) {
+  const names = [...new Set(reportOf(m).events.map((e) => reporter(e, ctx).name))];
+  return names.slice(0, 3).join(L("、", ", ")) + (names.length > 3 ? L(` 等 ${names.length} 人`, ` and ${names.length - 3} more`) : "");
+}
+// What a message says, in a line.
+function gistOf(m, ctx) {
+  const report = reportOf(m);
+  if (!report) return tpFirst(m.text);
+  return report.events.length ? `${reporterNames(m, ctx)}${L("：", ": ")}${tpFirst(reportText(report.events[0]))}` : tpFirst(report.guidance[0]);
+}
+function reportText(e) {
+  const words = (v) => (v == null || v === "" ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 2));
+  const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+  if (e.event === "child_ask") return [words(e.question), words(e.context)].filter(Boolean).join("\n\n");
+  if (e.event === "child_blocked") return words(e.code);
+  if (e.event === "child_prompt")
+    return e.kind === "question"
+      ? list(e.questions).map((q) => [q?.question || q?.header || words(q), ...list(q?.options).map((o) => `- ${o?.label || words(o)}`)].join("\n")).join("\n\n")
+      : [L(`请求使用 ${e.tool_name || "工具"}`, `Asks to use ${e.tool_name || "a tool"}`), words(e.tool_input)].filter(Boolean).join("\n\n");
+  return [words(e.output), words(e.error), ...list(e.warnings).map(words), e.capture_incomplete && L("输出可能不完整。", "The output may be incomplete.")].filter(Boolean).join("\n\n");
+}
+function renderReport(root, report, ctx) {
+  const part = (head, text) => {
+    const body = h("div.md");
+    renderMarkdown(body, text);
+    return h("section.report", {}, h("div.report-h", {}, head), body);
+  };
+  root.replaceChildren(...[
+    ...report.events.map((e) => {
+      const { name, note } = reporter(e, ctx);
+      const [word, tone] = e.event === "child_result" ? pick(AN.MEMBER, e.status) : e.event === "child_blocked" ? AN.MEMBER.blocked : [L("待答复", "Needs answer"), "review"];
+      return part([h("b", {}, name), note && h("span", {}, note), h(`span.tp-badge.tone-${tone}`, {}, word)], reportText(e) || L("没有正文。", "No text."));
+    }),
+    ...report.guidance.map((text) => part([h("b", {}, L("主管指导", "Supervisor’s guidance"))], text)),
+    report.conflicts.length && h("p.report-note", {}, L("多人改了同一文件：", "Changed by several members: ") + report.conflicts.join(L("、", ", "))),
+    report.pending && h("p.report-note", {}, L(`还有 ${report.pending} 位组员没有回报`, `${report.pending} more to report`)),
+    report.rest && h("p", {}, report.rest),
+  ].filter(Boolean));
+}
 function speakerDesk(m, ctx) {
   return m.desk && ctx.desks.get(m.desk);
 }
@@ -117,6 +170,7 @@ function speakerName(m) {
   const s = m.speaker || {};
   if (s.role === "system") return s.label || L("系统", "System");
   if (isUser(m)) return L("用户", "User");
+  if (isReport(m)) return L("组员回报", "Member report");
   if (isBoss(m)) return L("主管", "Supervisor");
   if (isDelegator(m)) return s.label;
   // A message signs with the name it was said under, not what its desk goes by now.
@@ -136,6 +190,10 @@ function speakerFace(m, ctx) {
   const s = m.speaker || {};
   if (s.role === "system") return null;
   if (isUser(m)) return h("span.avatar.user-ava", {}, L("用", "U"));
+  if (isReport(m)) {
+    const { desk } = reporter(reportOf(m).events[0], ctx);
+    return desk ? ctx.logo?.(desk) || ART.head(deskChar(desk), "idle") : null;
+  }
   // A boss wears the character of the model it ran when it spoke, a former boss included.
   if (ctx.logo) {
     const desk = isDelegator(m) ? ctx.desks.get(s.desk) : speakerDesk(m, ctx);
@@ -212,8 +270,9 @@ function verbOf(m, ctx) {
     const branch = m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : "";
     return [depth ? L(`派活 · L${depth}`, `Dispatch · L${depth}`) : L("派活", "Dispatch"), to, branch];
   }
+  if (isReport(m)) return ["", []];
   if (isBoss(m)) {
-    if (t?.kind !== "room") return [L("任务", "Task"), to, m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : ""];
+    if (t?.kind !== "room") return [reportOf(m) ? L("指导", "Guidance") : L("任务", "Task"), to, m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : ""];
     const round = m.round > 0 ? L(`第 ${m.round} 轮`, `Round ${m.round}`) : "";
     const where = state.drawer.kind === "room" || !room ? round : L(`「${room.title}」${round}`, `"${room.title}"${round ? ` · ${round}` : ""}`);
     return [m.round > 0 ? L("议题", "Topic") : L("发言", "Note"), to, where];
@@ -238,11 +297,13 @@ function metaOf(m, ctx) {
   return "";
 }
 // Native prompt fields are subagent data: format their words without interpreting markup.
-function approvalText(m) {
+// A member of a team asks their lead, everyone else the supervisor.
+function approvalText(m, ctx) {
   const p = m.approval || {}, a = p.answer || {};
   const question = p.kind === "question";
   const tool = p.tool_name || L("工具", "tool");
-  if (p.tool_name === "ExitPlanMode") return planText(p, a);
+  const led = Boolean(ctx?.channels?.owner.get(m.id)), zh = led ? "组长" : "主管", en = led ? "lead" : "supervisor", En = led ? "Lead" : "Supervisor";
+  if (p.tool_name === "ExitPlanMode") return planText(p, a, zh, en, En);
   let text;
   if (a.actor === "service_cancel")
     text = question ? L("取消时自动拒绝了提问", "Automatically denied the question on cancellation")
@@ -250,26 +311,26 @@ function approvalText(m) {
   else if (a.actor === "boss") {
     if (question) {
       const answers = Object.entries(a.answers || {}).map(([q, answer]) => `${q} → ${answer}`).join(L("；", "; "));
-      text = L("主管回答了提问", "Supervisor answered the question") + (answers ? L(`：${answers}`, `: ${answers}`) : "");
-    } else if (a.decision === "allow") text = L(`主管允许了 ${tool}`, `Supervisor allowed ${tool}`);
-    else text = L(`主管拒绝了 ${tool}`, `Supervisor denied ${tool}`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
+      text = L(`${zh}回答了提问`, `${En} answered the question`) + (answers ? L(`：${answers}`, `: ${answers}`) : "");
+    } else if (a.decision === "allow") text = L(`${zh}允许了 ${tool}`, `${En} allowed ${tool}`);
+    else text = L(`${zh}拒绝了 ${tool}`, `${En} denied ${tool}`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
   } else if (p.status === "closed")
     text = question ? L("提问已结束，未回答", "Question closed without an answer")
       : L(`${tool} 的请求已结束，未回答`, `${tool} request closed without an answer`);
-  else text = question ? L("等主管回答提问", "Waiting for the supervisor to answer the question")
-    : L(`等主管决定：${tool}`, `Waiting for the supervisor to decide: ${tool}`);
+  else text = question ? L(`等${zh}回答提问`, `Waiting for the ${en} to answer the question`)
+    : L(`等${zh}决定：${tool}`, `Waiting for the ${en} to decide: ${tool}`);
   if (p.status === "closed" && a.actor) text += L("（答复未送达）", " (answer not delivered)");
   return text;
 }
 // Approving a plan is what the user sees in Claude Code, not a tool name.
-function planText(p, a) {
+function planText(p, a, zh, en, En) {
   let text;
   if (a.actor === "service_cancel") text = L("取消时自动退回了计划", "Automatically sent the plan back on cancellation");
   else if (a.actor === "boss")
-    text = a.decision === "allow" ? L("主管批准了计划", "Supervisor approved the plan")
-      : L("主管退回了计划", "Supervisor sent the plan back") + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
+    text = a.decision === "allow" ? L(`${zh}批准了计划`, `${En} approved the plan`)
+      : L(`${zh}退回了计划`, `${En} sent the plan back`) + (a.message ? L(`：${a.message}`, `: ${a.message}`) : "");
   else if (p.status === "closed") text = L("计划确认已结束，未回答", "Plan approval closed without an answer");
-  else text = L("等主管批准计划", "Waiting for the supervisor to approve the plan");
+  else text = L(`等${zh}批准计划`, `Waiting for the ${en} to approve the plan`);
   if (p.status === "closed" && a.actor) text += L("（答复未送达）", " (answer not delivered)");
   return text;
 }
@@ -283,13 +344,16 @@ function approvalInput(m) {
   return chars.length > 80 ? chars.slice(0, 79).join("") + "…" : chars.join("");
 }
 // One-line ticker / screen-reader sentence for a message.
+// It calls people by the name on their desk: two of one model would read the same.
 function eventText(m, ctx) {
-  const who = speakerName(m);
-  if (m.kind === "approval") return { who, text: who + L("：", ": ") + approvalText(m) };
+  const called = (who, desk) => who.identity?.role || desk?.role || AN.deskName(who);
+  const own = !isSender(m) && m.speaker?.role !== "system";
+  const who = isDelegator(m) ? ctx.desks.get(m.speaker.desk)?.role || speakerName(m) : own ? called(m.speaker || {}, speakerDesk(m, ctx)) : speakerName(m);
+  if (m.kind === "approval") return { who, text: who + L("：", ": ") + approvalText(m, ctx) };
   const room = m.thread?.kind === "room" ? ctx.rooms.get(m.thread.id) : null;
   const to = targets(m, ctx)
     .map((t) =>
-      t.kind === "desk" ? AN.deskName(targetWho(t)) : t.kind,
+      t.kind === "desk" ? called(targetWho(t), t.d) : t.kind,
     )
     .join(L("、", ", "));
   if (m.kind === "steer")
@@ -303,6 +367,8 @@ function eventText(m, ctx) {
         ? L(`主管转发了一条消息${room ? `到「${room.title}」` : ""}`, `Supervisor forwarded a message${room ? ` to "${room.title}"` : ""}`)
         : isDelegator(m)
           ? L(`${who} 派活`, `${who} dispatched a task`)
+        : isReport(m)
+          ? L(`${reporterNames(m, ctx)} 向 ${to || "组长"} 回报`, `${reporterNames(m, ctx)} reported to ${to || "the lead"}`)
         : isBoss(m)
           ? room
             ? L(`主管在「${room.title}」提出议题`, `Supervisor raised a topic in "${room.title}"`)
@@ -396,7 +462,7 @@ function createMessage(m) {
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
     {},
     // Read aloud, every step would be an announcement.
-    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, h("i.run-dot"), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
+    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, (rec.sign = h("i.run-dot")), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
   );
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
@@ -433,7 +499,7 @@ function createMessage(m) {
 }
 function setFace(rec, m, ctx) {
   const s = m.speaker || {};
-  const key = `${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${ART.version()}`;
+  const key = `${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${isReport(m) ? reporter(reportOf(m).events[0], ctx).desk?.key : ""}|${ART.version()}`;
   if (rec.avKey === key) return;
   rec.avKey = key;
   const face = speakerFace(m, ctx);
@@ -527,6 +593,9 @@ function rollSteps(rec, steps) {
   rec.step = now;
   rec.steps = steps.length;
   setAttr(rec.bub, "data-state", now.state);
+  const tone = now.state === "waiting" ? "ask" : "run", look = globalThis.OfficeLook;
+  look?.sign(rec.sign, tone);
+  look?.wear(rec.bub, { kind: "bub", tone });
 }
 // The only part that moves with the clock.
 function tickTyping(rec) {
@@ -674,6 +743,7 @@ function messageRank(m, ctx) {
   const desk = ctx.desks.get(m.desk);
   if (isUser(m) || m.speaker?.role === "system") return "";
   if (isDelegator(m) && ctx.channels?.owner.get(m.id)) return L("组长", "Lead");
+  if (isReport(m)) return "";
   if (isBoss(m)) return L("主管", "Supervisor");
   if (isDelegator(m)) return L("专业", "Specialist");
   if (ctx.channels?.leadKeys.has(m.desk)) return L("组长", "Lead");
@@ -686,8 +756,8 @@ function messageRank(m, ctx) {
 // for. What is handed down names its addressee in the bubble.
 function messageWay(m, ctx) {
   const d = state.drawer;
-  if (d?.kind !== "channel" || !(d.key || d.lead) || !ChatSwarm.isLead(ctx, d) || isBoss(m) || isDelegator(m) || isUser(m)) return "";
-  return ctx.channels.owner.get(m.id) ? L("↑ 组长", "↑ Lead") : L("↑ 主管", "↑ Supervisor");
+  if (d?.kind !== "channel" || !(d.key || d.lead) || !ChatSwarm.isLead(ctx, d) || (isBoss(m) && !isReport(m)) || isDelegator(m) || isUser(m)) return "";
+  return isReport(m) || ctx.channels.owner.get(m.id) ? L("↑ 组长", "↑ Lead") : L("↑ 主管", "↑ Supervisor");
 }
 
 function applyMessageUsage(rec, m, group, deskKey) {
@@ -718,6 +788,7 @@ function applyMessageUsage(rec, m, group, deskKey) {
 function updateMessage(rec, m, ctx, id) {
   rec.id = id;
   rec.message = m;
+  rec.ctx = ctx;
   const key = bodyKey(m);
   if (rec.bodyKey !== key) {
     rec.bodyKey = key;
@@ -747,7 +818,7 @@ function updateMessage(rec, m, ctx, id) {
     showQuestion(rec, m.approval);
     const hasProgress = !approval && rec.el.classList?.contains?.("has-progress") ? " has-progress" : "";
     setClass(rec.el, `note tone-${tone}${!rec.pending.hidden ? " ask-card" : ""}${hasProgress}${flashing}`);
-    setText(rec.text_, approval ? approvalText(m) : m.text);
+    setText(rec.text_, approval ? approvalText(m, ctx) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
     if (!approval) globalThis.ChatTimeline?.sync(rec, m);
     if (!approval && rec.usage) {
@@ -766,9 +837,9 @@ function updateMessage(rec, m, ctx, id) {
     (m.thread?.kind === "room" && m.visibility !== "public" && !isBoss(m));
   const original = ctx.channels?.byId.get(m.reply_to);
   rec.quote.hidden = !original || m.kind === "typing" || !original.text;
-  if (!rec.quote.hidden) setText(rec.quote, `${speakerName(original)} · ${tpFirst(original.text).slice(0, 140)}`);
+  if (!rec.quote.hidden) setText(rec.quote, `${speakerName(original)} · ${gistOf(original, ctx).slice(0, 140)}`);
   const depth = Number(m.delegation?.depth) || 0;
-  const superior = isBoss(m) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
+  const superior = (isBoss(m) && !isReport(m)) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
   setClass(
     rec.el,
     `msg${superior ? " boss" : ""}${isUser(m) ? " user" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
@@ -885,7 +956,11 @@ function renderMessageBody(rec, m, peer) {
     rec.brief = brief;
     rec.dirty = true;
   }
-  if (rec.text === body && rec.summary === summary) return;
+  // The whole text may read as a report where its beginning did, or not: then it is shown as it is.
+  const report = text === m.text ? reportOf(m) : reportOf(m) && AN.messageBody.report(text);
+  const by = report ? JSON.stringify(report.events.map((e) => reporter(e, rec.ctx).name)) : "";
+  if (rec.text === body && rec.summary === summary && rec.by === by) return;
+  rec.by = by;
   rec.text = body;
   rec.summary = summary;
   if (m.kind === "handoff") {
@@ -893,6 +968,8 @@ function renderMessageBody(rec, m, peer) {
     setText(rec.md, body);
   } else if (summary) {
     setText(rec.md, body);
+  } else if (report) {
+    renderReport(rec.md, report, rec.ctx);
   } else {
     renderMarkdown(rec.md, body);
   }

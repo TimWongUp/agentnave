@@ -57,9 +57,6 @@
   --bad: #ff7d6e;
   --show: #b9a4f5;
   --task: #6cc3f0;
-  /* the filled "answering / working" bubble: unified with --run on either ground */
-  --say-bg: #3bb868;
-  --say-ink: #072010;
   /* eight manager colours (identity only; status is always a dot plus a word) */
   --m0: #6ea8ff;
   --m1: #a88bff;
@@ -182,8 +179,6 @@
   --bad: #b83d31;
   --show: #7356cd;
   --task: #22729d;
-  --say-bg: #1b7f44;
-  --say-ink: #fff;
   /* eight manager colours (identity only; status is always a dot plus a word) */
   --m0: #2f6fe0;
   --m1: #7a54e0;
@@ -285,8 +280,6 @@
     --bad: #b83d31;
     --show: #7356cd;
     --task: #22729d;
-    --say-bg: #1b7f44;
-    --say-ink: #fff;
     /* eight manager colours (identity only; status is always a dot plus a word) */
     --m0: #2f6fe0;
     --m1: #7a54e0;
@@ -391,13 +384,9 @@
   scroll-behavior: auto;
 }
 :root[data-motion="reduce"] .mark.drip .drop,
-:root[data-motion="reduce"] .pill.tone-run::after,
 :root[data-motion="reduce"] .state.tone-run > .dot::after,
 :root[data-motion="reduce"] .blk.run .bs.run::after,
 :root[data-motion="reduce"] .cell.working .face::after,
-:root[data-motion="reduce"] .say .dots i,
-:root[data-motion="reduce"] .zz,
-:root[data-motion="reduce"] .run-dot,
 :root[data-motion="reduce"] .fig,
 :root[data-motion="reduce"] .fig *,
 :root[data-motion="reduce"] .fig *::before,
@@ -437,13 +426,9 @@
     scroll-behavior: auto;
   }
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .mark.drip .drop,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .pill.tone-run::after,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .state.tone-run > .dot::after,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .blk.run .bs.run::after,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .cell.working .face::after,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .say .dots i,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .zz,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .run-dot,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *::before,

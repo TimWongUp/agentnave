@@ -1,0 +1,392 @@
+"use strict";
+// Clockwork's wheels: the geometry on its own, and then how they start, stop and change places, on a clock the test winds.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { createPage } = require("./helpers/dom.cjs");
+
+const TAU = 2 * Math.PI, mod = (a, step) => a - step * Math.round(a / step);
+const near = (a, b, by, what) => assert.ok(Math.abs(a - b) <= by, `${what}: ${a} is not ${b}`);
+// A page whose clock only moves by `at`. Every animation asked for is kept.
+function gears() {
+  const page = createPage({}), { context, document } = page, runs = [];
+  document.timeline = { currentTime: 0 };
+  document.createElementNS = (_, tag) => document.createElement(tag);
+  Object.getPrototypeOf(document.body).animate = function (frames, timing) {
+    const ends = [], run = { node: this, frames, timing, playing: true, finished: { then: (fn) => ends.push(fn) }, finish() { for (const fn of ends) fn(); }, set startTime(v) { this.from = v; this.playing = true; }, set currentTime(v) { this.held = v; }, pause() { this.playing = false; }, cancel() { if (runs.includes(run)) runs.splice(runs.indexOf(run), 1); } };
+    runs.push(run);
+    return run;
+  };
+  page.load("office-gears.js");
+  const G = page.run("OfficeGears"), host = (name) => page.add("div", { class: name });
+  return { page, G, runs, host, root: document.documentElement, at: (ms) => { document.timeline.currentTime = ms; } };
+}
+// How deep the teeth of a small wheel at (x, y), turned by `s`, stand in those of a large one at 0,0, turned by `b`; below 0: clear.
+function depth(G, Z, b, z, x, y, s) {
+  const big = G.wheel(Z), small = G.wheel(z), inside = (wheel, at, X, Y) => {
+    const r = Math.hypot(X, Y);
+    return r >= wheel.tip ? -Infinity : r <= wheel.root ? wheel.root - r : (G.tooth(wheel.z, r) - Math.abs(mod(Math.atan2(Y, X) - at, wheel.step))) * r;
+  };
+  let deep = -Infinity;
+  const each = (wheel, at, fn) => { for (let i = 0; i < wheel.z; i++) for (let k = 0; k <= 12; k++) for (const side of [-1, 1]) { const r = wheel.root + ((wheel.tip - wheel.root) * k) / 12, a = at + i * wheel.step + side * G.tooth(wheel.z, r); fn(r * Math.cos(a), r * Math.sin(a)); } };
+  each(small, s, (X, Y) => { deep = Math.max(deep, inside(big, b, X + x, Y + y)); });
+  each(big, b, (X, Y) => { deep = Math.max(deep, inside(small, s, X - x, Y - y)); });
+  return deep;
+}
+
+test("large and small wheels have teeth of one size, and stand a pitch radius of each apart", () => {
+  const { G } = gears();
+  const m = G.TEETH.member, Z = G.TEETH.lead;
+  for (const z of [m, Z, G.TEETH.pinion, G.meeting(6).Z]) {
+    const { pitch, tip, root, step } = G.wheel(z);
+    assert.ok(tip - root <= 0.8 * G.RIM, `${z}: a tooth is lower than the rim is deep`);
+    near(pitch * step, Math.PI * G.M, 1e-9, `${z}: the way from one tooth to the next`);
+    near(tip - root, G.wheel(G.TEETH.member).tip - G.wheel(G.TEETH.member).root, 1e-9, `${z}: the height of a tooth`);
+    near(pitch / G.wheel(G.TEETH.member).pitch, z / m, 1e-9, `${z}: teeth are to teeth as radius to radius`);
+    // A tooth is wide enough to be seen as one all the way up, and gets narrower.
+    let last = Infinity;
+    for (let r = root; r <= tip; r += 1) { const wide = 2 * r * G.tooth(z, r); assert.ok(wide > 2.5 && wide <= last + 1.2, `${z}: ${wide} at ${r}`); last = wide; }
+  }
+  // Up to the bottom of the other's gap, but not into it.
+  for (const Z of [G.TEETH.lead, 60]) {
+    near(G.apart(Z), G.wheel(Z).pitch + G.wheel(G.TEETH.member).pitch, 1e-9, "apart");
+    const air = G.apart(Z) - G.wheel(Z).tip - G.wheel(G.TEETH.member).root;
+    assert.ok(air > 0 && air < 2.5, `${air}`);
+  }
+  assert.ok(G.wheel(Z).root >= 144 && G.wheel(m).root - G.RIM >= G.FACE / 2 - 0.6, "the teeth stand outside whoever is in the wheel, and the rim of a small one around the face");
+  // Drawn alike: the same rim, and teeth as high.
+  const rim = (z) => { const d = G.outline(z), hole = Number(/ZM(\S+) 0A/.exec(d)[1]); return [G.wheel(z).root - hole, Math.max(...[...d.matchAll(/[LQ]([-\d.]+) ([-\d.]+)/g)].map(([, x, y]) => Math.hypot(x, y))) - hole]; };
+  rim(m).forEach((v, i) => near(v, rim(Z)[i], 0.03, "rim and tooth"));
+});
+
+test("one to seven small wheels are in the mesh of the large one at any time: no tooth in another, and hardly any play", () => {
+  const { G } = gears();
+  for (const [n, more] of [[1], [2], [3], [4], [5], [6], [7], [7, true]]) {
+    const { Z, cells } = G.team(n, more), D = G.apart(Z);
+    for (const turn of [0, 1.3, -2.2]) for (const t of [0, 137, 4321, 29999, 60000, 7654321]) for (const cell of cells) {
+      const th = turn + cell, s = G.mesh(G.TEETH.member, Z, th, t), b = G.drive(t), x = D * Math.cos(th), y = D * Math.sin(th);
+      const deep = depth(G, Z, b, G.TEETH.member, x, y, s);
+      assert.ok(deep <= 0.02, `${n} at ${t}: ${deep} into each other`);
+      // Turned by a little more than the play either way, they would touch.
+      for (const off of [-1, 1]) assert.ok(depth(G, Z, b, G.TEETH.member, x, y, s + (off * 1.4) / G.wheel(G.TEETH.member).pitch) > 0, `${n} at ${t}: they are in touch`);
+    }
+  }
+  // The other way round, and as much faster as there are fewer teeth.
+  const rate = (at) => (at(1000) - at(0)) / 1000;
+  near(rate((t) => G.mesh(G.TEETH.member, G.TEETH.lead, 0.4, t)) / rate(G.drive), -G.TEETH.lead / G.TEETH.member, 1e-9, "the ratio");
+  near(G.drive(G.TURN), TAU, 1e-9, "one turn");
+  assert.ok(G.TURN >= 60000);
+});
+
+test("neighbours never touch, in the mesh or back from it, and everyone stays within the parts others keep clear of", () => {
+  const { G } = gears(), { tip } = G.wheel(G.TEETH.member);
+  const spots = (Z, a) => [0, G.OUT].map((out) => [(G.apart(Z) + out) * Math.cos(a), (G.apart(Z) + out) * Math.sin(a)]);
+  for (const [n, more] of [[0], [1], [2], [3], [4], [5], [6], [7], [7, true]]) {
+    const { Z, cells, parts, more: count, half } = G.team(n, more), what = `${n}${more ? " and more" : ""}`;
+    assert.deepEqual([cells.length, Boolean(count)], [n, Boolean(more)]);
+    near(cells.reduce((a, b) => a + b, 0), 0, 1e-9, `${what}: even to both sides`);
+    const held = (x, y, r) => parts.some(([X, Y, , , R]) => Math.hypot(X - x, Y - y) + r <= R + 1e-6);
+    assert.ok(held(0, 0, G.wheel(Z).tip), what);
+    cells.forEach((a, i) => {
+      for (const [x, y] of spots(Z, a)) {
+        assert.ok(held(x, y, tip), `${what}: inside`);
+        assert.ok(Math.abs(Math.atan2(y, x)) + Math.asin(tip / G.apart(Z)) <= half + 1e-9, `${what}: inside the angle`);
+        if (i) for (const [X, Y] of spots(Z, cells[i - 1])) assert.ok(Math.hypot(X - x, Y - y) - 2 * tip >= 4, `${what}: air between ${i - 1} and ${i}`);
+        if (count) assert.ok(Math.hypot(count[1] * Math.cos(count[0]) - x, count[1] * Math.sin(count[0]) - y) - tip >= 19, `${what}: the number is clear of ${i}`);
+      }
+    });
+    assert.ok(half < Math.PI - 0.6, `${what}: the way to the supervisor is open`);
+  }
+  assert.ok(G.apart(G.TEETH.lead) + G.OUT - tip > G.wheel(G.TEETH.lead).tip, "back from the mesh the teeth are apart");
+});
+
+test("a meeting sits along a sector gear: everyone with the same room, and the pinion in its teeth however it swings", () => {
+  const { G } = gears(), { tip } = G.wheel(G.TEETH.pinion);
+  let wide = 0;
+  for (let n = 1; n <= 12; n++) for (const side of ["under", "left", "right"]) {
+    const plan = G.meeting(n, side), { Z, z, seats, end, half, psi, pin, title, parts, shy, R } = plan, what = `${n} ${side}`, { step, pitch, root } = G.wheel(Z);
+    assert.equal(seats.length, n);
+    near(seats.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
+    for (let i = 1; i < n; i++) near((seats[i].a - seats[i - 1].a) * R, G.TABLE.seat, 1e-6, `${what}: as far apart as any two`);
+    assert.ok((end - seats.at(-1).a) * R >= G.TABLE.seat / 2, `${what}: the table reaches past the last one`);
+    assert.ok(end * R >= wide - 1e-6 || side !== "under", "the more there are, the longer it is");
+    if (side === "under") wide = end * R;
+    assert.ok(R + G.TABLE.deep > root - G.RIM && R + G.TABLE.deep < root, `${what}: the teeth stand out from under the table`);
+    // Nothing is said over the title, and the chain comes in where nobody sits.
+    for (const { x, y } of seats) assert.ok(Math.abs(x) - 55 >= title.w / 2 || y - G.TABLE.head - G.TABLE.say + 4 >= title.y, `${what}: the title is clear of what they say`);
+    for (const [x, y, w, h, r] of shy) assert.ok(Math.hypot(Math.max(0, Math.abs(pin[0] - x) - w), Math.max(0, Math.abs(pin[1] - y) - h)) - r > tip, `${what}: and the pinion of everyone`);
+    for (const { x, y } of seats) assert.ok(parts.some(([X, Y, w, h, r]) => Math.abs(X - x) + 50 <= w + r + 0.1 && Y - h - r <= y - G.TABLE.head - G.TABLE.say + 4.1), `${what}: whoever sits there is within what others keep clear of`);
+    near(Math.hypot(...pin), pitch + G.wheel(z).pitch, 1e-9, `${what}: they mesh`);
+    for (const teeth of [0, G.SWING, -G.SWING, 0.37, -1.21]) {
+      assert.ok(Math.abs(psi - teeth * -step) + step <= half + 1e-9 && Math.abs(psi + teeth * -step) + step <= half + 1e-9, `${what}: there are teeth where the pinion is`);
+      assert.ok(depth(G, Z, Math.PI / 2 + teeth * step, z, pin[0], pin[1], G.pinion(plan, teeth)) <= 0.02, `${what}: no tooth in another`);
+      for (const off of [-1, 1]) assert.ok(depth(G, Z, Math.PI / 2 + teeth * step, z, pin[0], pin[1], G.pinion(plan, teeth) + (off * 1.4) / G.wheel(z).pitch) > 0, `${what}: they are in touch`);
+    }
+  }
+  assert.ok(Math.max(...Array.from({ length: 999 }, (_, i) => Math.abs(G.rock(i * 37)))) <= G.SWING && G.ROCK >= 8000, "a little, and slowly");
+});
+
+test("a meeting's gears start and stop without a jump, together, and stand still with less motion or while the page rests", () => {
+  const { G, at, runs, host, root, page } = gears(), table = host("table"), plan = G.meeting(3, "left"), teeth = (t) => table.bench.at(t).a;
+  const smooth = (from, to, what) => { for (let t = from; t < to; t += 8) assert.ok(Math.abs(teeth(t + 8) - teeth(t)) < 0.02, `${what} at ${t}: ${teeth(t + 8) - teeth(t)}`); };
+  G.bench(table, plan, { on: true, calm: true });
+  assert.deepEqual([table.querySelectorAll("path").length, runs.length, runs.every(({ timing }) => timing.iterations === Infinity && timing.duration === G.ROCK)], [2, 2, true]);
+  near(teeth(5000), G.rock(5000), 1e-9, "by the clock");
+  at(5000);
+  G.bench(table, plan, { on: true });
+  assert.equal(runs.length, 2, "asked again, nothing plays");
+  G.bench(table, plan, { on: false });
+  smooth(4900, 7000, "stopping");
+  near(teeth(7000), teeth(9000), 1e-9, "it stays where it stopped");
+  assert.ok(runs.every(({ timing }) => timing.iterations === undefined));
+  at(9000);
+  G.bench(table, plan, { on: true });
+  smooth(8900, 12000, "starting");
+  near(teeth(12000), G.rock(12000), 1e-9, "in step again");
+  G.hold(true);
+  assert.ok(runs.every(({ playing }) => !playing));
+  G.hold(false);
+  root.toggleAttribute("data-still", true);
+  G.refresh();
+  assert.equal(runs.length, 0);
+  G.clear(table);
+  assert.equal(table.children.length, 0);
+  assert.ok(page);
+});
+
+test("the hands of the clock, at any time of the day", () => {
+  const { G } = gears(), hands = (...time) => { const { hour, minute, second } = G.hands(new Date(2026, 5, 1, ...time)); return [hour, minute, second]; };
+  assert.deepEqual(hands(0, 0, 0), [0, 0, 0]);
+  assert.deepEqual(hands(12, 0, 0), [0, 0, 0]);
+  assert.deepEqual(hands(3, 30, 0), [105, 180, 0]);
+  assert.deepEqual(hands(15, 30, 0), [105, 180, 0]);
+  assert.deepEqual(hands(11, 59, 59), [359.5, 354, 354]);
+  // The second hand goes round as a large wheel does.
+  near((G.drive(1000) * 360) / TAU, hands(0, 0, 1)[2], 1e-9, "in step with the wheels");
+});
+
+// ---- in motion
+const spec = (G, hosts, n, on, { more = false, busy = false } = {}) => ({ Z: G.TEETH.lead, on: busy || on.length > 0, small: G.team(n, more).cells.map((th, i) => ({ host: hosts[i], th, on: on.includes(i) })) });
+// Everything at time t: no tooth in another, neighbours apart. Says who is in the mesh.
+function check(G, lead, hosts, t, what) {
+  const b = lead.gear.at(t).a, all = hosts.filter((h) => h.gear).map((h) => ({ ...h.gear.at(t) })).map((one) => ({ ...one, x: (G.apart(G.TEETH.lead) + one.out) * Math.cos(one.th), y: (G.apart(G.TEETH.lead) + one.out) * Math.sin(one.th) }));
+  all.forEach((one, i) => {
+    const deep = depth(G, G.TEETH.lead, b, G.TEETH.member, one.x, one.y, one.a);
+    assert.ok(deep <= 0.05, `${what}, ${t}: ${i} is ${deep} in the other's teeth`);
+    if (i) assert.ok(Math.hypot(one.x - all[i - 1].x, one.y - all[i - 1].y) - 2 * G.wheel(G.TEETH.member).tip > 1, `${what}, ${t}: ${i - 1} and ${i} touch`);
+  });
+  return all.map(({ mesh }) => Boolean(mesh));
+}
+
+test("a move stays at its end until it is dropped there, so its last frame never shows where it began", () => {
+  const { G, runs, host, at } = gears(), lead = host("lead"), member = host("member");
+  const set = (on, calm) => G.set(lead, { Z: G.TEETH.lead, on, small: [{ host: member, th: 0, on }], calm });
+  set(false, true);
+  at(1000);
+  set(true);
+  const moves = runs.filter((run) => run.timing.iterations !== Infinity);
+  assert.equal(moves.length, 3);
+  assert.ok(moves.every((run) => run.timing.fill === "forwards"));
+  for (const run of moves) run.finish();
+  assert.ok(runs.length === 2 && runs.every((run) => run.timing.iterations === Infinity && !run.timing.fill), "only the even loops go on");
+});
+
+test("coming and going, starting and stopping, no tooth ever jumps or stands in another", () => {
+  const { G, host, at } = gears(), lead = host("lead"), hosts = Array.from({ length: 7 }, (_, i) => host(`m${i}`));
+  let t = 1000, last = null;
+  at(t);
+  G.set(lead, { ...spec(G, hosts, 1, [0]), calm: true });
+  // One comes after another until there are seven; some are through, ask or fail, go on, and in the end nobody is at work.
+  const steps = [[1, [0]], [2, [0, 1]], [3, [0, 1, 2]], [4, [0, 1, 2, 3]], [5, [1, 2, 3, 4]], [6, [1, 3, 4, 5], [2]], [7, [1, 3, 4, 5, 6], [2]], [7, [0, 1, 3, 5], [2]], [7, [5], [2]], [7, [], [2]], [7, [2, 6]], [7, []], [7, [0, 1, 2, 3, 4, 5, 6]], [5, [0, 4]]];
+  // Slowly, so each has settled, and then so fast that every change comes in the middle of the one before.
+  for (const wait of [1500, 400, 130]) for (const [n, on, bad] of steps) {
+    at(t);
+    G.set(lead, spec(G, hosts, n, on, { bad }));
+    for (const one of hosts.slice(n)) G.bare(one);
+    const what = `every ${wait}, ${n} with ${on}`;
+    for (const end = t + wait; t < end; t += 10) {
+      if (t % 40 === 0) check(G, lead, hosts.slice(0, n), t, what);
+      const now = [lead, ...hosts.slice(0, n)].map((h) => ({ h, gear: h.gear, ...h.gear.at(t) }));
+      for (const one of now) {
+        const was = last?.find(({ gear }) => gear === one.gear);
+        // Between two moments 10 ms apart, nothing goes further than it can be seen to go. In the mesh a wheel turns as far as it rolls.
+        const rolls = was?.mesh && one.mesh ? (one.th - was.th) * (1 + G.TEETH.lead / G.TEETH.member) : 0;
+        if (was) assert.ok(Math.abs(mod(one.a - was.a - rolls, G.wheel(one.gear.z).step)) * G.wheel(one.gear.z).pitch < (was.mesh && one.mesh ? 1.2 : 4), `${what}, ${t}: a wheel jumps`);
+        if (was?.th !== undefined) assert.ok(Math.hypot(one.out - was.out, 200 * (one.th - was.th)) < 6, `${what}, ${t}: somebody jumps`);
+      }
+      last = now;
+    }
+    if (wait === 1500) {
+      assert.deepEqual(check(G, lead, hosts.slice(0, n), t, what), Array.from({ length: n }, (_, i) => on.includes(i)), `${what}: whoever is at work is in the mesh`);
+      const still = (h) => h.gear.at(t).a === h.gear.at(t + 500).a;
+      assert.deepEqual([lead, ...hosts.slice(0, n)].map(still), [!on.length, ...Array.from({ length: n }, (_, i) => !on.includes(i))], `${what}: and nobody else turns`);
+      for (const [i, h] of hosts.slice(0, n).entries()) assert.equal(h.gear.at(t).out, on.includes(i) ? 0 : G.OUT);
+    }
+  }
+});
+
+test("a wheel is turned by one even loop each, moves are played frame by frame before it, and asking again plays nothing", () => {
+  const { G, host, runs, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")];
+  at(5000);
+  G.set(lead, { ...spec(G, hosts, 2, [0, 1]), calm: true });
+  const loops = () => runs.filter((r) => r.timing.iterations === Infinity);
+  assert.deepEqual(runs.map((r) => [r.node === lead.gear.b, r.timing.iterations, Math.round(r.timing.duration)]), [[true, Infinity, 60000], [false, Infinity, Math.round((60000 * G.TEETH.member) / G.TEETH.lead)], [false, Infinity, Math.round((60000 * G.TEETH.member) / G.TEETH.lead)]], "there at once");
+  assert.ok(loops().every((r) => r.from === 0 && r.frames.length === 2 && !r.timing.easing), "all on one clock, evenly");
+  const before = [...runs];
+  G.set(lead, spec(G, hosts, 2, [0, 1]));
+  assert.deepEqual(runs, before);
+  // One is through: it comes out, once, and its loop is gone. Only transforms are ever played.
+  G.set(lead, spec(G, hosts, 2, [1]));
+  const moves = runs.filter((r) => r.timing.iterations !== Infinity);
+  assert.deepEqual([loops().length, moves.map((r) => r.node === hosts[0] || r.node === hosts[0].gear.b), moves.every((r) => r.timing.duration < 800 && r.from === 5000)], [2, [true, true], true]);
+  for (const r of runs) for (const frame of r.frames) assert.deepEqual(Object.keys(frame), ["transform"]);
+  assert.match(hosts[0].style.transform, /^translate\(/);
+  assert.equal(hosts[1].style.transform, "");
+  // Whoever stands in the wheel is outside of what turns.
+  assert.deepEqual([lead.gear.el.parentNode === lead, lead.gear.b.parentNode === lead.gear.el, lead.gear.el.getAttribute("aria-hidden")], [true, true, "true"]);
+  G.bare(lead);
+  G.bare(hosts[1]);
+  G.bare(hosts[0]);
+  assert.deepEqual([runs.length, hosts[0].style.transform, lead.gear], [0, "", null]);
+});
+
+test("while the page rests every wheel is held, and all go on from there together", () => {
+  const { G, host, runs, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")];
+  G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
+  at(7000);
+  G.hold(true);
+  assert.deepEqual(runs.map((r) => [r.playing, r.held]), [[false, 7000], [false, 7000]]);
+  at(90000);
+  G.set(lead, spec(G, hosts, 2, [0, 1])); // somebody starts meanwhile: there at once, and held as well
+  assert.deepEqual([runs.length, runs.every((r) => !r.playing && r.held === 7000), hosts[1].gear.at(7000).out], [3, true, 0]);
+  G.hold(false);
+  assert.ok(runs.every((r) => r.playing && r.from === 83000));
+  check(G, lead, hosts, 7000, "after the rest");
+});
+
+test("with less motion wanted nothing turns, and whoever is at work is in the mesh all the same", () => {
+  const { G, host, runs, root, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b"), host("c")];
+  const angle = (node) => (Number(/rotate\((\S+)deg\)/.exec(node.style.transform)[1]) * Math.PI) / 180;
+  const drawn = (what) => hosts.forEach((h, i) => {
+    if (h.style.transform) return;
+    const th = h.gear.th, D = G.apart(G.TEETH.lead);
+    assert.ok(depth(G, G.TEETH.lead, angle(lead.gear.b), G.TEETH.member, D * Math.cos(th), D * Math.sin(th), angle(h.gear.b)) <= 0.05, `${what}: ${i}`);
+  });
+  G.set(lead, { ...spec(G, hosts, 3, [0]), calm: true });
+  at(3210);
+  G.set(lead, spec(G, hosts, 3, []));
+  at(9000);
+  root.setAttribute("data-still", "");
+  G.refresh();
+  assert.equal(runs.length, 0);
+  G.set(lead, spec(G, hosts, 3, [0, 2]));
+  assert.deepEqual([runs.length, hosts.map((h) => Boolean(h.style.transform))], [0, [false, true, false]], "in and out of the mesh without a move");
+  drawn("still");
+  root.removeAttribute("data-still");
+  G.refresh();
+  assert.equal(runs.length, 3);
+  drawn("under the loops");
+});
+
+test("whatever became of someone their wheel has all its teeth, and the state is its colour", () => {
+  const { G, host } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], drawn = (h) => h.gear.el.querySelector("path").getAttribute("d");
+  G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
+  assert.deepEqual([drawn(hosts[0]), drawn(hosts[1]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  G.set(lead, { ...spec(G, hosts, 2, []), calm: true });
+  assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
+});
+
+// ---- the chain
+const shiftOf = (node) => Number(/translateX\((\S+)px\)/.exec(node.style.transform)?.[1] || 0);
+test("a chain reaches from under one plate to under the other, in whole links, and a message goes all of that way", () => {
+  const { G } = gears();
+  for (const u of [1.3, 1.6, 2.2]) for (const long of [430, 460, 612.5, 900]) {
+    const from = 254, to = 148.5, { step, way, out, back, apart } = G.chain({ long, from, to, u }), what = `${long} at ${u}`;
+    near(way / step, Math.round(way / step), 1e-9, `${what}: a whole number of links`);
+    assert.ok(out + step / 2 < from && out + way - step / 2 > long - to, `${what}: out of sight before and after`);
+    assert.ok(back - step / 2 > long - to && back - way + step / 2 < from, `${what}: and on the way back`);
+    assert.ok(apart > step && apart < 2 * step, what);
+    near(G.pace(step)(G.LAP), step, 1e-9, `${what}: one link in a lap`);
+  }
+});
+
+test("the chain walks while its wheel turns, loses its speed when that stops, and starts again from where it lies", () => {
+  const { G, host, runs, at } = gears(), node = host("strand"), spec = (on, more = {}) => ({ long: 600, from: 254, to: 148.5, u: 1.6, on, ...more });
+  at(1000);
+  G.belt(node, spec(true, { calm: true }));
+  const loops = () => runs.filter((r) => r.timing.iterations === Infinity), step = G.chain(spec(true)).step;
+  assert.deepEqual(loops().map((r) => [r.from, r.timing.duration, Array.from(r.frames, (f) => f.transform)]), [[0, G.LAP, ["translateX(0.00px)", `translateX(${step.toFixed(2)}px)`]], [0, G.LAP, ["translateX(0.00px)", `translateX(${(-step).toFixed(2)}px)`]]], "one run goes out, the other comes back");
+  const before = [...runs];
+  G.belt(node, spec(true));
+  assert.deepEqual(runs, before, "asked again it plays nothing");
+  // No link ever jumps: what a run is off by, up to whole links, only creeps.
+  let t = 3777, last = node.belt.at(t).a;
+  for (const on of [false, true, false, true, true, false]) {
+    at(t);
+    G.belt(node, spec(on));
+    for (const end = t + (on ? 900 : 250); t < end; t += 10) { const { a } = node.belt.at(t); assert.ok(Math.abs(mod(a - last, step)) < 0.5, `${on} at ${t}: ${a - last}`); last = a; }
+  }
+  at(t + 2000);
+  assert.deepEqual([loops().length, node.belt.at(t + 1000).a === node.belt.at(t + 2000).a], [0, true], "and then it lies still");
+  near(shiftOf(node.belt.runs[0].children[0]), node.belt.at(t + 2000).a - step * Math.floor(node.belt.at(t + 2000).a / step), 0.01, "where it stopped");
+  for (const r of runs) for (const frame of r.frames) assert.deepEqual(Object.keys(frame), ["transform"]);
+  G.slack(node);
+  assert.deepEqual([runs.length, node.belt, node.children.length], [0, null, 0]);
+});
+
+test("a message is a link of the chain: it lies where a link does, goes with it from end to end, and leaves the chain as it was", () => {
+  const { G, host, runs, at } = gears(), spec = { long: 600, from: 254, to: 148.5, u: 1.6, on: true, calm: true }, { step, way } = G.chain(spec);
+  for (const on of [true, false]) for (const back of [false, true]) {
+    const node = host("strand");
+    runs.length = 0;
+    at(5000);
+    G.belt(node, { ...spec, on });
+    // As long as it is seen, and only for a message as much longer as that takes it, and cut off.
+    const drawn = () => { const [, x, w] = /^M(\S+) 0h(\S+)$/.exec(node.querySelector(".goes path").getAttribute("d")).map(Number); return [x, x + w]; }, cut = () => node.children[0].classList.contains("hurries"), short = drawn(), covers = ([a, b], more) => a <= -more - step / 2 && b >= 600 + more + step / 2;
+    assert.ok(covers(short, 0) && short[0] > -4 * step && short[1] < 600 + 4 * step && !cut());
+    G.send(node, "dispatch", back);
+    assert.ok(covers(drawn(), way) && cut());
+    near(mod(drawn()[0] - short[0], step), 0, 0.02, "and the links are where they were");
+    const [ride] = node.belt.rides, run = node.belt.runs[back ? 1 : 0], what = `${on ? "running" : "at rest"}, ${back ? "back" : "out"}`;
+    assert.ok(run.children.includes(ride.node) && ride.node.className === "ride ride-dispatch", what);
+    // The whole chain hurries on by whole links, both runs of it, so nothing jumps when that is over.
+    const rush = runs.filter((r) => r.timing.duration === G.RUSH && r.node !== ride.node);
+    assert.deepEqual(rush.map((r) => [node.belt.runs.indexOf(r.node), r.frames.at(-1).transform, r.from]), [[0, `translateX(${way.toFixed(2)}px)`, 5000], [1, `translateX(${(-way).toFixed(2)}px)`, 5000]], what);
+    // It is on a link at the start, and goes on with the links' own walk.
+    const own = runs.find((r) => r.node === ride.node), sign = back ? -1 : 1, a = node.belt.at(5000).a;
+    near(mod(ride.x - sign * a, step), 0, 1e-6, `${what}: a link lies there`);
+    near(Number(/X\((\S+)px/.exec(own.frames.at(-1).transform)[1]), sign * (node.belt.at(5000 + G.RUSH).a - a), 0.01, `${what}: and stays the same link`);
+    const start = ride.x, end = start + sign * (way + node.belt.at(5000 + G.RUSH).a - a), [first, final] = back ? [end, start] : [start, end];
+    assert.ok(first + step / 2 <= 254 && final - step / 2 >= 600 - 148.5, `${what}: from under one plate to under the other: ${first} ${final}`);
+    // The next one waits for its turn; a wheel with another place takes along what is on its chain.
+    G.send(node, "failed", back, 160);
+    assert.equal([...node.belt.rides][1].t, 5000 + G.RUSH);
+    G.belt(node, { ...spec, on, long: 660 });
+    near(ride.x - start, 60, 1e-9, what);
+    for (const one of [...node.belt.rides]) { if (one !== ride) one.over(); }
+    assert.ok(cut());
+    // The clock stops: what is on its way waits as well.
+    at(5400); G.hold(true);
+    assert.ok(runs.every((r) => !r.playing));
+    G.hold(false);
+    ride.over();
+    assert.ok(!cut() && covers(drawn(), 0) && drawn()[0] > -4 * step && run.children.length === 1, `${what}: and then it is as it was`);
+    G.slack(node);
+    assert.equal(runs.length, 0, `${what}: nothing is left`);
+  }
+});
+
+test("with less motion wanted no message moves and the chain lies still", () => {
+  const { G, host, runs, root } = gears(), node = host("strand"), on = { long: 600, from: 254, to: 148.5, u: 1.6, on: true, calm: true };
+  G.belt(node, on);
+  G.send(node, "ask", false);
+  root.setAttribute("data-still", "");
+  G.refresh();
+  assert.deepEqual([runs.length, node.belt.rides.size, ...Array.from(node.belt.runs, (r) => r.children.length)], [0, 0, 1, 1]);
+  G.send(node, "ask", false);
+  assert.equal(node.belt.rides.size, 0);
+  root.removeAttribute("data-still");
+  G.refresh();
+  assert.equal(runs.length, 2);
+});

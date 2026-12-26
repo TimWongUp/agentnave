@@ -6,6 +6,7 @@ window.ANAppearance = (() => {
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const inApp = () => location.protocol === "agentnave:" || location.hostname === "agentnave.localhost";
   let theme = root.dataset.theme || "system";
+  let officeTheme = root.dataset.officeTheme || "clockwork";
   let characterStyle = root.dataset.characterStyle || "static";
   let generation = 0;
   const uiReducedMotion = { get matches() {
@@ -27,6 +28,7 @@ window.ANAppearance = (() => {
     if (!general) return;
     generation++;
     if (["system", "light", "dark"].includes(general.theme)) theme = general.theme;
+    if (["clockwork", "tide"].includes(general.office_theme)) root.dataset.officeTheme = officeTheme = general.office_theme;
     if (["system", "reduce", "full"].includes(general.motion)) root.dataset.motion = general.motion;
     if (typeof general.battery_still === "boolean") root.dataset.batteryStill = String(general.battery_still);
     if (typeof general.pause_unfocused === "boolean") root.dataset.pauseUnfocused = String(general.pause_unfocused);
@@ -93,7 +95,7 @@ window.ANAppearance = (() => {
   addEventListener("DOMContentLoaded", refresh);
   applyTheme();
   return { applyTheme, applyPreferences, themeSwitch, reducedMotion, uiReducedMotion,
-    preferences: () => ({ theme, motion: root.dataset.motion, character_style: characterStyle,
+    preferences: () => ({ theme, office_theme: officeTheme, motion: root.dataset.motion, character_style: characterStyle,
       battery_still: root.dataset.batteryStill === "true", pause_unfocused: root.dataset.pauseUnfocused !== "false" }) };
 })();
 
