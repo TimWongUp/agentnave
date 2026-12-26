@@ -571,7 +571,7 @@ function deskArt(rec, d, compact, inFan) {
     OfficeLook.strip(rec.el);
   }
   dress(rec, deskChar(d), rec.scene, rec.front);
-  paintDisc(rec.scene, rec.char);
+  paintDisc(rec.el, rec.char);
   dressLid(rec, d.provider);
 }
 
@@ -1078,6 +1078,7 @@ function ingest(c, ctx, newGroup) {
   const spoken = fresh.map((m) => plain(eventText(m, ctx).text));
   if (spoken.length) $("announce").textContent = spoken.join("；");
   if (fresh.length > MAX_FLIGHTS || !canAnimate()) return;
+  const carry = OfficeLook.geared() ? Orbit.carry : fly;
   fresh.forEach((m, i) => {
     let dest;
     if (m.thread?.kind === "room") dest = state.roomRecs.get(m.conversation)?.el;
@@ -1091,7 +1092,7 @@ function ingest(c, ctx, newGroup) {
     const outgoing = isSender(m);
     const kind = m.kind === "approval" ? "ask" : m.status === "failed" ? "failed"
       : m.kind === "steer" || m.kind === "forward" ? "forward" : outgoing ? "dispatch" : "return";
-    fly(kind, outgoing ? route.from : dest, outgoing ? dest : route.from, i * 160);
+    carry(kind, outgoing ? route.from : dest, outgoing ? dest : route.from, i * 160);
   });
 }
 
@@ -1101,7 +1102,7 @@ function ingest(c, ctx, newGroup) {
 // (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members fan out behind it (ChatSwarm.fan) or, in a theme with gears, stand
 // around it as wheels in its mesh (OfficeGears.team).
 const RING = { boss: 232, halo: 22, lead: 144, face: 74, inset: 7, table: 122 }; // px in the world: radii, the halo around the supervisor's, a member's face and how far it stands in from the middle of its piece
-const GAP = { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 48 }, rest: 34, line: 10 }; // wheels: their teeth have air between them already; line: the same air at either end of every line
+const GAP = { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 54 }, rest: 34, line: 10 }; // wheels: their teeth have air between them already; line: the same air at either end of every line
 const FIT = 1.35; // the overview never shows the floor larger than this
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
@@ -1245,6 +1246,7 @@ const Orbit = (() => {
     cam = next;
     world.style.transform = shown = transform;
     world.toggleAttribute("data-near", next.k > 1.05); // the marks on the rings are drawn smaller up close
+    world.toggleAttribute("data-far", next.k * text < 0.6); // links too small to be told apart are left out
     hidePeek();
     anchor();
     if (raw || !drawn || !canAnimate()) return;
@@ -1405,15 +1407,17 @@ const Orbit = (() => {
       return { host: desk, th };
     });
   }
+  // The large wheel of a block: around a lead, a direct report or a meeting's table.
+  const hub = (node) => (isRoom(node) ? node.querySelector(".table") : node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node);
   // Turns everyone's wheel as their state has it: a small one runs in the mesh while its member is at work, and the large one
   // while anyone in the block is. Without gears there are none.
   function turnGears(spots) {
     if (!OfficeLook.geared()) return world.querySelectorAll(".gear").forEach((el) => OfficeGears.bare(el.parentNode));
     for (const [node, spot] of spots) {
       if (!spot.Z) continue;
-      const host = isRoom(node) ? node.querySelector(".table") : node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node;
-      const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run", gone: host.dataset.tone === "bad" ? 2 : 0 }));
-      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), gone: host.dataset.tone === "bad" ? 3 : 0, turn: spot.turn, small, calm: !drawn || !canAnimate() });
+      const host = hub(node);
+      const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run", gone: host.dataset.tone === "bad" ? 3 : 0 }));
+      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), gone: host.dataset.tone === "bad" ? 5 : 0, turn: spot.turn, small, calm: !drawn || !canAnimate() });
     }
   }
   const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
@@ -1498,7 +1502,7 @@ const Orbit = (() => {
   function wire(lines) {
     routes.clear();
     const ends = new Set(lines.map(({ to }) => to));
-    for (const [to, { node }] of strands) if (!ends.has(to)) { node.remove(); strands.delete(to); }
+    for (const [to, { node }] of strands) if (!ends.has(to)) { OfficeGears.slack(node); node.remove(); strands.delete(to); }
     for (const { to, start, edge, reach } of lines) {
       const at = (p) => p.map((v) => Math.round(v * 10) / 10).join(" ");
       routes.set(to, { from: el.boss, d: `M${at(start)} L${at(edge)}` });
@@ -1516,9 +1520,24 @@ const Orbit = (() => {
       }
       const strand = Object.assign(strands.get(to), { reach }), { fx, fy } = placed.get(to), long = Math.max(1, Math.round(Math.hypot(fx, fy) - reach - GAP.line - ROOT));
       setClass(strand.node, `strand ${toneOf(to)}`);
+      if (hub(to).gear) {
+        // A chain, from behind the supervisor's plate to behind the wheel it drives: it runs while that turns.
+        const { gear } = hub(to), whole = Math.round(Math.hypot(fx, fy));
+        if (strand.long !== whole) strand.node.style.width = `${(strand.long = whole)}px`;
+        OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.halo, to: OfficeGears.wheel(gear.z).root, u: text, on: gear.on, calm: !drawn || !canAnimate() });
+        continue;
+      }
+      if (strand.node.belt) OfficeGears.slack(strand.node);
       if (strand.long !== long) strand.node.style.width = `${(strand.long = long)}px`;
       OfficeLook.flow(strand.node, { from: RING.halo - GAP.line, to: long + GAP.line, u: text });
     }
+  }
+
+  // What is said goes along the chain of a block, or between a lead's wheel and a member's.
+  function carry(kind, from, to, delay) {
+    const back = strands.has(from) || from.classList.contains("worker"), [near, far] = back ? [to, from] : [from, to];
+    if (strands.has(far)) OfficeGears.send(strands.get(far).node, kind, back, delay);
+    else OfficeGears.pass(near, far, kind, back, delay);
   }
 
   // ---- the blocks hang at their places on springs, the supervisor in the middle as well, only heavier. A block is off its
@@ -1533,6 +1552,11 @@ const Orbit = (() => {
     if (!strand) return;
     // Always along the way from the supervisor's middle to the block's, wherever the two have got to: so its ends keep to both rings.
     const { long, reach } = strand, boss = bodies.get(el.boss), X = x + dx - boss.dx, Y = y + dy - boss.dy, whole = Math.hypot(X, Y) || 1;
+    if (strand.node.belt) {
+      // A chain neither stretches nor shrinks: it hangs on the wheel, and what is over or short of it is behind the supervisor's plate.
+      const from = clamp(whole - long, -RING.boss, RING.boss), tight = (whole - from) / long;
+      return move(strand.node, `translate3d(${(boss.dx + (X / whole) * from).toFixed(2)}px, ${(boss.dy + (Y / whole) * from).toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad)${Math.abs(tight - 1) > 1e-4 ? ` scaleX(${tight.toFixed(4)})` : ""}`);
+    }
     move(strand.node, `translate3d(${(boss.dx + (X / whole) * ROOT).toFixed(2)}px, ${(boss.dy + (Y / whole) * ROOT).toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad) scaleX(${(Math.max(0, whole - reach - GAP.line - ROOT) / long).toFixed(4)})`);
   }
   const wake = () => { beat ||= requestAnimationFrame(tick); };
@@ -1571,6 +1595,7 @@ const Orbit = (() => {
     for (const el of world.querySelectorAll(".gear")) OfficeGears.bare(el.parentNode);
     placed.clear();
     bodies.clear();
+    for (const { node } of strands.values()) OfficeGears.slack(node);
     strands.clear();
     el.wires.replaceChildren();
     world.style.transform = shown = "";
@@ -1741,7 +1766,7 @@ const Orbit = (() => {
     sizing = setTimeout(rest, 140);
   }).observe(stage);
   window.addEventListener("agentnave:resized", rest);
-  return { on, place, reset, follow, wide, zoom, camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
+  return { on, place, reset, carry, follow, wide, zoom, camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
 
 if (el.wires) {

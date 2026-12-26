@@ -26,7 +26,7 @@ globalThis.OfficeLook = (() => {
   // ---- a look: `turn` is how long the mark of whoever is at work takes to go round, `turns` whose mark does and how, `marks`
   // who wears one and in which state, `mark` draws it, `plate` what stands still beneath it, and `mini` the sign beside text.
   // With `gears` whoever else is on the canvas stands in a wheel, a team's in the mesh of its lead's.
-  // A look with `flow` draws its lines itself; else they are one plain line.
+  // Its lines are chains; a look without draws them itself, by `flow`.
   const swells = (n, u) => `M0 0${Array.from({ length: n }, (_, i) => { const x = (v) => ((i * PITCH + v) * u).toFixed(1), y = (v) => (v * u).toFixed(1); return `C${x(9)} ${y(0)} ${x(13)} ${y(-4.4)} ${x(17)} ${y(-4.4)}S${x(20)} ${y(3.2)} ${x(24)} ${y(3.2)}S${x(27)} ${y(0)} ${x(30)} ${y(0)}`; }).join("")}`;
   const PITCH = 30; // from one swell on a line to the next; they lean the way they run
   const LOOKS = {
@@ -35,7 +35,7 @@ globalThis.OfficeLook = (() => {
       gears: true,
       turns: { boss: "round" },
       marks: (kind) => kind === "boss",
-      mark: (_, tone) => (tone === "run" ? disc(svg("path", { class: "second", d: arc(109.1, -Math.PI / 2 - 0.2, -Math.PI / 2 + 0.2) })) : disc()),
+      mark: (_, tone) => (tone === "run" ? disc(svg("path", { class: "second", d: "M0-103.6V-110.6" })) : disc()),
       plate: () => disc(svg("path", { class: "minutes", d: strokes(60, 104.8, 107.3, 5) }), svg("path", { class: "hours", d: strokes(12, 104.8, 108.8) })),
       mini: () => [svg("circle", { class: "dot", r: 3.4 }), ring(5.9, "cog", "4 6", 80)],
     },
@@ -166,13 +166,13 @@ globalThis.OfficeLook = (() => {
     return node;
   }
 
-  // The line from the supervisor to a block. The strand it is drawn on reaches from one ring to the other (chat-office.js),
-  // so a plain line is only styled (office-look.css). `from` and `to`: where the rings are for a look that draws more.
+  // The line from the supervisor to a block, for a look without gears. The strand it is drawn on reaches from one ring to the
+  // other (chat-office.js). `from` and `to`: where the rings are.
   function flow(strand, ends) {
-    const { flow: draw } = LOOKS[theme()], key = draw ? JSON.stringify(ends) : "plain";
+    const key = JSON.stringify(ends);
     if (strand.lookKey === key) return;
     strand.lookKey = key;
-    strand.replaceChildren(...(draw ? draw(ends) : [layer("rail")]));
+    strand.replaceChildren(...LOOKS[theme()].flow(ends));
   }
 
   // Another look: everyone changes at once, whatever they are doing.

@@ -186,7 +186,7 @@ const AIR = 10; // between either end of a line and the ring there
 function standing(o) {
   const px = (node, name) => parseFloat(node.style[name]), { ctx } = o.state, G = o.page.run("OfficeLook").geared() && o.page.run("OfficeGears");
   // In clockwork everyone is a wheel; a small one stands in the mesh of the large one, or a tooth's height back from it.
-  const wheels = (Z, at, small) => { const { tip } = G.wheel(12); return [disc(G.wheel(Z).tip, ...at), ...small.flatMap((n) => { const x = px(n, "left") + G.FACE / 2, y = px(n, "top") + G.FACE / 2, base = n.closest(".pod, .room"), [X, Y] = [px(base, "left") + x, px(base, "top") + y], far = Math.hypot(X - at[0], Y - at[1]); near(far, G.apart(Z), "in the mesh", 0.2); return [disc(tip, X, Y), disc(tip, at[0] + ((X - at[0]) * (far + G.OUT)) / far, at[1] + ((Y - at[1]) * (far + G.OUT)) / far)]; })]; };
+  const wheels = (Z, at, small) => { const { tip } = G.wheel(G.TEETH.member); return [disc(G.wheel(Z).tip, ...at), ...small.flatMap((n) => { const x = px(n, "left") + G.FACE / 2, y = px(n, "top") + G.FACE / 2, base = n.closest(".pod, .room"), [X, Y] = [px(base, "left") + x, px(base, "top") + y], far = Math.hypot(X - at[0], Y - at[1]); near(far, G.apart(Z), "in the mesh", 0.2); return [disc(tip, X, Y), disc(tip, at[0] + ((X - at[0]) * (far + G.OUT)) / far, at[1] + ((Y - at[1]) * (far + G.OUT)) / far)]; })]; };
   return Array.from(o.page.run("ChatSwarm").clock(ctx)).filter((id) => id.startsWith("room:") || ctx.drawn.has(id)).map((id) => {
     if (id.startsWith("room:")) {
       // A meeting is round: its table with the seats all the way round it.
@@ -624,18 +624,23 @@ test("every line is one piece in one colour, its state's; tide says every state 
   assert.deepEqual([...tones].sort(), ["rest", "rest", "run", "run", "run ask"]);
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("");
-  // Clockwork's is one piece from the supervisor's outermost ring to under the edge of the other: green at work, amber while
-  // someone asks, whoever else is at work there, and dots at rest. Never two colours, an arrow or a joint.
-  for (const strand of o.el.wires.children) assert.deepEqual(strand.children.map((n) => n.className), ["rail"]);
-  assert.match(rule(".strand .rail"), /left: 12px; right: -14px;.*background: var\(--office-wire\)/);
-  assert.match(rule(".strand.run .rail"), /^\S+ \S+ \{ background: var\(--office-run-line\); \}$/);
-  assert.match(rule(".strand.ask .rail"), /^\S+ \S+ \{ background: var\(--office-ask\); \}$/);
-  assert.ok(css.indexOf(".strand.ask .rail {") > css.indexOf(".strand.run .rail {"), "a question comes first");
-  assert.match(rule(".strand.rest .rail"), /radial-gradient\(circle closest-side, var\(--office-wire\)/);
+  // Clockwork's is a chain of two runs in one colour: green at work, amber while someone asks, whoever else is at work there,
+  // grey at rest and red, with a link missing, where someone failed. It runs exactly while the wheel it drives turns.
+  for (const strand of o.el.wires.children) {
+    const [box] = strand.children;
+    assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.tagName)], [1, "chain", ["goes", "comes", "U"]]);
+    assert.equal(strand.belt.on, /run/.test(strand.className), strand.className);
+  }
+  assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, var\(--part\) var\(--links\), var\(--bg\)\)/);
+  const parts = [["", "wire"], [".run", "run-line"], [".bad", "bad-line"], [".ask", "ask"]].map(([state, tone]) => { const line = `.strand${state} { --part: var(--office-${tone}); }`; assert.ok(css.includes(line), line); return css.indexOf(line); });
+  assert.deepEqual(parts, [...parts].sort((x, y) => x - y), "a question comes first");
+  assert.match(css, /\.strand\.bad:not\(\.run, \.ask\) \.chain > u \{ opacity: 1;/);
   // Tide's own: work goes on along the whole line; who waits has the last piece before them and its joint, a failure the joint alone.
   o.page.document.documentElement.dataset.officeTheme = "tide";
   o.draw();
   assert.deepEqual(o.el.wires.children[0].children.map((n) => n.className), ["rail", "lane", "lane tail", "joint near", "joint far"]);
+  assert.ok(o.el.wires.children.every((n) => !n.belt), "no chain is left");
+  assert.match(rule(".strand .rail"), /background: var\(--office-wire\)/);
   assert.match(rule(".strand > .lane"), /display: none/);
   assert.match(rule(".strand.run > .lane:not(.tail), .strand.ask > .tail"), /display: block/);
   assert.match(rule(".strand.run .joint"), /background: var\(--office-run-line\)/);
@@ -666,13 +671,22 @@ test("dragging bare floor past 5px pans it and swallows the click it ends with; 
 });
 
 const shift = (node) => /^translate3d\((\S+)px, (\S+)px, 0px\)/.exec(node.style.transform).slice(1).map(Number);
-// Where a line ends, as it is drawn.
-function lineEnd(node) {
-  const [x, y, turn, by] = /^translate3d\((\S+)px, (\S+)px, 0px\) rotate\((\S+)rad\) scaleX\((\S+)\)$/.exec(node.style.transform).slice(1).map(Number), long = parseFloat(node.style.width) * by;
-  return [x + long * Math.cos(turn), y + long * Math.sin(turn)];
+// Where a line begins and ends, as it is drawn. A chain is only ever pressed or drawn out when its slack is used up.
+function lineEnds(node) {
+  const [x, y, turn, by = 1] = /^translate3d\((\S+)px, (\S+)px, 0px\) rotate\((\S+)rad\)(?: scaleX\((\S+)\))?$/.exec(node.style.transform).slice(1).filter(Boolean).map(Number), long = (node.belt?.long ?? parseFloat(node.style.width)) * by;
+  return { from: [x, y], to: [x + long * Math.cos(turn), y + long * Math.sin(turn)], by };
 }
-test("a team drawn aside pulls its neighbours a little, keeps its line, swings back to its hour, and then no frame is asked for", () => {
-  const o = office({ motion: true });
+const off = ([x, y], [X, Y]) => Math.hypot(x - X, y - Y);
+// A chain hangs on the middle of its wheel and its other end is behind the supervisor's plate; tide's line keeps the same air at both ends.
+function holds(node, boss, block, edge, what) {
+  const { from, to, by } = lineEnds(node);
+  if (!node.belt) { near(off(from, boss), RING.boss + AIR, `${what}: begins just off the supervisor's ring`, 0.2); near(off(to, block), edge + AIR, `${what}: ends just short of the team's`, 0.2); return; }
+  near(off(to, block), 0, `${what}: hangs on the wheel`, 0.3);
+  assert.ok(off(from, boss) <= RING.boss + 0.1, `${what}: and begins behind the supervisor's plate`);
+  if (off(from, boss) < RING.boss - 1) assert.equal(by, 1, `${what}: no longer and no shorter than it is`);
+}
+for (const theme of ["clockwork", "tide"]) test(`a team drawn aside pulls its neighbours a little, keeps its line, swings back to its hour, and then no frame is asked for (${theme})`, () => {
+  const o = office({ motion: true, theme });
   const names = ["a", "b", "c", "d", "e", "f", "g"];
   o.draw(chat(...names.map((key, i) => later(50 - i, crew(key, i % 3)))), true);
   assert.equal(o.run(500), 0, "at rest there is nothing to do");
@@ -688,8 +702,7 @@ test("a team drawn aside pulls its neighbours a little, keeps its line, swings b
     const middleOf = Math.hypot(...shift(o.el.boss));
     assert.ok(middleOf > 2 && middleOf < Math.min(...beside), `and the supervisor, who is heavy, less: ${middleOf}`);
     assert.equal(o.run(300), 0, "a hand that holds still costs nothing");
-    const end = lineEnd(o.el.wires.children[1]), middle = [all[1].at[0] + 60, all[1].at[1] + 45];
-    near(Math.hypot(end[0] - middle[0], end[1] - middle[1]), all[1].edge + AIR, "the line still ends just short of the ring", 0.2);
+    holds(o.el.wires.children[1], shift(o.el.boss), [all[1].at[0] + 60, all[1].at[1] + 45], all[1].edge, "in the hand");
     o.fire(grip, "pointerup", {});
     o.fire(grip, "click");
     const way = [];
@@ -706,26 +719,25 @@ test("a team drawn aside pulls its neighbours a little, keeps its line, swings b
   o.take(o.node("b"), 4000, 0);
   o.run(300);
   assert.ok(Math.hypot(...shift(pods[1])) < 245);
-  const end = lineEnd(o.el.wires.children[1]), [dx, dy] = shift(pods[1]);
-  near(Math.hypot(end[0] - all[1].at[0] - dx, end[1] - all[1].at[1] - dy), all[1].edge + AIR, "and the line stretches with it", 0.2);
+  const [dx, dy] = shift(pods[1]);
+  holds(o.el.wires.children[1], shift(o.el.boss), [all[1].at[0] + dx, all[1].at[1] + dy], all[1].edge, "and the line goes with it");
   // A poll with the team in the hand changes nothing about it.
   o.draw();
   assert.deepEqual(shift(pods[1]), [dx, dy]);
   o.escape();
 });
 
-test("the supervisor hangs in the middle on a spring of its own: drawn by the ring it takes everyone along a little, and every line keeps the same air at both ends", () => {
-  const o = office({ motion: true }), names = ["a", "b", "c", "d", "e"];
+for (const theme of ["clockwork", "tide"]) test(`the supervisor hangs in the middle on a spring of its own: drawn by the ring it takes everyone along a little, and every line keeps to both ends (${theme})`, () => {
+  const o = office({ motion: true, theme }), names = ["a", "b", "c", "d", "e"];
   o.draw(chat(...names.map((key, i) => later(50 - i, crew(key, i % 3)))), true);
   const all = standing(o), camera = o.orbit.camera(), pods = names.map(o.pod);
-  // Every line: where it begins, how far that is from the supervisor's middle, and how far its end is from its team's.
-  const lines = () => o.el.wires.children.map((node, i) => {
-    const [x, y] = /^translate3d\((\S+)px, (\S+)px, 0px\)/.exec(node.style.transform).slice(1).map(Number), [bx, by] = shift(o.el.boss), [dx, dy] = shift(pods[i]), end = lineEnd(node);
-    return [Math.hypot(x - bx, y - by), Math.hypot(end[0] - all[i].at[0] - dx, end[1] - all[i].at[1] - dy)];
-  });
   // Two rings that are nearly together have no line between them.
   const gap = (i) => { const [bx, by] = shift(o.el.boss), [dx, dy] = shift(pods[i]); return Math.hypot(all[i].at[0] + dx - bx, all[i].at[1] + dy - by) - RING.boss - all[i].edge; };
-  const tight = (what) => { for (const [i, [root, end]] of lines().entries()) { if (gap(i) < 2 * AIR) { assert.match(o.el.wires.children[i].style.transform, /scaleX\(0\.0000\)/, what); continue; } near(root, RING.boss + AIR, `${what}: begins just off the supervisor's ring`, 0.2); near(end, all[i].edge + AIR, `${what}: ends just short of the team's`, 0.2); } };
+  const tight = (what) => o.el.wires.children.forEach((node, i) => {
+    const [dx, dy] = shift(pods[i]);
+    if (!node.belt && gap(i) < 2 * AIR) return assert.match(node.style.transform, /scaleX\(0\.0000\)/, what);
+    holds(node, shift(o.el.boss), [all[i].at[0] + dx, all[i].at[1] + dy], all[i].edge, what);
+  });
   tight("at rest");
   const grip = o.el.boss.querySelector(".boss-ring");
   o.take(grip, 70 * camera.k, -50 * camera.k);
@@ -1041,7 +1053,7 @@ test("a desk always covers its figure, and the world is made of small layers: it
   crowded.draw(chat(...Array.from({ length: 8 }, (_, i) => later(i, crew(`t${i}`, 3 * i)))), true);
   for (const { node } of standing(crowded)) assert.ok(parseFloat(node.style.width) < 1000 && parseFloat(node.style.height) < 1000, `${node.style.width} ${node.style.height}`);
   for (const [selector, text] of rules) {
-    if (!/\.stage|\.cam\b|\.corner|\.strand|\.slice|\.frame|\.trim|\.gear|\.lane|\.pod-more/.test(selector)) continue;
+    if (!/\.stage|\.cam\b|\.corner|\.strand|\.slice|\.frame|\.trim|\.gear|\.lane|\.chain|\.ride|\.pod-more/.test(selector)) continue;
     assert.doesNotMatch(text, /backdrop-filter|clip-path/, selector);
     if (!selector.includes(".corner")) assert.doesNotMatch(text, /(?<![-\w])filter:/, selector);
     if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ".trim", bubble, ...moving].includes(selector), selector);
