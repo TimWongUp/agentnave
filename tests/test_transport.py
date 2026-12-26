@@ -232,6 +232,17 @@ def test_budget_reserves_metadata_and_prioritizes_blockers_with_repeatable_secti
     assert len(sections) == 801
 
 
+def test_pending_wait_survives_history_snapshot_pressure() -> None:
+    snapshots = Snapshots()
+    cursor = snapshots.put("wait:chat", [{"note": "pending"}], pending=True)
+    for _ in range(40):
+        snapshots.put("history:chat", [{"index": 1}])
+    assert not snapshots.restart_safe()
+    assert snapshots.page("wait:chat", cursor) == ([{"note": "pending"}], None)
+    snapshots.received(cursor)
+    assert snapshots.restart_safe()
+
+
 def test_conflicts_are_scoped_to_parallel_isolation_and_repository() -> None:
     facts: IsolationFacts = {
         "summary_status": "complete",

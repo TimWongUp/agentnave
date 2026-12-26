@@ -81,7 +81,15 @@ if '<swarm_updates>' in task:
             done('guided')
     event=data['events'][0]
     handle=event['invocation_id']
-    if event.get('truncated'):
+    if event['event']=='child_result':
+        assert 'model' not in event and 'parent_invocation_id' not in event
+        assert 'title' in event and 'dispatched_by_invocation_id' not in event
+    if event.get('output','').endswith('BLOCKER'):
+        assert event['output']=='评😀'*17000+'BLOCKER'
+        assert 'truncated' not in event and 'next_offset' not in event
+        assert event.get('capture_incomplete',False) is Path('incomplete').exists()
+        event=call('status',invocation_id=handle,offset=0)['child']
+        assert event['truncated']
         assert len(event['output'])==16000
         assert event['capture_incomplete'] is Path('incomplete').exists()
         assert call('status',invocation_id='not-mine',offset=0)['code']=='not_in_group'
@@ -153,7 +161,7 @@ if '<swarm_updates>' in task:
         refused=call('dispatch',access='write',**target)
         assert 'read-only' in refused['error'],refused
         resumed=call('dispatch',access='read',**target)
-        assert resumed['model']==event['model'],resumed
+        assert resumed['model']==call('status',invocation_id=handle)['child']['model'],resumed
         done('recheck')
     if event.get('output')=='first':
         dispatch('again',session_id=event['session_id'])
@@ -372,7 +380,7 @@ async def _start(
 
 
 async def _result(client: Client, handle: str) -> dict[str, Any]:
-    waited = await _call(client, "wait", ids=[handle])
+    waited = await _call(client, "wait", ids=[handle], detail="full")
     assert waited["all_finished"], waited
     update = waited["updates"][0]
     assert update["status"] == "succeeded", json.dumps(update, ensure_ascii=False)
@@ -713,7 +721,7 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
     async with Client(mcp) as client:
         start = await _start(client, swarm, f"boss-native-{mode}")
         await _until((swarm / "parent-answered").is_file)
-        [before] = (await _call(client, "wait", wait_seconds=0))["updates"]
+        [before] = (await _call(client, "wait", wait_seconds=0, detail="full"))["updates"]
         [child] = before["swarm"]["children"]
         (swarm / "close-prompt").touch()
         await _until(lambda: _child_task(child).prompts[0]["status"] == "closed")
@@ -721,7 +729,7 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
         (swarm / "parent-ends").touch()
         async with asyncio.timeout(15):
             while True:
-                [now] = (await _call(client, "wait", wait_seconds=0))["updates"]
+                [now] = (await _call(client, "wait", wait_seconds=0, detail="full"))["updates"]
                 if now["swarm"]["phase"] == "waiting_children" and _held_slots() == 1:
                     break
                 await asyncio.sleep(0.02)
@@ -791,7 +799,7 @@ async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
         async with asyncio.timeout(15):
             while not (swarm / "ready").is_file():
                 await asyncio.sleep(0.05)
-        snapshot = await _call(client, "wait", wait_seconds=0)
+        snapshot = await _call(client, "wait", wait_seconds=0, detail="full")
         assert len(snapshot["updates"]) == 1
         group = snapshot["updates"][0]["swarm"]
         assert group["phase"] == "waiting_children"
@@ -1438,6 +1446,10 @@ async def test_swarm_receipt_children_omit_only_redundant_parent_lineage(swarm: 
         start = await _start(client, swarm, "review-group review-quick", access="write")
         handle = start["invocation_id"]
         result = await _result(client, handle)
+        [compact] = (await _call(client, "wait", ids=[handle]))["updates"]
+        assert "swarm" not in compact and compact["output"] == result["output"]
+        # Without this a resume would silently bring the leader back as an ordinary worker.
+        assert compact["swarm_role"] == "sub_boss" and "bot" not in compact
         first, _resumed = result["swarm"]["children"]
         for removed in (
             "parent_invocation_id",

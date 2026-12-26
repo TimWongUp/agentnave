@@ -194,12 +194,16 @@ async def wait_conflicts(
     handles: set[str],
     *,
     receipt_id: int | None = None,
+    team: FileConflictDedup | None = None,
 ) -> list[FileConflict]:
     from agentnave.threaded import to_thread_uninterrupted
 
+    dedup = team if team is not None else conversations.file_conflict_dedup
     affected_scopes: set[tuple[str, str]] = set()
     pending: list[tuple[str, str, str, TaskRecord]] = []
     for invocation, (conv, task_id) in list(conversations.task_invocations.items()):
+        if team is not None and invocation not in handles:
+            continue
         record = conversations.records.get(conv)
         if record is None or record.state.manager_session is None:
             continue
@@ -221,9 +225,7 @@ async def wait_conflicts(
             work_by_scope[scope].append(item)
     active_scopes = {scope for scope, items in work_by_scope.items() if len(items) >= 2}
     if not active_scopes:
-        return conversations.file_conflict_dedup.filter_new(
-            affected_scopes, {}, receipt_id=receipt_id
-        )
+        return dedup.filter_new(affected_scopes, {}, receipt_id=receipt_id)
 
     def observe() -> dict[tuple[str, str], list[FileConflict]]:
         by_scope: dict[tuple[str, str], list[IsolationObservation]] = defaultdict(list)
@@ -250,6 +252,4 @@ async def wait_conflicts(
         return {scope: file_conflicts(obs) for scope, obs in by_scope.items()}
 
     found = await to_thread_uninterrupted(observe)
-    return conversations.file_conflict_dedup.filter_new(
-        affected_scopes, found, receipt_id=receipt_id
-    )
+    return dedup.filter_new(affected_scopes, found, receipt_id=receipt_id)

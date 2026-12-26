@@ -207,15 +207,21 @@ class InvocationFields(DeliveryFields):
 
 
 class InvocationPayload(InvocationFields, WaitAttachmentFields):
+    title: NotRequired[str]
+    swarm_role: NotRequired[Literal["sub_boss"]]  # name it again when resuming a group leader
+    part: NotRequired[int]
+    parts: NotRequired[int]
     invocation_id: str
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled"]
-    reason: Literal[
-        "started",
-        "wait_elapsed",
-        "execution_blocked",
-        "prompt_pending",
-        "worker_ask_pending",
-        "finished",
+    reason: NotRequired[
+        Literal[
+            "started",
+            "wait_elapsed",
+            "execution_blocked",
+            "prompt_pending",
+            "worker_ask_pending",
+            "finished",
+        ]
     ]
 
 
@@ -233,6 +239,7 @@ class UnreceivedPayload(TypedDict):
 class TaskStartPayload(InvocationFields):
     """One dispatch's receipt: a started task, or a seat native to this host that started nothing."""
 
+    notice: NotRequired[str]
     invocation_id: NotRequired[str]  # absent when nothing started
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled", "not_started"]
     reason: Literal[
@@ -268,6 +275,7 @@ class NotStartedPayload(TypedDict):
 
 
 class BatchStartPayload(TypedDict):
+    notice: NotRequired[str]
     results: list[TaskStartPayload | NotStartedPayload]  # in the order of the tasks given
     unreceived: NotRequired[list[UnreceivedPayload]]
     next: NotRequired[str]  # only when something started
@@ -412,6 +420,8 @@ class ScoreTaskPayload(TypedDict):
 
 
 class WaitPayload(TypedDict):
+    notice: NotRequired[str]
+    remaining: NotRequired[int]
     reason: Literal["ready", "wait_elapsed", "nothing_pending", "already_waiting"]
     pending_ids: list[str]
     all_finished: bool
