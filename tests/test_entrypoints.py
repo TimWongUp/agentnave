@@ -67,6 +67,7 @@ EXPECTED_TOOLS = [
     "send_to_agent",
     "workspace_board",
     "score",
+    "run_card_state",
 ]
 
 

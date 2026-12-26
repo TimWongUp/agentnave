@@ -1,0 +1,873 @@
+"""MCP Apps run-card resource and read-only, non-consuming status snapshots for start_agent."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Annotated, Any, Literal, cast
+
+from mcp.server.mcpserver.context import Context
+from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import Field
+
+from agentnave import accounts
+from agentnave import mcp_runtime as runtime
+from agentnave.bots import read_bots_safe
+from agentnave.conversations import Conversations
+from agentnave.core import InvocationManager
+from agentnave.host import host_session_id
+from agentnave.mcp_payloads import BatchStartPayload, NotStartedPayload, TaskStartPayload
+from agentnave.mcp_runtime import (
+    ManagerSessionId,
+    Runtime,
+    _conversations,
+    _manager,
+    _pending_worker_asks,
+)
+from agentnave.members import read_members
+from agentnave.model_display import readable_model_name, split_model_and_effort
+from agentnave.models import InvocationListing
+from agentnave.naming import UNKNOWN_MODEL, cli_label
+from agentnave.native_prompts import NativePrompt
+from agentnave.timeline import public_text
+
+RUN_CARD_RESOURCE_URI = "ui://agn/run-card.html"
+RUN_CARD_MIME_TYPE = "text/html;profile=mcp-app"
+RUN_CARD_RESOURCE_META: dict[str, Any] = {
+    "ui": {
+        "prefersBorder": False,
+        "csp": {
+            "connectDomains": [],
+            "resourceDomains": [],
+        },
+    }
+}
+
+_TOKEN_PREFIX = "agnc1."
+_TOKEN_VERSION = 1
+_BOOT_ID = secrets.token_hex(6)
+_TOKEN_SECRET = secrets.token_bytes(32)
+_MAX_STEPS = 8
+_MAX_TEXT = 220
+_MAX_CONTEXT = 320
+_MAX_NOTE = 200
+_CONFIRMING_MODEL = "正在确认模型"
+_TERMINAL_CARD_STATUSES = frozenset({"done", "failed", "blocked", "cancelled", "not_started"})
+
+type CardWorkerStatus = Literal[
+    "running", "waiting", "done", "failed", "blocked", "cancelled", "not_started"
+]
+type CardStatus = Literal["running", "waiting", "done", "failed", "blocked", "cancelled"]
+
+
+def run_card_html() -> str:
+    """Return the self-contained MCP Apps HTML document for the AGN run card."""
+    return Path(__file__).with_name("run_card.html").read_text(encoding="utf-8")
+
+
+def _b64_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def _b64_decode(text: str) -> bytes:
+    pad = "=" * ((4 - len(text) % 4) % 4)
+    return base64.urlsafe_b64decode(text + pad)
+
+
+def _sign_token(payload: dict[str, Any]) -> str:
+    body = _b64_encode(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode())
+    mac = hmac.new(_TOKEN_SECRET, body.encode("ascii"), hashlib.sha256).digest()[:16]
+    return f"{_TOKEN_PREFIX}{body}.{_b64_encode(mac)}"
+
+
+def _verify_token(
+    token: str,
+) -> tuple[dict[str, Any] | None, Literal["ok", "restarted", "invalid"]]:
+    if not token.startswith(_TOKEN_PREFIX):
+        return None, "invalid"
+    rest = token.removeprefix(_TOKEN_PREFIX)
+    body, sep, sig = rest.partition(".")
+    if not sep or not body or not sig:
+        return None, "invalid"
+    try:
+        raw_body = _b64_decode(body)
+        raw_sig = _b64_decode(sig)
+        parsed = json.loads(raw_body.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "invalid"
+    if not isinstance(parsed, dict):
+        return None, "invalid"
+    data = cast(dict[str, Any], parsed)
+    if data.get("v") != _TOKEN_VERSION or not isinstance(data.get("i"), list):
+        return None, "invalid"
+    if data.get("b") != _BOOT_ID:
+        return None, "restarted"
+    expected = hmac.new(_TOKEN_SECRET, body.encode("ascii"), hashlib.sha256).digest()[:16]
+    if not hmac.compare_digest(raw_sig, expected):
+        return None, "invalid"
+    return data, "ok"
+
+
+def _clip(text: str, limit: int = _MAX_TEXT) -> str:
+    compact = " ".join(text.split())
+    if len(compact) <= limit:
+        return compact
+    return compact[: limit - 1].rstrip() + "…"
+
+
+def _clean_text(
+    manager: InvocationManager | None, invocation_id: str | None, text: str, limit: int = _MAX_TEXT
+) -> str:
+    if not text:
+        return ""
+    safe = (
+        manager.sanitize_text(invocation_id, text)
+        if manager is not None and invocation_id is not None
+        else public_text(text, ())
+    )
+    return _clip(safe, limit)
+
+
+def _known_provider_models(provider: str) -> tuple[str, ...]:
+    try:
+        document = read_members()
+    except ValueError:
+        return ()
+    if document is None:
+        return ()
+    for key, cli in document.clis.items():
+        if key == provider:
+            return tuple(cli.models.keys())
+    return ()
+
+
+def _safe_account_display(provider: str, account: str | None, account_label: str | None) -> str:
+    """User-configured display name or safe alias for expanded timeline view only; never secrets."""
+    if account is None:
+        return accounts.default_label_of(provider) or "默认账号"
+    label = account_label or accounts.label_of(account) or account
+    return _clip(public_text(label, ()), 48)
+
+
+def _bot_display_name(bot_id: str | None) -> str | None:
+    if not bot_id:
+        return None
+    doc, _err = read_bots_safe()
+    if doc is not None:
+        for item in doc.bots:
+            if item.id == bot_id:
+                return _clip(public_text(item.name or item.id, ()), 40)
+    return _clip(public_text(bot_id, ()), 40)
+
+
+def _safe_title(explicit_title: str | None, roles: Sequence[str], count: int) -> str:
+    """Build a safe card title without ever rendering raw prompt text or secrets."""
+    if explicit_title and explicit_title.strip():
+        cleaned = _clip(public_text(explicit_title.strip(), ()), 64)
+        if cleaned:
+            return cleaned
+    named = [role for role in roles if role]
+    if named:
+        summary = " · ".join(named[:3])
+        if len(named) > 3:
+            summary += f" 等 {len(named)} 项"
+        return _clip(summary, 64)
+    return "单人任务" if count == 1 else f"并行任务（{count} 路）"
+
+
+def _model_fields(
+    provider: str,
+    requested_model: str | None,
+    reported_model: str | None,
+    requested_effort: str | None,
+    reported_effort: str | None,
+    *,
+    running: bool = False,
+) -> dict[str, Any]:
+    raw_model = (reported_model or requested_model or "").strip()
+    source: Literal["native", "requested", "unknown"] = (
+        "native" if reported_model else "requested" if requested_model else "unknown"
+    )
+    raw_effort = reported_effort or requested_effort
+    if not raw_model:
+        return {
+            "model_name": _CONFIRMING_MODEL if running else UNKNOWN_MODEL,
+            "model_id": "",
+            "model_source": "unknown",
+            "effort": raw_effort,
+        }
+    known = _known_provider_models(provider) if provider == "antigravity" else ()
+    base_model, effort = split_model_and_effort(provider, raw_model, raw_effort, known_models=known)
+    return {
+        "model_name": readable_model_name(base_model),
+        "model_id": base_model,
+        "model_source": source,
+        "effort": effort,
+    }
+
+
+def _describe_doing(doing: str | None, activity_kind: str | None, tool_name: str | None) -> str:
+    if tool_name:
+        return f"正在调用 {tool_name}"
+    if doing:
+        if doing.startswith("tool:"):
+            return f"正在调用 {doing.removeprefix('tool:')}"
+        labels = {
+            "thinking": "正在思考",
+            "writing": "正在输出进展",
+            "retrying": "正在重试",
+            "waiting_prompt": "等待原生确认",
+        }
+        if doing in labels:
+            return labels[doing]
+    if activity_kind == "tool":
+        return "正在执行工具"
+    if activity_kind == "message":
+        return "正在输出进展"
+    return "正在运行…"
+
+
+def _format_prompt_summary(
+    manager: InvocationManager, invocation_id: str, prompt: NativePrompt
+) -> dict[str, Any]:
+    if prompt.kind == "question":
+        questions: list[dict[str, Any]] = []
+        first_question = ""
+        for raw_q in prompt.questions[:4]:
+            q_text = _clean_text(manager, invocation_id, str(raw_q.get("question") or ""), 220)
+            if not q_text:
+                continue
+            if not first_question:
+                first_question = q_text
+            raw_opts = raw_q.get("options")
+            options: list[dict[str, str]] = []
+            if isinstance(raw_opts, list):
+                for opt in cast(list[object], raw_opts)[:8]:
+                    if isinstance(opt, dict):
+                        opt_d = cast(dict[str, object], opt)
+                        label = _clean_text(
+                            manager, invocation_id, str(opt_d.get("label") or ""), 120
+                        )
+                        desc = _clean_text(
+                            manager, invocation_id, str(opt_d.get("description") or ""), 180
+                        )
+                        if label:
+                            options.append({"label": label, "description": desc})
+                    elif isinstance(opt, str) and opt.strip():
+                        options.append(
+                            {
+                                "label": _clean_text(manager, invocation_id, opt, 120),
+                                "description": "",
+                            }
+                        )
+            questions.append(
+                {
+                    "question": q_text,
+                    "header": _clean_text(
+                        manager, invocation_id, str(raw_q.get("header") or ""), 60
+                    ),
+                    "multi_select": bool(raw_q.get("multiSelect") or raw_q.get("multi_select")),
+                    "options": options,
+                }
+            )
+        return {
+            "kind": "native_question",
+            "prompt_id": prompt.prompt_id,
+            "question": first_question or "子代理需要你确认问题",
+            "questions": questions,
+        }
+    tool_name = _clean_text(manager, invocation_id, prompt.tool_name or "工具", 80)
+    detail = _clean_text(manager, invocation_id, prompt.tool_input or "", _MAX_CONTEXT)
+    return {
+        "kind": "native_permission",
+        "prompt_id": prompt.prompt_id,
+        "tool_name": tool_name,
+        "question": f"请求权限：{tool_name}",
+        "detail": detail,
+    }
+
+
+def _collect_steps(
+    manager: InvocationManager,
+    invocation_id: str,
+    heads: Sequence[str],
+    recent_tools: Sequence[str],
+    milestone: Mapping[str, object] | None,
+    *,
+    error_message: str | None = None,
+    cancelled: bool = False,
+) -> list[str]:
+    steps: list[str] = []
+
+    def add(item: str) -> None:
+        cleaned = _clean_text(manager, invocation_id, item, _MAX_TEXT)
+        if cleaned and (not steps or steps[-1] != cleaned):
+            steps.append(cleaned)
+
+    for head in heads:
+        add(head)
+    if milestone and isinstance(summary := milestone.get("summary"), str):
+        add(summary)
+    if len(steps) < 3:
+        for tool in recent_tools[-4:]:
+            add(f"调用工具：{tool}")
+    if cancelled:
+        add("任务已取消")
+    elif error_message:
+        add(error_message)
+    return steps[-_MAX_STEPS:]
+
+
+def _latest_delivered_steer(manager: InvocationManager, invocation_id: str) -> str:
+    for entry in reversed(manager.steer_audit(invocation_id)):
+        if entry.get("delivery_status") == "delivered_to_runtime":
+            raw = entry.get("message_preview") or entry.get("message")
+            if isinstance(raw, str) and raw.strip():
+                return _clean_text(manager, invocation_id, raw, _MAX_NOTE)
+    return ""
+
+
+def _can_steer_invocation(
+    conversations: Conversations,
+    invocation_id: str,
+    *,
+    has_pending_prompt: bool,
+    session_bound: bool,
+) -> bool:
+    if not session_bound or has_pending_prompt:
+        return False
+    if runtime.meetings_only_refusal("send_to_agent", mode="steer") is not None:
+        return False
+    if conversations.collab.swarm.is_child(invocation_id):
+        return False
+    task = conversations._invoked_task(invocation_id)  # pyright: ignore[reportPrivateUsage]
+    return not (task is not None and task.bot_memory_mode == "import")
+
+
+def _build_not_started_worker(index: int, entry: Mapping[str, Any]) -> dict[str, Any]:
+    provider = str(entry.get("p") or "")
+    model = str(entry.get("mo") or "") or None
+    effort = str(entry.get("ef") or "") or None
+    role = str(entry.get("r") or f"成员 {index + 1}")
+    code = str(entry.get("c") or "not_started")
+    msg = _clip(public_text(str(entry.get("m") or "未启动"), ()), _MAX_TEXT)
+    mf = (
+        _model_fields(provider, model, None, effort, None)
+        if provider
+        else {
+            "model_name": UNKNOWN_MODEL,
+            "model_id": "",
+            "model_source": "unknown",
+            "effort": effort,
+        }
+    )
+    return {
+        "id": f"not-started-{index}",
+        "invocation_id": None,
+        "status": "not_started",
+        "raw_status": "not_started",
+        "model_name": mf["model_name"],
+        "model_id": mf["model_id"],
+        "model_source": mf["model_source"],
+        "effort": mf["effort"],
+        "fast": False,
+        "role": role,
+        "start_offset_ms": 0,
+        "elapsed_ms": 0,
+        "action": msg,
+        "steps": [msg] if msg else [],
+        "note": "",
+        "error_code": code,
+        "can_steer": False,
+        "can_cancel": False,
+        "timeline_meta": {
+            "platform": cli_label(provider) if provider else "未分配",
+            "account": str(entry.get("ac") or ""),
+        },
+    }
+
+
+def _collect_waiting_items(
+    manager: InvocationManager,
+    conversations: Conversations,
+    invocation_id: str,
+    *,
+    worker_label: str,
+    role: str,
+    prompts: Sequence[NativePrompt],
+    asks: Sequence[Mapping[str, object]],
+    session_bound: bool,
+    has_explicit_session: bool,
+) -> list[dict[str, Any]]:
+    waiting_items: list[dict[str, Any]] = []
+    for ask in asks:
+        ask_id = str(ask.get("ask_id") or "")
+        if not ask_id:
+            continue
+        q_text = _clean_text(manager, invocation_id, str(ask.get("question") or ""), _MAX_TEXT)
+        ctx_text = _clean_text(manager, invocation_id, str(ask.get("context") or ""), _MAX_CONTEXT)
+        waiting_items.append(
+            {
+                "kind": "worker_ask",
+                "invocation_id": invocation_id,
+                "worker_label": worker_label,
+                "role": role,
+                "ask_id": ask_id,
+                "question": q_text or "子代理等待你的答复",
+                "context": ctx_text,
+                "can_reply": session_bound,
+            }
+        )
+    for prompt in prompts:
+        formatted = _format_prompt_summary(manager, invocation_id, prompt)
+        formatted.update(
+            invocation_id=invocation_id,
+            worker_label=worker_label,
+            role=role,
+            # answer_prompt requires explicit manager_session_id in its public MCP schema.
+            can_reply=has_explicit_session,
+        )
+        waiting_items.append(formatted)
+    return waiting_items
+
+
+def _resolve_worker_action(
+    manager: InvocationManager,
+    invocation_id: str,
+    *,
+    status: CardWorkerStatus,
+    waiting_items: Sequence[Mapping[str, Any]],
+    heads: Sequence[str],
+    milestone: Mapping[str, object] | None,
+    doing: str | None,
+    activity_kind: str | None,
+    tool_name: str | None,
+    error_message: str | None,
+) -> str:
+    if waiting_items:
+        return f"等待答复：{waiting_items[0]['question']}"
+    if status == "cancelled":
+        return error_message or "已取消"
+    if status in ("failed", "blocked"):
+        return error_message or ("执行受阻" if status == "blocked" else "执行失败")
+    if milestone and isinstance(summary := milestone.get("summary"), str) and summary.strip():
+        return _clean_text(manager, invocation_id, summary, _MAX_TEXT)
+    if heads:
+        return _clean_text(manager, invocation_id, heads[-1], _MAX_TEXT)
+    if status == "done":
+        return "已完成"
+    return _describe_doing(doing, activity_kind, tool_name)
+
+
+def _build_live_worker(
+    manager: InvocationManager,
+    conversations: Conversations,
+    invocation_id: str,
+    listing: InvocationListing,
+    *,
+    index: int,
+    fallback_role: str,
+    batch_started_ms: int,
+    session_bound: bool,
+    has_explicit_session: bool,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    snapshot = manager.snapshot(invocation_id)
+    task = conversations._invoked_task(invocation_id)  # pyright: ignore[reportPrivateUsage]
+    provider = task.provider if task is not None else listing.provider
+    reported_model = manager.reported_model(invocation_id) or (
+        task.reported_model if task is not None else None
+    )
+    mf = _model_fields(
+        provider,
+        (task.model or None) if task is not None else None,
+        reported_model,
+        task.effort if task is not None else None,
+        manager.reported_effort(invocation_id),
+        running=listing.status is None,
+    )
+    role_raw = (
+        (task.role if task is not None and task.role else None)
+        or (_bot_display_name(task.bot) if task is not None and task.bot else None)
+        or fallback_role
+        or f"成员 {index + 1}"
+    )
+    role = _clean_text(manager, invocation_id, role_raw, 48)
+    account_text = _safe_account_display(
+        provider,
+        task.account if task is not None else None,
+        task.account_label if task is not None else None,
+    )
+    started_ms = manager.started_wall_ms(invocation_id)
+    start_offset_ms = max(0, (started_ms - batch_started_ms) if started_ms is not None else 0)
+    elapsed_ms = max(0, int(listing.elapsed_ms))
+
+    # Read-only inspection of pending prompts & worker asks: never mark notified or consume wait.
+    prompts = manager.pending_prompts(invocation_id) if listing.status is None else []
+    asks = (
+        _pending_worker_asks(conversations, invocation_id, mark_notified=False)
+        if listing.status is None
+        else []
+    )
+    worker_label = mf["model_name"] if mf["model_source"] != "unknown" else role
+    waiting_items = _collect_waiting_items(
+        manager,
+        conversations,
+        invocation_id,
+        worker_label=worker_label,
+        role=role,
+        prompts=prompts,
+        asks=asks,
+        session_bound=session_bound,
+        has_explicit_session=has_explicit_session,
+    )
+    raw_status = listing.status.value if listing.status is not None else "running"
+    status_map: dict[str, CardWorkerStatus] = {
+        "succeeded": "done",
+        "failed": "failed",
+        "blocked": "blocked",
+        "cancelled": "cancelled",
+    }
+    status: CardWorkerStatus = (
+        ("waiting" if waiting_items else "running")
+        if listing.status is None
+        else status_map.get(raw_status, "cancelled")
+    )
+    heads, _ = manager.public_progress(invocation_id)
+    doing, _ = manager.progress(invocation_id)
+    recent_tools = manager.recent_tools(invocation_id)
+    milestone = conversations.collab.sidecar.latest_milestone(invocation_id)
+    error_message = (
+        _clean_text(manager, invocation_id, listing.error.message, _MAX_TEXT)
+        if listing.error is not None and listing.error.message
+        else None
+    )
+    act = snapshot.last_activity
+    action = _resolve_worker_action(
+        manager,
+        invocation_id,
+        status=status,
+        waiting_items=waiting_items,
+        heads=heads,
+        milestone=milestone,
+        doing=doing,
+        activity_kind=act.kind if act is not None else None,
+        tool_name=act.tool_name if act is not None else None,
+        error_message=error_message,
+    )
+    steps = _collect_steps(
+        manager,
+        invocation_id,
+        heads,
+        recent_tools,
+        milestone,
+        error_message=error_message,
+        cancelled=status == "cancelled",
+    )
+    can_steer = status in ("running", "waiting") and _can_steer_invocation(
+        conversations,
+        invocation_id,
+        has_pending_prompt=bool(prompts),
+        session_bound=session_bound,
+    )
+    worker: dict[str, Any] = {
+        "id": invocation_id,
+        "invocation_id": invocation_id,
+        "status": status,
+        "raw_status": raw_status,
+        "model_name": mf["model_name"],
+        "model_id": mf["model_id"],
+        "model_source": mf["model_source"],
+        "effort": mf["effort"],
+        "fast": bool(task.fast) if task is not None and task.fast else False,
+        "role": role,
+        "start_offset_ms": start_offset_ms,
+        "elapsed_ms": elapsed_ms,
+        "action": _clip(action, _MAX_TEXT),
+        "steps": steps,
+        "note": _latest_delivered_steer(manager, invocation_id),
+        "can_steer": can_steer,
+        "can_cancel": status in ("running", "waiting"),
+        "timeline_meta": {
+            "platform": cli_label(provider),
+            "account": account_text,
+        },
+    }
+    if listing.error is not None:
+        worker["error_code"] = listing.error.code
+    return worker, waiting_items
+
+
+def _summarize_card(
+    *,
+    token: str,
+    title: str,
+    started_ms: int,
+    workers: list[dict[str, Any]],
+    waiting: list[dict[str, Any]],
+    session_bound: bool,
+    has_explicit_session: bool,
+) -> dict[str, Any]:
+    done_count = sum(1 for w in workers if w["status"] == "done")
+    active_count = sum(1 for w in workers if w["status"] in ("running", "waiting"))
+    terminal = active_count == 0
+    if waiting:
+        card_status: CardStatus = "waiting"
+    elif active_count > 0:
+        card_status = "running"
+    elif all(w["status"] == "done" for w in workers) and workers:
+        card_status = "done"
+    elif any(w["status"] == "blocked" for w in workers):
+        card_status = "blocked"
+    elif any(w["status"] in ("failed", "not_started") for w in workers):
+        card_status = "failed"
+    else:
+        card_status = "cancelled"
+
+    now_ms = int(time.time() * 1000)
+    max_worker_end = max(
+        (int(w["start_offset_ms"]) + int(w["elapsed_ms"]) for w in workers),
+        default=0,
+    )
+    elapsed_ms = max_worker_end if terminal else max(0, now_ms - started_ms, max_worker_end)
+    return {
+        "version": _TOKEN_VERSION,
+        "token": token,
+        "title": title,
+        "status": card_status,
+        "terminal": terminal,
+        "started_ms": started_ms,
+        "elapsed_ms": elapsed_ms,
+        "batch_size": len(workers),
+        "done_count": done_count,
+        "active_count": active_count,
+        "actions": {
+            "can_cancel": any(bool(w["can_cancel"]) for w in workers),
+            "session_bound": session_bound,
+            "can_answer_prompt": has_explicit_session,
+        },
+        "waiting": waiting,
+        "workers": workers,
+    }
+
+
+def _token_entry_from_item(
+    item: TaskStartPayload | NotStartedPayload,
+    index: int,
+    fallback_role: str | None,
+) -> dict[str, Any]:
+    role = _clip(public_text(fallback_role or "", ()), 48) if fallback_role else ""
+    if "invocation_id" in item:
+        return {"id": item["invocation_id"], "r": role}
+    err = item.get("error")
+    code = str(err["code"]) if err else str(item.get("reason") or "not_started")
+    raw_msg = str(err["message"]) if err else str(item.get("message") or "未启动")
+    entry: dict[str, Any] = {
+        "ns": True,
+        "r": role or f"成员 {index + 1}",
+        "c": code,
+        "m": _clip(public_text(raw_msg, ()), _MAX_TEXT),
+    }
+    if provider := item.get("provider"):
+        entry["p"] = str(provider)
+        account = item.get("account")
+        entry["ac"] = _safe_account_display(str(provider), str(account) if account else None, None)
+    if model := item.get("model"):
+        entry["mo"] = str(model)
+    if effort := item.get("effort"):
+        entry["ef"] = str(effort)
+    return entry
+
+
+def build_initial_run_card(
+    ctx: Context[Runtime],
+    *,
+    payload: TaskStartPayload | BatchStartPayload,
+    roles: Sequence[str | None],
+    explicit_title: str | None,
+    manager_session_id: str | None,
+) -> dict[str, Any]:
+    """Build the initial MCP Apps run-card payload and signed scope token for start_agent(wait=false)."""
+    conversations = _conversations(ctx)
+    manager = _manager(ctx)
+    items: Sequence[TaskStartPayload | NotStartedPayload] = payload.get("results", [payload])
+    workspace_id = conversations.workspace_id(manager_session_id)
+    now_ms = int(time.time() * 1000)
+    started_candidates = [
+        ts
+        for item in items
+        if "invocation_id" in item
+        and (ts := manager.started_wall_ms(item["invocation_id"])) is not None
+    ]
+    batch_started_ms = min(started_candidates, default=now_ms)
+    token_items = [
+        _token_entry_from_item(item, idx, roles[idx] if idx < len(roles) else None)
+        for idx, item in enumerate(items)
+    ]
+    display_roles = [_clip(public_text(r, ()), 48) for r in roles if r and r.strip()]
+    title = _safe_title(explicit_title, display_roles, len(items))
+    has_explicit_session = bool(manager_session_id and manager_session_id.strip())
+    token_payload: dict[str, Any] = {
+        "v": _TOKEN_VERSION,
+        "b": _BOOT_ID,
+        "w": workspace_id,
+        "t": title,
+        "s": batch_started_ms,
+        "e": has_explicit_session,
+        "i": token_items,
+    }
+    token = _sign_token(token_payload)
+    card = _render_card_from_token_data(
+        manager,
+        conversations,
+        token=token,
+        data=token_payload,
+        caller_explicit_session=has_explicit_session,
+    )
+    return card
+
+
+def _render_card_from_token_data(
+    manager: InvocationManager,
+    conversations: Conversations,
+    *,
+    token: str,
+    data: Mapping[str, Any],
+    caller_explicit_session: bool,
+) -> dict[str, Any]:
+    token_ws = data.get("w")
+    title = str(data.get("t") or "并行任务")
+    started_ms = int(data.get("s") or int(time.time() * 1000))
+    has_explicit_session = bool(data.get("e")) or caller_explicit_session
+    session_bound = has_explicit_session or bool((host_session_id(runtime.HOST) or "").strip())
+    owners = conversations.invocation_workspaces()
+    listings = {item.invocation_id: item for item in manager.list_invocations()}
+
+    workers: list[dict[str, Any]] = []
+    waiting: list[dict[str, Any]] = []
+    missing_live = 0
+    expected_live = 0
+
+    for idx, raw_entry in enumerate(cast(list[Any], data.get("i") or [])):
+        if not isinstance(raw_entry, dict):
+            continue
+        entry = cast(dict[str, Any], raw_entry)
+        if entry.get("ns"):
+            workers.append(_build_not_started_worker(idx, entry))
+            continue
+        inv_id = entry.get("id")
+        if not isinstance(inv_id, str) or not inv_id:
+            continue
+        expected_live += 1
+        # Enforce strict workspace isolation: never project an invocation belonging to another supervisor.
+        owner_ws = owners.get(inv_id)
+        if token_ws is not None and owner_ws != token_ws:
+            missing_live += 1
+            continue
+        listing = listings.get(inv_id)
+        if listing is None:
+            missing_live += 1
+            continue
+        try:
+            worker, w_items = _build_live_worker(
+                manager,
+                conversations,
+                inv_id,
+                listing,
+                index=idx,
+                fallback_role=str(entry.get("r") or ""),
+                batch_started_ms=started_ms,
+                session_bound=session_bound,
+                has_explicit_session=has_explicit_session,
+            )
+        except KeyError:
+            missing_live += 1
+            continue
+        workers.append(worker)
+        waiting.extend(w_items)
+
+    if expected_live > 0 and missing_live == expected_live:
+        return {
+            "version": _TOKEN_VERSION,
+            "token": token,
+            "title": title,
+            "status": "disconnected",
+            "reason": "invocations_expired",
+            "message": "该批次运行态已失效或服务已重启，无法继续刷新。",
+            "terminal": True,
+            "started_ms": started_ms,
+            "elapsed_ms": 0,
+            "batch_size": expected_live,
+            "done_count": 0,
+            "active_count": 0,
+            "actions": {"can_cancel": False, "session_bound": False, "can_answer_prompt": False},
+            "waiting": [],
+            "workers": [],
+        }
+
+    return _summarize_card(
+        token=token,
+        title=title,
+        started_ms=started_ms,
+        workers=workers,
+        waiting=waiting,
+        session_bound=session_bound,
+        has_explicit_session=has_explicit_session,
+    )
+
+
+async def run_card_state(
+    token: Annotated[
+        str,
+        Field(min_length=8, max_length=8192, description="Signed run-card token from start_agent."),
+    ],
+    manager_session_id: ManagerSessionId = None,
+    *,
+    ctx: Context[Runtime],
+) -> dict[str, Any]:
+    """App-only: read-only, non-consuming status refresh for an active AGN run card.
+    Supervisors must not call this tool directly; use wait to receive results.
+    """
+    data, verdict = _verify_token(token)
+    if verdict == "invalid":
+        raise ToolError("Invalid run card token.")
+    if verdict == "restarted" or data is None:
+        return {
+            "version": _TOKEN_VERSION,
+            "token": token,
+            "title": "AGN 运行卡片",
+            "status": "disconnected",
+            "reason": "server_restarted",
+            "message": "AgentNave 服务已重启，无法继续刷新该批次的实时状态。",
+            "terminal": True,
+            "started_ms": 0,
+            "elapsed_ms": 0,
+            "batch_size": 0,
+            "done_count": 0,
+            "active_count": 0,
+            "actions": {"can_cancel": False, "session_bound": False, "can_answer_prompt": False},
+            "waiting": [],
+            "workers": [],
+        }
+    conversations = _conversations(ctx)
+    token_ws = data.get("w")
+    explicit_session = bool(manager_session_id and manager_session_id.strip())
+    caller_ws = (
+        conversations.workspace_id(manager_session_id)
+        if explicit_session or (host_session_id(runtime.HOST) or "").strip()
+        else None
+    )
+    if token_ws is not None and caller_ws is not None and caller_ws != token_ws:
+        raise ToolError("Run card token does not belong to this workspace.")
+    return _render_card_from_token_data(
+        _manager(ctx),
+        conversations,
+        token=token,
+        data=data,
+        caller_explicit_session=explicit_session,
+    )

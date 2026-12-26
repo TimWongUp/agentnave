@@ -1,0 +1,2364 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AGN 运行卡片</title>
+<style>
+:root,
+:root[data-theme="light"] {
+  --canvas: transparent;
+  --dock-border: #e4e4e7;
+  --dock-border-strong: #d4d4d8;
+  --dock-subtle: #f4f4f5;
+  --dock-hover: #ececef;
+  --text: #18181b;
+  --text-2: #52525b;
+  --text-3: #71717a;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.1);
+  --danger: #dc2626;
+  --danger-hover: #b91c1c;
+  --modal-backdrop: rgba(9, 9, 11, 0.42);
+  --modal-surface: #ffffff;
+  --modal-shadow: 0 20px 48px rgba(9, 9, 11, 0.18);
+  --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px #2563eb;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --canvas: transparent;
+  --dock-border: #27272c;
+  --dock-border-strong: #383840;
+  --dock-subtle: #18181c;
+  --dock-hover: #232329;
+  --text: #f4f4f5;
+  --text-2: #a1a1aa;
+  --text-3: #7c7c86;
+  --accent: #60a5fa;
+  --accent-soft: rgba(96, 165, 250, 0.14);
+  --danger: #ef4444;
+  --danger-hover: #dc2626;
+  --modal-backdrop: rgba(0, 0, 0, 0.66);
+  --modal-surface: #18181b;
+  --modal-shadow: 0 24px 56px rgba(0, 0, 0, 0.56);
+  --focus-ring: 0 0 0 2px #18181b, 0 0 0 4px #60a5fa;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.page {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 2px;
+}
+
+.card-host {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Accessible Light-DOM Modal (isolated from card ticks) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--modal-backdrop);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+}
+
+.modal-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: calc(100vh - 28px);
+  display: flex;
+  flex-direction: column;
+  background: var(--modal-surface);
+  border: 1px solid var(--dock-border);
+  border-radius: 12px;
+  box-shadow: var(--modal-shadow);
+  overflow: hidden;
+}
+
+.modal-head {
+  padding: 13px 16px 10px;
+  border-bottom: 1px solid var(--dock-border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.modal-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.modal-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.modal-body {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.modal-text {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.modal-detail {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--dock-border);
+  background: var(--dock-subtle);
+  color: var(--text-2);
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.modal-q-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.modal-q-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.modal-input {
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--dock-border-strong);
+  background: var(--dock-subtle);
+  color: var(--text);
+  font-size: 13px;
+  resize: vertical;
+  min-height: 76px;
+}
+
+.modal-input-sm {
+  min-height: 44px;
+}
+
+.modal-error {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.choice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.choice-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--dock-border);
+  background: var(--dock-subtle);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.choice-item:hover {
+  border-color: var(--dock-border-strong);
+  background: var(--dock-hover);
+}
+
+.choice-item.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.choice-radio {
+  margin-top: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 1.5px solid var(--dock-border-strong);
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.choice-item.is-selected .choice-radio {
+  border-color: var(--accent);
+}
+
+.choice-item.is-selected .choice-radio::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.choice-label {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.choice-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.modal-foot {
+  padding: 10px 16px 13px;
+  border-top: 1px solid var(--dock-border);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1px solid var(--dock-border-strong);
+  background: var(--modal-surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--dock-hover);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: var(--accent);
+}
+
+.btn-danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #ffffff;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--danger-hover);
+  border-color: var(--danger-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <div class="card-host" id="card-host" data-theme="light"></div>
+</main>
+<div class="modal-backdrop" id="modal-backdrop" hidden></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var STATUS_LABEL = {
+    running: '运行中',
+    waiting: '待答复',
+    done: '已完成',
+    failed: '失败',
+    blocked: '受阻',
+    cancelled: '已取消',
+    not_started: '未启动',
+    disconnected: '已断开'
+  };
+
+  var MODEL_SOURCE_LABEL = {
+    native: '运行态确认',
+    requested: '已配置',
+    unknown: '待确认'
+  };
+
+  var POLL_MS = 2000;
+  var TICK_MS = 1000;
+  var MAX_POLL_ERRORS = 2;
+
+  var ICONS = {
+    agn: '<svg class="ico ico-agn" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<rect x="1.5" y="1.5" width="13" height="13" rx="3" stroke="currentColor" stroke-width="1.35"/>' +
+      '<path d="M5 10.5L8 4.75L11 10.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M6.25 8.75H9.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>' +
+      '</svg>',
+    chevron: '<svg class="ico ico-toggle" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+      '<path d="M3.5 5.25L7 8.75L10.5 5.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>',
+    done: '<svg class="ico ico-st" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/>' +
+      '<path d="M5.4 8.2L7.2 10L10.8 6.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>',
+    running: '<svg class="ico ico-st" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.5"/>' +
+      '<path d="M8 2A6 6 0 0 1 14 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
+      '<circle cx="8" cy="8" r="2" fill="currentColor"/>' +
+      '</svg>',
+    waiting: '<svg class="ico ico-st" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.45"/>' +
+      '<path d="M8 5.1V8.4" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>' +
+      '<circle cx="8" cy="10.9" r="0.95" fill="currentColor"/>' +
+      '</svg>',
+    failed: '<svg class="ico ico-st" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4"/>' +
+      '<path d="M5.75 5.75L10.25 10.25M10.25 5.75L5.75 10.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>' +
+      '</svg>',
+    blocked: '<svg class="ico ico-st" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<path d="M8 2.4L14 12.8H2L8 2.4Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>' +
+      '<path d="M8 6.2V9.1" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>' +
+      '<circle cx="8" cy="11.1" r="0.8" fill="currentColor"/>' +
+      '</svg>',
+    cancelled: '<svg class="ico ico-st" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.35"/>' +
+      '<path d="M5.5 8H10.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/>' +
+      '</svg>',
+    not_started: '<svg class="ico ico-st" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+      '<circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.3" stroke-dasharray="2.4 2.4"/>' +
+      '</svg>',
+    steer: '<svg class="ico ico-xs" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+      '<path d="M2.25 3.25H11.75V9.25H6L3.25 11.5V9.25H2.25V3.25Z" stroke="currentColor" stroke-width="1.25" stroke-linejoin="round"/>' +
+      '</svg>',
+    note: '<svg class="ico ico-xs" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+      '<path d="M2.5 4.25H11.5M2.5 7H9M2.5 9.75H6.75" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>' +
+      '</svg>',
+    chevronDown: '<svg class="ico ico-chev" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+      '<path d="M3.75 5.5L7 8.75L10.25 5.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>',
+    chevronRight: '<svg class="ico ico-chev" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+      '<path d="M5.5 3.75L8.75 7L5.5 10.25" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '</svg>',
+    reply: '<svg class="ico ico-xs" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+      '<path d="M5.25 4L2.25 7L5.25 10" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<path d="M2.5 7H8.75C10.4 7 11.75 8.15 11.75 9.75V10.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>' +
+      '</svg>',
+    stop: '<svg class="ico ico-xs" viewBox="0 0 14 14" fill="none" aria-hidden="true">' +
+      '<rect x="3.5" y="3.5" width="7" height="7" rx="1.25" stroke="currentColor" stroke-width="1.3"/>' +
+      '</svg>',
+    pin: '<svg class="ico ico-xxs" viewBox="0 0 12 12" fill="none" aria-hidden="true">' +
+      '<circle cx="6" cy="6" r="2.5" fill="currentColor"/>' +
+      '</svg>'
+  };
+
+  var CARD_CSS = [
+    ':host {',
+    '  display: block;',
+    '  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;',
+    '  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;',
+    '  --bg: #ffffff;',
+    '  --bg-subtle: #f8f8fa;',
+    '  --bg-hover: #f4f4f6;',
+    '  --bg-head: #ffffff;',
+    '  --bg-well: #f2f3f5;',
+    '  --bg-lane-hover: #f6f7f9;',
+    '  --bg-lane-sel: rgba(37, 99, 235, 0.055);',
+    '  --bg-insp: #f8f8fa;',
+    '  --border: #e4e4e7;',
+    '  --border-soft: #ededf0;',
+    '  --grid-line: rgba(24, 24, 27, 0.07);',
+    '  --text: #18181b;',
+    '  --text-2: #52525b;',
+    '  --text-3: #71717a;',
+    '  --c-run: #2563eb;',
+    '  --c-run-hi: #60a5fa;',
+    '  --c-run-bg: rgba(37, 99, 235, 0.08);',
+    '  --c-run-border: rgba(37, 99, 235, 0.3);',
+    '  --c-wait: #b45309;',
+    '  --c-wait-bg: rgba(217, 119, 6, 0.075);',
+    '  --c-wait-border: rgba(217, 119, 6, 0.3);',
+    '  --wait-bar: #d97706;',
+    '  --wait-stripe: #f59e0b;',
+    '  --c-done: #15803d;',
+    '  --c-done-bg: rgba(21, 128, 61, 0.085);',
+    '  --c-fail: #b91c1c;',
+    '  --c-fail-bg: rgba(185, 28, 28, 0.08);',
+    '  --c-fail-border: rgba(185, 28, 28, 0.28);',
+    '  --c-muted: #8a8a93;',
+    '  --c-cancel: #71717a;',
+    '  --cancel-bar: #a1a1aa;',
+    '  --playhead: var(--c-run);',
+    '  --btn-bg: #ffffff;',
+    '  --btn-border: #d4d4d8;',
+    '  --btn-hover: #f4f4f5;',
+    '  --btn-primary-bg: #18181b;',
+    '  --btn-primary-fg: #fafafa;',
+    '  --btn-primary-hover: #27272a;',
+    '  --btn-danger-fg: #b91c1c;',
+    '  --btn-danger-hover: rgba(185, 28, 28, 0.07);',
+    '  --focus: #2563eb;',
+    '  --shadow: 0 1px 2px rgba(9, 9, 11, 0.04), 0 6px 20px rgba(9, 9, 11, 0.035);',
+    '  font-family: var(--font-sans);',
+    '  color: var(--text);',
+    '  -webkit-font-smoothing: antialiased;',
+    '}',
+    ':host([data-theme="dark"]) {',
+    '  --bg: #141417;',
+    '  --bg-subtle: #1a1a1e;',
+    '  --bg-hover: #202025;',
+    '  --bg-head: #141417;',
+    '  --bg-well: #1d1d22;',
+    '  --bg-lane-hover: #1d1d23;',
+    '  --bg-lane-sel: rgba(96, 165, 250, 0.09);',
+    '  --bg-insp: #1a1a1e;',
+    '  --border: #2a2a31;',
+    '  --border-soft: #222228;',
+    '  --grid-line: rgba(244, 244, 245, 0.075);',
+    '  --text: #f4f4f5;',
+    '  --text-2: #a1a1aa;',
+    '  --text-3: #7c7c86;',
+    '  --c-run: #60a5fa;',
+    '  --c-run-hi: #93c5fd;',
+    '  --c-run-bg: rgba(96, 165, 250, 0.13);',
+    '  --c-run-border: rgba(96, 165, 250, 0.36);',
+    '  --c-wait: #fbbf24;',
+    '  --c-wait-bg: rgba(251, 191, 36, 0.095);',
+    '  --c-wait-border: rgba(251, 191, 36, 0.3);',
+    '  --wait-bar: #f59e0b;',
+    '  --wait-stripe: #fcd34d;',
+    '  --c-done: #4ade80;',
+    '  --c-done-bg: rgba(74, 222, 128, 0.11);',
+    '  --c-fail: #f87171;',
+    '  --c-fail-bg: rgba(248, 113, 113, 0.12);',
+    '  --c-fail-border: rgba(248, 113, 113, 0.32);',
+    '  --c-muted: #6c6c75;',
+    '  --c-cancel: #8a8a93;',
+    '  --cancel-bar: #52525b;',
+    '  --btn-bg: #1c1c21;',
+    '  --btn-border: #34343d;',
+    '  --btn-hover: #26262d;',
+    '  --btn-primary-bg: #f4f4f5;',
+    '  --btn-primary-fg: #141417;',
+    '  --btn-primary-hover: #e4e4e7;',
+    '  --btn-danger-fg: #f87171;',
+    '  --btn-danger-hover: rgba(248, 113, 113, 0.12);',
+    '  --focus: #60a5fa;',
+    '  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px rgba(0, 0, 0, 0.28);',
+    '}',
+    '*, *::before, *::after { box-sizing: border-box; }',
+    '.card {',
+    '  container-type: inline-size;',
+    '  width: 100%;',
+    '  background: var(--bg);',
+    '  border: 1px solid var(--border);',
+    '  border-radius: 10px;',
+    '  box-shadow: var(--shadow);',
+    '  overflow: hidden;',
+    '  color: var(--text);',
+    '  transition: border-color 160ms ease;',
+    '}',
+    '.card.is-waiting { border-color: var(--c-wait-border); --playhead: var(--c-wait); }',
+    '.card.st-done { --playhead: var(--c-done); }',
+    '.card.st-failed { --playhead: var(--c-fail); }',
+    '.card.st-blocked { --playhead: var(--c-wait); }',
+    '.card.st-cancelled, .card.st-disconnected { --playhead: var(--c-cancel); }',
+    'button {',
+    '  font: inherit; color: inherit; background: transparent; border: 0; margin: 0; padding: 0;',
+    '  cursor: pointer; -webkit-tap-highlight-color: transparent;',
+    '}',
+    'button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }',
+    '.ico { display: inline-block; flex: none; vertical-align: middle; }',
+    '.ico-agn { width: 14px; height: 14px; color: var(--text-2); }',
+    '.ico-st { width: 14px; height: 14px; }',
+    '.ico-xs { width: 12px; height: 12px; }',
+    '.ico-xxs { width: 8px; height: 8px; }',
+    '.ico-chev { width: 13px; height: 13px; color: var(--text-3); }',
+    '.ico-toggle { width: 12px; height: 12px; color: currentColor; transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
+    '.mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }',
+
+    /* Continuous Header */
+    '.hd {',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 8px;',
+    '  padding: 9px 12px; min-height: 44px; background: var(--bg-head);',
+    '  border-bottom: 1px solid var(--border-soft);',
+    '}',
+    '.hd-l { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }',
+    '.brand { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--text-2); flex: none; }',
+    '.sep { color: var(--border); font-size: 12px; flex: none; user-select: none; }',
+    '.title { font-size: 13px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }',
+    '.hd-r { display: flex; align-items: center; gap: 8px; flex: none; }',
+    '.pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 500; line-height: 1; padding: 3.5px 7.5px; border-radius: 999px; white-space: nowrap; }',
+    '.pill-dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }',
+    '.pill.st-running { color: var(--c-run); background: var(--c-run-bg); }',
+    '.pill.st-waiting, .pill.st-blocked { color: var(--c-wait); background: var(--c-wait-bg); }',
+    '.pill.st-done { color: var(--c-done); background: var(--c-done-bg); }',
+    '.pill.st-failed { color: var(--c-fail); background: var(--c-fail-bg); }',
+    '.pill.st-cancelled, .pill.st-disconnected { color: var(--c-cancel); background: var(--bg-hover); }',
+    '.elapsed { font-size: 12px; color: var(--text-2); white-space: nowrap; min-width: 3.2em; text-align: right; }',
+    '.card.st-running .elapsed { color: var(--text); font-weight: 500; }',
+    '.card.is-waiting .elapsed { color: var(--c-wait); font-weight: 500; }',
+    '.toggle-tl-btn {',
+    '  display: inline-flex; align-items: center; justify-content: center; gap: 3px;',
+    '  height: 26px; padding: 0 8px 0 9px; border-radius: 6px; border: 1px solid var(--btn-border);',
+    '  background: var(--btn-bg); color: var(--text-2); font-size: 11.5px; font-weight: 500;',
+    '  white-space: nowrap; flex: none; transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;',
+    '}',
+    '.toggle-tl-btn:hover { background: var(--btn-hover); color: var(--text); }',
+    '.toggle-tl-btn.is-expanded { border-color: var(--c-run-border); background: var(--c-run-bg); color: var(--c-run); }',
+    '.toggle-tl-btn.is-expanded .ico-toggle { transform: rotate(180deg); }',
+
+    /* Notice & Waiting Bars */
+    '.notice-bar {',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 10px;',
+    '  padding: 7px 12px; background: var(--bg-subtle); border-bottom: 1px solid var(--border-soft);',
+    '  font-size: 12px; color: var(--text-2);',
+    '}',
+    '.notice-bar.is-error { background: var(--c-fail-bg); border-bottom-color: var(--c-fail-border); color: var(--c-fail); }',
+    '.wait-bar {',
+    '  display: flex; align-items: center; justify-content: space-between; gap: 10px;',
+    '  padding: 8px 12px; background: var(--c-wait-bg); border-bottom: 1px solid var(--c-wait-border);',
+    '  border-left: 2.5px solid var(--c-wait);',
+    '}',
+    '.wait-body { display: flex; align-items: baseline; gap: 6px; min-width: 0; flex: 1; font-size: 12.5px; line-height: 1.4; flex-wrap: wrap; }',
+    '.wait-who { font-size: 11px; font-weight: 600; color: var(--c-wait); white-space: nowrap; flex: none; }',
+    '.wait-q { color: var(--text); font-weight: 500; min-width: 0; overflow-wrap: anywhere; }',
+    '.wait-more { font-size: 11px; color: var(--text-3); white-space: nowrap; }',
+    '.wait-hint { font-size: 11.5px; color: var(--text-3); white-space: nowrap; flex: none; }',
+    '.btn-answer {',
+    '  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 10px;',
+    '  border-radius: 6px; background: var(--btn-primary-bg); color: var(--btn-primary-fg);',
+    '  font-size: 12px; font-weight: 500; white-space: nowrap; flex: none; transition: background-color 120ms ease;',
+    '}',
+    '.btn-answer:hover { background: var(--btn-primary-hover); }',
+
+    /* Badges for model effort / fast */
+    '.badge {',
+    '  display: inline-flex; align-items: center; height: 17px; padding: 0 5px; border-radius: 4px;',
+    '  background: var(--bg-well); border: 1px solid var(--border); color: var(--text-2);',
+    '  font-size: 10px; font-weight: 500; line-height: 1; white-space: nowrap; flex: none;',
+    '}',
+    '.badge-fast { color: var(--c-run); border-color: var(--c-run-border); background: var(--c-run-bg); }',
+
+    /* Body Stage */
+    '.body-stage { position: relative; transition: height 220ms cubic-bezier(0.22, 1, 0.36, 1); }',
+    '.pane { width: 100%; }',
+    '.pane.is-entering { animation: paneEnter 180ms cubic-bezier(0.22, 1, 0.36, 1); }',
+    '@keyframes paneEnter { from { opacity: 0.38; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }',
+    '.empty-state { padding: 14px 12px; font-size: 12px; color: var(--text-3); text-align: center; }',
+
+    /* A1 Ledger Rows */
+    '.pane-a1 .rows { display: block; }',
+    '.pane-a1 .row-wrap { border-bottom: 1px solid var(--border-soft); }',
+    '.pane-a1 .row-wrap:last-child { border-bottom: 0; }',
+    '.pane-a1 .row { display: flex; align-items: center; gap: 4px; padding-right: 12px; transition: background-color 120ms ease; }',
+    '.pane-a1 .row:hover { background: var(--bg-hover); }',
+    '.pane-a1 .row.is-selected { background: var(--bg-subtle); }',
+    '.pane-a1 .row.is-waiting { box-shadow: inset 2.5px 0 0 var(--c-wait); }',
+    '.pane-a1 .row.st-failed { box-shadow: inset 2.5px 0 0 var(--c-fail); }',
+    '.pane-a1 .row-main {',
+    '  display: grid; grid-template-columns: 16px minmax(145px, 210px) minmax(0, 1fr) auto 14px;',
+    '  align-items: center; gap: 8px; flex: 1; min-width: 0; padding: 9px 4px 9px 12px; text-align: left;',
+    '}',
+    '.st-ico { display: inline-flex; align-items: center; justify-content: center; }',
+    '.st-ico.st-done { color: var(--c-done); }',
+    '.st-ico.st-running { color: var(--c-run); }',
+    '.st-ico.st-waiting, .st-ico.st-blocked { color: var(--c-wait); }',
+    '.st-ico.st-failed { color: var(--c-fail); }',
+    '.st-ico.st-not_started { color: var(--c-muted); }',
+    '.st-ico.st-cancelled { color: var(--c-cancel); }',
+    '.pane-a1 .who { display: flex; flex-direction: column; gap: 1px; min-width: 0; }',
+    '.pane-a1 .who-top { display: flex; align-items: center; gap: 5px; min-width: 0; }',
+    '.pane-a1 .w-name { font-size: 12.5px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }',
+    '.pane-a1 .row.st-not_started .w-name, .pane-a1 .row.st-cancelled .w-name { color: var(--text-2); }',
+    '.pane-a1 .w-role { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.pane-a1 .w-act-wrap { display: flex; align-items: center; gap: 5px; min-width: 0; }',
+    '.pane-a1 .w-act { font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }',
+    '.pane-a1 .row.is-waiting .w-act, .pane-a1 .row.st-blocked .w-act { color: var(--c-wait); font-weight: 500; }',
+    '.pane-a1 .row.st-failed .w-act { color: var(--c-fail); }',
+    '.pane-a1 .row.st-not_started .w-act { color: var(--text-3); }',
+    '.note-dot { display: inline-flex; align-items: center; color: var(--c-run); flex: none; }',
+    '.pane-a1 .w-time { font-size: 11.5px; color: var(--text-3); white-space: nowrap; text-align: right; }',
+    '.pane-a1 .row.st-running .w-time, .pane-a1 .row.is-waiting .w-time { color: var(--text-2); }',
+    '.w-chev { display: inline-flex; align-items: center; justify-content: center; }',
+    '.btn-steer {',
+    '  display: inline-flex; align-items: center; gap: 3px; height: 24px; padding: 0 7px;',
+    '  border: 1px solid var(--btn-border); border-radius: 5px; background: var(--btn-bg);',
+    '  color: var(--text-2); font-size: 11.5px; font-weight: 500; white-space: nowrap; flex: none;',
+    '  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;',
+    '}',
+    '.btn-steer:hover { background: var(--btn-hover); color: var(--text); }',
+
+    /* A1 Inline Detail Drawer */
+    '.pane-a1 .detail { background: var(--bg-subtle); border-top: 1px solid var(--border-soft); padding: 10px 12px 11px 36px; font-size: 12px; }',
+    '.pane-a1 .det-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 6px; flex-wrap: wrap; }',
+    '.pane-a1 .det-act { color: var(--text); font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }',
+    '.pane-a1 .det-meta { font-size: 11px; color: var(--text-3); white-space: nowrap; flex: none; }',
+    '.det-note {',
+    '  display: flex; align-items: flex-start; gap: 6px; margin: 6px 0 8px; padding: 6px 8px;',
+    '  background: var(--bg); border: 1px solid var(--border); border-left: 2px solid var(--c-run);',
+    '  border-radius: 5px; font-size: 11.5px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere;',
+    '}',
+    '.det-note-tag { color: var(--c-run); font-weight: 600; white-space: nowrap; flex: none; }',
+    '.steps { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }',
+    '.step { display: flex; align-items: baseline; gap: 8px; font-size: 11.5px; line-height: 1.45; color: var(--text-2); }',
+    '.step-idx { font-size: 10.5px; color: var(--text-3); min-width: 16px; flex: none; }',
+    '.step-txt { overflow-wrap: anywhere; }',
+    '.steps-empty { font-size: 11.5px; color: var(--text-3); margin-top: 2px; }',
+
+    /* A2 Parallel Timeline */
+    '.pane-a2 .tl { position: relative; --pad-x: 12px; --gutter: 164px; --act-w: 64px; }',
+    '.pane-a2 .tl.no-steer { --act-w: 4px; }',
+    '.pane-a2 .ruler {',
+    '  display: flex; align-items: center; height: 24px; padding-left: var(--pad-x);',
+    '  border-bottom: 1px solid var(--border-soft); background: var(--bg-well); font-size: 10px; color: var(--text-3);',
+    '}',
+    '.pane-a2 .ruler-lbl { width: var(--gutter); flex: none; padding-right: 10px; letter-spacing: 0.03em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.pane-a2 .ruler-axis { position: relative; flex: 1; min-width: 0; height: 100%; margin-right: 8px; }',
+    '.pane-a2 .ruler-trail { width: var(--act-w); flex: none; }',
+    '.pane-a2 .tick { position: absolute; top: 50%; transform: translateY(-50%); line-height: 1; white-space: nowrap; }',
+    '.pane-a2 .tick-0 { left: 0; }',
+    '.pane-a2 .tick-mid { transform: translate(-50%, -50%); }',
+    '.pane-a2 .tick-now { transform: translate(-100%, -50%); color: var(--playhead); font-weight: 700; }',
+    '.pane-a2 .tick-now.at-start { transform: translate(0, -50%); }',
+    '.pane-a2 .lanes { position: relative; }',
+    '.pane-a2 .lane-row { display: flex; align-items: stretch; border-bottom: 1px solid var(--border-soft); background: var(--bg); transition: background-color 120ms ease; }',
+    '.pane-a2 .lane-row:last-child { border-bottom: 0; }',
+    '.pane-a2 .lane-row:hover { background: var(--bg-lane-hover); }',
+    '.pane-a2 .lane-row.is-selected { background: var(--bg-lane-sel); box-shadow: inset 2.5px 0 0 var(--c-run); }',
+    '.pane-a2 .lane-row.is-waiting:not(.is-selected) { background: var(--c-wait-bg); box-shadow: inset 2.5px 0 0 var(--wait-bar); }',
+    '.pane-a2 .lane-row.st-failed:not(.is-selected) { box-shadow: inset 2.5px 0 0 var(--c-fail); }',
+    '.pane-a2 .lane-btn { display: grid; grid-template-columns: var(--gutter) minmax(0, 1fr); align-items: center; flex: 1; min-width: 0; padding: 7px 0 7px var(--pad-x); text-align: left; }',
+    '.pane-a2 .lane-meta { padding-right: 10px; min-width: 0; }',
+    '.pane-a2 .lane-top { display: flex; align-items: center; gap: 5px; min-width: 0; }',
+    '.dot { width: 6px; height: 6px; border-radius: 50%; flex: none; background: var(--border); }',
+    '.dot.st-done { background: var(--c-done); }',
+    '.dot.st-running { background: var(--c-run); }',
+    '.dot.st-waiting, .dot.st-blocked { background: var(--wait-bar); }',
+    '.dot.st-failed { background: var(--c-fail); }',
+    '.dot.st-cancelled, .dot.st-not_started { background: var(--cancel-bar); }',
+    '.pane-a2 .w-name { font-size: 12px; font-weight: 600; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }',
+    '.pane-a2 .note-pip { display: inline-flex; align-items: center; color: var(--c-run); flex: none; }',
+    '.pane-a2 .w-role { font-size: 11px; color: var(--text-3); margin-top: 1px; padding-left: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.pane-a2 .w-env { font-size: 10.5px; color: var(--text-2); margin-top: 2px; padding-left: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.pane-a2 .track-col { min-width: 0; padding-right: 8px; }',
+    '.pane-a2 .track-rail { position: relative; height: 16px; border-radius: 3px; background: var(--bg-well); overflow: hidden; }',
+    '.pane-a2 .grid-mid { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--grid-line); pointer-events: none; }',
+    '.pane-a2 .playhead { position: absolute; top: 0; bottom: 0; width: 1.5px; background: var(--playhead); opacity: 0.72; pointer-events: none; z-index: 2; }',
+    '.pane-a2 .bar { position: absolute; top: 2px; bottom: 2px; min-width: 3px; border-radius: 2px; z-index: 1; }',
+    '.pane-a2 .bar.st-done { background: var(--c-done); opacity: 0.86; }',
+    '.pane-a2 .bar.st-running { background: var(--c-run); box-shadow: inset -2px 0 0 var(--c-run-hi); }',
+    '.pane-a2 .bar.st-waiting, .pane-a2 .bar.st-blocked { background: repeating-linear-gradient(-45deg, var(--wait-bar), var(--wait-bar) 4px, var(--wait-stripe) 4px, var(--wait-stripe) 8px); }',
+    '.pane-a2 .bar.st-failed { background: var(--c-fail); opacity: 0.84; }',
+    '.pane-a2 .bar.st-cancelled { background: var(--cancel-bar); opacity: 0.65; }',
+    '.pane-a2 .bar-queued { position: absolute; inset: 0; display: flex; align-items: center; padding-left: 6px; font-size: 10px; color: var(--text-3); }',
+    '.pane-a2 .lane-sub { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 4px; }',
+    '.pane-a2 .w-act { font-size: 11.5px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }',
+    '.pane-a2 .lane-row.is-waiting .w-act { color: var(--c-wait); font-weight: 500; }',
+    '.pane-a2 .lane-row.st-failed .w-act { color: var(--c-fail); }',
+    '.pane-a2 .w-dur { font-size: 11px; color: var(--text-3); white-space: nowrap; flex: none; }',
+    '.pane-a2 .lane-row.st-running .w-dur { color: var(--c-run); font-weight: 600; }',
+    '.pane-a2 .lane-row.is-waiting .w-dur { color: var(--c-wait); font-weight: 600; }',
+    '.pane-a2 .lane-act { width: var(--act-w); display: flex; align-items: center; justify-content: center; padding-right: 12px; flex: none; }',
+    '.pane-a2 .tl.no-steer .lane-act { padding-right: 0; }',
+
+    /* A2 Shared Bottom Inspector */
+    '.pane-a2 .insp { background: var(--bg-insp); border-top: 1px solid var(--border-soft); padding: 10px 12px; font-size: 12px; }',
+    '.pane-a2 .insp-hd { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 5px; flex-wrap: wrap; }',
+    '.pane-a2 .insp-who { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); flex-wrap: wrap; }',
+    '.pane-a2 .insp-role { font-weight: 400; color: var(--text-3); font-size: 11.5px; }',
+    '.pane-a2 .insp-env { font-size: 11px; color: var(--text-2); padding: 1px 6px; border-radius: 4px; background: var(--bg-well); border: 1px solid var(--border); }',
+    '.pane-a2 .insp-span { font-size: 11px; color: var(--text-2); white-space: nowrap; }',
+    '.pane-a2 .insp-act { font-size: 12px; color: var(--text); line-height: 1.45; margin-bottom: 6px; overflow-wrap: anywhere; }',
+
+    /* Continuous Footer */
+    '.ft { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 12px; border-top: 1px solid var(--border-soft); background: var(--bg-subtle); min-height: 36px; }',
+    '.ft-l { display: flex; align-items: center; gap: 8px; min-width: 0; }',
+    '.seg-bar { display: inline-flex; align-items: center; gap: 3px; flex: none; }',
+    '.seg { width: 14px; height: 3.5px; border-radius: 2px; background: var(--border); transition: background-color 160ms ease; }',
+    '.seg.st-done { background: var(--c-done); }',
+    '.seg.st-running { background: var(--c-run); }',
+    '.seg.st-waiting, .seg.st-blocked { background: var(--c-wait); }',
+    '.seg.st-failed { background: var(--c-fail); }',
+    '.seg.st-cancelled, .seg.st-not_started { background: var(--c-cancel); opacity: 0.45; }',
+    '.prog-txt { font-size: 11.5px; color: var(--text-2); white-space: nowrap; }',
+    '.ft-hint { font-size: 11px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }',
+    '.ft-r { display: flex; align-items: center; gap: 6px; flex: none; }',
+    '.btn-subtle {',
+    '  display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px;',
+    '  border-radius: 5px; border: 1px solid var(--btn-border); background: var(--btn-bg);',
+    '  color: var(--text-2); font-size: 11.5px; font-weight: 500; white-space: nowrap;',
+    '  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;',
+    '}',
+    '.btn-subtle:hover { background: var(--btn-hover); color: var(--text); }',
+    '.btn-cancel { border-color: transparent; background: transparent; color: var(--btn-danger-fg); }',
+    '.btn-cancel:hover { background: var(--btn-danger-hover); color: var(--btn-danger-fg); }',
+
+    /* Narrow Container Adaptation */
+    '@container (max-width: 460px) {',
+    '  .hd { padding: 8px 10px; gap: 6px; flex-wrap: wrap; }',
+    '  .hd-l { min-width: 140px; }',
+    '  .hd-r { gap: 6px; margin-left: auto; }',
+    '  .wait-bar, .notice-bar { padding: 8px 10px; flex-wrap: wrap; }',
+    '  .pane-a1 .row { padding-right: 10px; }',
+    '  .pane-a1 .row-main {',
+    '    grid-template-columns: 16px minmax(0, 1fr) auto 12px;',
+    '    grid-template-rows: auto auto; row-gap: 2px; column-gap: 7px; padding: 8px 2px 8px 10px;',
+    '  }',
+    '  .pane-a1 .st-ico { grid-row: 1 / span 2; align-self: center; }',
+    '  .pane-a1 .who { grid-column: 2; grid-row: 1; }',
+    '  .pane-a1 .w-act-wrap { grid-column: 2 / span 2; grid-row: 2; }',
+    '  .pane-a1 .w-time { grid-column: 3; grid-row: 1; }',
+    '  .pane-a1 .w-chev { grid-column: 4; grid-row: 1 / span 2; align-self: center; }',
+    '  .pane-a1 .detail { padding: 9px 10px 10px 30px; }',
+    '  .pane-a2 .tl { --pad-x: 10px; --gutter: 108px; --act-w: 56px; }',
+    '  .pane-a2 .tl.no-steer { --act-w: 4px; }',
+    '  .pane-a2 .lane-act { padding-right: 10px; }',
+    '  .pane-a2 .insp { padding: 9px 10px; }',
+    '  .ft { padding: 7px 10px; }',
+    '  .ft-hint { display: none; }',
+    '}',
+    '@container (max-width: 350px) {',
+    '  .hd-r { width: 100%; justify-content: space-between; margin-left: 0; }',
+    '  .pane-a2 .tl { --gutter: 86px; --act-w: 50px; }',
+    '}',
+    '@media (prefers-reduced-motion: reduce) {',
+    '  *, *::before, *::after { transition: none !important; animation: none !important; }',
+    '}'
+  ].join('\n');
+
+  function esc(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function fmtMs(ms) {
+    var n = Number(ms);
+    if (!isFinite(n) || n < 0) n = 0;
+    var total = Math.floor(n / 1000);
+    var m = Math.floor(total / 60);
+    var s = total % 60;
+    return (m < 10 ? '0' + m : String(m)) + ':' + (s < 10 ? '0' + s : String(s));
+  }
+
+  function safeStatus(st) {
+    return STATUS_LABEL[st] ? st : 'not_started';
+  }
+
+  function prefersDark() {
+    return Boolean(
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches
+    );
+  }
+
+  function prefersReducedMotion() {
+    return Boolean(
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  }
+
+  /* Application state (driven exclusively by real MCP server payloads) */
+  var app = {
+    card: null,
+    mode: 'a1',
+    selected: null,
+    theme: prefersDark() ? 'dark' : 'light',
+    sessionId: null,
+    banner: null,         // { error: bool, text: string, retryable: bool }
+    modal: null,
+    busy: false,
+    pollInFlight: false,
+    pollErrors: 0,
+    pollTimer: null,
+    tickTimer: null,
+    heightTimer: null,
+    lastSyncAt: 0,
+    bridgeReady: false,
+    useOpenAiBridge: false
+  };
+
+  /* Host bridge: standard MCP Apps JSON-RPC over postMessage + window.openai fallback */
+  var rpcSeq = 0;
+  var pendingRpc = Object.create(null);
+
+  function postToHost(message) {
+    if (window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+      window.parent.postMessage(message, '*');
+      return true;
+    }
+    return false;
+  }
+
+  function rpcRequest(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = ++rpcSeq;
+      var timer = setTimeout(function () {
+        if (pendingRpc[id]) {
+          delete pendingRpc[id];
+          reject(new Error('与宿主通信超时'));
+        }
+      }, 15000);
+      pendingRpc[id] = { resolve: resolve, reject: reject, timer: timer };
+      if (!postToHost({ jsonrpc: '2.0', id: id, method: method, params: params || {} })) {
+        clearTimeout(timer);
+        delete pendingRpc[id];
+        reject(new Error('未检测到宿主通信通道'));
+      }
+    });
+  }
+
+  function rpcNotify(method, params) {
+    postToHost({ jsonrpc: '2.0', method: method, params: params || {} });
+  }
+
+  function notifySize() {
+    var root = document.querySelector('.page');
+    if (!root || typeof root.getBoundingClientRect !== 'function') return;
+    var rect = root.getBoundingClientRect();
+    var width = Math.ceil(rect.width || 0);
+    var height = Math.ceil(rect.height || 0);
+    if (height <= 0) return;
+    if (app.bridgeReady) {
+      rpcNotify('ui/notifications/size-changed', { width: width, height: height });
+    }
+    if (window.openai && typeof window.openai.notifyIntrinsicHeight === 'function') {
+      try { window.openai.notifyIntrinsicHeight(height); } catch (e) {}
+    }
+  }
+
+  function callServerTool(name, args) {
+    if (app.bridgeReady) {
+      return rpcRequest('tools/call', { name: name, arguments: args || {} });
+    }
+    if (window.openai && typeof window.openai.callTool === 'function') {
+      app.useOpenAiBridge = true;
+      return Promise.resolve(window.openai.callTool(name, args || {}));
+    }
+    return Promise.reject(new Error('当前宿主未提供工具回调通道'));
+  }
+
+  function parseToolResultPayload(result) {
+    if (!result || typeof result !== 'object') return null;
+    if (result.structuredContent && typeof result.structuredContent === 'object') {
+      return result.structuredContent;
+    }
+    if (Array.isArray(result.content)) {
+      for (var i = 0; i < result.content.length; i++) {
+        var block = result.content[i];
+        if (block && block.type === 'text' && typeof block.text === 'string') {
+          try {
+            var parsed = JSON.parse(block.text);
+            if (parsed && typeof parsed === 'object') return parsed;
+          } catch (e) {}
+        }
+      }
+    }
+    if (typeof result.result === 'string') {
+      try {
+        var parsedStr = JSON.parse(result.result);
+        if (parsedStr && typeof parsedStr === 'object') return parsedStr;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function extractToolError(result) {
+    if (!result || typeof result !== 'object') return '操作失败';
+    if (Array.isArray(result.content)) {
+      for (var i = 0; i < result.content.length; i++) {
+        var block = result.content[i];
+        if (block && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+          return block.text.trim();
+        }
+      }
+    }
+    if (typeof result.error === 'string' && result.error) return result.error;
+    if (result.error && typeof result.error.message === 'string') return result.error.message;
+    return '操作未完成，请在对话中核对任务状态';
+  }
+
+  function fallbackCardFromStartPayload(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    var items = Array.isArray(raw.results) ? raw.results : [raw];
+    var workers = [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || typeof it !== 'object') continue;
+      var hasInv = typeof it.invocation_id === 'string' && it.invocation_id;
+      var st = hasInv ? (it.status === 'succeeded' ? 'done' : (STATUS_LABEL[it.status] ? it.status : 'running')) : 'not_started';
+      var isLive = st === 'running' || st === 'waiting';
+      var hasModel = typeof it.model === 'string' && it.model;
+      var model = hasModel ? it.model : (isLive ? '正在确认模型' : '未记录模型');
+      workers.push({
+        id: hasInv ? it.invocation_id : ('fallback-' + i),
+        invocation_id: hasInv ? it.invocation_id : null,
+        status: st,
+        raw_status: String(it.status || st),
+        model_name: model,
+        model_id: hasModel ? model : '',
+        model_source: hasModel ? 'requested' : 'unknown',
+        effort: typeof it.effort === 'string' ? it.effort : null,
+        fast: Boolean(it.fast),
+        role: '成员 ' + (i + 1),
+        start_offset_ms: 0,
+        elapsed_ms: Number(it.elapsed_ms) || 0,
+        action: st === 'not_started'
+          ? (it.error && it.error.message ? String(it.error.message) : '未启动')
+          : (st === 'done' ? '已完成' : '运行中'),
+        steps: [],
+        note: '',
+        can_steer: false,
+        can_cancel: false,
+        timeline_meta: { platform: '未记录', account: '' }
+      });
+    }
+    var active = workers.filter(function (w) { return w.status === 'running' || w.status === 'waiting'; }).length;
+    var done = workers.filter(function (w) { return w.status === 'done'; }).length;
+    return {
+      version: 1,
+      token: '',
+      title: workers.length === 1 ? '单人任务' : ('并行任务（' + workers.length + ' 路）'),
+      status: active > 0 ? 'running' : (done === workers.length && workers.length > 0 ? 'done' : 'failed'),
+      terminal: true,
+      started_ms: Date.now(),
+      elapsed_ms: 0,
+      batch_size: workers.length,
+      done_count: done,
+      active_count: active,
+      actions: { can_cancel: false, session_bound: false, can_answer_prompt: false },
+      waiting: [],
+      workers: workers
+    };
+  }
+
+  function applyCardSnapshot(card, isInitial) {
+    if (!card || typeof card !== 'object') return;
+    app.card = card;
+    app.lastSyncAt = Date.now();
+    app.pollErrors = 0;
+
+    if (card.status === 'disconnected') {
+      app.banner = {
+        error: true,
+        text: card.message || '服务已重启或连接已断开，无法继续刷新实时状态。',
+        retryable: false
+      };
+      stopTimers();
+    } else if (card.terminal) {
+      app.banner = null;
+      stopTimers();
+    } else {
+      app.banner = null;
+      if (isInitial) startTimers();
+    }
+
+    if (app.selected) {
+      var exists = (card.workers || []).some(function (w) { return w.id === app.selected; });
+      if (!exists) app.selected = null;
+    }
+
+    renderCard(false);
+    notifySize();
+  }
+
+  function ingestToolResult(params) {
+    if (!params || typeof params !== 'object') return;
+    var meta = params._meta || params.meta || null;
+    if (meta && typeof meta === 'object') {
+      if (typeof meta.agnRunCardSessionId === 'string' && meta.agnRunCardSessionId.trim()) {
+        app.sessionId = meta.agnRunCardSessionId.trim();
+      }
+      if (meta.agnRunCard && typeof meta.agnRunCard === 'object') {
+        applyCardSnapshot(meta.agnRunCard, true);
+        return;
+      }
+    }
+    var fallback = fallbackCardFromStartPayload(parseToolResultPayload(params));
+    if (fallback) {
+      applyCardSnapshot(fallback, true);
+    }
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx || typeof ctx !== 'object') return;
+    if (ctx.theme === 'dark' || ctx.theme === 'light') {
+      app.theme = ctx.theme;
+      document.documentElement.setAttribute('data-theme', app.theme);
+      renderCard(false);
+    }
+  }
+
+  function stopTimers() {
+    if (app.pollTimer) { clearInterval(app.pollTimer); app.pollTimer = null; }
+    if (app.tickTimer) { clearInterval(app.tickTimer); app.tickTimer = null; }
+  }
+
+  function startTimers() {
+    stopTimers();
+    if (!app.card || app.card.terminal) return;
+    app.tickTimer = setInterval(function () {
+      if (!app.card || app.card.terminal) { stopTimers(); return; }
+      if (document.hidden) return;
+      renderCard(false);
+    }, TICK_MS);
+    if (app.card.token) {
+      app.pollTimer = setInterval(function () {
+        if (!app.card || app.card.terminal || !app.card.token) { stopTimers(); return; }
+        if (document.hidden) return;
+        refreshCard(false);
+      }, POLL_MS);
+    }
+  }
+
+  function refreshCard(manual) {
+    if (!app.card || !app.card.token) return Promise.resolve();
+    if (app.pollInFlight) return Promise.resolve();
+    app.pollInFlight = true;
+    var args = { token: app.card.token };
+    if (app.sessionId) args.manager_session_id = app.sessionId;
+    return callServerTool('run_card_state', args).then(function (res) {
+      app.pollInFlight = false;
+      if (res && res.isError) {
+        handleRefreshError(extractToolError(res), manual);
+        return;
+      }
+      var nextCard = parseToolResultPayload(res);
+      if (nextCard && typeof nextCard === 'object' && Array.isArray(nextCard.workers)) {
+        applyCardSnapshot(nextCard, false);
+        if (!nextCard.terminal && !app.pollTimer) startTimers();
+      } else {
+        handleRefreshError('未能解析实时状态快照', manual);
+      }
+    }).catch(function (err) {
+      app.pollInFlight = false;
+      handleRefreshError(err && err.message ? err.message : '与宿主连接中断', manual);
+    });
+  }
+
+  function handleRefreshError(message, manual) {
+    app.pollErrors += 1;
+    if (manual || app.pollErrors >= MAX_POLL_ERRORS) {
+      stopTimers();
+      app.banner = {
+        error: true,
+        text: '实时刷新已暂停：' + message,
+        retryable: true
+      };
+      renderCard(false);
+      notifySize();
+    }
+  }
+
+  function liveElapsedMs(baseMs, isActive) {
+    var base = Number(baseMs) || 0;
+    if (!isActive || !app.lastSyncAt || !app.card || app.card.terminal) return base;
+    var drift = Math.max(0, Date.now() - app.lastSyncAt);
+    return base + drift;
+  }
+
+  function findWorker(id) {
+    var workers = (app.card && Array.isArray(app.card.workers)) ? app.card.workers : [];
+    for (var i = 0; i < workers.length; i++) {
+      if (workers[i].id === id) return workers[i];
+    }
+    return null;
+  }
+
+  /* Rendering helpers */
+  function renderModelBadges(w) {
+    var out = '';
+    if (w.effort) {
+      out += '<span class="badge mono">' + esc(w.effort) + '</span>';
+    }
+    if (w.fast) {
+      out += '<span class="badge badge-fast mono">fast</span>';
+    }
+    return out;
+  }
+
+  function renderA1Detail(w, wElapsed) {
+    var st = safeStatus(w.status);
+    var steps = Array.isArray(w.steps) ? w.steps : [];
+    var note = w.note ? String(w.note).trim() : '';
+    var srcLabel = MODEL_SOURCE_LABEL[w.model_source] || '待确认';
+    var modelMeta = w.model_name + (w.effort ? (' · ' + w.effort) : '') + '（' + srcLabel + '）';
+    var out = '<div class="detail">';
+    out += '<div class="det-head">';
+    out += '<div class="det-act">' + esc(w.action || STATUS_LABEL[st]) + '</div>';
+    out += '<div class="det-meta mono">' + esc(modelMeta) + ' · ' + esc(STATUS_LABEL[st]) + ' · ' + esc(fmtMs(wElapsed)) + '</div>';
+    out += '</div>';
+    if (note) {
+      out += '<div class="det-note"><span class="det-note-tag">已插话</span><span>' + esc(note) + '</span></div>';
+    }
+    if (steps.length > 0) {
+      out += '<ol class="steps">';
+      for (var i = 0; i < steps.length; i++) {
+        var idx = i < 9 ? '0' + (i + 1) : String(i + 1);
+        out += '<li class="step"><span class="step-idx mono">' + idx + '</span><span class="step-txt">' + esc(steps[i]) + '</span></li>';
+      }
+      out += '</ol>';
+    } else {
+      out += '<div class="steps-empty">暂无执行步骤</div>';
+    }
+    out += '</div>';
+    return out;
+  }
+
+  function renderA1Body(card) {
+    var workers = Array.isArray(card.workers) ? card.workers : [];
+    if (workers.length === 0) {
+      return '<div class="empty-state">暂无运行成员信息</div>';
+    }
+    var html = '<div class="rows">';
+    for (var i = 0; i < workers.length; i++) {
+      var w = workers[i];
+      var wst = safeStatus(w.status);
+      var isSel = app.selected === w.id;
+      var isRunning = wst === 'running' || wst === 'waiting';
+      var wElapsed = liveElapsedMs(w.elapsed_ms, isRunning);
+      var hasNote = Boolean(w.note && String(w.note).trim());
+      var rowCls = 'row st-' + wst + (isSel ? ' is-selected' : '') + (wst === 'waiting' ? ' is-waiting' : '');
+
+      html += '<div class="row-wrap" data-id="row-' + esc(w.id) + '">';
+      html += '<div class="' + rowCls + '">';
+      html += '<button type="button" class="row-main" data-action="select" data-id="' + esc(w.id) + '" aria-expanded="' + (isSel ? 'true' : 'false') + '">';
+      html += '<span class="st-ico st-' + wst + '" aria-label="' + esc(STATUS_LABEL[wst]) + '">' + (ICONS[wst] || ICONS.not_started) + '</span>';
+      html += '<span class="who">';
+      var fallbackModel = isRunning ? '正在确认模型' : '未记录模型';
+      html += '<span class="who-top"><span class="w-name">' + esc(w.model_name || fallbackModel) + '</span>' + renderModelBadges(w) + '</span>';
+      html += '<span class="w-role">' + esc(w.role || '') + '</span>';
+      html += '</span>';
+      html += '<span class="w-act-wrap">';
+      html += '<span class="w-act">' + esc(w.action || STATUS_LABEL[wst]) + '</span>';
+      if (hasNote) {
+        html += '<span class="note-dot" title="已插话" aria-label="已插话">' + ICONS.note + '</span>';
+      }
+      html += '</span>';
+      html += '<span class="w-time mono">' + esc(fmtMs(wElapsed)) + '</span>';
+      html += '<span class="w-chev">' + (isSel ? ICONS.chevronDown : ICONS.chevronRight) + '</span>';
+      html += '</button>';
+
+      if (w.can_steer) {
+        html += '<button type="button" class="btn-steer" data-action="steer" data-id="' + esc(w.id) + '" aria-label="向 ' + esc(w.role || w.model_name) + ' 插话">' + ICONS.steer + '<span>插话</span></button>';
+      }
+      html += '</div>';
+
+      if (isSel) {
+        html += renderA1Detail(w, wElapsed);
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function pct(ms, axisMax) {
+    if (axisMax <= 0) return 0;
+    var raw = (ms / axisMax) * 96;
+    if (raw < 0) return 0;
+    if (raw > 96) return 96;
+    return Math.round(raw * 100) / 100;
+  }
+
+  function envText(w) {
+    var tm = w && w.timeline_meta && typeof w.timeline_meta === 'object' ? w.timeline_meta : null;
+    if (!tm) return '';
+    var parts = [];
+    if (tm.platform) parts.push(String(tm.platform));
+    if (tm.account) parts.push(String(tm.account));
+    return parts.join(' · ');
+  }
+
+  function renderA2Inspector(w, wElapsed) {
+    var st = safeStatus(w.status);
+    var start = Number(w.start_offset_ms) || 0;
+    var started = w.status !== 'not_started';
+    var steps = Array.isArray(w.steps) ? w.steps : [];
+    var note = w.note ? String(w.note).trim() : '';
+    var env = envText(w);
+    var srcLabel = MODEL_SOURCE_LABEL[w.model_source] || '待确认';
+    var spanText = started
+      ? (fmtMs(start) + ' → ' + fmtMs(start + wElapsed) + ' · 用时 ' + fmtMs(wElapsed))
+      : '未启动';
+
+    var out = '<div class="insp" data-id="insp-' + esc(w.id) + '" role="region" aria-label="成员详情">';
+    out += '<div class="insp-hd">';
+    out += '<div class="insp-who">';
+    out += '<span class="dot st-' + st + '" aria-hidden="true"></span>';
+    out += '<span>' + esc(w.model_name || '未记录模型') + '</span>';
+    out += renderModelBadges(w);
+    out += '<span class="insp-role">' + esc(w.role || '') + ' · ' + esc(STATUS_LABEL[st]) + ' · ' + esc(srcLabel) + '</span>';
+    if (env) {
+      out += '<span class="insp-env">' + esc(env) + '</span>';
+    }
+    out += '</div>';
+    out += '<div class="insp-span mono">' + esc(spanText) + '</div>';
+    out += '</div>';
+    out += '<div class="insp-act">' + esc(w.action || STATUS_LABEL[st]) + '</div>';
+    if (note) {
+      out += '<div class="det-note"><span class="det-note-tag">已插话</span><span>' + esc(note) + '</span></div>';
+    }
+    if (steps.length > 0) {
+      out += '<ol class="steps">';
+      for (var i = 0; i < steps.length; i++) {
+        var idx = i < 9 ? '0' + (i + 1) : String(i + 1);
+        out += '<li class="step"><span class="step-idx mono">' + idx + '</span><span class="step-txt">' + esc(steps[i]) + '</span></li>';
+      }
+      out += '</ol>';
+    } else {
+      out += '<div class="steps-empty">暂无执行步骤</div>';
+    }
+    out += '</div>';
+    return out;
+  }
+
+  function renderA2Body(card, cardElapsed) {
+    var workers = Array.isArray(card.workers) ? card.workers : [];
+    if (workers.length === 0) {
+      return '<div class="empty-state">暂无并行时轨数据</div>';
+    }
+    var anySteerable = false;
+    var selectedWorker = null;
+    var selectedElapsed = 0;
+    var maxEnd = cardElapsed;
+    var computed = [];
+
+    for (var i = 0; i < workers.length; i++) {
+      var wi = workers[i];
+      var wst = safeStatus(wi.status);
+      var isRun = wst === 'running' || wst === 'waiting';
+      var dur = liveElapsedMs(wi.elapsed_ms, isRun);
+      var start = Number(wi.start_offset_ms) || 0;
+      computed.push({ w: wi, st: wst, dur: dur, start: start });
+      if (wi.can_steer) anySteerable = true;
+      if (app.selected && wi.id === app.selected) {
+        selectedWorker = wi;
+        selectedElapsed = dur;
+      }
+      if (wst !== 'not_started' && start + dur > maxEnd) {
+        maxEnd = start + dur;
+      }
+    }
+
+    var axisMax = maxEnd > 0 ? maxEnd : 1000;
+    var nowPos = maxEnd > 0 ? pct(cardElapsed, axisMax) : 0;
+    var showMid = maxEnd >= 12000;
+    var midMs = Math.round(axisMax / 2);
+
+    var html = '<div class="tl' + (anySteerable ? '' : ' no-steer') + '">';
+    html += '<div class="ruler" aria-hidden="true">';
+    html += '<span class="ruler-lbl">成员 / 平台与账号</span>';
+    html += '<div class="ruler-axis mono">';
+    html += '<span class="tick tick-0">00:00</span>';
+    if (showMid) {
+      html += '<span class="tick tick-mid" style="left:' + pct(midMs, axisMax) + '%">' + esc(fmtMs(midMs)) + '</span>';
+    }
+    if (maxEnd > 0) {
+      html += '<span class="tick tick-now' + (nowPos < 16 ? ' at-start' : '') + '" style="left:' + nowPos + '%">' + esc(fmtMs(cardElapsed)) + '</span>';
+    }
+    html += '</div>';
+    html += '<span class="ruler-trail"></span>';
+    html += '</div>';
+
+    html += '<div class="lanes">';
+    for (var j = 0; j < computed.length; j++) {
+      var item = computed[j];
+      var w = item.w;
+      var wSt = item.st;
+      var isSel = app.selected === w.id;
+      var hasNote = Boolean(w.note && String(w.note).trim());
+      var env = envText(w);
+      var laneCls = 'lane-row st-' + wSt + (isSel ? ' is-selected' : '') + (wSt === 'waiting' ? ' is-waiting' : '');
+
+      html += '<div class="' + laneCls + '" data-id="lane-' + esc(w.id) + '">';
+      html += '<button type="button" class="lane-btn" data-action="select" data-id="' + esc(w.id) + '" aria-expanded="' + (isSel ? 'true' : 'false') + '">';
+      html += '<div class="lane-meta">';
+      html += '<div class="lane-top">';
+      html += '<span class="dot st-' + wSt + '" aria-hidden="true"></span>';
+      html += '<span class="w-name">' + esc(w.model_name || '未记录模型') + '</span>';
+      html += renderModelBadges(w);
+      if (hasNote) {
+        html += '<span class="note-pip" title="已插话" aria-label="已插话">' + ICONS.pin + '</span>';
+      }
+      html += '</div>';
+      html += '<div class="w-role">' + esc(w.role || '') + '</div>';
+      if (env) {
+        html += '<div class="w-env">' + esc(env) + '</div>';
+      }
+      html += '</div>';
+
+      html += '<div class="track-col">';
+      html += '<div class="track-rail">';
+      if (showMid) {
+        html += '<span class="grid-mid" style="left:' + pct(midMs, axisMax) + '%"></span>';
+      }
+      if (maxEnd > 0) {
+        html += '<span class="playhead" style="left:' + nowPos + '%"></span>';
+      }
+      if (wSt !== 'not_started') {
+        var leftP = pct(item.start, axisMax);
+        var rightP = pct(item.start + item.dur, axisMax);
+        var widthP = Math.max(0.8, Math.round((rightP - leftP) * 100) / 100);
+        html += '<span class="bar st-' + wSt + '" style="left:' + leftP + '%;width:' + widthP + '%"></span>';
+      } else {
+        html += '<span class="bar-queued">未启动</span>';
+      }
+      html += '</div>';
+
+      html += '<div class="lane-sub">';
+      html += '<span class="w-act">' + esc(w.action || STATUS_LABEL[wSt]) + '</span>';
+      html += '<span class="w-dur mono">' + esc(fmtMs(item.dur)) + '</span>';
+      html += '</div>';
+      html += '</div>';
+      html += '</button>';
+
+      html += '<div class="lane-act">';
+      if (w.can_steer) {
+        html += '<button type="button" class="btn-steer" data-action="steer" data-id="' + esc(w.id) + '" aria-label="向 ' + esc(w.role || w.model_name) + ' 插话">' + ICONS.steer + '<span>插话</span></button>';
+      }
+      html += '</div>';
+      html += '</div>';
+    }
+    html += '</div></div>';
+
+    if (selectedWorker) {
+      html += renderA2Inspector(selectedWorker, selectedElapsed);
+    }
+    return html;
+  }
+
+  function buildCardFragment(modeChanged) {
+    var card = app.card;
+    var tpl = document.createElement('template');
+    if (!card) {
+      tpl.innerHTML = '<section class="card st-running" aria-label="AGN 任务运行卡片">' +
+        '<header class="hd"><div class="hd-l"><span class="brand">' + ICONS.agn + '<span class="mono">AGN</span></span><span class="sep">/</span><span class="title">等待任务数据…</span></div></header>' +
+        '<div class="empty-state">正在连接运行态…</div></section>';
+      return tpl.content;
+    }
+
+    var workers = Array.isArray(card.workers) ? card.workers : [];
+    var waiting = Array.isArray(card.waiting) ? card.waiting : [];
+    var st = safeStatus(card.status);
+    var isActiveCard = !card.terminal && (st === 'running' || st === 'waiting');
+    var isWaiting = waiting.length > 0;
+    var isExpanded = app.mode === 'a2';
+    var cardElapsed = liveElapsedMs(card.elapsed_ms, isActiveCard);
+
+    var doneCount = Number(card.done_count) || 0;
+    var activeCount = Number(card.active_count) || 0;
+    var hint = '';
+    if (isWaiting) {
+      hint = (waiting[0].worker_label || '成员') + ' 等候答复';
+    } else if (st === 'disconnected') {
+      hint = '实时连接已停止';
+    } else if (isActiveCard && activeCount > 1) {
+      hint = activeCount + ' 路并行中';
+    } else if (isActiveCard && activeCount === 1) {
+      hint = '单路执行中';
+    } else if (st === 'done') {
+      hint = '全部完成';
+    } else if (st === 'failed') {
+      hint = '含失败项';
+    } else if (st === 'blocked') {
+      hint = '执行受阻';
+    } else if (st === 'cancelled') {
+      hint = '任务已中止';
+    }
+
+    var cardCls = 'card st-' + st + (isWaiting ? ' is-waiting' : '') + ' mode-' + app.mode;
+    var toggleLabel = isExpanded ? '收起时轨' : '展开时轨';
+
+    var html = '<section class="' + cardCls + '" data-mode="' + esc(app.mode) + '" aria-label="AGN 任务运行卡片">';
+    html += '<header class="hd">';
+    html += '<div class="hd-l">';
+    html += '<span class="brand">' + ICONS.agn + '<span class="mono">AGN</span></span>';
+    html += '<span class="sep" aria-hidden="true">/</span>';
+    html += '<span class="title" title="' + esc(card.title || '') + '">' + esc(card.title || 'AGN 任务') + '</span>';
+    html += '</div>';
+
+    html += '<div class="hd-r">';
+    html += '<span class="pill st-' + st + '"><span class="pill-dot" aria-hidden="true"></span>' + esc(STATUS_LABEL[st]) + '</span>';
+    html += '<span class="elapsed mono">' + esc(fmtMs(cardElapsed)) + '</span>';
+    html += '<button type="button" class="toggle-tl-btn' + (isExpanded ? ' is-expanded' : '') + '"' +
+      ' data-action="toggle-mode"' +
+      ' aria-expanded="' + (isExpanded ? 'true' : 'false') + '"' +
+      ' aria-controls="card-body">';
+    html += '<span>' + toggleLabel + '</span>' + ICONS.chevron;
+    html += '</button>';
+    html += '</div>';
+    html += '</header>';
+
+    if (app.banner) {
+      html += '<div class="notice-bar' + (app.banner.error ? ' is-error' : '') + '" data-id="notice-bar" role="status">';
+      html += '<span>' + esc(app.banner.text) + '</span>';
+      if (app.banner.retryable) {
+        html += '<button type="button" class="btn-subtle" data-action="retry-refresh">重试</button>';
+      }
+      html += '</div>';
+    }
+
+    if (isWaiting) {
+      var firstWait = waiting[0];
+      var whoWait = (firstWait.worker_label || '成员') + ' 等你答复';
+      html += '<div class="wait-bar" data-id="wait-bar" role="region" aria-label="待答复问题">';
+      html += '<div class="wait-body">';
+      html += '<span class="wait-who">' + esc(whoWait) + '</span>';
+      html += '<span class="wait-q">' + esc(firstWait.question || '请确认后续操作') + '</span>';
+      if (waiting.length > 1) {
+        html += '<span class="wait-more">（共 ' + waiting.length + ' 项）</span>';
+      }
+      html += '</div>';
+      if (firstWait.can_reply) {
+        html += '<button type="button" class="btn-answer" data-action="answer">' + ICONS.reply + '<span>答复</span></button>';
+      } else {
+        html += '<span class="wait-hint">请在对话中答复</span>';
+      }
+      html += '</div>';
+    }
+
+    html += '<div class="body-stage" id="card-body" data-id="card-body">';
+    html += '<div class="pane pane-' + app.mode + (modeChanged && !prefersReducedMotion() ? ' is-entering' : '') + '" data-id="pane-' + app.mode + '" data-mode="' + app.mode + '">';
+    html += isExpanded ? renderA2Body(card, cardElapsed) : renderA1Body(card);
+    html += '</div></div>';
+
+    html += '<footer class="ft" data-id="card-ft">';
+    html += '<div class="ft-l">';
+    html += '<div class="seg-bar" aria-hidden="true">';
+    for (var k = 0; k < workers.length; k++) {
+      html += '<span class="seg st-' + safeStatus(workers[k].status) + '"></span>';
+    }
+    html += '</div>';
+    html += '<span class="prog-txt mono">' + doneCount + '/' + workers.length + ' 完成</span>';
+    if (hint) {
+      html += '<span class="ft-hint">' + esc(hint) + '</span>';
+    }
+    html += '</div>';
+
+    html += '<div class="ft-r">';
+    if (card.actions && card.actions.can_cancel && activeCount > 0) {
+      html += '<button type="button" class="btn-subtle btn-cancel" data-action="cancel">' + ICONS.stop + '<span>取消</span></button>';
+    }
+    html += '</div>';
+    html += '</footer>';
+    html += '</section>';
+
+    tpl.innerHTML = html;
+    return tpl.content;
+  }
+
+  /* Lightweight DOM morpher preserving focus/hover across live ticks */
+  function syncAttributes(target, source) {
+    var i, attr;
+    for (i = target.attributes.length - 1; i >= 0; i--) {
+      attr = target.attributes[i];
+      if (attr.name === 'style' && target.id === 'card-body') continue;
+      if (!source.hasAttribute(attr.name)) target.removeAttribute(attr.name);
+    }
+    for (i = 0; i < source.attributes.length; i++) {
+      attr = source.attributes[i];
+      if (target.getAttribute(attr.name) !== attr.value) {
+        target.setAttribute(attr.name, attr.value);
+      }
+    }
+  }
+
+  function nodeKey(node) {
+    if (!node || node.nodeType !== 1) return null;
+    var act = node.getAttribute('data-action');
+    var did = node.getAttribute('data-id');
+    if (act) return 'a:' + act + ':' + (did || '');
+    if (did) return 'i:' + node.tagName + ':' + did;
+    return null;
+  }
+
+  function sameNodeKind(a, b) {
+    return a.nodeType === b.nodeType && a.nodeName === b.nodeName && a.namespaceURI === b.namespaceURI;
+  }
+
+  function morphNode(oldNode, newNode) {
+    if (oldNode.nodeType === 3 || oldNode.nodeType === 8) {
+      if (oldNode.nodeValue !== newNode.nodeValue) oldNode.nodeValue = newNode.nodeValue;
+      return oldNode;
+    }
+    if (oldNode.nodeType === 1) {
+      syncAttributes(oldNode, newNode);
+      morphChildren(oldNode, newNode, 0);
+    }
+    return oldNode;
+  }
+
+  function morphChildren(parent, newParent, startIndex) {
+    var newKids = Array.prototype.slice.call(newParent.childNodes);
+    var offset = startIndex || 0;
+    for (var i = 0; i < newKids.length; i++) {
+      var newChild = newKids[i];
+      var curIndex = offset + i;
+      var oldChild = parent.childNodes[curIndex];
+      var newK = nodeKey(newChild);
+      if (!oldChild) {
+        parent.appendChild(newChild);
+        continue;
+      }
+      var oldK = nodeKey(oldChild);
+      if (newK && oldK !== newK) {
+        for (var j = curIndex + 1; j < parent.childNodes.length; j++) {
+          var cand = parent.childNodes[j];
+          if (nodeKey(cand) === newK && sameNodeKind(cand, newChild)) {
+            parent.insertBefore(cand, oldChild);
+            oldChild = cand;
+            oldK = newK;
+            break;
+          }
+        }
+      }
+      if (sameNodeKind(oldChild, newChild) && (!oldK || oldK === newK)) {
+        morphNode(oldChild, newChild);
+      } else {
+        parent.replaceChild(newChild, oldChild);
+      }
+    }
+    while (parent.childNodes.length > offset + newKids.length) {
+      parent.removeChild(parent.lastChild);
+    }
+  }
+
+  function captureShadowFocus(host, shadow) {
+    if (!host || !shadow || document.activeElement !== host) return null;
+    var active = shadow.activeElement;
+    if (!active || active.nodeType !== 1) return null;
+    return { el: active, action: active.getAttribute('data-action'), id: active.getAttribute('data-id') };
+  }
+
+  function restoreShadowFocus(host, shadow, sig) {
+    if (!sig) return;
+    if (document.activeElement === host && shadow.activeElement === sig.el && sig.el.isConnected) return;
+    if (!sig.action) return;
+    var buttons = shadow.querySelectorAll('button[data-action]');
+    for (var i = 0; i < buttons.length; i++) {
+      var b = buttons[i];
+      if (b.getAttribute('data-action') === sig.action && (b.getAttribute('data-id') || null) === (sig.id || null) && !b.disabled) {
+        try { b.focus({ preventScroll: true }); } catch (e) { b.focus(); }
+        break;
+      }
+    }
+  }
+
+  var cardMount = null;
+
+  function mountCard() {
+    var host = document.getElementById('card-host');
+    if (!host) return;
+    host.setAttribute('data-theme', app.theme);
+    var shadow = host.shadowRoot || host.attachShadow({ mode: 'open' });
+    shadow.textContent = '';
+    var styleEl = document.createElement('style');
+    styleEl.textContent = CARD_CSS;
+    shadow.appendChild(styleEl);
+
+    if (!host.__agnBound) {
+      host.__agnBound = true;
+      shadow.addEventListener('click', function (ev) {
+        var target = ev.target;
+        if (target && target.nodeType === 3) target = target.parentElement;
+        if (!target || typeof target.closest !== 'function') return;
+        var btn = target.closest('button[data-action]');
+        if (!btn || btn.disabled) return;
+        handleCardAction(btn.getAttribute('data-action'), btn.getAttribute('data-id'));
+      });
+    }
+    cardMount = { host: host, shadow: shadow };
+  }
+
+  function animateBodyHeight(stage, prevHeight) {
+    if (!stage || prefersReducedMotion() || !prevHeight || prevHeight <= 0) return;
+    var nextHeight = stage.scrollHeight;
+    if (!nextHeight || Math.abs(nextHeight - prevHeight) < 2) return;
+    if (app.heightTimer) { clearTimeout(app.heightTimer); app.heightTimer = null; }
+    stage.style.overflow = 'hidden';
+    stage.style.height = prevHeight + 'px';
+    void stage.offsetHeight;
+    stage.style.height = nextHeight + 'px';
+    app.heightTimer = setTimeout(function () {
+      app.heightTimer = null;
+      stage.style.height = '';
+      stage.style.overflow = '';
+      notifySize();
+    }, 260);
+  }
+
+  function renderCard(modeChanged) {
+    if (!cardMount) return;
+    document.documentElement.setAttribute('data-theme', app.theme);
+    cardMount.host.setAttribute('data-theme', app.theme);
+
+    var existingStage = cardMount.shadow.querySelector('#card-body');
+    var prevHeight = modeChanged && existingStage && typeof existingStage.getBoundingClientRect === 'function'
+      ? existingStage.getBoundingClientRect().height
+      : 0;
+
+    var focusSig = captureShadowFocus(cardMount.host, cardMount.shadow);
+    var frag = buildCardFragment(Boolean(modeChanged));
+    morphChildren(cardMount.shadow, frag, 1);
+    restoreShadowFocus(cardMount.host, cardMount.shadow, focusSig);
+
+    if (modeChanged) {
+      animateBodyHeight(cardMount.shadow.querySelector('#card-body'), prevHeight);
+    }
+  }
+
+  /* Actions & real MCP tool calls */
+  function handleCardAction(action, id) {
+    if (action === 'toggle-mode') {
+      app.mode = app.mode === 'a2' ? 'a1' : 'a2';
+      renderCard(true);
+      notifySize();
+      return;
+    }
+    if (action === 'select') {
+      var w = findWorker(id);
+      if (!w) return;
+      app.selected = app.selected === w.id ? null : w.id;
+      renderCard(false);
+      notifySize();
+      return;
+    }
+    if (action === 'retry-refresh') {
+      app.banner = null;
+      app.pollErrors = 0;
+      renderCard(false);
+      refreshCard(true);
+      return;
+    }
+    if (action === 'steer') {
+      var sw = findWorker(id);
+      if (!sw || !sw.can_steer) return;
+      openModal({ type: 'steer', worker: sw });
+      return;
+    }
+    if (action === 'answer') {
+      var waiting = app.card && Array.isArray(app.card.waiting) ? app.card.waiting : [];
+      if (waiting.length === 0 || !waiting[0].can_reply) return;
+      openModal({ type: 'answer', item: waiting[0] });
+      return;
+    }
+    if (action === 'cancel') {
+      if (!app.card || !app.card.actions || !app.card.actions.can_cancel) return;
+      openModal({ type: 'cancel' });
+    }
+  }
+
+  /* Light-DOM Modal (accessible, IME-safe, real confirmed mutations) */
+  var modalBackdrop = null;
+  var modalReturnTarget = null;
+
+  function captureReturnTarget() {
+    var active = document.activeElement;
+    if (cardMount && active === cardMount.host) {
+      var sig = captureShadowFocus(cardMount.host, cardMount.shadow);
+      if (sig) return { inShadow: true, sig: sig };
+    }
+    return { inShadow: false, el: active };
+  }
+
+  function closeModal() {
+    if (app.busy) return;
+    app.modal = null;
+    if (modalBackdrop) {
+      modalBackdrop.hidden = true;
+      modalBackdrop.textContent = '';
+    }
+    var ret = modalReturnTarget;
+    modalReturnTarget = null;
+    if (ret && ret.inShadow && cardMount) {
+      restoreShadowFocus(cardMount.host, cardMount.shadow, ret.sig);
+    } else if (ret && ret.el && ret.el.isConnected && typeof ret.el.focus === 'function') {
+      try { ret.el.focus({ preventScroll: true }); } catch (e) { ret.el.focus(); }
+    }
+  }
+
+  function isComposingEvent(ev) {
+    return Boolean(ev && (ev.isComposing || ev.keyCode === 229));
+  }
+
+  function buildChoiceGroup(options, initialValue, onChange) {
+    var list = document.createElement('div');
+    list.className = 'choice-list';
+    list.setAttribute('role', 'radiogroup');
+    var selected = initialValue;
+    var btns = [];
+
+    function sync() {
+      for (var i = 0; i < btns.length; i++) {
+        var sel = btns[i].getAttribute('data-value') === selected;
+        btns[i].classList.toggle('is-selected', sel);
+        btns[i].setAttribute('aria-checked', sel ? 'true' : 'false');
+      }
+    }
+
+    for (var i = 0; i < options.length; i++) {
+      (function (opt) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'choice-item';
+        btn.setAttribute('role', 'radio');
+        btn.setAttribute('data-value', opt.value);
+
+        var dot = document.createElement('span');
+        dot.className = 'choice-radio';
+        dot.setAttribute('aria-hidden', 'true');
+
+        var wrap = document.createElement('span');
+        var lbl = document.createElement('span');
+        lbl.className = 'choice-label';
+        lbl.textContent = opt.label;
+        wrap.appendChild(lbl);
+        if (opt.description) {
+          var desc = document.createElement('span');
+          desc.className = 'choice-desc';
+          desc.textContent = opt.description;
+          wrap.appendChild(desc);
+        }
+        btn.appendChild(dot);
+        btn.appendChild(wrap);
+        btn.addEventListener('click', function () {
+          selected = opt.value;
+          sync();
+          onChange(selected);
+        });
+        btns.push(btn);
+        list.appendChild(btn);
+      })(options[i]);
+    }
+    sync();
+    return { el: list, firstBtn: btns[0] || null };
+  }
+
+  function openModal(config) {
+    modalReturnTarget = captureReturnTarget();
+    app.modal = config;
+    if (!modalBackdrop) modalBackdrop = document.getElementById('modal-backdrop');
+    if (!modalBackdrop) return;
+
+    modalBackdrop.textContent = '';
+    modalBackdrop.hidden = false;
+
+    var card = document.createElement('div');
+    card.className = 'modal-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-labelledby', 'modal-title');
+
+    var head = document.createElement('div');
+    head.className = 'modal-head';
+    var titleEl = document.createElement('h2');
+    titleEl.className = 'modal-title';
+    titleEl.id = 'modal-title';
+    head.appendChild(titleEl);
+
+    var body = document.createElement('div');
+    body.className = 'modal-body';
+
+    var errEl = document.createElement('p');
+    errEl.className = 'modal-error';
+    errEl.setAttribute('role', 'alert');
+    errEl.hidden = true;
+
+    var foot = document.createElement('div');
+    foot.className = 'modal-foot';
+
+    card.appendChild(head);
+    card.appendChild(body);
+    card.appendChild(foot);
+    modalBackdrop.appendChild(card);
+
+    function showError(msg) {
+      errEl.textContent = msg;
+      errEl.hidden = false;
+    }
+
+    if (config.type === 'steer') {
+      var w = config.worker;
+      titleEl.textContent = '向 ' + (w.model_name || w.role) + ' 插话';
+      if (w.role) {
+        var sub = document.createElement('span');
+        sub.className = 'modal-sub';
+        sub.textContent = w.role;
+        head.appendChild(sub);
+      }
+      var ta = document.createElement('textarea');
+      ta.className = 'modal-input';
+      ta.maxLength = 4000;
+      ta.placeholder = '输入补充指示，确认后将通过 AGN 投递到运行中的子代理…';
+      body.appendChild(ta);
+      body.appendChild(errEl);
+
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn';
+      cancelBtn.textContent = '取消';
+      cancelBtn.addEventListener('click', closeModal);
+
+      var sendBtn = document.createElement('button');
+      sendBtn.type = 'button';
+      sendBtn.className = 'btn btn-primary';
+      sendBtn.textContent = '确认送达';
+
+      function doSteer() {
+        var text = String(ta.value || '').trim();
+        if (!text) { showError('请输入插话内容'); ta.focus(); return; }
+        app.busy = true;
+        sendBtn.disabled = true;
+        cancelBtn.disabled = true;
+        sendBtn.textContent = '送达中…';
+        var args = { invocation_id: w.invocation_id, mode: 'steer', message: text };
+        if (app.sessionId) args.manager_session_id = app.sessionId;
+        callServerTool('send_to_agent', args).then(function (res) {
+          app.busy = false;
+          if (res && res.isError) {
+            sendBtn.disabled = false;
+            cancelBtn.disabled = false;
+            sendBtn.textContent = '确认送达';
+            showError(extractToolError(res));
+            return;
+          }
+          app.selected = w.id;
+          closeModal();
+          refreshCard(true);
+        }).catch(function (err) {
+          app.busy = false;
+          sendBtn.disabled = false;
+          cancelBtn.disabled = false;
+          sendBtn.textContent = '确认送达';
+          showError(err && err.message ? err.message : '插话发送失败');
+        });
+      }
+
+      sendBtn.addEventListener('click', doSteer);
+      ta.addEventListener('keydown', function (ev) {
+        if (!isComposingEvent(ev) && (ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+          ev.preventDefault();
+          doSteer();
+        }
+      });
+      foot.appendChild(cancelBtn);
+      foot.appendChild(sendBtn);
+      ta.focus();
+      return;
+    }
+
+    if (config.type === 'answer') {
+      var item = config.item;
+      titleEl.textContent = '答复 ' + (item.worker_label || '子代理');
+      if (item.role) {
+        var qSub = document.createElement('span');
+        qSub.className = 'modal-sub';
+        qSub.textContent = item.role;
+        head.appendChild(qSub);
+      }
+
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn';
+      closeBtn.textContent = '稍后';
+      closeBtn.addEventListener('click', closeModal);
+
+      var okBtn = document.createElement('button');
+      okBtn.type = 'button';
+      okBtn.className = 'btn btn-primary';
+      okBtn.textContent = '确认答复';
+
+      if (item.kind === 'worker_ask') {
+        var qP = document.createElement('p');
+        qP.className = 'modal-text';
+        qP.textContent = item.question || '请回复子代理的问题';
+        body.appendChild(qP);
+        if (item.context) {
+          var ctxEl = document.createElement('pre');
+          ctxEl.className = 'modal-detail';
+          ctxEl.textContent = item.context;
+          body.appendChild(ctxEl);
+        }
+        var replyInput = document.createElement('textarea');
+        replyInput.className = 'modal-input';
+        replyInput.maxLength = 4000;
+        replyInput.placeholder = '输入你的答复…';
+        body.appendChild(replyInput);
+        body.appendChild(errEl);
+
+        function doReplyAsk() {
+          var text = String(replyInput.value || '').trim();
+          if (!text) { showError('请输入答复内容'); replyInput.focus(); return; }
+          app.busy = true;
+          okBtn.disabled = true;
+          closeBtn.disabled = true;
+          okBtn.textContent = '发送中…';
+          var args = {
+            invocation_id: item.invocation_id,
+            mode: 'reply',
+            ask_id: item.ask_id,
+            message: text
+          };
+          if (app.sessionId) args.manager_session_id = app.sessionId;
+          callServerTool('send_to_agent', args).then(function (res) {
+            app.busy = false;
+            if (res && res.isError) {
+              okBtn.disabled = false;
+              closeBtn.disabled = false;
+              okBtn.textContent = '确认答复';
+              showError(extractToolError(res));
+              return;
+            }
+            closeModal();
+            refreshCard(true);
+          }).catch(function (err) {
+            app.busy = false;
+            okBtn.disabled = false;
+            closeBtn.disabled = false;
+            okBtn.textContent = '确认答复';
+            showError(err && err.message ? err.message : '答复发送失败');
+          });
+        }
+        okBtn.addEventListener('click', doReplyAsk);
+        replyInput.addEventListener('keydown', function (ev) {
+          if (!isComposingEvent(ev) && (ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+            ev.preventDefault();
+            doReplyAsk();
+          }
+        });
+        foot.appendChild(closeBtn);
+        foot.appendChild(okBtn);
+        replyInput.focus();
+        return;
+      }
+
+      if (item.kind === 'native_permission') {
+        var pText = document.createElement('p');
+        pText.className = 'modal-text';
+        pText.textContent = item.question || '请求执行工具权限';
+        body.appendChild(pText);
+        if (item.detail) {
+          var dEl = document.createElement('pre');
+          dEl.className = 'modal-detail';
+          dEl.textContent = item.detail;
+          body.appendChild(dEl);
+        }
+        var decision = 'deny';
+        var group = buildChoiceGroup(
+          [
+            { value: 'allow', label: '允许（仅本次）', description: '仅放行当前这一次工具调用' },
+            { value: 'deny', label: '拒绝', description: '拒绝本次工具权限请求' }
+          ],
+          decision,
+          function (v) { decision = v; }
+        );
+        body.appendChild(group.el);
+        body.appendChild(errEl);
+
+        okBtn.addEventListener('click', function () {
+          if (!app.sessionId) { showError('缺少主管会话标识，请在对话中答复'); return; }
+          app.busy = true;
+          okBtn.disabled = true;
+          closeBtn.disabled = true;
+          okBtn.textContent = '提交中…';
+          callServerTool('answer_prompt', {
+            invocation_id: item.invocation_id,
+            prompt_id: item.prompt_id,
+            manager_session_id: app.sessionId,
+            decision: decision
+          }).then(function (res) {
+            app.busy = false;
+            if (res && res.isError) {
+              okBtn.disabled = false;
+              closeBtn.disabled = false;
+              okBtn.textContent = '确认答复';
+              showError(extractToolError(res));
+              return;
+            }
+            closeModal();
+            refreshCard(true);
+          }).catch(function (err) {
+            app.busy = false;
+            okBtn.disabled = false;
+            closeBtn.disabled = false;
+            okBtn.textContent = '确认答复';
+            showError(err && err.message ? err.message : '权限答复失败');
+          });
+        });
+        foot.appendChild(closeBtn);
+        foot.appendChild(okBtn);
+        if (group.firstBtn) group.firstBtn.focus();
+        return;
+      }
+
+      if (item.kind === 'native_question') {
+        var qs = Array.isArray(item.questions) ? item.questions : [];
+        var answersMap = {};
+        var firstFocus = null;
+        for (var qi = 0; qi < qs.length; qi++) {
+          (function (q) {
+            var wrap = document.createElement('div');
+            wrap.className = 'modal-q-group';
+            var lbl = document.createElement('div');
+            lbl.className = 'modal-q-label';
+            lbl.textContent = q.question;
+            wrap.appendChild(lbl);
+            var opts = Array.isArray(q.options) ? q.options : [];
+            if (opts.length > 0) {
+              answersMap[q.question] = opts[0].label;
+              var cg = buildChoiceGroup(
+                opts.map(function (o) { return { value: o.label, label: o.label, description: o.description || '' }; }),
+                opts[0].label,
+                function (v) { answersMap[q.question] = v; }
+              );
+              wrap.appendChild(cg.el);
+              if (!firstFocus) firstFocus = cg.firstBtn;
+            } else {
+              var inp = document.createElement('textarea');
+              inp.className = 'modal-input modal-input-sm';
+              inp.placeholder = '输入答复…';
+              inp.addEventListener('input', function () { answersMap[q.question] = inp.value; });
+              wrap.appendChild(inp);
+              if (!firstFocus) firstFocus = inp;
+            }
+            body.appendChild(wrap);
+          })(qs[qi]);
+        }
+        body.appendChild(errEl);
+
+        okBtn.addEventListener('click', function () {
+          if (!app.sessionId) { showError('缺少主管会话标识，请在对话中答复'); return; }
+          var keys = Object.keys(answersMap);
+          for (var i = 0; i < keys.length; i++) {
+            if (!String(answersMap[keys[i]] || '').trim()) {
+              showError('请完整填写所有问题的答复');
+              return;
+            }
+          }
+          app.busy = true;
+          okBtn.disabled = true;
+          closeBtn.disabled = true;
+          okBtn.textContent = '提交中…';
+          callServerTool('answer_prompt', {
+            invocation_id: item.invocation_id,
+            prompt_id: item.prompt_id,
+            manager_session_id: app.sessionId,
+            answers: answersMap
+          }).then(function (res) {
+            app.busy = false;
+            if (res && res.isError) {
+              okBtn.disabled = false;
+              closeBtn.disabled = false;
+              okBtn.textContent = '确认答复';
+              showError(extractToolError(res));
+              return;
+            }
+            closeModal();
+            refreshCard(true);
+          }).catch(function (err) {
+            app.busy = false;
+            okBtn.disabled = false;
+            closeBtn.disabled = false;
+            okBtn.textContent = '确认答复';
+            showError(err && err.message ? err.message : '答复提交失败');
+          });
+        });
+        foot.appendChild(closeBtn);
+        foot.appendChild(okBtn);
+        if (firstFocus) firstFocus.focus();
+        return;
+      }
+      return;
+    }
+
+    if (config.type === 'cancel') {
+      var activeWorkers = (app.card && Array.isArray(app.card.workers) ? app.card.workers : [])
+        .filter(function (w) { return w.can_cancel && w.invocation_id; });
+      titleEl.textContent = '确认取消运行中的任务';
+      var warn = document.createElement('p');
+      warn.className = 'modal-text';
+      warn.textContent = '将向 ' + activeWorkers.length + ' 个运行中的子代理发送真实取消请求（已产生的本地文件修改不会自动回滚）。';
+      body.appendChild(warn);
+      body.appendChild(errEl);
+
+      var keepBtn = document.createElement('button');
+      keepBtn.type = 'button';
+      keepBtn.className = 'btn';
+      keepBtn.textContent = '继续运行';
+      keepBtn.addEventListener('click', closeModal);
+
+      var confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.className = 'btn btn-danger';
+      confirmBtn.textContent = '确认取消';
+      confirmBtn.addEventListener('click', function () {
+        if (activeWorkers.length === 0) { closeModal(); return; }
+        app.busy = true;
+        confirmBtn.disabled = true;
+        keepBtn.disabled = true;
+        confirmBtn.textContent = '取消中…';
+        Promise.all(activeWorkers.map(function (w) {
+          return callServerTool('cancel', { id: w.invocation_id }).then(function (res) {
+            return res && res.isError ? extractToolError(res) : null;
+          }).catch(function (err) {
+            return err && err.message ? err.message : '取消失败';
+          });
+        })).then(function (errors) {
+          app.busy = false;
+          var failed = errors.filter(Boolean);
+          if (failed.length > 0) {
+            confirmBtn.disabled = false;
+            keepBtn.disabled = false;
+            confirmBtn.textContent = '确认取消';
+            showError(failed[0]);
+            refreshCard(true);
+            return;
+          }
+          closeModal();
+          refreshCard(true);
+        });
+      });
+
+      foot.appendChild(keepBtn);
+      foot.appendChild(confirmBtn);
+      keepBtn.focus();
+    }
+  }
+
+  function bindGlobalEvents() {
+    modalBackdrop = document.getElementById('modal-backdrop');
+    if (modalBackdrop) {
+      modalBackdrop.addEventListener('click', function (ev) {
+        if (ev.target === modalBackdrop) closeModal();
+      });
+    }
+
+    document.addEventListener('keydown', function (ev) {
+      if (!app.modal) return;
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        closeModal();
+      }
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && app.card && !app.card.terminal && app.card.token && app.pollTimer) {
+        refreshCard(false);
+      }
+    });
+
+    window.addEventListener('message', function (ev) {
+      var msg = ev && ev.data;
+      if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+      if ('id' in msg && !msg.method && pendingRpc[msg.id]) {
+        var slot = pendingRpc[msg.id];
+        delete pendingRpc[msg.id];
+        clearTimeout(slot.timer);
+        if (msg.error) {
+          slot.reject(new Error(msg.error.message || '宿主返回错误'));
+        } else {
+          slot.resolve(msg.result);
+        }
+        return;
+      }
+      var method = msg.method;
+      var params = msg.params;
+      if (method === 'ui/notifications/tool-input') {
+        var args = params && typeof params === 'object' ? (params.arguments || params) : null;
+        if (args && typeof args.manager_session_id === 'string' && args.manager_session_id.trim()) {
+          app.sessionId = args.manager_session_id.trim();
+        }
+      } else if (method === 'ui/notifications/tool-result') {
+        ingestToolResult(params);
+      } else if (method === 'ui/notifications/host-context-changed') {
+        applyHostContext(params);
+      } else if (method === 'ui/notifications/tool-cancelled') {
+        stopTimers();
+        app.banner = { error: false, text: '宿主已中止本次工具视图。', retryable: false };
+        renderCard(false);
+      }
+    });
+
+    window.addEventListener('openai:set_globals', function () {
+      hydrateFromOpenAi();
+    });
+  }
+
+  function hydrateFromOpenAi() {
+    var oa = window.openai;
+    if (!oa || typeof oa !== 'object') return;
+    if (oa.theme === 'dark' || oa.theme === 'light') {
+      app.theme = oa.theme;
+      renderCard(false);
+    }
+    if (oa.toolInput && typeof oa.toolInput.manager_session_id === 'string' && oa.toolInput.manager_session_id.trim()) {
+      app.sessionId = oa.toolInput.manager_session_id.trim();
+    }
+    var meta = oa.toolResponseMetadata;
+    if (meta && typeof meta === 'object') {
+      if (typeof meta.agnRunCardSessionId === 'string' && meta.agnRunCardSessionId.trim()) {
+        app.sessionId = meta.agnRunCardSessionId.trim();
+      }
+      if (meta.agnRunCard && typeof meta.agnRunCard === 'object') {
+        applyCardSnapshot(meta.agnRunCard, true);
+        return;
+      }
+    }
+    if (!app.card && oa.toolOutput && typeof oa.toolOutput === 'object') {
+      var fb = fallbackCardFromStartPayload(oa.toolOutput);
+      if (fb) applyCardSnapshot(fb, true);
+    }
+  }
+
+  function initHostBridge() {
+    hydrateFromOpenAi();
+    if (window.parent && window.parent !== window) {
+      rpcRequest('ui/initialize', {
+        protocolVersion: '2026-01-26',
+        appInfo: { name: 'agentnave-run-card', version: '1.0.0' },
+        appCapabilities: { availableDisplayModes: ['inline'] }
+      }).then(function (res) {
+        app.bridgeReady = true;
+        if (res && res.hostContext) applyHostContext(res.hostContext);
+        rpcNotify('ui/notifications/initialized', {});
+        notifySize();
+        if (app.card && !app.card.terminal && app.card.token && !app.pollTimer) {
+          startTimers();
+        }
+      }).catch(function () {
+        app.bridgeReady = false;
+      });
+    }
+    if (typeof ResizeObserver === 'function') {
+      var page = document.querySelector('.page');
+      if (page) {
+        var ro = new ResizeObserver(function () { notifySize(); });
+        ro.observe(page);
+      }
+    }
+  }
+
+  function init() {
+    mountCard();
+    bindGlobalEvents();
+    renderCard(false);
+    initHostBridge();
+  }
+
+  if (typeof globalThis !== 'undefined' && typeof globalThis.__AGN_RUN_CARD_TEST__ === 'function') {
+    globalThis.__AGN_RUN_CARD_TEST__({
+      getApp: function () { return app; },
+      getMount: function () { return cardMount; },
+      ingestToolResult: ingestToolResult,
+      applyCardSnapshot: applyCardSnapshot,
+      applyHostContext: applyHostContext,
+      handleCardAction: handleCardAction,
+      refreshCard: refreshCard,
+      closeModal: closeModal,
+      stopTimers: stopTimers,
+      setBridgeReady: function (ready) { app.bridgeReady = Boolean(ready); },
+      setCallToolOverride: function (fn) { callServerTool = fn; }
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
+</script>
+</body>
+</html>

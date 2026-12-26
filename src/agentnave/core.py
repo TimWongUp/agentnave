@@ -247,6 +247,7 @@ class _InvocationRecord:
     request: InvocationRequest
     health_root: Path | None = None
     reported_model: str | None = None
+    reported_effort: str | None = None
     started_wall_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     started_at: float = field(default_factory=time.monotonic)
     phase: InvocationPhase = InvocationPhase.PREPARING
@@ -284,6 +285,7 @@ class _InvocationRecord:
     end_seq: int | None = None
     session_id: str | None = None
     on_inbox_change: Callable[[], None] | None = None
+    on_model_change: Callable[[], None] | None = None
     background_wait: BackgroundWaitTracker = field(default_factory=BackgroundWaitTracker)
     background_wait_changed: asyncio.Event = field(default_factory=asyncio.Event)
     background_only: bool = False
@@ -331,6 +333,7 @@ class _InvocationRecord:
         self.request = request
         self.session_id = session_id or self.session_id
         self.reported_model = None
+        self.reported_effort = None
         self.turn_started_at = time.monotonic()
         self.turn_ms = None
         self.phase = InvocationPhase.PREPARING
@@ -388,8 +391,15 @@ class _InvocationRecord:
     def observe_background_tasks(self, state: BackgroundTasksState) -> None:
         if state.session_id:
             self.session_id = state.session_id
+        before_model = self.reported_model
         if state.model:
             self.reported_model = state.model
+        if (
+            self.reported_model
+            and self.reported_model != before_model
+            and self.on_model_change is not None
+        ):
+            self.on_model_change()
         self.background_only = state.only_background and bool(state.reply and state.reply.strip())
         self.background_reply = state.reply if self.background_only else None
         was_waiting = self.background_wait.waiting
@@ -462,7 +472,21 @@ class _InvocationRecord:
         # Once the final outcome is known, the task's end is reported once by its settlement;
         # a blocker in that outcome is not announced as a running blocker first.
         finished = self.terminal_event.is_set()
-        self.reported_model = adapter.event_model(event) or self.reported_model
+        before_model = self.reported_model
+        seen_model = adapter.event_model(event)
+        seen_effort = adapter.event_effort(event)
+        if seen_model:
+            if seen_model != self.reported_model and not seen_effort:
+                self.reported_effort = None
+            self.reported_model = seen_model
+        if seen_effort:
+            self.reported_effort = seen_effort
+        if (
+            self.reported_model
+            and self.reported_model != before_model
+            and self.on_model_change is not None
+        ):
+            self.on_model_change()
         if (bg_state := adapter.background_tasks_event(event)) is not None:
             self.observe_background_tasks(bg_state)
         if self.prompts.encode is not None:
@@ -1049,6 +1073,7 @@ class InvocationManager:
         self._closed = False
         self.on_forget: Callable[[str], None] | None = None
         self.on_prompt_change: Callable[[str], None] | None = None
+        self.on_model_change: Callable[[str], None] | None = None
         self.on_late_steer_ack: Callable[[str, dict[str, object]], None] | None = None
         self.on_inbox_change: Callable[[], None] | None = None
         # Told when a process is about to be kept between turns and when a kept one ends, so
@@ -1245,6 +1270,7 @@ class InvocationManager:
                 start_seq=self._next_seq(),
                 session_id=request.session_id or prepared.session_id,
                 on_inbox_change=self.on_inbox_change,
+                on_model_change=lambda: self._model_changed(invocation_id),
                 isolated=isolated,
                 keep_warm=keep_warm,
                 supports_steer=supports_steer,
@@ -1607,6 +1633,25 @@ class InvocationManager:
     def reported_model(self, invocation_id: str) -> str | None:
         record = self._records.get(invocation_id)
         return record.reported_model if record is not None else None
+
+    def reported_effort(self, invocation_id: str) -> str | None:
+        record = self._records.get(invocation_id)
+        return record.reported_effort if record is not None else None
+
+    def started_wall_ms(self, invocation_id: str) -> int | None:
+        record = self._records.get(invocation_id)
+        return int(record.started_wall_at.timestamp() * 1000) if record is not None else None
+
+    def sanitize_text(self, invocation_id: str, text: str) -> str:
+        from agentnave.timeline import public_text
+
+        record = self._records.get(invocation_id)
+        secrets = record.private_secrets if record is not None else ()
+        return public_text(text, secrets)
+
+    def _model_changed(self, invocation_id: str) -> None:
+        if self.on_model_change is not None:
+            self.on_model_change(invocation_id)
 
     def _prompts_changed(self, invocation_id: str) -> None:
         if self.on_inbox_change is not None:

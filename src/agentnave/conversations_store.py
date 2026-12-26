@@ -328,6 +328,7 @@ class ConversationStore(Groups):
         self.task_invocations: dict[str, tuple[str, str]] = {}
         manager.on_forget = self._forget_invocation
         manager.on_prompt_change = self._save_prompts
+        manager.on_model_change = self._save_reported_model
         manager.on_late_steer_ack = self._save_late_steer_ack
         # Record.save rolls state back on failure. Keep acknowledged and uncertain writes here
         # until their task has been saved, including when it rolls over under the same handle.
@@ -781,6 +782,56 @@ class ConversationStore(Groups):
         history.update({str(p["prompt_id"]): p for p in live})
         return list(history.values())
 
+    def _save_reported_model(self, invocation_id: str) -> None:
+        reported = self.manager.reported_model(invocation_id)
+        if not reported:
+            return
+        try:
+            record, item = self._prompt_record(invocation_id)
+        except ValueError:
+            return
+        if record.lock is None or item.reported_model == reported:
+            return
+        item.reported_model = reported
+        try:
+            self._persist(record)
+        except OSError as exc:
+            logging.getLogger(__name__).warning(
+                "Could not save live model for %s: %s", invocation_id, exc
+            )
+
+    def sync_live_models(self, record: Record) -> bool:
+        """Persist newly reported models for running work on `record` without duplicate writes."""
+        if record.lock is None:
+            return False
+        changed = False
+        group = self._groups.get(record.state.id)
+        if group is not None and group.active is not None:
+            saved = _find(record.state, group.active.id)
+            if saved is not None:
+                for run in group.active.runs:
+                    if run.status == "running" and run.invocation_id is not None:
+                        reported = self.manager.reported_model(run.invocation_id)
+                        seat = next(s for s in saved.seats if s.seat_id == run.seat_id)
+                        if reported and seat.reported_model != reported:
+                            seat.reported_model = reported
+                            changed = True
+        for task in record.state.tasks:
+            if task.id in self.running_tasks:
+                reported = self.manager.reported_model(self.running_tasks[task.id])
+                if reported and task.reported_model != reported:
+                    task.reported_model = reported
+                    changed = True
+        if changed:
+            try:
+                self._persist(record)
+            except OSError as exc:
+                logging.getLogger(__name__).warning(
+                    "Could not save live models for %s: %s", record.state.id, exc
+                )
+                return False
+        return changed
+
     def _save_prompts(self, invocation_id: str) -> None:
         if self.manager.pending_prompts(invocation_id):
             self.collab.swarm.yield_child(invocation_id)
@@ -1233,37 +1284,16 @@ class ConversationStore(Groups):
 
     def _tails(self, record: Record) -> dict[str, str]:
         tails: dict[str, str] = {}
-        before = [(s.reported_model) for r in record.state.rounds for s in r.seats] + [
-            t.reported_model for t in record.state.tasks
-        ]
+        self.sync_live_models(record)
         group = self._groups.get(record.state.id)
         if group is not None and group.active is not None:
             for run in group.active.runs:
                 if run.status == "running" and run.invocation_id is not None:
                     tails[run.seat_id] = self.manager.recent_output(run.invocation_id)[0]
-                    saved = _find(record.state, group.active.id)
-                    if saved is not None:
-                        seat = next(s for s in saved.seats if s.seat_id == run.seat_id)
-                        seat.reported_model = (
-                            self.manager.reported_model(run.invocation_id) or seat.reported_model
-                        )
         for task in record.state.tasks:
             if task.id in self.running_tasks:
                 invocation_id = self.running_tasks[task.id]
                 tails[task.id] = self.manager.recent_output(invocation_id)[0]
-                task.reported_model = (
-                    self.manager.reported_model(invocation_id) or task.reported_model
-                )
-        after = [s.reported_model for r in record.state.rounds for s in r.seats] + [
-            t.reported_model for t in record.state.tasks
-        ]
-        if after != before:
-            try:
-                self._persist(record)
-            except OSError as exc:
-                # save() rolled the record back. Keep the stream alive and retry the model
-                # readback on the next heartbeat instead of deleting all active tails.
-                print(f"agentnave: could not save live models: {exc}", file=sys.stderr)
         return tails
 
     def _ensure_live_writer(self, record: Record) -> None:

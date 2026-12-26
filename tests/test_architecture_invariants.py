@@ -522,6 +522,7 @@ _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
         "_closed",  # shutdown flag
         "on_forget",  # wiring callback set by the runtime
         "on_prompt_change",  # wiring callback set by the runtime
+        "on_model_change",  # wiring callback set by the runtime
         "on_late_steer_ack",  # wiring callback set by the runtime to update saved history
         "on_inbox_change",  # wiring callback set by the runtime
         "on_warm_admit",  # wiring callback set by the runtime (worker channel slots)
