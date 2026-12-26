@@ -1746,15 +1746,18 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       assert.equal(r14.querySelector(".seat-more").textContent, "+3");
       assert.match(r14.querySelector(".seat-more").getAttribute("aria-label"), /已作答/, "+N aria-label includes folded statuses");
       assert.match(r14.getAttribute("aria-label"), /席13/, "room aria-label includes folded attendees");
-      // Answered seat awaiting review stays grey (done), never amber (ask).
+      // Answered seat awaiting review stays grey (done), never amber (ask); genuine asking seat shows "等待答复".
       const revSeats = Array.from({ length: 6 }, (_, i) => desk(`rev${i}`, null, {
         room: "rrev", role: `席${i}`, status: i === 0 ? "running" : "idle",
-        activities: [{ kind: "meeting", room: "rrev", seat: `rev${i}`, status: i === 0 ? "running" : "review" }],
+        swarm: i === 5 ? { lead: "l0", asking: true, status: "running" } : undefined,
+        activities: [{ kind: "meeting", room: "rrev", seat: `rev${i}`, status: i === 0 ? "running" : i === 5 ? "waiting" : "review" }],
       }));
       const mRev = office({ width, height, theme });
-      mRev.draw({ ...chat(desk("d1"), ...revSeats), rooms: [{ id: "rrev", title: "审阅会议", status: "review", pending_review: 5, round: { number: 1, order: "parallel" }, seats: revSeats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
-      const revTones = [...mRev.el.rooms.querySelectorAll(".seat")].map((s) => s.dataset.tone);
-      assert.deepEqual(revTones, ["run", "done", "done", "done", "done", "done"], "answered seats awaiting review render grey (done), never amber");
+      mRev.draw({ ...chat(desk("d1"), ...revSeats), rooms: [{ id: "rrev", title: "审阅会议", status: "review", pending_review: 4, round: { number: 1, order: "parallel" }, seats: revSeats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+      const revSeatEls = [...mRev.el.rooms.querySelectorAll(".seat")];
+      assert.deepEqual(revSeatEls.map((s) => s.dataset.tone), ["run", "done", "done", "done", "done", "ask"], "answered seats awaiting review render grey (done); genuine asking seat renders amber (ask)");
+      assert.match(revSeatEls[5].getAttribute("aria-label"), /等待答复/, "asking seat announces 等待答复 instead of 待审核");
+      assert.doesNotMatch(revSeatEls[5].getAttribute("aria-label"), /待审核/);
       // Smooth 4 <-> 5 threshold switch: same room DOM node preserved, shared CROWD_AT constant, and 5..12 stay 0-move.
       const mLive = makeMeetingScene([4]);
       const roomNode = mLive.el.rooms.querySelector(".room");
@@ -1792,13 +1795,26 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
   const lookCss = readFileSync(`${__dirname}/../office-look.css`, "utf8");
   assert.match(chatCss, /\.mscene \{[^}]*gap:\s*max\(36px, calc\(26 \* var\(--u\)\)\) 0;\s*margin:\s*max\(36px, calc\(24 \* var\(--u\)\)\) auto 0;/);
-  assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 28 \* var\(--u\)\);/);
+  assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 44 \* var\(--u\)\);/, "Tide 1-4 seat height reserves room for 2-line name + plate");
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
   assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
   assert.match(chatCss, /data-battery-still="true"\] :is\([^)]*\.crowd-face/, "battery-still pauses crowded meeting avatar animation");
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*99%;\s*top:\s*52%;/, "direct-report status badges sit at 3 o'clock clear of top arc text");
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--u\) - 34px\)\);/);
+  assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
+  const tableDeep = crowded.page.run("OfficeGears").TABLE.deep;
+  assert.ok(tableDeep >= 96, `Clockwork curved bench deep=${tableDeep} holds 2-line name + 12px plate inside front face`);
+  // Verify twoLines clears data-wrap before re-measuring and only narrows when line 2 exceeds --line2,
+  // and that reset() removes --k and --tu when leaving orbit mode.
+  const pod0 = crowded.el.desks.querySelector(".pod") || crowded.el.direct.querySelector(".desk");
+  assert.ok(pod0);
+  pod0.setAttribute("data-wrap", "");
+  crowded.orbit.place();
+  assert.equal(pod0.hasAttribute("data-wrap"), false, "twoLines clears stale data-wrap when line 2 does not exceed --line2");
+  crowded.orbit.reset();
+  assert.equal(crowded.el.floor.style.getPropertyValue("--k"), "", "reset clears --k");
+  assert.equal(crowded.el.floor.style.getPropertyValue("--tu"), "", "reset clears --tu");
 });
 
 test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI keyframe so screen font sizes never flash or exceed 20px", () => {

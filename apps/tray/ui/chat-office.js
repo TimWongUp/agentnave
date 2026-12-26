@@ -914,7 +914,9 @@ function updateRoom(rec, r, ctx) {
     // In crowded meetings amber is strictly for pending questions; answered seats ("done" / awaiting review) stay grey.
     const crowdTone = !absent && (d?.swarm?.asking || act?.status === "waiting") ? "ask" : own;
     if (own === "done") answered += 1;
-    const info = (SEAT[crowded ? crowdTone : own] || SEAT.done)();
+    const info = crowded && crowdTone === "ask"
+      ? { mood: "idle", word: L("等待答复", "Waiting for reply") }
+      : (SEAT[crowded ? crowdTone : own] || SEAT.done)();
     const name = d ? deskParts(d).name : seat.identity ? handleOf(seat).replace(/^@/, "") : seat.seat;
     return { seat, d, absent, own, crowdTone, info, name };
   });
@@ -1429,21 +1431,21 @@ function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10,
   };
 }
 const TEXTS = {
-  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.012, rows: [16, 16], free: 135, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
+  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.012, rows: [15, 14], free: 135, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
   boss: { lines: 37, most: 0.94, end: 0.945, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 2, bias: 0.14 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.012, rows: [16, 16], free: 135, bias: 0.08 },
+  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.012, rows: [15, 14], free: 135, bias: 0.08 },
   boss: { lines: 37, most: 0.94, end: 0.955, rows: [20, 16], free: 221, bias: 0.14 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc; below the desk stands only the name (and, for the
 // supervisor, the status line under it). `free` is the radius text has to itself inside the rim.
 const PLATES = {
-  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.020, rows: [16, 16], free: 130.5, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
+  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.020, rows: [15, 14], free: 130.5, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
   boss: { lines: 37, most: 0.94, end: 0.945, off: -0.004, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 2, bias: 0.14 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.020, rows: [16, 16], free: 130.5, bias: 0.08 },
+  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.020, rows: [15, 14], free: 130.5, bias: 0.08 },
   boss: { lines: 37, most: 0.94, end: 0.955, off: -0.004, rows: [20, 16], free: 221, bias: 0.14 },
 };
 function inPlate(R, u, plate) {
@@ -1600,8 +1602,8 @@ const Orbit = (() => {
     const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK);
     return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px` };
   };
-  // The compositor plays the whole move by itself (including @property --k and --tu in lockstep with scale),
-  // requiring zero rAF frames and never flashing or overshooting 20px mid-flight.
+  // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
+  // font jumps or >20px spikes; custom-property interpolation runs on the main thread).
   function apply(next, raw = false) {
     const transform = written(next);
     if (shown === transform) return;
@@ -1622,6 +1624,7 @@ const Orbit = (() => {
       land();
       syncTextScale(cam.k, true);
       if (owed) place();
+      else for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) twoLines(node);
     }, CAMERA.time * 1000 + 40);
   }
   // The list of a team's others lies beside the number it was opened from, wherever the camera takes that.
@@ -1816,7 +1819,7 @@ const Orbit = (() => {
       return;
     }
     seats.forEach((seat, i) => {
-      const { a, x: sx, y: sy } = plan.seats[i], card = (R + TABLE.deep / 2 + 9);
+      const { a, x: sx, y: sy } = plan.seats[i], card = R + (16 + TABLE.deep) / 2;
       Object.assign(seat.style, { left: `${(at[0] + sx - ROOM.figure / 2).toFixed(1)}px`, top: `${(at[1] + sy - TABLE.head).toFixed(1)}px` });
       for (const [name, v] of [["cx", `${(card * Math.sin(a) - sx + ROOM.figure / 2).toFixed(1)}px`], ["cy", `${(card * Math.cos(a) - sy + TABLE.head).toFixed(1)}px`], ["tilt", `${-a.toFixed(4)}rad`], ["near", String(20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2)))]]) seat.style.setProperty(`--${name}`, v);
     });
@@ -1956,16 +1959,19 @@ const Orbit = (() => {
     placed.clear();
     for (const entry of spots) placed.set(...entry);
     turnGears(spots);
-    for (const node of blocks) if (!isRoom(node)) twoLines(node);
     wire(lines);
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn);
-    if (!flight) syncTextScale(cam.k, true);
+    if (!flight) {
+      syncTextScale(cam.k, true);
+      for (const node of blocks) if (!isRoom(node)) twoLines(node);
+    }
     anchor();
     drawn = true;
   }
-  // Whether a layer-2 name wraps to two lines (so line 2 narrows to the inner chord --line2 and never touches the rim).
+  // Only narrow a two-line name to the lower chord (--line2) when line 2 itself would reach past that chord;
+  // always clear data-wrap before measuring so widening the window restores single-line layout cleanly.
   const measured = new WeakMap();
   function twoLines(node) {
     const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm"), [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
@@ -1973,11 +1979,28 @@ const Orbit = (() => {
       measured.set(node, key);
       setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
     }
+    setAttr(node, "data-wrap", null);
     const labelEl = node.classList.contains("pod") ? node.querySelector(".pod-name") : node.querySelector(".role:not(:empty), .nm");
-    if (labelEl && labelEl.scrollHeight && text) {
-      const wrapped = labelEl.scrollHeight > 22 * (textUnit || text);
-      setAttr(node, "data-wrap", wrapped ? "" : null);
+    if (!labelEl || !text) return;
+    let overLine2 = false;
+    const line2 = parseFloat(world.style.getPropertyValue("--line2")) || 0;
+    if (line2 > 0 && typeof document !== "undefined" && typeof document.createRange === "function" && labelEl.firstChild) {
+      const range = document.createRange();
+      range.selectNodeContents(labelEl);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+      const rows = [];
+      for (const r of rects) {
+        const cur = rows.find((row) => Math.abs(row.top - r.top) < Math.max(4, r.height * 0.45));
+        if (cur) { cur.left = Math.min(cur.left, r.left); cur.right = Math.max(cur.right, r.right); }
+        else rows.push({ top: r.top, left: r.left, right: r.right });
+      }
+      const k = Math.max(0.1, cam.k || 1);
+      if (rows.length >= 2) {
+        const line2W = (rows[1].right - rows[1].left) / k;
+        overLine2 = line2W > line2 + 1;
+      }
     }
+    setAttr(node, "data-wrap", overLine2 ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {
@@ -2087,6 +2110,8 @@ const Orbit = (() => {
       for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
     }
     OfficeGears.prune();
+    world.style.setProperty("--k", "");
+    world.style.setProperty("--tu", "");
     order = [];
     placed.clear();
     bodies.clear();

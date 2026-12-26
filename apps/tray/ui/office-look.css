@@ -136,7 +136,7 @@
 :root:not([data-office-theme="tide"]) .stage > .floor .pod-toggle { max-width: var(--line1); }
 :root:not([data-office-theme="tide"]) .stage > .floor .pod-name { line-height: calc(16 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact, [data-named]) .nm { max-width: var(--line1); line-height: calc(16 * var(--tu, var(--u))); }
-:root:not([data-office-theme="tide"]) .stage > .floor [data-wrap] :is(.desk:not(.compact) .role:not(:empty), .pod-toggle, .desk:not(.compact, [data-named]) .nm) { max-width: var(--line2); }
+:root:not([data-office-theme="tide"]) .stage > .floor :is(.pod[data-wrap] .pod-toggle, .desk[data-wrap]:not(.compact) .role:not(:empty), .desk[data-wrap]:not(.compact, [data-named]) .nm) { max-width: var(--line2); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(20 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .st { max-width: var(--line2); line-height: calc(16 * var(--tu, var(--u))); }
 /* ---- a meeting: a curved table on a sector gear, which a pinion on the supervisor's chain rocks to and fro (office-gears.js).
@@ -170,8 +170,8 @@
 .bench .front { fill: #b98550; }
 .bench .edge { fill: none; stroke: #8f6136; stroke-width: 1.5; }
 :root:not([data-office-theme="tide"]) .stage .seat .card { left: var(--cx); right: auto; top: var(--cy); width: 136px; margin-left: -68px; transform: translateY(-50%) rotate(var(--tilt)); }
-:root:not([data-office-theme="tide"]) .stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(12.5 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
-:root:not([data-office-theme="tide"]) .stage .seat .plate { font-size: calc(10.5 * var(--tu, var(--u))); line-height: calc(11.5 * var(--tu, var(--u))); font-weight: 400; color: #4f3319; }
+:root:not([data-office-theme="tide"]) .stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
+:root:not([data-office-theme="tide"]) .stage .seat .plate { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 400; color: #4f3319; }
 :root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .seat .plate { display: none; }
 
 /* ---- the supervisor's clock: a brass case around the plate, the hours and minutes on it, and hands that go round on the case

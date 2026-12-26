@@ -1064,15 +1064,6 @@
     doubao: [49.9, 40.5, 71.5], gemini: [49.5, 31.4, 76.0], glm: [49.6, 32.2, 70.0], grok: [49.6, 37.1, 80.5],
     hunyuan: [57.5, 33.0, 76.0], kimi: [49.8, 31.5, 72.0], minimax: [50.0, 32.3, 51.2], muse: [49.0, 35.8, 60.0], qwen: [51.4, 34.7, 60.3] };
   const HEAD_OWN = [50, 35, 74];
-  function cropFrame(el, table, fallback, state) {
-    const name = el.dataset.char, own = name.startsWith("@") && !activeVideoPack(), char = videoChar(name);
-    const [x, y, wide] = own ? fallback : table[char] || table.default, at = (middle) => `${((100 * (middle - wide / 2)) / (100 - wide)).toFixed(2)}%`;
-    const draw = (worn) => { el.style.backgroundImage = [...worn, state].map((frame) => `url("${frameUrl(name, own ? "m" : "s", frame)}")`).join(", "); };
-    Object.assign(el.style, { backgroundRepeat: "no-repeat", backgroundSize: `${(1e4 / wide).toFixed(1)}%`, backgroundPosition: `${at(x)} ${at(y)}` });
-    if (own) draw([]);
-    else parts.then((all) => { if (el.dataset.char === name && (el.dataset.state || "idle") === state) draw(ON_HEAD.filter((part) => all[char]?.[part]?.[state]).map((part) => `${part}-${state}`)); });
-    return el;
-  }
   function imgFrame(el, table, fallback, state) {
     const name = el.dataset.char, own = name.startsWith("@") && !activeVideoPack(), char = videoChar(name);
     const [x, y, wide] = own ? fallback : table[char] || table.default;

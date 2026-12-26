@@ -862,8 +862,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
   overflow-wrap: anywhere;
   text-align: center;
 }
-.stage > .floor .pod-toggle { width: fit-content; max-width: var(--line1, calc(1.60 * var(--R))); }
-.stage > .floor [data-wrap] :is(.role:not(:empty), .pod-toggle, .desk:not(.compact, [data-named]) .nm) { max-width: var(--line2, calc(1.12 * var(--R))); }
+.stage > .floor :is(.pod-toggle, .desk:not(.compact) .role:not(:empty), .desk:not(.compact, [data-named]) .nm) { max-width: var(--line1, calc(1.60 * var(--R))); }
+.stage > .floor .pod-toggle { width: fit-content; }
+.stage > .floor :is(.pod[data-wrap] .pod-toggle, .desk[data-wrap]:not(.compact) .role:not(:empty), .desk[data-wrap]:not(.compact, [data-named]) .nm) { max-width: var(--line2, calc(1.12 * var(--R))); }
 
 /* level two: a figure at its desk, filling the ring; the name of the team or the task and its model under the desk */
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }
@@ -997,7 +998,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-tone="bad"] .room-n { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
 .room-n:empty { display: none; }
 .mscene { --S: 112px; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: max(36px, calc(26 * var(--u))) 0; margin: max(36px, calc(24 * var(--u))) auto 0; }
-.seat { position: relative; flex: none; width: var(--S); height: calc(var(--S) * 1.104 + 10px + 28 * var(--u)); }
+.seat { position: relative; flex: none; width: var(--S); height: calc(var(--S) * 1.104 + 10px + 44 * var(--u)); }
 .seat .l-chair { left: 0; width: 100%; z-index: 0; }
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: var(--near, 1); }
 .seat.empty > .fig { opacity: 0; }

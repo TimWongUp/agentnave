@@ -94,7 +94,7 @@ globalThis.OfficeGears = (() => {
   // table's front runs the sector gear, and where its teeth are, the pinion: at either end, or under the middle. In px from
   // the middle of the curve: `seats` where each figure meets the table and at which angle from straight down, `title` where
   // what it is about stands within the curve, `shy` the parts the chain has to pass by.
-  const TABLE = { seat: 134, deep: 76, near: 380, bend: 1.22, over: 0.6, head: 96, say: 34, line: 31, pad: 8 };
+  const TABLE = { seat: 134, deep: 96, near: 380, bend: 1.22, over: 0.6, head: 96, say: 34, line: 31, pad: 8 };
   const SWING = 1.5; // teeth it goes either way
   function meeting(n, side = "under") {
     const seats = Math.max(1, n), Z = Math.round((2 / M) * (Math.max(TABLE.near, ((seats - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
@@ -510,7 +510,7 @@ globalThis.OfficeGears = (() => {
     // 64px horizontal pitch (8px clear gap) and 60px radial row spacing (12px diagonal gap).
     const pitchPx = 64;
     const seats = layout.slots.map(({ row, col, overflow }) => {
-      const rSeat = R + (row === 0 ? 42 : -18);
+      const rSeat = R + (row === 0 ? 52 : -8);
       const a = (col * pitchPx) / rSeat;
       return { a, x: rSeat * Math.sin(a), y: rSeat * Math.cos(a), row, col, overflow };
     });
