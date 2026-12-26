@@ -125,7 +125,10 @@
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .frame { --glow-rest: var(--glow); }
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .line { fill: none; }
 :root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face { z-index: 2; pointer-events: auto; }
-:root:not([data-office-theme="tide"]) .stage .worker .frame .mark { r: 93px; }
+/* Layer-3 gears show only their toothed outer contour; hide the inner .frame ring and express specialist/reviewer on the contour itself. */
+:root:not([data-office-theme="tide"]) .stage > .floor .worker > .frame { display: none; }
+:root:not([data-office-theme="tide"]) .stage > .floor .worker[data-kind="pro"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: var(--office-pro); }
+:root:not([data-office-theme="tide"]) .stage > .floor .worker[data-kind="review"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: color-mix(in srgb, var(--ink) 62%, var(--bg)); stroke-width: 2.5; }
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .mark { r: 94.2px; }
 :root:not([data-office-theme="tide"]) .stage .desk[data-kind="lead"] > .frame .mark { stroke: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
 :root:not([data-office-theme="tide"]) .stage .worker .label { z-index: 8; }
@@ -149,16 +152,12 @@
 .table svg { position: absolute; display: block; width: 1px; height: 1px; overflow: visible; }
 .pinion circle { fill: var(--bg); }
 .pinion .arbor { fill: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
-:root:not([data-office-theme="tide"]) .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 24 * var(--u) - 34px)); width: var(--title-w); flex-direction: column; justify-content: flex-end; gap: 0; text-align: center; }
+:root:not([data-office-theme="tide"]) .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 24 * var(--su, var(--u)) - 34px)); width: var(--title-w); flex-direction: column; justify-content: flex-end; gap: 0; text-align: center; }
 :root:not([data-office-theme="tide"]) .stage .room .zone-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 :root:not([data-office-theme="tide"]) .stage [data-lines="1"] .zone-title { -webkit-line-clamp: 1; }
 :root:not([data-office-theme="tide"]) .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage .mscene { position: absolute; inset: 0; --S: 128px; display: block; margin: 0; pointer-events: none; }
 :root:not([data-office-theme="tide"]) .stage .seat { position: absolute; height: var(--S); }
-:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .desk:not(.compact) .role:not(:empty),
-:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .pod-toggle,
-:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .desk:not(.compact, [data-named]) .nm { max-width: calc(var(--line1) + 18 * var(--tu, var(--u))); }
-:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .boss-zone .cli { max-width: calc(var(--line1) + 24 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage .room[data-crowd] .zone-h { bottom: calc(100% - var(--title-y)); }
 :root:not([data-office-theme="tide"]) .stage .room[data-crowd] .mscene { position: absolute; inset: 0; margin: 0; }
 :root:not([data-office-theme="tide"]) .stage .room[data-crowd] .crowd-strip { display: none; }

@@ -94,7 +94,7 @@ globalThis.OfficeGears = (() => {
   // table's front runs the sector gear, and where its teeth are, the pinion: at either end, or under the middle. In px from
   // the middle of the curve: `seats` where each figure meets the table and at which angle from straight down, `title` where
   // what it is about stands within the curve, `shy` the parts the chain has to pass by.
-  const TABLE = { seat: 134, deep: 96, near: 380, bend: 1.22, over: 0.6, head: 96, say: 34, line: 31, pad: 8 };
+  const TABLE = { seat: 134, deep: 96, near: 380, bend: 1.22, over: 0.6, head: 96, say: 34, line: 38, pad: 8 };
   const SWING = 1.5; // teeth it goes either way
   function meeting(n, side = "under") {
     const seats = Math.max(1, n), Z = Math.round((2 / M) * (Math.max(TABLE.near, ((seats - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
@@ -105,7 +105,7 @@ globalThis.OfficeGears = (() => {
     const lines = seats < 4 ? 1 : 2, title = { w: 2 * (next ? next.x - TABLE.seat / 2 - TABLE.pad : Math.max(170, end * R - 10)), h: (lines + 1) * TABLE.line, y: Math.min(...mid.map(over)) - TABLE.pad, lines };
     const psi = side === "under" ? 0 : (side === "left" ? -1 : 1) * (end - 1.5 * step), far = pitch + wheel(z).pitch, pin = [far * Math.sin(psi), far * Math.cos(psi)];
     const half = end + (SWING + 0.5) * step, shy = at.map(({ x, y }) => { const h = (y + 24 - over({ y })) / 2; return [x, y + 24 - h, TABLE.seat / 2 - 12, h - 12, 12]; });
-    shy.push([0, title.y - title.h / 2, title.w / 2 - 8, title.h / 2 - 8, 8]);
+    shy.push([0, title.y - title.h / 2 - 14, title.w / 2 + 4, title.h / 2 + 14, 8]);
     const deep = (tip - R) / 2, beads = Math.ceil((2 * end * tip) / deep), parts = [...shy, [...pin, 0, 0, wheel(z).tip]];
     const reach = half + SWING * step;
     for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }
@@ -521,7 +521,7 @@ globalThis.OfficeGears = (() => {
     const half = end + (SWING + 0.5) * step;
     const bandHalfW = Math.max(180, end * R - 10) + 6;
     const bandTop = topY - 4, bandBot = R + 24, bandMidY = (bandTop + bandBot) / 2;
-    const shy = [[0, bandMidY, bandHalfW - 12, (bandBot - bandTop) / 2 - 12, 12], [0, title.y - title.h / 2, title.w / 2 - 2, title.h / 2 - 2, 2]];
+    const shy = [[0, bandMidY, bandHalfW - 12, (bandBot - bandTop) / 2 - 12, 12], [0, title.y - title.h / 2 - 14, title.w / 2 + 4, title.h / 2 + 14, 2]];
     const deep = (tip - R) / 2, beads = Math.ceil((2 * end * tip) / deep), parts = [...shy, [...pin, 0, 0, wheel(z).tip + 2.5]];
     const reach = half + SWING * step;
     for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }

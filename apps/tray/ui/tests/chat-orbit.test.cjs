@@ -1800,11 +1800,33 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
   assert.match(chatCss, /data-battery-still="true"\] :is\([^)]*\.crowd-face/, "battery-still pauses crowded meeting avatar animation");
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
-  assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*99%;\s*top:\s*52%;/, "direct-report status badges sit at 3 o'clock clear of top arc text");
-  assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--u\) - 34px\)\);/);
+  assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");
+  assert.match(chatCss, /\.stage \.seat\[data-hide-plate\] \.plate \{ display: none; \}/, "overflowing role plate can hide cleanly while model stays inside bench");
+  assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su,/, "1-4 seat meeting bubbles use fixed 12px screen unit --su");
+  assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--su, var\(--u\)\) - 34px\)\);/);
+  assert.doesNotMatch(lookCss, /\[data-compact-text\] \.desk:not\(\.compact\) \.role/, "compact text mode never widens layer-2 names beyond --line1 chord");
+  assert.match(lookCss, /\.stage > \.floor \.worker > \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle so only the outer gear contour shows");
   assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
   const tableDeep = crowded.page.run("OfficeGears").TABLE.deep;
   assert.ok(tableDeep >= 96, `Clockwork curved bench deep=${tableDeep} holds 2-line name + 12px plate inside front face`);
+  // Verify 3-seat meeting bubbles remain visible in overview (not hidden by data-hide-say) and non-crowded seats carry hover titles.
+  const m3vis = office({ width: 1512 - 248 - 432, height: 945 - 136, theme: "clockwork" });
+  const m3Seats = [0, 1, 2].map((i) => desk(`ms${i}`, null, {
+    room: "rm3v", role: ["体验", "工程", "无障碍"][i], status: i === 0 ? "running" : "idle",
+    activities: [{ kind: "meeting", room: "rm3v", seat: `ms${i}`, status: i === 0 ? "running" : "succeeded" }],
+  }));
+  const m3Units = [team("l1", "w1", "w2", "w3", "w4"), team("l2", "w5", "w6", "w7"), desk("d1"), desk("d2"), desk("d3"), desk("d4"), desk("d5")];
+  m3vis.draw({ ...chat(...m3Units, ...m3Seats), rooms: [{ id: "rm3v", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+  const rm3v = m3vis.el.rooms.querySelector(".room");
+  assert.equal(rm3v.hasAttribute("data-hide-say"), false, "3-seat meeting keeps overhead bubbles visible in overview at fixed 12px");
+  assert.match(rm3v.querySelectorAll(".seat")[2].getAttribute("title"), /无障碍/, "non-crowded seat hover title preserves role");
+  // Every second-layer badge angle is strictly 3 o'clock (~99.9%) or 9 o'clock (~0.1%), never 7:30.
+  for (const node of [...m3vis.el.desks.querySelectorAll(".pod"), ...m3vis.el.direct.querySelectorAll(".desk")]) {
+    const mx = parseFloat(node.style.getPropertyValue("--mx"));
+    const my = parseFloat(node.style.getPropertyValue("--my"));
+    assert.ok(mx > 95 || mx < 5, `badge --mx=${mx}% must be strictly 3 o'clock or 9 o'clock`);
+    assert.ok(my >= 48 && my <= 58, `badge --my=${my}% must sit at horizontal midline`);
+  }
   // Verify twoLines clears stale data-wrap, sets data-wrap when line 2 exceeds --line2 (for leads AND direct reports),
   // safely ignores empty-office nodes without .nm during zoom, and reset() removes --k and --tu.
   const pod0 = crowded.el.desks.querySelector(".pod") || crowded.el.direct.querySelector(".desk");

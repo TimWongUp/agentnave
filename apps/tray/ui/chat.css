@@ -205,6 +205,7 @@ body.chat-page { --u: 1px; height: 100vh; display: flex; flex-direction: column;
 .floor-wrap { margin: 0; padding: 0; max-width: none; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 @property --k { syntax: "<number>"; inherits: true; initial-value: 1; }
 @property --tu { syntax: "<length>"; inherits: true; initial-value: 1px; }
+@property --su { syntax: "<length>"; inherits: true; initial-value: 1px; }
 :root { --foot-h: 38px; /* the floor's ticker and the conversation's footer share one bottom line */ }
 .floor-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 14px 20px 4px; }
 .floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; min-width: min(7em, 40%); }
@@ -859,7 +860,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   text-align: center;
 }
 .stage > .floor :is(.pod-toggle, .desk:not(.compact) .role:not(:empty), .desk:not(.compact, [data-named]) .nm) { max-width: var(--line1, calc(1.60 * var(--R))); }
@@ -1009,8 +1010,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat .card { position: absolute; z-index: 23; left: 3px; right: 3px; top: calc(var(--S) * 1.104 + 6px); text-align: center; }
 .seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: break-word; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 500; color: var(--ink); }
 .seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 400; color: var(--muted); }
-.seat .plate:empty { display: none; }
-.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-23 * var(--tu, var(--u))); display: block; height: calc(20 * var(--tu, var(--u))); padding: 0 calc(4 * var(--tu, var(--u))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--tu, var(--u))); font-weight: 500; line-height: calc(20 * var(--tu, var(--u))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
+.seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
+.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-23 * var(--su, var(--tu, var(--u)))); display: block; height: calc(20 * var(--su, var(--tu, var(--u)))); padding: 0 calc(5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(20 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; }
 /* 5+ attendee crowded meeting: fixed-footprint two-row staggered round avatars behind one table; state shown by ring & opacity. */
 .stage .room[data-crowd] .mscene { position: relative; display: block; margin: 14px auto 0; gap: 0; }
@@ -1037,8 +1038,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat[data-tone="run"] { --rim: var(--office-run-line); }
 .seat[data-tone="bad"] { --rim: var(--office-bad-line); }
 :root[data-theme="light"] .seat[data-tone="run"] { --rim: var(--run); }
-.dots { display: inline-flex; gap: calc(1.5 * var(--tu, var(--u, 1px))); margin-left: calc(2 * var(--tu, var(--u, 1px))); vertical-align: middle; }
-.dots i { width: calc(2.2 * var(--tu, var(--u, 1px))); height: calc(2.2 * var(--tu, var(--u, 1px))); border-radius: 50%; background: currentColor; opacity: .7; }
+.dots { display: inline-flex; gap: calc(1.5 * var(--su, var(--tu, var(--u, 1px)))); margin-left: calc(2 * var(--su, var(--tu, var(--u, 1px)))); vertical-align: middle; }
+.dots i { width: calc(2.2 * var(--su, var(--tu, var(--u, 1px)))); height: calc(2.2 * var(--su, var(--tu, var(--u, 1px)))); border-radius: 50%; background: currentColor; opacity: .7; }
 :root:not([data-still]) .room:not([data-unseen]) .dots i { animation: dot 1.2s var(--ease-loop) infinite; }
 .dots i:nth-child(2) { animation-delay: .2s !important; }
 .dots i:nth-child(3) { animation-delay: .4s !important; }
@@ -1052,7 +1053,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* the one mark that stands on a ring: a question or a failure */
 .floor .say { display: none; }
 .say:empty, .stage .pod[data-asking] > .pod-grid > .desk:not(.worker) > .say { visibility: hidden; }
-.stage .desk > .say, .stage .pod .pod-ask { --size: calc(16 * var(--tu, var(--u))); position: absolute; z-index: 9; left: 99%; top: 52%; display: block; box-sizing: border-box; width: auto; min-width: var(--size); height: var(--size); min-height: 0; margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); padding: 0 calc(3 * var(--tu, var(--u))); border-radius: 99px; background: var(--office-ask); color: #1b1204; box-shadow: 0 0 0 calc(2 * var(--tu, var(--u))) var(--bg); font-size: calc(.72 * var(--size)); font-weight: 750; line-height: var(--size); text-align: center; white-space: nowrap; will-change: transform; }
+.stage .desk > .say, .stage .pod .pod-ask { --size: calc(16 * var(--tu, var(--u))); position: absolute; z-index: 9; left: var(--mx, 99%); top: var(--my, 52%); display: block; box-sizing: border-box; width: auto; min-width: var(--size); height: var(--size); min-height: 0; margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); padding: 0 calc(3 * var(--tu, var(--u))); border-radius: 99px; background: var(--office-ask); color: #1b1204; box-shadow: 0 0 0 calc(2 * var(--tu, var(--u))) var(--bg); font-size: calc(.72 * var(--size)); font-weight: 750; line-height: var(--size); text-align: center; white-space: nowrap; will-change: transform; }
 .stage [data-tone="bad"] > .say { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
 .stage .worker > .say { --size: calc(14 * var(--tu, var(--u))); left: 92%; top: 6%; }
 .stage .pod .desk:not(.worker) > .say { left: var(--mx); top: var(--my); }

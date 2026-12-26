@@ -108,12 +108,20 @@ function arcFrame(kind) {
   return { node, path, tp, kind, r: 0, text: "", model: "", effort: "" };
 }
 let arcMeasureCtx = null;
+function arcMeasureFont(fontPx) {
+  const cs = typeof getComputedStyle === "function" && globalThis.document?.documentElement
+    ? getComputedStyle(document.documentElement)
+    : null;
+  const weight = cs?.getPropertyValue("--fw-regular").trim() || "normal";
+  const family = cs?.getPropertyValue("--sans").trim() || "sans-serif";
+  return [weight, `${fontPx}px`, family].join(" ");
+}
 function measureArcPx(text, fontPx) {
   if (!text) return 0;
   if (globalThis.document?.createElement) {
     if (!arcMeasureCtx) arcMeasureCtx = document.createElement("canvas").getContext?.("2d") || null;
     if (arcMeasureCtx) {
-      arcMeasureCtx.font = `400 ${fontPx}px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      arcMeasureCtx.font = arcMeasureFont(fontPx);
       return arcMeasureCtx.measureText(text).width;
     }
   }
@@ -957,7 +965,8 @@ function updateRoom(rec, r, ctx) {
       setHidden(s.crowdFace, true);
       setAttr(s.el, "tabindex", null);
       setAttr(s.el, "role", null);
-      setAttr(s.el, "title", null);
+      const seatTip = [name, absent ? word : d?.role || "", word].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
+      setAttr(s.el, "title", seatTip || null);
       setAttr(s.el, "aria-label", null);
       dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
       setSay(s.say, quiet || over ? "" : word, busy);
@@ -1431,22 +1440,22 @@ function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10,
   };
 }
 const TEXTS = {
-  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.012, rows: [15, 14], free: 135, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
-  boss: { lines: 37, most: 0.94, end: 0.945, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 2, bias: 0.14 },
+  lead: { lines: 30, most: 0.92, end: 0.945, off: -0.010, rows: [15, 14], free: 135, arc: true, arcTop: 10, arcGap: 7, bias: 0.32 },
+  boss: { lines: 37, most: 0.94, end: 0.945, off: 0.004, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 6, bias: 0.25 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.012, rows: [15, 14], free: 135, bias: 0.08 },
-  boss: { lines: 37, most: 0.94, end: 0.955, rows: [20, 16], free: 221, bias: 0.14 },
+  lead: { lines: 30, most: 0.92, end: 0.932, off: -0.010, rows: [15, 14], free: 135, bias: 0.30 },
+  boss: { lines: 37, most: 0.94, end: 0.952, off: 0.004, rows: [20, 16], free: 221, bias: 0.25 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc; below the desk stands only the name (and, for the
 // supervisor, the status line under it). `free` is the radius text has to itself inside the rim.
 const PLATES = {
-  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.020, rows: [15, 14], free: 130.5, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
-  boss: { lines: 37, most: 0.94, end: 0.945, off: -0.004, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 2, bias: 0.14 },
+  lead: { lines: 30, most: 0.92, end: 0.945, off: -0.020, rows: [15, 14], free: 130.5, arc: true, arcTop: 10, arcGap: 7, bias: 0.32 },
+  boss: { lines: 37, most: 0.94, end: 0.945, off: -0.004, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 6, bias: 0.25 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.020, rows: [15, 14], free: 130.5, bias: 0.08 },
-  boss: { lines: 37, most: 0.94, end: 0.955, off: -0.004, rows: [20, 16], free: 221, bias: 0.14 },
+  lead: { lines: 30, most: 0.92, end: 0.932, off: -0.020, rows: [15, 14], free: 130.5, bias: 0.30 },
+  boss: { lines: 37, most: 0.94, end: 0.952, off: -0.004, rows: [20, 16], free: 221, bias: 0.25 },
 };
 function inPlate(R, u, plate) {
   return inRing(R, u, plate);
@@ -1509,20 +1518,22 @@ const Orbit = (() => {
   function syncTextScale(k = cam.k, force = false) {
     const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
     const tu = Math.min(base, MAX_READ / safeK);
+    const su = clamp(1 / safeK, 0.55, 2.35);
     textUnit = tu;
     if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
     lastScaleK = safeK;
     lastScaleTu = tu;
     world.style.setProperty("--k", safeK.toFixed(4));
     world.style.setProperty("--tu", `${tu.toFixed(3)}px`);
+    world.style.setProperty("--su", `${su.toFixed(3)}px`);
     world.toggleAttribute("data-hide-arc", safeK * tu * 12 < 11.8);
     if (force || Math.abs(tu - lastArcTu) > 0.03) {
       lastArcTu = tu;
       if (state.bossRec?.arc) syncArc(state.bossRec.arc, tu);
       for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, tu);
     }
-    // Never truncate 1-4 seat bubbles ("作答中"/"已作答") to "作…": hide them when too wide for a seat.
-    const hideSay = OfficeLook.geared() && tu * 56 > OfficeGears.TABLE.seat - 6;
+    // 1-4 seat bubbles hold fixed 12px on screen (--su = 1/k) so they stay visible in overview and never truncate.
+    const hideSay = OfficeLook.geared() && su * 56 > OfficeGears.TABLE.seat + 6;
     for (const room of el.rooms.children) {
       if (!room.hasAttribute("data-crowd")) setAttr(room, "data-hide-say", hideSay ? "" : null);
       else setAttr(room, "data-hide-say", null);
@@ -1599,8 +1610,8 @@ const Orbit = (() => {
     flight = null;
   }
   const flightFrame = (p) => {
-    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK);
-    return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px` };
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = clamp(1 / safeK, 0.55, 2.35);
+    return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px` };
   };
   // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
   // font jumps or >20px spikes; custom-property interpolation runs on the main thread).
@@ -1624,7 +1635,10 @@ const Orbit = (() => {
       land();
       syncTextScale(cam.k, true);
       if (owed) place();
-      else for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) twoLines(node);
+      else {
+        for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) twoLines(node);
+        fitSeatCards();
+      }
     }, CAMERA.time * 1000 + 40);
   }
   // The list of a team's others lies beside the number it was opened from, wherever the camera takes that.
@@ -1827,6 +1841,17 @@ const Orbit = (() => {
   // Draws a team's fan, once for each shape it takes: every member's piece of a band, the line of their state along its
   // outer edge, and their face in its middle. They read from left to right, or from the top down.
   const dressed = new WeakMap();
+  // Fixed primary badge position at 3 o'clock (0.06 rad) with a single fallback at 9 o'clock (PI - 0.06 rad)
+  // when 3 o'clock is blocked by workers, "+N", or the wire to the supervisor.
+  const angDist = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  function pickSideMark(wireAngle, workerAngles = []) {
+    const primary = 0.06, fallback = Math.PI - 0.06;
+    const clear = (a) => angDist(a, wireAngle) > 0.35 && workerAngles.every((w) => angDist(a, w) > 0.44);
+    if (clear(primary)) return primary;
+    if (clear(fallback)) return fallback;
+    const clearance = (a) => Math.min(angDist(a, wireAngle), ...workerAngles.map((w) => angDist(a, w)));
+    return clearance(primary) >= clearance(fallback) ? primary : fallback;
+  }
   function dress(node, spot) {
     const people = crowd(node), key = JSON.stringify([spot.Z, spot.w, spot.h, spot.fx - spot.x, spot.fy - spot.y, spot.turn, Boolean(spot.more), people.map((desk) => desk.dataset.key)]);
     if (dressed.get(node) === key) return;
@@ -1835,13 +1860,8 @@ const Orbit = (() => {
     Object.assign(node.style, { width: `${spot.w}px`, height: `${spot.h}px` });
     node.style.setProperty("--lx", `${lead[0]}px`);
     node.style.setProperty("--ly", `${lead[1]}px`);
-    // A team's mark sits on the horizontal side (3 or 9 o'clock) when clear of workers and the wire, never over the top arc text.
-    const angDist = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
-    const side = spot.Z ? Math.max(1.85, (spot.half + Math.PI) / 2) : 1.85;
-    const clearOfArc = (a) => Math.sin(a) >= -0.15;
-    const clearOfPod = (a) => (!spot.cells.length || angDist(a, spot.turn) > spot.half + 0.35) && angDist(a, spot.turn + Math.PI) > 0.35;
-    const mark = [0.06, Math.PI - 0.06].find(clearOfPod)
-      ?? [spot.turn + side, spot.turn - side].sort((a, b) => (clearOfArc(b) - clearOfArc(a)) || (Math.abs(Math.sin(a) - 0.1) - Math.abs(Math.sin(b) - 0.1)))[0];
+    const workerAngles = [...spot.cells.map((c) => spot.turn + flip * (Array.isArray(c) ? c[0] : c)), ...(spot.more ? [spot.turn + flip * spot.more[0]] : [])];
+    const mark = pickSideMark(spot.turn + Math.PI, workerAngles);
     node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
     node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
     node.style.setProperty("--crack", `${((mark * 180) / Math.PI + 45).toFixed(1)}deg`);
@@ -1944,6 +1964,11 @@ const Orbit = (() => {
     for (const [node, spot] of spots) {
       if (spot.cells) dress(node, spot);
       else if (spot.plan) furnish(node, spot);
+      else if (node !== el.boss && !isRoom(node) && typeof spot.turn === "number") {
+        const mark = pickSideMark(spot.turn + Math.PI);
+        node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
+        node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
+      }
       if (isRoom(node)) OfficeLook.wear(node, { arc: { key: `${spot.w}|${spot.h}`, w: spot.w, h: spot.h, r: ROOM.corner } });
       const was = placed.get(node);
       if (!was) sizes.observe(node);
@@ -1966,9 +1991,26 @@ const Orbit = (() => {
     if (!flight) {
       syncTextScale(cam.k, true);
       for (const node of blocks) if (!isRoom(node)) twoLines(node);
+      fitSeatCards();
     }
     anchor();
     drawn = true;
+  }
+  // In 1-4 seat meetings, if a 2-line model name + role plate overflows the bench face, omit the role plate
+  // on that seat (hover tooltip still shows the role) so text never spills onto the gear teeth or room edge.
+  function fitSeatCards() {
+    const geared = OfficeLook.geared();
+    const maxH = geared ? OfficeGears.TABLE.deep - 20 : 42 * (textUnit || text || TEXT[0]);
+    for (const room of el.rooms.children) {
+      if (room.hasAttribute("data-crowd")) continue;
+      for (const seat of seatsOf(room)) {
+        setAttr(seat, "data-hide-plate", null);
+        const plate = seat.querySelector(".plate");
+        const card = seat.querySelector(".card");
+        if (!plate || !plate.textContent || !card) continue;
+        if (card.offsetHeight > maxH) setAttr(seat, "data-hide-plate", "");
+      }
+    }
   }
   // Only narrow a two-line name to the lower chord (--line2) when line 2 itself would reach past that chord;
   // always clear data-wrap before measuring so widening the window restores single-line layout cleanly.
@@ -2117,6 +2159,7 @@ const Orbit = (() => {
     OfficeGears.prune();
     world.style.setProperty("--k", "");
     world.style.setProperty("--tu", "");
+    world.style.setProperty("--su", "");
     order = [];
     placed.clear();
     bodies.clear();
