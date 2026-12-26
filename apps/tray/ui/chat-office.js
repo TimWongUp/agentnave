@@ -821,6 +821,7 @@ window.addEventListener("agentnave:pause", () => {
 });
 
 function renderOffice(c, ctx, n, newGroup) {
+  state.officeShift = 0; // how far linear scrolled to keep a row in its place
   const changed = state.officeLayout !== linearOffice() && state.officeLayout != null;
   state.officeLayout = linearOffice();
   if (newGroup || changed) {

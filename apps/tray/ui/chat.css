@@ -1052,8 +1052,17 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-layout="linear"] .tone-word.bare { order: 0; margin: 0; padding: 0 0 0 3px; }
 [data-layout="linear"] .tone-word.bare .sign { margin-right: 0; }
 .floor[data-layout="linear"] .worker { --name: 138px; margin-left: 30px; width: calc(100% - 30px); }
-[data-layout="linear"] .worker::before { content: ""; position: absolute; left: -11px; top: -50%; height: 100%; width: 11px; border-left: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); border-bottom-left-radius: 7px; opacity: .7; }
-[data-layout="linear"] .worker:first-child::before { top: -6px; height: calc(50% + 6px); }
+[data-layout="linear"] :is(.worker, .pod-done)::before { content: ""; position: absolute; left: -11px; top: -50%; height: 100%; width: 11px; border-left: 1px solid var(--line-strong); border-bottom: 1px solid var(--line-strong); border-bottom-left-radius: 7px; opacity: .7; }
+[data-layout="linear"] :is(.worker, .pod-done):first-child::before { top: -6px; height: calc(50% + 6px); }
+/* the members who have finished, behind one row of the same tree */
+[data-layout="linear"] .pod-rest .worker:first-child::before { top: -50%; height: 100%; }
+.pod-rest[hidden] { display: none; }
+.pod-done { position: relative; display: flex; align-items: center; gap: 11px; box-sizing: border-box; width: calc(100% - 30px); min-height: 36px; margin-left: 30px; padding: 4px 14px 4px 13px; border: 0; border-radius: 9px; background: none; color: var(--muted); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+.pod-done:hover { background: var(--office-selection); color: var(--ink); }
+.pod-done.sel { background: var(--office-active); }
+.pod-done:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+.pod-done .sign { flex: none; margin-right: 2px; }
+.pod-done[aria-expanded="false"] .pod-caret { margin-bottom: 0; transform: rotate(-45deg); }
 [data-layout="linear"] #direct > .zone-h, [data-layout="linear"] .folded-direct h3 { padding: 0 10px; font-size: 12px; font-weight: 500; letter-spacing: 0; line-height: 24px; color: var(--muted); }
 [data-layout="linear"] .optimized-h { height: 32px; padding: 0 14px 0 10px; border-radius: 9px; font-weight: 500; }
 [data-layout="linear"] .optimized-h:hover { background: var(--office-selection); }

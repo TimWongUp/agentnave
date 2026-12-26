@@ -84,7 +84,7 @@ function createDocument() {
           if (tag && node.tagName !== tag.toUpperCase()) return false;
           for (const [, name] of step.replace(/\[[^\]]*\]/g, "").matchAll(/\.([\w-]+)/g)) if (!node.classList.contains(name)) return false;
           for (const [, name, value] of step.matchAll(/\[([\w-]+)(?:="?([^"\]]*)"?)?\]/g))
-            if (!node.hasAttribute(name) || (value !== undefined && node.getAttribute(name) !== value)) return false;
+            if (!(node.hasAttribute(name) || (name === "hidden" && node.hidden)) || (value !== undefined && node.getAttribute(name) !== value)) return false;
           return true;
         };
         if (!one(this, steps.pop())) return false;

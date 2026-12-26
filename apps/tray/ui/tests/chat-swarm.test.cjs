@@ -44,6 +44,7 @@ function office(routes = {}) {
     const ctx = { c: chat, desks: new Map(listed.map((d) => [d.key, d])), drawn: new Set(chat.desks.map((d) => d.key)),
       rooms: new Map(chat.rooms.map((r) => [r.id, r])), fullRooms: new Set(chat.rooms.filter((r) => r.status === "running").map((r) => r.id)) };
     moves.length = 0;
+    state.ctx = ctx;
     context.renderOffice(chat, ctx, { running: 0, review: 0 }, newGroup);
   };
   context.renderAll = draw;
@@ -198,6 +199,87 @@ test("in linear a folded team stays folded across polls and leads to each questi
   o.draw(chat(desks().map((d) => ({ ...d, swarm: { ...d.swarm, asking: 0 } }))));
   assert.equal(o.pods()[0].querySelector(".pod-ask").hidden, true);
   assert.equal(o.document.activeElement, o.pods()[0].querySelector(".pod-toggle"));
+});
+
+// A team in linear: who stands in the open, whom the row of the finished holds, and what that row says.
+function linearTeam() {
+  const o = office();
+  o.el.floor.dataset.layout = "linear";
+  const grid = () => o.pods()[0].querySelector(".pod-grid"), row = () => grid().querySelector(".pod-done"), rest = () => grid().querySelector(".pod-rest");
+  const keys = (node) => node.children.filter((n) => n.classList.contains("desk")).map((n) => n.dataset.key);
+  return { ...o, grid, row, rest, open: () => keys(grid()), put: () => (rest() ? keys(rest()) : []),
+    said: () => row() && [row().children[1].textContent, row().getAttribute("aria-expanded"), rest().hidden] };
+}
+
+test("in linear the members who have finished wait behind one row, be it only one; whoever needs an eye stands in the open", () => {
+  const o = linearTeam();
+  // Newest first in the payload, oldest first in the list.
+  o.draw(chat([worker("lost", "idle", { status: "unknown" }), worker("bad", "failed"), worker("ask", "running", { asking: 1 }),
+    worker("one", "idle"), worker("run", "running"), lead()]), true);
+  assert.deepEqual([o.open(), o.put(), o.said()], [["run", "ask", "bad", "lost"], ["one"], ["已完成 1", "false", true]]);
+  assert.equal(o.row().tagName, "BUTTON");
+  assert.match(o.row().getAttribute("aria-label"), /^已完成 1，小组 职责 lead$/);
+  assert.equal(o.grid().children.at(-1), o.rest(), "they come right after their row");
+  // Nobody has finished: no row for it.
+  o.draw(chat([worker("run", "running"), lead()]));
+  assert.deepEqual([o.open(), o.row()], [["run"], null]);
+  // On the canvas nothing is put away.
+  const orbit = office();
+  orbit.draw(chat([worker("run", "running"), worker("one", "idle"), lead()]), true);
+  assert.equal(orbit.pods()[0].querySelector(".pod-done"), null);
+  assert.equal(orbit.desk("one").closest(".pod-rest"), null);
+});
+
+test("opened by the reader it stays open across polls and a new session name, and takes in whoever finishes next", () => {
+  const o = linearTeam(), desks = (w2 = "running") => [worker("w2", w2), worker("w1", "idle"), lead()];
+  o.draw(chat(desks()), true);
+  o.row().focus();
+  o.row().click();
+  assert.deepEqual(o.said(), ["已完成 1", "true", false]);
+  assert.equal(o.document.activeElement, o.row());
+  o.draw(chat(desks()));
+  assert.deepEqual(o.said(), ["已完成 1", "true", false]);
+  o.draw(chat(desks("idle")));
+  assert.deepEqual([o.open(), o.put(), o.said()], [[], ["w1", "w2"], ["已完成 2", "true", false]]);
+  o.draw(chat(desks("idle").map((d) => (d.key === "lead" ? { ...d, key: "thread", aliases: ["lead"] } : { ...d, swarm: { ...d.swarm, lead: "thread" } }))));
+  assert.deepEqual(o.said(), ["已完成 2", "true", false]);
+  o.row().click();
+  assert.deepEqual(o.said(), ["已完成 2", "false", true]);
+  // Set to work again, a member comes out by itself.
+  o.draw(chat(desks()));
+  assert.deepEqual([o.open(), o.put()], [["w2"], ["w1"]]);
+});
+
+test("whoever is being read or has the keyboard stays in place when they finish and is put away afterwards", () => {
+  const o = linearTeam(), as = (a, b) => chat([worker("c", "running"), worker("b", b), worker("a", a), lead()]);
+  o.draw(as("running", "running"), true);
+  o.desk("a").click();
+  o.desk("b").focus();
+  o.draw(as("idle", "idle"));
+  assert.deepEqual([o.open(), o.row()], [["a", "b", "c"], null]);
+  assert.equal(o.document.activeElement, o.desk("b"));
+  o.desk("c").focus();
+  o.draw();
+  assert.deepEqual([o.open(), o.put()], [["a", "c"], ["b"]]);
+  o.desk("c").click();
+  assert.deepEqual([o.open(), o.put()], [["c"], ["a", "b"]]);
+});
+
+test("someone put away is brought out when they are to be read, also from within a folded team", () => {
+  const o = linearTeam(), desks = [worker("w2", "running"), { ...worker("w1", "idle"), aliases: ["early"] }, lead()];
+  o.draw(chat(desks), true);
+  const reveal = (key) => o.page.run("ChatSwarm").reveal(key, o.state.ctx);
+  assert.equal(reveal("w2"), null, "nothing to open for whoever is in the open");
+  assert.equal(reveal("w1"), o.desk("w1"));
+  o.draw();
+  assert.deepEqual(o.said(), ["已完成 1", "true", false]);
+  assert.equal(reveal("w1"), null);
+  o.row().click();
+  o.pods()[0].querySelector(".pod-toggle").click();
+  assert.equal(o.grid().hidden, true);
+  reveal("w1");
+  o.draw();
+  assert.deepEqual([o.grid().hidden, o.said()], [false, ["已完成 1", "true", false]]);
 });
 
 test("only leads and direct employees get scenes, workers keep their button and status avatar", () => {
