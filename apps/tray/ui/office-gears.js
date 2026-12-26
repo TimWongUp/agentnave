@@ -175,6 +175,7 @@ globalThis.OfficeGears = (() => {
     if (!shapes.has(z)) shapes.set(z, outline(z));
     return shapes.get(z);
   };
+  const hosts = new Set(); // whoever has a wheel, or is a meeting's table
   // The wheel around someone: only it turns, never who stands in it.
   function put(host, z, small) {
     if (host.gear?.z === z && host.gear.small === small) return host.gear;
@@ -186,6 +187,7 @@ globalThis.OfficeGears = (() => {
     Object.assign(el.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
     el.append(b);
     host.append(el);
+    hosts.add(host);
     return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
   }
   function bare(host) {
@@ -194,6 +196,7 @@ globalThis.OfficeGears = (() => {
     stop(gear, host);
     gear.el.remove();
     host.gear = null;
+    hosts.delete(host);
     host.style.transform = "";
   }
   function stop(gear, host) {
@@ -277,6 +280,7 @@ globalThis.OfficeGears = (() => {
       const part = (cls, ...kids) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); b.append(sv("svg", {}, ...kids)); el.append(b); host.append(el); return { el, b }; };
       const rack = part("rack", sv("path", { d: sector(plan.Z, plan.half) })), pin = part("pinion", sv("circle", { r: wheel(plan.z).root - 2 }), sv("path", { d: outline(plan.z), "fill-rule": "evenodd" }), sv("circle", { class: "arbor", r: 5 }));
       Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
+      hosts.add(host);
       host.bench = { plan, on: null, at: null, loops: [], way: [], parts: [{ ...rack, turn: (a) => (a * TAU) / plan.Z }, { ...pin, turn: (a) => pinion(plan, a) }] };
     }
     const own = host.bench, before = own.at, quick = first || !before;
@@ -312,6 +316,12 @@ globalThis.OfficeGears = (() => {
     rest(host);
     for (const { el } of host.bench.parts) el.remove();
     host.bench = null;
+    hosts.delete(host);
+  }
+  // Takes the gears off whoever is not within `world`, or off everyone. Whoever was taken out of the page still has theirs, and
+  // what turns them would go on for good.
+  function prune(world = null) {
+    for (const host of [...hosts]) if (!world?.contains(host)) { bare(host); clear(host); }
   }
 
   // ---- the chain in motion. `node` lies along the way from the supervisor's middle to the wheel's. Each run is a strip of links
@@ -438,5 +448,5 @@ globalThis.OfficeGears = (() => {
       if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
     }
   }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, wheel, tooth, outline, sector, drive, mesh, apart, team, meeting, rock, pinion, hands, chain, pace, set, bare, bench, clear, belt, send, slack, hold, refresh };
+  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, wheel, tooth, outline, sector, drive, mesh, apart, team, meeting, rock, pinion, hands, chain, pace, set, bare, bench, clear, prune, belt, send, slack, hold, refresh };
 })();

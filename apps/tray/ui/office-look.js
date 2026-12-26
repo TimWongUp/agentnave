@@ -110,13 +110,14 @@ globalThis.OfficeLook = (() => {
   // ---- the clock. It goes by the wall clock and not by its own count, so whatever happened meanwhile, a sleep, another time
   // zone, an hour more or less in spring, is right again with the next second. The second hand goes a step a second, as a large
   // wheel goes round once a minute; the others move when the minute does. Nothing runs while the page is out of sight, and it is
-  // told the time before it is seen again.
+  // told the time before it is seen again. While the page is only at rest it can still be read, so the second hand stops and the
+  // others go on, as with less motion.
   let clock = null, ticking = 0;
   function tell() {
     clearTimeout(ticking);
     ticking = 0;
     if (!clock?.isConnected || root.classList.contains("paused")) return;
-    const now = new Date(), at = OfficeGears.hands(now), still = root.hasAttribute("data-still");
+    const now = new Date(), at = OfficeGears.hands(now), still = root.hasAttribute("data-still") || resting();
     for (const name of ["hour", "minute"]) setAttr(clock.querySelector(`.${name}`), "transform", `rotate(${at[name]})`);
     if (!still) clock.querySelector("b").style.transform = `rotate(${at.second}deg)`;
     ticking = setTimeout(tell, still ? Math.min(10000, 60000 - (now % 60000)) : 1000 - (now % 1000));

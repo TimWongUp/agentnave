@@ -1481,6 +1481,44 @@ test("whoever is called to a meeting vanishes at their desk and drops in at thei
   assert.deepEqual([hops, one.classList.contains("away"), one.querySelector(".say").textContent], [["in one"], false, "z z"], "back at the desk, and it has been hours");
 });
 
+test("whoever leaves the canvas takes what turned their wheel along", () => {
+  const o = office({ motion: true }), live = new Set(), busy = { status: "running", activities: [{ kind: "private", status: "running" }] };
+  Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
+    const run = { node: this, timing, currentTime: 0, finished: { then() {} }, pause() {}, cancel() { live.delete(run); } };
+    if (timing.iterations === Infinity) live.add(run);
+    return run;
+  };
+  const people = (n, from = 0) => { const all = team("ui", ...Array.from({ length: n }, (_, i) => `w${i + from}`)); return all.map((d) => ({ ...d, ...busy })); };
+  const stray = () => [...live].filter(({ node }) => !o.el.floor.contains(node) && !o.el.wires.contains(node)).length;
+  const meet = { id: "r", title: "r", status: "running", round: { number: 1 }, pending_review: 0, seats: ["a", "b"].map((seat) => ({ seat, desk: seat, identity: {} })) };
+  const full = { ...chat(people(3), { ...desk("solo"), ...busy }), rooms: [meet] };
+  o.draw(full, true);
+  const many = live.size;
+  assert.ok(many > 6, `wheels, a table and chains turn: ${many}`);
+  assert.equal(stray(), 0);
+  // The same workspace opened again and again.
+  for (let i = 0; i < 3; i++) { o.draw(full, true); assert.deepEqual([live.size, stray()], [many, 0], `opened ${i + 2} times`); }
+  // Newer members take the places of older ones, a meeting is over, a team is gone.
+  o.draw(chat(people(7), { ...desk("solo"), ...busy }));
+  assert.equal(stray(), 0, "the meeting is over");
+  o.draw(chat(people(12), { ...desk("solo"), ...busy }));
+  assert.equal(stray(), 0, "more than are drawn");
+  o.draw(chat({ ...desk("solo"), ...busy }));
+  assert.equal(stray(), 0, "the team is gone");
+  o.draw(full);
+  // Nothing goes on in another theme, nor in the list.
+  o.page.document.documentElement.dataset.officeTheme = "tide";
+  o.draw();
+  o.arrive(); // nobody is laid out anew while the camera is on its way
+  assert.equal(live.size, 0, "tide has no wheels");
+  o.page.document.documentElement.dataset.officeTheme = "clockwork";
+  o.draw(full, true);
+  assert.equal(live.size, many);
+  o.el.floor.dataset.layout = "linear";
+  o.draw();
+  assert.equal(live.size, 0, "nor has the list");
+});
+
 test("the supervisor's clock is right: by the second, after the page was hidden, and when the clock itself is changed", () => {
   const o = office(), root = o.page.document.documentElement, rest = o.page.run("OfficeLook").tell;
   let wait = null, now = new Date(2026, 0, 5, 10, 9, 36, 250).getTime();
@@ -1504,6 +1542,16 @@ test("the supervisor's clock is right: by the second, after the page was hidden,
   root.classList.remove("paused");
   rest();
   assert.deepEqual(told(), ["rotate(105)", "rotate(180)", "rotate(0deg)"]);
+  // Without the focus it can still be read: the second hand stops, the others stay right, and the focus sets it going again.
+  root.classList.add("blurred");
+  now += 60e3 + 5000;
+  rest();
+  assert.deepEqual([told(), wait.ms <= 10000], [["rotate(105.5)", "rotate(186)", "rotate(0deg)"], true]);
+  root.classList.remove("blurred");
+  rest();
+  assert.deepEqual([told().at(-1), wait.ms], ["rotate(30deg)", 1000]);
+  now = new Date(2026, 0, 5, 15, 30, 0).getTime();
+  rest();
   // It is nobody's state: at work or at rest it is the same dial. With less motion wanted only the two slow hands go on.
   o.draw(chat(desk("one", null, { status: "running", activities: [{ kind: "private", status: "running" }] })));
   assert.equal(o.el.boss.querySelector(".trim"), dial);

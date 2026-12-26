@@ -1538,12 +1538,9 @@ const Orbit = (() => {
   const hub = (node) => (node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node);
   // Turns everyone's wheel as their state has it: a small one runs in the mesh while its member is at work, and the large one
   // while anyone in the block is. A meeting's table is rocked while it goes on. Without gears there are none.
-  function noGears() {
-    for (const el of world.querySelectorAll(".gear")) OfficeGears.bare(el.parentNode);
-    for (const el of world.querySelectorAll(".rack")) OfficeGears.clear(el.parentNode);
-  }
   function turnGears(spots) {
-    if (!OfficeLook.geared()) return noGears();
+    OfficeGears.prune(OfficeLook.geared() ? world : null);
+    if (!OfficeLook.geared()) return;
     for (const [node, spot] of spots) {
       if (spot.plan) OfficeGears.bench(node.querySelector(".table"), spot.plan, { on: node.dataset.tone === "run", calm: !drawn || !canAnimate() });
       if (!spot.Z) continue;
@@ -1739,7 +1736,7 @@ const Orbit = (() => {
       }
       for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
     }
-    noGears();
+    OfficeGears.prune();
     order = [];
     placed.clear();
     bodies.clear();
