@@ -255,9 +255,17 @@ test("settings.html scripts load in declared order and language switch respects 
     vm.runInNewContext(readFileSync(mapPath(src), "utf8"), context, { filename: src });
   }
 
-  // Trigger an unsaved edit under 高级 (custom text edited); the old link opens the page that holds it now.
-  context.AN.settings.setTab("advanced");
-  assert.equal(context.AN.settings.currentTab, "orchestration");
+  // The old 评审 link opens its own page now; the page itself keeps its own address.
+  for (const link of ["advanced", "review"]) {
+    context.AN.settings.setTab("apps");
+    context.AN.settings.setTab(link);
+    assert.equal(context.AN.settings.currentTab, "review");
+    assert.equal(getEl("pane-review").hidden, false);
+    assert.equal(getEl("pane-orchestration").hidden, true);
+    assert.equal(getEl("nav-review").attributes["aria-current"], "page");
+  }
+  context.AN.settings.setTab("orchestration");
+  assert.equal(getEl("pane-review").hidden, true);
   await new Promise(r => setImmediate(r));
   // Each app expands in place and reveals "Tasks for its own CLI" inside its Advanced fold.
   const walkAll = (node, match) => {

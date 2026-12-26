@@ -8,7 +8,7 @@
 {
   const { h, L, art } = AN;
   const CONTENT = {
-    general: "general-main", apps: "cli-cards", bots: "bots-settings", memory: "memory-settings", orchestration: "rule-files",
+    general: "general-main", apps: "cli-cards", bots: "bots-settings", memory: "memory-settings", orchestration: "rule-files", review: "skill-list",
     avatars: "avatar-settings", voice: "voice-settings", storage: "storage-settings",
   };
   const CHARACTER = "deepseek";
@@ -61,7 +61,7 @@
         node.remove();
         pane.classList.remove("is-loading");
         pane.classList.add("is-entering");
-        AN.settings?.revealSection?.();
+        AN.settings?.revealDecision?.();
         entering.set(pane, setTimeout(() => pane.classList.remove("is-entering"), enterMs()));
       }, fadeMs());
     }

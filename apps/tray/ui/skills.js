@@ -1,6 +1,6 @@
 "use strict";
 {
-// Settings -> 编排与工位 -> 评审规则. Optional Skills from GET /app/skills, switched per host with
+// Settings -> 评审. Optional Skills from GET /app/skills, switched per host with
 // POST /app/hosts/skill through the page's runner (autosave.js); S.want holds a switch until its save ends.
 // The review gate's seats are drawn by advanced.js (renderReviewSeats) into the card built here.
 const { h, $, load, post, L } = AN;
@@ -19,13 +19,8 @@ const SETTINGS = {
   ],
 };
 
-// What the page calls a Skill; one without an entry shows its SKILL.md title and description.
-const NAMES = {
-  "agn-review": {
-    title: L("评审", "Review"),
-    tip: L("让主管在你要求评审时照同一套流程做：先跑检查，再按风险派只读的评审工位看改动，最后写下结论。", "Has the supervisor follow one process when you ask for a review: run the checks, send the change to read-only review seats by risk, then write down the verdict."),
-  },
-};
+// The page's own title already names this Skill; any other shows its SKILL.md title and description.
+const PAGE_SKILL = "agn-review";
 
 const why = (host, state) =>
   state.state === "blocked" ? L("Skill 目录是符号链接（软链接），App 不会改动它；请改成普通文件夹", "Skill folder is a symlink, which the App won’t modify; replace it with a regular folder")
@@ -73,8 +68,7 @@ function row(skill) {
     render();
   });
   const hint = L("点选后立即安装或停用。新接入的应用会自动出现。", "Click to install or disable at once. Newly connected apps appear automatically.");
-  const { title, tip } = NAMES[skill.name] || { title: skill.title, tip: skill.description };
-  const head = h("h2.s-title", {}, title, AN.settings.settingTip(tip),
+  const head = skill.name !== PAGE_SKILL && h("h2.s-title", {}, skill.title, AN.settings.settingTip(skill.description),
     h("span.s-title-aside", {}, installed ? L(`已装到 ${installed} 个应用`, `Installed in ${installed} ${installed === 1 ? "app" : "apps"}`) : L("未使用", "Not used")));
   const card = h("div.s-card", {},
     h("div.s-row", {}, h("span.s-label", {}, L("安装到", "Install to"), AN.settings.settingTip(hint)),
@@ -141,7 +135,7 @@ async function refresh() {
     render();
     AN.settings.updateControls();
   } catch (e) {
-    $("skill-list").replaceChildren(h("p.s-muted", {}, L(`读取评审规则失败：${e.message || "未知错误"}`, `Failed to load review rules: ${e.message || "Unknown error"}`)));
+    $("skill-list").replaceChildren(h("p.s-muted", {}, L(`读取评审设置失败：${e.message || "未知错误"}`, `Failed to load review settings: ${e.message || "Unknown error"}`)));
   }
 }
 
@@ -156,8 +150,8 @@ AN.settings.addSaveSection({
 });
 window.AgentNaveSkills = { load: refresh, changed, render, discard };
 // Hosts connected elsewhere (the 接入 page, another window) show up when the page is looked at again.
-const visible = () => !$("pane-orchestration").hidden && !document.hidden;
+const visible = () => !$("pane-review").hidden && !document.hidden;
 document.addEventListener("visibilitychange", () => visible() && refresh());
 addEventListener("focus", () => visible() && refresh());
-if (!$("pane-orchestration").hidden) refresh();
+if (!$("pane-review").hidden) refresh();
 }

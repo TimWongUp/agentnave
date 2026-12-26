@@ -147,6 +147,7 @@ label[for="office-desk-limit"] { flex-wrap: nowrap; }
 :is(.s-label, .s-title, .seat-row-lead):has(> .setting-tip:not(.end)) { position: relative; }
 :is(.s-label, .s-title, .seat-row-lead) > .setting-tip:not(.end) { position: static; }
 .s-title > .setting-tip { font-weight: 650; }
+.s-head-title:has(> .setting-tip) { position: relative; display: flex; align-items: center; gap: 8px; }
 
 /* ---- the strip above a group of rows: status on the left, buttons on the right ---- */
 .s-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: var(--control-height); margin: 0 0 16px; }
