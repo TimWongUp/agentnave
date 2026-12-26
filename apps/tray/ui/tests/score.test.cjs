@@ -616,18 +616,19 @@ test("title, checks metadata from from=0, two-line options, theoretical levels a
 });
 
 test("a long description replaces the choice key, with or without a probability", async () => {
-  const doc = task("score-111111111111", { total: 2, completed: 2 });
   const description = "栏目说明".repeat(50);
   const checks = { tone: { type: "choice", label: "栏目归属", options: { casual: description }, rule: { min_probability: 0.6 } } };
   const answer = { type: "choice", choice: "casual", probabilities: { casual: 0.8, other: 0.2 } };
   const rows = [
     row("1", "keep", 2, { answers: { tone: answer } }),
     row("2", "review", 2, { answers: { tone: { type: "choice", choice: "casual" } } }),
+    row("3", "drop", 2, { answers: { tone: { ...answer, choice: "other" } } }),
   ];
+  const doc = task("score-111111111111", { total: rows.length, completed: rows.length });
   const p = mount({
     tasks: () => [doc],
     details: () => ({}),
-    routes: { [`/app/scores/${doc.score_id}`]: () => ({ task: doc, checks, rows, next: 1, more: false }) },
+    routes: { [`/app/scores/${doc.score_id}`]: () => ({ task: doc, checks, rows, next: rows.length, more: false }) },
   });
   await settle();
   cells(p)[0].emit("click");
@@ -644,6 +645,12 @@ test("a long description replaces the choice key, with or without a probability"
   assert.equal(missing.querySelector(".s-check-val"), null);
   assert.equal(missing.querySelector(".s-choice-desc").textContent, description);
   assert.doesNotMatch(missing.textContent, /casual/);
+  assert.equal(missing.querySelector(".s-req").textContent, "需 ≥ 60%");
+
+  cells(p)[2].emit("click");
+  const fallback = p.document.querySelector('.s-detail [data-type="choice"]');
+  assert.equal(fallback.querySelector(".s-check-val").textContent, "other · 20%");
+  assert.equal(fallback.querySelectorAll(".s-opt-label")[1].textContent, "other");
 });
 
 test("legacy tasks without checks metadata infer theoretical levels from integer probability keys when scores fit", async () => {
