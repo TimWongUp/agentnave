@@ -1,6 +1,6 @@
 # AgentNave Agent Entry
 
-行为以代码、类型、Schema 与测试（含 `tests/test_architecture_invariants.py`、`scripts/review_checks.py`）为真源；跨进程边界与合同见 `docs/context/architecture.md`，取舍历史见 `docs/adr/README.md`，评审要点见 `REVIEW.md`。不读取或同步仓库外的旧版上下文。
+行为以代码、类型、Schema 与测试（含 `tests/test_architecture_invariants.py`、`scripts/review_checks.py`）为真源；跨进程边界与合同见 `docs/context/architecture.md`，托盘界面字号与字重规范见 `docs/context/ui-typography.md`，取舍历史见 `docs/adr/README.md`，评审要点见 `REVIEW.md`。不读取或同步仓库外的旧版上下文。
 
 ## 不可约架构边界与外部参考
 
