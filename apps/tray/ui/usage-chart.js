@@ -336,15 +336,19 @@ window.UsageChart = (() => {
       if (chips?.includes(node)) node.classList.toggle("is-off", shape === "line" && !shown.has(id));
     }
     if (!donutCenter) return;
+    const amount = value => {
+      const text = fmt(value);
+      return h(text.length > 9 ? "strong.long" : "strong", {}, text);
+    };
     const sel = hasPinned ? items.filter(s => validPinned.has(s.id)) : (validHover ? items.filter(s => s.id === validHover) : []);
     const pctStr = v => `${(total > 0 ? v / total * 100 : 0).toFixed(1)}%`;
     if (sel.length === 1) {
-      donutCenter.replaceChildren(h(`span${dim === "model" ? ".model" : ""}`, {}, sel[0].name), h("strong", {}, fmt(sel[0].value)), h("span", {}, pctStr(sel[0].value)));
+      donutCenter.replaceChildren(h(`span${dim === "model" ? ".model" : ""}`, {}, sel[0].name), amount(sel[0].value), h("span", {}, pctStr(sel[0].value)));
     } else if (sel.length >= 2) {
       const sumVal = sel.reduce((a, s) => a + s.value, 0);
-      donutCenter.replaceChildren(h("span", {}, L(`已选 ${sel.length} 项`, `${sel.length} selected`)), h("strong", {}, fmt(sumVal)), h("span", {}, pctStr(sumVal)));
+      donutCenter.replaceChildren(h("span", {}, L(`已选 ${sel.length} 项`, `${sel.length} selected`)), amount(sumVal), h("span", {}, pctStr(sumVal)));
     } else {
-      donutCenter.replaceChildren(h("span", {}, L("总计", "Total")), h("strong", {}, fmt(total)), h("span", {}, metricLabel));
+      donutCenter.replaceChildren(h("span", {}, L("总计", "Total")), amount(total), h("span", {}, metricLabel));
     }
   }
 

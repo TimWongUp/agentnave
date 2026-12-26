@@ -208,7 +208,7 @@ label[for="office-desk-limit"] { flex-wrap: nowrap; }
   /* A tip opens from its row's left edge, so it never reaches past a narrow window. */
   .s-label, .s-title { position: relative; }
   .setting-tip { position: static; }
-  .setting-tip::after { max-width: min(340px, 100%); }
+  .setting-tip::after { box-sizing: border-box; max-width: min(340px, 100%); }
   .s-row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px; padding: 12px 14px; }
   .s-row > :not(.s-label), .s-row.is-lead > :not(.s-label) { grid-column: 1; }
   .s-row.is-lead { grid-template-columns: minmax(0, 1fr); }

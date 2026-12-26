@@ -86,7 +86,7 @@
 
 /* The caption and the counters, over the stage so a long seat list never hides them */
 .sp-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px 20px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
-.sp-cap { display: flex; flex-direction: column; gap: 2px; flex: 1 1 20em; min-width: 0; margin: 0; color: var(--ink); font-size: 13px; line-height: 1.45; }
+.sp-cap { overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 2px; flex: 1 1 20em; min-width: 0; margin: 0; color: var(--ink); font-size: 13px; line-height: 1.45; }
 .sp-cap b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 500; }
 .sp-stats { display: flex; gap: 20px; }
 .sp-stat { display: flex; flex-direction: column; min-width: 36px; color: var(--muted); font-size: 11px; }

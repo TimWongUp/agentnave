@@ -18,7 +18,7 @@
   function pickParts(record, now) {
     if (Logic.live(record, now)) {
       return ["running", [modelMark(record.decider?.source, record.decider?.model),
-        h("b", {}, Logic.deciderName(record.decider) || L("决策模型", "Decision model")), h("span.decision-note", {}, L("打分中…", "scoring…"))]];
+        h("b.decision-model", { title: record.decider?.model || "" }, Logic.deciderName(record.decider) || L("决策模型", "Decision model")), h("span.decision-note", {}, L("打分中…", "scoring…"))]];
     }
     if (record.outcome !== "picked") {
       const why = Logic.ended(record, now) ? L("没有结果", "No result")
@@ -35,7 +35,7 @@
   function scoreParts(task) {
     const running = task.status === "running";
     const tone = running ? "running" : task.status === "error" ? "failed" : "done";
-    return [tone, [modelMark(task.source?.provider, task.source?.model), h("b", {}, AN.modelName(task.source?.model) || ""),
+    return [tone, [modelMark(task.source?.provider, task.source?.model), h("b.decision-model", { title: task.source?.model || "" }, AN.modelName(task.source?.model) || ""),
       h("span.decision-count", {}, `${task.completed}/${task.total}`),
       h("span.decision-note", {}, running ? L("打分中…", "scoring…") : SCORE_STATUS()[task.status] || task.status)]];
   }

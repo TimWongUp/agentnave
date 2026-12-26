@@ -217,10 +217,14 @@
       const optName = opt => meta?.options?.[opt] || opt;
       const probs = entry.probabilities || {};
       const chosenProb = entry.choice != null ? probs[entry.choice] : null;
-      const chosenText = entry.choice != null
-        ? `${optName(entry.choice)}${typeof chosenProb === "number" ? ` · ${Logic.percent(chosenProb)}` : ""}`
-        : "—";
-      head.append(h("span.s-check-val", {}, chosenText));
+      const label = entry.choice != null ? optName(entry.choice) : "—";
+      const probability = typeof chosenProb === "number" ? Logic.percent(chosenProb) : "";
+      if (label !== entry.choice && label.length > 20) {
+        if (probability) head.append(h("span.s-check-val", {}, probability));
+        root.append(h("div.s-choice-desc", {}, label));
+      } else {
+        head.append(h("span.s-check-val", {}, probability ? `${label} · ${probability}` : label));
+      }
       const minP = meta?.rule?.min_probability;
       if (typeof minP === "number") head.append(h("span.s-req", {}, L(`需 ≥ ${Logic.percent(minP)}`, `≥ ${Logic.percent(minP)}`)));
       const order = [...Object.keys(meta?.options || {}).filter(k => Object.hasOwn(probs, k))];
@@ -228,10 +232,9 @@
       if (order.length) {
         const list = h("div.s-more-list", {}, ...order.map(option => {
           const probability = probs[option];
-          const optLabel = optName(option);
           return h("div.s-opt-row", { ...(option === entry.choice ? { "data-chosen": "1" } : {}) },
             h("div.s-opt-top", {},
-              h("span.s-opt-label", optLabel !== option ? { title: option } : {}, optLabel),
+              h("span.s-opt-label", {}, optName(option)),
               h("span.s-pct", {}, Logic.percent(probability))),
             bar(probability));
         }));
@@ -443,6 +446,7 @@
     ui.headRest.hidden = !current;
     if (!current) return;
     ui.title.textContent = current.title || `${stamp(current.created_at)} · ${AN.modelName(current.source.model)}`;
+    ui.title.title = ui.title.textContent;
     ui.source.textContent = `${current.source.provider} · ${AN.modelName(current.source.model)}`;
     ui.status.textContent = STATUS_TEXT()[current.status] || current.status;
     ui.status.dataset.status = current.status;

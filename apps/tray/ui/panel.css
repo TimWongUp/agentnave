@@ -239,6 +239,7 @@ html[lang^="en"] .room-row { grid-template-columns: minmax(0, 1fr) 108px; }
 .decision-label { flex: none; padding-right: 10px; border-right: 1px solid var(--line); }
 .decision-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; }
 .decision-body b { flex: none; color: var(--ink); font-weight: 600; }
+.decision-body .decision-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .decision-body b + .avatar, .decision-body b + .host-letter { margin-left: 4px; }
 .decision-body .avatar, .decision-body .host-letter { flex: none; width: 16px; height: 16px; border-radius: 4px; }
 .decision-body .host-letter { display: inline-grid; place-items: center; background: var(--seg-track); font-size: 10px; font-weight: 600; }
