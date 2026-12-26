@@ -1712,6 +1712,15 @@ async def cancel(
             description="An invocation_id from start_agent, a round_id, or a score_id from score.",
         ),
     ],
+    card_token: Annotated[
+        str | None,
+        Field(
+            min_length=8,
+            max_length=8192,
+            description="Run-card token when triggered from the UI card; keeps supervisor wait receipt unread.",
+        ),
+    ] = None,
+    manager_session_id: runtime.ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
 ) -> CancelPayload:
@@ -1723,11 +1732,18 @@ async def cancel(
     conversations = _conversations(ctx)
     scores = _scores(ctx)
     state = ctx.request_context.lifespan_context
+    from_card = card_token is not None
+    if card_token is not None:
+        from agentnave.mcp_run_card import verify_card_cancel_scope
+
+        verify_card_cancel_scope(ctx, card_token, id, manager_session_id)
     boss = _handle_boss_key(conversations, id)
     delivered = False
     state.cancelling.add(id)
     state.refresh_inbox()
     try:
+        if from_card and not _known_invocation(manager, id):
+            raise ToolError("Run card cancel only supports active invocations in this card.")
         if scores.known(id):
             payload = await scores.cancel(id)
             delivered = True
@@ -1736,12 +1752,13 @@ async def cancel(
             conversations.collab.revoke_worker_channel(id)
             conversations.collab.queue.cancel_all(id, "cancelled")
             try:
-                result = await manager.cancel(id)
+                result = await manager.cancel(id, mark_read=not from_card)
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
             await conversations.wait_settled(id)
-            conversations.delivered_tasks.add(id)
-            delivered = True
+            if not from_card:
+                conversations.delivered_tasks.add(id)
+                delivered = True
             return {"invocation": update_payload(manager, conversations, id, result)}
         try:
             round_ = await conversations.cancel(id)

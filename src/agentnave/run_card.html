@@ -171,8 +171,19 @@ textarea:focus-visible {
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 120px;
+  max-height: 240px;
   overflow-y: auto;
+}
+
+.modal-warn {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--danger);
+  background: var(--dock-subtle);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
 }
 
 .modal-q-group {
@@ -185,6 +196,8 @@ textarea:focus-visible {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .modal-input {
@@ -863,6 +876,8 @@ textarea:focus-visible {
     pollErrors: 0,
     pollTimer: null,
     tickTimer: null,
+    hydratedOpenAiToken: null,
+    cancelledByHost: false,
     heightTimer: null,
     lastSyncAt: 0,
     bridgeReady: false,
@@ -972,20 +987,54 @@ textarea:focus-visible {
   function fallbackCardFromStartPayload(raw) {
     if (!raw || typeof raw !== 'object') return null;
     var items = Array.isArray(raw.results) ? raw.results : [raw];
+    var waitBlock = raw.wait && typeof raw.wait === 'object' ? raw.wait : null;
+    var waitUpdates = waitBlock && Array.isArray(waitBlock.updates) ? waitBlock.updates : [];
+    var byId = {};
+    for (var ui = 0; ui < waitUpdates.length; ui++) {
+      var upd = waitUpdates[ui];
+      if (upd && typeof upd === 'object' && typeof upd.invocation_id === 'string' && upd.invocation_id) {
+        byId[upd.invocation_id] = upd;
+      }
+    }
     var workers = [];
+    var maxElapsed = 0;
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       if (!it || typeof it !== 'object') continue;
       var hasInv = typeof it.invocation_id === 'string' && it.invocation_id;
-      var st = hasInv ? (it.status === 'succeeded' ? 'done' : (STATUS_LABEL[it.status] ? it.status : 'running')) : 'not_started';
+      var updItem = hasInv ? byId[it.invocation_id] : null;
+      var rawStatus = updItem && updItem.status ? String(updItem.status) : String(it.status || (hasInv ? 'running' : 'not_started'));
+      var st = 'not_started';
+      if (hasInv) {
+        if (rawStatus === 'succeeded') st = 'done';
+        else if (rawStatus === 'timed_out') st = 'failed';
+        else if (STATUS_LABEL[rawStatus]) st = rawStatus;
+        else if (waitBlock && waitBlock.all_finished) st = 'done';
+        else st = 'running';
+      }
       var isLive = st === 'running' || st === 'waiting';
       var hasModel = typeof it.model === 'string' && it.model;
       var model = hasModel ? it.model : (isLive ? '正在确认模型' : '未记录模型');
+      var elapsed = Number((updItem && updItem.elapsed_ms !== undefined) ? updItem.elapsed_ms : it.elapsed_ms) || 0;
+      if (elapsed > maxElapsed) maxElapsed = elapsed;
+      var errObj = (updItem && updItem.error && typeof updItem.error === 'object') ? updItem.error : (it.error && typeof it.error === 'object' ? it.error : null);
+      var act = STATUS_LABEL[st] || '未启动';
+      if (st === 'not_started') {
+        act = '未能启动';
+      } else if (st === 'failed' || st === 'blocked') {
+        act = errObj && errObj.message ? String(errObj.message) : (st === 'blocked' ? '执行受阻' : '执行失败');
+      } else if (st === 'done') {
+        act = '已完成';
+      } else if (st === 'cancelled') {
+        act = '已取消';
+      } else {
+        act = '运行中';
+      }
       workers.push({
         id: hasInv ? it.invocation_id : ('fallback-' + i),
         invocation_id: hasInv ? it.invocation_id : null,
         status: st,
-        raw_status: String(it.status || st),
+        raw_status: rawStatus,
         model_name: model,
         model_id: hasModel ? model : '',
         model_source: hasModel ? 'requested' : 'unknown',
@@ -993,10 +1042,8 @@ textarea:focus-visible {
         fast: Boolean(it.fast),
         role: '成员 ' + (i + 1),
         start_offset_ms: 0,
-        elapsed_ms: Number(it.elapsed_ms) || 0,
-        action: st === 'not_started'
-          ? (it.error && it.error.message ? String(it.error.message) : '未启动')
-          : (st === 'done' ? '已完成' : '运行中'),
+        elapsed_ms: elapsed,
+        action: act,
         steps: [],
         note: '',
         can_steer: false,
@@ -1006,14 +1053,21 @@ textarea:focus-visible {
     }
     var active = workers.filter(function (w) { return w.status === 'running' || w.status === 'waiting'; }).length;
     var done = workers.filter(function (w) { return w.status === 'done'; }).length;
+    var cardStatus = active > 0
+      ? 'running'
+      : (done === workers.length && workers.length > 0
+        ? 'done'
+        : (workers.some(function (w) { return w.status === 'blocked'; })
+          ? 'blocked'
+          : (workers.some(function (w) { return w.status === 'failed' || w.status === 'not_started'; }) ? 'failed' : 'cancelled')));
     return {
       version: 1,
       token: '',
       title: workers.length === 1 ? '单人任务' : ('并行任务（' + workers.length + ' 路）'),
-      status: active > 0 ? 'running' : (done === workers.length && workers.length > 0 ? 'done' : 'failed'),
+      status: cardStatus,
       terminal: true,
       started_ms: Date.now(),
-      elapsed_ms: 0,
+      elapsed_ms: maxElapsed,
       batch_size: workers.length,
       done_count: done,
       active_count: active,
@@ -1025,6 +1079,7 @@ textarea:focus-visible {
 
   function applyCardSnapshot(card, isInitial) {
     if (!card || typeof card !== 'object') return;
+    if (app.cancelledByHost) return;
     app.card = card;
     app.lastSyncAt = Date.now();
     app.pollErrors = 0;
@@ -1037,7 +1092,7 @@ textarea:focus-visible {
       };
       stopTimers();
     } else if (card.terminal) {
-      app.banner = null;
+      app.banner = card.message ? { error: card.status === 'failed', text: card.message, retryable: false } : null;
       stopTimers();
     } else {
       app.banner = null;
@@ -1055,6 +1110,26 @@ textarea:focus-visible {
 
   function ingestToolResult(params) {
     if (!params || typeof params !== 'object') return;
+    if (params.isError) {
+      stopTimers();
+      applyCardSnapshot({
+        version: 1,
+        token: '',
+        title: '派发未启动',
+        status: 'failed',
+        terminal: true,
+        message: extractToolError(params),
+        started_ms: Date.now(),
+        elapsed_ms: 0,
+        batch_size: 0,
+        done_count: 0,
+        active_count: 0,
+        actions: { can_cancel: false, session_bound: false, can_answer_prompt: false },
+        waiting: [],
+        workers: []
+      }, true);
+      return;
+    }
     var meta = params._meta || params.meta || null;
     if (meta && typeof meta === 'object') {
       if (typeof meta.agnRunCardSessionId === 'string' && meta.agnRunCardSessionId.trim()) {
@@ -1103,13 +1178,14 @@ textarea:focus-visible {
   }
 
   function refreshCard(manual) {
-    if (!app.card || !app.card.token) return Promise.resolve();
+    if (app.cancelledByHost || !app.card || !app.card.token) return Promise.resolve();
     if (app.pollInFlight) return Promise.resolve();
     app.pollInFlight = true;
     var args = { token: app.card.token };
     if (app.sessionId) args.manager_session_id = app.sessionId;
     return callServerTool('run_card_state', args).then(function (res) {
       app.pollInFlight = false;
+      if (app.cancelledByHost) return;
       if (res && res.isError) {
         handleRefreshError(extractToolError(res), manual);
         return;
@@ -1123,6 +1199,7 @@ textarea:focus-visible {
       }
     }).catch(function (err) {
       app.pollInFlight = false;
+      if (app.cancelledByHost) return;
       handleRefreshError(err && err.message ? err.message : '与宿主连接中断', manual);
     });
   }
@@ -1504,7 +1581,7 @@ textarea:focus-visible {
       if (firstWait.can_reply) {
         html += '<button type="button" class="btn-answer" data-action="answer">' + ICONS.reply + '<span>答复</span></button>';
       } else {
-        html += '<span class="wait-hint">请在对话中答复</span>';
+        html += '<span class="wait-hint">' + esc(firstWait.reply_blocked_reason || '请在对话中答复') + '</span>';
       }
       html += '</div>';
     }
@@ -1826,6 +1903,72 @@ textarea:focus-visible {
     return { el: list, firstBtn: btns[0] || null };
   }
 
+  function buildMultiChoiceGroup(options, initialValues, onChange) {
+    var list = document.createElement('div');
+    list.className = 'choice-list';
+    list.setAttribute('role', 'group');
+    var selectedSet = {};
+    for (var iv = 0; iv < initialValues.length; iv++) {
+      selectedSet[initialValues[iv]] = true;
+    }
+    var btns = [];
+
+    function orderedValues() {
+      var out = [];
+      for (var i = 0; i < options.length; i++) {
+        if (selectedSet[options[i].value]) out.push(options[i].value);
+      }
+      return out;
+    }
+
+    function sync() {
+      for (var i = 0; i < btns.length; i++) {
+        var val = btns[i].getAttribute('data-value');
+        var sel = Boolean(selectedSet[val]);
+        btns[i].classList.toggle('is-selected', sel);
+        btns[i].setAttribute('aria-checked', sel ? 'true' : 'false');
+      }
+    }
+
+    for (var i = 0; i < options.length; i++) {
+      (function (opt) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'choice-item';
+        btn.setAttribute('role', 'checkbox');
+        btn.setAttribute('data-value', opt.value);
+
+        var dot = document.createElement('span');
+        dot.className = 'choice-radio';
+        dot.setAttribute('aria-hidden', 'true');
+
+        var wrap = document.createElement('span');
+        var lbl = document.createElement('span');
+        lbl.className = 'choice-label';
+        lbl.textContent = opt.label;
+        wrap.appendChild(lbl);
+        if (opt.description) {
+          var desc = document.createElement('span');
+          desc.className = 'choice-desc';
+          desc.textContent = opt.description;
+          wrap.appendChild(desc);
+        }
+        btn.appendChild(dot);
+        btn.appendChild(wrap);
+        btn.addEventListener('click', function () {
+          if (selectedSet[opt.value]) delete selectedSet[opt.value];
+          else selectedSet[opt.value] = true;
+          sync();
+          onChange(orderedValues());
+        });
+        btns.push(btn);
+        list.appendChild(btn);
+      })(options[i]);
+    }
+    sync();
+    return { el: list, firstBtn: btns[0] || null };
+  }
+
   function openModal(config) {
     modalReturnTarget = captureReturnTarget();
     app.modal = config;
@@ -1914,8 +2057,29 @@ textarea:focus-visible {
             showError(extractToolError(res));
             return;
           }
+          var payload = parseToolResultPayload(res);
+          var delivery = payload && typeof payload.delivery_status === 'string' ? payload.delivery_status : '';
+          if (delivery === 'delivery_unknown') {
+            sendBtn.disabled = false;
+            cancelBtn.disabled = false;
+            sendBtn.textContent = '确认送达';
+            showError('送达状态未知，请勿盲目重发，在主对话中调用 wait 确认任务状态。');
+            refreshCard(true);
+            return;
+          }
+          if (delivery === 'voided') {
+            sendBtn.disabled = false;
+            cancelBtn.disabled = false;
+            sendBtn.textContent = '确认送达';
+            showError('当前回合已停止但未能带着该消息重启，请在主对话中查看结果后再决定是否新派。');
+            refreshCard(true);
+            return;
+          }
           app.selected = w.id;
           closeModal();
+          if (delivery === 'restarted') {
+            app.banner = { error: false, text: '已停止原回合并以新消息重启，正在同步新回合状态…', retryable: false };
+          }
           refreshCard(true);
         }).catch(function (err) {
           app.busy = false;
@@ -2035,12 +2199,22 @@ textarea:focus-visible {
           dEl.textContent = item.detail;
           body.appendChild(dEl);
         }
+        var isTruncated = Boolean(item.detail_truncated);
+        if (isTruncated) {
+          var warnBox = document.createElement('p');
+          warnBox.className = 'modal-warn';
+          warnBox.textContent = '命令内容过长已被截断，卡片不可直接放行，请回主对话核对完整内容后再审批，或在此拒绝。';
+          body.appendChild(warnBox);
+        }
         var decision = 'deny';
+        var permChoices = isTruncated
+          ? [{ value: 'deny', label: '拒绝', description: '拒绝本次工具权限请求' }]
+          : [
+              { value: 'allow', label: '允许（仅本次）', description: '仅放行当前这一次工具调用' },
+              { value: 'deny', label: '拒绝', description: '拒绝本次工具权限请求' }
+            ];
         var group = buildChoiceGroup(
-          [
-            { value: 'allow', label: '允许（仅本次）', description: '仅放行当前这一次工具调用' },
-            { value: 'deny', label: '拒绝', description: '拒绝本次工具权限请求' }
-          ],
+          permChoices,
           decision,
           function (v) { decision = v; }
         );
@@ -2049,6 +2223,10 @@ textarea:focus-visible {
 
         okBtn.addEventListener('click', function () {
           if (!app.sessionId) { showError('缺少主管会话标识，请在对话中答复'); return; }
+          if (isTruncated && decision === 'allow') {
+            showError('命令已截断，禁止在卡片中放行');
+            return;
+          }
           app.busy = true;
           okBtn.disabled = true;
           closeBtn.disabled = true;
@@ -2089,27 +2267,44 @@ textarea:focus-visible {
         var firstFocus = null;
         for (var qi = 0; qi < qs.length; qi++) {
           (function (q) {
+            var answerKey = (typeof q.answer_key === 'string' && q.answer_key) ? q.answer_key : q.question;
             var wrap = document.createElement('div');
             wrap.className = 'modal-q-group';
             var lbl = document.createElement('div');
             lbl.className = 'modal-q-label';
-            lbl.textContent = q.question;
+            lbl.textContent = q.question + (q.multi_select ? '（可多选）' : '');
             wrap.appendChild(lbl);
             var opts = Array.isArray(q.options) ? q.options : [];
-            if (opts.length > 0) {
-              answersMap[q.question] = opts[0].label;
+            if (opts.length > 0 && q.multi_select) {
+              var firstVal = opts[0].value || opts[0].label;
+              answersMap[answerKey] = firstVal;
+              var mg = buildMultiChoiceGroup(
+                opts.map(function (o) {
+                  return { value: o.value || o.label, label: o.label, description: o.description || '' };
+                }),
+                [firstVal],
+                function (vals) { answersMap[answerKey] = vals.join(', '); }
+              );
+              wrap.appendChild(mg.el);
+              if (!firstFocus) firstFocus = mg.firstBtn;
+            } else if (opts.length > 0) {
+              var defaultVal = opts[0].value || opts[0].label;
+              answersMap[answerKey] = defaultVal;
               var cg = buildChoiceGroup(
-                opts.map(function (o) { return { value: o.label, label: o.label, description: o.description || '' }; }),
-                opts[0].label,
-                function (v) { answersMap[q.question] = v; }
+                opts.map(function (o) {
+                  return { value: o.value || o.label, label: o.label, description: o.description || '' };
+                }),
+                defaultVal,
+                function (v) { answersMap[answerKey] = v; }
               );
               wrap.appendChild(cg.el);
               if (!firstFocus) firstFocus = cg.firstBtn;
             } else {
+              answersMap[answerKey] = '';
               var inp = document.createElement('textarea');
               inp.className = 'modal-input modal-input-sm';
               inp.placeholder = '输入答复…';
-              inp.addEventListener('input', function () { answersMap[q.question] = inp.value; });
+              inp.addEventListener('input', function () { answersMap[answerKey] = inp.value; });
               wrap.appendChild(inp);
               if (!firstFocus) firstFocus = inp;
             }
@@ -2190,7 +2385,10 @@ textarea:focus-visible {
         keepBtn.disabled = true;
         confirmBtn.textContent = '取消中…';
         Promise.all(activeWorkers.map(function (w) {
-          return callServerTool('cancel', { id: w.invocation_id }).then(function (res) {
+          var cArgs = { id: w.invocation_id };
+          if (app.card && app.card.token) cArgs.card_token = app.card.token;
+          if (app.sessionId) cArgs.manager_session_id = app.sessionId;
+          return callServerTool('cancel', cArgs).then(function (res) {
             return res && res.isError ? extractToolError(res) : null;
           }).catch(function (err) {
             return err && err.message ? err.message : '取消失败';
@@ -2226,7 +2424,7 @@ textarea:focus-visible {
     }
 
     document.addEventListener('keydown', function (ev) {
-      if (!app.modal) return;
+      if (!app.modal || isComposingEvent(ev)) return;
       if (ev.key === 'Escape') {
         ev.preventDefault();
         closeModal();
@@ -2234,13 +2432,14 @@ textarea:focus-visible {
     });
 
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && app.card && !app.card.terminal && app.card.token && app.pollTimer) {
+      if (!document.hidden && !app.cancelledByHost && app.card && !app.card.terminal && app.card.token && app.pollTimer) {
         refreshCard(false);
       }
     });
 
     window.addEventListener('message', function (ev) {
-      var msg = ev && ev.data;
+      if (!ev || (window.parent && ev.source !== window.parent)) return;
+      var msg = ev.data;
       if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
       if ('id' in msg && !msg.method && pendingRpc[msg.id]) {
         var slot = pendingRpc[msg.id];
@@ -2265,6 +2464,7 @@ textarea:focus-visible {
       } else if (method === 'ui/notifications/host-context-changed') {
         applyHostContext(params);
       } else if (method === 'ui/notifications/tool-cancelled') {
+        app.cancelledByHost = true;
         stopTimers();
         app.banner = { error: false, text: '宿主已中止本次工具视图。', retryable: false };
         renderCard(false);
@@ -2281,6 +2481,7 @@ textarea:focus-visible {
     if (!oa || typeof oa !== 'object') return;
     if (oa.theme === 'dark' || oa.theme === 'light') {
       app.theme = oa.theme;
+      document.documentElement.setAttribute('data-theme', app.theme);
       renderCard(false);
     }
     if (oa.toolInput && typeof oa.toolInput.manager_session_id === 'string' && oa.toolInput.manager_session_id.trim()) {
@@ -2292,7 +2493,11 @@ textarea:focus-visible {
         app.sessionId = meta.agnRunCardSessionId.trim();
       }
       if (meta.agnRunCard && typeof meta.agnRunCard === 'object') {
-        applyCardSnapshot(meta.agnRunCard, true);
+        var incomingToken = typeof meta.agnRunCard.token === 'string' ? meta.agnRunCard.token : '';
+        if (!app.card || (incomingToken && app.hydratedOpenAiToken !== incomingToken && app.card.token !== incomingToken)) {
+          app.hydratedOpenAiToken = incomingToken || '__hydrated__';
+          applyCardSnapshot(meta.agnRunCard, true);
+        }
         return;
       }
     }

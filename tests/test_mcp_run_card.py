@@ -831,6 +831,12 @@ async def test_mixed_batch_isolation_redaction_cancel_and_restart_handling(
         assert card["workers"][2]["status"] == "not_started"
         assert card["workers"][2]["can_steer"] is False
         assert card["workers"][2]["can_cancel"] is False
+        # V6: Default A1 must NOT leak raw account handle or provider slug in not_started action/steps.
+        assert "nonexistent-acct" not in card["workers"][2]["action"]
+        assert "claude" not in card["workers"][2]["action"].lower()
+        assert all("nonexistent-acct" not in s for s in card["workers"][2]["steps"])
+        # M1/V3: Non-live-steer CLI (print-mode fake Claude) must NOT expose live-steer button.
+        assert card["workers"][0]["can_steer"] is False
 
         # Cross-supervisor isolation: boss-B cannot read boss-A's token!
         cross = await client.call_tool(
@@ -868,8 +874,25 @@ async def test_mixed_batch_isolation_redaction_cancel_and_restart_handling(
         assert "sk-leak1234567890123456" not in refreshed_text
         assert refreshed["workers"][1]["status"] == "failed"
 
-        # Cancel the held worker via real AGN cancel tool and verify card reflects cancelled & terminal.
-        cancel_res = await client.call_tool("cancel", {"id": results[0]["invocation_id"]})
+        # M2/V4: Cross-workspace card_token cancel is rejected; valid card_token cancel keeps supervisor wait unread!
+        cross_cancel = await client.call_tool(
+            "cancel",
+            {
+                "id": results[0]["invocation_id"],
+                "card_token": token_a,
+                "manager_session_id": "boss-B",
+            },
+        )
+        assert cross_cancel.is_error
+
+        cancel_res = await client.call_tool(
+            "cancel",
+            {
+                "id": results[0]["invocation_id"],
+                "card_token": token_a,
+                "manager_session_id": "boss-A",
+            },
+        )
         assert not cancel_res.is_error
         after_cancel = _as_dict(
             (
@@ -882,6 +905,20 @@ async def test_mixed_batch_isolation_redaction_cancel_and_restart_handling(
         assert after_cancel["workers"][0]["status"] == "cancelled"
         assert after_cancel["terminal"] is True
         assert after_cancel["actions"]["can_cancel"] is False
+        # Supervisor's inbox wait (without explicit ids!) STILL receives the cancelled worker!
+        inbox_wait = _as_dict(
+            (
+                await client.call_tool(
+                    "wait",
+                    {"wait_seconds": 0, "manager_session_id": "boss-A"},
+                )
+            ).structured_content
+        )
+        inbox_updates = _as_list(inbox_wait["updates"])
+        assert any(
+            u.get("invocation_id") == results[0]["invocation_id"] and u.get("status") == "cancelled"
+            for u in inbox_updates
+        )
 
         # Simulate server restart (new _BOOT_ID) -> truthful disconnected state, no leak.
         monkeypatch.setattr(mcp_run_card, "_BOOT_ID", "restarted999")
@@ -1204,10 +1241,15 @@ const doc = {
     if (!this._listeners.has(type)) this._listeners.set(type, []);
     this._listeners.get(type).push(fn);
   },
+  dispatchEvent(ev) {
+    const fns = this._listeners.get(ev.type) || [];
+    for (const fn of [...fns]) fn(ev);
+  },
 };
 
 let api = null;
 const posted = [];
+const winListeners = new Map();
 const sandbox = {
   document: doc,
   console,
@@ -1230,7 +1272,13 @@ const sandbox = {
 sandbox.window = sandbox;
 sandbox.globalThis = sandbox;
 sandbox.parent = { postMessage(msg) { posted.push(msg); } };
-sandbox.addEventListener = () => {};
+sandbox.addEventListener = (type, fn) => {
+  if (!winListeners.has(type)) winListeners.set(type, []);
+  winListeners.get(type).push(fn);
+};
+function dispatchWin(type, ev) {
+  for (const fn of [...(winListeners.get(type) || [])]) fn(ev);
+}
 sandbox.matchMedia = () => ({ matches: false });
 
 vm.runInNewContext(m[1], sandbox);
@@ -1395,8 +1443,142 @@ confirmSteer.dispatchEvent({ type: 'click' });
   assert.equal(modalBackdrop.hidden, false);
   modalBackdrop.querySelector('.btn-danger').dispatchEvent({ type: 'click' });
   await new Promise(r => setTimeout(r, 20));
-  const cancelCalls = calls.slice(4).filter(c => c.name === 'cancel').map(c => c.args.id).sort();
-  assert.deepEqual(cancelCalls, ['inv-1', 'inv-2']);
+  const cancelCallObjs = calls.slice(4).filter(c => c.name === 'cancel');
+  assert.deepEqual(cancelCallObjs.map(c => c.args.id).sort(), ['inv-1', 'inv-2']);
+  assert.ok(cancelCallObjs.every(c => c.args.card_token === 'agnc1.demo.sig' && c.args.manager_session_id === 'sess-1'));
+
+  // 4c. V5: doSteer must surface delivery_unknown / voided instead of silently closing!
+  api.setCallToolOverride(async (name, args) => {
+    calls.push({ name, args });
+    if (name === 'send_to_agent') {
+      return { structuredContent: { invocation_id: 'inv-1', mode: 'steer', delivery_status: 'delivery_unknown' } };
+    }
+    return { structuredContent: sampleCard };
+  });
+  api.applyCardSnapshot(sampleCard, false);
+  api.handleCardAction('steer', 'inv-1');
+  modalBackdrop.querySelector('textarea').value = '检查交付未知';
+  modalBackdrop.querySelector('.btn-primary').dispatchEvent({ type: 'click' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(modalBackdrop.hidden, false, 'modal must stay open on delivery_unknown');
+  assert.ok(modalBackdrop.innerHTML.includes('送达状态未知'));
+  // Close modal manually via Esc (must ignore Esc during IME composition!)
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: true, preventDefault() {} });
+  assert.equal(modalBackdrop.hidden, false, 'IME Esc must not close modal');
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, preventDefault() {} });
+  assert.equal(modalBackdrop.hidden, true);
+
+  // 4d. M5/V1: Truncated native_permission must NOT offer allow option!
+  api.applyCardSnapshot({
+    ...sampleCard,
+    waiting: [{
+      kind: 'native_permission',
+      invocation_id: 'inv-1',
+      worker_label: 'Gemini 4 Neon',
+      role: '执行命令',
+      prompt_id: 'p1234567890abcdef1234567890abcde',
+      tool_name: 'Bash',
+      question: '请求权限：Bash',
+      detail: 'echo hi\nrm -rf /tmp/x',
+      detail_truncated: true,
+      can_reply: true,
+    }],
+  }, false);
+  api.handleCardAction('answer');
+  assert.equal(modalBackdrop.hidden, false);
+  assert.ok(!modalBackdrop.innerHTML.includes('允许（仅本次）'), 'truncated permission must disable allow');
+  assert.ok(modalBackdrop.innerHTML.includes('已被截断'));
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, preventDefault() {} });
+
+  // 4e. M3/V2: Multi-select native_question preserves exact answer_key and multi-select values!
+  const answerCalls = [];
+  api.setCallToolOverride(async (name, args) => {
+    answerCalls.push({ name, args });
+    return { structuredContent: { ...sampleCard, terminal: true, status: 'done', waiting: [], active_count: 0, done_count: 2 } };
+  });
+  api.applyCardSnapshot({
+    ...sampleCard,
+    waiting: [{
+      kind: 'native_question',
+      invocation_id: 'inv-1',
+      worker_label: 'Gemini 4 Neon',
+      role: '确认方案',
+      prompt_id: 'p1234567890abcdef1234567890abcdf',
+      question: '第一行\n第二行问题？',
+      questions: [{
+        question: '第一行\n第二行问题？',
+        answer_key: '第一行\n第二行问题？',
+        multi_select: true,
+        options: [
+          { label: '方案A', value: '方案A', description: '' },
+          { label: '方案B', value: '方案B', description: '' },
+        ],
+      }],
+      can_reply: true,
+    }],
+  }, false);
+  api.handleCardAction('answer');
+  const checks = modalBackdrop.querySelectorAll('.choice-item');
+  assert.equal(checks.length, 2);
+  // First option is pre-selected; click second option to select BOTH!
+  checks[1].dispatchEvent({ type: 'click' });
+  modalBackdrop.querySelector('.btn-primary').dispatchEvent({ type: 'click' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(answerCalls[0].name, 'answer_prompt');
+  assert.deepEqual(JSON.parse(JSON.stringify(answerCalls[0].args.answers)), {
+    '第一行\n第二行问题？': '方案A, 方案B',
+  });
+
+  // 4f. M4: start_agent(wait=true) fallback merges wait.updates and isError shows failure card!
+  api.ingestToolResult({
+    structuredContent: {
+      invocation_id: 'inv-sync-1',
+      status: 'running',
+      wait: {
+        all_finished: true,
+        updates: [{ invocation_id: 'inv-sync-1', status: 'succeeded', elapsed_ms: 4200 }],
+      },
+    },
+  });
+  assert.equal(api.getApp().card.status, 'done');
+  assert.equal(api.getApp().card.elapsed_ms, 4200);
+  assert.equal(api.getApp().card.workers[0].status, 'done');
+
+  api.ingestToolResult({
+    isError: true,
+    content: [{ type: 'text', text: 'Error executing tool start_agent: Invalid cwd' }],
+  });
+  assert.equal(api.getApp().card.status, 'failed');
+  assert.equal(api.getApp().card.terminal, true);
+  assert.ok(shadow.innerHTML.includes('Invalid cwd'));
+
+  // 4g. V7: openai:set_globals theme toggle must NOT regress terminal card back to running!
+  api.applyCardSnapshot({ ...sampleCard, status: 'done', terminal: true, active_count: 0, done_count: 2, waiting: [] }, false);
+  sandbox.openai = {
+    theme: 'dark',
+    toolResponseMetadata: { agnRunCard: sampleCard, agnRunCardSessionId: 'sess-1' },
+  };
+  api.getApp().hydratedOpenAiToken = sampleCard.token;
+  dispatchWin('openai:set_globals', {});
+  assert.equal(api.getApp().theme, 'dark');
+  assert.equal(api.getApp().card.status, 'done');
+  assert.equal(api.getApp().pollTimer, null);
+
+  // 4h. V8: postMessage from untrusted ev.source must be ignored; parent tool-cancelled stops timers permanently!
+  dispatchWin('message', {
+    source: { evil: true },
+    data: { jsonrpc: '2.0', method: 'ui/notifications/tool-input', params: { arguments: { manager_session_id: 'evil-sess' } } },
+  });
+  assert.equal(api.getApp().sessionId, 'sess-1');
+  dispatchWin('message', {
+    source: sandbox.parent,
+    data: { jsonrpc: '2.0', method: 'ui/notifications/tool-cancelled', params: {} },
+  });
+  assert.equal(api.getApp().cancelledByHost, true);
+  assert.equal(api.getApp().pollTimer, null);
+  api.applyCardSnapshot(sampleCard, true);
+  assert.equal(api.getApp().pollTimer, null, 'late snapshot after tool-cancelled must not restart timers');
+  api.getApp().cancelledByHost = false;
 
   // 5. Disconnected / server restart banner
   api.applyCardSnapshot({
@@ -1424,3 +1606,162 @@ confirmSteer.dispatchEvent({ type: 'click' });
     )
     assert completed.returncode == 0, completed.stdout + "\n" + completed.stderr
     assert "UI_TESTS_PASSED" in completed.stdout
+
+
+# 6. Targeted regressions for review findings (M1, M3, M5, V1, V2, V6, S1, S2, U1)
+
+
+def test_prompt_formatting_preserves_full_permission_and_exact_question_keys_or_blocks() -> None:
+    from agentnave.core import InvocationManager
+    from agentnave.native_prompts import NativePrompt, validate_answer
+
+    mgr = InvocationManager()
+    long_cmd = "echo start\n" + ("--flag=1234567890 " * 25) + "\n&& rm -rf /tmp/danger"
+    assert len(long_cmd) > 400
+    perm = NativePrompt("a" * 32, "permission", "Bash", long_cmd)
+    formatted = mcp_run_card._format_prompt_summary(mgr, "no-such-inv", perm)  # pyright: ignore[reportPrivateUsage]
+    assert "rm -rf /tmp/danger" in formatted["detail"]
+    assert "\n" in formatted["detail"]
+    assert formatted["detail_truncated"] is False
+
+    huge_perm = NativePrompt("b" * 32, "permission", "Bash", "x" * 4500)
+    formatted_huge = mcp_run_card._format_prompt_summary(mgr, "no-such-inv", huge_perm)  # pyright: ignore[reportPrivateUsage]
+    assert formatted_huge["detail_truncated"] is True
+
+    # Multi-line + multiSelect question preserves verbatim answer_key and validates cleanly.
+    q_text = "请选择部署环境：\n（可多选）"
+    q_prompt = NativePrompt(
+        "c" * 32,
+        "question",
+        "AskUserQuestion",
+        "",
+        questions=[
+            {
+                "question": q_text,
+                "multiSelect": True,
+                "options": [{"label": "预发"}, {"label": "生产"}],
+            }
+        ],
+    )
+    q_summary = mcp_run_card._format_prompt_summary(mgr, "no-such-inv", q_prompt)  # pyright: ignore[reportPrivateUsage]
+    assert q_summary["can_reply_prompt"] is True
+    q0 = q_summary["questions"][0]
+    assert q0["answer_key"] == q_text
+    assert q0["multi_select"] is True
+    validate_answer(q_prompt, None, None, {q0["answer_key"]: "预发, 生产"})
+
+    # >4 questions or secret-redacted question must set can_reply_prompt=False!
+    too_many = NativePrompt(
+        "d" * 32,
+        "question",
+        "AskUserQuestion",
+        "",
+        questions=[{"question": f"Q{i}", "options": [{"label": "Y"}]} for i in range(5)],
+    )
+    assert (
+        mcp_run_card._format_prompt_summary(mgr, "no-such-inv", too_many)["can_reply_prompt"]  # pyright: ignore[reportPrivateUsage]
+        is False
+    )
+
+    secret_q = NativePrompt(
+        "e" * 32,
+        "question",
+        "AskUserQuestion",
+        "",
+        questions=[{"question": "Confirm sk-secret9999999999999999?", "options": []}],
+    )
+    assert (
+        mcp_run_card._format_prompt_summary(mgr, "no-such-inv", secret_q)["can_reply_prompt"]  # pyright: ignore[reportPrivateUsage]
+        is False
+    )
+
+
+def test_path_redaction_tool_sanitization_token_budget_and_partial_disconnect() -> None:
+    from agentnave.core import InvocationManager
+
+    mgr = InvocationManager()
+    cleaned = mcp_run_card._clean_text(  # pyright: ignore[reportPrivateUsage]
+        mgr,
+        None,
+        "failed in /Users/alice/.agentnave-accounts/claude/work and /Users/alice/repo/secret.py",
+    )
+    assert "/Users/alice" not in cleaned
+    assert ".agentnave-accounts" not in cleaned
+    assert "[账号目录]" in cleaned
+
+    # U1: _describe_doing sanitizes tool name secrets.
+    doing = mcp_run_card._describe_doing(  # pyright: ignore[reportPrivateUsage]
+        mgr, "no-inv", None, "tool", "shell:sk-leak12345678901234567890"
+    )
+    assert "sk-leak12345678901234567890" not in doing
+
+    # S2/U2: 8-item not_started batch with long Chinese errors stays well under 8192-char token limit.
+    long_zh = "账号配置错误或运行环境异常导致的超长中文提示信息" * 20
+    entries = [
+        mcp_run_card._token_entry_from_item(  # pyright: ignore[reportPrivateUsage]
+            cast(
+                Any,
+                {
+                    "status": "not_started",
+                    "reason": "invalid_request",
+                    "error": {"code": "invalid_request", "message": long_zh},
+                    "provider": "claude",
+                },
+            ),
+            idx,
+            f"超长中文角色名称测试条目{idx}",
+        )
+        for idx in range(8)
+    ]
+    token = mcp_run_card._sign_token(  # pyright: ignore[reportPrivateUsage]
+        {
+            "v": 1,
+            "b": mcp_run_card._BOOT_ID,  # pyright: ignore[reportPrivateUsage]
+            "w": "ws-test",
+            "t": "超长批量任务标题" * 4,
+            "s": 1700000000000,
+            "e": True,
+            "i": entries,
+        }
+    )
+    assert len(token) <= 6000
+
+    # S1: partial missing live worker emits disconnected placeholder instead of falsely marking done.
+    summary = mcp_run_card._summarize_card(  # pyright: ignore[reportPrivateUsage]
+        token=token,
+        title="混批",
+        started_ms=1700000000000,
+        workers=[
+            {"status": "done", "start_offset_ms": 0, "elapsed_ms": 1000, "can_cancel": False},
+            mcp_run_card._build_disconnected_worker(1, "失效成员"),  # pyright: ignore[reportPrivateUsage]
+        ],
+        waiting=[],
+        session_bound=True,
+        has_explicit_session=True,
+    )
+    assert summary["batch_size"] == 2
+    assert summary["status"] == "disconnected"
+    assert summary["terminal"] is True
+
+
+def test_run_card_follows_continuation_non_destructively(tmp_path: Path) -> None:
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+
+    mgr = InvocationManager()
+    convs = Conversations(mgr, tmp_path)
+    convs.collab.continuations["inv-old"] = {"next_invocation_id": "inv-new", "source": "queue"}
+    owners: dict[str, str | None] = {"inv-old": "ws-1", "inv-new": "ws-1", "inv-other": "ws-2"}
+    followed, restarting = mcp_run_card._resolve_followed_invocation_id(  # pyright: ignore[reportPrivateUsage]
+        convs, "inv-old", owners, "ws-1"
+    )
+    assert followed == "inv-new"
+    assert restarting is False
+    # Must NOT consume collab.continuations (wait() still needs it)!
+    assert "inv-old" in convs.collab.continuations
+    # Cross-workspace continuation must NOT be followed!
+    convs.collab.continuations["inv-old"] = {"next_invocation_id": "inv-other", "source": "queue"}
+    blocked_follow, _ = mcp_run_card._resolve_followed_invocation_id(  # pyright: ignore[reportPrivateUsage]
+        convs, "inv-old", owners, "ws-1"
+    )
+    assert blocked_follow == "inv-old"
