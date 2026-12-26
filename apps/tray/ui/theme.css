@@ -101,7 +101,26 @@
   --term-bright-magenta: #cfbfff;
   --term-bright-cyan: #7fe6dc;
   --term-bright-white: #f0f0f0;
+  --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* Typography tokens — single source of truth across all tray pages (see docs/context/ui-typography.md).
+     All UI text uses the five semantic size tiers (--text-xs through --text-metric); --text-micro is
+     reserved strictly for chart axis ticks and pure-number badges/counters. Monospace text shares the
+     same size tokens. Hierarchy is carried by the three weights (--fw-*) and ink tones, not 0.5px steps. */
+  --text-micro: 11px;   /* chart axis ticks & pure-number badges/counters only */
+  --text-xs: 12px;      /* auxiliary: hints, timestamps, tags, table headers, badges */
+  --text-sm: 13px;      /* body: lists, buttons, inputs, settings labels, messages */
+  --text-md: 15px;      /* section headings, card titles */
+  --text-lg: 18px;      /* page and dialog titles */
+  --text-metric: 24px;  /* large usage / KPI numbers */
+  --lh-tight: 1.2;
+  --lh-snug: 1.35;
+  --lh-normal: 1.5;
+  --lh-relaxed: 1.6;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
 
   /* Motion tokens — single source of truth across Office, Panel, Settings, Usage.
      Enters align with standard tiers (100-150 / 150-200 / 200-260 / 250-350ms);

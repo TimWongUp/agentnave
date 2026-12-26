@@ -30,7 +30,7 @@
   // The office's themes, one press apart: the App has them in its settings.
   addEventListener("load", () => {
     const bar = document.createElement("div");
-    Object.assign(bar.style, { position: "fixed", zIndex: 40, right: "45%", bottom: "54px", display: "flex", gap: "4px", padding: "4px", borderRadius: "10px", background: "var(--bg)", font: "12px system-ui" });
+    Object.assign(bar.style, { position: "fixed", zIndex: 40, right: "45%", bottom: "54px", display: "flex", gap: "4px", padding: "4px", borderRadius: "10px", background: "var(--bg)", fontFamily: "var(--sans)", fontSize: "var(--text-xs)" });
     bar.id = "preview-style";
     for (const [i, name] of ["机芯", "潮汐"].entries()) {
       const button = document.createElement("button");

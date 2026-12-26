@@ -41,9 +41,9 @@ dialog.ob::backdrop {
 }
 .ob-frame h2 {
   margin: 0;
-  font-size: 20px;
-  font-weight: 650;
-  line-height: 1.35;
+  font-size: var(--text-lg);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-snug);
 }
 .ob-head {
   display: flex;
@@ -110,14 +110,14 @@ dialog.ob::backdrop {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: var(--text-sm);
 }
 .ob-pill {
   flex: none;
-  padding: 1px 9px;
+  padding: 2px 9px;
   border: 1px solid var(--line);
   border-radius: 99px;
-  font-size: 11.5px;
+  font-size: var(--text-xs);
   color: var(--muted);
 }
 .ob-pill.is-ok {
@@ -134,21 +134,21 @@ dialog.ob::backdrop {
 }
 .ob-link {
   flex: none;
-  font-size: 12px;
+  font-size: var(--text-xs);
   color: var(--task);
 }
 .ob-note {
   display: block;
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: var(--text-xs);
+  line-height: var(--lh-relaxed);
   color: var(--muted);
 }
 .ob-note .ob-spin {
   margin-right: 8px;
 }
 .ob-error {
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: var(--text-xs);
+  line-height: var(--lh-relaxed);
   color: var(--bad);
   overflow-wrap: anywhere;
 }
@@ -194,21 +194,23 @@ dialog.ob::backdrop {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 14px;
-  font-weight: 600;
+  font-size: var(--text-md);
+  font-weight: var(--fw-semibold);
+  line-height: var(--lh-snug);
 }
 .ob-card-note {
-  font-size: 12px;
-  line-height: 1.5;
+  font-size: var(--text-xs);
+  line-height: var(--lh-normal);
   color: var(--muted);
 }
 .ob-tag {
-  padding: 0 8px;
+  padding: 1px 8px;
   border-radius: 99px;
   background: color-mix(in srgb, var(--run) 18%, transparent);
   color: var(--run);
-  font-size: 11px;
-  font-weight: 600;
+  font-size: var(--text-xs);
+  font-weight: var(--fw-semibold);
+  line-height: 18px;
 }
 .ob-foot {
   display: flex;
@@ -241,7 +243,7 @@ dialog.ob::backdrop {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
-  font-weight: 600;
+  font-weight: var(--fw-semibold);
 }
 .ob-foot button.ob-primary.is-busy:disabled {
   opacity: 0.8;

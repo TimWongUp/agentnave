@@ -28,8 +28,8 @@ window.ScoreChart = (() => {
   function histogram(hist, threshold) {
     const levelsMode = hist.mode === "levels";
     const hasLabels = levelsMode && hist.bins.some(bin => bin.label != null && String(bin.label).trim() !== "");
-    const BASE = hasLabels ? 96 : 104;
-    const H = hasLabels ? 134 : 126;
+    const BASE = hasLabels ? 94 : 104;
+    const H = hasLabels ? 138 : 128;
     const peak = Math.max(1, ...hist.bins.map(bin => bin.count));
     const plotW = W - LEFT - RIGHT;
     const slot = plotW / hist.bins.length;
@@ -43,7 +43,7 @@ window.ScoreChart = (() => {
 
     if (levelsMode) {
       const gap = Math.min(5, Math.max(1.5, slot * 0.14));
-      const maxCols = Math.max(4, Math.floor((slot - 6) / 5));
+      const maxCols = Math.max(4, Math.floor((slot - 4) / 6));
       hist.bins.forEach((bin, i) => {
         const cx = LEFT + (i + 0.5) * slot;
         const above = bin.index >= threshold - 1e-9;
@@ -58,11 +58,11 @@ window.ScoreChart = (() => {
         const tickText = hasLabels ? String(bin.index) : AN.L(`${bin.index} 分`, String(bin.index));
         nodes.push(el("g", {},
           el("title", {}, tip),
-          el("text", { class: "s-axis", x: cx, y: BASE + 13, "text-anchor": "middle" }, tickText)));
+          el("text", { class: "s-axis", x: cx, y: BASE + 15, "text-anchor": "middle" }, tickText)));
         if (hasLabels && fullLabel) {
           nodes.push(el("g", {},
             el("title", {}, fullLabel),
-            el("text", { class: "s-axis s-axis-desc", x: cx, y: BASE + 25, "text-anchor": "middle" }, shortDesc(fullLabel, maxCols))));
+            el("text", { class: "s-axis s-axis-desc", x: cx, y: BASE + 29, "text-anchor": "middle" }, shortDesc(fullLabel, maxCols))));
         }
       });
       const mark = LEFT + (clamp(threshold, hist.min, hist.max) + 0.5) * slot;

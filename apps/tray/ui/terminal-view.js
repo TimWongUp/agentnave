@@ -21,6 +21,14 @@ window.TerminalView = (() => {
     const style = getComputedStyle(root);
     return Object.fromEntries(Object.entries(SKIN).map(([name, token]) => [name, style.getPropertyValue(`--term-${token}`).trim()]));
   };
+  const typography = () => {
+    const style = getComputedStyle(root);
+    const num = (token) => {
+      const value = parseFloat(style.getPropertyValue(token));
+      return Number.isFinite(value) && value > 0 ? value : undefined;
+    };
+    return { fontSize: num("--text-sm"), fontWeightBold: num("--fw-semibold") };
+  };
   // The cursor stops blinking with "reduce motion", as the App's own animations do.
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const still = () => root.dataset.motion === "reduce" || (root.dataset.motion !== "full" && reducedMotion.matches);
@@ -82,8 +90,9 @@ window.TerminalView = (() => {
       this.writeDone = null;
       this.element = document.createElement("div");
       this.element.className = "tm-term";
+      const { fontSize, fontWeightBold } = typography();
       this.term = new Terminal({
-        fontFamily: FONT, fontSize: 13, lineHeight: 1.3, fontWeightBold: 600, cursorBlink: !still(),
+        fontFamily: FONT, fontSize, lineHeight: 1.3, fontWeightBold, cursorBlink: !still(),
         cursorStyle: "bar", cursorWidth: 2, scrollback: 5000, macOptionClickForcesSelection: true,
         drawBoldTextInBrightColors: false, theme: theme(), minimumContrastRatio: CONTRAST,
       });

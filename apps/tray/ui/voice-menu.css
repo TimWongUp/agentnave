@@ -2,7 +2,7 @@
 @keyframes voice-wave { 0%, 100% { transform: scaleY(.45); } 50% { transform: scaleY(1); } }
 .bar-voice-wrap { position: relative; }
 .bar-voice-wrap[hidden] { display: none; }
-.bar-voice { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100px; height: 26px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 550; cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
+.bar-voice { display: flex; align-items: center; justify-content: center; gap: 6px; width: 100px; height: 26px; padding: 0 8px; border: 0; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: var(--text-xs); font-weight: var(--fw-medium); cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out); }
 .bar-voice:hover, .bar-voice[aria-expanded="true"] { color: var(--ink); }
 /* Sound waves move only while audio is actually playing. */
 .bar-voice-wrap:is([data-state="speaking"], [data-state="preparing"], [data-state="paused"]) .bar-voice { background: color-mix(in srgb, var(--run) 16%, transparent); color: var(--run); }
@@ -24,13 +24,13 @@
 .voice-cover-heads[data-count="5"] > :nth-child(n+3), .voice-cover-heads[data-count="6"] > * { grid-column: span 2; }
 .voice-cover-heads .head { display: block; width: 100%; height: 100%; background: center / cover no-repeat; }
 .voice-album-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.voice-album-title { max-width: 100%; align-self: flex-start; padding: 0; border: 0; background: none; overflow: hidden; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; line-height: 1.35; text-align: left; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.voice-album-title { max-width: 100%; align-self: flex-start; padding: 0; border: 0; background: none; overflow: hidden; color: var(--ink); font: inherit; font-size: var(--text-sm); font-weight: var(--fw-semibold); line-height: var(--lh-snug); text-align: left; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .voice-album-title:disabled { cursor: default; }
-.voice-album-line { display: flex; align-items: baseline; min-width: 0; color: var(--muted); font-size: 12px; line-height: 1.35; }
+.voice-album-line { display: flex; align-items: baseline; min-width: 0; color: var(--muted); font-size: var(--text-xs); line-height: var(--lh-snug); }
 .voice-album-who { min-width: 0; padding: 0; border: 0; background: none; overflow: hidden; color: inherit; font: inherit; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .voice-album-title:hover:enabled, .voice-album-who:hover { color: var(--run); }
 /* Up next: what is queued, one row each; what plays now is the hero above. */
-.voice-next-title { margin: 4px 0 -4px; padding-top: 12px; border-top: .5px solid var(--line-strong); color: var(--ink); font-size: 13px; font-weight: 600; }
+.voice-next-title { margin: 4px 0 -4px; padding-top: 12px; border-top: .5px solid var(--line-strong); color: var(--ink); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
 .voice-next-title[hidden] { display: none; }
 .voice-queue { display: flex; flex-direction: column; max-height: min(320px, 50vh); margin: 0 -6px -4px; padding: 0; overflow-y: auto; list-style: none; }
 .voice-queue[hidden] { display: none; }
@@ -41,8 +41,8 @@
 .voice-queue-play { position: absolute; inset: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
 .voice-queue-head .head { display: block; width: 34px; height: 34px; border-radius: 6px; background: var(--card-hover) center / cover no-repeat; box-shadow: 0 0 0 .5px var(--line); }
 .voice-queue-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; pointer-events: none; }
-.voice-queue-line { overflow: hidden; color: var(--ink); font-size: 12.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
-.voice-queue-who { display: flex; align-items: baseline; gap: 5px; min-width: 0; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.voice-queue-line { overflow: hidden; color: var(--ink); font-size: var(--text-sm); font-weight: var(--fw-medium); white-space: nowrap; text-overflow: ellipsis; }
+.voice-queue-who { display: flex; align-items: baseline; gap: 5px; min-width: 0; color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }
 .voice-queue-who > span { flex: none; }
 .voice-queue-album { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .voice-queue-album:empty { display: none; }
@@ -55,7 +55,7 @@
 
 .bar-voice-label { white-space: nowrap; }
 .voice-player { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.voice-status { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.voice-status { margin: 0; color: var(--muted); font-size: var(--text-xs); line-height: var(--lh-normal); overflow-wrap: anywhere; }
 .voice-status[hidden] { display: none; }
 .voice-status[data-error="true"] { color: var(--bad); }
 .voice-controls { display: grid; grid-template-columns: repeat(5, 1fr); justify-items: center; align-items: center; height: 44px; }
