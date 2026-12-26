@@ -186,9 +186,13 @@ def _judge(answers: Answers, complete: bool) -> tuple[ReviewDepth, str]:
     if chosen != "waived":
         return chosen, f"The decision model chose {chosen}."
     waiver = answers.get("waiver")
+    if isinstance(waiver, DecisionError):
+        raise waiver
+    if isinstance(waiver, ChoiceAnswer) and waiver.choice == _NO_WAIVER:
+        return "quick", "The decision model waived review without a permitted ground."
     ground = _WAIVERS.get(waiver.choice) if isinstance(waiver, ChoiceAnswer) else None
     if ground is None:
-        return "quick", "The decision model waived review without a permitted ground."
+        raise DecisionError("bad_response", "Invalid reason for waiving review.")
     if not complete:
         return "quick", "The change is too long for the decision model to see in full."
     return "waived", f"{ground[0].upper()}{ground[1:]}."

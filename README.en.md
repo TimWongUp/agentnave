@@ -49,6 +49,8 @@ For big, messy tasks. The supervisor splits the work among team leads. Each lead
 
 In the app, choose who does the easy work, who does the hard work and who checks code, and jobs follow your plan. You can also set backups: if an AI is out of quota when a job is handed out, the next one steps in.
 
+In Settings → Review, enable reviews per app and choose reviewers separately for AgentNave and T3 Code. Reviewers from a different model family than the authors get priority. If the decision model picks seats, it also assesses review depth using the change title, description and line counts per file.
+
 ### 🏢 An office you can see
 
 Expand a task in group chat or select a member to review messages, tool progress and delivery updates by turn. Details vary by CLI. The timeline is read-only. Send follow-ups and handle approvals in your original assistant.

@@ -65,7 +65,6 @@ def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
                     cast(dict[str, Any], field).pop(facet, None)
         tasks = cast(dict[str, Any], props).get("tasks")
         if isinstance(tasks, dict):
-            cast(dict[str, Any], tasks).pop("maxItems", None)  # the description says 1-8 tasks
             items = cast(dict[str, Any], tasks).get("items")
             if isinstance(items, dict):
                 items_dict = cast(dict[str, Any], items)
@@ -82,7 +81,7 @@ def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
                     if "implementers" in tp:
                         tp["implementers"] = {
                             "type": "array",
-                            "description": "Review: models/task ids that wrote the change",
+                            "description": "Reviewer: author models/IDs",
                             "items": {"type": "string"},
                         }
                     if "isolation" in tp:

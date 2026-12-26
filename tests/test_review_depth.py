@@ -142,14 +142,17 @@ async def test_depth_request_holds_title_description_and_line_counts_only(
 async def test_waiver_needs_a_permitted_ground_and_the_whole_change(decider: _Decider) -> None:
     decider.depth = ChoiceAnswer("waived")
     brief = ReviewBrief(numstat=_NUMSTAT)
+    decider.waiver = ChoiceAnswer("none")
+    found = await decide_depth("t", brief)
+    assert found["depth"] == "quick" and found.get("slots") == ["review-quick"]
     for answer in (
-        ChoiceAnswer("none"),
         ChoiceAnswer("invented"),
         DecisionError("bad_response", "no answer"),
     ):
         decider.waiver = answer
         found = await decide_depth("t", brief)
-        assert found["depth"] == "quick" and found.get("slots") == ["review-quick"]
+        assert found["depth"] == "standard" and found.get("slots") == ["review-main"]
+        assert found["decided_by"] == "fallback" and "error" in found
 
     decider.waiver = ChoiceAnswer("typo")
     waived = await decide_depth("t", brief)
