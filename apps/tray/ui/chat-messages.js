@@ -991,7 +991,6 @@ function updateMessage(rec, m, ctx, id) {
   }
   AN.voice?.decorate(rec, m, ctx);
   const [verb, to, verb2 = "", lock = ""] = verbOf(m, ctx);
-  setClass(rec.verb, verb ? "m-verb" : "m-verb");
   const priv =
     m.kind === "instruction" ||
     (m.thread?.kind === "room" && m.visibility !== "public" && !isBoss(m));

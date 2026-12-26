@@ -296,33 +296,38 @@ function activeSelection() {
 function handoffParts(c) {
   const parts = [];
   for (const item of c.handoff_from || []) {
+    const at = AN.at(item.claimed_at);
     if (item.status === "linked" && item.group) {
       const prefix = L(`接手自 ${item.label}「`, `Taken over from ${item.label} "`), suffix = L("」", '"');
-      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group });
+      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent") });
+      parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent"), at });
     }
   }
   for (const item of c.handoff_to || []) {
+    const at = AN.at(item.claimed_at);
     if (item.status === "marked") {
-      parts.push({ text: L("已标为已接手", "Marked as taken over") });
+      parts.push({ text: L("已标为已接手", "Marked as taken over"), at });
     } else if (item.status === "claimed") {
-      parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`) });
+      parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`), at });
     } else if (item.status === "linked" && item.group) {
       const prefix = L(`已由 ${item.label}「`, `Taken over by ${item.label} "`), suffix = L("」接手", '"');
-      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group });
+      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L(`已由 ${item.label} 接手（已清理）`, `Taken over by ${item.label} (cleaned)`) });
+      parts.push({ text: L(`已由 ${item.label} 接手（已清理）`, `Taken over by ${item.label} (cleaned)`), at });
     }
   }
   return parts;
 }
 function handoffNotes(c) {
-  return [...handoffParts(c), ...(c.took_over ? [{ text: c.took_over }] : [])];
+  return [...handoffParts(c), ...(c.took_over ? [{ text: c.took_over, at: 0 }] : [])];
 }
-// The office header carries the app name and the latest handoff record; earlier ones stay in its tooltip.
+// The office header carries the app name and the latest handoff record (by claimed_at when present); earlier ones stay in its tooltip.
 function renderHeadSub(t, c) {
-  const notes = handoffNotes(c), latest = notes.at(-1) || null;
+  const notes = handoffNotes(c);
+  const latest = notes.length
+    ? notes.reduce((best, cur) => (cur.at > 0 && cur.at >= (best.at || 0)) || (!best.at && !cur.at) ? cur : best, notes[0])
+    : null;
   const tip = notes.length ? notes.map((p) => p.text).join("\n") : null;
   const key = JSON.stringify([c.label || "", latest, tip || ""]);
   if (t.subKey === key) return;
@@ -1505,13 +1510,15 @@ const Orbit = (() => {
   const ROOM = { figure: 128, seat: 112, row: 4, corner: 22 }; // px: a figure's width at the curved table and at a straight one, where so many sit side by side
   const roomed = new WeakMap(); // a room -> how it was furnished last
   function seatRows(node) {
-    const scene = node.querySelector(".mscene"), seats = seatsOf(node), n = seats.length, row = Math.ceil(n / Math.max(1, Math.ceil(n / ROOM.row))), key = `rows|${n}`;
+    const scene = node.querySelector(".mscene"), seats = seatsOf(node), n = seats.length, row = Math.ceil(n / Math.max(1, Math.ceil(n / ROOM.row)));
+    const seatW = Math.round(Math.max(ROOM.seat, 70 * (text || TEXT[0]))), key = `rows|${n}|${seatW}`;
     if (roomed.get(node) === key) return;
     roomed.set(node, key);
     node.style.width = node.style.height = "";
-    scene.style.width = n ? `${row * ROOM.seat}px` : "";
+    scene.style.setProperty("--S", `${seatW}px`);
+    scene.style.width = n ? `${row * seatW}px` : "";
     // the wood goes on from one seat of a row to the next
-    seats.forEach((seat, i) => { seat.style.left = seat.style.top = ""; seat.style.setProperty("--x", `${-(i % row) * ROOM.seat}px`); });
+    seats.forEach((seat, i) => { seat.style.left = seat.style.top = ""; seat.style.setProperty("--x", `${-(i % row) * seatW}px`); });
   }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node), key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
@@ -1607,7 +1614,8 @@ const Orbit = (() => {
     };
     let found = at(text || TEXT[0], compactText);
     if (drawn && view) return found;
-    if (drawn && !compactText && (found.reads >= READ * 0.96 || text === TEXT.at(-1)) && (found.reads <= READ * 1.3 || text === TEXT[0]) && found.reads >= READ * 0.96) return found;
+    if (drawn && !compactText && found.reads >= READ * 0.96 && (found.reads <= READ * 1.3 || text === TEXT[0])) return found;
+    if (drawn && compactText && (found.reads >= READ * 0.96 || text === U_COMPACT_MAX) && found.reads <= READ * 1.3 && (fit(found.bounds).k || 1) * TEXT.at(-1) < READ) return found;
     for (const size of TEXT) if ((found = at(size, false)).reads >= READ) return found;
     // Crowded floor: hide model & effort lines (hover card still shows them) so names and status stay legible.
     const k = fit(found.bounds).k || 1;

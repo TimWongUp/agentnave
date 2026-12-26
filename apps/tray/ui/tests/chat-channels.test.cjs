@@ -743,4 +743,21 @@ test("F5: message header puts role under avatar, strips duplicate role prefix, d
   assert.equal(recSteer.rank.textContent, "主管");
   assert.equal(recSteer.verb.textContent, "插话给 纯黑色板");
   assert.equal(recSteer.model.textContent, "Opus 5.6 · high");
+
+  // Consecutive same-speaker messages share speaker key so chat.js marks data-cont to omit avatar & role together,
+  // while switching speakers or carrying a destination verb resets continuity.
+  const mLead2 = { ...mLead, id: "m-lead-2", time: "2026-10-15T10:00:30Z", text: "补充一句" };
+  const recLead2 = context.createMessage(mLead2);
+  context.updateMessage(recLead2, mLead2, ctx, mLead2.id);
+  const k1 = context.messageSpeakerKey(mLead, ctx);
+  const k2 = context.messageSpeakerKey(mLead2, ctx);
+  const kOther = context.messageSpeakerKey(mUnnamed, ctx);
+  assert.ok(k1 && k1 === k2, "consecutive messages from same speaker share speaker key");
+  assert.notEqual(k1, kOther, "different speaker produces a different key");
+  const cont2 = Boolean(k2 && k2 === k1 && !(recLead2.verb.textContent || recLead2.verb2.textContent || recLead2.lock.textContent));
+  const contDisp = Boolean(context.messageSpeakerKey(mDisp, ctx) === k1 && !(recDisp.verb.textContent || recDisp.verb2.textContent || recDisp.lock.textContent));
+  assert.equal(cont2, true, "same speaker without destination metadata collapses avatar+role");
+  assert.equal(contDisp, false, "dispatch verb breaks consecutive collapse so destination stays visible");
+  const chatCss = require("node:fs").readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(chatCss, /\.tp-im \.msg\[data-cont\] \.m-h \{ display:\s*none;/);
 });

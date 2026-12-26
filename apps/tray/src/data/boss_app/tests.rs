@@ -1401,6 +1401,22 @@ fn codex_effort_survives_long_turns_beyond_tail_window_and_clears_on_explicit_no
     }
     assert_eq!(effort::codex(&codex).as_deref(), Some("xhigh"));
 
+    // Growing file appends a new `low` turn_context followed by >256 KiB of tool output in one
+    // burst: bounded scan back to previous `len` catches the new effort instead of staying stuck.
+    effort::expire_cache_for_test(&codex);
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&codex).unwrap();
+        writeln!(
+            f,
+            "{{\"type\":\"turn_context\",\"payload\":{{\"model\":\"gpt-5.4\",\"effort\":\"low\"}}}}"
+        )
+        .unwrap();
+        for _ in 0..80 {
+            f.write_all(pad.as_bytes()).unwrap();
+        }
+    }
+    assert_eq!(effort::codex(&codex).as_deref(), Some("low"));
+
     // Explicit new turn_context with no effort field clears the cached effort.
     effort::expire_cache_for_test(&codex);
     {

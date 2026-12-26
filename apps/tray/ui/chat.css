@@ -971,7 +971,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 
 /* a meeting in session is a room of its own (chat-office.js): figures side by side at a table, what they say over their heads,
    their name and their part below. Here its walls and its table are straight; the clockwork one is in office-look.css. */
-.stage .room { box-sizing: border-box; width: max-content; min-width: 280px; max-width: 490px; padding: 12px 16px 14px; border: 1.5px solid var(--state, var(--line-strong)); border-radius: 22px; background: var(--office-ground); box-shadow: none; }
+.stage .room { box-sizing: border-box; width: max-content; min-width: 280px; max-width: none; padding: 12px 16px 14px; border: 1.5px solid var(--state, var(--line-strong)); border-radius: 22px; background: var(--office-ground); box-shadow: none; }
 .stage .room:is(:hover, .sel, :focus-visible) { border-color: var(--state, var(--muted)); background: color-mix(in srgb, var(--ink) 4%, var(--office-ground)); outline: none; }
 .stage .room .zone-h { gap: 10px; font-size: min(calc(13 * var(--u)), 27px); line-height: 31px; letter-spacing: 0; color: var(--ink); }
 .stage .room-at { display: flex; flex: none; align-items: center; gap: 7px; margin-left: auto; font-size: min(calc(11 * var(--u)), 22px); font-weight: 450; color: var(--muted); }
@@ -979,8 +979,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .room-n { min-width: 1.35em; padding: 0 .3em; box-sizing: border-box; border-radius: 99px; background: var(--office-ask); color: #1b1204; font-size: .85em; font-weight: 750; line-height: 1.35; text-align: center; }
 [data-tone="bad"] .room-n { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
 .room-n:empty { display: none; }
-.mscene { --S: 112px; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: 48px 0; margin: 46px auto 0; }
-.seat { position: relative; flex: none; width: var(--S); height: calc(var(--S) * 1.104 + 54px); }
+.mscene { --S: 112px; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: max(36px, calc(26 * var(--u))) 0; margin: max(36px, calc(24 * var(--u))) auto 0; }
+.seat { position: relative; flex: none; width: var(--S); height: calc(var(--S) * 1.104 + 10px + 27 * var(--u)); }
 .seat .l-chair { left: 0; width: 100%; z-index: 0; }
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: var(--near, 1); }
 .seat.empty > .fig { opacity: 0; }
@@ -993,12 +993,12 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat .seat-nm { font-size: calc(11.5 * var(--u)); line-height: calc(14 * var(--u)); font-weight: 650; color: var(--ink); }
 .seat .plate { padding: 0; background: none; font-size: calc(10.5 * var(--u)); line-height: calc(13 * var(--u)); font-weight: 500; color: var(--muted); }
 .seat .plate:empty { display: none; }
-.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-24 * var(--u)); display: block; height: calc(22 * var(--u)); padding: 0 calc(8 * var(--u)); border-radius: 99px; transform: translateX(-50%); font-size: calc(12.5 * var(--u)); font-weight: 600; line-height: calc(22 * var(--u)); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
+.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-23 * var(--u)); display: block; max-width: calc(100% - 2px); height: calc(20 * var(--u)); padding: 0 calc(3.5 * var(--u)); border-radius: 99px; transform: translateX(-50%); font-size: calc(12.5 * var(--u)); font-weight: 600; line-height: calc(20 * var(--u)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .seat[data-tone="run"] { --rim: var(--office-run-line); }
 .seat[data-tone="bad"] { --rim: var(--office-bad-line); }
 :root[data-theme="light"] .seat[data-tone="run"] { --rim: var(--run); }
-.dots { display: inline-flex; gap: 3px; margin-left: 5px; vertical-align: middle; }
-.dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .7; }
+.dots { display: inline-flex; gap: calc(1.5 * var(--u, 1px)); margin-left: calc(2 * var(--u, 1px)); vertical-align: middle; }
+.dots i { width: calc(2.2 * var(--u, 1px)); height: calc(2.2 * var(--u, 1px)); border-radius: 50%; background: currentColor; opacity: .7; }
 :root:not([data-still]) .room:not([data-unseen]) .dots i { animation: dot 1.2s var(--ease-loop) infinite; }
 .dots i:nth-child(2) { animation-delay: .2s !important; }
 .dots i:nth-child(3) { animation-delay: .4s !important; }

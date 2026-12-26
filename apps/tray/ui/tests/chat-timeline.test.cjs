@@ -957,7 +957,8 @@ test("F6: segment timestamps keep first-seen at across streaming appends, suppor
   assert.equal(stamps[1].textContent, c.context.clock(t2SameMinute));
   assert.deepEqual(c.words(live), ["先看配色和对比度", "再查字体"]);
 
-  // Updating only `at` on an already-rendered progress segment does NOT re-run renderMarkdown.
+  // Updating only `at` on an already-rendered progress segment (e.g. initial event lacked `at`, later event supplies it)
+  // triggers `applySegTime` via `progressKey` WITHOUT re-running `renderMarkdown`.
   const c2 = createTimelineEnv();
   const { reply } = c2.message;
   let mdCalls = 0;
@@ -971,20 +972,18 @@ test("F6: segment timestamps keep first-seen at across streaming appends, suppor
   await c2.answer({
     ...page([], { status: "running" }),
     task_id: "t9",
-    events: [{ ...at(1, "assistant", "finish", "succeeded", "s1", { text: "中间一步" }), task_id: "t9", at: t1 }],
+    events: [{ ...at(1, "assistant", "finish", "succeeded", "s1", { text: "中间一步" }), task_id: "t9", at: "" }],
   });
+  assert.equal(done.progress.querySelector(".seg-at"), null, "no timestamp rendered while at is missing");
   const callsAfterFirst = mdCalls;
-  // Mutate only item.at on the flow and redraw progress -> progressKey detects the timestamp update without re-rendering Markdown.
-  const flow = c2.api.progress;
-  assert.equal(typeof flow, "function");
   c2.draw(c2.message.prompt("t9", true), reply("t9", "最终结论"));
   await c2.answer({
     ...page([], { status: "succeeded", final: { output: "最终结论" } }),
     task_id: "t9",
-    events: [{ ...at(2, "assistant", "finish", "succeeded", "s1", { text: "中间一步" }), task_id: "t9", at: t1Later }],
+    events: [{ ...at(2, "assistant", "finish", "succeeded", "s1", { text: "中间一步" }), task_id: "t9", at: t1 }],
   });
   assert.equal(mdCalls, callsAfterFirst, "timestamp-only update must not re-render Markdown");
-  assert.equal(done.progress.querySelector(".seg-at")?.textContent, c2.context.clock(t1));
+  assert.equal(done.progress.querySelector(".seg-at")?.textContent, c2.context.clock(t1), "timestamp applied in place without re-rendering Markdown");
 });
 
 test("F6: finished reply uses deduplicated assistant at, falls back to m.time when unmatched, and omits timestamps on legacy/boss/user messages", async () => {

@@ -1639,7 +1639,7 @@ test("supervisor status pill clears the inner ring by >= 4px at all four corners
   }
 });
 
-test("E: overview screen font sizes meet floors (or cleanly hide model+effort) on 1440x900 and 1512x982 with 1, 5, 9, 12 layer-2 units", () => {
+test("E: overview screen font sizes meet floors (or cleanly hide model+effort) on 1440x900 and 1512x982 with 1, 5, 9, 12 layer-2 units, 6-seat meetings stay clear, and crowded re-polls do not thrash --u", () => {
   // With left sidebar (248px) and right conversation column (clamp(320, 30vw, 440): 432px at 1440, 440px at 1512) open,
   // and top bar (48px) + floor header (~50px) + footer (38px) taking ~136px vertically:
   const stages = [
@@ -1651,18 +1651,53 @@ test("E: overview screen font sizes meet floors (or cleanly hide model+effort) o
       for (const count of [1, 5, 9, 12]) {
         const o = office({ width, height, theme });
         const units = Array.from({ length: count }, (_, i) => (i % 3 === 0 ? team(`lead${i}`, `m${i}a`, `m${i}b`) : [desk(`solo${i}`)]));
-        o.draw(chat(...units), true);
+        const payload = chat(...units);
+        o.draw(payload, true);
         const k = o.orbit.camera().k, u = parseFloat(o.el.floor.style.getPropertyValue("--u"));
         const compact = o.el.floor.hasAttribute("data-compact-text");
-        const namePx = 13.5 * u * k, modelPx = 12.5 * u * k, statusPx = 12.5 * u * k, meetNamePx = 11.5 * u * k;
+        const namePx = 13.5 * u * k, modelPx = 12.5 * u * k, statusPx = 12.5 * u * k, meetBubblePx = 12.5 * u * k, meetNamePx = 11.5 * u * k;
         const tag = `${theme} ${win} n=${count} (k=${k.toFixed(3)}, u=${u}, compact=${compact})`;
         assert.ok(namePx >= 13, `${tag}: name ${namePx.toFixed(2)}px < 13px`);
-        assert.ok(statusPx >= 12, `${tag}: status/bubble ${statusPx.toFixed(2)}px < 12px`);
+        assert.ok(statusPx >= 12, `${tag}: boss status ${statusPx.toFixed(2)}px < 12px`);
+        assert.ok(meetBubblePx >= 12, `${tag}: meeting bubble ${meetBubblePx.toFixed(2)}px < 12px`);
         assert.ok(meetNamePx >= 11, `${tag}: meeting name ${meetNamePx.toFixed(2)}px < 11px`);
         assert.ok(compact || modelPx >= 12, `${tag}: model/effort ${modelPx.toFixed(2)}px < 12px while visible`);
+        // Re-drawing unchanged crowded layout must not thrash --u on every poll.
+        if (compact) {
+          let uWrites = 0;
+          const origSet = o.el.floor.style.setProperty.bind(o.el.floor.style);
+          o.el.floor.style.setProperty = (prop, val) => {
+            if (prop === "--u") uWrites += 1;
+            return origSet(prop, val);
+          };
+          o.draw(payload);
+          assert.equal(uWrites, 0, `${tag}: unchanged crowded poll must not rewrite --u`);
+        }
+      }
+      // Realistic 6-seat meeting alongside 2 teams + 2 direct reports (5 layer-2 units total):
+      const m = office({ width, height, theme });
+      const seats = Array.from({ length: 6 }, (_, i) => desk(`ms${i}`, "running", null, { room: "r6", role: `席${i}` }));
+      const rooms = [{ id: "r6", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }];
+      const meetPayload = { ...chat(team("l1", "w1", "w2"), team("l2", "w3"), desk("d1"), desk("d2"), ...seats), rooms };
+      m.draw(meetPayload, true);
+      const mk = m.orbit.camera().k, mu = parseFloat(m.el.floor.style.getPropertyValue("--u"));
+      const mtag = `${theme} ${win} meet6 (k=${mk.toFixed(3)}, u=${mu})`;
+      assert.ok(12.5 * mu * mk >= 12, `${mtag}: meeting bubble ${(12.5 * mu * mk).toFixed(2)}px < 12px`);
+      assert.ok(11.5 * mu * mk >= 11, `${mtag}: meeting name ${(11.5 * mu * mk).toFixed(2)}px < 11px`);
+      if (theme === "tide") {
+        const mscene = m.el.rooms.querySelector(".mscene");
+        const seatW = parseFloat(mscene.style.getPropertyValue("--S"));
+        assert.ok(seatW >= Math.round(70 * mu) - 1, `${mtag}: tide seat width ${seatW}px scales with --u`);
+        assert.equal(mscene.style.width, `${3 * seatW}px`, `${mtag}: 6 seats arrange in 2 rows of 3`);
       }
     }
   }
+  const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  const lookCss = readFileSync(`${__dirname}/../office-look.css`, "utf8");
+  assert.match(chatCss, /\.mscene \{[^}]*gap:\s*max\(36px, calc\(26 \* var\(--u\)\)\) 0;\s*margin:\s*max\(36px, calc\(24 \* var\(--u\)\)\) auto 0;/);
+  assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 27 \* var\(--u\)\);/);
+  assert.match(chatCss, /\.stage \.seat \.say \{[^}]*max-width:\s*calc\(100% - 2px\);[^}]*font-size:\s*calc\(12\.5 \* var\(--u\)\);/);
+  assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--u\) - 34px\)\);/);
 });
 
 test("boss effort renders from speaker.effort or existing-session boss_effort fallback, and workspace usage lives in the header", () => {

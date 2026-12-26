@@ -87,7 +87,7 @@ test("so many that the cells get small: whoever is done of the direct reports sh
   o.draw(desks);
   assert.equal(o.el.hive.querySelectorAll(".u").length, 60 + 1 + 1 + 1);
   assert.deepEqual([o.unit("@done").querySelector(".n").textContent, o.unit("@done").getAttribute("aria-label")], ["60", "直属 60 人已完成"]);
-  assert.equal(o.button("done").textContent, "已完成62", "they are counted all the same");
+  assert.equal(o.button("done").textContent, "已结束62", "they are counted all the same");
   o.calls.length = 0;
   o.unit("@done").onclick();
   assert.deepEqual(o.calls[0], ["open", { kind: "all" }]);
@@ -222,7 +222,7 @@ test("picking a state dims everyone else in place, on the map and on the floor, 
   assert.deepEqual(o.unit("room:r").querySelectorAll(".c").map((n) => [n.getAttribute("data-s"), n.classList.contains("off")]), [["idle", true], ["idle", true]], "neither the seat nor the meeting's own mark");
   o.button("done").onclick();
   o.draw(desks, { asks: ["solo"] });
-  assert.deepEqual(["run", "ask", "done", "bad"].map((k) => o.button(k).textContent), ["进行中1", "待答复1", "已完成3", "未成功1"]);
+  assert.deepEqual(["run", "ask", "done", "bad"].map((k) => o.button(k).textContent), ["进行中1", "待答复1", "已结束3", "未成功1"]);
   const svg = o.svg();
   // Whoever is alone in a cell, and each stretch of an edge.
   const lit = () => o.el.hive.querySelectorAll(".u").flatMap((u) => (u.classList.contains("one") ? u.querySelectorAll("polygon.c") : u.querySelectorAll(".seg"))).filter((n) => !n.classList.contains("off")).length;

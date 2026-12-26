@@ -998,6 +998,16 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
   fromLink.listeners.click({ preventDefault() {} });
   assert.deepEqual(routes, ["/chat/s-target", "/chat/s-source"]);
 
+  // When both handoff_from and handoff_to exist with claimed_at timestamps, the genuinely latest one wins.
+  app.update({
+    host: "claude", label: "Claude Code", handoff: null,
+    handoff_from: [{ status: "linked", group: "s-newer-from", host: "codex", label: "Codex", title: "重新接回", claimed_at: "2026-11-05T10:00:00Z" }],
+    handoff_to: [{ status: "linked", group: "s-older-to", host: "codex", label: "Codex", title: "早先交出", claimed_at: "2026-11-04T10:00:00Z" }],
+    messages: [speech("claude", "claude-opus-4-6", "2026-11-05T11:00:00Z")],
+  });
+  assert.equal(app.head().sub.children[2].textContent, "接手自 Codex「重新接回」");
+  assert.equal(app.head().sub.title, "接手自 Codex「重新接回」\n已由 Codex「早先交出」接手");
+
   // Without a recorded model, model line stays completely empty (never replaced by handoff text).
   app.update({
     host: "codex", label: "Codex", handoff: null,

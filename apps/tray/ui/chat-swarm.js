@@ -494,7 +494,7 @@ const ChatSwarm = (() => {
     node.append(...children);
     return node;
   };
-  const KEYS = () => [["run", L("进行中", "Running")], ["ask", L("待答复", "Waiting")], ["done", L("已完成", "Done")], ["bad", L("未成功", "Other")]];
+  const KEYS = () => [["run", L("进行中", "Running")], ["ask", L("待答复", "Waiting")], ["done", L("已结束", "Ended")], ["bad", L("未成功", "Other")]];
   // Built once per page: only the map inside it is drawn again, so nothing around it can move.
   function hiveParts() {
     if (el.hive.firstChild) return el.hive.parts;

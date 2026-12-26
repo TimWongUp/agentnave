@@ -38,8 +38,8 @@ struct CachedEffort {
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, CachedEffort>>> = LazyLock::new(Mutex::default);
 
 pub(super) fn claude(file: &Path) -> Option<String> {
-    cached(file, |file, len, chunks| {
-        scan_back(file, len, chunks, parse_claude)
+    cached(file, |file, len, floor, chunks| {
+        scan_back(file, len, floor, chunks, parse_claude)
     })
 }
 
@@ -48,20 +48,20 @@ pub(super) fn codex(file: &Path) -> Option<String> {
     if file_name(file).ends_with(".zst") || file_name(file).ends_with(".zstd") {
         return None;
     }
-    cached(file, |file, len, chunks| {
-        scan_back(file, len, chunks, parse_codex)
+    cached(file, |file, len, floor, chunks| {
+        scan_back(file, len, floor, chunks, parse_codex)
     })
 }
 
 pub(super) fn pi(file: &Path) -> Option<String> {
-    cached(file, |file, len, chunks| {
-        scan_back(file, len, chunks, parse_pi)
+    cached(file, |file, len, floor, chunks| {
+        scan_back(file, len, floor, chunks, parse_pi)
     })
 }
 
 fn cached(
     file: &Path,
-    read: impl FnOnce(&Path, u64, usize) -> std::io::Result<Scan>,
+    read: impl FnOnce(&Path, u64, u64, usize) -> std::io::Result<Scan>,
 ) -> Option<String> {
     let meta = fs::metadata(file).ok()?;
     let (len, modified) = (meta.len(), meta.modified().ok());
@@ -77,8 +77,15 @@ fn cached(
         return entry.effort.clone();
     }
     let growing = known.as_ref().is_some_and(|entry| len >= entry.len);
-    let max_chunks = if growing { 1 } else { MAX_BACK_CHUNKS };
-    let effort = match read(file, len, max_chunks).ok()? {
+    // On file growth, scan back across the newly appended range down to the previous `len`
+    // (still bounded by MAX_BACK_CHUNKS = 2 MiB): normal small deltas read 1 chunk, while a burst
+    // >256 KiB containing a new turn_context near its start is not missed.
+    let floor = if growing {
+        known.as_ref().map_or(0, |entry| entry.len)
+    } else {
+        0
+    };
+    let effort = match read(file, len, floor, MAX_BACK_CHUNKS).ok()? {
         Scan::Found(found) => found,
         Scan::Missing if growing => known.and_then(|entry| entry.effort),
         Scan::Missing => None,
@@ -109,6 +116,7 @@ pub(super) fn expire_cache_for_test(file: &Path) {
 fn scan_back(
     path: &Path,
     len: u64,
+    floor: u64,
     max_chunks: usize,
     parse: impl Fn(&[u8]) -> Scan,
 ) -> std::io::Result<Scan> {
@@ -137,6 +145,11 @@ fn scan_back(
         };
         if let found @ Scan::Found(_) = parse(slice) {
             return Ok(found);
+        }
+        // Stop once the chunk has reached strictly before `floor` (or file start), ensuring any
+        // record starting at `floor` was already parsed intact.
+        if start < floor || start == 0 {
+            break;
         }
         end = next_end;
     }
