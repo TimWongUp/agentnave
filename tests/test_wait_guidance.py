@@ -1631,3 +1631,75 @@ def test_deepseek_desktop_probe_guidance_and_hermes_conservative(
         )
         == wait_guidance.WAIT_NEXT
     )
+
+
+def test_codebuddy_version_probe_isolates_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    fake_home = tmp_path / "real-home"
+    (fake_home / ".volta").mkdir(parents=True)
+
+    def _fake_home() -> Path:
+        return fake_home
+
+    monkeypatch.setattr(Path, "home", _fake_home)
+    monkeypatch.delenv("VOLTA_HOME", raising=False)
+    monkeypatch.setenv("CODEBUDDY_API_KEY", "sk-secret")
+    monkeypatch.setenv("CODEBUDDY_AUTH_TOKEN", "tok-secret")
+    monkeypatch.setenv("CODEBUDDY_CONFIG_DIR", str(fake_home / ".workbuddy"))
+
+    captured: list[tuple[list[str], dict[str, str]]] = []
+
+    def fake_run(
+        args: list[str],
+        *,
+        env: dict[str, str],
+        **kwargs: object,
+    ) -> subprocess.CompletedProcess[str]:
+        del kwargs
+        captured.append((list(args), dict(env)))
+        stdout = "grok 99.0.0\n" if Path(args[0]).name == "grok" else "2.192.0\n"
+        return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(wait_guidance.subprocess, "run", fake_run)
+
+    for host_name, exe in (
+        ("codebuddy", "/opt/homebrew/bin/codebuddy"),
+        ("codebuddy", "/opt/homebrew/bin/cbc"),
+        ("grok", "/usr/local/bin/grok"),
+    ):
+        assert wait_guidance.probe_watch_host_cli(
+            host_name,
+            parent_pid=100,
+            read_parent=lambda pid: 1 if pid == 100 else 0,
+            read_executable=lambda pid, exe=exe: exe if pid == 100 else "",
+            read_argv=lambda pid, exe=exe: [exe] if pid == 100 else [],
+            platform="darwin",
+        )
+
+    assert len(captured) == 3
+    for args, seen_env in captured[:2]:
+        assert args[1:] == ["--version"]
+        iso_home = Path(seen_env["HOME"])
+        assert iso_home != fake_home
+        assert Path(seen_env["USERPROFILE"]) == iso_home
+        assert Path(seen_env["CODEBUDDY_CONFIG_DIR"]).is_relative_to(iso_home)
+        assert Path(seen_env["LOCALAPPDATA"]).is_relative_to(iso_home)
+        assert Path(seen_env["XDG_DATA_HOME"]).is_relative_to(iso_home)
+        assert seen_env.get("VOLTA_HOME") == str(fake_home / ".volta")
+        for secret_key in (
+            "CODEBUDDY_API_KEY",
+            "CODEBUDDY_AUTH_TOKEN",
+            "CODEBUDDY_DATA_ROOT",
+            "CODEBUDDY_AUTH_SNAPSHOT_PATH",
+            "HOMEDRIVE",
+            "HOMEPATH",
+        ):
+            assert secret_key not in seen_env
+        assert not iso_home.exists(), "isolated probe tempdir should be cleaned up"
+
+    # Non-codebuddy CLIs keep their normal environment.
+    _, grok_env = captured[2]
+    assert grok_env.get("CODEBUDDY_CONFIG_DIR") == str(fake_home / ".workbuddy")

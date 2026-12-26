@@ -262,34 +262,116 @@ pub(super) fn run(executable: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 const CODEBUDDY_MAX_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const CODEBUDDY_MAX_TOTAL_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const CODEBUDDY_TOOLCHAIN_HOMES: [(&str, &str); 4] = [
+    ("VOLTA_HOME", ".volta"),
+    ("ASDF_DATA_DIR", ".asdf"),
+    ("MISE_DATA_DIR", ".local/share/mise"),
+    ("FNM_DIR", ".local/share/fnm"),
+];
 
-/// Copy only CodeBuddy's read-only model catalog cache (`local_storage/*.info` and `models.json`)
-/// into an isolated probe config dir so `--help` lists the active region/custom models without
-/// exposing credentials (`auth/`, `CodeBuddyExtension/`) or writing probe logs into the real dir.
-pub(super) fn seed_codebuddy_model_cache(source: &Path, target: &Path) {
-    let copy_regular = |from: &Path, to: &Path| {
-        let Ok(meta) = std::fs::symlink_metadata(from) else {
-            return;
-        };
-        if !meta.file_type().is_file() || meta.len() > CODEBUDDY_MAX_CACHE_FILE_BYTES {
-            return;
+fn is_sensitive_model_field(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("apikey")
+        || lower.contains("api_key")
+        || lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("password")
+        || lower.contains("authorization")
+}
+
+fn redact_model_secrets(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_model_field(k) {
+                    if v.is_string() {
+                        *v = Value::String(String::new());
+                    } else if !v.is_null() {
+                        redact_model_secrets(v);
+                    }
+                } else {
+                    redact_model_secrets(v);
+                }
+            }
         }
-        let _ = std::fs::copy(from, to);
-    };
+        Value::Array(items) => {
+            for item in items {
+                redact_model_secrets(item);
+            }
+        }
+        _ => {}
+    }
+}
 
+/// Preserve toolchain manager directories (Volta, asdf, mise, fnm) before overriding `HOME` so
+/// launcher shims installed under the real home still find their runtimes.
+pub(super) fn preserve_toolchain_homes(cmd: &mut Command, real_home: &Path) {
+    for (var, rel) in CODEBUDDY_TOOLCHAIN_HOMES {
+        if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
+            continue;
+        }
+        let dir = real_home.join(rel);
+        if dir.is_dir() {
+            cmd.env(var, dir);
+        }
+    }
+}
+
+/// Read only the non-sensitive region selector from `settings.json`'s `env` block, never copying
+/// the file itself (which may hold API keys or unrelated hooks).
+fn codebuddy_region_env(source: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(source.join("settings.json")).ok()?;
+    let parsed: Value = serde_json::from_str(&text).ok()?;
+    parsed["env"]["CODEBUDDY_INTERNET_ENVIRONMENT"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+/// Copy only CodeBuddy's read-only model catalog cache (`local_storage/*.info` and a
+/// secret-redacted `models.json`) into an isolated probe config dir so `--help` lists the active
+/// region/custom models without exposing credentials (`auth/`, `CodeBuddyExtension/`, or custom
+/// model `apiKey`s) or writing probe logs into the real dir.
+pub(super) fn seed_codebuddy_model_cache(source: &Path, target: &Path) {
+    let mut total_bytes: u64 = 0;
     let src_storage = source.join("local_storage");
     if let Ok(entries) = std::fs::read_dir(&src_storage) {
         let dst_storage = target.join("local_storage");
         if std::fs::create_dir_all(&dst_storage).is_ok() {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().and_then(|ext| ext.to_str()) == Some("info") {
-                    copy_regular(&path, &dst_storage.join(entry.file_name()));
+                if path.extension().and_then(|ext| ext.to_str()) != Some("info") {
+                    continue;
+                }
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.len() > CODEBUDDY_MAX_CACHE_FILE_BYTES {
+                    continue;
+                }
+                if total_bytes.saturating_add(meta.len()) > CODEBUDDY_MAX_TOTAL_CACHE_BYTES {
+                    break;
+                }
+                if std::fs::copy(&path, dst_storage.join(entry.file_name())).is_ok() {
+                    total_bytes = total_bytes.saturating_add(meta.len());
                 }
             }
         }
     }
-    copy_regular(&source.join("models.json"), &target.join("models.json"));
+
+    let src_models = source.join("models.json");
+    if let Ok(meta) = std::fs::metadata(&src_models)
+        && meta.is_file()
+        && meta.len() <= CODEBUDDY_MAX_CACHE_FILE_BYTES
+        && let Ok(raw) = std::fs::read(&src_models)
+        && let Ok(mut parsed) = serde_json::from_slice::<Value>(&raw)
+    {
+        redact_model_secrets(&mut parsed);
+        if let Ok(encoded) = serde_json::to_vec(&parsed) {
+            let _ = std::fs::write(target.join("models.json"), encoded);
+        }
+    }
 }
 
 /// Build a CodeBuddy probe command whose home and app-data locations point inside `isolated`.
@@ -302,12 +384,36 @@ pub(super) fn codebuddy_command(
     isolated: &Path,
     source_config: Option<&Path>,
 ) -> Command {
+    codebuddy_command_with_home(
+        executable,
+        args,
+        isolated,
+        source_config,
+        dirs::home_dir().as_deref(),
+    )
+}
+
+pub(super) fn codebuddy_command_with_home(
+    executable: &Path,
+    args: &[&str],
+    isolated: &Path,
+    source_config: Option<&Path>,
+    real_home: Option<&Path>,
+) -> Command {
     let config_dir = isolated.join(".codebuddy");
     let _ = std::fs::create_dir_all(&config_dir);
+    let mut cmd = command(executable, args);
+    if let Some(home) = real_home {
+        preserve_toolchain_homes(&mut cmd, home);
+    }
     if let Some(source) = source_config {
         seed_codebuddy_model_cache(source, &config_dir);
+        if std::env::var_os("CODEBUDDY_INTERNET_ENVIRONMENT").is_none_or(|v| v.is_empty())
+            && let Some(region) = codebuddy_region_env(source)
+        {
+            cmd.env("CODEBUDDY_INTERNET_ENVIRONMENT", region);
+        }
     }
-    let mut cmd = command(executable, args);
     cmd.env("HOME", isolated)
         .env("USERPROFILE", isolated)
         .env_remove("HOMEDRIVE")
@@ -320,7 +426,10 @@ pub(super) fn codebuddy_command(
         .env_remove("CODEBUDDY_DATA_ROOT")
         .env_remove("CODEBUDDY_AUTH_TOKEN")
         .env_remove("CODEBUDDY_API_KEY")
-        .env_remove("CODEBUDDY_AUTH_SNAPSHOT_PATH");
+        .env_remove("CODEBUDDY_AUTH_SNAPSHOT_PATH")
+        .env_remove("CODEBUDDY_AUTH_SESSION_FILE_DESCRIPTOR")
+        .env_remove("CODEBUDDY_API_KEY_FILE_DESCRIPTOR")
+        .env_remove("CODEBUDDY_AUTH_TOKEN_FILE_DESCRIPTOR");
     cmd
 }
 

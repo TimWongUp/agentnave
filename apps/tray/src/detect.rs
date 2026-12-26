@@ -735,15 +735,7 @@ fn probe(provider: &str, codex_source: &impl Fn() -> Option<String>) -> Value {
         return failure(provider, None, "");
     };
     let mut result = probe_path(provider, &path);
-    let version_output = if provider == "codebuddy" {
-        run_codebuddy(&path, &["--version"], false)
-    } else {
-        run(&path, &["--version"])
-    };
-    result["version"] = version_output
-        .ok()
-        .and_then(|out| version_of(&out))
-        .map_or(Value::Null, Value::from);
+    result["version"] = update::read_version_for(provider, &path).map_or(Value::Null, Value::from);
     result
 }
 

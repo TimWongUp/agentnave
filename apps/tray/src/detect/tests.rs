@@ -590,6 +590,10 @@ fn probe_command_uses_existing_temp_dir() {
 
 #[test]
 fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
+    let fake_real_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(fake_real_home.path().join(".volta")).unwrap();
+    std::fs::create_dir_all(fake_real_home.path().join(".asdf")).unwrap();
+
     let src = tempfile::tempdir().unwrap();
     let src_storage = src.path().join("local_storage");
     let src_auth = src.path().join("auth");
@@ -599,18 +603,33 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
     std::fs::create_dir_all(&src_logs).unwrap();
     std::fs::write(src_storage.join("product.info"), "\"cached\"").unwrap();
     std::fs::write(src_storage.join("ignored.txt"), "skip").unwrap();
-    std::fs::write(src.path().join("models.json"), r#"{"models":[]}"#).unwrap();
+    let real_models = src.path().join("models-target.json");
+    std::fs::write(
+        &real_models,
+        r#"{"models":[{"id":"custom-local:qwen","apiKey":"sk-plain-secret","auth":{"token":"tok-secret"}}]}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real_models, src.path().join("models.json")).unwrap();
+    #[cfg(not(unix))]
+    std::fs::copy(&real_models, src.path().join("models.json")).unwrap();
+
     std::fs::write(src_auth.join("workbuddy-desktop.info"), "secret").unwrap();
-    std::fs::write(src.path().join("settings.json"), r#"{"model":"glm-5.4"}"#).unwrap();
+    std::fs::write(
+        src.path().join("settings.json"),
+        r#"{"model":"glm-5.4","env":{"CODEBUDDY_INTERNET_ENVIRONMENT":"internal","CODEBUDDY_API_KEY":"sk-never-copy"}}"#,
+    )
+    .unwrap();
     std::fs::write(src.path().join(".mcp.json"), "{}").unwrap();
     std::fs::write(src_logs.join("old.log"), "log").unwrap();
 
     let isolated = tempfile::tempdir().unwrap();
-    let cmd = super::probe::codebuddy_command(
+    let cmd = super::probe::codebuddy_command_with_home(
         Path::new("/bin/echo"),
         &["--help"],
         isolated.path(),
         Some(src.path()),
+        Some(fake_real_home.path()),
     );
 
     let envs: BTreeMap<String, Option<PathBuf>> = cmd
@@ -622,6 +641,24 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
         envs.get("USERPROFILE"),
         Some(&Some(isolated.path().to_path_buf()))
     );
+    if std::env::var_os("VOLTA_HOME").is_none_or(|v| v.is_empty()) {
+        assert_eq!(
+            envs.get("VOLTA_HOME"),
+            Some(&Some(fake_real_home.path().join(".volta")))
+        );
+    }
+    if std::env::var_os("ASDF_DATA_DIR").is_none_or(|v| v.is_empty()) {
+        assert_eq!(
+            envs.get("ASDF_DATA_DIR"),
+            Some(&Some(fake_real_home.path().join(".asdf")))
+        );
+    }
+    if std::env::var_os("CODEBUDDY_INTERNET_ENVIRONMENT").is_none_or(|v| v.is_empty()) {
+        assert_eq!(
+            envs.get("CODEBUDDY_INTERNET_ENVIRONMENT"),
+            Some(&Some(PathBuf::from("internal")))
+        );
+    }
     for key in [
         "XDG_DATA_HOME",
         "XDG_CONFIG_HOME",
@@ -646,6 +683,9 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
         "CODEBUDDY_AUTH_TOKEN",
         "CODEBUDDY_API_KEY",
         "CODEBUDDY_AUTH_SNAPSHOT_PATH",
+        "CODEBUDDY_AUTH_SESSION_FILE_DESCRIPTOR",
+        "CODEBUDDY_API_KEY_FILE_DESCRIPTOR",
+        "CODEBUDDY_AUTH_TOKEN_FILE_DESCRIPTOR",
     ] {
         assert_eq!(envs.get(removed), Some(&None), "{removed} must be removed");
     }
@@ -655,9 +695,11 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
         std::fs::read_to_string(dst_cfg.join("local_storage/product.info")).unwrap(),
         "\"cached\""
     );
-    assert_eq!(
-        std::fs::read_to_string(dst_cfg.join("models.json")).unwrap(),
-        r#"{"models":[]}"#
+    let copied_models = std::fs::read_to_string(dst_cfg.join("models.json")).unwrap();
+    assert!(copied_models.contains("custom-local:qwen"));
+    assert!(
+        !copied_models.contains("sk-plain-secret") && !copied_models.contains("tok-secret"),
+        "models.json copy leaked secrets: {copied_models}"
     );
     assert!(!dst_cfg.join("local_storage/ignored.txt").exists());
     assert!(!dst_cfg.join("auth").exists());
@@ -667,11 +709,12 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
 
     // `--version` does not seed model cache files at all.
     let version_iso = tempfile::tempdir().unwrap();
-    let _ = super::probe::codebuddy_command(
+    let _ = super::probe::codebuddy_command_with_home(
         Path::new("/bin/echo"),
         &["--version"],
         version_iso.path(),
         None,
+        Some(fake_real_home.path()),
     );
     assert!(
         std::fs::read_dir(version_iso.path().join(".codebuddy"))
