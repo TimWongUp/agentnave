@@ -144,6 +144,7 @@ _NO_FILTER_COMMANDS = frozenset(
         "update-ref",
         "rev-list",
         "merge-base",
+        "patch-id",
     }
 )
 _FILTER_PROPS_EMPTY = ("clean", "smudge", "process")
