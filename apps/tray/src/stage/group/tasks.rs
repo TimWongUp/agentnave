@@ -36,6 +36,19 @@ impl Group {
     pub(in crate::stage) fn tasks(&mut self, snapshot: &Snapshot) {
         let item = &snapshot.item;
         let title = self.dispatch_title(snapshot);
+        let prompt_line = |task: &Value| -> Option<String> {
+            let lines: Vec<&str> = text(task, "prompt")
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
+            lines
+                .iter()
+                .find(|l| l.chars().count() > 6)
+                .or_else(|| lines.first())
+                .map(|s| (*s).to_owned())
+        };
+        let mut first_title_by_desk: HashMap<String, String> = HashMap::new();
         for (index, task) in array(&snapshot.view["director"], "tasks").enumerate() {
             let task_id = task["id"]
                 .as_str()
@@ -117,8 +130,31 @@ impl Group {
                     msg["isolation_branch"] =
                         json!(branch.strip_prefix("refs/heads/").unwrap_or(&branch));
                 }
+                let turn_index = task["turn_index"].as_u64().unwrap_or(1);
+                let seen_desk_title = first_title_by_desk.get(&desk).cloned();
+                let resumed = turn_index > 1 || seen_desk_title.is_some();
+                if seen_desk_title.is_none() {
+                    let seed = if index == 0 {
+                        title.map(str::to_owned).or_else(|| prompt_line(task))
+                    } else {
+                        prompt_line(task)
+                    };
+                    if let Some(seed) = seed
+                        && !seed.is_empty()
+                    {
+                        first_title_by_desk.insert(desk.clone(), seed);
+                    }
+                }
                 msg["task_id"] = json!(task_id);
-                msg["turn_index"] = json!(task["turn_index"].as_u64().unwrap_or(1));
+                msg["turn_index"] = json!(turn_index);
+                if resumed {
+                    let orig = seen_desk_title.or_else(|| title.map(str::to_owned));
+                    if let Some(orig) = orig
+                        && !orig.is_empty()
+                    {
+                        msg["task_title"] = json!(orig);
+                    }
+                }
                 project(&mut msg, task, Field::Prompt);
                 self.messages.push(msg);
             }

@@ -411,8 +411,9 @@ async def test_unattended_ask_can_retrieve_saved_answer(swarm: Path, mode: str) 
             message="blue",
             manager_session_id="owner",
         )
-        assert receipt["delivery_status"] == "stored"
-        assert f"ask-status {ask['ask_id']}" in receipt["next"]
+        assert receipt["delivery_status"] == "queued"
+        assert receipt["takes_effect"] == "next_wake"
+        assert "ask-status" in receipt["next"]
         (swarm / "answered").touch()
         assert (await _result(client, start["invocation_id"]))["output"] == "blue"
 

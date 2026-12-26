@@ -484,6 +484,12 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
     except OSError:
         logging.getLogger(__name__).warning("Score interruption recovery failed", exc_info=True)
     try:
+        runtime.conversations.recover_orphaned_tasks()
+    except (OSError, ValueError):
+        logging.getLogger(__name__).warning(
+            "Orphaned task interruption recovery failed", exc_info=True
+        )
+    try:
         yield runtime
     finally:
         runtime.wait_tasks.close()

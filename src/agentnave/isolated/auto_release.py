@@ -169,6 +169,7 @@ def _auto_release_locked(
         or snap.branch_oid != latest.base_oid
         or snap.uncommitted
         or snap.nested
+        or snap.switched_branch is not None
     ):
         return summarize_record_changes(latest), []
     if not store.mark_deleting(

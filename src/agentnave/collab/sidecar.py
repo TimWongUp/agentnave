@@ -11,6 +11,7 @@ import secrets
 import sys
 import threading
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -247,6 +248,7 @@ class WorkerBinding:
     asks_closed: bool = False
     ask_close_task: asyncio.Task[None] | None = None
     ask_ids: set[str] = field(default_factory=lambda: set[str]())
+    read_ask_ids: set[str] = field(default_factory=lambda: set[str]())
     requests: dict[str, tuple[bytes, asyncio.Future[_Receipt]]] = field(
         default_factory=dict[str, tuple[bytes, asyncio.Future[_Receipt]]]
     )
@@ -325,6 +327,7 @@ class WorkerSidecar:
         on_swarm_action: SwarmActionCallback | None = None,
         on_ask_wait_start: AskWaitStartCallback | None = None,
         on_ask_wait_end: AskWaitEndCallback | None = None,
+        on_ask_read: Callable[[str, str], None] | None = None,
     ) -> None:
         self.mail_db = mail_db
         self.data_root = data_root
@@ -333,6 +336,10 @@ class WorkerSidecar:
         self._on_swarm_action = on_swarm_action
         self._on_ask_wait_start = on_ask_wait_start
         self._on_ask_wait_end = on_ask_wait_end
+        self._on_ask_read = on_ask_read
+        # Bounded dedup cache across turn boundaries so a late steer failure never re-queues
+        # an ask reply the worker already read via ask-status before pause_turn.
+        self._recently_read_asks: deque[tuple[str, str]] = deque(maxlen=128)
         # Active turns only: restart_safe and polling look at these, never at idle slots.
         self._bindings: dict[str, WorkerBinding] = {}
         self._requests_in_flight = 0
@@ -837,6 +844,7 @@ class WorkerSidecar:
                 future.set_result("")
         binding.ask_waiters.clear()
         binding.ask_ids.clear()
+        binding.read_ask_ids.clear()
         binding.pending_ask_slots = 0
         self._schedule_close_pending_asks(invocation_id, binding)
 
@@ -861,6 +869,7 @@ class WorkerSidecar:
                 future.set_result("")
         binding.ask_waiters.clear()
         binding.ask_ids.clear()
+        binding.read_ask_ids.clear()
         binding.pending_ask_slots = 0
         try:
             self._schedule_close_pending_asks(invocation_id, binding)
@@ -878,6 +887,12 @@ class WorkerSidecar:
                     self._enter_busy_dropbox(slot.channel_id)
                     if not self._spawn_bg(self._clear_idle_slot(slot)):
                         self._leave_busy_dropbox(slot)
+
+    def was_ask_read(self, invocation_id: str, ask_id: str) -> bool:
+        if (invocation_id, ask_id) in self._recently_read_asks:
+            return True
+        binding = self._bindings.get(invocation_id)
+        return binding is not None and ask_id in binding.read_ask_ids
 
     def deliver_ask_reply(self, invocation_id: str, ask_id: str, reply_text: str) -> bool:
         """Release the pending quota even if the worker is no longer waiting."""
@@ -982,6 +997,10 @@ class WorkerSidecar:
             info: dict[str, object] = {"ok": True, "ask_id": ask_id, "status": mail.status}
             if mail.status == "replied":
                 info["reply"] = mail.reply_text
+                binding.read_ask_ids.add(ask_id)
+                self._recently_read_asks.append((binding.invocation_id, ask_id))
+                if self._on_ask_read is not None:
+                    self._on_ask_read(binding.invocation_id, ask_id)
             return info
         if action == "ask":
             return await self._handle_ask(binding, payload)

@@ -1378,6 +1378,26 @@ class ConversationStore(Groups):
                 if time.time() - path.stat().st_mtime > _STALE_LIVE_SECONDS:
                     path.unlink(missing_ok=True)
 
+    def recover_orphaned_tasks(self) -> list[str]:
+        """Finalize DB 'running' tasks whose conversation lock is free via Record.acquire()."""
+        recovered: list[str] = []
+        for conv_id in self.db.running_task_conversations():
+            existing = self.records.get(conv_id)
+            if existing is not None and existing.lock is not None:
+                continue
+            try:
+                record = existing or Record.read(self.db, self.locks, conv_id)
+                before = [task.id for task in record.state.tasks if task.status == "running"]
+                record.acquire()
+            except (ValueError, FileNotFoundError, OSError):
+                continue
+            try:
+                after = {task.id for task in record.state.tasks if task.status == "running"}
+                recovered.extend(tid for tid in before if tid not in after)
+            finally:
+                record.release()
+        return recovered
+
     async def close(self) -> None:
         """Run after rounds and the invocation manager have stopped."""
         try:
