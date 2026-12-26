@@ -127,7 +127,7 @@ window.UsageChart = (() => {
     for (const idx of tickOrder(buckets, W - Lpad - Rpad, grain, nowIdx)) {
       const label = String(buckets[idx]?.axis || "");
       if (!label) continue;
-      const wEst = [...label].reduce((a, ch) => a + (ch.charCodeAt(0) > 255 ? 10 : 5.6), 0);
+      const wEst = [...label].reduce((a, ch) => a + (ch.charCodeAt(0) > 255 ? 11 : 6.4), 0);
       const cx = Math.min(W - wEst / 2, Math.max(Lpad - 6 + wEst / 2, x(idx)));
       if (placed.some(p => Math.abs(p[0] - cx) < (p[1] + wEst) / 2 + 16)) continue;
       placed.push([cx, wEst]);
@@ -203,18 +203,18 @@ window.UsageChart = (() => {
     const g = el("g", { class: "u-total", "pointer-events": "none" },
       el("line", { class: "u-mean-line", x1: Lpad, x2: W - Rpad, y1: y(mean), y2: y(mean) }),
       el("text", { class: "u-axis u-halo", x: W - Rpad, y: y(mean) - 5, "text-anchor": "end" }, L(`均值 ${ctx.fmt(mean)}`, `Avg ${ctx.fmt(mean)}`)));
-    const label = ctx.fmt(ctx.totals[peak] || 0), bw = label.length * 6.4 + 12;
-    const bx = Math.min(W - bw, Math.max(Lpad, x(peak) - bw / 2)), by = Math.max(0, y(ctx.totals[peak] || 0) - 25);
+    const label = ctx.fmt(ctx.totals[peak] || 0), bw = label.length * 7 + 14;
+    const bx = Math.min(W - bw, Math.max(Lpad, x(peak) - bw / 2)), by = Math.max(0, y(ctx.totals[peak] || 0) - 26);
     if (!bars) g.append(el("circle", { class: "u-peak-dot", cx: x(peak), cy: y(ctx.totals[peak] || 0), r: 4 }));
-    g.append(el("rect", { class: "u-peak-box", x: bx, y: by, width: bw, height: 17, rx: 5 }),
-      el("text", { class: "u-peak-text", x: bx + bw / 2, y: by + 12, "text-anchor": "middle" }, label));
+    g.append(el("rect", { class: "u-peak-box", x: bx, y: by, width: bw, height: 18, rx: 5 }),
+      el("text", { class: "u-peak-text", x: bx + bw / 2, y: by + 13, "text-anchor": "middle" }, label));
     totalNodes.push(g);
     nodes.push(g);
   }
 
   function drawTrend(ctx) {
     const { plot, svg, tip, items, buckets, totals, mode, shape, metric, pinned, hover, title } = ctx;
-    const W = Math.max(240, plot.clientWidth || 640), Hh = 248, Lpad = 42, Rpad = 10, Tpad = 24, Bpad = 22;
+    const W = Math.max(240, plot.clientWidth || 640), Hh = 248, Lpad = 48, Rpad = 10, Tpad = 24, Bpad = 24;
     const n = buckets.length;
     if (!n) { svg.replaceChildren(); return null; }
 
@@ -244,7 +244,7 @@ window.UsageChart = (() => {
     if (!emptyData && bars) drawBars(nodes, barNodes, geo, ctx);
     else if (!emptyData) drawLines(nodes, seriesNodes, totalNodes, geo, ctx);
     if (!emptyData && totalMode && validIndices.length > 0) drawMeanAndPeak(nodes, totalNodes, geo, ctx);
-    if (emptyData) nodes.push(el("text", { class: "u-axis", x: Lpad + (W - Lpad - Rpad) / 2, y: Tpad + (base - Tpad) / 2, "text-anchor": "middle" }, L("暂无数据", "No data")));
+    if (emptyData) nodes.push(el("text", { class: "u-chart-empty", x: Lpad + (W - Lpad - Rpad) / 2, y: Tpad + (base - Tpad) / 2, "text-anchor": "middle" }, L("暂无数据", "No data")));
     drawAxesAndGuides(nodes, geo, ctx);
     nodes.push(crossLayer);
 

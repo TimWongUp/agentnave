@@ -5,7 +5,7 @@
 // Links are real routes (/chat/<group>); the tray app intercepts them and opens the main window.
 const {
   h, $, L, load, href, MEMBER, GROUP, pick, urgent, colorClass, relTime, fullTime,
-  setText, setAttr, setClass, reconcile, stickyOrder, poll, art: ART, cliOf, fullHandle, deskName, chatName, shownName, chatPlace, activities, dozing, ongoing, clip,
+  setText, setAttr, setClass, reconcile, stickyOrder, poll, art: ART, hostTile, cliOf, fullHandle, deskName, chatName, shownName, chatPlace, activities, dozing, ongoing, clip,
 } = AN;
 
 const ACTIVE_SHOWN = 8; // most working desks one office card shows
@@ -163,8 +163,16 @@ const BOARD = () => {
 };
 
 // ---------------------------------------------------------------- desk cell
+const cliMentioned = (name, cli) => {
+  if (!cli) return true;
+  if (!name) return false;
+  const escaped = cli.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const head = /[a-z0-9]/i.test(cli[0]) ? "(^|[^a-z0-9])" : "";
+  const tail = /[a-z0-9]/i.test(cli.at(-1)) ? "(?=$|[^a-z0-9])" : "";
+  return new RegExp(`${head}${escaped}${tail}`, "i").test(name);
+};
 function createCell() {
-  const rec = { face: h("span.face"), cli: h("span.cli"), name: h("b"), role: h("em"), word: h("span.w"), faceKey: "" };
+  const rec = { face: h("span.face"), cli: h("span.cli", { role: "img" }), name: h("b"), role: h("em"), word: h("span.w"), faceKey: "", cliKey: null };
   rec.el = h("a.cell", {}, rec.face, h("span.nm", {}, h("span.nm-top", {}, rec.name, rec.cli), h("span.nm-sub", {}, rec.role, rec.word)));
   return rec;
 }
@@ -175,11 +183,30 @@ function updateCell(rec, group, d) {
     rec.faceKey = faceKey;
     rec.face.replaceChildren(ART.head(deskChar(d), headOf(s.mood)));
   }
-  setText(rec.cli, cliOf(d));
+  const name = deskName(d);
+  const cli = cliOf(d);
+  const provider = d.identity?.provider || d.provider || "";
+  const hideCli = cliMentioned(name, cli);
+  const cliKey = hideCli ? "" : `${provider}|${cli}|${ART.version?.() ?? 0}`;
+  if (rec.cliKey !== cliKey) {
+    rec.cliKey = cliKey;
+    rec.cli.hidden = hideCli;
+    if (hideCli) {
+      rec.cli.replaceChildren();
+      setAttr(rec.cli, "title", null);
+      setAttr(rec.cli, "aria-label", null);
+    } else {
+      const tile = hostTile ? hostTile(provider, cli) : h("span.host-letter", {}, cli.slice(0, 1));
+      setAttr(tile, "aria-hidden", "true");
+      rec.cli.replaceChildren(tile);
+      setAttr(rec.cli, "title", cli);
+      setAttr(rec.cli, "aria-label", cli);
+    }
+  }
   setClass(rec.el, `cell ${s.mood}`);
   setAttr(rec.el, "href", href(`/chat/${group}#desk:${encodeURIComponent(d.key)}`));
   setAttr(rec.el, "title", `${fullHandle(d)}\n${s.word}${d.access === "read" ? L(" · 声明只读", " · Read-only") : d.access === "write" ? L(" · 声明可写", " · Writable") : ""}\n${L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)}`);
-  setText(rec.name, deskName(d));
+  setText(rec.name, name);
   setText(rec.role, d.role ? `${clip(d.role, 6)} · ` : "");
   setText(rec.word, s.word);
   return s;
