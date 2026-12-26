@@ -182,14 +182,16 @@ test("a first load that fails says so", async () => {
 });
 
 // ---------------------------------------------------------------- menu bar panel
-async function panel({ voice = { enabled: true, engine: "elevenlabs", keys: { elevenlabs: true } }, english = false } = {}) {
+async function panel({ voice = { enabled: true, engine: "elevenlabs", keys: { elevenlabs: true } }, english = false, hostTile } = {}) {
   const surface = dom(), { h, nodes, document, elements } = surface, events = {};
   let status = {}, held = null;
   const reply = (value) => structuredClone(value);
   const L = (zh, en) => (english ? en : zh);
+  const tiles = [];
   const AN = {
     ...common(english), h, L, $: (id) => document.getElementById(id), href: (path) => path,
     art: { character: () => "default", head: () => h("span.head") }, themeSwitch: () => h("span.theme"),
+    hostTile: hostTile || ((provider, label) => { tiles.push([provider, label]); return h(`span.avatar.cli-mark.${provider}`); }),
     load: async (path) => {
       if (path === "/app/voice") return voice;
       if (path === "/app/voice/player") return null;
@@ -201,7 +203,7 @@ async function panel({ voice = { enabled: true, engine: "elevenlabs", keys: { el
     setText: (el, value) => { el.textContent = value; },
     setAttr: (el, key, value) => (value == null ? el.removeAttribute(key) : el.setAttribute(key, value)),
     setClass: (el, value) => { el.className = value; }, reconcile: (el, children) => { el.children = children; },
-    stickyOrder: () => [], activities: () => [], urgent: () => false, poll: (fn) => { queueMicrotask(fn); return fn; },
+    stickyOrder: () => [], activities: (d) => d.activities || [], dozing: () => false, urgent: () => false, poll: (fn) => { queueMicrotask(fn); return fn; },
   };
   const context = vm.createContext({
     AN, document, URLSearchParams, location: { search: "" }, structuredClone,
@@ -213,7 +215,7 @@ async function panel({ voice = { enabled: true, engine: "elevenlabs", keys: { el
   const notices = () => elements.get("notices")?.children || [];
   const links = () => notices().flatMap((card) => find(card, (node) => node.tag === "a.notice-action"));
   return {
-    nodes, context,
+    nodes, context, tiles,
     async feed(next) { status = next; await context.refresh(); },
     // A status read that was already on its way when something else happened.
     async inFlight(during) {
@@ -295,6 +297,53 @@ for (const [english, tip] of [[false, "请先在 设置 → 语音 中配置密�
     assert.equal(button.attributes.title, undefined, "a failed settings read is not a missing key");
   });
 }
+
+test("desk cells render CLI via hostTile with accessible full name and omit it when already in the model name", async () => {
+  const app = await panel();
+  const makeDesk = (key, provider, cli, model) => ({
+    key, kind: "task", provider, model, status: "running", last_active: "2026-12-26T15:00:00Z",
+    identity: { key, provider, cli, model, model_short: model, model_source: "requested", handle: `@${model}·${cli}`, handle_short: `@${model}·${cli}` },
+  });
+
+  // Model name does not contain CLI: renders hostTile icon with full CLI tooltip and screen-reader label.
+  const codexCell = app.context.createCell();
+  app.context.updateCell(codexCell, "g1", makeDesk("d1", "codex", "Codex", "gpt-6.1-sol"));
+  assert.equal(codexCell.name.textContent, "GPT-6.1-Sol");
+  assert.equal(codexCell.cli.hidden, false);
+  assert.equal(codexCell.cli.getAttribute("role"), "img");
+  assert.equal(codexCell.cli.getAttribute("title"), "Codex");
+  assert.equal(codexCell.cli.getAttribute("aria-label"), "Codex");
+  assert.equal(codexCell.cli.children.length, 1);
+  assert.equal(codexCell.cli.children[0].tag, "span.avatar.cli-mark.codex");
+  assert.equal(codexCell.cli.children[0].getAttribute("aria-hidden"), "true");
+  assert.deepEqual(app.tiles, [["codex", "Codex"]]);
+
+  // Same provider/CLI on re-poll reuses the existing icon node.
+  app.context.updateCell(codexCell, "g1", makeDesk("d1", "codex", "Codex", "gpt-6.1-sol"));
+  assert.equal(app.tiles.length, 1);
+
+  // Model name already contains the CLI name as a standalone word: omit the redundant CLI icon.
+  const grokCell = app.context.createCell();
+  app.context.updateCell(grokCell, "g1", makeDesk("d2", "grok", "Grok", "grok-5-fast"));
+  assert.equal(grokCell.name.textContent, "Grok 5 Fast");
+  assert.equal(grokCell.cli.hidden, true);
+  assert.equal(grokCell.cli.children.length, 0);
+  assert.equal(grokCell.cli.getAttribute("title"), undefined);
+  assert.equal(grokCell.cli.getAttribute("aria-label"), undefined);
+
+  // Same model running on another CLI still shows that CLI's icon.
+  app.context.updateCell(grokCell, "g1", makeDesk("d2", "opencode", "OpenCode", "grok-5-fast"));
+  assert.equal(grokCell.cli.hidden, false);
+  assert.equal(grokCell.cli.getAttribute("title"), "OpenCode");
+  assert.equal(grokCell.cli.getAttribute("aria-label"), "OpenCode");
+
+  // Substring inside another word ("pi" in "rapid") is not treated as the CLI name.
+  const piCell = app.context.createCell();
+  app.context.updateCell(piCell, "g1", makeDesk("d3", "pi", "Pi", "rapid-2"));
+  assert.equal(piCell.cli.hidden, false);
+  assert.equal(piCell.cli.getAttribute("title"), "Pi");
+  assert.equal(piCell.cli.getAttribute("aria-label"), "Pi");
+});
 
 // ---------------------------------------------------------------- quota strip
 test("the panel's quota strip shows each CLI's tightest pooled share left and refreshes on demand", async () => {

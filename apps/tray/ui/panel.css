@@ -117,10 +117,10 @@ b, strong { font-weight: var(--fw-semibold); }
 .blk.run .bs.run::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 5px; border-radius: 50%; background: var(--run); vertical-align: 1px; }
 .blk.run .bs.run { position: relative; }
 .blk.run .bs.run::after { left: 0; top: calc(50% - 3px); }
-.desks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 6px; padding: 6px 8px; }
+.desks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 4px; padding: 6px; }
 
-/* desk cell: a squircle face like a macOS icon, the model with its CLI as a text tag, what it is doing */
-.cell { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px; border-radius: 9px; transition: background-color var(--dur-hover) var(--ease-out), transform var(--dur-press) var(--ease-out); }
+/* desk cell: a squircle face like a macOS icon, the model with its CLI as a small icon, what it is doing */
+.cell { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 4px; border-radius: 9px; transition: background-color var(--dur-hover) var(--ease-out), transform var(--dur-press) var(--ease-out); }
 .cell:hover, .room:hover, .boss:hover, .more-row:hover { background-color: var(--card-hover); }
 .cell:active, .room:active { transform: scale(var(--scale-card-press)); }
 .boss:active, .more-row:active { transition-duration: 0s; opacity: .82; }
@@ -130,9 +130,11 @@ b, strong { font-weight: var(--fw-semibold); }
 .face .head { box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 3.5px var(--ring, transparent); }
 .tile .head { box-shadow: 0 0 0 1.5px var(--ink); }
 .nm { flex: 1; min-width: 0; }
-.nm-top { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: var(--text-xs); }
-.nm b { min-width: 0; font-weight: var(--fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cli { flex: none; padding: 0 5px; border-radius: 5px; font-size: var(--text-xs); line-height: 17px; font-weight: var(--fw-semibold); color: var(--muted); background: var(--card-hover); }
+.nm-top { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: var(--text-xs); }
+.nm b { flex: 1; min-width: 0; font-weight: var(--fw-semibold); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cli { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; }
+.cli .avatar, .cli .host-letter { width: 16px; height: 16px; border-radius: 4px; }
+.cli .host-letter { display: inline-grid; place-items: center; background: var(--seg-track); color: var(--soft); font-size: var(--text-xs); font-weight: var(--fw-semibold); line-height: 1; }
 .nm-sub { display: block; font-size: var(--text-xs); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nm em { font-style: normal; color: var(--faint); }
 .cell.working { --ring: var(--run); } .cell.working .w { color: var(--run); }
