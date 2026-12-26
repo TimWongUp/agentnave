@@ -143,7 +143,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 ```
 
 - 分组卡片的 ID 用目录前缀加难度，例如 `worker-easy`。专项（界面制作、写作、网页调研等）写成 `kind=custom` 的自建卡片，名称、职责与读写自定，同一张卡的各档 `kind`、`role`、`access` 相同。自建工位用唯一 ID，避开分组 ID、`auto`、生图和评审名称。生图卡用 `kind=image`、`access=write`，省略难度，可以有多张、名称各不相同：最早那张的 ID 是 `image-generator`，后加的用随机 ID（避开分组 ID、`auto` 和评审名称），派发时按 ID 点名。
-- `enabled_roles` 只能写 `explorer`、`worker`，省略时两组都开启。旧版的专项分组（`kind` 为 `worker_frontend` 等）新版拒读：有托盘时打开一次新版托盘会自动转成自定义卡片，无托盘环境升级时请把这些卡片的 `kind` 改为 `custom`。`random_candidates` 默认关闭，开启后两种选法与 T3 都在同档可用候选中随机挑选，生图和评审仍按顺位。
+- `enabled_roles` 只能写 `explorer`、`worker`，省略时两组都开启。旧版的专项分组（`kind` 为 `worker_frontend` 等）新版拒读：有托盘时打开一次新版托盘会自动转成自定义卡片，无托盘环境升级时请把这些卡片的 `kind` 改为 `custom`。`random_candidates` 默认关闭，开启后两种选法与 T3 都在同档可用候选中随机挑选，生图和评审不随机，评审顺序见 §3.3。
 - 工位（`ReviewSeat`）必须有 `provider`、非空的 `model`，`effort` 可选。工位不能写“默认模型”，要填 CLI 实际的模型 ID。
 - 工位可写 `fallbacks`，最多 3 项，每项含 `provider`、`model` 和可选 `effort`；新线程启动前主选不可用时按顺位尝试，显式指定 CLI 或模型、续接及启动后失败不切换。配额硬阻断按 CLI 声明的额度组冷却，无法对应时按模型或 CLI 冷却。
 
@@ -175,11 +175,13 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
  "t3": {}}
 ```
 
-- 只有 3 个槽位：`review-main`（主审，完整 diff）、`review-quick`（快审，小型局部改动）、`review-verify`（独立验证，高危二意见与整改后反证）。槽位结构与编排工位相同（`provider`、可选 `account`、`model`、`effort`、最多 3 个 `fallbacks`），按顺位取第一个可用，不随机。
+- 只有 3 个槽位：`review-main`（主审，完整 diff）、`review-quick`（快审，小型局部改动）、`review-verify`（独立验证，高危二意见与整改后反证）。槽位结构与编排工位相同（`provider`、可选 `account`、`model`、`effort`、最多 3 个 `fallbacks`），评审默认优先选择与实现者不同系列的模型，同组按顺位取第一个可用，不随机。
 - 可以只写 `review-main`：没写的 `review-quick`、`review-verify` 由服务继承 `review-main`（`review-verify` 继承时开独立新线程）。已写的槽位全部不可用时服务报错，不退到别的槽位。
 - `review-main` 也没写时，`agn-review` 会从可用组员里自动选一个与作者不同的模型，并在评审记录里注明。
 - `t3` 段只给 T3 Code 用，无头宿主留空对象即可。
 - 旧版的 `review.json`（9 个评审角色）不再写；`review-slots.json` 不存在时服务从旧文件只读推导：`correctness-reviewer` → `review-main`，`correctness-reviewer-easy` → `review-quick`，`adversarial-verifier`／`security-reviewer`／`architecture-reviewer` 中第一个已配的 → `review-verify`。`review-slots.json` 一旦存在就只认它，损坏时报错。
+
+可选的 `review-settings.json` 单独保存两个开关，例如 `{"version":1,"auto_depth":true,"prefer_different_family":false}`。开启 `auto_depth` 由决策模型定深，关闭由主管定深，省略则沿用 `seats.json` 的 `picker`。关闭 `prefer_different_family` 后严格按配置顺序选首个可用候选。缺文件等同两个开关都省略，文件损坏时报错。用 `list_members().review_settings` 核对生效值。
 
 ### 3.4 permissions.json：权限档位（`members.py` `PermissionFile`/`PERMISSION_TIERS`）
 
@@ -422,6 +424,7 @@ mv members.json.tmp members.json                             # 3) 原子替换
 | 编排档位（关闭/只开会/分工协作/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下主管可主动开会，默认关）、`lead_only`（默认关；打开后主管自己做的那块单块工作也派出）、`boss_core`（默认关；打开后核心设计和主干代码主管自己写，与 `lead_only` 不能同时打开）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
 | 工位与选位 | `seats.json`、`decision-model.json`、`decision-keys.json`（§3.2） | `SeatsFile`、`DecisionModelFile` | `list_members.orchestration` | 不需要 |
 | 评审槽位（评审设置） | `review-slots.json`：`local` 下的三个槽位（§3.3） | `review_seats.json`（槽位定义）；ADR-0140 | `list_members.review`/`review_error` | 不需要 |
+| 评审开关 | `review-settings.json`（§3.3） | ADR-0172 | `list_members.review_settings` | 不需要 |
 | 评审门（是否启用 agn-review） | **没有对应的服务配置文件**。App 会把这个 skill 按宿主开关（`ui/skills.js`，`/app/hosts/skill`），bot 这边就是装或卸 skill 目录（§6.5） | `apps/tray/src/hosts.rs` | 看 bot 的 skill 列表 | bot 下次读 skill 时生效 |
 | 同时运行上限（默认 12） | `settings.json`：`max_running`，1–32 | `settings.rs`；`members.py` 的 `read_max_running`；`conversations.py` 在每次启动前读取 | 超出时报 `CapacityError`；`version`、`max_running` 或 `account_concurrency` 非法时派发报 `SettingsFileError` 并给出文件路径。`list_members` 不显示这个值 | 不需要 |
 | 单账号并发上限（每个 CLI 默认 6） | `settings.json`：`account_concurrency`，`<cli>` = 1–10 或 `null`（不限） | `settings.rs`；`members.py` 的 `read_account_concurrencies`；`account_limits.py`（跨服务进程按账号计数） | 新线程的工位与 `auto` 选位跳到备选；点名、续接和会议报 `AccountCapacityError` | 不需要 |

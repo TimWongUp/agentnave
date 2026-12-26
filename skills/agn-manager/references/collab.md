@@ -24,7 +24,7 @@
 - **主管多波次收件**：并发额度和隔离条件允许时可随时加派组长。独立交付组用 `wait(gather=false)` 逐组收，先完成的先验收、先交付。需整批对比时从第一批起就用 `wait(ids=[该批句柄], gather=true)`，后派组长不会拖住旧批。省略 `ids` 的整箱等齐会纳入后派任务，详见[多波次收件](workflows.md#多波次收件)。
 - **组长启动重试**：有 `session_id` 时用它续接。未取得会话就结束时，按[派发参数](dispatch.md)核对条件后用原 `conversation_id` 重派。
 - **受控通道原语**：AGN 组长不接入主 MCP，仅凭本轮服务端签发的进程私有通道（`AGENTNAVE_WORKER_AUTH`）调 `python -m agentnave.collab.worker_cli` 的 `list-seats`、`recommend-seat`、`dispatch`（`--seat ID|auto` 或 `--bot ID`，返工传 `--session-id`）、`status`、`reply`、`answer-prompt`（仅可拒绝或答复问题，需批准的权限申请须用 `ask` 上报主管）与 `cancel`。
-- 评审只用 `list-seats` 单列的 `review` 槽位，派法见 `agn-review`。
+- 评审从 `list-seats` 读取 `review_settings`，只用单列的 `review` 槽位，派法见 `agn-review`。
 - **AGN 组长选专业员工**：`list-seats` 与 `recommend-seat` 复用同一 `auto_specialists` 规则，允许在自身 `access` 上限与目录边界内派员工或专业员工；下级专业员工仍为深度 2 的员工，不得再派人，无 `SwarmSpec`。
 - **低并发零死锁**：组长结束当前轮后自动释槽睡眠，服务拉起组内下级并在事件到达时唤醒原会话；取消组长立即级联取消全部活跃与排队下级。
 - **T3 蜂群模式**：主管经 `recommend_seat(..., swarm_role="sub_boss")` 派 T3 组长，细则见 [T3 混合编排](t3.md)。

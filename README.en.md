@@ -49,7 +49,7 @@ For big, messy tasks. The supervisor splits the work among team leads. Each lead
 
 In the app, choose who does the easy work, who does the hard work and who checks code, and jobs follow your plan. You can also set backups: if an AI is out of quota when a job is handed out, the next one steps in.
 
-In Settings → Review, enable reviews per app and choose reviewers separately for AgentNave and T3 Code. Reviewers from a different model family than the authors get priority. If the decision model picks seats, it also assesses review depth using the change title, description and line counts per file.
+In Settings → Review, enable reviews per app and choose reviewers separately for AgentNave and T3 Code. Both clients share two switches. “Decision model picks depth” uses the change title, description and line counts per file to choose review depth. Turn it off to let the supervisor decide. Until you change it, it follows “Who picks seats”. “Prefer a different model family” is on by default. Turn it off to use the first available reviewer in your saved order.
 
 ### 🏢 An office you can see
 

@@ -25,9 +25,11 @@ description: 代码评审流程：先跑检查、按风险分级，派 review-ma
 
 从已确认的需求、项目承诺和实际使用场景出发，列出这次改动未排除的**失败假设**（什么输入或状态下会出什么错，写成可证伪的形式）。只凭能构造出异常样例不升级。真实的权限边界、不可信外部输入和不可逆数据损失即使罕见也要评估。
 
-先确定项目下限。用户明确要求评审或指定深度时跳过决策模型，按要求执行并遵守下限，未指定深度时按下表定级。`picker=boss` 同样按下表执行。
+先确定项目下限，再从当前目录回执读取 `review_settings`。非 T3 主管用 `list_members()`（不传 `provider`），非 T3 组长用受控通道的 `list-seats`，T3 主线程和组长用 `recommend_seat()`（不传 `tasks`）。`auto_depth` 和 `prefer_different_family` 已是生效值。遇到 `error` 或缺少所需字段时报告异常，不从普通工位的 `picker` 猜测。
 
-其余情况下，`picker=decision` 时先单独定深，不派任务。只提供改动标题、去掉秘密的改动说明和完整 `git diff --numstat <base> <head>` 输出，不传代码差异。项目有下限就传 `minimum`（`quick`、`standard` 或 `deep`），否则省略。
+用户明确要求评审或指定深度时跳过决策模型，按要求执行并遵守下限，未指定深度时按下表定级。`auto_depth=false` 时也按下表人工定级，不调用决策模型。
+
+其余情况下，`auto_depth=true` 时先单独定深，不派任务。只提供改动标题、去掉秘密的改动说明和完整 `git diff --numstat <base> <head>` 输出，不传代码差异。项目有下限就传 `minimum`（`quick`、`standard` 或 `deep`），否则省略。
 
 - 非 T3 主管用 `recommend_seat(task="<标题>", access="read", review={description, numstat, minimum})`。
 - 非 T3 组长将 numstat 输出通过管道交给受控通道的 `recommend-seat "<标题>" --access read --numstat - --description "<说明>" --minimum standard`，按项目调整或省略下限。
@@ -62,7 +64,7 @@ description: 代码评审流程：先跑检查、按风险分级，派 review-ma
 
 共享检出有多个写任务时，在 `implementers` 或 `forward` 中列全本次写任务 ID。服务以这些任务和补报的模型为准。没提供写任务 ID 时，服务只推断当前工作区同一检出最近的写任务及其所在组，回执标为 `latest_task`。核对是否属于本次改动，有误时用任务 ID 明确范围。
 
-服务按模型系列优先选与实现者不同的可用候选，组内保留用户顺序。核对 `review_family` 和实际模型，同系列回退或无法判定时把原因写进评审记录，全部未知时沿用原顺序。用户点名的模型优先。
+`prefer_different_family=true` 时，服务优先选与实现者不同系列的可用候选，组内保留用户顺序，全部未知时沿用原顺序。关闭时严格按主选、备选顺序取第一个可用候选。两种情况下都要核对 `review_family` 和实际模型，在评审记录写明系列关系，同系列或无法判定时注明原因。用户点名的模型优先。
 
 选模型的来源按顺序取第一个适用的：
 
@@ -70,7 +72,7 @@ description: 代码评审流程：先跑检查、按风险分级，派 review-ma
 2. **App 评审槽位**：`review-quick`、`review-verify` 未配置时由服务显式继承 `review-main`；`review-verify` 继承时开独立新线程，记录注明「同模型新上下文」。回执带顺位回退说明时仍属此来源，记录里写明实际模型。
 3. **自动**（非 T3 组长除外）：仅当回执明确返回 `not_configured`，表明 `review-main` 当前未配置时，非 T3 从可用组员、T3 从 T3 模型列表选择，记录注明 `来源：自动`。配置损坏或候选不可用不得视为未配置。
 
-自动选模时也优先换系列。换 CLI、账号或同系列版本／档位不算换系列；只有同一模型可用时允许同模型独立新会话，记录注明「同模型新上下文」。
+未配置槽位而自动选模时也遵循系列偏好。换 CLI、账号或同系列版本／档位不算换系列；只有同一模型可用时允许同模型独立新会话，记录注明「同模型新上下文」。
 
 **硬底线**：
 
