@@ -416,7 +416,13 @@ class CollabHub:
                     "delivery_status": "replied",
                 }
             group = self.swarm.groups.get(invocation_id)
-            wake = group is not None and group.sleeping
+            is_lead = group is not None
+            from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
+
+            try:
+                ensure_new_work_allowed(self._conversations.root, action="排队送达答复")
+            except UpdateGuardError as uexc:
+                return {**stored_receipt, "fallback_reason": str(uexc)}
             try:
                 queued = self.queue.enqueue(
                     invocation_id=invocation_id,
@@ -425,7 +431,7 @@ class CollabHub:
                     authorized_by=boss_key,
                     message=formatted,
                     source="reply_fallback",
-                    front=wake,
+                    front=is_lead,
                     ask_id=ask_id,
                 )
             except ValueError as qexc:
@@ -440,18 +446,18 @@ class CollabHub:
                 "delivery_status": "queued",
                 "queue_id": queued.queue_id,
                 "queue_depth": self.queue.pending_count(invocation_id),
-                "takes_effect": "next_wake" if wake else "next_turn",
+                "takes_effect": "next_wake" if is_lead else "next_turn",
                 "next": (
                     "No worker was waiting; reply queued for the team lead's next wake "
                     "(cancelled automatically if read via ask-status first). Call wait for updates."
-                    if wake
+                    if is_lead
                     else "No worker was waiting; reply queued for the next turn "
                     "(cancelled automatically if read via ask-status first). Call wait for updates."
                 ),
             }
             if exc is not None:
                 receipt["fallback_reason"] = str(exc)
-            if wake and group is not None:
+            if group is not None:
                 group.guidance_ids.add(queued.queue_id)
             return receipt
 
@@ -472,6 +478,9 @@ class CollabHub:
                     SteerRejectedError,
                 ) as exc:
                     return enqueue_reply(exc)
+                except ValueError as exc:
+                    # Task ended or cancelled while attempting live steer; reply is already saved.
+                    return {**stored_receipt, "fallback_reason": str(exc)}
                 history_saved = self._conversations.save_steer(record, task_id, audit)
             receipt = _steer_receipt(invocation_id, audit, history_saved)
             receipt["mode"] = "reply"
@@ -526,7 +535,11 @@ class CollabHub:
                 ask_id=ask_id,
                 message=message,
             )
-            if receipt.get("delivery_status") == "stored" and ask_id is not None:
+            if (
+                not boss_bot_only
+                and receipt.get("delivery_status") == "stored"
+                and ask_id is not None
+            ):
                 return await self._deliver_unwaited_ask_reply(
                     record=record,
                     invocation_id=invocation_id,

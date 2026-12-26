@@ -138,10 +138,12 @@ function tpDirectory(c, ctx) {
     });
   }
   const taskTopics = topics.filter((x) => x.kind === "task");
-  const firstTaskByConv = new Map();
+  const firstTaskByThread = new Map();
+  const threadKeyOf = (t) => (t.conversation ? `${t.conversation}|${t.prompt.desk || ""}` : "");
   for (const t of taskTopics) {
-    if (t.conversation && !firstTaskByConv.has(t.conversation)) {
-      firstTaskByConv.set(t.conversation, {
+    const key = threadKeyOf(t);
+    if (key && !firstTaskByThread.has(key)) {
+      firstTaskByThread.set(key, {
         id: t.prompt.id,
         title: t.prompt.task_title || tpFirst(t.prompt.text),
       });
@@ -155,7 +157,8 @@ function tpDirectory(c, ctx) {
       : (t.prompt.to || t.prompt.recipients || []).find((target) => target.identity) || {};
     const running = t.replies.some((m) => m.kind === "typing");
     const bad = tpBad(last);
-    const first = t.conversation ? firstTaskByConv.get(t.conversation) : null;
+    const key = threadKeyOf(t);
+    const first = key ? firstTaskByThread.get(key) : null;
     const resumed = (Number(t.prompt.turn_index) || 1) > 1 || (first && first.id !== t.prompt.id);
     const title = (resumed && (t.prompt.task_title || first?.title)) || tpFirst(t.prompt.text);
     items.push({

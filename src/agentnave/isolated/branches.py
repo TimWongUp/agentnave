@@ -174,13 +174,13 @@ def _is_squash_merged(main_root: Path, target: str, head_oid: str) -> bool:
     if not mb:
         return False
     diff_res = run_git(
-        ["diff", "--no-ext-diff", "--no-textconv", mb, head_oid],
+        ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", mb, head_oid],
         cwd=main_root,
     )
     if not diff_res.stdout.strip():
         return False
     branch_pid_out = run_git(
-        ["patch-id", "--stable"],
+        ["patch-id", "--verbatim"],
         cwd=main_root,
         stdin=diff_res.stdout,
     ).line.decode("ascii", errors="replace")
@@ -196,6 +196,7 @@ def _is_squash_merged(main_root: Path, target: str, head_oid: str) -> bool:
             "-p",
             "--no-ext-diff",
             "--no-textconv",
+            "--ignore-submodules=none",
             "--format=commit %H",
             f"{mb}..{target}",
         ],
@@ -204,7 +205,7 @@ def _is_squash_merged(main_root: Path, target: str, head_oid: str) -> bool:
     if not log_res.stdout.strip():
         return False
     pids_out = run_git(
-        ["patch-id", "--stable"],
+        ["patch-id", "--verbatim"],
         cwd=main_root,
         stdin=log_res.stdout,
     ).stdout.decode("ascii", errors="replace")

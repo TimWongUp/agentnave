@@ -562,4 +562,34 @@ test("resumed tasks in All messages keep the original task name instead of syste
     2,
     `expected resumed turn to reuse original task title, got ${JSON.stringify(titles)}`,
   );
+
+  // D6: two independent turn_index=1 tasks on different desks in the same conversation keep their own titles.
+  ctx.c.messages.push(
+    {
+      id: "conv-shared:task:t1:prompt",
+      conversation: "conv-shared",
+      kind: "prompt",
+      desk: "x",
+      time: "2026-10-15T00:08:00Z",
+      turn_index: 1,
+      text: "独立任务甲：检查登录按钮",
+      speaker: { role: "manager", label: "Boss" },
+      to: [{ desk: "x" }],
+    },
+    {
+      id: "conv-shared:task:t2:prompt",
+      conversation: "conv-shared",
+      kind: "prompt",
+      desk: "solo",
+      time: "2026-10-15T00:09:00Z",
+      turn_index: 1,
+      text: "独立任务乙：核对设置页文案",
+      speaker: { role: "manager", label: "Boss" },
+      to: [{ desk: "solo" }],
+    },
+  );
+  context.openScope({ kind: "all" });
+  const sharedTitles = o.titles();
+  assert.ok(sharedTitles.includes("独立任务甲：检查登录按钮"), JSON.stringify(sharedTitles));
+  assert.ok(sharedTitles.includes("独立任务乙：核对设置页文案"), JSON.stringify(sharedTitles));
 });

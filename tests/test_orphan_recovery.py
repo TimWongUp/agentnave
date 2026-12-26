@@ -114,12 +114,33 @@ def test_recover_orphaned_tasks_covers_alive_exited_unknown_and_pid_reused(tmp_p
     _seed_running_task(root, "conv-legacy", "t-legacy", owner_pid=None, owner_started_at=None)
     # 3a. Owner status cannot be determined (unknown) -> must stay running.
     _seed_running_task(root, "conv-unknown", "t-unknown", owner_pid=pid, owner_started_at=None)
-    # 3b. Fresh live heartbeat file references conversation -> must stay running.
+    # 3b. Fresh live heartbeat file (real schema with live pid) references conversation -> stay running.
     _seed_running_task(root, "conv-livefile", "t-livefile", owner_pid=None, owner_started_at=None)
+    # 3c. Stale live heartbeat file whose recorded pid already exited -> must NOT block recovery.
+    _seed_running_task(
+        root, "conv-stale-live", "t-stale-live", owner_pid=None, owner_started_at=None
+    )
     live_dir = root / "live"
     live_dir.mkdir(parents=True, exist_ok=True)
-    (live_dir / "99999-live.json").write_text(
-        json.dumps({"conv-livefile": {"status": "running"}}), encoding="utf-8"
+    (live_dir / f"{pid}-live.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "pid": pid,
+                "conversations": {"conv-livefile": {"status": "running"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    (live_dir / "999998-crashed.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "pid": 999998,
+                "conversations": {"conv-stale-live": {"status": "running"}},
+            }
+        ),
+        encoding="utf-8",
     )
     # 4. PID reused (same PID as live process, different start time) -> recover to interrupted.
     _seed_running_task(
@@ -144,7 +165,7 @@ def test_recover_orphaned_tasks_covers_alive_exited_unknown_and_pid_reused(tmp_p
         held.close()
         conv.db.close()
 
-    assert set(recovered) == {"t-exited", "t-legacy", "t-reused"}
+    assert set(recovered) == {"t-exited", "t-legacy", "t-stale-live", "t-reused"}
 
     # Alive / locked / unknown / live-heartbeat tasks stay running.
     for cid in ("conv-locked", "conv-alive", "conv-unknown", "conv-livefile"):
@@ -152,8 +173,8 @@ def test_recover_orphaned_tasks_covers_alive_exited_unknown_and_pid_reused(tmp_p
         assert status == "running", f"{cid} should remain running, got {status}"
         assert error is None
 
-    # Confirmed exited / legacy-unlocked / pid-reused tasks become interrupted (never succeeded).
-    for cid in ("conv-exited", "conv-legacy", "conv-reused"):
+    # Confirmed exited / legacy-unlocked / stale-live / pid-reused tasks become interrupted.
+    for cid in ("conv-exited", "conv-legacy", "conv-stale-live", "conv-reused"):
         status, error, prompts = _task_status_and_error(root, cid)
         assert status == "interrupted", f"{cid} should be interrupted, got {status}"
         assert error is not None and "owner_exited" in error

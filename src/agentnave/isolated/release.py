@@ -563,9 +563,12 @@ def _inspect_and_delete(
     if failure := verify_confirmation(store, record, snap, confirmation, foreign=foreign):
         return failure
 
-    # A directory that is no longer a worktree keeps the oid its deletion was first confirmed at.
+    # Keep delete_oid non-empty (fall back to record.base_oid when the managed branch was
+    # already renamed/removed) so retry-after-failure never misclassifies deletion as rollback.
     delete_oid = (
-        (record.delete_oid or snap.branch_oid or record.base_oid) if orphan else snap.branch_oid
+        (record.delete_oid or snap.branch_oid or record.base_oid)
+        if orphan
+        else (snap.branch_oid or record.base_oid)
     )
     if not store.mark_deleting(
         record.id,
@@ -817,16 +820,21 @@ def verify_confirmation(
         reasons.append(NESTED_NOTE)
     if confirmation is not None:
         reasons.append("Confirmation token expired or does not match current worktree state")
-    elif foreign:
-        reasons.append("Directory belongs to another workspace; confirm to release it")
-    elif snap.switched_branch is not None:
-        branch_short = snap.switched_branch.removeprefix("refs/heads/")
-        reasons.append(
-            f"Worktree HEAD is on non-managed branch {branch_short} (pushed or merged); "
-            "confirm to release the worktree without deleting the local branch"
-        )
-    elif snap.uncommitted or snap.unique_commits:
-        reasons.append("Confirmation required for uncommitted files or unmerged commits")
+    else:
+        if foreign:
+            reasons.append("Directory belongs to another workspace; confirm to release it")
+        if snap.switched_branch is not None:
+            branch_short = snap.switched_branch.removeprefix("refs/heads/")
+            reasons.append(
+                f"Worktree HEAD is on non-managed branch {branch_short} (pushed or merged); "
+                "confirm to release the worktree without deleting the local branch"
+            )
+            if snap.unique_commits:
+                reasons.append(
+                    f"Managed branch {record.branch} holds unmerged commits that will be deleted"
+                )
+        elif snap.uncommitted or snap.unique_commits:
+            reasons.append("Confirmation required for uncommitted files or unmerged commits")
     return ReleaseResult(
         id=record.id,
         status="confirmation_required",

@@ -11,6 +11,7 @@ import secrets
 import sys
 import threading
 import uuid
+from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
@@ -336,6 +337,9 @@ class WorkerSidecar:
         self._on_ask_wait_start = on_ask_wait_start
         self._on_ask_wait_end = on_ask_wait_end
         self._on_ask_read = on_ask_read
+        # Bounded dedup cache across turn boundaries so a late steer failure never re-queues
+        # an ask reply the worker already read via ask-status before pause_turn.
+        self._recently_read_asks: deque[tuple[str, str]] = deque(maxlen=128)
         # Active turns only: restart_safe and polling look at these, never at idle slots.
         self._bindings: dict[str, WorkerBinding] = {}
         self._requests_in_flight = 0
@@ -885,6 +889,8 @@ class WorkerSidecar:
                         self._leave_busy_dropbox(slot)
 
     def was_ask_read(self, invocation_id: str, ask_id: str) -> bool:
+        if (invocation_id, ask_id) in self._recently_read_asks:
+            return True
         binding = self._bindings.get(invocation_id)
         return binding is not None and ask_id in binding.read_ask_ids
 
@@ -992,6 +998,7 @@ class WorkerSidecar:
             if mail.status == "replied":
                 info["reply"] = mail.reply_text
                 binding.read_ask_ids.add(ask_id)
+                self._recently_read_asks.append((binding.invocation_id, ask_id))
                 if self._on_ask_read is not None:
                     self._on_ask_read(binding.invocation_id, ask_id)
             return info

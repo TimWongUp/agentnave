@@ -1379,7 +1379,10 @@ class ConversationStore(Groups):
                 if time.time() - path.stat().st_mtime > _STALE_LIVE_SECONDS:
                     path.unlink(missing_ok=True)
 
-    def _fresh_live_conversations(self) -> set[str]:
+    def _fresh_live_conversations(
+        self,
+        probe_owner: Callable[[int, int | None], ProcessOwnerState],
+    ) -> set[str]:
         live_dir = self.root / "live"
         if not live_dir.is_dir() or not contained_directory(live_dir):
             return set()
@@ -1390,12 +1393,23 @@ class ConversationStore(Groups):
                 try:
                     if path.is_symlink() or path.stat().st_mtime < cutoff:
                         continue
-                    data = json.loads(path.read_text(encoding="utf-8"))
+                    raw: object = json.loads(path.read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
-                if isinstance(data, dict):
+                if not isinstance(raw, dict):
+                    continue
+                doc = cast(dict[object, object], raw)
+                live_pid = doc.get("pid")
+                if (
+                    isinstance(live_pid, int)
+                    and not isinstance(live_pid, bool)
+                    and probe_owner(live_pid, None) == "exited"
+                ):
+                    continue
+                convs = doc.get("conversations")
+                if isinstance(convs, dict):
                     active.update(
-                        key for key in cast(dict[object, object], data) if isinstance(key, str)
+                        key for key in cast(dict[object, object], convs) if isinstance(key, str)
                     )
         return active
 
@@ -1428,7 +1442,7 @@ class ConversationStore(Groups):
             except (ValueError, OSError):
                 continue
             try:
-                if conv_id in self._fresh_live_conversations():
+                if conv_id in self._fresh_live_conversations(probe_owner):
                     continue
                 try:
                     state, rev = self.db.load(conv_id)
