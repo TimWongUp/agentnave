@@ -88,8 +88,8 @@ const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, s
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
 const ARC_SPEC = {
-  lead: { R: 144, outer: 134, span: (65 * Math.PI) / 180, maxSpan: (74 * Math.PI) / 180 },
-  boss: { R: 232, outer: 218, span: (60 * Math.PI) / 180, maxSpan: (70 * Math.PI) / 180 },
+  lead: { R: 144, outer: 138, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180 },
+  boss: { R: 232, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
 };
 function arcPathD(r, span) {
   const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
@@ -108,20 +108,20 @@ function arcFrame(kind) {
   return { node, path, tp, kind, r: 0, text: "", model: "", effort: "" };
 }
 let arcMeasureCtx = null;
-function arcMeasureFont(fontPx) {
+function arcMeasureFont(fontPx, weightToken = "--fw-regular") {
   const cs = typeof getComputedStyle === "function" && globalThis.document?.documentElement
     ? getComputedStyle(document.documentElement)
     : null;
-  const weight = cs?.getPropertyValue("--fw-regular").trim() || "normal";
+  const weight = cs?.getPropertyValue(weightToken).trim() || "normal";
   const family = cs?.getPropertyValue("--sans").trim() || "sans-serif";
   return [weight, `${fontPx}px`, family].join(" ");
 }
-function measureArcPx(text, fontPx) {
+function measureArcPx(text, fontPx, weightToken = "--fw-regular") {
   if (!text) return 0;
   if (globalThis.document?.createElement) {
     if (!arcMeasureCtx) arcMeasureCtx = document.createElement("canvas").getContext?.("2d") || null;
     if (arcMeasureCtx) {
-      arcMeasureCtx.font = arcMeasureFont(fontPx);
+      arcMeasureCtx.font = arcMeasureFont(fontPx, weightToken);
       return arcMeasureCtx.measureText(text).width;
     }
   }
@@ -141,10 +141,10 @@ function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
   // Never clip the model name on SVG textPath: show it whole if it fits the arc, otherwise hide (hover still shows it).
   return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
 }
-function syncArc(arc, tu = Orbit?.tu?.() || 1.3) {
+function syncArc(arc, au = Orbit?.tu?.() || 1.3) {
   if (!arc) return;
-  const { outer, span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * tu;
-  const r = Math.max(40, outer - 0.86 * fontPx);
+  const { outer, span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
+  const r = Math.max(40, outer - 0.74 * fontPx);
   const usable = 2 * r * (span - 0.06);
   const maxUsable = 2 * r * ((maxSpan || span) - 0.06);
   const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
@@ -158,6 +158,48 @@ function syncArc(arc, tu = Orbit?.tu?.() || 1.3) {
     arc.text = shown;
     setText(arc.tp, shown);
   }
+  setAttr(arc.node, "data-empty", shown ? null : "");
+}
+// Break a two-line disc label without leaving a single orphan character: prefer splitting at a space,
+// otherwise balance the two lines while staying within each row's chord (line1Px, line2Px).
+function balanceTwoLines(raw, line1Px, line2Px, measurePx) {
+  const text = String(raw || "").trim();
+  if (!text || !line1Px || measurePx(text) <= line1Px) return { text, narrow: false };
+  const spaces = [];
+  for (let i = 0; i < text.length; i++) if (text[i] === " ") spaces.push(i);
+  if (spaces.length) {
+    let best = null, bestOverflow = null;
+    for (const i of spaces) {
+      const a = text.slice(0, i).trim(), b = text.slice(i + 1).trim();
+      if (!a || !b) continue;
+      const wa = measurePx(a), wb = measurePx(b);
+      const orphan = [...a].length <= 1 || [...b].length <= 1;
+      if (wa <= line1Px && wb <= line2Px) {
+        const score = (orphan ? 1e6 : 0) + Math.abs(wa - wb);
+        if (!best || score < best.score) best = { text: `${a}\n${b}`, narrow: false, score };
+      } else if (wa <= line2Px && [...a].length >= 2) {
+        if (!bestOverflow || wa > bestOverflow.wa) bestOverflow = { text: `${a}\n${b}`, narrow: true, wa };
+      }
+    }
+    if (best) return { text: best.text, narrow: false };
+    if (bestOverflow) return { text: bestOverflow.text, narrow: true };
+  }
+  const chars = [...text];
+  if (chars.length >= 4) {
+    let best = null;
+    for (let k = 2; k <= chars.length - 2; k++) {
+      const a = chars.slice(0, k).join("").trim(), b = chars.slice(k).join("").trim();
+      if ([...a].length < 2 || [...b].length < 2) continue;
+      const wa = measurePx(a), wb = measurePx(b);
+      if (wa <= line1Px && wb <= line2Px) {
+        const punctBonus = /[·/\-]$/.test(a) ? -8 : 0;
+        const score = Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) + punctBonus;
+        if (!best || score < best.score) best = { text: `${a}\n${b}`, narrow: false, score };
+      }
+    }
+    if (best) return { text: best.text, narrow: false };
+  }
+  return { text, narrow: true };
 }
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
@@ -1416,9 +1458,10 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, bias = 0.35, rows, free }) {
+function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
-  const least = arc ? Math.max(0.082 * wide, arcTop + 12 * u + arcGap) : 0.082 * wide;
+  const arcU = Math.min(u, 3.05);
+  const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
   const room = end * wide - least - lines * u;
   const fitCircle = deskFit(R, least, rSafe);
   const scene = Math.min(most * wide, room / (DESK_FOOT - HAIR), fitCircle || Infinity);
@@ -1439,22 +1482,22 @@ function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10,
   };
 }
 const TEXTS = {
-  lead: { lines: 30, most: 0.92, end: 0.945, off: -0.010, rows: [15, 14], free: 135, arc: true, arcTop: 10, arcGap: 7, bias: 0.32 },
-  boss: { lines: 37, most: 0.94, end: 0.945, off: 0.004, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 6, bias: 0.25 },
+  lead: { lines: 26.5, most: 0.92, end: 0.945, off: -0.016, rows: [15, 13.5], free: 135, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.25 },
+  boss: { lines: 36, most: 0.94, end: 0.952, off: 0.004, rows: [20, 16], free: 221, arc: true, arcTop: 10, arcGap: 5.5, arcSlope: 14.2, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 30, most: 0.92, end: 0.932, off: -0.010, rows: [15, 14], free: 135, bias: 0.30 },
-  boss: { lines: 34, most: 0.94, end: 0.952, off: 0.004, rows: [18, 13], free: 221, bias: 0.25 },
+  lead: { lines: 23.5, most: 0.92, end: 0.945, off: -0.026, rows: [14.5, 13], free: 135, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.22 },
+  boss: { lines: 34, most: 0.94, end: 0.956, off: -0.009, rows: [18, 13], free: 221, arc: true, arcTop: 8, arcGap: 4.0, arcSlope: 13.2, bias: 0.22 },
 };
-// Inside a wheel, or the dial, model+effort live on the upper inner arc; below the desk stands only the name (and, for the
-// supervisor, the status line under it). `free` is the radius text has to itself inside the rim.
+// Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
+// independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
-  lead: { lines: 30, most: 0.92, end: 0.945, off: -0.020, rows: [15, 14], free: 130.5, arc: true, arcTop: 10, arcGap: 7, bias: 0.32 },
-  boss: { lines: 37, most: 0.94, end: 0.945, off: -0.004, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 6, bias: 0.25 },
+  lead: { lines: 26.5, most: 0.92, end: 0.941, off: -0.024, rows: [15, 13.5], free: 130.5, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.25 },
+  boss: { lines: 36, most: 0.94, end: 0.952, off: -0.004, rows: [20, 16], free: 221, arc: true, arcTop: 10, arcGap: 5.5, arcSlope: 14.2, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 30, most: 0.92, end: 0.932, off: -0.020, rows: [15, 14], free: 130.5, bias: 0.30 },
-  boss: { lines: 34, most: 0.94, end: 0.952, off: -0.004, rows: [18, 13], free: 221, bias: 0.25 },
+  lead: { lines: 23.5, most: 0.92, end: 0.945, off: -0.034, rows: [14.5, 13], free: 134, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.22 },
+  boss: { lines: 34, most: 0.94, end: 0.956, off: -0.015, rows: [18, 13], free: 221, arc: true, arcTop: 8, arcGap: 4.0, arcSlope: 13.2, bias: 0.22 },
 };
 function inPlate(R, u, plate) {
   return inRing(R, u, plate);
@@ -1518,10 +1561,12 @@ const Orbit = (() => {
     const raw = Math.max(0.55, 1 / safeK);
     return OfficeLook.geared() ? raw : Math.min(raw, tu);
   };
+  const arcUnit = (safeK, tu) => Math.min(tu, Math.max(0.55, 1.01 / safeK));
   function syncTextScale(k = cam.k, force = false) {
     const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
     const tu = Math.min(base, MAX_READ / safeK);
     const su = sayUnit(safeK, tu);
+    const au = arcUnit(safeK, tu);
     textUnit = tu;
     if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
     lastScaleK = safeK;
@@ -1529,17 +1574,19 @@ const Orbit = (() => {
     world.style.setProperty("--k", safeK.toFixed(4));
     world.style.setProperty("--tu", `${tu.toFixed(3)}px`);
     world.style.setProperty("--su", `${su.toFixed(3)}px`);
-    world.toggleAttribute("data-hide-arc", safeK * tu * 12 < 11.8);
-    if (force || Math.abs(tu - lastArcTu) > 0.03) {
-      lastArcTu = tu;
-      if (state.bossRec?.arc) syncArc(state.bossRec.arc, tu);
-      for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, tu);
+    world.style.setProperty("--au", `${au.toFixed(3)}px`);
+    world.toggleAttribute("data-hide-arc", safeK * au * 12 < 11.5);
+    if (force || Math.abs(au - lastArcTu) > 0.03) {
+      lastArcTu = au;
+      if (state.bossRec?.arc) syncArc(state.bossRec.arc, au);
+      for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au);
     }
-    // 1-4 seat bubbles hold exact 12px on screen (--su = 1/k): drop trailing dots first when seats get tight,
-    // and hide cleanly (data-hide-say) if even bare 12px labels would collide with adjacent seats.
+    // 1-4 seat bubbles hold exact 12px on screen in Clockwork (--su = 1/k): drop trailing dots early enough to keep
+    // >= 4px screen gap even with +8% wider Windows CJK fonts, and hide cleanly if bare 12px labels would come too close.
     const geared = OfficeLook.geared();
-    const tightSay = geared && su * 52 > OfficeGears.TABLE.seat;
-    const hideSay = geared && su * 44 > OfficeGears.TABLE.seat + 2;
+    const pitch = OfficeGears.TABLE.seat * 0.94;
+    const tightSay = geared && su * 64 > pitch;
+    const hideSay = geared && su * 44 > pitch;
     for (const room of el.rooms.children) {
       if (!room.hasAttribute("data-crowd")) {
         setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
@@ -1621,8 +1668,8 @@ const Orbit = (() => {
     flight = null;
   }
   const flightFrame = (p) => {
-    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK, tu);
-    return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px` };
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK, tu), au = arcUnit(safeK, tu);
+    return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px`, "--au": `${au.toFixed(3)}px` };
   };
   // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
   // font jumps or >20px spikes; custom-property interpolation runs on the main thread).
@@ -2043,20 +2090,46 @@ const Orbit = (() => {
       ? node.querySelector(".pod-name")
       : (roleEl?.textContent ? roleEl : node.querySelector(".nm"));
     if (!labelEl || !text) return;
-    let overLine2 = false;
+    if (labelEl.textContent !== labelEl.dataset.balancedText) labelEl.dataset.fullName = labelEl.textContent;
+    const raw = labelEl.dataset.fullName || "";
+    const line1 = parseFloat(world.style.getPropertyValue("--line1")) || 0;
     const line2 = parseFloat(world.style.getPropertyValue("--line2")) || 0;
+    const fontPx = 13 * (textUnit || text);
+    const measureLabel = (s) => measureArcPx(s, fontPx, "--fw-medium") * 1.04;
+    let overLine2 = false;
+    let balanced = null;
+    if (line1 > 0 && line2 > 0 && raw) {
+      balanced = balanceTwoLines(raw, line1 - 2, line2 - 2, measureLabel);
+      if (labelEl.textContent !== balanced.text) setText(labelEl, balanced.text);
+      labelEl.dataset.balancedText = balanced.text;
+      overLine2 = balanced.narrow;
+    }
     if (line2 > 0 && typeof document !== "undefined" && typeof document.createRange === "function" && (labelEl.firstChild || labelEl.textContent)) {
-      const range = document.createRange();
-      range.selectNodeContents(labelEl);
-      const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
-      const rows = [];
-      for (const r of rects) {
-        const cur = rows.find((row) => Math.abs(row.top - r.top) < Math.max(4, r.height * 0.45));
-        if (cur) { cur.left = Math.min(cur.left, r.left); cur.right = Math.max(cur.right, r.right); }
-        else rows.push({ top: r.top, left: r.left, right: r.right });
-      }
+      const readRows = () => {
+        const range = document.createRange();
+        range.selectNodeContents(labelEl);
+        const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+        const out = [];
+        for (const r of rects) {
+          const cur = out.find((row) => Math.abs(row.top - r.top) < Math.max(4, r.height * 0.45));
+          if (cur) { cur.left = Math.min(cur.left, r.left); cur.right = Math.max(cur.right, r.right); }
+          else out.push({ top: r.top, left: r.left, right: r.right });
+        }
+        return out;
+      };
       const k = Math.max(0.1, cam.k || 1);
-      if (rows.length >= 2) {
+      let rows = readRows();
+      // If the platform font (e.g. wider Windows CJK) wrapped an unsplit string into 2 lines, force a balanced non-orphan split.
+      if (rows.length >= 2 && balanced && !balanced.text.includes("\n") && raw) {
+        const forced = balanceTwoLines(raw, Math.min(line1 - 2, measureLabel(raw) - 1), line2 - 2, measureLabel);
+        if (forced.text !== labelEl.textContent) {
+          setText(labelEl, forced.text);
+          labelEl.dataset.balancedText = forced.text;
+          overLine2 = forced.narrow;
+          rows = readRows();
+        }
+      }
+      if (!overLine2 && rows.length >= 2) {
         const line2W = (rows[1].right - rows[1].left) / k;
         overLine2 = line2W > line2 + 1;
       }
@@ -2174,6 +2247,7 @@ const Orbit = (() => {
     world.style.setProperty("--k", "");
     world.style.setProperty("--tu", "");
     world.style.setProperty("--su", "");
+    world.style.setProperty("--au", "");
     order = [];
     placed.clear();
     bodies.clear();

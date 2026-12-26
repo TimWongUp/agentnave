@@ -206,6 +206,7 @@ body.chat-page { --u: 1px; height: 100vh; display: flex; flex-direction: column;
 @property --k { syntax: "<number>"; inherits: true; initial-value: 1; }
 @property --tu { syntax: "<length>"; inherits: true; initial-value: 1px; }
 @property --su { syntax: "<length>"; inherits: true; initial-value: 1px; }
+@property --au { syntax: "<length>"; inherits: true; initial-value: 1px; }
 :root { --foot-h: 38px; /* the floor's ticker and the conversation's footer share one bottom line */ }
 .floor-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 14px 20px 4px; }
 .floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; min-width: min(7em, 40%); }
@@ -851,21 +852,22 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone .zone-h .r { display: none; }
 .stage .arc-meta { position: absolute; z-index: 2; left: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); overflow: visible; pointer-events: none; }
 .stage .boss-zone .arc-meta { left: 0; right: 0; margin: 0 auto; }
-.stage .arc-meta text { fill: color-mix(in srgb, var(--ink) 66%, var(--bg)); font-size: calc(12 * var(--tu, var(--u))); font-weight: 400; letter-spacing: .01em; }
-.stage > .floor:is([data-compact-text], [data-hide-arc]) .arc-meta { display: none; }
+.stage .arc-meta text { fill: color-mix(in srgb, var(--ink) 66%, var(--bg)); font-size: calc(12 * var(--au, var(--tu, var(--u)))); font-weight: 400; letter-spacing: .01em; }
+.stage > .floor[data-hide-arc] .arc-meta, .stage .arc-meta[data-empty] { display: none; }
 .stage > .floor .desk:not(.compact)[data-named] .nm,
 .stage > .floor .desk:not(.compact, [data-named]) .nm > .eff { display: none; }
 .stage > .floor :is(.desk:not(.compact) .role:not(:empty), .pod-name, .desk:not(.compact, [data-named]) .nm, .boss-zone .cli) {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-  white-space: normal;
+  white-space: pre-line;
   overflow-wrap: break-word;
   text-align: center;
 }
 .stage > .floor :is(.pod-toggle, .desk:not(.compact) .role:not(:empty), .desk:not(.compact, [data-named]) .nm) { max-width: var(--line1, calc(1.60 * var(--R))); }
 .stage > .floor .pod-toggle { width: fit-content; }
 .stage > .floor :is(.pod[data-wrap] .pod-toggle, .desk[data-wrap]:not(.compact) .role:not(:empty), .desk[data-wrap]:not(.compact, [data-named]) .nm) { max-width: var(--line2, calc(1.12 * var(--R))); }
+.stage > .floor[data-compact-text] :is(.pod-name, .desk:not(.compact) .role:not(:empty), .desk:not(.compact, [data-named]) .nm) { line-height: calc(14.5 * var(--tu, var(--u))); }
 
 /* level two: a figure at its desk, filling the ring; the name of the team or the task and its model under the desk */
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }
@@ -1011,9 +1013,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: break-word; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 500; color: var(--ink); }
 .seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 400; color: var(--muted); }
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
-.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-23 * var(--su, var(--tu, var(--u)))); display: block; height: calc(20 * var(--su, var(--tu, var(--u)))); padding: 0 calc(5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(20 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
+.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-26 * var(--su, var(--tu, var(--u)))); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; }
-.stage .room[data-tight-say] .seat .say { padding: 0 calc(2.5 * var(--su, var(--tu, var(--u)))); }
+.stage .room[data-tight-say] .seat .say { padding: 0 calc(2 * var(--su, var(--tu, var(--u)))); }
 .stage .room[data-tight-say] .seat .say .dots { display: none; }
 /* 5+ attendee crowded meeting: fixed-footprint two-row staggered round avatars behind one table; state shown by ring & opacity. */
 .stage .room[data-crowd] .mscene { position: relative; display: block; margin: 14px auto 0; gap: 0; }

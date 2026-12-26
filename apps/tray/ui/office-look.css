@@ -154,7 +154,7 @@
 .table svg { position: absolute; display: block; width: 1px; height: 1px; overflow: visible; }
 .pinion circle { fill: var(--bg); }
 .pinion .arbor { fill: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
-:root:not([data-office-theme="tide"]) .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 24 * var(--su, var(--u)) - 34px)); width: var(--title-w); flex-direction: column; justify-content: flex-end; gap: 0; text-align: center; }
+:root:not([data-office-theme="tide"]) .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 27 * var(--su, var(--u)) - 38px)); width: var(--title-w); flex-direction: column; justify-content: flex-end; gap: 0; text-align: center; }
 :root:not([data-office-theme="tide"]) .stage .room .zone-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 :root:not([data-office-theme="tide"]) .stage [data-lines="1"] .zone-title { -webkit-line-clamp: 1; }
 :root:not([data-office-theme="tide"]) .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }

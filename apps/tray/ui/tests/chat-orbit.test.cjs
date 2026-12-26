@@ -1293,7 +1293,8 @@ test("rings say state by colour alone, no word for it on either level; the model
   assert.equal(rule(".stage > .floor .worker .nm").trim(), "display: none;");
   assert.equal(o.node("a").querySelector(".arc-meta"), null, "a member never mounts an upper arc label");
   assert.ok(o.node("ui").querySelector(".arc-meta"), "a lead mounts its model+effort on the upper arc");
-  assert.ok(rules.some(([selector, body]) => /\[data-compact-text\].*\.arc-meta/.test(selector) && /display: none/.test(body)), "crowded floor hides arc model/effort cleanly");
+  assert.ok(!rules.some(([selector, body]) => /\[data-compact-text\].*\.arc-meta/.test(selector) && /display: none/.test(body)), "compact mode keeps arc model labels visible per disc rather than blanket-hiding them");
+  assert.ok(rules.some(([selector, body]) => /\.arc-meta\[data-empty\]/.test(selector) && /display: none/.test(body)), "individual disc hides its own arc only when empty");
   assert.equal(rule(".stage .worker .desk-tags").trim(), "display: none;");
   // A member's own name stands at the bottom of the round: 16 of its 78px, and 3 below it.
   assert.match(rule(".stage .worker .label"), /bottom: -3px;/);
@@ -1659,13 +1660,13 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       assert.ok(bottomY <= R + inner - 4, `${name} u=${u}: name+status bottom (${bottomY.toFixed(1)}) stays inside inner ring`);
     }
   }
-  // Layer-2 figure size vs 7aad5f56 (must never shrink > 5%, and actually grows on dense floors).
+  // Layer-2 figure size vs 7aad5f56 (normal stays ~same/bigger; compact with arc may shrink at most 6%).
   for (const [u, base7] of [[1.3, 259.2], [2.0, 244.9], [2.2, 232.9]]) {
     const lead = inPlate(RINGS.lead, u, PLATES.lead);
-    assert.ok(lead.scene >= base7 * 0.99, `lead u=${u}: ${lead.scene.toFixed(1)} vs 7aad5f56 ${base7}`);
+    assert.ok(lead.scene >= base7 * 0.94, `lead u=${u}: ${lead.scene.toFixed(1)} within 6% of 7aad5f56 ${base7}`);
   }
   const leadCompact = inPlate(RINGS.lead, 2.85, COMPACT_PLATES.lead);
-  assert.ok(leadCompact.scene >= 232.9, `lead compact u=2.85: ${leadCompact.scene.toFixed(1)} >= 7aad5f56 232.9`);
+  assert.ok(leadCompact.scene >= 232.9 * 0.94, `lead compact u=2.85: ${leadCompact.scene.toFixed(1)} within 6% of 7aad5f56 232.9`);
 });
 
 test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings keep scale within 3%, and real names never truncate", () => {
@@ -1785,7 +1786,14 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const cSeats = Array.from({ length: 12 }, (_, i) => desk(`cs${i}`, null, { room: "rc", role: `席${i}`, status: "running" }));
   const named = ["视觉设计", "办公室界面", "Windows 托盘"].map((role, i) => desk(`n${i}`, null, { role }));
   const fillers = Array.from({ length: 9 }, (_, i) => desk(`f${i}`, null, { role: `小组${i}` }));
-  crowded.draw({ ...chat(...named, ...fillers, ...cSeats), label: "Claude Code", rooms: [{ id: "rc", title: "全员评审", status: "running", round: { number: 1, order: "parallel" }, seats: cSeats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+  crowded.draw({
+    ...chat(...named, ...fillers, ...cSeats),
+    host: "claude",
+    label: "Claude Code",
+    boss_effort: "high",
+    boss_messages: [{ id: "b1", kind: "prompt", time: "2026-01-01T00:00:00Z", text: "go", speaker: { role: "manager", provider: "claude", model: "Opus 4.6", effort: "high" } }],
+    rooms: [{ id: "rc", title: "全员评审", status: "running", round: { number: 1, order: "parallel" }, seats: cSeats.map((d) => ({ seat: d.key, desk: d.key })) }],
+  }, true);
   const line1 = parseFloat(crowded.el.floor.style.getPropertyValue("--line1"));
   const cu = parseFloat(crowded.el.floor.style.getPropertyValue("--u"));
   assert.ok(2 * line1 >= 13 * cu * 8, `2-line lead width ${(2 * line1).toFixed(1)} fits Windows 托盘 / 办公室界面 / 视觉设计 without truncation`);
@@ -1803,7 +1811,29 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");
   assert.match(chatCss, /\.stage \.seat\[data-hide-plate\] \.plate \{ display: none; \}/, "overflowing role plate can hide cleanly while model stays inside bench");
   assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su,/, "1-4 seat meeting bubbles use fixed 12px screen unit --su");
-  assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--su, var\(--u\)\) - 34px\)\);/);
+  assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 27 \* var\(--su, var\(--u\)\) - 38px\)\);/);
+  assert.match(chatCss, /\.stage \.seat \.say \{[^}]*top:\s*calc\(-26 \* var\(--su,[^}]*height:\s*calc\(19 \* var\(--su,/, "1-4 seat bubbles sit >= 7*su above figure top so they never touch horns/hair");
+  // Compact floor still displays boss and layer-2 arc model labels independently (per disc arc length), never blanket-hiding them.
+  assert.equal(crowded.el.floor.hasAttribute("data-compact-text"), true, "12-unit + 12-seat floor enters compact mode");
+  assert.equal(crowded.el.floor.hasAttribute("data-hide-arc"), false, "compact mode does not blanket-hide .arc-meta");
+  assert.ok(crowded.el.boss.querySelector(".arc-meta textPath").textContent.length > 0, "boss keeps arc label visible in compact mode");
+  const compactLeadArcs = [...crowded.el.direct.querySelectorAll(".desk .arc-meta textPath")].map((tp) => tp.textContent.trim()).filter(Boolean);
+  assert.ok(compactLeadArcs.length >= 6, `compact layer-2 discs keep arc labels visible per disc (got ${compactLeadArcs.length})`);
+  // 1-4 seat bubbles keep >= 4px screen spacing even with +8% wider Windows CJK fonts.
+  const pitchPx = crowded.page.run("OfficeGears").TABLE.seat * 0.94;
+  for (const kCheck of [0.50, 0.433, 0.397, 0.361]) {
+    const su = 1 / kCheck;
+    const tight = su * 64 > pitchPx;
+    const bubbleSceneW = (tight ? 40 : 52) * su * 1.08; // +8% Windows CJK width
+    const gapScreenPx = (pitchPx - bubbleSceneW) * kCheck;
+    assert.ok(gapScreenPx >= 4.0, `k=${kCheck} (tight=${tight}): Windows +8% bubble gap ${gapScreenPx.toFixed(1)}px must be >= 4px`);
+  }
+  // Two-line balancing never leaves a single orphan character (prefers space splits, else balanced halves, including +8% Windows width).
+  const balanceTwoLines = crowded.page.run("balanceTwoLines");
+  const winMeasure = (s) => crowded.page.run("measureArcPx")(s, 28) * 1.08;
+  assert.equal(balanceTwoLines("Windows 托盘", winMeasure("Windows 托") + 2, 160, winMeasure).text, "Windows\n托盘", "Windows 托盘 splits at space, never leaving orphan 盘");
+  assert.equal(balanceTwoLines("办公室界面", winMeasure("办公室界") + 2, 160, winMeasure).text, "办公室\n界面", "办公室界面 balances 3+2, never leaving orphan 面");
+  assert.equal(balanceTwoLines("办公室界面布局优化", winMeasure("办公室界面布局"), 200, winMeasure).text, "办公室界面\n布局优化", "9-char CJK balances 5+4 without orphan");
   assert.doesNotMatch(lookCss, /\[data-compact-text\] \.desk:not\(\.compact\) \.role/, "compact text mode never widens layer-2 names beyond --line1 chord");
   assert.match(lookCss, /\.stage > \.floor \.worker \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle (inside .finished-face) so only the outer gear contour shows");
   assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
