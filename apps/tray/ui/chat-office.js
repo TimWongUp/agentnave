@@ -702,7 +702,7 @@ function updateRoom(rec, r, ctx) {
   setText(rec.state, roundText(r));
   setText(rec.say, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.table, "data-tone", tone);
-  OfficeLook.wear(rec.table, { kind: "ring", tone });
+  OfficeLook.wear(rec.table, { kind: "table", tone });
   const nodes = [], said = [];
   for (const seat of r.seats) {
     const s = seatRec(`${r.id}|${seat.seat}`);

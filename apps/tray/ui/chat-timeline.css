@@ -11,8 +11,7 @@
 .run-text { max-height: min(44vh, 380px); margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line-strong); overflow: hidden auto; scrollbar-width: thin; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .run-text[hidden] { display: none; }
 .run-text > * + * { margin-top: 6px; }
-@keyframes caret { to { visibility: hidden; } }
-.run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); animation: caret 1s steps(2, start) infinite; }
+.run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); }
 
 /* Finished bubble: intermediate text above an explicit divider, visually softer than the final result.
    When folded, intermediate text caps separately with a subtle fade so the divider and start of the

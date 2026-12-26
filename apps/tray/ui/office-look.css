@@ -40,8 +40,7 @@
 .sign[data-tone="run"] { --tone: var(--office-run-line); }
 .sign[data-tone="ask"] { --tone: var(--office-ask); }
 .sign[data-tone="bad"] { --tone: var(--office-bad-line); }
-.sign :is(b, svg) { display: block; width: 100%; height: 100%; }
-.sign svg { fill: none; stroke: var(--tone); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
+.sign svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
 .sign .solid { fill: var(--tone); stroke: none; }
 .sign .ink { stroke: #1b1204; stroke-width: 1.7; }
 .sign .dot { fill: var(--tone); stroke: none; }
@@ -53,8 +52,7 @@
 .strand > .lane { top: 0; height: 100%; display: none; }
 .strand.run > .lane:not(.tail), .strand.ask > .tail { display: block; }
 .strand > .tail { background: var(--bg); }
-.lane b { position: absolute; left: calc(-1 * var(--pitch)); top: 50%; display: block; width: 100%; height: 0; will-change: transform; }
-.lane svg { display: block; width: 1px; height: 1px; overflow: visible; }
+.lane svg { position: absolute; left: 0; top: 50%; display: block; width: 1px; height: 1px; overflow: visible; }
 .lane path { fill: none; stroke: var(--office-run-line); stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; stroke-linejoin: round; }
 .tail path { stroke: var(--office-ask); }
 .joint { --d: calc(6 * var(--u)); top: 50%; box-sizing: border-box; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); background: var(--office-wire); box-shadow: 0 0 0 calc(1.6 * var(--u)) var(--bg); }
@@ -62,21 +60,23 @@
 .strand.ask .joint.far { --d: calc(9 * var(--u)); background: var(--office-ask); }
 .strand.bad .joint.far { background: var(--office-bad-line); }
 
-/* ---- what moves: small layers on top of everything, there for as long as the state is ---- */
-.trim, .pass { position: absolute; z-index: 7; display: block; pointer-events: none; --tone: var(--office-run-line); }
-.pass { z-index: 8; }
-:is(.trim, .pass)[data-tone="ask"] { --tone: var(--office-ask); }
-:is(.trim, .pass)[data-tone="bad"] { --tone: var(--office-bad-line); }
-:is(.trim, .pass)[data-tone="done"] { --tone: var(--office-done); }
-:is(.trim, .pass) b { position: absolute; inset: 0; display: block; will-change: transform; }
-:is(.trim, .pass) svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); overflow: visible; }
-:is(.trim, .pass)[data-kind="ring"] { inset: 0; }
-:is(.trim, .pass)[data-kind="boss"] { left: 0; right: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
-:is(.trim, .pass)[data-kind="arc"] { left: 50%; top: 50%; width: 1px; height: 1px; }
+/* ---- the state around someone: a small layer on top of everything, there for as long as the state is. Only whoever is at
+   work has it turn, slowly and evenly; it fades when the state changes (office-look.js), and nothing else here moves ---- */
+.trim { position: absolute; z-index: 7; display: block; pointer-events: none; --tone: var(--office-run-line); will-change: opacity; }
+.trim[data-tone="ask"] { --tone: var(--office-ask); }
+.trim b { position: absolute; inset: 0; display: block; will-change: transform; }
+.trim svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); overflow: visible; }
+.trim:is([data-kind="ring"], [data-kind="table"]) { inset: 0; }
+.trim[data-kind="boss"] { left: 0; right: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
+.trim[data-kind="arc"] { left: 50%; top: 50%; width: 1px; height: 1px; }
 [data-kind="arc"] > b { transform-origin: var(--cx) var(--cy); }
+:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="ring"] b { animation: turn 80s var(--t, 0s) infinite linear; }
+:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="arc"] b { animation: pass-by 40s var(--t, 0s) infinite linear alternate; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@keyframes pass-by { from { transform: rotate(calc(-1 * var(--sweep))); } to { transform: rotate(var(--sweep)); } }
 /* along the lower edge of the bubble someone is writing in */
 .trim[data-kind="bub"] { left: 10px; right: 10px; bottom: -4px; height: 8px; overflow: hidden; }
-.trim[data-kind="bub"] b { inset: auto; left: calc(-1 * var(--pitch)); top: 50%; width: 100%; height: 0; }
+.trim[data-kind="bub"] b { top: 50%; height: 0; will-change: auto; }
 .trim[data-kind="bub"] svg { width: 1px; height: 1px; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .typing-msg .bub { border: 1px solid color-mix(in srgb, var(--office-run-line) 42%, var(--line)); border-bottom-color: transparent; padding-bottom: 12px !important; }
 .typing-msg .bub[data-state="waiting"] { border-color: color-mix(in srgb, var(--office-ask) 60%, var(--line)); border-bottom-color: transparent; }
@@ -99,31 +99,12 @@
 .teeth { stroke-width: 4; }
 [data-kind] .hours { stroke-width: 5.5; }
 .sign .teeth { stroke-width: 2.4; stroke-linecap: butt; }
-.trim .hand, .pass .hand { stroke-width: 5; stroke-linecap: round; }
+.trim .hand { stroke-width: 5; stroke-linecap: round; }
 .joint { border-radius: 26%; transform: rotate(45deg); }
 .strand.run .rail { background: color-mix(in srgb, var(--office-run-line) 34%, var(--bg)); }
 .strand > .tail { background: linear-gradient(color-mix(in srgb, var(--office-ask) 45%, var(--bg)) 0 0) 0 50% / 100% calc(2 * var(--u)) no-repeat var(--bg); }
 .token i { border-radius: 24%; transform: rotate(45deg) scale(.8); }
 .token i::after { content: ""; position: absolute; inset: 30%; border-radius: 50%; background: var(--bg); }
-:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"]:is([data-kind="ring"], [data-kind="boss"]) b { animation: beat 1.2s var(--t, 0s) infinite linear; }
-:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="ask"]:is([data-kind="ring"], [data-kind="boss"]) b { animation: knock 2.4s var(--t, 0s) infinite linear; }
-:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="arc"] b { animation: hand 7.2s var(--t, 0s) infinite linear; }
-:root:not([data-still]) .strand.run:not([data-unseen]) > .lane:not(.tail) b, :root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="bub"] b { animation: feed 1.2s var(--t, 0s) infinite linear; }
-:root:not([data-still]) .strand.ask:not([data-unseen]) > .tail b { animation: call 2.4s var(--t, 0s) infinite linear; }
-@keyframes beat { 0% { transform: rotate(0deg); } 9% { transform: rotate(32deg); } 15%, 100% { transform: rotate(30deg); } }
-@keyframes knock { 0%, 14%, 28%, 100% { transform: none; } 7%, 21% { transform: rotate(3deg); } }
-@keyframes feed { 0% { transform: translateX(0); } 16% { transform: translateX(calc(1.08 * var(--pitch))); } 24%, 100% { transform: translateX(var(--pitch)); } }
-@keyframes call { 0%, 14%, 28%, 100% { opacity: 1; } 7%, 21% { opacity: .25; } }
-@keyframes hand {
-  0% { transform: rotate(calc(-1 * var(--sweep))); } 2%, 16.6% { transform: rotate(calc(-.33 * var(--sweep))); } 18.6%, 33.3% { transform: rotate(calc(.33 * var(--sweep))); }
-  35.3%, 50% { transform: rotate(var(--sweep)); } 52%, 66.6% { transform: rotate(calc(.33 * var(--sweep))); } 68.6%, 83.3% { transform: rotate(calc(-.33 * var(--sweep))); } 85.3%, 100% { transform: rotate(calc(-1 * var(--sweep))); }
-}
-.pass[data-tone="run"] b { animation: wind .68s both var(--ease-out); }
-.pass[data-tone="done"] b { animation: stop .72s both var(--ease-out); }
-.pass[data-tone="bad"] b { animation: slip .64s both linear; }
-@keyframes wind { 0% { transform: rotate(-90deg) scale(1.1); opacity: 0; } 40% { opacity: 1; } 100% { transform: none; opacity: 0; } }
-@keyframes stop { 0% { transform: none; opacity: 1; } 35% { transform: rotate(30deg); opacity: 1; } 100% { transform: rotate(30deg) scale(1.08); opacity: 0; } }
-@keyframes slip { 0% { transform: none; opacity: 1; } 20% { transform: rotate(9deg); } 40% { transform: rotate(-7deg); } 60% { transform: rotate(4deg); } 80% { transform: rotate(-2deg); opacity: 1; } 100% { transform: none; opacity: 0; } }
 
 /* ---- tide ---- */
 [data-office-theme="tide"] .effort .on { stroke-width: 2.2; stroke-linecap: round; }
@@ -132,34 +113,9 @@
 [data-office-theme="tide"] .wave { stroke-width: 2; }
 [data-office-theme="tide"] .under { stroke-width: 1.1; opacity: .5; }
 [data-office-theme="tide"] .swell { stroke-width: 2; }
-[data-office-theme="tide"] :is(.trim, .pass) .hand { stroke-width: 6.5; }
+[data-office-theme="tide"] .trim .hand { stroke-width: 6.5; }
 [data-office-theme="tide"] .joint { border-radius: 50%; transform: none; }
 [data-office-theme="tide"] .strand.run .rail { display: none; }
 [data-office-theme="tide"] .strand > .tail { background: var(--bg); }
 [data-office-theme="tide"] .token i { border-radius: 50%; transform: none; }
 [data-office-theme="tide"] .token i::after { inset: -45%; border: calc(1.4 * var(--u)) solid currentColor; background: none; opacity: .5; }
-[data-office-theme="tide"] .trim[data-tone="ask"] .wave { opacity: 0; }
-[data-office-theme="tide"]:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"]:is([data-kind="ring"], [data-kind="boss"]) b { animation: drift 60s var(--t, 0s) infinite linear; }
-[data-office-theme="tide"]:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"]:is([data-kind="ring"], [data-kind="boss"]) b:nth-child(2) { animation: drift 40s var(--t, 0s) infinite linear reverse; }
-[data-office-theme="tide"]:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"]:is([data-kind="ring"], [data-kind="boss"]) b:nth-child(3) { animation: well 5s var(--t, 0s) infinite var(--ease-out); }
-[data-office-theme="tide"]:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="ask"]:is([data-kind="ring"], [data-kind="boss"]) b { animation: none; }
-[data-office-theme="tide"]:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="ask"]:is([data-kind="ring"], [data-kind="boss"]) b:nth-child(3) { animation: glow 5s var(--t, 0s) infinite var(--ease-loop); }
-[data-office-theme="tide"]:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="arc"] b { animation: sway 6s var(--t, 0s) infinite var(--ease-loop); }
-[data-office-theme="tide"]:root:not([data-still]) .strand.run:not([data-unseen]) > .lane:not(.tail) b, [data-office-theme="tide"]:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="bub"] b { animation: run-out 2.5s var(--t, 0s) infinite linear; }
-[data-office-theme="tide"]:root:not([data-still]) .strand.ask:not([data-unseen]) > .tail b { animation: run-out 5s var(--t, 0s) infinite linear reverse; }
-[data-office-theme="tide"] .trim[data-tone="run"] b:nth-child(3) { opacity: 0; }
-@keyframes drift { to { transform: rotate(360deg); } }
-@keyframes well { 0% { transform: scale(.985); opacity: 0; } 12% { opacity: .9; } 70%, 100% { transform: scale(1.11); opacity: 0; } }
-@keyframes glow { 0%, 100% { transform: none; opacity: .95; } 50% { transform: scale(1.025); opacity: .4; } }
-@keyframes sway { 0%, 100% { transform: rotate(calc(-.62 * var(--sweep))); } 50% { transform: rotate(calc(.62 * var(--sweep))); } }
-@keyframes run-out { to { transform: translateX(var(--pitch)); } }
-[data-office-theme="tide"] .pass[data-tone="run"] b { animation: rise .76s both var(--ease-out); }
-[data-office-theme="tide"] .pass[data-tone="done"] b { animation: ebb .78s both var(--ease-out); }
-[data-office-theme="tide"] .pass[data-tone="bad"] b { animation: break .68s both var(--ease-out); }
-@keyframes rise { 0% { transform: scale(.9); opacity: 0; } 45% { opacity: 1; } 100% { transform: none; opacity: 0; } }
-@keyframes ebb { 0% { transform: none; opacity: 1; } 100% { transform: scale(1.12); opacity: 0; } }
-@keyframes break { 0% { transform: none; opacity: 1; } 30% { transform: scale(1.05) rotate(4deg); } 100% { transform: scale(.94) rotate(-3deg); opacity: 0; } }
-
-/* beside text a sign only turns, in linear as well, where everything else keeps still (by its parts: the shorthand would undo the page's pause) */
-:root:not([data-still]) .sign[data-tone="run"] b { animation-name: beat !important; animation-duration: 1.2s !important; animation-timing-function: linear !important; animation-delay: var(--t, 0s) !important; animation-iteration-count: infinite !important; }
-[data-office-theme="tide"]:root:not([data-still]) .sign[data-tone="run"] b { animation-name: drift !important; animation-duration: 12s !important; }

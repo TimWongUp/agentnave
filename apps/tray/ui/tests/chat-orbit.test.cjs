@@ -990,9 +990,11 @@ test("a desk always covers its figure, and the world is made of small layers: it
   assert.match(body(".front"), /will-change: transform/);
   assert.ok(level(".front") > level(".scene > .fig"));
   // What moves around someone lies over the scene, in layers that are there as long as the state is, and a mark over that.
-  const mark = ".stage :is(.desk, .table) > .say, .stage .pod .pod-ask", moving = [":is(.trim, .pass) b", ".lane b"];
+  const mark = ".stage :is(.desk, .table) > .say, .stage .pod .pod-ask", moving = [".trim b"], bubble = '.trim[data-kind="bub"] b';
   for (const one of [mark, ...moving]) assert.match(body(one), /will-change: transform/, one);
-  assert.ok(level(mark) > level(".trim, .pass") && level(".trim, .pass") > level(".stage > .floor .scene"));
+  assert.match(body(".trim"), /will-change: opacity/, "it fades without becoming a layer first");
+  assert.match(body(bubble), /will-change: auto/, "a bubble's edge never moves");
+  assert.ok(level(mark) > level(".trim") && level(".trim") > level(".stage > .floor .scene"));
   assert.match(body(".scene"), /isolation: isolate/);
   assert.match(body(".stage > .floor .scene"), /z-index: 6; isolation: isolate/);
   assert.match(body(".stage > .floor .pod .desk"), /isolation: auto; transform: none/);
@@ -1010,11 +1012,51 @@ test("a desk always covers its figure, and the world is made of small layers: it
   crowded.draw(chat(...Array.from({ length: 8 }, (_, i) => later(i, crew(`t${i}`, 3 * i)))), true);
   for (const { node } of standing(crowded)) assert.ok(parseFloat(node.style.width) < 1000 && parseFloat(node.style.height) < 1000, `${node.style.width} ${node.style.height}`);
   for (const [selector, text] of rules) {
-    if (!/\.stage|\.cam\b|\.corner|\.strand|\.slice|\.frame|\.trim|\.pass|\.lane|\.effort/.test(selector)) continue;
+    if (!/\.stage|\.cam\b|\.corner|\.strand|\.slice|\.frame|\.trim|\.lane|\.effort/.test(selector)) continue;
     assert.doesNotMatch(text, /backdrop-filter|clip-path/, selector);
     if (!selector.includes(".corner")) assert.doesNotMatch(text, /(?<![-\w])filter:/, selector);
-    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ...moving].includes(selector), selector);
+    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ".trim", bubble, ...moving].includes(selector), selector);
   }
+});
+
+test("one loop is all there is besides the figures' own: whoever is at work, slowly and evenly", () => {
+  const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules = (name) => [...read(name).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
+  // The figures (chat.css) keep theirs; in every other style of the page nothing goes on for ever.
+  const endless = ["chat.css", "chat-timeline.css", "office-look.css"].flatMap((name) => rules(name).filter(([selector, body]) => /infinite/.test(body) && !/\.fig\b|\.fig-[ab]\b/.test(selector)));
+  assert.equal(endless.length, 2);
+  for (const [selector, body] of endless) {
+    assert.match(selector, /^:root:not\(\[data-still\]\) :not\(\[data-unseen\]\) > \.trim\[data-tone="run"\]\[data-kind="(ring|arc)"\] b$/);
+    assert.ok(Number(/ (\d+)s /.exec(body)[1]) * (/alternate/.test(body) ? 2 : 1) >= 40 && / linear/.test(body), body);
+  }
+  const look = read("office-look.css");
+  assert.deepEqual([...look.matchAll(/@keyframes ([\w-]+)/g)].map(([, name]) => name), ["turn", "pass-by"]);
+  assert.doesNotMatch(look.slice(look.indexOf("@keyframes")).split("\n").filter((line) => line.startsWith("@keyframes")).join(), /scale|opacity|steps/);
+
+  // Who wears what: members and leads at work turn; the supervisor and a meeting's table have a mark that stands.
+  const o = office(), busy = { status: "running" };
+  const running = desk("a", { lead: "ui", status: "running", asking: 0 }, busy);
+  const room = { id: "r", title: "评审", status: "running", seats: [{ seat: "s", desk: "sat" }, { seat: "t", desk: "said" }], round: null };
+  const sat = desk("sat", null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: "s", status: "running" }] });
+  const said = desk("said", null, { room: "r", activities: [{ kind: "meeting", room: "r", seat: "t", status: "succeeded" }] });
+  o.draw({ ...chat(team("ui"), running, desk("solo", null, busy), sat, said), rooms: [room] }, true);
+  const worn = (node) => { const trim = node.children.find((n) => n.classList.contains("trim")); return trim ? `${trim.dataset.kind} ${trim.dataset.tone}` : null; };
+  const seats = o.el.rooms.querySelectorAll(".seat");
+  assert.deepEqual([worn(o.node("solo")), worn(o.node("a")), worn(o.node("ui")), worn(o.el.rooms.querySelector(".table"))], ["ring run", "arc run", null, "table run"]);
+  assert.deepEqual(seats.map(worn), ["arc run", null], "of a meeting's seats only the one at its answer");
+});
+
+test("a state gives way to the next by one short fade", () => {
+  const o = office({ motion: true }), as = (status, asking = 0) => chat(desk("solo", { lead: null, status: "succeeded", asking }, { status }), desk("other"));
+  o.draw(as("running"), true);
+  const trims = () => o.node("solo").children.filter((n) => n.classList.contains("trim")).map((n) => n.dataset.tone), faded = () => o.runs.splice(0).filter((r) => r.node.classList.contains("trim")).map((r) => [r.node.dataset.tone, Array.from(r.frames.opacity), r.timing.duration <= 250]);
+  assert.deepEqual([trims(), faded()], [["run"], []], "nothing plays when someone is first drawn");
+  o.draw(as("running", 1));
+  assert.deepEqual(faded(), [["run", [1, 0], true], ["ask", [0, 1], true]]);
+  o.draw(as("running", 1));
+  assert.deepEqual(faded(), [], "a question calls once");
+  o.draw(as("idle"));
+  assert.deepEqual(faded(), [["ask", [1, 0], true]]);
 });
 
 test("envelopes and lines share the world's coordinates, and linear keeps nothing of the canvas", () => {
