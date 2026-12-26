@@ -1666,9 +1666,12 @@ def test_codebuddy_version_probe_isolates_credentials(
         **kwargs: object,
     ) -> subprocess.CompletedProcess[str]:
         del kwargs
-        tool_versions_path = Path(env["HOME"]) / ".tool-versions"
+        home = env.get("HOME")
+        tool_versions_path = Path(home) / ".tool-versions" if home else None
         tool_versions = (
-            tool_versions_path.read_text(encoding="utf-8") if tool_versions_path.is_file() else None
+            tool_versions_path.read_text(encoding="utf-8")
+            if tool_versions_path and tool_versions_path.is_file()
+            else None
         )
         captured.append((list(args), dict(env), tool_versions))
         stdout = "grok 99.0.0\n" if Path(args[0]).name == "grok" else "2.192.0\n"
