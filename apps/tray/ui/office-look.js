@@ -1,5 +1,5 @@
 "use strict";
-// The office's two looks. In clockwork everyone is a wheel (office-gears.js) and the supervisor has a dial with a running hand.
+// The office's two looks. In clockwork everyone is a wheel (office-gears.js) and the supervisor's dial is a clock that is right.
 // Tide is water: layers and long swells. Who wears a mark, when it moves and when it rests is here once; a look only draws.
 // Their colours are in office-look.css.
 //   state   run turns, slowly, and nothing else ever does · ask, bad, done and rest stand still
@@ -23,8 +23,24 @@ globalThis.OfficeLook = (() => {
   // n strokes across a circle, from one radius to another, the first at twelve; `skip` leaves out every so many.
   const strokes = (n, from, to, skip) => Array.from({ length: n }, (_, i) => (skip && i % skip === 0 ? "" : `M${point(from, (i / n) * 2 * Math.PI - Math.PI / 2)}L${point(to, (i / n) * 2 * Math.PI - Math.PI / 2)}`)).join("");
 
+  // The walls of a room, w by h with corners of radius r, rising and falling by `a` about every `each` px.
+  function walls({ w, h, r }, each, a) {
+    const [x, y, q] = [w / 2 - r, h / 2 - r, (Math.PI / 2) * r], long = 4 * (x + y + q), k = Math.round(long / each), n = k * 8;
+    // from the middle of the right wall on: half that wall, a corner, a whole one ...
+    const at = (s) => {
+      for (const [i, straight] of [2 * y, 2 * x, 2 * y, 2 * x, 2 * y].entries()) {
+        const turn = (i * Math.PI) / 2, [cx, cy] = [[x, y], [-x, y], [-x, -y], [x, -y], [x, y]][i], back = i ? straight : y;
+        if (s < back) { const left = back - s; return [cx + left * Math.sin(turn), cy - left * Math.cos(turn), turn]; }
+        if ((s -= back) < q) return [cx, cy, turn + s / r];
+        s -= q;
+      }
+    };
+    return `${Array.from({ length: n }, (_, i) => { const [cx, cy, turn] = at((i / n) * long), out = r - 1 + a * Math.sin((i / 8) * 2 * Math.PI); return `${i ? "L" : "M"}${(w / 2 + cx + out * Math.cos(turn)).toFixed(1)} ${(h / 2 + cy + out * Math.sin(turn)).toFixed(1)}`; }).join("")}Z`;
+  }
+
   // ---- a look: `turn` is how long the mark of whoever is at work takes to go round, `turns` whose mark does and how, `marks`
-  // who wears one and in which state, `mark` draws it, `plate` what stands still beneath it, and `mini` the sign beside text.
+  // who wears one and in which state, `mark` draws it, `plate` what stands still beneath it, `steady` whose is the same in every
+  // state, and `mini` the sign beside text. A plate with `.hour` and `.minute` is a clock, whose mark is the second hand.
   // With `gears` whoever else is on the canvas stands in a wheel, a team's in the mesh of its lead's.
   // Its lines are chains; a look without draws them itself, by `flow`.
   const swells = (n, u) => `M0 0${Array.from({ length: n }, (_, i) => { const x = (v) => ((i * PITCH + v) * u).toFixed(1), y = (v) => (v * u).toFixed(1); return `C${x(9)} ${y(0)} ${x(13)} ${y(-4.4)} ${x(17)} ${y(-4.4)}S${x(20)} ${y(3.2)} ${x(24)} ${y(3.2)}S${x(27)} ${y(0)} ${x(30)} ${y(0)}`; }).join("")}`;
@@ -33,17 +49,20 @@ globalThis.OfficeLook = (() => {
     clockwork: {
       turn: 60000,
       gears: true,
-      turns: { boss: "round" },
+      turns: {},
       marks: (kind) => kind === "boss",
-      mark: (_, tone) => (tone === "run" ? disc(svg("path", { class: "second", d: "M0-103.6V-110.6" })) : disc()),
-      plate: () => disc(svg("path", { class: "minutes", d: strokes(60, 104.8, 107.3, 5) }), svg("path", { class: "hours", d: strokes(12, 104.8, 108.8) })),
+      steady: (kind) => kind === "boss",
+      mark: () => disc(svg("path", { class: "second", d: "M0-104.6V-117.4" })),
+      plate: () => disc(svg("path", { class: "minutes", d: strokes(60, 114, 116.4, 5) }), svg("path", { class: "hours", d: strokes(12, 110.6, 116.4, 3) }), svg("path", { class: "quarters", d: strokes(4, 107.6, 116.4) }),
+        svg("path", { class: "hour", d: "M0-92.5L5.4-99L0-112L-5.4-99Z" }), svg("path", { class: "minute", d: "M0-92.5L2.4-98L0-117.6L-2.4-98Z" })),
       mini: () => [svg("circle", { class: "dot", r: 3.4 }), ring(5.9, "cog", "4 6", 80)],
     },
     tide: {
       turn: 80000,
       turns: { ring: "round", arc: "along" },
-      marks: (_, tone) => tone === "run" || tone === "ask",
+      marks: (kind, tone) => tone === "run" || (tone === "ask" && kind !== "room"),
       mark: (kind, tone, piece) => {
+        if (kind === "room") return svg("svg", {}, svg("path", { class: "wave", d: walls(piece, 34, 2.2) }));
         if (kind === "bub") return svg("svg", {}, svg("path", { d: swells(Math.ceil(900 / PITCH), 1) }));
         if (kind === "arc") return svg("svg", {}, svg("path", { class: "hand", d: arc(piece.r, piece.turn - piece.span * 0.34, piece.turn + piece.span * 0.34, [piece.cx, piece.cy]) }));
         const [r, k, a] = kind === "boss" ? [106.7, 36, 1.9] : [101.6, 16, 2.4];
@@ -78,13 +97,30 @@ globalThis.OfficeLook = (() => {
     OfficeGears.hold(resting());
     if (resting()) since ||= time();
     else if (since) { lost += time() - since; since = 0; }
+    tell();
   };
   const still = () => {
     const on = Boolean(globalThis.ANAppearance?.uiReducedMotion?.matches);
     if (on === root.hasAttribute("data-still")) return;
     root.toggleAttribute("data-still", on);
     OfficeGears.refresh();
+    tell();
   };
+
+  // ---- the clock. It goes by the wall clock and not by its own count, so whatever happened meanwhile, a sleep, another time
+  // zone, an hour more or less in spring, is right again with the next second. The second hand goes a step a second, as a large
+  // wheel goes round once a minute; the others move when the minute does. Nothing runs while the page is out of sight, and it is
+  // told the time before it is seen again.
+  let clock = null, ticking = 0;
+  function tell() {
+    clearTimeout(ticking);
+    ticking = 0;
+    if (!clock?.isConnected || root.classList.contains("paused")) return;
+    const now = new Date(), at = OfficeGears.hands(now), still = root.hasAttribute("data-still");
+    for (const name of ["hour", "minute"]) setAttr(clock.querySelector(`.${name}`), "transform", `rotate(${at[name]})`);
+    if (!still) clock.querySelector("b").style.transform = `rotate(${at.second}deg)`;
+    ticking = setTimeout(tell, still ? Math.min(10000, 60000 - (now % 60000)) : 1000 - (now % 1000));
+  }
   // Out of sight nothing turns.
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
@@ -94,7 +130,7 @@ globalThis.OfficeLook = (() => {
   }, { rootMargin: "60px" }) : null;
 
   // ---- what someone wears. `look` on the element: { kind, tone, arc }; kind: a ring around a figure, an arc for whoever has a
-  // piece of a round, the supervisor, a meeting's table, a bubble.
+  // piece of a round, the supervisor, a meeting's room, a bubble.
   const layer = (cls, ...kids) => {
     const node = document.createElement("i");
     node.className = cls;
@@ -118,17 +154,18 @@ globalThis.OfficeLook = (() => {
   function wear(host, look) {
     const art = LOOKS[theme()], { kind, tone, arc: piece } = Object.assign((host.look ||= {}), look);
     if (!kind) return strip(host);
-    if (kind === "arc" && !piece) return;
+    if ((kind === "arc" || kind === "room") && !piece) return;
     const turned = host.lookTone !== undefined && host.lookTone !== tone, old = host.lookTrim;
-    const shape = art.marks(kind, tone) ? `${theme()}|${kind}|${(kind === "arc" && piece.key) || ""}|${tone}` : null;
+    const shape = art.marks(kind, tone) ? `${theme()}|${kind}|${piece?.key || ""}|${art.steady?.(kind) ? "" : tone}` : null;
     host.lookTone = tone;
-    if ((old?.shape ?? null) === shape) return;
+    if ((old?.shape ?? null) === shape) { if (old) old.dataset.tone = tone; return; }
     const next = shape && mark(kind, tone, piece);
     if (next) { next.shape = shape; host.append(next); }
     host.lookTrim = next;
     // From one state to the next the one mark goes as the other comes, once.
     if (old && !(turned && fade(old, [1, 0]))) old.remove();
     if (next && turned) fade(next, [0, 1]);
+    if (next?.querySelector(".hour")) { clock = next; tell(); }
     const turns = Boolean(next) && tone === "run" && kind in art.turns;
     if (turns !== Boolean(host.lookSeen)) { host.lookSeen = turns; turns ? sight?.observe(host) : (sight?.unobserve(host), host.removeAttribute("data-unseen")); }
   }
@@ -181,7 +218,7 @@ globalThis.OfficeLook = (() => {
     still();
     if (worn === theme()) return;
     worn = theme();
-    for (const node of document.querySelectorAll("#floor .strand, #floor .desk, #floor .seat, #floor .table, #boss, .msg .bub")) {
+    for (const node of document.querySelectorAll("#floor .strand, #floor .desk, #floor .room, #boss, .msg .bub")) {
       if (node.lookKey) node.lookKey = "";
       if (node.look) wear(node);
     }
@@ -191,5 +228,5 @@ globalThis.OfficeLook = (() => {
   if (typeof MutationObserver === "function") new MutationObserver(rest).observe(root, { attributes: true, attributeFilter: ["class"] });
   globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", still);
   still();
-  return { theme, geared: () => Boolean(LOOKS[theme()].gears), wear, strip, sign, flow };
+  return { theme, geared: () => Boolean(LOOKS[theme()].gears), wear, strip, sign, flow, tell };
 })();

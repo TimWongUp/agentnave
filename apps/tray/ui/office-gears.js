@@ -1,7 +1,8 @@
 "use strict";
-// Clockwork's gears. Whoever answers to the supervisor is a large wheel, a lead's members are small ones around it, and so
-// are the seats around a meeting's table. All have teeth of one size, so any small wheel meshes with any large one. The
-// supervisor drives every large wheel by a chain, and what is said between the two rides on a link of it.
+// Clockwork's gears. Whoever answers to the supervisor is a large wheel and a lead's members are small ones around it. A
+// meeting sits at a sector gear: the part of a very large wheel that is a table's width, rocked to and fro by a pinion. All
+// have teeth of one size, so any two mesh. The supervisor drives every large wheel and every pinion by a chain, and what is
+// said between them rides on a link of it. The supervisor's own dial shows the time.
 // First what is only geometry, in px of the canvas and radians clockwise from +x; then what turns them.
 globalThis.OfficeGears = (() => {
   const TAU = 2 * Math.PI, clamp = (v, low, high) => Math.min(Math.max(v, low), high);
@@ -9,7 +10,7 @@ globalThis.OfficeGears = (() => {
   // deeper than they are high.
   const M = 5, UP = 0.65 * M, DOWN = 0.8 * M, RIM = 10.5, FLANK = (20 * Math.PI) / 180, PLAY = 0.9; // above and below the pitch circle; the angle they press at; the air between two flanks
   const INK = 2, SOFT = 1; // the width of the outline, which lies inside the tooth; how much of a tooth's corners is rounded off
-  const TEETH = { lead: 61, member: 20, table: 53 };
+  const TEETH = { lead: 61, member: 20, pinion: 16 };
   const FACE = 72; // a member's face, in the middle of a small wheel
   const OUT = UP + DOWN + 3; // how far a wheel at rest stands back from the mesh: a tooth's height, and seen to be apart
   const wheel = (z) => ({ z, pitch: (M * z) / 2, tip: (M * z) / 2 + UP, root: (M * z) / 2 - DOWN, step: TAU / z });
@@ -32,6 +33,13 @@ globalThis.OfficeGears = (() => {
     const { root, step } = wheel(z), low = root - inset, half = tooth(z, low, inset), hole = root - RIM, arc = (a) => `A${low} ${low} 0 0 1 ${spot(low, a)}`;
     const teeth = Array.from({ length: z }, (_, i) => `${i ? arc(i * step - half) : ""}${(i - first + z) % z >= gone ? over(z, i * step, inset) : ""}`).join("");
     return `M${spot(low, -half)}${teeth}${arc(-half)}ZM${hole} 0A${hole} ${hole} 0 1 0 ${-hole} 0A${hole} ${hole} 0 1 0 ${hole} 0Z`;
+  }
+
+  // Part of a wheel's rim, pointing down: the teeth up to `half` an angle either side of there.
+  function sector(z, half, inset = INK / 2) {
+    const { root, step } = wheel(z), low = root - inset, hole = root - RIM, down = Math.PI / 2, n = Math.floor(half / step - 0.5), foot = tooth(z, low, inset);
+    const teeth = Array.from({ length: 2 * n + 1 }, (_, i) => { const a = down + (i - n) * step; return `A${low} ${low} 0 0 1 ${spot(low, a - foot)}${over(z, a, inset)}`; }).join("");
+    return `M${spot(hole, down - half)}L${spot(low, down - half)}${teeth}A${low} ${low} 0 0 1 ${spot(low, down + half)}L${spot(hole, down + half)}A${hole} ${hole} 0 0 0 ${spot(hole, down - half)}Z`;
   }
 
   // ---- how they turn. Everything that runs is on one clock (ms): a large wheel has turned by drive(t), and a small one at
@@ -72,13 +80,26 @@ globalThis.OfficeGears = (() => {
     }
     return { Z, cells, parts, more: count, half: count ? Math.max(wide, count[0] + COUNT / r) : wide, edge: tip };
   }
-  // A meeting's table has as many teeth as its seats need to stand clear of one another all the way round. They leave the way
-  // to the supervisor open, which is where the line comes in.
-  function meeting(n) {
-    let Z = TEETH.table;
-    while (n > 1 && between(Z, 12) > TAU / n) Z++;
-    const step = TAU / Math.max(1, n), edge = wheel(Z).tip, reach = apart(Z) + OUT + wheel(TEETH.member).tip;
-    return { Z, cells: Array.from({ length: n }, (_, i) => (i + 0.5) * step), parts: [[0, 0, 0, 0, n ? reach : edge]], more: null, edge, table: wheel(Z).root - 2 };
+  // A meeting: figures side by side behind a curved table, facing the reader, so the more there are the longer it is. Along the
+  // table's front runs the sector gear, and where its teeth are, the pinion: at either end, or under the middle. In px from
+  // the middle of the curve: `seats` where each figure meets the table and at which angle from straight down, `title` where
+  // what it is about stands within the curve, `shy` the parts the chain has to pass by.
+  const TABLE = { seat: 134, deep: 76, near: 380, bend: 1.22, over: 0.6, head: 96, say: 34, line: 31, pad: 8 };
+  const SWING = 1.5; // teeth it goes either way
+  function meeting(n, side = "under") {
+    const seats = Math.max(1, n), Z = Math.round((2 / M) * (Math.max(TABLE.near, ((seats - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
+    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, end = ((seats - 1) / 2 + TABLE.over) * each, z = TEETH.pinion;
+    const at = Array.from({ length: seats }, (_, i) => { const a = (i - (seats - 1) / 2) * each; return { a, x: R * Math.sin(a), y: R * Math.cos(a) }; });
+    // The title stands over the two or three in the middle, as wide as the next ones leave it; of up to three, over them all.
+    const over = ({ y }) => y - TABLE.head - TABLE.say + 4, mid = at.filter(({ x }) => seats < 4 || Math.abs(x) < 1.2 * TABLE.seat), next = at.find(({ x }) => seats > 3 && x > 1.2 * TABLE.seat);
+    const lines = seats < 4 ? 1 : 2, title = { w: 2 * (next ? next.x - TABLE.seat / 2 - TABLE.pad : Math.max(170, end * R - 10)), h: (lines + 1) * TABLE.line, y: Math.min(...mid.map(over)) - TABLE.pad, lines };
+    const psi = side === "under" ? 0 : (side === "left" ? -1 : 1) * (end - 1.5 * step), far = pitch + wheel(z).pitch, pin = [far * Math.sin(psi), far * Math.cos(psi)];
+    const half = end + (SWING + 0.5) * step, shy = at.map(({ x, y }) => { const h = (y + 24 - over({ y })) / 2; return [x, y + 24 - h, TABLE.seat / 2 - 12, h - 12, 12]; });
+    shy.push([0, title.y - title.h / 2, title.w / 2 - 8, title.h / 2 - 8, 8]);
+    const deep = (tip - R) / 2, beads = Math.ceil((2 * end * tip) / deep), parts = [...shy, [...pin, 0, 0, wheel(z).tip]];
+    const reach = half + SWING * step;
+    for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }
+    return { Z, z, R, end, half, side, psi, pin, seats: at, title, shy, parts, key: `${seats}|${side}` };
   }
 
   // ---- what turns them. A wheel is in one of two states, on the clock or at rest, and `at(t)` says where it is at any time:
@@ -91,6 +112,17 @@ globalThis.OfficeGears = (() => {
     return (2 * w - 3 * y + 1) * a + (w - 2 * y + x) * span * va + (3 * y - 2 * w) * b + (w - y) * span * vb;
   };
   const speed = (at, t) => (at(t + 1).a - at(t - 1).a) / 2;
+  // A meeting's sector goes to and fro, in teeth, and the pinion that drives it turns by as many the other way, a gap of its
+  // own at each tooth. `psi`: where it stands along the sector, from straight down.
+  const ROCK = 11000;
+  const rock = (t) => SWING * Math.sin((TAU * t) / ROCK);
+  const pinion = ({ z, Z, psi }, teeth) => { const at = Math.PI / 2 - psi; return at + Math.PI - Math.PI / z - (psi * Z) / z - (teeth * TAU) / z; };
+
+  // ---- the dial: how far each hand has gone round at a time of the day. The hour hand creeps on with the minutes.
+  const hands = (time) => {
+    const h = time.getHours() % 12, m = time.getMinutes(), s = time.getSeconds();
+    return { hour: 30 * h + m / 2, minute: 6 * m, second: 6 * s };
+  };
   // From wherever it is into step with `beat` at `from` + FIND: there is always a tooth within half a tooth's way.
   function find(at, beat, from, step) {
     const { a } = at(from), v = speed(at, from), end = beat(from + FIND), w = (beat(from + FIND + 1) - beat(from + FIND - 1)) / 2;
@@ -128,7 +160,7 @@ globalThis.OfficeGears = (() => {
   }
   const drop = (one) => { if (one) { runs.delete(one); one.run.cancel(); } };
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) for (const loop of target.belt?.loops || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
+    for (const { target, isIntersecting } of entries) for (const loop of target.belt?.loops || target.bench?.loops || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
   }, { rootMargin: "60px" }) : null;
 
   const sv = (tag, attrs, ...kids) => {
@@ -249,6 +281,52 @@ globalThis.OfficeGears = (() => {
     gear.path.setAttribute("d", shape(gear.z, gone, ((first % gear.z) + gear.z) % gear.z));
   }
 
+  // ---- a meeting's gears: the sector on `host`, whose middle is where the curve's is, and the pinion on it. `plan`: as from
+  // meeting(). They rock while the meeting goes on; when that stops they lose their speed where they are.
+  function bench(host, plan, { on, calm = false }) {
+    const t = now(), first = calm || still() || held !== null;
+    if (host.bench && host.bench.plan.key !== plan.key) clear(host);
+    if (!host.bench) {
+      const part = (cls, ...kids) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); b.append(sv("svg", {}, ...kids)); el.append(b); host.append(el); return { el, b }; };
+      const rack = part("rack", sv("path", { d: sector(plan.Z, plan.half) })), pin = part("pinion", sv("circle", { r: wheel(plan.z).root - 2 }), sv("path", { d: outline(plan.z), "fill-rule": "evenodd" }), sv("circle", { class: "arbor", r: 5 }));
+      Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
+      host.bench = { plan, on: null, at: null, loops: [], way: [], parts: [{ ...rack, turn: (a) => (a * TAU) / plan.Z }, { ...pin, turn: (a) => pinion(plan, a) }] };
+    }
+    const own = host.bench, before = own.at, quick = first || !before;
+    if (own.on === on) return;
+    own.on = on;
+    if (on && quick) own.at = (time) => ({ a: rock(time) });
+    else if (on) { const end = t + 2 * FIND, run = glide(before(t).a, speed(before, t), rock(end), (rock(end + 1) - rock(end - 1)) / 2, 2 * FIND); own.at = (time) => ({ a: time < end ? run(time - t) : rock(time) }); }
+    else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }
+    else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
+    swing(host, t, quick ? 0 : 2 * FIND);
+  }
+  function swing(host, from, span) {
+    const own = host.bench, last = own.at(from + span + 1).a;
+    rest(host);
+    for (const { b, turn } of own.parts) {
+      const frames = (n, at) => Array.from({ length: n + 1 }, (_, i) => ({ transform: turned(turn(at(i / n))) }));
+      b.style.transform = turned(turn(own.on ? 0 : last));
+      if (still() || typeof b.animate !== "function") continue;
+      if (own.on) own.loops.push(play(b, frames(48, (x) => rock(x * ROCK)), { duration: ROCK, iterations: Infinity }, 0));
+      if (span) own.way.push(play(b, frames(Math.ceil(span / 24), (x) => own.at(from + x * span).a), { duration: span }, from));
+    }
+    if (own.loops.length) sight?.observe(host);
+  }
+  function rest(host) {
+    const own = host.bench;
+    for (const one of [...own.loops, ...own.way]) drop(one);
+    if (own.loops.length) sight?.unobserve(host);
+    own.loops = [];
+    own.way = [];
+  }
+  function clear(host) {
+    if (!host.bench) return;
+    rest(host);
+    for (const { el } of host.bench.parts) el.remove();
+    host.bench = null;
+  }
+
   // ---- the chain in motion. `node` lies along the way from the supervisor's middle to the wheel's. Each run is a strip of links
   // whose ends are behind the plates: `b` takes it on by one link again and again, `i` around that by a message's whole way. For
   // that the strips are longer and cut off at both middles; a cut across a turned layer costs a surface of its own on every
@@ -364,10 +442,15 @@ globalThis.OfficeGears = (() => {
       if (own.on) own.at = ((beat) => (t) => ({ a: beat(t) }))(pace(own.plan.step));
       walk(node, now(), 0);
     }
+    for (const el of document.querySelectorAll(".rack")) {
+      const host = el.parentNode, own = host.bench;
+      if (own?.on) own.at = (t) => ({ a: rock(t) });
+      if (own) swing(host, now(), 0);
+    }
     for (const el of document.querySelectorAll(".gear")) {
       const host = el.parentNode, gear = host.gear;
       if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
     }
   }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, wheel, tooth, outline, drive, mesh, apart, team, meeting, chain, pace, set, bare, belt, send, slack, hold, refresh };
+  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, wheel, tooth, outline, sector, drive, mesh, apart, team, meeting, rock, pinion, hands, chain, pace, set, bare, bench, clear, belt, send, slack, hold, refresh };
 })();

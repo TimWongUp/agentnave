@@ -1012,7 +1012,7 @@ All checks passed!
   // &demo plays an ordinary minute instead, over and over, &demo=30 from its 30th second on: work is handed out, a lead
   // hands on, someone asks and goes on, someone fails, all hand in, and they meet. The page only sees other answers to its
   // polls. { paused } in an "agentnave:demo" event holds it and lets it go on.
-  const ROUND = 60, demo = { at: Number(q.get("demo")) || 0, since: Date.now(), paused: false };
+  const ROUND = 64, demo = { at: Number(q.get("demo")) || 0, since: Date.now(), paused: false };
   const demoTime = () => demo.at + (demo.paused ? 0 : (Date.now() - demo.since) / 1000);
   globalThis.addEventListener?.("agentnave:demo", (e) => Object.assign(demo, { at: demoTime(), since: Date.now(), paused: Boolean(e.detail.paused) }));
   function swarmOffice(w) {
@@ -1128,17 +1128,25 @@ All checks passed!
         ["contrast", "对比度", 0, 32, 43.5, "复测浅色对比度。", "浅色全部达标。"],
         ["search", "搜索修复", 1, 34, 44.5, "修好切换后丢失的搜索词。", "搜索词已保留。"],
       ]) run(key, role, index, ui, from, to, prompt, result, rest);
+      // Three who are through are called from their desks to a meeting of two rounds, and go back when it is over.
       if (w.s >= 41) {
-        const id = `ship-${round}`, base = { round: 1, conversation: id, thread: { kind: "room", id }, visibility: "public" };
-        const seats = [["体验", 0, 45.5, "可以发布。"], ["工程", 1, 47, "回归全部通过。"], ["无障碍", 2, 49, "读屏文字齐全。"]].map(([role, index, at, text], i) => {
-          const over = w.s >= at, idle = w.s >= 53, d = create(`${id}-${i}`, role, index, over ? "idle" : "running", id);
-          d.activities = idle ? [] : [{ kind: "meeting", room: id, seat: d.key, status: over ? "succeeded" : "running" }];
-          Object.assign(d, { last_prompted: time(41), last_active: time(over ? at : 41) });
-          messages.push({ ...base, id: `${id}:${i}${over ? "" : ":typing"}`, desk: d.key, kind: over ? "reply" : "typing", speaker: member(d), reply_to: id, time: time(over ? at : 41), text: over ? text : "正在整理意见。" });
-          return d;
-        });
-        messages.push({ ...base, id, kind: "prompt", time: time(41), speaker: manager, text: "这一版能不能发布？", to: [{ key: "@all" }] });
-        rooms.push({ id, title: "发布前评审", status: w.s < 49 ? "running" : w.s < 53 ? "review" : "idle", round: { number: 1, order: "parallel" }, pending_review: w.s >= 49 && w.s < 53 ? 3 : 0, last_active: time(41), seats: seats.map(d => ({ seat: d.key, desk: d.key, identity: d.identity })) });
+        const id = `ship-${round}`, over = w.s >= 51.5, second = w.s >= 46.5, begin = second ? 46.5 : 41, thread = { kind: "room", id }, seats = [];
+        const talks = [["trace", [43.5, "可以发布，超时已查清。"], [48.5, "同意，发布后再看一天日志。"]], ["design", [44.2, "图标还差一档缩放。"], [49.2, "补上后可以发布。"]], ["copy", [45, "更新说明要写清楚。"], [50, "说明已补，没有别的问题。"]]];
+        for (const number of second ? [1, 2] : [1]) {
+          const base = { round: number, conversation: id, thread, visibility: "public" }, from = number === 1 ? 41 : 46.5;
+          messages.push({ ...base, id: `${id}:${number}`, kind: "prompt", time: time(from), speaker: manager, text: number === 1 ? "这一版能不能发布？" : "把缺的补上，再各说一次。", to: [{ key: "@all" }] });
+          for (const [key, ...answers] of talks) {
+            const d = desks.find(one => one.key === key), [at, text] = answers[number - 1], done = w.s >= at;
+            messages.push({ ...base, id: `${id}:${number}:${key}${done ? "" : ":typing"}`, desk: key, kind: done ? "reply" : "typing", speaker: member(d), reply_to: `${id}:${number}`, time: time(done ? at : from), text: done ? text : "正在整理意见。" });
+          }
+        }
+        for (const [key, ...answers] of talks) {
+          const d = desks.find(one => one.key === key), done = w.s >= answers[second ? 1 : 0][0];
+          if (!over) Object.assign(d, { status: done ? "idle" : "running", activities: [{ kind: "meeting", room: id, seat: key, status: done ? "review" : "running" }], last_active: time(begin) });
+          seats.push({ seat: key, desk: key, identity: d.identity });
+        }
+        const all = w.s >= (second ? 50 : 45);
+        rooms.push({ id, title: "发布前评审", status: over ? "idle" : all ? "review" : "running", round: { number: second ? 2 : 1, order: "parallel" }, pending_review: all && !over ? 3 : 0, last_active: time(41), seats });
       }
       return office();
     }

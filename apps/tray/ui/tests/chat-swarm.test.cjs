@@ -49,6 +49,7 @@ function office(routes = {}) {
   };
   context.renderAll = draw;
   context.openScope = (scope, opener) => { state.drawer = scope; state.opener = opener; draw(); };
+  context.setTimeout = (fn, ms) => { const id = setTimeout(fn, ms); id.unref?.(); return id; }; // the clock on the wall would keep the test going
   page.load("office-gears.js");
   page.load("office-look.js");
   page.load("chat-swarm.js");

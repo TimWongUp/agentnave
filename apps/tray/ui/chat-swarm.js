@@ -61,20 +61,14 @@ const ChatSwarm = (() => {
     for (const side of [-1, 1]) for (const by of [-1, 1]) { const at = r + by * (BAND.thick / 2 - 14), a = side * (half - 14 / at); parts.push([at * Math.cos(a), at * Math.sin(a), 0, 0, 18]); } // its corners
     return { cells, parts, more: more ? [half - tail / 2, r] : null, half, reach: far };
   }
-  // A meeting is the same figure closed: n pieces all the way round a table of radius `R`, the first at twelve. The
-  // table grows when they are too many for it.
-  const SEAT = 84; // px along the middle of the round that a seat needs
-  function round(n, R) {
-    const table = Math.max(R, (n * SEAT) / (2 * Math.PI) - BAND.open - BAND.thick / 2), near = table + BAND.open, step = (2 * Math.PI) / Math.max(1, n);
-    return { table, reach: near + BAND.thick, cells: Array.from({ length: n }, (_, i) => [i * step - Math.PI / 2, step / 2, near, near + BAND.thick]) };
-  }
   // A part is a box with round corners [x, y, half its width, half its height, corner]: a disc has no box, a box no
   // corner. How far part b, moved by (x, y), is from part a.
   const between = (a, b, x, y) => Math.hypot(Math.max(0, Math.abs(x + b[0] - a[0]) - a[2] - b[2]), Math.max(0, Math.abs(y + b[1] - a[1]) - a[3] - b[3])) - a[4] - b[4];
   const turned = (parts, x, y) => { const far = Math.hypot(x, y) || 1, c = x / far, s = y / far; return parts.map(([px, py, w, h, r]) => [px * c - py * s, px * s + py * c, w, h, r]); };
   // Stands units on those hours around the middle at 0,0, on the smallest orbit that keeps them all apart and every
   // line to the middle clear; of the ovals tried it is the one that shows everything largest in `room`. A unit is
-  // { parts, still }: its parts turn with the way it stands, unless it is `still`. `core`: the middle's own parts.
+  // { parts, still, hook, shy }: its parts turn with the way it stands, unless it is `still`. Its line ends at `hook`, or in
+  // its middle, and passes by its own `shy` parts. `core`: the middle's own parts.
   // An `oval` once chosen stays unless another shows them `loyal` times as large.
   function ring(units, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
     const n = units.length, dial = hours(n);
@@ -82,16 +76,20 @@ const ChatSwarm = (() => {
     const wide = units.map(({ parts }) => Math.max(...parts.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r)));
     const middle = Math.max(...core.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r));
     const stand = (way, by) => way.map(([x, y], i) => { const at = [x * by, y * by + Math.max(0, y) * low]; return { at, parts: units[i].still ? units[i].parts : turned(units[i].parts, ...at) }; });
+    // Does the line to number i, at x,y, pass through the parts of someone at X,Y?
+    const meets = (i, x, y, X, Y, others, wide, own) => {
+      const [ex, ey] = units[i].hook ? [x + units[i].hook[0], y + units[i].hook[1]] : [x, y], far = Math.hypot(ex, ey) || 1, along = (X * ex + Y * ey) / far;
+      return along > 0 && along < far + wide && Math.abs(X * ey - Y * ex) / far < wide + gap / 4 && others.some(([px, py, w, h, r]) => {
+        const on = ((X + px) * ex + (Y + py) * ey) / far;
+        return on > 0 && on < far && Math.abs((X + px) * ey - (Y + py) * ex) / far < (own ? (w * Math.abs(ey) + h * Math.abs(ex)) / far : Math.hypot(w, h)) + r + gap / 4;
+      });
+    };
     const fits = (all) => all.every(({ at: [x, y], parts }, i) => {
       if (Math.hypot(x, y) < middle + wide[i] + clear && core.some((a) => parts.some((b) => between(a, b, x, y) < clear))) return false;
+      if (units[i].shy && meets(i, x, y, x, y, units[i].shy, wide[i], true)) return false;
       return all.every(({ at: [X, Y], parts: others }, j) => {
         if (i === j) return true;
-        // Does the line to number i pass through number j?
-        const far = Math.hypot(x, y) || 1, along = (X * x + Y * y) / far;
-        if (along > 0 && along < far + wide[j] && Math.abs(X * y - Y * x) / far < wide[j] + gap / 4 && others.some(([px, py, w, h, r]) => {
-          const on = ((X + px) * x + (Y + py) * y) / far;
-          return on > 0 && on < far && Math.abs((X + px) * y - (Y + py) * x) / far < Math.hypot(w, h) + r + gap / 4;
-        })) return false;
+        if (meets(i, x, y, X, Y, others, wide[j])) return false;
         return j < i || Math.hypot(X - x, Y - y) > wide[i] + wide[j] + gap || !parts.some((a) => others.some((b) => between(a, b, X - x, Y - y) < gap));
       });
     });
@@ -607,5 +605,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
     (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { clock, hours, fan, round, ring, shown, others, teams, tone, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { clock, hours, fan, ring, shown, others, teams, tone, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

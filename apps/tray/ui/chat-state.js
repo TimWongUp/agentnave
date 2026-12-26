@@ -139,6 +139,7 @@ const state = {
   deskRecs: new Map(),
   roomRecs: new Map(),
   seatRecs: new Map(),
+  away: new Map(), // desk key -> the seat its figure has gone to
   closing: new Map(), // room id -> when the ended room leaves the floor
   known: new Set(),
   tickId: null,
