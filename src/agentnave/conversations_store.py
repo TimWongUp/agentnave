@@ -9,7 +9,7 @@ import os
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Callable, Generator, Iterable
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -40,13 +40,12 @@ from agentnave.host import (
 )
 from agentnave.isolated import ChangeSummary, IsolatedDirs
 from agentnave.isolated.prompts import TaskIsolationInfo
-from agentnave.locks import contained_directory, conversation_lock_path, lock_file
+from agentnave.locks import lock_file
 from agentnave.member_names import meeting_members, seat_identity, task_identity
 from agentnave.models import InvocationResult
 from agentnave.naming import MemberIdentity, MemberName
 from agentnave.native_sessions import boss_key, session_file, session_model
 from agentnave.private_naming import naming_peers, naming_scope, private_states
-from agentnave.process_owner import ProcessOwnerState, probe_process_owner
 from agentnave.store import (
     BotProjectRecord,
     Conversation,
@@ -1379,101 +1378,24 @@ class ConversationStore(Groups):
                 if time.time() - path.stat().st_mtime > _STALE_LIVE_SECONDS:
                     path.unlink(missing_ok=True)
 
-    def _fresh_live_conversations(
-        self,
-        probe_owner: Callable[[int, int | None], ProcessOwnerState],
-    ) -> set[str]:
-        live_dir = self.root / "live"
-        if not live_dir.is_dir() or not contained_directory(live_dir):
-            return set()
-        cutoff = time.time() - _STALE_LIVE_SECONDS
-        active: set[str] = set()
-        with suppress(OSError):
-            for path in live_dir.glob("*.json"):
-                try:
-                    if path.is_symlink() or path.stat().st_mtime < cutoff:
-                        continue
-                    raw: object = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(raw, dict):
-                    continue
-                doc = cast(dict[object, object], raw)
-                live_pid = doc.get("pid")
-                if (
-                    isinstance(live_pid, int)
-                    and not isinstance(live_pid, bool)
-                    and probe_owner(live_pid, None) == "exited"
-                ):
-                    continue
-                convs = doc.get("conversations")
-                if isinstance(convs, dict):
-                    active.update(
-                        key for key in cast(dict[object, object], convs) if isinstance(key, str)
-                    )
-        return active
-
-    def recover_orphaned_tasks(
-        self,
-        *,
-        probe_owner: Callable[[int, int | None], ProcessOwnerState] = probe_process_owner,
-    ) -> list[str]:
-        """Finalize DB 'running' tasks whose owning process is confirmed gone.
-
-        Never touches conversations locked by another live server, referenced by a fresh live
-        heartbeat, or whose owner process liveness cannot be determined.
-        """
-        conv_ids = self.db.running_task_conversations()
-        if not conv_ids:
-            return []
-        if self.locks.exists() and not contained_directory(self.locks):
-            return []
+    def recover_orphaned_tasks(self) -> list[str]:
+        """Finalize DB 'running' tasks whose conversation lock is free via Record.acquire()."""
         recovered: list[str] = []
-        for conv_id in conv_ids:
+        for conv_id in self.db.running_task_conversations():
             existing = self.records.get(conv_id)
             if existing is not None and existing.lock is not None:
                 continue
-            lock_path = conversation_lock_path(self.root, conv_id)
-            if lock_path is None:
+            try:
+                record = existing or Record.read(self.db, self.locks, conv_id)
+                before = [task.id for task in record.state.tasks if task.status == "running"]
+                record.acquire()
+            except (ValueError, FileNotFoundError, OSError):
                 continue
             try:
-                lock_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                lock = lock_file(lock_path, "busy")
-            except (ValueError, OSError):
-                continue
-            try:
-                if conv_id in self._fresh_live_conversations(probe_owner):
-                    continue
-                try:
-                    state, rev = self.db.load(conv_id)
-                except (FileNotFoundError, OSError, ValueError):
-                    continue
-                old_state = state.model_copy(deep=True)
-                changed = False
-                for task in state.tasks:
-                    if task.status != "running":
-                        continue
-                    if task.owner_pid is not None:
-                        owner_state = probe_owner(task.owner_pid, task.owner_started_at)
-                        if owner_state not in ("exited", "pid_reused"):
-                            continue
-                    task.status = "interrupted"
-                    task.swarm_phase = None
-                    task.swarm_pending_asks = None
-                    task.error = "owner_exited; previous invocation cannot resume"
-                    for prompt in task.prompts:
-                        if prompt.get("status") == "pending":
-                            prompt.update(status="closed", closed_at=now())
-                    recovered.append(task.id)
-                    changed = True
-                if changed:
-                    record = Record(self.db, self.locks, state, rev)
-                    new_rev = self.db.save(old_state, state, _project(record))
-                    if conv_id in self.records:
-                        self.records[conv_id].state = state
-                        self.records[conv_id].rev = new_rev
+                after = {task.id for task in record.state.tasks if task.status == "running"}
+                recovered.extend(tid for tid in before if tid not in after)
             finally:
-                lock.close()
+                record.release()
         return recovered
 
     async def close(self) -> None:

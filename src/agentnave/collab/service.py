@@ -398,13 +398,6 @@ class CollabHub:
     ) -> dict[str, object]:
         if invocation_id not in self._conversations.manager.active_ids():
             return stored_receipt
-        if self.sidecar.was_ask_read(invocation_id, ask_id):
-            return {
-                "invocation_id": invocation_id,
-                "mode": "reply",
-                "ask_id": ask_id,
-                "delivery_status": "replied",
-            }
         formatted = f"[Supervisor reply to ask {ask_id}]\n{message}"
 
         def enqueue_reply(exc: ValueError | None = None) -> dict[str, object]:
@@ -435,10 +428,8 @@ class CollabHub:
                     ask_id=ask_id,
                 )
             except ValueError as qexc:
-                return {
-                    **stored_receipt,
-                    "fallback_reason": str(qexc),
-                }
+                return {**stored_receipt, "fallback_reason": str(qexc)}
+            target = "the team lead's next wake" if wake_lead else "the next turn"
             receipt: dict[str, object] = {
                 "invocation_id": invocation_id,
                 "mode": "reply",
@@ -448,10 +439,7 @@ class CollabHub:
                 "queue_depth": self.queue.pending_count(invocation_id),
                 "takes_effect": "next_wake" if wake_lead else "next_turn",
                 "next": (
-                    "No worker was waiting; reply queued for the team lead's next wake "
-                    "(cancelled automatically if read via ask-status first). Call wait for updates."
-                    if wake_lead
-                    else "No worker was waiting; reply queued for the next turn "
+                    f"No worker was waiting; reply queued for {target} "
                     "(cancelled automatically if read via ask-status first). Call wait for updates."
                 ),
             }

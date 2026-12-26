@@ -77,7 +77,6 @@ from agentnave.models import (
     ProviderOption,
     RoundOrder,
 )
-from agentnave.process_owner import current_process_identity
 from agentnave.store import (
     BotProjectRecord,
     Conversation,
@@ -1136,7 +1135,6 @@ class Conversations(ConversationStore):
         explicit_model: bool = False,
         reported_model: str | None = None,
     ) -> TaskRecord:
-        owner_pid, owner_started_at = current_process_identity()
         return TaskRecord(
             id=uuid4().hex,
             provider=request.provider,
@@ -1176,8 +1174,6 @@ class Conversations(ConversationStore):
             if info is not None and info.source_root is not None
             else None,
             forward=[item.message_id for item in forwarded],
-            owner_pid=owner_pid,
-            owner_started_at=owner_started_at,
         )
 
     def _launch_prepared_task(
@@ -1596,7 +1592,6 @@ class Conversations(ConversationStore):
 
     @staticmethod
     def _next_turn_record(previous: TaskRecord, prompt: str, session_id: str | None) -> TaskRecord:
-        owner_pid, owner_started_at = current_process_identity()
         return previous.model_copy(
             update={
                 "id": uuid4().hex,
@@ -1615,8 +1610,6 @@ class Conversations(ConversationStore):
                 "forward": [],
                 "swarm_phase": "processing_updates" if previous.swarm_role == "sub_boss" else None,
                 "swarm_pending_asks": 0,
-                "owner_pid": owner_pid,
-                "owner_started_at": owner_started_at,
             },
             deep=True,
         )

@@ -129,7 +129,6 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
         "tests/test_inbox_watch.py",
         "tests/test_wait_guidance.py",
     ),
-    "src/agentnave/process_owner.py": ("tests/test_orphan_recovery.py",),
     "src/agentnave/processes.py": ("tests/test_processes.py",),
     "src/agentnave/relay.py": ("tests/test_relay.py",),
     # Removes seat junctions through locks.py; only its Windows test covers them.
