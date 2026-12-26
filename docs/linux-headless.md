@@ -430,7 +430,7 @@ mv members.json.tmp members.json                             # 3) 原子替换
 | 单账号并发上限（每个 CLI 默认 6） | `settings.json`：`account_concurrency`，`<cli>` = 1–10 或 `null`（不限） | `settings.rs`；`members.py` 的 `read_account_concurrencies`；`account_limits.py`（跨服务进程按账号计数） | 新线程的工位与 `auto` 选位跳到备选；点名、续接和会议报 `AccountCapacityError` | 不需要 |
 | 历史自动清理 | `settings.json`：`history_retention_days`，取 `null`/30/90/180 | `settings.rs`；`retention.py`（服务启动时执行一次，之后每 24 小时一次） | `version`、`max_running` 或 `account_concurrency` 非法会阻止派发并关闭清理；仅保留天数非法时关闭清理、记录 warning，派发仍可用 | 下一轮清理时生效，最长要等 24 小时；想立刻生效就重启服务 |
 | 手动清理或重命名对话 | 没有对应文件。App 直接改 `agentnave.db`，同时持有对话锁（`manage.rs`，ADR-0012/0026） | — | — | ⚠️ 不建议手改数据库 |
-| CLI 默认模型检测 | `cli-defaults.json`（App 检测到后写入，可以不写） | `detect.rs` 的 `NATIVE_FILE`；`members.py` 的 `cli_default_model` | `defaults_applied` | 不需要 |
+| CLI 默认模型检测 | `cli-defaults.json`（App 检测到后写入，可以不写） | `detect.rs` 的 `NATIVE_FILE`；`members.py` 的 `cli_default_model` | 启动回执 `model`/`effort` | 不需要 |
 | 主管全局规则文件 | 有 App 时按 `orchestration_rules.json` 写进各宿主的规则文件；无头宿主默认见 `agn-manager` 的 `references/headless.md`，其他档位按 `orchestration_rules.json` 写进 bot 指令入口（§3.2、§6.6） | `orchestration_rules.json` | — | — |
 | 宿主接入（MCP 配置、skill 开关） | App 会改各宿主自己的配置文件（`hosts.rs`）。bot 这边就是 §6.2 和 §6.5 | — | — | 重新添加连接器 |
 | 语言、外观、模型名称显示（简短/完整）、头像、提醒、语音、开机自启 | 只给 App 自己用：`preferences.json`、`avatars.json` 放在 App 的配置目录（`preferences.rs`、`avatars.rs`、`ui/*-settings.js`），**服务不读** | — | — | 无头环境下没有效果 |

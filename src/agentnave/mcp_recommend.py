@@ -137,6 +137,28 @@ async def recommend_or_raise(
 def recommendation_payload(
     found: Recommendation, started: TaskStartPayload | None = None
 ) -> SeatRecommendationPayload:
+    # Successful running start_agent receipts keep only the chosen hit summary and omit
+    # losing candidates / fields already echoed at top level (ADR-0117 2026-12-26 revision).
+    # Standalone recommend_seat and not_started/native_seat receipts keep full candidates.
+    if started is not None and started.get("status") == "running":
+        compact: SeatRecommendationPayload = {
+            "role": found.role,
+            "decision_model_called": found.decision_model_called,
+        }
+        if found.bot is None:
+            compact["seat"] = found.seat
+        else:
+            compact["bot"] = found.bot
+        if found.bot_name is not None:
+            compact["bot_name"] = found.bot_name
+        if found.difficulty is not None:
+            compact["difficulty"] = found.difficulty
+        if found.confidence is not None:
+            compact["confidence"] = round(found.confidence, 2)
+        if found.note:
+            compact["note"] = found.note
+        return compact
+
     candidates = [_candidate_payload(candidate) for candidate in found.candidates]
     native = (
         False

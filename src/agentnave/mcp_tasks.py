@@ -17,7 +17,6 @@ from pydantic import Field
 from agentnave import accounts, provider_health
 from agentnave import mcp_runtime as runtime
 from agentnave.account_limits import AccountCapacityError
-from agentnave.adapters import get_adapter
 from agentnave.conversations import (
     Conversations,
     TaskStart,
@@ -26,7 +25,6 @@ from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
 from agentnave.handoff import handoff_dispatch_warning
 from agentnave.inbox_events import review_event_key
-from agentnave.isolated import ISOLATED_APPLIED
 from agentnave.manager_identity import model_warnings
 from agentnave.mcp_followup import settle_follow_up
 from agentnave.mcp_isolated import (
@@ -92,12 +90,11 @@ from agentnave.review_implementers import workspace_implementers
 from agentnave.review_settings import prefer_different_family
 from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.score_tasks import ScoreManager
-from agentnave.seat_fallbacks import SeatFallback
+from agentnave.seat_fallbacks import SeatFallback, compact_seat_fallback
 from agentnave.seat_recommendation import Recommendation
 from agentnave.store import TaskLineage, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
 from agentnave.task_start import (
-    PROVIDER_TASK_INSTRUCTIONS_APPLIED,
     NativeSeat,
     StartArguments,
     add_write_warning,
@@ -647,7 +644,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         caller_options = arguments.keep_fast_off(caller_options, seat)
         options, seat_applied = apply_seat(seat, provider, caller_options)
         options = arguments.apply_history(options)
-        options, defaults_applied = apply_task_defaults(
+        options, _defaults_applied = apply_task_defaults(
             provider,
             seat_name,
             options,
@@ -691,17 +688,22 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             "space for the cwd and the AgentNave data directory, then retry; call list "
             "first to confirm the task was not started before dispatching it again."
         ) from exc
+    # Successful start_agent receipts keep only substantive changes/compatibility notes
+    # (auto-isolation, review alias/fresh-thread notes) and omit routine internal defaults.
+    substantive_defaults = list(arguments.review_notes)
+    if launch.isolation_auto:
+        substantive_defaults.append(AUTO_ISOLATION_APPLIED)
     payload = await _task_start_payload(
         ctx,
         manager,
         request,
         started,
         access,
-        [*defaults_applied, *arguments.defaults],
+        substantive_defaults,
         extra_warnings=arguments.warnings,
     )
     if fallback is not None:
-        payload["seat_fallback"] = fallback
+        payload["seat_fallback"] = compact_seat_fallback(fallback)
     if new_review:
         payload["review_family"] = review_family(
             str(request.provider_options.get("model", "")),
@@ -709,8 +711,6 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             named=reviewer_named,
             prefer=prefer_family,
         )
-    if launch.isolation_auto:
-        payload["defaults_applied"] = [*payload.get("defaults_applied", []), AUTO_ISOLATION_APPLIED]
     return payload
 
 
@@ -730,10 +730,6 @@ async def _task_start_payload(
         if started.isolation is not None
         else request
     )
-    if started.isolation is not None and started.isolation.instructions_applied:
-        defaults = [*defaults, ISOLATED_APPLIED]
-    if get_adapter(exec_request.provider).extra_task_instructions(exec_request):
-        defaults = [*defaults, PROVIDER_TASK_INSTRUCTIONS_APPLIED]
     payload: TaskStartPayload = {
         **started_payload(started.invocation_id, request, defaults),
         "conversation_id": started.conversation_id,
@@ -809,6 +805,8 @@ async def waited_dispatch[P: (TaskStartPayload, ShowRunPayload)](
         payload["unreceived"] = unreceived
     if not waited["all_finished"] or any(conversations.inbox(manager_session_id)):
         payload["next"] = runtime.wait_guidance(again=True, ctx=ctx, boss_key=boss_key)
+    else:
+        runtime.clear_wait_guidance(ctx, boss_key)
     if "conversation_id" in payload:
         await refresh_unreleased_count(
             cast(TaskStartPayload, payload), conversations, manager_session_id
@@ -1068,7 +1066,13 @@ async def wait(
         # A task-capable host waits in the background: scan once, and only if nothing is ready
         # yet hand it a wait task that collects on a later tasks/get (ADR-0131).
         payload = await probe_wait(
-            ids, include_output, wait_seconds, manager_session_id, ctx, gather=gather
+            ids,
+            include_output,
+            wait_seconds,
+            manager_session_id,
+            ctx,
+            gather=gather,
+            attach_next=False,
         )
         if payload["reason"] == "wait_elapsed":
             request.task = start_wait_task(
@@ -1084,6 +1088,16 @@ async def wait(
                 ),
             )
             return payload
+        if payload["reason"] == "ready":
+            _attach_wait_next(
+                payload,
+                conversations=_conversations(ctx),
+                scores=_scores(ctx),
+                ids=ids,
+                manager_session_id=manager_session_id,
+                ctx=ctx,
+                gather=gather,
+            )
     else:
         payload = await _receive(
             ids, include_output, wait_seconds, manager_session_id, ctx, gather=gather
@@ -1133,11 +1147,20 @@ async def probe_wait(
     ctx: Context[Runtime],
     *,
     gather: bool = False,
+    attach_next: bool = True,
 ) -> WaitPayload:
     """One non-blocking pass of a blocking wait: what it would return right now, consuming
-    only what it returns."""
+    only what it returns. Pass `attach_next=False` when a wait_elapsed result will be discarded
+    so full wait guidance is not marked as sent prematurely."""
     return await _receive(
-        ids, include_output, wait_seconds, manager_session_id, ctx, window=0.0, gather=gather
+        ids,
+        include_output,
+        wait_seconds,
+        manager_session_id,
+        ctx,
+        window=0.0,
+        gather=gather,
+        attach_next=attach_next,
     )
 
 
@@ -1325,6 +1348,7 @@ async def _receive(
     *,
     window: float | None = None,
     gather: bool = False,
+    attach_next: bool = True,
 ) -> WaitPayload:
     manager = _manager(ctx)
     conversations = _conversations(ctx)
@@ -1346,6 +1370,7 @@ async def _receive(
         if blocking_inbox and inbox_key in active_inbox_waits:
             return _already_waiting_payload([*invocation_ids, *round_ids, *score_ids])
         if not invocation_ids and not round_ids and not score_ids:
+            runtime.clear_wait_guidance(ctx, conversations.boss_key_of(manager_session_id))
             return _nothing_pending_payload()
     else:
         invocation_ids, round_ids, score_ids = _explicit_handles(
@@ -1446,6 +1471,9 @@ async def _receive(
         wait_results = _WaitResults(
             invocation_ids, round_ids, score_ids, ready_invocations, ready_rounds, ready_scores
         )
+        already_waiting_override = (
+            ids is None and wait_seconds == 0 and inbox_key in active_inbox_waits
+        )
         payload, delivered_reviews = _wait_payload(
             manager,
             conversations,
@@ -1456,17 +1484,13 @@ async def _receive(
             manager_session_id,
             ctx,
             gather=gather,
+            attach_next=attach_next and not already_waiting_override,
         )
         if payload["reason"] == "ready":
             bosses = _delivered_bosses(conversations, manager_session_id, wait_results)
             if bosses:
                 ctx.request_context.lifespan_context.mark_inbox_delivered(bosses, delivered_reviews)
-        if (
-            ids is None
-            and wait_seconds == 0
-            and "next" in payload
-            and inbox_key in active_inbox_waits
-        ):
+        if already_waiting_override and payload["pending_ids"]:
             payload["next"] = runtime.already_waiting_next()
         return payload
 
@@ -1602,6 +1626,7 @@ def _wait_payload(
     ctx: Context[Runtime],
     *,
     gather: bool = False,
+    attach_next: bool = True,
 ) -> tuple[WaitPayload, set[str]]:
     scores = _scores(ctx)
     invocation_ids, round_ids, score_ids = (
@@ -1688,11 +1713,44 @@ def _wait_payload(
         payload["scores"] = score_items
     if not include_output and (note := _omitted_note(conversations, updates, rounds, score_items)):
         payload["omitted_note"] = note
+    if attach_next:
+        _attach_wait_next(
+            payload,
+            conversations=conversations,
+            scores=scores,
+            ids=ids,
+            manager_session_id=manager_session_id,
+            ctx=ctx,
+            gather=gather,
+            handles=[*invocation_ids, *round_ids, *score_ids],
+        )
+    mark_round_outputs(payload, round_objects)
+    return payload, delivered_reviews
+
+
+def _attach_wait_next(
+    payload: WaitPayload,
+    *,
+    conversations: Conversations,
+    scores: ScoreManager,
+    ids: list[str] | None,
+    manager_session_id: str | None,
+    ctx: Context[Runtime],
+    gather: bool,
+    handles: list[str] | None = None,
+) -> None:
+    pending_ids = payload["pending_ids"]
     if pending_ids and gather and ids is not None:
         # A whole-inbox watch would include later waves. Keep the host's direct wait advice.
-        guidance = runtime.wait_guidance(again=True, ctx=ctx)
-        payload["next"] = _BATCH_WAIT_AGAIN + guidance.replace(
-            "omit ids and wait_seconds", "omit wait_seconds"
+        guidance = runtime.wait_guidance(
+            again=True,
+            ctx=ctx,
+            session_key=_wait_boss_key(conversations, manager_session_id, pending_ids),
+        )
+        payload["next"] = _BATCH_WAIT_AGAIN + (
+            guidance.replace("omit ids and wait_seconds", "omit wait_seconds").replace(
+                "omit ids/wait_seconds", "omit wait_seconds"
+            )
         )
     elif pending_ids:
         payload["next"] = runtime.wait_guidance(
@@ -1701,8 +1759,63 @@ def _wait_payload(
             boss_key=_wait_boss_key(conversations, manager_session_id, pending_ids),
             gather=gather,
         )
-    mark_round_outputs(payload, round_objects)
-    return payload, delivered_reviews
+    else:
+        seen = (
+            handles
+            if handles is not None
+            else [
+                *(item["invocation_id"] for item in payload["updates"]),
+                *(item["round_id"] for item in payload["rounds"]),
+                *(item["score_id"] for item in payload.get("scores", [])),
+            ]
+        )
+        boss_key = _wait_boss_key(conversations, manager_session_id, seen)
+        _clear_guidance_if_inbox_idle(ctx, conversations, scores, boss_key, manager_session_id)
+
+
+def _clear_guidance_if_inbox_idle(
+    ctx: Context[Runtime],
+    conversations: Conversations,
+    scores: ScoreManager,
+    boss_key: str | None,
+    manager_session_id: str | None = None,
+) -> None:
+    if boss_key is None:
+        return
+    if manager_session_id is not None:
+        try:
+            tasks, rounds = conversations.inbox(manager_session_id)
+            inbox_key = conversations.inbox_key(manager_session_id)
+        except ValueError:
+            return
+        if not tasks and not rounds and not scores.inbox(inbox_key):
+            runtime.clear_wait_guidance(ctx, boss_key)
+        return
+    # Explicit-id wait or cancel without manager_session_id: check whether the boss's workspace
+    # still has any undelivered inbox items before releasing guidance state.
+    owners = conversations._bosses  # pyright: ignore[reportPrivateUsage]
+    workspaces = [ws for ws, (key, _host) in owners.items() if key == boss_key]
+    if not workspaces:
+        runtime.clear_wait_guidance(ctx, boss_key)
+        return
+    by_invocation = conversations.invocation_workspaces()
+    for inv_id, ws in by_invocation.items():
+        if ws in workspaces and inv_id not in conversations.delivered_tasks:
+            return
+    for record in conversations.records.values():
+        if record.state.manager_session not in workspaces:
+            continue
+        for round_id in conversations._rounds:  # pyright: ignore[reportPrivateUsage]
+            round_ = conversations._rounds[round_id]  # pyright: ignore[reportPrivateUsage]
+            if (
+                round_.group.id == record.state.id
+                and round_id not in conversations.delivered_rounds
+            ):
+                return
+    for ws in workspaces:
+        if scores.inbox(ws):
+            return
+    runtime.clear_wait_guidance(ctx, boss_key)
 
 
 async def cancel(
@@ -1784,6 +1897,7 @@ async def cancel(
         state.cancelling.discard(id)
         if delivered and boss is not None:
             state.mark_inbox_delivered({boss})
+            _clear_guidance_if_inbox_idle(ctx, conversations, scores, boss, manager_session_id)
         else:
             state.refresh_inbox()
 

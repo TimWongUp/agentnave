@@ -248,3 +248,26 @@ $dt = ($t1 - $t0).TotalSeconds
 
 - **说明**：`private_conversations` 的调用次数不变，但同一次派发内只先查各会话的修订号，修订号未变的会话不再重读。
 - **局限**：不含宿主封装、选位模型请求、真实 CLI 启动及并行任务的磁盘竞争；临时仓库没有未提交文件和大量既有工作树。隔离场景剩余耗时主要是 `git worktree add` 检出文件，仍按仓库锁串行。数字不能当作真机回执耗时。
+
+### 方案 B：成功启动回执与连续 `wait` `next` 平衡瘦身（2026-12-26）
+
+- **性质**：模拟（离线 fake CLI + 假决策模型，无真实模型调用）
+- **平台**：macOS ARM64、Python 3.14.5
+- **受测版本**：基线 `origin/main`（`7aad5f56`）对比本分支候选实现（提交前工作树同口径离线对比）
+- **测法与状态**：同一离线脚本经 `Client(mcp)` + fake Claude CLI + 假决策模型，对 `without_empty_fields` + `compact_json` 序列化后的实际回执统计字符数与 UTF-8 字节数。
+  - **场景 1（3 人批派 + 3 次连续 `wait`）**：3 个 `seat="auto"` 任务 `start_agent(wait=false)`，随后连续执行 2 次 `wait(wait_seconds=0, seq=1/2)` 与 1 次 `wait(wait_seconds=0, gather=true, seq=3)`，分别测 `Host("codex", "env")` 与开启 `tools.wait.background="always"` 的 `Host("antigravity", "env")`。
+  - **场景 2（单次 `seat="auto"` + `seat_fallback`）**：`Host("codex", "env")`，3 候选自定义工位（第 1 候选用户冻结、第 2 候选 quota 冷却、第 3 候选成功启动），决策模型返回 16 位小数 `confidence=0.8333333333333334`，执行单次 `start_agent(wait=false)`。
+
+| 场景与指标 | 改前 `7aad5f56`（字符 / 字节） | 改后（字符 / 字节） | 变化 |
+| --- | ---: | ---: | ---: |
+| 场景 1（Codex）：`start_agent(wait=false)` 3 人批派回执 | 3,533 / 3,674 | 2,031 / 2,088 | -42.5% 字符 / -43.2% 字节 |
+| 场景 1（Codex）：3 次连续 `wait` 的 `next` 合计（`seq=1,2,3+gather`） | 1,611（492/492/627） | 977（317/317/343） | -39.4% 字符（首发 `next` 440 字符不变） |
+| 场景 1（Codex）：整轮累计（`start_agent` + 3 次 `wait` 完整回执） | 7,301 / 7,568 | 5,165 / 5,348 | -29.3% 字符 / -29.3% 字节 |
+| 场景 1（Antigravity 后台等待）：`start_agent(wait=false)` 3 人批派回执 | 3,324 / 3,467 | 1,834 / 1,905 | -44.8% 字符 / -45.1% 字节 |
+| 场景 1（Antigravity 后台等待）：3 次连续 `wait` 的 `next` 合计 | 1,185（350/350/485） | 728（234/234/260） | -38.6% 字符（首发 `next` 224 字符不变） |
+| 场景 1（Antigravity 后台等待）：整轮累计 | 6,666 / 6,941 | 4,717 / 4,914 | -29.2% 字符 / -29.2% 字节 |
+| 场景 2（Codex，`seat="auto"` + 冻结/冷却 `seat_fallback`）：单次启动回执 | 2,266 / 2,333 | 1,461 / 1,500 | -35.5% 字符 / -35.7% 字节 |
+
+- **场景 2 分项拆解（字符）**：`defaults_applied` `103 → 0`（无实质变更省略）、`recommendation` `368 → 101`（-72.6%，保留命中摘要与 2 位小数 `confidence`，省略未中标 `candidates` 与重复 `provider`）、`seat_fallback` `734 → 331`（-54.9%，保留 `position`、`skipped` 事实原因与 `ADR-0107` 防重派 `note`，完整保留含小数秒的时间戳）、`notice` `29 → 17`。
+- **刻意保留的效率/防返工项**：不压缩子代理交付正文；MCP `instructions` 与首发 `next` 保持完整；连续 `wait` 短锚点保留 `prompt_pending`/`worker_ask_pending`/`review_needed`、`before ending your turn`、`seq` 递增、`gather=true` 短标记，以及非 T3 Codex 的 `yield_time_ms=300000 on functions.exec and functions.wait for a running cell_id, no short polls or duplicate waits` 与 Antigravity 的 `end your turn without re-dispatching`；独立 `recommend_seat`、`not_started`/`native_seat` 与 `list_members`/失败报错的完整解冻指引保持不变。
+- **局限**：属离线合成配置与 fake CLI 模拟，仅度量回执序列化体积，未包含真实模型推理、真实子代理正文输出或真实宿主短查遵循率验证。

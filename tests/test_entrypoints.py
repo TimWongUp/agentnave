@@ -198,13 +198,7 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
                 assert result["provider"] == "claude"
                 assert result["model"] == f"{role.group}-{difficulty}"
                 assert result["access"] == role.access
-                assert {"permission_mode", "permission_fallback"} <= set(
-                    cast(list[str], result["defaults_applied"])
-                )
-                assert (
-                    "read-only instruction (access=read)"
-                    in cast(list[str], result["defaults_applied"])
-                ) is (role.access == "read")
+                assert "defaults_applied" not in result
         document["enabled_roles"] = []
         write_group_seats(path, document)
         for role in catalog:
@@ -343,7 +337,7 @@ async def test_a_seat_does_not_turn_fast_back_on_after_the_user_turned_it_off(
         for _ in range(2):
             kept = await _start_and_wait(client, session_id="session-e2e")
             assert kept["fast"] is False
-            assert "fast (session_id history)" in cast(list[str], kept["defaults_applied"])
+            assert "defaults_applied" not in kept
         on = await _start_and_wait(
             client, session_id="session-e2e", provider_options={"fast": True}
         )
@@ -377,7 +371,7 @@ async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or
         # A resume that names nothing keeps the thread's model, effort and speed.
         kept = await run(session_id="session-e2e")
         assert kept["fast"] is True
-        assert "fast (session_id history)" in cast(list[str], kept["defaults_applied"])
+        assert "defaults_applied" not in kept
         off = await run(session_id="session-e2e", provider_options={"fast": False})
         assert off["fast"] is False and off["model"] == "claude-opus-5-5"
         # Another model leaves the old one's speed behind.
@@ -446,7 +440,7 @@ async def test_a_fast_seat_shows_dispatches_and_gives_way_when_its_model_has_non
         assert "no fast mode" in str(_payload(review["review-quick"])["reason"])
 
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
-        assert started["fast"] is True and "fast" in cast(list[str], started["defaults_applied"])
+        assert started["fast"] is True and "defaults_applied" not in started
         moved = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-medium")
         assert (moved["model"], moved["fast"]) == ("claude-opus-5-5", True)
         assert "no fast mode" in str(moved["seat_fallback"])
@@ -534,9 +528,7 @@ async def test_resume_keeps_the_threads_last_model(
         )
         resumed = await _start_and_wait(client, session_id="session-e2e")
         assert (resumed["model"], resumed["effort"]) == ("cheap", "low")
-        assert {"model (session_id history)", "effort (session_id history)"} <= set(
-            cast(list[str], resumed["defaults_applied"])
-        )
+        assert "defaults_applied" not in resumed
         # A role-named seat that supplies no model for this CLI must still keep the thread's.
         root = tmp_path / "data"
         (root / "review.json").write_text(
@@ -551,9 +543,7 @@ async def test_resume_keeps_the_threads_last_model(
             client, session_id="session-e2e", role="correctness-reviewer"
         )
         assert (seated["model"], seated["effort"]) == ("cheap", "low")
-        assert {"model (session_id history)", "effort (session_id history)"} <= set(
-            cast(list[str], seated["defaults_applied"])
-        )
+        assert any("legacy alias" in item for item in cast(list[str], seated["defaults_applied"]))
         # A seat that does supply the model still wins over the thread's history.
         (root / "review.json").write_text(
             json.dumps(
@@ -569,7 +559,7 @@ async def test_resume_keeps_the_threads_last_model(
             client, session_id="session-e2e", role="correctness-reviewer"
         )
         assert chosen["model"] == "seat-model"
-        assert "model (session_id history)" not in cast(list[str], chosen["defaults_applied"])
+        assert "defaults_applied" not in chosen
         switched = await _start_and_wait(
             client, session_id="session-e2e", provider_options={"model": "other"}
         )
@@ -604,10 +594,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
         assert inherited["conversation_id"] == started["conversation_id"]
         assert inherited["provider"] == "claude"
         assert inherited["model"] == "chosen" and inherited["access"] == "write"
-        assert set(cast(list[str], inherited["defaults_applied"])) >= {
-            *(f"{key} (session_id history)" for key in ("provider", "cwd", "role", "seat")),
-            "access (worker-easy seat)",
-        }
+        assert "defaults_applied" not in inherited
         alternate = tmp_path / "alternate"
         alternate.mkdir()
         explicit = await _start_and_wait(
@@ -621,12 +608,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
         )
         # Explicit identity wins; the unconfigured seat supplies no model, so the thread's stays.
         assert (explicit["model"], explicit["effort"]) == ("chosen", "high")
-        assert {
-            "provider (session_id history)",
-            "cwd (session_id history)",
-            "role (session_id history)",
-            "seat (session_id history)",
-        }.isdisjoint(cast(list[str], explicit["defaults_applied"]))
+        assert "defaults_applied" not in explicit
         missing = await client.call_tool(
             "start_agent", dispatch_args({"prompt": "ok", "session_id": "session-e2e"})
         )
@@ -647,7 +629,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
         assert latest["access"] == "read"
         renamed = await _start_and_wait(client, session_id="session-e2e", role="实现参数推断")
         assert "access" not in renamed
-        assert "seat (session_id history)" not in cast(list[str], renamed["defaults_applied"])
+        assert "defaults_applied" not in renamed
         await _start_and_wait(
             client, session_id="session-e2e", role="只读复核", seat="explorer-hard"
         )
@@ -669,7 +651,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
             changed_provider.content
         )
         cleared = await _start_and_wait(client, session_id="session-e2e", role="")
-        assert "role (session_id history)" not in cast(list[str], cleared["defaults_applied"])
+        assert "defaults_applied" not in cleared
         assert cleared["access"] == "read"
     record = Record.read(Database(root), root / "locks", str(started["conversation_id"]))
     assert record.state.tasks[-2].role == "只读复核"
@@ -897,19 +879,11 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         )
         assert started["provider"] == "claude" and started["model"] == "chosen"
         assert started["effort"] == "high" and started["access"] == "write"
-        assert started["defaults_applied"] == [
-            "image-generator seat",
-            "model",
-            "effort",
-            "permission_mode",
-            "permission_fallback",
-            "provider (image-generator seat)",
-            "access (image-generator seat)",
-        ]
+        assert "defaults_applied" not in started
         resumed = await _start_and_wait(client, session_id="session-e2e")
         assert resumed["conversation_id"] == started["conversation_id"]
         assert resumed["model"] == "chosen" and resumed["access"] == "write"
-        assert "seat (session_id history)" in cast(list[str], resumed["defaults_applied"])
+        assert "defaults_applied" not in resumed
         explicit = await _start_and_wait(
             client,
             cwd=str(tmp_path),
@@ -919,7 +893,7 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
             access="write",
         )
         assert explicit["model"] == "explicit" and explicit["effort"] == "medium"
-        assert explicit["defaults_applied"] == ["permission_mode", "permission_fallback"]
+        assert "defaults_applied" not in explicit
         other_model = await _start_and_wait(
             client,
             cwd=str(tmp_path),
@@ -941,7 +915,7 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
             client, cwd=str(tmp_path), seat="image-generator", provider="claude"
         )
         assert "model" not in replacement and replacement["access"] == "write"
-        assert "image-generator seat" not in cast(list[str], replacement["defaults_applied"])
+        assert "defaults_applied" not in replacement
 
         document["image_generation"] = seat
         document["preset"] = "off"
@@ -2426,31 +2400,18 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
         defaulted = await start({})
         assert defaulted["model"] == "chosen" and defaulted["effort"] == "medium"
-        # Without permissions.json every CLI with a tier runs it at "auto".
-        applied = ["model", "effort", "agent", "permission_mode", "permission_fallback"]
-        assert defaulted["defaults_applied"] == applied
+        # Routine internal defaults are omitted on successful start_agent receipts.
+        assert "defaults_applied" not in defaulted
         resumed = await start({}, "session-e2e")
         # A resumed thread keeps its own model and effort; the App still fills the rest.
         assert resumed["model"] == "chosen" and resumed["effort"] == "medium"
-        assert resumed["defaults_applied"] == [
-            *applied[2:],
-            "model (session_id history)",
-            "effort (session_id history)",
-        ]
+        assert "defaults_applied" not in resumed
         explicit = await start({"model": "chosen", "effort": "high", "agent": "explicit"})
-        assert (
-            explicit["defaults_applied"] == ["permission_mode", "permission_fallback"]
-            and explicit["effort"] == "high"
-        )
+        assert "defaults_applied" not in explicit and explicit["effort"] == "high"
         # Old CLI-wide settings are ignored even if their file is malformed.
         (tmp_path / "cli-options.json").write_text("{")
         wide = await start({"model": "chosen"})
-        assert wide["defaults_applied"] == [
-            "effort",
-            "agent",
-            "permission_mode",
-            "permission_fallback",
-        ]
+        assert "defaults_applied" not in wide and wide["effort"] == "medium"
         # A review or Explorer/Worker role brings the seat the user picked for this CLI.
         seat = {"provider": "claude", "model": "chosen", "effort": "high"}
         (tmp_path / "review.json").write_text(
@@ -2468,14 +2429,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         seated = await start({}, role="correctness-reviewer")
         assert seated["effort"] == "high"
         assert seated["defaults_applied"] == [
-            "review-main seat",
-            "model",
-            "effort",
-            "permission_mode",
-            "permission_fallback",
             "seat (legacy alias 'correctness-reviewer' -> 'review-main')",
-            "access (review-main seat)",
-            "read-only instruction (access=read)",
         ]
         assert "Deprecated review role" in str(seated.get("warnings"))
         assert seated["access"] == "read"
@@ -2488,15 +2442,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         assert rejected.is_error and "read-only" in str(rejected.content)
         # Passing seat="review-main" keeps role strictly as a display label (no legacy warning).
         direct_review = await start({}, seat="review-main", role="security-reviewer")
-        assert direct_review["defaults_applied"] == [
-            "review-main seat",
-            "model",
-            "effort",
-            "permission_mode",
-            "permission_fallback",
-            "access (review-main seat)",
-            "read-only instruction (access=read)",
-        ]
+        assert "defaults_applied" not in direct_review and direct_review["access"] == "read"
         assert "warnings" not in direct_review
         # An Explorer/Worker name in role is only a label, even with a configured seat.
         missing_model = await client.call_tool(
@@ -2508,7 +2454,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         )
         assert missing_model.is_error and "Model is required" in str(missing_model.content)
         labelled = await start({"model": "chosen"}, role="worker-easy")
-        assert labelled["defaults_applied"] == ["effort", "permission_mode", "permission_fallback"]
+        assert "defaults_applied" not in labelled and labelled["effort"] == "high"
         assert labelled["model"] == "chosen" and "access" not in labelled
         label_only = await client.call_tool(
             "start_agent",
@@ -2517,44 +2463,24 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         assert label_only.is_error and "Pass provider" in str(label_only.content)
         worker = await start({"effort": "medium"}, seat="worker-easy")
         assert worker["effort"] == "medium"
-        assert worker["defaults_applied"] == [
-            "worker-easy seat",
-            "model",
-            "permission_mode",
-            "permission_fallback",
-            "access (worker-easy seat)",
-        ]
+        assert "defaults_applied" not in worker
         assert worker["access"] == "write"
-        assert (await start({"model": "chosen"}, seat="explorer-easy"))["defaults_applied"] == [
-            "effort",
-            "permission_mode",
-            "permission_fallback",
-            "access (explorer-easy seat)",
-            "read-only instruction (access=read)",
-        ]
+        explorer = await start({"model": "chosen"}, seat="explorer-easy")
+        assert "defaults_applied" not in explorer and explorer["access"] == "read"
         # seat picks the difficulty, so role stays free for the desk's own words.
         named = await start({}, role="接手方视角", seat="worker-easy")
-        assert cast(list[str], named["defaults_applied"])[0] == "worker-easy seat"
+        assert named["model"] == "chosen" and named["access"] == "write"
         inferred = await start({}, role="实现参数推断", seat="worker-easy", provider=None)
         assert inferred["provider"] == "claude" and inferred["access"] == "write"
-        assert "provider (worker-easy seat)" in cast(list[str], inferred["defaults_applied"])
         review = await start({}, role="correctness-reviewer", provider=None)
         assert review["access"] == "read"
-        assert "access (review-main seat)" in cast(list[str], review["defaults_applied"])
         # A seat's access is only a default. A Worker investigating read-only gets the
         # read-only instruction, and an Explorer thread may turn to writing when resumed.
         investigating = await start({}, seat="worker-easy", access="read")
         assert investigating["access"] == "read"
-        assert cast(list[str], investigating["defaults_applied"])[-1] == (
-            "read-only instruction (access=read)"
-        )
-        assert "access (worker-easy seat)" not in cast(list[str], investigating["defaults_applied"])
         await start({"model": "chosen"}, seat="explorer-hard")
         turned = await start({}, session_id="session-e2e", access="write")
         assert turned["access"] == "write"
-        turned_defaults = cast(list[str], turned["defaults_applied"])
-        assert "seat (session_id history)" in turned_defaults
-        assert "read-only instruction (access=read)" not in turned_defaults
         # Omitted again on the next resume, the seat gives its default back.
         assert (await start({}, session_id="session-e2e"))["access"] == "read"
         # The current host's off override suppresses role defaults without deleting saved seats.
@@ -2588,10 +2514,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             )
         )
         assert (await start({}, role="correctness-reviewer"))["defaults_applied"] == [
-            *applied,
             "seat (legacy alias 'correctness-reviewer' -> 'review-main')",
-            "access (review-main seat)",
-            "read-only instruction (access=read)",
         ]
         (tmp_path / "review.json").write_text(
             json.dumps({"version": 1, "seats": {"correctness-reviewer": {**seat, "effort": "low"}}})
@@ -2895,10 +2818,10 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
             client, session_id="session-e2e", provider_options={"model": "seat-other"}
         )
         assert switched["model"] == "seat-other"
-        assert "model" not in cast(list[str], switched["defaults_applied"])
+        assert "defaults_applied" not in switched
         kept = await _start_and_wait(client, session_id="session-e2e")
         assert kept["model"] == "seat-other"
-        assert "model (session_id history)" in cast(list[str], kept["defaults_applied"])
+        assert "defaults_applied" not in kept
         # 显式切换到另一个工位时，新工位模型生效（不再延续旧的显式覆盖）。
         switched_seat = await client.call_tool(
             "start_agent",
@@ -3257,7 +3180,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         assert iso["cwd"] == str((wt_path / "packages" / "app").resolve())
         assert iso["branch"] == f"agentnave/{wt_id}" and iso["base_oid"] == base_oid
         assert running["unreleased_isolation_count"] == 1
-        assert "isolated directory instructions" in cast(list[str], running["defaults_applied"])
+        assert "defaults_applied" not in running
         warnings_text = " ".join(cast(list[str], running["warnings"]))
         assert "Uncommitted changes" in warnings_text
 
@@ -4244,8 +4167,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="write-b", role="加开关")
         assert started["provider"] == "claude" and started["model"] == "model-write-b"
         assert started["access"] == "write"
-        assert cast(list[str], started["defaults_applied"])[:2] == ["write-b seat", "model"]
-        assert "provider (write-b seat)" in cast(list[str], started["defaults_applied"])
+        assert "defaults_applied" not in started
         drawn = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
         assert drawn["provider"] == "claude" and drawn["model"] == "model-image-generator"
         assert drawn["access"] == "write"
@@ -4253,7 +4175,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         assert effort["effort"] == "high"
         resumed = await _start_and_wait(client, session_id="session-e2e")
         assert resumed["model"] == "model-write-a"
-        assert "seat (session_id history)" in cast(list[str], resumed["defaults_applied"])
+        assert "defaults_applied" not in resumed
 
         for arguments, expected in (
             ({"seat": "nobody"}, "does not exist"),
@@ -4267,7 +4189,7 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         # An own seat's access is a default too: the declared one stands.
         declared = await _start_and_wait(client, cwd=str(tmp_path), seat="read-d", access="write")
         assert declared["access"] == "write"
-        assert "access (read-d seat)" not in cast(list[str], declared["defaults_applied"])
+        assert "defaults_applied" not in declared
 
         # The user deleted a seat the boss was about to use: no other seat takes its place.
         _write_own_seats([s for s in seats if s["id"] != "write-b"])
@@ -4619,30 +4541,13 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
             prompt="给设置页加一个开关",
         )
         assert started["provider"] == "claude" and started["model"] == "model-write-b"
-        assert cast(list[str], started["defaults_applied"])[:2] == ["write-b seat", "model"]
+        assert "defaults_applied" not in started
         assert started["recommendation"] == {
             "seat": "write-b",
             "role": "role write-b",
-            "provider": "claude",
             "difficulty": "hard",
             "confidence": 0.9,
             "decision_model_called": True,
-            "candidates": [
-                {
-                    "seat": "write-b",
-                    "role": "role write-b",
-                    "provider": "claude",
-                    "difficulty": "hard",
-                    "probability": 0.8,
-                },
-                {
-                    "seat": "write-a",
-                    "role": "role write-a",
-                    "provider": "claude",
-                    "difficulty": "medium",
-                    "probability": 0.2,
-                },
-            ],
         }
         # Only the prompt, the access and the candidate descriptions leave the machine.
         [(text, sent)] = decision.calls
@@ -4659,7 +4564,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         # The history holds the real seat, so a resume keeps it.
         resumed = await _start_and_wait(client, session_id="session-e2e")
         assert resumed["model"] == "model-write-b"
-        assert "seat (session_id history)" in cast(list[str], resumed["defaults_applied"])
+        assert "defaults_applied" not in resumed
         # Explicit options win over the seat's, as with a named seat.
         explicit = await _start_and_wait(
             client,
@@ -4669,10 +4574,7 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
             prompt="again",
             provider_options={"model": "explicit"},
         )
-        explicit_defaults = cast(list[str], explicit["defaults_applied"])
-        assert explicit["model"] == "explicit" and "model" not in explicit_defaults
-        # As with a named seat, nothing of the seat is applied then; the choice still shows.
-        assert "write-b seat" not in explicit_defaults
+        assert explicit["model"] == "explicit" and "defaults_applied" not in explicit
         assert _payload(explicit["recommendation"])["seat"] == "write-b"
         # A read request uses the same role pool.
         decision.result = ChoiceAnswer("custom:role read-c")
@@ -4706,13 +4608,11 @@ async def test_start_agent_auto_asks_the_decision_model_and_starts_in_one_call(
         assert recommendation["seat"] == "write-b"
         assert recommendation["note"] == seat_recommendation.STAGED_NOTE
         assert staged["access"] == "read" and "isolation" in staged
-        staged_defaults = cast(list[str], staged["defaults_applied"])
-        assert "read-only instruction (access=read)" in staged_defaults
-        assert "access (write-b seat)" not in staged_defaults
+        assert "defaults_applied" not in staged
         # Turning to implementation: the resumed thread keeps the write seat and its default.
         implementing = await _start_and_wait(client, session_id="session-e2e")
         assert implementing["access"] == "write"
-        assert "access (write-b seat)" in cast(list[str], implementing["defaults_applied"])
+        assert "defaults_applied" not in implementing
 
 
 @pytest.mark.asyncio
@@ -4745,7 +4645,7 @@ async def test_concurrent_writers_of_one_boss_in_one_checkout_isolate_all_but_on
             assert isolated == [False, True], started
             assert (
                 sum(
-                    AUTO_ISOLATION_APPLIED in cast(list[str], item["defaults_applied"])
+                    AUTO_ISOLATION_APPLIED in cast(list[str], item.get("defaults_applied", []))
                     for item in started
                 )
                 == 1
@@ -4789,7 +4689,7 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
 
     def automatic(item: dict[str, Any]) -> bool:
         isolated = "isolation" in item
-        assert isolated == (AUTO_ISOLATION_APPLIED in item["defaults_applied"]), item
+        assert isolated == (AUTO_ISOLATION_APPLIED in item.get("defaults_applied", [])), item
         return isolated
 
     async with Client(mcp) as client:
@@ -4804,7 +4704,7 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
             ],
         )
         assert not automatic(first) and automatic(second) and not automatic(reader)
-        assert "isolated directory instructions" in second["defaults_applied"]
+        assert second["defaults_applied"] == [AUTO_ISOLATION_APPLIED]
         assert str(one) in second["isolation"]["path"]
 
         # Writers in different checkouts share nothing: none is isolated.
@@ -4860,7 +4760,7 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
                 _batch_task("乙", "write", one),
             ],
         )
-        assert "isolation" in own and AUTO_ISOLATION_APPLIED not in own["defaults_applied"]
+        assert "isolation" in own and "defaults_applied" not in own
         assert not automatic(after)
 
         # A directory that cannot be isolated fails alone and is never started without one.
@@ -4898,8 +4798,7 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
         assert staged["recommendation"]["seat"] == "write-a"
         assert staged["recommendation"]["note"] == seat_recommendation.STAGED_NOTE
         assert staged["access"] == "read" and "isolation" in staged
-        assert "read-only instruction (access=read)" in staged["defaults_applied"]
-        assert AUTO_ISOLATION_APPLIED not in staged["defaults_applied"]
+        assert "defaults_applied" not in staged
         assert "note" not in reader["recommendation"] and "isolation" not in reader
 
 
@@ -5262,10 +5161,7 @@ async def test_start_agent_chooses_every_seat_in_one_decision_request(
         picked = [_payload(item["recommendation"]) for item in results]
         assert [one["seat"] for one in picked] == ["write-a", "read-d", "write-b"]
         assert [one["difficulty"] for one in picked] == ["medium", "easy", "hard"]
-        assert [
-            [c["difficulty"] for c in cast(list[dict[str, object]], one["candidates"])]
-            for one in picked
-        ] == [["medium", "hard"], ["easy", "medium"], ["hard", "medium"]]
+        assert all("candidates" not in one for one in picked)
         assert all(one["decision_model_called"] is True for one in picked)
         assert [item["access"] for item in results] == ["write", "read", "write"]
         assert payload["next"] == wait_guidance.CODEX_WAIT_NEXT
@@ -6386,7 +6282,8 @@ async def test_a_user_freeze_stops_every_way_to_start_work_until_it_is_lifted(
             client, cwd=str(tmp_path), role="correctness-reviewer", prompt="ok"
         )
         assert reviewed["provider"] == "claude"
-        assert "frozen by the user" in str(reviewed["seat_fallback"])
+        assert "frozen until " in str(reviewed["seat_fallback"])
+        assert "clear_provider_cooldown" not in str(reviewed["seat_fallback"])
         drawn = await _start_and_wait(
             client, cwd=str(tmp_path), seat="auto", access="write", prompt="ok"
         )
@@ -6653,7 +6550,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
             "low",
         )
         assert "seat_fallback" not in resumed
-        assert "write-mix seat" in cast(list[str], resumed["defaults_applied"])
+        assert "defaults_applied" not in resumed
         resumed_same = await _start_and_wait(
             client, session_id="session-e2e", seat="write-mix", prompt="continue explicit"
         )
@@ -6662,8 +6559,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
             "claude-alt",
             "low",
         )
-        assert "seat (session_id history)" not in cast(list[str], resumed_same["defaults_applied"])
-        assert "write-mix seat" in cast(list[str], resumed_same["defaults_applied"])
+        assert "defaults_applied" not in resumed_same
 
         # Switching to a different seat on resume applies the new seat's configured choice;
         # removing the historical candidate falls back to configured instead of dropping the seat.
@@ -6729,7 +6625,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         _write_own_seats([task_seat, trimmed_seat, image_seat], random_candidates=True)
         dropped_hist = await _start_and_wait(client, session_id="session-e2e", prompt="continue")
         assert (dropped_hist["model"], dropped_hist["effort"]) == ("model-write-other", "high")
-        assert "write-other seat" in cast(list[str], dropped_hist["defaults_applied"])
+        assert "defaults_applied" not in dropped_hist
         _write_own_seats([task_seat, image_seat], random_candidates=True)
 
         # Drawing position 0 still reports random=True so boss distinguishes it from ordered pick;
@@ -6840,7 +6736,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         )
         fixed_resumed = await _start_and_wait(client, session_id="session-e2e", prompt="next")
         assert fixed_resumed["model"] == "fixed-updated"
-        assert "worker-easy seat" in cast(list[str], fixed_resumed["defaults_applied"])
+        assert "defaults_applied" not in fixed_resumed
         write_group_seats(
             root / "orchestration.json",
             {
@@ -6851,7 +6747,7 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         )
         fixed_no_fb = await _start_and_wait(client, session_id="session-e2e", prompt="again")
         assert fixed_no_fb["model"] == "fixed-current"
-        assert "worker-easy seat" in cast(list[str], fixed_no_fb["defaults_applied"])
+        assert "defaults_applied" not in fixed_no_fb
 
         # The same seat rebound to another CLI still resumes this thread on its own CLI and
         # history model, whether seat is omitted or passed again with the same name.

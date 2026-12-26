@@ -97,8 +97,9 @@ class SeatRecommendationPayload(TypedDict):
     effort: NotRequired[str]  # a native seat's or specialist's saved effort, when set
     fast: NotRequired[bool]  # set when the specialist runs its model in fast mode
     decision_model_called: bool
-    # the choice first, at most three; empty when only the review depth was asked for
-    candidates: list[SeatCandidatePayload]
+    # the choice first, at most three; empty when only the review depth was asked for;
+    # omitted on successful running start_agent receipts (ADR-0117 2026-12-26 revision)
+    candidates: NotRequired[list[SeatCandidatePayload]]
     note: NotRequired[str]
     review: NotRequired[ReviewDepthPayload]  # the depth of a change; no seat was chosen
     next: NotRequired[str]
