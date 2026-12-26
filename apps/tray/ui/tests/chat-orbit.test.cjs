@@ -103,7 +103,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     const listed = [...chat.desks, ...(chat.optimized?.desks || [])];
     const ctx = state.ctx = { c: chat, desks: new Map(listed.map((d) => [d.key, d])), drawn: new Set(chat.desks.map((d) => d.key)),
       rooms: new Map(chat.rooms.map((r) => [r.id, r])), fullRooms: new Set(chat.rooms.map((r) => r.id)), aliases: new Map() };
-    context.renderOffice(chat, ctx, { running: 0, review: 0 }, newGroup);
+    context.renderOffice(chat, ctx, { running: chat.desks.filter((d) => d.status === "running").length, review: 0 }, newGroup);
   };
   context.renderAll = draw;
   // chat.js resolves a member to its team's conversation, draws, and then lets the camera follow.
@@ -428,7 +428,7 @@ test("colour is state and form is identity, on both levels, and nothing carries 
     assert.deepEqual([o.node(key).dataset.tone, o.node(`solo-${key}`).dataset.tone], [key, key]);
     // A direct report has rings around the whole figure; a member a piece of the fan, lit along its edge, and a ring around the face.
     assert.deepEqual([own(`solo-${key}`, "frame").length, own(`solo-${key}`, "slice").length, own(key, "frame").length, own(key, "slice").length], [1, 0, 0, 1]);
-    assert.deepEqual(own(key, "slice")[0].children.map((n) => [n.getAttribute("class"), /^M.+A.+/.test(n.getAttribute("d"))]), [["line", true], ["lit", true]]);
+    assert.deepEqual(own(key, "slice")[0].children.map((n) => [n.getAttribute("class"), /^M.+A.+/.test(n.getAttribute("d"))]), [["line", true], ["cogs", true], ["lit", true]]);
     assert.equal(o.node(key).querySelector(".frame").parentNode, o.node(key).querySelector(".finished-face"));
   }
   assert.deepEqual([o.el.boss.querySelectorAll(".boss-ring").length, o.el.boss.querySelectorAll(".frame").length], [1, 0], "the supervisor has one ring, the largest");
@@ -437,23 +437,23 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   for (const name of ["chat.css", "chat-office.js", "chat-swarm.js", "chat.html"]) assert.equal(read(name).includes("✓"), false, name);
   for (const [tone, token] of [["run", "--office-run-line"], ["ask", "--office-ask"], ["bad", "--office-bad-line"]]) assert.ok(css.includes(`.stage [data-tone="${tone}"] { --state: var(${token}); }`), tone);
   assert.match(css, /\.frame circle \{ fill: none; stroke: var\(--state, var\(--office-cell\)\);/, "a quiet grey for everyone else");
-  // Plain, a member is a face with one ring: its piece is there for the pointer and paints nothing, and no ring is doubled or broken.
-  assert.match(css, /\.slice \.line \{ fill: transparent; stroke: none; \}/);
-  assert.match(css, /\.slice \.lit \{ display: none; \}/);
-  assert.match(css, /\.frame \.mark \{ display: none; \}/);
-  assert.doesNotMatch(css, /\.(frame|slice)[^{]*\{[^}]*stroke-dasharray|\.boss-ring[^{]*\{[^}]*(shadow|gradient)/);
+  // A member's piece is tinted by the state and lit along its edge; a failure breaks the edge and the ring, being stopped dashes them.
+  assert.match(css, /:is\(\[data-tone="run"\], \[data-tone="ask"\], \[data-tone="bad"\]\) > \.slice \.line \{ --tint: color-mix\(in srgb, var\(--state\) 12%/);
+  assert.match(css, /\.slice \.lit \{ fill: none; stroke: var\(--state, var\(--office-edge\)\); stroke-width: 4;/);
+  for (const form of [".slice .lit", ".frame .line"]) assert.match(css, new RegExp(`\\[data-tone="bad"\\] > ${form.replaceAll(".", "\\.")} \\{ stroke-dasharray`), form);
+  assert.match(css, /\[data-tone="off"\] > \.frame \.line \{ stroke-dasharray/);
+  // The supervisor's ring has the light of their character in it, and rings of its own around it.
+  assert.match(css, /\.boss-ring \{[^}]*radial-gradient\([^}]*var\(--office-aura\)[^}]*box-shadow:[^}]*var\(--halo\)/);
   const look = read("office-look.css");
-  assert.match(look, /"tide"\] \.slice \.lit \{ display: inline; fill: none; stroke: var\(--state, /, "tide lights it along the edge");
   // Being done is told apart from never having begun, by each theme's own quiet metal and no state's colour.
   assert.ok(css.includes('.stage [data-tone="done"] { --state: var(--office-done); }'));
   assert.doesNotMatch(css, /\[data-tone="off"\] \{ --state/);
   // Who someone is never takes the colour of a state: a form of the inner ring, and one violet.
   o.draw(chat(team("ui"), as("run", "running"), { ...as("pro", "running"), bot: "x" }, desk("rev", { lead: "ui", status: "succeeded", asking: 0, review: true }), desk("plain"), { ...desk("artist"), bot: "y" }));
   assert.deepEqual(["ui", "run", "pro", "rev", "plain", "artist"].map((key) => o.node(key).dataset.kind ?? null), ["lead", null, "pro", "review", null, "pro"]);
-  assert.doesNotMatch(css, /\.(frame|slice)[^{]*\[data-kind|\[data-kind[^{]*\.(frame|slice)/, "the plain ring says nothing of who someone is");
-  const kinds = look.split("\n").filter((l) => /^\[data-office-theme="tide"\] (\.worker)?\[data-kind="\w+"\]/.test(l));
+  const kinds = css.split("\n").filter((l) => /^(\.worker)?\[data-kind="\w+"\].*\.frame/.test(l));
   assert.deepEqual([...new Set(kinds.map((l) => /data-kind="(\w+)"/.exec(l)[1]))].sort(), ["lead", "pro", "review"]);
-  for (const line of kinds) assert.doesNotMatch(line, /office-(run|ask|bad)/, line);
+  for (const line of kinds) assert.doesNotMatch(line, /office-(run|ask|bad)|--state/, line);
   // Turned into a direct report, someone gets the rings, and back.
   o.draw(chat(team("ui"), { ...as("run", "running"), swarm: null }));
   assert.deepEqual([own("run", "frame").length, own("run", "slice").length], [1, 0]);
@@ -605,7 +605,7 @@ test("a layout that comes up while the camera is on its way waits until it has a
   } finally { SIZE.boss = [500, 574]; }
 });
 
-test("every line is one thin piece in one colour; tide says every state on it at once", () => {
+test("every line is one piece in one colour, its state's; tide says every state on it at once", () => {
   const o = office();
   const busy = { status: "running" };
   o.draw(chat(team("rest", "r"), desk("run", { lead: null, status: "succeeded", asking: 0 }), desk("w", { lead: "run", status: "running", asking: 0 }, busy),
@@ -614,11 +614,14 @@ test("every line is one thin piece in one colour; tide says every state on it at
   assert.deepEqual([...tones].sort(), ["rest", "rest", "run", "run", "run ask"]);
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("");
-  // Plain, every line is one and the same: a single thin piece from end to end in one quiet colour, whatever goes on there.
+  // Clockwork's is one piece from the supervisor's outermost ring to under the edge of the other: green at work, amber while
+  // someone asks, whoever else is at work there, and dots at rest. Never two colours, an arrow or a joint.
   for (const strand of o.el.wires.children) assert.deepEqual(strand.children.map((n) => n.className), ["rail"]);
-  assert.match(rule(".strand .rail"), /left: 0; right: 0;.*background: var\(--office-wire\)/);
-  assert.doesNotMatch(css, /^\.strand\.\w+ \.rail/m, "no state colours it");
-  assert.doesNotMatch(css, /\.strand[^{]*\{[^}]*(gradient|dashed|dotted)/);
+  assert.match(rule(".strand .rail"), /left: 12px; right: -14px;.*background: var\(--office-wire\)/);
+  assert.match(rule(".strand.run .rail"), /^\S+ \S+ \{ background: var\(--office-run-line\); \}$/);
+  assert.match(rule(".strand.ask .rail"), /^\S+ \S+ \{ background: var\(--office-ask\); \}$/);
+  assert.ok(css.indexOf(".strand.ask .rail {") > css.indexOf(".strand.run .rail {"), "a question comes first");
+  assert.match(rule(".strand.rest .rail"), /radial-gradient\(circle closest-side, var\(--office-wire\)/);
   // Tide's own: work goes on along the whole line; who waits has the last piece before them and its joint, a failure the joint alone.
   o.page.document.documentElement.dataset.officeTheme = "tide";
   o.draw();
@@ -1044,38 +1047,71 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   const laps = [...read("office-look.css").matchAll(/var\(--lap, (\d+)s\)|--lap: (\d+)s/g)].map(([, own, tide]) => Number(own || tide));
   assert.deepEqual(laps.sort(), [60, 80], "a lap of each look");
   for (const [selector, body] of endless) {
-    assert.match(selector, /^:root:not\(\[data-still\]\) :not\(\[data-unseen\]\) > \.trim\[data-tone="run"\]\[data-kind="arc"\] b$|^:root:not\(\[data-still\]\) :not\(\[data-unseen\]\) > \.trim\[data-tone="run"\]:is\(\[data-kind="ring"\], \[data-kind="face"\]\) b$/);
+    assert.match(selector, /^:root:not\(\[data-still\]\) :not\(\[data-unseen\]\) > \.trim\[data-turns="(round|along)"\] b$/);
     assert.ok((/var\(--lap/.test(body) ? Math.min(...laps) : Number(/ (\d+)s /.exec(body)[1])) * (/alternate/.test(body) ? 2 : 1) >= 40 && / linear/.test(body), body);
   }
   const look = read("office-look.css");
   assert.deepEqual([...look.matchAll(/@keyframes ([\w-]+)/g)].map(([, name]) => name), ["turn", "pass-by"]);
   assert.doesNotMatch(look.slice(look.indexOf("@keyframes")).split("\n").filter((line) => line.startsWith("@keyframes")).join(), /scale|opacity|steps/);
 
-  // Who wears what: whoever is at work, and nobody else.
+  // Whose mark turns: whoever is at work at a desk, and the supervisor's hand while anyone is.
   const o = office(), busy = { status: "running" };
   const running = desk("a", { lead: "ui", status: "running", asking: 0 }, busy);
   const room = { id: "r", title: "评审", status: "running", seats: [{ seat: "s", desk: "sat" }, { seat: "t", desk: "said" }], round: null };
   const sat = desk("sat", null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: "s", status: "running" }] });
   const said = desk("said", null, { room: "r", activities: [{ kind: "meeting", room: "r", seat: "t", status: "succeeded" }] });
   o.draw({ ...chat(team("ui"), running, desk("solo", null, busy), sat, said), rooms: [room] }, true);
-  const worn = (node) => { const trim = node.children.find((n) => n.classList.contains("trim")); return trim ? `${trim.dataset.kind} ${trim.dataset.tone}` : null; };
-  const seats = o.el.rooms.querySelectorAll(".seat");
-  assert.deepEqual([worn(o.node("solo")), worn(o.node("a")), worn(o.node("ui")), worn(o.el.rooms.querySelector(".table"))], ["ring run", "face run", null, null]);
-  assert.deepEqual([worn(o.el.boss), ...seats.map(worn)], [null, "face run", null], "of a meeting's seats only the one at its answer");
+  const worn = (node) => { const trim = node.children.find((n) => n.classList.contains("trim")); return trim ? [trim.dataset.kind, trim.dataset.tone, trim.dataset.turns].filter(Boolean).join(" ") : null; };
+  const seats = o.el.rooms.querySelectorAll(".seat"), all = () => [o.node("solo"), o.node("ui"), o.el.boss, o.node("a"), o.el.rooms.querySelector(".table"), ...seats].map(worn);
+  assert.deepEqual(all(), ["ring run round", "ring done", "boss run round", null, null, null, null], "the pieces of a team and of a meeting stand still");
+  o.draw(chat(team("ui"), desk("solo", { lead: null, status: "running", asking: 1 }, busy), desk("lost", { lead: null, status: "failed", asking: 0 }, { status: "failed" })));
+  assert.deepEqual(["solo", "ui", "lost"].map((key) => worn(o.node(key))), ["ring ask", "ring done", null], "whoever waits has teeth that stand still, a failure has none");
+  o.draw(chat(team("ui"), desk("solo")));
+  assert.equal(worn(o.el.boss), "boss rest", "the dial stays, its hand is gone");
+});
+
+test("clockwork's two strengths are the same drawing: one only sets how strongly its marks show", () => {
+  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const toned = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => selector.includes("office-tone"));
+  assert.equal(toned.length, 1);
+  assert.deepEqual([...toned[0][2].matchAll(/(--\w+): ([\d.]+)/g)].map(([, name]) => name), ["--teeth", "--cogs", "--index", "--minutes"]);
+  const full = /^:root:root \{([\s\S]*?)\}/m.exec(css)[1];
+  for (const [, name, value] of toned[0][2].matchAll(/(--\w+): ([\d.]+)/g)) assert.ok(Number(value) > 0 && Number(value) < Number(new RegExp(`${name}: ([\\d.]+)`).exec(full)[1]), name);
+  // Brass is for the dial and its marks alone: no state, line or piece has it.
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.(index|minutes|hours|second)$/);
+  // The App never sets it: it is there to be chosen from in the preview.
+  for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
+});
+
+test("where the model and its effort do not fit side by side, each has a line of its own", () => {
+  const o = office(), long = desk("solo", null, { identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort: "xhigh" });
+  o.draw(chat(long, desk("other")), true);
+  const nm = o.node("solo").querySelector(".nm"), [model, effort] = nm.children;
+  assert.deepEqual([model.textContent, effort.textContent, effort.hidden], ["DeepSeek V4", " · xhigh", false]);
+  assert.equal(o.node("other").querySelector(".eff").hidden, true, "who reports none shows none");
+  const widths = (wide) => { Object.defineProperty(model, "scrollWidth", { value: wide, configurable: true }); Object.defineProperty(effort.children.at(-1), "offsetWidth", { value: 40, configurable: true }); };
+  const again = (effortName) => o.draw(chat({ ...long, effort: effortName }, desk("other")));
+  widths(60); again("high");
+  assert.equal(o.node("solo").dataset.tall, undefined);
+  widths(150); again("xhigh");
+  assert.equal(o.node("solo").dataset.tall, "");
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /\[data-tall\] \.nm \{ flex-direction: column;/);
+  assert.match(css, /\[data-tall\] \.nm > \.eff i \{ display: none; \}/);
 });
 
 test("a state gives way to the next by one short fade", () => {
   const o = office({ motion: true }), as = (status, asking = 0) => chat(desk("solo", { lead: null, status: "succeeded", asking }, { status }), desk("other"));
   o.draw(as("running"), true);
-  const trims = () => o.node("solo").children.filter((n) => n.classList.contains("trim")).map((n) => n.dataset.tone), faded = () => o.runs.splice(0).filter((r) => r.node.classList.contains("trim")).map((r) => [r.node.dataset.tone, Array.from(r.frames.opacity), r.timing.duration <= 250]);
+  const trims = () => o.node("solo").children.filter((n) => n.classList.contains("trim")).map((n) => n.dataset.tone), faded = () => o.runs.splice(0).filter((r) => r.node.classList.contains("trim") && r.node.dataset.kind === "ring").map((r) => [r.node.dataset.tone, Array.from(r.frames.opacity), r.timing.duration <= 250]);
   assert.deepEqual([trims(), faded()], [["run"], []], "nothing plays when someone is first drawn");
   o.draw(as("running", 1));
-  assert.deepEqual(faded(), [["run", [1, 0], true]]);
+  assert.deepEqual(faded(), [["run", [1, 0], true], ["ask", [0, 1], true]]);
   o.draw(as("running", 1));
   assert.deepEqual(faded(), [], "a question calls once");
   o.draw(as("running"));
-  assert.deepEqual(faded(), [["run", [0, 1], true]]);
-  // Tide marks a question as well: the one goes as the other comes.
+  assert.deepEqual(faded(), [["ask", [1, 0], true], ["run", [0, 1], true]]);
+  // The same in tide, where whoever is through wears nothing.
   o.page.document.documentElement.dataset.officeTheme = "tide";
   o.draw(as("running"));
   faded();
@@ -1134,7 +1170,7 @@ test("rings say state by colour alone, no word for it on either level; the model
   // In the corner's list a lead's mark stands beside the name.
   assert.match(rules.find(([selector]) => selector === ".corner .desk:not(.worker) .desk-tags")[1], /position: static/);
   // In a ring every line has its own place, worked out with the ring (inRing).
-  const at = (selector, name) => rules.filter(([one]) => one === selector).some(([, body]) => body.includes(`top: ${name};`));
+  const at = (selector, name) => rules.filter(([one]) => one === selector).some(([, body]) => body.includes(`top: ${name};`) || body.includes(`top: calc(${name.replace(/^calc\((.*)\)$/, "$1")} + var(--lift, 0px));`));
   for (const [selector, name] of [[".stage :is(.desk:not(.compact), .boss-zone) .scene", "var(--top)"],
     [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .desk:not(.compact) .nm", "calc(var(--name) + 17 * var(--u))"], [".stage .desk:not(.compact, [data-named]) .nm", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .cli", "var(--name)"]]) assert.ok(at(selector, name), selector);
   assert.deepEqual([o.el.floor, o.el.boss].map((node) => ["--top", "--foot", "--name"].every((name) => node.style.getPropertyValue(name) !== "")), [true, true]);
@@ -1262,6 +1298,11 @@ test("whoever is at work or asks comes before whoever is through, the latest giv
   // One through at last is the latest to have run, but whoever still waits for a place is at work.
   const after = places([...idle, ...busy.map((d) => (d.key === "b5" ? { ...member("b5", 5), last_active: at7(99) } : d))], before);
   assert.deepEqual(after, before.map((key) => (key === "b5" ? "b1" : key)));
+});
+
+test("a meeting that has ended gives way at once: its place is already someone else's", () => {
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /\.stage \.room\.closing \{ opacity: 0; transition: opacity 220ms/);
 });
 
 test("a failure or a question among the others shows on their number", () => {

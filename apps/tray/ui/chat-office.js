@@ -75,11 +75,11 @@ const svg = (tag, attrs, ...children) => {
   node.append(...children);
   return node;
 };
-// The ring around someone is their state (chat.css, by data-tone); a mark within it is for a look that also draws what they
-// are. A member has a piece of its lead's fan.
+// The ring around someone is their state (chat.css, by data-tone), a mark within it what they are. A member has a piece of its
+// lead's fan, lit along its outer edge.
 const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200", "aria-hidden": "true" },
   svg("circle", { class: "line", r: "99", pathLength: "360" }), svg("circle", { class: "mark", r: "95", pathLength: "144" }));
-const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
+const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "cogs" }), svg("path", { class: "lit" }));
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
   kimi: "#dfe3ee", minimax: "#ffbfd0", qwen: "#dacdfb", hunyuan: "#bfe9fd", doubao: "#fde09a", muse: "#ffc8cd" };
@@ -516,6 +516,7 @@ function createDesk(d) {
     account: h("span.acct", { hidden: true }),
     role: h("div.role"),
     model: h("span"),
+    word: h("span"),
     effort: h("span.eff"), // how hard they try, in their CLI's own word
     lead: h("span.tag.tag-role", { hidden: true }),
     specialist: h("span.tag.tag-specialist", { hidden: true }),
@@ -527,6 +528,7 @@ function createDesk(d) {
     }),
   };
   rec.avatar = h("span.finished-face");
+  rec.effort.append(h("i", {}, " · "), rec.word);
   rec.nm.append(rec.model, rec.effort);
   rec.label = h("div.label", {}, rec.nm, rec.account, h("div.cli", {}, rec.cliText), rec.role);
   rec.el = h("button.desk", { type: "button" },
@@ -622,7 +624,8 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.say, { ask: "?", bad: "!" }[tone] || "");
   const { name: bare, effort } = deskParts(d);
   setText(rec.model, bare);
-  setText(rec.effort, effort && ` · ${effort}`);
+  setText(rec.word, effort);
+  setHidden(rec.effort, !effort);
   OfficeLook.wear(rec.el, { kind: linear || (compact && !rec.slice) ? null : rec.slice ? "arc" : "ring", tone });
   setText(rec.cliText, cliOf(d));
   // Never on the canvas: its rings and pieces have no room for it, and the hover card says it.
@@ -1256,10 +1259,14 @@ const Orbit = (() => {
   function anchor() {
     const list = state.restOf && el.corner.querySelector(".rest"), from = list && ChatSwarm.others(state.restOf)?.button;
     if (!from?.isConnected) return;
-    const r = box(from), w = stage.clientWidth - covered(), h = stage.clientHeight, half = list.offsetWidth / 2, high = list.offsetHeight;
-    const x = (r.x + r.w / 2) * cam.k + cam.x, low = (r.y + r.h) * cam.k + cam.y + 8, top = r.y * cam.k + cam.y - 8 - high;
-    const left = clamp(x - half, 10, w - 2 * half - 10), at = low + high <= h - 10 || top < 10 ? Math.min(low, h - high - 10) : top;
-    Object.assign(list.style, { left: `${Math.round(left - el.corner.offsetLeft)}px`, top: `${Math.round(at - el.corner.offsetTop)}px` });
+    const seen = (node, r = box(node)) => ({ x: r.x * cam.k + cam.x, y: r.y * cam.k + cam.y, w: r.w * cam.k, h: r.h * cam.k });
+    const r = seen(from), w = stage.clientWidth - covered(), h = stage.clientHeight, wide = list.offsetWidth, high = list.offsetHeight;
+    const lead = seen(from.closest(".pod").querySelector(".desk:not(.worker)")), middle = [r.x + r.w / 2 - wide / 2, r.y + r.h / 2 - high / 2];
+    // Beside the number, on whichever side it hides least of the lead, whose name is what tells whose list it is.
+    const over = ({ x, y }) => Math.max(0, Math.min(x + wide, lead.x + lead.w) - Math.max(x, lead.x)) * Math.max(0, Math.min(y + high, lead.y + lead.h) - Math.max(y, lead.y));
+    const [at] = [[middle[0], r.y + r.h + 8], [r.x + r.w + 8, middle[1]], [r.x - 8 - wide, middle[1]], [middle[0], r.y - 8 - high]]
+      .map(([x, y]) => ({ x: clamp(x, 10, w - wide - 10), y: clamp(y, 10, h - high - 10) })).sort((a, b) => over(a) - over(b));
+    Object.assign(list.style, { left: `${Math.round(at.x - el.corner.offsetLeft)}px`, top: `${Math.round(at.y - el.corner.offsetTop)}px` });
   }
   // A poll only re-aims: at the whole floor, at the same target, or exactly where the reader left the camera.
   function settle(raw) {
@@ -1378,7 +1385,9 @@ const Orbit = (() => {
       const big = half > Math.PI / 2 ? 1 : 0, n = half - 4.5 / near, f = half - 4.5 / far, e = half - 10 / far; // the slit is as wide outside as inside; 3px of the edge are the outline's
       Object.assign(desk.style, { left: `${(lead[0] + x - RING.face / 2).toFixed(1)}px`, top: `${(lead[1] + y - RING.face / 2).toFixed(1)}px` });
       setAttr(desk.querySelector(".slice .line"), "d", `M${at(near + 3, -n)}A${near + 3} ${near + 3} 0 ${big} 1 ${at(near + 3, n)}L${at(far - 3, f)}A${far - 3} ${far - 3} 0 ${big} 0 ${at(far - 3, -f)}Z`);
-      setAttr(desk.querySelector(".slice .lit"), "d", `M${at(far - 2.5, -e)}A${far - 2.5} ${far - 2.5} 0 ${e > Math.PI / 2 ? 1 : 0} 1 ${at(far - 2.5, e)}`);
+      const edge = (r) => `M${at(r, -e)}A${r} ${r} 0 ${e > Math.PI / 2 ? 1 : 0} 1 ${at(r, e)}`;
+      setAttr(desk.querySelector(".slice .lit"), "d", edge(far - 2.5));
+      setAttr(desk.querySelector(".slice .cogs"), "d", edge(far + 1.5));
       OfficeLook.wear(desk, { arc: { key: `${key.length}|${i}|${turn.toFixed(3)}|${e.toFixed(3)}`, cx: -x, cy: -y, r: far - 2.5, turn, span: e } });
     });
   }
@@ -1433,12 +1442,21 @@ const Orbit = (() => {
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
+    for (const node of blocks) if (!isRoom(node)) twoLines(node);
     wire(lines);
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn);
     anchor();
     drawn = true;
+  }
+  // Whether the model and its effort need a line each under someone's desk. Only another text or size is measured.
+  const measured = new WeakMap();
+  function twoLines(node) {
+    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm"), [model, effort] = nm.children, key = `${nm.textContent}|${text}`;
+    if (measured.get(node) === key) return;
+    measured.set(node, key);
+    setAttr(node, "data-tall", !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {

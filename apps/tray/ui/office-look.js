@@ -1,7 +1,7 @@
 "use strict";
-// The office's two looks. Clockwork is one fine edge around everyone, and on whoever is at work a short brighter piece of
-// it that goes round like the second hand of a clock. Tide is water: layers and long swells. Who wears a mark, when it
-// moves and when it rests is the same in both and here once; a look only draws. Its colours are in office-look.css.
+// The office's two looks. Clockwork adds a movement's marks to the figure chat.css draws: fine teeth that go round whoever is
+// at work, a dial with a running hand around the supervisor. Tide is water: layers and long swells. Who wears a mark, when it
+// moves and when it rests is here once; a look only draws. Their colours are in office-look.css.
 //   state   run turns, slowly, and nothing else ever does · ask, bad, done and rest stand still
 globalThis.OfficeLook = (() => {
   const root = document.documentElement, listen = globalThis.window?.addEventListener?.bind(window) || (() => {});
@@ -19,20 +19,31 @@ globalThis.OfficeLook = (() => {
   const swell = (r, k, a) => `${Array.from({ length: k * 12 }, (_, i) => `${i ? "L" : "M"}${point(r + a * Math.sin((i / 12) * 2 * Math.PI), (i / k / 6) * Math.PI)}`).join("")}Z`;
   const disc = (...kids) => svg("svg", { viewBox: "-100 -100 200 200" }, ...kids);
 
-  // ---- a look: `turn` is how long the mark of whoever is at work takes to go round, `marks` who wears one and in which state,
-  // `mark` draws it and `mini` the sign beside text. A look with `flow` draws its lines itself; else they are one plain line.
-  const TURNS = new Set(["ring", "arc", "face"]);
+  const ring = (r, cls, dash, whole) => svg("circle", { r, class: cls, pathLength: whole, "stroke-dasharray": dash });
+  // n strokes across a circle, from one radius to another, the first at twelve; `skip` leaves out every so many.
+  const strokes = (n, from, to, skip) => Array.from({ length: n }, (_, i) => (skip && i % skip === 0 ? "" : `M${point(from, (i / n) * 2 * Math.PI - Math.PI / 2)}L${point(to, (i / n) * 2 * Math.PI - Math.PI / 2)}`)).join("");
+
+  // ---- a look: `turn` is how long the mark of whoever is at work takes to go round, `turns` whose mark does and how, `marks`
+  // who wears one and in which state, `mark` draws it, `plate` what stands still beneath it, and `mini` the sign beside text.
+  // A look with `flow` draws its lines itself; else they are one plain line.
   const swells = (n, u) => `M0 0${Array.from({ length: n }, (_, i) => { const x = (v) => ((i * PITCH + v) * u).toFixed(1), y = (v) => (v * u).toFixed(1); return `C${x(9)} ${y(0)} ${x(13)} ${y(-4.4)} ${x(17)} ${y(-4.4)}S${x(20)} ${y(3.2)} ${x(24)} ${y(3.2)}S${x(27)} ${y(0)} ${x(30)} ${y(0)}`; }).join("")}`;
   const PITCH = 30; // from one swell on a line to the next; they lean the way they run
   const LOOKS = {
     clockwork: {
       turn: 60000,
-      marks: (kind, tone) => tone === "run" && TURNS.has(kind),
-      mark: (kind) => (kind === "face" ? disc(svg("path", { class: "hand", d: arc(107, -0.5, 0.5) })) : disc(svg("path", { class: "hand", d: arc(99, -0.34, 0.34) }))),
-      mini: () => [svg("circle", { class: "dot", r: 3.6 })],
+      turns: { ring: "round", boss: "round" },
+      marks: (kind, tone) => kind === "boss" || (kind === "ring" && tone !== "bad"),
+      // Whoever waits has their teeth stand still, like a clock that has stopped.
+      mark: (kind, tone) => (tone !== "run" && tone !== "ask" ? disc() : kind === "boss" ? disc(svg("path", { class: "second", d: arc(109.1, -Math.PI / 2 - 0.2, -Math.PI / 2 + 0.2) })) : disc(ring(102.6, "teeth", "4 6", 840))),
+      plate: (kind, tone) => {
+        if (kind === "boss") return disc(svg("path", { class: "minutes", d: strokes(60, 104.8, 107.3, 5) }), svg("path", { class: "hours", d: strokes(12, 104.8, 108.8) }));
+        return tone === "run" || tone === "ask" ? null : disc(svg("path", { class: "index", d: strokes(4, 93.4, 97.4) }));
+      },
+      mini: () => [svg("circle", { class: "dot", r: 3.4 }), ring(5.9, "cog", "4 6", 80)],
     },
     tide: {
       turn: 80000,
+      turns: { ring: "round", arc: "along" },
       marks: (_, tone) => tone === "run" || tone === "ask",
       mark: (kind, tone, piece) => {
         if (kind === "bub") return svg("svg", {}, svg("path", { d: swells(Math.ceil(900 / PITCH), 1) }));
@@ -79,7 +90,7 @@ globalThis.OfficeLook = (() => {
   }, { rootMargin: "60px" }) : null;
 
   // ---- what someone wears. `look` on the element: { kind, tone, arc }; kind: a ring around a figure, an arc for whoever has a
-  // piece of a round (a look that draws none puts a ring around the face), the supervisor, a meeting's table, a bubble.
+  // piece of a round, the supervisor, a meeting's table, a bubble.
   const layer = (cls, ...kids) => {
     const node = document.createElement("i");
     node.className = cls;
@@ -89,17 +100,19 @@ globalThis.OfficeLook = (() => {
   };
   function mark(kind, tone, piece) {
     const b = document.createElement("b");
-    b.append(LOOKS[theme()].mark(kind, tone, piece));
-    const node = layer("trim", b);
+    const art = LOOKS[theme()], plate = art.plate?.(kind, tone);
+    b.append(art.mark(kind, tone, piece));
+    const node = layer("trim", ...(plate ? [plate] : []), b);
     setAttr(node, "data-kind", kind);
     setAttr(node, "data-tone", tone);
+    setAttr(node, "data-turns", (tone === "run" && art.turns[kind]) || null);
     if (kind === "arc") for (const [name, value] of [["--cx", `${piece.cx.toFixed(1)}px`], ["--cy", `${piece.cy.toFixed(1)}px`], ["--sweep", `${((piece.span * 0.5) / rad).toFixed(2)}deg`]]) node.style.setProperty(name, value);
     phase(node);
     return node;
   }
   // Puts on what belongs to the state and takes off the rest; asked again and again, it only touches what has changed.
   function wear(host, look) {
-    const art = LOOKS[theme()], { kind: worn, tone, arc: piece } = Object.assign((host.look ||= {}), look), kind = worn === "arc" && !art.flow ? "face" : worn;
+    const art = LOOKS[theme()], { kind, tone, arc: piece } = Object.assign((host.look ||= {}), look);
     if (!kind) return strip(host);
     if (kind === "arc" && !piece) return;
     const turned = host.lookTone !== undefined && host.lookTone !== tone, old = host.lookTrim;
@@ -112,7 +125,7 @@ globalThis.OfficeLook = (() => {
     // From one state to the next the one mark goes as the other comes, once.
     if (old && !(turned && fade(old, [1, 0]))) old.remove();
     if (next && turned) fade(next, [0, 1]);
-    const turns = Boolean(next) && tone === "run" && TURNS.has(kind);
+    const turns = Boolean(next) && tone === "run" && kind in art.turns;
     if (turns !== Boolean(host.lookSeen)) { host.lookSeen = turns; turns ? sight?.observe(host) : (sight?.unobserve(host), host.removeAttribute("data-unseen")); }
   }
   // Takes everything off again: someone who is drawn anew, or in another form that wears nothing.
@@ -150,7 +163,7 @@ globalThis.OfficeLook = (() => {
   }
 
   // The line from the supervisor to a block. The strand it is drawn on reaches from one ring to the other (chat-office.js),
-  // so a plain line only fills it. `from` and `to`: where the rings are for a look that draws more.
+  // so a plain line is only styled (office-look.css). `from` and `to`: where the rings are for a look that draws more.
   function flow(strand, ends) {
     const { flow: draw } = LOOKS[theme()], key = draw ? JSON.stringify(ends) : "plain";
     if (strand.lookKey === key) return;
