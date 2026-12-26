@@ -1820,3 +1820,75 @@ async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_rel
         assert lead_head == meta["v2"]
         assert lead_head != meta["v1"]
         await _assert_all_released(client)
+
+
+@pytest.mark.parametrize("trigger", ["cancel", "revoked", "sleeping"])
+async def test_swarm_dispatch_isolation_refuses_if_parent_stops_during_head_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    from agentnave import swarm as swarm_module
+    from agentnave.collab.sidecar import SidecarError, WorkerBinding
+    from agentnave.swarm_seats import Target
+
+    cancel = asyncio.Event()
+    fake_manager = Mock()
+    fake_manager.cancel_event_of.return_value = cancel
+    fake_conversations = Mock()
+    fake_conversations.root = tmp_path
+    fake_conversations.manager = fake_manager
+
+    coordinator = SwarmCoordinator(fake_conversations)
+    spec = SwarmSpec(
+        1, "lead-1", "group-1", "write", tmp_path, isolated=True, host=Host("codex", "env")
+    )
+    coordinator.track(spec, tmp_path, {})
+    group = coordinator.groups["lead-1"]
+    binding = WorkerBinding(
+        invocation_id="lead-1",
+        workspace_id="ws-1",
+        conversation_id="group-1",
+        token="tok",
+        allowed_refs={},
+        dropbox_dir=tmp_path,
+        managed_parent=tmp_path,
+        swarm=spec,
+    )
+
+    def fake_resolve(*_args: object, **_kwargs: object) -> Target:
+        return Target(
+            provider="claude",
+            account=None,
+            options={"model": "gemini-2.5-pro"},
+            seat="review-main",
+            cwd=tmp_path,
+            resumed=None,
+            fallback=None,
+        )
+
+    monkeypatch.setattr(swarm_module, "resolve_target", fake_resolve)
+
+    def snapshot_while_stopping(_cwd: Path) -> tuple[str, tuple[str, ...]]:
+        if trigger == "cancel":
+            cancel.set()
+        elif trigger == "revoked":
+            binding.revoked.set()
+        else:
+            group.sleeping = True
+        return "a" * 40, ()
+
+    monkeypatch.setattr(swarm_module, "_snapshot_isolation_head", snapshot_while_stopping)
+
+    with pytest.raises(SidecarError) as exc:
+        await coordinator.handle_action(
+            binding,
+            "dispatch",
+            {
+                "action": "dispatch",
+                "prompt": "review",
+                "access": "read",
+                "seat": "review-main",
+                "isolation": True,
+            },
+        )
+    assert exc.value.status == 409 and exc.value.code == "parent_stopping"
+    assert not group.children and not coordinator.parents and coordinator.in_flight == 0
