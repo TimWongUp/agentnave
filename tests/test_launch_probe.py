@@ -530,7 +530,7 @@ if "dispatch_hold" in prompt and "<swarm_updates>" not in prompt:
     )
     assert res.get("status") == "queued_for_launch", res
     text = "dispatched"
-elif "hold_child" in prompt:
+elif "hold_child" in prompt and "<swarm_updates>" not in prompt:
     pathlib.Path("child_running").touch()
     while not pathlib.Path("release_child").exists():
         time.sleep(0.02)

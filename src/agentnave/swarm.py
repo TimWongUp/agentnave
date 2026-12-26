@@ -684,6 +684,8 @@ class SwarmCoordinator:
             if child.error or not task
             else task.status,
         }
+        if child.target.bot is not None:
+            report["bot"] = child.target.bot.id  # also when it failed before a task was saved
         if child.error:
             report["error"] = child.error
         if task:

@@ -208,6 +208,7 @@ class InvocationFields(DeliveryFields):
 
 class InvocationPayload(InvocationFields, WaitAttachmentFields):
     title: NotRequired[str]
+    swarm_role: NotRequired[Literal["sub_boss"]]  # name it again when resuming a group leader
     part: NotRequired[int]
     parts: NotRequired[int]
     invocation_id: str

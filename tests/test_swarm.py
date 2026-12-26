@@ -1448,6 +1448,8 @@ async def test_swarm_receipt_children_omit_only_redundant_parent_lineage(swarm: 
         result = await _result(client, handle)
         [compact] = (await _call(client, "wait", ids=[handle]))["updates"]
         assert "swarm" not in compact and compact["output"] == result["output"]
+        # Without this a resume would silently bring the leader back as an ordinary worker.
+        assert compact["swarm_role"] == "sub_boss" and "bot" not in compact
         first, _resumed = result["swarm"]["children"]
         for removed in (
             "parent_invocation_id",

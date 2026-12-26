@@ -3014,6 +3014,17 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         resumed_receipt, resumed = await run(client, prompt="again", session_id="session-work-home")
         assert resumed_receipt["account"] == "work"
         assert json.loads(str(resumed["output"]))["CLAUDE_CONFIG_DIR"] == str(homes["work"])
+        # The default receipt names no account or CLI: session_id alone brings both back.
+        waited = await client.call_tool("wait", {"ids": [resumed_receipt["invocation_id"]]})
+        plain = _first(waited)
+        assert not {"provider", "account", "bot", "swarm_role"} & plain.keys()
+        by_receipt = await client.call_tool(
+            "start_agent", {"tasks": [{"prompt": "more", "session_id": plain["session_id"]}]}
+        )
+        assert not by_receipt.is_error, by_receipt.content
+        again = _payload(by_receipt.structured_content)
+        assert (again["provider"], again["account"]) == ("claude", "work")
+        await client.call_tool("wait", {"ids": [again["invocation_id"]]})
         assert "cannot be resumed as account 'a2'" in await refused(
             client, prompt="again", session_id="session-work-home", account="a2"
         )

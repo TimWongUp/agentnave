@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 from agentnave.mcp_payloads import InvocationPayload, WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.transport.read_api import reading_scope
-from agentnave.transport.reports import REPORT_NOTICE
+from agentnave.transport.reports import REPORT_NOTICE, resume_fields
 from agentnave.transport.sections import fingerprint
 
 if TYPE_CHECKING:
@@ -266,6 +266,7 @@ def _restore(runtime: Runtime, session: str | None, refs: str) -> list[Invocatio
             "message_id": value.split("@")[0],
             "elapsed_ms": task.elapsed_ms,
             "output": task.output,
+            **cast(Any, resume_fields(task)),
         }
         if task.session_id:
             row["session_id"] = task.session_id

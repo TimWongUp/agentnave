@@ -249,7 +249,9 @@ async def test_report_host_budget(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("detail", ["auto", "full"])
-async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path, detail: str) -> None:
+async def test_report_cursor_restarts_and_preserves_text(
+    tmp_path: Path, detail: str, runtimes: list[mcp_runtime.Runtime]
+) -> None:
     body = (
         "开头\n\n"
         + ("中文🙂\n" * 1500)
@@ -261,9 +263,13 @@ async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path, detail:
         + chr(96) * 3
     )
     done = tmp_path / "done"
-    done.write_text("RESULT:" + body, encoding="utf-8")
     async with Client(mcp) as client:
         handle = await _start(client, tmp_path, done)
+        conversations = runtimes[0].conversations
+        cid, tid = conversations.task_invocations[handle]
+        saved = next(t for t in conversations.records[cid].state.tasks if t.id == tid)
+        saved.bot, saved.swarm_role = "analyst", "sub_boss"
+        done.write_text("RESULT:" + body, encoding="utf-8")
         first = _data(await client.call_tool("wait", {"ids": [handle], "detail": detail}))
         assert first["updates"][0]["part"] == 1
         assert "cursor" in first and first["cursor"] in first["next"]
@@ -295,6 +301,9 @@ async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path, detail:
         assert [row["part"] for row in rows] == list(range(1, len(rows) + 1))
         assert all(row["parts"] == len(rows) and row["invocation_id"] == handle for row in rows)
         assert "".join(row["output"] for row in rows) == body
+        # Pages rebuilt from the saved history name what a resume needs, as the first one did.
+        assert all(row["bot"] == "analyst" for row in rows)
+        assert all(row["swarm_role"] == "sub_boss" for row in rows[1:])
         assert data["all_finished"]
         assert _data(await client.call_tool("list_invocations", {}))["restart_safe"]
 
