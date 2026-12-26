@@ -1,16 +1,17 @@
-/* The office's two themes (office-look.js). First their colours, then what both share, then what each does its own way.
-   In either one a state has one colour everywhere: rings, lines, pieces, hive, meetings, bubbles and lists. Whatever is
-   no state (the supervisor, effort, a role) wears the theme's metal. appearance.js has settled data-theme to light or dark
-   before anything here is drawn. */
-:root:root { /* clockwork: brass, and the green of luminous paint */
-  --office-run: #7cbf52; --office-run-line: #93d266; --office-ask: #ffab2e; --office-amber: #ffb84d; --office-bad-line: #ff6d5a; --office-done: #a59b86; --office-rest: #a59b86;
-  --office-cell: #46423a; --office-wire: #6b6455; --metal: #dccb9f; --office-pro: #dccb9f;
-  --run: #93d266; --done: #b3a992; --review: #ffb84d; --bad: #ff8071;
+/* The office's two themes (office-look.js). First their colours, then what both share, then what each does its own way;
+   chat.css draws everyone plain, which is how clockwork has them, and tide's own forms are all at the end of this file.
+   In either one a state has one colour everywhere: rings, lines, hive, meetings, bubbles and lists. Whatever is no state (the
+   supervisor, a role) wears the theme's --metal. appearance.js has settled data-theme to light or dark before anything here
+   is drawn. */
+:root:root { /* clockwork: greys, a soft green for work, and a loud colour only for what needs someone */
+  --office-run: #6f9270; --office-run-line: #7fa381; --office-ask: #f0a13a; --office-amber: #f3b05a; --office-bad-line: #e8695c; --office-done: #77777e; --office-rest: #77777e;
+  --office-cell: #47474d; --office-wire: #36363b; --metal: #a9a9b1;
+  --run: #9abd9b; --done: #9b9ba3; --review: #f3b05a; --bad: #f0857a;
 }
 :root[data-theme="light"] {
-  --office-run: #4b8f27; --office-run-line: #4f9a29; --office-ask: #f29200; --office-amber: #8a4b00; --office-bad-line: #d8432f; --office-done: #958a72; --office-rest: #958a72;
-  --office-cell: #d6cfbf; --office-wire: #b3a98f; --metal: #6e5b2e; --office-pro: #6e5b2e;
-  --run: #3a7a1b; --done: #6e654f; --review: #8a4b00; --bad: #bd3322;
+  --office-run: #6c946e; --office-run-line: #6c946e; --office-ask: #e58a00; --office-amber: #8a4b00; --office-bad-line: #d2463a; --office-done: #9b9ba2; --office-rest: #9b9ba2;
+  --office-cell: #cdcdd3; --office-wire: #dadadf; --metal: #5d5d66;
+  --run: #41693f; --done: #66666e; --review: #8a4b00; --bad: #b9352a;
 }
 :root[data-office-theme="tide"] { /* tide: sea water, and the warm light on it */
   --office-run: #2fb3a3; --office-run-line: #46d3c1; --office-ask: #ffb65c; --office-amber: #ffc17a; --office-bad-line: #ff7a78; --office-done: #7f9ca3; --office-rest: #7f9ca3;
@@ -29,13 +30,7 @@
 /* a role is no state */
 :is(.floor, .tl) { --show: color-mix(in srgb, var(--metal) 78%, var(--ink)); }
 
-/* ---- what is drawn at rest: how hard someone tries, a line and its joints, the signs beside text ---- */
-.effort path { fill: none; stroke: var(--metal); }
-.effort .off { stroke: var(--office-cell); }
-[data-tone="off"] > .frame .effort, .seat[data-tone="wait"] .effort { opacity: .5; }
-.effort-glyph { flex: none; width: 22px; height: 14px; fill: none; stroke: var(--metal); }
-.effort-glyph .off { stroke: var(--office-cell); }
-.peek-effort { display: flex !important; align-items: center; gap: 7px; margin-top: 3px; }
+/* ---- what is drawn at rest: the signs beside text, and a line ---- */
 .sign { display: inline-block; width: 14px; height: 14px; --tone: var(--office-done); }
 .sign[data-tone="run"] { --tone: var(--office-run-line); }
 .sign[data-tone="ask"] { --tone: var(--office-ask); }
@@ -47,18 +42,7 @@
 
 .strand { --h: calc(12 * var(--u)); position: absolute; left: 0; top: calc(var(--h) / -2); height: var(--h); transform-origin: 0 50%; }
 .strand > i { position: absolute; display: block; }
-.strand .rail { top: 50%; height: calc(2 * var(--u)); margin-top: calc(-1 * var(--u)); border-radius: 9px; background: var(--office-wire); }
-.lane { overflow: hidden; }
-.strand > .lane { top: 0; height: 100%; display: none; }
-.strand.run > .lane:not(.tail), .strand.ask > .tail { display: block; }
-.strand > .tail { background: var(--bg); }
-.lane svg { position: absolute; left: 0; top: 50%; display: block; width: 1px; height: 1px; overflow: visible; }
-.lane path { fill: none; stroke: var(--office-run-line); stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; stroke-linejoin: round; }
-.tail path { stroke: var(--office-ask); }
-.joint { --d: calc(6 * var(--u)); top: 50%; box-sizing: border-box; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); background: var(--office-wire); box-shadow: 0 0 0 calc(1.6 * var(--u)) var(--bg); }
-.strand.run .joint { background: var(--office-run-line); }
-.strand.ask .joint.far { --d: calc(9 * var(--u)); background: var(--office-ask); }
-.strand.bad .joint.far { background: var(--office-bad-line); }
+.strand .rail { left: 0; right: 0; top: 50%; height: 1.6px; margin-top: -.8px; background: var(--office-wire); }
 
 /* ---- the state around someone: a small layer on top of everything, there for as long as the state is. Only whoever is at
    work has it turn, slowly and evenly; it fades when the state changes (office-look.js), and nothing else here moves ---- */
@@ -66,56 +50,93 @@
 .trim[data-tone="ask"] { --tone: var(--office-ask); }
 .trim b { position: absolute; inset: 0; display: block; will-change: transform; }
 .trim svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); overflow: visible; }
-.trim:is([data-kind="ring"], [data-kind="table"]) { inset: 0; }
+.trim:is([data-kind="ring"], [data-kind="face"], [data-kind="table"]) { inset: 0; }
 .trim[data-kind="boss"] { left: 0; right: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
 .trim[data-kind="arc"] { left: 50%; top: 50%; width: 1px; height: 1px; }
 [data-kind="arc"] > b { transform-origin: var(--cx) var(--cy); }
-:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="ring"] b { animation: turn 80s var(--t, 0s) infinite linear; }
+:root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"]:is([data-kind="ring"], [data-kind="face"]) b { animation: turn var(--lap, 60s) var(--t, 0s) infinite linear; }
 :root:not([data-still]) :not([data-unseen]) > .trim[data-tone="run"][data-kind="arc"] b { animation: pass-by 40s var(--t, 0s) infinite linear alternate; }
 @keyframes turn { to { transform: rotate(360deg); } }
 @keyframes pass-by { from { transform: rotate(calc(-1 * var(--sweep))); } to { transform: rotate(var(--sweep)); } }
+.trim .hand { stroke: color-mix(in srgb, var(--tone) 60%, var(--ink)); stroke-width: 1.7; stroke-linecap: round; }
+.trim[data-kind="face"] .hand { stroke-width: 4.6; }
+.typing-msg .bub { border: 1px solid color-mix(in srgb, var(--office-run-line) 45%, var(--line)); }
+.typing-msg .bub[data-state="waiting"] { border-color: color-mix(in srgb, var(--office-ask) 65%, var(--line)); }
+
+/* what goes along a line, once, when work is handed over or comes back: a dot, in a colour only if it asks or failed */
+.token { --mail: var(--soft); position: absolute; left: 0; top: 0; display: block; width: calc(8 * var(--u)); height: calc(8 * var(--u)); offset-rotate: 0deg; }
+.token i { position: absolute; inset: 0; display: block; border-radius: 50%; background: var(--mail); }
+.token-ask { --mail: var(--office-ask); }
+.token-failed { --mail: var(--office-bad-line); }
+
+/* ---- tide ---- */
+[data-office-theme="tide"] { --lap: 80s; }
+[data-office-theme="tide"] .trim .hand { stroke: var(--tone); stroke-width: 6.5; }
+[data-office-theme="tide"] .wave { stroke-width: 2; }
+[data-office-theme="tide"] .under { stroke-width: 1.1; opacity: .5; }
+[data-office-theme="tide"] .swell { stroke-width: 2; }
 /* along the lower edge of the bubble someone is writing in */
 .trim[data-kind="bub"] { left: 10px; right: 10px; bottom: -4px; height: 8px; overflow: hidden; }
 .trim[data-kind="bub"] b { top: 50%; height: 0; will-change: auto; }
 .trim[data-kind="bub"] svg { width: 1px; height: 1px; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.typing-msg .bub { border: 1px solid color-mix(in srgb, var(--office-run-line) 42%, var(--line)); border-bottom-color: transparent; padding-bottom: 12px !important; }
-.typing-msg .bub[data-state="waiting"] { border-color: color-mix(in srgb, var(--office-ask) 60%, var(--line)); border-bottom-color: transparent; }
-
-/* what flies along a line when work is handed over or comes back */
-.token { --mail: var(--metal); position: absolute; left: 0; top: 0; display: block; width: calc(15 * var(--u)); height: calc(15 * var(--u)); offset-rotate: 0deg; color: var(--mail); }
-.token i { position: absolute; inset: 0; display: block; background: currentColor; box-shadow: 0 0 0 calc(2.5 * var(--u)) var(--bg); }
-.token-return { --mail: var(--office-run-line); }
-.token-forward { --mail: color-mix(in srgb, var(--metal) 60%, var(--office-run-line)); }
-.token-ask { --mail: var(--office-ask); }
-.token-failed { --mail: var(--office-bad-line); }
-
-/* ---- clockwork ---- */
-.effort .on { stroke-width: 7; }
-.effort .off { stroke-width: 1.8; }
-.slice .effort .on { stroke-width: 7; }
-.slice .effort .off { stroke-width: 2; }
-.effort-glyph { stroke-width: 2.2; }
-.effort-glyph .off { stroke-width: 1.4; }
-.teeth { stroke-width: 4; }
-[data-kind] .hours { stroke-width: 5.5; }
-.sign .teeth { stroke-width: 2.4; stroke-linecap: butt; }
-.trim .hand { stroke-width: 5; stroke-linecap: round; }
-.joint { border-radius: 26%; transform: rotate(45deg); }
-.strand.run .rail { background: color-mix(in srgb, var(--office-run-line) 34%, var(--bg)); }
-.strand > .tail { background: linear-gradient(color-mix(in srgb, var(--office-ask) 45%, var(--bg)) 0 0) 0 50% / 100% calc(2 * var(--u)) no-repeat var(--bg); }
-.token i { border-radius: 24%; transform: rotate(45deg) scale(.8); }
-.token i::after { content: ""; position: absolute; inset: 30%; border-radius: 50%; background: var(--bg); }
-
-/* ---- tide ---- */
-[data-office-theme="tide"] .effort .on { stroke-width: 2.2; stroke-linecap: round; }
-[data-office-theme="tide"] .slice .effort .on { stroke-width: 2; }
-[data-office-theme="tide"] .effort-glyph { stroke-width: 1.5; stroke-linecap: round; }
-[data-office-theme="tide"] .wave { stroke-width: 2; }
-[data-office-theme="tide"] .under { stroke-width: 1.1; opacity: .5; }
-[data-office-theme="tide"] .swell { stroke-width: 2; }
-[data-office-theme="tide"] .trim .hand { stroke-width: 6.5; }
-[data-office-theme="tide"] .joint { border-radius: 50%; transform: none; }
+[data-office-theme="tide"] .typing-msg .bub { border-color: color-mix(in srgb, var(--office-run-line) 42%, var(--line)); border-bottom-color: transparent; padding-bottom: 12px !important; }
+[data-office-theme="tide"] .typing-msg .bub[data-state="waiting"] { border-color: color-mix(in srgb, var(--office-ask) 60%, var(--line)); border-bottom-color: transparent; }
+/* a line of water with a joint at either end */
+[data-office-theme="tide"] .strand .rail { right: auto; height: calc(2 * var(--u)); margin-top: calc(-1 * var(--u)); border-radius: 9px; }
 [data-office-theme="tide"] .strand.run .rail { display: none; }
-[data-office-theme="tide"] .strand > .tail { background: var(--bg); }
-[data-office-theme="tide"] .token i { border-radius: 50%; transform: none; }
-[data-office-theme="tide"] .token i::after { inset: -45%; border: calc(1.4 * var(--u)) solid currentColor; background: none; opacity: .5; }
+.lane { overflow: hidden; }
+.strand > .lane { top: 0; height: 100%; display: none; }
+.strand.run > .lane:not(.tail), .strand.ask > .tail { display: block; }
+.strand > .tail { background: var(--bg); }
+.lane svg { position: absolute; left: 0; top: 50%; display: block; width: 1px; height: 1px; overflow: visible; }
+.lane path { fill: none; stroke: var(--office-run-line); stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; stroke-linejoin: round; }
+.tail path { stroke: var(--office-ask); }
+.joint { --d: calc(6 * var(--u)); top: 50%; box-sizing: border-box; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); border-radius: 50%; background: var(--office-wire); box-shadow: 0 0 0 calc(1.6 * var(--u)) var(--bg); }
+.strand.run .joint { background: var(--office-run-line); }
+.strand.ask .joint.far { --d: calc(9 * var(--u)); background: var(--office-ask); }
+.strand.bad .joint.far { background: var(--office-bad-line); }
+[data-office-theme="tide"] .token { --mail: var(--metal); width: calc(15 * var(--u)); height: calc(15 * var(--u)); }
+[data-office-theme="tide"] .token i { box-shadow: 0 0 0 calc(2.5 * var(--u)) var(--bg); }
+[data-office-theme="tide"] .token i::after { content: ""; position: absolute; inset: -45%; border: calc(1.4 * var(--u)) solid var(--mail); border-radius: 50%; opacity: .5; }
+[data-office-theme="tide"] .token-return { --mail: var(--office-run-line); }
+[data-office-theme="tide"] .token-forward { --mail: color-mix(in srgb, var(--metal) 60%, var(--office-run-line)); }
+[data-office-theme="tide"] .token-ask { --mail: var(--office-ask); }
+[data-office-theme="tide"] .token-failed { --mail: var(--office-bad-line); }
+/* rings that say by their form as well what someone is: a lead has a second, fine one, a specialist one of beads, whoever
+   failed a broken one and whoever was stopped a dashed one */
+[data-office-theme="tide"] [data-tone="bad"] > .frame .line { stroke-dasharray: 118 9 170 36 27 0; } /* the wider gap is where the mark stands */
+[data-office-theme="tide"] .pod .desk:not(.worker) > .frame .line { transform: rotate(var(--crack)); }
+[data-office-theme="tide"] [data-tone="off"] > .frame .line { stroke-dasharray: 5 5; }
+[data-office-theme="tide"] [data-kind] > .frame .mark, [data-office-theme="tide"] .worker[data-kind] .frame .mark { display: inline; }
+[data-office-theme="tide"] [data-kind="lead"] > .frame .mark { stroke-width: .7; opacity: .75; }
+[data-office-theme="tide"] [data-kind="pro"] .frame .mark { stroke: var(--office-pro); stroke-width: 1.7; stroke-linecap: round; stroke-dasharray: .01 1.99; }
+[data-office-theme="tide"] .worker .frame .mark { r: 106px; }
+[data-office-theme="tide"] .worker[data-kind="pro"] .frame .mark { stroke-width: 4.6; stroke-dasharray: .01 5.99; }
+[data-office-theme="tide"] .worker[data-kind="review"] .frame .mark { stroke: var(--muted); stroke-width: 2; }
+[data-office-theme="tide"] .corner .worker .frame .mark { display: none; }
+[data-office-theme="tide"] .stage .boss-ring { --halo: color-mix(in srgb, var(--ink) 30%, var(--bg)); border: 3.5px solid var(--ink);
+  background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--office-aura), var(--bg)) 12%, var(--office-ground) 68%);
+  box-shadow: 0 0 0 8px var(--bg), 0 0 0 9.6px var(--halo), 0 0 0 20.6px var(--bg), 0 0 0 21.6px color-mix(in srgb, var(--halo) 34%, var(--bg)); }
+[data-office-theme="tide"] .stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .line { stroke-width: 1.7; }
+[data-office-theme="tide"] .stage .desk:not(.compact).sel .line { stroke-width: 2.4; }
+[data-office-theme="tide"] .stage .table .frame { inset: 0; width: 100%; height: 100%; }
+[data-office-theme="tide"] .stage .table .line { stroke-width: 1.6; }
+[data-office-theme="tide"] .stage .room.sel .table .line { stroke-width: 3; }
+[data-office-theme="tide"] .stage .table > .say { left: 85.4%; top: 14.6%; }
+/* a member and a seat have a piece of the round, lit along its edge */
+[data-office-theme="tide"] .stage .floor :is(.worker, .seat) .frame .line { visibility: hidden; }
+[data-office-theme="tide"] .stage .corner .worker .frame .line { r: 99px; }
+[data-office-theme="tide"] .slice .line { --tint: color-mix(in srgb, var(--ink) 5%, var(--bg)); fill: var(--tint); stroke: var(--tint); stroke-width: 6; stroke-linejoin: round; } /* which rounds its corners */
+[data-office-theme="tide"] :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 11%, var(--bg)); }
+[data-office-theme="tide"] .stage :is(.worker, .seat):is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); fill: var(--tint); }
+[data-office-theme="tide"] .slice .lit { display: inline; fill: none; stroke: var(--state, var(--office-edge)); stroke-width: 4; stroke-linecap: round; }
+[data-office-theme="tide"] [data-tone="done"] > .slice .lit { stroke-width: 2; }
+[data-office-theme="tide"] [data-tone="bad"] > .slice .lit { stroke-dasharray: 38 9 100; }
+[data-office-theme="tide"] :is([data-tone="off"], [data-tone="wait"], [data-tone="none"]) > .slice .lit { stroke-width: 2; stroke-dasharray: 2 4; }
+[data-office-theme="tide"] .stage .worker.sel > .slice .lit { stroke-width: 6; }
+/* the hive with a lead at the heart of each flower and the way every question goes */
+[data-office-theme="tide"] .hive-map .c[data-s="bad"] { fill: color-mix(in srgb, var(--office-bad-line) 34%, var(--bg)); stroke-width: .3; stroke-dasharray: 2.1 .8; }
+[data-office-theme="tide"] .hive-map .c[data-s="queue"] { stroke: color-mix(in srgb, var(--t) 70%, var(--bg)); stroke-dasharray: .45 .3; }
+[data-office-theme="tide"] .hive-map .ld { display: inline; fill: var(--t); stroke: var(--bg); stroke-width: .16; pointer-events: none; }
+[data-office-theme="tide"] .hive-map .rise { display: inline; fill: none; stroke: var(--office-ask); stroke-width: .24; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+[data-office-theme="tide"] .hive-map .rise.b { stroke: var(--bg); stroke-width: .6; }

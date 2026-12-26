@@ -45,32 +45,27 @@ const ChatSwarm = (() => {
   const hours = (n) => Array.from({ length: n }, (_, i) => { const turn = (i / n) * 2 * Math.PI; return { x: Math.sin(turn), y: -Math.cos(turn) }; });
 
   // ---- rings. Whoever answers to the supervisor sits in a disc of radius `R`; a lead's members fan out behind it
-  // in bands around the same middle. A fan is worked out pointing along +x, away from the supervisor.
-  const BAND = { open: 6, thick: 102, slit: 3, arc: 104, least: 84, half: 1.36 }; // px; `half`: a fan's widest half angle
-  // For n members: each one's piece of a band [middle angle, half its angle, inner radius, outer radius], from one
-  // end of the fan to the other, the near band first; and the round parts neighbours keep clear of.
-  function fan(n, R) {
-    const mid = (b) => R + BAND.open + BAND.thick / 2 + b * (BAND.thick + BAND.slit), most = (b) => Math.floor((2 * BAND.half * mid(b)) / BAND.least);
-    let bands = n ? 1 : 0;
-    for (let room = most(0); room < n; room += most(bands++));
-    // Every band gets its share by length, so all pieces are about as wide.
-    const total = Array.from({ length: bands }, (_, b) => mid(b)).reduce((a, b) => a + b, 0), counts = [];
-    for (let b = 0, left = n; b < bands; b++) counts.push((left -= counts[b - 1] || 0) && (b === bands - 1 ? left : Math.min(most(b), Math.round((n * mid(b)) / total))));
-    const half = Math.min(BAND.half, Math.max(0, ...counts.map((k, b) => (k * BAND.arc) / mid(b) / 2)));
-    const cells = [], parts = [[0, 0, 0, 0, R]];
-    counts.forEach((k, b) => {
-      const r = mid(b), step = (2 * half) / k;
-      for (let i = 0; i < k; i++) cells.push([-half + step * (i + 0.5), step / 2, r - BAND.thick / 2, r + BAND.thick / 2]);
-      const beads = Math.ceil((2 * half * r) / (0.5 * BAND.thick)), inset = BAND.thick / 2 / r; // round parts along the band
-      for (let i = 0; i <= beads; i++) { const a = (half - inset) * ((2 * i) / beads - 1); parts.push([r * Math.cos(a), r * Math.sin(a), 0, 0, BAND.thick / 2 + 5]); }
-      for (const side of [-1, 1]) for (const by of [-1, 1]) { const R = r + by * (BAND.thick / 2 - 14), a = side * (half - 14 / R); parts.push([R * Math.cos(a), R * Math.sin(a), 0, 0, 18]); } // its corners
-    });
-    return { cells, parts, half, reach: bands ? mid(bands - 1) + BAND.thick / 2 : R };
+  // in a band around the same middle, SHOWN at most. A fan is worked out pointing along +x, away from the supervisor.
+  const SHOWN = 7;
+  const BAND = { open: 6, thick: 102, arc: 104, least: 91, half: 1.36, more: 44 }; // px; `half`: a fan's half angle until its pieces are down to `least`; `more`: how much of the band the count of the others takes
+  // For n members: each one's piece of the band [middle angle, half its angle, inner radius, outer radius], from one end of
+  // the fan to the other, and behind the last one where the others are counted [angle, radius], if there are `more`; and
+  // the round parts neighbours keep clear of.
+  function fan(n, R, more = false) {
+    if (!n) return { cells: [], parts: [[0, 0, 0, 0, R]], more: null, half: 0, reach: R };
+    const r = R + BAND.open + BAND.thick / 2, near = r - BAND.thick / 2, far = r + BAND.thick / 2;
+    const step = Math.max(BAND.least, Math.min(BAND.arc, (2 * BAND.half * r) / n)) / r, tail = more ? BAND.more / r : 0, half = (n * step + tail) / 2;
+    const cells = Array.from({ length: n }, (_, i) => [-half + step * (i + 0.5), step / 2, near, far]), parts = [[0, 0, 0, 0, R]];
+    const beads = Math.ceil((2 * half * r) / (0.5 * BAND.thick)), inset = BAND.thick / 2 / r; // round parts along the band
+    for (let i = 0; i <= beads; i++) { const a = (half - inset) * ((2 * i) / beads - 1); parts.push([r * Math.cos(a), r * Math.sin(a), 0, 0, BAND.thick / 2 + 5]); }
+    for (const side of [-1, 1]) for (const by of [-1, 1]) { const at = r + by * (BAND.thick / 2 - 14), a = side * (half - 14 / at); parts.push([at * Math.cos(a), at * Math.sin(a), 0, 0, 18]); } // its corners
+    return { cells, parts, more: more ? [half - tail / 2, r] : null, half, reach: far };
   }
   // A meeting is the same figure closed: n pieces all the way round a table of radius `R`, the first at twelve. The
   // table grows when they are too many for it.
+  const SEAT = 84; // px along the middle of the round that a seat needs
   function round(n, R) {
-    const table = Math.max(R, (n * BAND.least) / (2 * Math.PI) - BAND.open - BAND.thick / 2), near = table + BAND.open, step = (2 * Math.PI) / Math.max(1, n);
+    const table = Math.max(R, (n * SEAT) / (2 * Math.PI) - BAND.open - BAND.thick / 2), near = table + BAND.open, step = (2 * Math.PI) / Math.max(1, n);
     return { table, reach: near + BAND.thick, cells: Array.from({ length: n }, (_, i) => [i * step - Math.PI / 2, step / 2, near, near + BAND.thick]) };
   }
   // A part is a box with round corners [x, y, half its width, half its height, corner]: a disc has no box, a box no
@@ -220,6 +215,36 @@ const ChatSwarm = (() => {
     });
   }
 
+  // ---- whom of a team the canvas shows: the SHOWN who ran last. Whoever is at it, or waits for an answer, comes before
+  // whoever is through; among the first the latest given work leads, among the others the latest to end. Everyone keeps
+  // their place for as long as they are shown, and a newcomer has the place of whoever makes room.
+  const atWork = (d) => open(d) || Boolean(d.swarm?.asking) || d.status === "review";
+  function shown(workers, before = []) {
+    const at = (time) => AN.at?.(time) || 0, ran = (d) => at(atWork(d) ? d.last_prompted || d.last_active : d.last_active), old = new Set(before);
+    const latest = [...workers].sort((a, b) => Number(atWork(b)) - Number(atWork(a)) || ran(b) - ran(a) || Number(old.has(b.key)) - Number(old.has(a.key)));
+    const want = new Set(latest.slice(0, SHOWN).map((d) => d.key)), fresh = workers.map((d) => d.key).filter((key) => want.has(key) && !old.has(key));
+    return { places: [...before.map((key) => (want.has(key) ? key : fresh.shift())), ...fresh].filter(Boolean), others: latest.slice(SHOWN) };
+  }
+  // Puts them in their places, and the number of the others at the end of the row: it says when one of those failed or asks.
+  function stand(rec, team) {
+    const { lead, workers } = team, had = rec.shown, focus = globalThis.document?.activeElement, node = (key) => state.deskRecs.get(key).el;
+    ({ places: rec.shown, others: rec.others } = shown(workers, had));
+    reconcile(rec.grid, [node(lead.key), ...rec.shown.map(node)]);
+    if (had && canAnimate()) for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
+    const count = (which) => rec.others.filter((d) => tone(d) === which).length, ask = count("ask"), bad = count("bad"), n = rec.others.length;
+    setHidden(rec.more, !n);
+    setText(rec.more.children[0], `+${n}`);
+    setText(rec.more.children[1], ask ? "?" : bad ? "!" : "");
+    setAttr(rec.more, "data-tone", ask ? "ask" : bad ? "bad" : null);
+    const say = [L(`另有 ${n} 位成员`, `${n} more members`), ask && L(`${ask} 位待答复`, `${ask} waiting for an answer`), bad && L(`${bad} 位未成功`, `${bad} unsuccessful`)].filter(Boolean).join(L("，", ", "));
+    setAttr(rec.more, "title", say);
+    setAttr(rec.more, "aria-label", `${lead.role || deskName(lead)}${L("，", ", ")}${say}`);
+    setAttr(rec.more, "aria-expanded", String(state.restOf === lead.key));
+    if (n && focus && rec.others.some((d) => node(d.key) === focus)) rec.more.focus({ preventScroll: true });
+  }
+  // The others of a team, latest first, and the button that counts them.
+  const others = (lead) => { const rec = pods.get(state.deskRecs.get(lead)); return rec?.others?.length && !rec.more.hidden ? { list: rec.others, button: rec.more, name: rec.team.lead.role || deskName(rec.team.lead) } : null; };
+
   function create() {
     const rec = {
       name: h("span.pod-name"),
@@ -230,9 +255,10 @@ const ChatSwarm = (() => {
       done: h("button.pod-done", { type: "button" }, OfficeLook.sign(h("i"), "done"), h("span"), h("i.pod-caret", { "aria-hidden": "true" })),
       rest: h("div.pod-rest"),
       loose: new Set(), // the members that stand in the open
+      more: h("button.pod-more", { type: "button", hidden: true }, h("span"), h("i")),
     };
     rec.toggle = h("button.pod-toggle", { type: "button" }, linearOffice() ? h("i.pod-caret", { "aria-hidden": "true" }) : null, rec.name, rec.tally);
-    rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid);
+    rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid, rec.more);
     const talk = (opener) => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, opener);
     rec.talk.addEventListener("click", () => talk(rec.talk));
     rec.toggle.addEventListener("click", () => {
@@ -240,6 +266,7 @@ const ChatSwarm = (() => {
       put(folded, rec.team.lead, !isFolded(rec.team.lead));
       if (state.chat) renderAll(state.chat);
     });
+    rec.more.addEventListener("click", (e) => { e.stopPropagation(); showCorner(state.restOf === rec.team.lead.key ? null : "rest", true, rec.team.lead.key); });
     rec.done.addEventListener("click", () => {
       put(unfolded, rec.team.lead, !holds(unfolded, rec.team.lead));
       asked = true;
@@ -304,11 +331,13 @@ const ChatSwarm = (() => {
       let rec = pods.get(desk);
       if (!rec) pods.set(desk, (rec = create()));
       update(rec, team, selected);
+      if (!canvas()) setHidden(rec.more, true);
       if (linearOffice()) {
         if (desk.el.parentNode !== rec.el) rec.el.insertBefore(desk.el, rec.grid);
         const plan = sort(rec, team, selected);
         if (plan) changes.push(plan);
-      } else reconcile(rec.grid, [desk.el, ...team.workers.map(x => state.deskRecs.get(x.key).el)], canvas());
+      } else if (canvas()) stand(rec, team);
+      else reconcile(rec.grid, [desk.el, ...team.workers.map(x => state.deskRecs.get(x.key).el)]);
       nodes.push(rec.el);
     }
     if (changes.length) settle(changes, selected);
@@ -578,5 +607,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
     (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { clock, hours, fan, round, ring, teams, tone, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { clock, hours, fan, round, ring, shown, others, teams, tone, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

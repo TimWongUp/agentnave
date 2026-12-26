@@ -1,9 +1,8 @@
 "use strict";
-// The office's two looks. Clockwork is a movement: teeth, notches, straight cuts. Tide is water: layers and long swells.
-// Both say the same things in the same places, so all of that is here once: who wears a mark, when it moves and when it
-// rests. A look only draws, and is told from the other at rest: its colours are in office-look.css.
-//   state   run turns, slowly, and nothing else ever does · ask is lit · bad is a broken ring · done and rest are plain
-//   effort  0 to 5: five steps of teeth, or one to five layers of water
+// The office's two looks. Clockwork is one fine edge around everyone, and on whoever is at work a short brighter piece of
+// it that goes round like the second hand of a clock. Tide is water: layers and long swells. Who wears a mark, when it
+// moves and when it rests is the same in both and here once; a look only draws. Its colours are in office-look.css.
+//   state   run turns, slowly, and nothing else ever does · ask, bad, done and rest stand still
 globalThis.OfficeLook = (() => {
   const root = document.documentElement, listen = globalThis.window?.addEventListener?.bind(window) || (() => {});
   const svg = (tag, attrs, ...kids) => {
@@ -12,67 +11,60 @@ globalThis.OfficeLook = (() => {
     node.append(...kids);
     return node;
   };
-  const rad = Math.PI / 180, STEPS = 5;
+  const rad = Math.PI / 180;
   const point = (r, a, [x, y] = [0, 0]) => `${(x + r * Math.cos(a)).toFixed(2)} ${(y + r * Math.sin(a)).toFixed(2)}`;
   // Part of a circle, from one angle on to the other.
   const arc = (r, a, b, middle) => `M${point(r, a, middle)}A${r.toFixed(2)} ${r.toFixed(2)} 0 ${b - a > Math.PI ? 1 : 0} 1 ${point(r, b, middle)}`;
-  const ring = (r, cls, dash) => svg("circle", { r, class: cls, pathLength: dash && 360, "stroke-dasharray": dash });
   // A circle that rises and falls k times on its way round.
   const swell = (r, k, a) => `${Array.from({ length: k * 12 }, (_, i) => `${i ? "L" : "M"}${point(r + a * Math.sin((i / 12) * 2 * Math.PI), (i / k / 6) * Math.PI)}`).join("")}Z`;
   const disc = (...kids) => svg("svg", { viewBox: "-100 -100 200 200" }, ...kids);
-  const times = (n, draw) => Array.from({ length: n }, (_, i) => draw(i));
-  // Which way along a member's edge reads from left to right, or down.
-  const reads = (turn) => (Math.abs(Math.sin(turn)) > 0.35 ? Math.sin(turn) < 0 : Math.cos(turn) > 0) ? 1 : -1;
 
-  // ---- a look: `gauge` and `edge` are the effort in a ring and along a member's piece, `glyph` the same beside text;
-  // `ring`, `hand` and `flow` are the state around someone, along a member's edge and on a line, `mini` its sign.
+  // ---- a look: `turn` is how long the mark of whoever is at work takes to go round, `marks` who wears one and in which state,
+  // `mark` draws it and `mini` the sign beside text. A look with `flow` draws its lines itself; else they are one plain line.
+  const TURNS = new Set(["ring", "arc", "face"]);
+  const swells = (n, u) => `M0 0${Array.from({ length: n }, (_, i) => { const x = (v) => ((i * PITCH + v) * u).toFixed(1), y = (v) => (v * u).toFixed(1); return `C${x(9)} ${y(0)} ${x(13)} ${y(-4.4)} ${x(17)} ${y(-4.4)}S${x(20)} ${y(3.2)} ${x(24)} ${y(3.2)}S${x(27)} ${y(0)} ${x(30)} ${y(0)}`; }).join("")}`;
+  const PITCH = 30; // from one swell on a line to the next; they lean the way they run
   const LOOKS = {
     clockwork: {
-      gauge: (level) => times(level && STEPS, (i) => {
-        const a = (-90 + (i - 2) * 33) * rad, on = i < level;
-        return svg("path", { class: on ? "on" : "off", d: arc(on ? 87.5 : 91, a - 14 * rad, a + 14 * rad), pathLength: 29, "stroke-dasharray": on ? "5 3" : null });
-      }),
-      edge: (level, { cx, cy, r, turn, span }) => {
-        if (!level) return [];
-        const way = reads(turn), step = (2 * span) / STEPS, half = step / 2 - 1.6 / r;
-        return times(STEPS, (i) => {
-          const a = turn + way * (i - 2) * step, on = i < level;
-          return svg("path", { class: on ? "on" : "off", d: arc(on ? r - 9.5 : r - 7, a - half, a + half, [cx, cy]) });
-        });
-      },
-      glyph: (level) => times(STEPS, (i) => svg("path", { class: i < level ? "on" : "off", d: `M${2 + i * 4} 12V${i < level ? 2 : 9}` })),
-      ring: (kind) => disc(ring(kind === "boss" ? 106.7 : 102.1, "teeth", kind === "boss" ? "1.2 1.8" : "2.4 3.6"), ring(kind === "boss" ? 106.7 : 102.6, "hours", kind === "boss" ? "1.8 13.2" : "3.4 26.6")),
-      mini: () => [svg("circle", { r: 3.9 }), svg("circle", { class: "teeth", r: 6.4, pathLength: 80, "stroke-dasharray": "5 5" })],
-      hand: ({ cx, cy, r, turn }) => svg("svg", {}, svg("path", { class: "hand", d: `M${point(r - 13, turn, [cx, cy])}L${point(r + 2.5, turn, [cx, cy])}` })),
-      flow: { pitch: 15, draw: (n, u) => times(n, (i) => `M${((i * 15 + 4) * u).toFixed(1)} ${(-3 * u).toFixed(1)}l${(3.6 * u).toFixed(1)} ${(3 * u).toFixed(1)}l${(-3.6 * u).toFixed(1)} ${(3 * u).toFixed(1)}`).join("") },
+      turn: 60000,
+      marks: (kind, tone) => tone === "run" && TURNS.has(kind),
+      mark: (kind) => (kind === "face" ? disc(svg("path", { class: "hand", d: arc(107, -0.5, 0.5) })) : disc(svg("path", { class: "hand", d: arc(99, -0.34, 0.34) }))),
+      mini: () => [svg("circle", { class: "dot", r: 3.6 })],
     },
     tide: {
-      gauge: (level) => times(level, (i) => svg("path", { class: "on", d: arc(90 - i * 5.4, (-186 + i * 7) * rad, (6 - i * 7) * rad) })),
-      edge: (level, { cx, cy, r, turn, span }) => times(level, (i) => {
-        const half = span * (0.94 - i * 0.1);
-        return svg("path", { class: "on", d: arc(r - 6.5 - i * 3.7, turn - half, turn + half, [cx, cy]) });
-      }),
-      glyph: (level) => times(STEPS, (i) => svg("path", { class: i < level ? "on" : "off", d: arc(3 + i * 2.7, -142 * rad, -38 * rad, [11, 15.5]) })),
-      ring: (kind, tone) => {
+      turn: 80000,
+      marks: (_, tone) => tone === "run" || tone === "ask",
+      mark: (kind, tone, piece) => {
+        if (kind === "bub") return svg("svg", {}, svg("path", { d: swells(Math.ceil(900 / PITCH), 1) }));
+        if (kind === "arc") return svg("svg", {}, svg("path", { class: "hand", d: arc(piece.r, piece.turn - piece.span * 0.34, piece.turn + piece.span * 0.34, [piece.cx, piece.cy]) }));
         const [r, k, a] = kind === "boss" ? [106.7, 36, 1.9] : [101.6, 16, 2.4];
         // Whoever waits is still water: the swell lies down to a plain ring.
-        return disc(...(tone === "ask" ? [ring(r, "swell")] : [svg("path", { class: "wave", d: swell(r, k, a) }), svg("path", { class: "wave under", d: swell(r, k - 5, a * 1.25) })]));
+        return disc(...(tone === "ask" ? [svg("circle", { r, class: "swell" })] : [svg("path", { class: "wave", d: swell(r, k, a) }), svg("path", { class: "wave under", d: swell(r, k - 5, a * 1.25) })]));
       },
       mini: () => [svg("path", { d: swell(5.6, 6, 1.1) }), svg("circle", { r: 1.6, class: "dot" })],
-      hand: ({ cx, cy, r, turn, span }) => svg("svg", {}, svg("path", { class: "hand", d: arc(r, turn - span * 0.34, turn + span * 0.34, [cx, cy]) })),
-      // Swells that lean the way they run.
-      flow: { pitch: 30, draw: (n, u) => `M0 0${times(n, (i) => { const x = (v) => ((i * 30 + v) * u).toFixed(1), y = (v) => (v * u).toFixed(1); return `C${x(9)} ${y(0)} ${x(13)} ${y(-4.4)} ${x(17)} ${y(-4.4)}S${x(20)} ${y(3.2)} ${x(24)} ${y(3.2)}S${x(27)} ${y(0)} ${x(30)} ${y(0)}`; }).join("")}` },
+      // The water and its end, where somebody asks, with a joint at either end that stands clear of both rings.
+      flow: ({ from, to, u }) => {
+        from += 5 * u;
+        to -= 6 + 4.5 * u;
+        const long = Math.max(0, to - from), tail = Math.min(long / 2, 46 * u), step = PITCH * u;
+        const at = (node, x, width) => { Object.assign(node.style, { left: `${x}px` }, width != null && { width: `${width}px` }); return node; };
+        const lane = (cls, x, width) => {
+          const off = (x - from) % step; // the end goes on where the rest of the line stops
+          return at(layer(cls, svg("svg", {}, svg("path", { d: swells(Math.ceil((width + off) / step), u), transform: `translate(${(-off).toFixed(2)} 0)` }))), x, width);
+        };
+        return [at(layer("rail"), from, long), lane("lane", from, long), lane("lane tail", to - tail, tail), at(layer("joint near"), from), at(layer("joint far"), to)];
+      },
     },
   };
   const theme = () => (Object.hasOwn(LOOKS, root.dataset.officeTheme || "") ? root.dataset.officeTheme : "clockwork");
 
-  // ---- the one loop there is: whoever is at work has their ring turn, once in TURN. Its clock stands still while the page
-  // does, so a ring that is drawn anew goes on where it was.
-  const TURN = 80000, FADE = 220; // ms, as in office-look.css
+  // ---- the one loop there is: whoever is at work has their mark go round. Its clock stands still while the page
+  // does, so a mark that is drawn anew goes on where it was.
+  const FADE = 220; // ms, as in office-look.css
   let lost = 0, since = 0;
   const time = () => globalThis.performance?.now?.() || 0;
   const resting = () => root.classList.contains("paused") || root.classList.contains("blurred");
-  const phase = (node) => node.style.setProperty("--t", `${-Math.round(((since || time()) - lost) % TURN)}ms`);
+  const phase = (node) => node.style.setProperty("--t", `${-Math.round(((since || time()) - lost) % LOOKS[theme()].turn)}ms`);
   const rest = () => {
     if (resting()) since ||= time();
     else if (since) { lost += time() - since; since = 0; }
@@ -86,8 +78,8 @@ globalThis.OfficeLook = (() => {
     }
   }, { rootMargin: "60px" }) : null;
 
-  // ---- what someone wears. `look` on the element: { kind, tone, level, arc }; kind: ring and arc turn while at work, boss,
-  // table and bub never do.
+  // ---- what someone wears. `look` on the element: { kind, tone, arc }; kind: a ring around a figure, an arc for whoever has a
+  // piece of a round (a look that draws none puts a ring around the face), the supervisor, a meeting's table, a bubble.
   const layer = (cls, ...kids) => {
     const node = document.createElement("i");
     node.className = cls;
@@ -95,9 +87,9 @@ globalThis.OfficeLook = (() => {
     node.append(...kids);
     return node;
   };
-  function mark({ kind, tone, arc: piece }) {
-    const art = LOOKS[theme()], b = document.createElement("b");
-    b.append(kind === "bub" ? svg("svg", {}, svg("path", { d: art.flow.draw(Math.ceil(900 / art.flow.pitch), 1) })) : kind === "arc" ? art.hand(piece) : art.ring(kind, tone));
+  function mark(kind, tone, piece) {
+    const b = document.createElement("b");
+    b.append(LOOKS[theme()].mark(kind, tone, piece));
     const node = layer("trim", b);
     setAttr(node, "data-kind", kind);
     setAttr(node, "data-tone", tone);
@@ -105,22 +97,16 @@ globalThis.OfficeLook = (() => {
     phase(node);
     return node;
   }
-  const MARKED = new Set(["run", "ask"]), TURNS = new Set(["ring", "arc"]);
   // Puts on what belongs to the state and takes off the rest; asked again and again, it only touches what has changed.
   function wear(host, look) {
-    const { kind, tone, level = 0, arc: piece } = Object.assign((host.look ||= {}), look);
+    const art = LOOKS[theme()], { kind: worn, tone, arc: piece } = Object.assign((host.look ||= {}), look), kind = worn === "arc" && !art.flow ? "face" : worn;
     if (!kind) return strip(host);
     if (kind === "arc" && !piece) return;
-    const form = `${theme()}|${kind}|${(kind === "arc" && piece.key) || ""}`, drawn = `${form}|${level}`;
-    if (kind !== "bub" && host.lookGauge !== drawn) {
-      host.lookGauge = drawn;
-      const art = LOOKS[theme()];
-      host.querySelector(".effort")?.replaceChildren(...(kind === "arc" ? art.edge(level, piece) : art.gauge(level)));
-    }
-    const turned = host.lookTone !== undefined && host.lookTone !== tone, old = host.lookTrim, shape = MARKED.has(tone) ? `${form}|${tone}` : null;
+    const turned = host.lookTone !== undefined && host.lookTone !== tone, old = host.lookTrim;
+    const shape = art.marks(kind, tone) ? `${theme()}|${kind}|${(kind === "arc" && piece.key) || ""}|${tone}` : null;
     host.lookTone = tone;
     if ((old?.shape ?? null) === shape) return;
-    const next = shape && mark(host.look);
+    const next = shape && mark(kind, tone, piece);
     if (next) { next.shape = shape; host.append(next); }
     host.lookTrim = next;
     // From one state to the next the one mark goes as the other comes, once.
@@ -135,7 +121,6 @@ globalThis.OfficeLook = (() => {
     if (host.lookSeen) sight?.unobserve(host);
     host.lookTrim = null;
     host.lookSeen = false;
-    host.lookGauge = "";
     host.lookTone = undefined;
   }
   // Says whether it plays; what has gone is taken off by the clock, so also when the page came to rest meanwhile.
@@ -164,32 +149,14 @@ globalThis.OfficeLook = (() => {
     return node;
   }
 
-  // The line from the supervisor to a block: a rail, the work on it, and a joint at either end. It stands still, and says its
-  // state by colour and form. `from` and `to`: the part of it that is seen. A question in the team marks the team's end alone.
-  function flow(strand, { from, to, u }) {
-    const key = `${theme()}|${from}|${to}|${u}`;
+  // The line from the supervisor to a block. The strand it is drawn on reaches from one ring to the other (chat-office.js),
+  // so a plain line only fills it. `from` and `to`: where the rings are for a look that draws more.
+  function flow(strand, ends) {
+    const { flow: draw } = LOOKS[theme()], key = draw ? JSON.stringify(ends) : "plain";
     if (strand.lookKey === key) return;
     strand.lookKey = key;
-    from += 5 * u;
-    to -= 6 + 4.5 * u; // its joints stand clear of both rings and of what is around them
-    const { pitch, draw } = LOOKS[theme()].flow, long = Math.max(0, to - from), tail = Math.min(long / 2, 46 * u);
-    const lane = (cls, x, width) => {
-      const step = pitch * u, off = (x - from) % step; // the end goes on where the rest of the line stops
-      const node = layer(cls, svg("svg", {}, svg("path", { d: draw(Math.ceil((width + off) / step), u), transform: `translate(${(-off).toFixed(2)} 0)` })));
-      Object.assign(node.style, { left: `${x}px`, width: `${width}px` });
-      return node;
-    };
-    const plain = (cls, x) => { const node = layer(cls); node.style.left = `${x}px`; return node; };
-    const rail = plain("rail", from);
-    rail.style.width = `${long}px`;
-    strand.replaceChildren(rail, lane("lane", from, long), lane("lane tail", to - tail, tail), plain("joint near", from), plain("joint far", to));
+    strand.replaceChildren(...(draw ? draw(ends) : [layer("rail")]));
   }
-
-  // Effort. Every CLI names its own levels, so the names it reports are put on one ladder of five; a name that is not on
-  // it, or none, draws nothing. The name itself is always told as it came.
-  const LADDER = { minimal: 1, low: 1, medium: 2, high: 3, xhigh: 4, max: 5, ultra: 5 };
-  const level = (name) => LADDER[String(name || "").toLowerCase()] || 0;
-  const glyph = (name) => { const n = level(name); return n ? svg("svg", { class: "effort-glyph", viewBox: "0 0 22 14", "aria-hidden": "true" }, ...LOOKS[theme()].glyph(n)) : null; };
 
   // Another look: everyone changes at once, whatever they are doing.
   let worn = theme();
@@ -199,7 +166,7 @@ globalThis.OfficeLook = (() => {
     worn = theme();
     for (const node of document.querySelectorAll("#floor .strand, #floor .desk, #floor .seat, #floor .table, #boss, .msg .bub")) {
       if (node.lookKey) node.lookKey = "";
-      if (node.look) { node.lookGauge = ""; wear(node); }
+      if (node.look) wear(node);
     }
     for (const node of document.querySelectorAll(".sign")) if (node.signKey) sign(node, node.getAttribute("data-tone"));
     if (state.chat) renderAll(state.chat);
@@ -207,5 +174,5 @@ globalThis.OfficeLook = (() => {
   if (typeof MutationObserver === "function") new MutationObserver(rest).observe(root, { attributes: true, attributeFilter: ["class"] });
   globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", still);
   still();
-  return { theme, wear, strip, sign, flow, level, glyph };
+  return { theme, wear, strip, sign, flow };
 })();

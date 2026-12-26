@@ -18,7 +18,8 @@
 (function () {
   const q = new URLSearchParams(location.search);
   const hostScene = q.get("hosts") || "typical";
-  const SCENE = q.get("scene") || (hostScene === "fresh" ? "empty" : "live");
+  const DEMO = q.has("demo");
+  const SCENE = DEMO ? "swarm" : q.get("scene") || (hostScene === "fresh" ? "empty" : "live");
   const enabled = () => q.has("mock") || location.protocol === "file:";
   if (q.has("video")) document.documentElement.dataset.characterStyle = "video-544";
   if (!enabled()) return;
@@ -1008,7 +1009,14 @@ All checks passed!
   // work, nobody ends) · &effort (every level at once, under a supervisor whose model names one) · &asks (several questions) ·
   // &long (long names) · &meet=3,6 (a meeting for each number of seats) with &phase=run|review|idle, or all of them in turn.
   // The first steer is already visible. A second one arrives, then gets a late ACK.
+  // &demo plays an ordinary minute instead, over and over, &demo=30 from its 30th second on: work is handed out, a lead
+  // hands on, someone asks and goes on, someone fails, all hand in, and they meet. The page only sees other answers to its
+  // polls. { paused } in an "agentnave:demo" event holds it and lets it go on.
+  const ROUND = 60, demo = { at: Number(q.get("demo")) || 0, since: Date.now(), paused: false };
+  const demoTime = () => demo.at + (demo.paused ? 0 : (Date.now() - demo.since) / 1000);
+  globalThis.addEventListener?.("agentnave:demo", (e) => Object.assign(demo, { at: demoTime(), since: Date.now(), paused: Boolean(e.detail.paused) }));
   function swarmOffice(w) {
+    if (DEMO) w = { s: demoTime() % ROUND, shift: demoTime() % ROUND - elapsed() };
     const group = "swarm-office";
     const levels = q.has("effort"), ladder = ["low", "medium", "high", "xhigh", "max"];
     const manager = levels ? { role: "manager", provider: "antigravity", model: "gemini-4-argon-high", label: "Antigravity" }
@@ -1019,7 +1027,7 @@ All checks passed!
     // Which account each member's calls run on, as the tray names it: several for Claude, a clean one beside the default for Codex.
     const accounts = { ui: { name: "Gmail", clean: true }, palette: null, menu: { name: "Hotmail", clean: true }, audit: { name: "Northwind 平台基础设施组的共享工作账号" },
       notes: { name: null, default: true }, review: { name: "Tur", clean: true }, icon: { name: "Tur", clean: true }, bench: { name: null, default: true }, docs: { name: "Tur", clean: true }, windows: { name: "GG", clean: true }, shots: { name: "GG", clean: true } };
-    const recorded = key => !["notes", "design", "audit", "wide"].includes(key); // tasks from before there was a record have none
+    const recorded = key => !DEMO && !["notes", "design", "audit", "wide"].includes(key); // tasks from before there was a record have none
     const LONG = { ui: "办公室界面与无障碍体验整体重绘小组", palette: "Accessibility-first contrast palette", trace: "跨平台偶发超时日志排查与归因分析", theme: "深浅色主题与状态配色方案第三次评审会" };
     const named = (key, name) => (q.has("long") && LONG[key]) || name;
     const create = (key, role, index, status, room = null) => {
@@ -1063,6 +1071,69 @@ All checks passed!
           text: key === "windows" ? "先给我看托盘在高缩放下的截图。" : "保留完整办公桌，已交付的员工统一放在底部。" });
       return d;
     };
+    const office = () => {
+      messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+      return { group, label: manager.label, host: manager.provider, title: "办公室重绘与发布验收", project: "agentnave",
+        project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
+        updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks), rooms, delegations, messages,
+        isolated: [], members: [] };
+    };
+    if (DEMO) {
+      const round = Math.floor(demoTime() / ROUND);
+      // Someone is at work from one second of the round to another, and may ask from one to another meanwhile.
+      const run = (key, role, index, lead, from, to, prompt, result, { ask, failed, ...rest } = {}) => {
+        if (w.s < from) return null;
+        const over = w.s >= to, asks = Boolean(ask) && w.s >= ask[0], asking = asks && w.s < ask[1], n = messages.length;
+        const d = task(key, role, index, lead, prompt, over ? result : null, { ...rest, question: asks ? ask[2] : undefined });
+        if (d.swarm) d.swarm.asking = asking ? 1 : 0;
+        d.last_prompted = time(from);
+        d.last_active = time(over ? to : asks ? ask[asking ? 0 : 1] : from);
+        for (const one of messages.slice(n)) {
+          Object.assign(one, { id: `${one.id}:${round}`, time: time(one.kind === "prompt" ? from : one.kind === "approval" ? ask[0] : over ? to : from) }, one.reply_to && { reply_to: `${one.reply_to}:${round}` });
+          if (one.approval && !asking) Object.assign(one.approval, { status: "answered", answer: { actor: "boss", answers: { [ask[2]]: "沿用现有设置" } } });
+          if (one.kind === "typing") one.text = `已核对 ${1 + Math.floor((w.s - from) / 2)} 个文件，正在检查边界情况。`;
+          if (one.kind === "reply" && failed) Object.assign(one, { kind: "notice", status: "failed", text: "失败", detail: result });
+        }
+        delegations.at(-1).message += `:${round}`;
+        if (over && failed) d.status = delegations.at(-1).status = "failed";
+        if (over && failed && d.swarm) d.swarm.status = "failed";
+        return d;
+      };
+      const ui = run("ui", "办公室界面", 0, null, 2, 46, "重绘办公室，完成深浅色与布局验收。", "两套布局都已验收。", { leader: true });
+      const win = run("windows", "Windows 托盘", 2, null, 3.5, 38, "确认高分屏的图标和托盘菜单。", "图标和菜单都已确认。", { leader: true });
+      run("trace", "日志排查", 1, null, 5, 33, "查清偶发超时的来源。", "超时来自重复的连接检查。");
+      run("design", "视觉设计", 3, null, 6.5, 20, "核对手绘角色与状态色。", "角色保留原画，待答复使用琥珀色。", { bot: "design" });
+      run("copy", "界面文案", 0, null, 8, 36, "核对按钮与提示用词。", "用词已统一。", { bot: "writer" });
+      if (win) {
+        run("icon", "图标缩放", 1, win, 10, 35, "核对 150% 缩放效果。", "150% 下图标清晰。");
+        run("menu", "菜单项", 0, win, 11.5, 27, "检查快捷键。", "快捷键和菜单顺序都已确认。");
+      }
+      if (ui) for (const [key, role, index, from, to, prompt, result, rest] of [
+        ["wide", "长标题适配", 2, 13, 21.5, "检查连续英文名称。", "窄栏超长标题已省略。"],
+        ["review", "独立评审", 1, 14.5, 23, "复核分组与搜索。", "搜索词切换后丢失，未通过。", { failed: true }],
+        ["palette", "纯黑色板", 3, 16, 40, "替换底色并核对气泡对比度。", "对比度全部达标。", { ask: [19, 26, "终端底色也跟着改成纯黑，还是保留原有层次？"] }],
+        ["shots", "截图比对", 2, 17.5, 28.5, "比对修改前后截图。", "两套主题逐张比对完毕。", { bot: "screen" }],
+        ["fonts", "字体核对", 0, 22, 37, "核对中英文字重。", "字重一致。"],
+        ["zoom", "缩放回归", 1, 24, 39, "核对缩放与拖动。", "缩放后连线仍然对齐。"],
+        ["focus", "键盘焦点", 2, 25.5, 41.5, "走一遍键盘操作。", "焦点顺序正确。"],
+        ["motion", "动效核对", 3, 30, 42.5, "核对减少动态效果。", "开启后整页静止。"],
+        ["contrast", "对比度", 0, 32, 43.5, "复测浅色对比度。", "浅色全部达标。"],
+        ["search", "搜索修复", 1, 34, 44.5, "修好切换后丢失的搜索词。", "搜索词已保留。"],
+      ]) run(key, role, index, ui, from, to, prompt, result, rest);
+      if (w.s >= 41) {
+        const id = `ship-${round}`, base = { round: 1, conversation: id, thread: { kind: "room", id }, visibility: "public" };
+        const seats = [["体验", 0, 45.5, "可以发布。"], ["工程", 1, 47, "回归全部通过。"], ["无障碍", 2, 49, "读屏文字齐全。"]].map(([role, index, at, text], i) => {
+          const over = w.s >= at, idle = w.s >= 53, d = create(`${id}-${i}`, role, index, over ? "idle" : "running", id);
+          d.activities = idle ? [] : [{ kind: "meeting", room: id, seat: d.key, status: over ? "succeeded" : "running" }];
+          Object.assign(d, { last_prompted: time(41), last_active: time(over ? at : 41) });
+          messages.push({ ...base, id: `${id}:${i}${over ? "" : ":typing"}`, desk: d.key, kind: over ? "reply" : "typing", speaker: member(d), reply_to: id, time: time(over ? at : 41), text: over ? text : "正在整理意见。" });
+          return d;
+        });
+        messages.push({ ...base, id, kind: "prompt", time: time(41), speaker: manager, text: "这一版能不能发布？", to: [{ key: "@all" }] });
+        rooms.push({ id, title: "发布前评审", status: w.s < 49 ? "running" : w.s < 53 ? "review" : "idle", round: { number: 1, order: "parallel" }, pending_review: w.s >= 49 && w.s < 53 ? 3 : 0, last_active: time(41), seats: seats.map(d => ({ seat: d.key, desk: d.key, identity: d.identity })) });
+      }
+      return office();
+    }
     const ui = task("ui", "办公室界面", 0, null, "重绘办公室，完成深浅色与布局验收。", null, { leader: true });
     if (w.s >= 10) {
       const first = messages.find(m => m.id === "task-ui:task:1:prompt");
@@ -1136,11 +1207,7 @@ All checks passed!
           time: time(-894 + round * 40 + i), text: round === 1 ? ["低对比度容易漏看状态。", "检查系统主题切换。"][i] : ["两套主题各走一遍。", "补充自动化回归。"][i] }));
       }
     }
-    messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
-    return { group, label: manager.label, host: manager.provider, title: "办公室重绘与发布验收", project: "agentnave",
-      project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
-      updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks), rooms, delegations, messages,
-      isolated: [], members: [] };
+    return office();
   }
 
   function chats() {
@@ -1168,7 +1235,7 @@ All checks passed!
       .sort((a, b) => (a.handoff === "pending" ? -1 : URGENCY[a.status] ?? 2) - (b.handoff === "pending" ? -1 : URGENCY[b.status] ?? 2) || Date.parse(b.updated) - Date.parse(a.updated));
     if (SCENE === "swarm") {
       const { desks, rooms, messages, delegations, ...row } = swarmOffice(w);
-      rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: "Windows 托盘 · 等待答复" });
+      rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: DEMO ? plain(messages.at(-1)?.text || "").join(" ") : "Windows 托盘 · 等待答复" });
     }
     return { groups: rows, projects: structuredClone(mockProjects) };
   }

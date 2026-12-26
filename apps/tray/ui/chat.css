@@ -676,16 +676,14 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .hive-map .c { fill: color-mix(in srgb, var(--t) 20%, var(--bg)); stroke: color-mix(in srgb, var(--t) 70%, var(--bg)); stroke-width: .14; transition: opacity .25s, fill .3s; }
 .hive-map .c[data-s="run"] { fill: var(--office-run); stroke: var(--office-run); }
 .hive-map .c[data-s="ask"] { fill: var(--office-ask); stroke: var(--office-ask); }
-.hive-map .c[data-s="bad"] { fill: color-mix(in srgb, var(--office-bad-line) 34%, var(--bg)); stroke: var(--office-bad-line); stroke-width: .3; stroke-dasharray: 2.1 .8; }
-.hive-map .c[data-s="queue"] { fill: none; stroke-dasharray: .45 .3; }
+.hive-map .c[data-s="bad"] { fill: color-mix(in srgb, var(--office-bad-line) 22%, var(--bg)); stroke: var(--office-bad-line); stroke-width: .26; }
+.hive-map .c[data-s="queue"] { fill: none; stroke: var(--office-run); }
 .hive-map .c:is([data-s="off"], [data-s="idle"], [data-s="none"]) { fill: none; stroke: var(--office-edge); }
 .hive-map .c.boss { fill: var(--ink); stroke: var(--ink); }
 .hive-map .one:is(:hover, :focus-visible, .cur) .c:not(.boss) { stroke: var(--ink); }
 .hive-map .one:focus-visible .boss { stroke: var(--office-ask); }
 .hive-map .off { opacity: .18; }
-.hive-map .ld { fill: var(--t); stroke: var(--bg); stroke-width: .16; pointer-events: none; }
-.hive-map .rise { fill: none; stroke: var(--office-ask); stroke-width: .24; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
-.hive-map .rise.b { stroke: var(--bg); stroke-width: .6; }
+.hive-map :is(.ld, .rise) { display: none; }
 .hive-cap { height: 18px; margin: 6px 2px 5px; font-size: 12px; line-height: 18px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hive-only { display: grid; grid-template: 24px 24px / 1fr 1fr; gap: 0 3px; }
 .hive-only button { display: flex; align-items: center; gap: 6px; min-width: 0; height: 24px; padding: 0 7px; border: 0; border-radius: 7px; background: none; font: inherit; font-size: 12px; color: var(--soft); cursor: pointer; }
@@ -731,13 +729,12 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .floor .finished-face { display: none; }
 .floor .compact .finished-face { display: block; position: relative; flex: none; }
 .floor .compact :is(.say,.cli) { display: none; }
-.stage .compact .tag-effort { display: none; }
 .floor .desk { --dot: var(--muted); }
 .floor [data-tone="run"] { --dot: var(--run); }
 .floor [data-tone="ask"] { --dot: var(--office-amber); }
 .floor [data-tone="bad"] { --dot: var(--bad); }
 /* Role metadata stays quieter than the status and the message author. */
-.desk-tags .tag:not(.tag-effort), .m-rank {
+.desk-tags .tag, .m-rank {
   color: color-mix(in srgb, var(--muted) 60%, var(--tag-tint, var(--muted)));
   background: color-mix(in srgb, currentColor 10%, transparent);
   border-radius: 99px;
@@ -778,8 +775,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor :is(.desk-tags, .boss-usage) { z-index: auto; }
 .stage > .floor .scene { z-index: 6; isolation: isolate; }
 
-/* ---- colour is state, and so is form, so neither has to be made out alone: work moves (office-look.css), a question is a
-   heavy ring with a mark on it, a failure a broken one, whoever has finished a plain one and whoever was stopped a dashed one ---- */
+/* ---- the ring is the state, by its colour; who has to be looked after, by a question or a failure, has a mark on it as
+   well, and whoever is at work a brighter piece that goes round (office-look.css) ---- */
 .stage [data-tone="run"] { --state: var(--office-run-line); }
 .stage [data-tone="ask"] { --state: var(--office-ask); }
 .stage [data-tone="bad"] { --state: var(--office-bad-line); }
@@ -787,38 +784,27 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .desk:is(:hover, .sel):not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) { --state: var(--muted); }
 .stage .desk:focus-visible { --state: var(--ink); outline: none; }
 
-/* ---- form is identity as well. A lead has a second, fine ring within the first and its members' fan behind it; a
-   specialist an inner ring of beads; a direct report one plain ring; a meeting a table in a closed round of seats; the
-   supervisor the large double one. ---- */
+/* ---- everyone has one fine ring and no more: a lead with its members in a round behind it, a meeting around all of its
+   seats, the supervisor by far the largest. ---- */
 .frame, .slice { display: none; }
 .stage :is(.frame, .slice) { display: block; position: absolute; overflow: visible; pointer-events: none; }
 .stage .frame { inset: 0; width: 100%; height: 100%; }
 .frame circle { fill: none; stroke: var(--state, var(--office-cell)); }
-[data-tone="bad"] > .frame .line { stroke-dasharray: 118 9 170 36 27 0; } /* the wider gap is where the mark stands */
-[data-tone="off"] > .frame .line { stroke-dasharray: 5 5; }
-.frame .mark { visibility: hidden; }
-[data-kind] > .frame .mark, .worker[data-kind] .frame .mark { visibility: visible; }
-[data-kind="lead"] > .frame .mark { stroke-width: .7; opacity: .75; }
-[data-kind="pro"] .frame .mark { stroke: var(--office-pro); stroke-width: 1.7; stroke-linecap: round; stroke-dasharray: .01 1.99; }
-.worker[data-kind="pro"] .frame .mark { stroke-width: 4.6; stroke-dasharray: .01 5.99; }
-.worker[data-kind="review"] .frame .mark { stroke: var(--muted); stroke-width: 2; }
+.frame .mark { display: none; }
 /* only the disc or the piece itself is there for the pointer: the corners of its box lie on its neighbours */
 .stage > .floor .desk { pointer-events: none; }
 .stage > .floor .desk > :is(.frame, .slice) .line { pointer-events: all; }
 
-/* the supervisor has the centre and by far the largest ring, in a colour that is no state; the fine one around it is
-   theirs. What stands in a ring is placed by chat-office.js (--top --name: where the scene and the text begin). */
+/* the supervisor has the centre. What stands in a ring is placed by chat-office.js (--top --name: where the scene and the
+   text begin). */
 .stage .boss-zone { box-sizing: border-box; display: flex; flex-direction: column; align-items: center; width: max-content; min-width: calc(2 * var(--R)); padding: calc(2 * var(--R) + var(--gap)) 0 0; border: 0; border-radius: 0; background: none; box-shadow: none; --gap: 34px; }
 .stage .boss-zone :is(.zone-h, .boss-row, .boss-mid, .label) { display: contents; }
 .stage .zone-name { display: none; }
 .stage .boss-zone { pointer-events: none; }
 .stage .boss-zone :is(.boss-ring, .st, .cli, .r, .boss-usage, .side-sec, button) { pointer-events: auto; }
 .stage .boss-zone :is(.boss-ring, .st, .scene, .cli, .zone-h .r) { position: absolute; left: 0; right: 0; margin: 0 auto; }
-.stage .boss-ring { z-index: -1; --halo: color-mix(in srgb, var(--ink) 30%, var(--bg)); top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 3.5px solid var(--ink); border-radius: 50%;
-  background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--office-aura), var(--bg)) 12%, var(--office-ground) 68%);
-  box-shadow: 0 0 0 8px var(--bg), 0 0 0 9.6px var(--halo), 0 0 0 20.6px var(--bg), 0 0 0 21.6px color-mix(in srgb, var(--halo) 34%, var(--bg)); }
-.stage .boss-zone .frame { left: 0; right: 0; bottom: auto; z-index: -1; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
-.stage .boss-zone .frame > circle { display: none; }
+.stage .boss-ring { z-index: -1; top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 1.6px solid var(--office-cell); border-radius: 50%;
+  background: var(--office-ground); }
 .stage .boss-zone :is(.st, .cli, .zone-h .r) { width: max-content; max-width: calc(1.3 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stage .boss-zone .st { top: var(--R); z-index: -2; width: 1px; height: 1px; opacity: 0; } /* the ring says it; this is for whoever cannot see it */
 .stage .boss-zone .cli { top: var(--name); display: block; font-size: calc(18 * var(--u)); line-height: calc(24 * var(--u)); font-weight: 700; letter-spacing: -.01em; color: var(--ink); }
@@ -830,22 +816,27 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }
 .stage .desk:not(.compact) > .frame { z-index: -1; }
 .stage .desk:not(.compact) .line { fill: var(--office-ground); stroke-width: 1; }
-.stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .line { stroke-width: 1.7; }
+.stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .line { stroke-width: 1.3; }
 .stage .desk:not(.compact):hover .line { fill: color-mix(in srgb, var(--ink) 4%, var(--office-ground)); }
-.stage .desk:not(.compact).sel .line { stroke-width: 2.4; }
+.stage .desk:not(.compact).sel .line { stroke-width: 1.6; }
 .stage :is(.desk:not(.compact), .boss-zone) .scene { position: absolute; left: 0; right: 0; top: var(--top); width: var(--scene); max-width: none; height: calc(var(--foot) + 3px); margin: 0 auto; aspect-ratio: auto; }
 .stage .desk:not(.compact) .desk-tags, .stage .desk .cli { display: none; }
 .stage .desk:not(.compact) .label { display: contents; }
 .stage .desk:not(.compact) .label > * { position: absolute; left: 0; right: 0; width: max-content; min-height: 0; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stage .desk:not(.compact) .role:not(:empty) { display: block; top: var(--name); max-width: calc(1.36 * var(--R)); font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
-.stage .desk:not(.compact) .nm { top: calc(var(--name) + 18 * var(--u)); max-width: calc(1.12 * var(--R)); font-size: calc(11 * var(--u)); line-height: calc(14 * var(--u)); font-weight: 450; color: var(--muted); }
+.stage .desk:not(.compact) .nm { top: calc(var(--name) + 17 * var(--u)); max-width: calc(1.26 * var(--R)); font-size: calc(10.6 * var(--u)); line-height: calc(14 * var(--u)); font-weight: 450; color: var(--muted); }
 /* without a name of its own the model is what stands under the desk, and one line less keeps the middle */
 .stage .desk:not(.compact, [data-named]) .nm { top: var(--name); max-width: calc(1.36 * var(--R)); font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
+/* a long model gives way, never the word for its effort */
+.floor .desk .nm, .corner .desk .nm { display: flex; }
+.stage .desk:not(.compact) .nm { justify-content: center; }
+.desk .nm > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.desk .nm > .eff { flex: none; white-space: pre; }
 .stage .desk:not(.compact, [data-named]) :is(.scene, .nm) { margin-top: calc(6 * var(--u)); }
 .stage > .floor .worker .nm { display: none; } /* a member's model: in the card on hover and over the conversation */
 
-/* a team: the lead's ring nearest the supervisor (--lx --ly: its middle) and its members behind it in one or more bands
-   around the same middle, a piece each */
+/* a team: the lead's ring nearest the supervisor (--lx --ly: its middle) and its members behind it in a round
+   about the same middle, seven at most and then the number of the others */
 .stage .pod { padding: 0; border: 0; background: none; pointer-events: none; isolation: auto; }
 .floor .pod::before { content: none; }
 .stage .pod-grid:not([hidden]) { display: contents; }
@@ -863,24 +854,28 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .pod-n.run::before { background: var(--office-run-line); }
 .stage .pod-n.bad::before { background: var(--office-bad-line); }
 
-/* level three: a face in a piece of the fan */
+.pod-more { position: absolute; display: grid; place-items: center; box-sizing: border-box; width: 38px; height: 38px; margin: -19px 0 0 -19px; padding: 0; border: 0; border-radius: 50%; background: none; font: inherit; font-size: min(calc(13 * var(--u)), 20px); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--muted); cursor: pointer; pointer-events: auto; }
+.pod-more[hidden], .floor[data-layout="linear"] .pod-more { display: none; }
+.pod-more:is(:hover, [aria-expanded="true"]) { background: var(--office-hover); color: var(--ink); }
+.pod-more:focus-visible { outline: 1px solid var(--muted); }
+.pod-more i { position: absolute; right: -5px; bottom: -5px; width: 17px; height: 17px; border-radius: 50%; background: var(--office-ask); font-size: 12px; font-style: normal; font-weight: 750; line-height: 17px; color: #1b1204; }
+.pod-more i:empty { display: none; }
+.pod-more[data-tone="bad"] i { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
+
+/* level three: a face with a ring of its own; the piece of the round it stands in is only there for the pointer */
 .finished-face .head { display: block; width: 42px; height: 42px; border-radius: 50%; background: var(--card) center/cover; }
 .stage .compact .finished-face { display: block; position: relative; flex: none; width: 40px; height: 40px; }
 .stage .finished-face .head { width: 100%; height: 100%; background-color: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); }
 .stage [data-tone="off"] .finished-face .head { opacity: .5; }
 .stage .pod .worker.desk { position: absolute; display: block; width: var(--face); height: var(--face); margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; }
 .stage .pod .worker .finished-face { position: absolute; inset: 0; width: auto; height: auto; }
-.stage .worker .frame .line { visibility: hidden; }
-.stage .worker .frame .mark { r: 106px; }
+.stage :is(.worker, .seat) .frame .line { r: 107px; stroke-width: 4; }
+.stage :is(.worker, .seat):is([data-tone="ask"], [data-tone="bad"]) .frame .line { stroke-width: 5.5; }
+.stage .worker.sel .frame .line { stroke-width: 7; }
 .stage .slice { left: 50%; top: 50%; width: 1px; height: 1px; }
-.slice .line { --tint: color-mix(in srgb, var(--ink) 5%, var(--bg)); fill: var(--tint); stroke: var(--tint); stroke-width: 6; stroke-linejoin: round; } /* which rounds its corners */
-:is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 11%, var(--bg)); }
-.stage :is(.worker, .seat):is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); }
-.slice .lit { fill: none; stroke: var(--state, var(--office-edge)); stroke-width: 4; stroke-linecap: round; }
-[data-tone="done"] > .slice .lit { stroke-width: 2; }
-[data-tone="bad"] > .slice .lit { stroke-dasharray: 38 9 100; }
-:is([data-tone="off"], [data-tone="wait"], [data-tone="none"]) > .slice .lit { stroke-width: 2; stroke-dasharray: 2 4; }
-.stage .worker.sel > .slice .lit { stroke-width: 6; }
+.slice .line { fill: transparent; stroke: none; }
+.stage .worker:is(:hover, .sel) > .slice .line { fill: color-mix(in srgb, var(--ink) 5%, transparent); }
+.slice .lit { display: none; }
 /* Up close a member with a name of their own has it across the shoulders at the bottom of the round, never over the head:
    on the team the camera has gone to, from the moment it sets off. Like a name on a map it keeps clear by an outline. */
 .stage .worker .desk-tags { display: none; }
@@ -904,7 +899,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .corner .folded-team + .folded-team::before { content: ""; position: absolute; left: 10px; right: 10px; top: -1px; height: 1px; background: var(--line); }
 .corner .desk:not(.worker) { display: flex; flex-direction: row; align-items: center; gap: 10px; width: 100%; padding: 6px; border: 0; border-radius: 8px; background: none; text-align: left; transform: none; color: var(--ink); }
 .corner .desk:not(.worker):is(:hover, .sel) { background: var(--office-selection); }
-.corner :is(.say, .cli, .tag-effort, .tag-access, .pod-talk) { display: none; }
+.corner :is(.say, .cli, .tag-access, .pod-talk) { display: none; }
 .corner .desk .label { order: 1; flex: 1; display: block; min-width: 0; }
 .corner .desk .role:not(:empty) { font-size: 13px; line-height: 18px; font-weight: 600; min-height: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .corner .desk .label { display: flex; flex-direction: column; text-align: left; }
@@ -920,24 +915,25 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .corner .worker :is(.label, .desk-tags) { display: none; }
 .corner .worker.sel { --state: var(--ink); }
 .corner .worker:hover .head { filter: brightness(1.12); }
-.stage .corner .worker .frame .line { visibility: visible; stroke-width: 7; }
-.corner .worker .frame .mark { visibility: hidden; }
+.stage .corner .worker .frame .line { stroke-width: 7; }
 .corner .folded-direct { margin-top: 4px; padding: 4px; border-top: 1px solid var(--line); }
 .corner .folded-direct:first-child { margin-top: 0; border-top: 0; }
 .corner .folded-direct h3 { margin: 0; padding: 4px 6px 2px; font-size: 12px; line-height: 18px; font-weight: 500; color: var(--muted); }
+.corner .rest { position: absolute; }
+.corner .rest .optimized-rows { position: static; max-height: min(340px, 50vh); }
 .corner .td-more { padding: 6px 10px; font-size: 12px; color: var(--muted); }
 .folded-head { display: flex; align-items: center; gap: 10px; }
 .stage .zone-empty { left: -170px; width: 340px; }
 
-/* a meeting in session is the same figure closed: a table, and its seats all the way round it */
+/* a meeting in session is the same figure closed: a table, its seats all the way round it, and one ring about them all */
 .stage .room { min-width: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; pointer-events: none; }
 .stage .room:focus-visible { outline: none; }
 .stage .seats { display: contents; }
 .stage .table { position: absolute; left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - var(--R)); display: flex; flex-direction: column; align-items: center; justify-content: center; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); text-align: center; }
-.stage .table .frame { z-index: -1; }
-.stage .table .line { fill: var(--office-ground); stroke-width: 1.6; pointer-events: all; }
+.stage .table .frame { inset: calc(var(--R) - var(--rim)); z-index: -1; width: calc(2 * var(--rim)); height: calc(2 * var(--rim)); }
+.stage .table .line { fill: var(--office-ground); stroke-width: .8; pointer-events: all; }
 .stage .room:is(:hover, .sel, :focus-visible) .table .line { fill: color-mix(in srgb, var(--ink) 5%, var(--office-ground)); }
-.stage .room.sel .table .line { stroke-width: 3; }
+.stage .room.sel .table .line { stroke-width: 1.3; }
 .stage .table-art { width: 34%; margin: -3% 0 2%; -webkit-user-drag: none; }
 .stage .room .zone-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 78%; overflow: hidden; font-size: min(calc(13 * var(--u)), 24px); line-height: 1.25; font-weight: 650; color: var(--ink); overflow-wrap: anywhere; }
 .stage .room .r { max-width: 76%; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: min(calc(11 * var(--u)), 19px); line-height: 1.35; color: var(--muted); }
@@ -955,10 +951,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .desk:not([data-tone="ask"], [data-tone="bad"]) > .say, .say:empty, .stage .pod[data-asking] > .pod-grid > .desk:not(.worker) > .say { visibility: hidden; }
 .stage :is(.desk, .table) > .say, .stage .pod .pod-ask { --size: min(calc(14 * var(--u)), 25px); position: absolute; z-index: 9; left: 85.4%; top: 14.6%; display: block; box-sizing: border-box; width: auto; min-width: var(--size); height: var(--size); min-height: 0; margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2); padding: 0 calc(3 * var(--u)); border-radius: 99px; background: var(--office-ask); color: #1b1204; box-shadow: 0 0 0 calc(2 * var(--u)) var(--bg); font-size: calc(.72 * var(--size)); font-weight: 750; line-height: var(--size); text-align: center; white-space: nowrap; will-change: transform; }
 .stage [data-tone="bad"] > .say { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
+.stage .table > .say { left: calc(50% + .707 * var(--rim)); top: calc(50% - .707 * var(--rim)); }
 .stage .worker > .say { --size: min(calc(12 * var(--u)), 21px); left: 92%; top: 6%; }
 .stage .pod .desk:not(.worker) > .say { left: var(--mx); top: var(--my); }
 .stage .pod .pod-ask { left: var(--mx); top: var(--my); pointer-events: auto; }
-.stage .pod .desk:not(.worker) > .frame .line { transform: rotate(var(--crack)); }
 .stage > [data-near] :is(.say, .pod-ask) { transform: scale(.62); }
 .stage .pod .pod-ask:is(:hover, :focus-visible) { background: color-mix(in srgb, var(--office-ask) 82%, var(--ink)); color: #1b1204; outline: none; }
 
@@ -1040,9 +1036,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .floor[data-layout="linear"] .desk.sel { background: var(--office-active); }
 .floor[data-layout="linear"] .desk:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
 .floor[data-layout="linear"] .desk .label { flex: 0 1 auto; flex-direction: row; align-items: baseline; gap: 12px; margin: 0; min-width: 0; text-align: left; }
-.floor[data-layout="linear"] .desk .label :is(.role:not(:empty),.nm) { display: block; min-width: 0; min-height: 0; margin: 0; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.floor[data-layout="linear"] .desk .label .role:not(:empty) { display: block; }
+.floor[data-layout="linear"] .desk .label :is(.role:not(:empty),.nm) { min-width: 0; min-height: 0; margin: 0; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .floor[data-layout="linear"] .desk .label .role:not(:empty) { order: -1; flex: none; width: var(--name); font-size: 13px; font-weight: 550; color: var(--ink); }
-.floor[data-layout="linear"] .desk .label:has(.role:not(:empty)) .nm { flex: 0 1 auto; width: 112px; font-size: 12px; font-weight: 450; color: var(--muted); }
+.floor[data-layout="linear"] .desk .label:has(.role:not(:empty)) .nm { flex: 0 1 auto; width: 168px; font-size: 12px; font-weight: 450; color: var(--muted); }
 .floor[data-layout="linear"] .desk .acct { flex: 0 1 auto; min-width: 0; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; line-height: 20px; color: var(--muted); }
 .floor[data-layout="linear"] .desk .desk-tags { position: static; order: 2; flex: 1 0 auto; flex-direction: row; align-items: center; gap: 5px; max-width: none; }
 [data-layout="linear"] .desk-tags .tag-access:not([hidden]) { background: none; padding-inline: 4px; }
@@ -1376,8 +1373,6 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .msg[data-peer] .bub.fold::after { display: none; }
 .msg[data-peer] .bub.fold .md { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .msg[data-peer] .tail { -webkit-line-clamp: 1; }
-/* how hard a desk tries: the look's drawing of it (office-look.js) and the level by its CLI's own name */
-.tag-effort { display: inline-flex; align-items: center; gap: 5px; color: var(--soft); background: none; }
 
 .tp-im .voice-read { color: inherit; opacity: .7; }
 .tp-im .voice-read:not(:disabled):hover, .tp-im .voice-read[aria-pressed="true"] { opacity: 1; }

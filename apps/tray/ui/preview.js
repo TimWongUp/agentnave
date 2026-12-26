@@ -1,5 +1,5 @@
 "use strict";
-// Static-only entry: serve ui/ and open preview.html?mock&page=chat&scene=live.
+// Static-only entry: serve ui/ and open preview.html?mock&page=chat&scene=live, or preview.html?mock&demo for an office at work.
 // Neither this loader nor mock.js is embedded in the App.
 (async () => {
   const params = new URLSearchParams(location.search);
@@ -18,6 +18,7 @@
   mock.src = "mock.js";
   mock.defer = true;
   html.querySelector("script[src]").before(mock);
+  html.head.append(document.querySelector("link[rel=icon]")); // the browser asks for a favicon otherwise, and there is none
   if (["light", "dark"].includes(params.get("theme"))) html.documentElement.dataset.theme = params.get("theme");
   const styles = ["clockwork", "tide"], style = params.get("style");
   if (styles.includes(style)) html.documentElement.dataset.officeTheme = style;
@@ -38,6 +39,16 @@
       button.textContent = name;
       button.onclick = () => dispatchEvent(new CustomEvent("agentnave:preferences", { detail: { office_theme: styles[i] } }));
       bar.append(button);
+    }
+    if (params.has("demo")) {
+      const play = document.createElement("button");
+      Object.assign(play, { type: "button", className: "pod-talk", textContent: "暂停" });
+      play.onclick = () => {
+        const paused = play.textContent === "暂停";
+        play.textContent = paused ? "播放" : "暂停";
+        dispatchEvent(new CustomEvent("agentnave:demo", { detail: { paused } }));
+      };
+      bar.append(play);
     }
     document.body.append(bar);
   });

@@ -341,6 +341,32 @@ test("swarm preview distinguishes undeclared, read and write access on visible a
   assert.equal(access.palette, "write");
 });
 
+test("the preview's demo is one round of ordinary work: people come, ask, fail, hand in and meet, and it can be held", async () => {
+  let now = Date.parse("2026-01-01T00:00:00Z"), hold = null;
+  const Clock = class extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } };
+  const page = createPage({}, { Response, setTimeout() {}, Date: Clock, addEventListener: (type, fn) => { if (type === "agentnave:demo") hold = fn; }, location: new URL("http://localhost/preview.html?mock&demo") });
+  page.context.window.fetch = page.context.fetch;
+  page.load("mock.js");
+  const begin = now, look = async (second) => { now = begin + second * 1000; return (await page.context.window.fetch("/app/chats/swarm-office")).json(); };
+  const team = (c) => c.desks.filter((d) => d.swarm?.lead === "ui");
+  assert.deepEqual((await look(0)).desks, []);
+  const steps = { 9: await look(9), 22: await look(22), 29: await look(29), 35: await look(35), 44: await look(44), 55: await look(55) };
+  assert.equal(steps[9].desks.filter((d) => !d.swarm?.lead).length, 5, "five direct reports");
+  assert.equal(steps[22].desks.find((d) => d.key === "palette").swarm.asking, 1);
+  assert.deepEqual([steps[29].desks.find((d) => d.key === "palette").swarm.asking, steps[29].desks.find((d) => d.key === "review").status], [0, "failed"]);
+  assert.equal(team(steps[35]).length, 10, "more than the canvas has faces for");
+  assert.equal(steps[44].rooms[0].status, "running");
+  assert.ok(steps[55].desks.every((d) => d.status !== "running"));
+  for (const c of Object.values(steps)) assert.equal(new Set(c.messages.map((m) => m.id)).size, c.messages.length);
+  // The next round begins anew, with messages the page has not seen.
+  const next = await look(69), seen = new Set(steps[9].messages.map((m) => m.id));
+  assert.ok(next.messages.length && next.messages.every((m) => !seen.has(m.id)));
+  hold({ detail: { paused: true } });
+  assert.equal((await look(95)).desks.length, next.desks.length, "held, it stays where it is");
+  hold({ detail: { paused: false } });
+  assert.ok((await look(110)).desks.length > next.desks.length);
+});
+
 test("linear desks show Read-only only for declared read access, even after the same desk changes", () => {
   const o = office();
   o.el.floor.dataset.layout = "linear";
