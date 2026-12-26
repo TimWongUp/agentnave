@@ -46,6 +46,7 @@ from agentnave.isolated.repo import (
     is_same_or_subpath,
     isolated_worktree_root,
     parse_worktrees,
+    recheck_repo_locked,
     ref_exists,
     resolve_mapped_cwd,
     resolve_target_commit,
@@ -211,11 +212,7 @@ class IsolatedDirs:
         base_oid: str,
         warnings: tuple[str, ...],
     ) -> CreatedIsolation:
-        rechecked = discover_repo(ctx.cwd)
-        if not same_dir(rechecked.repo_common_dir, ctx.repo_common_dir) or not same_dir(
-            rechecked.main_root, ctx.main_root
-        ):
-            raise IsolationError("Repository identity changed before acquiring lock")
+        recheck_repo_locked(ctx)
         ensure_info_exclude_locked(ctx.main_root)
         isolation_id, wt_path, branch_ref = _allocate_id_locked(self.store, ctx.main_root)
         branch_name = f"agentnave/{isolation_id}"

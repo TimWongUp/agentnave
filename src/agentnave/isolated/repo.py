@@ -237,7 +237,8 @@ def run_git(
         cmd.extend(["-c", f"core.hooksPath={empty_hooks_dir()}"])
     for item in config_overrides:
         cmd.extend(["-c", item])
-    if neutralize_filters and args and args[0] not in _NO_FILTER_COMMANDS:
+    reads_files = bool(args) and args[0] not in _NO_FILTER_COMMANDS
+    if neutralize_filters and reads_files and list(args[:2]) != ["worktree", "list"]:
         names = set(filter_driver_names(cwd))
         for other in filters_from:
             names.update(filter_driver_names(other))
@@ -357,9 +358,33 @@ def validate_cwd(cwd: Path | str) -> Path:
     return resolved
 
 
-def discover_repo(cwd: Path | str) -> RepoContext:
-    """Resolve the enclosing Git repository and validate its main worktree."""
-    resolved_cwd = validate_cwd(cwd)
+def _locate(cwd: Path) -> tuple[Path, Path, PurePosixPath]:
+    """The worktree root, repository common dir and prefix of cwd; a bare repository is refused."""
+    found = run_git(
+        [
+            "rev-parse",
+            "--path-format=absolute",
+            "--is-bare-repository",
+            "--show-toplevel",
+            "--git-common-dir",
+            "--show-prefix",
+        ],
+        cwd=cwd,
+        allowed_exit_codes=(0, 128),
+    )
+    lines = found.stdout.split(b"\n")
+    # Four lines, each ended. A path may hold a newline, and a bare repository or a failure
+    # prints fewer lines: ask one question at a time then, for exact paths and git's own error.
+    if found.returncode != 0 or len(lines) != 5 or lines[0].strip() != b"false":
+        return _locate_stepwise(cwd)
+    top, common, prefix = (
+        decode_git_path(line.removesuffix(b"\r") if os.name == "nt" else line)
+        for line in lines[1:4]
+    )
+    return Path(top).resolve(), Path(common).resolve(), PurePosixPath(prefix.rstrip("/"))
+
+
+def _locate_stepwise(resolved_cwd: Path) -> tuple[Path, Path, PurePosixPath]:
     bare_out = run_git(["rev-parse", "--is-bare-repository"], cwd=resolved_cwd).stdout.strip()
     if bare_out == b"true":
         raise IsolationError("Bare Git repositories cannot use isolated directories")
@@ -378,7 +403,48 @@ def discover_repo(cwd: Path | str) -> RepoContext:
         )
     ).resolve()
     prefix_raw = decode_git_path(run_git(["rev-parse", "--show-prefix"], cwd=resolved_cwd).line)
-    prefix = PurePosixPath(prefix_raw.rstrip("/")) if prefix_raw.rstrip("/") else PurePosixPath()
+    return source_root, common_dir, PurePosixPath(prefix_raw.rstrip("/"))
+
+
+def _check_main_root(main_root: Path, source_root: Path, common_dir: Path) -> None:
+    """Refuse a main worktree of another repository, or one with an unsafe container."""
+    # Git already found common_dir from source_root; ask again only for another directory.
+    if not (main_root == source_root and same_dir(main_root / ".git", common_dir)):
+        main_common = Path(
+            decode_git_path(
+                run_git(
+                    ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=main_root
+                ).line
+            )
+        ).resolve()
+        if not same_dir(common_dir, main_common):
+            raise IsolationError("Main worktree common-dir does not match repository common-dir")
+    container = main_root / WORKTREES_DIR_NAME
+    if is_link(container) or (container.exists() and not container.is_dir()):
+        raise IsolationError(f"Unsafe {WORKTREES_DIR_NAME} container under {main_root}")
+
+
+def recheck_repo_locked(ctx: RepoContext) -> None:
+    """Refuse when ctx.cwd no longer leads to the repository discover_repo validated, such as
+    after a directory was replaced by a link while waiting for the repository lock."""
+    if validate_cwd(ctx.cwd) != ctx.cwd or ctx.main_root.resolve() != ctx.main_root:
+        raise IsolationError("Repository identity changed before acquiring lock")
+    source_root, common_dir, prefix = _locate(ctx.cwd)
+    if (
+        source_root != ctx.source_root
+        or prefix != ctx.subdir_prefix
+        or not same_dir(common_dir, ctx.repo_common_dir)
+    ):
+        raise IsolationError("Repository identity changed before acquiring lock")
+    if not ctx.main_root.is_dir():
+        raise IsolationError(f"Main worktree is missing: {ctx.main_root}")
+    _check_main_root(ctx.main_root, source_root, common_dir)
+
+
+def discover_repo(cwd: Path | str) -> RepoContext:
+    """Resolve the enclosing Git repository and validate its main worktree."""
+    resolved_cwd = validate_cwd(cwd)
+    source_root, common_dir, prefix = _locate(resolved_cwd)
     worktrees = parse_worktrees(
         run_git(["worktree", "list", "--porcelain", "-z"], cwd=resolved_cwd).stdout
     )
@@ -387,16 +453,7 @@ def discover_repo(cwd: Path | str) -> RepoContext:
     main_root = worktrees[0].path.resolve()
     if not main_root.is_dir():
         raise IsolationError(f"Main worktree is missing: {main_root}")
-    main_common = Path(
-        decode_git_path(
-            run_git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=main_root).line
-        )
-    ).resolve()
-    if not same_dir(common_dir, main_common):
-        raise IsolationError("Main worktree common-dir does not match repository common-dir")
-    container = main_root / WORKTREES_DIR_NAME
-    if is_link(container) or (container.exists() and not container.is_dir()):
-        raise IsolationError(f"Unsafe {WORKTREES_DIR_NAME} container under {main_root}")
+    _check_main_root(main_root, source_root, common_dir)
     return RepoContext(
         cwd=resolved_cwd,
         source_root=source_root,

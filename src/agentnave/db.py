@@ -526,24 +526,33 @@ class Database:
         restore_round_bodies(state)
         return state, int(row[-1])
 
-    def private_conversations(self, workspace: str | None) -> list[Conversation]:
-        """Saved private naming scope, derived from existing task facts."""
+    def private_conversations(
+        self, workspace: str | None, known: dict[str, tuple[Conversation, int]] | None = None
+    ) -> list[tuple[Conversation, int]]:
+        """Saved private naming scope with revisions, derived from existing task facts.
+
+        A conversation in known whose revision still stands is returned as given, not read again.
+        """
         if workspace is None:
             return []  # Unknown bosses do not share a workspace.
         connection = self._read()
         if connection is None:
             return []
         try:
-            ids = connection.execute(
-                "SELECT id FROM conversations WHERE kind = 'task' AND manager_session IS ?",
+            rows = connection.execute(
+                "SELECT id, rev FROM conversations WHERE kind = 'task' AND manager_session IS ?",
                 (workspace,),
             ).fetchall()
         except sqlite3.Error as exc:
             raise OSError(str(exc)) from exc
-        states: list[Conversation] = []
-        for (id_,) in ids:
+        states: list[tuple[Conversation, int]] = []
+        for id_, rev in rows:
+            held = known.get(id_) if known is not None else None
+            if held is not None and held[1] == rev:
+                states.append(held)
+                continue
             with suppress(OSError, ValueError):
-                states.append(self.load(id_)[0])
+                states.append(self.load(id_))
         return states
 
     # Workspaces (ADR-0033)
@@ -779,6 +788,20 @@ class Database:
         """Replace the derived view when it differs; the conversation must still exist."""
         with self._write() as connection:
             _save_view(connection, conversation_id, view)
+
+    def save_views(self, views: list[tuple[str, int, bytes]]) -> set[str]:
+        """Replace several (conversation, revision, view) rows in one transaction; return the
+        conversations still at that revision. One saved or deleted meanwhile keeps its own view."""
+        current: set[str] = set()
+        with self._write() as connection:
+            for conversation_id, rev, view in views:
+                row = connection.execute(
+                    "SELECT rev FROM conversations WHERE id = ?", (conversation_id,)
+                ).fetchone()
+                if row is not None and row[0] == rev:
+                    _save_view(connection, conversation_id, view)
+                    current.add(conversation_id)
+        return current
 
 
 class Workspace(NamedTuple):

@@ -5193,6 +5193,160 @@ async def test_live_model_save_failure_recovers_without_losing_heartbeat(
         studio.db.close()
 
 
+def _named(id_: str, model: str, *, status: str = "succeeded") -> Conversation:
+    return Conversation(
+        id=id_,
+        title=id_,
+        kind="task",
+        manager_session="s-work",
+        tasks=[
+            TaskRecord(
+                id=f"{id_}-task",
+                provider="claude",
+                model=model,
+                cwd="/tmp",
+                prompt="work",
+                time=f"2026-11-06T00:00:0{id_[-1]}Z",
+                session_id=f"native-{id_}",
+                status=cast(Any, status),
+            )
+        ],
+    )
+
+
+def test_a_save_rewrites_only_renamed_sibling_views_in_one_transaction(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for id_ in ("c1", "c2", "c3", "c4"):
+        _create(data_root, _named(id_, "a" if id_ == "c1" else f"m-{id_}")).release()
+    studio = Conversations(InvocationManager(), data_root)
+    batches: list[set[str]] = []
+    save_views = Database.save_views
+
+    def counted(db: Database, rows: list[tuple[str, int, bytes]]) -> set[str]:
+        batches.append({row[0] for row in rows})
+        return save_views(db, rows)
+
+    def handle(id_: str) -> str:
+        return _views(data_root, id_)["director"]["tasks"][0]["identity"]["handle"]
+
+    def persist(id_: str, **changes: object) -> None:
+        with studio._writing(id_) as record:  # pyright: ignore[reportPrivateUsage]
+            for name, value in changes.items():
+                setattr(record.state.tasks[0], name, value)
+            studio._persist(record)  # pyright: ignore[reportPrivateUsage]
+
+    def drop_view(id_: str) -> None:
+        with sqlite3.connect(data_root / "agentnave.db") as raw:
+            raw.execute("UPDATE views SET body = '{}' WHERE conversation_id = ?", (id_,))
+
+    monkeypatch.setattr(Database, "save_views", counted)
+    try:
+        # The first save of a process checks every sibling, whatever the rows hold.
+        drop_view("c3")
+        persist("c4", output="one")
+        assert batches == [{"c1", "c2", "c3"}]
+        assert handle("c3").startswith("@m-c3")
+        # Nothing shown elsewhere changed: no sibling is touched.
+        persist("c4", output="two")
+        persist("c4", model="unique")
+        assert len(batches) == 1
+        # A collision renames only the sibling it collides with, and so does its end.
+        persist("c4", model="a")
+        assert batches[1:] == [{"c1"}]
+        assert handle("c1").endswith(" #1") and handle("c4").endswith(" #4")
+        persist("c4", model="b")
+        assert batches[2:] == [{"c1"}]
+        assert not handle("c1").endswith(" #1")
+
+        # Held by another server: skipped without waiting, and tried again by the next save.
+        other = Record.read(Database(data_root), data_root / "locks", "c1")
+        other.acquire()
+        try:
+            persist("c4", model="a")
+            assert len(batches) == 3 and not handle("c1").endswith(" #1")
+        finally:
+            other.release()
+            other.db.close()
+        persist("c4", output="three")
+        assert batches[3:] == [{"c1"}] and handle("c1").endswith(" #1")
+
+        # A failed write fails no save, and the next one writes the views again.
+        def fail(_db: Database, _rows: object) -> set[str]:
+            raise OSError("disk full")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Database, "save_views", fail)
+            persist("c4", model="b")
+        assert handle("c1").endswith(" #1") and handle("c4").startswith("@b")
+        persist("c4", output="four")
+        assert not handle("c1").endswith(" #1")
+    finally:
+        studio.db.close()
+
+
+def test_save_views_skips_a_conversation_saved_or_deleted_meanwhile(data_root: Path) -> None:
+    for id_ in ("c1", "c2", "c3"):
+        _create(data_root, _named(id_, id_)).release()
+    db = Database(data_root)
+    try:
+        before = _views(data_root, "c2")
+        _drop(data_root, "c3")
+        rows = [("c1", 1, b'{"new": 1}'), ("c2", 9, b'{"new": 2}'), ("c3", 1, b'{"new": 3}')]
+        assert db.save_views(rows) == {"c1"}
+        assert _views(data_root, "c1") == {"new": 1}
+        assert _views(data_root, "c2") == before
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_naming_batch_rereads_changed_conversations_and_ends_with_the_dispatch(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.private_naming import naming_batch, naming_peers
+
+    first = _create(data_root, _named("c1", "a"))
+    _create(data_root, _named("c2", "b")).release()
+    loads: list[str] = []
+    load = Database.load
+
+    def counted(db: Database, conversation_id: str) -> tuple[Conversation, int]:
+        loads.append(conversation_id)
+        return load(db, conversation_id)
+
+    def models() -> set[str]:
+        return {peer.requested for peer in naming_peers(first) or []}
+
+    ended = asyncio.Event()
+
+    async def run() -> set[str]:
+        await ended.wait()
+        return models()
+
+    monkeypatch.setattr(Database, "load", counted)
+    try:
+        with naming_batch():
+            assert models() == {"a", "b"}
+            assert sorted(loads) == ["c1", "c2"]
+            assert models() == {"a", "b"} and len(loads) == 2
+            # Another server saves between two steps of the dispatch: only that one is read.
+            _store(data_root, _named("c2", "changed").model_dump(mode="json"))
+            loads.clear()
+            assert models() == {"a", "changed"} and loads == ["c2"]
+            run_started_meanwhile = asyncio.create_task(run())
+            await asyncio.sleep(0)
+        # A run outlives the dispatch that started it and must not keep its cache.
+        _store(data_root, _named("c2", "later").model_dump(mode="json"))
+        loads.clear()
+        ended.set()
+        assert await run_started_meanwhile == {"a", "later"}
+        assert sorted(loads) == ["c1", "c2"]
+    finally:
+        first.release()
+        first.db.close()
+
+
 def test_private_native_key_transition_does_not_duplicate_task_or_merge_threads(
     data_root: Path,
 ) -> None:
