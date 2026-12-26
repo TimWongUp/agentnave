@@ -249,24 +249,53 @@ pub(super) fn events(db: &Connection, from: i64, to: i64) -> rusqlite::Result<Ve
          WHERE ts_ms >= ?1 AND ts_ms < ?2
          ORDER BY ts_ms, event_key",
     )?;
-    stmt.query_map(params![from, to], |r| {
-        Ok(Event {
-            key: r.get(0)?,
-            provider: r.get(1)?,
-            session: r.get(2)?,
-            root: r.get(3)?,
-            thread: r.get(4)?,
-            ts: r.get(5)?,
-            model: r.get(6)?,
-            fresh: r.get(7)?,
-            read: r.get(8)?,
-            write5: r.get(9)?,
-            write1: r.get(10)?,
-            output: r.get(11)?,
-            unknown: r.get(12)?,
-            cwd: r.get(13)?,
-            calls: r.get(14)?,
-        })
-    })?
-    .collect()
+    stmt.query_map(params![from, to], event_from_row)?.collect()
+}
+
+pub(super) fn events_by_threads(
+    db: &Connection,
+    threads: &[String],
+) -> rusqlite::Result<Vec<Event>> {
+    if threads.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for chunk in threads.chunks(500) {
+        let placeholders = vec!["?"; chunk.len()].join(",");
+        let sql = format!(
+            "SELECT event_key, provider, session_id, root_session_id, thread_hash,
+                    ts_ms, model, fresh_input, cache_read, cache_write_5m, cache_write_1h,
+                    output, cache_unknown, cwd, calls
+             FROM usage_events
+             WHERE thread_hash IN ({placeholders})
+             ORDER BY ts_ms, event_key"
+        );
+        let mut stmt = db.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(chunk.iter()), event_from_row)?;
+        for row in rows {
+            out.push(row?);
+        }
+    }
+    out.sort_by(|a, b| a.ts.cmp(&b.ts).then_with(|| a.key.cmp(&b.key)));
+    Ok(out)
+}
+
+fn event_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
+    Ok(Event {
+        key: r.get(0)?,
+        provider: r.get(1)?,
+        session: r.get(2)?,
+        root: r.get(3)?,
+        thread: r.get(4)?,
+        ts: r.get(5)?,
+        model: r.get(6)?,
+        fresh: r.get(7)?,
+        read: r.get(8)?,
+        write5: r.get(9)?,
+        write1: r.get(10)?,
+        output: r.get(11)?,
+        unknown: r.get(12)?,
+        cwd: r.get(13)?,
+        calls: r.get(14)?,
+    })
 }

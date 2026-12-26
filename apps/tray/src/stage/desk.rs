@@ -14,6 +14,8 @@ pub(super) struct Desk {
     pub(super) provider: String,
     pub(super) model: String,
     pub(super) effort: Option<String>,
+    // The latest call was started with the CLI's fast mode on.
+    pub(super) fast: bool,
     // What the latest call is for; a private call without a role goes by its dispatch's title.
     pub(super) role: Option<String>,
     // The specialist's stable id when the latest call was a specialist's; its name is `role`.
@@ -50,12 +52,14 @@ impl Desk {
         at: i64,
         model: &str,
         effort: Option<String>,
+        fast: bool,
         role: Option<String>,
     ) {
         if self.labelled.is_none_or(|old| at >= old) {
             self.labelled = Some(at);
             self.model = model.to_owned();
             self.effort = effort;
+            self.fast = fast;
             self.role = role;
         }
     }
@@ -177,6 +181,7 @@ impl Desk {
             "provider": self.provider,
             "model": self.model,
             "effort": self.effort,
+            "fast": self.fast,
             "role": self.role,
             "bot": self.bot,
             "access": self.access.as_ref().map(|(_, access)| access),

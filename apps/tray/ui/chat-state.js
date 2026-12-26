@@ -105,6 +105,8 @@ const el = {
   drIco: $("dr-ico"),
   drTitle: $("dr-title"),
   drSub: $("dr-sub"),
+  drHead: $("drawer")?.querySelector?.(".conv-head") || null,
+  drUsage: null,
   drAll: $("dr-all"),
   tl: $("timeline"),
   inner: $("tl-inner"),

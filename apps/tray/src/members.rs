@@ -822,6 +822,7 @@ pub(crate) fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
             "account",
             "model",
             "effort",
+            "fast",
             "weight",
             "fallbacks",
         ],
@@ -887,7 +888,17 @@ fn validate_pick(fields: &Map<String, Value>, what: &str, weighted: bool) -> Res
     {
         return Err(format!("{what} 的 effort 必须为字符串"));
     }
+    validate_fast(fields, what)?;
     validate_account(fields, what)
+}
+
+/// The optional `fast` of a pick: the CLI's fast mode, off when it is missing. Whether the model
+/// has one is the service's check at dispatch, since a CLI's list changes (ADR-0171).
+pub(crate) fn validate_fast(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
+    match fields.get("fast") {
+        None | Some(Value::Bool(_)) => Ok(()),
+        Some(_) => Err(format!("{what} 的 fast 必须为布尔值")),
+    }
 }
 
 /// The optional `account` of a pick: the id of a named account, which only Claude has. The file
@@ -948,7 +959,7 @@ pub(crate) fn validate_fallbacks(
         let item = object(item, &what)?;
         only(
             item,
-            &["provider", "account", "model", "effort", "weight"],
+            &["provider", "account", "model", "effort", "fast", "weight"],
             &what,
         )?;
         validate_pick(item, &what, weighted)?;

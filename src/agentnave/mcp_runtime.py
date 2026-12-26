@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -23,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from agentnave import __version__, provider_health
 from agentnave.adapters import get_adapter
+from agentnave.adapters.base import fast_option
 from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots_safe
 from agentnave.conversations import (
     CommittedEntry,
@@ -50,6 +52,7 @@ from agentnave.mcp_payloads import (
     RoundPayload,
     SeatRunPayload,
     TaskIsolationSummaryPayload,
+    TaskStartPayload,
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
@@ -90,6 +93,7 @@ from agentnave.orchestration_roles import (
 )
 from agentnave.read_snapshot import scoped
 from agentnave.retention import Retention
+from agentnave.review_settings import safe_auto_depth
 from agentnave.score_tasks import ScoreManager
 from agentnave.seats import safe_seats
 from agentnave.store import Review
@@ -480,6 +484,12 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
     except OSError:
         logging.getLogger(__name__).warning("Score interruption recovery failed", exc_info=True)
     try:
+        runtime.conversations.recover_orphaned_tasks()
+    except (OSError, ValueError):
+        logging.getLogger(__name__).warning(
+            "Orphaned task interruption recovery failed", exc_info=True
+        )
+    try:
         yield runtime
     finally:
         runtime.wait_tasks.close()
@@ -604,6 +614,21 @@ def _project_dispatch_seat(
         definition["seat"]["anyOf"].remove({"$ref": "#/$defs/OrchestrationRole"})
 
 
+REVIEW_DEPTH_ONLY_DESC = (
+    "Judge how deep a review a change needs, without starting anything; returns the review slots "
+    "to dispatch. It does not pick ordinary seats (picker=boss): name one from list_members."
+)
+
+
+def _depth_only_schema(schema: dict[str, Any]) -> None:
+    """With picker=boss, recommend_seat judges review depth and never picks a seat."""
+    review = cast(dict[str, Any], schema["properties"]["review"])
+    branches = cast(list[dict[str, Any]], review.pop("anyOf"))
+    review.pop("default", None)
+    review.update(next(branch for branch in branches if branch.get("type") != "null"))
+    schema["required"] = [*schema["required"], "review"]
+
+
 def _project_start_bot(schema: dict[str, Any], bots: list[BotConfig]) -> None:
     bot_prop = cast(dict[str, Any], schema["properties"]["bot"])
     bot_prop.pop("enum", None)
@@ -721,6 +746,7 @@ class _Server(MCPServer[Runtime]):
         medium = frozenset(card.kind for card in cards.values() if card.difficulty == "medium")
         image_enabled = IMAGE_SEAT_ID in cards
         decision = enabled and catalog.picker == "decision"
+        depth_only = mode != "meetings" and not decision and t3_error is None and safe_auto_depth()
         # An image card added after `image-generator` has a random id, as a custom card has.
         custom = any(
             card.kind == CUSTOM_KIND or (card.kind == IMAGE_KIND and card.id != IMAGE_SEAT_ID)
@@ -747,7 +773,7 @@ class _Server(MCPServer[Runtime]):
                     tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL)
                 elif name == "list_members":
                     tool = t3_tool_definition(T3_LIST_MEMBERS_TOOL)
-            elif name == "recommend_seat" and not decision and t3_error is None:
+            elif name == "recommend_seat" and not (decision or depth_only) and t3_error is None:
                 continue
             schema = json.loads(json.dumps(tool.input_schema))
             schema["additionalProperties"] = False
@@ -761,6 +787,8 @@ class _Server(MCPServer[Runtime]):
                 )
             elif name == "start_bot":
                 _project_start_bot(schema, bots)
+            elif name == "recommend_seat" and t3_doc is None and depth_only:
+                _depth_only_schema(schema)
             if name == "wait":
                 if not long_wait_enabled():
                     _restrict_wait_windows(schema)
@@ -792,7 +820,9 @@ class _Server(MCPServer[Runtime]):
                 "input_schema": compacted,
                 "output_schema": None,
             }
-            if name == "send_to_agent" and t3_bot_only:
+            if name == "recommend_seat" and t3_doc is None and depth_only:
+                update["description"] = REVIEW_DEPTH_ONLY_DESC
+            elif name == "send_to_agent" and t3_bot_only:
                 update["description"] = (
                     "Send only to a running Bot in your workspace started via start_bot "
                     "or its queued continuation. " + (tool.description or "")
@@ -802,6 +832,10 @@ class _Server(MCPServer[Runtime]):
                     "Meetings-only mode accepts only reply and cancel_queue to settle "
                     "already-running tasks. " + (tool.description or "")
                 )
+            # Python 3.13+ strips docstring indentation at compile time. Publish the same
+            # description and byte count on 3.12, including mode-specific tool variants.
+            if description := update.get("description", tool.description):
+                update["description"] = inspect.cleandoc(description)
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
             published.append(tool.model_copy(update=update))
@@ -974,8 +1008,8 @@ def _rejected(exc: Exception) -> ToolError:
 
 def started_payload(
     invocation_id: str, request: InvocationRequest, defaults_applied: list[str] | None = None
-) -> InvocationPayload:
-    payload: InvocationPayload = {
+) -> TaskStartPayload:
+    payload: TaskStartPayload = {
         "invocation_id": invocation_id,
         "status": "running",
         "reason": "started",
@@ -984,6 +1018,8 @@ def started_payload(
     }
     if "effort" in request.provider_options:
         payload["effort"] = str(request.provider_options["effort"])
+    if (fast := fast_option(request)) is not None:
+        payload["fast"] = fast
     if "model" in request.provider_options:
         payload["model"] = str(request.provider_options["model"])
     if request.account is not None:
@@ -1049,12 +1085,14 @@ def _isolation_summary_payload(summary: ChangeSummary) -> TaskIsolationSummaryPa
     }
     if summary.summary_status != "error":
         if summary.summary_status == "complete":
-            payload["changed_files_from_base"] = list(summary.changed_files_from_base)
+            payload["task_changed_files"] = list(summary.task_changed_files)
+            if summary.diff_base_oid is not None:
+                payload["diff_base_oid"] = summary.diff_base_oid
         if summary.head_oid is not None:
             payload["head_oid"] = summary.head_oid
         if summary.actual_branch is not None:
             payload["actual_branch"] = summary.actual_branch
-        if summary.truncated:
+        if summary.task_changed_files_truncated:
             payload["truncated"] = True
         if summary.uncommitted is not None:
             payload["uncommitted"] = summary.uncommitted
@@ -1132,6 +1170,8 @@ def update_payload(
             response["identity"] = identity
         if bot_id := conversations.task_bot(invocation_id):
             response["bot"] = bot_id
+        if (fast := conversations.task_fast(invocation_id)) is not None:
+            response["fast"] = fast
         message_id = conversations.task_message_id(invocation_id)
         if message_id is not None:
             response["message_id"] = message_id

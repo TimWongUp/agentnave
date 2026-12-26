@@ -203,24 +203,45 @@ def _page_items(items: list[dict[str, object]]) -> list[dict[str, object]]:
 
 
 class Snapshots:
-    """Bounded, process-local continuations of index metadata, and of the message slices an
-    oversized refs read asked for; never other source bodies."""
+    """Bounded process-local continuations of history reads and wait deliveries."""
 
     def __init__(self) -> None:
         self._items: dict[str, tuple[float, str, list[dict[str, object]]]] = {}
+        self._pending: set[str] = set()
 
     def _prune(self) -> None:
         for token, (expires, _, _) in list(self._items.items()):
             if expires < time.monotonic():
                 del self._items[token]
+                self._pending.discard(token)
 
-    def put(self, owner: str, items: list[dict[str, object]]) -> str:
+    def put(self, owner: str, items: list[dict[str, object]], *, pending: bool = False) -> str:
         self._prune()
-        if len(self._items) >= 32:
-            del self._items[next(iter(self._items))]
+        # Only disposable snapshots compete for the history cache. Unread waits
+        # are released on delivery or expire after the same ten-minute lifetime.
+        while len(self._items) - len(self._pending) >= 32:
+            oldest = next(key for key in self._items if key not in self._pending)
+            del self._items[oldest]
         token = uuid4().hex
-        self._items[token] = (time.monotonic() + 600, owner, _page_items(items))
+        if pending:
+            self._pending.add(token)
+        self._items[token] = (
+            time.monotonic() + 600,
+            owner,
+            items if owner.startswith("reports:") else _page_items(items),
+        )
         return token
+
+    def received(self, cursor: str) -> None:
+        self._pending.discard(cursor.partition(".")[0])
+
+    def contains(self, cursor: str) -> bool:
+        self._prune()
+        return cursor.partition(".")[0] in self._items
+
+    def restart_safe(self) -> bool:
+        self._prune()
+        return not self._pending
 
     def page(
         self,

@@ -35,6 +35,7 @@ mod providers;
 mod proxy;
 mod response;
 mod retired_providers;
+mod review_settings;
 mod review_slots;
 mod rules;
 mod scores;
@@ -678,6 +679,7 @@ mod tests {
             ("POST", "/app/decision-key"),
             ("POST", "/app/t3-seats"),
             ("POST", "/app/review-slots"),
+            ("POST", "/app/review-settings"),
             ("POST", "/app/provider-health/clear"),
             ("POST", "/app/accounts/create"),
             ("POST", "/app/accounts/link"),
@@ -762,6 +764,7 @@ mod tests {
         assert!(!preview_refuses(true, "GET", "/settings/members"));
         assert!(!preview_refuses(true, "GET", "/app/t3-seats"));
         assert!(!preview_refuses(true, "GET", "/app/review-slots"));
+        assert!(!preview_refuses(true, "GET", "/app/review-settings"));
         assert!(!preview_refuses(
             true,
             "HEAD",

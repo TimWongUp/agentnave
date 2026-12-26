@@ -2321,11 +2321,18 @@ test("employees render as a compact left CLI list, with Claude default status at
   assert.match(claudeListJson, /已登录 · max/);
   assert.doesNotMatch(claudeListJson, /tim@example\.com|ti\*\*\*/);
 
-  // Default expanded app is the first active row (codex); each executable row has a single switch.
-  assert.equal(listItems[0].attrs["aria-expanded"], "true");
+  // All apps start collapsed on initial render; each executable row still has a single switch.
+  for (const item of listItems) {
+    assert.equal(item.attrs["aria-expanded"], "false");
+  }
+  assert.equal(app.run('collectByClass($("cli-cards").children, "detail-panel").length'), 0);
+  assert.ok(app.run('findKey($("cli-cards").children, "codex/membership")'));
+
+  // Clicking Codex expands only Codex detail without Claude account rows.
+  app.run('findKey($("cli-cards").children, "select/cli:codex").listeners.click()');
+  assert.equal(app.run('findKey($("cli-cards").children, "select/cli:codex").attrs["aria-expanded"]'), "true");
   const codexDetail = app.run('collectByClass($("cli-cards").children, "detail-panel")[0]');
   assert.equal(codexDetail.dataset.provider, "codex");
-  assert.ok(app.run('findKey($("cli-cards").children, "codex/membership")'));
   assert.equal(app.run('collectByClass(collectByClass($("cli-cards").children, "detail-panel")[0], "claude-accounts-row").length'), 0);
 
   // Selecting Claude Code shows default account status bar at top and Default row in Accounts list even with 0 named accounts.
@@ -3730,13 +3737,34 @@ test("a key typed for a platform never goes to the one a failed save puts back",
   assert.equal(shown(), "gemini,false");
 });
 
-test("broken review and key files are told above the folds", async () => {
+test("broken review and key files are told at the top of their own page", async () => {
   const { app, seats } = tableEditor({ version: 1 });
   seats.loaded.key_error = "密钥文件损坏";
   await app.run("loadOrchestration()");
   app.run('AN.settings.reviewError = "评审文件损坏"; AN.settings.renderRules()');
-  const text = JSON.stringify(app.run('$("orchestration-alerts")').children);
-  assert.ok(text.includes("评审文件损坏") && text.includes("密钥文件损坏"));
+  const told = (id) => JSON.stringify(app.run(`$("${id}")`).children);
+  assert.ok(told("review-alerts").includes("评审文件损坏") && !told("review-alerts").includes("密钥文件损坏"));
+  assert.ok(told("orchestration-alerts").includes("密钥文件损坏") && !told("orchestration-alerts").includes("评审文件损坏"));
+  // Told once: the seats that cannot be saved are not drawn below it.
+  app.run("AN.settings.renderReviewSeats()");
+  assert.equal(app.run('$("review-seats").children.length'), 0);
+  assert.equal(app.run('$("review-seats-group").hidden'), true);
+  app.run('AN.settings.reviewError = null; AN.settings.renderRules(); AN.settings.renderReviewSeats()');
+  assert.equal(app.run('$("review-alerts").children.length'), 0);
+  assert.equal(app.run('$("review-seats-group").hidden'), false);
+});
+
+test("unsaved review edits mark 评审 alone, and still hold back leaving", async () => {
+  const { app } = tableEditor({ version: 1 });
+  await app.run("loadOrchestration()");
+  const marks = () => app.run('renderBadge(); [$("orchestration-badge").hidden, $("review-badge").hidden, orchestrationUnsaved()].join()');
+  assert.equal(marks(), "true,true,false");
+  app.run("window.AgentNaveSkills.changed = () => true");
+  assert.equal(marks(), "true,false,true");
+  app.run("window.AgentNaveSkills.changed = () => false");
+  app.run('orchestration.document = { version: 1, preset: "split" }; $("custom-text").value = "x"; customTouched = true;');
+  app.run('$("custom-text").listeners.input?.()');
+  assert.equal(marks(), "false,true,true");
 });
 
 test("a key typed for one custom address never goes to the address a failed save puts back", async () => {
@@ -3767,4 +3795,71 @@ test("the mode control still moves a boss that was set apart while a first custo
   await app.run("settled()");
   const [, doc] = state.posts.at(-1);
   assert.equal(doc.apps?.codex ?? doc.preset, "off");
+});
+
+// ---- Fast mode of a seat (ADR-0171) ----
+
+test("a review slot offers fast only for a model that has it, off by default, and drops it with the model", async () => {
+  const app = reviewEditor({
+    "review-main": { provider: "codex", model: "chat-model", fallbacks: [{ provider: "codex", model: "plain" }] },
+    "review-quick": { provider: "codex", model: "plain", fast: true },
+  });
+  app.run(`detected.codex.models = [{ id: "chat-model", fast: true }, { id: "plain" }, { id: "other", fast: true }];`);
+  await app.run("loadReviewSlots()");
+  const seat = (slot = "review-main") => JSON.parse(app.run(`JSON.stringify(seatsShown()["${slot}"])`));
+  const find = (key) => findKey(app.run('$("review-seats")'), key);
+  const change = (key, target) => find(key).listeners.change({ target });
+
+  assert.equal(find("review-main/fast").checked, false);
+  assert.match(find("review-main/fast").attrs["aria-label"], /更耗额度/);
+  assert.equal(find("review-main/fb0/fast"), null, "no switch for a model without fast");
+  change("review-main/fast", { checked: true });
+  assert.equal(seat().fast, true);
+  assert.equal(find("review-main/fast").checked, true);
+  change("review-main/fast", { checked: false });
+  assert.equal("fast" in seat(), false, "off is left out of the file");
+
+  change("review-main/fast", { checked: true });
+  change("review-main/model", { value: "other" });
+  assert.equal("fast" in seat(), false, "another model starts off");
+  // One saved on a model that has no fast mode stays in sight, so it can be turned off.
+  assert.equal(find("review-quick/fast").checked, true);
+  assert.match(find("review-quick/fast").attrs["aria-label"], /当前模型不支持/);
+  assert.equal(app.run(`seatPickIssue({ provider: "codex", model: "plain", fast: true })`), true, "the folded card says so too");
+  assert.equal(app.run(`seatPickIssue({ provider: "codex", model: "other", fast: true })`), false);
+  change("review-quick/fast", { checked: false });
+  assert.equal(find("review-quick/fast"), null);
+  assert.equal("fast" in seat("review-quick"), false);
+  app.run("discardAdvanced()");
+});
+
+test("fast on a task seat and its candidate is saved, read back and turned off again", async () => {
+  const table = JSON.parse(readFileSync(`${FIXTURES}/seats/valid-fast.json`, "utf8"));
+  const { app, seats, S } = tableEditor(table);
+  app.run(`detected.claude = { installed: true, models: [{ id: "claude-opus-5-5", fast: true }] };
+    detected.codex.models = [{ id: "gpt-6.2-sol", fast: true }];`);
+  await app.run("loadOrchestration()");
+  assert.equal(S((s) => s.changed()), false);
+  const saved = () => S((s) => s.document()).seats[0];
+  assert.deepEqual([saved().fast, ...saved().fallbacks.map((pick) => pick.fast)], [true, true, undefined]);
+  const rows = [];
+  const walk = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (node.dataset?.focusKey) rows.push(node);
+    for (const child of [node.children].flat(Infinity)) walk(child);
+  };
+  walk(app.run('$("orchestration-roles")'));
+  rows.find((node) => /\/toggle$/.test(node.dataset.focusKey) && !/worker|explorer/.test(node.dataset.focusKey))?.listeners.click();
+  rows.length = 0;
+  walk(app.run('$("orchestration-roles")'));
+  const control = (end) => rows.find((node) => node.dataset.focusKey.endsWith(end));
+  assert.equal(control("easy/fast").checked, true);
+  assert.equal(control("easy/fb0/fast").checked, true);
+  control("easy/fast").listeners.change({ target: { checked: false } });
+  await app.run("settled()");
+  assert.deepEqual(seats.posts.at(-1).seats.seats[0].fallbacks[0], { provider: "codex", model: "gpt-6.2-sol", fast: true });
+  assert.equal("fast" in seats.posts.at(-1).seats.seats[0], false);
+  await app.run("window.AgentNaveSeats.load()");
+  assert.equal("fast" in saved(), false);
+  assert.equal(saved().fallbacks[0].fast, true);
 });

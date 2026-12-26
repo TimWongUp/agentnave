@@ -337,6 +337,7 @@ function createMessage(m) {
       rec.progress = h("div.bub-progress", { hidden: true });
       rec.divider = h("hr.bub-divider", { hidden: true });
       rec.bub = h("div.bub", {}, rec.progress, rec.divider, rec.text_, rec.detail);
+      rec.usage = h("div.m-usage", { hidden: true });
       rec.more = h("button.more", { type: "button", hidden: true }, L("展开全文", "Show more"));
       rec.more.addEventListener("click", () => toggleMessage(rec));
       rec.el = h(
@@ -344,6 +345,7 @@ function createMessage(m) {
         {},
         h("div.note-head", {}, rec.ava, rec.role, rec.name, rec.who, rec.rank, rec.way, rec.time),
         rec.bub,
+        rec.usage,
         rec.more,
         rec.tree,
       );
@@ -399,6 +401,7 @@ function createMessage(m) {
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
   rec.meta = h("div.m-meta", { hidden: true }, rec.metaFaces, rec.metaText);
+  rec.usage = m.kind !== "typing" ? h("div.m-usage", { hidden: true }) : null;
   if (m.kind !== "typing") {
     rec.more = h("button.more", { type: "button", hidden: true }, L("展开全文", "Show more"));
     rec.more.addEventListener("click", () => toggleMessage(rec));
@@ -422,6 +425,7 @@ function createMessage(m) {
     ),
     rec.bub,
     rec.meta,
+    rec.usage || null,
     rec.more || null,
     rec.tree,
   );
@@ -689,6 +693,31 @@ function messageWay(m, ctx) {
   return ctx.channels.owner.get(m.id) ? L("↑ 组长", "↑ Lead") : L("↑ 主管", "↑ Supervisor");
 }
 
+function applyMessageUsage(rec, m, group, deskKey) {
+  if (!rec?.usage) return;
+  const info =
+    deskKey &&
+    m?.desk === deskKey &&
+    typeof m.id === "string" &&
+    m.id.endsWith(":result") &&
+    typeof ChatUsage !== "undefined"
+      ? ChatUsage.turnInfo?.(group, deskKey, m.conversation, m.task_id)
+      : null;
+  if (!info) {
+    rec.usage.hidden = true;
+    return;
+  }
+  setText(rec.usage, info.text);
+  setAttr(
+    rec.usage,
+    "title",
+    info.unpriced
+      ? L("本轮 token · 缓存命中率", "turn tokens · cache hit rate")
+      : L("本轮折算花费 · token · 缓存命中率", "turn estimated cost · tokens · cache hit rate"),
+  );
+  rec.usage.hidden = false;
+}
+
 function updateMessage(rec, m, ctx, id) {
   rec.id = id;
   rec.message = m;
@@ -724,6 +753,11 @@ function updateMessage(rec, m, ctx, id) {
     setText(rec.text_, approval ? approvalText(m) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
     if (!approval) globalThis.ChatTimeline?.sync(rec, m);
+    if (!approval && rec.usage) {
+      const d = state.drawer;
+      const deskKey = d?.kind === "channel" || d?.kind === "desk" ? (d.key || d.lead) : null;
+      applyMessageUsage(rec, m, ctx.c?.group, deskKey);
+    }
     if (rec.tree) renderDelegationTree(rec, m, ctx);
     return;
   }
@@ -770,6 +804,11 @@ function updateMessage(rec, m, ctx, id) {
   } else {
     renderMessageBody(rec, m, peer);
     if (!peer && m.kind === "reply") globalThis.ChatTimeline?.sync(rec, m);
+    if (rec.usage) {
+      const d = state.drawer;
+      const deskKey = d?.kind === "channel" || d?.kind === "desk" ? (d.key || d.lead) : null;
+      applyMessageUsage(rec, m, ctx.c?.group, deskKey);
+    }
   }
   if (rec.tree) renderDelegationTree(rec, m, ctx);
 }

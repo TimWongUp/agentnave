@@ -203,14 +203,14 @@ def _select_meeting_seats(
 
 # What a caller may still choose for an isolated seat; the App's tier and defaults decide the
 # rest, and the meeting prompt, not the service, keeps the seats to answering (ADR-0136).
-_ISOLATED_SEAT_OPTIONS = frozenset({"model", "effort", "provider"})
+_ISOLATED_SEAT_OPTIONS = frozenset({"model", "effort", "fast", "provider"})
 
 
 def _check_isolated_options(members: list[GroupSeatSpec]) -> None:
     for seat in members:
         if extra := sorted(set(seat.provider_options) - _ISOLATED_SEAT_OPTIONS):
             raise ValueError(
-                f"isolated seat {seat.id} options may set only model and effort "
+                f"isolated seat {seat.id} options may set only model, effort and fast "
                 f"(and a model backend's provider), not {', '.join(extra)}"
             )
 
@@ -468,6 +468,8 @@ def _open_show(
                 *([PROVIDER_TASK_INSTRUCTIONS_APPLIED] if provider_instructions_applied else []),
             ],
         }
+        if isinstance(fast := seat.provider_options.get("fast"), bool):
+            item["fast"] = fast
         if seat.account is not None:
             item["account"] = seat.account
         if (receipt := receipts.get(seat.id)) is not None:
@@ -565,7 +567,7 @@ async def run_round(
         Field(
             description=(
                 "New meeting only: each seat runs in its own empty directory, cwd is ignored, and "
-                "seat options may only set model and effort (and Pi's or DeepSeek's provider); "
+                "seat options may only set model, effort and fast (and Pi's or DeepSeek's provider); "
                 "the App's permission tier and defaults apply as usual and no tool is "
                 "disabled, so the prompt must say what seats may not do."
             )

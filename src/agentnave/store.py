@@ -174,6 +174,8 @@ class TaskRecord(BaseModel):
     provider: str
     model: str
     effort: str | None = None
+    # The `fast` option the run was started with; None left the CLI's own setting alone.
+    fast: bool | None = Field(default=None, exclude_if=lambda v: v is None)
     # True when the caller explicitly passed provider_options.model (or inherited one without switching seat).
     explicit_model: bool = False
     # As on a seat: a resumed thread keeps its account, whose directory holds the session.
@@ -226,6 +228,8 @@ class TaskRecord(BaseModel):
     # Set when this thread created or rebuilt the directory; inherited on resume, never from
     # merely running inside it (ADR-0092).
     isolation_owned: bool = False
+    # True: the provider process certainly never ran. None: it ran, or that is not known.
+    never_started: bool | None = Field(default=None, exclude_if=lambda v: v is None)
     # Message ids this task had injected into its prompt; the saved prompt stays the manager's.
     forward: list[str] = Field(default_factory=lambda: [])
     capture_incomplete: bool = False

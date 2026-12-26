@@ -59,6 +59,14 @@ _PROGRESS_INSTRUCTIONS_EN = (
     "After finishing a phase or changing direction, write one sentence before calling a tool "
     "stating what you just found and what you will do next."
 )
+_KEYCHAIN_BROWSER_NOTE_ZH = (
+    "当前独立账号已替换 HOME，如须操作浏览器，只用 Playwright 无头模式并带 "
+    "--use-mock-keychain，不要直接启动 Chrome/Chromium。"
+)
+_KEYCHAIN_BROWSER_NOTE_EN = (
+    "This isolated account overrides HOME; if you need a browser, use Playwright headless "
+    "with --use-mock-keychain and do not launch Chrome/Chromium directly."
+)
 
 
 def _antigravity_unset_env() -> tuple[str, ...]:
@@ -289,6 +297,8 @@ class AntigravityAdapter(AdapterHooks):
             )
         if not request.meeting and not request.user_direct:
             parts.append(_PROGRESS_INSTRUCTIONS_ZH if zh else _PROGRESS_INSTRUCTIONS_EN)
+        if getattr(request, "account", None) and sys.platform == "darwin":
+            parts.append(_KEYCHAIN_BROWSER_NOTE_ZH if zh else _KEYCHAIN_BROWSER_NOTE_EN)
         return "\n".join(parts) or None
 
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:

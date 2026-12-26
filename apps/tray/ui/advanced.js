@@ -126,7 +126,7 @@
     S.updateControls();
     // Cards name the seats their pool left out.
     S.renderCards();
-    revealSection();
+    revealDecision();
   }
 
   // A meeting seat's own model is listed in 应用 first, as a task seat's is.
@@ -525,12 +525,15 @@
     box.replaceChildren(...[
       orchestration?.error && alert(AN.L("编排配置（orchestration.json）有错误，暂时不能保存", "Orchestration config (orchestration.json) has errors and cannot be saved"), orchestration.error),
       ...(seatsModule()?.alerts?.(alert) || []),
-      S.reviewError && alert(AN.L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved"),
-        AN.L(`${S.reviewError}。请修复数据目录里的这个文件（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix this file in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)),
       S.refusedSave("t3") && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), S.refusedSave("t3")),
       window.AgentNaveT3Seats?.problem?.() && alert(AN.L("T3 Code 工位没有保存", "T3 Code seats were not saved"), window.AgentNaveT3Seats.problem()),
       unwritten.length && alert(AN.L("主管的规则文件没有写入", "Some supervisors’ rules files were not written"), ...unwritten.map((file) => `${file.path}${AN.L("：", ": ")}${fileState(file)[1]}`)),
       residueAlert(),
+    ].filter(Boolean));
+    $("review-alerts").replaceChildren(...[
+      ...(window.AgentNaveReviewSwitches?.alerts(alert) || []),
+      S.reviewError && alert(AN.L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved"),
+        AN.L(`${S.reviewError}。请修复数据目录里的这个文件（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix this file in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)),
     ].filter(Boolean));
   }
 
@@ -821,11 +824,30 @@
     if (!cliUsable(scene)(provider)) return true;
     if (pick.account && !accountLabel(pick.account)) return true;
     if (!seatModels(provider).length) return true;
+    if (pick.fast && !S.takesFast(provider, pick.model)) return true;
     if (scene === "discussion") return S.meetings.pinIssue(pick);
     return Boolean(pick.model) && (outOfPool(provider, pick.model) || unlisted(provider, pick.model));
   }
 
-  // A seat's CLI, then one of that CLI's models, then an effort or the member's default.
+  // The pick's fast switch, off by default; only for a model that has a fast mode. One saved on a
+  // model that no longer has it still shows, so it can be turned off (ADR-0171).
+  function fastSwitch(key, name, seat, onSet) {
+    const takes = S.takesFast(seat?.provider, seat?.model);
+    if (!takes && !seat?.fast) return null;
+    const note = takes ? AN.L("更耗额度", "Uses more quota") : AN.L("当前模型不支持", "Not on this model");
+    return el("label", { className: "seat-fast", title: takes && seat.provider === "claude" ? AN.L("订阅账号从用量额度另外扣费", "Subscription accounts pay for it from usage credits") : "" },
+      el("input", {
+        type: "checkbox", className: "switch-input", dataset: { focusKey: `${key}/fast` }, checked: Boolean(seat.fast), "aria-label": AN.L(`${name}的 Fast（${note}）`, `Fast for ${name} (${note})`),
+        onChange: (e) => {
+          const { fast, ...rest } = seat;
+          onSet(e.target.checked ? { ...rest, fast: true } : rest);
+        },
+      }),
+      el("span", {}, "Fast"), el("span", { className: `s-muted${takes ? "" : " is-bad"}` }, note));
+  }
+
+  // A seat's CLI, then one of that CLI's models, then an effort or the member's default, and the
+  // fast switch under them where the model has one.
   function seatSelects(key, name, seat, onSet, unset = AN.L("自动", "Auto"), modelLabel = AN.L(`${name}的模型`, `Model for ${name}`), scene = "task", taken = new Set((seat?.fallbacks || []).map((pick) => choiceKey(pick, scene)))) {
     const provider = seat?.provider || "";
     const usable = cliUsable(scene);
@@ -880,19 +902,18 @@
       reviewSelect(`${key}/model`, modelLabel, shownModel,
         seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),
+      fastSwitch(key, name, seat, onSet),
     ];
   }
 
   // One row per slot (review-main, review-quick, review-verify).
   function renderReviewSeats() {
+    window.AgentNaveReviewSwitches?.render();
     const box = $("review-seats");
     if (!box) return;
     const focusKey = document.activeElement?.dataset?.focusKey;
     if (S.reviewError) {
-      box.replaceChildren(el("div", { className: "s-alert is-bad" },
-        el("div", { className: "s-alert-body" },
-          el("strong", {}, AN.L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved")),
-          el("p", {}, AN.L(`${S.reviewError}。请修复数据目录里的 review-slots.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix review-slots.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)))));
+      box.replaceChildren();
       window.AgentNaveT3Seats?.renderReview();
       S.syncScopeViews?.();
       return;
@@ -925,12 +946,17 @@
     ? el("span", { className: "s-muted is-bad", role: "status" }, error || AN.L(`无法读取应用与模型：${S.documentError}`, `Could not read apps and models: ${S.documentError}`))
     : el("span", { className: "s-muted", role: "status" }, AN.L("正在读取…", "Loading…")));
 
-  // Whether anything here would be lost on leaving: an incomplete card or text not saved yet.
-  const orchestrationUnsaved = () => customUnsaved() || orchestrationChanged() || seatsChanged()
-    || Boolean(seatsModule()?.changed()) || Boolean(window.AgentNaveT3Seats?.changed()) || Boolean(window.AgentNaveSkills?.changed());
+  // Whether anything on 编排与工位 or 评审 would be lost on leaving: an incomplete card or text not saved yet.
+  const seatingUnsaved = () => customUnsaved() || orchestrationChanged()
+    || Boolean(seatsModule()?.changed()) || Boolean(window.AgentNaveT3Seats?.seatsChanged?.());
+  const reviewUnsaved = () => seatsChanged() || Boolean(window.AgentNaveReviewSwitches?.changed())
+    || Boolean(window.AgentNaveT3Seats?.reviewChanged?.()) || Boolean(window.AgentNaveSkills?.changed());
+  const orchestrationUnsaved = () => seatingUnsaved() || reviewUnsaved();
 
   function renderBadge() {
-    $("orchestration-badge").hidden = !orchestrationUnsaved() || Boolean(S.savingNow());
+    const saving = Boolean(S.savingNow());
+    $("orchestration-badge").hidden = !seatingUnsaved() || saving;
+    $("review-badge").hidden = !reviewUnsaved() || saving;
     S.syncScopeViews?.();
   }
 
@@ -957,6 +983,7 @@
       $("custom-text").value = savedCustom();
       revertOrchestration();
     }
+    window.AgentNaveReviewSwitches?.discard();
     window.AgentNaveSkills?.discard();
     seatsModule()?.discard();
     window.AgentNaveT3Seats?.discard();
@@ -964,20 +991,17 @@
     S.updateControls();
   }
 
-  // Old links to 决策模型 and 评审规则 open their part of this page, once it is drawn.
-  let sectionWanted = null;
-  function openSection(name) {
-    sectionWanted = name;
-    revealSection();
+  // Old links to 决策模型 open its row on 编排与工位, once that page is drawn.
+  let decisionWanted = false;
+  function openDecision() {
+    decisionWanted = true;
+    revealDecision();
   }
-  function revealSection() {
-    if (!sectionWanted || !orchestration || $("pane-orchestration").classList.contains?.("is-loading")) return;
-    const review = sectionWanted === "review";
-    sectionWanted = null;
-    if (review) $("review-rules").open = true;
-    else seatsModule()?.openDecision?.();
-    const place = review ? $("review-rules") : $("decision-settings").children[0];
-    place?.scrollIntoView?.({ block: review ? "start" : "center" });
+  function revealDecision() {
+    if (!decisionWanted || !orchestration || $("pane-orchestration").classList.contains?.("is-loading")) return;
+    decisionWanted = false;
+    seatsModule()?.openDecision?.();
+    $("decision-settings").children[0]?.scrollIntoView?.({ block: "center" });
   }
 
   function bindAdvanced() {
@@ -1011,9 +1035,9 @@
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
     setMode, setBossMode, setShare, setOption, saveCustom, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRules, renderRuleFiles, takeRules, redrawOrchestration,
     seatsShown, seatConflicts, seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatRow, seatPickIssue, renderReviewSeats,
-    loadReviewSlots, reviewSlots, membersReady, readingRow, accountLabel, withFallbacks, orchestrationUnsaved, renderBadge, advancedEdited, discardAdvanced, bindAdvanced, openSection, revealSection,
+    loadReviewSlots, reviewSlots, membersReady, readingRow, accountLabel, withFallbacks, orchestrationUnsaved, renderBadge, advancedEdited, discardAdvanced, bindAdvanced, openDecision, revealDecision,
     orchestrationShown, bossMode, roleCatalog, seatPresets, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue,
-    reviewSeatsChanged: seatsChanged,
+    reviewSeatsChanged: seatsChanged, switchRow,
   });
   S.share({
     orchestration: [() => orchestration, (v) => { orchestration = v; }],

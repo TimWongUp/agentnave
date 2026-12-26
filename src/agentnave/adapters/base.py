@@ -225,6 +225,10 @@ class ProviderAdapter(Protocol):
 
     def model_spellings(self, model: str) -> tuple[str, ...]: ...
 
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None: ...
+
     def activity(self, event: dict[str, object]) -> ProviderActivity | None: ...
 
     def timeline(
@@ -370,6 +374,14 @@ class AdapterHooks:
     def steer_ack_event(self, event: dict[str, object]) -> SteerAck | None:
         return None
 
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
+        """Why this CLI cannot run `model` with the `fast` option, None when it can (ADR-0171).
+        `published` are the names the App read from the CLI's own model picker; `account_dir` is a
+        named account's configuration directory, None for the default account."""
+        return f"{self.name} has no fast option"
+
     def account_warnings(self, environment: Mapping[str, str]) -> list[str]:
         """What in the inherited environment may decide the login instead of the account's."""
         return []
@@ -414,6 +426,20 @@ def failure_status(text: str) -> InvocationStatus:
 def error_summary(text: str, fallback: str, limit: int = 512) -> str:
     normalized = " ".join(text.split())
     return (normalized or fallback)[:limit]
+
+
+FAST_OPTION = (
+    "fast (boolean; the CLI's faster, costlier mode, only for models that have it; set it only "
+    "when the user explicitly asks)"
+)
+
+
+def fast_option(request: InvocationRequest) -> bool | None:
+    """The `fast` option: on, off, or None to leave the CLI's own setting alone."""
+    fast = request.provider_options.get("fast")
+    if fast is not None and not isinstance(fast, bool):
+        raise ValueError(f"{request.provider} fast must be true or false")
+    return fast
 
 
 def option_args(request: InvocationRequest, allowlist: dict[str, str]) -> tuple[str, ...]:

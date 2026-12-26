@@ -976,6 +976,17 @@ def _dispatch_note(
             )
         if not request.user_direct:
             parts.append("不写用户共享记忆。" if zh else HANDED_OUT_INSTRUCTIONS)
+    if not request.meeting and not request.user_direct:
+        if full:
+            parts.append(
+                "先写结论，再写依据。" if zh else "Lead with the conclusion, then give evidence."
+            )
+        if not request.read_only and (full or (previous and previous.read_only)):
+            parts.append(
+                "完成时写明提交号、测试结果和没验证的部分。"
+                if zh
+                else "Report the commit hash, test results and what remains unverified."
+            )
     if full or previous is None or can_ask != previous.can_ask:
         if zh:
             parts.append("可用原生提问。" if can_ask else "不可用原生提问工具。")
@@ -2180,6 +2191,7 @@ class InvocationManager:
                 record.request.session_id,
                 _duration_ms(started),
                 InvocationError("launch_error", str(exc)),
+                never_started=supervised is None,
             )
         finally:
             record.finish_steers()
@@ -2410,6 +2422,8 @@ class InvocationManager:
                 error,
                 capture_incomplete=capture_incomplete,
                 progress_heads=tuple(record.progress_heads),
+                # Only the supervisor reports this code here: it could not start the provider.
+                never_started=error is not None and error.code == "launch_error",
             )
             return _scrub(
                 await self._observe(
@@ -2483,6 +2497,7 @@ def _cancelled_before_spawn(
         prepared.session_id or record.request.session_id,
         _duration_ms(record.started_at),
         InvocationError("cancelled", "invocation was cancelled"),
+        never_started=True,
     )
 
 

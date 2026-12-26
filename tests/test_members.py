@@ -47,6 +47,7 @@ from agentnave.orchestration_roles import (
     SeatsFile,
     role_catalog,
 )
+from agentnave.review_settings import ReviewSettingsFile
 from agentnave.review_slots import ReviewSlotsFile
 from agentnave.seats import DecisionModelFileError, SeatsFileError, read_decision_model, task_seats
 from agentnave.t3_seats import T3SeatsFile
@@ -58,6 +59,7 @@ APP_MODELS: dict[
     type[
         MemberFile
         | ReviewFile
+        | ReviewSettingsFile
         | ReviewSlotsFile
         | OrchestrationFile
         | PermissionFile
@@ -79,6 +81,7 @@ APP_MODELS: dict[
     "seats": SeatsFile,
     "decision-model": DecisionModelFile,
     "review": ReviewFile,
+    "review-settings": ReviewSettingsFile,
     "review-slots": ReviewSlotsFile,
     "orchestration": OrchestrationFile,
     "permissions": PermissionFile,
@@ -2008,6 +2011,7 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
                     "access": "read",
                     "difficulty": "easy",
                     **devin,
+                    "fast": True,
                     "fallbacks": [claude],
                 },
                 {
@@ -2052,8 +2056,9 @@ def test_app_files_naming_a_retired_cli_are_read_without_it(
     assert orchestration.meeting.seats[1].provider == "codex"
     assert orchestration.meeting.seats[1].fallbacks == []
     decision = _read_app_file("seats.json", SeatsFile, SeatsFileError)
-    assert decision is not None and [(s.id, s.provider) for s in decision.seats] == [
-        ("scout", "claude")
+    # The retired choice's speed goes with it.
+    assert decision is not None and [(s.id, s.provider, s.fast) for s in decision.seats] == [
+        ("scout", "claude", False)
     ]
 
 

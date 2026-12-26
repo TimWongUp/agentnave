@@ -19,7 +19,7 @@ from agentnave.account_limits import (
     claim_known_slots,
 )
 from agentnave.adapters import get_adapter
-from agentnave.adapters.base import PreparedCommand
+from agentnave.adapters.base import PreparedCommand, fast_option
 from agentnave.bots import STEWARD_BOT_ID
 from agentnave.collab.dropbox import cleanup_invocation_dropbox
 from agentnave.collab.service import worker_channel_instruction
@@ -1142,6 +1142,7 @@ class Conversations(ConversationStore):
             effort=str(request.provider_options["effort"])
             if "effort" in request.provider_options
             else None,
+            fast=fast_option(request),
             explicit_model=explicit_model,
             account=request.account,
             account_label=accounts.label_of(request.account),
@@ -1212,6 +1213,7 @@ class Conversations(ConversationStore):
                 task.isolation_owned = False
             task.status = "failed"
             task.error = "start_failed"
+            task.never_started = True
             self._persist(record)
             raise
 
@@ -1640,6 +1642,7 @@ class Conversations(ConversationStore):
                 task.status = status
                 task.output = "" if closing else result.output
                 task.capture_incomplete = result.capture_incomplete and not closing
+                task.never_started = True if result.never_started else None
                 task.session_id = result.session_id or task.session_id
                 task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model

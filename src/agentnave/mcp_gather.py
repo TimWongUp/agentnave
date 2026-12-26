@@ -16,6 +16,7 @@ from agentnave.mcp_tasks import _receive, blocking_wait_keys, finish_wait, hold_
 from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_request
 from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
 from agentnave.wait_gather import until_gather_ready
+from agentnave.wait_guidance import AGY_WAIT_NEXT, CLAUDE_LONG_WAIT_NEXT
 
 if TYPE_CHECKING:
     from mcp.server.mcpserver.context import Context
@@ -167,6 +168,7 @@ async def wait_for_handles(
                 score_ids = ctx.request_context.lifespan_context.scores.inbox(inbox_key)
                 pending = {*handles, *invocation_ids, *round_ids, *score_ids}
                 batch_only = bool(handles) and pending <= set(handles)
+            payload["notice"] = "完成后会通知，期间不要重复做，也不要猜结果。"
             payload["next"] = runtime.wait_guidance(
                 ctx=ctx,
                 boss_key=boss_key,
@@ -189,6 +191,11 @@ def point_at_wait(
     ctx.request_context.lifespan_context.refresh_inbox()
     if unreceived := _unreceived(conversations, manager_session_id):
         payload["unreceived"] = unreceived
-    payload["next"] = runtime.wait_guidance(
-        ctx=ctx, boss_key=conversations.boss_key_of(manager_session_id)
+    boss_key = conversations.boss_key_of(manager_session_id)
+    payload["next"] = runtime.wait_guidance(ctx=ctx, boss_key=boss_key)
+    payload["notice"] = (
+        "完成后会通知，期间不要重复做，也不要猜结果。"
+        if payload["next"] in (AGY_WAIT_NEXT, CLAUDE_LONG_WAIT_NEXT)
+        or "inbox_watch" in payload["next"]
+        else "按 next 收取结果，期间不要重复做，也不要猜结果。"
     )

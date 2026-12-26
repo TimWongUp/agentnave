@@ -1,8 +1,8 @@
 //! Three-layer SQLite storage (ADR-0129):
 //! 1. `usage_hourly_buckets` (92 days): pre-aggregated UTC hourly totals per
 //!    `(hour_ts_utc, provider, model, project_key, role_kind)`.
-//! 2. `usage_events` (7 days): recent detail rows for active-session revision deltas and
-//!    `/app/usage/workspace`.
+//! 2. `usage_events` (7 days): recent detail rows for active-session revision deltas,
+//!    `/app/usage/workspace`, and `/app/usage/desk`.
 //! 3. `usage_dedupe` (92 days): 16-byte truncated SHA-256 of `event_key` preventing double-count
 //!    when older sessions are forked/copied after the 7-day detail window expires.
 //!

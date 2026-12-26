@@ -320,6 +320,205 @@ async def test_resume_does_not_inherit_a_declared_access(
 
 
 @pytest.mark.asyncio
+async def test_a_seat_does_not_turn_fast_back_on_after_the_user_turned_it_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    seat = {"provider": "claude", "model": "claude-opus-5-5", "fast": True}
+    write_group_seats(
+        root / "orchestration.json",
+        {"version": 1, "preset": "split", "worker": {"easy": seat}},
+    )
+    async with Client(mcp) as client:
+        first = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
+        assert first["fast"] is True
+        off = await _start_and_wait(
+            client, session_id="session-e2e", provider_options={"fast": False}
+        )
+        assert off["fast"] is False
+        for _ in range(2):
+            kept = await _start_and_wait(client, session_id="session-e2e")
+            assert kept["fast"] is False
+            assert "fast (session_id history)" in cast(list[str], kept["defaults_applied"])
+        on = await _start_and_wait(
+            client, session_id="session-e2e", provider_options={"fast": True}
+        )
+        assert on["fast"] is True
+        # With no explicit off, the seat's own switch decides.
+        assert (await _start_and_wait(client, session_id="session-e2e"))["fast"] is True
+
+
+@pytest.mark.asyncio
+async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.db import Database
+
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    model = {"model": "claude-opus-5-5"}
+    async with Client(mcp) as client:
+
+        async def run(**arguments: object) -> dict[str, object]:
+            return await _start_and_wait(client, cwd=str(tmp_path), **arguments)
+
+        plain = await run(provider="claude", provider_options=model)
+        assert "fast" not in plain
+        on = await run(session_id="session-e2e", provider_options={**model, "fast": True})
+        assert on["fast"] is True
+        # The finished task's row says so too, ahead of the answer it belongs to.
+        waited = await client.call_tool("wait", {"detail": "full", "ids": [on["invocation_id"]]})
+        assert _first(waited)["fast"] is True
+        # A resume that names nothing keeps the thread's model, effort and speed.
+        kept = await run(session_id="session-e2e")
+        assert kept["fast"] is True
+        assert "fast (session_id history)" in cast(list[str], kept["defaults_applied"])
+        off = await run(session_id="session-e2e", provider_options={"fast": False})
+        assert off["fast"] is False and off["model"] == "claude-opus-5-5"
+        # Another model leaves the old one's speed behind.
+        moved = await run(session_id="session-e2e", provider_options={"model": "sonnet"})
+        assert "fast" not in moved
+        refused = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "ok",
+                        "provider": "claude",
+                        "provider_options": {"model": "sonnet", "fast": True},
+                    }
+                ],
+                "cwd": str(tmp_path),
+            },
+        )
+        assert refused.is_error and "no fast mode" in str(refused.content)
+        listed = _payload(
+            (await client.call_tool("list_members", {"provider": "claude"})).structured_content
+        )
+        assert "fast" in str(_payload(listed["provider_details"])["supported_options"])
+    database = Database(root)
+    try:
+        tasks = database.load(str(plain["conversation_id"]))[0].tasks
+    finally:
+        database.close()
+    assert [task.fast for task in tasks] == [None, True, True, False, None]
+
+
+@pytest.mark.asyncio
+async def test_a_fast_seat_shows_dispatches_and_gives_way_when_its_model_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    fast = {"provider": "claude", "model": "claude-opus-5-5", "fast": True}
+    stale = {"provider": "claude", "model": "sonnet", "fast": True}
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "worker": {
+                "easy": fast,
+                "medium": {**stale, "fallbacks": [fast]},
+                "hard": {"provider": "claude", "model": "claude-opus-5-5"},
+            },
+        },
+    )
+    (root / "review-slots.json").write_text(
+        json.dumps({"version": 1, "local": {"review-main": fast, "review-quick": stale}})
+    )
+    async with Client(mcp) as client:
+        listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        worker = _payload(_payload(listed["orchestration"])["worker"])
+        assert _payload(worker["easy"])["fast"] is True
+        assert _payload(worker["medium"])["fast"] is True
+        assert _payload(worker["medium"])["fallback_position"] == 1
+        assert "fast" not in _payload(worker["hard"])
+        review = _payload(listed["review"])
+        assert _payload(review["review-main"])["fast"] is True
+        assert "no fast mode" in str(_payload(review["review-quick"])["reason"])
+
+        started = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
+        assert started["fast"] is True and "fast" in cast(list[str], started["defaults_applied"])
+        moved = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-medium")
+        assert (moved["model"], moved["fast"]) == ("claude-opus-5-5", True)
+        assert "no fast mode" in str(moved["seat_fallback"])
+        assert "fast" not in await _start_and_wait(client, cwd=str(tmp_path), seat="worker-hard")
+        off = await _start_and_wait(
+            client, cwd=str(tmp_path), seat="worker-easy", provider_options={"fast": False}
+        )
+        assert off["fast"] is False
+        refused = await client.call_tool(
+            "start_agent",
+            {"tasks": [{"prompt": "ok", "seat": "review-quick"}], "cwd": str(tmp_path)},
+        )
+        assert refused.is_error and "no fast mode" in str(refused.content)
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_seat_takes_fast_and_refuses_it_like_a_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+
+    def meeting(model: str) -> dict[str, object]:
+        def seat(name: str, **options: object) -> dict[str, object]:
+            return {"id": name, "provider": "claude", "provider_options": options}
+
+        return {
+            "title": "提速",
+            "cwd": str(tmp_path),
+            "isolated": True,
+            "members": [seat("a", model=model, fast=True), seat("b", model=model)],
+        }
+
+    async with Client(mcp) as client:
+        opened = await client.call_tool("run_round", meeting("claude-opus-5-5"))
+        assert not opened.is_error, opened.content
+        seats = cast(list[dict[str, object]], _payload(opened.structured_content)["members"])
+        assert seats[0]["fast"] is True and "fast" not in seats[1]
+        refused = await client.call_tool("run_round", meeting("sonnet"))
+        assert refused.is_error and "no fast mode" in str(refused.content)
+
+
+@pytest.mark.asyncio
+async def test_a_native_seat_says_its_fast_setting_cannot_apply(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {"review-main": {"provider": "claude", "model": "fable", "fast": True}},
+            }
+        )
+    )
+    async with Client(mcp) as client:
+        receipt = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {"tasks": [{"prompt": "ok", "seat": "review-main"}], "cwd": str(tmp_path)},
+                )
+            ).structured_content
+        )
+    assert receipt["status"] == "not_started" and "fast" not in receipt
+    assert "fast" in str(receipt["warnings"])
+
+
+@pytest.mark.asyncio
 async def test_resume_keeps_the_threads_last_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1096,7 +1295,7 @@ async def test_mcp_starts_and_waits_for_provider_with_structured_result(
         async with asyncio.timeout(3):
             while True:
                 finished = await client.call_tool(
-                    "wait", {"ids": [started_payload["invocation_id"]]}
+                    "wait", {"detail": "full", "ids": [started_payload["invocation_id"]]}
                 )
                 payload = _first(finished)
                 if payload["status"] != "running":
@@ -1456,7 +1655,7 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
             for invalid in ([], [finished, finished], [sleeping, "missing"]):
                 rejected = await client.call_tool("wait", {"ids": invalid})
                 assert rejected.is_error is True
-            ready = await client.call_tool("wait", {"ids": [sleeping, finished]})
+            ready = await client.call_tool("wait", {"detail": "full", "ids": [sleeping, finished]})
         ready_payload = _payload(ready.structured_content)
         assert ready_payload["reason"] == "ready"
         (update,) = cast(list[dict[str, object]], ready_payload["updates"])
@@ -2775,7 +2974,9 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         started = await client.call_tool("start_agent", dispatch_args(arguments))
         assert not started.is_error, started.content
         receipt = _payload(started.structured_content)
-        update = _first(await client.call_tool("wait", {"ids": [receipt["invocation_id"]]}))
+        update = _first(
+            await client.call_tool("wait", {"detail": "full", "ids": [receipt["invocation_id"]]})
+        )
         return receipt, update
 
     async def refused(client: Client, **arguments: object) -> str:
@@ -2813,6 +3014,17 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         resumed_receipt, resumed = await run(client, prompt="again", session_id="session-work-home")
         assert resumed_receipt["account"] == "work"
         assert json.loads(str(resumed["output"]))["CLAUDE_CONFIG_DIR"] == str(homes["work"])
+        # The default receipt names no account or CLI: session_id alone brings both back.
+        waited = await client.call_tool("wait", {"ids": [resumed_receipt["invocation_id"]]})
+        plain = _first(waited)
+        assert not {"provider", "account", "bot", "swarm_role"} & plain.keys()
+        by_receipt = await client.call_tool(
+            "start_agent", {"tasks": [{"prompt": "more", "session_id": plain["session_id"]}]}
+        )
+        assert not by_receipt.is_error, by_receipt.content
+        again = _payload(by_receipt.structured_content)
+        assert (again["provider"], again["account"]) == ("claude", "work")
+        await client.call_tool("wait", {"ids": [again["invocation_id"]]})
         assert "cannot be resumed as account 'a2'" in await refused(
             client, prompt="again", session_id="session-work-home", account="a2"
         )
@@ -3063,7 +3275,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         cancel_iso = _payload(cancelled["isolation"])
         assert (
             cancel_iso["summary_status"] == "complete"
-            and cancel_iso["changed_files_from_base"] == []
+            and cancel_iso["task_changed_files"] == []
             and cancel_iso["uncommitted"] is False
         )
 
@@ -3082,7 +3294,9 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         )
         assert _payload(second["isolation"])["id"] == wt_id
         assert second["unreleased_isolation_count"] == 1
-        done = _first(await client.call_tool("wait", {"ids": [second["invocation_id"]]}))
+        done = _first(
+            await client.call_tool("wait", {"detail": "full", "ids": [second["invocation_id"]]})
+        )
         seen = json.loads(str(done["output"]))
         assert Path(seen["cwd"]).resolve() == Path(str(iso["cwd"])).resolve()
         assert (
@@ -3321,7 +3535,12 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
         exec_cwd = Path(str(iso1["cwd"]))
         wait1 = cast(list[dict[str, object]], _payload(turn1["wait"])["updates"])[0]
         assert wait1["status"] == "succeeded"
-        end_iso1 = _payload(wait1["isolation"])
+        assert "isolation" not in wait1 and "warnings" not in wait1
+        end_iso1 = _payload(
+            _first(
+                await client.call_tool("wait", {"ids": [turn1["invocation_id"]], "detail": "full"})
+            )["isolation"]
+        )
         assert end_iso1["auto_released"] is True
         assert end_iso1["summary_status"] == "complete"
         assert end_iso1["head_oid"] == base_oid
@@ -3379,7 +3598,12 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
         assert wait2["status"] == "succeeded"
         seen2 = json.loads(str(wait2["output"]))
         assert Path(seen2["cwd"]).resolve() == exec_cwd.resolve()
-        end_iso2 = _payload(wait2["isolation"])
+        assert "isolation" not in wait2 and "未提交改动" in str(wait2["warnings"])
+        end_iso2 = _payload(
+            _first(
+                await client.call_tool("wait", {"ids": [turn2["invocation_id"]], "detail": "full"})
+            )["isolation"]
+        )
         assert "auto_released" not in end_iso2
         assert end_iso2["uncommitted"] is True
 
@@ -9030,6 +9254,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         assert "list_members(provider=...)" in str(
             task_props["provider_options"].get("description")
         )
+        assert "costly fast only if asked" in str(task_props["provider_options"].get("description"))
         published_bytes = len(
             json.dumps(start_tool.model_dump(by_alias=True, exclude_none=True)).encode("utf-8")
         )
@@ -9126,3 +9351,220 @@ async def test_shared_picker_custom_fallback_and_removed_session(
             assert gone.is_error and f"{general}-easy" in str(gone.content)
             assert "does not exist" in str(gone.content)
         assert not decision.calls and not decision.batches
+
+
+@pytest.mark.asyncio
+async def test_start_agent_isolated_ref_review_keeps_commit_auto_releases_and_preserves_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+    ]
+    write_group_seats(
+        root / "seats.json",
+        {
+            "picker": "boss",
+            "custom_seats": [
+                {
+                    "id": "dev-medium",
+                    "kind": "custom",
+                    "difficulty": "medium",
+                    "role": "开发",
+                    "description": "实现",
+                    "access": "write",
+                    "provider": "claude",
+                    "model": "claude-sonnet-4-6",
+                }
+            ],
+        },
+    )
+    (root / "orchestration.json").write_text(
+        json.dumps({"version": 1, "preset": "parallel"}), encoding="utf-8"
+    )
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "claude-opus-4-6",
+                        "fallbacks": [{"provider": "claude", "model": "gemini-2.5-pro"}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    started_marker = tmp_path / "reviewer.started"
+    proceed_marker = tmp_path / "reviewer.proceed"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_cli(
+        bin_dir,
+        "claude",
+        "import json, pathlib, subprocess, sys, time\n"
+        "prompt = sys.stdin.read()\n"
+        "cwd = pathlib.Path.cwd()\n"
+        "git = ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=T', '-c', 'user.email=t@t']\n"
+        "if 'WRITE_V1' in prompt:\n"
+        "    (cwd / 'packages' / 'app' / 'index.py').write_text('x = 2\\n', encoding='utf-8')\n"
+        "    subprocess.run([*git, 'add', 'packages/app/index.py'], check=True)\n"
+        "    subprocess.run([*git, 'commit', '-q', '-m', 'v1'], check=True)\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    out = json.dumps({'head': head})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-w', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'REVIEW_R1' in prompt:\n"
+        f"    pathlib.Path({str(started_marker)!r}).write_text('ready', encoding='utf-8')\n"
+        f"    deadline = time.monotonic() + 15.0\n"
+        f"    while not pathlib.Path({str(proceed_marker)!r}).is_file():\n"
+        "        if time.monotonic() > deadline:\n"
+        "            raise RuntimeError('timed out waiting for proceed marker')\n"
+        "        time.sleep(0.02)\n"
+        "    (cwd / 'cache.ignored').write_text('temp', encoding='utf-8')\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    content = (cwd / 'packages' / 'app' / 'index.py').read_text(encoding='utf-8').strip()\n"
+        "    out = json.dumps({'head': head, 'content': content})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-r1', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'REVIEW_RESUME' in prompt:\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    content = (cwd / 'packages' / 'app' / 'index.py').read_text(encoding='utf-8').strip()\n"
+        "    log_all = subprocess.check_output(['git', 'log', '--all', '--oneline'], text=True)\n"
+        "    out = json.dumps({'head': head, 'content': content, 'sees_v2': 'v2' in log_all})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-r1', 'num_turns': 1, 'is_error': False}))\n",
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    async with Client(mcp) as client:
+        writer = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "seat": "dev-medium",
+                                "access": "write",
+                                "isolation": {},
+                                "prompt": "WRITE_V1",
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "wait": True,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        wt_lead = Path(str(_payload(writer["isolation"])["path"]))
+        writer_update = cast(list[dict[str, Any]], _payload(writer["wait"])["updates"])[0]
+        commit_v1 = json.loads(str(writer_update["output"]))["head"]
+
+        review_start = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "seat": "review-main",
+                                "access": "read",
+                                "isolation": {"ref": commit_v1},
+                                "prompt": "REVIEW_R1",
+                            }
+                        ],
+                        "cwd": str(wt_lead),
+                        "wait": False,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        wt_rev = Path(str(_payload(review_start["isolation"])["path"]))
+        assert wt_rev != wt_lead
+        assert _payload(review_start["isolation"])["base_oid"] == commit_v1
+        assert review_start["model"] == "gemini-2.5-pro"
+        family = _payload(review_start["review_family"])
+        assert family["relation"] == "different"
+        assert family["implementers"] == [
+            {"model": "claude-sonnet-4-6", "source": "task", "family": "Claude"}
+        ]
+
+        deadline = time.monotonic() + 15.0
+        while not started_marker.is_file():
+            assert time.monotonic() < deadline, "reviewer did not start in time"
+            await asyncio.sleep(0.02)
+
+        (wt_lead / "packages" / "app" / "index.py").write_text("x = 3\n", encoding="utf-8")
+        subprocess.run(
+            [*git, "add", "packages/app/index.py"], cwd=wt_lead, check=True, capture_output=True
+        )
+        subprocess.run([*git, "commit", "-m", "v2"], cwd=wt_lead, check=True, capture_output=True)
+        commit_v2 = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=wt_lead, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        assert commit_v2 != commit_v1
+        proceed_marker.write_text("go", encoding="utf-8")
+
+        waited = _payload(
+            (
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": [review_start["invocation_id"]],
+                        "gather": True,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        rev_update = cast(list[dict[str, Any]], waited["updates"])[0]
+        rev_body = json.loads(str(rev_update["output"]))
+        assert rev_body == {"head": commit_v1, "content": "x = 2"}
+        assert not wt_rev.exists()
+        listed = _payload(
+            (
+                await client.call_tool(
+                    "isolated_dirs",
+                    {"action": "list", "manager_session_id": "boss-iso-review"},
+                )
+            ).structured_content
+        )
+        assert [item["id"] for item in cast(list[dict[str, Any]], listed["items"])] == [
+            wt_lead.name
+        ]
+
+        resumed = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "session_id": rev_update["session_id"],
+                                "access": "read",
+                                "prompt": "REVIEW_RESUME",
+                            }
+                        ],
+                        "wait": True,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        resumed_update = cast(list[dict[str, Any]], _payload(resumed["wait"])["updates"])[0]
+        resumed_body = json.loads(str(resumed_update["output"]))
+        assert resumed_body == {"head": commit_v1, "content": "x = 2", "sees_v2": True}
+        assert not wt_rev.exists()

@@ -161,6 +161,9 @@ pub(super) fn claude_picker(response: &Value) -> Vec<Value> {
             if let Some(resolved) = entry["resolvedModel"].as_str().filter(|r| *r != id) {
                 listed["resolved"] = json!(resolved);
             }
+            if entry["supportsFastMode"] == true {
+                listed["fast"] = json!(true);
+            }
             Some(listed)
         })
         .collect()
@@ -256,6 +259,265 @@ pub(super) fn codebuddy_product_config(encoded: &str) -> Option<Value> {
 
 pub(super) fn run(executable: &Path, args: &[&str]) -> Result<String, String> {
     run_command(command(executable, args))
+}
+
+const CODEBUDDY_MAX_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const CODEBUDDY_MAX_TOTAL_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const CODEBUDDY_MAX_TOOL_VERSIONS_BYTES: u64 = 1024 * 1024;
+const CODEBUDDY_TOOLCHAIN_HOMES: [(&str, &str); 4] = [
+    ("VOLTA_HOME", ".volta"),
+    ("ASDF_DATA_DIR", ".asdf"),
+    ("MISE_DATA_DIR", ".local/share/mise"),
+    ("FNM_DIR", ".local/share/fnm"),
+];
+
+fn is_sensitive_model_field(key: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    lower.contains("apikey")
+        || lower.contains("api_key")
+        || lower.contains("api-key")
+        || lower.contains("secret")
+        || lower.contains("token")
+        || lower.contains("password")
+        || lower.contains("authorization")
+        || lower == "cookie"
+}
+
+fn blank_secret_value(value: &mut Value) {
+    match value {
+        Value::String(_) => *value = Value::String(String::new()),
+        Value::Array(items) => {
+            for item in items {
+                blank_secret_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                blank_secret_value(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn redact_model_secrets(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                if is_sensitive_model_field(k) {
+                    blank_secret_value(v);
+                } else {
+                    redact_model_secrets(v);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                redact_model_secrets(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Sanitize a CodeBuddy `local_storage/*.info` blob (JSON string of base64-encoded gzip JSON).
+/// Only redacts per-model credential fields (`models[*]` sensitive keys) so product-level auth
+/// metadata such as `authentication.attributes.tokenHeader` stays intact.
+fn sanitize_codebuddy_info_entry(raw: &[u8]) -> Option<Vec<u8>> {
+    use base64::Engine;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    let text = std::str::from_utf8(raw).ok()?;
+    let encoded: String = serde_json::from_str(text).ok()?;
+    let mut config = codebuddy_product_config(&encoded)?;
+    if !config["productName"].is_string() {
+        return None;
+    }
+    if let Some(models) = config.get_mut("models") {
+        redact_model_secrets(models);
+    }
+    let json_bytes = serde_json::to_vec(&config).ok()?;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&json_bytes).ok()?;
+    let compressed = encoder.finish().ok()?;
+    let reencoded = base64::engine::general_purpose::STANDARD.encode(compressed);
+    serde_json::to_vec(&reencoded).ok()
+}
+
+/// Preserve toolchain manager directories and global version configs (Volta, asdf, mise, fnm)
+/// before overriding `HOME` and `XDG_CONFIG_HOME` so launcher shims still find their runtimes.
+pub(super) fn preserve_toolchain_homes(cmd: &mut Command, real_home: &Path, isolated: &Path) {
+    for (var, rel) in CODEBUDDY_TOOLCHAIN_HOMES {
+        if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
+            continue;
+        }
+        let dir = real_home.join(rel);
+        if dir.is_dir() {
+            cmd.env(var, dir);
+        }
+    }
+    if std::env::var_os("MISE_CONFIG_DIR").is_none_or(|v| v.is_empty()) {
+        let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| real_home.join(".config"));
+        let mise_cfg = xdg_config.join("mise");
+        if mise_cfg.is_dir() {
+            cmd.env("MISE_CONFIG_DIR", mise_cfg);
+        }
+    }
+    if real_home.join(".asdf").is_dir()
+        || std::env::var_os("ASDF_DATA_DIR").is_some_and(|v| !v.is_empty())
+    {
+        for name in [".tool-versions", ".asdfrc"] {
+            let src = real_home.join(name);
+            if let Ok(meta) = std::fs::metadata(&src)
+                && meta.is_file()
+                && meta.len() <= CODEBUDDY_MAX_TOOL_VERSIONS_BYTES
+            {
+                let _ = std::fs::copy(&src, isolated.join(name));
+            }
+        }
+    }
+}
+
+/// Read only the non-sensitive region selector from `settings.json`'s `env` block, never copying
+/// the file itself (which may hold API keys or unrelated hooks).
+fn codebuddy_region_env(source: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(source.join("settings.json")).ok()?;
+    let parsed: Value = serde_json::from_str(&text).ok()?;
+    parsed["env"]["CODEBUDDY_INTERNET_ENVIRONMENT"]
+        .as_str()
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+}
+
+/// Copy only CodeBuddy's read-only model catalog cache (secret-redacted `local_storage/*.info` and
+/// `models.json`) into an isolated probe config dir so `--help` lists the active region/custom
+/// models without exposing credentials (`auth/`, `CodeBuddyExtension/`, or custom model `apiKey`s)
+/// or writing probe logs into the real dir.
+pub(super) fn seed_codebuddy_model_cache(source: &Path, target: &Path) {
+    let mut total_bytes: u64 = 0;
+    let src_storage = source.join("local_storage");
+    if let Ok(entries) = std::fs::read_dir(&src_storage) {
+        let dst_storage = target.join("local_storage");
+        if std::fs::create_dir_all(&dst_storage).is_ok() {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("info") {
+                    continue;
+                }
+                let Ok(meta) = std::fs::metadata(&path) else {
+                    continue;
+                };
+                if !meta.is_file() || meta.len() > CODEBUDDY_MAX_CACHE_FILE_BYTES {
+                    continue;
+                }
+                if total_bytes.saturating_add(meta.len()) > CODEBUDDY_MAX_TOTAL_CACHE_BYTES {
+                    break;
+                }
+                let Ok(raw) = std::fs::read(&path) else {
+                    continue;
+                };
+                let Some(sanitized) = sanitize_codebuddy_info_entry(&raw) else {
+                    continue;
+                };
+                if std::fs::write(dst_storage.join(entry.file_name()), &sanitized).is_ok() {
+                    total_bytes = total_bytes.saturating_add(sanitized.len() as u64);
+                }
+            }
+        }
+    }
+
+    let src_models = source.join("models.json");
+    if let Ok(meta) = std::fs::metadata(&src_models)
+        && meta.is_file()
+        && meta.len() <= CODEBUDDY_MAX_CACHE_FILE_BYTES
+        && let Ok(raw) = std::fs::read(&src_models)
+        && let Ok(mut parsed) = serde_json::from_slice::<Value>(&raw)
+    {
+        redact_model_secrets(&mut parsed);
+        if let Ok(encoded) = serde_json::to_vec(&parsed) {
+            let _ = std::fs::write(target.join("models.json"), encoded);
+        }
+    }
+}
+
+/// Build a CodeBuddy probe command whose home and app-data locations point inside `isolated`.
+/// CodeBuddy starts an immediate rotating OAuth refresh (`trigger=immediate`) whenever it restores
+/// a real credential file, even for `--help`; when that short-lived probe exits in ~50 ms before
+/// the refresh writes back, the server has already invalidated the old refresh token.
+pub(super) fn codebuddy_command(
+    executable: &Path,
+    args: &[&str],
+    isolated: &Path,
+    source_config: Option<&Path>,
+) -> Command {
+    codebuddy_command_with_home(
+        executable,
+        args,
+        isolated,
+        source_config,
+        dirs::home_dir().as_deref(),
+    )
+}
+
+pub(super) fn codebuddy_command_with_home(
+    executable: &Path,
+    args: &[&str],
+    isolated: &Path,
+    source_config: Option<&Path>,
+    real_home: Option<&Path>,
+) -> Command {
+    let config_dir = isolated.join(".codebuddy");
+    let _ = std::fs::create_dir_all(&config_dir);
+    let mut cmd = command(executable, args);
+    if let Some(home) = real_home {
+        preserve_toolchain_homes(&mut cmd, home, isolated);
+    }
+    if let Some(source) = source_config {
+        seed_codebuddy_model_cache(source, &config_dir);
+        if std::env::var_os("CODEBUDDY_INTERNET_ENVIRONMENT").is_none_or(|v| v.is_empty())
+            && let Some(region) = codebuddy_region_env(source)
+        {
+            cmd.env("CODEBUDDY_INTERNET_ENVIRONMENT", region);
+        }
+    }
+    cmd.env("HOME", isolated)
+        .env("USERPROFILE", isolated)
+        .env_remove("HOMEDRIVE")
+        .env_remove("HOMEPATH")
+        .env("XDG_DATA_HOME", isolated.join("xdg-data"))
+        .env("XDG_CONFIG_HOME", isolated.join("xdg-config"))
+        .env("APPDATA", isolated.join("appdata"))
+        .env("LOCALAPPDATA", isolated.join("localappdata"))
+        .env("CODEBUDDY_CONFIG_DIR", &config_dir)
+        .env_remove("CODEBUDDY_DATA_ROOT")
+        .env_remove("CODEBUDDY_AUTH_FILE_PATH")
+        .env_remove("CODEBUDDY_AUTH_TOKEN")
+        .env_remove("CODEBUDDY_API_KEY")
+        .env_remove("CODEBUDDY_AUTH_SNAPSHOT_PATH")
+        .env_remove("CODEBUDDY_AUTH_SESSION_FILE_DESCRIPTOR")
+        .env_remove("CODEBUDDY_API_KEY_FILE_DESCRIPTOR")
+        .env_remove("CODEBUDDY_AUTH_TOKEN_FILE_DESCRIPTOR");
+    cmd
+}
+
+pub(super) fn run_codebuddy(
+    executable: &Path,
+    args: &[&str],
+    copy_model_cache: bool,
+) -> Result<String, String> {
+    let isolated =
+        tempfile::tempdir_in(crate::temp_dir::usable()).map_err(|error| error.to_string())?;
+    let source = copy_model_cache.then(codebuddy_dir).flatten();
+    run_command(codebuddy_command(
+        executable,
+        args,
+        isolated.path(),
+        source.as_deref(),
+    ))
 }
 
 pub(super) fn run_command(mut command: Command) -> Result<String, String> {
@@ -557,6 +819,13 @@ pub(super) fn parse_codex_cache(text: &str) -> Result<(Vec<Value>, Vec<String>),
         }
         if let Some(level) = entry["default_reasoning_level"].as_str() {
             listed["effort"] = json!(level);
+        }
+        // The Fast tier's id; `ultrafast` and other tiers are not offered (ADR-0171).
+        if entry["service_tiers"]
+            .as_array()
+            .is_some_and(|tiers| tiers.iter().any(|tier| tier["id"] == "priority"))
+        {
+            listed["fast"] = json!(true);
         }
         models.push(listed);
     }

@@ -460,6 +460,7 @@ function renderConv(c, ctx) {
   setAttr(el.convToggle, "title", hint);
   if (!visible) {
     globalThis.ChatTimeline?.clear();
+    if (typeof ChatUsage !== "undefined") ChatUsage.hideDesk?.(el.drUsage);
     AN.voice?.controls(false, null, ctx);
     // a drawer that is only folded keeps its conversation, scroll position and unread count included
     if (overlay.matches) state.scopeKey = "";
@@ -485,7 +486,10 @@ function renderConv(c, ctx) {
   } else AN.voice?.controls(state.drawer.kind !== "isolated", state.drawer.kind === "room" ? { group: c.group, id: state.drawer.id } : null, ctx,
     desk, desk ? chat => deskStream(chat.messages, contextOf(chat), desk).shown : null,
     desk ? chat => { const next = contextOf(chat); return chat.messages.filter(m => inDesk(m, desk, next)); } : null);
-  if (!["channel", "desk"].includes(state.drawer.kind)) globalThis.ChatTimeline?.clear();
+  if (!["channel", "desk"].includes(state.drawer.kind)) {
+    globalThis.ChatTimeline?.clear();
+    if (typeof ChatUsage !== "undefined") ChatUsage.hideDesk?.(el.drUsage);
+  }
   if (state.drawer.kind === "all") return renderDirectory(c, ctx);
   if (state.drawer.kind === "isolated") return renderIsolatedDrawer(c, ctx);
   const scopeKey = scopeKeyOf(c.group, state.drawer);
@@ -507,7 +511,46 @@ function renderConv(c, ctx) {
   const shown = state.drawer.kind === "channel" ? ChatSwarm.channelMessages(ctx, state.drawer)
     : threaded(stream ? stream.shown : c.messages.filter((m) => inScope(m, ctx)));
   applyConvHead(scopeHead(c, ctx, shown), L);
+  updateDeskUsage(c, ctx);
   renderConversationMessages(shown, ctx, reset, becameVisible);
+}
+function deskUsageNode() {
+  if (el.drUsage) return el.drUsage;
+  const head = el.drHead || el.drawer?.querySelector?.(".conv-head");
+  if (!head) return null;
+  el.drUsage = h("div.dr-usage", { hidden: true });
+  head.append(el.drUsage);
+  return el.drUsage;
+}
+function updateDeskUsage(c, ctx) {
+  if (typeof ChatUsage === "undefined") return;
+  const node = deskUsageNode();
+  if (!node) return;
+  const d = state.drawer;
+  if (d.kind !== "channel" && d.kind !== "desk") {
+    ChatUsage.hideDesk?.(node);
+    return;
+  }
+  const deskKey = d.key || d.lead;
+  if (!deskKey) {
+    ChatUsage.hideDesk?.(node);
+    return;
+  }
+  const desk = ctx.desks.get(deskKey);
+  const members = [...ctx.desks.values()].filter((w) => w.swarm?.lead === deskKey);
+  const running =
+    desk?.status === "running" || members.some((w) => w.status === "running");
+  const rev = JSON.stringify([
+    desk?.status || "",
+    desk?.last_active || "",
+    desk?.private?.tasks || 0,
+    members.map((w) => [w.key, w.status || "", w.last_active || "", w.private?.tasks || 0]),
+  ]);
+  ChatUsage.showDesk?.(node, c.group, deskKey, rev, running, () => {
+    for (const rec of state.nodes.values()) {
+      if (rec.usage && rec.message) applyMessageUsage(rec, rec.message, c.group, deskKey);
+    }
+  });
 }
 function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   const L = AN.L || ((zh) => zh);
@@ -686,6 +729,7 @@ function showBlank(kind) {
   el.office.hidden = !none;
   if (none) return;
   globalThis.ChatTimeline?.clear();
+  if (typeof ChatUsage !== "undefined") ChatUsage.hideDesk?.(el.drUsage);
   if (el.hive) el.hive.replaceChildren();
   el.head.hidden = true;
   el.drawer.hidden = true;

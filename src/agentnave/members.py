@@ -33,6 +33,7 @@ from agentnave.orchestration_roles import (
     MeetingFileConfig,
     MeetingSeatConfig,
     OrchestrationPreset,
+    ReviewSettingsStatus,
     ReviewSlotSeat,
     StrictModel,
     dispatch_enabled,
@@ -198,8 +199,31 @@ def validate_provider_options(request: InvocationRequest) -> None:
     adapter = get_adapter(request.provider)
     try:
         adapter.option_args(request)
+        if request.provider_options.get("fast") is True:
+            model = request.provider_options.get("model")
+            if not isinstance(model, str) or not model:
+                raise ValueError("fast needs a named model: pass provider_options.model with it")
+            if refusal := fast_refusal(request.provider, request.account, model, request.cwd):
+                raise ValueError(refusal)
     except ValueError as exc:
         raise AdapterOptionsError(str(exc)) from exc
+
+
+def fast_refusal(provider: str, account: str | None, model: str, cwd: Path) -> str | None:
+    """Why `fast` cannot be on for this CLI, account and model; None when it can (ADR-0171)."""
+    try:
+        named = accounts.resolve(provider, account)
+    except ValueError as exc:
+        return str(exc)
+    names = _field(_cli_defaults(provider), "fast")
+    published = [
+        name
+        for name in cast(list[object], names if isinstance(names, list) else [])
+        if isinstance(name, str)
+    ]
+    return get_adapter(provider).fast_refusal(
+        model, cwd, published, None if named is None else named.dir
+    )
 
 
 class MemberConfig(StrictModel):
@@ -756,6 +780,15 @@ def add_cli_effort(
     applied.append(CLI_EFFORT_APPLIED)
 
 
+def _review_settings_status(*, meetings_only: bool) -> ReviewSettingsStatus:
+    from agentnave.review_settings import review_settings_status
+
+    status = review_settings_status()
+    if meetings_only and status.auto_depth:
+        status.auto_depth = False
+    return status
+
+
 def _review_slots():
     from agentnave import review_slots
 
@@ -799,8 +832,8 @@ def role_seat(role: str | None, host: Host, *, required: bool = False) -> Review
 def apply_seat(
     seat: ReviewSeat | None, provider: ProviderName, options: Mapping[str, ProviderOption]
 ) -> tuple[dict[str, ProviderOption], list[str]]:
-    """Fill the model and effort the user picked for the seat, when it uses this CLI. Explicit
-    options win; the seat's effort only goes with its own model."""
+    """Fill the model, effort and speed the user picked for the seat, when it uses this CLI.
+    Explicit options win; the seat's effort and speed only go with its own model."""
     result = dict(options)
     if seat is None or seat.provider != provider:
         return result, []
@@ -811,6 +844,9 @@ def apply_seat(
     if seat.effort and "effort" not in result and result["model"] == seat.model:
         result["effort"] = seat.effort
         applied.append("effort")
+    if seat.fast and "fast" not in result and result["model"] == seat.model:
+        result["fast"] = True
+        applied.append("fast")
     return result, applied
 
 
@@ -850,6 +886,7 @@ class MemberList(StrictModel):
     members: list[ListedMember]
     review: dict[ReviewSlot, ReviewSlotStatus] = {}
     review_error: str | None = None
+    review_settings: ReviewSettingsStatus | None = None
     orchestration: OrchestrationStatus = Field(default_factory=OrchestrationStatus)
     orchestration_error: str | None = None
     meeting: MeetingStatus | None = None
@@ -1181,6 +1218,9 @@ def list_members(
         members=_compact_members(modes, excluded, host, registered_accounts),
         review=review,
         review_error=review_error,
+        review_settings=_review_settings_status(
+            meetings_only=roles is not None and roles.mode(host) == "meetings"
+        ),
         orchestration=orchestration,
         orchestration_error=orchestration_error,
         meeting=meeting_status,
@@ -1388,6 +1428,8 @@ def single_review_status[Role: str](
         elif (limit := full.get((seat.provider, seat.account))) is not None:
             reason = full_reason(seat.provider, seat.account, limit)
             blocked_by = "limit"
+        elif seat.fast:
+            reason = fast_refusal(seat.provider, seat.account, seat.model, Path.cwd())
         else:
             reason = None
         same_model: list[tuple[ProviderName, str | None, str]] = [
@@ -1414,6 +1456,7 @@ def single_review_status[Role: str](
             provider=seat.provider,
             model=seat.model,
             effort=seat.effort or None,
+            fast=True if seat.fast else None,
             account=seat.account,
             available=False if reason is not None else None,
             reason=reason,

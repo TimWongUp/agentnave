@@ -3,8 +3,9 @@
 Usage: codex_app_server.py --permissions MODE [--sandbox MODE] [--turn-option NAME]...
        -- <app-server argv>
 
-stdin carries one JSON turn per line: {"session_id", "cwd", "prompt", "model", "effort"}. The
-first line starts a thread, or resumes the one it names; later lines must name the thread. Only
+stdin carries one JSON turn per line: {"session_id", "cwd", "prompt", "model", "effort"}, and
+"serviceTierForTurn" when the dispatch chose a speed; Codex applies that one to the turn alone and
+leaves the thread's own tier as it was (ADR-0171). The first line starts a thread, or resumes the one it names; later lines must name the thread. Only
 the options named by --turn-option may be set, so a process is reused only by turns that set the
 same ones: a value can change between turns, but a setting cannot be cleared once a turn set it.
 --one-shot exits after one turn without closing the input channel during that turn. The default
@@ -52,7 +53,7 @@ LINE_LIMIT = 64 * 1024 * 1024
 RPC_TIMEOUT = 120.0
 STEER_TIMEOUT = 5.0
 END_TURN_TIMEOUT = 1.0
-TURN_OPTIONS = ("model", "effort")
+TURN_OPTIONS = ("model", "effort", "serviceTierForTurn")
 # Notifications no turn event is made of; opting out keeps the pipe quiet.
 _OPT_OUT = [
     "item/reasoning/textDelta",

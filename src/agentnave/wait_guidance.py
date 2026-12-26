@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -530,17 +531,102 @@ def _parse_version(raw: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.group(1).split("."))
 
 
-def _read_cli_version(executable: str) -> str | None:
-    try:
-        completed = subprocess.run(
-            [executable, "--version"],
-            env=without_worker_channel(os.environ),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=VERSION_PROBE_TIMEOUT_SECONDS,
-            check=False,
+_CODEBUDDY_TOOLCHAIN_HOMES: tuple[tuple[str, str], ...] = (
+    ("VOLTA_HOME", ".volta"),
+    ("ASDF_DATA_DIR", ".asdf"),
+    ("MISE_DATA_DIR", ".local/share/mise"),
+    ("FNM_DIR", ".local/share/fnm"),
+)
+
+_CODEBUDDY_STRIPPED_ENV_KEYS = frozenset(
+    {
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "CODEBUDDY_DATA_ROOT",
+        "CODEBUDDY_AUTH_FILE_PATH",
+        "CODEBUDDY_AUTH_TOKEN",
+        "CODEBUDDY_API_KEY",
+        "CODEBUDDY_AUTH_SNAPSHOT_PATH",
+        "CODEBUDDY_AUTH_SESSION_FILE_DESCRIPTOR",
+        "CODEBUDDY_API_KEY_FILE_DESCRIPTOR",
+        "CODEBUDDY_AUTH_TOKEN_FILE_DESCRIPTOR",
+    }
+)
+
+
+def _is_codebuddy_executable(executable: str) -> bool:
+    name = Path(executable).name
+    stem = Path(name).stem if name.lower().endswith((".exe", ".cmd", ".bat")) else name
+    return WATCH_CLI_RULES["codebuddy"].basename_pattern.fullmatch(stem) is not None
+
+
+def _codebuddy_probe_env(base_env: Mapping[str, str], isolated: Path) -> dict[str, str]:
+    env = {k: v for k, v in base_env.items() if k.upper() not in _CODEBUDDY_STRIPPED_ENV_KEYS}
+    real_home = Path.home()
+    for var, rel in _CODEBUDDY_TOOLCHAIN_HOMES:
+        if env.get(var):
+            continue
+        candidate = real_home / rel
+        if candidate.is_dir():
+            env[var] = str(candidate)
+    if not env.get("MISE_CONFIG_DIR"):
+        xdg_config = (
+            Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else real_home / ".config"
         )
+        mise_cfg = xdg_config / "mise"
+        if mise_cfg.is_dir():
+            env["MISE_CONFIG_DIR"] = str(mise_cfg)
+    if (real_home / ".asdf").is_dir() or env.get("ASDF_DATA_DIR"):
+        for name in (".tool-versions", ".asdfrc"):
+            src = real_home / name
+            try:
+                if src.is_file() and src.stat().st_size <= 1024 * 1024:
+                    (isolated / name).write_bytes(src.read_bytes())
+            except OSError:
+                pass
+    config_dir = isolated / ".codebuddy"
+    config_dir.mkdir(parents=True, exist_ok=True)
+    env.update(
+        {
+            "HOME": str(isolated),
+            "USERPROFILE": str(isolated),
+            "XDG_DATA_HOME": str(isolated / "xdg-data"),
+            "XDG_CONFIG_HOME": str(isolated / "xdg-config"),
+            "APPDATA": str(isolated / "appdata"),
+            "LOCALAPPDATA": str(isolated / "localappdata"),
+            "CODEBUDDY_CONFIG_DIR": str(config_dir),
+        }
+    )
+    return env
+
+
+def _read_cli_version(executable: str) -> str | None:
+    base_env = without_worker_channel(os.environ)
+    try:
+        if _is_codebuddy_executable(executable):
+            with tempfile.TemporaryDirectory(
+                prefix="agentnave-codebuddy-probe-",
+                ignore_cleanup_errors=True,
+            ) as tmp:
+                completed = subprocess.run(
+                    [executable, "--version"],
+                    env=_codebuddy_probe_env(base_env, Path(tmp)),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=VERSION_PROBE_TIMEOUT_SECONDS,
+                    check=False,
+                )
+        else:
+            completed = subprocess.run(
+                [executable, "--version"],
+                env=base_env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=VERSION_PROBE_TIMEOUT_SECONDS,
+                check=False,
+            )
     except (OSError, subprocess.SubprocessError):
         return None
     if completed.returncode != 0:

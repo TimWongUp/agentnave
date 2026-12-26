@@ -11,6 +11,7 @@ from typing import Literal
 from agentnave.isolated.branches import (
     branch_tip,
     has_unique_commits,
+    switched_branch_is_safe,
     verify_managed_branch_ref,
 )
 from agentnave.isolated.leases import (
@@ -110,6 +111,7 @@ class InspectionSnapshot:
     digest: str
     nested: tuple[str, ...] = ()
     orphan: bool = False
+    switched_branch: str | None = None
 
 
 def porcelain_v2_paths(status_z: bytes) -> tuple[list[str], list[str]]:
@@ -176,9 +178,10 @@ def compute_digest(
     nested: tuple[str, ...] = (),
     *,
     unique_commits: bool,
+    switched_branch: str | None = None,
 ) -> str:
     hasher = hashlib.sha256()
-    for part in (
+    parts: list[bytes] = [
         isolation_id.encode("ascii"),
         workspace_id.encode("utf-8"),
         head_oid.encode("ascii"),
@@ -188,7 +191,10 @@ def compute_digest(
         stat_bytes,
         "\n".join(nested).encode("utf-8", errors="surrogateescape"),
         b"1" if unique_commits else b"0",
-    ):
+    ]
+    if switched_branch is not None:
+        parts.append(switched_branch.encode("utf-8", errors="surrogateescape"))
+    for part in parts:
         hasher.update(f"{len(part)}:".encode("ascii"))
         hasher.update(part)
         hasher.update(b";")
@@ -298,29 +304,49 @@ def inspect_ready_locked(
         raise IsolationError("Isolated directory is no longer a valid git worktree of this record")
     sym_res = run_git(["symbolic-ref", "-q", "HEAD"], cwd=wt_path, allowed_exit_codes=(0, 1))
     actual_ref = decode_git_path(sym_res.line) if sym_res.returncode == 0 else ""
-    if actual_ref != record.branch_ref:
-        raise IsolationError(
-            f"Worktree HEAD is not on managed branch {record.branch} (found {actual_ref or 'detached HEAD'})"
-        )
     head_oid = (
         run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=wt_path)
         .stdout.strip()
         .decode("ascii", errors="replace")
     )
-    branch_oid = (
-        run_git(
-            ["rev-parse", "--verify", "--end-of-options", f"{record.branch_ref}^{{commit}}"],
-            cwd=main_root,
+    switched_branch: str | None = None
+    if actual_ref != record.branch_ref:
+        if not actual_ref.startswith("refs/heads/"):
+            raise IsolationError(
+                f"Worktree HEAD is not on managed branch {record.branch} "
+                f"(found {actual_ref or 'detached HEAD'})"
+            )
+        _check_hidden_index_flags(wt_path)
+        status_raw = run_git(_STATUS_ARGS, cwd=wt_path).stdout
+        branch_short = actual_ref.removeprefix("refs/heads/")
+        if status_raw:
+            raise IsolationError(
+                f"Worktree HEAD is on non-managed branch {branch_short} with uncommitted changes"
+            )
+        if switched_branch_is_safe(main_root, wt_path, actual_ref, head_oid) is None:
+            raise IsolationError(
+                f"Worktree HEAD is on non-managed branch {branch_short}, which is neither pushed "
+                "to a remote nor merged into mainline"
+            )
+        switched_branch = actual_ref
+        branch_oid = branch_tip(main_root, record.branch_ref)
+        nested = tuple(nested_repositories(wt_path, status_raw))
+        unique_commits = bool(branch_oid) and has_unique_commits(main_root, branch_oid)
+    else:
+        branch_oid = (
+            run_git(
+                ["rev-parse", "--verify", "--end-of-options", f"{record.branch_ref}^{{commit}}"],
+                cwd=main_root,
+            )
+            .stdout.strip()
+            .decode("ascii", errors="replace")
         )
-        .stdout.strip()
-        .decode("ascii", errors="replace")
-    )
-    if head_oid != branch_oid:
-        raise IsolationError("Managed branch tip does not match worktree HEAD")
-    _check_hidden_index_flags(wt_path)
-    status_raw = run_git(_STATUS_ARGS, cwd=wt_path).stdout
-    nested = tuple(nested_repositories(wt_path, status_raw))
-    unique_commits = has_unique_commits(wt_path, head_oid)
+        if head_oid != branch_oid:
+            raise IsolationError("Managed branch tip does not match worktree HEAD")
+        _check_hidden_index_flags(wt_path)
+        status_raw = run_git(_STATUS_ARGS, cwd=wt_path).stdout
+        nested = tuple(nested_repositories(wt_path, status_raw))
+        unique_commits = has_unique_commits(wt_path, head_oid)
     paths, _ = porcelain_v2_paths(status_raw)
     stat_bytes = _stat_fingerprint(wt_path, paths)
     # The token is bound to the workspace asking, so one workspace's token never confirms
@@ -335,6 +361,7 @@ def inspect_ready_locked(
         stat_bytes,
         nested,
         unique_commits=unique_commits,
+        switched_branch=switched_branch,
     )
     snapshot = InspectionSnapshot(
         head_oid=head_oid,
@@ -343,6 +370,7 @@ def inspect_ready_locked(
         unique_commits=unique_commits,
         digest=digest,
         nested=nested,
+        switched_branch=switched_branch,
     )
     return main_root, common_dir, wt_path, snapshot
 
@@ -356,6 +384,8 @@ def complete_deletion_locked(
     *,
     remove_orphan: bool = False,
     force: bool = True,
+    expected_branch_ref: str | None = None,
+    expected_head_oid: str | None = None,
 ) -> str | None:
     """Remove worktree, managed branch, and DB row; raises IsolationError on partial failure.
 
@@ -383,7 +413,9 @@ def complete_deletion_locked(
     ]
     if wt_matches:
         entry = wt_matches[0]
-        if entry.branch_ref != record.branch_ref or entry.head_oid != expected_oid:
+        want_branch = expected_branch_ref or record.branch_ref
+        want_head = expected_head_oid or expected_oid
+        if entry.branch_ref != want_branch or entry.head_oid != want_head:
             raise IsolationError("Worktree branch or HEAD changed during deletion")
         if is_link(wt_path) or is_link(main_root / WORKTREES_DIR_NAME):
             raise IsolationError(f"Unsafe link encountered before removing {wt_path}")
@@ -531,9 +563,12 @@ def _inspect_and_delete(
     if failure := verify_confirmation(store, record, snap, confirmation, foreign=foreign):
         return failure
 
-    # A directory that is no longer a worktree keeps the oid its deletion was first confirmed at.
+    # Keep delete_oid non-empty (fall back to record.base_oid when the managed branch was
+    # already renamed/removed) so retry-after-failure never misclassifies deletion as rollback.
     delete_oid = (
-        (record.delete_oid or snap.branch_oid or record.base_oid) if orphan else snap.branch_oid
+        (record.delete_oid or snap.branch_oid or record.base_oid)
+        if orphan
+        else (snap.branch_oid or record.base_oid)
     )
     if not store.mark_deleting(
         record.id,
@@ -555,6 +590,7 @@ def _inspect_and_delete(
         uncommitted=snap.uncommitted,
         unique_commits=snap.unique_commits,
         remove_orphan=orphan,
+        switched_branch=snap.switched_branch,
     )
 
 
@@ -598,10 +634,18 @@ def _run_deletion(
     uncommitted: bool = False,
     unique_commits: bool = False,
     remove_orphan: bool = False,
+    switched_branch: str | None = None,
 ) -> ReleaseResult:
     try:
         note = complete_deletion_locked(
-            store, record, main_root, common_dir, expected_oid, remove_orphan=remove_orphan
+            store,
+            record,
+            main_root,
+            common_dir,
+            expected_oid,
+            remove_orphan=remove_orphan,
+            expected_branch_ref=switched_branch,
+            expected_head_oid=head_oid if switched_branch is not None else None,
         )
     except (IsolationError, OSError, ValueError) as exc:
         detail = str(exc)
@@ -751,7 +795,14 @@ def verify_confirmation(
     foreign: bool,
 ) -> ReleaseResult | None:
     """Pass only with a token this service issued earlier for exactly the current state."""
-    if not (snap.uncommitted or snap.unique_commits or foreign or snap.nested or snap.orphan):
+    if not (
+        snap.uncommitted
+        or snap.unique_commits
+        or foreign
+        or snap.nested
+        or snap.orphan
+        or snap.switched_branch is not None
+    ):
         return None
     issued = record.confirmation_digest
     if (
@@ -769,9 +820,19 @@ def verify_confirmation(
         reasons.append(NESTED_NOTE)
     if confirmation is not None:
         reasons.append("Confirmation token expired or does not match current worktree state")
-    elif foreign:
+    if foreign:
         reasons.append("Directory belongs to another workspace; confirm to release it")
-    elif snap.uncommitted or snap.unique_commits:
+    if snap.switched_branch is not None:
+        branch_short = snap.switched_branch.removeprefix("refs/heads/")
+        reasons.append(
+            f"Worktree HEAD is on non-managed branch {branch_short} (pushed or merged); "
+            "confirm to release the worktree without deleting the local branch"
+        )
+        if snap.unique_commits:
+            reasons.append(
+                f"Managed branch {record.branch} holds unmerged commits that will be deleted"
+            )
+    elif confirmation is None and (snap.uncommitted or snap.unique_commits):
         reasons.append("Confirmation required for uncommitted files or unmerged commits")
     return ReleaseResult(
         id=record.id,

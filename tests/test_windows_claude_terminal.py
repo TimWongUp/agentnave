@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -242,3 +242,105 @@ def test_terminal_can_run_windows_command_wrapper(tmp_path: Path) -> None:
         assert not unspaced.exists()
     finally:
         terminal.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows pseudoconsole")
+@pytest.mark.asyncio
+async def test_windows_helper_dismisses_lsp_recommendation_and_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = tmp_path / "fake-lsp.py"
+    fake.write_text(
+        r"""import ctypes, json, msvcrt, os, sys, time
+from pathlib import Path
+from ctypes import wintypes
+
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.SetConsoleOutputCP(65001)
+kernel.SetConsoleCP(65001)
+kernel.GetStdHandle.restype = wintypes.HANDLE
+handle = kernel.GetStdHandle(-10)
+mode = wintypes.DWORD()
+assert kernel.GetConsoleMode(handle, ctypes.byref(mode))
+assert kernel.SetConsoleMode(handle, (mode.value & ~6) | 0x200)
+msvcrt.setmode(0, os.O_BINARY)
+msvcrt.setmode(1, os.O_BINARY)
+args = sys.argv[1:]
+session = args[args.index("--session-id") + 1]
+transcript = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / "fake" / (session + ".jsonl")
+transcript.parent.mkdir(parents=True, exist_ok=True)
+rule = "─" * 60
+
+def send(text):
+    os.write(1, text.encode("utf-8"))
+
+def receive(marker):
+    data = b""
+    while marker not in data:
+        chunk = os.read(0, 1)
+        if not chunk:
+            raise RuntimeError("input closed")
+        data += chunk
+    return data
+
+send("❯ ")
+receive(b"\x1b[201~")
+send("[Pasted text: 1 lines]")
+receive(b"\r")
+with transcript.open("a", encoding="utf-8") as output:
+    output.write(json.dumps({"type": "user", "message": {"content": "create py"}}) + "\n")
+send(
+    f"\x1b[2J\x1b[H{rule}\r\n"
+    "  LSP plugin recommendation\r\n\r\n"
+    "  Plugin: pyright-lsp\r\n"
+    "  Triggered by: .py files\r\n\r\n"
+    "  Install this LSP plugin?\r\n"
+    "  ❯ 1. Not now\r\n"
+    "    2. Yes, install\r\n"
+    "    3. Never for this plugin\r\n"
+    "    4. Disable all LSP recommendations\r\n\r\n"
+    "  enter to confirm · esc to cancel"
+)
+dismiss = receive(b"\x1b")
+assert b"\r" not in dismiss
+send(f"\x1b[2J\x1b[H{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts")
+with transcript.open("a", encoding="utf-8") as output:
+    output.write(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "done"}]}}) + "\n")
+    output.write(json.dumps({"type": "system", "subtype": "turn_duration"}) + "\n")
+time.sleep(60)
+""",
+        encoding="utf-8",
+    )
+    wrapper = tmp_path / "fake-claude-lsp.cmd"
+    wrapper.write_text(f'@"{sys.executable}" -X utf8 -u "{fake}" %*\r\n', encoding="utf-8")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    adapter = ClaudeAdapter()
+    monkeypatch.setattr(adapter, "executable_path", lambda: str(wrapper))
+    command = adapter.prepare(InvocationRequest("claude", "create py", tmp_path))
+    supervised = await spawn_process(command.argv, tmp_path)
+    process = supervised.process
+    assert process.stdin is not None and process.stdout is not None and process.stderr is not None
+    events: list[dict[str, object]] = []
+
+    async def collect() -> None:
+        assert process.stdin is not None and process.stdout is not None
+        process.stdin.write(command.stdin or b"")
+        await process.stdin.drain()
+        while line := await process.stdout.readline():
+            events.append(json.loads(line))
+
+    try:
+        await asyncio.wait_for(collect(), timeout=30)
+        await process.wait()
+        stderr = (await process.stderr.read()).decode(errors="replace")
+        completion = await supervised.completion
+        assert process.returncode == 0, (events, stderr)
+        assert completion.kind == "exit" and completion.returncode == 0
+        assert events[-1].get("result") == "done"
+        warnings = events[-1].get("warnings")
+        assert isinstance(warnings, list)
+        assert any("pyright-lsp" in str(item) for item in cast(list[object], warnings))
+    finally:
+        if process.returncode is None:
+            await terminate_process_tree(process)
+        process.stdin.close()

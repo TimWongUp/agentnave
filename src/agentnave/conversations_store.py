@@ -309,7 +309,12 @@ class ConversationStore(Groups):
         from agentnave.collab.service import CollabHub
 
         self.collab = CollabHub(cast("Conversations", self), self.root)
+        from agentnave.transport.artifacts import FileConflictDedup
+
         self.isolation_summaries: dict[str, ChangeSummary] = {}
+        # Per-(workspace, repository) dedup cache for wait file_conflicts. Deliberately outside
+        # restart_safe: losing it on restart only causes at most one repeat conflict reminder.
+        self.file_conflict_dedup = FileConflictDedup()
         self.settlement_warnings: dict[str, list[str]] = {}
         self.locks = self.root / "locks"
         # Runs hold their native session's lock here, so servers on one data root exclude
@@ -635,7 +640,7 @@ class ConversationStore(Groups):
         )
         return task_identity(state, task, naming_peers(record, state))
 
-    def task_bot(self, invocation_id: str) -> str | None:
+    def _invoked_task(self, invocation_id: str) -> TaskRecord | None:
         found = self.task_invocations.get(invocation_id)
         if found is None:
             return None
@@ -643,8 +648,15 @@ class ConversationStore(Groups):
         record = self.records.get(conversation_id)
         if record is None:
             return None
-        task = next((t for t in record.state.tasks if t.id == task_id), None)
+        return next((t for t in record.state.tasks if t.id == task_id), None)
+
+    def task_bot(self, invocation_id: str) -> str | None:
+        task = self._invoked_task(invocation_id)
         return task.bot if task is not None else None
+
+    def task_fast(self, invocation_id: str) -> bool | None:
+        task = self._invoked_task(invocation_id)
+        return task.fast if task is not None else None
 
     def _member_identity(
         self, group: Group, seat_id: str, reported: str | None = None, number: int | None = None
@@ -1365,6 +1377,26 @@ class ConversationStore(Groups):
             for path in self.live_path.parent.glob("*.json"):
                 if time.time() - path.stat().st_mtime > _STALE_LIVE_SECONDS:
                     path.unlink(missing_ok=True)
+
+    def recover_orphaned_tasks(self) -> list[str]:
+        """Finalize DB 'running' tasks whose conversation lock is free via Record.acquire()."""
+        recovered: list[str] = []
+        for conv_id in self.db.running_task_conversations():
+            existing = self.records.get(conv_id)
+            if existing is not None and existing.lock is not None:
+                continue
+            try:
+                record = existing or Record.read(self.db, self.locks, conv_id)
+                before = [task.id for task in record.state.tasks if task.status == "running"]
+                record.acquire()
+            except (ValueError, FileNotFoundError, OSError):
+                continue
+            try:
+                after = {task.id for task in record.state.tasks if task.status == "running"}
+                recovered.extend(tid for tid in before if tid not in after)
+            finally:
+                record.release()
+        return recovered
 
     async def close(self) -> None:
         """Run after rounds and the invocation manager have stopped."""

@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -19,6 +19,7 @@ from typing import cast
 
 from agentnave.adapters import codex_models
 from agentnave.adapters.base import (
+    FAST_OPTION,
     AdapterHooks,
     ParsedProviderResult,
     PreparedCommand,
@@ -29,6 +30,7 @@ from agentnave.adapters.base import (
     encode_steer_frame,
     error_summary,
     failure_status,
+    fast_option,
     listed_spelling,
     object_dict,
     parse_json_lines,
@@ -317,12 +319,14 @@ class CodexAdapter(AdapterHooks):
         "dangerously_bypass_approvals_and_sandbox), "
         "sandbox (read-only, workspace-write or danger-full-access), "
         "dangerously_bypass_approvals_and_sandbox "
-        "(boolean; true skips approvals and disables sandboxing; false or omitted adds no flag)"
+        "(boolean; true skips approvals and disables sandboxing; false or omitted adds no flag), "
+        f"{FAST_OPTION}"
     )
     _options = {
         "skip_git_repo_check",
         "model",
         "effort",
+        "fast",
         "approve_for_me",
         "dangerously_bypass_approvals_and_sandbox",
         "sandbox",
@@ -346,12 +350,13 @@ class CodexAdapter(AdapterHooks):
                 "dangerously_bypass_approvals_and_sandbox"
             )
 
+        fast_option(request)
         # The app-server's config overrides: what `codex exec` turned these options into, so
-        # permissions resolve from the same layers. Model and effort travel with each turn, and
-        # bypass with the thread's harness overrides.
+        # permissions resolve from the same layers. Model, effort and speed travel with each turn,
+        # and bypass with the thread's harness overrides.
         argv: list[str] = []
         for key, value in request.provider_options.items():
-            if key in ("skip_git_repo_check", "model", "effort"):
+            if key in ("skip_git_repo_check", "model", "effort", "fast"):
                 continue
             if key == "sandbox":
                 if value not in self._sandboxes:
@@ -404,6 +409,11 @@ class CodexAdapter(AdapterHooks):
             turn[name] = None if name not in options else str(options[name])
             if name in options:
                 argv.extend(("--turn-option", name))
+        if (fast := fast_option(request)) is not None:
+            turn["serviceTierForTurn"] = (
+                codex_models.FAST_TIER if fast else codex_models.STANDARD_TIER
+            )
+            argv.extend(("--turn-option", "serviceTierForTurn"))
         if isinstance(model := turn["model"], str):
             # The saved name as the current list spells it; the run reports what Codex ran.
             listed = codex_models.listed_models(model_list_home(request.cwd))
@@ -429,6 +439,22 @@ class CodexAdapter(AdapterHooks):
             session_state=partial(_rollout_state, request.cwd),
             unkept=once,
         )
+
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
+        # Codex drops a tier its model does not advertise without a word, so it is refused here.
+        # Each account keeps a list of its own.
+        home = Path(account_dir) if account_dir is not None else model_list_home(cwd)
+        fast = codex_models.fast_models(home)
+        if fast is None:
+            return (
+                f"Codex's model list could not be read under {home}, so whether {model} has a "
+                "Fast tier is unknown; run Codex once to refresh it, or leave fast out"
+            )
+        if any(name in fast for name in self.model_spellings(model)):
+            return None
+        return f"{model} has no Fast tier in Codex's model list; leave fast out or change the model"
 
     def supports_steer(self, request: InvocationRequest) -> bool:
         return True

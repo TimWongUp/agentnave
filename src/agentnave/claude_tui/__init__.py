@@ -50,11 +50,15 @@ from agentnave.claude_tui.screen import (
     cold_resume_warning,
     dialog_open,
     dialog_region,
+    echo_evidence,
     has_paste_badge,
     in_input_box,
     input_history,
     input_ready,
     input_text,
+    is_lsp_recommendation,
+    lsp_recommendation_warning,
+    normalized_echo,
     selected,
     workspace_matches,
 )
@@ -112,16 +116,20 @@ __all__ = [
     "dialog_open",
     "dialog_region",
     "drop_empty_session",
+    "echo_evidence",
     "emit",
     "emit_steer_ack",
     "hook_main",
     "hook_reply",
+    "is_lsp_recommendation",
     "is_task_notification",
     "is_user_prompt",
+    "lsp_recommendation_warning",
     "mode_hook",
     "mode_of",
     "mode_warning",
     "modes_unavailable",
+    "normalized_echo",
     "object_dict",
     "prompt_event",
     "read_hooks",
@@ -147,6 +155,14 @@ SETTLE = 0.3
 END_SETTLE = 1.0
 # The input box must stay stable across several 50 ms polls, even if the banner animates.
 READY_SETTLE = 0.35
+# Real Claude Code draws a permission dialog ~0.4 s after spawning its PermissionRequest hook,
+# before the hook process finishes starting. Five seconds avoids falsely blocking genuine
+# permission dialogs when Python hook cold start slows down under load while still failing fast
+# on truly unhandled modals.
+UNHANDLED_DIALOG_TIMEOUT = 5.0
+# Wait longer after an Esc dismiss attempt so a busy Ink redraw never lets a retry Esc land on
+# the running turn and trigger `esc to interrupt`.
+DISMISS_RETRY_INTERVAL = 1.0
 
 
 # Onboarding screens answered with their default, and the key that answers each.
@@ -382,7 +398,7 @@ class _SteerSender:
             return False, False
         if has_paste_badge(echo):
             return True, True
-        if self.evidence and self.evidence in "".join(echo.split()):
+        if self.evidence and self.evidence in normalized_echo(echo):
             return True, False
         return False, False
 
@@ -482,14 +498,13 @@ class _SteerSender:
             payload = cleaned.encode("utf-8")
             frame = b"\x1b[200~" + payload + b"\x1b[201~"
             short = len(payload) <= 1024 and "\n" not in cleaned
-            evidence = "".join(cleaned.split())
             turn.register_steer_sent(steer_id, cleaned, now)
             terminal.outgoing.extend(frame)
             self.steer_id = steer_id
             self.paste_frame = frame
             self.payload_len = len(payload)
             self.short = short
-            self.evidence = evidence if short else evidence[-40:]
+            self.evidence = echo_evidence(cleaned, short=short)
             self.before_paste = input_text(view)
             self.before_history = input_history(view)
             self.allow_embedded_rules = RULE.search(cleaned) is not None
@@ -523,7 +538,7 @@ class _InitialDelivery:
             if echo is None or echo == self.before_paste:
                 echo = ""
             badge = has_paste_badge(echo)
-            if badge or (self.evidence and self.evidence in "".join(echo.split())):
+            if badge or (self.evidence and self.evidence in normalized_echo(echo)):
                 self.echoed_at = now if self.echoed_at is None else self.echoed_at
                 paste_delay = 0.0 if self.short and not badge else max(0.6, self.size_delay)
                 if now >= max(self.echoed_at + 0.15, self.pasted_at + paste_delay):
@@ -545,6 +560,62 @@ class _InitialDelivery:
         return True
 
 
+@dataclass(slots=True)
+class _LspDialogDismisser:
+    """Dismisses Claude Code's non-permission LSP plugin recommendation modal with Esc."""
+
+    region: str = ""
+    stable_since: float = 0.0
+    tries: int = 0
+    pending_esc: bool = False
+
+    def reset(self, terminal: Terminal) -> None:
+        if self.pending_esc:
+            terminal.cancel_unsent_paste(b"\x1b")
+        self.region = ""
+        self.stable_since = 0.0
+        self.tries = 0
+        self.pending_esc = False
+
+    def step(self, terminal: Terminal, turn: Turn, screen: str, now: float) -> bool:
+        """Handle a confirmed bottom LSP recommendation modal; False delegates to unhandled."""
+        if not is_lsp_recommendation(screen):
+            self.reset(terminal)
+            return False
+        if self.pending_esc:
+            if not terminal.screen.incomplete():
+                terminal.flush_outgoing()
+            if not terminal.has_pending_outgoing():
+                self.pending_esc = False
+                self.stable_since = now
+            return True
+        if terminal.screen.incomplete() or terminal.has_pending_outgoing():
+            self.stable_since = now
+            return False
+        current_region = dialog_region(screen, include_rule=True)
+        if current_region != self.region:
+            self.region = current_region
+            self.stable_since = now
+            return True
+        wait = DISMISS_RETRY_INTERVAL if self.tries > 0 else SETTLE
+        if now - self.stable_since < wait:
+            return True
+        self.tries += 1
+        if self.tries > STARTUP_TRIES:
+            blocked(turn, "LSP plugin recommendation dialog stayed after dismissing it", screen)
+            return True
+        warning = lsp_recommendation_warning(screen)
+        if warning not in turn.warnings:
+            turn.warnings.append(warning)
+        terminal.outgoing.extend(b"\x1b")
+        self.pending_esc = True
+        terminal.flush_outgoing()
+        if not terminal.has_pending_outgoing():
+            self.pending_esc = False
+            self.stable_since = now
+        return True
+
+
 def await_turn(
     terminal: Terminal,
     turn: Turn,
@@ -557,20 +628,20 @@ def await_turn(
     payload = paste.encode()
     before_screen = terminal.screen.text()
     short = len(payload) <= 1024 and "\n" not in paste
-    evidence = "".join(paste.split())
     delivery = _InitialDelivery(
         before_paste=input_text(before_screen),
         before_history=input_history(before_screen),
         allow_embedded_rules=RULE.search(paste) is not None,
         size_delay=len(payload) / (64 * 1024),
         short=short,
-        evidence=evidence if short else evidence[-40:],
+        evidence=echo_evidence(paste, short=short),
         started=time.monotonic(),
     )
     terminal.outgoing.extend(b"\x1b[200~" + payload + b"\x1b[201~")
     dialog_since: float | None = None
     answers = answers or Answers()
     steer_sender = _SteerSender()
+    lsp_dismisser = _LspDialogDismisser()
     last_bg: dict[str, object] | None = None
     while True:
         screen = terminal.poll(write=False)
@@ -605,18 +676,26 @@ def await_turn(
                 "A native CLI prompt is pending; answer it before sending a live steer"
             )
             steer_sender.on_dialog_pause(terminal, turn)
+            lsp_dismisser.reset(terminal)
             dialog_since = None
             delivery.echoed_at = None
             continue
         if dialog_open(screen):
             answers.reject_all("Claude interactive dialog is open; cannot send live steer")
             steer_sender.on_dialog_pause(terminal, turn)
-            dialog_since = dialog_since or now
             delivery.echoed_at = None
-            if now - dialog_since > 1:
-                blocked(turn, "permission dialog without a corresponding hook request")
+            if lsp_dismisser.step(terminal, turn, screen, now):
+                dialog_since = None
+                if turn.error:
+                    answers.drain_and_reject(turn, "Current turn has already ended")
+                    return
+                continue
+            dialog_since = dialog_since or now
+            if now - dialog_since > UNHANDLED_DIALOG_TIMEOUT:
+                blocked(turn, "unexpected dialog without a corresponding hook request", screen)
                 return
             continue
+        lsp_dismisser.reset(terminal)
         dialog_since = None
         if not terminal.screen.incomplete():
             terminal.flush_outgoing()
@@ -638,6 +717,7 @@ def run_attempt(
     prompt: str,
     check_mode: bool,
     answers: Answers | None = None,
+    fast: bool | None = None,
 ) -> None:
     terminal: Terminal | None = None
     turn_finished = False
@@ -647,7 +727,7 @@ def run_attempt(
         base_dir = str(usable_temp_dir())
     directory = Path(tempfile.mkdtemp(prefix="agentnave-claude-", dir=base_dir))
     try:
-        args = [*args, "--settings", str(write_settings(directory, args, check_mode))]
+        args = [*args, "--settings", str(write_settings(directory, args, check_mode, fast))]
         if sys.platform == "win32":
             from agentnave.claude_tui.windows_terminal import WindowsTerminal
 
@@ -678,6 +758,7 @@ def run_main(
     extra: list[str],
     prompt: str,
     fallback: str | None = None,
+    fast: bool | None = None,
 ) -> int:
     turn = Turn(session_id or str(uuid.uuid4()))
     answers = Answers()
@@ -694,7 +775,9 @@ def run_main(
         for mode in modes:
             session = ["--resume" if session_id else "--session-id", turn.session_id]
             args = [*session, *(with_mode(extra, mode) if mode != requested else extra)]
-            run_attempt(executable, turn, transcript, args, prompt, fallback is not None, answers)
+            run_attempt(
+                executable, turn, transcript, args, prompt, fallback is not None, answers, fast
+            )
             if not turn.mode_blocked or mode == modes[-1]:
                 break
             if session_id is None:
@@ -734,6 +817,7 @@ def main() -> int:
     run.add_argument("--claude", required=True)
     run.add_argument("--resume")
     run.add_argument("--fallback")
+    run.add_argument("--fast", choices=("on", "off"))
     run.add_argument("extra", nargs=argparse.REMAINDER)
     hook = sub.add_parser("hook")
     hook.add_argument("directory", type=Path)
@@ -743,4 +827,5 @@ def main() -> int:
     signal.signal(signal.SIGTERM, terminate)
     extra = cast(list[str], args.extra)
     extra = extra[1:] if extra[:1] == ["--"] else extra
-    return run_main(args.claude, args.resume, extra, read_initial_prompt(), args.fallback)
+    fast = None if args.fast is None else args.fast == "on"
+    return run_main(args.claude, args.resume, extra, read_initial_prompt(), args.fallback, fast)

@@ -195,6 +195,7 @@
             default: false,
             efforts: ["low", "medium", "high", "xhigh"],
             effort: "medium",
+            fast: true,
           },
           { id: "gpt-5.4-turbo", label: "gpt-5.4-turbo", default: false, effort: "low" },
         ],
@@ -209,6 +210,7 @@
         error: null,
         models: [
           { id: "claude-3-7-sonnet", label: "claude-3-7-sonnet", default: true },
+          { id: "claude-opus-5-5", label: "Opus 5.5", default: false, fast: true },
           { id: "claude-3-5-haiku", label: "claude-3-5-haiku", default: false },
           ...(WORST ? [{ id: "openrouter/anthropic/claude-sonnet-4.5-20250929:thinking-extended-context-1m", label: "openrouter/anthropic/claude-sonnet-4.5-20250929:thinking-extended-context-1m", default: false }] : []),
         ],
@@ -1436,9 +1438,14 @@ All checks passed!
     },
     tone: {
       type: "choice",
-      label: "表达类型",
+      label: WORST ? "栏目归属" : "表达类型",
       instructions: "将内容归类为正式书面、轻松口语、中性客观或其他。",
-      options: { formal: "正式书面", casual: "轻松口语", neutral: "中性客观", other: "其他" },
+      options: WORST ? {
+        formal: "正式书面表达，适合放入面向专业读者的深度分析栏目，重点呈现研究方法、数据来源和可验证的结论。",
+        casual: "轻松口语表达，适合放入日常交流栏目，保留作者分享个人经验时的语气和细节。",
+        neutral: "中性客观表达，适合放入资讯栏目，按时间顺序介绍事件背景、最新进展以及后续影响。",
+        other: "暂时无法归入已有栏目，需要编辑结合上下文判断内容是否符合本期的选题方向。",
+      } : { formal: "正式书面", casual: "轻松口语", neutral: "中性客观", other: "其他" },
       rule: { allowed: ["formal", "casual", "neutral"] },
     },
     quality: {

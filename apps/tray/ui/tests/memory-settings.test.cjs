@@ -45,7 +45,7 @@ function makeNode(tag = "div", cls = "") {
     replaceChildren(...kids) {
       this.children = [];
       this.textContent = "";
-      this.append(...kids);
+      this.append(...kids.map(kid => kid == null ? String(kid) : kid));
     },
     findAll(pred, out = []) {
       if (pred(this)) out.push(this);
@@ -138,6 +138,7 @@ test("memory-settings renders root path, picker relocate flow, and grouped boss 
   vm.runInContext(src, context);
   await context.window.AgentNaveMemorySettings.load();
 
+  assert.equal(root.textContent, ""); // Native replaceChildren would render a missing pages group as "null".
   // No free-text inputs; only boss chip buttons + relocate buttons.
   assert.equal(root.findAll((n) => n.tagName === "INPUT").length, 0);
   const code = root.findAll((n) => n.tagName === "CODE" && n.attrs.id === "memory-root-path")[0];

@@ -143,6 +143,8 @@ _NO_FILTER_COMMANDS = frozenset(
         "cat-file",
         "update-ref",
         "rev-list",
+        "merge-base",
+        "patch-id",
     }
 )
 _FILTER_PROPS_EMPTY = ("clean", "smudge", "process")

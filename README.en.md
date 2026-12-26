@@ -18,6 +18,8 @@
 
 You may have Claude Code, Codex and Grok installed, but use them one at a time. With AGN you still chat with just one of them. It becomes the **supervisor**, hands work to the others (the **workers**), and tells you the results when they finish.
 
+Supervisors receive full worker reports by default. Reports may arrive in batches. A long report arrives in numbered parts, with the next call in `next`. Team leads receive the entire report in their wake-up message.
+
 AGN also comes with a small desktop app that works like an office: open it to see who is working, who is in a meeting and what everyone said.
 
 ## 🎬 Live demo
@@ -48,6 +50,8 @@ For big, messy tasks. The supervisor splits the work among team leads. Each lead
 ### 🧭 Easy work and hard work go to different AIs
 
 In the app, choose who does the easy work, who does the hard work and who checks code, and jobs follow your plan. You can also set backups: if an AI is out of quota when a job is handed out, the next one steps in.
+
+In Settings → Review, enable reviews per app and choose reviewers separately for AgentNave and T3 Code. Both clients share two switches. “Decision model picks depth” uses the change title, description and line counts per file to choose review depth. Turn it off to let the supervisor decide. Until you change it, it follows “Who picks seats”. “Prefer a different model family” is on by default. Turn it off to use the first available reviewer in your saved order.
 
 ### 🏢 An office you can see
 

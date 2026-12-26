@@ -39,6 +39,7 @@
 <script src="./meeting-seats.js" defer></script>
 <script src="./advanced.js" defer></script>
 <script src="./seats.js" defer></script>
+<script src="./review-switches.js" defer></script>
 <script src="./memory-settings.js" defer></script>
 <script src="./memory-dream.js" defer></script>
 <script src="./t3-seats-image.js" defer></script>
@@ -75,6 +76,7 @@
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
     <span id="nav-set-work" class="subnav-title" data-en="Dispatch">派活规则</span>
     <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration & seats">编排与工位<span id="orchestration-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
+    <a draggable="false" id="nav-review" href="#review" data-en="Review">评审<span id="review-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-personal">
     <span id="nav-set-personal" class="subnav-title" data-en="Personalize">个性化</span>
@@ -211,10 +213,6 @@
       <div id="orchestration-roles" class="s-wrap" hidden></div>
     </div>
     <div id="t3-seats-section" class="s-wrap" hidden></div>
-    <details id="review-rules" class="page-fold">
-      <summary data-en="Review rules">评审规则</summary>
-      <div id="skill-list" aria-live="polite"></div>
-    </details>
     <details id="orchestration-advanced" class="page-fold">
       <summary data-en="Advanced">高级</summary>
       <div class="s-group"><h2 class="s-title" data-en="Apply to">应用到</h2><div id="orchestration-bosses" class="s-card"></div></div>
@@ -235,6 +233,12 @@
         <div id="rule-files" class="s-card"></div>
       </div>
     </details>
+  </section>
+
+  <section id="pane-review" class="tab-pane" hidden aria-labelledby="nav-review">
+    <header class="s-head"><h1 class="s-head-title" data-en="Review">评审<span class="setting-tip" tabindex="0" role="note" aria-label="让主管在你要求评审时照同一套流程做：先跑检查，再按风险派只读的评审工位看改动，最后写下结论。" data-en-label="Has the supervisor follow one process when you ask for a review: run the checks, send the change to read-only review seats by risk, then write down the verdict.">?</span></h1></header>
+    <div id="review-alerts"></div>
+    <div id="skill-list" aria-live="polite"></div>
   </section>
 
   <section id="pane-about" class="tab-pane" hidden aria-labelledby="nav-about">

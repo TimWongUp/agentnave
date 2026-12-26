@@ -232,6 +232,17 @@ def test_budget_reserves_metadata_and_prioritizes_blockers_with_repeatable_secti
     assert len(sections) == 801
 
 
+def test_pending_wait_survives_history_snapshot_pressure() -> None:
+    snapshots = Snapshots()
+    cursor = snapshots.put("wait:chat", [{"note": "pending"}], pending=True)
+    for _ in range(40):
+        snapshots.put("history:chat", [{"index": 1}])
+    assert not snapshots.restart_safe()
+    assert snapshots.page("wait:chat", cursor) == ([{"note": "pending"}], None)
+    snapshots.received(cursor)
+    assert snapshots.restart_safe()
+
+
 def test_conflicts_are_scoped_to_parallel_isolation_and_repository() -> None:
     facts: IsolationFacts = {
         "summary_status": "complete",
@@ -248,6 +259,49 @@ def test_conflicts_are_scoped_to_parallel_isolation_and_repository() -> None:
         IsolationObservation("other-repo", "ws", "another", "4", facts),
     ]
     assert file_conflicts(observed) == [{"path": "a.py", "invocation_ids": ["first", "second"]}]
+
+
+def test_file_conflict_dedup_rolls_back_beyond_five_and_separates_repos() -> None:
+    from agentnave.transport.artifacts import FileConflict, FileConflictDedup
+
+    dedup = FileConflictDedup()
+    scope_a = ("ws-1", "/repo-a")
+    scope_b = ("ws-1", "/repo-b")
+
+    # D1: 10 conflicts recorded under receipt_id=101, then page-1 budget drops all conflict notice.
+    ten: list[FileConflict] = [
+        {"path": f"file_{i:02d}.py", "invocation_ids": ["inv-1", "inv-2"]} for i in range(10)
+    ]
+    first = dedup.filter_new({scope_a}, {scope_a: ten}, receipt_id=101)
+    assert len(first) == 10
+    dedup.finish_delivery(101, delivered=False)
+    # Even if the first 5 disappeared before the next wait, items 6..10 must still report.
+    tail = ten[5:]
+    second = dedup.filter_new({scope_a}, {scope_a: tail}, receipt_id=102)
+    assert second == tail
+    dedup.finish_delivery(102, delivered=True)
+    # Once actually delivered, repeating the same tail stays silent.
+    assert dedup.filter_new({scope_a}, {scope_a: tail}, receipt_id=103) == []
+
+    # D2: Same workspace, two separate repos editing the same relative path ("README.md").
+    readme_a: list[FileConflict] = [{"path": "README.md", "invocation_ids": ["a1", "a2"]}]
+    readme_b: list[FileConflict] = [{"path": "README.md", "invocation_ids": ["b1", "b2"]}]
+    both = dedup.filter_new(
+        {scope_a, scope_b}, {scope_a: readme_a, scope_b: readme_b}, receipt_id=201
+    )
+    assert both == [*readme_a, *readme_b]
+    dedup.finish_delivery(201, delivered=True)
+    # Unchanged across both repos -> silent.
+    assert (
+        dedup.filter_new({scope_a, scope_b}, {scope_a: readme_a, scope_b: readme_b}, receipt_id=202)
+        == []
+    )
+    # New third invocation joins README.md in repo-a only -> repo-a re-alerts without repo-b collision.
+    readme_a_new: list[FileConflict] = [{"path": "README.md", "invocation_ids": ["a1", "a2", "a3"]}]
+    retriggered = dedup.filter_new(
+        {scope_a, scope_b}, {scope_a: readme_a_new, scope_b: readme_b}, receipt_id=203
+    )
+    assert retriggered == readme_a_new
 
 
 def test_snapshots_report_missing_manager_session_id_without_leaking_across_bosses() -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -20,13 +21,16 @@ from mcp.client import Client
 from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
+from agentnave.collab.sidecar import SwarmSpec
 from agentnave.core import TASK_SEPARATOR, InvocationManager
 from agentnave.db import Database
 from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
 from agentnave.models import Host, InvocationRequest
+from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import Conversation, TaskRecord
 from agentnave.swarm import SwarmCoordinator
+from agentnave.swarm_seats import SeatBrief, choose, list_seats, review_depth
 
 pytestmark = pytest.mark.asyncio
 
@@ -47,8 +51,8 @@ def call(action,**kwargs):
 def cli(*args):
     return json.loads(subprocess.check_output(
         [sys.executable,'-m','agentnave.collab.worker_cli',*args],timeout=10))
-def dispatch(prompt,**kwargs):
-    data=call('dispatch',prompt=prompt,access='read',**kwargs)
+def dispatch(prompt,access='read',**kwargs):
+    data=call('dispatch',prompt=prompt,access=access,**kwargs)
     assert data.get('status')=='queued_for_launch',data
     return data['invocation_id']
 def until(name):
@@ -77,7 +81,15 @@ if '<swarm_updates>' in task:
             done('guided')
     event=data['events'][0]
     handle=event['invocation_id']
-    if event.get('truncated'):
+    if event['event']=='child_result':
+        assert 'model' not in event and 'parent_invocation_id' not in event
+        assert 'title' in event and 'dispatched_by_invocation_id' not in event
+    if event.get('output','').endswith('BLOCKER'):
+        assert event['output']=='评😀'*17000+'BLOCKER'
+        assert 'truncated' not in event and 'next_offset' not in event
+        assert event.get('capture_incomplete',False) is Path('incomplete').exists()
+        event=call('status',invocation_id=handle,offset=0)['child']
+        assert event['truncated']
         assert len(event['output'])==16000
         assert event['capture_incomplete'] is Path('incomplete').exists()
         assert call('status',invocation_id='not-mine',offset=0)['code']=='not_in_group'
@@ -137,12 +149,19 @@ if '<swarm_updates>' in task:
             results['new']=call('dispatch',seat='review-main',prompt='new',access='read')
         results['resume']=call('dispatch',session_id=event['session_id'],prompt='again',access='read')
         done(json.dumps(results))
+    if event.get('output')=='wrote':
+        assert 'needs a review slot' in call('dispatch',seat='worker-easy',prompt='x',access='read',
+            implementers=['gpt-6'])['error']
+        reply=cli('dispatch','family-review','--seat','review-main','--access','read',
+            '--implementer',handle,'--implementer','grok-5')
+        assert reply['ok'],reply
+        done('sent')
     if event.get('output')=='reviewed':
         target=dict(session_id=event['session_id'],prompt='again')
         refused=call('dispatch',access='write',**target)
         assert 'read-only' in refused['error'],refused
         resumed=call('dispatch',access='read',**target)
-        assert resumed['model']==event['model'],resumed
+        assert resumed['model']==call('status',invocation_id=handle)['child']['model'],resumed
         done('recheck')
     if event.get('output')=='first':
         dispatch('again',session_id=event['session_id'])
@@ -177,6 +196,19 @@ if task=="lead-auto":
 if task in ('review-probe','review-slow'):
     dispatch(task.partition('-')[2],seat='review-quick')
     done('sent')
+if task=='family-lead':
+    dispatch('wrote',seat='worker-easy',access='write')
+    done('sent')
+if task.startswith('depth '):
+    numstat=Path('numstat').read_text(encoding='utf-8') if Path('numstat').exists() else '3\t1\tsrc/a.py\n'
+    title,*extra=json.loads(task[6:])
+    out=subprocess.run([sys.executable,'-m','agentnave.collab.worker_cli','recommend-seat',title,
+        '--access','read','--numstat','-',*extra],input=numstat.encode(),capture_output=True,timeout=10)
+    done(out.stdout.decode())
+if task.startswith('misplaced '):
+    done(json.dumps(call('dispatch',prompt='x',access='read',seat='auto',implementers=['gpt-6'])))
+if task.startswith('review-one '):
+    done(json.dumps(call('dispatch',seat=task.split()[1],prompt='reviewed',access='read')))
 if task.startswith('review-group '):
     slot=task.split()[1]
     seats=call('list-seats')
@@ -348,7 +380,7 @@ async def _start(
 
 
 async def _result(client: Client, handle: str) -> dict[str, Any]:
-    waited = await _call(client, "wait", ids=[handle])
+    waited = await _call(client, "wait", ids=[handle], detail="full")
     assert waited["all_finished"], waited
     update = waited["updates"][0]
     assert update["status"] == "succeeded", json.dumps(update, ensure_ascii=False)
@@ -379,8 +411,9 @@ async def test_unattended_ask_can_retrieve_saved_answer(swarm: Path, mode: str) 
             message="blue",
             manager_session_id="owner",
         )
-        assert receipt["delivery_status"] == "stored"
-        assert f"ask-status {ask['ask_id']}" in receipt["next"]
+        assert receipt["delivery_status"] == "queued"
+        assert receipt["takes_effect"] == "next_wake"
+        assert "ask-status" in receipt["next"]
         (swarm / "answered").touch()
         assert (await _result(client, start["invocation_id"]))["output"] == "blue"
 
@@ -537,7 +570,7 @@ async def test_group_end_drops_worker_lineage(swarm: Path, monkeypatch: pytest.M
         result = await _result(client, handle)
         child = result["swarm"]["children"][0]
         assert child["status"] == "succeeded"
-        assert child["parent_invocation_id"] == handle
+        assert "parent_invocation_id" not in child
         (coordinator,) = coordinators
         assert not coordinator.is_child(child["invocation_id"])
         assert not coordinator.parents and not coordinator.groups
@@ -598,7 +631,7 @@ async def test_native_prompt_yields_the_only_slot_and_resumes(
             assert output["answer"]["answers"] == {"Which?": "B"}
         # The parent's turn ran while the worker waited, and the worker holds a slot again
         # before it reads its answer.
-        assert json.loads((swarm / "parent-slots").read_text()) == 1
+        assert json.loads((swarm / "parent-slots").read_text(encoding="utf-8")) == 1
         assert output["slots"] == 1
 
         [child] = result["swarm"]["children"]
@@ -689,7 +722,7 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
     async with Client(mcp) as client:
         start = await _start(client, swarm, f"boss-native-{mode}")
         await _until((swarm / "parent-answered").is_file)
-        [before] = (await _call(client, "wait", wait_seconds=0))["updates"]
+        [before] = (await _call(client, "wait", wait_seconds=0, detail="full"))["updates"]
         [child] = before["swarm"]["children"]
         (swarm / "close-prompt").touch()
         await _until(lambda: _child_task(child).prompts[0]["status"] == "closed")
@@ -697,7 +730,7 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
         (swarm / "parent-ends").touch()
         async with asyncio.timeout(15):
             while True:
-                [now] = (await _call(client, "wait", wait_seconds=0))["updates"]
+                [now] = (await _call(client, "wait", wait_seconds=0, detail="full"))["updates"]
                 if now["swarm"]["phase"] == "waiting_children" and _held_slots() == 1:
                     break
                 await asyncio.sleep(0.02)
@@ -717,8 +750,7 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         first, again = result["swarm"]["children"]
         assert first["session_id"] == again["session_id"]
         assert first["conversation_id"] == again["conversation_id"]
-        assert first["dispatched_by"] == "worker-easy"
-        assert first["dispatched_by_invocation_id"] == start["invocation_id"]
+        assert "dispatched_by" not in first and "dispatched_by_invocation_id" not in first
         assert json.loads(result["output"])["events"][0]["output"] == "again"
         child_history = await _call(
             client, "read_conversation", conversation_id=first["conversation_id"]
@@ -768,7 +800,7 @@ async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
         async with asyncio.timeout(15):
             while not (swarm / "ready").is_file():
                 await asyncio.sleep(0.05)
-        snapshot = await _call(client, "wait", wait_seconds=0)
+        snapshot = await _call(client, "wait", wait_seconds=0, detail="full")
         assert len(snapshot["updates"]) == 1
         group = snapshot["updates"][0]["swarm"]
         assert group["phase"] == "waiting_children"
@@ -818,7 +850,7 @@ async def test_auto_leader_uses_hard_but_leaf_still_scores(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].append({**easy, "id": "worker-hard", "difficulty": "hard"})
     file.write_text(json.dumps({**doc, "picker": "decision"}))
@@ -843,7 +875,7 @@ async def test_auto_leader_skips_blocked_hard_tier_and_records_only_eligible_dir
 ) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     file = root / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].extend(
         [
@@ -884,7 +916,7 @@ async def test_auto_leader_skips_blocked_hard_tier_and_records_only_eligible_dir
     [pick] = [
         json.loads(line)
         for path in (root / "seat-picks").glob("*.jsonl")
-        for line in path.read_text().splitlines()
+        for line in path.read_text(encoding="utf-8").splitlines()
     ]
     assert pick["picked"] == "worker-medium" and pick["decider"] is None
     seats = {seat["id"]: seat["candidates"] for seat in pick["seats"]}
@@ -901,7 +933,7 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].extend(
         [
@@ -946,11 +978,26 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
             assert result["invocation_id"] == handle
 
 
+async def test_a_worker_of_a_fast_seat_runs_and_resumes_fast(swarm: Path) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    doc["seats"][0].update(model="claude-opus-5-5", fast=True)
+    file.write_text(json.dumps(doc))
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-first")
+        assert start["fast"] is True
+        children = (await _result(client, start["invocation_id"]))["swarm"]["children"]
+    assert [child["fast"] for child in children] == [True, True]
+    # The worker, and its resume by session id, both keep the seat's speed.
+    [saved] = {child["conversation_id"] for child in children}
+    assert [task.fast for task in _saved_turns(saved)] == [True, True]
+
+
 async def test_auto_decision_single_ordinary_seat(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     file.write_text(json.dumps({**doc, "picker": "decision"}))
     async with Client(mcp) as client:
         refused = await client.call_tool(
@@ -999,7 +1046,7 @@ async def test_auto_leader_selects_medium_or_hard_by_complexity_and_falls_back_b
 ) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     file = root / "seats.json"
-    doc = json.loads(file.read_text())
+    doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
     doc["seats"].extend(
         [
@@ -1076,6 +1123,9 @@ async def test_swarm_reviews_stay_read_only_on_resume(swarm: Path, slot: str) ->
         first, resumed = result["swarm"]["children"]
         assert first["session_id"] == resumed["session_id"]
         assert first["seat_fallback"]["position"] == 1
+        # The writing lead had no workers, so it wrote the change itself.
+        assert first["review_family"]["relation"] == "same"
+        assert "review_family" not in resumed
         for child in (first, resumed):
             assert child["access"] == "read" and child["seat"] == slot
             assert child["model"] == "opus" and child["status"] == "succeeded"
@@ -1380,3 +1430,465 @@ async def test_sub_boss_retry_keeps_unsaved_record_locked_until_close(
         assert attempts == [2]
     # Closing retries the rolled-back state with its original lock and snapshots.
     assert attempts == [2, 1]
+
+
+async def test_swarm_receipt_children_omit_only_redundant_parent_lineage(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    main = {
+        "provider": "claude",
+        "model": "unavailable",
+        "fallbacks": [{"provider": "claude", "model": "opus"}],
+    }
+    (root / "review-slots.json").write_text(
+        json.dumps({"version": 1, "local": {"review-main": main}}), encoding="utf-8"
+    )
+    provider_health.record(root, "claude", "auth", "unavailable")
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-group review-quick", access="write")
+        handle = start["invocation_id"]
+        result = await _result(client, handle)
+        [compact] = (await _call(client, "wait", ids=[handle]))["updates"]
+        assert "swarm" not in compact and compact["output"] == result["output"]
+        # Without this a resume would silently bring the leader back as an ordinary worker.
+        assert compact["swarm_role"] == "sub_boss" and "bot" not in compact
+        first, _resumed = result["swarm"]["children"]
+        for removed in (
+            "parent_invocation_id",
+            "root_invocation_id",
+            "dispatched_by",
+            "dispatched_by_invocation_id",
+        ):
+            assert removed not in first
+        assert first["invocation_id"]
+        assert first["conversation_id"]
+        assert first["session_id"]
+        assert first["model"] == "opus"
+        assert first["inherited_from"] == "review-main"
+        assert first["seat_fallback"]["position"] == 1
+        # Persisted lineage in read_conversation remains intact.
+        history = await _call(client, "read_conversation", conversation_id=first["conversation_id"])
+        task = history["tasks"][0]
+        assert task["parent_invocation_id"] == handle == task["root_invocation_id"]
+        assert task["dispatched_by_invocation_id"] == handle
+        assert task["dispatched_by"]
+
+
+@pytest.mark.parametrize("prefer", [True, False])
+async def test_swarm_review_prefers_another_family_than_its_writers(
+    swarm: Path, prefer: bool
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    if not prefer:
+        (root / "review-settings.json").write_text(
+            '{"version": 1, "prefer_different_family": false}'
+        )
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "opus",
+                        "fallbacks": [
+                            {"provider": "claude", "model": "grok-5-fast"},
+                            {"provider": "claude", "model": "gpt-6-mini"},
+                        ],
+                    }
+                },
+            }
+        )
+    )
+    # The worker gets a worktree of its own beside the writing lead.
+    for command in (
+        ["init", "-q"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"],
+    ):
+        subprocess.run(["git", *command], cwd=swarm, check=True, timeout=20)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "family-lead", access="write")
+        result = await _result(client, start["invocation_id"])
+    assert len(result["swarm"]["children"]) == 2, result
+    writer, reviewer = result["swarm"]["children"]
+    assert writer["model"] == "sonnet" and "review_family" not in writer
+    family = reviewer["review_family"]
+    if not prefer:
+        assert reviewer["model"] == "opus" and "seat_fallback" not in reviewer
+        assert family["relation"] == "same" and "turned off" in family["note"]
+        assert "no candidate" not in family["note"]
+        return
+    assert reviewer["model"] == "gpt-6-mini"
+    assert family["relation"] == "different" and family["reviewer_family"] == "GPT"
+    assert family["implementers"] == [
+        {"model": "sonnet", "source": "task", "family": "Claude"},
+        {"model": "grok-5", "source": "caller", "family": "Grok"},
+    ]
+    assert reviewer["seat_fallback"]["position"] == 2
+    assert [item["model"] for item in reviewer["seat_fallback"]["skipped"]] == [
+        "opus",
+        "grok-5-fast",
+    ]
+
+
+async def test_swarm_judges_review_depth_without_dispatching(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    asked: list[DecisionRequest] = []
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            asked.append(request)
+            return {"depth": ChoiceAnswer("waived"), "waiver": ChoiceAnswer("comment")}
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+
+    async def judge(client: Client, *args: str) -> dict[str, Any]:
+        start = await _start(client, swarm, "depth " + json.dumps(["Fix a comment", *args]))
+        result = await _result(client, start["invocation_id"])
+        assert "children" not in result.get("swarm", {})
+        return json.loads(result["output"])
+
+    async with Client(mcp) as client:
+        boss = await judge(client)
+        assert boss["code"] == "not_enabled" and not asked
+        file.write_text(json.dumps({**json.loads(file.read_text()), "picker": "decision"}))
+        waived = await judge(client, "--description", "Only a comment")
+        assert waived["review"]["depth"] == "waived" and "slots" not in waived["review"]
+        assert "Dispatch no reviewer" in waived["next"]
+        assert "no independent review" in waived["review"]["record"]
+        [request] = asked
+        assert "Fix a comment" in str(request.input) and "Only a comment" in str(request.input)
+        assert "+3 -1 src/a.py" in str(request.input)
+        raised = await judge(client, "--minimum", "deep")
+        assert raised["review"]["slots"] == ["review-main", "review-verify"]
+        assert raised["review"]["decided_by"] == "minimum"
+
+        # Past the channel's 32 KiB the client cuts, says so, and nothing is waived.
+        rows = "".join(f"1\t0\tdocs/说明-{index:04}.md\n" for index in range(3000))
+        (swarm / "numstat").write_text(rows, encoding="utf-8")
+        cut = await judge(client, "--description", "改" * 6000)
+        assert cut["ok"] and cut["review"]["depth"] == "quick", cut
+        assert "too long" in cut["review"]["reason"]
+        assert "more files" in str(asked[-1].input) and "说明-0000" in str(asked[-1].input)
+        deep = await judge(client, "--minimum", "deep")
+        assert deep["review"]["depth"] == "deep"
+        calls = len(asked)
+        (swarm / "numstat").write_text(rows + "+secret = 1\n", encoding="utf-8")
+        assert (await judge(client))["code"] == "invalid_argument"
+
+        start = await _start(client, swarm, "misplaced x")
+        refused = json.loads((await _result(client, start["invocation_id"]))["output"])
+        assert not refused["ok"] and "review slot" in refused["error"]
+
+        file.write_text("{")
+        # A file that breaks while the lead runs is reported as broken, not as picker=boss.
+        spec = SwarmSpec(
+            1, "root", "group", "read", swarm, isolated=False, host=Host("codex", "env", "codex")
+        )
+        brief = {"prompt": "t", "access": "read"}
+        for request in (
+            review_depth(spec, SeatBrief.model_validate({**brief, "review": {"numstat": rows}})),
+            choose(spec, SeatBrief.model_validate(brief)),
+        ):
+            with pytest.raises(RecommendationError) as broken:
+                await request
+            assert broken.value.code == "config_error"
+            assert "picker=boss" not in broken.value.message
+        assert len(asked) == calls
+
+
+async def test_swarm_review_switches_are_read_on_every_request(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    seats, settings = root / "seats.json", root / "review-settings.json"
+    asked: list[DecisionRequest] = []
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            asked.append(request)
+            return {"depth": ChoiceAnswer("quick"), "waiver": ChoiceAnswer("none")}
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    spec = SwarmSpec(
+        1, "root", "group", "read", swarm, isolated=False, host=Host("codex", "env", "codex")
+    )
+    ordinary = SeatBrief.model_validate({"prompt": "t", "access": "read"})
+    depth = SeatBrief.model_validate(
+        {"prompt": "t", "access": "read", "review": {"numstat": "1\t0\ta.py"}}
+    )
+    table = json.loads(seats.read_text())
+    for picker in ("boss", "decision"):
+        seats.write_text(json.dumps({**table, "picker": picker}))
+        for on in (True, False):
+            settings.write_text(json.dumps({"version": 1, "auto_depth": on}))
+            listed = list_seats(spec)
+            assert listed["picker"] == picker
+            assert listed["review_settings"] == {
+                "auto_depth": on,
+                "prefer_different_family": True,
+            }
+            calls = len(asked)
+            if on:
+                found = await review_depth(spec, depth)
+                assert cast(dict[str, Any], found["review"])["depth"] == "quick"
+            else:
+                with pytest.raises(RecommendationError) as off:
+                    await review_depth(spec, depth)
+                assert off.value.code == "not_enabled"
+            assert len(asked) == calls + int(on)
+            if picker == "boss":
+                with pytest.raises(RecommendationError) as refused:
+                    await choose(spec, ordinary)
+                assert refused.value.code == "not_enabled"
+    settings.write_text("{")
+    listed = list_seats(spec)
+    assert list(cast(dict[str, Any], listed["review_settings"])) == ["error"]
+    assert listed["seats"] and listed["review_error"] is None
+    with pytest.raises(RecommendationError) as broken:
+        await review_depth(spec, depth)
+    assert broken.value.code == "config_error"
+    assert "review-settings.json" in broken.value.message
+    assert len(asked) == 2
+
+
+async def test_swarm_broken_review_settings_stop_the_reviewer_only(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    (root / "review-settings.json").write_text("{")
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-one review-main", access="write")
+        refused = json.loads((await _result(client, start["invocation_id"]))["output"])
+        assert not refused["ok"] and "review-settings.json" in refused["error"]
+        start = await _start(client, swarm, "boss-worker")
+        result = await _result(client, start["invocation_id"])
+        assert [child["seat"] for child in result["swarm"]["children"]] == ["worker-easy"]
+
+
+async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_releases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    root.mkdir(exist_ok=True)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "enabled_roles": ["worker"],
+            "worker": {"easy": {"provider": "claude", "model": "claude-sonnet-4-6"}},
+        },
+    )
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "claude-opus-4-6",
+                        "fallbacks": [{"provider": "claude", "model": "gemini-2.5-pro"}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _limit(1)
+
+    fake_script = (
+        "import html, json, os, pathlib, subprocess, sys\n"
+        "prompt = sys.stdin.read()\n"
+        "cwd = pathlib.Path.cwd()\n"
+        "git = ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=T', '-c', 'user.email=t@t']\n"
+        "py = os.environ.get('AGENTNAVE_WORKER_PYTHON', sys.executable)\n"
+        "if '<swarm_updates>' in prompt:\n"
+        "    body = html.unescape(prompt.split('<swarm_updates>', 1)[1].split('</swarm_updates>', 1)[0])\n"
+        "    print(json.dumps({'type': 'result', 'result': body, 'session_id': 'sess-lead', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'UNBORN_ISO' in prompt:\n"
+        "    proc = subprocess.run([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV', '--seat', 'review-main', '--access', 'read', '--isolation'], capture_output=True, text=True)\n"
+        "    print(json.dumps({'type': 'result', 'result': proc.stdout, 'session_id': 'sess-unborn', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'LEAD_PIN_REVIEW' in prompt:\n"
+        "    (cwd / 'app.py').write_text('v = 1\\n', encoding='utf-8')\n"
+        "    subprocess.run([*git, 'add', 'app.py'], check=True)\n"
+        "    subprocess.run([*git, 'commit', '-q', '-m', 'v1'], check=True)\n"
+        "    v1 = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    (cwd / 'dirty.txt').write_text('wip\\n', encoding='utf-8')\n"
+        "    disp_raw = subprocess.check_output([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV_BODY', '--seat', 'review-main', '--access', 'read', '--isolation'], text=True)\n"
+        "    disp = json.loads(disp_raw)\n"
+        "    assert disp['ok'] is True and disp['isolation_base_oid'] == v1, disp\n"
+        "    assert any('dirty.txt' in w for w in disp.get('warnings', [])), disp\n"
+        "    (cwd / 'dirty.txt').unlink()\n"
+        "    (cwd / 'app.py').write_text('v = 2\\n', encoding='utf-8')\n"
+        "    subprocess.run([*git, 'add', 'app.py'], check=True)\n"
+        "    subprocess.run([*git, 'commit', '-q', '-m', 'v2'], check=True)\n"
+        "    v2 = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    (cwd / 'meta.ignored').write_text(json.dumps({'v1': v1, 'v2': v2, 'disp': disp}), encoding='utf-8')\n"
+        "    print(json.dumps({'type': 'result', 'result': 'dispatched', 'session_id': 'sess-lead', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'REV_BODY' in prompt:\n"
+        "    (cwd / 'cache.ignored').write_text('tmp', encoding='utf-8')\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    content = (cwd / 'app.py').read_text(encoding='utf-8').strip()\n"
+        "    has_dirty = (cwd / 'dirty.txt').exists()\n"
+        "    out = json.dumps({'head': head, 'content': content, 'has_dirty': has_dirty, 'cwd': str(cwd)})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-rev', 'num_turns': 1, 'is_error': False}))\n"
+    )
+    write_fake_cli(bin_dir, "claude", fake_script)
+
+    unborn = tmp_path / "unborn"
+    unborn.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=unborn, check=True, timeout=20)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+    ]
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True, timeout=20)
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    (repo / "app.py").write_text("v = 0\n", encoding="utf-8")
+    subprocess.run([*git, "add", ".gitignore", "app.py"], cwd=repo, check=True, timeout=20)
+    subprocess.run([*git, "commit", "-q", "-m", "base"], cwd=repo, check=True, timeout=20)
+
+    async with Client(mcp) as client:
+        # 1. Unborn repo: dispatch --isolation refuses at enqueue time instead of falling back.
+        unborn_start = await _start(client, unborn, "UNBORN_ISO", access="write")
+        unborn_res = await _result(client, unborn_start["invocation_id"])
+        unborn_disp = json.loads(unborn_res["output"])
+        assert unborn_disp["ok"] is False
+        assert not unborn_res["swarm"].get("children")
+
+        # 2. Isolated lead pins HEAD v1 on dispatch, warns on dirty.txt, commits v2 before turn end;
+        #    reviewer launches at v1, sees v1 (not v2 or dirty.txt), preserves cross-family, and auto-releases.
+        start = await _call(
+            client,
+            "start_agent",
+            cwd=str(repo),
+            manager_session_id="boss-swarm-pin",
+            tasks=[
+                {
+                    "prompt": "LEAD_PIN_REVIEW",
+                    "seat": "worker-easy",
+                    "access": "write",
+                    "isolation": {},
+                    "swarm_role": "sub_boss",
+                }
+            ],
+        )
+        wt_lead = Path(start["isolation"]["path"])
+        waited = await _call(
+            client,
+            "wait",
+            ids=[start["invocation_id"]],
+            detail="full",
+            manager_session_id="boss-swarm-pin",
+        )
+        assert waited["all_finished"], waited
+        result = cast(dict[str, Any], waited["updates"][0])
+        assert result["status"] == "succeeded", json.dumps(result, ensure_ascii=False)
+        meta = json.loads((wt_lead / "meta.ignored").read_text(encoding="utf-8"))
+        [child] = result["swarm"]["children"]
+        assert child["seat"] == "review-main"
+        assert child["model"] == "gemini-2.5-pro"
+        assert child["isolation_base_oid"] == meta["v1"]
+        assert child["review_family"]["relation"] == "different"
+        assert child["review_family"]["implementers"] == [
+            {"model": "claude-sonnet-4-6", "source": "task", "family": "Claude"}
+        ]
+        [event] = json.loads(result["output"])["events"]
+        rev_out = json.loads(event["output"])
+        wt_rev = Path(event["isolation_path"])
+        assert wt_rev != wt_lead
+        assert rev_out["head"] == meta["v1"]
+        assert rev_out["content"] == "v = 1"
+        assert rev_out["has_dirty"] is False
+        assert not wt_rev.exists()
+        lead_head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=wt_lead, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        assert lead_head == meta["v2"]
+        assert lead_head != meta["v1"]
+        await _assert_all_released(client)
+
+
+@pytest.mark.parametrize("trigger", ["cancel", "revoked", "sleeping"])
+async def test_swarm_dispatch_isolation_refuses_if_parent_stops_during_head_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trigger: str
+) -> None:
+    from agentnave import swarm as swarm_module
+    from agentnave.collab.sidecar import SidecarError, WorkerBinding
+    from agentnave.swarm_seats import Target
+
+    cancel = asyncio.Event()
+    fake_manager = Mock()
+    fake_manager.cancel_event_of.return_value = cancel
+    fake_conversations = Mock()
+    fake_conversations.root = tmp_path
+    fake_conversations.manager = fake_manager
+
+    coordinator = SwarmCoordinator(fake_conversations)
+    spec = SwarmSpec(
+        1, "lead-1", "group-1", "write", tmp_path, isolated=True, host=Host("codex", "env")
+    )
+    coordinator.track(spec, tmp_path, {})
+    group = coordinator.groups["lead-1"]
+    binding = WorkerBinding(
+        invocation_id="lead-1",
+        workspace_id="ws-1",
+        conversation_id="group-1",
+        token="tok",
+        allowed_refs={},
+        dropbox_dir=tmp_path,
+        managed_parent=tmp_path,
+        swarm=spec,
+    )
+
+    def fake_resolve(*_args: object, **_kwargs: object) -> Target:
+        return Target(
+            provider="claude",
+            account=None,
+            options={"model": "gemini-2.5-pro"},
+            seat="review-main",
+            cwd=tmp_path,
+            resumed=None,
+            fallback=None,
+        )
+
+    monkeypatch.setattr(swarm_module, "resolve_target", fake_resolve)
+
+    def snapshot_while_stopping(_cwd: Path) -> tuple[str, tuple[str, ...]]:
+        if trigger == "cancel":
+            cancel.set()
+        elif trigger == "revoked":
+            binding.revoked.set()
+        else:
+            group.sleeping = True
+        return "a" * 40, ()
+
+    monkeypatch.setattr(swarm_module, "_snapshot_isolation_head", snapshot_while_stopping)
+
+    with pytest.raises(SidecarError) as exc:
+        await coordinator.handle_action(
+            binding,
+            "dispatch",
+            {
+                "action": "dispatch",
+                "prompt": "review",
+                "access": "read",
+                "seat": "review-main",
+                "isolation": True,
+            },
+        )
+    assert exc.value.status == 409 and exc.value.code == "parent_stopping"
+    assert not group.children and not coordinator.parents and coordinator.in_flight == 0

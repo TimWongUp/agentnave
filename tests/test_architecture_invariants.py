@@ -499,7 +499,6 @@ def test_skills_and_rules_do_not_reference_removed_mcp_tools() -> None:
 
 _NON_RESTART_GATING_RUNTIME_ATTRS = frozenset(
     {
-        "transport_snapshots",  # ephemeral per-call delivery snapshots
         "active_inbox_waits",  # live call-scoped wait sets (blocked by in-flight RPCs)
         "active_waits",  # live call-scoped wait counters (blocked by in-flight RPCs)
         "cancelling",  # active cancel RPC markers

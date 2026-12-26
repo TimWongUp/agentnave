@@ -13,7 +13,7 @@ from agentnave.native_prompts import mask_secrets
 MAX_QUEUE_PER_TASK = 8
 MAX_QUEUE_MESSAGE_BYTES = 16 * 1024
 
-type QueueSource = Literal["queue", "steer_fallback", "steer_restart"]
+type QueueSource = Literal["queue", "steer_fallback", "steer_restart", "reply_fallback"]
 
 
 def _now() -> str:
@@ -30,6 +30,7 @@ class QueuedTurn:
     message: str
     queued_at: str
     source: QueueSource = "queue"
+    ask_id: str | None = None
 
     def summary(self, *, reason: str | None = None) -> dict[str, object]:
         masked = mask_secrets(self.message)
@@ -65,6 +66,7 @@ class TurnQueue:
         message: str,
         source: QueueSource = "queue",
         front: bool = False,
+        ask_id: str | None = None,
     ) -> QueuedTurn:
         encoded = message.encode("utf-8")
         if not encoded or not message.strip():
@@ -87,6 +89,7 @@ class TurnQueue:
             message=message,
             queued_at=_now(),
             source=source,
+            ask_id=ask_id,
         )
         if front:
             bucket.appendleft(item)
@@ -122,6 +125,7 @@ class TurnQueue:
                 message=item.message,
                 queued_at=item.queued_at,
                 source=item.source,
+                ask_id=item.ask_id,
             )
             for item in bucket
         )
@@ -138,6 +142,29 @@ class TurnQueue:
         voided = [item.summary(reason=reason) for item in bucket]
         self._voided.setdefault(invocation_id, []).extend(voided)
         return voided
+
+    def cancel_by_ask_id(self, invocation_id: str, ask_id: str, reason: str) -> list[str]:
+        """Remove any queued delivery for ask_id so a reply already read is not sent again."""
+        bucket = self._queues.get(invocation_id)
+        if not bucket:
+            return []
+        kept: deque[QueuedTurn] = deque()
+        removed_ids: list[str] = []
+        voided: list[dict[str, object]] = []
+        for item in bucket:
+            if item.ask_id == ask_id:
+                removed_ids.append(item.queue_id)
+                voided.append(item.summary(reason=reason))
+            else:
+                kept.append(item)
+        if not removed_ids:
+            return []
+        if kept:
+            self._queues[invocation_id] = kept
+        else:
+            self._queues.pop(invocation_id, None)
+        self._voided.setdefault(invocation_id, []).extend(voided)
+        return removed_ids
 
     def take_voided(self, invocation_id: str) -> list[dict[str, object]]:
         return self._voided.pop(invocation_id, [])

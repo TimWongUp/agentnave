@@ -39,9 +39,9 @@
   const catalogEntry = (kind) => roleCatalog().find((entry) => entry.group === kind);
   const defaultGroups = () => roleCatalog().filter((entry) => entry.legacy_enabled).map((entry) => entry.group);
   const groupId = (entry, level) => `${entry.seat_prefix}-${level}`;
-  // A seat's pick as the selects edit it: CLI, account, model, effort, weight (left out at 1, as the
+  // A seat's pick as the selects edit it: CLI, account, model, effort, fast, weight (left out at 1, as the
   // file leaves it out, and kept while the random switch hides it) and fallbacks.
-  const bare = ({ provider, account, model, effort, weight, fallbacks }) => ({ provider, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}), ...(weight && weight !== 1 ? { weight } : {}), ...(fallbacks?.length ? { fallbacks: fallbacks.map((pick) => S.withWeight(pick, pick.weight)) } : {}) });
+  const bare = ({ provider, account, model, effort, fast, weight, fallbacks }) => ({ provider, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}), ...(fast ? { fast } : {}), ...(weight && weight !== 1 ? { weight } : {}), ...(fallbacks?.length ? { fallbacks: fallbacks.map((pick) => S.withWeight(pick, pick.weight)) } : {}) });
   const picked = (pick) => Boolean(pick?.provider && pick?.model);
 
   // The page's form of the table: { picker, random_candidates, enabled_roles, groups: { group: {
@@ -840,5 +840,6 @@
     picker, randomCandidates, view, setView, setPicker, setRandomCandidates,
     offeredSeats, renderFront, customSection, imageSection, addCard, addImage, document: () => toTable(table()), modelDocument: fileModel,
     modelConfigured, hasKeyDraft, discardKeyDraft,
+    read: () => Boolean(saved), readError: () => loadError, tableError: () => saved?.error || null,
   };
 }

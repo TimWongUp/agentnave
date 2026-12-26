@@ -88,11 +88,11 @@ fn a_failed_desk_settles_after_half_an_hour_unless_it_runs_again() {
 #[test]
 fn a_desk_shows_the_reported_model_until_a_newer_call_asks_for_another() {
     let mut desk = Desk::default();
-    desk.label(1, "opus", None, None);
+    desk.label(1, "opus", None, false, None);
     assert_eq!(desk.art_model(), "opus");
     desk.reported(2, &serde_json::json!({"reported_model": "claude-opus-5-5"}));
     assert_eq!(desk.art_model(), "claude-opus-5-5");
-    desk.label(3, "sonnet", None, None);
+    desk.label(3, "sonnet", None, false, None);
     assert_eq!(desk.art_model(), "sonnet");
 }
 

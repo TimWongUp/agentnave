@@ -7,7 +7,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -15,6 +15,7 @@ from typing import cast
 from uuid import uuid4
 
 from agentnave.adapters.base import (
+    FAST_OPTION,
     AdapterHooks,
     ParsedProviderResult,
     PreparedCommand,
@@ -24,6 +25,7 @@ from agentnave.adapters.base import (
     encode_steer_frame,
     error_summary,
     failure_status,
+    fast_option,
     object_dict,
     option_args,
     parse_json_lines,
@@ -44,6 +46,11 @@ from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_ev
 from agentnave.native_sessions import assistant_model
 from agentnave.temp_dir import usable_temp_dir
 from agentnave.timeline import Update
+
+# The models Claude Code runs in fast mode on the Anthropic API (settings reference, `fastMode`).
+# Opus 5.6 is not one: it shows fast mode on and runs at standard speed. An alias counts once the
+# App has read from Claude Code's model picker that its model takes fast mode (ADR-0171).
+_FAST_MODELS = frozenset({"claude-fable-5-2", "claude-opus-5-5", "claude-opus-5"})
 
 # CodeBuddy leaves permission_denials empty and reports a denial only in the tool result.
 _DENIED = re.compile(r"Error: Permission to use (\S{1,64}) has been denied")
@@ -177,7 +184,7 @@ def print_command(adapter: ClaudeAdapter, request: InvocationRequest) -> Prepare
 
 class ClaudeAdapter(AdapterHooks):
     name = "claude"
-    options_description = "permission_mode, permission_fallback (auto or bypassPermissions; set by the permission tier), agent, fallback_model, max_budget_usd"
+    options_description = f"permission_mode, permission_fallback (auto or bypassPermissions; set by the permission tier), agent, fallback_model, max_budget_usd, {FAST_OPTION}"
     executable = "claude"
     account_env: str | None = "CLAUDE_CONFIG_DIR"
     persona_filename: str | None = "CLAUDE.md"
@@ -196,6 +203,8 @@ class ClaudeAdapter(AdapterHooks):
 
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
         options = dict(request.provider_options)
+        fast_option(request)
+        options.pop("fast", None)
         fallback = options.pop("permission_fallback", None)
         if fallback is not None and (
             fallback not in _MODES or options.get("permission_mode") not in _MODES - {fallback}
@@ -230,6 +239,8 @@ class ClaudeAdapter(AdapterHooks):
             argv.extend(("--resume", request.session_id))
         if isinstance(fallback, str):
             argv.extend(("--fallback", fallback))
+        if (fast := fast_option(request)) is not None:
+            argv.extend(("--fast", "on" if fast else "off"))
         argv.extend(("--", *options))
         return PreparedCommand(
             tuple(argv),
@@ -240,6 +251,16 @@ class ClaudeAdapter(AdapterHooks):
             keep_stdin_open=True,
             unset_env=self.host_session_env,
             temp_dir_env="AGENTNAVE_CLAUDE_TMP" if os.name == "nt" else None,
+        )
+
+    def fast_refusal(
+        self, model: str, cwd: Path, published: Collection[str], account_dir: str | None
+    ) -> str | None:
+        if model in published or model.removesuffix("[1m]") in {*_FAST_MODELS, *published}:
+            return None
+        return (
+            f"{model} has no fast mode in Claude Code; models with it: "
+            f"{', '.join(sorted(_FAST_MODELS))}"
         )
 
     def can_answer_questions(self, request: InvocationRequest) -> bool:

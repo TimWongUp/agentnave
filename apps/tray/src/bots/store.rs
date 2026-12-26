@@ -723,6 +723,7 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
         "account": bot.account,
         "model": bot.model,
         "effort": bot.effort,
+        "fast": bot.fast,
         "fallbacks": bot.fallbacks,
         "dir": dir.display().to_string(),
         "legacy_dir": bot.legacy_dir.is_some(),
@@ -1104,6 +1105,15 @@ fn opt_string_patch(value: &Value, key: &str) -> Result<FieldPatch<String>, Stor
     }
 }
 
+fn opt_bool_patch(value: &Value, key: &str) -> Result<FieldPatch<bool>, StoreError> {
+    match value.get(key) {
+        None => Ok(FieldPatch::Omit),
+        Some(Value::Null) => Ok(FieldPatch::Clear),
+        Some(Value::Bool(on)) => Ok(FieldPatch::Set(*on)),
+        Some(_) => Err(StoreError::bad_request(format!("{key} 必须为布尔值"))),
+    }
+}
+
 fn opt_fallbacks_patch(value: &Value) -> Result<FieldPatch<Vec<Value>>, StoreError> {
     match value.get("fallbacks") {
         None => Ok(FieldPatch::Omit),
@@ -1245,6 +1255,7 @@ pub(crate) fn save_bot_with(
     let account_patch = opt_string_patch(payload, "account")?;
     let model_patch = opt_string_patch(payload, "model")?;
     let effort_patch = opt_string_patch(payload, "effort")?;
+    let fast_patch = opt_bool_patch(payload, "fast")?;
     let fallbacks_patch = opt_fallbacks_patch(payload)?;
     let profile_limit_bytes = opt_u32(payload, "profile_limit_bytes")?;
     let log_window_bytes = opt_u32(payload, "log_window_bytes")?;
@@ -1307,6 +1318,7 @@ pub(crate) fn save_bot_with(
     let account = resolve_patch(account_patch, existing.and_then(|b| b.account.as_ref()));
     let model = resolve_patch(model_patch, existing.and_then(|b| b.model.as_ref()));
     let effort = resolve_patch(effort_patch, existing.and_then(|b| b.effort.as_ref()));
+    let fast = resolve_patch(fast_patch, existing.map(|b| &b.fast)).unwrap_or_default();
 
     let fallbacks =
         resolve_patch(fallbacks_patch, existing.map(|b| &b.fallbacks)).unwrap_or_default();
@@ -1319,6 +1331,7 @@ pub(crate) fn save_bot_with(
         account,
         model,
         effort,
+        fast,
         fallbacks,
         retired_memory: None,
         legacy_dir: None,
@@ -1333,7 +1346,7 @@ pub(crate) fn save_bot_with(
     // Compared by field, since half a seat reads as none.
     if existing.map(seat_fields) != Some(seat_fields(&bot)) {
         let seat = bot.seat();
-        if seat.is_none() && seat_fields(&bot) != (None, None, None, None, &[][..]) {
+        if seat.is_none() && seat_fields(&bot) != (None, None, None, None, false, &[][..]) {
             return Err(StoreError::bad_request("固定工位需要同时选好 CLI 和模型"));
         }
         check_seat(root, seat.as_ref())?;
@@ -1436,6 +1449,7 @@ type SeatFields<'a> = (
     Option<&'a str>,
     Option<&'a str>,
     Option<&'a str>,
+    bool,
     &'a [Value],
 );
 
@@ -1445,6 +1459,7 @@ fn seat_fields(bot: &BotConfig) -> SeatFields<'_> {
         bot.account.as_deref(),
         bot.model.as_deref(),
         bot.effort.as_deref(),
+        bot.fast,
         &bot.fallbacks,
     )
 }

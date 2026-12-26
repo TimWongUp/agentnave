@@ -17,6 +17,7 @@ from agentnave.adapters import get_adapter
 from agentnave.core import InvocationManager, WorkerAskNotice
 from agentnave.isolated.manager import ClaimedIsolation, IsolatedDirs
 from agentnave.isolated.repo import WORKTREES_DIR_NAME
+from agentnave.members import validate_provider_options
 from agentnave.models import (
     InvocationError,
     InvocationRequest,
@@ -302,9 +303,14 @@ class Groups:
             # Validate options without launching or probing the CLI; a missing CLI or
             # launch-time probe error fails when its seat launches.
             request = InvocationRequest(
-                seat.provider, "validate", seat.cwd, None, seat.provider_options
+                seat.provider,
+                "validate",
+                seat.cwd,
+                None,
+                seat.provider_options,
+                account=seat.account,
             )
-            get_adapter(seat.provider).option_args(request)
+            validate_provider_options(request)
         group = Group(group_id or uuid.uuid4().hex, cwd, {seat.id: seat for seat in seats})
         group.states = {seat.id: SeatState() for seat in seats}
         return self.adopt(group)

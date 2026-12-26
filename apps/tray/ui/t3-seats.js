@@ -4,7 +4,7 @@
   // T3 dispatch switch (following the active orchestration preset) and T3 task seats laid out in the
   // same three sections as AgentNave seats (通用 -> 自定义 -> 生图). Who picks a seat and random
   // picks within a tier follow the seat table's switches (ADR-0155); a random_candidates the file was
-  // saved with is kept as it is. The T3 review roles sit under 评审规则. t3-seats.json saves by itself
+  // saved with is kept as it is. The T3 review roles sit on the 评审 page. t3-seats.json saves by itself
   // through autosave.js, a card not complete yet staying out of it; the review roles go with the
   // other half of review-slots.json (advanced.js). Never writes T3 Code's own files.
 
@@ -839,7 +839,7 @@
         el("p", {}, L(`${saved.error}。请修复数据目录里的 t3-seats.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${saved.error}. Fix t3-seats.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`))));
   }
 
-  // The review slots sit under 评审规则, toggled by the shared AgentNave / T3 Code segment control.
+  // The review slots sit on the 评审 page, toggled by the shared AgentNave / T3 Code segment control.
   function renderReview() {
     const box = $("t3-review-seats");
     if (!box) return;
@@ -851,13 +851,7 @@
     }
     const focusKey = document.activeElement?.dataset?.focusKey;
     if (S.reviewError) {
-      box.replaceChildren(
-        el("h2", { className: "s-title" }, L("评审工位", "Review seats")),
-        el("div", { className: "s-alert is-bad" },
-          el("div", { className: "s-alert-body" },
-            el("strong", {}, L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved")),
-            el("p", {}, L(`${S.reviewError}。请修复数据目录里的 review-slots.json（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix review-slots.json in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)))),
-      );
+      box.replaceChildren();
       S.syncScopeViews?.();
       return;
     }

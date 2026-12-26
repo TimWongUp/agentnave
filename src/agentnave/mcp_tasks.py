@@ -82,6 +82,13 @@ from agentnave.models import (
     validate_invocation_inputs,
 )
 from agentnave.orchestration_roles import ReviewSeat, ReviewSlot
+from agentnave.review_family import (
+    Implementer,
+    families,
+    review_family,
+)
+from agentnave.review_implementers import workspace_implementers
+from agentnave.review_settings import prefer_different_family
 from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback
@@ -101,8 +108,9 @@ from agentnave.task_start import (
     review_role,
     uses_random_candidates,
 )
-from agentnave.transport.artifacts import wait_conflicts
+from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS, wait_conflicts
 from agentnave.transport.packer import Detail
+from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import ForwardMode, ForwardSpecs
 from agentnave.transport.wait_delivery import (
     DEFAULT_WAIT_DELIVERY,
@@ -141,6 +149,7 @@ class TaskLaunch:
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
     sub_boss: bool = False
+    implementers: list[str] | None = None  # who wrote the change a review slot looks at
     # Where earlier write tasks of the same call run; shared by every task of the call.
     earlier_writers: list[Path] = field(default_factory=list[Path])
 
@@ -240,6 +249,7 @@ def _select_fallback(
     access: Literal["read", "write"] | None = None,
     cwd: str | None = None,
     sub_boss: bool = False,
+    avoid_families: frozenset[str] = frozenset(),
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     if (
         session_id is not None
@@ -283,6 +293,35 @@ def _select_fallback(
         image=is_image_seat(seat_name),
         randomize=randomize,
         allow_native_subagent=not sub_boss,
+        avoid_families=avoid_families,
+    )
+
+
+def check_implementers(
+    implementers: list[str] | None, seat: str | None, role: str | None, session_id: str | None
+) -> None:
+    if implementers is None:
+        return
+    seat_key, _legacy = resolve_requested_seat(seat, role)
+    if not is_review_slot(seat_key):
+        raise ValueError("implementers needs a review slot as seat")
+    if session_id is not None:
+        raise ValueError("implementers applies to a new review; a resumed one keeps its reviewer")
+
+
+async def _review_implementers(
+    conversations: Conversations, launch: TaskLaunch
+) -> list[Implementer]:
+    """Who wrote the change a new review looks at (ADR-0172)."""
+    return await workspace_implementers(
+        conversations,
+        reading_scope(conversations, launch.manager_session_id),
+        launch.implementers or (),
+        own=conversations.reading_workspace(launch.manager_session_id),
+        cwd=Path(launch.cwd) if launch.cwd is not None else None,
+        forwarded=[
+            item if isinstance(item, str) else item.message_id for item in launch.forward or ()
+        ],
     )
 
 
@@ -524,6 +563,12 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     manager_session_id = launch.manager_session_id
     seat_applied: list[str] = []
     fallback = None
+    new_review = False
+    prefer_family = True
+    implementers: list[Implementer] = []
+    reviewer_named = (
+        provider is not None or launch.account is not None or "model" in (provider_options or {})
+    )
     conversations = _conversations(ctx)
     try:
         arguments = StartArguments(
@@ -537,6 +582,12 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         seat_key, _legacy = resolve_requested_seat(requested, role)
         if launch.sub_boss and is_review_slot(seat_key):
             raise ValueError(_SUB_BOSS_REVIEW)
+        check_implementers(launch.implementers, requested, role, session_id)
+        new_review = is_review_slot(seat_key) and session_id is None
+        if new_review:
+            # A named reviewer is never reordered, so the switch has no say in it.
+            prefer_family = reviewer_named or prefer_different_family()
+            implementers = await _review_implementers(conversations, launch)
         arguments.selected, fallback = _select_fallback(
             seat_key,
             session_id,
@@ -546,6 +597,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             cwd=cwd,
             access=access,
             sub_boss=launch.sub_boss,
+            avoid_families=families(implementers) if prefer_family else frozenset(),
         )
         arguments = resolve_start(
             arguments,
@@ -564,7 +616,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             if arguments.access is None:
                 raise ValueError("sub_boss requires read or write access")
     except NativeSeat as exc:
-        return native_seat_payload(
+        native = native_seat_payload(
             exc.name,
             exc.seat.provider,
             exc.seat.model,
@@ -574,6 +626,11 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             defaults_applied=exc.defaults_applied,
             warnings=exc.warnings,
         )
+        if new_review:
+            native["review_family"] = review_family(
+                exc.seat.model, implementers, named=reviewer_named, prefer=prefer_family
+            )
+        return native
     except (ValueError, OSError) as exc:
         raise ToolError(str(exc)) from exc
     provider = arguments.provider
@@ -586,6 +643,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         caller_options = dict(provider_options or {})
         if session_id is not None and arguments.explicit_model and "model" not in caller_options:
             caller_options = arguments.apply_history(caller_options)
+        caller_options = arguments.keep_fast_off(caller_options, seat)
         options, seat_applied = apply_seat(seat, provider, caller_options)
         options = arguments.apply_history(options)
         options, defaults_applied = apply_task_defaults(
@@ -643,6 +701,13 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     )
     if fallback is not None:
         payload["seat_fallback"] = fallback
+    if new_review:
+        payload["review_family"] = review_family(
+            str(request.provider_options.get("model", "")),
+            implementers,
+            named=reviewer_named,
+            prefer=prefer_family,
+        )
     if launch.isolation_auto:
         payload["defaults_applied"] = [*payload.get("defaults_applied", []), AUTO_ISOLATION_APPLIED]
     return payload
@@ -929,14 +994,14 @@ async def wait(
         int | None,
         Field(
             ge=1,
-            description="Optional total inline body character limit within the 8000-byte reply cap.",
+            description="Optional limit on body characters per page.",
         ),
     ] = None,
     cursor: Annotated[
         str | None,
         Field(
             description=(
-                "Overflow cursor from an earlier wait in this server; pass the same "
+                "Continuation from an earlier wait. Pass the same "
                 "manager_session_id if the earlier wait used one."
             )
         ),
@@ -976,9 +1041,12 @@ async def wait(
 
     wait_seconds=0 and include_output=false still receive ready items; only 0 includes running
     public progress heads and age. Inbox ends and round answers arrive once; output_returned means
-    use read_conversation. Replies fit 8000 UTF-8 bytes; read attachment_path for overflow bodies.
-    If a cursor is present, collect remaining fields with wait(cursor=...). Join json_fragment
-    values for the same item in part order to recover a field larger than one page.
+    use read_conversation. Task reports arrive in full or in numbered original-text parts. Follow
+    next until no cursor remains, even when tasks have finished. Card/outline use attachment_path.
+    file_conflicts lists at most 5 overlapping paths with file_conflicts_total (never paged via
+    cursor); inspect remaining overlaps with read_conversation(mode="artifacts") or git diff in
+    the isolated directories.
+    For an expired process cursor use read_conversation with the saved message_id or workspace history.
     Unknown/expired/duplicate ids reject the whole call.
     """
     delivery = WaitDelivery(detail, max_output_chars)
@@ -1041,8 +1109,9 @@ async def finish_wait(
         | set(payload["pending_ids"])
         | set(ids or ())
     )
-    if conflicts := await wait_conflicts(_conversations(ctx), handles):
-        payload["file_conflicts"] = conflicts
+    if conflicts := await wait_conflicts(_conversations(ctx), handles, receipt_id=id(payload)):
+        payload["file_conflicts_total"] = len(conflicts)
+        payload["file_conflicts"] = conflicts[:MAX_WAIT_FILE_CONFLICTS]
     ctx.request_context.lifespan_context.refresh_inbox()
     if seq is not None:
         payload["seq"] = seq
@@ -1739,6 +1808,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
         and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
         and ctx.request_context.lifespan_context.scores.restart_safe()
         and ctx.request_context.lifespan_context.dreams.restart_safe()
+        and ctx.request_context.lifespan_context.transport_snapshots.restart_safe()
     )
     return {
         "invocations": items,
@@ -1750,6 +1820,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
             and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
             and ctx.request_context.lifespan_context.scores.restart_safe()
             and ctx.request_context.lifespan_context.dreams.restart_safe()
+            and ctx.request_context.lifespan_context.transport_snapshots.restart_safe()
         ),
         "bots_version": BOTS_SCHEMA_VERSION,
         "blockers": cast(

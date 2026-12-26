@@ -17,6 +17,8 @@ from agentnave.member_summary import (
 from agentnave.members import MemberList, ProviderName
 from agentnave.native_prompts import PromptPayload
 from agentnave.orchestration_roles import CustomSeatDifficulty, ReviewSlot
+from agentnave.review_depth import ReviewDepthPayload
+from agentnave.review_family import ReviewFamily
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.store import Unavailable
 from agentnave.transport.artifacts import FileConflict
@@ -93,9 +95,13 @@ class SeatRecommendationPayload(TypedDict):
     native: NotRequired[bool]  # the host's own CLI: dispatch with its built-in subagent
     model: NotRequired[str]  # a native seat's or specialist's saved model
     effort: NotRequired[str]  # a native seat's or specialist's saved effort, when set
+    fast: NotRequired[bool]  # set when the specialist runs its model in fast mode
     decision_model_called: bool
-    candidates: list[SeatCandidatePayload]  # the choice first, at most three
+    # the choice first, at most three; empty when only the review depth was asked for
+    candidates: list[SeatCandidatePayload]
     note: NotRequired[str]
+    review: NotRequired[ReviewDepthPayload]  # the depth of a change; no seat was chosen
+    next: NotRequired[str]
 
 
 class InvocationErrorPayload(TypedDict):
@@ -130,7 +136,8 @@ class TaskIsolationSummaryPayload(TypedDict):
     nested_repos: NotRequired[list[str]]  # their contents were not checked
     head_oid: NotRequired[str]
     actual_branch: NotRequired[str]
-    changed_files_from_base: NotRequired[list[str]]
+    diff_base_oid: NotRequired[str]
+    task_changed_files: NotRequired[list[str]]
     truncated: NotRequired[bool]
     uncommitted: NotRequired[bool]
     auto_released: NotRequired[bool]
@@ -173,6 +180,7 @@ class InvocationFields(DeliveryFields):
     account_kind: NotRequired[Literal["clean"]]
     model: NotRequired[str]
     effort: NotRequired[str]
+    fast: NotRequired[bool]  # the fast option as passed; absent leaves the CLI's own setting
     defaults_applied: NotRequired[list[str]]
     isolation: NotRequired[TaskIsolationPayload | TaskIsolationSummaryPayload]
     activity: NotRequired[ActivityPayload]
@@ -199,15 +207,21 @@ class InvocationFields(DeliveryFields):
 
 
 class InvocationPayload(InvocationFields, WaitAttachmentFields):
+    title: NotRequired[str]
+    swarm_role: NotRequired[Literal["sub_boss"]]  # name it again when resuming a group leader
+    part: NotRequired[int]
+    parts: NotRequired[int]
     invocation_id: str
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled"]
-    reason: Literal[
-        "started",
-        "wait_elapsed",
-        "execution_blocked",
-        "prompt_pending",
-        "worker_ask_pending",
-        "finished",
+    reason: NotRequired[
+        Literal[
+            "started",
+            "wait_elapsed",
+            "execution_blocked",
+            "prompt_pending",
+            "worker_ask_pending",
+            "finished",
+        ]
     ]
 
 
@@ -225,6 +239,7 @@ class UnreceivedPayload(TypedDict):
 class TaskStartPayload(InvocationFields):
     """One dispatch's receipt: a started task, or a seat native to this host that started nothing."""
 
+    notice: NotRequired[str]
     invocation_id: NotRequired[str]  # absent when nothing started
     status: Literal["running", "succeeded", "failed", "blocked", "cancelled", "not_started"]
     reason: Literal[
@@ -242,6 +257,7 @@ class TaskStartPayload(InvocationFields):
     conversation_id: NotRequired[str]  # absent when nothing started
     access: NotRequired[str | None]  # the declared tier; recorded only, never enforced
     seat_fallback: NotRequired[SeatFallback]
+    review_family: NotRequired[ReviewFamily]  # a new review: reviewer against implementers
     unreleased_isolation_count: NotRequired[int]
     unreceived: NotRequired[list[UnreceivedPayload]]
     next: NotRequired[str]  # what to call before ending the turn while ends wait (ADR-0064)
@@ -259,6 +275,7 @@ class NotStartedPayload(TypedDict):
 
 
 class BatchStartPayload(TypedDict):
+    notice: NotRequired[str]
     results: list[TaskStartPayload | NotStartedPayload]  # in the order of the tasks given
     unreceived: NotRequired[list[UnreceivedPayload]]
     next: NotRequired[str]  # only when something started
@@ -302,6 +319,7 @@ class GroupSeatPayload(TypedDict):
     cwd: str
     model: NotRequired[str | None]
     effort: NotRequired[str | None]
+    fast: NotRequired[bool]
     role: NotRequired[str | None]
     access: NotRequired[str | None]
     defaults_applied: NotRequired[list[str]]
@@ -402,6 +420,8 @@ class ScoreTaskPayload(TypedDict):
 
 
 class WaitPayload(TypedDict):
+    notice: NotRequired[str]
+    remaining: NotRequired[int]
     reason: Literal["ready", "wait_elapsed", "nothing_pending", "already_waiting"]
     pending_ids: list[str]
     all_finished: bool
@@ -420,6 +440,7 @@ class WaitPayload(TypedDict):
     cursor_lifetime: NotRequired[str]
     transport_items: NotRequired[list[dict[str, object]]]
     file_conflicts: NotRequired[list[FileConflict]]
+    file_conflicts_total: NotRequired[int]
 
 
 class CancelPayload(TypedDict):

@@ -67,9 +67,9 @@
     modes: {},
   };
   let detected = {};
-  const TABS = ["apps", "general", "bots", "memory", "orchestration", "avatars", "voice", "storage", "about"];
+  const TABS = ["apps", "general", "bots", "memory", "orchestration", "review", "avatars", "voice", "storage", "about"];
   // Sections that moved: old links still open the page that holds them now, at their part of it.
-  const MOVED_TABS = { updates: ["about"], hosts: ["apps"], members: ["apps"], decision: ["orchestration", "decision"], advanced: ["orchestration", "review"] };
+  const MOVED_TABS = { updates: ["about"], hosts: ["apps"], members: ["apps"], decision: ["orchestration", "decision"], advanced: ["review"] };
   let currentTab = "apps"; // One of TABS.
   let disabledMembers = {}; // Stashed per-provider scene configs from members-disabled.json.
   let dirty = false;
@@ -994,11 +994,16 @@
       loadLimit();
     }
     if (tab === "orchestration") {
-      if (part) S.openSection?.(part);
-      window.AgentNaveSkills?.load();
-      S.loadReviewSlots?.();
+      if (part === "decision") S.openDecision?.();
+      S.loadReviewSlots?.(); // T3 orchestration may be turned on with review seats alone.
       S.loadOrchestration();
       loadLimit();
+    }
+    if (tab === "review") {
+      window.AgentNaveSkills?.load();
+      window.AgentNaveReviewSwitches?.load();
+      S.loadReviewSlots?.();
+      S.loadOrchestration(); // Also reads whether T3 Code is there.
     }
     if (tab === "storage") {
       window.AgentNaveStorageSettings?.load();

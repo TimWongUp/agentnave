@@ -2407,3 +2407,403 @@ def test_write_warning_reports_unreadable_external_leases(
     )
     assert len(warnings) == 1
     assert "Could not check" in warnings[0] and "wt-1" in warnings[0] and str(error) in warnings[0]
+
+
+def test_task_changed_files_tracks_mainline_merge_base_across_git_scenarios(
+    tmp_path: Path,
+) -> None:
+    from agentnave.transport.artifacts import IsolationObservation, file_conflicts, isolation_facts
+
+    def commit_file(repo_path: Path, rel: str, content: str, msg: str) -> str:
+        target = repo_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+        _git(repo_path, "add", rel)
+        _git(repo_path, "commit", "-m", msg)
+        return _git(repo_path, "rev-parse", "HEAD")
+
+    # 1. Local-only mainline: merge main (with & without own changes), rebase, new branch,
+    #    squash merge staying on old branch, uncommitted/untracked, real overlap, and auto_release.
+    repo = _init_repo(tmp_path / "local-repo")
+    dirs = IsolatedDirs(tmp_path / "data-local")
+
+    wt_merged = dirs.create(repo, workspace_id="ws-1")
+    wt_merged_empty = dirs.create(repo, workspace_id="ws-1")
+    wt_rebased = dirs.create(repo, workspace_id="ws-1")
+    wt_new_branch = dirs.create(repo, workspace_id="ws-1")
+    wt_squashed = dirs.create(repo, workspace_id="ws-1")
+    wt_overlap_a = dirs.create(repo, workspace_id="ws-1")
+    wt_overlap_b = dirs.create(repo, workspace_id="ws-1")
+
+    # Advance local main with two files unrelated to the parallel tasks.
+    commit_file(repo, "main_one.py", "m1\n", "main 1")
+    main_tip = commit_file(repo, "main_two.py", "m2\n", "main 2")
+
+    # 1a. Merge main + own commit + untracked + unstaged edits.
+    commit_file(wt_merged.worktree_path, "own_merged.py", "a\n", "own")
+    _git(wt_merged.worktree_path, "merge", "--no-edit", "main")
+    (wt_merged.worktree_path / "untracked.txt").write_text("u\n", encoding="utf-8")
+    (wt_merged.worktree_path / "README.md").write_text("dirty\n", encoding="utf-8")
+    s_merged = dirs.summarize_changes(wt_merged.id)
+    assert s_merged.diff_base_oid == main_tip
+    assert s_merged.task_changed_files == ("README.md", "own_merged.py", "untracked.txt")
+    assert "main_one.py" in s_merged.changed_files_from_base
+    assert "main_two.py" in s_merged.changed_files_from_base
+
+    # 1b. Merge main with NO own changes: merge-base == HEAD -> task_changed_files is empty,
+    #     and auto_release MUST STILL keep the worktree (judges against base_oid).
+    _git(wt_merged_empty.worktree_path, "merge", "--ff-only", "main")
+    s_empty = dirs.summarize_changes(wt_merged_empty.id)
+    assert s_empty.diff_base_oid == main_tip
+    assert s_empty.task_changed_files == ()
+    assert set(s_empty.changed_files_from_base) == {"main_one.py", "main_two.py"}
+    settled_empty, _ = dirs.settle_task(
+        wt_merged_empty.id,
+        workspace_id="ws-1",
+        lease=wt_merged_empty.lease,
+        auto_release=True,
+    )
+    assert settled_empty.auto_released is False
+    assert wt_merged_empty.worktree_path.is_dir()
+
+    # 1c. Rebase onto main (plus staged uncommitted change).
+    commit_file(wt_rebased.worktree_path, "own_rebased.py", "r\n", "own rebase")
+    _git(wt_rebased.worktree_path, "rebase", "main")
+    (wt_rebased.worktree_path / "staged.txt").write_text("s\n", encoding="utf-8")
+    _git(wt_rebased.worktree_path, "add", "staged.txt")
+    s_rebased = dirs.summarize_changes(wt_rebased.id)
+    assert s_rebased.diff_base_oid == main_tip
+    assert s_rebased.task_changed_files == ("own_rebased.py", "staged.txt")
+    assert "main_one.py" in s_rebased.changed_files_from_base
+
+    # 1d. Same isolated worktree checks out a fresh branch from updated main.
+    _git(wt_new_branch.worktree_path, "checkout", "-b", "feat/new-task", "main")
+    commit_file(wt_new_branch.worktree_path, "fresh_branch.py", "f\n", "fresh")
+    s_new = dirs.summarize_changes(wt_new_branch.id)
+    assert s_new.diff_base_oid == main_tip
+    assert s_new.task_changed_files == ("fresh_branch.py",)
+    assert "main_one.py" in s_new.changed_files_from_base
+
+    # 1e. Squash-merged to main while worktree stays on old branch -> merge-base stays base_oid.
+    commit_file(wt_squashed.worktree_path, "squashed.py", "sq\n", "squash work")
+    _git(repo, "merge", "--squash", wt_squashed.branch)
+    _git(repo, "commit", "-m", "squash merge")
+    s_squashed = dirs.summarize_changes(wt_squashed.id)
+    assert s_squashed.diff_base_oid == wt_squashed.base_oid
+    assert s_squashed.task_changed_files == ("squashed.py",)
+
+    # 1f. Parallel overlap: both merge updated main, only real shared edit conflicts.
+    updated_main = _git(repo, "rev-parse", "HEAD")
+    _git(wt_overlap_a.worktree_path, "merge", "--no-edit", "main")
+    _git(wt_overlap_b.worktree_path, "merge", "--no-edit", "main")
+    commit_file(wt_overlap_a.worktree_path, "shared.py", "a\n", "a shared")
+    commit_file(wt_overlap_a.worktree_path, "only_a.py", "a\n", "a only")
+    commit_file(wt_overlap_b.worktree_path, "shared.py", "b\n", "b shared")
+    commit_file(wt_overlap_b.worktree_path, "only_b.py", "b\n", "b only")
+    sa = dirs.summarize_changes(wt_overlap_a.id)
+    sb = dirs.summarize_changes(wt_overlap_b.id)
+    assert sa.diff_base_oid == updated_main and sb.diff_base_oid == updated_main
+    conflicts = file_conflicts(
+        [
+            IsolationObservation("inv-a", "ws-1", str(repo), wt_overlap_a.id, isolation_facts(sa)),
+            IsolationObservation("inv-b", "ws-1", str(repo), wt_overlap_b.id, isolation_facts(sb)),
+        ]
+    )
+    assert conflicts == [{"path": "shared.py", "invocation_ids": ["inv-a", "inv-b"]}]
+    dirs.close()
+
+    # 2. Worktree created from a non-main feature branch -> merge-base with main is NOT a
+    #    descendant of base_oid, so diff_base_oid falls back to base_oid.
+    feat_repo = _init_repo(tmp_path / "feat-repo")
+    _git(feat_repo, "checkout", "-b", "feat/base")
+    feat_base = commit_file(feat_repo, "feat_parent.py", "fp\n", "feat parent")
+    feat_dirs = IsolatedDirs(tmp_path / "data-feat")
+    wt_feat = feat_dirs.create(feat_repo, workspace_id="ws-feat")
+    commit_file(wt_feat.worktree_path, "feat_child.py", "fc\n", "feat child")
+    s_feat = feat_dirs.summarize_changes(wt_feat.id)
+    assert s_feat.diff_base_oid == feat_base
+    assert s_feat.task_changed_files == ("feat_child.py",)
+    feat_dirs.close()
+
+    # 3. Remote default branch vs local default branch: stale remote ref and stale local ref.
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    clone_repo = _init_repo(tmp_path / "clone-repo")
+    _git(clone_repo, "remote", "add", "origin", str(origin))
+    _git(clone_repo, "push", "-u", "origin", "main")
+    _git(clone_repo, "remote", "set-head", "origin", "main")
+    remote_dirs = IsolatedDirs(tmp_path / "data-remote")
+
+    # 3a. Stale origin/main while local main advances: picks local main merge-base.
+    wt_stale_remote = remote_dirs.create(clone_repo, workspace_id="ws-r")
+    local_ahead = commit_file(clone_repo, "local_main.py", "lm\n", "local ahead")
+    commit_file(wt_stale_remote.worktree_path, "task_r1.py", "r1\n", "r1")
+    _git(wt_stale_remote.worktree_path, "merge", "--no-edit", "main")
+    s_stale_remote = remote_dirs.summarize_changes(wt_stale_remote.id)
+    assert s_stale_remote.diff_base_oid == local_ahead
+    assert s_stale_remote.task_changed_files == ("task_r1.py",)
+
+    # 3b. Stale local main while origin/main advances (pushed from another clone + fetched).
+    _git(clone_repo, "push", "origin", "main")
+    other = tmp_path / "other-clone"
+    _git(tmp_path, "clone", str(origin), str(other))
+    _git(other, "config", "user.email", "test@example.com")
+    _git(other, "config", "user.name", "Test")
+    _git(other, "config", "commit.gpgsign", "false")
+    remote_ahead = commit_file(other, "remote_main.py", "rm\n", "remote ahead")
+    _git(other, "push", "origin", "main")
+    _git(clone_repo, "fetch", "origin")
+    wt_stale_local = remote_dirs.create(clone_repo, workspace_id="ws-r")
+    commit_file(wt_stale_local.worktree_path, "task_r2.py", "r2\n", "r2")
+    _git(wt_stale_local.worktree_path, "merge", "--no-edit", "origin/main")
+    s_stale_local = remote_dirs.summarize_changes(wt_stale_local.id)
+    assert s_stale_local.diff_base_oid == remote_ahead
+    assert s_stale_local.task_changed_files == ("task_r2.py",)
+    remote_dirs.close()
+
+    # 4. Local master-only repo (no remote, default branch is master).
+    master_repo = tmp_path / "master-repo"
+    master_repo.mkdir()
+    _git(master_repo, "init", "-b", "master")
+    _git(master_repo, "config", "user.email", "test@example.com")
+    _git(master_repo, "config", "user.name", "Test")
+    _git(master_repo, "config", "commit.gpgsign", "false")
+    commit_file(master_repo, "README.md", "init\n", "init")
+    master_dirs = IsolatedDirs(tmp_path / "data-master")
+    wt_master = master_dirs.create(master_repo, workspace_id="ws-m")
+    master_tip = commit_file(master_repo, "master_only.py", "m\n", "master advance")
+    _git(wt_master.worktree_path, "merge", "--no-edit", "master")
+    commit_file(wt_master.worktree_path, "own_master.py", "o\n", "own")
+    s_master = master_dirs.summarize_changes(wt_master.id)
+    assert s_master.diff_base_oid == master_tip
+    assert s_master.task_changed_files == ("own_master.py",)
+    master_dirs.close()
+
+
+def test_task_changed_files_falls_back_to_base_oid_on_merge_base_exit_128(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.isolated import summary as summary_mod
+    from agentnave.isolated.repo import GitResult
+
+    repo = _init_repo(tmp_path / "shallow-like")
+    dirs = IsolatedDirs(tmp_path / "data-shallow")
+    wt = dirs.create(repo, workspace_id="ws-s")
+    (wt.worktree_path / "own.py").write_text("x\n", encoding="utf-8")
+
+    real_run_git = summary_mod.run_git
+
+    def fake_run_git(args: Any, **kwargs: Any) -> GitResult:
+        if list(args)[:1] == ["merge-base"]:
+            assert 128 in kwargs.get("allowed_exit_codes", ())
+            return GitResult(returncode=128, stdout=b"", stderr="fatal: shallow")
+        return real_run_git(args, **kwargs)
+
+    monkeypatch.setattr(summary_mod, "run_git", fake_run_git)
+    got = dirs.summarize_changes(wt.id)
+    assert got.summary_status == "complete"
+    assert got.diff_base_oid == wt.base_oid
+    assert got.task_changed_files == ("own.py",)
+    dirs.close()
+
+
+def test_release_switched_task_branch_matrix(tmp_path: Path) -> None:
+    """Issue 5: switched non-managed branch release requires pushed/merged + clean tree + token,
+    and never deletes the local task branch."""
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    repo = _init_repo(tmp_path / "repo")
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-m", "add gitignore")
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-u", "origin", "main")
+    _git(repo, "remote", "set-head", "origin", "main")
+
+    dirs = IsolatedDirs(tmp_path / "data")
+    try:
+        # 1. Pushed + clean -> confirmation_required -> deleted, local branch preserved.
+        wt_pushed = dirs.create(repo, workspace_id="ws-1")
+        wt_pushed.lease.release()
+        _git(wt_pushed.worktree_path, "checkout", "-b", "feat/pushed")
+        (wt_pushed.worktree_path / "pushed.txt").write_text("p\n", encoding="utf-8")
+        _git(wt_pushed.worktree_path, "add", "pushed.txt")
+        _git(wt_pushed.worktree_path, "commit", "-m", "pushed commit")
+        _git(wt_pushed.worktree_path, "push", "-u", "origin", "feat/pushed")
+
+        first = dirs.release(wt_pushed.id, workspace_id="ws-1")
+        assert first.status == "confirmation_required", first
+        assert first.confirmation is not None
+        second = dirs.release(wt_pushed.id, workspace_id="ws-1", confirmation=first.confirmation)
+        assert second.status == "deleted", second
+        assert not wt_pushed.worktree_path.exists()
+        # Local branch must NOT be deleted.
+        assert _git(repo, "rev-parse", "--verify", "refs/heads/feat/pushed")
+
+        # 2. Unpushed -> blocked.
+        wt_unpushed = dirs.create(repo, workspace_id="ws-1")
+        wt_unpushed.lease.release()
+        _git(wt_unpushed.worktree_path, "checkout", "-b", "feat/unpushed")
+        (wt_unpushed.worktree_path / "unpushed.txt").write_text("u\n", encoding="utf-8")
+        _git(wt_unpushed.worktree_path, "add", "unpushed.txt")
+        _git(wt_unpushed.worktree_path, "commit", "-m", "unpushed commit")
+
+        blocked_unpushed = dirs.release(wt_unpushed.id, workspace_id="ws-1")
+        assert blocked_unpushed.status == "blocked", blocked_unpushed
+        assert wt_unpushed.worktree_path.exists()
+
+        # 3. Squash-merged into main (different commit SHA + main moved on) -> confirm -> deleted.
+        wt_squash = dirs.create(repo, workspace_id="ws-1")
+        wt_squash.lease.release()
+        _git(wt_squash.worktree_path, "checkout", "-b", "feat/squashed")
+        (wt_squash.worktree_path / "sq1.txt").write_text("one\n", encoding="utf-8")
+        _git(wt_squash.worktree_path, "add", "sq1.txt")
+        _git(wt_squash.worktree_path, "commit", "-m", "sq part 1")
+        (wt_squash.worktree_path / "sq2.txt").write_text("two\n", encoding="utf-8")
+        _git(wt_squash.worktree_path, "add", "sq2.txt")
+        _git(wt_squash.worktree_path, "commit", "-m", "sq part 2")
+        # Squash-merge into main in main_root, then advance main with another commit.
+        _git(repo, "merge", "--squash", "feat/squashed")
+        _git(repo, "commit", "-m", "feat: squashed (#100)")
+        (repo / "other_main.txt").write_text("later\n", encoding="utf-8")
+        _git(repo, "add", "other_main.txt")
+        _git(repo, "commit", "-m", "unrelated main commit")
+
+        sq_first = dirs.release(wt_squash.id, workspace_id="ws-1")
+        assert sq_first.status == "confirmation_required", sq_first
+        assert sq_first.confirmation is not None
+        sq_second = dirs.release(
+            wt_squash.id, workspace_id="ws-1", confirmation=sq_first.confirmation
+        )
+        assert sq_second.status == "deleted", sq_second
+        assert not wt_squash.worktree_path.exists()
+        assert _git(repo, "rev-parse", "--verify", "refs/heads/feat/squashed")
+
+        # 4. Pushed but has uncommitted changes -> blocked.
+        wt_dirty = dirs.create(repo, workspace_id="ws-1")
+        wt_dirty.lease.release()
+        _git(wt_dirty.worktree_path, "checkout", "-b", "feat/dirty")
+        (wt_dirty.worktree_path / "dirty.txt").write_text("d\n", encoding="utf-8")
+        _git(wt_dirty.worktree_path, "add", "dirty.txt")
+        _git(wt_dirty.worktree_path, "commit", "-m", "dirty base")
+        _git(wt_dirty.worktree_path, "push", "-u", "origin", "feat/dirty")
+        (wt_dirty.worktree_path / "untracked.txt").write_text("wip\n", encoding="utf-8")
+
+        blocked_dirty = dirs.release(wt_dirty.id, workspace_id="ws-1")
+        assert blocked_dirty.status == "blocked", blocked_dirty
+        assert wt_dirty.worktree_path.exists()
+
+        # 5. Pushed + ignored files present -> allowed via confirmation token.
+        wt_ignored = dirs.create(repo, workspace_id="ws-1")
+        wt_ignored.lease.release()
+        _git(wt_ignored.worktree_path, "checkout", "-b", "feat/ignored")
+        (wt_ignored.worktree_path / "clean.txt").write_text("c\n", encoding="utf-8")
+        _git(wt_ignored.worktree_path, "add", "clean.txt")
+        _git(wt_ignored.worktree_path, "commit", "-m", "clean commit")
+        _git(wt_ignored.worktree_path, "push", "-u", "origin", "feat/ignored")
+        (wt_ignored.worktree_path / "cache.ignored").write_text("temp\n", encoding="utf-8")
+
+        ign_first = dirs.release(wt_ignored.id, workspace_id="ws-1")
+        assert ign_first.status == "confirmation_required", ign_first
+        assert ign_first.confirmation is not None
+        ign_second = dirs.release(
+            wt_ignored.id, workspace_id="ws-1", confirmation=ign_first.confirmation
+        )
+        assert ign_second.status == "deleted", ign_second
+        assert not wt_ignored.worktree_path.exists()
+        assert _git(repo, "rev-parse", "--verify", "refs/heads/feat/ignored")
+    finally:
+        dirs.close()
+
+    # 6. Repo with no remote at all -> blocked for unmerged switched branch.
+    local_repo = _init_repo(tmp_path / "local-only")
+    local_dirs = IsolatedDirs(tmp_path / "data-local")
+    try:
+        wt_no_remote = local_dirs.create(local_repo, workspace_id="ws-local")
+        wt_no_remote.lease.release()
+        _git(wt_no_remote.worktree_path, "checkout", "-b", "feat/no-remote")
+        (wt_no_remote.worktree_path / "nr.txt").write_text("nr\n", encoding="utf-8")
+        _git(wt_no_remote.worktree_path, "add", "nr.txt")
+        _git(wt_no_remote.worktree_path, "commit", "-m", "local only commit")
+
+        blocked_nr = local_dirs.release(wt_no_remote.id, workspace_id="ws-local")
+        assert blocked_nr.status == "blocked", blocked_nr
+        assert wt_no_remote.worktree_path.exists()
+    finally:
+        local_dirs.close()
+
+
+def test_release_switched_branch_review_edge_cases(tmp_path: Path) -> None:
+    """Regression coverage for D1 (managed unique commits warning), D3 (verbatim squash check),
+    D4 (renamed managed branch retry after worktree lock), and D5 (auto_release keeps switched)."""
+    origin = tmp_path / "origin.git"
+    _git(tmp_path, "init", "--bare", "-b", "main", str(origin))
+    repo = _init_repo(tmp_path / "repo")
+    _git(repo, "remote", "add", "origin", str(origin))
+    _git(repo, "push", "-u", "origin", "main")
+    _git(repo, "remote", "set-head", "origin", "main")
+
+    dirs = IsolatedDirs(tmp_path / "data")
+    try:
+        # D1: managed branch has unique commits + HEAD switched to pushed branch -> warning mentions both.
+        wt_d1 = dirs.create(repo, workspace_id="ws-1")
+        wt_d1.lease.release()
+        (wt_d1.worktree_path / "managed_only.txt").write_text("m\n", encoding="utf-8")
+        _git(wt_d1.worktree_path, "add", "managed_only.txt")
+        _git(wt_d1.worktree_path, "commit", "-m", "managed only")
+        _git(wt_d1.worktree_path, "checkout", "-b", "feat/d1", "main")
+        (wt_d1.worktree_path / "d1.txt").write_text("d1\n", encoding="utf-8")
+        _git(wt_d1.worktree_path, "add", "d1.txt")
+        _git(wt_d1.worktree_path, "commit", "-m", "d1 commit")
+        _git(wt_d1.worktree_path, "push", "-u", "origin", "feat/d1")
+        res_d1 = dirs.release(wt_d1.id, workspace_id="ws-1")
+        assert res_d1.status == "confirmation_required"
+        assert res_d1.unique_commits is True
+        assert (
+            res_d1.reason is not None and "unmerged commits that will be deleted" in res_d1.reason
+        )
+
+        # D3: whitespace-different Python change must NOT be treated as squash-merged.
+        wt_d3 = dirs.create(repo, workspace_id="ws-1")
+        wt_d3.lease.release()
+        _git(wt_d3.worktree_path, "checkout", "-b", "feat/ws-diff")
+        (wt_d3.worktree_path / "indent.py").write_text("def f():\nreturn 1\n", encoding="utf-8")
+        _git(wt_d3.worktree_path, "add", "indent.py")
+        _git(wt_d3.worktree_path, "commit", "-m", "zero indent")
+        (repo / "indent.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+        _git(repo, "add", "indent.py")
+        _git(repo, "commit", "-m", "four space indent")
+        res_d3 = dirs.release(wt_d3.id, workspace_id="ws-1")
+        assert res_d3.status == "blocked", res_d3
+
+        # D4: renamed managed branch + transient worktree lock failure -> retry after unlock succeeds.
+        wt_d4 = dirs.create(repo, workspace_id="ws-1")
+        wt_d4.lease.release()
+        _git(wt_d4.worktree_path, "branch", "-m", "feat/renamed")
+        (wt_d4.worktree_path / "ren.txt").write_text("r\n", encoding="utf-8")
+        _git(wt_d4.worktree_path, "add", "ren.txt")
+        _git(wt_d4.worktree_path, "commit", "-m", "renamed commit")
+        _git(wt_d4.worktree_path, "push", "-u", "origin", "feat/renamed")
+        c1 = dirs.release(wt_d4.id, workspace_id="ws-1")
+        assert c1.status == "confirmation_required" and c1.confirmation is not None
+        _git(repo, "worktree", "lock", str(wt_d4.worktree_path))
+        failed = dirs.release(wt_d4.id, workspace_id="ws-1", confirmation=c1.confirmation)
+        assert failed.status == "needs_attention", failed
+        _git(repo, "worktree", "unlock", str(wt_d4.worktree_path))
+        c2 = dirs.release(wt_d4.id, workspace_id="ws-1")
+        assert c2.status == "confirmation_required" and c2.confirmation is not None
+        done = dirs.release(wt_d4.id, workspace_id="ws-1", confirmation=c2.confirmation)
+        assert done.status == "deleted", done
+        assert _git(repo, "rev-parse", "--verify", "refs/heads/feat/renamed")
+
+        # D5: auto_release keeps a switched-branch worktree quietly without warnings.
+        wt_d5 = dirs.create(repo, workspace_id="ws-1")
+        _git(wt_d5.worktree_path, "checkout", "-b", "feat/empty-switch")
+        summary, warnings = dirs.settle_task(
+            wt_d5.id, lease=wt_d5.lease, auto_release=True, workspace_id="ws-1"
+        )
+        assert summary.auto_released is False
+        assert warnings == []
+        assert wt_d5.worktree_path.exists()
+    finally:
+        dirs.close()

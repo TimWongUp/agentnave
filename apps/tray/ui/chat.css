@@ -1130,7 +1130,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 }
 /* ---- conversation column ---- */
 .conv { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }
-.conv-head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 54px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.conv-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 54px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .dr-ico { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--card-hover); color: var(--muted); overflow: hidden; }
 .dr-ico .avatar { width: 32px; height: 32px; border-radius: 10px; }
 .dr-ico .head { width: 32px; height: 32px; border-radius: 27%; background: center / cover; }
@@ -1142,6 +1142,11 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .dr-all:hover { color: var(--ink); background: var(--card-hover); }
 .dr-close { display: none; flex: none; width: 30px; height: 30px; border-radius: 8px; font-size: 20px; line-height: 1; color: var(--muted); cursor: pointer; }
 .dr-close:hover { background: var(--card-hover); color: var(--ink); }
+.dr-usage { flex: 1 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; padding: 2px 0 0 42px; font-size: 11px; font-variant-numeric: tabular-nums; color: var(--faint); line-height: 1.3; cursor: default; }
+.dr-usage[hidden] { display: none; }
+.dr-usage-item { min-width: 0; overflow-wrap: anywhere; }
+.dr-usage-team { color: var(--muted); }
+.dr-usage-tag { font-weight: 600; color: var(--soft); }
 .dr-empty { padding: 40px 0; text-align: center; color: var(--muted); font-size: 12.5px; }
 
 /* ---- timeline: one reading line per message, "who 对 @whom 做什么" ---- */
@@ -1191,6 +1196,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .msg.forward .bub { box-shadow: inset 3px 0 0 var(--accent); }
 .m-meta { display: flex; align-items: center; gap: 5px; margin: 4px 0 0 28px; font-size: 11px; color: var(--faint); }
 .m-meta[hidden] { display: none; }
+.m-usage { margin: 4px 0 0 28px; font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--faint); line-height: 1.3; cursor: default; }
+.note .m-usage { margin-left: 0; }
+.m-usage[hidden] { display: none; }
 .msg[data-kind="steer"] .m-meta { max-width: 100%; overflow-wrap: anywhere; color: var(--muted); }
 .bub.fold { max-height: 320px; overflow: hidden; }
 .bub.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; border-radius: inherit; background: linear-gradient(to bottom, transparent, var(--solid) 92%); pointer-events: none; }
@@ -1408,6 +1416,7 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .more[hidden] { display: none; }
 .tp-im .msg:is(.boss, .user) .more { margin: -27px 5px 0 0; }
 .tp-im .m-meta { order: 2; flex: none; margin: 6px 0 0; }
+.tp-im .m-usage { order: 2; flex: none; margin: 6px 0 0; }
 .tp-im .note { width: fit-content; max-width: 88%; margin: 12px auto 0; padding: 3px 10px; border-radius: 6px; background: color-mix(in srgb, var(--faint) 18%, transparent); justify-content: center; text-align: center; }
 .tp-im .m-meta.m-round { align-self: center; max-width: 88%; margin-top: 12px; padding: 3px 10px; border-radius: 6px; background: color-mix(in srgb, var(--faint) 18%, transparent); font-size: 11.5px; color: var(--muted); }
 .tp-im .m-round .head { width: 16px; height: 16px; }

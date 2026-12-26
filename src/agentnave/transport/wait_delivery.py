@@ -7,11 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from agentnave.host import tray_private_client
 from agentnave.locks import locked_conversations
 from agentnave.mcp_payloads import WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
+from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS
 from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.packer import Detail
+from agentnave.transport.report_pages import PAGE_RESERVE, budget, cursor_next, deliver, report_page
+from agentnave.transport.report_pages import WAIT_BYTES as WAIT_BYTES
+from agentnave.transport.reports import REPORT_NOTICE, project_report
 from agentnave.transport.sections import SectionLocation, index_message, wait_summary
 
 if TYPE_CHECKING:
@@ -21,7 +26,6 @@ if TYPE_CHECKING:
     from agentnave.group import Round
     from agentnave.mcp_runtime import Runtime
 
-WAIT_BYTES = 8000
 _CURSOR = "0" * 32
 _TERMINAL_FIELDS = (
     "model",
@@ -33,18 +37,24 @@ _TERMINAL_FIELDS = (
     "output_age_ms",
 )
 _PREVIEW = "background_reply"
-_PRIORITY = (
+# Layer 1: items that require supervisor action or awareness before reading bodies.
+_ACTION_REQUIRED = (
     "error",
     "prompts",
     "worker_asks",
     "follow_up",
-    "file_conflicts",
     "warnings",
     "voided_queue",
     "queued_continuation",
-    "latest_milestone",
+)
+# Layer 3: diagnostics, file lists, and progress, placed after bodies/attachments/conclusions.
+_DIAGNOSTICS = (
+    "file_conflicts_total",
+    "file_conflicts",
+    "task_changed_files",
     "changed_files_from_base",
     "nested_repos",
+    "latest_milestone",
     "activity",
     "progress_heads",
     "progress_age_ms",
@@ -104,7 +114,8 @@ _Field = tuple[dict[str, object], dict[str, object], str, object]
 
 
 class _Receipt:
-    def __init__(self, payload: WaitPayload, outer: dict[str, object] | None) -> None:
+    def __init__(self, payload: WaitPayload, outer: dict[str, object] | None, limit: int) -> None:
+        self.limit = limit
         self.payload = payload
         self.outer = outer
         self.envelope = payload if outer is None else outer
@@ -116,7 +127,7 @@ class _Receipt:
     def place(self, row: dict[str, object], fields: dict[str, object]) -> bool:
         previous = {key: row[key] for key in fields if key in row}
         row.update(fields)
-        if _size(self.envelope) <= WAIT_BYTES:
+        if _size(self.envelope) <= self.limit:
             return True
         for key in fields:
             row.pop(key)
@@ -128,9 +139,7 @@ class _Receipt:
     ) -> None:
         if self.place(row, {key: value}):
             return
-        if key in ("prompts", "worker_asks", "follow_up", "file_conflicts") and isinstance(
-            value, list
-        ):
+        if key in ("prompts", "worker_asks", "follow_up") and isinstance(value, list):
             kept: list[object] = []
             for item in cast(list[object], value):
                 if self.place(row, {key: [*kept, item]}):
@@ -152,13 +161,13 @@ class _Receipt:
         together with its own fields while they fit, so the first page carries the questions and
         errors of the rows it shows; spilled rows carry theirs into the cursor.
         """
-        if _size(self.envelope) <= WAIT_BYTES:
+        if _size(self.envelope) <= self.limit:
             return
         payload = self.payload
         updates, rounds, pending = payload["updates"], payload["rounds"], payload["pending_ids"]
         scores = payload.pop("scores", None)
         payload.update(updates=[], rounds=[], pending_ids=[])
-        if (outer := self.outer) is not None and _size(outer) > WAIT_BYTES:
+        if (outer := self.outer) is not None and _size(outer) > self.limit:
             keys = ("wait", "invocation_id", "conversation_id", "group_id", "status", "reason")
             excess = {key: outer.pop(key) for key in list(outer) if key not in keys}
             self.overflow.insert(0, {"dispatch": excess})
@@ -273,21 +282,60 @@ def _message_path(root: Path, reference: str) -> Path:
     return result_path(root, conversation, f"{kind}-{local}")
 
 
-def _take_fields(rows: list[tuple[dict[str, object], dict[str, object]]]) -> list[_Field]:
-    fields: list[_Field] = [
+def _take_fields(
+    rows: list[tuple[dict[str, object], dict[str, object]]],
+) -> tuple[list[_Field], list[_Field], list[_Field]]:
+    action_fields: list[_Field] = [
         (row, locator, key, row.pop(key))
-        for key in _PRIORITY
+        for key in _ACTION_REQUIRED
+        for row, locator in rows
+        if key in row
+    ]
+    diagnostic_fields: list[_Field] = [
+        (row, locator, key, row.pop(key))
+        for key in _DIAGNOSTICS
         for row, locator in rows
         if key in row
     ]
     for row, locator in rows:
         if row.get("status") == "running" and "output" in row:
-            fields.append((row, locator, "output", row.pop("output")))
+            diagnostic_fields.append((row, locator, "output", row.pop("output")))
     # Last and optional: a preview that does not fit is dropped, never paged (ADR-0114 §4).
-    fields.extend(
+    previews: list[_Field] = [
         (row, locator, _PREVIEW, row.pop(_PREVIEW)) for row, locator in rows if _PREVIEW in row
-    )
-    return fields
+    ]
+    return action_fields, diagnostic_fields, previews
+
+
+def _cap_file_conflicts(payload: WaitPayload) -> None:
+    """Keep file_conflicts as an array of at most 5 items plus total; never paged via cursor."""
+    raw = payload.get("file_conflicts")
+    if not raw:
+        return
+    existing_total = payload.get("file_conflicts_total")
+    total = max(existing_total if isinstance(existing_total, int) else 0, len(raw))
+    payload["file_conflicts_total"] = total
+    if len(raw) > MAX_WAIT_FILE_CONFLICTS:
+        payload["file_conflicts"] = raw[:MAX_WAIT_FILE_CONFLICTS]
+
+
+def _place_file_conflicts(
+    receipt: _Receipt, row: dict[str, object], key: str, value: object
+) -> None:
+    if not receipt.shown(row):
+        return
+    if key == "file_conflicts_total":
+        receipt.place(row, {key: value})
+        return
+    if key == "file_conflicts" and isinstance(value, list):
+        kept: list[object] = []
+        for item in cast(list[object], value):
+            if receipt.place(row, {key: [*kept, item]}):
+                kept.append(item)
+            else:
+                break
+        if kept:
+            row[key] = kept
 
 
 def _write(conversations: Conversations, path: Path, text: str) -> None:
@@ -478,33 +526,117 @@ def budget_wait(
 ) -> None:
     runtime = ctx.request_context.lifespan_context
     conversations = runtime.conversations
-    rows, bodies = _collect(payload, conversations.root)
-    if _fits_inline(payload if outer is None else outer, bodies, delivery):
+    # The App's internal Bot import client reads attachment_path and transport_items.
+    if tray_private_client() or not payload["updates"] or delivery.detail in ("card", "outline"):
+        _budget_details(payload, delivery, manager_session_id, ctx, outer=outer)
         return
-    receipt = _Receipt(payload, outer)
-    fields = _take_fields(rows)
-    previews = [field for field in fields if field[2] == _PREVIEW]
-    required = [field for field in fields if field[2] != _PREVIEW]
+    _cap_file_conflicts(payload)
+    payload["notice"] = REPORT_NOTICE
+    for update in payload["updates"]:
+        if delivery.detail == "auto":
+            project_report(cast(dict[str, Any], update), conversations)
+        elif update["status"] != "running":
+            _terminal(cast(dict[str, object], update))
+    envelope = payload if outer is None else outer
+    chars = delivery.max_chars
+    if (
+        not payload["rounds"]
+        and _size(envelope) <= budget(conversations)
+        and (chars is None or sum(len(u.get("output", "")) for u in payload["updates"]) <= chars)
+    ):
+        conversations.file_conflict_dedup.finish_delivery(
+            id(payload), delivered="file_conflicts_total" in payload
+        )
+        return
+    reports = [u for u in payload["updates"] if u["status"] != "running" and u.get("output")]
+    payload["updates"] = [
+        u for u in payload["updates"] if u["status"] == "running" or not u.get("output")
+    ]
+    if not reports:
+        _budget_details(payload, delivery, manager_session_id, ctx, outer=outer)
+        return
+    for report in reports:
+        if (
+            delivery.detail == "full"
+            and _size({k: v for k, v in report.items() if k != "output"}) > PAGE_RESERVE
+        ):
+            project_report(cast(dict[str, Any], report), conversations)
+        if any(key in report for key in _ACTION_REQUIRED):
+            alert = report.copy()
+            alert.pop("output", None)
+            payload["updates"].append(alert)
+            for key in _ACTION_REQUIRED:
+                cast(dict[str, object], report).pop(key, None)
+    # Keep actions and meeting results on the normal metadata transport.
+    if payload["rounds"] or _size(envelope) > budget(conversations) - PAGE_RESERVE:
+        _budget_details(
+            payload, delivery, manager_session_id, ctx, outer=outer, reserve=PAGE_RESERVE
+        )
+    else:
+        conversations.file_conflict_dedup.finish_delivery(
+            id(payload), delivered="file_conflicts_total" in payload
+        )
+    deliver(payload, reports, runtime, manager_session_id, chars, outer)
+
+
+def _budget_details(
+    payload: WaitPayload,
+    delivery: WaitDelivery,
+    manager_session_id: str | None,
+    ctx: Context[Runtime],
+    *,
+    outer: dict[str, object] | None = None,
+    reserve: int = 0,
+) -> None:
+    runtime = ctx.request_context.lifespan_context
+    conversations = runtime.conversations
+    dedup = getattr(conversations, "file_conflict_dedup", None)
+    _cap_file_conflicts(payload)
+    rows, bodies = _collect(payload, conversations.root)
+    if not reserve and _fits_inline(payload if outer is None else outer, bodies, delivery):
+        if dedup is not None:
+            dedup.finish_delivery(
+                id(payload),
+                delivered="file_conflicts" in payload or "file_conflicts_total" in payload,
+            )
+        return
+    receipt = _Receipt(payload, outer, WAIT_BYTES - reserve)
+    action_fields, diagnostic_fields, previews = _take_fields(rows)
     _trim_score_tops(payload, outer)
-    # Reserve each kept row's attachment reference too, so shown rows are not left bare.
+    # Reserve each kept row's action items and attachment reference only; Layer 3 diagnostics
+    # must never push rows or attachment references off page 1.
     references: list[_Field] = [
         (body.row, body.locator, key, value)
         for body in bodies
         if body.path is not None
         for key, value in body.attachment.items()
     ]
-    receipt.spill_required([*required, *references])
-    for row, locator, key, value in required:
+    receipt.spill_required([*action_fields, *references])
+    for row, locator, key, value in action_fields:
         receipt.deliver(row, locator, key, value)
     _place_bodies(receipt, bodies, conversations, delivery)
+    for row, locator, key, value in diagnostic_fields:
+        if key in ("file_conflicts", "file_conflicts_total"):
+            _place_file_conflicts(receipt, row, key, value)
+        else:
+            receipt.deliver(row, locator, key, value)
     for row, _, key, value in previews:
         if receipt.shown(row):
             receipt.place(row, {key: value})
+    if dedup is not None:
+        dedup.finish_delivery(
+            id(payload),
+            delivered="file_conflicts" in payload or "file_conflicts_total" in payload,
+        )
     if receipt.overflow:
         owner = _owner(conversations, manager_session_id)
-        payload["cursor"] = runtime.transport_snapshots.put(
-            owner, _overflow_items(receipt.overflow)
-        )
+        items = _overflow_items(receipt.overflow)
+        if reserve:
+            # Keep the host's original continuation after the last metadata page.
+            items.append(
+                {"resume_wait": payload["all_finished"], "next": receipt.envelope.get("next")}
+            )
+        payload["cursor"] = runtime.transport_snapshots.put(owner, items, pending=True)
     else:
         payload.pop("cursor")
         payload.pop("cursor_lifetime")
@@ -517,6 +649,13 @@ def _owner(conversations: Conversations, manager_session_id: str | None) -> str:
 def wait_page(
     ctx: Context[Runtime], manager_session_id: str | None, cursor: str, seq: int | None
 ) -> WaitPayload:
+    if (
+        manager_session_id is not None
+        and not ctx.request_context.lifespan_context.conversations.boss_key_of(manager_session_id)
+    ):
+        raise ValueError("Invalid manager_session_id")
+    if cursor.startswith("r:"):
+        return report_page(ctx.request_context.lifespan_context, manager_session_id, cursor, seq)
     page: WaitPayload = {
         "reason": "ready",
         "pending_ids": [],
@@ -525,6 +664,7 @@ def wait_page(
         "rounds": [],
         "cursor": f"{_CURSOR}.{'0' * 12}",
         "cursor_lifetime": "process",
+        "next": cursor_next(f"{_CURSOR}.{'0' * 12}", manager_session_id),
     }
     if seq is not None:
         page["seq"] = seq
@@ -539,7 +679,16 @@ def wait_page(
     page["transport_items"] = items
     if following:
         page["cursor"] = following
+        page["next"] = cursor_next(following, manager_session_id)
     else:
+        runtime.transport_snapshots.received(cursor)
         page.pop("cursor")
         page.pop("cursor_lifetime")
+        page.pop("next")
+        if items and "resume_wait" in items[-1]:
+            footer = items[-1]
+            page["transport_items"] = items[:-1]
+            page["all_finished"] = bool(footer["resume_wait"])
+            if isinstance(after := footer.get("next"), str):
+                page["next"] = after
     return page

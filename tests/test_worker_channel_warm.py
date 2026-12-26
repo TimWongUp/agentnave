@@ -1358,7 +1358,7 @@ async def test_early_reply_before_insert_mail_returns_and_pending_asks_filters_s
         assert _pending_worker_asks(conversations, "inv-v5", leading=stale_notice) == []
         assert _drop_stale_worker_asks(conversations, {"inv-v5": stale_notice}) == {}
         stale_payload = update_payload(manager, conversations, "inv-v5", stale_notice)
-        assert stale_payload["reason"] == "wait_elapsed"
+        assert stale_payload.get("reason") == "wait_elapsed"
         assert "worker_asks" not in stale_payload
 
         env2 = await sidecar.register(
@@ -1378,7 +1378,7 @@ async def test_early_reply_before_insert_mail_returns_and_pending_asks_filters_s
             "inv-v5": fresh_notice
         }
         fresh_payload = update_payload(manager, conversations, "inv-v5", fresh_notice)
-        assert fresh_payload["reason"] == "worker_ask_pending"
+        assert fresh_payload.get("reason") == "worker_ask_pending"
         assert [item["ask_id"] for item in fresh_payload.get("worker_asks", [])] == [fresh_id]
         sidecar.revoke("inv-v5")
     finally:

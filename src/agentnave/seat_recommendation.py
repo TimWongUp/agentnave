@@ -31,6 +31,8 @@ from agentnave.members import (
     SettingsFileError,
     auto_specialists_enabled,
     list_members,
+    orchestration_enabled,
+    orchestration_mode,
 )
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
@@ -41,7 +43,7 @@ from agentnave.orchestration_roles import (
     SeatMetadata,
 )
 from agentnave.read_snapshot import scoped
-from agentnave.seats import read_decision_model, safe_seats
+from agentnave.seats import read_decision_model, read_seats, safe_seats
 from agentnave.transport.sections import opening
 
 # What the decision model reads of a task: all of it up to this many characters, otherwise
@@ -102,6 +104,7 @@ class Recommendation:
     # A native seat's or specialist's saved model and effort.
     model: str | None = None
     effort: str | None = None
+    fast: bool | None = None  # a specialist's saved speed, when on
     provider: ProviderName | None = None
     account: str | None = None
     bot: str | None = None
@@ -591,6 +594,39 @@ def _only(option: _DecisionOption) -> Recommendation:
     raise AssertionError("a lone option is an ordinary seat")
 
 
+REVIEW_DEPTH_NOT_ENABLED = (
+    "The decision model does not judge review depth here (review_settings.auto_depth is off or "
+    "the host is in meetings-only mode); set the depth yourself per agn-review."
+)
+
+
+def check_review_depth(host: Host | None) -> None:
+    """Refuse unless the decision model judges review depth, whoever picks ordinary seats.
+    Only meetings-only mode excludes reviews. T3 Code checks its own mode."""
+    from agentnave.review_settings import auto_depth
+
+    try:
+        if host is not None:
+            auto_specialists_enabled()  # reads orchestration.json
+        enabled = auto_depth()
+    except (ValueError, OSError) as exc:
+        raise RecommendationError("config_error", str(exc)) from exc
+    if not enabled or (host is not None and orchestration_mode(host) == "meetings"):
+        raise RecommendationError("not_enabled", REVIEW_DEPTH_NOT_ENABLED)
+
+
+def check_decision_picker(host: Host, refusal: str) -> None:
+    """Refuse unless the decision model picks seats; a broken file is reported as
+    such rather than read as picker=boss."""
+    try:
+        auto_specialists_enabled()  # reads orchestration.json
+        picker = read_seats().picker
+    except (ValueError, OSError) as exc:
+        raise RecommendationError("config_error", str(exc)) from exc
+    if picker != "decision" or not orchestration_enabled(host):
+        raise RecommendationError("not_enabled", refusal)
+
+
 @scoped
 async def recommend(
     task: str,
@@ -970,6 +1006,7 @@ def _chosen(decision: ChoiceAnswer, options: Mapping[str, _DecisionOption]) -> R
         candidates,
         model=chosen.target.model,
         effort=chosen.target.effort,
+        fast=chosen.target.fast,
         provider=chosen.target.provider,
         account=chosen.target.account,
         bot=chosen.bot.id,
@@ -1016,6 +1053,8 @@ __all__ = [
     "decide_seats",
     "decision_config",
     "recommend",
+    "check_decision_picker",
+    "check_review_depth",
     "recommend_many",
     "seat_request",
     "task_question",
