@@ -9351,3 +9351,220 @@ async def test_shared_picker_custom_fallback_and_removed_session(
             assert gone.is_error and f"{general}-easy" in str(gone.content)
             assert "does not exist" in str(gone.content)
         assert not decision.calls and not decision.batches
+
+
+@pytest.mark.asyncio
+async def test_start_agent_isolated_ref_review_keeps_commit_auto_releases_and_preserves_family(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+    ]
+    write_group_seats(
+        root / "seats.json",
+        {
+            "picker": "boss",
+            "custom_seats": [
+                {
+                    "id": "dev-medium",
+                    "kind": "custom",
+                    "difficulty": "medium",
+                    "role": "开发",
+                    "description": "实现",
+                    "access": "write",
+                    "provider": "claude",
+                    "model": "claude-sonnet-4-6",
+                }
+            ],
+        },
+    )
+    (root / "orchestration.json").write_text(
+        json.dumps({"version": 1, "preset": "parallel"}), encoding="utf-8"
+    )
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "claude-opus-4-6",
+                        "fallbacks": [{"provider": "claude", "model": "gemini-2.5-pro"}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    started_marker = tmp_path / "reviewer.started"
+    proceed_marker = tmp_path / "reviewer.proceed"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    write_fake_cli(
+        bin_dir,
+        "claude",
+        "import json, pathlib, subprocess, sys, time\n"
+        "prompt = sys.stdin.read()\n"
+        "cwd = pathlib.Path.cwd()\n"
+        "git = ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=T', '-c', 'user.email=t@t']\n"
+        "if 'WRITE_V1' in prompt:\n"
+        "    (cwd / 'packages' / 'app' / 'index.py').write_text('x = 2\\n', encoding='utf-8')\n"
+        "    subprocess.run([*git, 'add', 'packages/app/index.py'], check=True)\n"
+        "    subprocess.run([*git, 'commit', '-q', '-m', 'v1'], check=True)\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    out = json.dumps({'head': head})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-w', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'REVIEW_R1' in prompt:\n"
+        f"    pathlib.Path({str(started_marker)!r}).write_text('ready', encoding='utf-8')\n"
+        f"    deadline = time.monotonic() + 15.0\n"
+        f"    while not pathlib.Path({str(proceed_marker)!r}).is_file():\n"
+        "        if time.monotonic() > deadline:\n"
+        "            raise RuntimeError('timed out waiting for proceed marker')\n"
+        "        time.sleep(0.02)\n"
+        "    (cwd / 'cache.ignored').write_text('temp', encoding='utf-8')\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    content = (cwd / 'packages' / 'app' / 'index.py').read_text(encoding='utf-8').strip()\n"
+        "    out = json.dumps({'head': head, 'content': content})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-r1', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'REVIEW_RESUME' in prompt:\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    content = (cwd / 'packages' / 'app' / 'index.py').read_text(encoding='utf-8').strip()\n"
+        "    log_all = subprocess.check_output(['git', 'log', '--all', '--oneline'], text=True)\n"
+        "    out = json.dumps({'head': head, 'content': content, 'sees_v2': 'v2' in log_all})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-r1', 'num_turns': 1, 'is_error': False}))\n",
+    )
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    async with Client(mcp) as client:
+        writer = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "seat": "dev-medium",
+                                "access": "write",
+                                "isolation": {},
+                                "prompt": "WRITE_V1",
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "wait": True,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        wt_lead = Path(str(_payload(writer["isolation"])["path"]))
+        writer_update = cast(list[dict[str, Any]], _payload(writer["wait"])["updates"])[0]
+        commit_v1 = json.loads(str(writer_update["output"]))["head"]
+
+        review_start = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "seat": "review-main",
+                                "access": "read",
+                                "isolation": {"ref": commit_v1},
+                                "prompt": "REVIEW_R1",
+                            }
+                        ],
+                        "cwd": str(wt_lead),
+                        "wait": False,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        wt_rev = Path(str(_payload(review_start["isolation"])["path"]))
+        assert wt_rev != wt_lead
+        assert _payload(review_start["isolation"])["base_oid"] == commit_v1
+        assert review_start["model"] == "gemini-2.5-pro"
+        family = _payload(review_start["review_family"])
+        assert family["relation"] == "different"
+        assert family["implementers"] == [
+            {"model": "claude-sonnet-4-6", "source": "task", "family": "Claude"}
+        ]
+
+        deadline = time.monotonic() + 15.0
+        while not started_marker.is_file():
+            assert time.monotonic() < deadline, "reviewer did not start in time"
+            await asyncio.sleep(0.02)
+
+        (wt_lead / "packages" / "app" / "index.py").write_text("x = 3\n", encoding="utf-8")
+        subprocess.run(
+            [*git, "add", "packages/app/index.py"], cwd=wt_lead, check=True, capture_output=True
+        )
+        subprocess.run([*git, "commit", "-m", "v2"], cwd=wt_lead, check=True, capture_output=True)
+        commit_v2 = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=wt_lead, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        assert commit_v2 != commit_v1
+        proceed_marker.write_text("go", encoding="utf-8")
+
+        waited = _payload(
+            (
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": [review_start["invocation_id"]],
+                        "gather": True,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        rev_update = cast(list[dict[str, Any]], waited["updates"])[0]
+        rev_body = json.loads(str(rev_update["output"]))
+        assert rev_body == {"head": commit_v1, "content": "x = 2"}
+        assert not wt_rev.exists()
+        listed = _payload(
+            (
+                await client.call_tool(
+                    "isolated_dirs",
+                    {"action": "list", "manager_session_id": "boss-iso-review"},
+                )
+            ).structured_content
+        )
+        assert [item["id"] for item in cast(list[dict[str, Any]], listed["items"])] == [
+            wt_lead.name
+        ]
+
+        resumed = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "session_id": rev_update["session_id"],
+                                "access": "read",
+                                "prompt": "REVIEW_RESUME",
+                            }
+                        ],
+                        "wait": True,
+                        "manager_session_id": "boss-iso-review",
+                    },
+                )
+            ).structured_content
+        )
+        resumed_update = cast(list[dict[str, Any]], _payload(resumed["wait"])["updates"])[0]
+        resumed_body = json.loads(str(resumed_update["output"]))
+        assert resumed_body == {"head": commit_v1, "content": "x = 2", "sees_v2": True}
+        assert not wt_rev.exists()

@@ -22,6 +22,13 @@ from agentnave.bots import build_bot_context, memory_root
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON, AllowedRef, SidecarError, SwarmSpec, WorkerBinding
 from agentnave.core import TurnContinuation
+from agentnave.isolated.repo import (
+    IsolationError,
+    collect_creation_warnings,
+    control_char_in,
+    discover_repo,
+    resolve_target_commit,
+)
 from agentnave.members import CapacityError
 from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import mask_secrets, validate_answer
@@ -79,6 +86,7 @@ class _Child:
     id: str
     request: Dispatch
     target: Target
+    isolation_ref: str | None = None
     conversation: str | None = None
     error: str | None = None
     cancelled: bool = False
@@ -109,6 +117,20 @@ def _dispatcher_name(task: TaskRecord | None) -> str:
     if task is None:
         return "组长"
     return task.role or task.bot or task.seat or "组长"
+
+
+def _snapshot_isolation_head(cwd: Path) -> tuple[str, tuple[str, ...]]:
+    """Pin the lead checkout's current HEAD at enqueue time for `dispatch --isolation`."""
+    if cwd.resolve() != cwd:
+        raise ValueError("Worker directory was redirected")
+    ctx = discover_repo(cwd)
+    for path in (ctx.cwd, ctx.source_root, ctx.main_root):
+        if control_char_in(str(path)):
+            raise IsolationError(
+                "A repository path contains control characters (such as a newline); "
+                "isolated directories cannot be created for it"
+            )
+    return resolve_target_commit(ctx, None), collect_creation_warnings(ctx)
 
 
 class SwarmCoordinator:
@@ -239,15 +261,24 @@ class SwarmCoordinator:
         if not binding.active or binding.revoked.is_set() or cancel is None or cancel.is_set():
             raise SidecarError(409, "parent_stopping", "Team lead turn ended")
         target = resolve_target(self.conversations, group.spec, req)
-        child = _Child(str(uuid4()), req, target)
+        isolation_ref: str | None = None
+        warnings: tuple[str, ...] = ()
+        if req.isolation:
+            isolation_ref, warnings = await asyncio.to_thread(_snapshot_isolation_head, target.cwd)
+            if group.sleeping or not binding.active or binding.revoked.is_set() or cancel.is_set():
+                raise SidecarError(409, "parent_stopping", "Team lead turn ended")
+        child = _Child(str(uuid4()), req, target, isolation_ref=isolation_ref)
         group.children[child.id] = child
         self.parents[child.id] = binding.invocation_id
-        return {
+        receipt: dict[str, object] = {
             "ok": True,
             **self._detail(child),
             "notice": "完成后会通知，期间不要重复做，也不要猜结果。",
             "next": "End this turn to release your slot and start queued workers.",
         }
+        if warnings:
+            receipt["warnings"] = list(warnings)
+        return receipt
 
     def _task(self, handle: str) -> TaskRecord | None:
         location = self.conversations.task_invocations.get(handle)
@@ -325,6 +356,8 @@ class SwarmCoordinator:
             info["seat_fallback"] = child.target.fallback
         if child.target.review_family:
             info["review_family"] = child.target.review_family
+        if child.isolation_ref:
+            info["isolation_base_oid"] = child.isolation_ref
         if child.error:
             info["error"] = child.error
         if task:
@@ -594,7 +627,7 @@ class SwarmCoordinator:
                         request,
                         None,
                         isolation_requested=isolated,
-                        isolation_ref=None,
+                        isolation_ref=child.isolation_ref,
                         resumed_task=target.resumed,
                         manager_workspace=workspace,
                     )

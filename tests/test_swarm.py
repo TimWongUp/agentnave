@@ -1663,3 +1663,160 @@ async def test_swarm_broken_review_settings_stop_the_reviewer_only(swarm: Path) 
         start = await _start(client, swarm, "boss-worker")
         result = await _result(client, start["invocation_id"])
         assert [child["seat"] for child in result["swarm"]["children"]] == ["worker-easy"]
+
+
+async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_releases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    root.mkdir(exist_ok=True)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    write_group_seats(
+        root / "orchestration.json",
+        {
+            "version": 1,
+            "preset": "split",
+            "enabled_roles": ["worker"],
+            "worker": {"easy": {"provider": "claude", "model": "claude-sonnet-4-6"}},
+        },
+    )
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "claude-opus-4-6",
+                        "fallbacks": [{"provider": "claude", "model": "gemini-2.5-pro"}],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _limit(1)
+
+    fake_script = (
+        "import html, json, os, pathlib, subprocess, sys\n"
+        "prompt = sys.stdin.read()\n"
+        "cwd = pathlib.Path.cwd()\n"
+        "git = ['git', '-c', 'commit.gpgsign=false', '-c', 'user.name=T', '-c', 'user.email=t@t']\n"
+        "py = os.environ.get('AGENTNAVE_WORKER_PYTHON', sys.executable)\n"
+        "if '<swarm_updates>' in prompt:\n"
+        "    body = html.unescape(prompt.split('<swarm_updates>', 1)[1].split('</swarm_updates>', 1)[0])\n"
+        "    print(json.dumps({'type': 'result', 'result': body, 'session_id': 'sess-lead', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'UNBORN_ISO' in prompt:\n"
+        "    proc = subprocess.run([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV', '--seat', 'review-main', '--access', 'read', '--isolation'], capture_output=True, text=True)\n"
+        "    print(json.dumps({'type': 'result', 'result': proc.stdout, 'session_id': 'sess-unborn', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'LEAD_PIN_REVIEW' in prompt:\n"
+        "    (cwd / 'app.py').write_text('v = 1\\n', encoding='utf-8')\n"
+        "    subprocess.run([*git, 'add', 'app.py'], check=True)\n"
+        "    subprocess.run([*git, 'commit', '-q', '-m', 'v1'], check=True)\n"
+        "    v1 = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    (cwd / 'dirty.txt').write_text('wip\\n', encoding='utf-8')\n"
+        "    disp_raw = subprocess.check_output([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV_BODY', '--seat', 'review-main', '--access', 'read', '--isolation'], text=True)\n"
+        "    disp = json.loads(disp_raw)\n"
+        "    assert disp['ok'] is True and disp['isolation_base_oid'] == v1, disp\n"
+        "    assert any('dirty.txt' in w for w in disp.get('warnings', [])), disp\n"
+        "    (cwd / 'dirty.txt').unlink()\n"
+        "    (cwd / 'app.py').write_text('v = 2\\n', encoding='utf-8')\n"
+        "    subprocess.run([*git, 'add', 'app.py'], check=True)\n"
+        "    subprocess.run([*git, 'commit', '-q', '-m', 'v2'], check=True)\n"
+        "    v2 = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    (cwd / 'meta.ignored').write_text(json.dumps({'v1': v1, 'v2': v2, 'disp': disp}), encoding='utf-8')\n"
+        "    print(json.dumps({'type': 'result', 'result': 'dispatched', 'session_id': 'sess-lead', 'num_turns': 1, 'is_error': False}))\n"
+        "elif 'REV_BODY' in prompt:\n"
+        "    (cwd / 'cache.ignored').write_text('tmp', encoding='utf-8')\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    content = (cwd / 'app.py').read_text(encoding='utf-8').strip()\n"
+        "    has_dirty = (cwd / 'dirty.txt').exists()\n"
+        "    out = json.dumps({'head': head, 'content': content, 'has_dirty': has_dirty, 'cwd': str(cwd)})\n"
+        "    print(json.dumps({'type': 'result', 'result': out, 'session_id': 'sess-rev', 'num_turns': 1, 'is_error': False}))\n"
+    )
+    write_fake_cli(bin_dir, "claude", fake_script)
+
+    unborn = tmp_path / "unborn"
+    unborn.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=unborn, check=True, timeout=20)
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git = [
+        "git",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+    ]
+    subprocess.run([*git, "init", "-q"], cwd=repo, check=True, timeout=20)
+    (repo / ".gitignore").write_text("*.ignored\n", encoding="utf-8")
+    (repo / "app.py").write_text("v = 0\n", encoding="utf-8")
+    subprocess.run([*git, "add", ".gitignore", "app.py"], cwd=repo, check=True, timeout=20)
+    subprocess.run([*git, "commit", "-q", "-m", "base"], cwd=repo, check=True, timeout=20)
+
+    async with Client(mcp) as client:
+        # 1. Unborn repo: dispatch --isolation refuses at enqueue time instead of falling back.
+        unborn_start = await _start(client, unborn, "UNBORN_ISO", access="write")
+        unborn_res = await _result(client, unborn_start["invocation_id"])
+        unborn_disp = json.loads(unborn_res["output"])
+        assert unborn_disp["ok"] is False
+        assert not unborn_res["swarm"].get("children")
+
+        # 2. Isolated lead pins HEAD v1 on dispatch, warns on dirty.txt, commits v2 before turn end;
+        #    reviewer launches at v1, sees v1 (not v2 or dirty.txt), preserves cross-family, and auto-releases.
+        start = await _call(
+            client,
+            "start_agent",
+            cwd=str(repo),
+            manager_session_id="boss-swarm-pin",
+            tasks=[
+                {
+                    "prompt": "LEAD_PIN_REVIEW",
+                    "seat": "worker-easy",
+                    "access": "write",
+                    "isolation": {},
+                    "swarm_role": "sub_boss",
+                }
+            ],
+        )
+        wt_lead = Path(start["isolation"]["path"])
+        waited = await _call(
+            client,
+            "wait",
+            ids=[start["invocation_id"]],
+            detail="full",
+            manager_session_id="boss-swarm-pin",
+        )
+        assert waited["all_finished"], waited
+        result = cast(dict[str, Any], waited["updates"][0])
+        assert result["status"] == "succeeded", json.dumps(result, ensure_ascii=False)
+        meta = json.loads((wt_lead / "meta.ignored").read_text(encoding="utf-8"))
+        [child] = result["swarm"]["children"]
+        assert child["seat"] == "review-main"
+        assert child["model"] == "gemini-2.5-pro"
+        assert child["isolation_base_oid"] == meta["v1"]
+        assert child["review_family"]["relation"] == "different"
+        assert child["review_family"]["implementers"] == [
+            {"model": "claude-sonnet-4-6", "source": "task", "family": "Claude"}
+        ]
+        [event] = json.loads(result["output"])["events"]
+        rev_out = json.loads(event["output"])
+        wt_rev = Path(event["isolation_path"])
+        assert wt_rev != wt_lead
+        assert rev_out["head"] == meta["v1"]
+        assert rev_out["content"] == "v = 1"
+        assert rev_out["has_dirty"] is False
+        assert not wt_rev.exists()
+        lead_head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=wt_lead, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        assert lead_head == meta["v2"]
+        assert lead_head != meta["v1"]
+        await _assert_all_released(client)
