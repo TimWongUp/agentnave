@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -803,6 +804,10 @@ class _Server(MCPServer[Runtime]):
                     "Meetings-only mode accepts only reply and cancel_queue to settle "
                     "already-running tasks. " + (tool.description or "")
                 )
+            # Python 3.13+ strips docstring indentation at compile time. Publish the same
+            # description and byte count on 3.12, including mode-specific tool variants.
+            if description := update.get("description", tool.description):
+                update["description"] = inspect.cleandoc(description)
             if HOST.name == "claude" and name == dispatch_entry:
                 update["meta"] = {**(tool.meta or {}), "anthropic/alwaysLoad": True}
             published.append(tool.model_copy(update=update))
