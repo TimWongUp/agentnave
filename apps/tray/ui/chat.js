@@ -829,7 +829,7 @@ function followAlias(c, ctx) {
 function renderAll(c, newGroup = false) {
   const ctx = (state.ctx = contextOf(c));
   followAlias(c, ctx);
-  const n = counts(c);
+  const n = counts(c, ctx);
   renderHead(c, n);
   renderConv(c, ctx);
   if (typeof syncListSelection === "function") syncListSelection();

@@ -166,7 +166,7 @@ test("the hands of the clock, at any time of the day", () => {
 });
 
 // ---- in motion
-const spec = (G, hosts, n, on, { bad = [], more = false, busy = false } = {}) => ({ Z: G.TEETH.lead, on: busy || on.length > 0, small: G.team(n, more).cells.map((th, i) => ({ host: hosts[i], th, on: on.includes(i), gone: bad.includes(i) ? 3 : 0 })) });
+const spec = (G, hosts, n, on, { more = false, busy = false } = {}) => ({ Z: G.TEETH.lead, on: busy || on.length > 0, small: G.team(n, more).cells.map((th, i) => ({ host: hosts[i], th, on: on.includes(i) })) });
 // Everything at time t: no tooth in another, neighbours apart. Says who is in the mesh.
 function check(G, lead, hosts, t, what) {
   const b = lead.gear.at(t).a, all = hosts.filter((h) => h.gear).map((h) => ({ ...h.gear.at(t) })).map((one) => ({ ...one, x: (G.apart(G.TEETH.lead) + one.out) * Math.cos(one.th), y: (G.apart(G.TEETH.lead) + one.out) * Math.sin(one.th) }));
@@ -288,13 +288,12 @@ test("with less motion wanted nothing turns, and whoever is at work is in the me
   drawn("under the loops");
 });
 
-test("a failure costs a member three teeth, never a wheel that turns others, and the state is its colour", () => {
-  const { G, host } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], teeth = (h) => h.gear.path.getAttribute("d").split("Z")[0].split("L").length;
-  G.set(lead, { ...spec(G, hosts, 2, [0], { bad: [1] }), gone: 3, calm: true });
-  assert.equal(teeth(hosts[0]) - teeth(hosts[1]), (3 * (teeth(hosts[0]) - 1)) / G.TEETH.member, "three of twenty");
-  const whole = teeth(lead);
-  G.set(lead, { ...spec(G, hosts, 2, [], { bad: [1] }), gone: 3, calm: true });
-  assert.ok(teeth(lead) < whole);
+test("whatever became of someone their wheel has all its teeth, and the state is its colour", () => {
+  const { G, host } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], drawn = (h) => h.gear.el.querySelector("path").getAttribute("d");
+  G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
+  assert.deepEqual([drawn(hosts[0]), drawn(hosts[1]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  G.set(lead, { ...spec(G, hosts, 2, []), calm: true });
+  assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
   assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
 });
 

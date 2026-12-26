@@ -23,7 +23,7 @@ function office() {
     ResizeObserver: class { observe() {} },
     Laptop: { create: () => Object.assign(add("i"), { laptop: { dress() {} } }) },
   });
-  for (const name of ["office-look", "chat-swarm", "chat-office", "chat-messages", "chat-topics"]) page.load(name + ".js");
+  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "chat-messages", "chat-topics"]) page.load(name + ".js");
   const swarm = page.run("ChatSwarm");
   const desks = new Map(["a", "b", "x", "y", "solo", "bot", "seat"].map(key => [key, { key, role: key, status: "running" }]));
   desks.get("x").swarm = { lead: "a" };
@@ -256,7 +256,7 @@ test("the column has one header row and nothing under it, the supervisor's block
   assert.equal(el.boss.querySelectorAll("button").length, 0);
 });
 
-test("the account a call ran on is told on its card, in its bubble, in the header, on hover and in a linear row, never on the canvas", () => {
+test("the account a call ran on is told on its card, in its bubble and in the header, and read out with whoever ran it, in no row and never on the canvas", () => {
   const o = day(), { context, ctx, state, el, orbit, linear } = o;
   const gmail = { name: "Gmail", clean: true };
   const identity = { model: "opus", model_short: "Opus 4.6", model_source: "native", cli: "Claude Code", handle: "@opus", handle_short: "@opus" };
@@ -277,12 +277,12 @@ test("the account a call ran on is told on its card, in its bubble, in the heade
   const d = { ...ctx.desks.get("x"), activities: [] };
   linear.onclick();
   context.updateDesk(row, d, { ...ctx, layout: "linear" });
-  assert.deepEqual([row.account.textContent, row.account.hidden], ["Gmail · 干净", false]);
-  orbit.onclick();
-  context.updateDesk(row, d, ctx);
-  assert.deepEqual([row.account.textContent, row.account.hidden], ["", true]);
-  assert.doesNotMatch(row.el.textContent, /Gmail/);
-  assert.match(row.el.getAttribute("aria-label"), /Gmail · 干净/);
+  for (const [layout, at] of [["linear", { ...ctx, layout: "linear" }], ["orbit", ctx]]) {
+    if (layout === "orbit") orbit.onclick();
+    context.updateDesk(row, d, at);
+    assert.doesNotMatch(row.el.textContent, /Gmail/, layout);
+    assert.match(row.el.getAttribute("aria-label"), /Gmail · 干净/, layout);
+  }
 });
 
 test("the hive and the list of the finished open the same views", () => {

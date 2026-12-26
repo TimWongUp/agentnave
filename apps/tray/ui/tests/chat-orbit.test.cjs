@@ -456,7 +456,7 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8"), css = read("chat.css");
   assert.equal(o.el.office.textContent.includes("✓"), false);
   for (const name of ["chat.css", "chat-office.js", "chat-swarm.js", "chat.html"]) assert.equal(read(name).includes("✓"), false, name);
-  for (const [tone, token] of [["run", "--office-run-line"], ["ask", "--office-ask"], ["bad", "--office-bad-line"]]) assert.ok(css.includes(`.stage [data-tone="${tone}"] { --state: var(${token}); }`), tone);
+  for (const [tone, token] of [["run", "--office-run-line"], ["ask", "--office-ask"], ["bad", "--office-bad-line"]]) assert.ok(css.includes(`.office [data-tone="${tone}"] { --state: var(${token}); }`), tone);
   assert.match(css, /\.frame circle \{ fill: none; stroke: var\(--state, var\(--office-cell\)\);/, "a quiet grey for everyone else");
   // A member's piece is tinted by the state and lit along its edge; a failure breaks the edge and the ring, being stopped dashes them.
   assert.match(css, /:is\(\[data-tone="run"\], \[data-tone="ask"\], \[data-tone="bad"\]\) > \.slice \.line \{ --tint: color-mix\(in srgb, var\(--state\) 12%/);
@@ -467,7 +467,7 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   assert.match(css, /\.boss-ring \{[^}]*radial-gradient\([^}]*var\(--office-aura\)[^}]*box-shadow:[^}]*var\(--halo\)/);
   const look = read("office-look.css");
   // Being done is told apart from never having begun, by each theme's own quiet metal and no state's colour.
-  assert.ok(css.includes('.stage [data-tone="done"] { --state: var(--office-done); }'));
+  assert.ok(css.includes('.office [data-tone="done"] { --state: var(--office-done); }'));
   assert.doesNotMatch(css, /\[data-tone="off"\] \{ --state/);
   // Who someone is never takes the colour of a state: a form of the inner ring, and one violet.
   o.draw(chat(team("ui"), as("run", "running"), { ...as("pro", "running"), bot: "x" }, desk("rev", { lead: "ui", status: "succeeded", asking: 0, review: true }), desk("plain"), { ...desk("artist"), bot: "y" }));
@@ -1118,8 +1118,8 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
 
 test("brass is for the dial alone, and clockwork comes in one strength", () => {
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  // No state, line or wheel has it.
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.minutes, \.hours, \.quarters$/);
+  // No state, line or wheel has it: only the dial, on the canvas and at the head of linear.
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.minutes, \.hours, \.quarters$|\[data-layout="linear"\] \.boss-logo \.mark$/);
   for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js", "office-look.css", "preview.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
 });
 
@@ -1295,10 +1295,10 @@ test("the hive has whom the canvas has, each at the same hour, and nobody the li
     const units = hive.querySelectorAll(".u").filter((n) => n.getAttribute("data-unit") !== "@boss");
     const onCanvas = [...o.el.floor.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")].map((n) => ({ id: n.dataset.key || n.querySelectorAll(".desk").find((one) => !one.classList.contains("worker")).dataset.key, people: n.querySelectorAll(".worker").length + 1 }));
     const people = Object.fromEntries(onCanvas.map((one) => [one.id, one.people]));
-    assert.deepEqual(Object.fromEntries(units.map((n) => [n.getAttribute("data-unit"), n.querySelectorAll(".c").length])), people, `${shown} shown`);
+    assert.deepEqual(Object.fromEntries(units.map((n) => [n.getAttribute("data-unit"), n.classList.contains("one") ? 1 : n.querySelectorAll(".seg").length])), people, `${shown} shown`);
     assert.equal(Object.values(people).reduce((a, b) => a + b, 0), all.slice(0, shown).flat().length);
     // Clockwise from twelve both have them in the same order.
-    const spot = (n) => { const points = n.querySelector(".c").getAttribute("points").split(" ").map((p) => p.split(",").map(Number)); return [0, 1].map((axis) => points.reduce((sum, p) => sum + p[axis], 0) / 6); };
+    const spot = (n) => { const points = n.querySelector(".hull").getAttribute("points").split(" ").map((p) => p.split(",").map(Number)); return [0, 1].map((axis) => points.reduce((sum, p) => sum + p[axis], 0) / 6); };
     const byHour = units.map((n) => [turn(spot(n)), n.getAttribute("data-unit")]).sort((a, b) => a[0] - b[0]).map(([, id]) => id);
     assert.deepEqual(byHour, all.slice(0, shown).map((desks) => desks[0].key));
   }
@@ -1332,13 +1332,29 @@ test("the account is told on the card a resting pointer brings up, and nowhere i
   const o = office(), account = { name: "Hotmail", clean: true };
   o.draw(chat([desk("ui", { lead: null }, { account }), desk("a", { lead: "ui" }, { account }), desk("solo", null, { account })]), true);
   assert.doesNotMatch(o.el.floor.textContent, /Hotmail|干净/, "rings and slices have no words for it");
-  assert.ok([...o.state.deskRecs.values()].every((rec) => rec.account.hidden));
   o.context.setTimeout = (fn) => { fn(); return 1; };
   for (const key of ["ui", "a", "solo"]) {
     o.fire(o.node(key), "pointerover", { pointerType: "mouse", buttons: 0 });
     assert.equal(o.peek.hidden, false);
     assert.match(o.peek.querySelector("small").textContent, / · Hotmail · 干净 · Codex/, key);
   }
+  // A row in linear has no more than the name and the model: the card has the rest, for the keyboard as well.
+  const [, linear] = o.page.document.getElementById("floor-layout").children;
+  linear.onclick();
+  assert.equal(o.peek.hidden, true);
+  o.draw(chat([desk("ui", { lead: null }, { account }), desk("a", { lead: "ui" }, { account, access: "write", bot: "artist" })]), true);
+  const row = o.node("a"), matches = row.matches;
+  row.matches = (selector) => (selector === ".desk:focus-visible" ? true : matches.call(row, selector));
+  for (const [type, over] of [["pointerover", "pointerleave"], ["focusin", "focusout"]]) {
+    o.fire(row, type, { pointerType: "mouse", buttons: 0 });
+    assert.equal(o.peek.hidden, false, type);
+    const said = o.peek.querySelectorAll("small").map((n) => n.textContent).join("\n");
+    for (const word of ["Hotmail · 干净", "Codex", "专业员工", "可写", "由 ", "首次出现", "最近"]) assert.ok(said.includes(word), `${type}: ${word}`);
+    o.fire(o.el.office, over, {});
+    assert.equal(o.peek.hidden, true, over);
+  }
+  assert.doesNotMatch(row.querySelector(".label").textContent, /Hotmail|可写|专业/);
+  assert.match(row.getAttribute("aria-label"), /Hotmail · 干净.*专业.*可写/);
 });
 
 test("a scroll writes nothing to the page while nothing about it changes", () => {
@@ -1459,7 +1475,7 @@ test("whoever is called to a meeting vanishes at their desk and drops in at thei
   o.draw({ ...chat(desk("one"), guest), rooms: [room("idle")] });
   assert.deepEqual(hops.splice(0), ["out r|s0", "out r|s1"]);
   arrive();
-  assert.deepEqual([hops, one.classList.contains("away"), one.querySelector(".say").textContent], [["in one"], false, ""]);
+  assert.deepEqual([hops, one.classList.contains("away"), one.querySelector(".say").textContent], [["in one"], false, "z z"], "back at the desk, and it has been hours");
 });
 
 test("the supervisor's clock is right: by the second, after the page was hidden, and when the clock itself is changed", () => {

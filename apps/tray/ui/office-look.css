@@ -9,8 +9,8 @@
 /* A part of clockwork is a solid piece with an outline: --cut and --solid say how much of its state's colour either has. In the
    dark all parts are duller than the state's own colour (--hue), so the figures are the brightest there is; the marks and the
    text keep it. */
-:root:not([data-office-theme="tide"]) .stage { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage { --hue: 75%; --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
+:root:not([data-office-theme="tide"]) .office { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
+:root:not([data-office-theme="tide"])[data-theme="dark"] .office { --hue: 75%; --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-mood="working"], [data-mood="review"]) .boss-ring { --halo: color-mix(in srgb, color-mix(in srgb, var(--part) var(--hue), var(--office-rest)) var(--cut-near), var(--bg)); --part: var(--office-run-line); }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage [data-mood="review"] .boss-ring { --part: var(--office-ask); }
 :root[data-office-theme="tide"] { /* tide: sea water, and the warm light on it */
@@ -164,6 +164,9 @@
 .minutes { stroke-width: .6; opacity: .85; }
 .hours { stroke-width: 1.7; }
 .quarters { stroke-width: 3.6; }
+/* in linear it is the case and its twelve hours, around the ring */
+:root:not([data-office-theme="tide"]) [data-layout="linear"] .boss-logo .mark { visibility: visible; stroke: var(--brass); stroke-width: 9; stroke-dasharray: 1.4 10.6; stroke-dashoffset: .7; }
+:root:not([data-office-theme="tide"]) [data-layout="linear"] .boss-logo .frame { border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bezel); }
 .trim :is(.hour, .minute) { fill: color-mix(in srgb, var(--brass) 50%, var(--ink)); stroke: var(--bg); stroke-width: 1.2; paint-order: stroke; stroke-linejoin: round; }
 .second { stroke: var(--ink); stroke-width: 1; stroke-linecap: round; }
 :root[data-still] .second { visibility: hidden; }
@@ -207,7 +210,6 @@
 [data-office-theme="tide"] :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 11%, var(--bg)); }
 [data-office-theme="tide"] .stage .worker:is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); }
 [data-office-theme="tide"] [data-tone="done"] > .slice .lit { stroke-width: 2; }
-[data-office-theme="tide"] .hive-map .c[data-s="bad"] { fill: color-mix(in srgb, var(--office-bad-line) 34%, var(--bg)); stroke: var(--office-bad-line); stroke-width: .3; stroke-dasharray: 2.1 .8; }
 [data-office-theme="tide"] .stage .room[data-tone="run"] { border-color: transparent; } /* the swell along its walls stands for them */
 .trim[data-kind="room"] { will-change: auto; }
 .trim[data-kind="room"] b { will-change: auto; }

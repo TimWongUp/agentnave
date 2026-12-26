@@ -28,10 +28,10 @@ globalThis.OfficeGears = (() => {
     const side = (points, way) => points.map(([r, by]) => `L${spot(r, a + way * by)}`).join(""), bend = (way, to) => `Q${spot(high, a + way * end)} ${to}`;
     return `${side(up, -1)}${bend(-1, spot(high, a - end + SOFT / high))}L${spot(high, a + end - SOFT / high)}${bend(1, spot(...((r) => [r, a + tooth(z, r, inset)])(high - SOFT)))}${side(up.toReversed(), 1)}`;
   }
-  // The outline, a tooth at angle 0 first; `gone` teeth are missing from number `first` on. The middle is cut out, so a rim is left.
-  function outline(z, { gone = 0, first = 0, inset = INK / 2 } = {}) {
+  // The outline, a tooth at angle 0 first. The middle is cut out, so a rim is left.
+  function outline(z, inset = INK / 2) {
     const { root, step } = wheel(z), low = root - inset, half = tooth(z, low, inset), hole = root - RIM, arc = (a) => `A${low} ${low} 0 0 1 ${spot(low, a)}`;
-    const teeth = Array.from({ length: z }, (_, i) => `${i ? arc(i * step - half) : ""}${(i - first + z) % z >= gone ? over(z, i * step, inset) : ""}`).join("");
+    const teeth = Array.from({ length: z }, (_, i) => `${i ? arc(i * step - half) : ""}${over(z, i * step, inset)}`).join("");
     return `M${spot(low, -half)}${teeth}${arc(-half)}ZM${hole} 0A${hole} ${hole} 0 1 0 ${-hole} 0A${hole} ${hole} 0 1 0 ${hole} 0Z`;
   }
 
@@ -46,7 +46,7 @@ globalThis.OfficeGears = (() => {
   // angle `at` around it, their middles a pitch radius of each apart, the other way and as much faster as it has fewer
   // teeth, set so that a gap of its meets each tooth.
   const TURN = 60000;
-  const drive = (t) => (TAU * t) / TURN;
+  const pulse = (lap) => (t) => (TAU * t) / lap, drive = pulse(TURN);
   const mesh = (z, Z, at, t) => at + Math.PI - Math.PI / z + ((at - drive(t)) * Z) / z;
 
   // ---- the chain from the supervisor to a large wheel, over a sprocket behind either plate: one run goes out, the other comes
@@ -171,23 +171,22 @@ globalThis.OfficeGears = (() => {
   };
   const turned = (a) => `rotate(${((a * 360) / TAU).toFixed(3)}deg)`;
   const shapes = new Map();
-  const shape = (z, gone, first) => {
-    const key = `${z}|${gone}|${first}`;
-    if (!shapes.has(key)) shapes.set(key, outline(z, { gone, first }));
-    return shapes.get(key);
+  const shape = (z) => {
+    if (!shapes.has(z)) shapes.set(z, outline(z));
+    return shapes.get(z);
   };
   // The wheel around someone: only it turns, never who stands in it.
   function put(host, z, small) {
     if (host.gear?.z === z && host.gear.small === small) return host.gear;
     bare(host);
-    const b = document.createElement("b"), el = document.createElement("i"), side = 2 * Math.ceil(wheel(z).tip + 1), path = sv("path", { "fill-rule": "evenodd" });
-    b.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, path));
+    const b = document.createElement("b"), el = document.createElement("i"), side = 2 * Math.ceil(wheel(z).tip + 1);
+    b.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, sv("path", { d: shape(z), "fill-rule": "evenodd" })));
     el.className = "gear";
     el.setAttribute("aria-hidden", "true");
     Object.assign(el.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
     el.append(b);
     host.append(el);
-    return (host.gear = { el, b, path, z, small, on: null, th: null, gone: null, at: null, loop: null, way: [] });
+    return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
   }
   function bare(host) {
     const gear = host.gear;
@@ -214,7 +213,7 @@ globalThis.OfficeGears = (() => {
     if (gear.small) host.style.transform = lasts.out ? off(gear, lasts) : "";
     if (still() || typeof gear.b.animate !== "function") return;
     if (gear.on) {
-      const lap = gear.small ? (-TURN * gear.z) / gear.Z : TURN;
+      const lap = gear.small ? (-TURN * gear.z) / gear.Z : gear.lap;
       gear.loop = play(gear.b, [{ transform: turned(rest) }, { transform: turned(rest + Math.sign(lap) * TAU) }], { duration: Math.abs(lap), iterations: Infinity }, 0);
       sight?.observe(host);
     }
@@ -224,32 +223,29 @@ globalThis.OfficeGears = (() => {
     if (gear.small) gear.way.push(play(host, all.map((at) => ({ transform: off(gear, at) })), timing, from));
   }
 
-  // Puts a wheel on `host` and one on each of `small` around it ({ host, th, on, gone }), and turns them. Asked again and
+  // Puts a wheel on `host` and one on each of `small` around it ({ host, th, on }), and turns them. Asked again and
   // again, it only touches what has changed: whoever goes to work finds the clock first and then goes into the mesh, whoever
   // stops comes out of it and then stands still, and whoever gets another place rolls there. `turn`: which way the whole
-  // points. `calm`: they are there at once.
-  function set(host, { Z, on, gone = 0, turn = 0, small = [], calm = false }) {
+  // points. `lap`: ms for a wheel that stands alone to go round. `calm`: they are there at once.
+  function set(host, { Z, on, lap = TURN, turn = 0, small = [], calm = false }) {
     const t = now(), big = put(host, Z, false), first = calm || still() || held !== null, swung = big.turn === undefined ? 0 : near(turn - big.turn);
     const leaving = small.some(({ host: one, on: runs }) => !runs && one.gear?.on && one.gear.at(t).mesh);
     big.turn = turn;
+    big.lap = lap;
     if (big.on !== on) {
-      const before = big.at, beat = drive, quick = first || !before;
+      const before = big.at, beat = pulse(lap), quick = first || !before;
       big.on = on;
       if (on) { const a = quick ? beat : find(before, beat, t, wheel(Z).step); big.at = (time) => ({ a: a(time) }); }
       else if (quick) { const a = before && !still() ? before(t).a : 0; big.at = () => ({ a }); }
       else { const from = t + (leaving ? SLIP : 0), a = lose(before(from).a, speed(before, from), from); big.at = (time) => (time < from ? before(time) : { a: a(time) }); }
       run(host, big, t, quick ? 0 : FIND + SLIP, beat);
     }
-    draw(big, on ? 0 : gone, t); // a wheel that turns others has all its teeth
     // How far each has to roll. Somebody new comes in beside whoever stands next to them, so the two never touch.
     const roll = small.map(({ host: one, th }) => { const was = !first && one.gear?.small && one.gear.Z === Z && one.gear.at?.(t); return was ? swung + near(th - swung - was.th) : null; });
     const beside = (i) => { for (let by = 1; by < roll.length; by++) for (const j of [i - by, i + by]) if (roll[j] != null) return roll[j]; return 0; };
-    small.forEach(({ host: one, th, on: runs, gone: lost = 0 }, i) => {
+    small.forEach(({ host: one, th, on: runs }, i) => {
       const gear = put(one, TEETH.member, true);
-      if (gear.on === runs && gear.th === th && gear.Z === Z) {
-        draw(gear, lost, t);
-        return;
-      }
+      if (gear.on === runs && gear.th === th && gear.Z === Z) return;
       const before = gear.Z === Z ? gear.at : null, was = before?.(t), way = roll[i] ?? beside(i), quick = first || (!was && !runs && !way);
       const beat = (time, at = th) => mesh(TEETH.member, Z, at, time);
       // Whoever is on the way to the same place goes on, in step with the others.
@@ -269,17 +265,9 @@ globalThis.OfficeGears = (() => {
         gear.at = (time) => ({ a: time < free ? rolls(time).a : a(time), out: was.out + (OUT - was.out) * smooth((time - t) / SLIP), th: place(time), mesh: was.mesh && time < free });
       }
       run(one, gear, t, quick ? 0 : FIND + SLIP, beat);
-      draw(gear, lost, t);
     });
   }
   const near = (a) => a - TAU * Math.round(a / TAU);
-  // What is missing of it is at the lower left, where no mark hides it.
-  function draw(gear, gone, t) {
-    if (gear.gone === gone) return;
-    const { step } = wheel(gear.z), first = gone && Math.round(((3 * Math.PI) / 4 - gear.at(t + FIND + SLIP).a) / step - gone / 2);
-    gear.gone = gone;
-    gear.path.setAttribute("d", shape(gear.z, gone, ((first % gear.z) + gear.z) % gear.z));
-  }
 
   // ---- a meeting's gears: the sector on `host`, whose middle is where the curve's is, and the pinion on it. `plan`: as from
   // meeting(). They rock while the meeting goes on; when that stops they lose their speed where they are.
@@ -449,7 +437,7 @@ globalThis.OfficeGears = (() => {
     }
     for (const el of document.querySelectorAll(".gear")) {
       const host = el.parentNode, gear = host.gear;
-      if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
+      if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : pulse(gear.lap));
     }
   }
   return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, wheel, tooth, outline, sector, drive, mesh, apart, team, meeting, rock, pinion, hands, chain, pace, set, bare, bench, clear, belt, send, slack, hold, refresh };

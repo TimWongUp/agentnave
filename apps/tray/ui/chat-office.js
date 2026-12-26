@@ -1,10 +1,8 @@
 "use strict";
-function counts(c) {
-  let running = 0;
-  for (const d of c.desks)
-    running += activities(d).filter((a) => a.status === "running").length;
-  const review = c.rooms.reduce((n, r) => n + (r.pending_review || 0), 0);
-  return { running, review };
+// How many are at work, and how many wait for an answer: the people the hive counts, each once.
+function counts(c, ctx) {
+  const states = [...ctx.desks.values()].map((d) => ChatSwarm.stateOf(d, ctx)), of = (state) => states.filter((one) => one === state).length;
+  return { running: of("run"), asking: of("ask"), review: c.rooms.reduce((n, r) => n + (r.pending_review || 0), 0) };
 }
 // Mood picks the character frame; word is the plain status shown under the desk.
 function deskMood(d, ctx) {
@@ -225,6 +223,32 @@ function officeFace(d) {
   return linearOffice() ? modelLogo(d) : ART.roundHead(deskChar(d));
 }
 
+// Linear has the state at the head of a row: the model's logo stands in a wheel, which turns while they are at work, a lead's
+// the largest and a member's the smallest, all with teeth of one size. A theme without gears has its own sign by the logo.
+const ROW = { lead: 23, direct: 18, member: 14 }; // teeth
+const TOOTH = 1500; // ms for one to go by
+function rowMark(host, kind, tone) {
+  const Z = ROW[kind];
+  if (!OfficeLook.geared()) {
+    OfficeGears.bare(host);
+    OfficeLook.sign((host.sign ||= h("i")), tone);
+    if (host.sign.parentNode !== host) host.append(host.sign);
+    return;
+  }
+  host.sign?.remove();
+  host.sign = null;
+  if (Z) OfficeGears.set(host, { Z, on: tone === "run", lap: Z * TOOTH });
+}
+// What stands in the wheel changes: the mark is put on again.
+function rowFace(host, ...face) {
+  OfficeGears.bare(host);
+  host.sign = null;
+  host.replaceChildren(...face);
+}
+const icon = (...paths) => svg("svg", { class: "ico", viewBox: "0 0 20 20", "aria-hidden": "true" }, ...paths.map((d) => svg("path", { d })));
+const talkIcon = () => icon("M2.8 8.6c0-2.5 2.4-4.5 5.3-4.5s5.3 2 5.3 4.5-2.4 4.5-5.3 4.5c-.7 0-1.3-.1-1.9-.3l-2.5 1.3.4-2.5a4.2 4.2 0 0 1-1.3-3Z", "M15.5 8.3c1.1.8 1.7 1.9 1.7 3.2a3.9 3.9 0 0 1-1.2 2.7l.4 2.2-2.2-1.1c-1.6.4-3.2.1-4.4-.8");
+const meetIcon = () => icon("M3.5 11.5h13M6 11.5V16M14 11.5V16", "M6.7 8.6a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM13.3 8.6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z");
+
 function createBoss() {
   const rec = {
     lid: h("span.lid"),
@@ -357,7 +381,7 @@ function updateBoss(rec, c, n) {
     const key = JSON.stringify([holder.host, artModel]);
     if (rec.logoKey !== key) {
       rec.logoKey = key;
-      rec.scene.replaceChildren(modelLogo({ provider: holder.host, model: artModel }));
+      rowFace(rec.scene, modelLogo({ provider: holder.host, model: artModel }), ringFrame());
     }
   } else {
     dress(rec, ART.character(holder.host, artModel), rec.scene, rec.front);
@@ -366,7 +390,7 @@ function updateBoss(rec, c, n) {
     dressLid(rec, c.app || c.host);
     hangPortrait(rec, c, holder.former);
   }
-  const mood = n.running || n.review
+  const mood = n.running || n.review || n.asking
     ? "working"
     : recentlyActive(c)
       ? "idle"
@@ -375,11 +399,15 @@ function updateBoss(rec, c, n) {
     ? L(`等 ${n.running} 个回复`, `Waiting on ${n.running}`)
     : n.review
       ? L("会议进行中", "In meeting")
-      : L("空闲", "Idle");
+      : n.asking
+        ? L(`${n.asking} 个待答复`, `${n.asking} to answer`)
+        : L("空闲", "Idle");
   setAttr(el.boss, "data-mood", mood);
   setText(rec.cli, c.label);
-  setText(rec.st, statusText); // on the canvas for a screen reader and the hive's caption: there the ring says it
-  if (!linearOffice()) OfficeLook.wear(el.boss, { kind: "boss", tone: n.running || n.review ? "run" : "rest" });
+  setText(rec.st, statusText);
+  const tone = mood === "working" ? "run" : "rest";
+  if (linearOffice()) rowMark(rec.scene, "boss", tone === "run" ? "run" : "done");
+  else OfficeLook.wear(el.boss, { kind: "boss", tone });
   const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model } }) : { name: "", effort: "" };
   const notes = renderBossState(rec, handoffParts(c), c.took_over, named.name, named.effort);
   const zhNote = notes.length ? `${notes.join("，")}，` : "";
@@ -418,6 +446,9 @@ function sideItems(c, ctx) {
       name: r.title,
       sub: `${roundText(r)} · ${L(`${r.seats.length} 位参会`, `${r.seats.length} seats`)}`,
       tone: roomTone(r),
+      // linear says no more than this in the row, and the rest on hover
+      brief: r.round ? L(`第 ${r.round.number} 轮`, `Round ${r.round.number}`) : "",
+      word: { ask: L("待审核", "To review"), bad: L("未成功", "Failed") }[roomTone(r)] || "",
       seats: urgent(r.status) ? r.seats.filter((s) => ctx.desks.has(s.desk)).map((s) => ChatSwarm.seatTone(r, ctx.desks.get(s.desk))) : null,
       time: r.last_active ? relTime(r.last_active) : "",
     }));
@@ -444,6 +475,7 @@ function sideList(node, title, items) {
       time: Boolean(item.time),
     })),
     ART.version(),
+    linearOffice() && OfficeLook.theme(),
   ]);
   if (node.dataset.key === key) {
     items.forEach((item, i) => node.times?.[i] && setText(node.times[i], item.time));
@@ -451,17 +483,19 @@ function sideList(node, title, items) {
   }
   node.dataset.key = key;
   node.times = [];
-  const rows = [], most = linearOffice() ? 10 : 5; // faces in a row
+  const rows = [], linear = linearOffice(), most = linear ? 10 : 5; // faces in a row
+  if (linear) for (const mark of node.querySelectorAll(".td-mark")) OfficeGears.bare(mark);
   for (const item of items) {
     const selected = isSideSelected(item, sel);
     const row = h(
       `button.td-row${selected ? ".sel" : ""}`,
-      { type: "button", title: `${item.name}\n${item.sub}`, "data-tone": item.tone },
-      OfficeLook.sign(h("i"), item.tone),
-      h("span.td-main", {}, h("span.td-name", {}, item.name), h("span.td-sub", {}, item.sub)),
+      { type: "button", title: `${item.name}\n${item.sub}`, "aria-label": linear ? [item.name, item.sub, item.word, item.time].filter(Boolean).join(L("，", ", ")) : null, "data-tone": item.tone },
+      linear ? h("span.td-mark", {}, meetIcon()) : OfficeLook.sign(h("i"), item.tone),
+      h("span.td-main", {}, h("span.td-name", {}, item.name), h("span.td-sub", {}, linear ? item.brief : item.sub)),
       h("span.td-heads", {}, item.heads.slice(0, most).map((d, i) => h("span.td-head", { "data-tone": item.seats?.[i] }, officeFace(d))), item.heads.length > most && h("small", {}, `+${item.heads.length - most}`)),
-      item.time && (node.times[rows.length] = h("span.td-time", {}, item.time)),
+      linear ? item.word && h("span.tone-word", {}, item.word) : item.time && (node.times[rows.length] = h("span.td-time", {}, item.time)),
     );
+    if (linear) rowMark(row.querySelector(".td-mark"), ["run", "ask"].includes(item.tone) ? "direct" : "member", item.tone);
     row.addEventListener("click", (e) => {
       e.stopPropagation();
       if (item.scope) openScope(item.scope, row);
@@ -522,7 +556,6 @@ function createDesk(d) {
     lid: h("span.lid"),
     nm: h("div.nm"),
     cliText: h("span"),
-    account: h("span.acct", { hidden: true }),
     role: h("div.role"),
     model: h("span"),
     word: h("span"),
@@ -539,7 +572,7 @@ function createDesk(d) {
   rec.avatar = h("span.finished-face");
   rec.effort.append(h("i", {}, " · "), rec.word);
   rec.nm.append(rec.model, rec.effort);
-  rec.label = h("div.label", {}, rec.nm, rec.account, h("div.cli", {}, rec.cliText), rec.role);
+  rec.label = h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role);
   rec.el = h("button.desk", { type: "button" },
     h("span.desk-tags", {}, rec.lead, rec.specialist, rec.reviewer, rec.tone, rec.access),
     rec.say, rec.avatar, rec.label);
@@ -562,7 +595,7 @@ function deskArt(rec, d, compact, inFan) {
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
     if (rec.faceKey !== key) {
       rec.faceKey = key;
-      rec.avatar.replaceChildren(officeFace(d), ...(linearOffice() ? [] : [ringFrame()]));
+      rowFace(rec.avatar, officeFace(d), ...(linearOffice() ? [] : [ringFrame()]));
       paintDisc(rec.avatar, deskChar(d));
     }
     return;
@@ -604,18 +637,13 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.specialist, L(worker || linear || Orbit?.on() ? "专业" : "专业员工", "Specialist"));
   setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
-  // Linear spells every state out in its last column; on the canvas its colour says it.
-  const words = { run: L("进行中", "Running"), ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped"), done: L("已完成", "Done") };
-  const toneWord = linear && rec.lead.hidden ? words[tone] : "";
-  setHidden(rec.tone, !linear);
-  rec.tone.classList.toggle("bare", !toneWord); // a lead's row says the rest in its team's tally
-  if (linear && rec.toneKey !== `${tone}|${toneWord}`) {
-    rec.toneKey = `${tone}|${toneWord}`;
-    rec.tone.replaceChildren(OfficeLook.sign(h("i"), tone), toneWord);
-  }
+  // Linear spells out only a state someone has to see to: its colour says the others, and a lead's question is on a button.
+  setText(rec.tone, (linear && { ask: rec.lead.hidden ? L("待答复", "Waiting") : "", bad: L("未成功", "Failed"), off: L("已停止", "Stopped") }[tone]) || "");
+  setHidden(rec.tone, !rec.tone.textContent);
   setAttr(rec.el, "data-tone", tone);
   setAttr(rec.el, "data-kind", !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null);
   deskArt(rec, d, compact, worker && !folded && !linear);
+  if (linear) rowMark(rec.avatar, !rec.lead.hidden ? "lead" : worker ? "member" : "direct", tone);
   setAttr(rec.el, "data-key", d.key);
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
   const settled = s.mood === "idle" && !s.away && !s.held;
@@ -629,18 +657,15 @@ function updateDesk(rec, d, ctx, folded = false) {
     rec.el,
     `desk${compact ? " compact" : ""}${worker ? " worker" : ""}${s.away ? " away" : ""}${sel?.kind === "desk" && sel.key === d.key ? " sel" : ""}`,
   );
-  // Only what needs someone stands over a figure, as a small mark, and where they are when they have left their desk; the
-  // ring says the rest.
-  setSay(rec.say, { ask: "?", bad: "!" }[tone] || (s.away && !compact ? L("去开会了", "In meeting") : ""));
+  // Only what needs someone stands over a figure, as a small mark, and where they are when they have left their desk, or that
+  // they sleep at it; the ring says the rest.
+  setSay(rec.say, { ask: "?", bad: "!" }[tone] || (compact ? "" : s.away ? L("去开会了", "In meeting") : s.mood === "sleep" ? "z z" : ""));
   const { name: bare, effort } = deskParts(d);
   setText(rec.model, bare);
   setText(rec.word, effort);
   setHidden(rec.effort, !effort);
   OfficeLook.wear(rec.el, { kind: linear || (compact && !rec.slice) ? null : rec.slice ? "arc" : "ring", tone });
   setText(rec.cliText, cliOf(d));
-  // Never on the canvas: its rings and pieces have no room for it, and the hover card says it.
-  setText(rec.account, linear ? accountOf(d) : "");
-  setHidden(rec.account, !rec.account.textContent);
   setText(rec.role, d.role || "");
   setAttr(rec.role, "title", d.role || null);
   setAttr(rec.el, "data-named", d.role ? "" : null);
@@ -650,16 +675,13 @@ function updateDesk(rec, d, ctx, folded = false) {
   );
   setAttr(rec.access, "data-access", d.access || null);
   setHidden(rec.access, d.access !== "read" && d.access !== "write");
-  // On the canvas the hover card says this, so the browser's own tooltip would only cover it.
-  setAttr(
-    rec.el,
-    "title",
-    Orbit?.on() ? null : `${s.word}${led && `\n${led}`}\n${[fullHandle(d), accountOf(d)].filter(Boolean).join(" · ")}\n${L(`首次出现 ${fullTime(d.first_seen)} · 最近 ${fullTime(d.last_active)}`, `First seen ${fullTime(d.first_seen)} · Last active ${fullTime(d.last_active)}`)}${d.identity?.model_source === "unknown" ? UNKNOWN_MODEL_NOTE : ""}`,
-  );
+  // All else there is to know of them is on the hover card; linear reads it out as well.
+  rec.led = led;
+  const tags = linear ? [rec.lead, rec.specialist, rec.reviewer, rec.access] : caption ? [rec.specialist, rec.reviewer] : [];
   setAttr(
     rec.el,
     "aria-label",
-    [deskName(d), cliOf(d), accountOf(d), d.role, caption && [rec.specialist, rec.reviewer].find((n) => !n.hidden)?.textContent, s.word, led, L("查看对话", "view conversation")].filter(Boolean).join(L("，", ", ")),
+    [deskName(d), cliOf(d), accountOf(d), d.role, ...tags.filter((n) => !n.hidden).map((n) => n.textContent), s.word, led, L("查看对话", "view conversation")].filter(Boolean).join(L("，", ", ")),
   );
 }
 
@@ -889,6 +911,8 @@ function renderOffice(c, ctx, n, newGroup) {
   const changed = state.officeLayout !== linearOffice() && state.officeLayout != null;
   state.officeLayout = linearOffice();
   if (newGroup || changed) {
+    for (const { avatar } of state.deskRecs.values()) if (avatar) OfficeGears.bare(avatar);
+    for (const mark of el.boss.querySelectorAll?.(".td-mark") || []) OfficeGears.bare(mark);
     for (const map of [
       state.deskRecs,
       state.roomRecs,
@@ -953,7 +977,7 @@ function renderOffice(c, ctx, n, newGroup) {
   const onFloor = d => ctx.drawn.has(ctx.teams?.get(d.key)?.lead.key || d.key);
   const floor = (ctx.floor = [...ctx.desks.values()].filter(onFloor)); // the hive shows the same people
   for (const key of state.deskRecs.keys())
-    if (!ctx.desks.has(key) || !onFloor(ctx.desks.get(key))) state.deskRecs.delete(key);
+    if (!ctx.desks.has(key) || !onFloor(ctx.desks.get(key))) { OfficeGears.bare(state.deskRecs.get(key).avatar); state.deskRecs.delete(key); }
   let deskNodes = floor.map((d) => {
     let rec = state.deskRecs.get(d.key);
     if (!rec) state.deskRecs.set(d.key, (rec = createDesk(d)));
@@ -1030,7 +1054,7 @@ function reopenFold(rec) {
 function optimizedNode(opt, ctx) {
   const listed = opt.desks || [];
   // Closed it shows a number only; the canvas has no times in its list.
-  const key = JSON.stringify([document.documentElement.lang, state.optimizedOpen, opt.count, ART.version(),
+  const key = JSON.stringify([document.documentElement.lang, state.optimizedOpen, opt.count, ART.version(), linearOffice() && OfficeLook.theme(),
     state.optimizedOpen && listed.map(d => [d.key, handleOf(d), d.account, d.status, Orbit?.on() ? 0 : d.last_active, d.swarm, d.bot, d.access, d.role, d.provider, d.art_model || d.model])]);
   let node = state.optimizedEl;
   if (node && node.dataset.key === key) {
@@ -1170,7 +1194,7 @@ const HAIR = 0.028; // the open strip over a figure in its scene, as a share of 
 function inRing(R, u, { lines, most, end, off = 0.012 }) {
   const wide = 2 * R, least = 0.082 * wide, room = end * wide - least - lines * u, scene = Math.min(most * wide, room / (DESK_FOOT - HAIR));
   const top = least + 0.5 * (room - (DESK_FOOT - HAIR) * scene) - HAIR * scene, foot = DESK_FOOT * scene;
-  return { scene, top, foot, name: top + foot + off * wide };
+  return { scene, top, foot, name: top + foot + off * wide, say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u) }; // say: where a word of 20 lines stands over the hair
 }
 const TEXTS = { lead: { lines: 32, most: 0.9, end: 0.88 }, boss: { lines: 43, most: 0.86, end: 0.908 } };
 // Inside a wheel, or the dial, the text has three lines, `rows` high: the name, the model and its effort, closer under the desk.
@@ -1537,8 +1561,8 @@ const Orbit = (() => {
       if (spot.plan) OfficeGears.bench(node.querySelector(".table"), spot.plan, { on: node.dataset.tone === "run", calm: !drawn || !canAnimate() });
       if (!spot.Z) continue;
       const host = hub(node);
-      const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run", gone: host.dataset.tone === "bad" ? 3 : 0 }));
-      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), gone: host.dataset.tone === "bad" ? 5 : 0, turn: spot.turn, small, calm: !drawn || !canAnimate() });
+      const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run" }));
+      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), turn: spot.turn, small, calm: !drawn || !canAnimate() });
     }
   }
   let inWheels = null; // which of the two ways the text was last placed
@@ -1853,23 +1877,26 @@ const Orbit = (() => {
   }
   function drawPeek(node) {
     const d = state.ctx?.desks.get(node.dataset.desk || node.dataset.key);
-    if (!d || !node.isConnected || pan?.moved) return;
+    if (!d || !node.isConnected || node.closest("[hidden]") || pan?.moved) return;
     const word = node.dataset.desk ? state.seatRecs.get(node.dataset.key)?.word : state.deskRecs.get(d.key)?.mood?.word;
     const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
+    const linear = linearOffice(), rec = state.deskRecs.get(d.key), access = linear && { read: L("只读", "Read-only"), write: L("可写", "Writable") }[d.access];
     peek.replaceChildren(...[
       h("b", {}, d.role || deskName(d)),
-      h("small", {}, [d.role && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), word].filter(Boolean).join(" · ")),
+      h("small", {}, [d.role && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word].filter(Boolean).join(" · ")),
+      linear && h("small", {}, [rec?.led, L(`首次出现 ${fullTime(d.first_seen)}`, `First seen ${fullTime(d.first_seen)}`), L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)].filter(Boolean).join(" · ")),
+      linear && d.identity?.model_source === "unknown" && h("small", {}, UNKNOWN_MODEL_NOTE.trim()),
       last && h("p", {}, plain(last.text).slice(0, 160)),
     ].filter(Boolean));
     peek.hidden = false;
     const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;
     const above = r.top - s.top - 10 - high >= 8;
     peek.style.left = `${clamp(r.left + r.width / 2 - s.left, half + 10, s.width - half - 10)}px`;
-    peek.style.top = `${above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10)}px`;
+    peek.style.top = `${stage.scrollTop + (above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10))}px`;
   }
   if (peek) {
     stage.addEventListener("pointerover", (e) => {
-      const node = on() && e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk]") : null;
+      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk]") : null;
       if ((node?.dataset.key ?? null) === peekKey) return;
       hidePeek();
       if (!node || e.buttons) return;
@@ -1878,7 +1905,9 @@ const Orbit = (() => {
       peekTimer = setTimeout(() => drawPeek(node), node.matches(".worker") && !node.closest("[data-detail]") ? 120 : 420);
     });
     stage.addEventListener("pointerleave", hidePeek);
-    stage.addEventListener("pointerdown", hidePeek);
+    for (const type of ["pointerdown", "scroll", "focusout"]) stage.addEventListener(type, hidePeek);
+    // In linear it comes with the keyboard too.
+    stage.addEventListener("focusin", (e) => { if (linearOffice() && e.target.matches(".desk:focus-visible")) { hidePeek(); drawPeek(e.target); } });
   }
 
   // The stage takes another size: at once if it is a step, as when a column folds. While a border is dragged, the window's
