@@ -785,10 +785,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 
 /* ---- the ring is the state, by its colour; who has to be looked after, by a question or a failure, has a mark on it as
    well, and whoever is at work a brighter piece that goes round (office-look.css) ---- */
-.office [data-tone="run"] { --state: var(--office-run-line); }
-.office [data-tone="ask"] { --state: var(--office-ask); }
-.office [data-tone="bad"] { --state: var(--office-bad-line); }
-.office [data-tone="done"] { --state: var(--office-done); }
+.stage [data-tone="run"] { --state: var(--office-run-line); }
+.stage [data-tone="ask"] { --state: var(--office-ask); }
+.stage [data-tone="bad"] { --state: var(--office-bad-line); }
+.stage [data-tone="done"] { --state: var(--office-done); }
 .stage .desk:is(:hover, .sel):not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) { --state: var(--muted); }
 .stage .desk:focus-visible { --state: var(--ink); outline: none; }
 
@@ -1037,115 +1037,100 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .peek small { display: block; font-size: 11.5px; color: var(--muted); }
 .peek p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; margin: 6px 0 0; font-size: 12px; line-height: 1.55; color: var(--soft); }
 
-/* ---- linear: a plain tree that scrolls like a page. The state stands at the head of a row, in the wheel around the model's logo
-   (chat-office.js, rowMark). All marks but the members' share one middle, --mark wide, and all names but theirs begin behind it:
-   the supervisor, a lead and a direct report are told apart by size, a member by where they stand. ---- */
+/* ---- linear: a plain list that scrolls like a page. A row is a logo, a name and beside it the model, and at the end the state,
+   in one column for all of them (chat-office.js, stateCell). Who someone is shows in their weight, their grey and one step in. ---- */
 .conv .model-logo { display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
 .conv .m-ava .model-logo, .conv .m-ava .model-logo > * { width: 30px; height: 30px; }
 .conv .at .model-logo, .conv .at .model-logo > * { width: 15px; height: 15px; }
 .model-logo, .model-logo > :is(.avatar,img) { display: block; width: 18px; height: 18px; border-radius: 5px; flex: none; }
-.floor[data-layout="linear"] { --mark: 56px; --logo: 18px; gap: 0; max-width: 700px; margin: 0 auto; padding: 14px 20px 48px; font-size: 13px; }
+.ico { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+.floor[data-layout="linear"] { --name: 148px; --end: 64px; gap: 0; max-width: 580px; padding: 8px 6px 40px; font-size: 13px; }
 [data-layout="linear"] :is(#wires,#fx) { display: none; }
-[data-layout="linear"] *, [data-layout="linear"] *::before, [data-layout="linear"] *::after { animation: none !important; transition: none !important; }
+[data-layout="linear"] *:not(.sign svg), [data-layout="linear"] *::before, [data-layout="linear"] *::after { animation: none !important; transition: none !important; }
 .floor[data-layout="linear"] :is(.zone,.pod,.optimized) { background: none; border: 0; border-radius: 0; padding: 0; box-shadow: none; }
 [data-layout="linear"] .pod::before { content: none; }
-[data-layout="linear"] :is(.zone-h, .td-h, .folded-direct h3) { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-/* the mark: a wheel of the canvas at two fifths of its size */
-[data-layout="linear"] :is(.finished-face, .td-mark, .boss-logo) { position: relative; display: grid !important; place-items: center; flex: none; width: var(--mark); align-self: stretch; }
-[data-layout="linear"] .gear { z-index: 0; transform: scale(.4); }
-[data-layout="linear"] .gear path { stroke-width: 3; }
-[data-layout="linear"] :is(.finished-face, .boss-logo) .model-logo, [data-layout="linear"] :is(.finished-face, .boss-logo) .model-logo > * { width: var(--logo); height: var(--logo); border-radius: 50%; }
-[data-layout="linear"] :is(.finished-face, .td-mark, .boss-logo) > .sign { position: absolute; left: calc(50% + var(--logo) / 2 - 5px); top: calc(50% + var(--logo) / 2 - 7px); border-radius: 50%; background: var(--bg); box-shadow: 0 0 0 1.5px var(--bg); }
-.ico { display: block; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-/* the supervisor heads the page */
-.floor[data-layout="linear"] .boss-zone { display: grid; grid-template-columns: var(--mark) minmax(0,1fr) auto; grid-template-rows: auto auto; align-items: center; column-gap: 12px; margin-bottom: 18px; border-radius: 12px; }
-[data-layout="linear"] .boss-zone :is(.boss-row, .boss-mid, .label) { display: contents; }
-[data-layout="linear"] .boss-zone :is(.st, .zone-name) { display: none; } /* the wheels, and the number in the heading, say it */
-[data-layout="linear"] .boss-logo { --logo: 26px; grid-area: 1 / 1 / 3 / 2; height: 60px; }
-[data-layout="linear"] .boss-logo .frame { display: block; position: absolute; left: calc(50% - 28px); top: 2px; width: 56px; height: 56px; }
-[data-layout="linear"] .boss-logo .line { stroke: var(--halo, var(--office-rest)); stroke-width: 6; r: 80px; }
-[data-layout="linear"] .boss-logo .mark { stroke: none; }
-[data-layout="linear"] .boss-zone[data-mood="working"] { --halo: var(--office-run-line); }
-[data-layout="linear"] .boss-zone .cli { grid-area: 1 / 2; display: block; align-self: end; overflow: hidden; font-size: 17px; font-weight: 700; line-height: 23px; color: var(--ink); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
-[data-layout="linear"] .boss-zone .zone-h { position: static; grid-area: 2 / 2; align-self: start; width: auto; height: auto; min-width: 0; clip-path: none; }
-[data-layout="linear"] .boss-zone .zone-h .r { display: block; margin: 0; overflow: hidden; font-size: 12px; font-weight: 450; line-height: 18px; text-overflow: ellipsis; }
-[data-layout="linear"] .boss-usage { grid-area: 1 / 3 / 3 / 4; margin: 0 8px 0 0; }
-[data-layout="linear"] .boss-side:not([hidden]) { grid-area: 3 / 1 / 4 / 4; width: auto; margin: 18px 0 0; padding: 0; border: 0; }
-[data-layout="linear"] .side-sec:not([hidden]) { display: block; }
-[data-layout="linear"] .side-rows { gap: 0; max-height: 220px; margin: 0; scrollbar-gutter: auto; }
-/* a row: the mark, the name and beside it the model, and at the end what someone has to see to */
-.floor[data-layout="linear"] .desk, [data-layout="linear"] .td-row { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 12px 0 0; border: 0; border-radius: 10px; color: var(--ink); text-align: left; transform: none; }
-.floor[data-layout="linear"] .desk:hover, .floor[data-layout="linear"] .boss-zone:hover { background: var(--office-selection); }
-.floor[data-layout="linear"] .boss-zone:has(.boss-side:hover) { background: none; }
-.floor[data-layout="linear"] .desk.sel { background: var(--office-active); }
-.floor[data-layout="linear"] .desk:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
+[data-layout="linear"] :is(.zone-name, .td-h, #direct > .zone-h, .folded-direct h3) { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* a row */
+.floor[data-layout="linear"] :is(.desk, .pod-done), [data-layout="linear"] :is(.td-row, .optimized-h) { display: flex; flex-direction: row; justify-content: flex-start; align-items: center; gap: 10px; box-sizing: border-box; width: 100%; min-height: 34px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--ink); font-weight: 500; text-align: left; transform: none; }
+.floor[data-layout="linear"] :is(.desk, .pod-done, .td-row, .optimized-h):hover { background: var(--hover); }
+.floor[data-layout="linear"] :is(.desk, .pod-done, .td-row).sel { background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.floor[data-layout="linear"] :is(.desk, .pod-done, .optimized-h):focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
 .floor[data-layout="linear"] .desk .label, [data-layout="linear"] .td-main { display: flex; flex: 1 1 0; flex-direction: row; align-items: baseline; gap: 10px; min-width: 0; margin: 0; text-align: left; }
-.floor[data-layout="linear"] .desk .label :is(.role:not(:empty),.nm), [data-layout="linear"] :is(.td-name,.td-sub) { display: block; flex: 0 1 auto; min-width: 0; min-height: 0; margin: 0; overflow: hidden; font-size: 13.5px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
-.floor[data-layout="linear"] .desk .label .role:not(:empty) { order: -1; color: var(--ink); }
+.floor[data-layout="linear"] .desk .label :is(.role:not(:empty),.nm), [data-layout="linear"] :is(.td-name,.td-sub) { display: block; flex: 0 1 auto; min-width: 0; min-height: 0; margin: 0; overflow: hidden; font-size: 13px; font-weight: inherit; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.floor[data-layout="linear"] .desk .label .role:not(:empty) { order: -1; color: inherit; }
+.floor[data-layout="linear"] .desk .label .role:not(:empty), [data-layout="linear"] .td-name { min-width: var(--name); } /* the models stand in one line, but for a name that is longer */
 /* who is short of room gives up the model first, never how hard it tries */
-.floor[data-layout="linear"] .desk .label .nm { display: flex; }
+.floor[data-layout="linear"] .desk .label .nm:not(:empty) { display: flex; }
 .floor[data-layout="linear"] .desk .label .nm > :first-child { overflow: hidden; text-overflow: ellipsis; }
 .floor[data-layout="linear"] .desk .label .nm > .eff { flex: none; }
-.floor[data-layout="linear"] .desk .label .role:not(:empty), [data-layout="linear"] .td-name { max-width: 100%; }
-.floor[data-layout="linear"] .desk .label:has(.role:not(:empty)) .nm { flex: 0 100 auto; min-width: 72px; font-size: 12px; font-weight: 450; color: var(--muted); }
-[data-layout="linear"] .td-sub { flex: none; font-size: 12px; font-weight: 450; color: var(--muted); }
-[data-layout="linear"] .td-mark { color: var(--soft); }
-[data-layout="linear"] .td-mark .ico { width: 16px; height: 16px; }
-[data-layout="linear"] .td-row:not([data-tone="run"], [data-tone="ask"]) { min-height: 36px; color: var(--muted); }
-[data-layout="linear"] .td-heads { gap: 8px; }
+.floor[data-layout="linear"] .desk .label:has(.role:not(:empty)) .nm { flex: 0 100 auto; min-width: 72px; }
+.floor[data-layout="linear"] .desk .label:has(.role:not(:empty)) .nm, [data-layout="linear"] .td-sub { font-size: 12px; font-weight: 400; color: var(--muted); }
+[data-layout="linear"] .td-sub { flex: none; }
+[data-layout="linear"] .desk-tags { display: none; } /* what they are is on the hover card and read out with the row */
+/* its state: the signs stand in one line, a word before them */
+[data-layout="linear"] .row-state { display: flex; flex: none; align-items: center; justify-content: flex-end; gap: 6px; width: var(--end); font-size: 12px; font-weight: 500; line-height: 20px; color: var(--dot, var(--muted)); white-space: nowrap; }
+.row-state .sign { flex: none; width: 16px; height: 16px; }
+.row-state .sign:is([data-tone="done"], [data-tone="off"]) { opacity: .55; }
+/* the supervisor heads the page */
+.floor[data-layout="linear"] .boss-zone { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; }
+[data-layout="linear"] .boss-zone::before { content: ""; position: absolute; inset: 0 0 auto; height: 40px; border-radius: 8px; pointer-events: none; }
+.floor[data-layout="linear"] .boss-zone:hover:not(:has(.boss-side:hover))::before { background: var(--hover); }
+[data-layout="linear"] .boss-zone :is(.zone-h, .boss-row, .boss-mid, .label) { display: contents; }
+[data-layout="linear"] .boss-zone .st { display: none; } /* the number in the heading says it */
+[data-layout="linear"] .boss-logo { order: 1; display: flex; align-items: center; height: 40px; margin-left: 10px; }
+[data-layout="linear"] .boss-zone .cli { order: 2; display: block; font-size: 15px; font-weight: 650; line-height: 22px; color: var(--ink); }
+[data-layout="linear"] .boss-zone .zone-h .r { order: 3; flex: 1 1 0; min-width: 0; margin: 0; overflow: hidden; font-size: 12px; font-weight: 400; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+[data-layout="linear"] .boss-usage { order: 4; margin: 0 10px 0 0; }
+[data-layout="linear"] .boss-side:not([hidden]) { order: 5; flex: 1 0 100%; width: auto; margin: 6px 0 0; padding: 0; border: 0; }
+[data-layout="linear"] .side-sec:not([hidden]) { display: block; }
+[data-layout="linear"] .side-rows { gap: 0; max-height: 204px; margin: 0; scrollbar-gutter: auto; }
+/* a meeting: whoever is at their answer stands out of the round */
+[data-layout="linear"] .td-mark { flex: none; color: var(--muted); }
+[data-layout="linear"] .td-row:not([data-tone="run"], [data-tone="ask"]) { color: var(--soft); }
+[data-layout="linear"] .td-heads { gap: 6px; padding: 0; }
 [data-layout="linear"] .td-head { margin: 0; border-radius: 5px; box-shadow: none; }
-[data-layout="linear"] .td-head[data-tone="run"] { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px var(--office-run-line); }
-[data-layout="linear"] .td-head[data-tone="done"] { box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 2.5px var(--office-done); }
-.floor[data-layout="linear"] .desk .desk-tags { position: static; order: 2; flex: none; max-width: none; }
-[data-layout="linear"] .desk-tags .tag { display: none; } /* what they are is on the hover card and read out with the row */
-[data-layout="linear"] .tone-word { flex: none; font-size: 12px; font-weight: 550; line-height: 20px; color: var(--dot, var(--muted)); }
-[data-layout="linear"] #direct:not([hidden]) { margin-top: 18px; }
-/* one team: the lead's row, at the end of it how many are back, and what opens the team or talks to it */
-.floor[data-layout="linear"] .pod, [data-layout="linear"] .folded-head { display: grid; align-items: center; grid-template-columns: minmax(0,1fr) auto; margin: 20px 0 0; }
-[data-layout="linear"] .desk[data-kind="lead"] { --logo: 24px; min-height: 56px; }
-[data-layout="linear"] .desk[data-kind="lead"] .label { flex-direction: column; gap: 0; }
-.floor[data-layout="linear"] .desk[data-kind="lead"] .label .role:not(:empty), .floor[data-layout="linear"] .desk[data-kind="lead"]:not([data-named]) .nm { max-width: 100%; font-size: 15px; font-weight: 650; }
-.floor[data-layout="linear"] .desk[data-kind="lead"] .label:has(.role:not(:empty)) .nm { max-width: 100%; line-height: 17px; }
-[data-layout="linear"] .pod-h { grid-column: 2; grid-row: 1; justify-content: end; gap: 4px; padding: 0 4px 0 8px; }
+[data-layout="linear"] .td-head, [data-layout="linear"] .td-head .model-logo > * { width: 16px; height: 16px; }
+[data-layout="linear"] .td-row[data-tone="run"] .td-head:not([data-tone="run"]) { opacity: .4; }
+[data-layout="linear"] #direct:not([hidden]) { margin-top: 14px; }
+/* a team: at the end of the lead's row how many are back, and what opens the team or talks to it; its members one step in */
+.floor[data-layout="linear"] .pod, [data-layout="linear"] .folded-head { display: grid; grid-template-columns: 28px minmax(0,1fr) auto auto calc(var(--end) + 10px); align-items: center; column-gap: 10px; margin: 14px 0 0; }
+.floor[data-layout="linear"] .desk[data-kind="lead"] { display: grid; grid-column: 1/-1; grid-row: 1; grid-template-columns: subgrid; font-weight: 650; }
+[data-layout="linear"] .desk[data-kind="lead"] .row-state { grid-column: 5; }
+[data-layout="linear"] .pod-h { z-index: 1; grid-column: 3/5; grid-row: 1; gap: 2px; }
+[data-layout="linear"] .folded-head > :is(.pod-tally, .pod-talk) { z-index: 1; grid-row: 1; }
+[data-layout="linear"] .folded-head > .pod-tally { grid-column: 3; }
+[data-layout="linear"] .folded-head > .pod-talk { grid-column: 4; }
 [data-layout="linear"] .pod-name { display: none; }
-.floor[data-layout="linear"] .pod-toggle { min-width: auto; min-height: 28px; padding-inline: 8px; flex: none; }
-[data-layout="linear"] .pod-toggle .pod-caret { order: 2; margin: 0 2px 3px 7px; }
+.floor[data-layout="linear"] .pod-toggle { min-width: auto; min-height: 26px; padding-inline: 7px; flex: none; }
+[data-layout="linear"] .pod-toggle .pod-caret { order: 2; margin: 0 2px 3px 6px; }
 [data-layout="linear"] .pod.shut .pod-caret { margin-bottom: 0; }
 [data-layout="linear"] .pod-tally { margin: 0; gap: 0 10px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .pod-back { color: var(--muted); }
-[data-layout="linear"] .pod-talk { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; background: none; color: var(--muted); }
-[data-layout="linear"] .pod-ask { order: -1; }
+.floor[data-layout="linear"] .pod-talk { display: grid; place-items: center; width: 26px; padding: 0; background: none; color: var(--muted); }
+.floor[data-layout="linear"] .pod-talk .ico { width: 16px; height: 16px; }
+.floor[data-layout="linear"] .pod-ask { order: -1; padding: 0 7px; font-size: 12px; }
+.floor[data-layout="linear"] .pod-ask:not(:hover) { background: none; }
 .floor[data-layout="linear"] .pod-grid:not([hidden]) { display: grid; grid-template-columns: minmax(0,1fr); grid-column: 1/-1; gap: 0; margin: 0; }
-/* its members hang on a line from the middle of the lead's wheel */
-.floor[data-layout="linear"] :is(.worker, .pod-done) { --mark: 40px; --logo: 15px; --in: 44px; gap: 8px; width: calc(100% - var(--in)); min-height: 36px; margin-left: var(--in); }
-.floor[data-layout="linear"] .worker .label :is(.role:not(:empty), .nm) { font-size: 13px; font-weight: 500; }
-[data-layout="linear"] :is(.worker, .pod-done)::before { content: ""; position: absolute; left: -16px; top: -50%; box-sizing: border-box; width: 20px; height: 100%; border: solid color-mix(in srgb, var(--office-wire) 55%, var(--bg)); border-width: 0 0 1.5px 1.5px; border-bottom-left-radius: 8px; pointer-events: none; }
-[data-layout="linear"] :is(.pod-grid > .worker:not(:last-child), .pod-done:has(+ .pod-rest:not([hidden])), .pod-rest > .worker:not(:last-child))::after { content: ""; position: absolute; left: -16px; top: 0; width: 1.5px; height: 100%; background: color-mix(in srgb, var(--office-wire) 55%, var(--bg)); pointer-events: none; }
-[data-layout="linear"] :is(.worker, .pod-done):first-child::before { top: -4px; height: calc(50% + 4px); }
-[data-layout="linear"] .pod-rest .worker:first-child::before { top: -50%; height: 100%; }
-/* the members who have finished, behind one row of the same tree */
+.floor[data-layout="linear"] :is(.worker, .pod-done) { --step: 28px; width: calc(100% - var(--step)); margin-left: var(--step); color: var(--soft); font-weight: 400; }
+.floor[data-layout="linear"] .worker .label .role:not(:empty) { min-width: calc(var(--name) + 2px - var(--step)); } /* its logo is 2px smaller */
+[data-layout="linear"] .worker .finished-face .model-logo, [data-layout="linear"] .worker .finished-face .model-logo > * { width: 16px; height: 16px; }
+/* the members who have finished, behind one row of the same list */
 .pod-rest[hidden] { display: none; }
-.pod-done { position: relative; display: flex; align-items: center; box-sizing: border-box; padding: 0 12px 0 0; border: 0; border-radius: 10px; background: none; color: var(--muted); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
-.pod-done:hover { background: var(--office-selection); color: var(--ink); }
-.pod-done.sel { background: var(--office-active); }
-.pod-done:focus-visible { outline: 1px solid var(--muted); outline-offset: -1px; }
-.pod-done .sign { flex: none; margin: 0 13px; }
+.pod-done { font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.floor[data-layout="linear"] .pod-done { color: var(--muted); }
+.pod-done .pod-caret { margin: 0 5px 3px; }
 .pod-done[aria-expanded="false"] .pod-caret { margin-bottom: 0; transform: rotate(-45deg); }
-.floor[data-layout="linear"] .optimized { margin-top: 20px; }
-[data-layout="linear"] .optimized-h { height: 36px; padding: 0 12px 0 19px; border-radius: 10px; font-weight: 500; }
-[data-layout="linear"] .optimized-h:hover { background: var(--office-selection); }
+.floor[data-layout="linear"] .optimized { margin-top: 14px; }
+[data-layout="linear"] .optimized-h { color: var(--muted); }
 [data-layout="linear"] .optimized-h :is(b, .r) { font-weight: 500; }
 [data-layout="linear"] .optimized-rows { max-height: none; gap: 0; scrollbar-gutter: auto; }
 [data-layout="linear"] .folded-team { padding: 0; }
-[data-layout="linear"] .folded-head { margin-top: 6px; padding-right: 4px; grid-template-columns: minmax(0,1fr) auto auto; }
+[data-layout="linear"] .folded-head { margin-top: 0; }
 @container (max-width: 520px) {
-  .floor[data-layout="linear"] { --mark: 52px; padding-inline: 8px; }
-  .floor[data-layout="linear"] .boss-zone { grid-template-columns: var(--mark) minmax(0,1fr); }
-  [data-layout="linear"] .boss-usage { grid-area: 3 / 2; }
-  [data-layout="linear"] .boss-side:not([hidden]) { grid-area: 4 / 1 / 5 / 3; }
-  .floor[data-layout="linear"] :is(.worker, .pod-done) { --in: 40px; }
-  [data-layout="linear"] .pod-h { gap: 0; padding: 0; }
-  .floor[data-layout="linear"] .desk, [data-layout="linear"] .td-row { gap: 8px; padding-right: 8px; }
+  .floor[data-layout="linear"] { --name: 92px; padding-inline: 2px; }
+  [data-layout="linear"] .td-heads { gap: 3px; }
+  /* a lead's model goes where there is no room for all of it */
+  [data-layout="linear"] .desk[data-kind="lead"] .label { flex-wrap: wrap; height: 20px; overflow: hidden; }
 }
 /* ---- conversation column ---- */
 .conv { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }

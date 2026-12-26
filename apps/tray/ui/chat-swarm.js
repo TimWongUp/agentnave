@@ -259,7 +259,7 @@ const ChatSwarm = (() => {
       ask: h("button.tag.pod-ask", { type: "button" }),
       talk: h("button.pod-talk", { type: "button", title: L("群聊", "Group chat") }, talkIcon()),
       grid: h("div.pod-grid"),
-      done: h("button.pod-done", { type: "button" }, OfficeLook.sign(h("i"), "done"), h("span"), h("i.pod-caret", { "aria-hidden": "true" })),
+      done: h("button.pod-done", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), h("span")),
       rest: h("div.pod-rest"),
       loose: new Set(), // the members that stand in the open
       more: h("button.pod-more", { type: "button", hidden: true }, h("span"), h("i")),
@@ -365,7 +365,6 @@ const ChatSwarm = (() => {
     setText(rec.done.children[1], L(`已完成 ${done.length}`, `${done.length} done`));
     setAttr(rec.done, "aria-label", L(`已完成 ${done.length}，小组 ${name}`, `${done.length} done, team ${name}`));
     setAttr(rec.done, "aria-expanded", String(open));
-    OfficeLook.sign(rec.done.children[0], "done");
     rec.done.classList.toggle("sel", !open && done.some((row) => row.dataset.key === selected));
     const rows = done.length ? [...loose, rec.done, rec.rest] : loose, same = (node, list) => node.children.length === list.length && list.every((row, i) => node.children[i] === row);
     if (same(rec.grid, rows) && same(rec.rest, done) && rec.rest.hidden === !open) return null;

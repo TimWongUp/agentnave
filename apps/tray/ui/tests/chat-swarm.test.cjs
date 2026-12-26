@@ -495,27 +495,41 @@ test("several questions from one desk count as that one desk, from the office's 
   }
 });
 
-test("in linear the state is the wheel at the head of a row, by its size who it is; only what someone has to see to is a word", () => {
-  const o = office(), root = o.document.documentElement;
+test("in linear every row ends with its state: a small wheel goes round for whoever is at work, a tick for done, and a word only for what else there is to know", () => {
+  const o = office(), root = o.document.documentElement, all = ["lead", "solo", "rest", "run", "ask", "bad", "off", "end"];
   o.el.floor.dataset.layout = "linear";
-  o.draw(chat([lead("running"), worker("run", "running"), worker("ask", "running", { asking: 1 }), worker("bad", "failed"), worker("end", "idle"), desk("solo", "running"), desk("rest", "idle")]), true);
-  const gear = (who) => o.desk(who).querySelector(".finished-face").gear, word = (who) => { const node = o.desk(who).querySelector(".tone-word"); return node.hidden ? "" : node.textContent; };
-  assert.deepEqual(["lead", "solo", "rest", "run", "ask", "bad", "end"].map((who) => [gear(who).z, gear(who).on]), [[23, true], [18, true], [18, false], [14, true], [14, false], [14, false], [14, false]]);
-  assert.deepEqual(["lead", "solo", "rest", "run", "ask", "bad", "end"].map(word), ["", "", "", "", "待答复", "未成功", ""]);
-  // The row itself is the name and the model; the rest is read out.
+  const seat = (key, status) => desk(key, status, null, { room: "r", activities: [{ kind: "meeting", room: "r", seat: key, status: status === "running" ? status : "succeeded" }] });
+  const people = [lead("running"), worker("run", "running"), worker("ask", "running", { asking: 1 }), worker("bad", "failed"), worker("off", "idle", { status: "cancelled" }), worker("end", "idle"), desk("solo", "running"), desk("rest", "idle"), seat("s1", "running"), seat("s2", "idle")];
+  const rooms = [{ id: "r", status: "running", title: "讨论", seats: ["s1", "s2"].map((key) => ({ seat: key, desk: key })) }, { id: "q", status: "review", pending_review: 1, title: "复核", seats: [] }, { id: "z", status: "idle", title: "旧会", seats: [] }];
+  o.draw(chat(people, { rooms }), true);
+  const state = (row) => { const cell = row.children.at(-1), [word, sign] = cell.children; assert.equal(cell.className, "row-state"); return [word.textContent, sign.dataset.tone, sign.hasAttribute("data-live")]; };
+  const said = [["", "run", true], ["", "run", true], ["", "done", false], ["", "run", true], ["待答复", "ask", false], ["未成功", "bad", false], ["已停止", "off", false], ["", "done", false]];
+  assert.deepEqual(all.map((who) => state(o.desk(who))), said);
+  // A meeting has the same column, and says on hover and to a screen reader who is at their answer.
+  const meets = o.el.boss.querySelectorAll(".td-row");
+  assert.deepEqual(meets.map(state), [["", "run", true], ["待审核", "ask", false], ["", "done", false]]);
+  for (const name of ["title", "aria-label"]) assert.match(meets[0].getAttribute(name), /职责 s1 作答中、职责 s2 已作答/, name);
+  // A row begins with the plain logo of its model.
+  for (const who of all) assert.deepEqual(o.desk(who).querySelector(".finished-face").children.map((n) => n.className), ["model-logo"], who);
+  assert.deepEqual(o.el.boss.querySelector(".boss-logo").children.map((n) => n.className), ["model-logo"]);
+  assert.equal(o.el.boss.querySelectorAll(".gear, .frame, .trim").length + o.el.desks.querySelectorAll(".gear, .frame, .trim").length, 0);
+  // Back at rest it stands still; the hive's own signs only explain and never turn.
+  o.draw(chat(people.map((d) => (d.key === "solo" ? desk("solo", "idle") : d)), { rooms }));
+  assert.deepEqual(state(o.desk("solo")), ["", "done", false]);
+  assert.equal(o.page.run('OfficeLook.sign(document.createElement("i"), "run")').hasAttribute("data-live"), false);
   assert.match(o.desk("run").getAttribute("aria-label"), /进行中|处理中/);
   const pod = o.pods()[0], talk = pod.querySelector(".pod-talk");
-  assert.deepEqual([pod.querySelector(".pod-tally").textContent, talk.textContent, talk.getAttribute("title"), talk.children.length], ["2/4", "", "群聊", 1]);
-  assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /1 进行中.*1 完成.*1 未成功/);
+  assert.deepEqual([pod.querySelector(".pod-tally").textContent, talk.textContent, talk.getAttribute("title"), talk.children.length], ["3/5", "", "群聊", 1]);
+  assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /1 进行中.*1 完成.*2 未成功/);
   pod.querySelector(".pod-toggle").click();
-  assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "2/41 未成功", "with the members folded away a failure is told by the lead");
-  // Tide has no wheels: its own sign stands by the logo, and one theme leaves nothing of itself to the other.
+  assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "3/52 未成功", "with the members folded away a failure is told by the lead");
+  // Tide's sign is its own, and stands still.
   root.dataset.officeTheme = "tide";
   o.draw();
-  assert.deepEqual([gear("solo") ?? null, o.desk("solo").querySelectorAll(".finished-face > .sign").length || o.desk("solo").querySelector(".finished-face").querySelectorAll(".sign").length], [null, 1]);
+  assert.deepEqual(state(o.desk("run")), ["", "run", false]);
   delete root.dataset.officeTheme;
   o.draw();
-  assert.deepEqual([gear("solo").z, o.desk("solo").querySelector(".finished-face").querySelectorAll(".sign").length], [18, 0]);
+  assert.deepEqual(state(o.desk("run")), ["", "run", true]);
 });
 
 test("the number at work is the same people wherever it is told: whoever waits for an answer is not at work, a seat is while it answers", () => {

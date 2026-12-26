@@ -9,8 +9,8 @@
 /* A part of clockwork is a solid piece with an outline: --cut and --solid say how much of its state's colour either has. In the
    dark all parts are duller than the state's own colour (--hue), so the figures are the brightest there is; the marks and the
    text keep it. */
-:root:not([data-office-theme="tide"]) .office { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .office { --hue: 75%; --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
+:root:not([data-office-theme="tide"]) .stage { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
+:root:not([data-office-theme="tide"])[data-theme="dark"] .stage { --hue: 75%; --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-mood="working"], [data-mood="review"]) .boss-ring { --halo: color-mix(in srgb, color-mix(in srgb, var(--part) var(--hue), var(--office-rest)) var(--cut-near), var(--bg)); --part: var(--office-run-line); }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage [data-mood="review"] .boss-ring { --part: var(--office-ask); }
 :root[data-office-theme="tide"] { /* tide: sea water, and the warm light on it */
@@ -95,9 +95,6 @@
 .chain .links { stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; }
 [data-far] .chain .links { display: none; }
 [data-far] .chain .pins { stroke-width: calc(1.4 * var(--u)); }
-/* broken: a link of the run that goes out is missing */
-.chain > u { position: absolute; top: calc(50% - 5.2 * var(--u)); display: block; width: calc(10 * var(--u)); height: calc(4 * var(--u)); background: var(--bg); opacity: 0; }
-.strand.bad:not(.run, .ask) .chain > u { opacity: 1; transition: opacity 220ms 1.7s; }
 .ride { --link: calc(5 * var(--u)); opacity: 0; }
 .chain .ride::before { content: ""; position: absolute; left: calc(var(--link) / -2); top: calc(-1.8 * var(--u)); width: var(--link); height: calc(3.6 * var(--u)); border-radius: 9px; background: var(--mail); box-shadow: 0 0 0 calc(.7 * var(--u)) var(--bg); }
 .ride-dispatch { --mail: var(--ink); }
@@ -164,13 +161,13 @@
 .minutes { stroke-width: .6; opacity: .85; }
 .hours { stroke-width: 1.7; }
 .quarters { stroke-width: 3.6; }
-/* in linear it is the case and its twelve hours, around the ring */
-:root:not([data-office-theme="tide"]) [data-layout="linear"] .boss-logo .mark { visibility: visible; stroke: var(--brass); stroke-width: 9; stroke-dasharray: 1.4 10.6; stroke-dashoffset: .7; }
-:root:not([data-office-theme="tide"]) [data-layout="linear"] .boss-logo .frame { border-radius: 50%; box-shadow: 0 0 0 1.5px var(--bezel); }
 .trim :is(.hour, .minute) { fill: color-mix(in srgb, var(--brass) 50%, var(--ink)); stroke: var(--bg); stroke-width: 1.2; paint-order: stroke; stroke-linejoin: round; }
 .second { stroke: var(--ink); stroke-width: 1; stroke-linecap: round; }
 :root[data-still] .second { visibility: hidden; }
-.sign .cog { stroke-width: 2.2; stroke-linecap: butt; opacity: .9; }
+.sign .teeth { stroke-width: 1.6; stroke-linecap: butt; }
+/* in linear the sign of whoever is at work goes round. Ten times a second it moves on by a third of a pixel, which is as even to
+   the eye as every frame would be, for a third of the work. */
+:root:not([data-still]) .sign[data-live]:not([data-unseen]) svg { animation: turn 12s var(--t, 0s) infinite steps(120); }
 
 /* ---- tide ---- */
 [data-office-theme="tide"] { --lap: 80s; }

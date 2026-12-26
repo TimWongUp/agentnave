@@ -456,7 +456,7 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8"), css = read("chat.css");
   assert.equal(o.el.office.textContent.includes("✓"), false);
   for (const name of ["chat.css", "chat-office.js", "chat-swarm.js", "chat.html"]) assert.equal(read(name).includes("✓"), false, name);
-  for (const [tone, token] of [["run", "--office-run-line"], ["ask", "--office-ask"], ["bad", "--office-bad-line"]]) assert.ok(css.includes(`.office [data-tone="${tone}"] { --state: var(${token}); }`), tone);
+  for (const [tone, token] of [["run", "--office-run-line"], ["ask", "--office-ask"], ["bad", "--office-bad-line"]]) assert.ok(css.includes(`.stage [data-tone="${tone}"] { --state: var(${token}); }`), tone);
   assert.match(css, /\.frame circle \{ fill: none; stroke: var\(--state, var\(--office-cell\)\);/, "a quiet grey for everyone else");
   // A member's piece is tinted by the state and lit along its edge; a failure breaks the edge and the ring, being stopped dashes them.
   assert.match(css, /:is\(\[data-tone="run"\], \[data-tone="ask"\], \[data-tone="bad"\]\) > \.slice \.line \{ --tint: color-mix\(in srgb, var\(--state\) 12%/);
@@ -467,7 +467,7 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   assert.match(css, /\.boss-ring \{[^}]*radial-gradient\([^}]*var\(--office-aura\)[^}]*box-shadow:[^}]*var\(--halo\)/);
   const look = read("office-look.css");
   // Being done is told apart from never having begun, by each theme's own quiet metal and no state's colour.
-  assert.ok(css.includes('.office [data-tone="done"] { --state: var(--office-done); }'));
+  assert.ok(css.includes('.stage [data-tone="done"] { --state: var(--office-done); }'));
   assert.doesNotMatch(css, /\[data-tone="off"\] \{ --state/);
   // Who someone is never takes the colour of a state: a form of the inner ring, and one violet.
   o.draw(chat(team("ui"), as("run", "running"), { ...as("pro", "running"), bot: "x" }, desk("rev", { lead: "ui", status: "succeeded", asking: 0, review: true }), desk("plain"), { ...desk("artist"), bot: "y" }));
@@ -636,16 +636,15 @@ test("every line is one piece in one colour, its state's; tide says every state 
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rule = (selector) => css.split("\n").filter((line) => line.startsWith(`${selector} {`)).join("");
   // Clockwork's is a chain of two runs in one colour: green at work, amber while someone asks, whoever else is at work there,
-  // grey at rest and red, with a link missing, where someone failed. It runs exactly while the wheel it drives turns.
+  // grey at rest and red, whole and at a standstill, where someone failed. It runs exactly while the wheel it drives turns.
   for (const strand of o.el.wires.children) {
     const [box] = strand.children;
-    assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.tagName)], [1, "chain", ["goes", "comes", "U"]]);
+    assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.tagName)], [1, "chain", ["goes", "comes"]]);
     assert.equal(strand.belt.on, /run/.test(strand.className), strand.className);
   }
   assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, color-mix\(in srgb, var\(--part\) var\(--hue\), var\(--office-rest\)\) var\(--links\), var\(--bg\)\)/);
   const parts = [["", "wire"], [".run", "run-line"], [".bad", "bad-line"], [".ask", "ask"]].map(([state, tone]) => { const line = `.strand${state} { --part: var(--office-${tone}); }`; assert.ok(css.includes(line), line); return css.indexOf(line); });
   assert.deepEqual(parts, [...parts].sort((x, y) => x - y), "a question comes first");
-  assert.match(css, /\.strand\.bad:not\(\.run, \.ask\) \.chain > u \{ opacity: 1;/);
   // Tide's own: work goes on along the whole line; who waits has the last piece before them and its joint, a failure the joint alone.
   o.page.document.documentElement.dataset.officeTheme = "tide";
   o.draw();
@@ -1083,6 +1082,10 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   // But for the three dots of someone who is answering at a meeting, which go on as the figures' own do.
   const dots = endless.findIndex(([selector]) => selector === ":root:not([data-still]) .room:not([data-unseen]) .dots i");
   assert.match(endless.splice(dots, 1)[0][1], /animation: dot 1\.2s/);
+  // And the small wheel at the end of a row in linear: a lap in twelve seconds, evenly, by less than half a pixel at a time.
+  const sign = endless.findIndex(([selector]) => selector === ":root:not([data-still]) .sign[data-live]:not([data-unseen]) svg");
+  const [, lap, steps] = /animation: turn (\d+)s var\(--t, 0s\) infinite steps\((\d+)\)/.exec(endless.splice(sign, 1)[0][1]).map(Number);
+  assert.ok(lap === 12 && (2 * Math.PI * 7.1) / steps < 0.5, `${lap}s, ${steps} steps`);
   assert.equal(endless.length, 2);
   const laps = [...read("office-look.css").matchAll(/var\(--lap, (\d+)s\)|--lap: (\d+)s/g)].map(([, own, tide]) => Number(own || tide));
   assert.deepEqual(laps.sort(), [60, 80], "a lap of each look");
@@ -1118,8 +1121,8 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
 
 test("brass is for the dial alone, and clockwork comes in one strength", () => {
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  // No state, line or wheel has it: only the dial, on the canvas and at the head of linear.
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.minutes, \.hours, \.quarters$|\[data-layout="linear"\] \.boss-logo \.mark$/);
+  // No state, line or wheel has it.
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.minutes, \.hours, \.quarters$/);
   for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js", "office-look.css", "preview.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
 });
 
@@ -1252,7 +1255,7 @@ test("rings say state by colour alone, no word for it on either level; the model
   const o = office();
   o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }),
     desk("pro", { lead: "ui", status: "succeeded", asking: 0 }, { bot: "artist" }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" })), true);
-  for (const key of ["ui", "ask", "pro", "bad"]) assert.equal(o.node(key).querySelector(".tone-word").hidden, true, key);
+  for (const key of ["ui", "ask", "pro", "bad"]) assert.equal(o.node(key).querySelector(".row-state").hidden, true, key);
   assert.deepEqual(["ask", "pro", "bad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "bad"]);
   assert.match(o.node("pro").getAttribute("aria-label"), /已完成/, "it is read out all the same");
   // Without a name of its own a team has its model there, once; a member shows nothing.

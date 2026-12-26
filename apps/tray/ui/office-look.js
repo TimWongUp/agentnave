@@ -55,7 +55,7 @@ globalThis.OfficeLook = (() => {
       mark: () => disc(svg("path", { class: "second", d: "M0-104.6V-117.4" })),
       plate: () => disc(svg("path", { class: "minutes", d: strokes(60, 114, 116.4, 5) }), svg("path", { class: "hours", d: strokes(12, 110.6, 116.4, 3) }), svg("path", { class: "quarters", d: strokes(4, 107.6, 116.4) }),
         svg("path", { class: "hour", d: "M0-92.5L5.4-99L0-112L-5.4-99Z" }), svg("path", { class: "minute", d: "M0-92.5L2.4-98L0-117.6L-2.4-98Z" })),
-      mini: () => [svg("circle", { class: "dot", r: 3.4 }), ring(5.9, "cog", "4 6", 80)],
+      mini: () => [ring(4.7), svg("path", { class: "teeth", d: strokes(12, 5.2, 7.1) })],
     },
     tide: {
       turn: 80000,
@@ -124,7 +124,7 @@ globalThis.OfficeLook = (() => {
   // Out of sight nothing turns.
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
-      if (isIntersecting && target.lookTrim) phase(target.lookTrim);
+      if (isIntersecting) phase(target.lookTrim || target);
       target.toggleAttribute("data-unseen", !isIntersecting);
     }
   }, { rootMargin: "60px" }) : null;
@@ -192,9 +192,16 @@ globalThis.OfficeLook = (() => {
     done: () => [svg("circle", { r: 5.8 }), svg("path", { d: "M-2.5.2L-.7 2L2.6-1.7" })],
     off: () => [svg("circle", { r: 5.8, "stroke-dasharray": "2.3 2.26" })],
   };
-  function sign(node, tone) {
-    const key = `${theme()}|${tone}`;
+  // `turns`: that of whoever is at work goes round, in a look with gears; it stands still wherever it only explains.
+  function sign(node, tone, turns = node.signTurns) {
+    const key = `${theme()}|${tone}`, on = Boolean(turns && tone === "run" && LOOKS[theme()].gears);
+    node.signTurns = turns;
     if (node.signKey === key) return node;
+    if (on !== node.hasAttribute("data-live")) {
+      node.toggleAttribute("data-live", on);
+      if (on) { phase(node); sight?.observe(node); }
+      else { sight?.unobserve(node); node.removeAttribute("data-unseen"); }
+    }
     node.signKey = key;
     node.classList.add("sign");
     setAttr(node, "data-tone", tone);

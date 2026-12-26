@@ -302,11 +302,11 @@ const shiftOf = (node) => Number(/translateX\((\S+)px\)/.exec(node.style.transfo
 test("a chain reaches from under one plate to under the other, in whole links, and a message goes all of that way", () => {
   const { G } = gears();
   for (const u of [1.3, 1.6, 2.2]) for (const long of [430, 460, 612.5, 900]) {
-    const from = 254, to = 148.5, { step, way, out, back, apart, middle } = G.chain({ long, from, to, u }), what = `${long} at ${u}`;
+    const from = 254, to = 148.5, { step, way, out, back, apart } = G.chain({ long, from, to, u }), what = `${long} at ${u}`;
     near(way / step, Math.round(way / step), 1e-9, `${what}: a whole number of links`);
     assert.ok(out + step / 2 < from && out + way - step / 2 > long - to, `${what}: out of sight before and after`);
     assert.ok(back - step / 2 > long - to && back - way + step / 2 < from, `${what}: and on the way back`);
-    assert.ok(middle > from && middle < long - to && apart > step && apart < 2 * step, what);
+    assert.ok(apart > step && apart < 2 * step, what);
     near(G.pace(step)(G.LAP), step, 1e-9, `${what}: one link in a lap`);
   }
 });
