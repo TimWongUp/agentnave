@@ -32,9 +32,11 @@ from agentnave.models import InvocationRequest, InvocationResult, InvocationStat
 from agentnave.review_depth import ReviewBrief, decide_depth
 from agentnave.review_family import Implementer, family_first, model_family, review_family
 from agentnave.review_implementers import group_implementers, workspace_implementers
+from agentnave.review_settings import review_settings_status
 from agentnave.store import TaskRecord
 from agentnave.t3_cache import InstanceAvailability, InstanceModels
-from agentnave.t3_recommend import T3RecommendTask, recommend_t3_seats
+from agentnave.t3_mcp import T3_RECOMMEND_SEAT_TOOL, t3_tool_definition
+from agentnave.t3_recommend import T3RecommendTask, catalog_t3_seats, recommend_t3_seats
 from agentnave.t3_seats import T3SeatsFile
 
 _NUMSTAT = "3\t1\tsrc/a.py\n-\t-\tdocs/b.png\n"
@@ -710,3 +712,292 @@ async def test_t3_judges_depth_alone_and_beside_other_items(root: Path, decider:
             doc,
             probe_instance=ok,
         )
+
+
+# --- The two review switches (review-settings.json) -------------------------------------------
+
+# The tray refuses the same files (apps/tray/src/review_settings/tests.rs).
+_BROKEN_SETTINGS = [
+    "{",
+    "[]",
+    "{}",
+    '{"version": 2}',
+    '{"version": true}',
+    '{"version": 1, "auto_depth": 1}',
+    '{"version": 1, "auto_depth": null}',
+    '{"version": 1, "prefer_different_family": "true"}',
+    '{"version": 1, "other": true}',
+]
+
+
+def _settings(root: Path, **switches: bool) -> None:
+    (root / "review-settings.json").write_text(json.dumps({"version": 1, **switches}))
+
+
+def _picker(root: Path, picker: str) -> None:
+    (root / "seats.json").write_text(json.dumps({"version": 1, "picker": picker}))
+
+
+def _available(_instance: str, _model: str) -> InstanceAvailability:
+    return InstanceAvailability(available=True)
+
+
+async def _structured(client: Client, tool: str, **arguments: Any) -> dict[str, Any]:
+    result = await client.call_tool(tool, arguments)
+    assert not result.is_error, result.content
+    return cast(dict[str, Any], result.structured_content)
+
+
+@pytest.mark.parametrize("picker", ["boss", "decision"])
+@pytest.mark.parametrize("saved", [None, True, False])
+def test_an_untouched_switch_follows_the_picker(
+    root: Path, picker: str, saved: bool | None
+) -> None:
+    _picker(root, picker)
+    assert review_settings_status().auto_depth is (picker == "decision")
+    _settings(root, prefer_different_family=False)
+    status = review_settings_status()
+    assert status.auto_depth is (picker == "decision"), "the other switch does not fix this one"
+    assert status.prefer_different_family is False
+    if saved is not None:
+        _settings(root, auto_depth=saved)
+        status = review_settings_status()
+        assert (status.auto_depth, status.prefer_different_family) == (saved, True)
+
+
+@pytest.mark.parametrize("content", _BROKEN_SETTINGS)
+def test_a_broken_settings_file_is_an_error_and_never_the_defaults(
+    root: Path, content: str
+) -> None:
+    _picker(root, "decision")
+    (root / "review-settings.json").write_text(content)
+    status = review_settings_status()
+    assert status.auto_depth is None and status.prefer_different_family is None
+    assert "review-settings.json" in (status.error or "")
+    assert (root / "review-settings.json").read_text() == content
+
+
+def test_an_unreadable_settings_file_is_an_error_too(root: Path) -> None:
+    (root / "review-settings.json").mkdir()
+    assert "review-settings.json" in (review_settings_status().error or "")
+
+
+def test_a_broken_seat_table_only_hides_a_switch_that_follows_it(root: Path) -> None:
+    (root / "seats.json").write_text("{")
+    status = review_settings_status()
+    assert status.auto_depth is None and "seats.json" in (status.error or "")
+    assert status.prefer_different_family is True
+    _settings(root, auto_depth=True)
+    assert review_settings_status().model_dump(exclude_none=True) == {
+        "auto_depth": True,
+        "prefer_different_family": True,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("picker", ["boss", "decision"])
+@pytest.mark.parametrize("auto_depth", [True, False])
+async def test_boss_judges_depth_by_its_own_switch(
+    boss: Path, root: Path, decider: _Decider, picker: str, auto_depth: bool
+) -> None:
+    _picker(root, picker)
+    _settings(root, auto_depth=auto_depth)
+    depth: dict[str, Any] = {"task": "t", "access": "read", "review": {"numstat": _NUMSTAT}}
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert ("recommend_seat" in tools) == (picker == "decision" or auto_depth)
+        if picker == "boss" and auto_depth:
+            tool = tools["recommend_seat"]
+            assert "review" in tool.input_schema["required"]
+            assert tool.input_schema["properties"]["review"]["type"] == "object"
+            assert "does not pick ordinary seats" in (tool.description or "")
+        listed = await _structured(client, "list_members")
+        assert listed["review_settings"] == {
+            "auto_depth": auto_depth,
+            "prefer_different_family": True,
+        }
+        result = await client.call_tool("recommend_seat", depth)
+        if auto_depth:
+            assert not result.is_error, result.content
+            assert cast(dict[str, Any], result.structured_content)["review"]["depth"] == "standard"
+        else:
+            assert result.is_error and "not_enabled" in str(result.content)
+        assert len(decider.requests) == int(auto_depth)
+        if picker == "boss":
+            # The review switch never opens the selection of ordinary seats.
+            ordinary = await client.call_tool("recommend_seat", {"task": "t", "access": "read"})
+            assert ordinary.is_error and "not_enabled" in str(ordinary.content)
+            auto = await client.call_tool(
+                "start_agent",
+                {"tasks": [{"prompt": "x", "seat": "auto", "access": "read"}], "cwd": str(boss)},
+            )
+            assert auto.is_error and "picker=boss" in str(auto.content)
+            assert len(decider.requests) == int(auto_depth)
+
+
+@pytest.mark.asyncio
+async def test_the_switches_apply_from_the_next_call(
+    boss: Path, root: Path, decider: _Decider
+) -> None:
+    _picker(root, "boss")
+    depth: dict[str, Any] = {"task": "t", "access": "read", "review": {"numstat": _NUMSTAT}}
+    async with Client(mcp) as client:
+        for on in (True, False, True):
+            _settings(root, auto_depth=on)
+            assert (await client.call_tool("recommend_seat", depth)).is_error is not on
+        _settings(root, auto_depth=True)
+        (root / "orchestration.json").write_text('{"version": 1, "preset": "meetings"}')
+        meetings = await client.list_tools(cache_mode="refresh")
+        assert "recommend_seat" not in [tool.name for tool in meetings.tools]
+        refused = await client.call_tool("recommend_seat", depth)
+        assert refused.is_error and "not_enabled" in str(refused.content)
+    assert len(decider.requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_boss_keeps_the_saved_order_when_the_family_switch_is_off(
+    boss: Path, root: Path
+) -> None:
+    _local_slots(root, "opus", "gpt-6")
+    _settings(root, prefer_different_family=False)
+    async with Client(mcp) as client:
+        first = await _run(client, boss, seat="review-main", implementers=["sonnet"])
+        assert first["model"] == "opus" and "seat_fallback" not in first
+        family = first["review_family"]
+        assert family["relation"] == "same" and "review record" in family["note"]
+        assert "turned off" in family["note"] and "no candidate" not in family["note"]
+
+        # Unavailability still moves on, and the relation stays honest.
+        provider_health.record(root, "claude", "quota", "opus")
+        second = await _run(client, boss, seat="review-main", implementers=["sonnet"])
+        assert second["model"] == "gpt-6" and second["seat_fallback"]["position"] == 1
+        assert second["review_family"]["relation"] == "different"
+
+        provider_health.clear(root, "claude")
+        _settings(root, prefer_different_family=True)
+        third = await _run(client, boss, seat="review-main", implementers=["sonnet"])
+        assert third["model"] == "gpt-6"
+
+
+@pytest.mark.asyncio
+async def test_broken_settings_stop_reviews_only(boss: Path, root: Path, decider: _Decider) -> None:
+    _local_slots(root, "opus", "gpt-6")
+    _picker(root, "decision")
+    (root / "review-settings.json").write_text("{")
+    async with Client(mcp) as client:
+        listed = await _structured(client, "list_members")
+        assert list(listed["review_settings"]) == ["error"]
+        assert listed["orchestration"]["picker"] == "decision" and "review-main" in listed["review"]
+        review = await client.call_tool(
+            "start_agent",
+            {"tasks": [{"prompt": "r", "seat": "review-main"}], "cwd": str(boss)},
+        )
+        assert review.is_error and "review-settings.json" in str(review.content)
+        depth = await client.call_tool(
+            "recommend_seat", {"task": "t", "access": "read", "review": {"numstat": _NUMSTAT}}
+        )
+        assert depth.is_error and "config_error" in str(depth.content)
+        assert not decider.requests
+        # Work without a review slot, and a reviewer the user names, never read the file.
+        await _write(client, boss, "sonnet")
+        named = await _run(
+            client,
+            boss,
+            seat="review-main",
+            provider="claude",
+            provider_options={"model": "sonnet"},
+            implementers=["opus"],
+        )
+        assert (
+            named["model"] == "sonnet" and "named this reviewer" in named["review_family"]["note"]
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("child", [False, True])
+@pytest.mark.parametrize("picker", ["boss", "decision"])
+@pytest.mark.parametrize("auto_depth", [True, False])
+async def test_t3_judges_depth_by_its_own_switch(
+    root: Path, decider: _Decider, picker: str, auto_depth: bool, child: bool
+) -> None:
+    doc = _t3(root, "claude-opus-5-5")
+    _picker(root, picker)
+    _settings(root, auto_depth=auto_depth)
+    catalog = catalog_t3_seats(doc, mode="split", probe_instance=_available, child=child)
+    assert catalog.get("review_settings") == {
+        "auto_depth": auto_depth,
+        "prefer_different_family": True,
+    }
+    description = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL).description or ""
+    assert ("for a review depth" in description) == auto_depth
+    depth = T3RecommendTask(task="t", access="read", review=ReviewBrief(numstat=_NUMSTAT))
+    if auto_depth:
+        payload = await recommend_t3_seats([depth], doc, probe_instance=_available, child=child)
+        [item] = payload.get("results", [])
+        assert item["status"] == "review_depth"
+    else:
+        with pytest.raises(Exception, match="not_enabled"):
+            await recommend_t3_seats([depth], doc, probe_instance=_available, child=child)
+    assert len(decider.requests) == int(auto_depth)
+    if picker == "boss":
+        seatless = T3RecommendTask(task="t", access="read")
+        with pytest.raises(Exception, match="seat_required"):
+            await recommend_t3_seats([seatless], doc, probe_instance=_available, child=child)
+        assert len(decider.requests) == int(auto_depth)
+
+
+@pytest.mark.asyncio
+async def test_t3_keeps_the_saved_order_when_the_family_switch_is_off(root: Path) -> None:
+    doc = _t3(root, "claude-opus-5-5", "gpt-6")
+    _settings(root, prefer_different_family=False)
+    payload = await recommend_t3_seats([_review("sonnet")], doc, probe_instance=_available)
+    [item] = payload.get("results", [])
+    assert [
+        (entry["target"]["model"], entry.get("family_relation"))
+        for entry in item.get("candidates", [])
+    ] == [("claude-opus-5-5", "same"), ("gpt-6", "different")]
+    family = item.get("review_family")
+    assert family is not None and family["relation"] == "same"
+    assert "turned off" in family["note"] and "no candidate" not in family["note"]
+
+
+@pytest.mark.asyncio
+async def test_t3_broken_settings_stop_reviews_only(root: Path, decider: _Decider) -> None:
+    _t3(root, "claude-opus-5-5")
+    seat: dict[str, object] = {
+        "id": "worker-easy",
+        "kind": "worker",
+        "role": "work",
+        "description": "work",
+        "access": "write",
+        "difficulty": "easy",
+        "candidates": [{"instance": "i", "model": "gpt-6", "options": []}],
+    }
+    doc = T3SeatsFile.model_validate({"version": 1, "enabled": True, "seats": [seat]})
+    _picker(root, "decision")
+    (root / "review-settings.json").write_text("{")
+    catalog = catalog_t3_seats(doc, mode="split", probe_instance=_available)
+    assert list(catalog.get("review_settings", {})) == ["error"] and catalog.get("review")
+    depth = T3RecommendTask(task="t", access="read", review=ReviewBrief(numstat=_NUMSTAT))
+    for item in (_review("sonnet"), depth):
+        with pytest.raises(Exception, match=r"config_error: .*review-settings\.json"):
+            await recommend_t3_seats([item], doc, probe_instance=_available)
+    ordinary = T3RecommendTask(task="t", access="write", seat="worker-easy")
+    payload = await recommend_t3_seats([ordinary], doc, probe_instance=_available)
+    assert payload.get("results", [])[0]["status"] == "selected"
+    assert not decider.requests
+
+
+@pytest.mark.asyncio
+async def test_t3_depth_with_its_own_switch_needs_no_seat_table(
+    root: Path, decider: _Decider
+) -> None:
+    doc = _t3(root, "claude-opus-5-5")
+    (root / "seats.json").write_text("{")
+    depth = T3RecommendTask(task="t", access="read", review=ReviewBrief(numstat=_NUMSTAT))
+    with pytest.raises(Exception, match="config_error"):
+        await recommend_t3_seats([depth], doc, probe_instance=_available)
+    assert not decider.requests
+    _settings(root, auto_depth=True)
+    payload = await recommend_t3_seats([depth], doc, probe_instance=_available)
+    assert payload.get("results", [])[0]["status"] == "review_depth"

@@ -128,20 +128,22 @@ def relation_to(model: str | None, implementers: Sequence[Implementer]) -> Relat
 
 
 def review_family(
-    model: str, implementers: Sequence[Implementer], *, named: bool = False
+    model: str, implementers: Sequence[Implementer], *, named: bool = False, prefer: bool = True
 ) -> ReviewFamily:
-    """named: the caller chose the reviewer's CLI or model, so nothing was reordered."""
+    """named: the caller chose the reviewer's CLI or model, so nothing was reordered.
+    prefer: whether another family went first; the user can turn that off."""
+    ordered = prefer and not named
     relation = relation_to(model, implementers)
     family = model_family(model)
     if relation == "different":
         note = "Reviewer's model family differs from every implementer's."
     elif relation == "same":
         note = f"Same-family review ({family})" + (
-            "." if named else ": no candidate of another known family is available."
+            ": no candidate of another known family is available." if ordered else "."
         )
     elif not implementers:
         note = "Implementer models unknown" + (
-            "." if named else ", so candidates kept the configured order."
+            ", so candidates kept the configured order." if ordered else "."
         )
     else:
         unrecognized = [item.model or "unnamed" for item in implementers if item.family is None]
@@ -155,6 +157,11 @@ def review_family(
         )
     if named:
         note += " The caller named this reviewer; candidates were not reordered."
+    elif not prefer:
+        note += (
+            " Candidates kept the configured order: the user turned off preferring a different "
+            "model family."
+        )
     if relation != "different":
         note += " State this in the review record."
     payload: ReviewFamily = {"relation": relation, "reviewer_model": model, "note": note}

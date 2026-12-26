@@ -33,6 +33,7 @@ from agentnave.orchestration_roles import (
     MeetingFileConfig,
     MeetingSeatConfig,
     OrchestrationPreset,
+    ReviewSettingsStatus,
     ReviewSlotSeat,
     StrictModel,
     dispatch_enabled,
@@ -779,6 +780,12 @@ def add_cli_effort(
     applied.append(CLI_EFFORT_APPLIED)
 
 
+def _review_settings_status() -> ReviewSettingsStatus:
+    from agentnave.review_settings import review_settings_status
+
+    return review_settings_status()
+
+
 def _review_slots():
     from agentnave import review_slots
 
@@ -876,6 +883,7 @@ class MemberList(StrictModel):
     members: list[ListedMember]
     review: dict[ReviewSlot, ReviewSlotStatus] = {}
     review_error: str | None = None
+    review_settings: ReviewSettingsStatus | None = None
     orchestration: OrchestrationStatus = Field(default_factory=OrchestrationStatus)
     orchestration_error: str | None = None
     meeting: MeetingStatus | None = None
@@ -1207,6 +1215,7 @@ def list_members(
         members=_compact_members(modes, excluded, host, registered_accounts),
         review=review,
         review_error=review_error,
+        review_settings=_review_settings_status(),
         orchestration=orchestration,
         orchestration_error=orchestration_error,
         meeting=meeting_status,

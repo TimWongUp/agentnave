@@ -88,6 +88,7 @@ from agentnave.review_family import (
     review_family,
 )
 from agentnave.review_implementers import workspace_implementers
+from agentnave.review_settings import prefer_different_family
 from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback
@@ -563,6 +564,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     seat_applied: list[str] = []
     fallback = None
     new_review = False
+    prefer_family = True
     implementers: list[Implementer] = []
     reviewer_named = (
         provider is not None or launch.account is not None or "model" in (provider_options or {})
@@ -583,6 +585,8 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         check_implementers(launch.implementers, requested, role, session_id)
         new_review = is_review_slot(seat_key) and session_id is None
         if new_review:
+            # A named reviewer is never reordered, so the switch has no say in it.
+            prefer_family = reviewer_named or prefer_different_family()
             implementers = await _review_implementers(conversations, launch)
         arguments.selected, fallback = _select_fallback(
             seat_key,
@@ -593,7 +597,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             cwd=cwd,
             access=access,
             sub_boss=launch.sub_boss,
-            avoid_families=families(implementers),
+            avoid_families=families(implementers) if prefer_family else frozenset(),
         )
         arguments = resolve_start(
             arguments,
@@ -624,7 +628,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         )
         if new_review:
             native["review_family"] = review_family(
-                exc.seat.model, implementers, named=reviewer_named
+                exc.seat.model, implementers, named=reviewer_named, prefer=prefer_family
             )
         return native
     except (ValueError, OSError) as exc:
@@ -699,7 +703,10 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         payload["seat_fallback"] = fallback
     if new_review:
         payload["review_family"] = review_family(
-            str(request.provider_options.get("model", "")), implementers, named=reviewer_named
+            str(request.provider_options.get("model", "")),
+            implementers,
+            named=reviewer_named,
+            prefer=prefer_family,
         )
     if launch.isolation_auto:
         payload["defaults_applied"] = [*payload.get("defaults_applied", []), AUTO_ISOLATION_APPLIED]

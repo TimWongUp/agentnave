@@ -30,7 +30,7 @@ from agentnave.models import Host, InvocationRequest
 from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import Conversation, TaskRecord
 from agentnave.swarm import SwarmCoordinator
-from agentnave.swarm_seats import SeatBrief, choose, review_depth
+from agentnave.swarm_seats import SeatBrief, choose, list_seats, review_depth
 
 pytestmark = pytest.mark.asyncio
 
@@ -199,6 +199,8 @@ if task.startswith('depth '):
     done(out.stdout.decode())
 if task.startswith('misplaced '):
     done(json.dumps(call('dispatch',prompt='x',access='read',seat='auto',implementers=['gpt-6'])))
+if task.startswith('review-one '):
+    done(json.dumps(call('dispatch',seat=task.split()[1],prompt='reviewed',access='read')))
 if task.startswith('review-group '):
     slot=task.split()[1]
     seats=call('list-seats')
@@ -1458,8 +1460,15 @@ async def test_swarm_receipt_children_omit_only_redundant_parent_lineage(swarm: 
         assert task["dispatched_by"]
 
 
-async def test_swarm_review_prefers_another_family_than_its_writers(swarm: Path) -> None:
+@pytest.mark.parametrize("prefer", [True, False])
+async def test_swarm_review_prefers_another_family_than_its_writers(
+    swarm: Path, prefer: bool
+) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    if not prefer:
+        (root / "review-settings.json").write_text(
+            '{"version": 1, "prefer_different_family": false}'
+        )
     (root / "review-slots.json").write_text(
         json.dumps(
             {
@@ -1489,8 +1498,13 @@ async def test_swarm_review_prefers_another_family_than_its_writers(swarm: Path)
     assert len(result["swarm"]["children"]) == 2, result
     writer, reviewer = result["swarm"]["children"]
     assert writer["model"] == "sonnet" and "review_family" not in writer
-    assert reviewer["model"] == "gpt-6-mini"
     family = reviewer["review_family"]
+    if not prefer:
+        assert reviewer["model"] == "opus" and "seat_fallback" not in reviewer
+        assert family["relation"] == "same" and "turned off" in family["note"]
+        assert "no candidate" not in family["note"]
+        return
+    assert reviewer["model"] == "gpt-6-mini"
     assert family["relation"] == "different" and family["reviewer_family"] == "GPT"
     assert family["implementers"] == [
         {"model": "sonnet", "source": "task", "family": "Claude"},
@@ -1569,3 +1583,70 @@ async def test_swarm_judges_review_depth_without_dispatching(
             assert broken.value.code == "config_error"
             assert "picker=boss" not in broken.value.message
         assert len(asked) == calls
+
+
+async def test_swarm_review_switches_are_read_on_every_request(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    seats, settings = root / "seats.json", root / "review-settings.json"
+    asked: list[DecisionRequest] = []
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            asked.append(request)
+            return {"depth": ChoiceAnswer("quick"), "waiver": ChoiceAnswer("none")}
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    spec = SwarmSpec(
+        1, "root", "group", "read", swarm, isolated=False, host=Host("codex", "env", "codex")
+    )
+    ordinary = SeatBrief.model_validate({"prompt": "t", "access": "read"})
+    depth = SeatBrief.model_validate(
+        {"prompt": "t", "access": "read", "review": {"numstat": "1\t0\ta.py"}}
+    )
+    table = json.loads(seats.read_text())
+    for picker in ("boss", "decision"):
+        seats.write_text(json.dumps({**table, "picker": picker}))
+        for on in (True, False):
+            settings.write_text(json.dumps({"version": 1, "auto_depth": on}))
+            listed = list_seats(spec)
+            assert listed["picker"] == picker
+            assert listed["review_settings"] == {
+                "auto_depth": on,
+                "prefer_different_family": True,
+            }
+            calls = len(asked)
+            if on:
+                found = await review_depth(spec, depth)
+                assert cast(dict[str, Any], found["review"])["depth"] == "quick"
+            else:
+                with pytest.raises(RecommendationError) as off:
+                    await review_depth(spec, depth)
+                assert off.value.code == "not_enabled"
+            assert len(asked) == calls + int(on)
+            if picker == "boss":
+                with pytest.raises(RecommendationError) as refused:
+                    await choose(spec, ordinary)
+                assert refused.value.code == "not_enabled"
+    settings.write_text("{")
+    listed = list_seats(spec)
+    assert list(cast(dict[str, Any], listed["review_settings"])) == ["error"]
+    assert listed["seats"] and listed["review_error"] is None
+    with pytest.raises(RecommendationError) as broken:
+        await review_depth(spec, depth)
+    assert broken.value.code == "config_error"
+    assert "review-settings.json" in broken.value.message
+    assert len(asked) == 2
+
+
+async def test_swarm_broken_review_settings_stop_the_reviewer_only(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    (root / "review-settings.json").write_text("{")
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-one review-main", access="write")
+        refused = json.loads((await _result(client, start["invocation_id"]))["output"])
+        assert not refused["ok"] and "review-settings.json" in refused["error"]
+        start = await _start(client, swarm, "boss-worker")
+        result = await _result(client, start["invocation_id"])
+        assert [child["seat"] for child in result["swarm"]["children"]] == ["worker-easy"]

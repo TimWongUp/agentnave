@@ -56,7 +56,7 @@ _RECOMMEND_DESC = (
     "Omit tasks to list T3 seats, review slots, and specialists. Pass 1–8 tasks to get "
     "delegate_task targets or start_bot args without starting. {selection} Use bot for a "
     "specialist, remote=true for dispatch to a remote supervisor, may_implement on read "
-    "for staged writes, review for a review depth."
+    "for staged writes{review}."
 )
 
 _LIST_MEMBERS_DESC = (
@@ -66,6 +66,7 @@ _LIST_MEMBERS_DESC = (
 
 
 def _recommend_description() -> str:
+    from agentnave.review_settings import safe_auto_depth
     from agentnave.seats import safe_seats
 
     selection = (
@@ -73,7 +74,9 @@ def _recommend_description() -> str:
         if safe_seats().picker == "decision"
         else "Give a seat or review slot (or bot) from the catalog."
     )
-    return _RECOMMEND_DESC.format(selection=selection)
+    return _RECOMMEND_DESC.format(
+        selection=selection, review=", review for a review depth" if safe_auto_depth() else ""
+    )
 
 
 class T3MemberListPayload(BaseModel):

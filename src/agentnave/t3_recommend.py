@@ -55,6 +55,7 @@ from agentnave.review_family import (
     relation_to,
     review_family,
 )
+from agentnave.review_settings import prefer_different_family, review_settings_status
 from agentnave.review_slots import (
     REVIEW_SLOTS,
     T3SlotConfig,
@@ -327,7 +328,7 @@ class T3RecommendTask(BaseModel):
         ReviewBrief | None,
         Field(
             description=(
-                "Judge only how deep a review this change needs (picker=decision); task is its "
+                "Judge only how deep a review this change needs (review_settings.auto_depth on); task is its "
                 "title, access is read, other fields are omitted. Not when the user asked for a "
                 "review or named its depth."
             ),
@@ -418,6 +419,7 @@ class T3RecommendSeatPayload(TypedDict):
     seats: NotRequired[list[T3SeatGroupEntry]]
     review: NotRequired[list[T3ReviewCatalogItem]]
     review_error: NotRequired[str]
+    review_settings: NotRequired[dict[str, object]]  # ReviewSettingsStatus
     bots: NotRequired[list[BotSummary]]
     bots_error: NotRequired[str]
     next: str
@@ -1102,6 +1104,7 @@ def _build_item_payload(
     randomize: bool,
     randrange: Callable[[int], int] | None,
     implementers: Sequence[Implementer] = (),
+    prefer_family: bool = True,
 ) -> tuple[T3RecommendItemPayload, list[T3Candidate]]:
     summary = seat_picks.summarize(item.task)
     if isinstance(resolved, _ReviewDepthOutcome):
@@ -1158,9 +1161,10 @@ def _build_item_payload(
     review = resolved.kind == "review"
     # Image and review seats are never drawn: a later candidate only stands in when an earlier
     # one is unusable (ADR-0093). Reviewers of another family than the implementers' go first,
-    # in the saved order within each group (ADR-0172).
+    # in the saved order within each group, unless the user turned that off (ADR-0172).
+    avoid = families(implementers) if prefer_family else frozenset[str]()
     ordered = (
-        family_first(resolved.filtered.usable, target_model, families(implementers))
+        family_first(resolved.filtered.usable, target_model, avoid)
         if image or review
         else order_candidates(resolved.filtered.usable, randomize=randomize, randrange=randrange)
     )
@@ -1188,7 +1192,9 @@ def _build_item_payload(
     if resolved.difficulty is not None:
         payload["difficulty"] = resolved.difficulty
     if review:
-        payload["review_family"] = review_family(target_model(ordered[0]), implementers)
+        payload["review_family"] = review_family(
+            target_model(ordered[0]), implementers, prefer=prefer_family
+        )
     zh = chinese_task(item.task)
     if item.swarm_role == "sub_boss":
         suffix = T3_SUB_BOSS_ZH if zh else T3_SUB_BOSS_SUFFIX
@@ -1255,7 +1261,8 @@ async def recommend_t3_seats(
     for item in tasks:
         _validate_t3_task(item, child=child)
     effective_host = host_obj if host_obj is not None else Host(name=None, source="unknown")
-    has_local = any(not item.remote for item in tasks)
+    # Judging a review depth needs no seat table: its own switch decides, not the picker.
+    has_local = any(not item.remote and item.review is None for item in tasks)
     if has_local:
         try:
             catalog = read_seats()
@@ -1277,8 +1284,17 @@ async def recommend_t3_seats(
             t3_slots_cache = _t3_review_slots(doc)
         return t3_slots_cache
 
-    if not decision and any(item.review is not None for item in tasks):
-        raise ToolError(f"not_enabled: {seat_recommendation.REVIEW_DEPTH_NOT_ENABLED}")
+    if any(item.review is not None for item in tasks):
+        try:
+            seat_recommendation.check_review_depth(None)
+        except seat_recommendation.RecommendationError as exc:
+            raise ToolError(f"{exc.code}: {exc.message}") from None
+    prefer_family = True
+    if any(resolve_review_slot_name(item.seat) is not None for item in tasks):
+        try:
+            prefer_family = prefer_different_family()
+        except MemberFileError as exc:
+            raise ToolError(f"config_error: {exc}") from None
     if has_local and not decision:
         missing = [
             item
@@ -1463,6 +1479,7 @@ async def recommend_t3_seats(
             randomize=randomize,
             randrange=randrange,
             implementers=implementers.get(index, ()),
+            prefer_family=prefer_family,
         )
         results.append(entry)
         if not isinstance(outcome, _RemotePeerBossSelection | _ReviewDepthOutcome):
@@ -1721,6 +1738,7 @@ def catalog_t3_seats(
         "picker": catalog.picker,
         "random_candidates": catalog.random_candidates,
         "seats": grouped_entries,
+        "review_settings": review_settings_status().model_dump(exclude_none=True),
         "next": T3_CHILD_CATALOG_NEXT if child else T3_CATALOG_NEXT,
     }
     if review_items:

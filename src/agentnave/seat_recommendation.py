@@ -594,9 +594,24 @@ def _only(option: _DecisionOption) -> Recommendation:
 
 
 REVIEW_DEPTH_NOT_ENABLED = (
-    "The decision model does not judge review depth with picker=boss; set the depth yourself "
-    "per agn-review."
+    "The decision model does not judge review depth here (review_settings.auto_depth is off or "
+    "dispatch is not enabled); set the depth yourself per agn-review."
 )
+
+
+def check_review_depth(host: Host | None) -> None:
+    """Refuse unless the decision model judges review depth, whoever picks ordinary seats.
+    host: the supervisor whose dispatch must be enabled; None in T3 Code, which has its own."""
+    from agentnave.review_settings import auto_depth
+
+    try:
+        if host is not None:
+            auto_specialists_enabled()  # reads orchestration.json
+        enabled = auto_depth()
+    except (ValueError, OSError) as exc:
+        raise RecommendationError("config_error", str(exc)) from exc
+    if not enabled or (host is not None and not orchestration_enabled(host)):
+        raise RecommendationError("not_enabled", REVIEW_DEPTH_NOT_ENABLED)
 
 
 def check_decision_picker(host: Host, refusal: str) -> None:
@@ -1038,6 +1053,7 @@ __all__ = [
     "decision_config",
     "recommend",
     "check_decision_picker",
+    "check_review_depth",
     "recommend_many",
     "seat_request",
     "task_question",

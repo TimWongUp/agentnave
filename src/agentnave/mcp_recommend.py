@@ -18,12 +18,11 @@ from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations
 from agentnave.orchestration_roles import ProviderName
 from agentnave.review_depth import REVIEW_WAIVED_NEXT, ReviewBrief, decide_depth
 from agentnave.seat_recommendation import (
-    REVIEW_DEPTH_NOT_ENABLED,
     Candidate,
     Recommendation,
     RecommendationError,
     brief_with_forward_heads,
-    check_decision_picker,
+    check_review_depth,
     recommend,
 )
 from agentnave.transport.read_api import reading_scope
@@ -79,8 +78,8 @@ async def recommend_seat(
         ReviewBrief | None,
         Field(
             description=(
-                "Judge only how deep a review this change needs; task is its title, access is "
-                "read. Not when the user asked for a review or named its depth."
+                "Judge only how deep a review this change needs (review_settings.auto_depth on); "
+                "task is its title, access is read. Not when the user asked for a review or named its depth."
             )
         ),
     ] = None,
@@ -101,7 +100,7 @@ async def _review_depth(
     if access != "read":
         raise ToolError("review needs access='read'.")
     try:
-        check_decision_picker(runtime.HOST, REVIEW_DEPTH_NOT_ENABLED)
+        check_review_depth(runtime.HOST)
     except RecommendationError as exc:
         raise ToolError(f"{exc.code}: {exc.message}") from None
     found = await decide_depth(title, brief)

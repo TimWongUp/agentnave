@@ -44,6 +44,7 @@ from agentnave.review_family import (
     review_family,
 )
 from agentnave.review_implementers import group_implementers
+from agentnave.review_settings import prefer_different_family
 from agentnave.review_slots import is_review_slot, resolve_local_slots, resolve_review_slot_name
 from agentnave.seat_fallbacks import (
     SeatFallback,
@@ -51,10 +52,10 @@ from agentnave.seat_fallbacks import (
     unavailable_review_message,
 )
 from agentnave.seat_recommendation import (
-    REVIEW_DEPTH_NOT_ENABLED,
     Recommendation,
     RecommendationError,
     check_decision_picker,
+    check_review_depth,
     recommend,
     specialist_options,
 )
@@ -157,6 +158,9 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
             for slot, status in members.review.items()
         },
         "review_error": members.review_error,
+        "review_settings": members.review_settings.model_dump(exclude_none=True)
+        if members.review_settings is not None
+        else None,
         "bots": bots,
     }
 
@@ -222,7 +226,7 @@ async def review_depth(spec: SwarmSpec, brief: SeatBrief) -> dict[str, object]:
     assert brief.review is not None
     if brief.access != "read" or brief.bot is not None or brief.isolation:
         raise ValueError("Review depth takes a title with read access, and no bot or isolation")
-    check_decision_picker(spec.host, REVIEW_DEPTH_NOT_ENABLED)
+    check_review_depth(spec.host)
     found = await decide_depth(brief.prompt, brief.review)
     return {
         "review": found,
@@ -419,6 +423,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     implementers = (
         _review_implementers(conversations, spec, req) if review and not resumed else None
     )
+    prefer = implementers is None or prefer_different_family()
     if resumed and configured:
         args.selected, fallback = _resumed_reviewer(configured, resumed)
     if not resumed:
@@ -428,7 +433,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
             raise ValueError("Tasks in Swarm mode cannot use image seats")
         configured = configured or role_seat(name, spec.host, required=True)
         assert configured
-        avoid = families(implementers or ())
+        avoid = families(implementers or ()) if prefer else frozenset[str]()
         for queued in (False, True):
             chosen, receipt = select_with_group_fallback(
                 name,
@@ -504,7 +509,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         resumed,
         fallback,
         inherited_from=inherited_from,
-        review_family=review_family(model or "", implementers)
+        review_family=review_family(model or "", implementers, prefer=prefer)
         if implementers is not None
         else None,
     )

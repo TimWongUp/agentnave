@@ -92,6 +92,7 @@ from agentnave.orchestration_roles import (
 )
 from agentnave.read_snapshot import scoped
 from agentnave.retention import Retention
+from agentnave.review_settings import safe_auto_depth
 from agentnave.score_tasks import ScoreManager
 from agentnave.seats import safe_seats
 from agentnave.store import Review
@@ -606,6 +607,21 @@ def _project_dispatch_seat(
         definition["seat"]["anyOf"].remove({"$ref": "#/$defs/OrchestrationRole"})
 
 
+REVIEW_DEPTH_ONLY_DESC = (
+    "Judge how deep a review a change needs, without starting anything; returns the review slots "
+    "to dispatch. It does not pick ordinary seats (picker=boss): name one from list_members."
+)
+
+
+def _depth_only_schema(schema: dict[str, Any]) -> None:
+    """With picker=boss, recommend_seat judges review depth and never picks a seat."""
+    review = cast(dict[str, Any], schema["properties"]["review"])
+    branches = cast(list[dict[str, Any]], review.pop("anyOf"))
+    review.pop("default", None)
+    review.update(next(branch for branch in branches if branch.get("type") != "null"))
+    schema["required"] = [*schema["required"], "review"]
+
+
 def _project_start_bot(schema: dict[str, Any], bots: list[BotConfig]) -> None:
     bot_prop = cast(dict[str, Any], schema["properties"]["bot"])
     bot_prop.pop("enum", None)
@@ -723,6 +739,7 @@ class _Server(MCPServer[Runtime]):
         medium = frozenset(card.kind for card in cards.values() if card.difficulty == "medium")
         image_enabled = IMAGE_SEAT_ID in cards
         decision = enabled and catalog.picker == "decision"
+        depth_only = enabled and not decision and t3_error is None and safe_auto_depth()
         # An image card added after `image-generator` has a random id, as a custom card has.
         custom = any(
             card.kind == CUSTOM_KIND or (card.kind == IMAGE_KIND and card.id != IMAGE_SEAT_ID)
@@ -749,7 +766,7 @@ class _Server(MCPServer[Runtime]):
                     tool = t3_tool_definition(T3_RECOMMEND_SEAT_TOOL)
                 elif name == "list_members":
                     tool = t3_tool_definition(T3_LIST_MEMBERS_TOOL)
-            elif name == "recommend_seat" and not decision and t3_error is None:
+            elif name == "recommend_seat" and not (decision or depth_only) and t3_error is None:
                 continue
             schema = json.loads(json.dumps(tool.input_schema))
             schema["additionalProperties"] = False
@@ -763,6 +780,8 @@ class _Server(MCPServer[Runtime]):
                 )
             elif name == "start_bot":
                 _project_start_bot(schema, bots)
+            elif name == "recommend_seat" and t3_doc is None and depth_only:
+                _depth_only_schema(schema)
             if name == "wait":
                 if not long_wait_enabled():
                     _restrict_wait_windows(schema)
@@ -794,7 +813,9 @@ class _Server(MCPServer[Runtime]):
                 "input_schema": compacted,
                 "output_schema": None,
             }
-            if name == "send_to_agent" and t3_bot_only:
+            if name == "recommend_seat" and t3_doc is None and depth_only:
+                update["description"] = REVIEW_DEPTH_ONLY_DESC
+            elif name == "send_to_agent" and t3_bot_only:
                 update["description"] = (
                     "Send only to a running Bot in your workspace started via start_bot "
                     "or its queued continuation. " + (tool.description or "")
