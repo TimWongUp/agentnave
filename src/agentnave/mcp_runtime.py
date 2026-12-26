@@ -52,6 +52,7 @@ from agentnave.mcp_payloads import (
     RoundPayload,
     SeatRunPayload,
     TaskIsolationSummaryPayload,
+    TaskStartPayload,
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
@@ -1001,8 +1002,8 @@ def _rejected(exc: Exception) -> ToolError:
 
 def started_payload(
     invocation_id: str, request: InvocationRequest, defaults_applied: list[str] | None = None
-) -> InvocationPayload:
-    payload: InvocationPayload = {
+) -> TaskStartPayload:
+    payload: TaskStartPayload = {
         "invocation_id": invocation_id,
         "status": "running",
         "reason": "started",

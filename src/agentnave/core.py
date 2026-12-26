@@ -976,6 +976,17 @@ def _dispatch_note(
             )
         if not request.user_direct:
             parts.append("不写用户共享记忆。" if zh else HANDED_OUT_INSTRUCTIONS)
+    if not request.meeting and not request.user_direct:
+        if full:
+            parts.append(
+                "先写结论，再写依据。" if zh else "Lead with the conclusion, then give evidence."
+            )
+        if not request.read_only and (full or (previous and previous.read_only)):
+            parts.append(
+                "完成时写明提交号、测试结果和没验证的部分。"
+                if zh
+                else "Report the commit hash, test results and what remains unverified."
+            )
     if full or previous is None or can_ask != previous.can_ask:
         if zh:
             parts.append("可用原生提问。" if can_ask else "不可用原生提问工具。")

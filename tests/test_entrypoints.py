@@ -371,7 +371,7 @@ async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or
         on = await run(session_id="session-e2e", provider_options={**model, "fast": True})
         assert on["fast"] is True
         # The finished task's row says so too, ahead of the answer it belongs to.
-        waited = await client.call_tool("wait", {"ids": [on["invocation_id"]]})
+        waited = await client.call_tool("wait", {"detail": "full", "ids": [on["invocation_id"]]})
         assert _first(waited)["fast"] is True
         # A resume that names nothing keeps the thread's model, effort and speed.
         kept = await run(session_id="session-e2e")
@@ -1295,7 +1295,7 @@ async def test_mcp_starts_and_waits_for_provider_with_structured_result(
         async with asyncio.timeout(3):
             while True:
                 finished = await client.call_tool(
-                    "wait", {"ids": [started_payload["invocation_id"]]}
+                    "wait", {"detail": "full", "ids": [started_payload["invocation_id"]]}
                 )
                 payload = _first(finished)
                 if payload["status"] != "running":
@@ -1655,7 +1655,7 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
             for invalid in ([], [finished, finished], [sleeping, "missing"]):
                 rejected = await client.call_tool("wait", {"ids": invalid})
                 assert rejected.is_error is True
-            ready = await client.call_tool("wait", {"ids": [sleeping, finished]})
+            ready = await client.call_tool("wait", {"detail": "full", "ids": [sleeping, finished]})
         ready_payload = _payload(ready.structured_content)
         assert ready_payload["reason"] == "ready"
         (update,) = cast(list[dict[str, object]], ready_payload["updates"])
@@ -2974,7 +2974,9 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         started = await client.call_tool("start_agent", dispatch_args(arguments))
         assert not started.is_error, started.content
         receipt = _payload(started.structured_content)
-        update = _first(await client.call_tool("wait", {"ids": [receipt["invocation_id"]]}))
+        update = _first(
+            await client.call_tool("wait", {"detail": "full", "ids": [receipt["invocation_id"]]})
+        )
         return receipt, update
 
     async def refused(client: Client, **arguments: object) -> str:
@@ -3281,7 +3283,9 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         )
         assert _payload(second["isolation"])["id"] == wt_id
         assert second["unreleased_isolation_count"] == 1
-        done = _first(await client.call_tool("wait", {"ids": [second["invocation_id"]]}))
+        done = _first(
+            await client.call_tool("wait", {"detail": "full", "ids": [second["invocation_id"]]})
+        )
         seen = json.loads(str(done["output"]))
         assert Path(seen["cwd"]).resolve() == Path(str(iso["cwd"])).resolve()
         assert (
@@ -3520,7 +3524,12 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
         exec_cwd = Path(str(iso1["cwd"]))
         wait1 = cast(list[dict[str, object]], _payload(turn1["wait"])["updates"])[0]
         assert wait1["status"] == "succeeded"
-        end_iso1 = _payload(wait1["isolation"])
+        assert "isolation" not in wait1 and "warnings" not in wait1
+        end_iso1 = _payload(
+            _first(
+                await client.call_tool("wait", {"ids": [turn1["invocation_id"]], "detail": "full"})
+            )["isolation"]
+        )
         assert end_iso1["auto_released"] is True
         assert end_iso1["summary_status"] == "complete"
         assert end_iso1["head_oid"] == base_oid
@@ -3578,7 +3587,12 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
         assert wait2["status"] == "succeeded"
         seen2 = json.loads(str(wait2["output"]))
         assert Path(seen2["cwd"]).resolve() == exec_cwd.resolve()
-        end_iso2 = _payload(wait2["isolation"])
+        assert "isolation" not in wait2 and "未提交改动" in str(wait2["warnings"])
+        end_iso2 = _payload(
+            _first(
+                await client.call_tool("wait", {"ids": [turn2["invocation_id"]], "detail": "full"})
+            )["isolation"]
+        )
         assert "auto_released" not in end_iso2
         assert end_iso2["uncommitted"] is True
 
