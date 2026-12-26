@@ -587,3 +587,153 @@ fn probe_command_uses_existing_temp_dir() {
         .expect("probe command sets current_dir");
     assert!(cwd.is_dir(), "probe cwd must exist: {}", cwd.display());
 }
+
+#[test]
+fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
+    let src = tempfile::tempdir().unwrap();
+    let src_storage = src.path().join("local_storage");
+    let src_auth = src.path().join("auth");
+    let src_logs = src.path().join("logs");
+    std::fs::create_dir_all(&src_storage).unwrap();
+    std::fs::create_dir_all(&src_auth).unwrap();
+    std::fs::create_dir_all(&src_logs).unwrap();
+    std::fs::write(src_storage.join("product.info"), "\"cached\"").unwrap();
+    std::fs::write(src_storage.join("ignored.txt"), "skip").unwrap();
+    std::fs::write(src.path().join("models.json"), r#"{"models":[]}"#).unwrap();
+    std::fs::write(src_auth.join("workbuddy-desktop.info"), "secret").unwrap();
+    std::fs::write(src.path().join("settings.json"), r#"{"model":"glm-5.4"}"#).unwrap();
+    std::fs::write(src.path().join(".mcp.json"), "{}").unwrap();
+    std::fs::write(src_logs.join("old.log"), "log").unwrap();
+
+    let isolated = tempfile::tempdir().unwrap();
+    let cmd = super::probe::codebuddy_command(
+        Path::new("/bin/echo"),
+        &["--help"],
+        isolated.path(),
+        Some(src.path()),
+    );
+
+    let envs: BTreeMap<String, Option<PathBuf>> = cmd
+        .get_envs()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(PathBuf::from)))
+        .collect();
+    assert_eq!(envs.get("HOME"), Some(&Some(isolated.path().to_path_buf())));
+    assert_eq!(
+        envs.get("USERPROFILE"),
+        Some(&Some(isolated.path().to_path_buf()))
+    );
+    for key in [
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "CODEBUDDY_CONFIG_DIR",
+    ] {
+        let value = envs
+            .get(key)
+            .and_then(|v| v.as_ref())
+            .unwrap_or_else(|| panic!("missing isolated env {key}"));
+        assert!(
+            value.starts_with(isolated.path()),
+            "{key} must stay inside isolated dir: {}",
+            value.display()
+        );
+    }
+    for removed in [
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "CODEBUDDY_DATA_ROOT",
+        "CODEBUDDY_AUTH_TOKEN",
+        "CODEBUDDY_API_KEY",
+        "CODEBUDDY_AUTH_SNAPSHOT_PATH",
+    ] {
+        assert_eq!(envs.get(removed), Some(&None), "{removed} must be removed");
+    }
+
+    let dst_cfg = isolated.path().join(".codebuddy");
+    assert_eq!(
+        std::fs::read_to_string(dst_cfg.join("local_storage/product.info")).unwrap(),
+        "\"cached\""
+    );
+    assert_eq!(
+        std::fs::read_to_string(dst_cfg.join("models.json")).unwrap(),
+        r#"{"models":[]}"#
+    );
+    assert!(!dst_cfg.join("local_storage/ignored.txt").exists());
+    assert!(!dst_cfg.join("auth").exists());
+    assert!(!dst_cfg.join("settings.json").exists());
+    assert!(!dst_cfg.join(".mcp.json").exists());
+    assert!(!dst_cfg.join("logs").exists());
+
+    // `--version` does not seed model cache files at all.
+    let version_iso = tempfile::tempdir().unwrap();
+    let _ = super::probe::codebuddy_command(
+        Path::new("/bin/echo"),
+        &["--version"],
+        version_iso.path(),
+        None,
+    );
+    assert!(
+        std::fs::read_dir(version_iso.path().join(".codebuddy"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn codebuddy_probe_and_version_read_never_expose_real_home_to_child() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("codebuddy");
+    let record = dir.path().join("seen.txt");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             printf '%s|%s|%s\\n' \"$1\" \"$HOME\" \"$CODEBUDDY_CONFIG_DIR\" >> '{}'\n\
+             if [ \"$1\" = --version ]; then echo '2.192.0'; exit 0; fi\n\
+             echo '  --model <model>   Currently supported: (hy4std, glm-5.4)'\n",
+            record.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let probed = probe_path("codebuddy", &script);
+    assert_eq!(probed["installed"], true);
+    assert_eq!(
+        ids(probed["models"].as_array().unwrap()),
+        ["hy4std", "glm-5.4"]
+    );
+    assert_eq!(
+        super::update::read_version_for("codebuddy", &script).as_deref(),
+        Some("2.192.0")
+    );
+
+    let real_home = dirs::home_dir().map(|p| p.display().to_string());
+    let real_cfg = codebuddy_dir().map(|p| p.display().to_string());
+    let seen = std::fs::read_to_string(&record).unwrap();
+    let rows: Vec<Vec<&str>> = seen.lines().map(|l| l.split('|').collect()).collect();
+    assert_eq!(rows.len(), 2, "expected both --help and --version: {seen}");
+    for row in rows {
+        let (arg, seen_home, seen_cfg) = (row[0], row[1], row[2]);
+        assert!(
+            !seen_home.is_empty() && Some(seen_home) != real_home.as_deref(),
+            "{arg} leaked real HOME: {seen_home}"
+        );
+        assert!(
+            !seen_cfg.is_empty() && Some(seen_cfg) != real_cfg.as_deref(),
+            "{arg} leaked real CODEBUDDY_CONFIG_DIR: {seen_cfg}"
+        );
+        assert!(
+            Path::new(seen_cfg).starts_with(seen_home),
+            "{arg} config dir {seen_cfg} not inside isolated home {seen_home}"
+        );
+        assert!(
+            !Path::new(seen_home).exists(),
+            "{arg} isolated tempdir was not cleaned up: {seen_home}"
+        );
+    }
+}

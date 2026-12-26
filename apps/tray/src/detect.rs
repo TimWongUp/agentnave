@@ -735,7 +735,12 @@ fn probe(provider: &str, codex_source: &impl Fn() -> Option<String>) -> Value {
         return failure(provider, None, "");
     };
     let mut result = probe_path(provider, &path);
-    result["version"] = run(&path, &["--version"])
+    let version_output = if provider == "codebuddy" {
+        run_codebuddy(&path, &["--version"], false)
+    } else {
+        run(&path, &["--version"])
+    };
+    result["version"] = version_output
         .ok()
         .and_then(|out| version_of(&out))
         .map_or(Value::Null, Value::from);
@@ -887,7 +892,7 @@ fn listed_models(
                     Ok((source, models))
                 }
             }),
-        "codebuddy" => run(path, &["--help"]).map(|out| {
+        "codebuddy" => run_codebuddy(path, &["--help"], true).map(|out| {
             let mut models = codebuddy_models(&out);
             let reasoning = codebuddy_reasoning();
             for listed in &mut models {

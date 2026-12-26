@@ -261,6 +261,85 @@ pub(super) fn run(executable: &Path, args: &[&str]) -> Result<String, String> {
     run_command(command(executable, args))
 }
 
+const CODEBUDDY_MAX_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Copy only CodeBuddy's read-only model catalog cache (`local_storage/*.info` and `models.json`)
+/// into an isolated probe config dir so `--help` lists the active region/custom models without
+/// exposing credentials (`auth/`, `CodeBuddyExtension/`) or writing probe logs into the real dir.
+pub(super) fn seed_codebuddy_model_cache(source: &Path, target: &Path) {
+    let copy_regular = |from: &Path, to: &Path| {
+        let Ok(meta) = std::fs::symlink_metadata(from) else {
+            return;
+        };
+        if !meta.file_type().is_file() || meta.len() > CODEBUDDY_MAX_CACHE_FILE_BYTES {
+            return;
+        }
+        let _ = std::fs::copy(from, to);
+    };
+
+    let src_storage = source.join("local_storage");
+    if let Ok(entries) = std::fs::read_dir(&src_storage) {
+        let dst_storage = target.join("local_storage");
+        if std::fs::create_dir_all(&dst_storage).is_ok() {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("info") {
+                    copy_regular(&path, &dst_storage.join(entry.file_name()));
+                }
+            }
+        }
+    }
+    copy_regular(&source.join("models.json"), &target.join("models.json"));
+}
+
+/// Build a CodeBuddy probe command whose home and app-data locations point inside `isolated`.
+/// CodeBuddy starts an immediate rotating OAuth refresh (`trigger=immediate`) whenever it restores
+/// a real credential file, even for `--help`; when that short-lived probe exits in ~50 ms before
+/// the refresh writes back, the server has already invalidated the old refresh token.
+pub(super) fn codebuddy_command(
+    executable: &Path,
+    args: &[&str],
+    isolated: &Path,
+    source_config: Option<&Path>,
+) -> Command {
+    let config_dir = isolated.join(".codebuddy");
+    let _ = std::fs::create_dir_all(&config_dir);
+    if let Some(source) = source_config {
+        seed_codebuddy_model_cache(source, &config_dir);
+    }
+    let mut cmd = command(executable, args);
+    cmd.env("HOME", isolated)
+        .env("USERPROFILE", isolated)
+        .env_remove("HOMEDRIVE")
+        .env_remove("HOMEPATH")
+        .env("XDG_DATA_HOME", isolated.join("xdg-data"))
+        .env("XDG_CONFIG_HOME", isolated.join("xdg-config"))
+        .env("APPDATA", isolated.join("appdata"))
+        .env("LOCALAPPDATA", isolated.join("localappdata"))
+        .env("CODEBUDDY_CONFIG_DIR", &config_dir)
+        .env_remove("CODEBUDDY_DATA_ROOT")
+        .env_remove("CODEBUDDY_AUTH_TOKEN")
+        .env_remove("CODEBUDDY_API_KEY")
+        .env_remove("CODEBUDDY_AUTH_SNAPSHOT_PATH");
+    cmd
+}
+
+pub(super) fn run_codebuddy(
+    executable: &Path,
+    args: &[&str],
+    copy_model_cache: bool,
+) -> Result<String, String> {
+    let isolated =
+        tempfile::tempdir_in(crate::temp_dir::usable()).map_err(|error| error.to_string())?;
+    let source = copy_model_cache.then(codebuddy_dir).flatten();
+    run_command(codebuddy_command(
+        executable,
+        args,
+        isolated.path(),
+        source.as_deref(),
+    ))
+}
+
 pub(super) fn run_command(mut command: Command) -> Result<String, String> {
     let mut child = command
         .stdin(Stdio::null())

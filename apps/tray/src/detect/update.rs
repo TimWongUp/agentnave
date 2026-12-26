@@ -133,6 +133,15 @@ fn read_version(path: &Path) -> Option<String> {
         .and_then(|out| super::version_of(&out))
 }
 
+pub(super) fn read_version_for(provider: &str, path: &Path) -> Option<String> {
+    let output = if provider == "codebuddy" {
+        super::run_codebuddy(path, &["--version"], false)
+    } else {
+        super::run(path, &["--version"])
+    };
+    output.ok().and_then(|out| super::version_of(&out))
+}
+
 fn update_at(
     provider: &str,
     path: &Path,
@@ -148,13 +157,13 @@ fn update_at(
     claim.environment(&plan.environment);
     // Read and verify this installation directly. A parallel global detection refresh may
     // contain another installation or an old version and must never decide update success.
-    let current = read_version(path).ok_or("无法读取当前版本")?;
+    let current = read_version_for(provider, path).ok_or("无法读取当前版本")?;
     let latest = query(&plan.channel).ok_or("无法查询最新版本")?;
     if !newer(&latest, &current) {
         return Err("没有可用的新版".into());
     }
     execute(&plan, timeout)?;
-    let after = read_version(path);
+    let after = read_version_for(provider, path);
     verify(&plan.command, &current, after.as_deref(), &latest)?;
     let after = after.expect("verified version");
     if provider == "codex" {
