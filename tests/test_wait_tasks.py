@@ -207,43 +207,44 @@ async def _wait_schema() -> Validator:
 
 
 @pytest.mark.parametrize(
-    "host,large",
-    [("claude", True), ("codex", True), ("antigravity", False), ("pi", False), (None, False)],
+    "host,cap",
+    [("claude", 36000), ("codex", 16000), ("antigravity", 8000), ("pi", 8000), (None, 8000)],
 )
 @pytest.mark.asyncio
 async def test_report_host_budget(
-    host: Any, large: bool, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+    host: Any, cap: int, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(mcp_runtime, "HOST", Host(host, "env") if host else Host())
     async with Client(mcp):
         ctx = cast(
             Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
         )
-        payload: WaitPayload = {
-            "reason": "ready",
-            "updates": [
-                {
-                    "invocation_id": "task",
-                    "status": "succeeded",
-                    "reason": "finished",
-                    "output": "文" * 4000,
-                    "elapsed_ms": 123,
-                    "model": "secret",
-                    "swarm": {"children": [{}]},
-                }
-            ],
-            "rounds": [],
-            "pending_ids": [],
-            "all_finished": True,
-        }
-        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
-        row = payload["updates"][0]
-        assert row.get("elapsed_ms") == 123 and "swarm" not in row and "model" not in row
-        assert bool(payload.get("cursor")) != large
-        assert len(compact_json(without_empty_fields(payload)).encode()) <= (
-            16000 if large else 8000
-        )
-        assert "attachment_path" not in row and "conclusion" not in row and "toc" not in row
+        # One body just under the cap arrives whole. One just over it is paged within the cap.
+        for body in ("文" * ((cap - 700) // 3), "文" * (cap // 3)):
+            payload: WaitPayload = {
+                "reason": "ready",
+                "updates": [
+                    {
+                        "invocation_id": "task",
+                        "status": "succeeded",
+                        "reason": "finished",
+                        "output": body,
+                        "elapsed_ms": 123,
+                        "model": "secret",
+                        "swarm": {"children": [{}]},
+                    }
+                ],
+                "rounds": [],
+                "pending_ids": [],
+                "all_finished": True,
+            }
+            budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+            row = payload["updates"][0]
+            assert row.get("elapsed_ms") == 123 and "swarm" not in row and "model" not in row
+            assert bool(payload.get("cursor")) == (len(body) * 3 >= cap - 2)
+            size = len(compact_json(without_empty_fields(payload)).encode())
+            assert cap - 2048 < size <= cap
+            assert "attachment_path" not in row and "conclusion" not in row and "toc" not in row
 
 
 @pytest.mark.asyncio

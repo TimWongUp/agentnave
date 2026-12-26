@@ -19,7 +19,10 @@ if TYPE_CHECKING:
 # 2026-12-26, docs/testing/wait-receipts.md. Claude kept 50k chars, Codex ~40k
 # bytes (before nested JSON escaping), agy dropped a 10,250-byte tool result.
 WAIT_BYTES = 8000
-_LARGE_BYTES = 16000  # Codex exec may expose both content and structuredContent.
+_HOST_BYTES = {
+    "claude": 36000,  # Only content reaches the model, whole up to 50,000 characters.
+    "codex": 16000,  # exec may expose both content and structuredContent.
+}
 # Space for cursor, next and continuation metadata. Try unpaged replies first.
 PAGE_RESERVE = 1024
 _REF = re.compile(r"([0-9a-f]{32}):t:([0-9a-f]{32})@([0-9a-f]{8}):([0-9a-f-]{36})")
@@ -32,7 +35,7 @@ _FALLBACK = (
 
 
 def budget(conversations: Conversations) -> int:
-    return _LARGE_BYTES if conversations.host.name in ("claude", "codex") else WAIT_BYTES
+    return _HOST_BYTES.get(conversations.host.name or "", WAIT_BYTES)
 
 
 def size(value: object) -> int:
