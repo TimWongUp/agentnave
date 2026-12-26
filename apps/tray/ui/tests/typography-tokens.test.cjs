@@ -76,13 +76,14 @@ function parseThemeTokens(css) {
   return tokens;
 }
 
-// Walks CSS rule blocks (including inside @media) so multi-line declarations and selector ownership
-// of --text-micro are both checked accurately.
+// Walks CSS rule blocks (including inside @media and respecting quoted strings) so multi-line
+// declarations and selector ownership of --text-micro are both checked accurately.
 function scanCssSource(file, rawCss, themeTokens) {
   const clean = stripCssComments(rawCss.replace(/\r\n/g, "\n"));
   const violations = [];
   const stack = [];
   let tokenStart = 0;
+  let quote = "";
 
   const checkDecls = (selector, decls, baseOffset) => {
     let cursor = 0;
@@ -130,28 +131,55 @@ function scanCssSource(file, rawCss, themeTokens) {
 
   for (let i = 0; i < clean.length; i++) {
     const ch = clean[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < clean.length) i++;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
     if (ch === "{") {
-      const header = clean.slice(tokenStart, i).trim();
-      stack.push({ header, bodyStart: i + 1, hasChildBlock: false });
-      if (stack.length >= 2) stack[stack.length - 2].hasChildBlock = true;
+      const parent = stack.at(-1);
+      const rawHeader = clean.slice(tokenStart, i);
+      if (parent && !parent.header.startsWith("@")) {
+        const lastSemi = rawHeader.lastIndexOf(";");
+        if (lastSemi >= 0) {
+          parent.segments.push([rawHeader.slice(0, lastSemi + 1), tokenStart]);
+        }
+        const header = rawHeader.slice(lastSemi + 1).trim();
+        stack.push({ header, segments: [], segStart: i + 1 });
+      } else {
+        stack.push({ header: rawHeader.trim(), segments: [], segStart: i + 1 });
+      }
       tokenStart = i + 1;
     } else if (ch === "}") {
       const frame = stack.pop();
-      if (frame && !frame.hasChildBlock && !frame.header.startsWith("@")) {
-        checkDecls(frame.header, clean.slice(frame.bodyStart, i), frame.bodyStart);
+      if (frame && !frame.header.startsWith("@")) {
+        frame.segments.push([clean.slice(frame.segStart, i), frame.segStart]);
+        for (const [seg, off] of frame.segments) checkDecls(frame.header, seg, off);
       }
+      const parent = stack.at(-1);
+      if (parent) parent.segStart = i + 1;
       tokenStart = i + 1;
     }
   }
   return violations;
 }
 
-// Strips real JS comments (// and /* */) without being fooled by /* or // inside string/template literals.
+const REGEX_PREFIX_KEYWORDS = new Set([
+  "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "yield", "await", "else", "do",
+]);
+
+// Strips real JS comments (// and /* */) while respecting strings, template literals, and regex literals.
 function stripJsComments(rawJs) {
   const src = rawJs.replace(/\r\n/g, "\n");
   let out = "";
   let i = 0;
-  let mode = "code"; // code | sq | dq | tpl | line | block
+  let mode = "code"; // code | sq | dq | tpl | regex | line | block
+  let inRegexClass = false;
+  let lastSig = ""; // last non-whitespace char or identifier
   while (i < src.length) {
     const c = src[i];
     const next = src[i + 1];
@@ -164,6 +192,15 @@ function stripJsComments(rawJs) {
         mode = "block";
         out += "  ";
         i += 2;
+      } else if (c === "/" && (
+        lastSig === ""
+        || "([{:;,=!?&|^~+-*%<>".includes(lastSig)
+        || REGEX_PREFIX_KEYWORDS.has(lastSig)
+      )) {
+        mode = "regex";
+        inRegexClass = false;
+        out += c;
+        i++;
       } else if (c === "'") {
         mode = "sq";
         out += c;
@@ -174,6 +211,42 @@ function stripJsComments(rawJs) {
         i++;
       } else if (c === "`") {
         mode = "tpl";
+        out += c;
+        i++;
+      } else {
+        if (/[A-Za-z0-9_$]/.test(c)) {
+          let j = i;
+          while (j < src.length && /[A-Za-z0-9_$]/.test(src[j])) j++;
+          const word = src.slice(i, j);
+          lastSig = word;
+          out += word;
+          i = j;
+        } else {
+          if (!/\s/.test(c)) lastSig = c;
+          out += c;
+          i++;
+        }
+      }
+    } else if (mode === "regex") {
+      if (c === "\\" && i + 1 < src.length) {
+        out += c + next;
+        i += 2;
+      } else if (c === "[") {
+        inRegexClass = true;
+        out += c;
+        i++;
+      } else if (c === "]") {
+        inRegexClass = false;
+        out += c;
+        i++;
+      } else if (c === "/" && !inRegexClass) {
+        mode = "code";
+        lastSig = ")";
+        out += c;
+        i++;
+      } else if (c === "\n") {
+        // Unterminated regex fallback
+        mode = "code";
         out += c;
         i++;
       } else {
@@ -204,6 +277,7 @@ function stripJsComments(rawJs) {
         i += 2;
       } else if (c === quote) {
         mode = "code";
+        lastSig = ")";
         out += c;
         i++;
       } else {
@@ -306,6 +380,8 @@ test("scanners catch multi-line CSS, non-hundred/keyword font shorthands, JS set
     ["bold keyword shorthand", ".a { font: bold var(--text-sm) var(--sans); }"],
     ["multiline font-size", ".a {\r\n  font-size:\r\n    14px;\r\n}"],
     ["unauthorized --text-micro", ".hint { font-size: var(--text-micro); }"],
+    ["quoted closing brace in content", '.a { content: "}"; font-size: 11px; }'],
+    ["parent decl before nested rule", ".a { font-size: 11px; & .b { color: red; } }"],
   ];
   for (const [name, sample] of cssCases) {
     assert.ok(scanCssSource("test.css", sample, themeTokens).length > 0, `CSS scanner must catch: ${name}`);
@@ -317,9 +393,20 @@ test("scanners catch multi-line CSS, non-hundred/keyword font shorthands, JS set
     ["setProperty font-size", 'el.style.setProperty("font-size", "14px");'],
     ["template literal font", "el.style.font = `${n}px sans-serif`;"],
     ["/* inside string does not mask violation", 'const x = "/*"; el.style.fontSize = "11px";\r\n'],
+    ["/* inside regex literal does not mask violation", 'const re = /:\\/*[^/]*@/; el.style.fontSize = "11px";\n'],
   ];
   for (const [name, sample] of jsCases) {
     assert.ok(scanJsSource("test.js", sample).length > 0, `JS scanner must catch: ${name}`);
+  }
+});
+
+test("every in-scope JS file remains scanned all the way to EOF (no regex/string comment-mode leak)", () => {
+  const jsFiles = fs.readdirSync(UI)
+    .filter((name) => name.endsWith(".js") && !ROUND2_JS_TODO.has(name))
+    .sort();
+  for (const file of jsFiles) {
+    const poisoned = `${read(file)}\nconst __eofProbe = { fontSize: "11px" };\n`;
+    assert.ok(scanJsSource(file, poisoned).length > 0, `${file} must still be scanned at EOF`);
   }
 });
 
