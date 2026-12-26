@@ -208,6 +208,7 @@ body.chat-page { --u: 1px; height: 100vh; display: flex; flex-direction: column;
 .floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; min-width: min(7em, 40%); }
 .fh-sub { display: inline-flex; align-items: baseline; flex: 0 10 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--muted); }
 .fh-app, .fh-sep, .fh-ho-fix { flex: none; }
+.fh-sep { padding: 0 5px; }
 .fh-ho { display: inline-flex; align-items: baseline; flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--muted); font-weight: 400; }
 .fh-ho-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-page a.fh-ho { color: var(--muted); text-decoration: none; border-radius: 4px; }
@@ -550,7 +551,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* the boss before a takeover: a framed head on the wall */
 .boss-portrait { position: absolute; left: 0; top: 4%; width: 18%; aspect-ratio: 1122 / 1402; z-index: 0; }
 .boss-portrait[hidden] { display: none; }
-.boss-portrait .head { position: absolute; left: 16.5%; top: 15.5%; width: 67%; height: 69%; display: block; background: var(--wall) center / cover; }
+.boss-portrait .head { position: absolute; left: 16.5%; top: 15.5%; width: 67%; height: 69%; display: block; background-color: var(--wall); }
 .boss-portrait::after { content: ""; position: absolute; inset: 0; background: url("/art/office/portrait-frame.png") center / contain no-repeat; pointer-events: none; }
 .boss-zone .label { position: relative; z-index: 6; text-align: center; margin-top: 0; }
 .boss-zone { padding-top: 8px; padding-bottom: 4px; }
@@ -845,6 +846,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone .eff { display: block; font-size: inherit; line-height: calc(15 * var(--u)); color: color-mix(in srgb, var(--office-muted) 78%, var(--bg)); }
 .stage .boss-zone .eff i { display: none; }
 .stage > .floor[data-compact-text] .desk:not(.compact)[data-named] .nm,
+.stage > .floor[data-compact-text] .desk:not(.compact, [data-named]) .eff,
 .stage > .floor[data-compact-text] .boss-zone .zone-h .r { display: none; }
 
 /* level two: a figure at its desk, filling the ring; the name of the team or the task and its model under the desk */
@@ -869,7 +871,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .desk .nm > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .desk .nm > .eff { flex: none; font-size: inherit; color: color-mix(in srgb, var(--office-muted) 78%, var(--bg)); }
 .eff i { font-style: normal; white-space: pre; }
-[data-tall] { --lift: calc(-6 * var(--u)); --leading: 12; }
+[data-tall] { --lift: calc(-7 * var(--u)); --leading: 15; }
 [data-tall] .nm { flex-direction: column; align-items: center; }
 [data-tall] .nm > :first-child { max-width: 100%; }
 [data-tall] .nm > .eff i { display: none; }
@@ -902,7 +904,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .pod-more[data-tone="bad"] i { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
 
 /* level three: a face in a piece of the fan */
-.finished-face .head { display: block; width: 42px; height: 42px; border-radius: 50%; background: var(--card) center/cover; }
+.finished-face .head { display: block; width: 42px; height: 42px; border-radius: 50%; background-color: var(--card); }
 .stage .compact .finished-face { display: block; position: relative; flex: none; width: 40px; height: 40px; }
 .stage .finished-face .head { width: 100%; height: 100%; background-color: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); }
 .stage [data-tone="off"] .finished-face .head { opacity: .5; }
@@ -1033,7 +1035,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .td-head[data-tone="wait"] { opacity: .5; }
 .td-heads { flex: none; display: flex; align-items: center; gap: 5px; padding: 0 2px 0 8px; }
 .td-heads small { font-size: 11px; color: var(--muted); }
-.td-heads .head { display: block; width: 20px; height: 20px; margin: 0; border-radius: 50%; background: var(--surface) center / cover; box-shadow: none; }
+.td-heads .head { display: block; width: 20px; height: 20px; margin: 0; border-radius: 50%; background-color: var(--surface); box-shadow: none; }
 .corner .meets .optimized-rows { width: 340px; }
 .corner .side-rows { gap: 0; max-height: none; overflow: visible; scrollbar-gutter: auto; }
 
@@ -1159,7 +1161,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .conv-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 54px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .dr-ico { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--card-hover); color: var(--muted); overflow: hidden; }
 .dr-ico .avatar { width: 32px; height: 32px; border-radius: 10px; }
-.dr-ico .head { width: 32px; height: 32px; border-radius: 27%; background: center / cover; }
+.dr-ico .head { width: 32px; height: 32px; border-radius: 27%; }
 .dr-ico-img { width: 30px; height: 30px; object-fit: contain; display: block; }
 .dr-id { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .dr-title { font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -1184,7 +1186,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .m-h { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 6px; min-width: 0; font-size: 12.5px; color: var(--muted); }
 .m-ava { flex: none; display: inline-flex; }
 .m-ava .avatar { width: 22px; height: 22px; border-radius: 6px; font-size: 10px; }
-.m-ava .head { width: 22px; height: 22px; border-radius: 27%; background: center / cover; }
+.m-ava .head { width: 22px; height: 22px; border-radius: 27%; }
 .m-name { color: var(--ink); font-weight: 650; white-space: nowrap; }
 .m-role { font-size: 11.5px; font-weight: 550; color: var(--show); white-space: nowrap; }
 .m-role:empty { display: none; }
@@ -1207,7 +1209,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .at-name { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .at-name .head { display: inline-block; margin: 0 4px; vertical-align: -3px; }
 .at .avatar, .at .head { width: 15px; height: 15px; border-radius: 4px; font-size: 8px; flex: none; }
-.at .head { border-radius: 27%; background: center / cover; }
+.at .head { border-radius: 27%; }
 .bub .at, .bub .at.who, .bub .at.boss, .bub .at.all { padding: 0; background: none; border: 0; border-radius: 0; font-size: inherit; color: var(--accent); }
 .bub .at.all { color: var(--run); }
 /* in the boss's bubble a mention reads in the bubble's own text colour */
@@ -1402,7 +1404,7 @@ dialog.act::backdrop { background: #0006; }
 .tp-card-meta time { flex: none; margin-left: auto; color: var(--faint); }
 .tp-card-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-faces { display: inline-flex; align-items: center; }
-.tp-faces .head { width: 24px; height: 24px; border-radius: 27%; background: var(--surface) center / cover; box-shadow: 0 0 0 1.5px var(--bg); }
+.tp-faces .head { width: 24px; height: 24px; border-radius: 27%; background-color: var(--surface); box-shadow: 0 0 0 1.5px var(--bg); }
 .tp-faces .head + .head { margin-left: -6px; }
 .tp-card-line { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; color: var(--soft); }
 .tp-card-line.whole { white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1419,28 +1421,39 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .tl { background: var(--im-bg); }
 .tp-im .sep { justify-content: center; margin: 14px 0 0; font-weight: 500; }
 .tp-im .sep::before, .tp-im .sep::after { display: none; }
-.tp-im .msg { --im-bub: var(--im-member); --im-ink: var(--im-member-ink); position: relative; display: flex; flex-direction: column; min-height: 34px; margin: 14px 0 0; padding: 0 42px 0 42px; border: 0; }
-.tp-im .msg.boss { --im-bub: var(--im-boss); --im-ink: var(--im-boss-ink); align-items: flex-end; }
+.tp-im .msg { --im-bub: var(--im-member); --im-ink: var(--im-member-ink); --im-edge: transparent; --im-edge-style: solid; --im-edge-w: 0px; position: relative; display: flex; flex-direction: column; min-height: 52px; margin: 16px 0 0; padding: 0 44px 0 44px; border: 0; }
+.tp-im .msg[data-cont] { min-height: 0; margin-top: 6px; }
+.tp-im .msg.boss { --im-bub: var(--im-boss); --im-ink: var(--im-boss-ink); --im-edge: var(--im-boss-edge); --im-edge-w: 1px; align-items: flex-end; }
 .tp-im .msg.user { --im-bub: var(--im-aside); --im-ink: var(--ink); align-items: flex-end; }
-.tp-im .msg.boss.private { --im-bub: var(--im-aside); }
-/* like WeChat, the name line starts level with the avatar's top edge */
-.tp-im .m-h { position: relative; flex-wrap: nowrap; min-height: 12px; font-size: 11px; line-height: 12px; }
-.tp-im .msg:is(.boss, .user) .m-h { flex-wrap: wrap; justify-content: flex-end; }
-.tp-im .m-h > time { display: none; }
-.tp-im .m-h > .m-ava { position: absolute; top: 0; left: -42px; }
-.tp-im .msg:is(.boss, .user) .m-h > .m-ava { right: -42px; left: auto; }
+.tp-im .msg.private:not(.boss) { --im-edge: var(--line-strong); --im-edge-style: dashed; --im-edge-w: 1px; }
+.tp-im .msg.pending { --im-edge: color-mix(in srgb, var(--review) 55%, transparent); --im-edge-style: dashed; --im-edge-w: 1px; }
+/* avatar column holds avatar + 2-char role label centered below it; never widens the column or shifts bubbles */
+.tp-im .m-h { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 18px; font-size: 12px; line-height: 1.35; }
+.tp-im .msg[data-cont] .m-h { display: none; }
+.tp-im .m-row1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; width: 100%; }
+.tp-im .msg:is(.boss, .user) .m-row1 { flex-direction: row-reverse; }
+.tp-im .m-row2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; width: 100%; font-size: 12px; line-height: 1.35; color: var(--muted); }
+.tp-im .m-row2:empty, .tp-im .m-row2:not(:has(:not(:empty))) { display: none; }
+.tp-im .msg:is(.boss, .user) .m-row2 { justify-content: flex-end; }
+.tp-im .m-row1 > time { flex: none; margin-left: auto; padding-left: 4px; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.tp-im .msg:is(.boss, .user) .m-row1 > time { margin-left: 0; margin-right: auto; padding-left: 0; padding-right: 4px; }
+.tp-im .m-row1 > time:empty { display: none; }
+.tp-im .m-h > .m-ava { position: absolute; top: 0; left: -44px; display: flex; flex-direction: column; align-items: center; gap: 3px; width: 34px; }
+.tp-im .msg:is(.boss, .user) .m-h > .m-ava { right: -44px; left: auto; }
+.tp-im .m-face { display: inline-flex; flex: none; }
 .tp-im .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; font-size: 13px; }
-.tp-im .m-ava .head { background: var(--im-member) center / cover; }
+.tp-im .m-ava .head { background-color: var(--im-member); }
 .tp-im .m-ava .user-ava { background: color-mix(in srgb, var(--accent) 18%, var(--card)); color: var(--ink); font-weight: 650; display: grid; place-items: center; }
-.tp-im .m-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 12px; font-weight: 650; color: var(--ink); }
-.tp-im .m-role { flex-shrink: 1; min-width: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
-.tp-im .m-who { flex-shrink: 999; min-width: 0; margin-left: 2px; overflow: hidden; text-overflow: ellipsis; }
-.tp-im .msg.boss .m-name { display: none; }
-.tp-room .msg.boss .m-verb:not(.m-tag) { display: none; }
-/* the tail hangs from the header, outside the bubble that a fold clips, and points at the avatar */
-.tp-im .m-h::after { content: ""; position: absolute; z-index: 1; top: calc(100% + 9px); left: -4px; width: 9px; height: 9px; background: var(--im-bub); transform: rotate(45deg); }
-.tp-im .msg:is(.boss, .user) .m-h::after { right: -4px; left: auto; }
-.tp-im .msg .bub { width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border-radius: 6px; background: var(--im-bub); color: var(--im-ink); font-size: 13px; }
+.tp-im .m-ava .m-rank { display: block; max-width: 42px; padding: 0; border-radius: 0; background: none; font-size: 12px; font-weight: 450; line-height: 1.2; color: var(--muted); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tp-im .m-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; line-height: 1.35; color: var(--ink); }
+.tp-im .m-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.tp-im .m-model:empty { display: none; }
+.tp-im .m-verb { font-size: 12px; color: var(--soft); white-space: nowrap; }
+.tp-im .m-lock { font-size: 12px; color: var(--show); white-space: nowrap; }
+/* the tail hangs from the header above the bubble so its outer edges join the bubble's border seamlessly */
+.tp-im .m-h::after { content: ""; position: absolute; z-index: 2; top: calc(100% + 14px); left: -4px; box-sizing: border-box; width: 8px; height: 8px; background: var(--im-bub); border-left: var(--im-edge-w) var(--im-edge-style) var(--im-edge); border-bottom: var(--im-edge-w) var(--im-edge-style) var(--im-edge); transform: rotate(45deg); pointer-events: none; }
+.tp-im .msg:is(.boss, .user) .m-h::after { right: -4px; left: auto; border-left: 0; border-bottom: 0; border-top: var(--im-edge-w) var(--im-edge-style) var(--im-edge); border-right: var(--im-edge-w) var(--im-edge-style) var(--im-edge); }
+.tp-im .msg .bub { position: relative; z-index: 1; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border: var(--im-edge-w) var(--im-edge-style) var(--im-edge); border-radius: 6px; background: var(--im-bub); color: var(--im-ink); font-size: 13px; }
 .tp-im .msg .bub.fold::after { height: 76px; background: linear-gradient(to bottom, transparent, var(--im-bub) 58%); }
 .tp-im .msg .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
 .tp-im .more { position: relative; z-index: 2; order: 1; display: block; width: fit-content; margin: -27px 0 0 5px; }
@@ -1506,21 +1519,19 @@ button.pill { border: 0; font-family: inherit; cursor: pointer; }
 .dr-listen:disabled { opacity: .45; cursor: default; }
 .tp-im .msg.delegated { margin-left: 0; }
 .tp-im .msg.boss.private { --im-bub: var(--im-boss); }
-.tp-im .msg.boss .bub { box-shadow: inset 0 0 0 1px var(--im-boss-edge); }
-.tp-im .msg.boss .m-h::after { box-shadow: inset -1px 1px var(--im-boss-edge); }
+.tp-im .msg.boss .bub { box-shadow: none; }
 .tp-im .msg.boss .reply-quote { background: color-mix(in srgb, var(--im-ink) 7%, transparent); border-left-color: color-mix(in srgb, var(--im-ink) 28%, transparent); }
 .tp-im .msg.boss .at-role { color: inherit; }
-.tp-im .msg.boss[data-kind="prompt"] .m-verb:not(.m-tag) { white-space: normal; overflow-wrap: anywhere; }
-.tp-im .m-h { flex-wrap: wrap; line-height: 1.35; }
-.tp-im .m-h > time { display: inline; color: var(--muted); }
+.tp-im .msg.boss[data-kind="prompt"] .m-verb { white-space: normal; overflow-wrap: anywhere; }
 .m-rank:empty { display: none; }
-.tp-im .msg[data-kind="steer"] .m-tag { background: color-mix(in srgb,var(--show) 21%,var(--bg)); color: var(--show); border-radius: 4px; padding: 2px 5px; }
+.tp-im .msg[data-kind="steer"] .m-verb { color: var(--show); }
 .reply-quote { display: block; width: 100%; text-align: left; margin-top: 7px; border: 0; border-left: 2px solid color-mix(in srgb, currentColor 32%, transparent); border-radius: 3px; padding: 5px 9px; background: color-mix(in srgb, currentColor 6%, transparent); color: inherit; font-size: 11px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; cursor: pointer; }
 .reply-quote[hidden] { display: none; }
 .tp-im .sep { align-self: center; max-width: 94%; padding: 3px 9px; border-radius: 6px; color: var(--muted); background: var(--card-hover); white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .tp-im .note.ask-card { width: 92%; max-width: 92%; padding: 12px 14px; background: color-mix(in srgb,#ffab32 10%,var(--bg)); border: 1px solid var(--office-amber); text-align: left; justify-content: flex-start; }
 .tp-im .note.ask-card :is(.note-text,.note-detail,.ask-status) { color: var(--office-amber); }
-.tp-im .note.ask-card .m-ava { display: inline-flex; }
+.tp-im .note.ask-card .m-ava { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; width: 34px; }
+.tp-im .note.ask-card .m-rank { display: block; font-size: 11.5px; line-height: 1.2; color: var(--muted); }
 .ask-question { flex: 0 0 100%; color: var(--ink); overflow-wrap: anywhere; }
 .ask-question p { margin: 5px 0; }
 .ask-question span { display: inline-block; margin: 4px 4px 2px 0; padding: 3px 7px; border: 1px solid var(--line-strong); border-radius: 6px; }

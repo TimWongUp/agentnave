@@ -560,7 +560,8 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   const ordered = new Set();
   let day = null,
     round = null,
-    stamped = null;
+    stamped = null,
+    prevSpeaker = "";
   const node = (id, make) => {
     let rec = state.nodes.get(id);
     if (!rec) state.nodes.set(id, (rec = make()));
@@ -569,6 +570,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
     return rec;
   };
   const separator = (id, text) => {
+    prevSpeaker = "";
     const rec = node(id, () => ({ el: h("div.sep", {}, ""), sep: true }));
     setText(rec.el, text);
   };
@@ -603,6 +605,11 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
     }
     rec = node(m.id, () => createMessage(m));
     updateMessage(rec, m, ctx, m.id);
+    const spKey = typeof messageSpeakerKey === "function" ? messageSpeakerKey(m, ctx) : "";
+    const hasMeta = Boolean(rec.verb?.textContent || rec.verb2?.textContent || rec.lock?.textContent);
+    const cont = Boolean(spKey && spKey === prevSpeaker && !hasMeta);
+    setAttr(rec.el, "data-cont", cont ? "" : null);
+    prevSpeaker = spKey;
     if (!state.seenIds.has(m.id)) {
       state.seenIds.add(m.id);
       if (state.ready && !reset && m.kind !== "typing") fresh++;

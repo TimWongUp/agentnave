@@ -131,7 +131,7 @@ globalThis.ChatTimeline = (() => {
     const said = [];
     for (const e of events(flow)) {
       if (e.kind === "assistant") {
-        if (e.data.text?.trim()) said.push({ id: e.item_id, text: e.data.text });
+        if (e.data.text?.trim()) said.push({ id: e.item_id, text: e.data.text, at: e.at || "" });
       } else if (e.kind !== "usage") {
         const text = stepLabel(e);
         if (text) steps.push({ id: e.item_id, text, state: e.state, at: e.at, ms: e.data.duration_ms });
@@ -141,15 +141,17 @@ globalThis.ChatTimeline = (() => {
   }
 
   // Intermediate text for a finished bubble, deduplicating the final segment when it repeats the reply.
+  // Carries `said.finalAt`: the deduplicated final entry's `at`, or the message's own time when progress exists.
   function progress(flow, rec) {
-    if (!flow?.items) return [];
     const said = [];
+    said.finalAt = "";
+    if (!flow?.items) return said;
     for (const e of flow.items.values()) {
       if (e.kind === "assistant" && e.data?.text?.trim()) {
-        said.push({ id: e.item_id, text: e.data.text });
+        said.push({ id: e.item_id, text: e.data.text, at: e.at || "" });
       }
     }
-    if (!said.length) return [];
+    if (!said.length) return said;
     if (rec?.kind === "reply") {
       const m = rec.message;
       const cached = typeof cachedMessage === "function" ? cachedMessage(rec) : undefined;
@@ -159,8 +161,9 @@ globalThis.ChatTimeline = (() => {
         const last = said.at(-1).text.trim();
         const truncated = cached === undefined && Boolean(m?.truncated || flow.snapshot?.final?.truncated);
         const same = last === told || (truncated && told.length >= 200 && last.startsWith(told.slice(0, 200)));
-        if (same) said.pop();
+        if (same) said.finalAt = said.pop().at || "";
       }
+      if (!said.finalAt && said.length) said.finalAt = m?.time || "";
     }
     return said;
   }
@@ -168,7 +171,8 @@ globalThis.ChatTimeline = (() => {
   function drawProgress(rec, flow) {
     if (!rec?.progress || !rec?.divider) return false;
     const said = progress(flow, rec);
-    const key = JSON.stringify(said.map((item) => [item.id, item.text]));
+    const finalAt = rec?.kind === "reply" ? (said.finalAt || "") : "";
+    const key = JSON.stringify([finalAt, ...said.map((item) => [item.id, item.text, item.at || ""])]);
     if (rec.progressKey === key) return false;
     rec.progressKey = key;
     if (!said.length) {
@@ -187,10 +191,14 @@ globalThis.ChatTimeline = (() => {
     } else {
       const was = rec.progressParts || new Map();
       rec.progressParts = new Map(
-        said.map(({ id, text }) => {
+        said.map(({ id, text, at }) => {
           const part = was.get(id) || { el: h("div.md") };
-          if (part.text !== text) renderMarkdown(part.el, text);
-          return [id, Object.assign(part, { text })];
+          const textChanged = part.text !== text;
+          if (textChanged) renderMarkdown(part.el, text);
+          if (textChanged || part.at !== (at || "")) {
+            if (typeof applySegTime === "function") applySegTime(part.el, at, text, part);
+          }
+          return [id, Object.assign(part, { text, at: at || "" })];
         }),
       );
       reconcile(
@@ -202,6 +210,17 @@ globalThis.ChatTimeline = (() => {
       rec.bub?.classList?.add?.("has-progress");
       rec.bub?.classList?.remove?.("fold");
       if (rec.kind === "notice") rec.el.classList?.add?.("has-progress");
+    }
+    rec.finalAt = finalAt;
+    if (
+      rec.kind === "reply" &&
+      rec.md &&
+      !rec.summary &&
+      !(typeof isBoss === "function" && isBoss(rec.message)) &&
+      !(typeof isUser === "function" && isUser(rec.message)) &&
+      !(typeof reportOf === "function" && reportOf(rec.message))
+    ) {
+      if (typeof applySegTime === "function") applySegTime(rec.md, finalAt, rec.text, rec, "finalTimeEl");
     }
     rec.dirty = true;
     if (typeof applyFolds === "function") applyFolds([rec]);

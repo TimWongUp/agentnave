@@ -47,10 +47,8 @@ from agentnave.naming import MemberIdentity, MemberName
 from agentnave.native_sessions import (
     boss_key,
     session_file,
-    session_model,
     session_model_and_effort,
 )
-from agentnave.native_sessions import session_model as _native_session_model
 from agentnave.private_naming import naming_peers, naming_scope, private_states
 from agentnave.store import (
     BotProjectRecord,
@@ -957,16 +955,9 @@ class ConversationStore(Groups):
             self._manager_session(session_id)  # Raise the handoff error when applicable.
             raise ValueError("workspace changed while starting the conversation; please retry")
 
-    def _manager_model(self, session: str | None) -> str | None:
-        boss = self._bosses.get(session or "")
-        return session_model(self.host, boss[1] if boss else None)
-
     def _manager_meta(self, session: str | None) -> tuple[str | None, str | None]:
         boss = self._bosses.get(session or "")
-        native_id = boss[1] if boss else None
-        if session_model is _native_session_model:
-            return session_model_and_effort(self.host, native_id)
-        return session_model(self.host, native_id), None
+        return session_model_and_effort(self.host, boss[1] if boss else None)
 
     def require_workspace(self, session_id: str | None) -> str | None:
         return self._manager_session(session_id)

@@ -906,33 +906,51 @@ test("deleteIsolated keeps its button disabled until completion or cancel and ig
   assert.equal(btn.disabled, false);
 });
 
-test("linked handoff workspaces keep boss character intact and render plain status, mutual links, or cleaned text", () => {
+test("linked handoff workspaces keep boss model line pure and move handoff links to the office header", () => {
   const routes = [];
-  let stopped = 0;
-  const h = (tag, attributes = {}, ...children) => ({
-    tag, attributes, children: children.flat(Infinity).filter(x => x != null && x !== false),
-    dataset: {}, classList: { toggle() {} }, listeners: {}, textContent: "",
-    replaceChildren(...items) { this.children = items; },
-    addEventListener(name, fn) { this.listeners[name] = fn; },
-    insertBefore(child, before) { child.parentNode = this; child.nextSibling = before; },
-    remove() {},
-  });
+  const h = (tag, attributes = {}, ...children) => {
+    const kids = children.flat(Infinity).filter(x => x != null && x !== false);
+    return {
+      tag, attributes, children: kids,
+      dataset: {}, classList: { toggle() {} }, listeners: {},
+      textContent: kids.map(k => (typeof k === "string" ? k : k.textContent || "")).join(""),
+      replaceChildren(...items) {
+        this.children = items;
+        this.textContent = items.map(k => (typeof k === "string" ? k : k.textContent || "")).join("");
+      },
+      addEventListener(name, fn) { this.listeners[name] = fn; },
+      insertBefore(child, before) { child.parentNode = this; child.nextSibling = before; },
+      remove() {},
+    };
+  };
   function linkedOffice(english = false) {
+    const headEl = h("header#floor-head");
+    const bossEl = h("section#boss");
     const context = vm.createContext({
       AN: { at: Date.parse }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
       ART: { character: (_host, model) => model || "default", figure: h, head: name => ({ name }), roundHead: name => ({ name }), lid: host => ({ host }), url: path => path },
-      el: { boss: h("section#boss") }, state: { groupsData: [], drawer: {} },
+      el: { boss: bossEl, head: headEl }, state: { groupsData: [], drawer: {} },
       L: (zh, en) => (english ? en : zh), cliName: host => host, modelName: model => model,
+      shownName: c => c.title || c.label, isolatedCount: n => `${n}`,
       h, href: path => path, go: path => routes.push(path),
       setHidden: (element, hidden) => { element.hidden = Boolean(hidden); },
-    setText: (element, text) => { element.textContent = text; },
+      setClass: (element, cls) => { element.className = cls; },
+      setText: (element, text) => { element.textContent = text; },
       setAttr: (element, key, value) => { element[key] = value; },
     });
-    context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
+    context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: d.effort || "" }); context.deskName ||= (d) => d.identity?.model_short || "";
     vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
     const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, h("span")]));
     rec.laptop = { laptop: { dress() {} } };
-    return { rec, update: c => context.updateBoss(rec, c, { running: 0, review: 0 }) };
+    return {
+      rec,
+      bossEl,
+      head: () => context.state.head,
+      update: c => {
+        context.renderHead({ group: c.group || "g1", ...c }, { running: 0, review: 0 });
+        context.updateBoss(rec, c, { running: 0, review: 0 });
+      },
+    };
   }
 
   const app = linkedOffice();
@@ -944,41 +962,50 @@ test("linked handoff workspaces keep boss character intact and render plain stat
   app.update(srcClaimed);
   assert.equal(app.rec.char, old.speaker.model);
   assert.equal(app.rec.portrait.hidden, true);
-  assert.deepEqual(app.rec.state.children, ["已由 Codex 接手", " · ", old.speaker.model]);
+  // Model line under boss name has ONLY model (never handoff text); handoff lives in header & aria-label.
+  assert.equal(app.rec.state.textContent, old.speaker.model);
+  assert.equal(app.head().sub.textContent, "Claude Code · 已由 Codex 接手");
+  assert.match(app.bossEl["aria-label"], /已由 Codex 接手/);
 
   app.update({ ...srcClaimed, handoff_to: [{ status: "marked" }] });
-  assert.deepEqual(app.rec.state.children, ["已标为已接手", " · ", old.speaker.model]);
+  assert.equal(app.rec.state.textContent, old.speaker.model);
+  assert.equal(app.head().sub.textContent, "Claude Code · 已标为已接手");
 
   app.update({
     ...srcClaimed,
     handoff_to: [{ status: "linked", group: "s-target", host: "codex", label: "Codex", title: "续做发布" }],
   });
-  const toLink = app.rec.state.children[0];
-  assert.equal(toLink.tag, "a.boss-link");
+  const toLink = app.head().sub.children[2];
+  assert.equal(toLink.tag, "a.fh-ho");
   assert.equal(toLink.attributes.href, "/chat/s-target");
-  assert.deepEqual(toLink.children, ["已由 Codex「续做发布」接手"]);
-  toLink.listeners.click({ preventDefault() {}, stopPropagation() { stopped++; } });
+  assert.equal(toLink.textContent, "已由 Codex「续做发布」接手");
+  toLink.listeners.click({ preventDefault() {} });
   assert.deepEqual(routes, ["/chat/s-target"]);
-  assert.equal(stopped, 1);
 
+  // Multiple handoff records show the latest in header and all of them in tooltip.
   app.update({
     host: "codex", label: "Codex", handoff: null,
-    handoff_from: [{ status: "linked", group: "s-source", host: "claude", label: "Claude Code", title: "发版检查" }],
+    handoff_from: [
+      { status: "linked", group: "s-older", host: "claude", label: "Claude Code", title: "初版" },
+      { status: "linked", group: "s-source", host: "claude", label: "Claude Code", title: "发版检查" },
+    ],
     messages: [speech("codex", "gpt-6", "2026-11-04T15:00:00Z")],
   });
-  const fromLink = app.rec.state.children[0];
-  assert.equal(fromLink.tag, "a.boss-link");
-  assert.deepEqual(fromLink.children, ["接手自 Claude Code「发版检查」"]);
-  fromLink.listeners.click({ preventDefault() {}, stopPropagation() { stopped++; } });
+  const fromLink = app.head().sub.children[2];
+  assert.equal(fromLink.tag, "a.fh-ho");
+  assert.equal(fromLink.textContent, "接手自 Claude Code「发版检查」");
+  assert.equal(app.head().sub.title, "接手自 Claude Code「初版」\n接手自 Claude Code「发版检查」");
+  fromLink.listeners.click({ preventDefault() {} });
   assert.deepEqual(routes, ["/chat/s-target", "/chat/s-source"]);
-  assert.equal(stopped, 2);
 
+  // Without a recorded model, model line stays completely empty (never replaced by handoff text).
   app.update({
     host: "codex", label: "Codex", handoff: null,
     handoff_from: [{ status: "cleaned" }],
     messages: [],
   });
-  assert.deepEqual(app.rec.state.children, ["接手自原 agent（已清理）"]);
+  assert.equal(app.rec.state.textContent, "");
+  assert.equal(app.head().sub.textContent, "Codex · 接手自原 agent（已清理）");
 
   const en = linkedOffice(true);
   en.update({
@@ -986,7 +1013,57 @@ test("linked handoff workspaces keep boss character intact and render plain stat
     handoff_to: [{ status: "cleaned", host: "codex", label: "Codex" }],
     messages: [],
   });
-  assert.deepEqual(en.rec.state.children, ["Taken over by Codex (cleaned)"]);
+  assert.equal(en.rec.state.textContent, "");
+  assert.equal(en.head().sub.textContent, "Claude Code · Taken over by Codex (cleaned)");
+});
+
+test("review #2: boss model and effort come from the same message and never borrow new session boss_effort for former boss", () => {
+  const h = (tag, attributes = {}, ...children) => {
+    const kids = children.flat(Infinity).filter(x => x != null && x !== false);
+    return {
+      tag, attributes, children: kids, dataset: {}, classList: { toggle() {} }, listeners: {},
+      textContent: kids.map(k => (typeof k === "string" ? k : k.textContent || "")).join(""),
+      replaceChildren(...items) {
+        this.children = items;
+        this.textContent = items.map(k => (typeof k === "string" ? k : k.textContent || "")).join("");
+      },
+      insertBefore(child, before) { child.parentNode = this; child.nextSibling = before; },
+      remove() {},
+    };
+  };
+  const context = vm.createContext({
+    AN: { at: Date.parse }, window: { addEventListener() {} }, ResizeObserver: class { observe() {} },
+    ART: { character: (_host, model) => model || "default", figure: h, head: name => ({ name }), roundHead: name => ({ name }), lid: host => ({ host }), url: path => path },
+    el: { boss: h("section#boss") }, state: { groupsData: [], drawer: {} },
+    L: zh => zh, cliName: host => host, modelName: model => model, h, href: p => p, go() {},
+    setHidden: (e, v) => { e.hidden = Boolean(v); }, setText: (e, t) => { e.textContent = t; }, setAttr: (e, k, v) => { e[k] = v; },
+  });
+  context.OfficeLook = look();
+  context.deskParts = (d) => ({ name: d.identity?.model_short || "", effort: d.effort || "" });
+  context.deskName = (d) => d.identity?.model_short || "";
+  vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
+  const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, h("span")]));
+  rec.laptop = { laptop: { dress() {} } };
+
+  // Cross-message: older Opus with max effort followed by newer Haiku without effort -> Haiku only, never "Haiku · max".
+  context.updateBoss(rec, {
+    host: "claude", label: "Claude Code", handoff: null,
+    messages: [
+      { kind: "prompt", time: "2026-11-04T10:00:00Z", speaker: { role: "manager", provider: "claude", model: "Opus 4.6", effort: "max" } },
+      { kind: "prompt", time: "2026-11-04T10:05:00Z", speaker: { role: "manager", provider: "claude", model: "Haiku 4.5" } },
+    ],
+  }, { running: 0, review: 0 });
+  assert.equal(rec.state.textContent, "Haiku 4.5");
+
+  // Same-CLI handoff before new boss speaks: still shows former boss (Opus 4.6) without borrowing new session's boss_effort ("low").
+  context.updateBoss(rec, {
+    host: "claude", previous_host: "claude", label: "Claude Code", handoff: "changed", boss_effort: "low",
+    messages: [
+      { kind: "prompt", time: "2026-11-04T10:00:00Z", speaker: { role: "manager", provider: "claude", model: "Opus 4.6" } },
+      { kind: "handoff", time: "2026-11-04T11:00:00Z", speaker: { role: "system" }, text: "handoff" },
+    ],
+  }, { running: 0, review: 0 });
+  assert.equal(rec.state.textContent, "Opus 4.6");
 });
 
 test("cleanup respects handoff_ms, pending state, and expired empty_claimed workspaces", async () => {

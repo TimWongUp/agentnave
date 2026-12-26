@@ -166,13 +166,16 @@ function renderReport(root, report, ctx) {
 function speakerDesk(m, ctx) {
   return m.desk && ctx.desks.get(m.desk);
 }
-function speakerName(m) {
+function speakerName(m, ctx) {
   const s = m.speaker || {};
   if (s.role === "system") return s.label || L("系统", "System");
   if (isUser(m)) return L("用户", "User");
   if (isReport(m)) return L("组员回报", "Member report");
   if (isBoss(m)) return L("主管", "Supervisor");
-  if (isDelegator(m)) return s.label;
+  if (isDelegator(m)) {
+    const desk = s.desk && ctx?.desks?.get(s.desk);
+    return s.label || desk?.role || AN.deskName(s);
+  }
   // A message signs with the name it was said under, not what its desk goes by now.
   return AN.deskName(s);
 }
@@ -185,6 +188,87 @@ function speakerSub(m, all = false) {
   if (s.role === "system" || isBoss(m) || isUser(m)) return "";
   const account = AN.accountOf(s);
   return all ? [AN.cliOf(s), account].filter(Boolean).join(" · ") : account || AN.cliOf(s);
+}
+// Strip a leading role prefix that duplicates the role label shown under the avatar (e.g. "组长·潮汐主题" -> "潮汐主题").
+function stripRolePrefix(name, rank) {
+  if (!name || !rank) return name || "";
+  const escaped = rank.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = name.replace(new RegExp(`^${escaped}\\s*[·・:：\\-]\\s*`, "i"), "").trim();
+  return stripped || name;
+}
+function bossModelText(m, ctx) {
+  const s = m.speaker || {};
+  if (!s.model) return "";
+  const { name, effort } = AN.deskParts({
+    identity: { provider: s.provider || ctx?.c?.host, model: s.model, model_short: s.model },
+    effort: s.effort || "",
+  });
+  return effort ? `${name} · ${effort}` : name;
+}
+function speakerModelText(m, ctx) {
+  const s = m.speaker || {};
+  if (s.role === "system" || isUser(m)) return "";
+  if (isReport(m)) return reporterNames(m, ctx);
+  if (isBoss(m)) return bossModelText(m, ctx);
+  if (isDelegator(m)) {
+    const desk = s.desk && ctx?.desks?.get(s.desk);
+    if (desk) return AN.deskName(desk);
+    return s.model ? bossModelText(m, ctx) : "";
+  }
+  return AN.deskName(s);
+}
+function speakerDisplay(m, ctx, rank) {
+  if (m.speaker?.role === "system" || isUser(m)) return { name: speakerName(m, ctx), fullName: speakerName(m, ctx), model: "" };
+  if (isReport(m)) return { name: L("组员回报", "Member report"), fullName: L("组员回报", "Member report"), model: reporterNames(m, ctx) };
+  if (isBoss(m)) {
+    const fullName = ctx?.c?.label || m.speaker?.label || L("主管", "Supervisor");
+    return { name: stripRolePrefix(fullName, rank), fullName, model: bossModelText(m, ctx) };
+  }
+  if (isDelegator(m)) {
+    const fullName = speakerName(m, ctx);
+    const name = stripRolePrefix(fullName, rank);
+    const model = speakerModelText(m, ctx);
+    return { name, fullName, model: model && model !== fullName && model !== name ? model : "" };
+  }
+  const role = speakerRole(m);
+  const model = AN.deskName(m.speaker || {});
+  if (role) {
+    const name = stripRolePrefix(role, rank);
+    return { name, fullName: role, model: model && model !== role && model !== name ? model : "" };
+  }
+  return { name: model, fullName: model, model: "" };
+}
+function targetNames(m, ctx) {
+  return targets(m, ctx)
+    .map((t) => {
+      if (t.kind === "boss") return L("主管", "Supervisor");
+      if (t.kind === "all") return L("所有人", "everyone");
+      const who = targetWho(t);
+      const role = who.identity?.role || t.d?.role || "";
+      if (role) return stripRolePrefix(role, L("组长", "Lead"));
+      return who.identity ? AN.deskName(who) : "";
+    })
+    .filter(Boolean);
+}
+function messageRecipientSummary(m, ctx) {
+  const names = targetNames(m, ctx);
+  if (names.length) return names.join(L("、", ", "));
+  if (m.thread?.kind === "room") {
+    const room = ctx.rooms.get(m.thread.id);
+    return room ? L(`会议「${room.title}」`, `meeting "${room.title}"`) : L("会议室", "meeting room");
+  }
+  if (isReport(m)) return L("组长", "Lead");
+  if (!isSender(m)) return ctx.channels?.owner.get(m.id) ? L("组长", "Lead") : L("主管", "Supervisor");
+  return "";
+}
+// Stable key for consecutive same-speaker collapsing (avatar + role + header omitted together).
+function messageSpeakerKey(m, ctx) {
+  if (!m || m.kind === "notice" || m.kind === "approval" || m.kind === "handoff" || m.kind === "typing") return "";
+  const s = m.speaker || {};
+  const rank = messageRank(m, ctx);
+  const { name, model } = speakerDisplay(m, ctx, rank);
+  const superior = (isBoss(m) && !isReport(m)) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
+  return JSON.stringify([Boolean(superior), isUser(m), isReport(m), s.role || "", s.desk || m.desk || "", rank, name, model]);
 }
 function speakerFace(m, ctx) {
   const s = m.speaker || {};
@@ -261,18 +345,35 @@ function verbOf(m, ctx) {
   if (m.kind === "typing") return ["", []]; // its bubble says what it is at
   if (isUser(m)) return ["", []];
   if (m.kind === "instruction") return ["", targets(m, ctx), "", L("仅 TA 可见", "Private")];
-  // A private task has one recipient, so only a meeting names who a message is for.
-  const to = t?.kind === "room" || (state.drawer?.kind === "channel" && (m.kind === "prompt" || m.kind === "steer")) ? targets(m, ctx) : [];
-  if (m.kind === "steer") return [L("插话", "Steer"), to, steerDelivery(m.status)];
-  if (m.kind === "forward") return [L("转发", "Forward"), to];
+  // A private task has one recipient, so only a meeting names who a message is for inside the bubble.
+  const to = t?.kind === "room" ? targets(m, ctx) : [];
+  if (m.kind === "steer") {
+    const names = targetNames(m, ctx);
+    const label = names.length ? L(`插话给 ${names.join("、")}`, `Steer to ${names.join(", ")}`) : L("插话", "Steer");
+    return [label, to, steerDelivery(m.status)];
+  }
+  if (m.kind === "forward") {
+    const names = targetNames(m, ctx);
+    const label = names.length ? L(`转发给 ${names.join("、")}`, `Forwarded to ${names.join(", ")}`) : L("转发", "Forward");
+    return [label, to];
+  }
   if (isDelegator(m)) {
-    const depth = m.delegation?.depth;
+    const names = targetNames(m, ctx);
+    const label = names.length ? L(`派给 ${names.join("、")}`, `Assigned to ${names.join(", ")}`) : L("派活", "Dispatch");
     const branch = m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : "";
-    return [depth ? L(`派活 · L${depth}`, `Dispatch · L${depth}`) : L("派活", "Dispatch"), to, branch];
+    return [label, to, branch];
   }
   if (isReport(m)) return ["", []];
   if (isBoss(m)) {
-    if (t?.kind !== "room") return [reportOf(m) ? L("指导", "Guidance") : L("任务", "Task"), to, m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : ""];
+    if (t?.kind !== "room") {
+      const names = targetNames(m, ctx);
+      const label = reportOf(m)
+        ? L("指导", "Guidance")
+        : names.length
+          ? L(`派给 ${names.join("、")}`, `Assigned to ${names.join(", ")}`)
+          : L("任务", "Task");
+      return [label, to, m.isolation_branch ? L(`隔离目录 · ${m.isolation_branch}`, `Isolated dir · ${m.isolation_branch}`) : ""];
+    }
     const round = m.round > 0 ? L(`第 ${m.round} 轮`, `Round ${m.round}`) : "";
     const where = state.drawer.kind === "room" || !room ? round : L(`「${room.title}」${round}`, `"${room.title}"${round ? ` · ${round}` : ""}`);
     return [m.round > 0 ? L("议题", "Topic") : L("发言", "Note"), to, where];
@@ -387,11 +488,13 @@ function eventText(m, ctx) {
 function createMessage(m) {
   const rec = { kind: m.kind, text: null };
   rec.time = h("time");
-  rec.ava = h("span.m-ava");
+  rec.face = h("span.m-face");
+  rec.rank = h("span.m-rank");
+  rec.ava = h("span.m-ava", {}, rec.face, rec.rank);
   rec.role = h("span.m-role");
   rec.name = h("b.m-name");
+  rec.model = h("span.m-model");
   rec.who = h("span.m-who");
-  rec.rank = h("span.m-rank");
   rec.way = h("span.m-way");
   if (m.kind === "notice" || m.kind === "approval") {
     rec.pending = h("b.ask-status", { hidden: true }, L("待答复", "Needs answer"));
@@ -406,10 +509,17 @@ function createMessage(m) {
       rec.usage = h("div.m-usage", { hidden: true });
       rec.more = h("button.more", { type: "button", hidden: true }, L("展开全文", "Show more"));
       rec.more.addEventListener("click", () => toggleMessage(rec));
+      rec.head = h(
+        "div.note-head",
+        {},
+        rec.ava,
+        h("div.m-row1", {}, rec.name, rec.time),
+        h("div.m-row2", {}, rec.model),
+      );
       rec.el = h(
         "div.note",
         {},
-        h("div.note-head", {}, rec.ava, rec.role, rec.name, rec.who, rec.rank, rec.way, rec.time),
+        rec.head,
         rec.bub,
         rec.usage,
         rec.more,
@@ -421,11 +531,7 @@ function createMessage(m) {
       "div.note",
       {},
       rec.ava,
-      rec.role,
       rec.name,
-      rec.who,
-      rec.rank,
-      rec.way,
       rec.pending,
       rec.text_,
       rec.question,
@@ -472,23 +578,17 @@ function createMessage(m) {
     rec.more = h("button.more", { type: "button", hidden: true }, L("展开全文", "Show more"));
     rec.more.addEventListener("click", () => toggleMessage(rec));
   }
+  rec.head = h(
+    "div.m-h",
+    {},
+    rec.ava,
+    h("div.m-row1", {}, rec.name, rec.time),
+    h("div.m-row2", {}, rec.model, rec.verb, rec.verb2, rec.lock),
+  );
   rec.el = h(
     "article.msg",
     {},
-    h(
-      "div.m-h",
-      {},
-      rec.ava,
-      rec.role,
-      rec.name,
-      rec.who,
-      rec.rank,
-      rec.way,
-      rec.verb,
-      rec.verb2,
-      rec.lock,
-      rec.time,
-    ),
+    rec.head,
     rec.bub,
     rec.meta,
     rec.usage || null,
@@ -503,7 +603,7 @@ function setFace(rec, m, ctx) {
   if (rec.avKey === key) return;
   rec.avKey = key;
   const face = speakerFace(m, ctx);
-  rec.ava.replaceChildren(...(face ? [face] : []));
+  rec.face.replaceChildren(...(face ? [face] : []));
 }
 // A long run's tail can sit unchanged for minutes: say what the CLI is doing and how long the
 // reply has been quiet, so a thinking CLI does not look stuck.
@@ -539,6 +639,41 @@ function typingStatus(m) {
 // what the member writes. Both are read from the task's record where there is one, else from the few facts the office
 // polls. Once the result is in, none of this is left: the bubble holds the result alone.
 const STEP_LINE = 20; // px: .run-window in chat-timeline.css
+function removeSegTime(container, owner, prop = "timeEl") {
+  const prev = owner?.[prop];
+  if (prev?.parentNode) prev.remove();
+  if (owner) {
+    owner[prop] = null;
+    owner[`${prop}At`] = "";
+  }
+  const orphan = container?.querySelector?.(".seg-at");
+  if (orphan) orphan.remove();
+}
+// Prefix an assistant segment with its first-seen local HH:MM timestamp: inline on plain paragraphs,
+// or on its own line above headings, lists, code blocks, tables, or blockquotes.
+function applySegTime(container, at, rawText, owner, prop = "timeEl") {
+  if (!container) return;
+  const ms = at ? AN.at(at) : 0;
+  if (!at || !ms) return removeSegTime(container, owner, prop);
+  let node = owner?.[prop];
+  if (!node) {
+    node = h("time.seg-at");
+    if (owner) owner[prop] = node;
+  }
+  if (owner?.[`${prop}At`] !== at) {
+    const full = fullTime(at);
+    setText(node, clock(at));
+    setAttr(node, "datetime", at);
+    setAttr(node, "title", full);
+    setAttr(node, "aria-label", full);
+    if (owner) owner[`${prop}At`] = at;
+  }
+  const first = [...(container.children || [])].find((child) => child !== node);
+  const inlineOk = first?.tagName === "P" && !first.classList?.contains?.("md-h") && !/^\s*>/.test(String(rawText || ""));
+  setClass(node, inlineOk ? "seg-at" : "seg-at seg-at-block");
+  const host = inlineOk ? first : container;
+  if (node.parentNode !== host || host.childNodes?.[0] !== node) host.prepend(node);
+}
 function drawTyping(rec) {
   const m = rec.message, live = globalThis.ChatTimeline?.live(rec);
   const turnKey = m.reply_to || m.task_id || "";
@@ -554,13 +689,15 @@ function drawTyping(rec) {
     text: own || (m.text || live?.said.length ? L("正在输出", "Writing") : L("正在处理", "Working")) }];
   rollSteps(rec, steps);
   tickTyping(rec);
-  const said = live?.said.length ? live.said : m.text ? [{ id: "", text: m.text }] : [];
+  const said = live?.said.length ? live.said : m.text ? [{ id: "", text: m.text, at: "" }] : [];
   const { stream } = rec, tail = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 32;
   const was = rec.said;
-  rec.said = new Map(said.map(({ id, text }) => {
+  rec.said = new Map(said.map(({ id, text, at }) => {
     const part = was.get(id) || { el: h(id ? "div.md" : "div.tail") };
-    if (part.text !== text) id ? renderMarkdown(part.el, text) : setText(part.el, text);
-    return [id, Object.assign(part, { text })];
+    const textChanged = part.text !== text;
+    if (textChanged) id ? renderMarkdown(part.el, text) : setText(part.el, text);
+    if (id && (textChanged || part.at !== (at || ""))) applySegTime(part.el, at, text, part);
+    return [id, Object.assign(part, { text, at: at || "" })];
   }));
   AN.reconcile(stream, [...rec.said.values()].map((part) => part.el));
   setHidden(stream, !said.length);
@@ -592,9 +729,12 @@ function rollSteps(rec, steps) {
   }
   rec.step = now;
   rec.steps = steps.length;
+  const ended = Boolean(rec.source?.finished || (rec.source?.snapshot && !["running", "pending"].includes(rec.source.snapshot.status)));
   setAttr(rec.bub, "data-state", now.state);
-  const tone = now.state === "waiting" ? "ask" : "run", look = globalThis.OfficeLook;
-  look?.sign(rec.sign, tone);
+  setAttr(rec.el, "data-state", now.state);
+  const tone = now.state === "waiting" ? "ask" : ended ? (now.state === "failed" ? "bad" : "done") : "run";
+  const look = globalThis.OfficeLook;
+  look?.sign(rec.sign, tone, tone === "run" && !ended);
   look?.wear(rec.bub, { kind: "bub", tone });
 }
 // The only part that moves with the clock.
@@ -741,23 +881,21 @@ function showQuestion(rec, approval) {
 
 function messageRank(m, ctx) {
   const desk = ctx.desks.get(m.desk);
-  if (isUser(m) || m.speaker?.role === "system") return "";
-  if (isDelegator(m) && ctx.channels?.owner.get(m.id)) return L("组长", "Lead");
-  if (isReport(m)) return "";
-  if (isBoss(m)) return L("主管", "Supervisor");
-  if (isDelegator(m)) return L("专业", "Specialist");
+  if (m.speaker?.role === "system") return "";
+  if (isUser(m)) return L("用户", "User");
+  if (isDelegator(m) && (ctx.channels?.owner.get(m.id) || ctx.channels?.leadKeys.has(m.speaker?.desk))) return L("组长", "Lead");
+  if (isReport(m)) return L("组员", "Member");
+  if (isBoss(m)) return L("主管", "Boss");
+  if (isDelegator(m)) return L("专业", "Pro");
   if (ctx.channels?.leadKeys.has(m.desk)) return L("组长", "Lead");
-  if (m.delegation?.bot || desk?.bot) return L("专业", "Specialist");
+  if (m.delegation?.bot || desk?.bot) return L("专业", "Pro");
   if (/review|评审/i.test(speakerRole(m))) return L("评审", "Review");
-  return "";
+  return L("组员", "Member");
 }
 
-// A lead's list has the supervisor on one side and the members on the other, so each answer in it says whom it is
-// for. What is handed down names its addressee in the bubble.
-function messageWay(m, ctx) {
-  const d = state.drawer;
-  if (d?.kind !== "channel" || !(d.key || d.lead) || !ChatSwarm.isLead(ctx, d) || (isBoss(m) && !isReport(m)) || isDelegator(m) || isUser(m)) return "";
-  return isReport(m) || ctx.channels.owner.get(m.id) ? L("↑ 组长", "↑ Lead") : L("↑ 主管", "↑ Supervisor");
+// Reporting upward to the lead/supervisor is the default, so no upward arrow label is shown.
+function messageWay() {
+  return "";
 }
 
 function applyMessageUsage(rec, m, group, deskKey) {
@@ -804,12 +942,34 @@ function updateMessage(rec, m, ctx, id) {
   const peer = state.peers?.has(id);
   setAttr(rec.el, "data-peer", peer ? m.desk : null);
   setFace(rec, m, ctx);
-  setText(rec.rank, messageRank(m, ctx));
+  const rank = messageRank(m, ctx);
+  const { name, fullName, model } = speakerDisplay(m, ctx, rank);
+  const accountTip = speakerSub(m, true);
+  const recipient = messageRecipientSummary(m, ctx);
+  const headerTip = [fullName, model, accountTip].filter(Boolean).join(" · ");
+  setText(rec.rank, rank);
   setText(rec.way, messageWay(m, ctx));
   setText(rec.role, speakerRole(m));
-  setText(rec.name, speakerName(m));
-  setText(rec.who, speakerSub(m));
-  setAttr(rec.who, "title", speakerSub(m, true) || null);
+  setText(rec.name, name);
+  setAttr(rec.name, "title", headerTip || null);
+  setText(rec.model, model);
+  setAttr(rec.model, "title", [model, accountTip].filter(Boolean).join(" · ") || null);
+  setText(rec.who, "");
+  setAttr(rec.who, "title", accountTip || null);
+  if (rec.head) setAttr(rec.head, "title", headerTip || null);
+  setAttr(
+    rec.el,
+    "aria-label",
+    [
+      rank,
+      fullName,
+      model,
+      accountTip,
+      recipient ? L(`发给 ${recipient}`, `to ${recipient}`) : "",
+    ]
+      .filter(Boolean)
+      .join(L("，", ", ")) || null,
+  );
   setText(rec.time, m.kind === "typing" ? "" : clock(m.time));
   setAttr(rec.time, "title", m.kind === "typing" ? null : fullTime(m.time));
   if (m.kind === "notice" || m.kind === "approval") {
@@ -831,13 +991,13 @@ function updateMessage(rec, m, ctx, id) {
   }
   AN.voice?.decorate(rec, m, ctx);
   const [verb, to, verb2 = "", lock = ""] = verbOf(m, ctx);
-  setClass(rec.verb, verb ? "m-verb m-tag" : "m-verb");
+  setClass(rec.verb, verb ? "m-verb" : "m-verb");
   const priv =
     m.kind === "instruction" ||
     (m.thread?.kind === "room" && m.visibility !== "public" && !isBoss(m));
   const original = ctx.channels?.byId.get(m.reply_to);
   rec.quote.hidden = !original || m.kind === "typing" || !original.text;
-  if (!rec.quote.hidden) setText(rec.quote, `${speakerName(original)} · ${gistOf(original, ctx).slice(0, 140)}`);
+  if (!rec.quote.hidden) setText(rec.quote, `${speakerName(original, ctx)} · ${gistOf(original, ctx).slice(0, 140)}`);
   const depth = Number(m.delegation?.depth) || 0;
   const superior = (isBoss(m) && !isReport(m)) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
   setClass(
@@ -972,6 +1132,7 @@ function renderMessageBody(rec, m, peer) {
     renderReport(rec.md, report, rec.ctx);
   } else {
     renderMarkdown(rec.md, body);
+    if (rec.finalAt && m.kind === "reply" && !isBoss(m) && !isUser(m)) applySegTime(rec.md, rec.finalAt, body, rec, "finalTimeEl");
   }
   rec.dirty = true;
   rec.bub?.classList?.toggle?.("fold", !open && !rec.bub.classList?.contains?.("has-progress"));

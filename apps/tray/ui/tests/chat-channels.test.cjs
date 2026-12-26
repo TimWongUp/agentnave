@@ -269,8 +269,11 @@ test("the account a call ran on is told on its card, in its bubble and in the he
   assert.equal(o.sub(), "Opus 4.6 · xhigh · Gmail · 干净 · 与组长「a」");
   const m = ctx.c.messages.find(one => one.id === "x-reply"), rec = context.createMessage(m);
   context.updateMessage(rec, m, ctx, m.id);
-  assert.equal(rec.who.textContent, "Gmail · 干净");
+  // F5: account is not displayed visibly in the message header, but stays in tooltip and aria-label.
+  assert.equal(rec.who.textContent, "");
   assert.equal(rec.who.getAttribute("title"), "Claude Code · Gmail · 干净");
+  assert.match(rec.head.getAttribute("title"), /Claude Code · Gmail · 干净/);
+  assert.match(rec.el.getAttribute("aria-label"), /Gmail · 干净/);
   el.office = {};
   context.layoutRooms = context.drawWires = () => {};
   const row = context.createDesk(ctx.desks.get("x"));
@@ -343,20 +346,24 @@ test("a channel disappears only once both the desk and its messages are gone", (
   assert.equal(state.drawer.kind, "all");
 });
 
-test("in a lead's list every answer says which way it goes, and none of the lists can be written in", () => {
+test("in a lead's list upward replies omit arrow labels while keeping recipients in aria-label, and none of the lists can be written in", () => {
   const { ctx, context, state } = day();
   const way = id => {
     const m = ctx.c.messages.find(one => one.id === id), rec = context.createMessage(m);
     context.updateMessage(rec, m, ctx, id);
     assert.equal(rec.el.querySelector("input,textarea,[contenteditable]"), null);
-    return [rec.way.textContent, rec.el.classList.contains("boss")];
+    return [rec.way.textContent, rec.el.classList.contains("boss"), rec.el.getAttribute("aria-label") || ""];
   };
   state.drawer = { kind: "channel", lead: "a", key: "a" };
-  assert.deepEqual(["a-reply", "x-reply", "z-reply"].map(way), [["↑ 主管", false], ["↑ 组长", false], ["↑ 组长", false]]);
-  assert.deepEqual(["task:a", "a-steer", "task:x"].map(way), [["", true], ["", true], ["", true]], "what goes down is on the other side and names its addressee");
+  const replies = ["a-reply", "x-reply", "z-reply"].map(way);
+  assert.deepEqual(replies.map(([w, b]) => [w, b]), [["", false], ["", false], ["", false]], "reporting upward is default, no ↑ arrow");
+  assert.match(replies[0][2], /发给 主管/);
+  assert.match(replies[1][2], /发给 组长/);
+  assert.match(replies[2][2], /发给 组长/);
+  assert.deepEqual(["task:a", "a-steer", "task:x"].map(way).map(([w, b]) => [w, b]), [["", true], ["", true], ["", true]]);
   for (const drawer of [{ kind: "channel", lead: "a", key: "x" }, { kind: "channel", lead: null, key: "solo" }, { kind: "all" }]) {
     state.drawer = drawer;
-    assert.deepEqual(way("x-reply"), ["", false], "with only two sides there is nothing to tell apart");
+    assert.deepEqual(way("x-reply").slice(0, 2), ["", false]);
   }
 });
 
@@ -636,9 +643,11 @@ test("members handing in is theirs, not a task of the supervisor's, and shows wh
   const rec = context.createMessage(m);
   context.updateMessage(rec, m, ctx, m.id);
   assert.equal(rec.name.textContent, "组员回报");
-  assert.equal(rec.rank.textContent, "");
-  assert.equal(rec.way.textContent, "↑ 组长");
+  assert.equal(rec.rank.textContent, "组员");
+  assert.equal(rec.ava.children.includes(rec.rank), true, "role sits under avatar inside .m-ava");
+  assert.equal(rec.way.textContent, "");
   assert.equal(rec.verb.textContent, "");
+  assert.match(rec.el.getAttribute("aria-label"), /发给 甲组/);
   assert.ok(!rec.el.classList.contains("boss"));
   assert.deepEqual(rec.md.querySelectorAll(".report-h b").map((n) => n.textContent), ["字体核对", "旧任务", "字体核对", "主管指导"]);
   assert.deepEqual(rec.md.querySelectorAll(".tp-badge").map((n) => n.textContent), ["已回复", "失败", "待答复"]);
@@ -675,4 +684,63 @@ test("fast is said like the effort, once", () => {
   assert.equal(deskParts(who({ fast: true })).effort, "fast");
   assert.equal(deskParts(who({ effort: "xhigh", fast: false })).effort, "xhigh");
   assert.doesNotMatch(deskName(who({ fast: true }, "grok-5-fast")), /fast.*fast/i);
+});
+
+test("F5: message header puts role under avatar, strips duplicate role prefix, deduplicates unnamed model, and writes text destinations", () => {
+  const { ctx, context, state } = day();
+  state.drawer = { kind: "channel", lead: "a", key: "a" };
+  const leadId = { provider: "claude", cli: "Claude Code", model: "claude-opus-5-6", model_short: "Opus 5.6", model_source: "native", role: "组长·潮汐主题" };
+  const mLead = {
+    id: "m-lead", kind: "reply", desk: "a", conversation: "c-a", thread: { kind: "desk", key: "a" },
+    time: "2026-10-15T10:00:00Z", text: "完成",
+    speaker: { role: "member", provider: "claude", model: "claude-opus-5-6", identity: leadId, effort: "high", account: { name: "Gmail", clean: true } },
+  };
+  const recLead = context.createMessage(mLead);
+  context.updateMessage(recLead, mLead, ctx, mLead.id);
+  assert.equal(recLead.rank.textContent, "组长");
+  assert.ok(recLead.ava.children.includes(recLead.rank), "role label sits inside .m-ava below avatar");
+  assert.equal(recLead.name.textContent, "潮汐主题", "duplicate 组长· prefix stripped for display");
+  assert.equal(recLead.model.textContent, "Opus 5.6 · high");
+  assert.match(recLead.head.getAttribute("title"), /组长·潮汐主题.*Opus 5\.6 · high.*Gmail · 干净/);
+  assert.equal(recLead.who.textContent, "");
+  assert.equal(recLead.way.textContent, "");
+
+  // Unnamed member: name IS the model, so row 2 model stays empty (no duplication).
+  const unnamedId = { provider: "codex", cli: "Codex", model: "gpt-5.4", model_short: "GPT-5.4", model_source: "native", role: "" };
+  const mUnnamed = {
+    id: "m-unnamed", kind: "reply", desk: "solo", conversation: "c-s", thread: { kind: "desk", key: "solo" },
+    time: "2026-10-15T10:01:00Z", text: "ok",
+    speaker: { role: "member", provider: "codex", model: "gpt-5.4", identity: unnamedId, effort: "medium" },
+  };
+  const recUnnamed = context.createMessage(mUnnamed);
+  context.updateMessage(recUnnamed, mUnnamed, ctx, mUnnamed.id);
+  assert.equal(recUnnamed.rank.textContent, "组员");
+  assert.equal(recUnnamed.name.textContent, "GPT-5.4 · medium");
+  assert.equal(recUnnamed.model.textContent, "", "no duplicate second line when unnamed");
+
+  // Dispatch and steer use plain words without arrows.
+  const target = { key: "x", identity: { provider: "codex", cli: "Codex", model: "gpt-5.4", model_short: "GPT-5.4", model_source: "native", role: "纯黑色板" } };
+  const mDisp = {
+    id: "m-disp", kind: "prompt", desk: "x", conversation: "c-x", thread: { kind: "desk", key: "x" },
+    time: "2026-10-15T10:02:00Z", text: "go",
+    speaker: { role: "delegator", desk: "a", label: "组长·潮汐主题", provider: "claude", model: "claude-opus-5-6" },
+    to: [target], delegation: { depth: 2 },
+  };
+  const recDisp = context.createMessage(mDisp);
+  context.updateMessage(recDisp, mDisp, ctx, mDisp.id);
+  assert.equal(recDisp.verb.textContent, "派给 纯黑色板");
+  assert.doesNotMatch(recDisp.verb.textContent, /↑|→|L2/);
+  assert.equal(recDisp.name.textContent, "潮汐主题");
+
+  const mSteer = {
+    id: "m-steer", kind: "steer", desk: "x", conversation: "c-x", thread: { kind: "desk", key: "x" },
+    time: "2026-10-15T10:03:00Z", text: "adjust", status: "delivered_to_runtime",
+    speaker: { role: "manager", provider: "claude", model: "claude-opus-5-6", effort: "high" },
+    to: [target],
+  };
+  const recSteer = context.createMessage(mSteer);
+  context.updateMessage(recSteer, mSteer, ctx, mSteer.id);
+  assert.equal(recSteer.rank.textContent, "主管");
+  assert.equal(recSteer.verb.textContent, "插话给 纯黑色板");
+  assert.equal(recSteer.model.textContent, "Opus 5.6 · high");
 });

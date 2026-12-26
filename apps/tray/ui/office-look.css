@@ -58,8 +58,10 @@
 :root:not([data-still]) :not([data-unseen]) > .trim[data-turns="along"] b { animation: pass-by 40s var(--t, 0s) infinite linear alternate; }
 @keyframes turn { to { transform: rotate(360deg); } }
 @keyframes pass-by { from { transform: rotate(calc(-1 * var(--sweep))); } to { transform: rotate(var(--sweep)); } }
-.typing-msg .bub { border: 1px solid color-mix(in srgb, var(--office-run-line) 45%, var(--line)); }
-.typing-msg .bub[data-state="waiting"] { border-color: color-mix(in srgb, var(--office-ask) 65%, var(--line)); }
+.tp-im .msg.typing-msg { --im-edge: color-mix(in srgb, var(--office-run-line) 45%, var(--line)); --im-edge-w: 1px; }
+.tp-im .msg.typing-msg[data-state="waiting"], .tp-im .msg.typing-msg:has(> .bub[data-state="waiting"]) { --im-edge: color-mix(in srgb, var(--office-ask) 65%, var(--line)); --im-edge-w: 1px; }
+.typing-msg .bub { border: 1px solid var(--im-edge, color-mix(in srgb, var(--office-run-line) 45%, var(--line))); }
+.typing-msg .bub[data-state="waiting"] { border-color: var(--im-edge, color-mix(in srgb, var(--office-ask) 65%, var(--line))); }
 
 /* ---- clockwork: everyone on the canvas but the supervisor is a wheel (office-gears.js), a hollow one that lies over the edge
    of whoever stands in it; it stands in for the ring and the piece the figure has otherwise. Its colour is the state. ---- */
@@ -117,15 +119,15 @@
 :root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face .head { background-color: var(--bg); }
 /* under a figure stand the name, the model and its effort, a line each (chat-office.js, PLATES); the name's place is the same
    for all, whether the others are there or not. The last line is let a little nearer to the rim, so "medium · fast" fits. */
-:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .role:not(:empty) { max-width: var(--line1); line-height: calc(17 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .role:not(:empty) { max-width: var(--line1); line-height: calc(16.5 * var(--u)); }
 :root:not([data-office-theme="tide"]) .stage > .floor .pod-toggle { max-width: var(--line1); }
-:root:not([data-office-theme="tide"]) .stage > .floor .pod-name { line-height: calc(17 * var(--u)); }
-:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .nm { flex-direction: column; align-items: center; max-width: var(--line2); line-height: calc(15.5 * var(--u)); }
-:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact, [data-named]) .nm { max-width: var(--line1); line-height: calc(17 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .pod-name { line-height: calc(16.5 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .nm { flex-direction: column; align-items: center; max-width: var(--line2); line-height: calc(14.5 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact, [data-named]) .nm { max-width: var(--line1); line-height: calc(16.5 * var(--u)); }
 :root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .nm > :first-child { max-width: 100%; }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(20 * var(--u)); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .zone-h .r { top: calc(var(--name) + 20 * var(--u)); max-width: var(--line2); line-height: calc(16 * var(--u)); text-align: center; }
-:root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff { display: block; max-width: calc(var(--line3) + 10 * var(--u)); overflow: hidden; word-spacing: -0.14em; text-overflow: ellipsis; font-size: inherit; line-height: calc(15 * var(--u)); font-weight: 450; color: color-mix(in srgb, var(--office-muted) 78%, var(--bg)); }
+:root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff { display: block; max-width: calc(var(--line3) + 10 * var(--u)); overflow: hidden; word-spacing: -0.14em; text-overflow: ellipsis; font-size: inherit; line-height: calc(14 * var(--u)); font-weight: 450; color: color-mix(in srgb, var(--office-muted) 78%, var(--bg)); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .eff { margin: 0 auto; font-size: inherit; line-height: calc(15 * var(--u)); }
 :root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff[hidden], :root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff i { display: none; }
 /* ---- a meeting: a curved table on a sector gear, which a pinion on the supervisor's chain rocks to and fro (office-gears.js).
@@ -165,9 +167,11 @@
 .second { stroke: var(--ink); stroke-width: 1; stroke-linecap: round; }
 :root[data-still] .second { visibility: hidden; }
 .sign .teeth { stroke-width: 1.6; stroke-linecap: butt; }
-/* in linear the sign of whoever is at work goes round. Ten times a second it moves on by a third of a pixel, which is as even to
-   the eye as every frame would be, for a third of the work. */
+/* in linear and running bubbles the sign of whoever is at work animates. Ten times a second the gear moves on by a third of a pixel,
+   which is as even to the eye as every frame would be, for a third of the work; tide's swell turns smoothly. */
 :root:not([data-still]) .sign[data-live]:not([data-unseen]) svg { animation: turn 12s var(--t, 0s) infinite steps(120); }
+:root:not([data-still])[data-office-theme="tide"] .sign[data-live]:not([data-unseen]) svg { animation: turn 14s var(--t, 0s) infinite linear; }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .sign[data-live] svg { animation: none; } }
 
 /* ---- tide ---- */
 [data-office-theme="tide"] { --lap: 80s; }
@@ -179,8 +183,11 @@
 .trim[data-kind="bub"] { left: 10px; right: 10px; bottom: -4px; height: 8px; overflow: hidden; }
 .trim[data-kind="bub"] b { top: 50%; height: 0; will-change: auto; }
 .trim[data-kind="bub"] svg { width: 1px; height: 1px; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-[data-office-theme="tide"] .typing-msg .bub { border-color: color-mix(in srgb, var(--office-run-line) 42%, var(--line)); border-bottom-color: transparent; padding-bottom: 12px !important; }
-[data-office-theme="tide"] .typing-msg .bub[data-state="waiting"] { border-color: color-mix(in srgb, var(--office-ask) 60%, var(--line)); border-bottom-color: transparent; }
+[data-office-theme="tide"] .tp-im .msg.typing-msg { --im-edge: color-mix(in srgb, var(--office-run-line) 42%, var(--line)); --im-edge-w: 1px; }
+[data-office-theme="tide"] .tp-im .msg.typing-msg[data-state="waiting"],
+[data-office-theme="tide"] .tp-im .msg.typing-msg:has(> .bub[data-state="waiting"]) { --im-edge: color-mix(in srgb, var(--office-ask) 60%, var(--line)); --im-edge-w: 1px; }
+[data-office-theme="tide"] .typing-msg .bub { border-color: var(--im-edge); border-bottom-color: transparent; padding-bottom: 12px !important; }
+[data-office-theme="tide"] .typing-msg .bub[data-state="waiting"] { border-color: var(--im-edge); border-bottom-color: transparent; }
 /* a line of water with a joint at either end */
 .strand .rail { top: 50%; height: calc(2 * var(--u)); margin-top: calc(-1 * var(--u)); border-radius: 9px; background: var(--office-wire); }
 .strand.run .rail { display: none; }

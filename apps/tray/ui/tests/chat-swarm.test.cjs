@@ -547,10 +547,10 @@ test("in linear every row ends with its state: a small wheel goes round for whoe
   assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /1 进行中，3 已结束/);
   pod.querySelector(".pod-toggle").click();
   assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "3/5", "with the members folded away a team shows ended/total without alarming on member failures");
-  // Tide's sign is its own, and stands still.
+  // Tide's running sign also animates with its own wave motion (F1).
   root.dataset.officeTheme = "tide";
   o.draw();
-  assert.deepEqual(state(o.desk("run")), ["", "run", false]);
+  assert.deepEqual(state(o.desk("run")), ["", "run", true]);
   delete root.dataset.officeTheme;
   o.draw();
   assert.deepEqual(state(o.desk("run")), ["", "run", true]);

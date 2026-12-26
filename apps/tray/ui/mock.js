@@ -1075,10 +1075,22 @@ All checks passed!
     };
     const office = () => {
       messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+      const hoMode = q.get("handoff");
+      const handoff_from = hoMode
+        ? [{
+            status: "linked",
+            group: "s-prev-demo",
+            host: "codex",
+            label: "Codex 桌面",
+            title: hoMode === "long"
+              ? "超长历史会话标题：办公室界面重构、多主题切换与跨平台发布前回归检查全量核对记录"
+              : "办公室旧版验收",
+          }]
+        : [];
       return { group, label: manager.label, host: manager.provider, boss_effort: manager.effort || null, title: "办公室重绘与发布验收", project: "agentnave",
         project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
         updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks), rooms, delegations, messages,
-        isolated: [], members: [] };
+        handoff_from, isolated: [], members: [] };
     };
     if (DEMO) {
       const round = Math.floor(demoTime() / ROUND);

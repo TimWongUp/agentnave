@@ -118,6 +118,7 @@ function renderHead(c, n) {
     state.head = {
       title: h("h1"),
       sub: h("span.fh-sub"),
+      subKey: "",
       usage: typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null,
       run: h("span.pill.tone-run"),
       iso: h("button.pill.act", { type: "button" }),
@@ -132,7 +133,7 @@ function renderHead(c, n) {
   }
   const t = state.head;
   setText(t.title, shownName(c));
-  setText(t.sub, c.label);
+  renderHeadSub(t, c);
   const dirs = c.isolated?.length || 0;
   t.iso.hidden = !dirs;
   setClass(t.iso, "pill act tone-idle");
@@ -160,19 +161,21 @@ function seatHolder(c) {
   const at = marks.length && c.handoff === "changed" ? Math.max(...marks) : null;
   const later = (m) => m.speaker.provider === c.host && (at === null || AN.at(m.time) >= at);
   const earlier = (m) => !later(m);
-  const modelOf = (when) => bossSpeech(c, (m) => m.speaker.model && when(m))?.model || "";
-  const effortOf = (when) => bossSpeech(c, (m) => m.speaker.effort && when(m))?.effort || "";
+  // Pick model and effort from the same message so a newer model never inherits an older turn's effort.
+  const metaOf = (when) => {
+    const s = bossSpeech(c, (m) => m.speaker.model && when(m));
+    return { model: s?.model || "", effort: s?.effort || "" };
+  };
   const before = c.previous_host || (c.handoff === "changed" && bossSpeech(c, earlier)?.provider) || "";
   // Handoff metadata alone is not work: only a dispatch or hosting message earns a portrait.
   const workedBefore = (m) => earlier(m) && m.speaker.provider === before;
-  if (!before || !bossSpeech(c, workedBefore)) return { host: c.host, model: modelOf(later), effort: effortOf(later), former: null };
+  if (!before || !bossSpeech(c, workedBefore)) return { host: c.host, ...metaOf(later), current: true, former: null };
   const former = {
     host: before,
-    model: modelOf((m) => earlier(m) && m.speaker.provider === before),
-    effort: effortOf((m) => earlier(m) && m.speaker.provider === before),
+    ...metaOf((m) => earlier(m) && m.speaker.provider === before),
   };
-  if (!bossSpeech(c, later)) return { ...former, former: null };
-  return { host: c.host, model: modelOf(later), effort: effortOf(later), former };
+  if (!bossSpeech(c, later)) return { ...former, current: false, former: null };
+  return { host: c.host, ...metaOf(later), current: true, former };
 }
 // `live` only means a server is running work right now; an idle boss dozes off like its desks do.
 function recentlyActive(c) {
@@ -294,10 +297,8 @@ function handoffParts(c) {
   const parts = [];
   for (const item of c.handoff_from || []) {
     if (item.status === "linked" && item.group) {
-      parts.push({
-        text: L(`接手自 ${item.label}「${item.title}」`, `Taken over from ${item.label} "${item.title}"`),
-        group: item.group,
-      });
+      const prefix = L(`接手自 ${item.label}「`, `Taken over from ${item.label} "`), suffix = L("」", '"');
+      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group });
     } else if (item.status === "cleaned") {
       parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent") });
     }
@@ -308,57 +309,62 @@ function handoffParts(c) {
     } else if (item.status === "claimed") {
       parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`) });
     } else if (item.status === "linked" && item.group) {
-      parts.push({
-        text: L(`已由 ${item.label}「${item.title}」接手`, `Taken over by ${item.label} "${item.title}"`),
-        group: item.group,
-      });
+      const prefix = L(`已由 ${item.label}「`, `Taken over by ${item.label} "`), suffix = L("」接手", '"');
+      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group });
     } else if (item.status === "cleaned") {
       parts.push({ text: L(`已由 ${item.label} 接手（已清理）`, `Taken over by ${item.label} (cleaned)`) });
     }
   }
   return parts;
 }
-// `model`: what the supervisor runs on, and how hard it tries where that is told.
-function renderBossState(rec, parts, tookOver, model, effort = "") {
-  const linkTexts = parts.map((p) => p.text);
-  const allTexts = [...linkTexts, tookOver, model].filter(Boolean);
-  const full = [...allTexts, effort].filter(Boolean).join(" · ");
-  if (!parts.length && !effort) {
+function handoffNotes(c) {
+  return [...handoffParts(c), ...(c.took_over ? [{ text: c.took_over }] : [])];
+}
+// The office header carries the app name and the latest handoff record; earlier ones stay in its tooltip.
+function renderHeadSub(t, c) {
+  const notes = handoffNotes(c), latest = notes.at(-1) || null;
+  const tip = notes.length ? notes.map((p) => p.text).join("\n") : null;
+  const key = JSON.stringify([c.label || "", latest, tip || ""]);
+  if (t.subKey === key) return;
+  t.subKey = key;
+  const nodes = [h("span.fh-app", {}, c.label || "")];
+  if (latest) {
+    const content = latest.title != null
+      ? [h("span.fh-ho-fix", {}, latest.prefix), h("span.fh-ho-title", {}, latest.title), h("span.fh-ho-fix", {}, latest.suffix)]
+      : [h("span.fh-ho-title", {}, latest.text)];
+    const ho = latest.group
+      ? h("a.fh-ho", { href: href(`/chat/${encodeURIComponent(latest.group)}`), title: tip }, ...content)
+      : h("span.fh-ho", { title: tip }, ...content);
+    if (latest.group) {
+      ho.addEventListener?.("click", (e) => {
+        e.preventDefault();
+        go(`/chat/${encodeURIComponent(latest.group)}`);
+      });
+    }
+    nodes.push(h("span.fh-sep", {}, " · "), ho);
+  }
+  t.sub.replaceChildren(...nodes);
+  setAttr(t.sub, "title", tip);
+}
+// Only the supervisor's model and effort live under their name; without a recorded model, leave it empty.
+function renderBossState(rec, model, effort = "") {
+  const shownModel = model || "";
+  const shownEffort = shownModel ? effort || "" : "";
+  const full = [shownModel, shownEffort].filter(Boolean).join(" · ");
+  if (!shownEffort) {
     if (rec.stateKey) {
       rec.state.replaceChildren?.();
       rec.stateKey = "";
     }
-    setText(rec.state, full);
+    setText(rec.state, shownModel);
   } else {
-    const key = JSON.stringify([parts, tookOver || "", model, effort]);
+    const key = JSON.stringify([shownModel, shownEffort]);
     if (rec.stateKey !== key) {
       rec.stateKey = key;
-      const items = [
-        ...parts,
-        ...(tookOver ? [{ text: tookOver }] : []),
-        ...(model ? [{ text: model }] : []),
-      ];
-      const nodes = [];
-      items.forEach((item, index) => {
-        if (index > 0) nodes.push(" · ");
-        if (item.group) {
-          const link = h("a.boss-link", { href: href(`/chat/${encodeURIComponent(item.group)}`) }, item.text);
-          link.addEventListener?.("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            go(`/chat/${encodeURIComponent(item.group)}`);
-          });
-          nodes.push(link);
-        } else {
-          nodes.push(item.text);
-        }
-      });
-      if (effort) nodes.push(h("span.eff", {}, h("i", {}, " · "), h("span", {}, effort)));
-      rec.state.replaceChildren(...nodes);
+      rec.state.replaceChildren(shownModel, h("span.eff", {}, h("i", {}, " · "), h("span", {}, shownEffort)));
     }
   }
   setAttr(rec.state, "title", full || null);
-  return [...linkTexts, tookOver].filter(Boolean);
 }
 function updateBoss(rec, c, n) {
   const holder = seatHolder(c);
@@ -397,9 +403,10 @@ function updateBoss(rec, c, n) {
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
   if (!linearOffice()) OfficeLook.wear(el.boss, { kind: "boss", tone: mood === "working" ? "run" : "rest" });
-  const effort = holder.effort || (holder.host === c.host ? c.boss_effort : "") || "";
-  const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model }, effort }) : { name: "", effort };
-  const notes = renderBossState(rec, handoffParts(c), c.took_over, named.name, named.effort);
+  const effort = holder.effort || (holder.current && holder.host === c.host ? c.boss_effort : "") || "";
+  const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model }, effort }) : { name: "", effort: "" };
+  renderBossState(rec, named.name, named.effort);
+  const notes = handoffNotes(c).map((p) => p.text);
   const zhNote = notes.length ? `${notes.join("，")}，` : "";
   const enNote = notes.length ? `${notes.join(", ")}, ` : "";
   setAttr(
@@ -1178,7 +1185,11 @@ function ingest(c, ctx, newGroup) {
 // (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members fan out behind it (ChatSwarm.fan) or, in a theme with gears, stand
 // around it as wheels in its mesh (OfficeGears.team).
 const RING = { boss: 232, halo: 22, case: 44, lead: 144, face: 74, inset: 7 }; // px in the world: radii, the halo around the supervisor's or the case of their clock, a member's face and how far it stands in from the middle of its piece
-const GAP = { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 44 }, rest: 34, line: 10 }; // wheels: their teeth have air between them already; line: the same air at either end of every line
+const GAP = {
+  blocks: 26, boss: 58, wheels: { blocks: 19, boss: 44 },
+  tight: { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 36 } },
+  rest: 34, line: 10,
+}; // wheels: their teeth have air between them already; line: the same air at either end of every line
 const FIT = 1.35; // the overview never shows the floor larger than this
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
@@ -1190,7 +1201,7 @@ function inRing(R, u, { lines, most, end, off = 0.012, badge = false }) {
   let least = 0.082 * wide, say, sayW;
   if (badge) {
     // Keep the supervisor status pill strictly inside the inner ring (R - 3.5) with >= 6px clearance at all four corners.
-    const cap = Math.min(u, 1.5), badgeH = 20 * cap, safe = R - 3.5 - 6, halfW = Math.min(0.55 * R, 58 * cap);
+    const badgeH = 19 * u, safe = R - 3.5 - 6, halfW = Math.min(0.62 * R, 60 * u);
     say = Math.max(0.068 * wide, R - Math.sqrt(Math.max(0, safe * safe - halfW * halfW)));
     sayW = 2 * Math.sqrt(Math.max(0, safe * safe - (R - say) ** 2));
     least = Math.max(least, say + badgeH + 4);
@@ -1203,12 +1214,17 @@ function inRing(R, u, { lines, most, end, off = 0.012, badge = false }) {
     ...(sayW != null ? { "say-w": sayW } : {}),
   }; // say: where a word of 20 lines stands over the hair
 }
-const TEXTS = { lead: { lines: 32, most: 0.9, end: 0.88 }, boss: { lines: 54, most: 0.86, end: 0.935, badge: true } };
+const TEXTS = { lead: { lines: 42, most: 0.9, end: 0.92 }, boss: { lines: 51, most: 0.86, end: 0.94, badge: true } };
+const COMPACT_TEXTS = { lead: { lines: 17, most: 0.9, end: 0.88 }, boss: { lines: 20, most: 0.86, end: 0.92, badge: true } };
 // Inside a wheel, or the dial, the text has three lines, `rows` high: the name, the model and its effort, closer under the desk.
 // `free` is the radius it has to itself, short of the rim; a line is no wider than that leaves it where it stands.
 const PLATES = {
-  lead: { lines: 41, most: 0.9, end: 0.945, off: -0.0105, rows: [17, 13, 11], free: 130 },
-  boss: { lines: 54, most: 0.86, end: 0.944, off: -0.001, rows: [23, 17, 14], free: 220, badge: true },
+  lead: { lines: 45, most: 0.9, end: 0.945, off: -0.0105, rows: [16.5, 14.5, 14], free: 130 },
+  boss: { lines: 51, most: 0.86, end: 0.944, off: -0.001, rows: [20, 16, 15], free: 220, badge: true },
+};
+const COMPACT_PLATES = {
+  lead: { lines: 17, most: 0.9, end: 0.91, off: -0.0105, rows: [16.5, 14.5, 14], free: 130 },
+  boss: { lines: 20, most: 0.86, end: 0.92, off: -0.001, rows: [20, 16, 15], free: 220, badge: true },
 };
 function inPlate(R, u, { rows, free, ...plate }) {
   const at = inRing(R, u, plate), low = rows.map((_, i) => at.name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u);
@@ -1262,7 +1278,7 @@ const Orbit = (() => {
   // The further out the overview's camera has to be, the larger the text is set in the world, so that it reads
   // on the stage. The size is picked with the arrangement, at rest in the overview, and never by the camera:
   // zooming only moves and scales the finished picture.
-  const TEXT = [1.3, 1.45, 1.6, 1.8, 2, 2.2], READ = 1.08;
+  const TEXT = [1.3, 1.45, 1.6, 1.8, 2, 2.2, 2.35], U_COMPACT_MAX = 3.5, READ = 1.02;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   let cam = { x: 0, y: 0, k: 1 };
   let shown = ""; // the transform as written: read back, a browser spells it its own way
@@ -1453,8 +1469,9 @@ const Orbit = (() => {
     const core = [[0, 0, 0, 0, out], ...(under ? [[0, RING.boss + under / 2, w / 2, under / 2, 0]] : [])];
     const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
     // Polls ask again and again; only another question is worth solving.
-    const key = JSON.stringify([geared, units.map(({ plan, walls, cells, more }) => plan?.key || walls || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
-    const { blocks: gap, boss: clear } = geared ? GAP.wheels : GAP;
+    const gaps = blocks.length >= 7 ? GAP.tight : GAP;
+    const { blocks: gap, boss: clear } = geared ? gaps.wheels : gaps;
+    const key = JSON.stringify([geared, gap, clear, units.map(({ plan, walls, cells, more }) => plan?.key || walls || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
     if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(units, core, room, { gap, clear, oval, loyal: view ? Infinity : 1.08 }) };
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
@@ -1569,26 +1586,33 @@ const Orbit = (() => {
       OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), turn: spot.turn, small, calm: !drawn || !canAnimate() });
     }
   }
-  let inWheels = null; // which of the two ways the text was last placed
+  let inWheels = null, compactText = false; // which of the two ways the text was last placed
   const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
   function arrange(blocks) {
     write(world, { face: OfficeLook.geared() ? OfficeGears.FACE : RING.face });
     const geared = OfficeLook.geared();
     if (geared !== inWheels) for (const name of Object.keys(inPlate(1, 1, PLATES.lead))) for (const node of [world, el.boss]) node.style.setProperty(`--${name}`, "");
-    const at = (size) => {
-      if (size !== text || geared !== inWheels) {
+    const at = (size, compact = false) => {
+      if (size !== text || geared !== inWheels || compact !== compactText) {
         text = size;
         inWheels = geared;
-        const inside = (who) => (geared ? inPlate(RING[who], size, PLATES[who]) : inRing(RING[who], size, TEXTS[who]));
+        compactText = compact;
+        world.toggleAttribute("data-compact-text", compact);
+        const plates = compact ? COMPACT_PLATES : PLATES, texts = compact ? COMPACT_TEXTS : TEXTS;
+        const inside = (who) => (geared ? inPlate(RING[who], size, plates[who]) : inRing(RING[who], size, texts[who]));
         write(world, { u: size, R: RING.lead, ...inside("lead") });
         write(el.boss, { R: RING.boss, ...inside("boss") });
       }
       return survey(blocks);
     };
-    let found = at(text || TEXT[0]);
-    if (drawn && (view || ((found.reads >= READ * 0.94 || text === TEXT.at(-1)) && (found.reads <= READ * 1.3 || text === TEXT[0])))) return found;
-    for (const size of TEXT) if ((found = at(size)).reads >= READ) break;
-    return found;
+    let found = at(text || TEXT[0], compactText);
+    if (drawn && view) return found;
+    if (drawn && !compactText && (found.reads >= READ * 0.96 || text === TEXT.at(-1)) && (found.reads <= READ * 1.3 || text === TEXT[0]) && found.reads >= READ * 0.96) return found;
+    for (const size of TEXT) if ((found = at(size, false)).reads >= READ) return found;
+    // Crowded floor: hide model & effort lines (hover card still shows them) so names and status stay legible.
+    const k = fit(found.bounds).k || 1;
+    const need = clamp(Math.ceil((READ / k) * 20) / 20, TEXT.at(-1), U_COMPACT_MAX);
+    return at(need, true);
   }
   function place() {
     if (!visible() || !state.bossRec) return;
@@ -1767,8 +1791,10 @@ const Orbit = (() => {
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
     for (const node of [world, el.boss]) for (const name of ["u", "R", "face", "say-w", ...Object.keys(inPlate(1, 1, PLATES.lead))]) node.style.setProperty(`--${name}`, "");
+    world.removeAttribute("data-compact-text");
     oval = bounds = view = detail = null;
     text = 0;
+    compactText = false;
     owed = drawn = false;
   }
 

@@ -123,7 +123,7 @@ button { font: inherit; color: inherit; cursor: default; }
 .boss:active, .more-row:active { transition-duration: 0s; opacity: .82; }
 .face { flex: none; }
 .face, .face .head { display: block; width: 34px; height: 34px; border-radius: 27%; }
-.head { display: inline-block; background: color-mix(in srgb, var(--mc, var(--idle)) 14%, var(--solid)) no-repeat center / cover; }
+.head { display: inline-block; background-color: color-mix(in srgb, var(--mc, var(--idle)) 14%, var(--solid)); }
 .face .head { box-shadow: 0 0 0 1.5px var(--ink), 0 0 0 3.5px var(--ring, transparent); }
 .tile .head { box-shadow: 0 0 0 1.5px var(--ink); }
 .nm { flex: 1; min-width: 0; }
