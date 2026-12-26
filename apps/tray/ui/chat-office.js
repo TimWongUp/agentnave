@@ -232,7 +232,6 @@ function setState(cell, tone, word) {
 }
 const icon = (...paths) => svg("svg", { class: "ico", viewBox: "0 0 20 20", "aria-hidden": "true" }, ...paths.map((d) => svg("path", { d })));
 const talkIcon = () => icon("M2.8 8.6c0-2.5 2.4-4.5 5.3-4.5s5.3 2 5.3 4.5-2.4 4.5-5.3 4.5c-.7 0-1.3-.1-1.9-.3l-2.5 1.3.4-2.5a4.2 4.2 0 0 1-1.3-3Z", "M15.5 8.3c1.1.8 1.7 1.9 1.7 3.2a3.9 3.9 0 0 1-1.2 2.7l.4 2.2-2.2-1.1c-1.6.4-3.2.1-4.4-.8");
-const meetIcon = () => icon("M3.5 11.5h13M6 11.5V16M14 11.5V16", "M6.7 8.6a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM13.3 8.6a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z");
 
 function createBoss() {
   const rec = {
@@ -259,7 +258,7 @@ function createBoss() {
   rec.meets = h("div.boss-side", { hidden: true }, rec.meetsSec);
   const usage = typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null;
   el.boss.replaceChildren(
-    h("h2.zone-h", {}, h("span.zone-name", {}, L("主管办公室", "Supervisor’s office")), rec.state),
+    h("h2.zone-h", {}, h("span.zone-name", {}, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office")), rec.state),
     (rec.row = h(
       "div.boss-row",
       {},
@@ -363,10 +362,11 @@ function updateBoss(rec, c, n) {
     ? (c.boss_art_model || model)
     : model;
   if (linearOffice()) {
-    const key = JSON.stringify([holder.host, artModel]);
+    // the app they sit in, as in the list of conversations: nobody below has a mark like it
+    const key = c.app || c.host;
     if (rec.logoKey !== key) {
       rec.logoKey = key;
-      rec.scene.replaceChildren(modelLogo({ provider: holder.host, model: artModel }));
+      rec.scene.replaceChildren(hostTile(key, c.label));
     }
   } else {
     dress(rec, ART.character(holder.host, artModel), rec.scene, rec.front);
@@ -447,6 +447,7 @@ function isSideSelected(item, sel) {
   if (item.scope.kind === "desk") return sel.kind === "desk" && sel.key === item.scope.key;
   return false;
 }
+const faces = ({ heads, seats }, most) => h("span.td-heads", {}, heads.slice(0, most).map((d, i) => h("span.td-head", { "data-tone": seats?.[i] }, officeFace(d))), heads.length > most && h("small", {}, `+${heads.length - most}`));
 function sideList(node, title, items) {
   const sel = activeSelection();
   // A relative time is patched in place; it never rebuilds the list.
@@ -470,15 +471,15 @@ function sideList(node, title, items) {
   }
   node.dataset.key = key;
   node.times = [];
-  const rows = [], linear = linearOffice(), most = linear ? 10 : 5; // faces in a row
+  const rows = [], linear = linearOffice();
   for (const item of items) {
     const selected = isSideSelected(item, sel);
     const row = h(
       `button.td-row${selected ? ".sel" : ""}`,
       { type: "button", title: [item.name, item.sub, linear && item.who].filter(Boolean).join("\n"), "aria-label": linear ? [item.name, item.sub, item.word, item.who, item.time].filter(Boolean).join(L("，", ", ")) : null, "data-tone": item.tone },
-      linear ? h("span.td-mark", {}, meetIcon()) : OfficeLook.sign(h("i"), item.tone),
+      linear ? faces(item, item.heads.length > 3 ? 2 : 3) : OfficeLook.sign(h("i"), item.tone), // in linear a row of several people begins with them
       h("span.td-main", {}, h("span.td-name", {}, item.name), h("span.td-sub", {}, linear ? item.brief : item.sub)),
-      h("span.td-heads", {}, item.heads.slice(0, most).map((d, i) => h("span.td-head", { "data-tone": item.seats?.[i] }, officeFace(d))), item.heads.length > most && h("small", {}, `+${item.heads.length - most}`)),
+      !linear && faces(item, 5),
       linear ? stateCell() : item.time && (node.times[rows.length] = h("span.td-time", {}, item.time)),
     );
     if (linear) setState(row.querySelector(".row-state"), item.tone, item.word);
@@ -558,9 +559,11 @@ function createDesk(d) {
   rec.avatar = h("span.finished-face");
   rec.effort.append(h("i", {}, " · "), rec.word);
   rec.nm.append(rec.model, rec.effort);
-  rec.label = h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), rec.role);
+  // In linear "Lead" stands right behind the name.
+  const linear = linearOffice();
+  rec.label = h("div.label", {}, rec.nm, h("div.cli", {}, rec.cliText), linear ? h("span.who", {}, rec.role, rec.lead) : rec.role);
   rec.el = h("button.desk", { type: "button" },
-    h("span.desk-tags", {}, rec.lead, rec.specialist, rec.reviewer, rec.access),
+    h("span.desk-tags", {}, !linear && rec.lead, rec.specialist, rec.reviewer, rec.access),
     rec.say, rec.avatar, rec.label, rec.state);
   rec.d = d;
   // Always its own conversation, however often it is clicked.
@@ -624,7 +627,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
   setHidden(rec.state, !linear);
-  if (linear) setState(rec.state, tone, { ask: rec.lead.hidden && L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped") }[tone]); // a lead's question is on a button
+  if (linear) setState(rec.state, tone, { ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped") }[tone]);
   setAttr(rec.el, "data-tone", tone);
   setAttr(rec.el, "data-kind", !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null);
   deskArt(rec, d, compact, worker && !folded && !linear);
@@ -980,6 +983,7 @@ function renderOffice(c, ctx, n, newGroup) {
     deskNodes = deskNodes.filter(node => !ordinary.has(node));
     const solo = loose.filter(d => !d.room || !ctx.rooms.has(d.room));
     setHidden(el.direct, !solo.length);
+    if (el.directCount) setText(el.directCount, String(solo.length));
     reconcile(el.direct.querySelector(".pod-grid"), solo.map(d => state.deskRecs.get(d.key).el), still);
     el.floor.classList.toggle("has-teams", floor.some(d => ctx.teams?.has(d.key)));
   }
@@ -999,7 +1003,7 @@ function renderOffice(c, ctx, n, newGroup) {
   if (el.corner) reconcile(el.corner, corner);
   reconcile(el.desks, deskNodes, still);
   if (focused && focused !== document.body && document.activeElement === document.body && (el.desks.contains(focused) || el.direct?.contains(focused))) focused.focus({ preventScroll: true });
-  setText(el.deskCount, c.desks.length ? ` · ${c.desks.length}` : "");
+  setText(el.deskCount, String(floor.filter(d => ctx.teams?.get(d.key)?.lead === d).length));
   layoutIfChanged(JSON.stringify([c.desks.length, c.rooms.length, !state.bossRec.meets.hidden]));
   if (el.wires) drawWires();
   attend(state.ready && !newGroup && !changed, before);

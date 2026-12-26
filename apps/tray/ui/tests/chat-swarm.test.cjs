@@ -390,7 +390,7 @@ test("role labels follow the layout, language and the worker's current assignmen
   const reviewer = worker("audit", "idle", { review: true });
   o.el.floor.dataset.layout = "linear";
   o.draw(chat([lead(), pro, reviewer]), true);
-  const tag = (who, name) => o.desk(who).querySelector(".desk-tags .tag-" + name);
+  const tag = (who, name) => o.desk(who).querySelector(name === "role" ? ".who .tag-role" : ".desk-tags .tag-" + name); // "Lead" stands by the name
   assert.equal(o.el.desks.querySelector(".worker-badge"), null);
   for (const [who, name, label] of [
     ["lead", "role", "组长"], ["pro", "specialist", "专业"], ["pro", "access", "只读"], ["audit", "review", "评审"],
@@ -416,6 +416,7 @@ test("linear tree uses model logos on every level and folds whole teams separate
   o.state.optimizedOpen = true;
   o.page.context.window.Avatars = {
     family: (_, model) => model === "m" ? "gpt" : null,
+    custom: () => false,
     create: (kind, family) => {
       assert.equal(kind, "family");
       assert.equal(family, "gpt");
@@ -428,7 +429,7 @@ test("linear tree uses model logos on every level and folds whole teams separate
   o.draw(chat([...team(), desk("seat", "idle", null, { room: "r" })], {
     optimized: { count: 3, desks: [member, desk("direct"), archived] }, rooms: [meeting],
   }), true);
-  assert.equal(o.el.boss.querySelectorAll(".model-logo").length, 2);
+  assert.equal(o.el.boss.querySelectorAll(".model-logo").length, 1); // whoever sits in the meeting: the supervisor has the mark of their app
   assert.equal(o.el.boss.querySelector(".scene"), null);
   assert.equal(o.el.desks.querySelector(".scene"), null);
   assert.equal(o.el.desks.querySelectorAll(".folded-team .model-logo").length, 2);
@@ -511,7 +512,6 @@ test("in linear every row ends with its state: a small wheel goes round for whoe
   for (const name of ["title", "aria-label"]) assert.match(meets[0].getAttribute(name), /职责 s1 作答中、职责 s2 已作答/, name);
   // A row begins with the plain logo of its model.
   for (const who of all) assert.deepEqual(o.desk(who).querySelector(".finished-face").children.map((n) => n.className), ["model-logo"], who);
-  assert.deepEqual(o.el.boss.querySelector(".boss-logo").children.map((n) => n.className), ["model-logo"]);
   assert.equal(o.el.boss.querySelectorAll(".gear, .frame, .trim").length + o.el.desks.querySelectorAll(".gear, .frame, .trim").length, 0);
   // Back at rest it stands still; the hive's own signs only explain and never turn.
   o.draw(chat(people.map((d) => (d.key === "solo" ? desk("solo", "idle") : d)), { rooms }));
@@ -530,6 +530,49 @@ test("in linear every row ends with its state: a small wheel goes round for whoe
   delete root.dataset.officeTheme;
   o.draw();
   assert.deepEqual(state(o.desk("run")), ["", "run", true]);
+});
+
+test("linear tells who is who: the supervisor heads the page, every part has its name, a team is a box its lead heads, a meeting begins with its people", () => {
+  const o = office(), root = o.document.documentElement;
+  o.el.floor.dataset.layout = "linear";
+  o.el.direct = o.page.add("section", { id: "direct" });
+  o.el.direct.appendChild(o.page.add("div", { class: "pod-grid" }));
+  o.el.directCount = o.page.add("span", {});
+  const seats = (n, id) => Array.from({ length: n }, (_, i) => desk(id + i, "idle", null, { room: id }));
+  const people = [...team(), { ...lead(), key: "other", role: "" }, desk("solo", "running"), desk("rest", "idle"), ...seats(3, "r"), ...seats(8, "q")];
+  const rooms = ["r", "q"].map((id) => ({ id, status: "running", title: id, round: { number: 2, order: "serial" }, seats: people.filter((d) => d.room === id).map((d) => ({ seat: d.key, desk: d.key })) }));
+  for (const theme of ["clockwork", "tide"]) {
+    root.dataset.officeTheme = theme;
+    o.draw(chat(people, { rooms }), theme === "clockwork");
+    // The head: the mark of the app, not of a model, and what they are, in words.
+    const mark = o.el.boss.querySelector(".boss-logo").children;
+    assert.deepEqual([mark.length, mark[0].classList.contains("model-logo"), o.el.boss.querySelector(".zone-name").textContent], [1, false, "主管"]);
+    assert.ok(o.el.boss.querySelector(".st").textContent);
+    assert.deepEqual([o.el.boss.querySelector(".td-h").textContent, o.el.directCount.textContent, o.el.deskCount.textContent], ["会议2", "4", "2"]);
+    assert.deepEqual(o.pods().map((n) => n.querySelector(".pod-toggle").hidden), [false, true], "a lead who has called nobody yet has nothing to count or fold");
+    // "Lead" is said of leads alone, right behind the name.
+    const leads = [...o.el.desks.querySelectorAll(".desk"), ...o.el.direct.querySelectorAll(".desk")].filter((n) => !n.querySelector(".who .tag-role").hidden);
+    assert.deepEqual(leads.map((n) => [n.dataset.key, n.parentNode.className.split(" ")[0]]), [["lead", "pod"], ["other", "pod"]]);
+    assert.equal(o.desk("lead").querySelector(".who").children.at(-1).textContent, "组长");
+    // The people of a meeting come first in its row, three places at most, and nowhere else in it.
+    const rows = o.el.boss.querySelectorAll(".td-row");
+    assert.deepEqual(rows.map((n) => [n.children.map((x) => x.className), n.querySelectorAll(".td-head").length, n.querySelector(".td-heads small")?.textContent ?? ""]),
+      [3, 2].map((n) => [["td-heads", "td-main", "row-state"], n, n === 2 ? "+6" : ""]));
+  }
+  const css = require("node:fs").readFileSync(__dirname + "/../chat.css", "utf8");
+  assert.match(css, /\.floor\[data-layout="linear"\] :is\(\.pod, \.folded-team\) \{[^}]*border: 1px solid/);
+  // Who waits for an answer is said where they are: the lead at the end of their own row, and only of members is there a count.
+  const asks = (own, theirs) => {
+    o.draw(chat([{ ...lead("running"), swarm: { ...lead().swarm, status: "running", asking: own } }, worker("m", "running", { asking: theirs })]));
+    const button = o.pods()[0].querySelector(".pod-ask");
+    return [o.desk("lead").querySelector(".row-state").textContent, button.hidden ? "" : button.textContent];
+  };
+  assert.deepEqual([asks(1, 0), asks(0, 1), asks(1, 1)], [["待答复", ""], ["", "1 待答复"], ["待答复", "1 待答复"]]);
+  // On the canvas nothing of this is said twice.
+  o.el.floor.dataset.layout = "orbit";
+  o.draw();
+  assert.equal(o.el.boss.querySelector(".zone-name").textContent, "主管办公室");
+  assert.equal(o.el.desks.querySelectorAll(".who").length, 0);
 });
 
 test("the number at work is the same people wherever it is told: whoever waits for an answer is not at work, a seat is while it answers", () => {

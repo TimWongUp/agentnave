@@ -97,6 +97,7 @@ const el = {
   wires: $("wires"),
   corner: $("corner"),
   deskCount: $("desks-count"),
+  directCount: $("direct-count"),
   ticker: $("ticker"),
   tick: $("tick"),
   drawer: $("drawer"),

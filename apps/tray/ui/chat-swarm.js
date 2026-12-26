@@ -296,7 +296,8 @@ const ChatSwarm = (() => {
     return rec;
   }
   const isFolded = (lead) => linearOffice() && holds(folded, lead);
-  const askers = (team) => [team.lead, ...team.workers].filter((d) => d.swarm.asking);
+  // Linear says at the end of the lead's own row when it is the lead who asks, so its count is of the members.
+  const askers = (team) => (linearOffice() ? team.workers : [team.lead, ...team.workers]).filter((d) => d.swarm.asking);
 
   function update(rec, team, selected) {
     rec.team = team;
@@ -314,6 +315,7 @@ const ChatSwarm = (() => {
     setAttr(rec.toggle, "aria-expanded", linearOffice() ? String(!shut) : null);
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));
     setHidden(rec.grid, shut);
+    setHidden(rec.toggle, linearOffice() && !workers.length); // nobody to count or to fold away yet
     const short = linearOffice() && (shut ? "shut" : "open"), key = JSON.stringify([short, tally, workers.length]);
     if (rec.key !== key) {
       rec.key = key;
