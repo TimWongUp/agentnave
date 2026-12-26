@@ -1458,7 +1458,7 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, bias = 0.35, rows, free }) {
+function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
   const arcU = Math.min(u, arcMaxU);
   const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
@@ -1469,7 +1469,15 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   const maxDeskBot = R + Math.sqrt(Math.max(0, rSafe * rSafe - legHalf * legHalf));
   const maxTopHair = maxDeskBot - (DESK_FOOT - HAIR) * scene;
   const topHair = Math.min(least + bias * Math.max(0, room - (DESK_FOOT - HAIR) * scene), Math.max(least, maxTopHair));
-  const top = topHair - HAIR * scene, foot = DESK_FOOT * scene, name = top + foot + off * wide;
+  const top = topHair - HAIR * scene, foot = DESK_FOOT * scene;
+  let name = top + foot + off * wide;
+  // In compact overview at very large u (e.g. 1280x800 with 4-seat meeting), lift the name just enough so line 2 never pinches shut.
+  if (minLine2 && rows && free) {
+    const needHalf = (minLine2 * u) / 2;
+    const maxY2 = Math.sqrt(Math.max(0, free * free - needHalf * needHalf));
+    const spanU = rows.reduce((a, b) => a + b) - 2;
+    name = Math.min(name, R + maxY2 - spanU * u);
+  }
   const chords = rows && free
     ? Object.fromEntries(rows.map((_, i) => {
         const y = name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
@@ -1486,8 +1494,8 @@ const TEXTS = {
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.036, rows: [13.8, 12.2], free: 135, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
-  boss: { lines: 28.0, most: 0.94, end: 0.953, off: -0.038, rows: [18, 13], free: 221, arc: true, arcTop: 13, arcGap: 10.5, arcSlope: 14.3, arcMaxU: 3.35, bias: 0.22 },
+  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.036, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
+  boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
@@ -1496,8 +1504,8 @@ const PLATES = {
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.044, rows: [13.8, 12.2], free: 135, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
-  boss: { lines: 28.0, most: 0.94, end: 0.953, off: -0.040, rows: [18, 13], free: 221, arc: true, arcTop: 13, arcGap: 10.5, arcSlope: 14.3, arcMaxU: 3.35, bias: 0.22 },
+  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.044, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
+  boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 function inPlate(R, u, plate) {
   return inRing(R, u, plate);

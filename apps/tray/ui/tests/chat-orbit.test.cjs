@@ -1668,6 +1668,20 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
   for (const u of [2.5, 2.85, 3.05, 3.35, 3.5]) {
     const leadCompact = inPlate(RINGS.lead, u, COMPACT_PLATES.lead);
     assert.ok(leadCompact.scene >= 232.9 * 0.94, `lead compact u=${u}: ${leadCompact.scene.toFixed(1)} within 6% of 7aad5f56 232.9`);
+    // At high compact u (including 1280x800 with 4-seat meeting u=3.35 and u=3.5), line1/line2 still fit Windows/托盘 & 办公室/界面,
+    // and boss line2 still fits "等 14 个回复" without truncation in both themes.
+    for (const [tag, cfg, bossCfg] of [["clockwork", COMPACT_PLATES.lead, COMPACT_PLATES.boss], ["tide", COMPACT_TEXTS.lead, COMPACT_TEXTS.boss]]) {
+      const lc = inPlate(RINGS.lead, u, cfg);
+      const bc = inPlate(RINGS.boss, u, bossCfg);
+      const measureU = (s) => page.run("measureArcPx")(s, 13 * u, "--fw-medium") * 1.04;
+      const winSplit = page.run("balanceTwoLines")("Windows 托盘", lc.line1 - 2, lc.line2 - 2, measureU);
+      const offSplit = page.run("balanceTwoLines")("办公室界面", lc.line1 - 2, lc.line2 - 2, measureU);
+      assert.equal(winSplit.narrow, false, `${tag} u=${u}: Windows 托盘 fits without squeezing into --line2 (line1=${lc.line1.toFixed(1)}, line2=${lc.line2.toFixed(1)})`);
+      assert.ok(["Windows 托盘", "Windows\n托盘"].includes(winSplit.text), `${tag} u=${u}: Windows 托盘 stays single-line or clean space split (got ${JSON.stringify(winSplit.text)})`);
+      assert.equal(offSplit.narrow, false, `${tag} u=${u}: 办公室界面 fits without squeezing into --line2`);
+      assert.ok(["办公室界面", "办公室\n界面"].includes(offSplit.text), `${tag} u=${u}: 办公室界面 stays single-line or clean 3+2 split (got ${JSON.stringify(offSplit.text)})`);
+      assert.ok(bc.line2 >= 12 * u * 5.8, `${tag} u=${u}: boss line2 (${bc.line2.toFixed(1)}) fits 等 14 个回复 without truncation`);
+    }
   }
 });
 
