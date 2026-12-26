@@ -12,7 +12,6 @@
   } = S;
 
   let selectedMember = null; // Currently expanded app key, e.g. "codex" or "hermes" (or "cli:<provider>" for legacy helpers).
-  let userToggled = false;
   const advancedOpen = new Set(); // App keys whose "高级" fold is expanded.
   let pendingCleanFocus = null; // Provider whose isolated-environment section should be focused after render.
   let pendingFocusKey = null; // Control focusKey restored across async busy/disabled round-trips (e.g. switch toggle).
@@ -42,7 +41,6 @@
     const target = keyToApp(key);
     if (target) {
       selectedMember = target;
-      userToggled = true;
       if (focusClean) pendingCleanFocus = target;
     }
     if (S.currentTab !== "apps" && typeof S.setTab === "function") {
@@ -648,7 +646,6 @@
     const alerts = collectAlerts(group);
     const untestedOnly = connectedCount === 0 && availableHosts.length > 0 && availableHosts.every((h) => !h.tested);
     const toggleOpen = () => {
-      userToggled = true;
       if (isOpen) {
         selectedMember = null;
       } else {
@@ -777,10 +774,6 @@
     const currentKey = keyToApp(selectedMember);
     if (currentKey && !groups.some((g) => g.key === currentKey)) {
       selectedMember = null;
-    }
-    if (!userToggled && !selectedMember) {
-      const firstActive = groups.find((g) => g.connectedCount > 0 || g.enabled);
-      if (firstActive) selectedMember = firstActive.key;
     }
     const openKey = keyToApp(selectedMember);
 
@@ -1170,7 +1163,7 @@
     openClientEnvironment, openApp, openAppByHost, appKeyOfHost, buildAppGroups,
   });
   S.share({
-    selectedMember: [() => selectedMember, (v) => { selectedMember = v; userToggled = true; }],
+    selectedMember: [() => selectedMember, (v) => { selectedMember = v; }],
     advancedOpen: [() => advancedOpen],
   });
 }
