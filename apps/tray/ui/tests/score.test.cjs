@@ -615,23 +615,35 @@ test("title, checks metadata from from=0, two-line options, theoretical levels a
   assert.deepEqual(p.document.querySelectorAll('.s-seg[aria-label="名次数量"] button').map(b => b.textContent), ["前 5", "前 10", "前 20", "前 50"]);
 });
 
-test("a long option description stays complete below the choice, probability and threshold", async () => {
-  const doc = task("score-111111111111", { total: 1, completed: 1 });
+test("a long description replaces the choice key, with or without a probability", async () => {
+  const doc = task("score-111111111111", { total: 2, completed: 2 });
   const description = "栏目说明".repeat(50);
   const checks = { tone: { type: "choice", label: "栏目归属", options: { casual: description }, rule: { min_probability: 0.6 } } };
   const answer = { type: "choice", choice: "casual", probabilities: { casual: 0.8, other: 0.2 } };
-  const rows = [row("1", "keep", 2, { answers: { tone: answer } })];
+  const rows = [
+    row("1", "keep", 2, { answers: { tone: answer } }),
+    row("2", "review", 2, { answers: { tone: { type: "choice", choice: "casual" } } }),
+  ];
   const p = mount({
     tasks: () => [doc],
     details: () => ({}),
     routes: { [`/app/scores/${doc.score_id}`]: () => ({ task: doc, checks, rows, next: 1, more: false }) },
   });
   await settle();
+  cells(p)[0].emit("click");
   const check = p.document.querySelector('.s-detail [data-type="choice"]');
-  assert.equal(check.querySelector(".s-check-val").textContent, "casual · 80%");
+  assert.equal(check.querySelector(".s-check-val").textContent, "80%");
+  assert.doesNotMatch(check.textContent, /casual/);
   assert.equal(check.querySelector(".s-req").textContent, "需 ≥ 60%");
   assert.equal(check.querySelector(".s-choice-desc").textContent, description);
   assert.equal(check.querySelector(".s-opt-label").textContent, description);
+  assert.equal(check.querySelector(".s-opt-label").hasAttribute("title"), false);
+
+  cells(p)[1].emit("click");
+  const missing = p.document.querySelector('.s-detail [data-type="choice"]');
+  assert.equal(missing.querySelector(".s-check-val"), null);
+  assert.equal(missing.querySelector(".s-choice-desc").textContent, description);
+  assert.doesNotMatch(missing.textContent, /casual/);
 });
 
 test("legacy tasks without checks metadata infer theoretical levels from integer probability keys when scores fit", async () => {

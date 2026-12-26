@@ -124,7 +124,7 @@ button.s-cell:hover { background: var(--card-hover); }
 .s-check[data-fail="review"] .s-check-key { color: var(--review); }
 .s-check-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
 .s-check-key { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: 12px; font-weight: 600; color: var(--ink); }
-.s-choice-desc { color: var(--soft); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.s-choice-desc { color: var(--ink); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
 .s-check-val { flex: none; max-width: 100%; overflow-wrap: anywhere; font-size: 12px; font-weight: 600; color: var(--soft); }
 .s-check-val.bad { color: var(--bad); }
 .s-req { flex: none; box-sizing: border-box; max-width: 100%; overflow-wrap: anywhere; padding: 0 6px; border-radius: 99px; background: var(--seg-track); color: var(--muted); font-size: 10.5px; line-height: 17px; }

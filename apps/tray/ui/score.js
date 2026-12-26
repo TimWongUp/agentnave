@@ -218,11 +218,13 @@
       const probs = entry.probabilities || {};
       const chosenProb = entry.choice != null ? probs[entry.choice] : null;
       const label = entry.choice != null ? optName(entry.choice) : "—";
-      const description = label !== entry.choice && label.length > 20;
-      const result = description ? entry.choice : label;
-      const probability = typeof chosenProb === "number" ? ` · ${Logic.percent(chosenProb)}` : "";
-      head.append(h("span.s-check-val", {}, result + probability));
-      if (description) root.append(h("div.s-choice-desc", {}, label));
+      const probability = typeof chosenProb === "number" ? Logic.percent(chosenProb) : "";
+      if (label !== entry.choice && label.length > 20) {
+        if (probability) head.append(h("span.s-check-val", {}, probability));
+        root.append(h("div.s-choice-desc", {}, label));
+      } else {
+        head.append(h("span.s-check-val", {}, probability ? `${label} · ${probability}` : label));
+      }
       const minP = meta?.rule?.min_probability;
       if (typeof minP === "number") head.append(h("span.s-req", {}, L(`需 ≥ ${Logic.percent(minP)}`, `≥ ${Logic.percent(minP)}`)));
       const order = [...Object.keys(meta?.options || {}).filter(k => Object.hasOwn(probs, k))];
@@ -230,10 +232,9 @@
       if (order.length) {
         const list = h("div.s-more-list", {}, ...order.map(option => {
           const probability = probs[option];
-          const optLabel = optName(option);
           return h("div.s-opt-row", { ...(option === entry.choice ? { "data-chosen": "1" } : {}) },
             h("div.s-opt-top", {},
-              h("span.s-opt-label", optLabel !== option ? { title: option } : {}, optLabel),
+              h("span.s-opt-label", {}, optName(option)),
               h("span.s-pct", {}, Logic.percent(probability))),
             bar(probability));
         }));
