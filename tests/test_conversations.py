@@ -490,7 +490,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
             sleeping["next"] == wait_guidance.WAIT_NEXT
             and started["next"] == wait_guidance.WAIT_NEXT
         )
-        assert ready["next"] == wait_guidance.WAIT_AGAIN
+        assert ready["next"] == wait_guidance.WAIT_AGAIN_SHORT
         (finished,) = cast(list[dict[str, object]], ready["rounds"])
         assert finished["round_id"] == round_["round_id"] and finished["status"] == "finished"
         # The inbox skips the round already delivered and keeps the running task.
@@ -548,7 +548,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         )
         assert (
             cast(dict[str, object], still_pending["wait"])["all_finished"] is True
-            and still_pending["next"] == wait_guidance.WAIT_AGAIN
+            and still_pending["next"] == wait_guidance.WAIT_AGAIN_SHORT
         )
         cancelled = await _cancel(client, sleeping["invocation_id"])
         assert cancelled["status"] == "cancelled"
@@ -3480,13 +3480,7 @@ async def test_studio_records_defaulted_tasks_and_live_manager(
             },
         )
         assert first["model"] == "chosen" and first["effort"] == "high"
-        assert first["defaults_applied"] == [
-            "model",
-            "effort",
-            "agent",
-            "permission_mode",
-            "permission_fallback",
-        ]
+        assert "defaults_applied" not in first
         saved = _state(data_root, str(first["conversation_id"]))
         assert saved["host"] == "codex" and saved["host_source"] == "env"
         manager_session = saved["manager_session"]
@@ -5840,7 +5834,7 @@ async def test_codex_receipt_and_inbox_event_lifecycle(
             client, "wait", {"manager_session_id": "boss-session", "wait_seconds": 0}
         )
         assert result["all_finished"] is False
-        expected_again = wait_guidance.CODEX_WAIT_AGAIN
+        expected_again = wait_guidance.CODEX_WAIT_AGAIN_SHORT
         assert result["next"] == expected_again
         after_entry = json.loads(path.read_text())["bosses"][key]
         assert after_entry["in_flight"] == 1
