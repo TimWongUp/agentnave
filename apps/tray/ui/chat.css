@@ -206,7 +206,13 @@ body.chat-page { --u: 1px; height: 100vh; display: flex; flex-direction: column;
 :root { --foot-h: 38px; /* the floor's ticker and the conversation's footer share one bottom line */ }
 .floor-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 14px 20px 4px; }
 .floor-head h1 { margin: 0; font-size: 17px; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; flex: 0 1 auto; min-width: min(7em, 40%); }
-.fh-sub { flex: 0 0.05 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.fh-sub { display: inline-flex; align-items: baseline; flex: 0 10 auto; min-width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.fh-app, .fh-sep, .fh-ho-fix { flex: none; }
+.fh-ho { display: inline-flex; align-items: baseline; flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--muted); font-weight: 400; }
+.fh-ho-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-page a.fh-ho { color: var(--muted); text-decoration: none; border-radius: 4px; }
+.chat-page a.fh-ho:hover { color: var(--ink); text-decoration: underline; }
+.chat-page a.fh-ho:focus-visible { outline: 1px solid var(--muted); outline-offset: 1px; color: var(--ink); }
 /* One row holds the pills at full size beside at least 7em of title; a narrower office puts the pills on a row of
    their own, always there, so a late Git status never pushes the floor down. The back link (760px and under) needs more. */
 .fh-sum { flex: none; margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; }
@@ -832,12 +838,14 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage [data-mood="working"] .boss-ring { --halo: var(--office-run-line); }
 .stage [data-mood="review"] .boss-ring { --halo: var(--office-ask); }
 .stage .boss-zone :is(.st, .cli, .zone-h .r) { width: max-content; max-width: calc(1.3 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stage .boss-zone .st { --rim: var(--muted); z-index: 2; top: var(--say); box-sizing: border-box; max-width: var(--say-w, calc(1.3 * var(--R))); height: min(calc(20 * var(--u)), 30px); margin-top: 0; padding: 0 min(calc(8 * var(--u)), 12px); border-radius: 99px; background: color-mix(in srgb, var(--rim) 14%, var(--bg)); font-size: min(calc(12 * var(--u)), 18px); font-weight: 600; line-height: min(calc(20 * var(--u)), 30px); color: var(--rim); }
+.stage .boss-zone .st { --rim: var(--muted); z-index: 2; top: var(--say); box-sizing: border-box; max-width: var(--say-w, calc(1.3 * var(--R))); height: calc(19 * var(--u)); margin-top: 0; padding: 0 calc(7 * var(--u)); border-radius: 99px; background: color-mix(in srgb, var(--rim) 14%, var(--bg)); font-size: calc(12.5 * var(--u)); font-weight: 600; line-height: calc(19 * var(--u)); color: var(--rim); }
 .stage .boss-zone[data-mood="working"] .st { --rim: var(--run); }
-.stage .boss-zone .cli { top: var(--name); display: block; font-size: calc(18 * var(--u)); line-height: calc(24 * var(--u)); font-weight: 700; letter-spacing: -.01em; color: var(--ink); }
-.stage .boss-zone .zone-h .r { top: calc(var(--name) + 24 * var(--u)); font-size: calc(12.5 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 450; text-align: center; }
-.stage .boss-zone .eff { display: block; font-size: calc(11 * var(--u)); line-height: calc(14 * var(--u)); color: var(--muted); }
+.stage .boss-zone .cli { top: var(--name); display: block; font-size: calc(16 * var(--u)); line-height: calc(20 * var(--u)); font-weight: 700; letter-spacing: -.01em; color: var(--ink); }
+.stage .boss-zone .zone-h .r { top: calc(var(--name) + 20 * var(--u)); font-size: calc(12.5 * var(--u)); line-height: calc(16 * var(--u)); font-weight: 450; text-align: center; }
+.stage .boss-zone .eff { display: block; font-size: inherit; line-height: calc(15 * var(--u)); color: color-mix(in srgb, var(--office-muted) 78%, var(--bg)); }
 .stage .boss-zone .eff i { display: none; }
+.stage > .floor[data-compact-text] .desk:not(.compact)[data-named] .nm,
+.stage > .floor[data-compact-text] .boss-zone .zone-h .r { display: none; }
 
 /* level two: a figure at its desk, filling the ring; the name of the team or the task and its model under the desk */
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }
@@ -850,16 +858,16 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .desk:not(.compact) .desk-tags, .stage .desk .cli { display: none; }
 .stage .desk:not(.compact) .label { display: contents; }
 .stage .desk:not(.compact) .label > * { position: absolute; left: 0; right: 0; width: max-content; min-height: 0; margin: 0 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stage .desk:not(.compact) .role:not(:empty) { display: block; top: calc(var(--name) + var(--lift, 0px)); max-width: calc(1.36 * var(--R)); font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
-.stage .desk:not(.compact) .nm { top: calc(var(--name) + 17 * var(--u) + var(--lift, 0px)); max-width: calc(1.26 * var(--R)); font-size: calc(10.6 * var(--u)); line-height: calc(var(--leading, 14) * var(--u)); font-weight: 450; color: var(--muted); }
+.stage .desk:not(.compact) .role:not(:empty) { display: block; top: calc(var(--name) + var(--lift, 0px)); max-width: calc(1.36 * var(--R)); font-size: calc(13.5 * var(--u)); line-height: calc(17 * var(--u)); font-weight: 650; color: var(--ink); }
+.stage .desk:not(.compact) .nm { top: calc(var(--name) + 17 * var(--u) + var(--lift, 0px)); max-width: calc(1.26 * var(--R)); font-size: calc(12.5 * var(--u)); line-height: calc(var(--leading, 15.5) * var(--u)); font-weight: 450; color: var(--muted); }
 /* without a name of its own the model is what stands under the desk, and one line less keeps the middle */
-.stage .desk:not(.compact, [data-named]) .nm { top: calc(var(--name) + var(--lift, 0px)); max-width: calc(1.36 * var(--R)); font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 650; color: var(--ink); }
+.stage .desk:not(.compact, [data-named]) .nm { top: calc(var(--name) + var(--lift, 0px)); max-width: calc(1.36 * var(--R)); font-size: calc(13.5 * var(--u)); line-height: calc(17 * var(--u)); font-weight: 650; color: var(--ink); }
 /* the model comes first: where its effort does not fit beside it, that has a line of its own (chat-office.js, data-tall) and
    everything in the ring moves up a little */
 .floor .desk .nm, .corner .desk .nm { display: flex; }
 .stage .desk:not(.compact) .nm { justify-content: center; }
 .desk .nm > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.desk .nm > .eff { flex: none; }
+.desk .nm > .eff { flex: none; font-size: inherit; color: color-mix(in srgb, var(--office-muted) 78%, var(--bg)); }
 .eff i { font-style: normal; white-space: pre; }
 [data-tall] { --lift: calc(-6 * var(--u)); --leading: 12; }
 [data-tall] .nm { flex-direction: column; align-items: center; }
@@ -876,7 +884,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .pod .desk:not(.worker) .role { visibility: hidden; } /* the team's name stands here */
 .stage .pod-h { position: absolute; left: calc(var(--lx) - var(--R)); top: calc(var(--ly) - var(--R)); display: block; width: calc(2 * var(--R)); height: calc(2 * var(--R)); pointer-events: none; }
 .stage .pod-toggle { position: absolute; left: 0; right: 0; top: calc(var(--name) + var(--lift, 0px)); display: block; width: max-content; max-width: calc(1.36 * var(--R)); min-height: 0; margin: 0 auto; padding: 0; border-radius: 6px; background: none; text-align: center; pointer-events: none; }
-.stage .pod-name { display: block; max-width: none; font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); }
+.stage .pod-name { display: block; max-width: none; font-size: calc(13.5 * var(--u)); line-height: calc(17 * var(--u)); }
 .stage .pod :is(.pod-talk, .pod-tally) { display: none; } /* the whole team opens the talk, and its fan shows how many are at what */
 .stage .pod-n { display: inline-flex; align-items: center; gap: calc(4 * var(--u, 1px)); color: var(--soft); }
 .stage .pod-n b { font-weight: 600; }
@@ -980,10 +988,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .bench { display: none; }
 .seat .card { position: absolute; z-index: 23; left: 3px; right: 3px; top: calc(var(--S) * 1.104 + 6px); text-align: center; }
 .seat :is(.seat-nm, .plate) { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.seat .seat-nm { font-size: min(calc(11.5 * var(--u)), 20px); line-height: 24px; font-weight: 650; color: var(--ink); }
-.seat .plate { padding: 0; background: none; font-size: min(calc(10.5 * var(--u)), 18px); line-height: 21px; font-weight: 500; color: var(--muted); }
+.seat .seat-nm { font-size: calc(11.5 * var(--u)); line-height: calc(14 * var(--u)); font-weight: 650; color: var(--ink); }
+.seat .plate { padding: 0; background: none; font-size: calc(10.5 * var(--u)); line-height: calc(13 * var(--u)); font-weight: 500; color: var(--muted); }
 .seat .plate:empty { display: none; }
-.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: -28px; display: block; height: 34px; padding: 0 10px; border-radius: 99px; transform: translateX(-50%); font-size: min(calc(11.5 * var(--u)), 22px); font-weight: 600; line-height: 34px; white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
+.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-24 * var(--u)); display: block; height: calc(22 * var(--u)); padding: 0 calc(8 * var(--u)); border-radius: 99px; transform: translateX(-50%); font-size: calc(12.5 * var(--u)); font-weight: 600; line-height: calc(22 * var(--u)); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .seat[data-tone="run"] { --rim: var(--office-run-line); }
 .seat[data-tone="bad"] { --rim: var(--office-bad-line); }
 :root[data-theme="light"] .seat[data-tone="run"] { --rim: var(--run); }
