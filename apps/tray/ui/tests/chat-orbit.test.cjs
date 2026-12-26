@@ -1805,11 +1805,12 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su,/, "1-4 seat meeting bubbles use fixed 12px screen unit --su");
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--su, var\(--u\)\) - 34px\)\);/);
   assert.doesNotMatch(lookCss, /\[data-compact-text\] \.desk:not\(\.compact\) \.role/, "compact text mode never widens layer-2 names beyond --line1 chord");
-  assert.match(lookCss, /\.stage > \.floor \.worker > \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle so only the outer gear contour shows");
+  assert.match(lookCss, /\.stage > \.floor \.worker \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle (inside .finished-face) so only the outer gear contour shows");
   assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
   const tableDeep = crowded.page.run("OfficeGears").TABLE.deep;
   assert.ok(tableDeep >= 96, `Clockwork curved bench deep=${tableDeep} holds 2-line name + 12px plate inside front face`);
-  // Verify 3-seat meeting bubbles remain visible in overview (not hidden by data-hide-say) and non-crowded seats carry hover titles.
+  // Verify 3-seat meeting bubbles hold exact 12px screen size in overview, drop dots when tight, hide cleanly at extreme zoom-out,
+  // and wheel/manual zoom re-runs fitSeatCards() so role-plate hiding stays accurate without waiting for a poll.
   const m3vis = office({ width: 1512 - 248 - 432, height: 945 - 136, theme: "clockwork" });
   const m3Seats = [0, 1, 2].map((i) => desk(`ms${i}`, null, {
     room: "rm3v", role: ["体验", "工程", "无障碍"][i], status: i === 0 ? "running" : "idle",
@@ -1819,7 +1820,28 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   m3vis.draw({ ...chat(...m3Units, ...m3Seats), rooms: [{ id: "rm3v", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
   const rm3v = m3vis.el.rooms.querySelector(".room");
   assert.equal(rm3v.hasAttribute("data-hide-say"), false, "3-seat meeting keeps overhead bubbles visible in overview at fixed 12px");
-  assert.match(rm3v.querySelectorAll(".seat")[2].getAttribute("title"), /无障碍/, "non-crowded seat hover title preserves role");
+  const su3 = parseFloat(m3vis.el.floor.style.getPropertyValue("--su"));
+  const k3v = m3vis.orbit.camera().k;
+  assert.ok(Math.abs(12 * su3 * k3v - 12) < 0.15, `3-seat bubble screen font size ${(12 * su3 * k3v).toFixed(2)}px must be fixed 12px`);
+  assert.equal(rm3v.querySelectorAll(".seat")[2].getAttribute("title"), null, "non-crowded seat avoids native title duplicating the hover peek card");
+  // Verify Layer-3 .worker .frame actually matches the .frame nested inside .finished-face.
+  const sampleWorker = m3vis.el.desks.querySelector(".worker");
+  assert.ok(sampleWorker && sampleWorker.querySelector(".frame"), "Layer-3 worker owns a nested .frame matched by descendant selector .worker .frame");
+  assert.equal(sampleWorker.children.includes(sampleWorker.querySelector(".frame")), false, ".frame lives inside .finished-face, requiring descendant selector .worker .frame");
+  // Wheel/manual zoom updates fitSeatCards() synchronously (when card grows > 76px on zoom-out, hides plate; when <= 76px on zoom-in, restores it).
+  const seat2 = rm3v.querySelectorAll(".seat")[2];
+  const card2 = seat2.querySelector(".card");
+  let mockCardH = 86;
+  Object.defineProperty(card2, "offsetHeight", { get: () => mockCardH, configurable: true });
+  m3vis.orbit.zoom(0.95, 200, 200, true);
+  assert.equal(seat2.hasAttribute("data-hide-plate"), true, "wheel zoom-out hides overflowing role plate immediately");
+  mockCardH = 54;
+  m3vis.orbit.zoom(1.4, 200, 200, true);
+  assert.equal(seat2.hasAttribute("data-hide-plate"), false, "wheel zoom-in restores role plate once it fits");
+  // Extreme zoom-out (k ~ 0.22) triggers real data-hide-say protection instead of tiny unreadable text or overlap.
+  const tiny = office({ width: 520, height: 420, theme: "clockwork" });
+  tiny.draw({ ...chat(...m3Units, ...m3Seats, desk("d6"), desk("d7"), desk("d8"), desk("d9")), rooms: [{ id: "rm3v", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+  assert.equal(tiny.el.rooms.querySelector(".room").hasAttribute("data-hide-say"), true, "extreme zoom-out cleanly activates data-hide-say");
   // Every second-layer badge angle is strictly 3 o'clock (~99.9%) or 9 o'clock (~0.1%), never 7:30.
   for (const node of [...m3vis.el.desks.querySelectorAll(".pod"), ...m3vis.el.direct.querySelectorAll(".desk")]) {
     const mx = parseFloat(node.style.getPropertyValue("--mx"));
@@ -1827,6 +1849,13 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     assert.ok(mx > 95 || mx < 5, `badge --mx=${mx}% must be strictly 3 o'clock or 9 o'clock`);
     assert.ok(my >= 48 && my <= 58, `badge --my=${my}% must sit at horizontal midline`);
   }
+  // Small window (1100x700, 12 busy) still gives boss status line enough --line2 chord width for "等 14 个回复".
+  const smallBoss = office({ width: 1100 - 248 - 320, height: 700 - 136, theme: "clockwork" });
+  const busy12 = Array.from({ length: 12 }, (_, i) => desk(`sb${i}`, null, { role: `任务${i}`, status: "running" }));
+  smallBoss.draw(chat(...busy12), true);
+  const bossLine2Small = parseFloat(smallBoss.el.boss.style.getPropertyValue("--line2"));
+  const smallU = parseFloat(smallBoss.el.floor.style.getPropertyValue("--u"));
+  assert.ok(bossLine2Small >= 12 * smallU * 5.8, `small window boss --line2 (${bossLine2Small.toFixed(1)}) fits 等 14 个回复 without truncation`);
   // Verify twoLines clears stale data-wrap, sets data-wrap when line 2 exceeds --line2 (for leads AND direct reports),
   // safely ignores empty-office nodes without .nm during zoom, and reset() removes --k and --tu.
   const pod0 = crowded.el.desks.querySelector(".pod") || crowded.el.direct.querySelector(".desk");

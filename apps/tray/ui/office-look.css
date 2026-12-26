@@ -125,8 +125,8 @@
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .frame { --glow-rest: var(--glow); }
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .line { fill: none; }
 :root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face { z-index: 2; pointer-events: auto; }
-/* Layer-3 gears show only their toothed outer contour; hide the inner .frame ring and express specialist/reviewer on the contour itself. */
-:root:not([data-office-theme="tide"]) .stage > .floor .worker > .frame { display: none; }
+/* Layer-3 gears show only their toothed outer contour; hide the inner .frame ring inside .finished-face and express specialist/reviewer on the contour itself. */
+:root:not([data-office-theme="tide"]) .stage > .floor .worker .frame { display: none; }
 :root:not([data-office-theme="tide"]) .stage > .floor .worker[data-kind="pro"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: var(--office-pro); }
 :root:not([data-office-theme="tide"]) .stage > .floor .worker[data-kind="review"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: color-mix(in srgb, var(--ink) 62%, var(--bg)); stroke-width: 2.5; }
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .mark { r: 94.2px; }
@@ -142,6 +142,8 @@
 :root:not([data-office-theme="tide"]) .stage > .floor :is(.pod[data-wrap] .pod-toggle, .desk[data-wrap]:not(.compact) .role:not(:empty), .desk[data-wrap]:not(.compact, [data-named]) .nm) { max-width: var(--line2); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(20 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .st { max-width: var(--line2); line-height: calc(16 * var(--tu, var(--u))); }
+:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .boss-zone .cli { line-height: calc(18 * var(--tu, var(--u))); }
+:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .boss-zone .st { line-height: calc(14 * var(--tu, var(--u))); }
 /* ---- a meeting: a curved table on a sector gear, which a pinion on the supervisor's chain rocks to and fro (office-gears.js).
    The room has no walls; its title stands within the curve. ---- */
 :root:not([data-office-theme="tide"]) .stage .room { min-width: 0; max-width: none; padding: 0; border: 0; border-radius: 0; background: none; pointer-events: none; }

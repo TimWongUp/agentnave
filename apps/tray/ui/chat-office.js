@@ -965,8 +965,7 @@ function updateRoom(rec, r, ctx) {
       setHidden(s.crowdFace, true);
       setAttr(s.el, "tabindex", null);
       setAttr(s.el, "role", null);
-      const seatTip = [name, absent ? word : d?.role || "", word].filter((v, i, a) => v && a.indexOf(v) === i).join(" · ");
-      setAttr(s.el, "title", seatTip || null);
+      setAttr(s.el, "title", null);
       setAttr(s.el, "aria-label", null);
       dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
       setSay(s.say, quiet || over ? "" : word, busy);
@@ -1445,7 +1444,7 @@ const TEXTS = {
 };
 const COMPACT_TEXTS = {
   lead: { lines: 30, most: 0.92, end: 0.932, off: -0.010, rows: [15, 14], free: 135, bias: 0.30 },
-  boss: { lines: 37, most: 0.94, end: 0.952, off: 0.004, rows: [20, 16], free: 221, bias: 0.25 },
+  boss: { lines: 34, most: 0.94, end: 0.952, off: 0.004, rows: [18, 13], free: 221, bias: 0.25 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc; below the desk stands only the name (and, for the
 // supervisor, the status line under it). `free` is the radius text has to itself inside the rim.
@@ -1455,7 +1454,7 @@ const PLATES = {
 };
 const COMPACT_PLATES = {
   lead: { lines: 30, most: 0.92, end: 0.932, off: -0.020, rows: [15, 14], free: 130.5, bias: 0.30 },
-  boss: { lines: 37, most: 0.94, end: 0.952, off: -0.004, rows: [20, 16], free: 221, bias: 0.25 },
+  boss: { lines: 34, most: 0.94, end: 0.952, off: -0.004, rows: [18, 13], free: 221, bias: 0.25 },
 };
 function inPlate(R, u, plate) {
   return inRing(R, u, plate);
@@ -1518,7 +1517,7 @@ const Orbit = (() => {
   function syncTextScale(k = cam.k, force = false) {
     const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
     const tu = Math.min(base, MAX_READ / safeK);
-    const su = clamp(1 / safeK, 0.55, 2.35);
+    const su = Math.max(0.55, 1 / safeK);
     textUnit = tu;
     if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
     lastScaleK = safeK;
@@ -1532,11 +1531,19 @@ const Orbit = (() => {
       if (state.bossRec?.arc) syncArc(state.bossRec.arc, tu);
       for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, tu);
     }
-    // 1-4 seat bubbles hold fixed 12px on screen (--su = 1/k) so they stay visible in overview and never truncate.
-    const hideSay = OfficeLook.geared() && su * 56 > OfficeGears.TABLE.seat + 6;
+    // 1-4 seat bubbles hold exact 12px on screen (--su = 1/k): drop trailing dots first when seats get tight,
+    // and hide cleanly (data-hide-say) if even bare 12px labels would collide with adjacent seats.
+    const geared = OfficeLook.geared();
+    const tightSay = geared && su * 52 > OfficeGears.TABLE.seat;
+    const hideSay = geared && su * 44 > OfficeGears.TABLE.seat + 2;
     for (const room of el.rooms.children) {
-      if (!room.hasAttribute("data-crowd")) setAttr(room, "data-hide-say", hideSay ? "" : null);
-      else setAttr(room, "data-hide-say", null);
+      if (!room.hasAttribute("data-crowd")) {
+        setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
+        setAttr(room, "data-hide-say", hideSay ? "" : null);
+      } else {
+        setAttr(room, "data-tight-say", null);
+        setAttr(room, "data-hide-say", null);
+      }
     }
   }
   let solved = {}; // the last arrangement worked out, and what for
@@ -1610,7 +1617,7 @@ const Orbit = (() => {
     flight = null;
   }
   const flightFrame = (p) => {
-    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = clamp(1 / safeK, 0.55, 2.35);
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = Math.max(0.55, 1 / safeK);
     return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px` };
   };
   // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
@@ -1627,7 +1634,10 @@ const Orbit = (() => {
     world.toggleAttribute("data-far", next.k * text < 0.6); // links too small to be told apart are left out
     hidePeek();
     anchor();
-    if (raw || !drawn || !canAnimate()) return;
+    if (raw || !drawn || !canAnimate()) {
+      if (drawn && el.rooms.children.length) fitSeatCards();
+      return;
+    }
     flight = { from, speed, to: next, run: { currentTime: 0 } };
     const count = Math.round(CAMERA.time * 60), frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(pose((i / count) * CAMERA.time).at));
     flight.run = world.animate(frames, { duration: CAMERA.time * 1000, easing: "linear" });

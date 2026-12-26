@@ -1013,6 +1013,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
 .stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-23 * var(--su, var(--tu, var(--u)))); display: block; height: calc(20 * var(--su, var(--tu, var(--u)))); padding: 0 calc(5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(20 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; }
+.stage .room[data-tight-say] .seat .say .dots { display: none; }
 /* 5+ attendee crowded meeting: fixed-footprint two-row staggered round avatars behind one table; state shown by ring & opacity. */
 .stage .room[data-crowd] .mscene { position: relative; display: block; margin: 14px auto 0; gap: 0; }
 .stage .room[data-crowd] .crowd-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; z-index: 21; border-radius: 8px; background: url(/art/office/meeting-strip.webp) repeat-x 0 top / auto 100%; pointer-events: none; }
