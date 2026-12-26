@@ -119,6 +119,7 @@ from agentnave.t3_seats import T3OrchestrationMode, t3_call_state
 from agentnave.t3_seats import t3_active_mode as _t3_active_mode
 from agentnave.transport.packer import Snapshots
 from agentnave.wait_guidance import (
+    CODEX_EXEC_HINT,
     LONG_WAIT_SECONDS,
     LONG_WAIT_SENTENCE,
     TASK_ALREADY_WAITING,
@@ -966,6 +967,8 @@ def build_mcp_instructions(
             text += _WATCH_DISPATCH_GUIDE
         else:
             text += _DEFAULT_DISPATCH_GUIDE
+    if host.name == "codex" and t3_mode == "none":
+        text += f" {CODEX_EXEC_HINT}"
     return text
 
 
