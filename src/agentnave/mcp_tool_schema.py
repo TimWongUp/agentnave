@@ -78,6 +78,12 @@ def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
                             "description": cast(dict[str, Any], forward)["description"],
                             "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
                         }
+                    if "implementers" in tp:
+                        tp["implementers"] = {
+                            "type": "array",
+                            "description": "Reviewer: author models/IDs",
+                            "items": {"type": "string"},
+                        }
                     if "isolation" in tp:
                         tp["isolation"] = {
                             "type": "object",
@@ -87,7 +93,7 @@ def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
                         tp["provider_options"] = {
                             "type": "object",
                             "description": (
-                                "User-named CLI options (model, effort; costly fast only if "
+                                "User-named only (model, effort; costly fast only if "
                                 "asked); see list_members(provider=...)."
                             ),
                         }

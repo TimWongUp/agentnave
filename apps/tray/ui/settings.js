@@ -142,7 +142,7 @@
     window.addEventListener("agentnave:model-names", () => {
       show();
       if (!$("pane-apps")?.hidden) S.renderCards();
-      if (!$("pane-orchestration").hidden) S.redrawOrchestration();
+      if (!$("pane-orchestration").hidden || !$("pane-review").hidden) S.redrawOrchestration();
     });
   })();
 }

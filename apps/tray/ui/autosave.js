@@ -1,7 +1,7 @@
 "use strict";
 {
-  // Settings -> 编排与工位 saves every change by itself. Each file (or half of one) has one section,
-  // the only path on this page that writes it. One runner takes the sections in order, one request at
+  // Settings -> 编排与工位 and 评审 save every change by themselves. Each file (or half of one) has one section,
+  // the only path on these pages that writes it. One runner takes the sections in order, one request at
   // a time; an edit made while it runs gets another pass, whose drafts already hold what came before.
   //
   // A section is { name, label, due, draft, save, revert, typed? }: `due` says something complete is
@@ -13,7 +13,7 @@
   const S = AN.settings ||= {};
   const { L, showNotice } = S;
   // The decision model before the table that may pick by it, the table before the rules that name its seats.
-  const ORDER = ["review", "model", "seats", "orchestration", "t3", "skills"];
+  const ORDER = ["review-switches", "review", "model", "seats", "orchestration", "t3", "skills"];
   const sections = new Map();
   const refused = new Map(); // section name -> { draft, message }
   let running = null;

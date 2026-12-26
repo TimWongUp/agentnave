@@ -228,6 +228,8 @@ class TaskRecord(BaseModel):
     # Set when this thread created or rebuilt the directory; inherited on resume, never from
     # merely running inside it (ADR-0092).
     isolation_owned: bool = False
+    # True: the provider process certainly never ran. None: it ran, or that is not known.
+    never_started: bool | None = Field(default=None, exclude_if=lambda v: v is None)
     # Message ids this task had injected into its prompt; the saved prompt stays the manager's.
     forward: list[str] = Field(default_factory=lambda: [])
     capture_incomplete: bool = False

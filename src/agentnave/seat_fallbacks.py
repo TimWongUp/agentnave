@@ -24,6 +24,7 @@ from agentnave.orchestration_roles import (
     ReviewSeat,
     ReviewSeatStatus,
 )
+from agentnave.review_family import family_first, passed_over_reason
 
 if TYPE_CHECKING:
     from agentnave.members import MemberFile, ModeStatus, PermissionFile
@@ -36,6 +37,10 @@ ORDERED_FALLBACK_NOTE = (
 )
 RANDOM_CANDIDATE_NOTE = (
     "Configured seat candidate drawn at random by its weight (user setting; do not redispatch)."
+)
+REVIEW_FAMILY_NOTE = (
+    "Reviewers of another model family than the implementers' go first, each group in the "
+    "configured order; see review_family (do not redispatch)."
 )
 SPECIALIST_FALLBACK_NOTE = (
     "Specialist seat candidates were unavailable; fell back to same-difficulty general seat "
@@ -176,6 +181,13 @@ def statuses[Role: str](
     return result
 
 
+def _skipped(choice: ReviewSeat, reason: str) -> SkippedChoice:
+    skip = SkippedChoice(provider=choice.provider, model=choice.model, reason=reason)
+    if choice.account is not None:
+        skip["account"] = choice.account
+    return skip
+
+
 def _evaluate_seat_choices(
     seat: ReviewSeat,
     host: Host,
@@ -186,8 +198,12 @@ def _evaluate_seat_choices(
     randrange: Callable[[int], int] | None = None,
     allow_native_subagent: bool = True,
     queued: bool = False,
+    avoid_families: frozenset[str] = frozenset(),
 ) -> tuple[ReviewSeat | None, SeatFallback | None, list[SkippedChoice]]:
-    """Evaluate a seat's configured choices; return (picked | None, receipt, skipped)."""
+    """Evaluate a seat's configured choices; return (picked | None, receipt, skipped).
+
+    avoid_families: model families a reviewer should not share; they are tried last (ADR-0172).
+    """
     from agentnave.account_limits import full_accounts
     from agentnave.adapters import get_adapter
     from agentnave.members import (
@@ -211,7 +227,8 @@ def _evaluate_seat_choices(
     full = {} if queued else full_accounts((c.provider, c.account) for c in choices)
     skipped: list[SkippedChoice] = []
     usable: list[tuple[int, ReviewSeat]] = []
-    for index, choice in enumerate(choices):
+    ordered = family_first(list(enumerate(choices)), lambda item: item[1].model, avoid_families)
+    for tried, (index, choice) in enumerate(ordered):
         status = single_review_status(
             {"seat": choice},
             mode,
@@ -231,18 +248,20 @@ def _evaluate_seat_choices(
                 status.reason = unmappable
         if status.reason is None:
             if not randomize:
+                # Earlier configured choices that were left for later because of their family.
+                skipped += [
+                    _skipped(other, passed_over_reason(other.model, avoid_families))
+                    for position, other in ordered[tried + 1 :]
+                    if position < index
+                ]
+                note = REVIEW_FAMILY_NOTE if avoid_families else ORDERED_FALLBACK_NOTE
                 receipt = (
-                    SeatFallback(position=index, skipped=skipped, note=ORDERED_FALLBACK_NOTE)
-                    if index
-                    else None
+                    SeatFallback(position=index, skipped=skipped, note=note) if skipped else None
                 )
                 return choice, receipt, skipped
             usable.append((index, choice))
         else:
-            skip = SkippedChoice(provider=choice.provider, model=choice.model, reason=status.reason)
-            if choice.account is not None:
-                skip["account"] = choice.account
-            skipped.append(skip)
+            skipped.append(_skipped(choice, status.reason))
     if not usable:
         return None, None, skipped
     if len(usable) == 1:
@@ -300,6 +319,7 @@ def select_with_group_fallback(
     randrange: Callable[[int], int] | None = None,
     allow_native_subagent: bool = True,
     queued: bool = False,
+    avoid_families: frozenset[str] = frozenset(),
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     """Pick a usable choice of seat, or fall back to its same-difficulty general group (ADR-0151 §2)."""
     chosen, receipt, skipped = _evaluate_seat_choices(
@@ -311,6 +331,7 @@ def select_with_group_fallback(
         randrange=randrange,
         allow_native_subagent=allow_native_subagent,
         queued=queued,
+        avoid_families=avoid_families,
     )
     if chosen is not None:
         return chosen, receipt

@@ -34,7 +34,7 @@ _CLI = {
     "zcode": "ZCode",
 }
 UNKNOWN_MODEL = "未记录模型"
-_FAMILY = {
+MODEL_FAMILIES = {
     "claude": "Claude",
     "gpt": "GPT",
     "gemini": "Gemini",
@@ -126,7 +126,7 @@ class MemberName:
     def _spoken(self) -> str:
         model = (self.reported or self.requested or "").rsplit("/", 1)[-1]
         name = model.lower()
-        for key, family in _FAMILY.items():
+        for key, family in MODEL_FAMILIES.items():
             if key in name:
                 return family
         if re.match(r"^(o[134](?:-|$)|chatgpt|codex)", name):

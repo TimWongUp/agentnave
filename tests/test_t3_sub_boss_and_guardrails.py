@@ -981,3 +981,112 @@ async def test_t3_child_workspace_pinned_blocks_spoofed_manager_session_id(
         conv_ids = {item["conversation_id"] for item in listed.get("conversations", ())}
         assert parent_conv_id in conv_ids
         assert child_conv_id not in conv_ids
+
+
+async def test_t3_review_resolves_specialist_task_ids_and_rejects_unknown_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_leaf_fake_claude(tmp_path, monkeypatch)
+    work = _write_t3_env(tmp_path, monkeypatch)
+    bots = tmp_path / "bots.json"
+    bots.write_text(bots.read_text(encoding="utf-8").replace("fake-m", "sonnet"), encoding="utf-8")
+    main: list[dict[str, object]] = [
+        {"instance": "inst-a", "model": "claude-opus-5-5", "options": []},
+        {"instance": "inst-b", "model": "gpt-6", "options": []},
+    ]
+    (tmp_path / "review-slots.json").write_text(
+        json.dumps({"version": 1, "t3": {"review-main": main}})
+    )
+
+    def probe(_i: str, _m: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    monkeypatch.setattr(t3_recommend, "probe_for", lambda: probe)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:lead")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+
+        async def recommend(implementer: str) -> Any:
+            task = {"task": "review", "access": "read", "seat": "review-main"}
+            return await client.call_tool(
+                "recommend_seat", {"tasks": [{**task, "implementers": [implementer]}]}
+            )
+
+        started = await client.call_tool(
+            "start_bot",
+            {"bot": "analyst", "prompt": "write it", "cwd": str(work), "access": "write"},
+        )
+        assert not started.is_error, started.content
+        handle = _payload(started.structured_content)["invocation_id"]
+        await client.call_tool("wait", {"ids": [handle]})
+        found = await recommend(handle)
+        assert not found.is_error, found.content
+        [item] = _payload(found.structured_content)["results"]
+        assert item["candidates"][0]["target"]["model"] == "gpt-6"
+        [implementer] = item["review_family"]["implementers"]
+        assert implementer["source"] == "task" and implementer["family"] == "Claude"
+
+        unknown = await recommend("00000000-0000-4000-8000-000000000000")
+        assert unknown.is_error and "not a task of this workspace" in str(unknown.content)
+
+
+async def test_t3_main_thread_names_its_specialist_task_by_its_own_chat_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_leaf_fake_claude(tmp_path, monkeypatch)
+    work = _write_t3_env(tmp_path, monkeypatch)
+    bots = tmp_path / "bots.json"
+    bots.write_text(bots.read_text(encoding="utf-8").replace("fake-m", "sonnet"), encoding="utf-8")
+    main: list[dict[str, object]] = [
+        {"instance": "inst-a", "model": "claude-opus-5-5", "options": []},
+        {"instance": "inst-b", "model": "gpt-6", "options": []},
+    ]
+    (tmp_path / "review-slots.json").write_text(
+        json.dumps({"version": 1, "t3": {"review-main": main}})
+    )
+
+    def probe(_i: str, _m: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    monkeypatch.setattr(t3_recommend, "probe_for", lambda: probe)
+    monkeypatch.setenv("T3CODE_THREAD_ID", "thread:main-parent")
+    t3.reset_t3_mode_cache()
+    async with Client(mcp) as client:
+        started = await client.call_tool(
+            "start_bot",
+            {
+                "bot": "analyst",
+                "prompt": "write it",
+                "cwd": str(work),
+                "access": "write",
+                "manager_session_id": "codex-chat",
+            },
+        )
+        assert not started.is_error, started.content
+        handle = _payload(started.structured_content)["invocation_id"]
+        await client.call_tool("wait", {"ids": [handle]})
+        item = {
+            "task": "review",
+            "access": "read",
+            "seat": "review-main",
+            "implementers": [handle],
+        }
+        # The older single-item form keeps the chat id too.
+        for arguments in ({"tasks": [item]}, item):
+            found = await client.call_tool(
+                "recommend_seat", {**arguments, "manager_session_id": "codex-chat"}
+            )
+            assert not found.is_error, found.content
+            [result] = _payload(found.structured_content)["results"]
+            assert result["candidates"][0]["target"]["model"] == "gpt-6"
+            for other in ({"manager_session_id": "someone-else"}, {}):
+                refused = await client.call_tool("recommend_seat", {**arguments, **other})
+                assert refused.is_error and "not a task of this workspace" in str(refused.content)
+
+        # A delegated child stays bound to its own thread whatever id it passes.
+        monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:other")
+        t3.reset_t3_mode_cache()
+        refused = await client.call_tool(
+            "recommend_seat", {"tasks": [item], "manager_session_id": "codex-chat"}
+        )
+        assert refused.is_error and "not a task of this workspace" in str(refused.content)

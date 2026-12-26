@@ -228,3 +228,4 @@ class InvocationResult:
     warnings: tuple[str, ...] = ()
     capture_incomplete: bool = False
     progress_heads: tuple[str, ...] = ()
+    never_started: bool = False  # The provider process certainly never ran.

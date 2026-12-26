@@ -41,6 +41,8 @@
 
 默认数据根 `~/.agentnave`（`AGENTNAVE_DATA_DIR` 覆盖）。跨语言共享配置由 `tests/fixtures/app-files/` 双端黄金夹具共验。
 
+评审开关由托盘原子写入 `review-settings.json`，服务每次请求读取，AgentNave 与 T3 共用。缺省、损坏与旧版兼容规则见 [ADR-0172](../adr/0172-review-depth-and-family.md)。槽位仍由 `review-slots.json` 单独保存。
+
 - **用户仓库唯一写入边界**：仅限主工作树根 `.agentnave-worktrees/`、`info/exclude`、`agentnave/` 受管分支、git 公共目录下 `agentnave/` 锁与租约，以及受管隔离目录下排除的 `.agentnave-attach/` 与 `.agentnave-mail/`。检查与删除绝不触发 git hooks/filter/fsmonitor，不进入嵌套仓库。
 - **SQLite 锁与迁移**：`agentnave.db` 每会话一把跨语言 OS 锁（托盘改名/删除同锁，工作区批量清理除外）；`agentnave.db`、`worktrees.db`、`mail.db` **仅服务执行 schema 迁移**，托盘遇旧库只读展示并提示重连。
 - **共写与隔离边界**：

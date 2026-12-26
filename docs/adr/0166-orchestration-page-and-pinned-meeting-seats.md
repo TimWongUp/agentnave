@@ -1,6 +1,7 @@
 # ADR-0166：开会席位可固定模型，编排相关设置并成一页并改完即存
 
-- 状态：已接受
+- 状态：部分修订
+- [ADR-0172](0172-review-depth-and-family.md) 修订评审设置的页面归属。
 - 日期：2026-12-22
 - 修订 [ADR-0083](0083-meetings-only-preset.md) 2026-11-12 修订与 [ADR-0135](0135-meeting-seat-fallbacks.md)：开会席位及备选可以另选模型与档位，同席判重由 `(provider, account)` 改为 `(provider, account, 固定的模型)`。
 - 修订 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 第 1 条：决策模型不再单独成页，并入「谁来挑工位」；配好后的一次性提示和「去配置」入口随之取消。

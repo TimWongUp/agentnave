@@ -16,15 +16,22 @@ from agentnave.mcp_payloads import (
 )
 from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations
 from agentnave.orchestration_roles import ProviderName
+from agentnave.review_depth import REVIEW_WAIVED_NEXT, ReviewBrief, decide_depth
 from agentnave.seat_recommendation import (
     Candidate,
     Recommendation,
     RecommendationError,
     brief_with_forward_heads,
+    check_review_depth,
     recommend,
 )
 from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import ForwardSpecs, parse_reference
+
+_REVIEW_NEXT = (
+    "Start one new read-only task per slot with start_agent(seat=<slot>, implementers=[...]), "
+    "and put `record` in the review record."
+)
 
 
 def _candidate_payload(candidate: Candidate) -> SeatCandidatePayload:
@@ -67,12 +74,43 @@ async def recommend_seat(
         Field(description="Execution access for this task. Image generation requires write."),
     ],
     manager_session_id: ManagerSessionId = None,
+    review: Annotated[
+        ReviewBrief | None,
+        Field(
+            description=(
+                "Judge only how deep a review this change needs (review_settings.auto_depth on); "
+                "task is its title, access is read. Not when the user asked for a review or named its depth."
+            )
+        ),
+    ] = None,
 ) -> SeatRecommendationPayload:
     """Recommend an available task seat or specialist for the task without starting
-    anything. Returns the selected seat/specialist and alternatives.
+    anything. Returns the selected seat/specialist and alternatives. With `review`, returns only
+    the review depth and the review slots to dispatch.
     """
+    if review is not None:
+        return await _review_depth(task, access, review)
     found = await recommend_or_raise(task, access)
     return recommendation_payload(found)
+
+
+async def _review_depth(
+    title: str, access: Literal["read", "write"], brief: ReviewBrief
+) -> SeatRecommendationPayload:
+    if access != "read":
+        raise ToolError("review needs access='read'.")
+    try:
+        check_review_depth(runtime.HOST)
+    except RecommendationError as exc:
+        raise ToolError(f"{exc.code}: {exc.message}") from None
+    found = await decide_depth(title, brief)
+    return {
+        "role": "review",
+        "decision_model_called": found["decision_model_called"],
+        "candidates": [],
+        "review": found,
+        "next": REVIEW_WAIVED_NEXT if found["depth"] == "waived" else _REVIEW_NEXT,
+    }
 
 
 async def recommend_or_raise(

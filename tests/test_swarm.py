@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -20,13 +21,16 @@ from mcp.client import Client
 from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
+from agentnave.collab.sidecar import SwarmSpec
 from agentnave.core import TASK_SEPARATOR, InvocationManager
 from agentnave.db import Database
 from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
 from agentnave.models import Host, InvocationRequest
+from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import Conversation, TaskRecord
 from agentnave.swarm import SwarmCoordinator
+from agentnave.swarm_seats import SeatBrief, choose, list_seats, review_depth
 
 pytestmark = pytest.mark.asyncio
 
@@ -47,8 +51,8 @@ def call(action,**kwargs):
 def cli(*args):
     return json.loads(subprocess.check_output(
         [sys.executable,'-m','agentnave.collab.worker_cli',*args],timeout=10))
-def dispatch(prompt,**kwargs):
-    data=call('dispatch',prompt=prompt,access='read',**kwargs)
+def dispatch(prompt,access='read',**kwargs):
+    data=call('dispatch',prompt=prompt,access=access,**kwargs)
     assert data.get('status')=='queued_for_launch',data
     return data['invocation_id']
 def until(name):
@@ -137,6 +141,13 @@ if '<swarm_updates>' in task:
             results['new']=call('dispatch',seat='review-main',prompt='new',access='read')
         results['resume']=call('dispatch',session_id=event['session_id'],prompt='again',access='read')
         done(json.dumps(results))
+    if event.get('output')=='wrote':
+        assert 'needs a review slot' in call('dispatch',seat='worker-easy',prompt='x',access='read',
+            implementers=['gpt-6'])['error']
+        reply=cli('dispatch','family-review','--seat','review-main','--access','read',
+            '--implementer',handle,'--implementer','grok-5')
+        assert reply['ok'],reply
+        done('sent')
     if event.get('output')=='reviewed':
         target=dict(session_id=event['session_id'],prompt='again')
         refused=call('dispatch',access='write',**target)
@@ -177,6 +188,19 @@ if task=="lead-auto":
 if task in ('review-probe','review-slow'):
     dispatch(task.partition('-')[2],seat='review-quick')
     done('sent')
+if task=='family-lead':
+    dispatch('wrote',seat='worker-easy',access='write')
+    done('sent')
+if task.startswith('depth '):
+    numstat=Path('numstat').read_text(encoding='utf-8') if Path('numstat').exists() else '3\t1\tsrc/a.py\n'
+    title,*extra=json.loads(task[6:])
+    out=subprocess.run([sys.executable,'-m','agentnave.collab.worker_cli','recommend-seat',title,
+        '--access','read','--numstat','-',*extra],input=numstat.encode(),capture_output=True,timeout=10)
+    done(out.stdout.decode())
+if task.startswith('misplaced '):
+    done(json.dumps(call('dispatch',prompt='x',access='read',seat='auto',implementers=['gpt-6'])))
+if task.startswith('review-one '):
+    done(json.dumps(call('dispatch',seat=task.split()[1],prompt='reviewed',access='read')))
 if task.startswith('review-group '):
     slot=task.split()[1]
     seats=call('list-seats')
@@ -1090,6 +1114,9 @@ async def test_swarm_reviews_stay_read_only_on_resume(swarm: Path, slot: str) ->
         first, resumed = result["swarm"]["children"]
         assert first["session_id"] == resumed["session_id"]
         assert first["seat_fallback"]["position"] == 1
+        # The writing lead had no workers, so it wrote the change itself.
+        assert first["review_family"]["relation"] == "same"
+        assert "review_family" not in resumed
         for child in (first, resumed):
             assert child["access"] == "read" and child["seat"] == slot
             assert child["model"] == "opus" and child["status"] == "succeeded"
@@ -1431,3 +1458,195 @@ async def test_swarm_receipt_children_omit_only_redundant_parent_lineage(swarm: 
         assert task["parent_invocation_id"] == handle == task["root_invocation_id"]
         assert task["dispatched_by_invocation_id"] == handle
         assert task["dispatched_by"]
+
+
+@pytest.mark.parametrize("prefer", [True, False])
+async def test_swarm_review_prefers_another_family_than_its_writers(
+    swarm: Path, prefer: bool
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    if not prefer:
+        (root / "review-settings.json").write_text(
+            '{"version": 1, "prefer_different_family": false}'
+        )
+    (root / "review-slots.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "local": {
+                    "review-main": {
+                        "provider": "claude",
+                        "model": "opus",
+                        "fallbacks": [
+                            {"provider": "claude", "model": "grok-5-fast"},
+                            {"provider": "claude", "model": "gpt-6-mini"},
+                        ],
+                    }
+                },
+            }
+        )
+    )
+    # The worker gets a worktree of its own beside the writing lead.
+    for command in (
+        ["init", "-q"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "a"],
+    ):
+        subprocess.run(["git", *command], cwd=swarm, check=True, timeout=20)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "family-lead", access="write")
+        result = await _result(client, start["invocation_id"])
+    assert len(result["swarm"]["children"]) == 2, result
+    writer, reviewer = result["swarm"]["children"]
+    assert writer["model"] == "sonnet" and "review_family" not in writer
+    family = reviewer["review_family"]
+    if not prefer:
+        assert reviewer["model"] == "opus" and "seat_fallback" not in reviewer
+        assert family["relation"] == "same" and "turned off" in family["note"]
+        assert "no candidate" not in family["note"]
+        return
+    assert reviewer["model"] == "gpt-6-mini"
+    assert family["relation"] == "different" and family["reviewer_family"] == "GPT"
+    assert family["implementers"] == [
+        {"model": "sonnet", "source": "task", "family": "Claude"},
+        {"model": "grok-5", "source": "caller", "family": "Grok"},
+    ]
+    assert reviewer["seat_fallback"]["position"] == 2
+    assert [item["model"] for item in reviewer["seat_fallback"]["skipped"]] == [
+        "opus",
+        "grok-5-fast",
+    ]
+
+
+async def test_swarm_judges_review_depth_without_dispatching(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    asked: list[DecisionRequest] = []
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            asked.append(request)
+            return {"depth": ChoiceAnswer("waived"), "waiver": ChoiceAnswer("comment")}
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+
+    async def judge(client: Client, *args: str) -> dict[str, Any]:
+        start = await _start(client, swarm, "depth " + json.dumps(["Fix a comment", *args]))
+        result = await _result(client, start["invocation_id"])
+        assert "children" not in result.get("swarm", {})
+        return json.loads(result["output"])
+
+    async with Client(mcp) as client:
+        boss = await judge(client)
+        assert boss["code"] == "not_enabled" and not asked
+        file.write_text(json.dumps({**json.loads(file.read_text()), "picker": "decision"}))
+        waived = await judge(client, "--description", "Only a comment")
+        assert waived["review"]["depth"] == "waived" and "slots" not in waived["review"]
+        assert "Dispatch no reviewer" in waived["next"]
+        assert "no independent review" in waived["review"]["record"]
+        [request] = asked
+        assert "Fix a comment" in str(request.input) and "Only a comment" in str(request.input)
+        assert "+3 -1 src/a.py" in str(request.input)
+        raised = await judge(client, "--minimum", "deep")
+        assert raised["review"]["slots"] == ["review-main", "review-verify"]
+        assert raised["review"]["decided_by"] == "minimum"
+
+        # Past the channel's 32 KiB the client cuts, says so, and nothing is waived.
+        rows = "".join(f"1\t0\tdocs/说明-{index:04}.md\n" for index in range(3000))
+        (swarm / "numstat").write_text(rows, encoding="utf-8")
+        cut = await judge(client, "--description", "改" * 6000)
+        assert cut["ok"] and cut["review"]["depth"] == "quick", cut
+        assert "too long" in cut["review"]["reason"]
+        assert "more files" in str(asked[-1].input) and "说明-0000" in str(asked[-1].input)
+        deep = await judge(client, "--minimum", "deep")
+        assert deep["review"]["depth"] == "deep"
+        calls = len(asked)
+        (swarm / "numstat").write_text(rows + "+secret = 1\n", encoding="utf-8")
+        assert (await judge(client))["code"] == "invalid_argument"
+
+        start = await _start(client, swarm, "misplaced x")
+        refused = json.loads((await _result(client, start["invocation_id"]))["output"])
+        assert not refused["ok"] and "review slot" in refused["error"]
+
+        file.write_text("{")
+        # A file that breaks while the lead runs is reported as broken, not as picker=boss.
+        spec = SwarmSpec(
+            1, "root", "group", "read", swarm, isolated=False, host=Host("codex", "env", "codex")
+        )
+        brief = {"prompt": "t", "access": "read"}
+        for request in (
+            review_depth(spec, SeatBrief.model_validate({**brief, "review": {"numstat": rows}})),
+            choose(spec, SeatBrief.model_validate(brief)),
+        ):
+            with pytest.raises(RecommendationError) as broken:
+                await request
+            assert broken.value.code == "config_error"
+            assert "picker=boss" not in broken.value.message
+        assert len(asked) == calls
+
+
+async def test_swarm_review_switches_are_read_on_every_request(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    seats, settings = root / "seats.json", root / "review-settings.json"
+    asked: list[DecisionRequest] = []
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            asked.append(request)
+            return {"depth": ChoiceAnswer("quick"), "waiver": ChoiceAnswer("none")}
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    spec = SwarmSpec(
+        1, "root", "group", "read", swarm, isolated=False, host=Host("codex", "env", "codex")
+    )
+    ordinary = SeatBrief.model_validate({"prompt": "t", "access": "read"})
+    depth = SeatBrief.model_validate(
+        {"prompt": "t", "access": "read", "review": {"numstat": "1\t0\ta.py"}}
+    )
+    table = json.loads(seats.read_text())
+    for picker in ("boss", "decision"):
+        seats.write_text(json.dumps({**table, "picker": picker}))
+        for on in (True, False):
+            settings.write_text(json.dumps({"version": 1, "auto_depth": on}))
+            listed = list_seats(spec)
+            assert listed["picker"] == picker
+            assert listed["review_settings"] == {
+                "auto_depth": on,
+                "prefer_different_family": True,
+            }
+            calls = len(asked)
+            if on:
+                found = await review_depth(spec, depth)
+                assert cast(dict[str, Any], found["review"])["depth"] == "quick"
+            else:
+                with pytest.raises(RecommendationError) as off:
+                    await review_depth(spec, depth)
+                assert off.value.code == "not_enabled"
+            assert len(asked) == calls + int(on)
+            if picker == "boss":
+                with pytest.raises(RecommendationError) as refused:
+                    await choose(spec, ordinary)
+                assert refused.value.code == "not_enabled"
+    settings.write_text("{")
+    listed = list_seats(spec)
+    assert list(cast(dict[str, Any], listed["review_settings"])) == ["error"]
+    assert listed["seats"] and listed["review_error"] is None
+    with pytest.raises(RecommendationError) as broken:
+        await review_depth(spec, depth)
+    assert broken.value.code == "config_error"
+    assert "review-settings.json" in broken.value.message
+    assert len(asked) == 2
+
+
+async def test_swarm_broken_review_settings_stop_the_reviewer_only(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    (root / "review-settings.json").write_text("{")
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-one review-main", access="write")
+        refused = json.loads((await _result(client, start["invocation_id"]))["output"])
+        assert not refused["ok"] and "review-settings.json" in refused["error"]
+        start = await _start(client, swarm, "boss-worker")
+        result = await _result(client, start["invocation_id"])
+        assert [child["seat"] for child in result["swarm"]["children"]] == ["worker-easy"]

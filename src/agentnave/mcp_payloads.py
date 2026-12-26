@@ -17,6 +17,8 @@ from agentnave.member_summary import (
 from agentnave.members import MemberList, ProviderName
 from agentnave.native_prompts import PromptPayload
 from agentnave.orchestration_roles import CustomSeatDifficulty, ReviewSlot
+from agentnave.review_depth import ReviewDepthPayload
+from agentnave.review_family import ReviewFamily
 from agentnave.seat_fallbacks import SeatFallback
 from agentnave.store import Unavailable
 from agentnave.transport.artifacts import FileConflict
@@ -95,8 +97,11 @@ class SeatRecommendationPayload(TypedDict):
     effort: NotRequired[str]  # a native seat's or specialist's saved effort, when set
     fast: NotRequired[bool]  # set when the specialist runs its model in fast mode
     decision_model_called: bool
-    candidates: list[SeatCandidatePayload]  # the choice first, at most three
+    # the choice first, at most three; empty when only the review depth was asked for
+    candidates: list[SeatCandidatePayload]
     note: NotRequired[str]
+    review: NotRequired[ReviewDepthPayload]  # the depth of a change; no seat was chosen
+    next: NotRequired[str]
 
 
 class InvocationErrorPayload(TypedDict):
@@ -245,6 +250,7 @@ class TaskStartPayload(InvocationFields):
     conversation_id: NotRequired[str]  # absent when nothing started
     access: NotRequired[str | None]  # the declared tier; recorded only, never enforced
     seat_fallback: NotRequired[SeatFallback]
+    review_family: NotRequired[ReviewFamily]  # a new review: reviewer against implementers
     unreleased_isolation_count: NotRequired[int]
     unreceived: NotRequired[list[UnreceivedPayload]]
     next: NotRequired[str]  # what to call before ending the turn while ends wait (ADR-0064)

@@ -57,11 +57,13 @@
     const t3Section = $("t3-seats-section");
     if (t3Section) t3Section.hidden = !isOrchT3;
 
-    renderScopeBox($("review-scope"), "review", show);
+    // A broken review-slots.json is told above; there are no seats to pick then.
+    const broken = Boolean(S.reviewError);
+    renderScopeBox($("review-scope"), "review", show && !broken);
     const revGeneral = $("review-seats-group");
-    if (revGeneral) revGeneral.hidden = isRevT3;
+    if (revGeneral) revGeneral.hidden = broken || isRevT3;
     const t3Review = $("t3-review-seats");
-    if (t3Review) t3Review.hidden = !isRevT3;
+    if (t3Review) t3Review.hidden = broken || !isRevT3;
   }
 
   function setOrchestrationScope(next) {

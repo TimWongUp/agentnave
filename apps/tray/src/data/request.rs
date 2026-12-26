@@ -375,6 +375,9 @@ impl Reader {
         if path == "/app/t3-seats" {
             return crate::hosts::t3_request(&self.root, &self.hosts, method, path, action, body);
         }
+        if path == "/app/review-settings" {
+            return crate::review_settings::request(&self.root, method, action, body);
+        }
         if path == "/app/review-slots" {
             return crate::review_slots::request(&self.root, &self.hosts, method, action, body);
         }

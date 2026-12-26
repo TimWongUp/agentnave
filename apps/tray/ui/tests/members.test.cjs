@@ -3730,13 +3730,34 @@ test("a key typed for a platform never goes to the one a failed save puts back",
   assert.equal(shown(), "gemini,false");
 });
 
-test("broken review and key files are told above the folds", async () => {
+test("broken review and key files are told at the top of their own page", async () => {
   const { app, seats } = tableEditor({ version: 1 });
   seats.loaded.key_error = "密钥文件损坏";
   await app.run("loadOrchestration()");
   app.run('AN.settings.reviewError = "评审文件损坏"; AN.settings.renderRules()');
-  const text = JSON.stringify(app.run('$("orchestration-alerts")').children);
-  assert.ok(text.includes("评审文件损坏") && text.includes("密钥文件损坏"));
+  const told = (id) => JSON.stringify(app.run(`$("${id}")`).children);
+  assert.ok(told("review-alerts").includes("评审文件损坏") && !told("review-alerts").includes("密钥文件损坏"));
+  assert.ok(told("orchestration-alerts").includes("密钥文件损坏") && !told("orchestration-alerts").includes("评审文件损坏"));
+  // Told once: the seats that cannot be saved are not drawn below it.
+  app.run("AN.settings.renderReviewSeats()");
+  assert.equal(app.run('$("review-seats").children.length'), 0);
+  assert.equal(app.run('$("review-seats-group").hidden'), true);
+  app.run('AN.settings.reviewError = null; AN.settings.renderRules(); AN.settings.renderReviewSeats()');
+  assert.equal(app.run('$("review-alerts").children.length'), 0);
+  assert.equal(app.run('$("review-seats-group").hidden'), false);
+});
+
+test("unsaved review edits mark 评审 alone, and still hold back leaving", async () => {
+  const { app } = tableEditor({ version: 1 });
+  await app.run("loadOrchestration()");
+  const marks = () => app.run('renderBadge(); [$("orchestration-badge").hidden, $("review-badge").hidden, orchestrationUnsaved()].join()');
+  assert.equal(marks(), "true,true,false");
+  app.run("window.AgentNaveSkills.changed = () => true");
+  assert.equal(marks(), "true,false,true");
+  app.run("window.AgentNaveSkills.changed = () => false");
+  app.run('orchestration.document = { version: 1, preset: "split" }; $("custom-text").value = "x"; customTouched = true;');
+  app.run('$("custom-text").listeners.input?.()');
+  assert.equal(marks(), "false,true,true");
 });
 
 test("a key typed for one custom address never goes to the address a failed save puts back", async () => {

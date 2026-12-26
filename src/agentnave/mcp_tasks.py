@@ -82,6 +82,13 @@ from agentnave.models import (
     validate_invocation_inputs,
 )
 from agentnave.orchestration_roles import ReviewSeat, ReviewSlot
+from agentnave.review_family import (
+    Implementer,
+    families,
+    review_family,
+)
+from agentnave.review_implementers import workspace_implementers
+from agentnave.review_settings import prefer_different_family
 from agentnave.review_slots import is_review_slot, resolve_local_slots
 from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback
@@ -103,6 +110,7 @@ from agentnave.task_start import (
 )
 from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS, wait_conflicts
 from agentnave.transport.packer import Detail
+from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import ForwardMode, ForwardSpecs
 from agentnave.transport.wait_delivery import (
     DEFAULT_WAIT_DELIVERY,
@@ -141,6 +149,7 @@ class TaskLaunch:
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
     sub_boss: bool = False
+    implementers: list[str] | None = None  # who wrote the change a review slot looks at
     # Where earlier write tasks of the same call run; shared by every task of the call.
     earlier_writers: list[Path] = field(default_factory=list[Path])
 
@@ -240,6 +249,7 @@ def _select_fallback(
     access: Literal["read", "write"] | None = None,
     cwd: str | None = None,
     sub_boss: bool = False,
+    avoid_families: frozenset[str] = frozenset(),
 ) -> tuple[ReviewSeat | None, SeatFallback | None]:
     if (
         session_id is not None
@@ -283,6 +293,35 @@ def _select_fallback(
         image=is_image_seat(seat_name),
         randomize=randomize,
         allow_native_subagent=not sub_boss,
+        avoid_families=avoid_families,
+    )
+
+
+def check_implementers(
+    implementers: list[str] | None, seat: str | None, role: str | None, session_id: str | None
+) -> None:
+    if implementers is None:
+        return
+    seat_key, _legacy = resolve_requested_seat(seat, role)
+    if not is_review_slot(seat_key):
+        raise ValueError("implementers needs a review slot as seat")
+    if session_id is not None:
+        raise ValueError("implementers applies to a new review; a resumed one keeps its reviewer")
+
+
+async def _review_implementers(
+    conversations: Conversations, launch: TaskLaunch
+) -> list[Implementer]:
+    """Who wrote the change a new review looks at (ADR-0172)."""
+    return await workspace_implementers(
+        conversations,
+        reading_scope(conversations, launch.manager_session_id),
+        launch.implementers or (),
+        own=conversations.reading_workspace(launch.manager_session_id),
+        cwd=Path(launch.cwd) if launch.cwd is not None else None,
+        forwarded=[
+            item if isinstance(item, str) else item.message_id for item in launch.forward or ()
+        ],
     )
 
 
@@ -524,6 +563,12 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     manager_session_id = launch.manager_session_id
     seat_applied: list[str] = []
     fallback = None
+    new_review = False
+    prefer_family = True
+    implementers: list[Implementer] = []
+    reviewer_named = (
+        provider is not None or launch.account is not None or "model" in (provider_options or {})
+    )
     conversations = _conversations(ctx)
     try:
         arguments = StartArguments(
@@ -537,6 +582,12 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         seat_key, _legacy = resolve_requested_seat(requested, role)
         if launch.sub_boss and is_review_slot(seat_key):
             raise ValueError(_SUB_BOSS_REVIEW)
+        check_implementers(launch.implementers, requested, role, session_id)
+        new_review = is_review_slot(seat_key) and session_id is None
+        if new_review:
+            # A named reviewer is never reordered, so the switch has no say in it.
+            prefer_family = reviewer_named or prefer_different_family()
+            implementers = await _review_implementers(conversations, launch)
         arguments.selected, fallback = _select_fallback(
             seat_key,
             session_id,
@@ -546,6 +597,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             cwd=cwd,
             access=access,
             sub_boss=launch.sub_boss,
+            avoid_families=families(implementers) if prefer_family else frozenset(),
         )
         arguments = resolve_start(
             arguments,
@@ -564,7 +616,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             if arguments.access is None:
                 raise ValueError("sub_boss requires read or write access")
     except NativeSeat as exc:
-        return native_seat_payload(
+        native = native_seat_payload(
             exc.name,
             exc.seat.provider,
             exc.seat.model,
@@ -574,6 +626,11 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             defaults_applied=exc.defaults_applied,
             warnings=exc.warnings,
         )
+        if new_review:
+            native["review_family"] = review_family(
+                exc.seat.model, implementers, named=reviewer_named, prefer=prefer_family
+            )
+        return native
     except (ValueError, OSError) as exc:
         raise ToolError(str(exc)) from exc
     provider = arguments.provider
@@ -644,6 +701,13 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
     )
     if fallback is not None:
         payload["seat_fallback"] = fallback
+    if new_review:
+        payload["review_family"] = review_family(
+            str(request.provider_options.get("model", "")),
+            implementers,
+            named=reviewer_named,
+            prefer=prefer_family,
+        )
     if launch.isolation_auto:
         payload["defaults_applied"] = [*payload.get("defaults_applied", []), AUTO_ISOLATION_APPLIED]
     return payload

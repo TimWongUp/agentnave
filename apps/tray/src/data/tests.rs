@@ -93,6 +93,7 @@ fn routes_serve_views_and_reject_everything_else() {
         "/settings/autosave.js",
         "/settings/meeting-seats.js",
         "/settings/advanced.js",
+        "/settings/review-switches.js",
         "/settings/seats.js",
         "/settings/t3-seats-image.js",
         "/settings/t3-seats.js",

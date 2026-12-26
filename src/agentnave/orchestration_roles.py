@@ -81,6 +81,14 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
+class ReviewSettingsStatus(StrictModel):
+    """The effective review switches (ADR-0172), as every seat catalog reports them."""
+
+    auto_depth: bool | None = None
+    prefer_different_family: bool | None = None
+    error: str | None = None
+
+
 class CatalogRole(StrictModel):
     group: OrchestrationGroup
     seat_prefix: str
