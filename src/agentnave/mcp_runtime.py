@@ -129,6 +129,7 @@ from agentnave.wait_guidance import (
     build_wait_guidance,
     long_wait_enabled_for_host,
     read_agy_wait_config,
+    wait_guidance_mode,
     watch_host_cli_supported,
 )
 from agentnave.wait_guidance import (
@@ -243,12 +244,31 @@ def wait_guidance(
     again: bool = False,
     ctx: Context[Runtime] | None = None,
     boss_key: str | None = None,
+    session_key: str | None = None,
     gather: bool = False,
 ) -> str:
     started_at = (
         ctx.request_context.lifespan_context.inbox_snapshot.started_at if ctx is not None else 0.0
     )
     t3_mode = current_t3_mode(HOST)
+    t3_main = t3_mode == "main" and sys.platform != "win32"
+    tasks_active = wait_tasks_active()
+    track_key = session_key if session_key is not None else boss_key
+    short = False
+    if ctx is not None and track_key is not None:
+        tracker = ctx.request_context.lifespan_context.wait_guidance_state
+        mode = wait_guidance_mode(
+            HOST,
+            watch_supported=watch_host_cli_supported,
+            agy_config=read_agy_wait_config,
+            t3_main=t3_main,
+            t3_mode=t3_mode,
+            tasks=tasks_active,
+        )
+        if again and tracker.has_full(track_key, mode):
+            short = True
+        else:
+            tracker.mark_full(track_key, mode)
     return build_wait_guidance(
         HOST,
         root=data_root(),
@@ -256,14 +276,21 @@ def wait_guidance(
         started_at=started_at,
         boss_key=boss_key,
         again=again,
+        short=short,
         watch_supported=watch_host_cli_supported,
         agy_config=read_agy_wait_config,
         # The command's quoting is only known to survive POSIX shells (ADR-0121).
-        t3_main=t3_mode == "main" and sys.platform != "win32",
+        t3_main=t3_main,
         t3_mode=t3_mode,
-        tasks=wait_tasks_active(),
+        tasks=tasks_active,
         gather=gather,
     )
+
+
+def clear_wait_guidance(ctx: Context[Runtime], session_key: str | None) -> None:
+    """Clear per-session full-guidance tracking once no pending waits remain for that session."""
+    if session_key is not None:
+        ctx.request_context.lifespan_context.wait_guidance_state.clear(session_key)
 
 
 def already_waiting_next() -> str:
@@ -380,6 +407,28 @@ class AppSeatSpec(GroupSeatSpec):
         return MeetingSeatPick(provider=self.provider, account=self.account, pinned=self.pinned)
 
 
+class WaitGuidanceTracker:
+    """Tracks boss sessions that already received full wait guidance for a wait mode in this
+    connection (ADR-0117 2026-12-26 revision). Wired into `restart_safe()` and cleared when a
+    session's pending work drains."""
+
+    def __init__(self) -> None:
+        self._sent: dict[str, set[str]] = {}
+
+    def has_full(self, session_key: str, mode: str) -> bool:
+        return mode in self._sent.get(session_key, ())
+
+    def mark_full(self, session_key: str, mode: str) -> None:
+        self._sent.setdefault(session_key, set()).add(mode)
+
+    def clear(self, session_key: str | None) -> None:
+        if session_key is not None:
+            self._sent.pop(session_key, None)
+
+    def restart_safe(self) -> bool:
+        return not self._sent
+
+
 class Runtime:
     def __init__(self) -> None:
         self.transport_snapshots = Snapshots()
@@ -390,6 +439,7 @@ class Runtime:
 
         self.scores = ScoreManager(data_root(), on_change=self.schedule_inbox)
         self.dreams = DreamTracker()
+        self.wait_guidance_state = WaitGuidanceTracker()
         self.active_inbox_waits: set[str | None] = set()
         self.active_waits: Counter[str | None] = Counter()
         self.cancelling: set[str] = set()
@@ -1034,8 +1084,9 @@ def started_payload(
         "status": "running",
         "reason": "started",
         "provider": request.provider,
-        "defaults_applied": defaults_applied or [],
     }
+    if defaults_applied:
+        payload["defaults_applied"] = defaults_applied
     if "effort" in request.provider_options:
         payload["effort"] = str(request.provider_options["effort"])
     if (fast := fast_option(request)) is not None:

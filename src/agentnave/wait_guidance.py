@@ -132,6 +132,47 @@ AGY_WAIT_AGAIN = (
     "If a background wait times out, call wait again without re-dispatching."
 )
 
+WAIT_AGAIN_SHORT = (
+    "Still pending: handle user messages, prompt_pending, worker_ask_pending, or "
+    "review_needed first, then call wait again (increment seq)."
+)
+CODEX_WAIT_AGAIN_SHORT = (
+    "Still pending: handle user messages, prompt_pending, worker_ask_pending, or "
+    "review_needed first, then wait again (increment seq only for a new wait; keep "
+    "yield_time_ms=300000 on functions.exec/wait, no short polls or duplicate waits)."
+)
+CLAUDE_LONG_WAIT_AGAIN_SHORT = (
+    "Still pending (background long wait): handle user messages, prompt_pending, "
+    "worker_ask_pending, or review_needed first, then call wait again (omit ids/wait_seconds, "
+    "increment seq)."
+)
+CLAUDE_SHORT_WAIT_AGAIN_SHORT = (
+    "Still pending (no background tasks): handle user messages, prompt_pending, "
+    "worker_ask_pending, or review_needed first, then call "
+    f"wait(wait_seconds={WAIT_SECONDS}) again (increment seq)."
+)
+TASK_WAIT_AGAIN_SHORT = (
+    "Still pending (MCP wait task): handle user messages, prompt_pending, "
+    "worker_ask_pending, or review_needed first, then call wait again (omit ids/wait_seconds, "
+    "increment seq)."
+)
+CODEX_TASK_WAIT_AGAIN_SHORT = (
+    "Still pending (MCP wait task): handle user messages, prompt_pending, "
+    "worker_ask_pending, or review_needed first, then wait again (omit ids/wait_seconds; "
+    "increment seq only for a new wait; keep yield_time_ms=300000 on functions.exec/wait, "
+    "no short polls)."
+)
+TASK_FOREGROUND_WAIT_AGAIN_SHORT = (
+    "Still pending (MCP task, foreground): handle user messages, prompt_pending, "
+    "worker_ask_pending, or review_needed first, then call wait again (omit ids/wait_seconds, "
+    "increment seq)."
+)
+AGY_WAIT_AGAIN_SHORT = (
+    "Still pending (background wait): handle user messages, prompt_pending, "
+    "worker_ask_pending, or review_needed first, then call wait again (omit ids/wait_seconds, "
+    "increment seq) and end your turn without re-dispatching."
+)
+
 BLOCKING_WAIT_AGAIN = frozenset(
     {
         WAIT_AGAIN,
@@ -142,6 +183,14 @@ BLOCKING_WAIT_AGAIN = frozenset(
         CODEX_TASK_WAIT_AGAIN,
         TASK_FOREGROUND_WAIT_AGAIN,
         AGY_WAIT_AGAIN,
+        WAIT_AGAIN_SHORT,
+        CODEX_WAIT_AGAIN_SHORT,
+        CLAUDE_LONG_WAIT_AGAIN_SHORT,
+        CLAUDE_SHORT_WAIT_AGAIN_SHORT,
+        TASK_WAIT_AGAIN_SHORT,
+        CODEX_TASK_WAIT_AGAIN_SHORT,
+        TASK_FOREGROUND_WAIT_AGAIN_SHORT,
+        AGY_WAIT_AGAIN_SHORT,
     }
 )
 
@@ -150,11 +199,13 @@ GATHER_NOTE = (
     "Pass gather=true on that wait too, so it returns only when all pending work has ended, "
     "or something needs your decision or went wrong."
 )
+GATHER_NOTE_SHORT = "Keep gather=true on wait."
 
 
 def blocking_wait_again(text: str) -> bool:
     """Whether `text` asks for another blocking wait, with or without the gather note."""
-    return text.removesuffix(f" {GATHER_NOTE}") in BLOCKING_WAIT_AGAIN
+    stripped = text.removesuffix(f" {GATHER_NOTE}").removesuffix(f" {GATHER_NOTE_SHORT}")
+    return stripped in BLOCKING_WAIT_AGAIN
 
 
 type WatchHostName = Literal["antigravity", "grok", "codebuddy", "deepseek"]
@@ -1125,6 +1176,52 @@ def t3_watch_guidance(
     return body[0].upper() + body[1:]
 
 
+def wait_guidance_mode(
+    host: Host,
+    *,
+    watch_supported: Callable[[str], bool] = watch_host_cli_supported,
+    agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
+    t3_main: bool = False,
+    t3_mode: str = "none",
+    t3_watch_supported: Callable[[str], bool] = t3_watch_host_cli_supported,
+    tasks: bool = False,
+) -> str:
+    """Identify the active wait guidance mode for per-session repeat tracking."""
+    t3_active = t3_main or t3_mode != "none"
+    if tasks:
+        if host.name == "claude" and claude_task_background_disabled():
+            return "task_foreground"
+        if host.name == "codex" and not t3_active:
+            return "codex_task"
+        return "task"
+    if (
+        t3_main
+        and host.name in ("claude", "codex", "antigravity")
+        and (host.name != "antigravity" or t3_watch_supported("antigravity"))
+    ):
+        return f"t3_watch:{host.name}"
+    if host.name == "claude":
+        if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
+            return "claude_short" if claude_background_disabled() else "claude_long"
+        return "default"
+    if host.name == "antigravity":
+        if uses_agy_background_wait(
+            host,
+            t3_active=t3_active,
+            watch_supported=watch_supported,
+            agy_config=agy_config,
+        ):
+            return "agy"
+        return "default"
+    if host.name is not None and uses_background_watch(
+        host, t3_active=t3_active, watch_supported=watch_supported
+    ):
+        return f"watch:{host.name}"
+    if host.name == "codex":
+        return "codex"
+    return "default"
+
+
 def build_wait_guidance(
     host: Host,
     *,
@@ -1133,6 +1230,7 @@ def build_wait_guidance(
     started_at: float,
     boss_key: str | None = None,
     again: bool = False,
+    short: bool = False,
     watch_supported: Callable[[str], bool] = watch_host_cli_supported,
     agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
     t3_main: bool = False,
@@ -1150,6 +1248,7 @@ def build_wait_guidance(
         started_at=started_at,
         boss_key=boss_key,
         again=again,
+        short=short,
         watch_supported=watch_supported,
         agy_config=agy_config,
         t3_main=t3_main,
@@ -1159,7 +1258,8 @@ def build_wait_guidance(
         gather=gather,
     )
     if gather and "--gather" not in text:
-        return f"{text} {GATHER_NOTE}"
+        note = GATHER_NOTE_SHORT if (again and short) else GATHER_NOTE
+        return f"{text} {note}"
     return text
 
 
@@ -1171,6 +1271,7 @@ def _host_wait_guidance(
     started_at: float,
     boss_key: str | None = None,
     again: bool = False,
+    short: bool = False,
     watch_supported: Callable[[str], bool] = watch_host_cli_supported,
     agy_config: Callable[[], AgyWaitConfig] = read_agy_wait_config,
     t3_main: bool = False,
@@ -1184,10 +1285,16 @@ def _host_wait_guidance(
     t3_active = t3_main or t3_mode != "none"
     if tasks:
         if host.name == "claude" and claude_task_background_disabled():
-            return TASK_FOREGROUND_WAIT_AGAIN if again else TASK_FOREGROUND_WAIT_NEXT
+            if not again:
+                return TASK_FOREGROUND_WAIT_NEXT
+            return TASK_FOREGROUND_WAIT_AGAIN_SHORT if short else TASK_FOREGROUND_WAIT_AGAIN
         if host.name == "codex" and not t3_active:
-            return CODEX_TASK_WAIT_AGAIN if again else CODEX_TASK_WAIT_NEXT
-        return TASK_WAIT_AGAIN if again else TASK_WAIT_NEXT
+            if not again:
+                return CODEX_TASK_WAIT_NEXT
+            return CODEX_TASK_WAIT_AGAIN_SHORT if short else CODEX_TASK_WAIT_AGAIN
+        if not again:
+            return TASK_WAIT_NEXT
+        return TASK_WAIT_AGAIN_SHORT if short else TASK_WAIT_AGAIN
     # Antigravity self-wakes only on versions that background run_command; older ones wait.
     if (
         t3_main
@@ -1200,9 +1307,15 @@ def _host_wait_guidance(
     if host.name == "claude":
         if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
             if claude_background_disabled():
-                return CLAUDE_SHORT_WAIT_AGAIN if again else CLAUDE_SHORT_WAIT_NEXT
-            return CLAUDE_LONG_WAIT_AGAIN if again else CLAUDE_LONG_WAIT_NEXT
-        return WAIT_AGAIN if again else WAIT_NEXT
+                if not again:
+                    return CLAUDE_SHORT_WAIT_NEXT
+                return CLAUDE_SHORT_WAIT_AGAIN_SHORT if short else CLAUDE_SHORT_WAIT_AGAIN
+            if not again:
+                return CLAUDE_LONG_WAIT_NEXT
+            return CLAUDE_LONG_WAIT_AGAIN_SHORT if short else CLAUDE_LONG_WAIT_AGAIN
+        if not again:
+            return WAIT_NEXT
+        return WAIT_AGAIN_SHORT if short else WAIT_AGAIN
     if host.name == "antigravity":
         if uses_agy_background_wait(
             host,
@@ -1210,8 +1323,12 @@ def _host_wait_guidance(
             watch_supported=watch_supported,
             agy_config=agy_config,
         ):
-            return AGY_WAIT_AGAIN if again else AGY_WAIT_NEXT
-        return WAIT_AGAIN if again else WAIT_NEXT
+            if not again:
+                return AGY_WAIT_NEXT
+            return AGY_WAIT_AGAIN_SHORT if short else AGY_WAIT_AGAIN
+        if not again:
+            return WAIT_NEXT
+        return WAIT_AGAIN_SHORT if short else WAIT_AGAIN
     if host.name is not None and uses_background_watch(
         host, t3_active=t3_active, watch_supported=watch_supported
     ):
@@ -1219,7 +1336,13 @@ def _host_wait_guidance(
         if boss_key is not None:
             cmd = watch_command(root, pid, started_at, boss_key, gather=gather)
             return watch_guidance(cmd, cli=rule.host_name, again=again, gather=gather)
-        return WAIT_AGAIN if again else WAIT_NEXT
+        if not again:
+            return WAIT_NEXT
+        return WAIT_AGAIN_SHORT if short else WAIT_AGAIN
     if host.name == "codex":
-        return CODEX_WAIT_AGAIN if again else CODEX_WAIT_NEXT
-    return WAIT_AGAIN if again else WAIT_NEXT
+        if not again:
+            return CODEX_WAIT_NEXT
+        return CODEX_WAIT_AGAIN_SHORT if short else CODEX_WAIT_AGAIN
+    if not again:
+        return WAIT_NEXT
+    return WAIT_AGAIN_SHORT if short else WAIT_AGAIN

@@ -35,14 +35,16 @@ from agentnave.native_prompts import NativePrompt
 from agentnave.transport import wait_delivery
 from agentnave.transport.wait_delivery import DEFAULT_WAIT_DELIVERY, budget_wait
 from agentnave.wait_guidance import (
-    CODEX_EXEC_HINT,
     CODEX_TASK_WAIT_AGAIN,
+    CODEX_TASK_WAIT_AGAIN_SHORT,
     CODEX_TASK_WAIT_NEXT,
     GATHER_NOTE,
+    GATHER_NOTE_SHORT,
     TASK_ALREADY_WAITING,
-    TASK_FOREGROUND_WAIT_AGAIN,
+    TASK_FOREGROUND_WAIT_AGAIN_SHORT,
     TASK_FOREGROUND_WAIT_NEXT,
     TASK_WAIT_AGAIN,
+    TASK_WAIT_AGAIN_SHORT,
     TASK_WAIT_NEXT,
 )
 from agentnave.wait_task_status import WaitScan, detect_language, status_message
@@ -1129,7 +1131,7 @@ async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
         )
         third.touch()
         alone = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
-        assert alone["structuredContent"]["next"] == TASK_WAIT_AGAIN
+        assert alone["structuredContent"]["next"] == TASK_WAIT_AGAIN_SHORT
         fourth.touch()
 
 
@@ -1179,7 +1181,7 @@ async def test_dispatch_wait_keeps_gather_only_when_pending_is_batch_only(
         )
         third.write_text("FAIL")
         mixed = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
-        assert mixed["structuredContent"]["next"] == TASK_WAIT_AGAIN
+        assert mixed["structuredContent"]["next"] == TASK_WAIT_AGAIN_SHORT
         fourth.touch()
         unrelated.touch()
 
@@ -1343,7 +1345,7 @@ async def test_mid_run_events_complete_the_task_and_name_the_member(
         update = stalled["result"]["structuredContent"]["updates"][0]
         assert update["reason"] == "execution_blocked"
         assert update["error"]["code"] == "progress_stalled"
-        assert stalled["result"]["structuredContent"]["next"] == TASK_WAIT_AGAIN
+        assert stalled["result"]["structuredContent"]["next"] == TASK_WAIT_AGAIN_SHORT
 
         await client.call_tool("wait", {"ids": [handle]})
         record.prompts.receive(NativePrompt("p" * 32, "permission", "Bash"))
@@ -1422,7 +1424,7 @@ async def test_lease_releases_the_inbox_and_overdue_tasks_end(
         assert overdue["status"] == "completed"
         payload = overdue["result"]["structuredContent"]
         assert payload["reason"] == "wait_elapsed"
-        assert payload["next"] == TASK_WAIT_AGAIN
+        assert payload["next"] == TASK_WAIT_AGAIN_SHORT
         assert not runtime.active_inbox_waits
         await client.call_tool("cancel", {"id": handle})
 
@@ -1579,7 +1581,7 @@ async def test_claude_disable_mcp_task_background_keeps_task_contract_with_foreg
         payload = done["result"]["structuredContent"]
         assert payload["reason"] == "ready"
         assert payload["all_finished"] is False
-        assert payload["next"] == f"{TASK_FOREGROUND_WAIT_AGAIN} Next wait: seq=2."
+        assert payload["next"] == f"{TASK_FOREGROUND_WAIT_AGAIN_SHORT} Next wait: seq=2."
         # Request-level cancel contract still works cleanly.
         await client.call_tool("wait", {"seq": 2})
         second_task_id = tasks.created[-1]["taskId"]
@@ -1672,7 +1674,7 @@ async def test_gather_wait_wakes_early_on_a_blocker_or_failure(
         assert by_id[handles[1]]["error"]["code"] == "progress_stalled"
         assert handles[2] not in by_id
         assert got["all_finished"] is False
-        assert GATHER_NOTE in got["next"] and got["next"].endswith("Next wait: seq=2.")
+        assert GATHER_NOTE_SHORT in got["next"] and got["next"].endswith("Next wait: seq=2.")
 
         call = asyncio.create_task(client.call_tool("wait", {"gather": True}))
         third.write_text("FAIL", encoding="utf-8")
@@ -2222,9 +2224,9 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
                 )
                 collected += "".join(u.get("output", "") for u in page["updates"])
             assert collected == long_body and page["all_finished"] is False
-            assert page["next"] == f"{CODEX_TASK_WAIT_AGAIN} Next wait: seq=2."
+            assert page["next"] == f"{CODEX_TASK_WAIT_AGAIN_SHORT} Next wait: seq=2."
 
-            # 3. Whole-inbox wait(gather=true, seq=2) keeps GATHER_NOTE + Next wait: seq=3.
+            # 3. Whole-inbox wait(gather=true, seq=2) keeps GATHER_NOTE_SHORT + Next wait: seq=3.
             await client.call_tool(
                 "start_agent",
                 {
@@ -2240,9 +2242,13 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
             third.write_text("FAIL")
             gather_done = (await _completed(client, gather_task_id))["result"]["structuredContent"]
             assert gather_done["all_finished"] is False
-            assert gather_done["next"] == f"{CODEX_TASK_WAIT_AGAIN} {GATHER_NOTE} Next wait: seq=3."
+            assert (
+                gather_done["next"]
+                == f"{CODEX_TASK_WAIT_AGAIN_SHORT} {GATHER_NOTE_SHORT} Next wait: seq=3."
+            )
 
-            # 4. start_agent(wait=true) early failure with only batch pending keeps GATHER_NOTE.
+            # 4. start_agent(wait=true) early failure on a fresh session (no prior full guidance)
+            #    delivers full CODEX_TASK_WAIT_AGAIN + GATHER_NOTE.
             await client.call_tool(
                 "start_agent",
                 {
@@ -2260,8 +2266,9 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
             batch_done = (await _completed(client, batch_task_id))["result"]["structuredContent"]
             assert batch_done["next"] == f"{CODEX_TASK_WAIT_AGAIN} {GATHER_NOTE}"
 
-            # 5. Explicit batch wait(ids=[...], gather=true, seq=3) keeps batch prefix, omits
-            #    "ids and", carries CODEX_EXEC_HINT, and appends Next wait: seq=4.
+            # 5. Explicit batch wait(ids=[...], gather=true, seq=3) after start_agent(wait=false)
+            #    uses the short anchor, keeps batch prefix, omits "ids/", retains the anti-poll
+            #    anchor, and appends Next wait: seq=4.
             batch_ids = await _start_batch(client, tmp_path, sixth, seventh)
             await client.call_tool("wait", {"ids": batch_ids, "gather": True, "seq": 3})
             explicit_task_id = tasks.created[-1]["taskId"]
@@ -2271,13 +2278,13 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
             ]
             expected_explicit = (
                 "Continue this batch with wait(ids=pending_ids, gather=true). "
-                + CODEX_TASK_WAIT_AGAIN.replace("omit ids and wait_seconds", "omit wait_seconds")
+                + CODEX_TASK_WAIT_AGAIN_SHORT.replace("omit ids/wait_seconds", "omit wait_seconds")
                 + " Next wait: seq=4."
             )
             assert explicit_done["next"] == expected_explicit
-            assert "omit ids and wait_seconds" not in explicit_done["next"]
+            assert "omit ids/wait_seconds" not in explicit_done["next"]
             assert "omit wait_seconds" in explicit_done["next"]
-            assert CODEX_EXEC_HINT in explicit_done["next"]
+            assert "yield_time_ms=300000" in explicit_done["next"]
     finally:
         for flag in flags:
             if not flag.exists():

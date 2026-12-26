@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
@@ -61,6 +62,38 @@ class SeatFallback(TypedDict):
     fallback_seat: NotRequired[str]
     random: NotRequired[Literal[True]]
     note: str
+
+
+_FROZEN_UNTIL_RE = re.compile(r"is frozen by the user until (\S+)")
+_COOLDOWN_RE = re.compile(r"recently reported ([^;]+); cooling down ([^.]+)\.")
+
+
+def compact_skipped_reason(reason: str) -> str:
+    """Shorten verbose freeze/cooldown tutorials on successful start receipts (ADR-0107)."""
+    if match := _FROZEN_UNTIL_RE.search(reason):
+        return f"frozen until {match.group(1)}"
+    if "is frozen by the user" in reason:
+        return "frozen"
+    if match := _COOLDOWN_RE.search(reason):
+        return f"{match.group(1).strip()} cooldown {match.group(2).strip()}"
+    return reason
+
+
+def compact_seat_fallback(fallback: SeatFallback) -> SeatFallback:
+    """Compact skipped freeze/cooldown tutorials while keeping position, random, and note."""
+    result: SeatFallback = {
+        "position": fallback["position"],
+        "skipped": [
+            {**item, "reason": compact_skipped_reason(item["reason"])}
+            for item in fallback["skipped"]
+        ],
+        "note": fallback["note"],
+    }
+    if "fallback_seat" in fallback:
+        result["fallback_seat"] = fallback["fallback_seat"]
+    if "random" in fallback:
+        result["random"] = fallback["random"]
+    return result
 
 
 def draw_below(total: int) -> int:
