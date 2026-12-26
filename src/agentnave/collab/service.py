@@ -140,6 +140,7 @@ class CollabHub:
             on_swarm_action=self.swarm.handle_action,
             on_ask_wait_start=self.swarm.yield_child,
             on_ask_wait_end=self.swarm.resume_child,
+            on_ask_read=self._on_ask_read,
         )
         self.continuations: dict[str, dict[str, object]] = {}
         self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
@@ -378,6 +379,106 @@ class CollabHub:
             )
         return receipt
 
+    def _on_ask_read(self, invocation_id: str, ask_id: str) -> None:
+        removed = self.queue.cancel_by_ask_id(invocation_id, ask_id, "already_read_via_ask_status")
+        if removed and (group := self.swarm.groups.get(invocation_id)) is not None:
+            group.guidance_ids.difference_update(removed)
+
+    async def _deliver_unwaited_ask_reply(
+        self,
+        *,
+        record: Record,
+        invocation_id: str,
+        workspace_id: str,
+        manager_session_id: str,
+        boss_key: str,
+        ask_id: str,
+        message: str,
+        stored_receipt: dict[str, object],
+    ) -> dict[str, object]:
+        if invocation_id not in self._conversations.manager.active_ids():
+            return stored_receipt
+        if self.sidecar.was_ask_read(invocation_id, ask_id):
+            return {
+                "invocation_id": invocation_id,
+                "mode": "reply",
+                "ask_id": ask_id,
+                "delivery_status": "replied",
+            }
+        formatted = f"[Supervisor reply to ask {ask_id}]\n{message}"
+
+        def enqueue_reply(exc: ValueError | None = None) -> dict[str, object]:
+            if self.sidecar.was_ask_read(invocation_id, ask_id):
+                return {
+                    "invocation_id": invocation_id,
+                    "mode": "reply",
+                    "ask_id": ask_id,
+                    "delivery_status": "replied",
+                }
+            group = self.swarm.groups.get(invocation_id)
+            wake = group is not None and group.sleeping
+            try:
+                queued = self.queue.enqueue(
+                    invocation_id=invocation_id,
+                    workspace_id=workspace_id,
+                    manager_session_id=manager_session_id,
+                    authorized_by=boss_key,
+                    message=formatted,
+                    source="reply_fallback",
+                    front=wake,
+                    ask_id=ask_id,
+                )
+            except ValueError as qexc:
+                return {
+                    **stored_receipt,
+                    "fallback_reason": str(qexc),
+                }
+            receipt: dict[str, object] = {
+                "invocation_id": invocation_id,
+                "mode": "reply",
+                "ask_id": ask_id,
+                "delivery_status": "queued",
+                "queue_id": queued.queue_id,
+                "queue_depth": self.queue.pending_count(invocation_id),
+                "takes_effect": "next_wake" if wake else "next_turn",
+                "next": (
+                    "No worker was waiting; reply queued for the team lead's next wake "
+                    "(cancelled automatically if read via ask-status first). Call wait for updates."
+                    if wake
+                    else "No worker was waiting; reply queued for the next turn "
+                    "(cancelled automatically if read via ask-status first). Call wait for updates."
+                ),
+            }
+            if exc is not None:
+                receipt["fallback_reason"] = str(exc)
+            if wake and group is not None:
+                group.guidance_ids.add(queued.queue_id)
+            return receipt
+
+        if (
+            self._conversations.manager.supports_steer(invocation_id)
+            and invocation_id not in self._restarting_steers
+        ):
+            task_id = self._conversations.task_invocations[invocation_id][1]
+            with self._track_in_flight_steer(invocation_id):
+                try:
+                    audit = await self._conversations.manager.steer(
+                        invocation_id, formatted, task_id=task_id
+                    )
+                except (
+                    SteerAwaitingDelegatesError,
+                    SteerUnsupportedError,
+                    SteerBlockedByPromptError,
+                    SteerRejectedError,
+                ) as exc:
+                    return enqueue_reply(exc)
+                history_saved = self._conversations.save_steer(record, task_id, audit)
+            receipt = _steer_receipt(invocation_id, audit, history_saved)
+            receipt["mode"] = "reply"
+            receipt["ask_id"] = ask_id
+            return receipt
+        return enqueue_reply()
+
     async def send_to_agent(
         self,
         *,
@@ -418,13 +519,25 @@ class CollabHub:
         if not message or not message.strip():
             raise ValueError(f"send_to_agent(mode={mode!r}) requires a non-empty message")
         if mode == "reply":
-            return self.reply_ask(
+            receipt = self.reply_ask(
                 invocation_id=invocation_id,
                 workspace_id=workspace_id,
                 boss_key=boss_key,
                 ask_id=ask_id,
                 message=message,
             )
+            if receipt.get("delivery_status") == "stored" and ask_id is not None:
+                return await self._deliver_unwaited_ask_reply(
+                    record=record,
+                    invocation_id=invocation_id,
+                    workspace_id=workspace_id,
+                    manager_session_id=manager_session_id,
+                    boss_key=boss_key,
+                    ask_id=ask_id,
+                    message=message,
+                    stored_receipt=receipt,
+                )
+            return receipt
         if not boss_bot_only and not restarting:
             self._require_running(invocation_id)
 
