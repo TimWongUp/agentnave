@@ -531,6 +531,7 @@
       residueAlert(),
     ].filter(Boolean));
     $("review-alerts").replaceChildren(...[
+      ...(window.AgentNaveReviewSwitches?.alerts(alert) || []),
       S.reviewError && alert(AN.L("评审工位配置（review-slots.json）有错误，暂时不能保存", "Review seats config (review-slots.json) has errors and cannot be saved"),
         AN.L(`${S.reviewError}。请修复数据目录里的这个文件（删除会恢复默认、丢失原有设置）后重新打开设置。`, `${S.reviewError}. Fix this file in the data folder (deleting it resets to defaults and removes saved settings), then reopen Settings.`)),
     ].filter(Boolean));
@@ -907,6 +908,7 @@
 
   // One row per slot (review-main, review-quick, review-verify).
   function renderReviewSeats() {
+    window.AgentNaveReviewSwitches?.render();
     const box = $("review-seats");
     if (!box) return;
     const focusKey = document.activeElement?.dataset?.focusKey;
@@ -947,7 +949,7 @@
   // Whether anything on 编排与工位 or 评审 would be lost on leaving: an incomplete card or text not saved yet.
   const seatingUnsaved = () => customUnsaved() || orchestrationChanged()
     || Boolean(seatsModule()?.changed()) || Boolean(window.AgentNaveT3Seats?.seatsChanged?.());
-  const reviewUnsaved = () => seatsChanged()
+  const reviewUnsaved = () => seatsChanged() || Boolean(window.AgentNaveReviewSwitches?.changed())
     || Boolean(window.AgentNaveT3Seats?.reviewChanged?.()) || Boolean(window.AgentNaveSkills?.changed());
   const orchestrationUnsaved = () => seatingUnsaved() || reviewUnsaved();
 
@@ -981,6 +983,7 @@
       $("custom-text").value = savedCustom();
       revertOrchestration();
     }
+    window.AgentNaveReviewSwitches?.discard();
     window.AgentNaveSkills?.discard();
     seatsModule()?.discard();
     window.AgentNaveT3Seats?.discard();
@@ -1034,7 +1037,7 @@
     seatsShown, seatConflicts, seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatRow, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots, membersReady, readingRow, accountLabel, withFallbacks, orchestrationUnsaved, renderBadge, advancedEdited, discardAdvanced, bindAdvanced, openDecision, revealDecision,
     orchestrationShown, bossMode, roleCatalog, seatPresets, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue,
-    reviewSeatsChanged: seatsChanged,
+    reviewSeatsChanged: seatsChanged, switchRow,
   });
   S.share({
     orchestration: [() => orchestration, (v) => { orchestration = v; }],

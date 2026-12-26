@@ -1001,6 +1001,7 @@
     }
     if (tab === "review") {
       window.AgentNaveSkills?.load();
+      window.AgentNaveReviewSwitches?.load();
       S.loadReviewSlots?.();
       S.loadOrchestration(); // Also reads whether T3 Code is there.
     }

@@ -840,5 +840,6 @@
     picker, randomCandidates, view, setView, setPicker, setRandomCandidates,
     offeredSeats, renderFront, customSection, imageSection, addCard, addImage, document: () => toTable(table()), modelDocument: fileModel,
     modelConfigured, hasKeyDraft, discardKeyDraft,
+    read: () => Boolean(saved), readError: () => loadError, tableError: () => saved?.error || null,
   };
 }

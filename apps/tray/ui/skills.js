@@ -8,9 +8,10 @@ const S = { catalog: null, hosts: null, open: new Set(), want: new Map(), saving
 // A save starts and ends a new generation, so a refresh that began before either never overwrites what the save returned.
 let generation = 0;
 
-// Groups each Skill adds below its own; the review gate's seats are drawn by advanced.js and t3-seats.js.
+// Groups each Skill adds below its own; the review gate's switches and seats are drawn by review-switches.js, advanced.js and t3-seats.js.
 const SETTINGS = {
   "agn-review": () => [
+    h("div.s-group", {}, h("div.s-card", { id: "review-switches" })),
     h("div.s-tools.scope-bar", { id: "review-scope", hidden: true }),
     h("div.s-group", { id: "review-seats-group" }, h("h2.s-title", {}, L("评审工位", "Review seats"),
       AN.settings.settingTip(L("选“自动”时由主管从已启用的客户端里挑选；你在对话里点名的 CLI 和模型优先于这里。主管用不了所选 CLI 时改用它自己的子代理，所选模型不在已启用的客户端里时改找提供同一模型的其他 CLI。", "When set to “Auto”, the supervisor picks from enabled clients; CLIs and models you name in chat take precedence. If the supervisor cannot use the chosen CLI, it falls back to its own subagent; if the chosen model is not offered by an enabled client, it looks for another CLI offering the same model."))),

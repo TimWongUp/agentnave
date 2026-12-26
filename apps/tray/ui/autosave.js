@@ -13,7 +13,7 @@
   const S = AN.settings ||= {};
   const { L, showNotice } = S;
   // The decision model before the table that may pick by it, the table before the rules that name its seats.
-  const ORDER = ["review", "model", "seats", "orchestration", "t3", "skills"];
+  const ORDER = ["review-switches", "review", "model", "seats", "orchestration", "t3", "skills"];
   const sections = new Map();
   const refused = new Map(); // section name -> { draft, message }
   let running = null;
