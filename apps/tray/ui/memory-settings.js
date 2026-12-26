@@ -386,7 +386,6 @@
   }
 
   function renderPagesGroup(disabled) {
-    if (!pages) return null;
     return h("div.s-group", {},
       h("h2.s-title", {},
         L("页面", "Pages"),
@@ -464,7 +463,7 @@
       h("div.s-group", {},
         h("div.s-card", {}, ...renderRootRows(disabled), ...renderUpgradeRow(), ...renderLegacyPermissions()),
       ),
-      renderPagesGroup(disabled),
+      ...(pages ? [renderPagesGroup(disabled)] : []),
       h("div.s-group", {},
         h("h2.s-title", {},
           L("接入的主管", "Connected supervisors"),

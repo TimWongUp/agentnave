@@ -570,8 +570,8 @@
       const dup = state.dim === "model" && (nameCounts.get(s.name) || 0) > 1 && s.vendor;
       return applyTone(h(`button.u-chip${state.dim === "model" ? ".model" : ""}`, {
         type: "button", "data-id": s.id, "aria-pressed": String(state.pinned.has(s.id)),
-        ...(state.dim === "model" && s.vendor ? { title: `${s.name} · ${s.vendor}` } : {}),
-      }, h(`i.u-key${s.dash ? ".dash" : ""}`, toneProps(s.provider, s.shade, s.ci, s.family)), s.name,
+        title: state.dim === "model" && s.vendor ? `${s.name} · ${s.vendor}` : s.name,
+      }, h(`i.u-key${s.dash ? ".dash" : ""}`, toneProps(s.provider, s.shade, s.ci, s.family)), h("span", {}, s.name),
       dup ? h("span.u-chip-sub", {}, s.vendor) : null), s);
     });
     const hiddenCount = ordered.length - shown.length;
@@ -712,7 +712,7 @@
       const total = project.total || {}, boss = project.boss || {}, workers = project.workers || {}, nat = project.native || {}, key = `p:${project.key}`, open = state.openProjects.has(key);
       const shareStr = allTotal > 0 ? `${(metricValue(total) / allTotal * 100).toFixed(1)}%` : "";
       const btn = h("button.u-pbtn", { type: "button", "aria-expanded": String(open) },
-        h("div.u-ptitle", {}, chevronSvg(), h("b", {}, projectName(project)), project.key !== "other" && project.path ? h("span.u-path", { title: project.path }, project.path) : null, shareStr ? span("u-pshare", shareStr) : null),
+        h("div.u-ptitle", {}, chevronSvg(), h("b", { title: projectName(project) }, projectName(project)), project.key !== "other" && project.path ? h("span.u-path", { title: project.path }, project.path) : null, shareStr ? span("u-pshare", shareStr) : null),
         h(`div.u-groups${showAgents && showNative ? "" : showAgents ? ".cols-3" : ".cols-2"}`, {},
           projectGroup(L("合计", "Total"), total), showAgents ? projectGroup(L("主管", "Supervisor"), boss, "boss") : null,
           showAgents ? projectGroup(L("员工", "Workers"), workers, "worker") : null, showNative ? projectGroup(L("原生", "Native"), nat, "native") : null),

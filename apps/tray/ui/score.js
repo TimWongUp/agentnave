@@ -217,10 +217,12 @@
       const optName = opt => meta?.options?.[opt] || opt;
       const probs = entry.probabilities || {};
       const chosenProb = entry.choice != null ? probs[entry.choice] : null;
-      const chosenText = entry.choice != null
-        ? `${optName(entry.choice)}${typeof chosenProb === "number" ? ` · ${Logic.percent(chosenProb)}` : ""}`
-        : "—";
-      head.append(h("span.s-check-val", {}, chosenText));
+      const label = entry.choice != null ? optName(entry.choice) : "—";
+      const description = label !== entry.choice && label.length > 20;
+      const result = description ? entry.choice : label;
+      const probability = typeof chosenProb === "number" ? ` · ${Logic.percent(chosenProb)}` : "";
+      head.append(h("span.s-check-val", {}, result + probability));
+      if (description) root.append(h("div.s-choice-desc", {}, label));
       const minP = meta?.rule?.min_probability;
       if (typeof minP === "number") head.append(h("span.s-req", {}, L(`需 ≥ ${Logic.percent(minP)}`, `≥ ${Logic.percent(minP)}`)));
       const order = [...Object.keys(meta?.options || {}).filter(k => Object.hasOwn(probs, k))];
@@ -443,6 +445,7 @@
     ui.headRest.hidden = !current;
     if (!current) return;
     ui.title.textContent = current.title || `${stamp(current.created_at)} · ${AN.modelName(current.source.model)}`;
+    ui.title.title = ui.title.textContent;
     ui.source.textContent = `${current.source.provider} · ${AN.modelName(current.source.model)}`;
     ui.status.textContent = STATUS_TEXT()[current.status] || current.status;
     ui.status.dataset.status = current.status;

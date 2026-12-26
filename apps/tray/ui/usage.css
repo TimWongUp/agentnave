@@ -254,9 +254,10 @@
 
 /* Legend (multi-pinning) */
 .u-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 8px; }
-.u-chip { display: inline-flex; align-items: center; gap: 6px; height: 23px; padding: 0 9px; border: 1px solid var(--line); border-radius: 99px; background: transparent; color: var(--soft); font-size: 11px; transition: opacity var(--dur-in) var(--ease-out), background-color var(--dur-in) var(--ease-out), border-color var(--dur-in) var(--ease-out); }
+.u-chip { display: inline-flex; max-width: 100%; align-items: center; gap: 6px; height: 23px; padding: 0 9px; border: 1px solid var(--line); border-radius: 99px; background: transparent; color: var(--soft); font-size: 11px; transition: opacity var(--dur-in) var(--ease-out), background-color var(--dur-in) var(--ease-out), border-color var(--dur-in) var(--ease-out); }
 .u-chip:hover:enabled { color: var(--ink); border-color: var(--line-strong); }
 .u-chip .u-key { width: 12px; }
+.u-chip span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .u-chip.is-off { color: var(--muted); }
 .u-chip.is-off .u-key { opacity: .45; }
 .u-chip.is-lo { opacity: .42; }
@@ -268,8 +269,8 @@
 
 /* Bottom Split: Rank + Donut & Token Composition */
 .u-split { display: grid; grid-template-columns: minmax(0, 1.24fr) minmax(0, .76fr); gap: 10px; align-items: start; }
-.u-rank { display: flex; flex-direction: column; padding: 10px 8px 8px; container-type: inline-size; }
-.u-rrow { display: grid; grid-template-columns: minmax(0, 1fr) 42px 58px 46px 44px 34px; align-items: center; column-gap: 6px; padding: 0 8px 0 4px; width: 100%; text-align: left; border-radius: 7px; }
+.u-rank { display: grid; grid-template-columns: minmax(0, 1fr) 42px minmax(58px, max-content) minmax(46px, max-content) minmax(44px, max-content) minmax(34px, max-content); column-gap: 6px; padding: 10px 8px 8px; }
+.u-rrow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; padding: 0 8px 0 4px; width: 100%; text-align: left; border-radius: 7px; }
 .u-rrow > .num { text-align: right; white-space: nowrap; }
 .u-rrow.head { flex: none; height: 22px; color: var(--muted); font-size: 10.5px; }
 .u-rrow.head button { border: 0; background: transparent; padding: 0; font-size: 10.5px; color: var(--muted); white-space: nowrap; border-radius: 4px; height: 20px; text-align: right; }
@@ -313,8 +314,9 @@
 .u-rrow.sub.sub-tool .u-rname em { font-family: system-ui, -apple-system, sans-serif; font-size: 11px; letter-spacing: 0; }
 .u-rrow.sub .u-val { font-weight: 550; color: var(--soft); }
 .u-tag { padding: 1px 6px; border-radius: 99px; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); font-size: 10.5px; font-weight: 500; white-space: nowrap; }
-@container (max-width: 400px) {
-  .u-rrow { grid-template-columns: minmax(0, 1fr) 54px 40px 40px 30px; padding-right: 4px; }
+@media (max-width: 480px) {
+  .u-rank { grid-template-columns: minmax(0, 1fr) repeat(4, max-content); }
+  .u-rrow { padding-right: 4px; }
   .u-rrow .u-spark-cell { display: none; }
   .u-rrow.sub .u-rname { padding-left: 15px; gap: 5px; }
 }
@@ -331,6 +333,7 @@
 .u-donut-ring-empty { fill: none; stroke: var(--line); stroke-width: 12; }
 .u-donut-center { position: absolute; inset: 22px; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
 .u-donut-center span { color: var(--muted); font-size: 11px; max-width: 106px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.u-donut-center strong.long { font-size: 13px; }
 .u-donut-center strong { font-size: 19px; font-weight: 660; letter-spacing: -.02em; line-height: 26px; }
 
 .u-comp { border-top: 1px solid var(--line); padding-top: 11px; }
@@ -361,8 +364,8 @@ button.u-pbtn:hover:enabled { background: var(--hover); }
 .u-ptitle { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 9px; }
 .u-ptitle svg { flex: none; color: var(--muted); transition: transform var(--dur-in) var(--ease-out); }
 .u-pbtn[aria-expanded="true"] .u-ptitle svg { transform: rotate(90deg); }
-.u-ptitle b { font-size: 13.5px; font-weight: 650; white-space: nowrap; }
-.u-path { min-width: 0; overflow: hidden; color: var(--muted); font: 11px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
+.u-ptitle b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13.5px; font-weight: 650; white-space: nowrap; }
+.u-path { flex: 0 1 auto; max-width: 50%; min-width: 0; overflow: hidden; color: var(--muted); font: 11px var(--mono); text-overflow: ellipsis; white-space: nowrap; }
 .u-pshare { margin-left: auto; color: var(--muted); font-size: 11px; flex: none; }
 .u-groups { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .u-groups.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
@@ -381,10 +384,10 @@ button.u-pbtn:hover:enabled { background: var(--hover); }
 .u-bw-bar { display: flex; gap: 2px; height: 6px; border-radius: 6px; overflow: hidden; background: var(--hover); min-width: 0; }
 .u-bw-bar i { min-width: 0; }
 .u-pbtn .u-bw-bar { margin-top: 10px; }
-.u-pdetail { border-top: 1px solid var(--line); padding: 6px 16px 10px; }
-.u-prow { display: grid; grid-template-columns: minmax(112px, 1.1fr) minmax(44px, 1fr) 68px 62px 58px 58px 58px; align-items: center; column-gap: 10px; height: 28px; }
-.u-prow.cols-6 { grid-template-columns: minmax(112px, 1.1fr) minmax(44px, 1fr) 68px 62px 58px 58px; }
-.u-prow.cols-5 { grid-template-columns: minmax(112px, 1.1fr) minmax(44px, 1fr) 68px 62px 58px; }
+.u-pdetail { display: grid; grid-template-columns: minmax(112px, 1.1fr) minmax(44px, 1fr) minmax(68px, max-content) minmax(62px, max-content) repeat(var(--extra-cols, 3), minmax(58px, max-content)); column-gap: 10px; border-top: 1px solid var(--line); padding: 6px 16px 10px; }
+.u-pdetail:has(.cols-6) { --extra-cols: 2; }
+.u-pdetail:has(.cols-5) { --extra-cols: 1; }
+.u-prow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; height: 28px; }
 .u-prow > .num { text-align: right; white-space: nowrap; }
 .u-prow.head { height: 22px; color: var(--muted); font-size: 10.5px; }
 .u-prow .u-rname { font-size: 12px; }
@@ -402,7 +405,7 @@ button.u-pbtn:hover:enabled { background: var(--hover); }
   .u-kpi:nth-child(n+3) { border-top: 1px solid var(--line); padding-top: 10px; }
   .u-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 10px; }
   .u-group:nth-child(3) { border-left: 0; padding-left: 0; }
-  .u-prow, .u-prow.cols-6, .u-prow.cols-5 { grid-template-columns: minmax(96px, 1fr) minmax(30px, 1fr) 60px 54px; column-gap: 8px; }
+  .u-pdetail { grid-template-columns: minmax(96px, 1fr) minmax(30px, 1fr) minmax(60px, max-content) minmax(54px, max-content); column-gap: 8px; }
   .u-prow > .extra { display: none; }
   .u-q-card { grid-template-columns: minmax(0, 1fr); }
 }
