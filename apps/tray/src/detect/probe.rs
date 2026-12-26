@@ -263,6 +263,7 @@ pub(super) fn run(executable: &Path, args: &[&str]) -> Result<String, String> {
 
 const CODEBUDDY_MAX_CACHE_FILE_BYTES: u64 = 8 * 1024 * 1024;
 const CODEBUDDY_MAX_TOTAL_CACHE_BYTES: u64 = 64 * 1024 * 1024;
+const CODEBUDDY_MAX_TOOL_VERSIONS_BYTES: u64 = 1024 * 1024;
 const CODEBUDDY_TOOLCHAIN_HOMES: [(&str, &str); 4] = [
     ("VOLTA_HOME", ".volta"),
     ("ASDF_DATA_DIR", ".asdf"),
@@ -274,10 +275,29 @@ fn is_sensitive_model_field(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
     lower.contains("apikey")
         || lower.contains("api_key")
+        || lower.contains("api-key")
         || lower.contains("secret")
         || lower.contains("token")
         || lower.contains("password")
         || lower.contains("authorization")
+        || lower == "cookie"
+}
+
+fn blank_secret_value(value: &mut Value) {
+    match value {
+        Value::String(_) => *value = Value::String(String::new()),
+        Value::Array(items) => {
+            for item in items {
+                blank_secret_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for v in map.values_mut() {
+                blank_secret_value(v);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn redact_model_secrets(value: &mut Value) {
@@ -285,11 +305,7 @@ fn redact_model_secrets(value: &mut Value) {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 if is_sensitive_model_field(k) {
-                    if v.is_string() {
-                        *v = Value::String(String::new());
-                    } else if !v.is_null() {
-                        redact_model_secrets(v);
-                    }
+                    blank_secret_value(v);
                 } else {
                     redact_model_secrets(v);
                 }
@@ -304,9 +320,34 @@ fn redact_model_secrets(value: &mut Value) {
     }
 }
 
-/// Preserve toolchain manager directories (Volta, asdf, mise, fnm) before overriding `HOME` so
-/// launcher shims installed under the real home still find their runtimes.
-pub(super) fn preserve_toolchain_homes(cmd: &mut Command, real_home: &Path) {
+/// Sanitize a CodeBuddy `local_storage/*.info` blob (JSON string of base64-encoded gzip JSON).
+/// Only redacts per-model credential fields (`models[*]` sensitive keys) so product-level auth
+/// metadata such as `authentication.attributes.tokenHeader` stays intact.
+fn sanitize_codebuddy_info_entry(raw: &[u8]) -> Option<Vec<u8>> {
+    use base64::Engine;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
+    let text = std::str::from_utf8(raw).ok()?;
+    let encoded: String = serde_json::from_str(text).ok()?;
+    let mut config = codebuddy_product_config(&encoded)?;
+    if !config["productName"].is_string() {
+        return None;
+    }
+    if let Some(models) = config.get_mut("models") {
+        redact_model_secrets(models);
+    }
+    let json_bytes = serde_json::to_vec(&config).ok()?;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(&json_bytes).ok()?;
+    let compressed = encoder.finish().ok()?;
+    let reencoded = base64::engine::general_purpose::STANDARD.encode(compressed);
+    serde_json::to_vec(&reencoded).ok()
+}
+
+/// Preserve toolchain manager directories and global version configs (Volta, asdf, mise, fnm)
+/// before overriding `HOME` and `XDG_CONFIG_HOME` so launcher shims still find their runtimes.
+pub(super) fn preserve_toolchain_homes(cmd: &mut Command, real_home: &Path, isolated: &Path) {
     for (var, rel) in CODEBUDDY_TOOLCHAIN_HOMES {
         if std::env::var_os(var).is_some_and(|v| !v.is_empty()) {
             continue;
@@ -314,6 +355,29 @@ pub(super) fn preserve_toolchain_homes(cmd: &mut Command, real_home: &Path) {
         let dir = real_home.join(rel);
         if dir.is_dir() {
             cmd.env(var, dir);
+        }
+    }
+    if std::env::var_os("MISE_CONFIG_DIR").is_none_or(|v| v.is_empty()) {
+        let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| real_home.join(".config"));
+        let mise_cfg = xdg_config.join("mise");
+        if mise_cfg.is_dir() {
+            cmd.env("MISE_CONFIG_DIR", mise_cfg);
+        }
+    }
+    if real_home.join(".asdf").is_dir()
+        || std::env::var_os("ASDF_DATA_DIR").is_some_and(|v| !v.is_empty())
+    {
+        for name in [".tool-versions", ".asdfrc"] {
+            let src = real_home.join(name);
+            if let Ok(meta) = std::fs::metadata(&src)
+                && meta.is_file()
+                && meta.len() <= CODEBUDDY_MAX_TOOL_VERSIONS_BYTES
+            {
+                let _ = std::fs::copy(&src, isolated.join(name));
+            }
         }
     }
 }
@@ -329,10 +393,10 @@ fn codebuddy_region_env(source: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Copy only CodeBuddy's read-only model catalog cache (`local_storage/*.info` and a
-/// secret-redacted `models.json`) into an isolated probe config dir so `--help` lists the active
-/// region/custom models without exposing credentials (`auth/`, `CodeBuddyExtension/`, or custom
-/// model `apiKey`s) or writing probe logs into the real dir.
+/// Copy only CodeBuddy's read-only model catalog cache (secret-redacted `local_storage/*.info` and
+/// `models.json`) into an isolated probe config dir so `--help` lists the active region/custom
+/// models without exposing credentials (`auth/`, `CodeBuddyExtension/`, or custom model `apiKey`s)
+/// or writing probe logs into the real dir.
 pub(super) fn seed_codebuddy_model_cache(source: &Path, target: &Path) {
     let mut total_bytes: u64 = 0;
     let src_storage = source.join("local_storage");
@@ -353,8 +417,14 @@ pub(super) fn seed_codebuddy_model_cache(source: &Path, target: &Path) {
                 if total_bytes.saturating_add(meta.len()) > CODEBUDDY_MAX_TOTAL_CACHE_BYTES {
                     break;
                 }
-                if std::fs::copy(&path, dst_storage.join(entry.file_name())).is_ok() {
-                    total_bytes = total_bytes.saturating_add(meta.len());
+                let Ok(raw) = std::fs::read(&path) else {
+                    continue;
+                };
+                let Some(sanitized) = sanitize_codebuddy_info_entry(&raw) else {
+                    continue;
+                };
+                if std::fs::write(dst_storage.join(entry.file_name()), &sanitized).is_ok() {
+                    total_bytes = total_bytes.saturating_add(sanitized.len() as u64);
                 }
             }
         }
@@ -404,7 +474,7 @@ pub(super) fn codebuddy_command_with_home(
     let _ = std::fs::create_dir_all(&config_dir);
     let mut cmd = command(executable, args);
     if let Some(home) = real_home {
-        preserve_toolchain_homes(&mut cmd, home);
+        preserve_toolchain_homes(&mut cmd, home, isolated);
     }
     if let Some(source) = source_config {
         seed_codebuddy_model_cache(source, &config_dir);
@@ -424,6 +494,7 @@ pub(super) fn codebuddy_command_with_home(
         .env("LOCALAPPDATA", isolated.join("localappdata"))
         .env("CODEBUDDY_CONFIG_DIR", &config_dir)
         .env_remove("CODEBUDDY_DATA_ROOT")
+        .env_remove("CODEBUDDY_AUTH_FILE_PATH")
         .env_remove("CODEBUDDY_AUTH_TOKEN")
         .env_remove("CODEBUDDY_API_KEY")
         .env_remove("CODEBUDDY_AUTH_SNAPSHOT_PATH")

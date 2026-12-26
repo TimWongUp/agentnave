@@ -1640,17 +1640,24 @@ def test_codebuddy_version_probe_isolates_credentials(
 
     fake_home = tmp_path / "real-home"
     (fake_home / ".volta").mkdir(parents=True)
+    (fake_home / ".asdf").mkdir(parents=True)
+    (fake_home / ".config" / "mise").mkdir(parents=True)
+    (fake_home / ".tool-versions").write_text("nodejs 22.14.0\n", encoding="utf-8")
 
     def _fake_home() -> Path:
         return fake_home
 
     monkeypatch.setattr(Path, "home", _fake_home)
     monkeypatch.delenv("VOLTA_HOME", raising=False)
+    monkeypatch.delenv("ASDF_DATA_DIR", raising=False)
+    monkeypatch.delenv("MISE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("CODEBUDDY_API_KEY", "sk-secret")
     monkeypatch.setenv("CODEBUDDY_AUTH_TOKEN", "tok-secret")
+    monkeypatch.setenv("CODEBUDDY_AUTH_FILE_PATH", "/tmp/real-auth.info")
     monkeypatch.setenv("CODEBUDDY_CONFIG_DIR", str(fake_home / ".workbuddy"))
 
-    captured: list[tuple[list[str], dict[str, str]]] = []
+    captured: list[tuple[list[str], dict[str, str], str | None]] = []
 
     def fake_run(
         args: list[str],
@@ -1659,7 +1666,11 @@ def test_codebuddy_version_probe_isolates_credentials(
         **kwargs: object,
     ) -> subprocess.CompletedProcess[str]:
         del kwargs
-        captured.append((list(args), dict(env)))
+        tool_versions_path = Path(env["HOME"]) / ".tool-versions"
+        tool_versions = (
+            tool_versions_path.read_text(encoding="utf-8") if tool_versions_path.is_file() else None
+        )
+        captured.append((list(args), dict(env), tool_versions))
         stdout = "grok 99.0.0\n" if Path(args[0]).name == "grok" else "2.192.0\n"
         return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
 
@@ -1680,7 +1691,7 @@ def test_codebuddy_version_probe_isolates_credentials(
         )
 
     assert len(captured) == 3
-    for args, seen_env in captured[:2]:
+    for args, seen_env, seen_tool_versions in captured[:2]:
         assert args[1:] == ["--version"]
         iso_home = Path(seen_env["HOME"])
         assert iso_home != fake_home
@@ -1689,9 +1700,13 @@ def test_codebuddy_version_probe_isolates_credentials(
         assert Path(seen_env["LOCALAPPDATA"]).is_relative_to(iso_home)
         assert Path(seen_env["XDG_DATA_HOME"]).is_relative_to(iso_home)
         assert seen_env.get("VOLTA_HOME") == str(fake_home / ".volta")
+        assert seen_env.get("ASDF_DATA_DIR") == str(fake_home / ".asdf")
+        assert seen_env.get("MISE_CONFIG_DIR") == str(fake_home / ".config" / "mise")
+        assert seen_tool_versions == "nodejs 22.14.0\n"
         for secret_key in (
             "CODEBUDDY_API_KEY",
             "CODEBUDDY_AUTH_TOKEN",
+            "CODEBUDDY_AUTH_FILE_PATH",
             "CODEBUDDY_DATA_ROOT",
             "CODEBUDDY_AUTH_SNAPSHOT_PATH",
             "HOMEDRIVE",
@@ -1701,5 +1716,5 @@ def test_codebuddy_version_probe_isolates_credentials(
         assert not iso_home.exists(), "isolated probe tempdir should be cleaned up"
 
     # Non-codebuddy CLIs keep their normal environment.
-    _, grok_env = captured[2]
+    _, grok_env, _ = captured[2]
     assert grok_env.get("CODEBUDDY_CONFIG_DIR") == str(fake_home / ".workbuddy")

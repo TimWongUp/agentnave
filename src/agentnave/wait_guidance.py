@@ -543,6 +543,7 @@ _CODEBUDDY_STRIPPED_ENV_KEYS = frozenset(
         "HOMEDRIVE",
         "HOMEPATH",
         "CODEBUDDY_DATA_ROOT",
+        "CODEBUDDY_AUTH_FILE_PATH",
         "CODEBUDDY_AUTH_TOKEN",
         "CODEBUDDY_API_KEY",
         "CODEBUDDY_AUTH_SNAPSHOT_PATH",
@@ -568,6 +569,21 @@ def _codebuddy_probe_env(base_env: Mapping[str, str], isolated: Path) -> dict[st
         candidate = real_home / rel
         if candidate.is_dir():
             env[var] = str(candidate)
+    if not env.get("MISE_CONFIG_DIR"):
+        xdg_config = (
+            Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else real_home / ".config"
+        )
+        mise_cfg = xdg_config / "mise"
+        if mise_cfg.is_dir():
+            env["MISE_CONFIG_DIR"] = str(mise_cfg)
+    if (real_home / ".asdf").is_dir() or env.get("ASDF_DATA_DIR"):
+        for name in (".tool-versions", ".asdfrc"):
+            src = real_home / name
+            try:
+                if src.is_file() and src.stat().st_size <= 1024 * 1024:
+                    (isolated / name).write_bytes(src.read_bytes())
+            except OSError:
+                pass
     config_dir = isolated / ".codebuddy"
     config_dir.mkdir(parents=True, exist_ok=True)
     env.update(
@@ -588,7 +604,10 @@ def _read_cli_version(executable: str) -> str | None:
     base_env = without_worker_channel(os.environ)
     try:
         if _is_codebuddy_executable(executable):
-            with tempfile.TemporaryDirectory(prefix="agentnave-codebuddy-probe-") as tmp:
+            with tempfile.TemporaryDirectory(
+                prefix="agentnave-codebuddy-probe-",
+                ignore_cleanup_errors=True,
+            ) as tmp:
                 completed = subprocess.run(
                     [executable, "--version"],
                     env=_codebuddy_probe_env(base_env, Path(tmp)),

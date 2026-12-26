@@ -590,9 +590,19 @@ fn probe_command_uses_existing_temp_dir() {
 
 #[test]
 fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
+    use base64::Engine;
+    use flate2::Compression;
+    use flate2::write::GzEncoder;
+
     let fake_real_home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(fake_real_home.path().join(".volta")).unwrap();
     std::fs::create_dir_all(fake_real_home.path().join(".asdf")).unwrap();
+    std::fs::create_dir_all(fake_real_home.path().join(".config/mise")).unwrap();
+    std::fs::write(
+        fake_real_home.path().join(".tool-versions"),
+        "nodejs 22.14.0\n",
+    )
+    .unwrap();
 
     let src = tempfile::tempdir().unwrap();
     let src_storage = src.path().join("local_storage");
@@ -601,12 +611,42 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
     std::fs::create_dir_all(&src_storage).unwrap();
     std::fs::create_dir_all(&src_auth).unwrap();
     std::fs::create_dir_all(&src_logs).unwrap();
-    std::fs::write(src_storage.join("product.info"), "\"cached\"").unwrap();
+
+    // Real CodeBuddy `local_storage/*.info` format: JSON string of base64(gzip(json)).
+    let info_payload = json!({
+        "productName": "CodeBuddy",
+        "authentication": {"attributes": {"tokenHeader": "Authorization", "tokenType": "Bearer"}},
+        "models": [
+            {"id": "hy4std", "reasoning": {"supportedEfforts": ["low", "high"]}},
+            {"id": "custom-local:qwen", "apiKey": "sk-info-secret", "headers": {"X-Api-Key": "sk-hdr-secret"}}
+        ]
+    });
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&serde_json::to_vec(&info_payload).unwrap())
+        .unwrap();
+    let encoded_info = base64::engine::general_purpose::STANDARD.encode(enc.finish().unwrap());
+    std::fs::write(
+        src_storage.join("product.info"),
+        serde_json::to_string(&encoded_info).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(src_storage.join("unparseable.info"), "\"not-gzip\"").unwrap();
+    let mut non_product_enc = GzEncoder::new(Vec::new(), Compression::default());
+    non_product_enc
+        .write_all(br#"{"sessionToken":"never-copy"}"#)
+        .unwrap();
+    let non_product_b64 =
+        base64::engine::general_purpose::STANDARD.encode(non_product_enc.finish().unwrap());
+    std::fs::write(
+        src_storage.join("non_product.info"),
+        serde_json::to_string(&non_product_b64).unwrap(),
+    )
+    .unwrap();
     std::fs::write(src_storage.join("ignored.txt"), "skip").unwrap();
     let real_models = src.path().join("models-target.json");
     std::fs::write(
         &real_models,
-        r#"{"models":[{"id":"custom-local:qwen","apiKey":"sk-plain-secret","auth":{"token":"tok-secret"}}]}"#,
+        r#"{"models":[{"id":"custom-local:qwen","apiKey":"sk-plain-secret","apiKeys":["sk-arr-1"],"headers":{"x-api-key":"sk-hdr-2"},"auth":{"token":"tok-secret"}}]}"#,
     )
     .unwrap();
     #[cfg(unix)]
@@ -653,6 +693,18 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
             Some(&Some(fake_real_home.path().join(".asdf")))
         );
     }
+    assert_eq!(
+        std::fs::read_to_string(isolated.path().join(".tool-versions")).unwrap(),
+        "nodejs 22.14.0\n"
+    );
+    if std::env::var_os("MISE_CONFIG_DIR").is_none_or(|v| v.is_empty())
+        && std::env::var_os("XDG_CONFIG_HOME").is_none_or(|v| v.is_empty())
+    {
+        assert_eq!(
+            envs.get("MISE_CONFIG_DIR"),
+            Some(&Some(fake_real_home.path().join(".config/mise")))
+        );
+    }
     if std::env::var_os("CODEBUDDY_INTERNET_ENVIRONMENT").is_none_or(|v| v.is_empty()) {
         assert_eq!(
             envs.get("CODEBUDDY_INTERNET_ENVIRONMENT"),
@@ -680,6 +732,7 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
         "HOMEDRIVE",
         "HOMEPATH",
         "CODEBUDDY_DATA_ROOT",
+        "CODEBUDDY_AUTH_FILE_PATH",
         "CODEBUDDY_AUTH_TOKEN",
         "CODEBUDDY_API_KEY",
         "CODEBUDDY_AUTH_SNAPSHOT_PATH",
@@ -691,14 +744,34 @@ fn codebuddy_probe_isolates_auth_env_and_seeds_only_model_cache() {
     }
 
     let dst_cfg = isolated.path().join(".codebuddy");
+    let copied_info_encoded: String = serde_json::from_str(
+        &std::fs::read_to_string(dst_cfg.join("local_storage/product.info")).unwrap(),
+    )
+    .unwrap();
+    let copied_info = codebuddy_product_config(&copied_info_encoded).unwrap();
     assert_eq!(
-        std::fs::read_to_string(dst_cfg.join("local_storage/product.info")).unwrap(),
-        "\"cached\""
+        copied_info["authentication"]["attributes"]["tokenHeader"],
+        "Authorization"
     );
+    assert_eq!(
+        copied_info["authentication"]["attributes"]["tokenType"],
+        "Bearer"
+    );
+    let copied_info_text = copied_info.to_string();
+    assert!(copied_info_text.contains("custom-local:qwen"));
+    assert!(
+        !copied_info_text.contains("sk-info-secret") && !copied_info_text.contains("sk-hdr-secret"),
+        "local_storage .info leaked secrets: {copied_info_text}"
+    );
+    assert!(!dst_cfg.join("local_storage/unparseable.info").exists());
+    assert!(!dst_cfg.join("local_storage/non_product.info").exists());
     let copied_models = std::fs::read_to_string(dst_cfg.join("models.json")).unwrap();
     assert!(copied_models.contains("custom-local:qwen"));
     assert!(
-        !copied_models.contains("sk-plain-secret") && !copied_models.contains("tok-secret"),
+        !copied_models.contains("sk-plain-secret")
+            && !copied_models.contains("sk-arr-1")
+            && !copied_models.contains("sk-hdr-2")
+            && !copied_models.contains("tok-secret"),
         "models.json copy leaked secrets: {copied_models}"
     );
     assert!(!dst_cfg.join("local_storage/ignored.txt").exists());
@@ -779,4 +852,49 @@ fn codebuddy_probe_and_version_read_never_expose_real_home_to_child() {
             "{arg} isolated tempdir was not cleaned up: {seen_home}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn codebuddy_probe_preserves_asdf_and_mise_config_for_shim() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fake_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(fake_home.path().join(".asdf")).unwrap();
+    std::fs::create_dir_all(fake_home.path().join(".config/mise")).unwrap();
+    std::fs::write(fake_home.path().join(".tool-versions"), "nodejs 22.14.0\n").unwrap();
+
+    let shim_dir = tempfile::tempdir().unwrap();
+    let shim = shim_dir.path().join("codebuddy");
+    std::fs::write(
+        &shim,
+        "#!/bin/sh\n\
+         grep -q 'nodejs 22.14.0' \"$HOME/.tool-versions\" || exit 2\n\
+         [ -n \"$MISE_CONFIG_DIR\" ] && [ -d \"$MISE_CONFIG_DIR\" ] || exit 3\n\
+         echo '2.192.0'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let isolated = tempfile::tempdir().unwrap();
+    let mut cmd = super::probe::codebuddy_command_with_home(
+        &shim,
+        &["--version"],
+        isolated.path(),
+        None,
+        Some(fake_home.path()),
+    );
+    if std::env::var_os("MISE_CONFIG_DIR").is_some()
+        || std::env::var_os("XDG_CONFIG_HOME").is_some()
+    {
+        cmd.env("MISE_CONFIG_DIR", fake_home.path().join(".config/mise"));
+    }
+    let out = cmd.output().unwrap();
+    assert!(
+        out.status.success(),
+        "shim failed: status={:?} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2.192.0");
 }
