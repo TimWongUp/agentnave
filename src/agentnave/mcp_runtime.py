@@ -407,10 +407,16 @@ class AppSeatSpec(GroupSeatSpec):
         return MeetingSeatPick(provider=self.provider, account=self.account, pinned=self.pinned)
 
 
+_MAX_TRACKED_GUIDANCE_SESSIONS = 256
+
+
 class WaitGuidanceTracker:
-    """Tracks boss sessions that already received full wait guidance for a wait mode in this
-    connection (ADR-0117 2026-12-26 revision). Wired into `restart_safe()` and cleared when a
-    session's pending work drains."""
+    """Bounded per-connection dedup cache of boss sessions that already received full wait
+    guidance for a wait mode (ADR-0117 2026-12-26 revision).
+
+    Deliberately outside `restart_safe`: losing this cache on a relay hot-swap only causes at
+    most one full guidance resend, matching the dedup-cache exemption in `architecture.md`.
+    """
 
     def __init__(self) -> None:
         self._sent: dict[str, set[str]] = {}
@@ -419,14 +425,13 @@ class WaitGuidanceTracker:
         return mode in self._sent.get(session_key, ())
 
     def mark_full(self, session_key: str, mode: str) -> None:
+        if session_key not in self._sent and len(self._sent) >= _MAX_TRACKED_GUIDANCE_SESSIONS:
+            self._sent.pop(next(iter(self._sent)))
         self._sent.setdefault(session_key, set()).add(mode)
 
     def clear(self, session_key: str | None) -> None:
         if session_key is not None:
             self._sent.pop(session_key, None)
-
-    def restart_safe(self) -> bool:
-        return not self._sent
 
 
 class Runtime:

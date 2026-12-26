@@ -3168,7 +3168,7 @@ def test_only_recommendation_payload_includes_provider_and_account(
                 model="grok-4",
                 reason=(
                     "grok CLI model grok-4 recently reported quota; cooling down until "
-                    "2026-12-27T01:00:00Z. See list_members for a replacement. The user can "
+                    "2026-12-27T01:00:00.123456Z. See list_members for a replacement. The user can "
                     "clear it in App, or ask you to call clear_provider_cooldown."
                 ),
             ),
@@ -3179,7 +3179,9 @@ def test_only_recommendation_payload_includes_provider_and_account(
     assert compacted_fb["position"] == 2
     assert compacted_fb["note"] == ORDERED_FALLBACK_NOTE
     assert compacted_fb["skipped"][0]["reason"] == "frozen until 2026-12-27T00:00:00Z"
-    assert compacted_fb["skipped"][1]["reason"] == "quota cooldown until 2026-12-27T01:00:00Z"
+    assert (
+        compacted_fb["skipped"][1]["reason"] == "quota cooldown until 2026-12-27T01:00:00.123456Z"
+    )
     # Original object is untouched.
     assert "clear_provider_cooldown" in raw_fb["skipped"][0]["reason"]
 

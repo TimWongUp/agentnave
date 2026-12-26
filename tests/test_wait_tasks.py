@@ -2289,3 +2289,50 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
         for flag in flags:
             if not flag.exists():
                 flag.touch()
+
+
+@pytest.mark.asyncio
+async def test_mcp_tasks_probe_wait_discarded_does_not_mark_full_guidance_sent(
+    tmp_path: Path,
+) -> None:
+    """A wait_elapsed probe_wait discarded in favour of a WaitTask must not mark full guidance
+    as sent, so the session's first delivered `next` is still full and the second is short."""
+    tasks = _Tasks()
+    first, second = tmp_path / "p1", tmp_path / "p2"
+    try:
+        async with _client(tasks) as client:
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {"provider": "claude", "prompt": f"WAIT:{first}"},
+                        {"provider": "claude", "prompt": f"WAIT:{second}"},
+                    ],
+                    "cwd": str(tmp_path),
+                    "wait": True,
+                    "manager_session_id": "probe-fresh",
+                },
+            )
+            batch_task_id = tasks.created[-1]["taskId"]
+            # Issue a second wait whose probe_wait returns wait_elapsed and is discarded to create
+            # a WaitTask; this must NOT mark full guidance as sent for "probe-fresh".
+            await client.call_tool("wait", {"manager_session_id": "probe-fresh", "seq": 1})
+            extra_task_id = tasks.created[-1]["taskId"]
+            await _raw(client, "tasks/cancel", {"taskId": extra_task_id})
+
+            first.write_text("FAIL")
+            done = (await _completed(client, batch_task_id))["result"]["structuredContent"]
+            # First actually delivered `next` for "probe-fresh" must be the FULL guidance.
+            assert done["next"] == f"{TASK_WAIT_AGAIN} {GATHER_NOTE}"
+
+            # A subsequent wait in the same session now receives the short anchor.
+            w2 = _data(
+                await client.call_tool(
+                    "wait", {"wait_seconds": 0, "seq": 2, "manager_session_id": "probe-fresh"}
+                )
+            )
+            assert w2["next"] == f"{TASK_WAIT_AGAIN_SHORT} Next wait: seq=3."
+    finally:
+        for flag in (first, second):
+            if not flag.exists():
+                flag.touch()

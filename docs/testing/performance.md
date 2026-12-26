@@ -245,13 +245,13 @@ $dt = ($t1 - $t0).TotalSeconds
 | 场景与指标 | 改前 `7aad5f56`（字符 / 字节） | 改后（字符 / 字节） | 变化 |
 | --- | ---: | ---: | ---: |
 | 场景 1（Codex）：`start_agent(wait=false)` 3 人批派回执 | 3,533 / 3,674 | 2,031 / 2,088 | -42.5% 字符 / -43.2% 字节 |
-| 场景 1（Codex）：3 次连续 `wait` 的 `next` 合计（`seq=1,2,3+gather`） | 1,611（492/492/627） | 782（252/252/278） | -51.5% 字符（首发 `next` 440 字符不变） |
-| 场景 1（Codex）：整轮累计（`start_agent` + 3 次 `wait` 完整回执） | 7,301 / 7,568 | 4,976 / 5,159 | -31.8% 字符 / -31.8% 字节 |
+| 场景 1（Codex）：3 次连续 `wait` 的 `next` 合计（`seq=1,2,3+gather`） | 1,611（492/492/627） | 977（317/317/343） | -39.4% 字符（首发 `next` 440 字符不变） |
+| 场景 1（Codex）：整轮累计（`start_agent` + 3 次 `wait` 完整回执） | 7,301 / 7,568 | 5,165 / 5,348 | -29.3% 字符 / -29.3% 字节 |
 | 场景 1（Antigravity 后台等待）：`start_agent(wait=false)` 3 人批派回执 | 3,324 / 3,467 | 1,834 / 1,905 | -44.8% 字符 / -45.1% 字节 |
 | 场景 1（Antigravity 后台等待）：3 次连续 `wait` 的 `next` 合计 | 1,185（350/350/485） | 728（234/234/260） | -38.6% 字符（首发 `next` 224 字符不变） |
-| 场景 1（Antigravity 后台等待）：整轮累计 | 6,666 / 6,941 | 4,722 / 4,919 | -29.2% 字符 / -29.1% 字节 |
-| 场景 2（Codex，`seat="auto"` + 冻结/冷却 `seat_fallback`）：单次启动回执 | 2,266 / 2,333 | 1,453 / 1,492 | -35.9% 字符 / -36.0% 字节 |
+| 场景 1（Antigravity 后台等待）：整轮累计 | 6,666 / 6,941 | 4,717 / 4,914 | -29.2% 字符 / -29.2% 字节 |
+| 场景 2（Codex，`seat="auto"` + 冻结/冷却 `seat_fallback`）：单次启动回执 | 2,266 / 2,333 | 1,461 / 1,500 | -35.5% 字符 / -35.7% 字节 |
 
-- **场景 2 分项拆解（字符）**：`defaults_applied` `103 → 0`（无实质变更省略）、`recommendation` `368 → 101`（-72.6%，保留命中摘要与 2 位小数 `confidence`，省略未中标 `candidates` 与重复 `provider`）、`seat_fallback` `734 → 323`（-56.0%，保留 `position`、`skipped` 事实原因与 `ADR-0107` 防重派 `note`）、`notice` `29 → 17`。
-- **刻意保留的效率/防返工项**：不压缩子代理交付正文；MCP `instructions` 与首发 `next` 保持完整；连续 `wait` 短锚点保留 `prompt_pending`/`worker_ask_pending`/`review_needed`、`seq` 递增、`gather=true` 短标记，以及非 T3 Codex 的 `yield_time_ms=300000 on functions.exec/wait, no short polls or duplicate waits` 与 Antigravity 的 `end your turn without re-dispatching`；独立 `recommend_seat`、`not_started`/`native_seat` 与 `list_members`/失败报错的完整解冻指引保持不变。
+- **场景 2 分项拆解（字符）**：`defaults_applied` `103 → 0`（无实质变更省略）、`recommendation` `368 → 101`（-72.6%，保留命中摘要与 2 位小数 `confidence`，省略未中标 `candidates` 与重复 `provider`）、`seat_fallback` `734 → 331`（-54.9%，保留 `position`、`skipped` 事实原因与 `ADR-0107` 防重派 `note`，完整保留含小数秒的时间戳）、`notice` `29 → 17`。
+- **刻意保留的效率/防返工项**：不压缩子代理交付正文；MCP `instructions` 与首发 `next` 保持完整；连续 `wait` 短锚点保留 `prompt_pending`/`worker_ask_pending`/`review_needed`、`before ending your turn`、`seq` 递增、`gather=true` 短标记，以及非 T3 Codex 的 `yield_time_ms=300000 on functions.exec and functions.wait for a running cell_id, no short polls or duplicate waits` 与 Antigravity 的 `end your turn without re-dispatching`；独立 `recommend_seat`、`not_started`/`native_seat` 与 `list_members`/失败报错的完整解冻指引保持不变。
 - **局限**：属离线合成配置与 fake CLI 模拟，仅度量回执序列化体积，未包含真实模型推理、真实子代理正文输出或真实宿主短查遵循率验证。

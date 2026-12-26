@@ -13,7 +13,7 @@
 - 2026-12-14 修订：明确区分「请求级 MCP Tasks 协议能力」与「宿主 UI 后台化／自动开新轮唤醒」两层边界。服务端继续按请求级能力协商（2026-07-28 + `io.modelcontextprotocol/tasks` + 非 T3）返回等待任务并保留续等、`already_waiting`、终态交付与 `tasks/cancel` 合同，但回执 `next` 与 `already_waiting` 不再对所有 Tasks 请求一律承诺「立即转后台且由 Claude Code 自动开新一轮」，改用条件化简短提示；在 Claude 环境显式关闭任务后台化（`DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`、`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`、`CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS<=0`）时明确提示任务可能留在前台直至返回（第 6 节）。
 - 2026-12-14 修订：`wait(gather=true)` 的等待任务按整批等齐判断就绪（[ADR-0007](0007-wait-any-ready-subset.md) 2026-12-14 修订）；派发后的等待任务改用同一判据，任务或打分以异常失败终态结束也提前完成；收件箱事件补上未读组员提问（第 2 节）。
 - 2026-12-26 修订：非 T3 Codex 在支持 MCP Tasks 的连接上，派发与等待任务回执 `next`（含整批续等与 `seq` 续号）在保留原任务协议陈述的前提下复用统一的简短条件化 `functions.exec`／`functions.wait` 提示（不改变任务协议，不把 300000 当作 `wait_seconds`，也不承诺自动唤醒；T3 专用路径（服务说明、后台监听与 Tasks 路径）及其他宿主不变）。
-- 2026-12-26 修订：同一连接同一会话在已下发过同模式完整 MCP Tasks 等待指引后的连续 `wait(again=True)` 改发短锚点（保留 MCP wait task 协议事实、省略 `ids`/`wait_seconds`、`seq` 递增、非 T3 Codex 防短查关键动作句与 `gather=true` 短标记），首发指引与协议行为不变；已发状态计入 `restart_safe` 并在会话收齐后释放。
+- 2026-12-26 修订：同一连接同一会话在已实际下发过同模式完整 MCP Tasks 等待指引后的连续 `wait(again=True)` 改发短锚点（保留 MCP wait task 协议事实、`before ending your turn`、省略 `ids`/`wait_seconds`、`seq` 递增、非 T3 Codex 的 `yield_time_ms=300000` 与 `cell_id` 防短查动作句及 `gather=true` 短标记），首发指引与协议行为不变；已发状态作为去重缓存不阻塞 `restart_safe`（丢后仅重发一次完整版）。
 - 补充见 [ADR-0149](0149-generic-decision-scorer.md)：`wait` 任务同步监视 `score` 打分任务句柄并在终态交付统计与结果路径。
 - 沿用：[ADR-0116](0116-progress-stall-reminder.md)（到限只提醒）、[ADR-0117](0117-private-dispatch-without-skill.md)（随宿主变化的用法写进回执）、[ADR-0121](0121-t3-code-orchestration.md)（T3 主线程的后台命令等收件箱）。
 

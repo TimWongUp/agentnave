@@ -134,38 +134,39 @@ AGY_WAIT_AGAIN = (
 
 WAIT_AGAIN_SHORT = (
     "Still pending: handle user messages, prompt_pending, worker_ask_pending, or "
-    "review_needed first, then call wait again (increment seq)."
+    "review_needed first, then call wait again before ending your turn (increment seq)."
 )
 CODEX_WAIT_AGAIN_SHORT = (
     "Still pending: handle user messages, prompt_pending, worker_ask_pending, or "
-    "review_needed first, then wait again (increment seq only for a new wait; keep "
-    "yield_time_ms=300000 on functions.exec/wait, no short polls or duplicate waits)."
+    "review_needed first, then call wait again before ending your turn (increment seq only for a "
+    "new wait; keep yield_time_ms=300000 on functions.exec and functions.wait for a running "
+    "cell_id, no short polls or duplicate waits)."
 )
 CLAUDE_LONG_WAIT_AGAIN_SHORT = (
     "Still pending (background long wait): handle user messages, prompt_pending, "
-    "worker_ask_pending, or review_needed first, then call wait again (omit ids/wait_seconds, "
-    "increment seq)."
+    "worker_ask_pending, or review_needed first, then call wait again before ending your turn "
+    "(omit ids/wait_seconds, increment seq)."
 )
 CLAUDE_SHORT_WAIT_AGAIN_SHORT = (
     "Still pending (no background tasks): handle user messages, prompt_pending, "
     "worker_ask_pending, or review_needed first, then call "
-    f"wait(wait_seconds={WAIT_SECONDS}) again (increment seq)."
+    f"wait(wait_seconds={WAIT_SECONDS}) again before ending your turn (increment seq)."
 )
 TASK_WAIT_AGAIN_SHORT = (
     "Still pending (MCP wait task): handle user messages, prompt_pending, "
-    "worker_ask_pending, or review_needed first, then call wait again (omit ids/wait_seconds, "
-    "increment seq)."
+    "worker_ask_pending, or review_needed first, then call wait again before ending your turn "
+    "(omit ids/wait_seconds, increment seq)."
 )
 CODEX_TASK_WAIT_AGAIN_SHORT = (
     "Still pending (MCP wait task): handle user messages, prompt_pending, "
-    "worker_ask_pending, or review_needed first, then wait again (omit ids/wait_seconds; "
-    "increment seq only for a new wait; keep yield_time_ms=300000 on functions.exec/wait, "
-    "no short polls)."
+    "worker_ask_pending, or review_needed first, then call wait again before ending your turn "
+    "(omit ids/wait_seconds; increment seq only for a new wait; keep yield_time_ms=300000 on "
+    "functions.exec and functions.wait for a running cell_id, no short polls)."
 )
 TASK_FOREGROUND_WAIT_AGAIN_SHORT = (
     "Still pending (MCP task, foreground): handle user messages, prompt_pending, "
-    "worker_ask_pending, or review_needed first, then call wait again (omit ids/wait_seconds, "
-    "increment seq)."
+    "worker_ask_pending, or review_needed first, then call wait again before ending your turn "
+    "(omit ids/wait_seconds, increment seq)."
 )
 AGY_WAIT_AGAIN_SHORT = (
     "Still pending (background wait): handle user messages, prompt_pending, "

@@ -5,7 +5,7 @@
 ## 未开启编排
 
 - `list_members`（同一聊天复用结果）默认每个 CLI 一行摘要（`model_count`、`any_model`、各模式 `defaults`、`accounts`；同一 CLI 各账号可用模式不同时按模式分行）；要具体模型行传 `provider`，模型行内 `modes` 省略表示所有模式可用，空数组表示均不可用，`default=true` 表示两模式均为默认，模式列表表示仅这些模式默认。
-- 模型和档位由服务按 App 设置传入，回执 `defaults_applied` 注明补上的值；App 没配模型时临时用 CLI 自身的模型与档位。
+- 模型和档位由服务按 App 设置传入（直接体现在回执的 `model`/`effort`）；App 没配模型时临时用 CLI 自身的模型与档位。
 
 ## 开启编排
 
@@ -32,4 +32,4 @@
 
 - 服务在配额阻断提示与冷却报错中已直接列出同 CLI 未冷却额度组的可用备选模型（`Same-CLI alternatives`）；先 `cancel` 仍在运行的阻断任务，再用原 `session_id` 续接并把选中的备选（优先同档或更低档，不贸然升档）传进 `provider_options.model`（ZCode 另按提示附 `effort`）。
 - 若报错未列出任何同 CLI 备选（如全部在冷却或共享同一额度组），或换一次后仍立刻触发同类阻断，改走跨 CLI 新开线程交接。
-- 工位线程显式换模型后，后续同工位续接省略 `model` 时服务自动沿用上次显式模型（写入 `defaults_applied`），无需每轮重复手传。
+- 工位线程显式换模型后，后续同工位续接省略 `model` 时服务自动沿用上次显式模型（见回执 `model`），无需每轮重复手传。

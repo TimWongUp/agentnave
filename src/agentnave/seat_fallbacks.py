@@ -65,17 +65,17 @@ class SeatFallback(TypedDict):
 
 
 _FROZEN_UNTIL_RE = re.compile(r"is frozen by the user until (\S+)")
-_COOLDOWN_RE = re.compile(r"recently reported ([^;]+); cooling down ([^.]+)\.")
+_COOLDOWN_RE = re.compile(r"recently reported ([^;]+); cooling down (until (?:cleared|\S+))")
 
 
 def compact_skipped_reason(reason: str) -> str:
     """Shorten verbose freeze/cooldown tutorials on successful start receipts (ADR-0107)."""
     if match := _FROZEN_UNTIL_RE.search(reason):
-        return f"frozen until {match.group(1)}"
+        return f"frozen until {match.group(1).rstrip('.')}"
     if "is frozen by the user" in reason:
         return "frozen"
     if match := _COOLDOWN_RE.search(reason):
-        return f"{match.group(1).strip()} cooldown {match.group(2).strip()}"
+        return f"{match.group(1).strip()} cooldown {match.group(2).strip().rstrip('.')}"
     return reason
 
 

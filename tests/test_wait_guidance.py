@@ -1853,8 +1853,12 @@ def test_wait_guidance_short_anchors_preserve_host_constraints_and_gather_flag(
         assert wait_guidance.blocking_wait_again(gathered)
 
     assert "yield_time_ms=300000" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
+    assert "cell_id" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
+    assert "before ending your turn" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
     assert "no short polls" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
     assert "yield_time_ms=300000" in wait_guidance.CODEX_TASK_WAIT_AGAIN_SHORT
+    assert "cell_id" in wait_guidance.CODEX_TASK_WAIT_AGAIN_SHORT
+    assert "before ending your turn" in wait_guidance.WAIT_AGAIN_SHORT
     assert "end your turn" in wait_guidance.AGY_WAIT_AGAIN_SHORT
     assert "without re-dispatching" in wait_guidance.AGY_WAIT_AGAIN_SHORT
 
@@ -1955,8 +1959,9 @@ async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_life
         )
         assert listed2["restart_safe"] is True
 
-        # 5. Next dispatch after drain (or after a server restart) sends full guidance again.
-        started2 = cast(
+        # 5. Cross-session explicit cancel/collection (session A starts, session B cancels) never
+        #    leaves stale wait_guidance_state blocking restart_safe (dedup cache exemption).
+        started_a = cast(
             dict[str, Any],
             (
                 await client.call_tool(
@@ -1969,14 +1974,39 @@ async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_life
                             }
                         ],
                         "cwd": str(tmp_path),
-                        "manager_session_id": "boss-life",
+                        "manager_session_id": "boss-a",
                     },
                 )
             ).structured_content,
         )
-        assert started2["next"] == wait_guidance.CODEX_WAIT_NEXT
-        await client.call_tool("cancel", {"id": started2["invocation_id"]})
+        assert started_a["next"] == wait_guidance.CODEX_WAIT_NEXT
+        await client.call_tool(
+            "cancel", {"id": started_a["invocation_id"], "manager_session_id": "boss-b"}
+        )
         listed3 = cast(
             dict[str, Any], (await client.call_tool("list_invocations", {})).structured_content
         )
         assert listed3["restart_safe"] is True
+
+    # 6. After a server restart (fresh Client/Runtime), the same session receives full guidance again.
+    async with Client(mcp) as client:
+        restarted = cast(
+            dict[str, Any],
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "Private instruction for you only:\nSLEEP",
+                            }
+                        ],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "boss-a",
+                    },
+                )
+            ).structured_content,
+        )
+        assert restarted["next"] == wait_guidance.CODEX_WAIT_NEXT
+        await client.call_tool("cancel", {"id": restarted["invocation_id"]})
