@@ -45,7 +45,7 @@ from agentnave.member_names import meeting_members, seat_identity, task_identity
 from agentnave.models import InvocationResult
 from agentnave.naming import MemberIdentity, MemberName
 from agentnave.native_sessions import boss_key, session_file, session_model
-from agentnave.private_naming import naming_peers, naming_scope, private_states
+from agentnave.private_naming import naming_peers, naming_scope, private_states, renamed
 from agentnave.store import (
     BotProjectRecord,
     Conversation,
@@ -322,6 +322,9 @@ class ConversationStore(Groups):
         manager.session_locks = self.root / "native-session-locks"
         self.records: dict[str, Record] = {}
         self._workspace_task_revs: dict[str, dict[str, int]] = {}
+        # Workspace -> its members and conversation revisions whose views rows are known to show
+        # them. Derived: a save rewrites every view it finds no matching entry for.
+        self._named_views: dict[str, tuple[list[MemberName], dict[str, int]]] = {}
         self.unavailable: list[Unavailable] = []
         self.running_tasks: dict[str, str] = {}  # task id -> invocation id
         # invocation id -> (conversation id, task id), for message ids in wait receipts.
@@ -599,20 +602,44 @@ class ConversationStore(Groups):
             self.save_steer(record, task_id, entry)
 
     def _refresh_private_views(self, changed: Record) -> None:
-        """Never wait on another conversation while holding ours: probes are nonblocking."""
-        for state in list(private_states(changed).states.values()):
-            if state.id == changed.state.id:
+        """Rewrite, in one transaction, the sibling views this save may have renamed and those
+        not yet known to be current.
+
+        Never wait on another conversation while holding ours: probes are nonblocking."""
+        workspace = changed.state.manager_session
+        if workspace is None:
+            return  # unknown bosses share no names
+        names = private_states(changed)
+        members = names.peers(changed.state)
+        before, known = self._named_views.get(workspace, (members, {}))
+        touched = renamed(names.states.values(), before, members)
+        shown = {changed.state.id: changed.rev}
+        peers: dict[str, Record] = {}
+        views: list[tuple[str, int, int | None, bytes]] = []
+        for id_, rev in names.revs.items():
+            if id_ == changed.state.id:
+                continue
+            if id_ not in touched and known.get(id_) == rev:
+                shown[id_] = rev
                 continue
             try:
-                peer = self.records.get(state.id)
-                if peer is None:
-                    peer = Record.read(self.db, self.locks, state.id)
+                # A state read for naming may be shown as recovered: at this revision, with nobody
+                # holding it, recovery always gives the same.
+                peer = self.records.get(id_) or Record(self.db, self.locks, names.states[id_], rev)
                 peer.view_rev = None
-                peer.refresh()
+                view = peer.current_view()
             except (OSError, ValueError):
-                logging.getLogger(__name__).warning(
-                    "Could not refresh private names for %s", state.id
-                )
+                logging.getLogger(__name__).warning("Could not refresh private names for %s", id_)
+                continue
+            if view is not None:
+                peers[id_] = peer
+                views.append((id_, peer.rev, names.view_revs[id_], view))
+        # Views not written below stay unknown, so the next save or scan tries them again.
+        self._named_views[workspace] = (members, shown)
+        if not views:
+            return
+        for id_ in self.db.save_views(views):
+            peers[id_].view_rev = shown[id_] = peers[id_].rev
 
     def task_identity(
         self, invocation_id: str, result: InvocationResult | None = None

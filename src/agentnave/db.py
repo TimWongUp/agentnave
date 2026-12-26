@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from collections.abc import Generator, Iterable
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -526,24 +526,36 @@ class Database:
         restore_round_bodies(state)
         return state, int(row[-1])
 
-    def private_conversations(self, workspace: str | None) -> list[Conversation]:
-        """Saved private naming scope, derived from existing task facts."""
+    def private_conversations(
+        self, workspace: str | None, known: dict[str, tuple[Conversation, int]] | None = None
+    ) -> list[tuple[Conversation, int, int | None]]:
+        """Saved private naming scope, derived from existing task facts: each conversation, its
+        revision, and the revision its view had no later than these facts were read.
+
+        A conversation in known whose revision still stands is returned as given, not read again.
+        """
         if workspace is None:
             return []  # Unknown bosses do not share a workspace.
         connection = self._read()
         if connection is None:
             return []
         try:
-            ids = connection.execute(
-                "SELECT id FROM conversations WHERE kind = 'task' AND manager_session IS ?",
+            rows = connection.execute(
+                "SELECT c.id, c.rev, v.rev FROM conversations c "
+                "LEFT JOIN views v ON v.conversation_id = c.id "
+                "WHERE c.kind = 'task' AND c.manager_session IS ?",
                 (workspace,),
             ).fetchall()
         except sqlite3.Error as exc:
             raise OSError(str(exc)) from exc
-        states: list[Conversation] = []
-        for (id_,) in ids:
+        states: list[tuple[Conversation, int, int | None]] = []
+        for id_, rev, view_rev in rows:
+            held = known.get(id_) if known is not None else None
+            if held is not None and held[1] == rev:
+                states.append((*held, view_rev))
+                continue
             with suppress(OSError, ValueError):
-                states.append(self.load(id_)[0])
+                states.append((*self.load(id_), view_rev))
         return states
 
     # Workspaces (ADR-0033)
@@ -779,6 +791,23 @@ class Database:
         """Replace the derived view when it differs; the conversation must still exist."""
         with self._write() as connection:
             _save_view(connection, conversation_id, view)
+
+    def save_views(self, views: Sequence[tuple[str, int, int | None, bytes]]) -> set[str]:
+        """Replace several views in one transaction: (conversation, its revision, the revision of
+        the view being replaced, new view). Returns the conversations still at both revisions; one
+        saved, deleted or given another view meanwhile keeps what it has."""
+        current: set[str] = set()
+        with self._write() as connection:
+            for conversation_id, rev, view_rev, view in views:
+                row = connection.execute(
+                    "SELECT c.rev, v.rev FROM conversations c "
+                    "LEFT JOIN views v ON v.conversation_id = c.id WHERE c.id = ?",
+                    (conversation_id,),
+                ).fetchone()
+                if row == (rev, view_rev):
+                    _save_view(connection, conversation_id, view)
+                    current.add(conversation_id)
+        return current
 
 
 class Workspace(NamedTuple):

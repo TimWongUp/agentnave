@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fs_links import link_dir
 
 from agentnave.isolated import (
     MAX_SUMMARY_FILES,
@@ -27,8 +28,10 @@ from agentnave.isolated import (
     isolation_instructions,
     repo_lock,
 )
+from agentnave.isolated import manager as manager_mod
 from agentnave.isolated import release as release_mod
 from agentnave.isolated import repo as isolated_repo
+from agentnave.isolated.leases import RepoLockUnavailable
 from agentnave.isolated.release import _STATUS_ARGS  # pyright: ignore[reportPrivateUsage]
 from agentnave.isolated.repo import WORKTREES_DIR_NAME, run_git
 from agentnave.models import InvocationRequest
@@ -2807,3 +2810,101 @@ def test_release_switched_branch_review_edge_cases(tmp_path: Path) -> None:
         assert wt_d5.worktree_path.exists()
     finally:
         dirs.close()
+
+
+def test_discover_repo_asks_git_once_and_keeps_exact_paths_and_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    sub = repo / "packages" / "app"
+    sub.mkdir(parents=True)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-b", "linked", str(linked))
+    separate = tmp_path / "separate"
+    _git(tmp_path, "init", "-b", "main", "--separate-git-dir", str(tmp_path / "gitdir"), "separate")
+
+    calls: list[list[str]] = []
+    popen = subprocess.Popen
+
+    def counted(cmd: list[str], *args: Any, **kwargs: Any) -> Any:
+        calls.append(cmd)
+        return popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(isolated_repo.subprocess, "Popen", counted)
+    found = isolated_repo.discover_repo(sub)
+    assert len(calls) == 2  # one rev-parse and the worktree list
+    assert (found.source_root, found.main_root) == (repo.resolve(), repo.resolve())
+    assert found.repo_common_dir == (repo / ".git").resolve()
+    assert found.subdir_prefix.as_posix() == "packages/app"
+
+    from_linked = isolated_repo.discover_repo(linked)
+    assert (from_linked.source_root, from_linked.main_root) == (linked.resolve(), repo.resolve())
+    assert from_linked.repo_common_dir == found.repo_common_dir
+    assert not from_linked.subdir_prefix.parts
+
+    # The merged answer is the one git gives question by question.
+    for where in (repo, sub, linked, separate):
+        resolved = where.resolve()
+        assert isolated_repo._locate(resolved) == isolated_repo._locate_stepwise(resolved)  # pyright: ignore[reportPrivateUsage]
+
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    with pytest.raises(IsolationError, match="rev-parse --is-bare-repository failed: .*not a git"):
+        isolated_repo.discover_repo(plain)
+    with pytest.raises(IsolationError, match="work tree"):
+        isolated_repo.discover_repo(repo / ".git")
+    bare = tmp_path / "bare.git"
+    _git(tmp_path, "init", "--bare", str(bare))
+    with pytest.raises(IsolationError, match="Bare Git repositories"):
+        isolated_repo.discover_repo(bare)
+
+    if os.name != "nt":
+        odd = _init_repo(tmp_path / "line\nbreak\n")
+        assert isolated_repo.discover_repo(odd).source_root == odd.resolve()
+
+
+@pytest.mark.parametrize("swap", ["cwd", "git", "nested", "container", "main", "bare"])
+def test_create_refuses_a_repository_swapped_before_the_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    other = _init_repo(tmp_path / "other")
+    for root in (repo, other):
+        (root / "sub").mkdir()
+    cwd = repo / "sub"
+    if swap in ("main", "bare"):  # from a linked worktree, whose main worktree changes
+        cwd = tmp_path / "linked"
+        _git(repo, "worktree", "add", "-b", "linked", str(cwd))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    warnings = manager_mod.collect_creation_warnings
+
+    def swapped(ctx: Any) -> tuple[str, ...]:
+        found = warnings(ctx)
+        if swap == "cwd":
+            cwd.rmdir()
+            link_dir(cwd, other / "sub")
+        elif swap == "git":
+            (repo / ".git").rename(tmp_path / "old.git")
+            (repo / ".git").write_text(f"gitdir: {(other / '.git').as_posix()}\n", "utf-8")
+        elif swap == "nested":
+            _git(cwd, "init", "-b", "main")
+        elif swap == "container":
+            link_dir(repo / WORKTREES_DIR_NAME, elsewhere)
+        elif swap == "bare":
+            _git(repo, "config", "core.bare", "true")
+        else:
+            repo.rename(tmp_path / "moved")
+            link_dir(repo, other)
+        return found
+
+    monkeypatch.setattr(manager_mod, "collect_creation_warnings", swapped)
+    dirs = IsolatedDirs(tmp_path / "data")
+    # The lock itself already refuses a .git that is no longer a directory.
+    with pytest.raises(RepoLockUnavailable if swap == "git" else IsolationError):
+        dirs.create(cwd, workspace_id="ws-1")
+    assert list(elsewhere.iterdir()) == []
+    assert not (other / WORKTREES_DIR_NAME).exists()
+    assert dirs.unreleased_count("ws-1") == 0
+    assert dirs.restart_safe()
+    dirs.close()

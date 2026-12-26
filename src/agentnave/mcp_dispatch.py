@@ -62,6 +62,7 @@ from agentnave.members import (
 )
 from agentnave.models import ACCOUNT_ID, InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import AUTO_SEAT, ReviewSlot
+from agentnave.private_naming import naming_batch
 from agentnave.review_family import MAX_IMPLEMENTERS
 from agentnave.seat_recommendation import (
     BatchTaskSpec,
@@ -212,15 +213,19 @@ async def start_agent(
                 raise ToolError("sub_boss requires an ordinary task, not a bot.")
     dispatch = Dispatch(cwd, title, manager_model, manager_session_id)
     payload: TaskStartPayload | BatchStartPayload
-    if len(tasks) == 1:
-        payload = await _start_one(ctx, tasks[0], dispatch)
-        started = [payload]
-    else:
-        payload = await _start_batch(ctx, tasks, dispatch)
-        started = payload["results"]
+    with naming_batch():
+        if len(tasks) == 1:
+            payload = await _start_one(ctx, tasks[0], dispatch)
+            started = [payload]
+        else:
+            payload = await _start_batch(ctx, tasks, dispatch)
+            started = payload["results"]
     handles = [item["invocation_id"] for item in started if "invocation_id" in item]
+    gather = wait and len(handles) == len(started)
+    if len(tasks) > 1 and (gather or not handles):
+        ctx.request_context.lifespan_context.refresh_inbox()  # point_at_wait does it otherwise
     if handles:
-        if wait and len(handles) == len(started):
+        if gather:
             await wait_for_handles(
                 ctx, payload, handles, manager_session_id, tool_name="start_agent"
             )
@@ -508,7 +513,6 @@ async def _start_batch(
     results: list[TaskStartPayload | NotStartedPayload] = [
         await _started(ctx, one, chosen.get(index), dispatch) for index, one in enumerate(tasks)
     ]
-    ctx.request_context.lifespan_context.refresh_inbox()
     return {"results": results}
 
 

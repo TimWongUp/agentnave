@@ -451,6 +451,25 @@ class Record:
             self._unlock(lock)
         return True
 
+    def current_view(self) -> bytes | None:
+        """The projection of self.rev as refresh() would write it; None while another server
+        holds the record. The probe is let go first, so write it only over the same revisions of
+        the record and of its view: whoever changes what is shown meanwhile raises one."""
+        if self.lock is None:
+            try:
+                lock = self._lock()
+            except ValueError:
+                self._reload()
+                self.contended = True
+                return None
+            try:
+                self._reload()
+                self.contended = False
+                self.state.recover()
+            finally:
+                self._unlock(lock)
+        return self._projection()
+
     def _reload(self) -> bool:
         rev = self.db.revision(self.state.id)
         if rev is None:
