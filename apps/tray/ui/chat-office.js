@@ -1514,10 +1514,14 @@ const Orbit = (() => {
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
   let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0;
+  const sayUnit = (safeK, tu) => {
+    const raw = Math.max(0.55, 1 / safeK);
+    return OfficeLook.geared() ? raw : Math.min(raw, tu);
+  };
   function syncTextScale(k = cam.k, force = false) {
     const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
     const tu = Math.min(base, MAX_READ / safeK);
-    const su = Math.max(0.55, 1 / safeK);
+    const su = sayUnit(safeK, tu);
     textUnit = tu;
     if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
     lastScaleK = safeK;
@@ -1617,7 +1621,7 @@ const Orbit = (() => {
     flight = null;
   }
   const flightFrame = (p) => {
-    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = Math.max(0.55, 1 / safeK);
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK, tu);
     return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px` };
   };
   // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight

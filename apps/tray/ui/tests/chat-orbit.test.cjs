@@ -1842,6 +1842,12 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const tiny = office({ width: 520, height: 420, theme: "clockwork" });
   tiny.draw({ ...chat(...m3Units, ...m3Seats, desk("d6"), desk("d7"), desk("d8"), desk("d9")), rooms: [{ id: "rm3v", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
   assert.equal(tiny.el.rooms.querySelector(".room").hasAttribute("data-hide-say"), true, "extreme zoom-out cleanly activates data-hide-say");
+  // Tide small window caps --su <= --tu so bubbles never grow beyond room margin and overlap the meeting title.
+  const tinyTide = office({ width: 1100 - 248 - 320, height: 700 - 136, theme: "tide" });
+  tinyTide.draw({ ...chat(...m3Units, ...m3Seats, desk("d6"), desk("d7"), desk("d8"), desk("d9")), rooms: [{ id: "rm3v", title: "深浅色主题与状态配色方案第三次评审会", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+  const tideSu = parseFloat(tinyTide.el.floor.style.getPropertyValue("--su"));
+  const tideTu = parseFloat(tinyTide.el.floor.style.getPropertyValue("--tu"));
+  assert.ok(tideSu <= tideTu + 0.001, `Tide small window --su (${tideSu}) must not exceed --tu (${tideTu})`);
   // Every second-layer badge angle is strictly 3 o'clock (~99.9%) or 9 o'clock (~0.1%), never 7:30.
   for (const node of [...m3vis.el.desks.querySelectorAll(".pod"), ...m3vis.el.direct.querySelectorAll(".desk")]) {
     const mx = parseFloat(node.style.getPropertyValue("--mx"));

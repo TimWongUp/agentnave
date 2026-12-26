@@ -1013,6 +1013,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
 .stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-23 * var(--su, var(--tu, var(--u)))); display: block; height: calc(20 * var(--su, var(--tu, var(--u)))); padding: 0 calc(5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(20 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; }
+.stage .room[data-tight-say] .seat .say { padding: 0 calc(2.5 * var(--su, var(--tu, var(--u)))); }
 .stage .room[data-tight-say] .seat .say .dots { display: none; }
 /* 5+ attendee crowded meeting: fixed-footprint two-row staggered round avatars behind one table; state shown by ring & opacity. */
 .stage .room[data-crowd] .mscene { position: relative; display: block; margin: 14px auto 0; gap: 0; }
