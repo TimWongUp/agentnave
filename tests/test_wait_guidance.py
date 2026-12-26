@@ -857,8 +857,7 @@ def test_codex_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> None:
         for token in (
             "If functions.exec is available",
             "no other work",
-            "yield_time_ms=300000",
-            "host limit",
+            "pass yield_time_ms=300000 (or host limit) to functions.exec",
             "yield early only for other work",
             "cell_id",
             "functions.wait",

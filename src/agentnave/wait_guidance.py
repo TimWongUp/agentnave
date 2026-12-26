@@ -46,10 +46,10 @@ WAIT_AGAIN = (
 )
 
 CODEX_EXEC_HINT = (
-    "If functions.exec is available and you have no other work, wait with yield_time_ms=300000 "
-    "(or host limit); yield early only for other work. For a running cell_id, wait on that cell "
-    "with functions.wait using the same timeout (no short polls or duplicate AgentNave waits); "
-    "increment seq only for a new AgentNave wait."
+    "If functions.exec is available and you have no other work, pass yield_time_ms=300000 "
+    "(or host limit) to functions.exec; yield early only for other work. For a running cell_id, "
+    "wait on that cell with functions.wait using the same timeout (no short polls or duplicate "
+    "AgentNave waits); increment seq only for a new AgentNave wait."
 )
 CODEX_WAIT_NEXT = (
     "Ends are not pushed: before ending your turn, call wait (omit ids, same "
