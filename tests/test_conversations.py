@@ -5223,7 +5223,7 @@ def test_a_save_rewrites_only_renamed_sibling_views_in_one_transaction(
     batches: list[set[str]] = []
     save_views = Database.save_views
 
-    def counted(db: Database, rows: list[tuple[str, int, bytes]]) -> set[str]:
+    def counted(db: Database, rows: list[tuple[str, int, int | None, bytes]]) -> set[str]:
         batches.append({row[0] for row in rows})
         return save_views(db, rows)
 
@@ -5292,12 +5292,53 @@ def test_save_views_skips_a_conversation_saved_or_deleted_meanwhile(data_root: P
     try:
         before = _views(data_root, "c2")
         _drop(data_root, "c3")
-        rows = [("c1", 1, b'{"new": 1}'), ("c2", 9, b'{"new": 2}'), ("c3", 1, b'{"new": 3}')]
+        rows = [
+            ("c1", 1, 1, b'{"new": 1}'),
+            ("c2", 9, 1, b'{"new": 2}'),
+            ("c2", 1, 9, b'{"new": 2}'),
+            ("c3", 1, 1, b'{"new": 3}'),
+        ]
         assert db.save_views(rows) == {"c1"}
         assert _views(data_root, "c1") == {"new": 1}
         assert _views(data_root, "c2") == before
     finally:
         db.close()
+
+
+def test_an_older_sibling_view_never_replaces_another_servers_newer_one(
+    data_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for id_ in ("c1", "c2", "c3"):
+        _create(data_root, _named(id_, "a" if id_ == "c1" else f"m-{id_}")).release()
+    ours = Conversations(InvocationManager(), data_root)
+    theirs = Conversations(InvocationManager(), data_root)
+
+    def persist(studio: Conversations, id_: str, model: str) -> None:
+        with studio._writing(id_) as record:  # pyright: ignore[reportPrivateUsage]
+            record.state.tasks[0].model = model
+            studio._persist(record)  # pyright: ignore[reportPrivateUsage]
+
+    def handle() -> str:
+        return _views(data_root, "c1")["director"]["tasks"][0]["identity"]["handle"]
+
+    save_views = Database.save_views
+
+    def overtaken(db: Database, rows: list[tuple[str, int, int | None, bytes]]) -> set[str]:
+        # After our names were read and the probes let go, another server renames c1.
+        monkeypatch.setattr(Database, "save_views", save_views)
+        persist(theirs, "c3", "a")
+        assert handle().endswith(" #1")
+        return save_views(db, rows)
+
+    try:
+        monkeypatch.setattr(Database, "save_views", overtaken)
+        persist(ours, "c2", "other")
+        assert handle().endswith(" #1")
+        persist(ours, "c2", "another")
+        assert handle().endswith(" #1")
+    finally:
+        ours.db.close()
+        theirs.db.close()
 
 
 @pytest.mark.asyncio

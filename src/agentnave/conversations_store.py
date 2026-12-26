@@ -615,7 +615,7 @@ class ConversationStore(Groups):
         touched = renamed(names.states.values(), before, members)
         shown = {changed.state.id: changed.rev}
         peers: dict[str, Record] = {}
-        views: list[tuple[str, int, bytes]] = []
+        views: list[tuple[str, int, int | None, bytes]] = []
         for id_, rev in names.revs.items():
             if id_ == changed.state.id:
                 continue
@@ -633,7 +633,7 @@ class ConversationStore(Groups):
                 continue
             if view is not None:
                 peers[id_] = peer
-                views.append((id_, peer.rev, view))
+                views.append((id_, peer.rev, names.view_revs[id_], view))
         # Views not written below stay unknown, so the next save or scan tries them again.
         self._named_views[workspace] = (members, shown)
         if not views:

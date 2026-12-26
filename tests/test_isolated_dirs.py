@@ -2863,7 +2863,7 @@ def test_discover_repo_asks_git_once_and_keeps_exact_paths_and_errors(
         assert isolated_repo.discover_repo(odd).source_root == odd.resolve()
 
 
-@pytest.mark.parametrize("swap", ["cwd", "git", "nested", "container", "main"])
+@pytest.mark.parametrize("swap", ["cwd", "git", "nested", "container", "main", "bare"])
 def test_create_refuses_a_repository_swapped_before_the_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap: str
 ) -> None:
@@ -2872,7 +2872,7 @@ def test_create_refuses_a_repository_swapped_before_the_lock(
     for root in (repo, other):
         (root / "sub").mkdir()
     cwd = repo / "sub"
-    if swap == "main":  # dispatched from a linked worktree, whose main worktree moves
+    if swap in ("main", "bare"):  # from a linked worktree, whose main worktree changes
         cwd = tmp_path / "linked"
         _git(repo, "worktree", "add", "-b", "linked", str(cwd))
     elsewhere = tmp_path / "elsewhere"
@@ -2891,6 +2891,8 @@ def test_create_refuses_a_repository_swapped_before_the_lock(
             _git(cwd, "init", "-b", "main")
         elif swap == "container":
             link_dir(repo / WORKTREES_DIR_NAME, elsewhere)
+        elif swap == "bare":
+            _git(repo, "config", "core.bare", "true")
         else:
             repo.rename(tmp_path / "moved")
             link_dir(repo, other)

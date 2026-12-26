@@ -424,6 +424,14 @@ def _check_main_root(main_root: Path, source_root: Path, common_dir: Path) -> No
         raise IsolationError(f"Unsafe {WORKTREES_DIR_NAME} container under {main_root}")
 
 
+def _main_worktree(cwd: Path) -> Path:
+    """The path of the repository's main worktree; a bare repository has none."""
+    worktrees = parse_worktrees(run_git(["worktree", "list", "--porcelain", "-z"], cwd=cwd).stdout)
+    if not worktrees or worktrees[0].bare:
+        raise IsolationError("Bare or worktree-less Git repositories are not supported")
+    return worktrees[0].path.resolve()
+
+
 def recheck_repo_locked(ctx: RepoContext) -> None:
     """Refuse when ctx.cwd no longer leads to the repository discover_repo validated, such as
     after a directory was replaced by a link while waiting for the repository lock."""
@@ -438,6 +446,9 @@ def recheck_repo_locked(ctx: RepoContext) -> None:
         raise IsolationError("Repository identity changed before acquiring lock")
     if not ctx.main_root.is_dir():
         raise IsolationError(f"Main worktree is missing: {ctx.main_root}")
+    if source_root != ctx.main_root:  # a linked worktree does not show its main one as bare
+        if _main_worktree(ctx.cwd) != ctx.main_root:
+            raise IsolationError("Repository identity changed before acquiring lock")
     _check_main_root(ctx.main_root, source_root, common_dir)
 
 
@@ -445,12 +456,7 @@ def discover_repo(cwd: Path | str) -> RepoContext:
     """Resolve the enclosing Git repository and validate its main worktree."""
     resolved_cwd = validate_cwd(cwd)
     source_root, common_dir, prefix = _locate(resolved_cwd)
-    worktrees = parse_worktrees(
-        run_git(["worktree", "list", "--porcelain", "-z"], cwd=resolved_cwd).stdout
-    )
-    if not worktrees or worktrees[0].bare:
-        raise IsolationError("Bare or worktree-less Git repositories are not supported")
-    main_root = worktrees[0].path.resolve()
+    main_root = _main_worktree(resolved_cwd)
     if not main_root.is_dir():
         raise IsolationError(f"Main worktree is missing: {main_root}")
     _check_main_root(main_root, source_root, common_dir)

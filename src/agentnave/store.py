@@ -453,8 +453,8 @@ class Record:
 
     def current_view(self) -> bytes | None:
         """The projection of self.rev as refresh() would write it; None while another server
-        holds the record. The probe is let go first, so write it only if that revision stands:
-        whoever takes the record since and changes what it shows saves a new one."""
+        holds the record. The probe is let go first, so write it only over the same revisions of
+        the record and of its view: whoever changes what is shown meanwhile raises one."""
         if self.lock is None:
             try:
                 lock = self._lock()

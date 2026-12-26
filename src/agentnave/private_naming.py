@@ -38,6 +38,7 @@ def _facts(state: Conversation) -> tuple[tuple[object, ...], ...]:
 class _WorkspaceNames:
     states: dict[str, Conversation]
     revs: dict[str, int]
+    view_revs: dict[str, int | None]  # of the views rows, read with or before the states
     facts: dict[str, tuple[tuple[object, ...], ...]] = field(
         default_factory=lambda: dict[str, tuple[tuple[object, ...], ...]]()
     )
@@ -113,12 +114,16 @@ def private_states(record: Record, state: Conversation | None = None) -> _Worksp
         else:
             found = record.db.private_conversations(workspace, known)
             known.clear()
-            known.update({state.id: (state, rev) for state, rev in found})
+            known.update({state.id: (state, rev) for state, rev, _ in found})
     except OSError:
         # Naming is derived; a failed sibling read cannot prevent an authoritative save.
         logging.getLogger(__name__).warning("Could not read workspace member names")
         found = []
-    names = _WorkspaceNames({s.id: s for s, _ in found}, {s.id: rev for s, rev in found})
+    names = _WorkspaceNames(
+        {s.id: s for s, _, _ in found},
+        {s.id: rev for s, rev, _ in found},
+        {s.id: view_rev for s, _, view_rev in found},
+    )
     if scopes is not None:
         scopes[key] = names
     return names
