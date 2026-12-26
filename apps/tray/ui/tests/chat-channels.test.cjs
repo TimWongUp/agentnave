@@ -761,3 +761,75 @@ test("F5: message header puts role under avatar, strips duplicate role prefix, d
   const chatCss = require("node:fs").readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(chatCss, /\.tp-im \.msg\[data-cont\] \.m-h \{ display:\s*none;/);
 });
+
+test("duplicate 组长· / Lead prefix is stripped via one shared AN.stripRolePrefix across orbit, linear, right header, and ticker while hover & aria keep full name", () => {
+  const { context, state, swarm } = office();
+  const leadDesk = {
+    key: "lead-x", provider: "claude", model: "claude-opus-5-6", role: "组长·失败组员收起",
+    status: "running", aliases: [], swarm: { lead: null, status: "running", asking: 0 },
+  };
+  const workerDesk = {
+    key: "w-1", provider: "codex", model: "gpt-5.4", role: "界面回归",
+    status: "running", aliases: [], swarm: { lead: "lead-x", status: "running", asking: 0 },
+  };
+  const directDesk = {
+    key: "solo-1", provider: "codex", model: "gpt-5.4", role: "组长·独立调研",
+    status: "running", aliases: [], swarm: null,
+  };
+  const c = {
+    group: "ws", host: "claude", label: "Claude Code",
+    desks: [leadDesk, workerDesk, directDesk], rooms: [],
+    messages: [
+      {
+        id: "m-disp", kind: "prompt", desk: "w-1", conversation: "c-w1", thread: { kind: "desk", key: "w-1" },
+        time: "2026-10-15T10:00:00Z", text: "派活",
+        speaker: { role: "delegator", desk: "lead-x", label: "组长·失败组员收起", provider: "claude", model: "claude-opus-5-6" },
+        to: [{ key: "w-1", identity: { provider: "codex", model: "gpt-5.4", role: "界面回归" } }],
+      },
+    ],
+  };
+  const desks = new Map(c.desks.map(d => [d.key, d]));
+  const ctx = { c, desks, aliases: new Map(), delegations: new Map(), rooms: new Map(), fullRooms: new Set() };
+  ctx.teams = swarm.teams(ctx);
+  ctx.channels = swarm.channels(ctx);
+  context.ChatSwarm = swarm;
+
+  // 1. Linear lead row strips prefix beside its 组长 badge; direct report without badge is NOT stripped.
+  const leadRec = context.createDesk(leadDesk);
+  context.updateDesk(leadRec, leadDesk, ctx);
+  assert.equal(leadRec.role.textContent, "失败组员收起");
+  assert.equal(leadRec.role.getAttribute("title"), "组长·失败组员收起");
+  assert.match(leadRec.el.getAttribute("aria-label"), /组长·失败组员收起/);
+
+  const soloRec = context.createDesk(directDesk);
+  context.updateDesk(soloRec, directDesk, ctx);
+  assert.equal(soloRec.role.textContent, "组长·独立调研", "direct report without lead indicator keeps its full name");
+
+  // 2. Orbit pod-name strips prefix while toggle title & aria-label keep full name.
+  context.state.deskRecs.set(leadDesk.key, leadRec);
+  context.state.deskRecs.set(workerDesk.key, context.createDesk(workerDesk));
+  context.state.deskRecs.set(directDesk.key, soloRec);
+  context.ChatSwarm.arrange(c, ctx, null);
+  const pod = leadRec.el.closest(".pod");
+  assert.equal(pod.querySelector(".pod-name").textContent, "失败组员收起");
+  assert.match(pod.querySelector(".pod-toggle").getAttribute("title"), /^组长·失败组员收起/);
+  assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /小组 组长·失败组员收起/);
+
+  // 3. Right header strips prefix in "· 小组群" and "与组长「…」", keeping fullTitle/fullSub for hover & aria-label.
+  const leadHead = context.channelHead(ctx, { kind: "channel", lead: "lead-x", key: "lead-x" });
+  assert.equal(leadHead.title, "失败组员收起 · 小组群");
+  assert.equal(leadHead.fullTitle, "组长·失败组员收起 · 小组群");
+  const workerHead = context.channelHead(ctx, { kind: "channel", lead: "lead-x", key: "w-1" });
+  assert.match(workerHead.sub, /与组长「失败组员收起」/);
+  assert.match(workerHead.fullSub, /与组长「组长·失败组员收起」/);
+
+  // 4. Bottom activity strips prefix in visible text and preserves full name in fullText.
+  const ev = context.eventText(c.messages[0], ctx);
+  assert.equal(ev.text, "失败组员收起 派活");
+  assert.equal(ev.fullText, "组长·失败组员收起 派活");
+
+  // 5. Shared single function on AN.
+  assert.equal(context.AN.stripRolePrefix("Lead · Tide Theme", ["组长", "Lead"]), "Tide Theme");
+  const msgSrc = require("node:fs").readFileSync(`${__dirname}/../chat-messages.js`, "utf8");
+  assert.doesNotMatch(msgSrc, /function stripRolePrefix\(/, "chat-messages.js delegates to AN.stripRolePrefix");
+});

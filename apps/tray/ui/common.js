@@ -1073,8 +1073,32 @@
     else parts.then((all) => { if (el.dataset.char === name && (el.dataset.state || "idle") === state) draw(ON_HEAD.filter((part) => all[char]?.[part]?.[state]).map((part) => `${part}-${state}`)); });
     return el;
   }
+  function headFrame(el) {
+    const name = el.dataset.char, own = name.startsWith("@") && !activeVideoPack(), char = videoChar(name), state = el.dataset.state || "idle";
+    const [x, y, wide] = own ? HEAD_OWN : HEAD[char] || HEAD.default;
+    const scale = 100 / wide, size = `${(scale * 100).toFixed(2)}%`;
+    const left = `${(-(x - wide / 2) * scale).toFixed(2)}%`, top = `${(-(y - wide / 2) * scale).toFixed(2)}%`;
+    // Render <img> layers from art/m (320px) so Chromium/Edge uses high-quality mipmapped downsampling
+    // instead of jagged CSS background-image bilinear scaling at 34px.
+    const makeLayer = (frame) => {
+      const img = h("img", { src: frameUrl(name, "m", frame), alt: "", draggable: false, decoding: "async" });
+      Object.assign(img.style, { position: "absolute", pointerEvents: "none", maxWidth: "none", width: size, height: size, left, top });
+      return img;
+    };
+    const draw = (worn) => {
+      Object.assign(el.style, { position: "relative", overflow: "hidden", backgroundImage: "" });
+      el.replaceChildren(makeLayer(state), ...[...worn].reverse().map(makeLayer));
+    };
+    draw([]);
+    if (!own) parts.then((all) => {
+      if (el.dataset.char === name && (el.dataset.state || "idle") === state) {
+        const worn = ON_HEAD.filter((part) => all[char]?.[part]?.[state]).map((part) => `${part}-${state}`);
+        if (worn.length) draw(worn);
+      }
+    });
+    return el;
+  }
   const roundFrame = (el) => cropFrame(el, ROUND, ROUND_OWN, "idle");
-  const headFrame = (el) => cropFrame(el, HEAD, HEAD_OWN, el.dataset.state || "idle");
   const roundHead = (name) => roundFrame(h("span.head.round", { "data-char": name, "aria-hidden": "true" }));
   const head = (name, state = "idle") => headFrame(h("span.head", { "data-char": name, "data-state": state, "aria-hidden": "true" }));
   // A CLI's or host app's own mark (LobeHub icons, art/cli); models never borrow it. The value is its tile, if any;
@@ -1254,6 +1278,19 @@
     if (p > 0 && p < 1) return "<1%";
     return p < 100 ? `${Math.min(99, Math.round(p))}%` : "100%";
   }
+  // Strip a leading role prefix that duplicates a nearby role badge or context (e.g. "组长·失败组员" -> "失败组员").
+  function stripRolePrefix(name, rank) {
+    if (!name || !rank) return name || "";
+    const list = Array.isArray(rank) ? rank : [rank];
+    const raw = String(name);
+    for (const r of list) {
+      if (!r) continue;
+      const escaped = String(r).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const stripped = raw.replace(new RegExp(`^${escaped}\\s*[·・:：\\-]\\s*`, "i"), "").trim();
+      if (stripped && stripped !== raw) return stripped;
+    }
+    return raw;
+  }
   const usageFormat = { num: usageNum, compact: usageCompact, money: usageMoney, unpricedAll: usageUnpricedAll, costText: usageCostText, pct: usagePct };
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
 }

@@ -53,7 +53,7 @@ test("large and small wheels have teeth of one size, and stand a pitch radius of
     const air = G.apart(Z) - G.wheel(Z).tip - G.wheel(G.TEETH.member).root;
     assert.ok(air > 0 && air < 2.5, `${air}`);
   }
-  assert.ok(G.wheel(Z).root >= 144 && G.wheel(m).root - G.RIM >= G.FACE / 2 - 0.6, "the teeth stand outside whoever is in the wheel, and the rim of a small one around the face");
+  assert.ok(G.wheel(Z).root >= 144 && G.wheel(m).root - 2 >= G.FACE / 2, "the teeth stand outside whoever is in the wheel, and the outer-only small gear leaves uniform clearance around the enlarged 80px face");
   // Drawn alike: the same rim, and teeth as high.
   const rim = (z) => { const d = G.outline(z), hole = Number(/ZM(\S+) 0A/.exec(d)[1]); return [G.wheel(z).root - hole, Math.max(...[...d.matchAll(/[LQ]([-\d.]+) ([-\d.]+)/g)].map(([, x, y]) => Math.hypot(x, y))) - hole]; };
   rim(m).forEach((v, i) => near(v, rim(Z)[i], 0.03, "rim and tooth"));
@@ -291,10 +291,34 @@ test("with less motion wanted nothing turns, and whoever is at work is in the me
 test("whatever became of someone their wheel has all its teeth, and the state is its colour", () => {
   const { G, host } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], drawn = (h) => h.gear.el.querySelector("path").getAttribute("d");
   G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
-  assert.deepEqual([drawn(hosts[0]), drawn(hosts[1]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  assert.deepEqual([drawn(hosts[0]), drawn(hosts[1]), drawn(lead)], [G.outerOutline(G.TEETH.member), G.outerOutline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  assert.equal(hosts[0].gear.el.className, "gear gear-outline");
+  assert.equal(hosts[0].gear.el.querySelector("path").getAttribute("fill-rule"), null, "small member gear has no inner cutout");
+  assert.equal((G.outerOutline(G.TEETH.member).match(/Z/g) || []).length, 1, "outerOutline is a single closed contour");
+  assert.equal(G.FACE, 80);
   G.set(lead, { ...spec(G, hosts, 2, []), calm: true });
-  assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outerOutline(G.TEETH.member), G.outline(G.TEETH.lead)]);
   assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
+});
+
+test("crowded 5+ seat meetings share a fixed-footprint 2-row avatar layout capped at 11 + overflow and never wider than 4 seats", () => {
+  const { G } = gears();
+  for (const n of [1, 2, 3, 4]) assert.equal(G.crowdSlots(n).crowded, false);
+  for (const n of [5, 6, 9, 12, 16]) {
+    const s = G.crowdSlots(n);
+    assert.equal(s.crowded, true);
+    assert.equal(s.shown, n > 12 ? 11 : n);
+    assert.equal(s.overflow, n > 12 ? n - 11 : 0);
+    assert.equal(s.slots.length, n > 12 ? 12 : n);
+    assert.equal(s.slots.filter((x) => x.row === 0).length + s.slots.filter((x) => x.row === 1).length, s.slots.length);
+    for (const side of ["under", "left", "right"]) {
+      const plan = G.crowdTable(n, side), wide4 = G.meeting(4, side);
+      assert.equal(plan.crowd, true);
+      assert.ok(plan.end * plan.R <= wide4.end * wide4.R + 0.1, `crowdTable(${n}, ${side}) stays <= 4-seat width`);
+      const { pitch } = G.wheel(plan.Z);
+      near(Math.hypot(...plan.pin), pitch + G.wheel(plan.z).pitch, 1e-9, `crowdTable(${n}, ${side}) pinion meshes`);
+    }
+  }
 });
 
 // ---- the chain

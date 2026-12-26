@@ -411,12 +411,14 @@ function applyConvHead(head, L) {
     el.drIco.dataset.key = head.key;
     el.drIco.replaceChildren(head.ico());
   }
-  for (const [node, text] of [[el.drTitle, head.title], [el.drSub, head.sub]]) {
-    setText(node, text);
-    setAttr(node, "title", text); // a narrow column cuts them
-  }
+  const fullTitle = head.fullTitle || head.title;
+  const fullSub = head.fullSub || head.sub;
+  setText(el.drTitle, head.title);
+  setAttr(el.drTitle, "title", fullTitle);
+  setText(el.drSub, head.sub);
+  setAttr(el.drSub, "title", fullSub);
   el.drAll.hidden = state.drawer.kind === "all";
-  setAttr(el.drawer, "aria-label", L(`${head.title} 的对话`, `${head.title} conversation`));
+  setAttr(el.drawer, "aria-label", L(`${fullTitle} 的对话`, `${fullTitle} conversation`));
 }
 function renderConv(c, ctx) {
   const L = AN.L || ((zh) => zh);
@@ -723,10 +725,10 @@ function renderTicker(c, ctx) {
   el.ticker.hidden = !last;
   if (!last || state.tickId === last.id) return;
   state.tickId = last.id;
-  const { text } = eventText(last, ctx);
+  const { text, fullText } = eventText(last, ctx);
   el.tick.replaceChildren(h("time", {}, clock(last.time)), text);
   globalThis.ANMotion?.reveal?.(el.tick, { dy: 4 });
-  setAttr(el.tick, "title", `${fullTime(last.time)} ${text}`);
+  setAttr(el.tick, "title", `${fullTime(last.time)} ${fullText || text}`);
 }
 
 // ---------------------------------------------------------------- body states

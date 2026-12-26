@@ -256,8 +256,8 @@ const ChatSwarm = (() => {
     if (had && canAnimate()) for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
     const ask = rec.others.filter((d) => tone(d) === "ask").length, n = rec.others.length;
     setHidden(rec.more, !n);
-    setText(rec.more.children[0], `+${n}`);
-    setText(rec.more.children[1], ask ? "?" : "");
+    setText(rec.moreText, `+${n}`);
+    setText(rec.moreMark, ask ? "?" : "");
     setAttr(rec.more, "data-tone", ask ? "ask" : null);
     const say = [L(`另有 ${n} 位成员`, `${n} more members`), ask && L(`${ask} 位待答复`, `${ask} waiting for an answer`)].filter(Boolean).join(L("，", ", "));
     setAttr(rec.more, "title", say);
@@ -278,8 +278,10 @@ const ChatSwarm = (() => {
       done: h("button.pod-done", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), h("span")),
       rest: h("div.pod-rest"),
       loose: new Set(), // the members that stand in the open
-      more: h("button.pod-more", { type: "button", hidden: true }, h("span"), h("i")),
+      moreText: h("span"),
+      moreMark: h("i"),
     };
+    rec.more = h("button.pod-more", { type: "button", hidden: true }, rec.moreText, rec.moreMark);
     rec.toggle = h("button.pod-toggle", { type: "button" }, linearOffice() ? h("i.pod-caret", { "aria-hidden": "true" }) : null, rec.name, rec.tally);
     rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid, rec.more);
     const talk = (opener) => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, opener);
@@ -320,11 +322,12 @@ const ChatSwarm = (() => {
     const { lead, workers } = team;
     const shut = isFolded(lead);
     const name = lead.role || deskName(lead);
+    const shortName = lead.role && AN.stripRolePrefix ? AN.stripRolePrefix(lead.role, ["组长", "Lead"]) : lead.role || "";
     const tally = progress(workers);
     const asking = askers(team).length;
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
-    setText(rec.name, canvas() ? lead.role || "" : name); // a figure without a name is its model already
+    setText(rec.name, canvas() ? shortName : (shortName || name)); // a figure without a name is its model already
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", [name, who, linearOffice() && tally.map(([, , text]) => text).join(" · ")].filter(Boolean).join("\n"));

@@ -197,7 +197,9 @@ function standing(o) {
       // title, and the table with the teeth in front of it as far as they swing.
       const { plan } = node.querySelector(".table").bench, X = x + parseFloat(node.style.getPropertyValue("--lx")), Y = y + parseFloat(node.style.getPropertyValue("--ly")), on = (r, a) => [X + r * Math.sin(a), Y + r * Math.cos(a)];
       const at = plan.pin.map((v, i) => v + [X, Y][i]), { title, R } = plan, { tip, step } = G.wheel(plan.Z), far = plan.half + G.SWING * step;
-      const seats = node.querySelectorAll(".seat").map((n) => quad(x + px(n, "left") + 12, y + px(n, "top") - 28, 104, 28 + 96 + 20));
+      const seats = node.querySelectorAll(".seat").map((n) =>
+        plan.crowd ? quad(x + px(n, "left"), y + px(n, "top"), 56, 56) : quad(x + px(n, "left") + 12, y + px(n, "top") - 28, 104, 28 + 96 + 20),
+      );
       const table = Array.from({ length: 8 }, (_, i) => [[R, i], [tip, i], [tip, i + 1], [R, i + 1]].map(([r, k]) => on(r, far * (k / 4 - 1))));
       return { id, node, at, middle, faces: [], shapes: [disc(G.wheel(plan.z).tip, ...at), ...table, ...seats, quad(X - title.w / 2, Y + title.y - title.h, title.w, title.h)] };
     }
@@ -364,25 +366,24 @@ test("a team is one figure of circles: the members fan out behind the lead in ev
 
 test("the supervisor is by far the largest, and a figure and its desk fill every ring", () => {
   const { page } = office();
-  const [ring, inRing, foot, hair] = ["RING", "inRing", "DESK_FOOT", "HAIR"].map((name) => page.run(name));
+  const [ring, inRing, foot, hair, texts] = ["RING", "inRing", "DESK_FOOT", "HAIR", "TEXTS"].map((name) => page.run(name));
   assert.deepEqual({ ...ring }, RING);
   assert.ok(ring.boss / ring.lead >= 1.6, `${ring.boss / ring.lead} times as wide as a lead's ring`);
-  for (const [u, least] of [[1.3, 0.51], [1.6, 0.51], [2.2, 0.39]]) {
-    const lead = inRing(ring.lead, u, page.run("TEXTS").lead), boss = inRing(ring.boss, u, page.run("TEXTS").boss);
+  for (const [u, least] of [[1.3, 0.56], [1.6, 0.56], [2.2, 0.55]]) {
+    const lead = inRing(ring.lead, u, texts.lead), boss = inRing(ring.boss, u, texts.boss);
     assert.ok(boss.scene / lead.scene >= 1.5, `${u}: and its figure ${(boss.scene / lead.scene).toFixed(2)} times as large`);
-    for (const [R, { scene, top, name, say }, lines, end] of [[ring.lead, lead, 42, 0.92], [ring.boss, boss, 51, 0.94]]) {
-      // From the top of the hair to the end of the desk's legs.
+    // Boss desk width (0.9424 * scene) must be >= 78% of inner ring diameter (457px) and larger than 7aad5f56 (399.04px).
+    const innerD = 2 * (ring.boss - 3.5);
+    assert.ok((boss.scene * 0.9424) / innerD >= 0.78, `${u}: boss desk ratio ${((boss.scene * 0.9424) / innerD * 100).toFixed(1)}% < 78%`);
+    assert.ok(boss.scene > 399.04, `${u}: boss scene ${boss.scene.toFixed(1)} must exceed 7aad5f56 (399.04)`);
+    for (const [R, { scene, top, name }, cfg] of [[ring.lead, lead, texts.lead], [ring.boss, boss, texts.boss]]) {
       const high = scene * (foot - hair), what = `${u}, ring of ${R}`;
       if (R === ring.lead) assert.ok(high / (2 * R) >= least, `${what}: ${(high / 2 / R).toFixed(3)} of the height`);
-      // The desk's feet, the hair and the last line all keep inside the ring.
+      // The desk's feet, the hair (below the top arc), and the bottom text all keep inside the ring.
       assert.ok(R - Math.hypot(scene * 0.47, top + foot * scene - R) >= 5, `${what}: ${(R - Math.hypot(scene * 0.47, top + foot * scene - R)).toFixed(1)}px beside the feet`);
-      assert.ok(top + hair * scene >= 0.08 * 2 * R && name + lines * u <= 2 * R - 10, `${what}: ${top + hair * scene} ${name + lines * u}`);
-      // What is left over between the top boundary (the status pill on boss, or 8.2% on lead) and the text is shared evenly.
-      const topFloor = R === ring.boss ? Math.max(0.082 * 2 * R, say + 19 * u + 4) : 0.082 * 2 * R;
-      const over = top + hair * scene - topFloor, under = 2 * R * end - lines * u - (top + foot * scene);
-      assert.ok(Math.abs(over - under) < 3, `${what}: ${over} over the hair, ${under} under the last line`);
-      // A team's name of some length has room where it stands.
-      if (R === ring.lead && u < 2) assert.ok(Math.hypot(0.62 * R, name + 15 * u - R) <= 0.957 * R, `${what}: the ends of the name`);
+      const arcFloor = Math.max(0.082 * 2 * R, cfg.arcTop + 12 * u + cfg.arcGap);
+      assert.ok(top + hair * scene >= arcFloor - 0.01 && name + cfg.lines * u <= 2 * R - 10, `${what}: ${top + hair * scene} ${name + cfg.lines * u}`);
+      if (R === ring.lead && u < 2) assert.ok(Math.hypot(0.62 * R, name + 17.5 * u - R) <= 0.957 * R, `${what}: the ends of the name`);
     }
   }
 });
@@ -394,11 +395,11 @@ test("the overview's text keeps a readable size on the stage, however many teams
     o.draw(chat(...all, desk("solo")), true);
     const size = () => parseFloat(o.el.floor.style.getPropertyValue("--u"));
     const c = o.orbit.camera(), text = size(), compact = o.el.floor.hasAttribute("data-compact-text");
-    assert.ok(text >= 1.3 && text <= 3.5);
+    assert.ok(text >= 1 && text <= 3.5);
     // Names stay >= 13px and status >= 12px; model & effort stay >= 12px or hide cleanly via data-compact-text.
-    assert.ok(13.5 * text * c.k >= 13 || text === 3.5, `${teams} teams at ${width}x${height}: name ${(13.5 * text * c.k).toFixed(1)}px`);
-    assert.ok(compact || 12.5 * text * c.k >= 12, `${teams} teams at ${width}x${height}: model ${(12.5 * text * c.k).toFixed(1)}px`);
-    if (teams <= 3) assert.ok(12.5 * text * c.k >= 12, `a few teams read well: ${(12.5 * text * c.k).toFixed(1)}px`);
+    assert.ok(13 * text * c.k >= 13 || text === 3.5, `${teams} teams at ${width}x${height}: name ${(13 * text * c.k).toFixed(1)}px`);
+    assert.ok(compact || 12 * text * c.k >= 12, `${teams} teams at ${width}x${height}: model ${(12 * text * c.k).toFixed(1)}px`);
+    if (teams <= 3) assert.ok(12 * text * c.k >= 12, `a few teams read well: ${(12 * text * c.k).toFixed(1)}px`);
     for (let i = 0; i < 3; i++) o.draw();
     assert.deepEqual([o.orbit.camera(), size()], [c, text]);
     o.fire(o.node("lead0"), "click");
@@ -1094,6 +1095,11 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   // And the streaming bubble caret (F2): 1s steps(2, start) infinite, stopped on reduced motion.
   const caret = endless.findIndex(([selector]) => /run-text > \.tail::after/.test(selector));
   assert.match(endless.splice(caret, 1)[0][1], /animation: caret 1s steps\(2, start\) infinite/);
+  // And the gentle bob on speaking avatars in 5+ seat crowded meetings: gated on still/unseen and stopped on reduced motion.
+  const crowdBob = endless.findIndex(([selector]) => /\.room\[data-crowd\]:not\(\[data-unseen\]\) \.seat\[data-tone="run"\] \.crowd-face/.test(selector));
+  assert.ok(crowdBob >= 0 && endless[crowdBob][0].startsWith(":root:not([data-still])"), "crowd-bob is gated on still & unseen");
+  assert.match(endless.splice(crowdBob, 1)[0][1], /animation: crowd-bob 2\.2s ease-in-out infinite/);
+  assert.match(read("chat.css"), /@media \(prefers-reduced-motion: reduce\) \{[^}]*crowd-face \{ animation: none; \}/);
   assert.equal(endless.length, 2);
   const laps = [...read("office-look.css").matchAll(/var\(--lap, (\d+)s\)|--lap: (\d+)s/g)].map(([, own, tide]) => Number(own || tide));
   assert.deepEqual(laps.sort(), [60, 80], "a lap of each look");
@@ -1151,8 +1157,8 @@ test("in tide, where the model and its effort do not fit side by side, each has 
   assert.match(css, /\[data-tall\] \.nm > \.eff i \{ display: none; \}/);
 });
 
-test("in a wheel the name, the model and its effort have a line each, close under the desk and clear of the rim", () => {
-  const { page } = office(), [RINGS, PLATES, TEXTS, inRing, inPlate] = ["RING", "PLATES", "TEXTS", "inRing", "inPlate"].map((name) => page.run(name)), G = page.run("OfficeGears");
+test("in a wheel model+effort sit on the top inner arc and the name (and boss status) sit close under the desk clear of the rim", () => {
+  const { page } = office(), [RINGS, PLATES, TEXTS, inRing, inPlate, fitArcMeta] = ["RING", "PLATES", "TEXTS", "inRing", "inPlate", "fitArcMeta"].map((name) => page.run(name)), G = page.run("OfficeGears");
   const rim = { lead: G.wheel(G.TEETH.lead).root - G.RIM, boss: RINGS.boss - 3.5 };
   for (const who of ["lead", "boss"]) for (const u of [1.3, 1.6, 2.2]) {
     const R = RINGS[who], { rows } = PLATES[who], at = inPlate(R, u, PLATES[who]), was = inRing(R, u, TEXTS[who]), what = `${who} at ${u}`;
@@ -1162,22 +1168,26 @@ test("in a wheel the name, the model and its effort have a line each, close unde
     rows.forEach((row, i) => {
       y += row * u;
       assert.ok(Math.hypot(at[`line${i + 1}`] / 2, y - 2 * u) <= rim[who] - 7, `${what}: line ${i + 1} keeps clear of the rim at its widest`);
-      assert.ok(at[`line${i + 1}`] >= [8, 7, 3][i] * 10 * u, `${what}: and has room: ${at[`line${i + 1}`]}`);
+      assert.ok(at[`line${i + 1}`] >= [7.5, 4.5][i] * 10 * u, `${what}: and has room: ${at[`line${i + 1}`]}`);
     });
   }
-  // One place for the name, whether an effort is there or not; and none leaves nothing behind.
-  const o = office(), some = (effort) => desk(`d${effort}`, null, { identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort });
+  // Top arc fits model · effort · fast when room allows, drops fast first, then drops effort, and never truncates model name.
+  assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 400, 12), "Opus 5.6 · xhigh · fast");
+  assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 125, 12), "Opus 5.6 · xhigh");
+  assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 105, 12), "Gemini 4 Neon");
+  assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 40, 12), "Gemini 4 Neon", "model name is never truncated");
+  // Static .arc-meta mounts on boss and full layer-2 desks (never inside rotating .gear b), while linear/aria keep full info.
+  const o = office(), some = (effort) => desk(`d${effort}`, null, { role: "编排卡点", identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort });
   o.draw(chat(some("xhigh"), some("")), true);
-  assert.deepEqual(["dxhigh", "d"].map((key) => o.node(key)).map((n) => [n.dataset.tall, n.querySelector(".eff").hidden, n.style.getPropertyValue("--name")]), [[undefined, false, ""], [undefined, true, ""]]);
-  // The supervisor's stands in an element of its own as well, for those whose model's name ends in one.
+  assert.equal(o.node("dxhigh").querySelector(".arc-meta textPath").textContent, "DeepSeek V4 · xhigh");
+  assert.equal(o.node("d").querySelector(".arc-meta textPath").textContent, "DeepSeek V4");
+  assert.equal(o.node("dxhigh").querySelector(".gear .arc-meta"), null, "arc text is outside the rotating gear");
+  // The supervisor's linear state still holds model + effort, and its aria-label announces them.
   const rec = o.state.bossRec, line = rec.state;
   o.page.run("renderBossState")(rec, "Gemini 3.1 Pro", "high");
   assert.deepEqual([line.textContent, line.children.at(-1).className], ["Gemini 3.1 Pro · high", "eff"]);
   o.page.run("renderBossState")(rec, "Opus 4.6");
   assert.deepEqual([line.textContent, line.querySelectorAll(".eff").length], ["Opus 4.6", 0]);
-  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8");
-  assert.match(css, /\.desk:not\(\.compact\) \.nm \{ flex-direction: column;/);
-  assert.match(css, /\.eff\[hidden\], [^{]*\.eff i \{ display: none; \}/);
 });
 
 test("another theme places the text anew, as if it had been there from the start", () => {
@@ -1277,8 +1287,9 @@ test("rings say state by colour alone, no word for it on either level; the model
   const rule = (one) => rules.find(([selector]) => selector === one)?.[1];
   assert.ok(!rules.some(([selector]) => /finished-face\S*::(after|before)/.test(selector)), "and nothing shades it");
   assert.equal(rule(".stage > .floor .worker .nm").trim(), "display: none;");
-  assert.ok(!rules.some(([selector, body]) => /\.nm\b/.test(selector) && /^\.stage/.test(selector) && !/worker|data-compact-text/.test(selector) && /display: none|visibility: hidden/.test(body)), "a lead's and a direct report's stays unless crowded compact-text hides it");
-  assert.ok(rules.some(([selector, body]) => /\[data-compact-text\].*\.nm/.test(selector) && /display: none/.test(body)), "crowded floor hides model/effort cleanly");
+  assert.equal(o.node("a").querySelector(".arc-meta"), null, "a member never mounts an upper arc label");
+  assert.ok(o.node("ui").querySelector(".arc-meta"), "a lead mounts its model+effort on the upper arc");
+  assert.ok(rules.some(([selector, body]) => /\[data-compact-text\].*\.arc-meta/.test(selector) && /display: none/.test(body)), "crowded floor hides arc model/effort cleanly");
   assert.equal(rule(".stage .worker .desk-tags").trim(), "display: none;");
   // A member's own name stands at the bottom of the round: 16 of its 78px, and 3 below it.
   assert.match(rule(".stage .worker .label"), /bottom: -3px;/);
@@ -1288,7 +1299,7 @@ test("rings say state by colour alone, no word for it on either level; the model
   // In a ring every line has its own place, worked out with the ring (inRing).
   const at = (selector, name) => rules.filter(([one]) => one === selector).some(([, body]) => body.includes(`top: ${name};`) || body.includes(`top: calc(${name.replace(/^calc\((.*)\)$/, "$1")} + var(--lift, 0px));`));
   for (const [selector, name] of [[".stage :is(.desk:not(.compact), .boss-zone) .scene", "var(--top)"],
-    [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .desk:not(.compact) .nm", "calc(var(--name) + 17 * var(--u))"], [".stage .desk:not(.compact, [data-named]) .nm", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .cli", "var(--name)"]]) assert.ok(at(selector, name), selector);
+    [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .desk:not(.compact, [data-named]) .nm", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .label", "var(--name)"]]) assert.ok(at(selector, name), selector);
   assert.deepEqual([o.el.floor, o.el.boss].map((node) => ["--top", "--foot", "--name"].every((name) => node.style.getPropertyValue(name) !== "")), [true, true]);
   // Over a figure stands nothing but a small mark, and only where someone is needed: a question, or a lead/direct failure (not a member failure).
   assert.deepEqual(["ui", "ask", "pro", "bad", "soloBad"].map((key) => { o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }), desk("pro", { lead: "ui", status: "succeeded", asking: 0 }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" }), desk("soloBad", null, { status: "failed" }))); return o.node(key).querySelector(".say").textContent; }), ["", "?", "", "", "!"]);
@@ -1615,33 +1626,44 @@ test("failed, blocked or stopped members never occupy the seven faces and fold i
   }
 });
 
-test("supervisor status pill clears the inner ring by >= 4px at all four corners and never covers the figure across zoom levels and themes", () => {
+test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bottom name+status stay strictly inside the inner ring", () => {
   const { page } = office();
-  const [RINGS, PLATES, TEXTS, COMPACT_PLATES, COMPACT_TEXTS, inRing, inPlate] = ["RING", "PLATES", "TEXTS", "COMPACT_PLATES", "COMPACT_TEXTS", "inRing", "inPlate"].map((name) => page.run(name));
-  const R = RINGS.boss, inner = R - 3.5, HAIR = 0.028;
-  for (const [name, atOf, list] of [
-    ["clockwork", (u) => inPlate(R, u, PLATES.boss), [1.3, 1.45, 1.6, 1.8, 2, 2.2, 2.35]],
-    ["tide", (u) => inRing(R, u, TEXTS.boss), [1.3, 1.45, 1.6, 1.8, 2, 2.2, 2.35]],
-    ["clockwork-compact", (u) => inPlate(R, u, COMPACT_PLATES.boss), [2.5, 3.0, 3.5]],
-    ["tide-compact", (u) => inRing(R, u, COMPACT_TEXTS.boss), [2.5, 3.0, 3.5]],
+  const [RINGS, PLATES, TEXTS, COMPACT_PLATES, COMPACT_TEXTS, ARC_SPEC, inRing, inPlate] = ["RING", "PLATES", "TEXTS", "COMPACT_PLATES", "COMPACT_TEXTS", "ARC_SPEC", "inRing", "inPlate"].map((name) => page.run(name));
+  const R = RINGS.boss, inner = R - 3.5, innerD = 2 * inner, HAIR = 0.028;
+  // 7aad5f56 baselines: boss scene was 399.04px across all u; lead scene was 259.2 (u=1.3), 244.9 (u=2.0), 232.9 (u=2.2).
+  for (const [name, atOf, list, hasArc] of [
+    ["clockwork", (u) => inPlate(R, u, PLATES.boss), [1.0, 1.3, 1.6, 1.9, 2.2, 2.35], true],
+    ["tide", (u) => inRing(R, u, TEXTS.boss), [1.0, 1.3, 1.6, 1.9, 2.2, 2.35], true],
+    ["clockwork-compact", (u) => inPlate(R, u, COMPACT_PLATES.boss), [2.5, 3.0, 3.5], false],
+    ["tide-compact", (u) => inRing(R, u, COMPACT_TEXTS.boss), [2.5, 3.0, 3.5], false],
   ]) {
     for (const u of list) {
-      const at = atOf(u), h = 19 * u;
-      // Pill width is capped by --say-w (derived from safe radius R - 3.5 - 6).
-      const w = at["say-w"];
-      assert.ok(w >= 110 * Math.min(u, 2.35), `${name} u=${u}: max width fits copy (${w})`);
-      for (const y of [at.say, at.say + h]) {
-        const corner = Math.hypot(w / 2, y - R);
-        assert.ok(corner <= inner - 4, `${name} u=${u} y=${y}: corner dist ${corner.toFixed(2)} must be <= ${inner - 4}`);
+      const at = atOf(u);
+      // Boss desk width (0.9424 * scene) >= 78% of inner ring diameter AND strictly bigger than 7aad5f56 (399.04).
+      const deskPct = (at.scene * 0.9424) / innerD;
+      assert.ok(deskPct >= 0.78, `${name} u=${u}: boss desk ${(deskPct * 100).toFixed(1)}% must be >= 78%`);
+      assert.ok(at.scene > 399.04, `${name} u=${u}: boss scene ${at.scene.toFixed(1)} must exceed 7aad5f56 (399.04)`);
+      // Top arc text clears inner ring by >= 4px and sits above the figure's hair.
+      if (hasArc) {
+        const arcTop = R - ARC_SPEC.boss.outer;
+        assert.ok(ARC_SPEC.boss.outer <= inner - 4, `${name} u=${u}: arc outer radius stays >= 4px inside inner ring`);
+        assert.ok(arcTop + 12 * u <= at.top + HAIR * at.scene + 0.01, `${name} u=${u}: arc bottom clears hair`);
       }
-      assert.ok(at.say + h <= at.top + HAIR * at.scene + 0.01, `${name} u=${u}: pill bottom (${(at.say + h).toFixed(1)}) stays above hair (${(at.top + HAIR * at.scene).toFixed(1)})`);
+      // Bottom name (20u) + status (16u) stay strictly inside the inner ring with >= 4px clearance.
+      const bottomY = at.name + 36 * u;
+      assert.ok(bottomY <= R + inner - 4, `${name} u=${u}: name+status bottom (${bottomY.toFixed(1)}) stays inside inner ring`);
     }
   }
+  // Layer-2 figure size vs 7aad5f56 (must never shrink > 5%, and actually grows on dense floors).
+  for (const [u, base7] of [[1.3, 259.2], [2.0, 244.9], [2.2, 232.9]]) {
+    const lead = inPlate(RINGS.lead, u, PLATES.lead);
+    assert.ok(lead.scene >= base7 * 0.99, `lead u=${u}: ${lead.scene.toFixed(1)} vs 7aad5f56 ${base7}`);
+  }
+  const leadCompact = inPlate(RINGS.lead, 2.85, COMPACT_PLATES.lead);
+  assert.ok(leadCompact.scene >= 232.9, `lead compact u=2.85: ${leadCompact.scene.toFixed(1)} >= 7aad5f56 232.9`);
 });
 
-test("E: overview screen font sizes meet floors (or cleanly hide model+effort) on 1440x900 and 1512x982 with 1, 5, 9, 12 layer-2 units, 6-seat meetings stay clear, and crowded re-polls do not thrash --u", () => {
-  // With left sidebar (248px) and right conversation column (clamp(320, 30vw, 440): 432px at 1440, 440px at 1512) open,
-  // and top bar (48px) + floor header (~50px) + footer (38px) taking ~136px vertically:
+test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings keep scale within 3%, and real names never truncate", () => {
   const stages = [
     ["1440x900", 1440 - 248 - 432, 900 - 136],
     ["1512x982", 1512 - 248 - 440, 982 - 136],
@@ -1655,14 +1677,13 @@ test("E: overview screen font sizes meet floors (or cleanly hide model+effort) o
         o.draw(payload, true);
         const k = o.orbit.camera().k, u = parseFloat(o.el.floor.style.getPropertyValue("--u"));
         const compact = o.el.floor.hasAttribute("data-compact-text");
-        const namePx = 13.5 * u * k, modelPx = 12.5 * u * k, statusPx = 12.5 * u * k, meetBubblePx = 12.5 * u * k, meetNamePx = 11.5 * u * k;
+        const namePx = 13 * u * k, modelPx = 12 * u * k, statusPx = 12 * u * k, meetBubblePx = 12 * u * k, meetNamePx = 12 * u * k;
         const tag = `${theme} ${win} n=${count} (k=${k.toFixed(3)}, u=${u}, compact=${compact})`;
         assert.ok(namePx >= 13, `${tag}: name ${namePx.toFixed(2)}px < 13px`);
         assert.ok(statusPx >= 12, `${tag}: boss status ${statusPx.toFixed(2)}px < 12px`);
         assert.ok(meetBubblePx >= 12, `${tag}: meeting bubble ${meetBubblePx.toFixed(2)}px < 12px`);
         assert.ok(meetNamePx >= 11, `${tag}: meeting name ${meetNamePx.toFixed(2)}px < 11px`);
-        assert.ok(compact || modelPx >= 12, `${tag}: model/effort ${modelPx.toFixed(2)}px < 12px while visible`);
-        // Re-drawing unchanged crowded layout must not thrash --u on every poll.
+        assert.ok(compact || modelPx >= 12, `${tag}: arc model/effort ${modelPx.toFixed(2)}px < 12px while visible`);
         if (compact) {
           let uWrites = 0;
           const origSet = o.el.floor.style.setProperty.bind(o.el.floor.style);
@@ -1674,30 +1695,135 @@ test("E: overview screen font sizes meet floors (or cleanly hide model+effort) o
           assert.equal(uWrites, 0, `${tag}: unchanged crowded poll must not rewrite --u`);
         }
       }
-      // Realistic 6-seat meeting alongside 2 teams + 2 direct reports (5 layer-2 units total):
-      const m = office({ width, height, theme });
-      const seats = Array.from({ length: 6 }, (_, i) => desk(`ms${i}`, "running", null, { room: "r6", role: `席${i}` }));
-      const rooms = [{ id: "r6", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }];
-      const meetPayload = { ...chat(team("l1", "w1", "w2"), team("l2", "w3"), desk("d1"), desk("d2"), ...seats), rooms };
-      m.draw(meetPayload, true);
-      const mk = m.orbit.camera().k, mu = parseFloat(m.el.floor.style.getPropertyValue("--u"));
-      const mtag = `${theme} ${win} meet6 (k=${mk.toFixed(3)}, u=${mu})`;
-      assert.ok(12.5 * mu * mk >= 12, `${mtag}: meeting bubble ${(12.5 * mu * mk).toFixed(2)}px < 12px`);
-      assert.ok(11.5 * mu * mk >= 11, `${mtag}: meeting name ${(11.5 * mu * mk).toFixed(2)}px < 11px`);
+      // Item 6: 4-seat Tide meeting scales seat width; 5..14 seat meetings use fixed-footprint data-crowd
+      // with summary header, keyboard accessibility, 11 + "+N" cap, and <= 3% camera scale change from 3 to 12 seats.
+      const makeMeetingScene = (seatCounts) => {
+        const m = office({ width, height, theme });
+        const allSeats = [], rooms = [];
+        seatCounts.forEach((n, ri) => {
+          const id = `r${ri}`;
+          const seats = Array.from({ length: n }, (_, i) => desk(`${id}s${i}`, null, {
+            room: id, role: `席${i}`, status: i < 2 ? "running" : "idle",
+            activities: [{ kind: "meeting", room: id, seat: `${id}s${i}`, status: i < 2 ? "running" : "succeeded" }],
+          }));
+          allSeats.push(...seats);
+          rooms.push({ id, title: `配色评审${ri + 1}`, status: "running", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) });
+        });
+        const baseTeams = [team("l1", "w1", "w2"), team("l2", "w3"), desk("d1"), desk("d2")];
+        m.draw({ ...chat(...baseTeams, ...allSeats), rooms }, true);
+        return m;
+      };
       if (theme === "tide") {
-        const mscene = m.el.rooms.querySelector(".mscene");
+        const m4 = makeMeetingScene([4]);
+        const mscene = m4.el.rooms.querySelector(".mscene");
+        const mu = parseFloat(m4.el.floor.style.getPropertyValue("--u"));
         const seatW = parseFloat(mscene.style.getPropertyValue("--S"));
-        assert.ok(seatW >= Math.round(70 * mu) - 1, `${mtag}: tide seat width ${seatW}px scales with --u`);
-        assert.equal(mscene.style.width, `${3 * seatW}px`, `${mtag}: 6 seats arrange in 2 rows of 3`);
+        assert.ok(seatW >= Math.round(70 * mu) - 1, `${theme} ${win}: 4-seat tide width ${seatW}px scales with --u`);
+        assert.equal(m4.el.rooms.querySelector(".room").hasAttribute("data-crowd"), false);
       }
+      const m3 = makeMeetingScene([3]), m12 = makeMeetingScene([12]);
+      const k3 = m3.orbit.camera().k, k12 = m12.orbit.camera().k;
+      const diffPct = Math.abs(k12 - k3) / k3;
+      assert.ok(diffPct <= 0.03, `${theme} ${win}: 3->12 seat scale delta ${(diffPct * 100).toFixed(2)}% > 3% (k3=${k3.toFixed(4)}, k12=${k12.toFixed(4)})`);
+      const room12 = m12.el.rooms.querySelector(".room");
+      assert.equal(room12.hasAttribute("data-crowd"), true);
+      assert.match(room12.querySelector(".r").textContent, /第 1 轮 · 已作答 10\/12/);
+      assert.equal(room12.querySelectorAll(".seat").every((s) => s.getAttribute("tabindex") === "0"), true, "crowded avatars are keyboard focusable");
+      // Dual simultaneous meetings: 3+3 vs 12+12 also stays within 3%.
+      const d3 = makeMeetingScene([3, 3]), d12 = makeMeetingScene([12, 12]);
+      const dkDiff = Math.abs(d12.orbit.camera().k - d3.orbit.camera().k) / d3.orbit.camera().k;
+      assert.ok(dkDiff <= 0.03, `${theme} ${win}: dual 3->12 seat scale delta ${(dkDiff * 100).toFixed(2)}% > 3%`);
+      // > 12 attendees cap at 11 avatars + "+N".
+      const m14 = makeMeetingScene([14]);
+      const r14 = m14.el.rooms.querySelector(".room");
+      assert.equal(r14.querySelectorAll(".seat").length, 11);
+      assert.equal(r14.querySelector(".seat-more").hidden, false);
+      assert.equal(r14.querySelector(".seat-more").textContent, "+3");
+      // Smooth 4 <-> 5 threshold switch: same room DOM node preserved, shared CROWD_AT constant, and 5..12 stay 0-move.
+      const mLive = makeMeetingScene([4]);
+      const roomNode = mLive.el.rooms.querySelector(".room");
+      assert.equal(mLive.page.run("OfficeGears").CROWD_AT, 5);
+      assert.equal(roomNode.hasAttribute("data-crowd"), false);
+      const seats5 = Array.from({ length: 5 }, (_, i) => desk(`r0s${i}`, null, {
+        room: "r0", role: `席${i}`, status: i < 2 ? "running" : "idle",
+        activities: [{ kind: "meeting", room: "r0", seat: `r0s${i}`, status: i < 2 ? "running" : "succeeded" }],
+      }));
+      const baseTeams = [team("l1", "w1", "w2"), team("l2", "w3"), desk("d1"), desk("d2")];
+      mLive.draw({ ...chat(...baseTeams, ...seats5), rooms: [{ id: "r0", title: "配色评审1", status: "running", round: { number: 1, order: "parallel" }, seats: seats5.map((d) => ({ seat: d.key, desk: d.key })) }] });
+      assert.equal(mLive.el.rooms.querySelector(".room"), roomNode, `${theme} ${win}: 4->5 keeps the same room node`);
+      assert.equal(roomNode.hasAttribute("data-crowd"), true);
+      const k5 = mLive.orbit.camera().k;
+      const seats10 = Array.from({ length: 10 }, (_, i) => desk(`r0s${i}`, null, {
+        room: "r0", role: `席${i}`, status: i < 2 ? "running" : "idle",
+        activities: [{ kind: "meeting", room: "r0", seat: `r0s${i}`, status: i < 2 ? "running" : "succeeded" }],
+      }));
+      mLive.draw({ ...chat(...baseTeams, ...seats10), rooms: [{ id: "r0", title: "配色评审1", status: "running", round: { number: 1, order: "parallel" }, seats: seats10.map((d) => ({ seat: d.key, desk: d.key })) }] });
+      assert.equal(mLive.orbit.camera().k, k5, `${theme} ${win}: 5->10 keeps exact same floor scale`);
     }
   }
+  // Item 7: 12 layer-2 units + 12-person meeting at 1440x900 still leaves ample 2-line width for real names and never ellipsizes meeting bubbles.
+  const crowded = office({ width: 1440 - 248 - 432, height: 900 - 136, theme: "clockwork" });
+  const cSeats = Array.from({ length: 12 }, (_, i) => desk(`cs${i}`, null, { room: "rc", role: `席${i}`, status: "running" }));
+  const named = ["视觉设计", "办公室界面", "Windows 托盘"].map((role, i) => desk(`n${i}`, null, { role }));
+  const fillers = Array.from({ length: 9 }, (_, i) => desk(`f${i}`, null, { role: `小组${i}` }));
+  crowded.draw({ ...chat(...named, ...fillers, ...cSeats), label: "Claude Code", rooms: [{ id: "rc", title: "全员评审", status: "running", round: { number: 1, order: "parallel" }, seats: cSeats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+  const line1 = parseFloat(crowded.el.floor.style.getPropertyValue("--line1"));
+  const cu = parseFloat(crowded.el.floor.style.getPropertyValue("--u"));
+  assert.ok(2 * line1 >= 13 * cu * 8, `2-line lead width ${(2 * line1).toFixed(1)} fits Windows 托盘 / 办公室界面 / 视觉设计 without truncation`);
+  const bossLine1 = parseFloat(crowded.el.boss.style.getPropertyValue("--line1"));
+  assert.ok(bossLine1 >= 15 * cu * 6.2, `boss line1 ${bossLine1.toFixed(1)} fits Claude Code without truncation`);
+
   const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
   const lookCss = readFileSync(`${__dirname}/../office-look.css`, "utf8");
   assert.match(chatCss, /\.mscene \{[^}]*gap:\s*max\(36px, calc\(26 \* var\(--u\)\)\) 0;\s*margin:\s*max\(36px, calc\(24 \* var\(--u\)\)\) auto 0;/);
-  assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 27 \* var\(--u\)\);/);
-  assert.match(chatCss, /\.stage \.seat \.say \{[^}]*max-width:\s*calc\(100% - 2px\);[^}]*font-size:\s*calc\(12\.5 \* var\(--u\)\);/);
+  assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 28 \* var\(--u\)\);/);
+  assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
+  assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--u\) - 34px\)\);/);
+});
+
+test("zoomed-in text stays capped <= 20px on focus and max manual zoom, while +N (with outline gear) and canvas labels stay >= 12px in overview", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const o = office({ width: 760, height: 764, theme });
+    const units = Array.from({ length: 6 }, (_, i) =>
+      i === 0 ? team("lead0", "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9") : team(`lead${i}`, `m${i}a`, `m${i}b`),
+    );
+    const payload = chat(...units);
+    o.draw(payload, true);
+
+    // Overview: +N font size on screen is >= 12px, and in Clockwork it mounts a static outer-outline gear.
+    const k0 = o.orbit.camera().k;
+    const tu0 = parseFloat(o.el.floor.style.getPropertyValue("--tu"));
+    assert.ok(12 * tu0 * k0 >= 12, `${theme} overview +N ${(12 * tu0 * k0).toFixed(2)}px must be >= 12px`);
+    const moreBtn = o.pod("lead0").querySelector(".pod-more");
+    assert.equal(Boolean(moreBtn.querySelector(".gear-more")), theme === "clockwork");
+
+    // Focus on a team lead: names stay <= 20px, model & effort scale proportionally below name.
+    o.orbit.follow({ kind: "channel", lead: "lead0", key: "lead0" });
+    const kf = o.orbit.camera().k;
+    const tuf = parseFloat(o.el.floor.style.getPropertyValue("--tu"));
+    const focusName = 13 * tuf * kf;
+    const focusModel = 12 * tuf * kf;
+    const focusBoss = Math.min(15 * tuf, 19.5 / kf) * kf;
+    assert.ok(focusName <= 20.01, `${theme} focused name ${focusName.toFixed(2)}px must be <= 20px`);
+    assert.ok(focusModel < focusName && focusModel <= 18.5, `${theme} focused model ${focusModel.toFixed(2)}px scales with name`);
+    assert.ok(focusBoss <= 20.01, `${theme} focused boss name ${focusBoss.toFixed(2)}px must be <= 20px`);
+
+    // Manual zoom all the way to ZOOM.max (2.4): still capped <= 20px and worker shoulder name <= 15px.
+    o.orbit.zoom(10);
+    const km = o.orbit.camera().k;
+    const tum = parseFloat(o.el.floor.style.getPropertyValue("--tu"));
+    assert.ok(km >= 2.39, `${theme} reached manual max zoom (${km})`);
+    assert.ok(13 * tum * km <= 20.01, `${theme} max-zoom name ${(13 * tum * km).toFixed(2)}px must be <= 20px`);
+    assert.ok(Math.min(15 * tum, 19.5 / km) * km <= 20.01, `${theme} max-zoom boss ${(Math.min(15 * tum, 19.5 / km) * km).toFixed(2)}px <= 20px`);
+    assert.ok(Math.min(12, 15 / km) * km <= 15.01, `${theme} max-zoom worker shoulder name <= 15px`);
+  }
+
+  const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(chatCss, /\.pod-more \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\);/);
+  assert.doesNotMatch(chatCss, /\.pod-more \{[^}]*20px\)/, "+N must not have the old 20px cap that shrank it to ~8px");
+  assert.match(chatCss, /\.stage \.room \.zone-h \{[^}]*font-size:\s*calc\(13 \* var\(--tu, var\(--u\)\)\);/);
+  assert.match(chatCss, /\.stage \.room-at \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\);/);
 });
 
 test("boss effort renders from speaker.effort or existing-session boss_effort fallback, and workspace usage lives in the header", () => {

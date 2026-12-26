@@ -11,7 +11,7 @@ globalThis.OfficeGears = (() => {
   const M = 5, UP = 0.65 * M, DOWN = 0.8 * M, RIM = 10.5, FLANK = (20 * Math.PI) / 180, PLAY = 0.9; // above and below the pitch circle; the angle they press at; the air between two flanks
   const INK = 2, SOFT = 1; // the width of the outline, which lies inside the tooth; how much of a tooth's corners is rounded off
   const TEETH = { lead: 61, member: 20, pinion: 16 };
-  const FACE = 72; // a member's face, in the middle of a small wheel
+  const FACE = 80; // a member's face inside the outer-only small wheel (root dia 92px -> ~4px uniform margin)
   const OUT = UP + DOWN + 3; // how far a wheel at rest stands back from the mesh: a tooth's height, and seen to be apart
   const wheel = (z) => ({ z, pitch: (M * z) / 2, tip: (M * z) / 2 + UP, root: (M * z) / 2 - DOWN, step: TAU / z });
   const inv = (a) => Math.tan(a) - a;
@@ -28,11 +28,16 @@ globalThis.OfficeGears = (() => {
     const side = (points, way) => points.map(([r, by]) => `L${spot(r, a + way * by)}`).join(""), bend = (way, to) => `Q${spot(high, a + way * end)} ${to}`;
     return `${side(up, -1)}${bend(-1, spot(high, a - end + SOFT / high))}L${spot(high, a + end - SOFT / high)}${bend(1, spot(...((r) => [r, a + tooth(z, r, inset)])(high - SOFT)))}${side(up.toReversed(), 1)}`;
   }
-  // The outline, a tooth at angle 0 first. The middle is cut out, so a rim is left.
-  function outline(z, inset = INK / 2) {
-    const { root, step } = wheel(z), low = root - inset, half = tooth(z, low, inset), hole = root - RIM, arc = (a) => `A${low} ${low} 0 0 1 ${spot(low, a)}`;
+  // Outer toothed perimeter alone (no inner hole): used for layer-3 member gears, meeting pinions, and "+N" gears.
+  function outerOutline(z, inset = INK / 2) {
+    const { root, step } = wheel(z), low = root - inset, half = tooth(z, low, inset), arc = (a) => `A${low} ${low} 0 0 1 ${spot(low, a)}`;
     const teeth = Array.from({ length: z }, (_, i) => `${i ? arc(i * step - half) : ""}${over(z, i * step, inset)}`).join("");
-    return `M${spot(low, -half)}${teeth}${arc(-half)}ZM${hole} 0A${hole} ${hole} 0 1 0 ${-hole} 0A${hole} ${hole} 0 1 0 ${hole} 0Z`;
+    return `M${spot(low, -half)}${teeth}${arc(-half)}Z`;
+  }
+  // The outline, a tooth at angle 0 first. The middle is cut out, so a rim is left (layer-2 large gears).
+  function outline(z, inset = INK / 2) {
+    const { root } = wheel(z), hole = root - RIM;
+    return `${outerOutline(z, inset)}M${hole} 0A${hole} ${hole} 0 1 0 ${-hole} 0A${hole} ${hole} 0 1 0 ${hole} 0Z`;
   }
 
   // Part of a wheel's rim, pointing down: the teeth up to `half` an angle either side of there.
@@ -66,22 +71,22 @@ globalThis.OfficeGears = (() => {
   // neighbours keep clear of, `more` where the others are counted, `edge` the large wheel's own.
   const between = (Z, gap) => 2 * Math.asin(Math.min(1, (wheel(TEETH.member).tip + gap / 2) / apart(Z)));
   const apart = (Z) => wheel(Z).pitch + wheel(TEETH.member).pitch;
-  const COUNT = 19; // half the size of the number of the others
+  const COUNT = Math.ceil(wheel(TEETH.pinion).tip); // outer radius of the "+N" outline gear (z=16, matches member tooth module)
   function team(n, more = false) {
     const Z = TEETH.lead, { tip } = wheel(Z), small = wheel(TEETH.member).tip, far = apart(Z), step = between(Z, n < 4 ? 18 : n < 6 ? 11 : 5), parts = [[0, 0, 0, 0, tip]];
     if (!n) {
       if (!more) return { Z, cells: [], parts, more: null, half: 0, edge: tip };
-      const r = tip + COUNT + 7;
-      parts.push([r, 0, 0, 0, COUNT + 4]);
+      const r = Math.max(far, tip + COUNT + 4);
+      parts.push([r, 0, 0, 0, COUNT + 2]);
       return { Z, cells: [], parts, more: [0, r], half: COUNT / r, edge: tip };
     }
-    // The number stands close to the large wheel, clear of the last small one whether that is in the mesh or not.
-    const r = tip + COUNT + 7, clear = small + COUNT + 4, tail = more ? Math.max(...[far, far + OUT].map((d) => Math.acos(clamp((d * d + r * r - clear * clear) / (2 * d * r), -1, 1)))) : 0;
+    // The "+N" gear stands on the same orbit as the member gears, clear of the last member whether meshed or resting.
+    const r = Math.max(far, tip + COUNT + 4), clear = small + COUNT + 4, tail = more ? Math.max(...[far, far + OUT].map((d) => Math.acos(clamp((d * d + r * r - clear * clear) / (2 * d * r), -1, 1)))) : 0;
     const cells = Array.from({ length: n }, (_, i) => (i - (n - 1) / 2) * step), wide = cells[n - 1] + Math.asin(small / far);
     const count = tail ? [cells[n - 1] + tail, r] : null;
     for (const side of count ? [1, -1] : [1]) { // the row runs either way, so with a number at its end both are kept clear
       for (const a of cells) for (const d of [far, far + OUT]) parts.push([d * Math.cos(a), side * d * Math.sin(a), 0, 0, small]);
-      if (count) parts.push([r * Math.cos(count[0]), side * r * Math.sin(count[0]), 0, 0, COUNT + 4]);
+      if (count) parts.push([r * Math.cos(count[0]), side * r * Math.sin(count[0]), 0, 0, COUNT + 2]);
     }
     return { Z, cells, parts, more: count, half: count ? Math.max(wide, count[0] + COUNT / r) : wide, edge: tip };
   }
@@ -175,25 +180,45 @@ globalThis.OfficeGears = (() => {
     return node;
   };
   const turned = (a) => `rotate(${((a * 360) / TAU).toFixed(3)}deg)`;
-  const shapes = new Map();
+  const shapes = new Map(), outerShapes = new Map();
   const shape = (z) => {
     if (!shapes.has(z)) shapes.set(z, outline(z));
     return shapes.get(z);
   };
+  const outerShape = (z) => {
+    if (!outerShapes.has(z)) outerShapes.set(z, outerOutline(z));
+    return outerShapes.get(z);
+  };
   const hosts = new Set(); // whoever has a wheel, or is a meeting's table
-  // The wheel around someone: only it turns, never who stands in it.
+  // The wheel around someone: only it turns, never who stands in it. Layer-3 small wheels draw an outer-only
+  // contour over solid canvas fill so enlarged faces read cleanly without inner rim clutter.
   function put(host, z, small) {
     if (host.gear?.z === z && host.gear.small === small) return host.gear;
     bare(host);
     const b = document.createElement("b"), el = document.createElement("i"), side = 2 * Math.ceil(wheel(z).tip + 1);
-    b.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, sv("path", { d: shape(z), "fill-rule": "evenodd" })));
-    el.className = "gear";
+    const pathAttrs = small ? { d: outerShape(z) } : { d: shape(z), "fill-rule": "evenodd" };
+    b.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, sv("path", pathAttrs)));
+    el.className = small ? "gear gear-outline" : "gear";
     el.setAttribute("aria-hidden", "true");
     Object.assign(el.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
     el.append(b);
     host.append(el);
     hosts.add(host);
     return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
+  }
+  // Static outer-outline gear housing the "+N" overflow count in Clockwork.
+  function moreGear(host, on) {
+    if (!host) return;
+    let node = host.querySelector?.(".gear-more") || null;
+    if (!on) { node?.remove(); return; }
+    if (node) return;
+    const z = TEETH.pinion, side = 2 * Math.ceil(wheel(z).tip + 1);
+    node = document.createElement("i");
+    node.className = "gear gear-outline gear-more";
+    node.setAttribute("aria-hidden", "true");
+    Object.assign(node.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
+    node.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, sv("path", { d: outerShape(z) })));
+    host.append(node);
   }
   function bare(host) {
     const gear = host.gear;
@@ -283,7 +308,7 @@ globalThis.OfficeGears = (() => {
     if (host.bench && host.bench.plan.key !== plan.key) clear(host);
     if (!host.bench) {
       const part = (cls, ...kids) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); b.append(sv("svg", {}, ...kids)); el.append(b); host.append(el); return { el, b }; };
-      const rack = part("rack", sv("path", { d: sector(plan.Z, plan.half) })), pin = part("pinion", sv("circle", { r: wheel(plan.z).root - 2 }), sv("path", { d: outline(plan.z), "fill-rule": "evenodd" }), sv("circle", { class: "arbor", r: 5 }));
+      const rack = part("rack", sv("path", { d: sector(plan.Z, plan.half) })), pin = part("pinion", sv("path", { d: outerShape(plan.z) }), sv("circle", { class: "arbor", r: 5 }));
       Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
       hosts.add(host);
       host.bench = { plan, on: null, at: null, loops: [], way: [], parts: [{ ...rack, turn: (a) => (a * TAU) / plan.Z }, { ...pin, turn: (a) => pinion(plan, a) }] };
@@ -453,5 +478,52 @@ globalThis.OfficeGears = (() => {
       if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
     }
   }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, wheel, tooth, outline, sector, drive, mesh, apart, team, meeting, rock, pinion, hands, chain, pace, set, bare, bench, clear, prune, belt, send, slack, hold, refresh };
+  // Shared 5+ attendee crowded-meeting layout (used by both Clockwork and Tide):
+  // caps visible avatars at 12 (or 11 + "+N" when > 12) arranged in two staggered rows behind a fixed-width table.
+  const CROWD_AT = 5, CROWD_MAX = 12;
+  function crowdSlots(total) {
+    const n = Math.max(0, Number(total) || 0);
+    if (n < CROWD_AT) return { crowded: false, shown: n, overflow: 0, slots: [] };
+    const overflow = n > CROWD_MAX ? n - (CROWD_MAX - 1) : 0;
+    const shown = overflow ? CROWD_MAX - 1 : n;
+    const count = shown + (overflow ? 1 : 0);
+    const front = Math.ceil(count / 2), back = count - front;
+    const evenShift = front === back ? 0.25 : 0;
+    const slots = [];
+    for (let i = 0; i < count; i++) {
+      const isBack = i >= front;
+      const idx = isBack ? i - front : i;
+      const rowLen = isBack ? back : front;
+      const col = idx - (rowLen - 1) / 2 + (isBack ? evenShift : -evenShift);
+      slots.push({ row: isBack ? 1 : 0, col, overflow: Boolean(overflow && i === count - 1) });
+    }
+    return { crowded: true, shown, overflow, slots };
+  }
+  // Fixed-footprint curved table for 5+ attendees: matches a 3-seat meeting footprint in both width and height
+  // (<= 4 seats wide, keeping 3->12 orbit scale delta ~0% across viewports) with 2 staggered rows of 56px round avatars.
+  function crowdTable(n, side = "under") {
+    const layout = crowdSlots(n);
+    const span = 3;
+    const Z = Math.round((2 / M) * (Math.max(TABLE.near, ((span - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
+    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, end = ((span - 1) / 2 + TABLE.over) * each, z = TEETH.pinion;
+    const pitchPx = 56;
+    const seats = layout.slots.map(({ row, col, overflow }) => {
+      const a = (col * pitchPx) / R;
+      const rSeat = R - (row === 0 ? 6 : 56);
+      return { a, x: rSeat * Math.sin(a), y: rSeat * Math.cos(a), row, col, overflow };
+    });
+    // Match 3-seat meeting's vertical footprint so crossing between 3 and 5..12 seats never rescales the floor.
+    const topY = Math.min(R * Math.cos(each) - TABLE.head - TABLE.say + 4, ...seats.map(({ y }) => y - 30));
+    const lines = 1, title = { w: 2 * Math.max(170, end * R - 10), h: (lines + 1) * TABLE.line, y: topY - TABLE.pad, lines };
+    const psi = side === "under" ? 0 : (side === "left" ? -1 : 1) * (end - 1.5 * step), far = pitch + wheel(z).pitch, pin = [far * Math.sin(psi), far * Math.cos(psi)];
+    const half = end + (SWING + 0.5) * step;
+    const bandHalfW = Math.max(180, end * R - 10) + 6;
+    const bandTop = topY - 4, bandBot = R + 24, bandMidY = (bandTop + bandBot) / 2;
+    const shy = [[0, bandMidY, bandHalfW - 12, (bandBot - bandTop) / 2 - 12, 12], [0, title.y - title.h / 2, title.w / 2 - 2, title.h / 2 - 2, 2]];
+    const deep = (tip - R) / 2, beads = Math.ceil((2 * end * tip) / deep), parts = [...shy, [...pin, 0, 0, wheel(z).tip + 2.5]];
+    const reach = half + SWING * step;
+    for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }
+    return { Z, z, R, end, half, side, psi, pin, seats, title, shy, parts, crowd: true, overflow: layout.overflow, shown: layout.shown, key: `crowd|${side}` };
+  }
+  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, CROWD_AT, CROWD_MAX, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, crowdSlots, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, clear, prune, belt, send, slack, hold, refresh };
 })();

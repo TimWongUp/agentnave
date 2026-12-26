@@ -943,6 +943,7 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
     const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, h("span")]));
     rec.laptop = { laptop: { dress() {} } };
     return {
+      context,
       rec,
       bossEl,
       head: () => context.state.head,
@@ -1007,6 +1008,20 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
   });
   assert.equal(app.head().sub.children[2].textContent, "接手自 Codex「重新接回」");
   assert.equal(app.head().sub.title, "接手自 Codex「重新接回」\n已由 Codex「早先交出」接手");
+
+  // Truncating a long handoff title places ellipsis directly inside the title span so the closing quote hugs it with zero gap.
+  const titleSpan = app.head().sub.children[2].children[1];
+  assert.equal(titleSpan.attributes["data-full-title"], "重新接回");
+  titleSpan.dataset = { fullTitle: "办公室重绘与发布验收超长标题" };
+  titleSpan.clientWidth = 37;
+  titleSpan.scrollWidth = 180;
+  app.context.measureHandoffPx = (txt) => [...txt].length * 12;
+  app.context.fitHandoffTitle(titleSpan);
+  assert.equal(titleSpan.textContent, "办公…", "ellipsis is fitted to exact pixel width so closing quote has no blank gap");
+  titleSpan.clientWidth = 300;
+  titleSpan.scrollWidth = 180;
+  app.context.fitHandoffTitle(titleSpan);
+  assert.equal(titleSpan.textContent, "办公室重绘与发布验收超长标题", "widening restores the full handoff title");
 
   // Without a recorded model, model line stays completely empty (never replaced by handoff text).
   app.update({

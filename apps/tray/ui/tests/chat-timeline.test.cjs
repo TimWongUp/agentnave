@@ -909,11 +909,14 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
   assert.match(chatCss, /\.tp-im \.m-h::after \{[^}]*border-left:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
   assert.match(chatCss, /\.tp-im \.msg \.bub \{[^}]*border:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
 
-  // F4: ART.head uses whole-figure art/s framing with explicit size & position (not tight art/h cover crop).
+  // F4/Item 5: ART.head renders smooth <img> layers from art/m (320px) with explicit full-head framing.
   const headEl = c.context.AN.art.head("codex", "idle");
-  assert.match(headEl.style.backgroundSize, /\d+(\.\d+)?%/);
-  assert.match(headEl.style.backgroundPosition, /%/);
-  assert.equal(headEl.style.backgroundRepeat, "no-repeat");
+  const headImg = headEl.querySelector("img");
+  assert.ok(headImg, "ART.head mounts an <img> layer for smooth Chromium/Edge downsampling");
+  assert.match(headImg.getAttribute("src"), /\/art\/m\/codex\/idle\.webp/);
+  assert.match(headImg.style.width, /\d+(\.\d+)?%/);
+  assert.match(headImg.style.left, /-?\d+(\.\d+)?%/);
+  assert.match(headImg.style.top, /-?\d+(\.\d+)?%/);
 });
 
 test("F6: segment timestamps keep first-seen at across streaming appends, support same-minute & non-today stamps, and avoid redundant markdown renders", async () => {

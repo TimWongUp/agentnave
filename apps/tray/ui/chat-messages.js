@@ -189,13 +189,8 @@ function speakerSub(m, all = false) {
   const account = AN.accountOf(s);
   return all ? [AN.cliOf(s), account].filter(Boolean).join(" · ") : account || AN.cliOf(s);
 }
-// Strip a leading role prefix that duplicates the role label shown under the avatar (e.g. "组长·潮汐主题" -> "潮汐主题").
-function stripRolePrefix(name, rank) {
-  if (!name || !rank) return name || "";
-  const escaped = rank.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const stripped = name.replace(new RegExp(`^${escaped}\\s*[·・:：\\-]\\s*`, "i"), "").trim();
-  return stripped || name;
-}
+// Delegate to the single shared helper on AN (common.js).
+const stripRolePrefix = (name, rank) => (AN.stripRolePrefix ? AN.stripRolePrefix(name, rank) : name || "");
 function bossModelText(m, ctx) {
   const s = m.speaker || {};
   if (!s.model) return "";
@@ -447,41 +442,53 @@ function approvalInput(m) {
 // One-line ticker / screen-reader sentence for a message.
 // It calls people by the name on their desk: two of one model would read the same.
 function eventText(m, ctx) {
-  const called = (who, desk) => who.identity?.role || desk?.role || AN.deskName(who);
+  const isLeadDesk = (desk) => Boolean(desk && (ctx?.teams?.get?.(desk.key)?.lead?.key === desk.key || (desk.swarm && !desk.swarm.lead)));
+  const called = (who, desk, stripLead) => {
+    const full = who.identity?.role || desk?.role || AN.deskName(who);
+    return stripLead && isLeadDesk(desk) ? stripRolePrefix(full, ["组长", "Lead"]) : full;
+  };
   const own = !isSender(m) && m.speaker?.role !== "system";
-  const who = isDelegator(m) ? ctx.desks.get(m.speaker.desk)?.role || speakerName(m) : own ? called(m.speaker || {}, speakerDesk(m, ctx)) : speakerName(m);
-  if (m.kind === "approval") return { who, text: who + L("：", ": ") + approvalText(m, ctx) };
-  const room = m.thread?.kind === "room" ? ctx.rooms.get(m.thread.id) : null;
-  const to = targets(m, ctx)
-    .map((t) =>
-      t.kind === "desk" ? called(targetWho(t), t.d) : t.kind,
-    )
-    .join(L("、", ", "));
-  if (m.kind === "steer")
-    return { who, text: L(`${who} 向 ${to || "工位"} 插话`, `${who} sent a steer to ${to || "a desk"}`) };
-  const text =
-    m.kind === "handoff"
-      ? m.text
-      : m.kind === "instruction"
-      ? `${L("主管", "Supervisor")} @${to}`
-      : m.kind === "forward"
-        ? L(`主管转发了一条消息${room ? `到「${room.title}」` : ""}`, `Supervisor forwarded a message${room ? ` to "${room.title}"` : ""}`)
-        : isDelegator(m)
-          ? L(`${who} 派活`, `${who} dispatched a task`)
-        : isReport(m)
-          ? L(`${reporterNames(m, ctx)} 向 ${to || "组长"} 回报`, `${reporterNames(m, ctx)} reported to ${to || "the lead"}`)
-        : isBoss(m)
-          ? room
-            ? L(`主管在「${room.title}」提出议题`, `Supervisor raised a topic in "${room.title}"`)
-            : L(`主管给 ${to || "工位"} 布置了任务`, `Supervisor assigned a task to ${to || "desk"}`)
-          : m.kind === "notice"
-            ? `${who} ${m.text}`
-            : m.status === "review"
-              ? L(`${who} 提交了回答，等主管审核`, `${who} submitted a reply, awaiting supervisor review`)
-              : room
-                ? L(`${who} 在「${room.title}」回复了议题`, `${who} replied in "${room.title}"`)
-                : L(`${who} 回复了任务`, `${who} replied to the task`);
-  return { who, text };
+  const format = (stripLead) => {
+    const delegatorFull = ctx.desks.get(m.speaker.desk)?.role || speakerName(m);
+    const who = isDelegator(m)
+      ? (stripLead ? stripRolePrefix(delegatorFull, ["组长", "Lead"]) : delegatorFull)
+      : own
+        ? called(m.speaker || {}, speakerDesk(m, ctx), stripLead)
+        : speakerName(m);
+    if (m.kind === "approval") return { who, text: who + L("：", ": ") + approvalText(m, ctx) };
+    const room = m.thread?.kind === "room" ? ctx.rooms.get(m.thread.id) : null;
+    const to = targets(m, ctx)
+      .map((t) => (t.kind === "desk" ? called(targetWho(t), t.d, stripLead) : t.kind))
+      .join(L("、", ", "));
+    if (m.kind === "steer")
+      return { who, text: L(`${who} 向 ${to || "工位"} 插话`, `${who} sent a steer to ${to || "a desk"}`) };
+    const text =
+      m.kind === "handoff"
+        ? m.text
+        : m.kind === "instruction"
+        ? `${L("主管", "Supervisor")} @${to}`
+        : m.kind === "forward"
+          ? L(`主管转发了一条消息${room ? `到「${room.title}」` : ""}`, `Supervisor forwarded a message${room ? ` to "${room.title}"` : ""}`)
+          : isDelegator(m)
+            ? L(`${who} 派活`, `${who} dispatched a task`)
+          : isReport(m)
+            ? L(`${reporterNames(m, ctx)} 向 ${to || "组长"} 回报`, `${reporterNames(m, ctx)} reported to ${to || "the lead"}`)
+          : isBoss(m)
+            ? room
+              ? L(`主管在「${room.title}」提出议题`, `Supervisor raised a topic in "${room.title}"`)
+              : L(`主管给 ${to || "工位"} 布置了任务`, `Supervisor assigned a task to ${to || "desk"}`)
+            : m.kind === "notice"
+              ? `${who} ${m.text}`
+              : m.status === "review"
+                ? L(`${who} 提交了回答，等主管审核`, `${who} submitted a reply, awaiting supervisor review`)
+                : room
+                  ? L(`${who} 在「${room.title}」回复了议题`, `${who} replied in "${room.title}"`)
+                  : L(`${who} 回复了任务`, `${who} replied to the task`);
+    return { who, text };
+  };
+  const shown = format(true);
+  const full = format(false);
+  return { who: shown.who, text: shown.text, fullText: full.text };
 }
 
 // ---------------------------------------------------------------- message nodes
