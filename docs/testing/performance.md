@@ -198,22 +198,22 @@ $dt = ($t1 - $t0).TotalSeconds
 
 - **性质**：本地离线实测（入口/回执长度与覆盖，无真实模型调用）+ 理论算术模拟（125 秒单任务调用数）
 - **平台**：macOS ARM64、Python 3.14.5
-- **PR 与受测版本**：本地候选，未建 PR；基线 `d2be85ed` 对比实现 `101045ae`
-- **状态与测法**：`Host("codex", "env")`、`t3_mode="none"`、`orchestration.json` 为 `preset="split"`，在同条件下分别运行基线与实现代码统计 MCP `instructions`、普通与 MCP Tasks（`2026-07-28` + `io.modelcontextprotocol/tasks`）回执 `next` 的字符数、UTF-8 字节数与提示覆盖；另按单任务固定等待 125 秒、无其他工作计算理论调用数对照。
+- **受测版本**：基线 `d2be85ed` 对比实现 `a1b068fb`
+- **状态与测法**：`Host("codex", "env")`、`t3_mode="none"`、`orchestration.json` 为 `preset="split"`，在同条件下分别运行基线与实现代码统计 MCP `instructions`、普通与 MCP Tasks（`2026-07-28` + `io.modelcontextprotocol/tasks`）回执 `next` 的字符数、UTF-8 字节数与提示覆盖；另对改前缺失提示的路径按单任务固定等待 125 秒、无其他工作计算理论调用数对照。
 
-| 路径（非 T3 Codex，`preset="split"`） | 改前 `d2be85ed`（字符 / 字节 / 提示覆盖） | 改后 `101045ae`（字符 / 字节 / 提示覆盖） | 变化 |
+| 路径（非 T3 Codex，`preset="split"`） | 改前 `d2be85ed`（字符 / 字节 / 提示覆盖） | 改后 `a1b068fb`（字符 / 字节 / 提示覆盖） | 变化 |
 | --- | --- | --- | --- |
-| MCP `instructions`（覆盖调用前 `start_agent(wait=true)`） | 402 / 416 / 无 | 718 / 732 / 含条件提示 | +316 字符，补齐调用前覆盖 |
-| 普通派发 `next`（`start_agent(wait=false)`） | 304 / 304 / 旧提示（无条件/无禁短查） | 427 / 427 / 含条件提示 | +123 字符 |
-| 普通续等 `next`（`wait(seq=1)` 未完） | 356 / 356 / 旧提示 + `seq=2` | 479 / 479 / 含条件提示 + `seq=2` | +123 字符 |
-| 普通显式整批续等 `next`（`wait(ids=…, gather=true, seq=1)`） | 417 / 417 / 旧提示 + `seq=2` | 540 / 540 / 含条件提示 + `seq=2` | +123 字符 |
-| MCP Tasks 派发 `next`（`start_agent(wait=false)`） | 217 / 217 / 无 | 533 / 533 / 含条件提示 | +316 字符，补齐遗漏 |
-| MCP Tasks 续等 `next`（`wait(seq=1)` 未完） | 386 / 388 / 无（有 `seq=2`） | 644 / 646 / 含条件提示 + `seq=2` | +258 字符，补齐遗漏 |
-| MCP Tasks 整批续等 `next`（`wait(gather=true, seq=1)`） | 521 / 523 / 无（有 `GATHER_NOTE` + `seq=2`） | 779 / 781 / 含条件提示 + `GATHER_NOTE` + `seq=2` | +258 字符（低于 `PAGE_RESERVE=1024` 字节） |
-| MCP Tasks 显式整批续等 `next`（`wait(ids=…, gather=true, seq=1)`） | 439 / 441 / 无（有 `seq=2`） | 697 / 699 / 含条件提示 + `omit wait_seconds` + `seq=2` | +258 字符，补齐遗漏 |
-| 常规发现预算（`instructions + start_agent.description + wait_guidance()`，上限 `< 2,000`） | 1,030 字符 | 1,469 字符 | +439 字符（余量 531 字符） |
+| MCP `instructions`（覆盖调用前 `start_agent(wait=true)`） | 402 / 416 / 无 | 731 / 745 / 含条件提示 | +329 字符，补齐调用前覆盖 |
+| 普通派发 `next`（`start_agent(wait=false)`） | 304 / 304 / 旧提示（无条件/无禁短查） | 440 / 440 / 含条件提示 | +136 字符 |
+| 普通续等 `next`（`wait(seq=1)` 未完） | 356 / 356 / 旧提示 + `seq=2` | 492 / 492 / 含条件提示 + `seq=2` | +136 字符 |
+| 普通显式整批续等 `next`（`wait(ids=…, gather=true, seq=1)`） | 417 / 417 / 旧提示 + `seq=2` | 553 / 553 / 含条件提示 + `seq=2` | +136 字符 |
+| MCP Tasks 派发 `next`（`start_agent(wait=false)`） | 217 / 217 / 无 | 546 / 546 / 含条件提示 | +329 字符，补齐遗漏 |
+| MCP Tasks 续等 `next`（`wait(seq=1)` 未完） | 386 / 388 / 无（有 `seq=2`） | 657 / 659 / 含条件提示 + `seq=2` | +271 字符，补齐遗漏 |
+| MCP Tasks 整批续等 `next`（`wait(gather=true, seq=1)`） | 521 / 523 / 无（有 `GATHER_NOTE` + `seq=2`） | 792 / 794 / 含条件提示 + `GATHER_NOTE` + `seq=2` | +271 字符（低于 `PAGE_RESERVE=1024` 字节） |
+| MCP Tasks 显式整批续等 `next`（`wait(ids=…, gather=true, seq=1)`） | 439 / 441 / 无（有 `seq=2`） | 710 / 712 / 含条件提示 + `omit wait_seconds` + `seq=2` | +271 字符，补齐遗漏 |
+| 常规发现预算（`instructions + start_agent.description + wait_guidance()`，上限 `< 2,000`） | 1,030 字符 | 1,495 字符 | +465 字符（余量 505 字符） |
 
-- **理论短查调用数对比（模拟）**：假设单任务固定等待 125 秒、主管无其他工作且宿主可用 `functions.exec`：
-  - **改前默认行为（模拟）**：`functions.exec(yield_time_ms=30000)` 30 秒让出后，按 `functions.wait(cell_id, yield_time_ms=10000)` 每 10 秒轮询，共 `1` 次 `exec` + `ceil((125 - 30) / 10) = 10` 次 `wait` = **11 次**调用。
-  - **按新提示行为（模拟）**：`functions.exec(yield_time_ms=300000)` 直接等待至 125 秒返回，共 `1` 次 `exec` + `0` 次 `wait` = **1 次**调用（理论减少 10 次 / -90.9%）。
+- **理论短查调用数对比（模拟，仅适用于改前无提示路径）**：仅针对改前完全未收到 `yield_time_ms=300000` 提示的路径（调用前首次 `start_agent(wait=true)` 与 MCP Tasks 派发／等待回执）；改前普通派发与续等回执已含旧版 `yield_time_ms=300000` 提示（本次将其改为条件化并明示仅在确有其他工作时提前让出、禁止短查与重复开 AgentNave `wait`，不计入以下调用数降幅）。假设单任务固定等待 125 秒、主管无其他工作、宿主可用 `functions.exec`，并按约定模拟参数 `exec 30s + wait 10s` 计算（注：[ADR-0067](../adr/0067-wait-270s-window-and-host-background-limits.md) 记录的历史默认让出为 10 秒，若按 10 秒计算则改前为 `1 + ceil((125 - 10) / 10) = 13` 次）：
+  - **改前无提示设定（模拟）**：`functions.exec(yield_time_ms=30000)` 30 秒让出后，按 `functions.wait(cell_id, yield_time_ms=10000)` 每 10 秒轮询，共 `1` 次 `exec` + `ceil((125 - 30) / 10) = 10` 次 `wait` = **11 次**调用。
+  - **按新提示设定（模拟）**：向 `functions.exec` 传 `yield_time_ms=300000` 直接等待至 125 秒返回，共 `1` 次 `exec` + `0` 次 `wait` = **1 次**调用（理论减少 10 次 / -90.9%）。
 - **局限**：上述调用数为纯理论算术模拟，前提是宿主提供 `functions.exec`、等待期间无其他工作且模型严格遵守提示；本次未执行真实 Codex CLI 或真实模型调用，**不得据此宣称已实测模型遵循率、真实轮询降幅或额度节省**。
