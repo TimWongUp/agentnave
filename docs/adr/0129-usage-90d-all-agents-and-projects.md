@@ -43,7 +43,7 @@ ADR-0106 落地后，用户在日常重度多 Agent 使用（含 T3 Code 隔离�
 - **`usage_hourly_buckets`（保留 92 天）**：按 `(hour_ts_utc, provider, model, project_key, role_kind)` 聚合，存 `calls`、5 项 Token、`cache_known_prompt`、`cache_known_read`、`cost_usd`、`unpriced_tokens`、`unpriced_calls`。
   - 新事件写入时（含 7 天内活跃会话修订产生的新旧差值），在同一事务中增量累加到对应 UTC 小时桶；`cost_usd` 按单次请求实时结算后累加，保留 >200K 上下文阶梯价语义。
   - 所有查询（`24h`、`today`、`7d`、`30d`、`90d` 与整点自定义范围）一律只读 `usage_hourly_buckets`，按用户本地时区将 UTC 小时桶折叠为小时 / 天 / 周序列并计算等长上期环比，已封存的历史小时永不重算。
-- **`usage_events`（仅保留近 7 天）**：仅用于承接活跃会话的流式修订差值与 `GET /app/usage/workspace` 的精细工作区视图；超过 7 天的明细在低频清理中裁剪，将 `usage.db` 体积稳定控制在 ~20–25 MiB。
+- **`usage_events`（仅保留近 7 天）**：仅用于承接活跃会话的流式修订差值、`GET /app/usage/workspace` 的精细工作区视图，以及 `GET /app/usage/desk` 的办公室子代理工位与小组明细（早于或跨越 7 天明细窗口的工位/小组不展示不完整总计）；超过 7 天的明细在低频清理中裁剪，将 `usage.db` 体积稳定控制在 ~20–25 MiB。
 - **`usage_dedupe`（保留 92 天）**：仅存 16 字节定长 `event_key` 哈希与 `ts_ms`，防止超过 7 天的旧会话被 fork / resume 复制到新文件时重复累加历史小时桶。
 - **`usage_projects`**：持久化 `project_key -> (label, path)`，首次识别项目时写入，目录删除后不丢失历史展示名与路径。
 - **升级迁移与冷补扫**：旧库升级时一次性从已有 `usage_events` 回填小时桶、去重键与项目表，随后后台增量补扫 31–92 天内尚未记录游标的旧文件一次；已记录游标且 `size`/`mtime` 未变的文件全程零读取。
