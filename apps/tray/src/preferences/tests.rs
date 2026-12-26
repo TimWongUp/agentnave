@@ -56,6 +56,12 @@ fn pages_open_with_preferences_before_first_paint() {
     assert!(
         page.contains(r#"<html lang="en" data-lang="en" data-theme="dark" data-office-theme="clockwork" data-motion="reduce" data-character-style="video-272" data-battery-still="false" data-pause-unfocused="true">"#)
     );
+    // A look that was picked is there again when the page is opened anew.
+    let dir = tempfile::tempdir().unwrap();
+    update(dir.path(), &json!({"general": {"office_theme": "tide"}})).unwrap();
+    let tide = general::effective(&Value::Object(read(dir.path()).unwrap()), false);
+    let page = String::from_utf8(localize(html, &tide)).unwrap();
+    assert!(page.contains(r#"data-office-theme="tide""#));
     assert_eq!(localize(b"<html>", &general), b"<html>");
     let office = localize(br#"<html lang="zh-CN" data-idle-blur>"#, &general);
     assert!(

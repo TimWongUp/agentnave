@@ -70,6 +70,7 @@ function channelHead(ctx, d) {
 function taskDispatchLabel(m, ctx) {
   const desk = ctx.desks.get(m.desk);
   const target = desk?.role || (desk && deskName(desk)) || L("员工", "worker");
+  if (isReport(m)) return L(`${clock(m.time)} · 组员向 ${target} 回报`, `${clock(m.time)} · Members reported to ${target}`);
   const who = ctx.channels.owner.get(m.id) ? L("组长", "Team lead") : speakerName(m);
   return L(`${clock(m.time)} · ${who}派发任务给 ${target}`, `${clock(m.time)} · ${who} assigned a task to ${target}`);
 }
@@ -145,7 +146,7 @@ function tpDirectory(c, ctx) {
     if (key && !firstTaskByThread.has(key)) {
       firstTaskByThread.set(key, {
         id: t.prompt.id,
-        title: t.prompt.task_title || tpFirst(t.prompt.text),
+        title: t.prompt.task_title || gistOf(t.prompt, ctx),
       });
     }
   }
@@ -160,7 +161,7 @@ function tpDirectory(c, ctx) {
     const key = threadKeyOf(t);
     const first = key ? firstTaskByThread.get(key) : null;
     const resumed = (Number(t.prompt.turn_index) || 1) > 1 || (first && first.id !== t.prompt.id);
-    const title = (resumed && (t.prompt.task_title || first?.title)) || tpFirst(t.prompt.text);
+    const title = (resumed && (t.prompt.task_title || first?.title)) || gistOf(t.prompt, ctx);
     items.push({
       id: t.prompt.id,
       ...tpWhen(t, running),

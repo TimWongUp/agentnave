@@ -111,7 +111,7 @@ globalThis.ChatTimeline = (() => {
           ({
             waiting_children: L("等待下级回报", "Waiting for reports"),
             processing_updates: L("处理下级回报", "Processing reports"),
-            waiting_answer: L("等待主管答复", "Waiting for supervisor"),
+            waiting_answer: L("等待答复", "Waiting for an answer"),
           }[d.phase] || L("阶段更新", "Phase update")) +
           (d.pending_asks ? L(` · ${d.pending_asks} 项待答复`, ` · ${d.pending_asks} pending`) : "")
         );

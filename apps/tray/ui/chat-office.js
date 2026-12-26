@@ -1148,6 +1148,7 @@ function ingest(c, ctx, newGroup) {
   if (fresh.length > MAX_FLIGHTS || !canAnimate()) return;
   const carry = OfficeLook.geared() ? Orbit.carry : fly;
   fresh.forEach((m, i) => {
+    if (isReport(m)) return; // each member's own result has come back already
     let dest;
     if (m.thread?.kind === "room") dest = state.roomRecs.get(m.conversation)?.el;
     else {
@@ -1872,7 +1873,7 @@ const Orbit = (() => {
       h("small", {}, [d.role && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word].filter(Boolean).join(" · ")),
       linear && h("small", {}, [rec?.led, L(`首次出现 ${fullTime(d.first_seen)}`, `First seen ${fullTime(d.first_seen)}`), L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)].filter(Boolean).join(" · ")),
       linear && d.identity?.model_source === "unknown" && h("small", {}, UNKNOWN_MODEL_NOTE.trim()),
-      last && h("p", {}, plain(last.text).slice(0, 160)),
+      last && h("p", {}, (isReport(last) ? gistOf(last, state.ctx) : plain(last.text)).slice(0, 160)),
     ].filter(Boolean));
     peek.hidden = false;
     const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;

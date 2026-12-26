@@ -57,7 +57,6 @@
   --bad: #ff7d6e;
   --show: #b9a4f5;
   --task: #6cc3f0;
-  /* the filled "answering / working" bubble: unified with --run on either ground */
   /* eight manager colours (identity only; status is always a dot plus a word) */
   --m0: #6ea8ff;
   --m1: #a88bff;

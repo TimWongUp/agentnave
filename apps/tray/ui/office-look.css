@@ -116,7 +116,7 @@
 /* a small wheel is open: behind the face is the canvas */
 :root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face .head { background-color: var(--bg); }
 /* under a figure stand the name, the model and its effort, a line each (chat-office.js, PLATES); the name's place is the same
-   for all, whether the others are there or not */
+   for all, whether the others are there or not. The last line is let a little nearer to the rim, so "medium · fast" fits. */
 :root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .role:not(:empty) { max-width: var(--line1); line-height: calc(17 * var(--u)); }
 :root:not([data-office-theme="tide"]) .stage > .floor .pod-toggle { max-width: var(--line1); }
 :root:not([data-office-theme="tide"]) .stage > .floor .pod-name { line-height: calc(17 * var(--u)); }
@@ -125,7 +125,7 @@
 :root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .nm > :first-child { max-width: 100%; }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(23 * var(--u)); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .zone-h .r { top: calc(var(--name) + 23 * var(--u)); max-width: var(--line2); line-height: calc(17 * var(--u)); text-align: center; }
-:root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff { display: block; max-width: var(--line3); overflow: hidden; text-overflow: ellipsis; font-size: calc(9.4 * var(--u)); line-height: calc(11 * var(--u)); font-weight: 450; color: color-mix(in srgb, var(--office-muted) 88%, var(--bg)); }
+:root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff { display: block; max-width: calc(var(--line3) + 10 * var(--u)); overflow: hidden; word-spacing: -0.14em; text-overflow: ellipsis; font-size: calc(9.4 * var(--u)); line-height: calc(11 * var(--u)); font-weight: 450; color: color-mix(in srgb, var(--office-muted) 88%, var(--bg)); }
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .eff { margin: 0 auto; font-size: calc(11 * var(--u)); line-height: calc(14 * var(--u)); }
 :root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff[hidden], :root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff i { display: none; }
 /* ---- a meeting: a curved table on a sector gear, which a pinion on the supervisor's chain rocks to and fro (office-gears.js).
