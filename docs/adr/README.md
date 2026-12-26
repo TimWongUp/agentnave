@@ -163,7 +163,7 @@
 | 0169 | [办公室按直属关系显示，完整小人数独立设置](0169-office-desk-limit.md) | 已接受 | — |
 | 0170 | [账号登录弹窗改为原生界面优先、内嵌终端作后备](0170-native-account-login-dialog.md) | 已接受 | — |
 | 0171 | [Codex 与 Claude 共用一个 `fast` 选项，默认不开，只在有依据的模型上可用](0171-one-fast-option-for-codex-and-claude.md) | 已接受 | — |
-| 0172 | [评审独立成页，深度跟随选位设置，优先跨系列评审](0172-review-depth-and-family.md) | 已接受 | — |
+| 0172 | [评审独立成页，自动定深与跨系列优先分别设置](0172-review-depth-and-family.md) | 已接受 | — |
 
 ## 已取代或撤销
 
