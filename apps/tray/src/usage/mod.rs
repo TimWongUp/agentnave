@@ -45,6 +45,8 @@ const MAX_META_JSON: u64 = 1024 * 1024;
 
 static SCANNING: AtomicBool = AtomicBool::new(false);
 static UPDATED: AtomicI64 = AtomicI64::new(0);
+/// Start timestamp of the latest error-free full scan (used to decide when desk usage is settled).
+static SETTLED_AT: AtomicI64 = AtomicI64::new(0);
 
 struct ScanningGuard;
 
@@ -125,12 +127,14 @@ fn refresh(force: bool, reader: &Reader) {
     let (windows, bosses) = query::attribution(&snapshots, &ws_projects);
     std::thread::spawn(move || {
         let _guard = ScanningGuard;
-        if let Err(error) =
-            scan::run_with(&crate::data_files::data_root(), &homes, &windows, &bosses)
-        {
-            eprintln!("用量扫描失败：{error}");
-        } else {
-            UPDATED.store(now(), Ordering::Relaxed);
+        match scan::run_with(&crate::data_files::data_root(), &homes, &windows, &bosses) {
+            Err(error) => eprintln!("用量扫描失败：{error}"),
+            Ok(settled_ms) => {
+                if let Some(ts) = settled_ms {
+                    SETTLED_AT.store(ts, Ordering::Relaxed);
+                }
+                UPDATED.store(now(), Ordering::Relaxed);
+            }
         }
     });
 }

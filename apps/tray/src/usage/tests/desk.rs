@@ -540,29 +540,32 @@ fn desk_settled_flag_tracks_last_scan_watermark() {
         (100, 0, 50),
     )];
 
-    // Before background scan covers end + 2s slack: unsettled so UI keeps polling until scanned.
-    let before = query::desk_of_at(
+    // Scan started BEFORE task end and finished AFTER end + 2s: still unsettled!
+    let straddling = query::desk_of_at(
         &snapshots,
         &events,
         group,
         "thread:th-settle",
-        end + 1_000,
-        end,
+        end + 4_000,
+        end + 4_000,
+        end - 1_000,
     );
-    assert_eq!(before["settled"], false);
-    assert_eq!(before["updated_at"], end);
+    assert_eq!(straddling["settled"], false);
+    assert_eq!(straddling["updated_at"], end + 4_000);
+    assert_eq!(straddling["settled_at"], end - 1_000);
 
-    // Once background scan passes end + 2s slack: settled, UI stops polling.
+    // Once an error-free scan starts after end + 2s slack: settled, UI stops polling.
     let after = query::desk_of_at(
         &snapshots,
         &events,
         group,
         "thread:th-settle",
         end + 5_000,
+        end + 4_000,
         end + 3_000,
     );
     assert_eq!(after["settled"], true);
-    assert_eq!(after["updated_at"], end + 3_000);
+    assert_eq!(after["settled_at"], end + 3_000);
 }
 
 #[test]
@@ -694,6 +697,55 @@ fn desk_team_omits_mixed_hermes_or_devin_worker_reused_outside_team() {
     );
     assert_eq!(v2["total"]["total_tokens"], 10);
     assert!(v2["team"].is_null());
+
+    // Case 3: Hermes worker used purely inside the team IS included in team total.
+    let snaps_pure = [task_snapshot(
+        group,
+        "c1",
+        json!([
+            {
+                "id": "lead",
+                "thread": "th-lead",
+                "time": "2026-12-26T00:00:00Z",
+                "elapsed_ms": 20_000,
+                "status": "succeeded",
+                "invocation_id": "inv-lead",
+                "swarm_role": "sub_boss",
+            },
+            {
+                "id": "w-in",
+                "thread": "th-hermes",
+                "time": "2026-12-26T00:00:05Z",
+                "elapsed_ms": 10_000,
+                "status": "succeeded",
+                "invocation_id": "inv-w-in",
+                "parent_invocation_id": "inv-lead",
+                "root_invocation_id": "inv-lead",
+                "swarm_role": "worker",
+            }
+        ]),
+    )];
+    let evs_pure = [
+        make_event(
+            "e-lead",
+            "claude",
+            "th-lead",
+            t0 + 2000,
+            "claude-sonnet-4-5",
+            (10, 0, 0),
+        ),
+        make_event(
+            "hermes:h1:m",
+            "hermes",
+            "th-hermes",
+            t0 + 10_000,
+            "claude-sonnet-4-5",
+            (900, 0, 0),
+        ),
+    ];
+    let v3 = query::desk_of(&snaps_pure, &evs_pure, group, "thread:th-lead", t0 + 60_000);
+    assert_eq!(v3["total"]["total_tokens"], 10);
+    assert_eq!(v3["team"]["total_tokens"], 910);
 }
 
 #[test]
@@ -737,4 +789,45 @@ fn desk_hides_incomplete_total_when_session_spans_past_7d_detail_window() {
     assert_eq!(v["has_data"], false);
     assert_eq!(v["turn_split"], false);
     assert_eq!(v["total"]["total_tokens"], 0);
+
+    // Worker-only >7d truncation hides team total while preserving lead's own total.
+    let team_snaps = [task_snapshot(
+        group,
+        "c2",
+        json!([
+            {
+                "id": "lead-new",
+                "thread": "th-lead-7d",
+                "time": new_iso,
+                "elapsed_ms": 5000,
+                "status": "succeeded",
+                "invocation_id": "inv-lead-7d",
+                "swarm_role": "sub_boss",
+            },
+            {
+                "id": "w-old",
+                "thread": "th-w-old",
+                "time": old_iso,
+                "elapsed_ms": 5000,
+                "status": "succeeded",
+                "invocation_id": "inv-w-old",
+                "parent_invocation_id": "inv-lead-7d",
+                "root_invocation_id": "inv-lead-7d",
+                "swarm_role": "worker",
+            }
+        ]),
+    )];
+    let team_evs = [make_event(
+        "e-lead-new",
+        "claude",
+        "th-lead-7d",
+        ts(new_iso) + 1000,
+        "claude-sonnet-4-5",
+        (500, 0, 0),
+    )];
+    let vt = query::desk_of(&team_snaps, &team_evs, group, "thread:th-lead-7d", now_ms);
+    assert_eq!(vt["truncated_7d"], true);
+    assert_eq!(vt["has_data"], true);
+    assert_eq!(vt["total"]["total_tokens"], 500);
+    assert!(vt["team"].is_null());
 }

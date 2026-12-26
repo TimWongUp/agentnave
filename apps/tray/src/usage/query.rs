@@ -1,4 +1,4 @@
-use super::{Event, SCANNING, UPDATED, buckets, db, now, parsers, pricing};
+use super::{Event, SCANNING, SETTLED_AT, UPDATED, buckets, db, now, parsers, pricing};
 use crate::data::{Reader, snapshot::Snapshot};
 use crate::projects::{OTHER, Project};
 use chrono::{Days, Local, NaiveDate, TimeZone, Timelike};
@@ -1121,7 +1121,7 @@ fn split_turns(own_tasks: &[&DeskTask], own_events: &[&Event]) -> Option<Map<Str
     Some(map)
 }
 
-fn empty_desk(group: &str, desk_key: &str, updated_at: i64) -> Value {
+fn empty_desk(group: &str, desk_key: &str, updated_at: i64, settled_at: i64) -> Value {
     let zero = Aggregate::default();
     json!({
         "group": group,
@@ -1134,6 +1134,7 @@ fn empty_desk(group: &str, desk_key: &str, updated_at: i64) -> Value {
         "turns": {},
         "truncated_7d": false,
         "updated_at": updated_at,
+        "settled_at": settled_at,
         "settled": true,
     })
 }
@@ -1145,13 +1146,14 @@ pub(super) fn desk(
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let now_ms = now();
     let updated_at = UPDATED.load(Ordering::Relaxed);
+    let settled_at = SETTLED_AT.load(Ordering::Relaxed);
     let snapshots = reader.usage_views().0;
     let tasks = group_desk_tasks(&snapshots, group, now_ms);
     let Some(plan) = plan_desk(&tasks, desk_key) else {
-        return Ok(empty_desk(group, desk_key, updated_at));
+        return Ok(empty_desk(group, desk_key, updated_at, settled_at));
     };
     let settled =
-        !plan.any_running && updated_at >= plan.latest_end_ms.saturating_add(TASK_WINDOW_SLACK_MS);
+        !plan.any_running && settled_at >= plan.latest_end_ms.saturating_add(TASK_WINDOW_SLACK_MS);
     if !settled && cfg!(not(test)) {
         super::refresh(false, reader);
     }
@@ -1166,7 +1168,7 @@ pub(super) fn desk(
     let conn = db::open(reader.root())?;
     let events = db::events_by_threads(&conn, &thread_list)?;
     Ok(desk_with_plan(
-        &plan, &events, group, desk_key, now_ms, updated_at,
+        &plan, &events, group, desk_key, now_ms, updated_at, settled_at,
     ))
 }
 
@@ -1178,7 +1180,7 @@ pub(super) fn desk_of(
     desk_key: &str,
     now_ms: i64,
 ) -> Value {
-    desk_of_at(snapshots, events, group, desk_key, now_ms, now_ms)
+    desk_of_at(snapshots, events, group, desk_key, now_ms, now_ms, now_ms)
 }
 
 #[cfg(test)]
@@ -1189,12 +1191,15 @@ pub(super) fn desk_of_at(
     desk_key: &str,
     now_ms: i64,
     updated_at: i64,
+    settled_at: i64,
 ) -> Value {
     let tasks = group_desk_tasks(snapshots, group, now_ms);
     let Some(plan) = plan_desk(&tasks, desk_key) else {
-        return empty_desk(group, desk_key, updated_at);
+        return empty_desk(group, desk_key, updated_at, settled_at);
     };
-    desk_with_plan(&plan, events, group, desk_key, now_ms, updated_at)
+    desk_with_plan(
+        &plan, events, group, desk_key, now_ms, updated_at, settled_at,
+    )
 }
 
 fn desk_with_plan(
@@ -1204,12 +1209,13 @@ fn desk_with_plan(
     desk_key: &str,
     now_ms: i64,
     updated_at: i64,
+    settled_at: i64,
 ) -> Value {
     let detail_cutoff = now_ms.saturating_sub(buckets::DETAIL_WINDOW_MS);
     let own_truncated = plan.own_tasks.iter().any(|t| t.start < detail_cutoff);
     let team_truncated = own_truncated || plan.worker_tasks.iter().any(|t| t.start < detail_cutoff);
     let settled =
-        !plan.any_running && updated_at >= plan.latest_end_ms.saturating_add(TASK_WINDOW_SLACK_MS);
+        !plan.any_running && settled_at >= plan.latest_end_ms.saturating_add(TASK_WINDOW_SLACK_MS);
 
     let mut seen_own: HashSet<&str> = HashSet::new();
     let mut own_events: Vec<&Event> = Vec::new();
@@ -1272,6 +1278,7 @@ fn desk_with_plan(
         "turns": Value::Object(turns_map.unwrap_or_default()),
         "truncated_7d": own_truncated || (plan.is_lead && team_truncated),
         "updated_at": updated_at,
+        "settled_at": settled_at,
         "settled": settled,
     })
 }

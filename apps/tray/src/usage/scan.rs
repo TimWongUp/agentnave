@@ -251,7 +251,7 @@ pub(super) fn run_with(
     homes: &Homes,
     windows: &[query::Window],
     bosses: &[query::Boss],
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<i64>, Box<dyn std::error::Error>> {
     let scan_now = now();
     let discovered_roots = discover::roots(homes);
     let agy_cwds = load_antigravity_cwds(&discovered_roots);
@@ -264,6 +264,7 @@ pub(super) fn run_with(
     if super::UPDATED.load(std::sync::atomic::Ordering::Relaxed) == 0 {
         backfill_dreams(&mut conn, windows)?;
     }
+    let mut complete = true;
     let mut resolver = ProjectResolver::new(windows, bosses);
     for (provider, path, _) in files {
         let cwds = if provider == "antigravity" {
@@ -272,6 +273,7 @@ pub(super) fn run_with(
             None
         };
         if let Err(e) = file_with(&mut conn, provider, &path, cwds, &mut resolver, scan_now) {
+            complete = false;
             eprintln!("用量日志 {}：{e}", path.display());
         }
     }
@@ -285,6 +287,7 @@ pub(super) fn run_with(
         scan_now,
         &mut resolve_fn,
     ) {
+        complete = false;
         eprintln!("用量日志 {}：{e}", zcode_db.display());
     }
     let opencode_db = discover::opencode_db();
@@ -296,6 +299,7 @@ pub(super) fn run_with(
         scan_now,
         &mut resolve_fn,
     ) {
+        complete = false;
         eprintln!("用量日志 {}：{e}", opencode_db.display());
     }
     for hermes_db in discover::hermes_dbs() {
@@ -306,17 +310,19 @@ pub(super) fn run_with(
             scan_now,
             &mut resolve_fn,
         ) {
+            complete = false;
             eprintln!("用量日志 {}：{e}", hermes_db.display());
         }
     }
     let devin_db = discover::devin_db();
     if let Err(e) = zcode::scan_devin(&mut conn, &devin_db, scan_now, &mut resolve_fn) {
+        complete = false;
         eprintln!("用量日志 {}：{e}", devin_db.display());
     }
     if let Err(e) = db::prune(&mut conn, scan_now) {
         eprintln!("用量库清理失败：{e}");
     }
-    Ok(())
+    Ok(complete.then_some(scan_now))
 }
 
 fn head(path: &Path, len: u64) -> io::Result<String> {
