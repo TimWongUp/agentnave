@@ -244,7 +244,7 @@ window.UsageChart = (() => {
     if (!emptyData && bars) drawBars(nodes, barNodes, geo, ctx);
     else if (!emptyData) drawLines(nodes, seriesNodes, totalNodes, geo, ctx);
     if (!emptyData && totalMode && validIndices.length > 0) drawMeanAndPeak(nodes, totalNodes, geo, ctx);
-    if (emptyData) nodes.push(el("text", { class: "u-axis", x: Lpad + (W - Lpad - Rpad) / 2, y: Tpad + (base - Tpad) / 2, "text-anchor": "middle" }, L("暂无数据", "No data")));
+    if (emptyData) nodes.push(el("text", { class: "u-chart-empty", x: Lpad + (W - Lpad - Rpad) / 2, y: Tpad + (base - Tpad) / 2, "text-anchor": "middle" }, L("暂无数据", "No data")));
     drawAxesAndGuides(nodes, geo, ctx);
     nodes.push(crossLayer);
 

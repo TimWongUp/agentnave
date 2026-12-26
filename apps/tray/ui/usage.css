@@ -199,6 +199,7 @@
 .u-grid { stroke: var(--line); stroke-width: 1; }
 .u-axis { fill: var(--muted); font-size: var(--text-micro); }
 .u-axis.now { fill: var(--ink); font-weight: var(--fw-semibold); }
+.u-chart-empty { fill: var(--muted); font-size: var(--text-xs); }
 .u-future-band { fill: var(--hover); }
 .u-ref-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; }
 .u-mean-line { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 4; }

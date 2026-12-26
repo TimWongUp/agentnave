@@ -90,9 +90,13 @@ window.TerminalView = (() => {
       this.writeDone = null;
       this.element = document.createElement("div");
       this.element.className = "tm-term";
-      const { fontSize, fontWeightBold } = typography();
+      const typo = typography();
       this.term = new Terminal({
-        fontFamily: FONT, fontSize, lineHeight: 1.3, fontWeightBold, cursorBlink: !still(),
+        fontFamily: FONT,
+        ...(typo.fontSize != null ? { fontSize: typo.fontSize } : {}),
+        lineHeight: 1.3,
+        ...(typo.fontWeightBold != null ? { fontWeightBold: typo.fontWeightBold } : {}),
+        cursorBlink: !still(),
         cursorStyle: "bar", cursorWidth: 2, scrollback: 5000, macOptionClickForcesSelection: true,
         drawBoldTextInBrightColors: false, theme: theme(), minimumContrastRatio: CONTRAST,
       });

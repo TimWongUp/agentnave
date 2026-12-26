@@ -12,12 +12,15 @@ window.ScoreChart = (() => {
   const fmt = value => String(Number(value.toFixed(2)));
   const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 
-  // Shorten a level label to fit inside one bar slot by visual width (CJK counts as 2 columns).
+  // Shorten a level label to fit inside one bar slot by visual width (CJK/ellipsis count as 2 columns).
   function shortDesc(text, maxCols) {
+    const chars = [...String(text || "").trim()];
+    const width = ch => (ch.charCodeAt(0) > 127 ? 2 : 1);
+    if (chars.reduce((a, ch) => a + width(ch), 0) <= maxCols) return chars.join("");
     let cols = 0, out = "";
-    for (const ch of String(text || "").trim()) {
-      const w = ch.charCodeAt(0) > 127 ? 2 : 1;
-      if (cols + w > maxCols) return out ? `${out}…` : ch;
+    for (const ch of chars) {
+      const w = width(ch);
+      if (cols + w + 2 > maxCols) return out ? `${out}…` : ch;
       out += ch;
       cols += w;
     }
@@ -27,12 +30,13 @@ window.ScoreChart = (() => {
   // `hist` comes from ScoreLogic.levelHistogram or ScoreLogic.histogram.
   function histogram(hist, threshold) {
     const levelsMode = hist.mode === "levels";
-    const hasLabels = levelsMode && hist.bins.some(bin => bin.label != null && String(bin.label).trim() !== "");
+    const plotW = W - LEFT - RIGHT;
+    const slot = plotW / hist.bins.length;
+    const maxCols = Math.floor((slot - 4) / 6);
+    const hasLabels = levelsMode && maxCols >= 4 && hist.bins.some(bin => bin.label != null && String(bin.label).trim() !== "");
     const BASE = hasLabels ? 94 : 104;
     const H = hasLabels ? 138 : 128;
     const peak = Math.max(1, ...hist.bins.map(bin => bin.count));
-    const plotW = W - LEFT - RIGHT;
-    const slot = plotW / hist.bins.length;
     const y = count => BASE - (count / peak) * (BASE - TOP);
 
     const nodes = [
@@ -43,7 +47,6 @@ window.ScoreChart = (() => {
 
     if (levelsMode) {
       const gap = Math.min(5, Math.max(1.5, slot * 0.14));
-      const maxCols = Math.max(4, Math.floor((slot - 4) / 6));
       hist.bins.forEach((bin, i) => {
         const cx = LEFT + (i + 0.5) * slot;
         const above = bin.index >= threshold - 1e-9;
