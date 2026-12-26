@@ -5636,6 +5636,50 @@ async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wait", "started", "expected"),
+    [(False, 2, 0), (False, 1, 0), (True, 1, 0), (True, 2, 1), (False, 0, 1), (True, 0, 1)],
+)
+async def test_batch_refreshes_the_inbox_once_whatever_follows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wait: bool, started: int, expected: int
+) -> None:
+    from agentnave import mcp_dispatch
+
+    refreshed: list[str] = []
+    left = iter(range(2))
+
+    async def start(*_args: object) -> dict[str, object]:
+        index = next(left)
+        return (
+            {"status": "running", "invocation_id": f"i{index}"}
+            if index < started
+            else {"status": "not_started", "error": {"code": "start_failed", "message": "no"}}
+        )
+
+    async def gather(*_args: object, **_kwargs: object) -> None:
+        assert refreshed == ["refresh"]  # before the results are gathered
+
+    def point(*_args: object) -> None:
+        refreshed.append("point")  # the real one refreshes itself
+
+    def refresh(_runtime: object) -> None:
+        refreshed.append("refresh")
+
+    async with Client(mcp) as client:
+        monkeypatch.setattr(mcp_dispatch, "_started", start)
+        monkeypatch.setattr(mcp_dispatch, "wait_for_handles", gather)
+        monkeypatch.setattr(mcp_dispatch, "point_at_wait", point)
+        monkeypatch.setattr(mcp_runtime.Runtime, "refresh_inbox", refresh)
+        task = {"provider": "claude", "prompt": "ok"}
+        result = await client.call_tool(
+            "start_agent", {"tasks": [task, task], "cwd": str(tmp_path), "wait": wait}
+        )
+        assert not result.is_error, result.content
+        assert refreshed == (["refresh"] if expected else ["point"])
+        monkeypatch.undo()
+
+
+@pytest.mark.asyncio
 async def test_start_agent_wait_gathers_every_task_or_returns_when_one_needs_the_boss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
