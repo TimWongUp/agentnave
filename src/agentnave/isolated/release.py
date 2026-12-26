@@ -820,21 +820,20 @@ def verify_confirmation(
         reasons.append(NESTED_NOTE)
     if confirmation is not None:
         reasons.append("Confirmation token expired or does not match current worktree state")
-    else:
-        if foreign:
-            reasons.append("Directory belongs to another workspace; confirm to release it")
-        if snap.switched_branch is not None:
-            branch_short = snap.switched_branch.removeprefix("refs/heads/")
+    if foreign:
+        reasons.append("Directory belongs to another workspace; confirm to release it")
+    if snap.switched_branch is not None:
+        branch_short = snap.switched_branch.removeprefix("refs/heads/")
+        reasons.append(
+            f"Worktree HEAD is on non-managed branch {branch_short} (pushed or merged); "
+            "confirm to release the worktree without deleting the local branch"
+        )
+        if snap.unique_commits:
             reasons.append(
-                f"Worktree HEAD is on non-managed branch {branch_short} (pushed or merged); "
-                "confirm to release the worktree without deleting the local branch"
+                f"Managed branch {record.branch} holds unmerged commits that will be deleted"
             )
-            if snap.unique_commits:
-                reasons.append(
-                    f"Managed branch {record.branch} holds unmerged commits that will be deleted"
-                )
-        elif snap.uncommitted or snap.unique_commits:
-            reasons.append("Confirmation required for uncommitted files or unmerged commits")
+    elif confirmation is None and (snap.uncommitted or snap.unique_commits):
+        reasons.append("Confirmation required for uncommitted files or unmerged commits")
     return ReleaseResult(
         id=record.id,
         status="confirmation_required",

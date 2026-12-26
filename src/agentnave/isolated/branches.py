@@ -174,7 +174,15 @@ def _is_squash_merged(main_root: Path, target: str, head_oid: str) -> bool:
     if not mb:
         return False
     diff_res = run_git(
-        ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", mb, head_oid],
+        [
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=none",
+            "--submodule=short",
+            mb,
+            head_oid,
+        ],
         cwd=main_root,
     )
     if not diff_res.stdout.strip():
@@ -197,6 +205,7 @@ def _is_squash_merged(main_root: Path, target: str, head_oid: str) -> bool:
             "--no-ext-diff",
             "--no-textconv",
             "--ignore-submodules=none",
+            "--submodule=short",
             "--format=commit %H",
             f"{mb}..{target}",
         ],

@@ -3501,3 +3501,90 @@ async def test_reply_unwaited_ask_read_via_ask_status_cancels_queued_duplicate(
         gate.touch()
         await manager.shutdown()
         await conv.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_during_restarting_steer_does_not_jump_ahead_of_steer_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 2 review regression: replying to a team lead while a restart-steer is in flight
+    must append behind steer_restart instead of jumping to queue front."""
+    from types import SimpleNamespace
+
+    gate = tmp_path / "gate"
+    script = tmp_path / "restart_lead.py"
+    script.write_text(
+        "import pathlib, sys, time\n"
+        f"gate = pathlib.Path({str(gate)!r})\n"
+        "while not gate.exists():\n"
+        "    time.sleep(0.02)\n"
+        "print('done', flush=True)\n",
+        encoding="utf-8",
+    )
+    fake = _ConfigurableSessionAdapter(allow_steer=False, script=script)
+
+    def _get_fake(_name: str) -> _ConfigurableSessionAdapter:
+        return fake
+
+    for mod in ("core", "conversations", "members"):
+        monkeypatch.setattr(f"agentnave.{mod}.get_adapter", _get_fake)
+    manager = InvocationManager()
+    conv = Conversations(manager, tmp_path / "data")
+    inv_id = ""
+    try:
+        started = conv.start_task(
+            InvocationRequest(provider="claude", prompt="lead-turn1", cwd=tmp_path),
+            "reply-during-restart",
+            None,
+            manager_session_id="boss-rr",
+            access="read",
+        )
+        inv_id = started.invocation_id
+        for _ in range(100):
+            if manager.snapshot(inv_id).phase.value == "running":
+                break
+            await asyncio.sleep(0.02)
+        ws_id = conv.require_workspace("boss-rr")
+        assert ws_id is not None
+        env = await conv.collab.sidecar.register(
+            invocation_id=inv_id, workspace_id=ws_id, conversation_id=started.conversation_id
+        )
+        asked = await conv.collab.sidecar.dispatch_action(
+            inv_id,
+            env[ENV_AUTH],
+            {"action": "ask", "question": "confirm?", "wait_reply": False},
+        )
+        ask_id = str(asked["ask_id"])
+        # Simulate team lead with an active steer_restart at queue head.
+        fake_group = SimpleNamespace(sleeping=False, guidance_ids=set())
+        conv.collab.swarm.groups[inv_id] = fake_group  # type: ignore[assignment]
+        conv.collab._restarting_steers.add(inv_id)  # pyright: ignore[reportPrivateUsage]
+        steer_item = conv.collab.queue.enqueue(
+            invocation_id=inv_id,
+            workspace_id=ws_id,
+            manager_session_id="boss-rr",
+            authorized_by="boss-rr",
+            message="redirect now",
+            source="steer_restart",
+            front=True,
+        )
+        receipt = await conv.collab.send_to_agent(
+            invocation_id=inv_id,
+            mode="reply",
+            manager_session_id="boss-rr",
+            ask_id=ask_id,
+            message="answer during restart",
+        )
+        assert receipt["delivery_status"] == "queued"
+        assert receipt["takes_effect"] == "next_turn"
+        # steer_restart MUST remain at queue head, and reply MUST NOT enter guidance_ids.
+        head = conv.collab.queue.peek_next(inv_id)
+        assert head is not None and head.queue_id == steer_item.queue_id
+        assert head.source == "steer_restart"
+        assert not fake_group.guidance_ids
+    finally:
+        conv.collab._restarting_steers.discard(inv_id)  # pyright: ignore[reportPrivateUsage]
+        conv.collab.swarm.groups.pop(inv_id, None)
+        gate.touch()
+        await manager.shutdown()
+        await conv.close()

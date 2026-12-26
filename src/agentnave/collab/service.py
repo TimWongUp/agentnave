@@ -416,7 +416,7 @@ class CollabHub:
                     "delivery_status": "replied",
                 }
             group = self.swarm.groups.get(invocation_id)
-            is_lead = group is not None
+            wake_lead = group is not None and invocation_id not in self._restarting_steers
             from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
             try:
@@ -431,7 +431,7 @@ class CollabHub:
                     authorized_by=boss_key,
                     message=formatted,
                     source="reply_fallback",
-                    front=is_lead,
+                    front=wake_lead,
                     ask_id=ask_id,
                 )
             except ValueError as qexc:
@@ -446,18 +446,18 @@ class CollabHub:
                 "delivery_status": "queued",
                 "queue_id": queued.queue_id,
                 "queue_depth": self.queue.pending_count(invocation_id),
-                "takes_effect": "next_wake" if is_lead else "next_turn",
+                "takes_effect": "next_wake" if wake_lead else "next_turn",
                 "next": (
                     "No worker was waiting; reply queued for the team lead's next wake "
                     "(cancelled automatically if read via ask-status first). Call wait for updates."
-                    if is_lead
+                    if wake_lead
                     else "No worker was waiting; reply queued for the next turn "
                     "(cancelled automatically if read via ask-status first). Call wait for updates."
                 ),
             }
             if exc is not None:
                 receipt["fallback_reason"] = str(exc)
-            if group is not None:
+            if wake_lead and group is not None:
                 group.guidance_ids.add(queued.queue_id)
             return receipt
 
