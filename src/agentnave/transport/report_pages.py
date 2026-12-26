@@ -24,7 +24,7 @@ _LARGE_BYTES = 16000  # Codex exec may expose both content and structuredContent
 PAGE_RESERVE = 1024
 _REF = re.compile(r"([0-9a-f]{32}):t:([0-9a-f]{32})@([0-9a-f]{8}):([0-9a-f-]{36})")
 _CURSOR = re.compile(
-    r"r:([0-9a-f]{32})\.([0-9]{1,9})\.([1-9][0-9]{0,9})~([0-9]{1,10})~([^~]{0,240})"
+    r"r:([0-9a-f]{32})\.([0-9]{1,9})\.([1-9][0-9]{0,9})\.([0-9]{1,10})~([0-9]{1,10})~([01])~([^~]{0,240})"
 )
 _FALLBACK = (
     '重启后用 read_conversation(scope="workspace",mode="index") 找消息编号，再按 refs 取全文。'
@@ -39,9 +39,8 @@ def size(value: object) -> int:
     return len(compact_json(without_empty_fields(value)).encode())
 
 
-def _split(text: str, limit: int, chars: int | None) -> list[str]:
-    result: list[str] = []
-    start = 0
+def _split(text: str, limit: int, chars: int | None, start: int) -> list[int]:
+    result: list[int] = []
     while start < len(text):
         end = min(len(text), start + limit, start + (chars or limit))
         if size(text[start:end]) - 2 > limit:
@@ -59,7 +58,7 @@ def _split(text: str, limit: int, chars: int | None) -> list[str]:
                 if at >= start + (end - start) // 2:
                     end = at + len(sep)
                     break
-        result.append(text[start:end])
+        result.append(start)
         start = end
     return result
 
@@ -83,36 +82,53 @@ def _owner(conversations: Conversations, session: str | None) -> str:
 class _Report:
     row: InvocationPayload
     ref: str
-    chunks: list[str] | range
+    starts: list[int] | range
+    first: int
+
+    def offset(self, number: int) -> int:
+        if not self.first <= number < self.first + len(self.starts):
+            raise ValueError("Invalid report part")
+        return self.starts[number - self.first]
+
+    @property
+    def total(self) -> int:
+        return self.first + len(self.starts) - 1
 
     def part(self, number: int) -> InvocationPayload:
-        if number > len(self.chunks):
-            raise ValueError("Invalid report part")
-        if len(self.chunks) == 1:
+        start = self.offset(number)
+        if self.total == 1:
             return self.row
-        if isinstance(self.chunks, range):
-            start = self.chunks[number - 1]
-            text = self.row.get("output", "")[start : start + self.chunks.step]
-        else:
-            text = self.chunks[number - 1]
+        end = self.offset(number + 1) if number < self.total else None
         return cast(
             InvocationPayload,
-            {**self.row, "output": text, "part": number, "parts": len(self.chunks)},
+            {
+                **self.row,
+                "output": self.row.get("output", "")[start:end],
+                "part": number,
+                "parts": self.total,
+            },
         )
 
 
-def _prepare(row: InvocationPayload, cap: int, chars: int | None) -> _Report:
+def _prepare(
+    row: InvocationPayload, cap: int, chars: int | None, *, start: int = 0, first: int = 1
+) -> _Report:
     text = row.get("output", "")
+    if start >= len(text) or (first == 1) != (start == 0) or first > start + 1:
+        raise ValueError("Invalid report position")
     ref = f"{row.get('message_id', '')}@{fingerprint(text)[:8]}:{row['invocation_id']}"
     base = row.copy()
     base.pop("output", None)
-    limit = cap - PAGE_RESERVE - size(_empty(False)) - size(base) - 64
+    limit = cap - PAGE_RESERVE - size(_empty(False)) - max(512, size(base)) - 64
     if limit < 6:
         raise ValueError("Report metadata exceeds the page budget")
-    # A tiny explicit max_output_chars must not allocate one dictionary per character.
+    # Tiny explicit character limits need no allocation per character.
+    starts: list[int] | range
     if chars and chars * 6 <= limit:
-        return _Report(row, ref, range(0, len(text), chars))
-    return _Report(row, ref, _split(text, limit, chars))
+        starts = range(start, len(text), chars)
+    else:
+        starts = _split(text, limit, chars, start)
+    return _Report(row, ref, starts, first)
 
 
 @dataclass
@@ -128,6 +144,10 @@ class _Batch:
             return ""
         refs = [item.ref for item in self.reports[index:]]
         return ",".join(refs) if all(_REF.fullmatch(ref) for ref in refs) else ""
+
+
+def cursor_next(cursor: str, session: str | None) -> str:
+    return f'wait(cursor="{cursor}")' + ("，沿用 manager_session_id" if session else "")
 
 
 def _fill(
@@ -146,7 +166,9 @@ def _fill(
         raise ValueError("Invalid report offset")
     target = cast(dict[str, Any], page) if outer is None else outer
     cap = budget(runtime.conversations)
-    used = 0
+    used = sum(
+        len(seat.get("output", "")) for meeting in page["rounds"] for seat in meeting["seats"]
+    )
     while index < len(batch.reports):
         report = batch.reports[index]
         piece = report.part(part)
@@ -164,7 +186,7 @@ def _fill(
         else:
             alert.update(piece)
         used += length
-        if part < len(report.chunks):
+        if part < report.total:
             part += 1
             break
         index += 1
@@ -175,7 +197,7 @@ def _fill(
         if batch.metadata:
             page["cursor"] = batch.metadata
             page["cursor_lifetime"] = "process"
-            target["next"] = f'wait(cursor="{batch.metadata}")'
+            target["next"] = cursor_next(batch.metadata, session)
             page["all_finished"] = False
         elif batch.after:
             target["next"] = batch.after
@@ -185,13 +207,11 @@ def _fill(
             _owner(runtime.conversations, session), [{"batch": batch}], pending=True
         )
     refs = batch.refs(index)
-    cursor = f"r:{token}.{index}.{part}~{batch.chars or 0}~{refs}"
+    start = batch.reports[index].offset(part)
+    complete = int(batch.finished and not batch.metadata and not batch.after)
+    cursor = f"r:{token}.{index}.{part}.{start}~{batch.chars or 0}~{complete}~{refs}"
     page.update(cursor=cursor, remaining=len(batch.reports) - index, all_finished=False)
-    target["next"] = (
-        f'wait(cursor="{cursor}")'
-        + ("，沿用 manager_session_id" if session else "")
-        + (" " + _FALLBACK if not refs else "")
-    )
+    target["next"] = cursor_next(cursor, session) + (" " + _FALLBACK if not refs else "")
 
 
 def deliver(
@@ -227,7 +247,10 @@ def _restore(runtime: Runtime, session: str | None, refs: str) -> list[Invocatio
         exists, owner = conversations.db.conversation_workspace(cid)
         if not exists or not (owner in scope or (owner is None and not scope)):
             raise ValueError("Unknown or inaccessible report")
-        state, _ = conversations.db.load(cid)
+        try:
+            state, _ = conversations.db.load(cid)
+        except FileNotFoundError as exc:
+            raise ValueError("Unknown or inaccessible report") from exc
         task = next((t for t in state.tasks if t.id == tid and t.status != "running"), None)
         if not task or (task.invocation_id and task.invocation_id != handle):
             raise ValueError("Unknown or inaccessible report")
@@ -253,23 +276,44 @@ def report_page(runtime: Runtime, session: str | None, cursor: str, seq: int | N
     match = _CURSOR.fullmatch(cursor)
     if not match:
         raise ValueError("Invalid report cursor")
-    token, offset, number, limit, refs = match.groups()
+    token, offset, number, position, limit, complete, refs = match.groups()
+    start = int(position)
     index, part, chars = int(offset), int(number), int(limit) or None
     snapshots = runtime.transport_snapshots
     conversations = runtime.conversations
     if snapshots.contains(token):
         items, _ = snapshots.page(_owner(conversations, session), token, fits=lambda _: True)
         batch = cast(_Batch, items[0]["batch"])
-        if batch.chars != chars or batch.refs(index) != refs:
+        if (
+            index >= len(batch.reports)
+            or batch.chars != chars
+            or batch.refs(index) != refs
+            or batch.reports[index].offset(part) != start
+        ):
             raise ValueError("Invalid report cursor")
     else:
         if not refs:
             raise ValueError(_FALLBACK)
         rows = _restore(runtime, session, refs)
-        batch = _Batch(
-            [_prepare(row, budget(conversations), chars) for row in rows], chars, True, None, None
+        # Restore from a character offset. Diagnostic fields and the available room can
+        # differ after restart. Stateless replay must not pin another pending snapshot.
+        reports = [
+            _prepare(
+                row,
+                budget(conversations),
+                chars,
+                start=start if i == 0 else 0,
+                first=part if i == 0 else 1,
+            )
+            for i, row in enumerate(rows)
+        ]
+        after = (
+            None
+            if complete == "1"
+            else "临时待办或等待状态已失效。用 wait(wait_seconds=0) 核对收件箱和历史后再交付。"
         )
-        token, index = "", 0
+        batch = _Batch(reports, chars, complete == "1", after, None)
+        index = 0
     page = _empty(batch.finished)
     if seq is not None:
         page["seq"] = seq

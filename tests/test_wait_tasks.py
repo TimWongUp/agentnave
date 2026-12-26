@@ -247,7 +247,8 @@ async def test_report_host_budget(
 
 
 @pytest.mark.asyncio
-async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path) -> None:
+@pytest.mark.parametrize("detail", ["auto", "full"])
+async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path, detail: str) -> None:
     body = (
         "开头\n\n"
         + ("中文🙂\n" * 1500)
@@ -262,9 +263,12 @@ async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path) -> None
     done.write_text("RESULT:" + body, encoding="utf-8")
     async with Client(mcp) as client:
         handle = await _start(client, tmp_path, done)
-        first = _data(await client.call_tool("wait", {"ids": [handle]}))
+        first = _data(await client.call_tool("wait", {"ids": [handle], "detail": detail}))
         assert first["updates"][0]["part"] == 1
         assert "cursor" in first and first["cursor"] in first["next"]
+        assert (
+            await client.call_tool("wait", {"cursor": first["cursor"], "manager_session_id": "   "})
+        ).is_error
         assert not _data(await client.call_tool("list_invocations", {}))["restart_safe"]
     async with Client(mcp) as client:
         cursor = first["cursor"]
@@ -277,6 +281,8 @@ async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path) -> None
             {"cursor": cursor + "!"},
         ):
             assert (await client.call_tool("wait", invalid)).is_error
+        repeated = _data(await client.call_tool("wait", {"cursor": cursor}))
+        assert repeated == _data(await client.call_tool("wait", {"cursor": cursor}))
         data = first
         rows = [first["updates"][0]]
         while cursor:
@@ -290,6 +296,89 @@ async def test_report_cursor_restarts_and_preserves_text(tmp_path: Path) -> None
         assert "".join(row["output"] for row in rows) == body
         assert data["all_finished"]
         assert _data(await client.call_tool("list_invocations", {}))["restart_safe"]
+
+
+@pytest.mark.asyncio
+async def test_report_then_metadata_keeps_next_and_session(
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        body = "测" * 5000
+        payload: WaitPayload = {
+            "reason": "ready",
+            "updates": [
+                {"invocation_id": "a", "status": "succeeded", "output": body},
+                {
+                    "invocation_id": "b",
+                    "status": "running",
+                    "worker_asks": [{"question": str(i) + "?" * 3000} for i in range(5)],
+                },
+            ],
+            "rounds": [],
+            "pending_ids": ["b"],
+            "all_finished": False,
+            "next": "resume batch b",
+        }
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, "manager", ctx)
+        result = ""
+        while True:
+            result += "".join(u.get("output", "") for u in payload["updates"])
+            assert len(compact_json(without_empty_fields(payload)).encode()) <= 8000
+            if not (cursor := payload.get("cursor")):
+                break
+            assert cursor in payload.get("next", "") and "manager_session_id" in payload.get(
+                "next", ""
+            )
+            payload = wait_delivery.wait_page(ctx, "manager", cursor, None)
+        assert result == body and payload.get("next") == "resume batch b"
+        assert not payload["all_finished"]
+
+
+@pytest.mark.asyncio
+async def test_mixed_report_keeps_meeting_budget(
+    runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "updates": [{"invocation_id": "a", "status": "succeeded", "output": "task"}],
+                "rounds": [
+                    {
+                        "round_id": "r",
+                        "group_id": "g",
+                        "status": "finished",
+                        "elapsed_ms": 50,
+                        "entries": [],
+                        "seats": [
+                            {
+                                "seat_id": "s",
+                                "status": "succeeded",
+                                "model": "hidden",
+                                "output": "answer",
+                            }
+                        ],
+                    }
+                ],
+                "pending_ids": [],
+                "all_finished": True,
+            },
+        )
+        budget_wait(payload, wait_delivery.WaitDelivery(max_chars=6), None, ctx)
+        assert "elapsed_ms" not in payload["rounds"][0]
+        assert "model" not in payload["rounds"][0]["seats"][0]
+        assert payload["rounds"][0]["seats"][0].get("output") == "answer"
+        assert not payload["updates"]
+        page = wait_delivery.wait_page(ctx, None, payload.get("cursor", ""), None)
+        assert page["updates"][0].get("output") == "task"
 
 
 @pytest.mark.asyncio
@@ -2018,7 +2107,15 @@ async def test_wait_file_conflicts_deduplicated_and_retriggered_on_new_overlap(
             (wt_a / "first.py").write_text("a\n", encoding="utf-8")
             (wt_b / "first.py").write_text("b\n", encoding="utf-8")
 
-            # First wait sees the initial overlap.
+            from agentnave.transport.artifacts import FileConflictDedup, wait_conflicts
+
+            team = FileConflictDedup()
+            conversations = runtimes[0].conversations
+            assert await wait_conflicts(conversations, set(ids), team=team) == [
+                {"path": "first.py", "invocation_ids": ids}
+            ]
+            assert not await wait_conflicts(conversations, set(ids), team=team)
+            # First supervisor wait still sees the initial overlap.
             w1 = _data(
                 await client.call_tool(
                     "wait", {"wait_seconds": 0, "manager_session_id": "dedup-boss"}

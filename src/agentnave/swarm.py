@@ -39,7 +39,7 @@ from agentnave.swarm_seats import (
     review_depth,
 )
 from agentnave.task_isolation import shares_work_tree
-from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS, wait_conflicts
+from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS, FileConflictDedup, wait_conflicts
 from agentnave.transport.reports import REPORT_NOTICE, project_report
 from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -102,6 +102,7 @@ class _Group:
     sleeping: bool = False
     guidance_ids: set[str] = field(default_factory=set[str])
     children: dict[str, _Child] = field(default_factory=dict[str, _Child])
+    conflicts: FileConflictDedup = field(default_factory=FileConflictDedup)
 
 
 def _dispatcher_name(task: TaskRecord | None) -> str:
@@ -823,7 +824,11 @@ class SwarmCoordinator:
         group.sleeping = False
         active = [c.id for c in group.children.values() if not c.received]
         batch: dict[str, object] = {"events": events, "pending": active}
-        if events and (conflicts := await wait_conflicts(conversations, set(group.children))):
+        if events and (
+            conflicts := await wait_conflicts(
+                conversations, set(group.children), team=group.conflicts
+            )
+        ):
             batch.update(
                 file_conflicts=conflicts[:MAX_WAIT_FILE_CONFLICTS],
                 file_conflicts_total=len(conflicts),

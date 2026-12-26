@@ -2,6 +2,7 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 跨进程重读长回执时，同一段号可能漏字或重字。诊断字段、标题或宿主预算变化会改变每段可用字节。恢复时按已交付的原文字符偏移续读，测试要跨进程并逐字核对全文，不能只对段号。适用于按剩余空间分页的传输。（出处：回执改造反证评审、`test_report_cursor_restarts_and_preserves_text`）[2026-12-26]
 - 查主管是否收全 MCP 返回时，Codex 的原始工具事件可能完整而模型收到的 `exec` 输出已截断，agy 的简版会话日志也可能截断而模型实际已收全。用逐行随机码核对模型回答和 Codex 的 `custom_tool_call_output`、agy 的 `transcript_full.jsonl`，同时检查嵌套转义及 `structuredContent` 是否重复计量。适用于更换宿主版本、测算工具返回预算。（出处：[三家 CLI 实测](testing/wait-receipts.md)）[2026-12-26]
 
 - 打分详情的单选说明只有几十字就撑出卡片，右栏随之出现横向滚动条。标题行允许换行，但结果项使用 `flex: none`，长内容独占一行后仍按原宽度排版。托盘里有外部文案的弹性布局需同时检查子项宽度和无空格串的换行，展开概率明细后实测右栏的 `scrollWidth` 与 `clientWidth`，假 DOM 只能检查内容。出处为 `apps/tray/ui/score.css`、`score.js` 和 `preview.html?mock&page=score&scene=worst` 的窄窗及双栏复现。 [2026-12-26]

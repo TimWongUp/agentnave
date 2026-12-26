@@ -14,7 +14,7 @@ from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS
 from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.packer import Detail
-from agentnave.transport.report_pages import PAGE_RESERVE, budget, deliver, report_page
+from agentnave.transport.report_pages import PAGE_RESERVE, budget, cursor_next, deliver, report_page
 from agentnave.transport.report_pages import WAIT_BYTES as WAIT_BYTES
 from agentnave.transport.reports import REPORT_NOTICE, project_report
 from agentnave.transport.sections import SectionLocation, index_message, wait_summary
@@ -539,8 +539,10 @@ def budget_wait(
             _terminal(cast(dict[str, object], update))
     envelope = payload if outer is None else outer
     chars = delivery.max_chars
-    if _size(envelope) <= budget(conversations) and (
-        chars is None or sum(len(u.get("output", "")) for u in payload["updates"]) <= chars
+    if (
+        not payload["rounds"]
+        and _size(envelope) <= budget(conversations)
+        and (chars is None or sum(len(u.get("output", "")) for u in payload["updates"]) <= chars)
     ):
         conversations.file_conflict_dedup.finish_delivery(
             id(payload), delivered="file_conflicts_total" in payload
@@ -566,7 +568,7 @@ def budget_wait(
             for key in _ACTION_REQUIRED:
                 cast(dict[str, object], report).pop(key, None)
     # Keep actions and meeting results on the normal metadata transport.
-    if _size(envelope) > budget(conversations) - PAGE_RESERVE:
+    if payload["rounds"] or _size(envelope) > budget(conversations) - PAGE_RESERVE:
         _budget_details(
             payload, delivery, manager_session_id, ctx, outer=outer, reserve=PAGE_RESERVE
         )
@@ -628,9 +630,13 @@ def _budget_details(
         )
     if receipt.overflow:
         owner = _owner(conversations, manager_session_id)
-        payload["cursor"] = runtime.transport_snapshots.put(
-            owner, _overflow_items(receipt.overflow), pending=bool(reserve)
-        )
+        items = _overflow_items(receipt.overflow)
+        if reserve:
+            # Keep the host's original continuation after the last metadata page.
+            items.append(
+                {"resume_wait": payload["all_finished"], "next": receipt.envelope.get("next")}
+            )
+        payload["cursor"] = runtime.transport_snapshots.put(owner, items, pending=True)
     else:
         payload.pop("cursor")
         payload.pop("cursor_lifetime")
@@ -643,6 +649,11 @@ def _owner(conversations: Conversations, manager_session_id: str | None) -> str:
 def wait_page(
     ctx: Context[Runtime], manager_session_id: str | None, cursor: str, seq: int | None
 ) -> WaitPayload:
+    if (
+        manager_session_id is not None
+        and not ctx.request_context.lifespan_context.conversations.boss_key_of(manager_session_id)
+    ):
+        raise ValueError("Invalid manager_session_id")
     if cursor.startswith("r:"):
         return report_page(ctx.request_context.lifespan_context, manager_session_id, cursor, seq)
     page: WaitPayload = {
@@ -653,6 +664,7 @@ def wait_page(
         "rounds": [],
         "cursor": f"{_CURSOR}.{'0' * 12}",
         "cursor_lifetime": "process",
+        "next": cursor_next(f"{_CURSOR}.{'0' * 12}", manager_session_id),
     }
     if seq is not None:
         page["seq"] = seq
@@ -665,11 +677,18 @@ def wait_page(
     owner = _owner(runtime.conversations, manager_session_id)
     items, following = runtime.transport_snapshots.page(owner, cursor, fits=fits)
     page["transport_items"] = items
-    if not following:
-        runtime.transport_snapshots.received(cursor)
     if following:
         page["cursor"] = following
+        page["next"] = cursor_next(following, manager_session_id)
     else:
+        runtime.transport_snapshots.received(cursor)
         page.pop("cursor")
         page.pop("cursor_lifetime")
+        page.pop("next")
+        if items and "resume_wait" in items[-1]:
+            footer = items[-1]
+            page["transport_items"] = items[:-1]
+            page["all_finished"] = bool(footer["resume_wait"])
+            if isinstance(after := footer.get("next"), str):
+                page["next"] = after
     return page

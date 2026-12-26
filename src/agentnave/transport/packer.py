@@ -217,17 +217,18 @@ class Snapshots:
 
     def put(self, owner: str, items: list[dict[str, object]], *, pending: bool = False) -> str:
         self._prune()
-        if len(self._items) >= 32:
-            oldest = next(iter(self._items))
+        # Only disposable snapshots compete for the history cache. Unread waits
+        # are released on delivery or expire after the same ten-minute lifetime.
+        while len(self._items) - len(self._pending) >= 32:
+            oldest = next(key for key in self._items if key not in self._pending)
             del self._items[oldest]
-            self._pending.discard(oldest)
         token = uuid4().hex
         if pending:
             self._pending.add(token)
         self._items[token] = (
             time.monotonic() + 600,
             owner,
-            items if pending else _page_items(items),
+            items if owner.startswith("reports:") else _page_items(items),
         )
         return token
 
