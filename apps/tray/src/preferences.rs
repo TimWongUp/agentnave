@@ -152,6 +152,7 @@ pub fn localize(html: &[u8], general: &Value) -> Vec<u8> {
         _ => "zh-CN",
     };
     let theme = general["theme"].as_str().unwrap_or("system");
+    let office_theme = general["office_theme"].as_str().unwrap_or("clockwork");
     let motion = general["motion"].as_str().unwrap_or("system");
     let character_style = general["character_style"].as_str().unwrap_or("static");
     let battery_still = general["battery_still"].as_bool().unwrap_or(false);
@@ -162,7 +163,7 @@ pub fn localize(html: &[u8], general: &Value) -> Vec<u8> {
         ""
     };
     let replacement = format!(
-        r#"<html lang="{lang}" data-lang="{language}" data-theme="{theme}" data-motion="{motion}" data-character-style="{character_style}" data-battery-still="{battery_still}" data-pause-unfocused="{pause_unfocused}"{on_battery}"#
+        r#"<html lang="{lang}" data-lang="{language}" data-theme="{theme}" data-office-theme="{office_theme}" data-motion="{motion}" data-character-style="{character_style}" data-battery-still="{battery_still}" data-pause-unfocused="{pause_unfocused}"{on_battery}"#
     );
     match html.windows(opening.len()).position(|w| w == opening) {
         Some(at) => [

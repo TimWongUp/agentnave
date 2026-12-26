@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/manage/manage.css">
 <link rel="stylesheet" href="/chat/chat.css">
 <link rel="stylesheet" href="/chat/chat-timeline.css">
+<link rel="stylesheet" href="/chat/office-look.css">
 <link rel="stylesheet" href="/chat/voice-menu.css">
 <link rel="stylesheet" href="/chat/onboarding.css">
 <script src="/avatars.js" defer></script>
@@ -33,6 +34,8 @@
 <script src="/chat/chat-state.js" defer></script>
 <script src="/chat/laptop.js" defer></script>
 <script src="/chat/chat-usage.js" defer></script>
+<script src="/chat/office-gears.js" defer></script>
+<script src="/chat/office-look.js" defer></script>
 <script src="/chat/chat-swarm.js" defer></script>
 <script src="/chat/chat-office.js" defer></script>
 <script src="/chat/chat-timeline.js" defer></script>
@@ -77,13 +80,13 @@
         <div class="management">
           <section id="boss" class="zone boss-zone" aria-label="主管办公室" data-en-label="Supervisor’s office"></section>
           <section id="direct" class="zone" hidden>
-            <h2 class="zone-h" data-en="Direct reports">直属员工</h2>
+            <h2 class="zone-h" data-en="Direct reports">直属员工<span id="direct-count" class="zone-count"></span></h2>
             <div class="pod-grid"></div>
           </section>
         </div>
         <div id="rooms" class="rooms"></div>
         <section class="zone wide desks-zone" aria-labelledby="desks-title">
-          <h2 class="zone-h" id="desks-title" data-en="Open desks">开放工位<span id="desks-count" class="zone-count"></span></h2>
+          <h2 class="zone-h" id="desks-title" data-en="Direct teams">直属小组<span id="desks-count" class="zone-count"></span></h2>
           <div id="desks" class="desks"></div>
         </section>
         <div id="wires" aria-hidden="true"></div>

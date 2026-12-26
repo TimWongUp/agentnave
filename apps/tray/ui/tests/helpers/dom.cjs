@@ -79,12 +79,14 @@ function createDocument() {
     matches(selector) {
       return selector.split(",").some((part) => {
         const steps = part.trim().split(/\s+/);
-        const one = (node, step) => {
+        const one = (node, whole) => {
+          const step = whole.replace(/:not\(([^)]*)\)/g, "");
+          for (const [, other] of whole.matchAll(/:not\(([^)]*)\)/g)) if (one(node, other)) return false;
           const tag = /^[a-z][a-z0-9]*/i.exec(step)?.[0];
           if (tag && node.tagName !== tag.toUpperCase()) return false;
           for (const [, name] of step.replace(/\[[^\]]*\]/g, "").matchAll(/\.([\w-]+)/g)) if (!node.classList.contains(name)) return false;
           for (const [, name, value] of step.matchAll(/\[([\w-]+)(?:="?([^"\]]*)"?)?\]/g))
-            if (!node.hasAttribute(name) || (value !== undefined && node.getAttribute(name) !== value)) return false;
+            if (!(node.hasAttribute(name) || (name === "hidden" && node.hidden)) || (value !== undefined && node.getAttribute(name) !== value)) return false;
           return true;
         };
         if (!one(this, steps.pop())) return false;

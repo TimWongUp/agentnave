@@ -1157,7 +1157,9 @@
     const model = id.model_source === "unknown" ? "" : (fullModelNames() && id.model) || id.model_short || "";
     const level = id.provider === "antigravity" ? model.match(/-(low|medium|high|xhigh)$/) : null;
     const bare = model ? modelName(level ? model.slice(0, level.index) : model) : L("未记录模型", "Model not recorded");
-    return { name: id.numbered ? `${bare} #${id.ordinal}` : bare, effort: who.effort || level?.[1] || "" };
+    // Fast is an option of the run, said like its effort, unless the model's own name says it.
+    const fast = who.fast === true && !/\bfast\b/i.test(bare) && "fast";
+    return { name: id.numbered ? `${bare} #${id.ordinal}` : bare, effort: [who.effort || level?.[1], fast].filter(Boolean).join(" · ") };
   };
   const deskName = (who) => {
     const { name, effort } = deskParts(who);

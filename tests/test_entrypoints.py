@@ -7013,13 +7013,16 @@ def test_mcp_instructions_name_the_native_chat_id_once() -> None:
         assert ordinary.count(variable) == 1
         assert "once and reuse it as manager_session_id" in ordinary
         assert ("look up just AgentNave's start_agent and wait" in ordinary) is (name == "codex")
-        assert (
-            mcp_runtime.build_mcp_instructions(host, t3_mode="main", t3_preset="split") == ordinary
-        )
-        assert (
-            mcp_runtime.build_mcp_instructions(host, t3_mode="child")
-            == t3.T3_INACTIVE_CHILD_NOTE + ordinary
-        )
+        t3_active = mcp_runtime.build_mcp_instructions(host, t3_mode="main", t3_preset="split")
+        t3_child = mcp_runtime.build_mcp_instructions(host, t3_mode="child")
+        if name == "codex":
+            assert ordinary == f"{t3_active} {wait_guidance.CODEX_EXEC_HINT}"
+            assert wait_guidance.CODEX_EXEC_HINT not in t3_active
+            assert t3_child == t3.T3_INACTIVE_CHILD_NOTE + t3_active
+        else:
+            assert wait_guidance.CODEX_EXEC_HINT not in ordinary
+            assert t3_active == ordinary
+            assert t3_child == t3.T3_INACTIVE_CHILD_NOTE + ordinary
 
 
 def test_manager_session_id_field_names_the_native_chat_id(tmp_path: Path) -> None:
@@ -7065,7 +7068,7 @@ def test_instructions_say_how_this_host_dispatches_separately(
         monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
         return mcp_runtime.build_mcp_instructions(Host("claude", "env"), **t3)
 
-    for mode, enabled in (("decision", True), ("split", True), ("meetings", False)):
+    for mode, enabled in (("decision", True), ("split", True), ("meetings", False), ("off", False)):
         (tmp_path / "orchestration.json").write_text(json.dumps({"version": 1, "preset": mode}))
         codex = mcp_runtime.build_mcp_instructions(Host("codex", "env"))
         agy_bg = mcp_runtime.build_mcp_instructions(
@@ -7088,15 +7091,29 @@ def test_instructions_say_how_this_host_dispatches_separately(
             assert (separate in other) is enabled
             assert (gather_default in other) is enabled
             assert (gather_wait in other) is enabled
+            assert wait_guidance.CODEX_EXEC_HINT not in other
         assert (separate in codex) is enabled
         assert (gather_default in codex) is enabled
         assert (gather_wait in codex) is enabled
+        assert wait_guidance.CODEX_EXEC_HINT in codex
+        assert wait_guidance.CODEX_EXEC_HINT not in mcp_runtime.build_mcp_instructions(
+            Host("codex", "env"), t3_mode="main"
+        )
+        assert wait_guidance.CODEX_EXEC_HINT not in mcp_runtime.build_mcp_instructions(
+            Host("codex", "env"), t3_mode="child"
+        )
+        assert wait_guidance.CODEX_EXEC_HINT not in mcp_runtime.build_mcp_instructions(
+            Host("codex", "env"), t3_mode="main", t3_preset="split"
+        )
         assert (separate in agy_bg) is enabled
         assert (gather_wait in agy_bg) is enabled
         assert gather_default not in agy_bg
+        assert wait_guidance.CODEX_EXEC_HINT not in agy_bg
         assert ("background watch command" in grok_watch) is enabled
         assert ("--gather" in grok_watch) is enabled
+        assert wait_guidance.CODEX_EXEC_HINT not in grok_watch
         assert (separate in grok_sync) is enabled and (gather_default in grok_sync) is enabled
+        assert wait_guidance.CODEX_EXEC_HINT not in grok_sync
         t3_main = claude("cli", t3_mode="main")
         assert (separate in t3_main) is enabled
         assert claude("cli", t3_mode="child") == t3_main

@@ -12,6 +12,7 @@
 
   const DEFAULTS = {
     theme: "system",
+    office_theme: "clockwork",
     motion: "system",
     scale: 100,
     autostart: false,
@@ -33,6 +34,15 @@
         ["system", L("跟随系统", "System")],
         ["light", L("浅色", "Light")],
         ["dark", L("深色", "Dark")],
+      ],
+    },
+    {
+      key: "office_theme",
+      group: "main",
+      label: () => L("办公室主题", "Office theme"),
+      choices: () => [
+        ["clockwork", L("机芯", "Clockwork")],
+        ["tide", L("潮汐", "Tide")],
       ],
     },
     {
@@ -133,7 +143,7 @@
 
   // appearance.js applies theme and motion on every page; the App zooms the window itself.
   function applyAppearance() {
-    const detail = { theme: effectiveValue("theme"), motion: effectiveValue("motion"), battery_still: effectiveValue("battery_still"), pause_unfocused: effectiveValue("pause_unfocused") };
+    const detail = { theme: effectiveValue("theme"), office_theme: effectiveValue("office_theme"), motion: effectiveValue("motion"), battery_still: effectiveValue("battery_still"), pause_unfocused: effectiveValue("pause_unfocused") };
     window.dispatchEvent(new CustomEvent("agentnave:preferences", { detail }));
   }
 
