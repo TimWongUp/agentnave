@@ -277,6 +277,7 @@ class Conversations(ConversationStore):
                         manager_model=item.manager_model,
                         reported_model=item.reported_model,
                         manager_reported_model=item.manager_reported_model,
+                        manager_reported_effort=item.manager_reported_effort,
                         forward_id=item.forward_id,
                         forward_source=item.forward_source,
                         checkpoint=item.checkpoint,
@@ -309,6 +310,7 @@ class Conversations(ConversationStore):
         manager_model: str | None = None,
         manager_session_id: str | None = None,
         manager_reported_model: str | None = None,
+        manager_reported_effort: str | None = None,
         forward: ForwardSpecs | None = None,
         forward_mode: ForwardMode = "auto",
         board_context: str | None = None,
@@ -341,7 +343,9 @@ class Conversations(ConversationStore):
             )
             # A parallel round starts every seat at once; a serial one runs a seat at a time.
             self._check_capacity(len(seat_ids) if order == "parallel" else 1)
-            manager_reported = self._manager_model(state.manager_session) or manager_reported_model
+            reported_model, reported_effort = self._manager_meta(state.manager_session)
+            manager_reported = reported_model or manager_reported_model
+            manager_effort = reported_effort or manager_reported_effort
             added = [
                 Entry(
                     group.rounds + 1,
@@ -350,6 +354,7 @@ class Conversations(ConversationStore):
                     manager_host=manager_host or self.host.name,
                     manager_model=manager_model,
                     manager_reported_model=manager_reported,
+                    manager_reported_effort=manager_effort,
                     forward_id=item.message_id,
                     forward_source=item.source,
                     capture_incomplete=item.capture_incomplete,
@@ -369,6 +374,7 @@ class Conversations(ConversationStore):
                     manager_host=manager_host or self.host.name,
                     manager_model=manager_model,
                     manager_reported_model=manager_reported,
+                    manager_reported_effort=manager_effort,
                     board_context=board_context,
                     allow_pass=allow_pass,
                     is_winding_down=is_winding_down,
@@ -426,6 +432,7 @@ class Conversations(ConversationStore):
                 raise ValueError(self._not_yours("Group", state.manager_session))
             if group.active is not None or state.pending_review():
                 raise ValueError("post only between rounds, with no answers pending review")
+            manager_reported, manager_effort = self._manager_meta(state.manager_session)
             group.entries.append(
                 Entry(
                     group.rounds,
@@ -434,7 +441,8 @@ class Conversations(ConversationStore):
                     checkpoint=checkpoint,
                     manager_host=self.host.name,
                     manager_model=manager_model,
-                    manager_reported_model=self._manager_model(state.manager_session),
+                    manager_reported_model=manager_reported,
+                    manager_reported_effort=manager_effort,
                 )
             )
             try:
@@ -504,6 +512,7 @@ class Conversations(ConversationStore):
                             manager_model=item.manager_model,
                             reported_model=item.reported_model,
                             manager_reported_model=item.manager_reported_model,
+                            manager_reported_effort=item.manager_reported_effort,
                             forward_id=item.forward_id,
                             forward_source=item.forward_source,
                             checkpoint=item.checkpoint,
@@ -1135,6 +1144,7 @@ class Conversations(ConversationStore):
         explicit_model: bool = False,
         reported_model: str | None = None,
     ) -> TaskRecord:
+        manager_reported, manager_effort = self._manager_meta(manager_session)
         return TaskRecord(
             id=uuid4().hex,
             provider=request.provider,
@@ -1151,7 +1161,8 @@ class Conversations(ConversationStore):
             prompt=prompt,
             manager_host=self.host.name,
             manager_model=manager_model,
-            manager_reported_model=self._manager_model(manager_session),
+            manager_reported_model=manager_reported,
+            manager_reported_effort=manager_effort,
             session_id=request.session_id,
             time=now(),
             role=role,

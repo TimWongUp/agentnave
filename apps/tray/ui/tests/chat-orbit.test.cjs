@@ -370,15 +370,16 @@ test("the supervisor is by far the largest, and a figure and its desk fill every
   for (const [u, least] of [[1.3, 0.51], [1.6, 0.51], [2.2, 0.39]]) {
     const lead = inRing(ring.lead, u, page.run("TEXTS").lead), boss = inRing(ring.boss, u, page.run("TEXTS").boss);
     assert.ok(boss.scene / lead.scene >= 1.5, `${u}: and its figure ${(boss.scene / lead.scene).toFixed(2)} times as large`);
-    for (const [R, { scene, top, name }, lines] of [[ring.lead, lead, 33], [ring.boss, boss, 43]]) {
+    for (const [R, { scene, top, name, say }, lines, end] of [[ring.lead, lead, 33, 0.88], [ring.boss, boss, 54, 0.935]]) {
       // From the top of the hair to the end of the desk's legs.
       const high = scene * (foot - hair), what = `${u}, ring of ${R}`;
       if (R === ring.lead) assert.ok(high / (2 * R) >= least, `${what}: ${(high / 2 / R).toFixed(3)} of the height`);
       // The desk's feet, the hair and the last line all keep inside the ring.
       assert.ok(R - Math.hypot(scene * 0.47, top + foot * scene - R) >= 5, `${what}: ${(R - Math.hypot(scene * 0.47, top + foot * scene - R)).toFixed(1)}px beside the feet`);
       assert.ok(top + hair * scene >= 0.08 * 2 * R && name + lines * u <= 2 * R - 10, `${what}: ${top + hair * scene} ${name + lines * u}`);
-      // No status stands there any more, and no room is kept for one: what is left over is shared by top and bottom.
-      const over = top + hair * scene - 0.082 * 2 * R, under = 2 * R * (R === ring.lead ? 0.88 : 0.908) - lines * u - (top + foot * scene);
+      // What is left over between the top boundary (the status pill on boss, or 8.2% on lead) and the text is shared evenly.
+      const topFloor = R === ring.boss ? Math.max(0.082 * 2 * R, say + 20 * Math.min(u, 1.5) + 4) : 0.082 * 2 * R;
+      const over = top + hair * scene - topFloor, under = 2 * R * end - lines * u - (top + foot * scene);
       assert.ok(Math.abs(over - under) < 3, `${what}: ${over} over the hair, ${under} under the last line`);
       // A team's name of some length has room where it stands.
       if (R === ring.lead && u < 2) assert.ok(Math.hypot(0.62 * R, name + 15 * u - R) <= 0.957 * R, `${what}: the ends of the name`);
@@ -446,10 +447,11 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   o.draw(chat(team("ui"), people.map((one) => as(...one)), people.map(([key, status]) => ({ ...desk(`solo-${key}`), status: key === "ask" ? "review" : key === "off" ? "unknown" : status }))), true);
   const own = (key, name) => o.node(key).children.filter((n) => n.getAttribute("class") === name);
   for (const [key] of people) {
-    assert.deepEqual([o.node(key).dataset.tone, o.node(`solo-${key}`).dataset.tone], [key, key]);
+    const memberTone = key === "bad" || key === "off" ? "done" : key;
+    assert.deepEqual([o.node(key).dataset.tone, o.node(`solo-${key}`).dataset.tone], [memberTone, key]);
     // A direct report has rings around the whole figure; a member a piece of the fan, lit along its edge, and a ring around the face.
     assert.deepEqual([own(`solo-${key}`, "frame").length, own(`solo-${key}`, "slice").length, own(key, "frame").length, own(key, "slice").length], [1, 0, 0, 1]);
-    assert.deepEqual(own(key, "slice")[0].children.map((n) => [n.getAttribute("class"), /^M.+A.+/.test(n.getAttribute("d"))]), [["line", true], ["lit", true]]);
+    if (memberTone === key) assert.deepEqual(own(key, "slice")[0].children.map((n) => [n.getAttribute("class"), /^M.+A.+/.test(n.getAttribute("d"))]), [["line", true], ["lit", true]]);
     assert.equal(o.node(key).querySelector(".frame").parentNode, o.node(key).querySelector(".finished-face"));
   }
   assert.deepEqual([o.el.boss.querySelectorAll(".boss-ring").length, o.el.boss.querySelectorAll(".frame").length], [1, 0], "the supervisor has one ring, the largest");
@@ -500,7 +502,7 @@ test("the finished wait in the corner, off the canvas: opening, using and closin
   assert.equal(button().getAttribute("aria-expanded"), "true");
   // By team, with its tally and its members' cells, then the direct reports, then how many are not listed.
   const [docs, direct, rest] = list().children;
-  assert.deepEqual([docs.className, docs.querySelector(".folded-head .desk").dataset.key, docs.querySelector(".pod-tally").textContent], ["folded-team", "docs", "2 完成"]);
+  assert.deepEqual([docs.className, docs.querySelector(".folded-head .desk").dataset.key, docs.querySelector(".pod-tally").textContent], ["folded-team", "docs", "2 已结束"]);
   assert.deepEqual(docs.querySelectorAll(".pod-grid .worker").map((n) => [n.dataset.key, Boolean(n.querySelector(".frame"))]).sort(), [["d1", true], ["d2", true]]);
   assert.deepEqual([direct.className, direct.querySelectorAll(".desk").map((n) => n.dataset.key).sort()], ["folded-direct", ["old", "older"]]);
   assert.match(rest.textContent, /4/);
@@ -1254,9 +1256,9 @@ test("envelopes and lines share the world's coordinates, and linear keeps nothin
 test("rings say state by colour alone, no word for it on either level; the model stands in a lead's ring and never on a member", () => {
   const o = office();
   o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }),
-    desk("pro", { lead: "ui", status: "succeeded", asking: 0 }, { bot: "artist" }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" })), true);
-  for (const key of ["ui", "ask", "pro", "bad"]) assert.equal(o.node(key).querySelector(".row-state").hidden, true, key);
-  assert.deepEqual(["ask", "pro", "bad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "bad"]);
+    desk("pro", { lead: "ui", status: "succeeded", asking: 0 }, { bot: "artist" }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" }), desk("soloBad", null, { status: "failed" })), true);
+  for (const key of ["ui", "ask", "pro", "bad", "soloBad"]) assert.equal(o.node(key).querySelector(".row-state").hidden, true, key);
+  assert.deepEqual(["ask", "pro", "bad", "soloBad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "done", "bad"]);
   assert.match(o.node("pro").getAttribute("aria-label"), /已完成/, "it is read out all the same");
   // Without a name of its own a team has its model there, once; a member shows nothing.
   o.draw(chat(team("ui"), [desk("a", { lead: "ui", status: "succeeded", asking: 0 }, { role: null })], [desk("anon", { lead: null, status: "succeeded", asking: 0 }, { role: null }), desk("w", { lead: "anon", status: "succeeded", asking: 0 })]), true);
@@ -1281,8 +1283,8 @@ test("rings say state by colour alone, no word for it on either level; the model
   for (const [selector, name] of [[".stage :is(.desk:not(.compact), .boss-zone) .scene", "var(--top)"],
     [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .desk:not(.compact) .nm", "calc(var(--name) + 17 * var(--u))"], [".stage .desk:not(.compact, [data-named]) .nm", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .cli", "var(--name)"]]) assert.ok(at(selector, name), selector);
   assert.deepEqual([o.el.floor, o.el.boss].map((node) => ["--top", "--foot", "--name"].every((name) => node.style.getPropertyValue(name) !== "")), [true, true]);
-  // Over a figure stands nothing but a small mark, and only where someone is needed: a question or a failure.
-  assert.deepEqual(["ui", "ask", "pro", "bad"].map((key) => { o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }), desk("pro", { lead: "ui", status: "succeeded", asking: 0 }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" }))); return o.node(key).querySelector(".say").textContent; }), ["", "?", "", "!"]);
+  // Over a figure stands nothing but a small mark, and only where someone is needed: a question, or a lead/direct failure (not a member failure).
+  assert.deepEqual(["ui", "ask", "pro", "bad", "soloBad"].map((key) => { o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }), desk("pro", { lead: "ui", status: "succeeded", asking: 0 }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" }), desk("soloBad", null, { status: "failed" }))); return o.node(key).querySelector(".say").textContent; }), ["", "?", "", "", "!"]);
 });
 
 test("the hive has whom the canvas has, each at the same hour, and nobody the list in the corner holds", () => {
@@ -1346,6 +1348,9 @@ test("the account is told on the card a resting pointer brings up, and nowhere i
   linear.onclick();
   assert.equal(o.peek.hidden, true);
   o.draw(chat([desk("ui", { lead: null }, { account }), desk("a", { lead: "ui" }, { account, access: "write", bot: "artist" })]), true);
+  // Ended members sit inside the linear folded row; expanding it makes hover/focus cards work as usual.
+  const endedBtn = o.pod("ui").querySelector(".pod-done");
+  if (endedBtn) endedBtn.click();
   const row = o.node("a"), matches = row.matches;
   row.matches = (selector) => (selector === ".desk:focus-visible" ? true : matches.call(row, selector));
   for (const [type, over] of [["pointerover", "pointerleave"], ["focusin", "focusout"]]) {
@@ -1564,13 +1569,82 @@ test("the supervisor's clock is right: by the second, after the page was hidden,
   assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:root\[data-still\] \.second \{ visibility: hidden; \}/);
 });
 
-test("a failure or a question among the others shows on their number", () => {
-  const o = office(), busy = Array.from({ length: 7 }, (_, i) => member(`b${i}`, 10 + i, "running"));
-  o.draw(chat(lead7(), member("bad", 1, "failed"), member("done", 2), ...busy), true);
-  const { faces, more } = crewOf(o);
-  assert.deepEqual([faces.includes("bad"), more.dataset.tone, more.children[0].textContent, more.children[1].textContent], [false, "bad", "+2", "!"]);
-  assert.match(more.getAttribute("aria-label"), /1 位未成功/);
-  o.draw(chat(lead7(), member("bad", 1, "failed"), member("q", 0, "running", 1), ...busy));
-  assert.deepEqual([more.dataset.tone, more.children[1].textContent], ["ask", "?"]);
-  assert.match(more.getAttribute("aria-label"), /1 位待答复，1 位未成功/);
+test("failed, blocked or stopped members never occupy the seven faces and fold into +N without a red badge; rerunning brings them back and an all-failed team still lays out cleanly", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const o = office({ theme });
+    // Even with fewer than 7 total members, failed/blocked/cancelled members do not occupy faces.
+    o.draw(chat(lead7(), member("ok", 1), member("bad", 5, "failed"), member("blk", 6, "blocked"), member("stop", 7, "cancelled")), true);
+    let { faces, more } = crewOf(o);
+    assert.deepEqual(faces, ["ok"], `${theme}: only succeeded/active members take face slots`);
+    assert.deepEqual([more.hidden, more.dataset.tone, more.children[0].textContent, more.children[1].textContent], [false, undefined, "+3", ""], `${theme}: +N carries no ! or bad tone`);
+    assert.doesNotMatch(more.getAttribute("aria-label"), /未成功/);
+    // The strand to the lead does not turn red for member failures.
+    const strand = o.el.wires.querySelector(".strand");
+    assert.equal(strand.classList.contains("bad"), false, `${theme}: strand stays non-bad`);
+    // Opening "+N" still reveals each member's real failed/blocked/cancelled state.
+    o.fire(more, "click");
+    const rows = o.el.corner.querySelectorAll(".rest .td-row");
+    assert.deepEqual(rows.map((r) => [r.dataset.tone, r.querySelector(".td-name").textContent]), [["off", "职责 stop"], ["bad", "职责 blk"], ["bad", "职责 bad"]], theme);
+    o.escape();
+    // Rerunning a failed member brings it right back onto the canvas.
+    o.draw(chat(lead7(), member("ok", 1), member("bad", 20, "running"), member("blk", 6, "blocked"), member("stop", 7, "cancelled")));
+    ({ faces, more } = crewOf(o));
+    assert.deepEqual([...faces].sort(), ["bad", "ok"], `${theme}: rerun member returns to canvas`);
+    assert.equal(more.children[0].textContent, "+2");
+    // Only a question among the others puts "?" on +N.
+    const busy = Array.from({ length: 7 }, (_, i) => member(`b${i}`, 10 + i, "running"));
+    o.draw(chat(lead7(), member("bad", 1, "failed"), member("q", 0, "running", 1), ...busy));
+    ({ more } = crewOf(o));
+    assert.deepEqual([more.dataset.tone, more.children[1].textContent], ["ask", "?"], theme);
+    assert.match(more.getAttribute("aria-label"), /1 位待答复/);
+    assert.doesNotMatch(more.getAttribute("aria-label"), /未成功/);
+    // When every member of a team fails, 0 faces are drawn, +N is positioned cleanly outside the lead, and floor geometry holds.
+    o.draw(chat(lead7(), member("f1", 1, "failed"), member("f2", 2, "blocked"), desk("solo", null, { status: "failed" })));
+    ({ faces, more } = crewOf(o));
+    assert.deepEqual([faces.length, more.hidden, more.children[0].textContent, more.children[1].textContent], [0, false, "+2", ""], `${theme}: all-failed team`);
+    assert.ok(Number.isFinite(parseFloat(more.style.left)) && Number.isFinite(parseFloat(more.style.top)), `${theme}: +N has valid coordinates`);
+    assert.equal(o.node("solo").dataset.tone, "bad", `${theme}: direct report failure still alerts`);
+    checkFloor(o, `${theme} all-failed`);
+  }
+});
+
+test("supervisor status pill clears the inner ring by >= 4px at all four corners and never covers the figure across zoom levels and themes", () => {
+  const { page } = office();
+  const [RINGS, PLATES, TEXTS, inRing, inPlate] = ["RING", "PLATES", "TEXTS", "inRing", "inPlate"].map((name) => page.run(name));
+  const R = RINGS.boss, inner = R - 3.5, HAIR = 0.028;
+  for (const [name, atOf] of [["clockwork", (u) => inPlate(R, u, PLATES.boss)], ["tide", (u) => inRing(R, u, TEXTS.boss)]]) {
+    for (const u of [1.3, 1.45, 1.6, 1.8, 2, 2.2]) {
+      const at = atOf(u), cap = Math.min(u, 1.5), h = 20 * cap;
+      // Longest realistic ZH/EN labels ("Waiting on 12", "12 to answer", "等 12 个回复"): <= 112*cap wide, capped by --say-w.
+      const w = Math.min(at["say-w"], 112 * cap);
+      assert.ok(at["say-w"] >= 112 * cap - 1, `${name} u=${u}: max width fits longest copy (${at["say-w"]})`);
+      for (const y of [at.say, at.say + h]) {
+        const corner = Math.hypot(w / 2, y - R);
+        assert.ok(corner <= inner - 4, `${name} u=${u} y=${y}: corner dist ${corner.toFixed(2)} must be <= ${inner - 4}`);
+      }
+      assert.ok(at.say + h <= at.top + HAIR * at.scene + 0.01, `${name} u=${u}: pill bottom (${(at.say + h).toFixed(1)}) stays above hair (${(at.top + HAIR * at.scene).toFixed(1)})`);
+    }
+  }
+});
+
+test("boss effort renders from speaker.effort or existing-session boss_effort fallback, and workspace usage lives in the header", () => {
+  const o = office();
+  const c = { ...chat(desk("solo")), host: "claude", boss_effort: "high" };
+  c.messages = [{ id: "p1", kind: "prompt", time: at, speaker: { role: "manager", provider: "claude", model: "claude-opus-4-6" } }];
+  o.draw(c, true);
+  assert.equal(o.state.bossRec.state.textContent, "Opus 4.6 · high");
+  assert.equal(o.state.bossRec.state.querySelector(".eff").textContent, " · high");
+  // Message-level speaker.effort takes precedence over fallback.
+  c.messages[0].speaker.effort = "medium";
+  o.draw(c);
+  assert.equal(o.state.bossRec.state.textContent, "Opus 4.6 · medium");
+  // Usage is no longer mounted inside #boss in either orbit or linear.
+  assert.equal(o.el.boss.querySelector(".boss-usage"), null);
+  o.el.floor.dataset.layout = "linear";
+  o.draw(c);
+  assert.equal(o.el.boss.querySelector(".boss-usage"), null);
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: 12px/);
+  assert.match(css, /@container \(max-width: 720px\) \{\s*\.boss-usage-detail \{ display: none; \}/);
+  assert.match(css, /\.fh-sum \.boss-usage \{ display: none; \}/);
 });

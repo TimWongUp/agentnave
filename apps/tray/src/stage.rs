@@ -291,6 +291,9 @@ fn manager_speaker(identity: &Value, opened_by: Option<&str>, name: &str) -> Val
     } else {
         "native"
     });
+    if let Some(effort) = opt_text(identity, "manager_reported_effort") {
+        who["effort"] = json!(effort);
+    }
     who["handle"] = json!("@boss");
     who
 }
@@ -371,6 +374,8 @@ struct Group {
     app: Option<&'static str>,
     /// The name the boss's CLI gives this chat in its own session record, when readable.
     cli_title: Option<CliTitle>,
+    /// The real effort level recorded in the boss's own session record, when readable.
+    boss_effort: Option<String>,
     /// The user renamed the conversation that names this chat.
     renamed: bool,
     created: String,
@@ -565,6 +570,8 @@ pub(crate) struct Places<'a> {
     pub sidebar: &'a SidebarState,
     /// The CLI's own name for each workspace's boss chat.
     pub titles: &'a HashMap<String, CliTitle>,
+    /// The real effort level recorded in each workspace's boss session, when readable.
+    pub efforts: &'a HashMap<String, String>,
     /// The conversations the user renamed in the App.
     pub renamed: &'a BTreeSet<String>,
     /// The data root, for whether a task left a record of its steps.
@@ -786,6 +793,7 @@ fn unprojected_groups(
         }
         group.app = apps.get(&group.id).copied();
         group.cli_title = places.titles.get(&group.id).cloned();
+        group.boss_effort = places.efforts.get(&group.id).cloned();
         group.renamed = group
             .first_title
             .as_ref()

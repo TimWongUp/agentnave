@@ -135,15 +135,23 @@ test("whoever the canvas does not show is not here either: no cell, no hour, no 
   assert.deepEqual(o.el.hive.querySelectorAll(".u").map((n) => n.getAttribute("data-unit")), ["gone", "lead", "solo", "@boss"], "the latest given work is at twelve");
 });
 
-test("a cell says what in it is most to be seen to: a question, then a failure, then how many are at work; no line crosses the hive", () => {
+test("a cell says what in it is most to be seen to: a question, a lead/direct failure, or how many are at work; member failures stay grey", () => {
   const o = hive(), core = (id) => o.unit(id).querySelector(".n")?.textContent ?? null;
-  const desks = [...team("lead", { key: "w", status: "running" }, { key: "v", status: "running" }, { key: "z", status: "failed", end: "failed" }), desk("solo", "running"), desk("quiet"), desk("lost", "failed"), ...team("fin", "f")];
+  const desks = [
+    ...team("lead", { key: "w", status: "running" }, { key: "v", status: "running" }, { key: "z", status: "failed", end: "failed" }),
+    ...team("badlead", "m1").map((d, i) => (i ? d : { ...d, status: "failed", swarm: { ...d.swarm, status: "failed" } })),
+    desk("solo", "running"), desk("quiet"), desk("lost", "failed"), ...team("fin", "f"),
+    ...team("allbad", { key: "a1", status: "failed", end: "failed" }, { key: "a2", end: "cancelled" }),
+  ];
   o.draw(desks, { asks: ["w", "solo"] });
-  assert.deepEqual(["lead", "solo", "quiet", "lost", "fin"].map(core), ["?", "?", null, "!", null]);
-  assert.deepEqual(o.people("lead"), ["ask", "bad", "run", "done"], "along the edge whoever needs someone comes first");
+  assert.deepEqual(["lead", "badlead", "solo", "quiet", "lost", "fin", "allbad"].map(core), ["?", "!", "?", null, "!", null, null]);
+  assert.deepEqual(o.people("lead"), ["ask", "run", "done", "done"], "failed member z reads as done grey, not bad red");
+  assert.deepEqual(o.people("badlead"), ["bad", "done"], "a failed lead itself still shows a bad segment");
+  assert.deepEqual(o.people("allbad"), ["done", "done", "done"], "all-failed members render as grey ended with no !");
   assert.equal(o.unit("fin").querySelectorAll(".tick").length, 1, "all done is ticked off");
+  assert.equal(o.unit("allbad").querySelectorAll(".tick").length, 1, "team whose members all failed ticks off quietly when lead succeeded");
   o.draw(desks);
-  assert.deepEqual(["lead", "solo"].map(core), ["!", null], "answered, the question is gone");
+  assert.deepEqual(["lead", "badlead", "solo", "lost"].map(core), ["2", "!", null, "!"], "answered, lead shows running count (2), not !");
   o.draw(desks.filter((d) => d.key !== "z"));
   assert.equal(core("lead"), "2");
   assert.equal(o.el.hive.querySelectorAll("polyline").every((n) => n.classList.contains("seg")), true);
@@ -205,7 +213,8 @@ test("a click opens what it stands for: orbit's camera follows, linear scrolls t
 
 test("picking a state dims everyone else in place, on the map and on the floor, and a second press lets go", () => {
   const o = hive();
-  const desks = [...team("lead", { key: "w1", status: "running" }, { key: "w2", status: "failed", end: "failed" }, { key: "w3", end: "cancelled" }), desk("solo", "running")];
+  // Failed/cancelled members count under "done", while a failed direct report still counts under "bad".
+  const desks = [...team("lead", { key: "w1", status: "running" }, { key: "w2", status: "failed", end: "failed" }, { key: "w3", end: "cancelled" }), desk("solo", "running"), desk("broken", "failed")];
   // A seat in a meeting that has nothing to do is nobody's state.
   const seat = desk("seat", "idle", null, { room: "r" }), rooms = [{ id: "r", title: "评审", live: true, seats: [{ desk: "seat" }] }];
   o.draw([...desks, seat], { asks: ["solo"], rooms });
@@ -213,22 +222,25 @@ test("picking a state dims everyone else in place, on the map and on the floor, 
   assert.deepEqual(o.unit("room:r").querySelectorAll(".c").map((n) => [n.getAttribute("data-s"), n.classList.contains("off")]), [["idle", true], ["idle", true]], "neither the seat nor the meeting's own mark");
   o.button("done").onclick();
   o.draw(desks, { asks: ["solo"] });
-  assert.deepEqual(["run", "ask", "done", "bad"].map((k) => o.button(k).textContent), ["进行中1", "待答复1", "已完成1", "未成功2"]);
+  assert.deepEqual(["run", "ask", "done", "bad"].map((k) => o.button(k).textContent), ["进行中1", "待答复1", "已完成3", "未成功1"]);
   const svg = o.svg();
   // Whoever is alone in a cell, and each stretch of an edge.
   const lit = () => o.el.hive.querySelectorAll(".u").flatMap((u) => (u.classList.contains("one") ? u.querySelectorAll("polygon.c") : u.querySelectorAll(".seg"))).filter((n) => !n.classList.contains("off")).length;
   const total = lit();
-  for (const [k, n] of [["run", 1], ["ask", 1], ["done", 1], ["bad", 2]]) {
+  for (const [k, n] of [["run", 1], ["ask", 1], ["done", 3], ["bad", 1]]) {
     o.button(k).onclick();
     assert.equal(lit(), n, k);
-    assert.equal(o.unit("lead").querySelector(".n").classList.contains("off"), k !== "bad", "what a cell says is somebody's state as well");
+    assert.equal(o.unit("lead").querySelector(".n").classList.contains("off"), k !== "run", "lead's center count belongs to run, not bad");
     assert.equal(o.el.floor.getAttribute("data-only"), k);
     assert.deepEqual(o.el.hive.querySelectorAll(".hive-only button").filter((b) => b.getAttribute("aria-pressed") === "true"), [o.button(k)]);
   }
+  // When w1 (a member) fails, it joins done (not bad), so bad filter stays at 1 (the direct report).
   o.draw(desks.map((d) => (d.key === "w1" ? { ...d, status: "failed", swarm: { ...d.swarm, status: "failed" } } : d)), { asks: ["solo"] });
-  assert.equal(lit(), 3, "polls keep the choice");
-  o.button("bad").onclick();
-  assert.deepEqual([lit(), o.el.floor.getAttribute("data-only"), o.button("bad").getAttribute("aria-pressed")], [total, null, "false"]);
+  assert.equal(lit(), 1, "polls keep the choice and member failure does not enter bad");
+  o.button("done").onclick();
+  assert.equal(lit(), 4, "all four members/lead in the team are now in done");
+  o.button("done").onclick();
+  assert.deepEqual([lit(), o.el.floor.getAttribute("data-only"), o.button("done").getAttribute("aria-pressed")], [total, null, "false"]);
   const same = o.svg();
   o.button("run").onclick();
   assert.equal(o.svg(), same, "nothing is drawn again for it, so it can fade");

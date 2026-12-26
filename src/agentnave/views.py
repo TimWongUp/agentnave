@@ -112,6 +112,7 @@ def _show(state: Conversation) -> dict[str, object]:
                 "manager_host": entry.manager_host,
                 "manager_model": entry.manager_model,
                 "manager_reported_model": entry.manager_reported_model,
+                "manager_reported_effort": entry.manager_reported_effort,
                 "reported_model": entry.reported_model,
                 **(
                     {"forward_id": entry.forward_id, "forward_source": entry.forward_source}
@@ -239,6 +240,9 @@ def _director(state: Conversation, peers: list[MemberName] | None = None) -> dic
                     "manager_model": getattr(openers.get(round_.number), "manager_model", None),
                     "manager_reported_model": getattr(
                         openers.get(round_.number), "manager_reported_model", None
+                    ),
+                    "manager_reported_effort": getattr(
+                        openers.get(round_.number), "manager_reported_effort", None
                     ),
                 }
             ),

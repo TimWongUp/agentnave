@@ -69,7 +69,12 @@ globalThis.OfficeGears = (() => {
   const COUNT = 19; // half the size of the number of the others
   function team(n, more = false) {
     const Z = TEETH.lead, { tip } = wheel(Z), small = wheel(TEETH.member).tip, far = apart(Z), step = between(Z, n < 4 ? 18 : n < 6 ? 11 : 5), parts = [[0, 0, 0, 0, tip]];
-    if (!n) return { Z, cells: [], parts, more: null, half: 0, edge: tip };
+    if (!n) {
+      if (!more) return { Z, cells: [], parts, more: null, half: 0, edge: tip };
+      const r = tip + COUNT + 7;
+      parts.push([r, 0, 0, 0, COUNT + 4]);
+      return { Z, cells: [], parts, more: [0, r], half: COUNT / r, edge: tip };
+    }
     // The number stands close to the large wheel, clear of the last small one whether that is in the mesh or not.
     const r = tip + COUNT + 7, clear = small + COUNT + 4, tail = more ? Math.max(...[far, far + OUT].map((d) => Math.acos(clamp((d * d + r * r - clear * clear) / (2 * d * r), -1, 1)))) : 0;
     const cells = Array.from({ length: n }, (_, i) => (i - (n - 1) / 2) * step), wide = cells[n - 1] + Math.asin(small / far);

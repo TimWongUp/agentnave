@@ -474,7 +474,7 @@ fn profile_route_hit_breakdown() {
         let conn = crate::db::read(&reader.root).unwrap().unwrap();
         let _ = reader.boss_apps.cwds(&conn, || homes.clone());
     });
-    let (_, _, boss_cwds) = reader
+    let (_, _, boss_cwds, _) = reader
         .boss_apps
         .route_data_from(&scan.boss_rows, || homes.clone());
     let t_origins = avg(&|| {

@@ -44,6 +44,7 @@ pub(super) fn is_settled(modified: SystemTime) -> bool {
 
 mod antigravity;
 mod cwd;
+mod effort;
 mod other;
 mod title;
 pub(crate) use title::CliTitle;
@@ -100,6 +101,7 @@ impl Homes {
 pub(super) type RouteData = (
     Vec<(String, &'static str)>,
     Vec<(String, CliTitle)>,
+    HashMap<String, String>,
     HashMap<String, String>,
 );
 
@@ -242,7 +244,8 @@ impl BossApps {
         let apps = self.resolve_apps(&rows.bosses, &found);
         let titles = resolve_titles(rows, &found, &homes);
         let cwds = cwd::resolve_cwds(self, &rows.cwd_bosses, &found, &homes);
-        (apps, titles, cwds)
+        let efforts = resolve_efforts(rows, &found);
+        (apps, titles, cwds, efforts)
     }
 
     /// Working directory of each workspace's original boss session, read from its session records.
@@ -506,6 +509,46 @@ impl BossApps {
         lock().insert(file.to_owned(), (len, app));
         app
     }
+}
+
+fn resolve_efforts(rows: &BossRows, found: &Found) -> HashMap<String, String> {
+    let mut efforts = HashMap::new();
+    for boss in &rows.bosses {
+        let Some(file) = transcript(boss, found) else {
+            continue;
+        };
+        let found_effort = match boss.host.as_str() {
+            "claude" => effort::claude(file),
+            "codex" => effort::codex(file),
+            _ => None,
+        };
+        if let Some(level) = found_effort {
+            efforts.insert(boss.workspace.clone(), level);
+        }
+    }
+    for (workspace, host, file) in &rows.other_title_rows {
+        if host == "pi"
+            && let Some(level) = effort::pi(Path::new(file))
+        {
+            efforts.insert(workspace.clone(), level);
+        }
+    }
+    for boss in &rows.cwd_bosses {
+        if boss.host != "pi" || efforts.contains_key(&boss.workspace) {
+            continue;
+        }
+        let file = boss
+            .file
+            .as_ref()
+            .filter(|file| file.is_file())
+            .or_else(|| found.other_transcripts.get(&boss.key));
+        if let Some(file) = file
+            && let Some(level) = effort::pi(file)
+        {
+            efforts.insert(boss.workspace.clone(), level);
+        }
+    }
+    efforts
 }
 
 fn resolve_titles(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String, CliTitle)> {

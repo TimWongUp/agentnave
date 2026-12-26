@@ -60,6 +60,27 @@ def clean_model(value: object) -> str | None:
     return model if model and model not in {"unknown", "<synthetic>"} else None
 
 
+def clean_effort(value: object) -> str | None:
+    """An effort level fit to show: printable, bounded, and not a placeholder."""
+    if not isinstance(value, str) or len(value) > 40 or not value.isprintable():
+        return None
+    effort = value.strip()
+    return effort if effort and effort not in {"unknown", "<synthetic>"} else None
+
+
+def assistant_effort(event: dict[str, object]) -> str | None:
+    """The main assistant's effort level; a subagent's messages carry parent_tool_use_id."""
+    if event.get("parent_tool_use_id") is not None or event.get("isSidechain") is True:
+        return None
+    if event.get("type") != "assistant":
+        return None
+    return clean_effort(
+        event.get("perTurnEffort")
+        or event.get("effort")
+        or object_dict(object_dict(event.get("message")).get("output_config")).get("effort")
+    )
+
+
 def assistant_model(event: dict[str, object], *, include_init: bool = False) -> str | None:
     """The main assistant's model; a subagent's messages carry parent_tool_use_id."""
     if event.get("parent_tool_use_id") is not None or event.get("isSidechain") is True:
@@ -186,26 +207,35 @@ def session_model(
     host: Host, session_id: str | None, *, since: datetime | None = None
 ) -> str | None:
     """Read this native session's latest model, never a CLI-wide default or other chat."""
-    return _session_model(_HOSTS.get(host.name or ""), session_id, since)
+    return _session_meta(_HOSTS.get(host.name or ""), session_id, since)[0]
+
+
+def session_model_and_effort(
+    host: Host, session_id: str | None, *, since: datetime | None = None
+) -> tuple[str | None, str | None]:
+    """Read this native session's latest model and real effort in a single pass."""
+    return _session_meta(_HOSTS.get(host.name or ""), session_id, since)
 
 
 def codex_session_model(
     session_id: str | None, *, since: datetime, home: Path | None
 ) -> str | None:
     """Read the rollout from the dispatch's CODEX_HOME, or the inherited default."""
-    return _session_model(_transcript_host(_CODEX_TRANSCRIPT, home), session_id, since)
+    return _session_meta(_transcript_host(_CODEX_TRANSCRIPT, home), session_id, since)[0]
 
 
-def _session_model(
+def _session_meta(
     handler: _HostSessions | None, session_id: str | None, since: datetime | None
-) -> str | None:
+) -> tuple[str | None, str | None]:
     if handler is None or session_id is None:
-        return None
+        return None, None
     try:
-        return handler.model(session_id, since)
+        if handler.meta is not None:
+            return handler.meta(session_id, since)
+        return handler.model(session_id, since), None
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         # A relative HERMES_HOME (no file URI) or a missing home folder reads as unknown.
-        return None
+        return None, None
 
 
 def _native_id(session_id: str | None) -> str | None:
@@ -232,6 +262,7 @@ class _Transcript:
     pattern: str
     marker: bytes
     model: Callable[[dict[str, object]], object]
+    effort: Callable[[dict[str, object]], object] | None = None
     timestamped: bool = True
     matches: Callable[[Path, str], bool] = lambda _path, _id: True
 
@@ -253,12 +284,12 @@ def _transcript(
     return max(paths, key=lambda path: path.stat().st_mtime_ns), marker
 
 
-def _transcript_model(
+def _transcript_meta(
     spec: _Transcript, native_id: str, since: datetime | None, home: Path | None
-) -> str | None:
+) -> tuple[str | None, str | None]:
     found = _transcript(spec, native_id, home)
     if found is None:
-        return None
+        return None, None
     path, marker = found
     cutoff = datetime.now(UTC)
     # Transcripts append in time order and can hold huge lines (generated images), so read
@@ -283,11 +314,12 @@ def _transcript_model(
             if stamp.tzinfo is None or stamp > cutoff:
                 continue
             if since is not None and stamp < since:
-                return None
+                return None, None
         value = spec.model(event)
         if (model := clean_model(value)) is not None:
-            return model
-    return None
+            effort = clean_effort(spec.effort(event)) if spec.effort is not None else None
+            return model, effort
+    return None, None
 
 
 def _antigravity_model(native_id: str) -> str | None:
@@ -478,6 +510,7 @@ class _HostSessions:
     model: Callable[[str, datetime | None], str | None]
     database: Callable[[], Path] | None = None
     table: str = ""
+    meta: Callable[[str, datetime | None], tuple[str | None, str | None]] | None = None
 
 
 def _codex_model(event: dict[str, object]) -> object:
@@ -486,6 +519,26 @@ def _codex_model(event: dict[str, object]) -> object:
         if event.get("type") == "turn_context"
         else None
     )
+
+
+def _codex_effort(event: dict[str, object]) -> object:
+    if event.get("type") != "turn_context":
+        return None
+    payload = object_dict(event.get("payload"))
+    return (
+        payload.get("effort")
+        or object_dict(payload.get("thread_settings")).get("reasoning_effort")
+        or object_dict(object_dict(payload.get("collaboration_mode")).get("settings")).get(
+            "reasoning_effort"
+        )
+    )
+
+
+def _pi_effort(event: dict[str, object]) -> object:
+    message = object_dict(event.get("message"))
+    if message.get("role") != "assistant":
+        return None
+    return message.get("thinkingLevel") or event.get("thinkingLevel")
 
 
 def _codebuddy_model(event: dict[str, object]) -> object:
@@ -505,11 +558,18 @@ def _transcript_host(spec: _Transcript, home: Path | None = None) -> _HostSessio
         found = _transcript(spec, native_id, home) if native_id is not None else None
         return found[0] if found else None
 
-    def model(session_id: str, since: datetime | None) -> str | None:
+    def meta(session_id: str, since: datetime | None) -> tuple[str | None, str | None]:
         native_id = _native_id(session_id)
-        return _transcript_model(spec, native_id, since, home) if native_id is not None else None
+        return (
+            _transcript_meta(spec, native_id, since, home)
+            if native_id is not None
+            else (None, None)
+        )
 
-    return _HostSessions(file, model)
+    def model(session_id: str, since: datetime | None) -> str | None:
+        return meta(session_id, since)[0]
+
+    return _HostSessions(file, model, meta=meta)
 
 
 def _uuid_file(file: Callable[[str], Path | None], session_id: str) -> Path | None:
@@ -529,6 +589,7 @@ _CODEX_TRANSCRIPT = _Transcript(
     "*/*/*/rollout-*-{id}*.jsonl",
     b'"turn_context"',
     _codex_model,
+    effort=_codex_effort,
     matches=_codex_rollout_matches,
 )
 
@@ -543,6 +604,7 @@ _HOSTS = {
             "*/{id}.jsonl",
             b'"assistant"',
             assistant_model,
+            effort=assistant_effort,
         )
     ),
     "pi": _transcript_host(
@@ -553,6 +615,7 @@ _HOSTS = {
             "*/*_{id}.jsonl",
             b'"assistant"',
             lambda event: message_model(object_dict(event.get("message"))),
+            effort=_pi_effort,
         )
     ),
     "codebuddy": _transcript_host(

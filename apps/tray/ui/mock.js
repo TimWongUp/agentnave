@@ -1022,7 +1022,7 @@ All checks passed!
     const group = "swarm-office";
     const levels = q.has("effort"), ladder = ["low", "medium", "high", "xhigh", "max"];
     const manager = levels ? { role: "manager", provider: "antigravity", model: "gemini-4-argon-high", label: "Antigravity" }
-      : { role: "manager", provider: "claude", model: "claude-opus-4-6", label: "Claude Code" };
+      : { role: "manager", provider: "claude", model: "claude-opus-4-6", effort: "high", label: "Claude Code" };
     const desks = [], messages = [], delegations = [], rooms = [];
     const models = [["claude", "claude-opus-4-6"], ["codex", "gpt-5.4"], ["antigravity", "gemini-3.1-pro"], ["deepseek", "deepseek-v4"]];
     const time = s => stamp(w, s);
@@ -1075,7 +1075,7 @@ All checks passed!
     };
     const office = () => {
       messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
-      return { group, label: manager.label, host: manager.provider, title: "办公室重绘与发布验收", project: "agentnave",
+      return { group, label: manager.label, host: manager.provider, boss_effort: manager.effort || null, title: "办公室重绘与发布验收", project: "agentnave",
         project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
         updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks), rooms, delegations, messages,
         isolated: [], members: [] };
@@ -2011,6 +2011,18 @@ All checks passed!
     throw Object.assign(new Error("404"), { status: 404 });
   }
   async function p3Fetch(path) {
+    if (path.startsWith("/app/usage/workspace")) {
+      const gid = new URLSearchParams(path.split("?")[1] || "").get("group");
+      if (gid === "swarm-office") {
+        return {
+          has_data: true,
+          total: { calls: 142, total_tokens: 777420000, cost_usd: 387.44, cache_hit_rate: 0.96 },
+          boss: { calls: 48, total_tokens: 245100000, cost_usd: 132.2, cache_hit_rate: 0.97 },
+          workers: { calls: 94, total_tokens: 532320000, cost_usd: 255.24, cache_hit_rate: 0.95 },
+        };
+      }
+      return { has_data: false };
+    }
     if (path === "/app/bots" || path.startsWith("/app/bots/")) return botFetch(path);
     if (path === "/app/projects") return { projects: structuredClone(mockProjects) };
     if (path === "/app/git-pr/state") return mockGitPr();

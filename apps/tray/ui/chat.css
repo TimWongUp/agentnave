@@ -209,11 +209,21 @@ body.chat-page { --u: 1px; height: 100vh; display: flex; flex-direction: column;
 .fh-sub { flex: 0 0.05 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
 /* One row holds the pills at full size beside at least 7em of title; a narrower office puts the pills on a row of
    their own, always there, so a late Git status never pushes the floor down. The back link (760px and under) needs more. */
-.fh-sum { flex: none; margin-left: auto; display: flex; justify-content: flex-end; gap: 8px; max-width: 100%; }
+.fh-sum { flex: none; margin-left: auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; max-width: 100%; }
+.fh-sum .boss-usage { display: inline-flex; align-items: center; gap: 5px; flex: 0 1 auto; min-width: 0; font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; color: var(--muted); line-height: 1.2; white-space: nowrap; cursor: default; }
+.fh-sum .boss-usage[hidden] { display: none !important; }
+.boss-usage-detail { display: inline-flex; align-items: center; gap: 5px; }
+.boss-usage-refresh { flex: none; display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: inherit; cursor: pointer; }
+.boss-usage-refresh:hover { color: var(--ink); background: var(--hover); }
+.boss-usage-refresh svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+@container (max-width: 720px) {
+  .boss-usage-detail { display: none; }
+}
 @container (max-width: 580px) {
   .floor-head { flex-wrap: wrap; row-gap: 4px; }
   .floor-head h1 { min-width: 0; }
   .fh-sum { flex: 1 0 100%; min-width: 0; min-height: 18px; margin-left: 0; justify-content: flex-start; }
+  .fh-sum .boss-usage { display: none; }
 }
 @media (max-width: 760px) {
   @container (max-width: 660px) {
@@ -537,11 +547,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .boss-portrait .head { position: absolute; left: 16.5%; top: 15.5%; width: 67%; height: 69%; display: block; background: var(--wall) center / cover; }
 .boss-portrait::after { content: ""; position: absolute; inset: 0; background: url("/art/office/portrait-frame.png") center / contain no-repeat; pointer-events: none; }
 .boss-zone .label { position: relative; z-index: 6; text-align: center; margin-top: 0; }
-.boss-usage { display: flex; align-items: center; justify-content: center; gap: 5px; max-width: 250px; height: 16px; min-height: 16px; margin: 4px auto 0; padding: 0; font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--faint); line-height: 1.2; cursor: default; z-index: 6; position: relative; }
-.chat-page .boss-usage[hidden] { display: flex !important; visibility: hidden; pointer-events: none; }
-.boss-usage-refresh { flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; }
-.boss-usage-refresh:hover { color: var(--muted); background: var(--hover); }
-.boss-usage-refresh svg { width: 11px; height: 11px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .boss-zone { padding-top: 8px; padding-bottom: 4px; }
 .label { text-align: center; margin-top: 4px; min-width: 0; }
 .label .nm { font-size: 12px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -779,7 +784,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor .held { z-index: 3 !important; }
 .stage > .floor .boss-zone { z-index: 4; } /* whoever joins comes out from behind it */
 .stage > .floor .pod .desk { isolation: auto; transform: none; transition: none; }
-.stage > .floor :is(.desk-tags, .boss-usage) { z-index: auto; }
+.stage > .floor .desk-tags { z-index: auto; }
 .stage > .floor :is(.scene, .mscene) { z-index: 6; isolation: isolate; }
 .stage > .floor .mscene { position: relative; }
 
@@ -819,7 +824,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone :is(.zone-h, .boss-row, .boss-mid, .label) { display: contents; }
 .stage .zone-name { display: none; }
 .stage .boss-zone { pointer-events: none; }
-.stage .boss-zone :is(.boss-ring, .st, .cli, .r, .boss-usage, .side-sec, button) { pointer-events: auto; }
+.stage .boss-zone :is(.boss-ring, .st, .cli, .r, .side-sec, button) { pointer-events: auto; }
 .stage .boss-zone :is(.boss-ring, .st, .scene, .cli, .zone-h .r) { position: absolute; left: 0; right: 0; margin: 0 auto; }
 .stage .boss-ring { z-index: -1; --halo: color-mix(in srgb, var(--ink) 30%, var(--bg)); top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 3.5px solid var(--ink); border-radius: 50%;
   background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--office-aura), var(--bg)) 12%, var(--office-ground) 68%);
@@ -827,12 +832,12 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage [data-mood="working"] .boss-ring { --halo: var(--office-run-line); }
 .stage [data-mood="review"] .boss-ring { --halo: var(--office-ask); }
 .stage .boss-zone :is(.st, .cli, .zone-h .r) { width: max-content; max-width: calc(1.3 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stage .boss-zone .st { --rim: var(--muted); z-index: 2; top: var(--say); box-sizing: border-box; height: calc(20 * var(--u)); margin-top: 0; padding: 0 calc(8 * var(--u)); border-radius: 99px; background: color-mix(in srgb, var(--rim) 14%, var(--bg)); font-size: calc(12 * var(--u)); font-weight: 600; line-height: calc(20 * var(--u)); color: var(--rim); }
+.stage .boss-zone .st { --rim: var(--muted); z-index: 2; top: var(--say); box-sizing: border-box; max-width: var(--say-w, calc(1.3 * var(--R))); height: min(calc(20 * var(--u)), 30px); margin-top: 0; padding: 0 min(calc(8 * var(--u)), 12px); border-radius: 99px; background: color-mix(in srgb, var(--rim) 14%, var(--bg)); font-size: min(calc(12 * var(--u)), 18px); font-weight: 600; line-height: min(calc(20 * var(--u)), 30px); color: var(--rim); }
 .stage .boss-zone[data-mood="working"] .st { --rim: var(--run); }
 .stage .boss-zone .cli { top: var(--name); display: block; font-size: calc(18 * var(--u)); line-height: calc(24 * var(--u)); font-weight: 700; letter-spacing: -.01em; color: var(--ink); }
-.stage .boss-zone .zone-h .r { top: calc(var(--name) + 24 * var(--u)); font-size: calc(12.5 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 450; }
-.stage .boss-usage { order: 4; margin: 0 0 8px; }
-.stage .boss-usage[hidden] { display: none !important; }
+.stage .boss-zone .zone-h .r { top: calc(var(--name) + 24 * var(--u)); font-size: calc(12.5 * var(--u)); line-height: calc(18 * var(--u)); font-weight: 450; text-align: center; }
+.stage .boss-zone .eff { display: block; font-size: calc(11 * var(--u)); line-height: calc(14 * var(--u)); color: var(--muted); }
+.stage .boss-zone .eff i { display: none; }
 
 /* level two: a figure at its desk, filling the ring; the name of the team or the task and its model under the desk */
 .stage :is(.pod, #direct) .desk:not(.compact) { position: absolute; display: block; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); padding: 0; border: 0; border-radius: 50%; background: none; text-align: center; }
@@ -873,7 +878,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .pod-toggle { position: absolute; left: 0; right: 0; top: calc(var(--name) + var(--lift, 0px)); display: block; width: max-content; max-width: calc(1.36 * var(--R)); min-height: 0; margin: 0 auto; padding: 0; border-radius: 6px; background: none; text-align: center; pointer-events: none; }
 .stage .pod-name { display: block; max-width: none; font-size: calc(13 * var(--u)); line-height: calc(18 * var(--u)); }
 .stage .pod :is(.pod-talk, .pod-tally) { display: none; } /* the whole team opens the talk, and its fan shows how many are at what */
-.stage > .floor .boss-usage { border-radius: 99px; background: var(--bg); box-shadow: 0 0 0 4px var(--bg); } /* a line to someone below passes behind it */
 .stage .pod-n { display: inline-flex; align-items: center; gap: calc(4 * var(--u, 1px)); color: var(--soft); }
 .stage .pod-n b { font-weight: 600; }
 .stage .pod-n span { display: none; }
@@ -1078,7 +1082,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .row-state .sign { flex: none; width: 16px; height: 16px; }
 .row-state .sign:is([data-tone="done"], [data-tone="off"]) { opacity: .55; }
 /* the supervisor heads the page: the app they sit in, and below their name what they are, what they run on and what they wait for */
-.floor[data-layout="linear"] .boss-zone { position: relative; display: grid; grid-template-columns: auto auto auto minmax(0, 1fr) auto; align-items: center; }
+.floor[data-layout="linear"] .boss-zone { position: relative; display: grid; grid-template-columns: auto auto auto minmax(0, 1fr); align-items: center; }
 [data-layout="linear"] .boss-zone::before { content: ""; position: absolute; inset: 0 var(--box) auto; height: 62px; border-radius: 10px; pointer-events: none; }
 .floor[data-layout="linear"] .boss-zone:hover:not(:has(.boss-side:hover))::before { background: var(--hover); }
 [data-layout="linear"] .boss-zone :is(.zone-h, .boss-row, .boss-mid, .label) { display: contents; text-align: left; }
@@ -1090,7 +1094,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-layout="linear"] .boss-zone .zone-h .r { grid-column: 3; }
 [data-layout="linear"] .boss-zone .st { grid-column: 4; }
 [data-layout="linear"] .boss-zone :is(.st, .zone-h .r):not(:empty)::before { content: "·"; margin: 0 6px; }
-[data-layout="linear"] .boss-usage { grid-area: 1 / 5 / 3 / 6; margin: 0 calc(var(--box) + 10px) 0 12px; }
 [data-layout="linear"] .boss-side:not([hidden]) { grid-column: 1 / -1; width: auto; margin: 0; padding: 0; border: 0; }
 .floor[data-layout="linear"] .boss-zone::after { content: ""; grid-area: 3 / 1 / 4 / -1; height: 1px; margin: 8px 0 -4px; background: var(--line); }
 [data-layout="linear"] .side-sec:not([hidden]) { display: block; }

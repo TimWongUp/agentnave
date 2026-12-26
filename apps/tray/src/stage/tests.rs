@@ -275,6 +275,7 @@ fn panel_desks_include_idle_seats_and_order_by_latest_boss_prompt() {
             manual_projects: &[],
             sidebar: &Default::default(),
             titles: &Default::default(),
+            efforts: &Default::default(),
             renamed: &Default::default(),
             root: "".as_ref(),
             accounts: &Default::default(),
@@ -332,6 +333,7 @@ fn panel_desks_include_idle_seats_and_order_by_latest_boss_prompt() {
         manual_projects: &[],
         sidebar: &Default::default(),
         titles: &titles,
+        efforts: &Default::default(),
         renamed: &renamed,
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -424,6 +426,7 @@ fn untitled_dispatches_fall_back_to_first_prompt_line_before_project_name() {
         manual_projects: &[],
         sidebar: &Default::default(),
         titles: &Default::default(),
+        efforts: &Default::default(),
         renamed: &Default::default(),
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -484,6 +487,7 @@ fn a_title_cut_from_the_prompt_does_not_name_the_chat() {
         manual_projects: &[],
         sidebar: &Default::default(),
         titles: &Default::default(),
+        efforts: &Default::default(),
         renamed: &Default::default(),
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -584,6 +588,7 @@ fn chat_list_includes_earliest_created_and_falls_back_to_updated() {
         manual_projects: &[],
         sidebar: &sidebar,
         titles: &Default::default(),
+        efforts: &Default::default(),
         renamed: &Default::default(),
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -667,6 +672,7 @@ fn historical_terminal_mode_tasks_project_as_ordinary_desks() {
         manual_projects: &[],
         sidebar: &Default::default(),
         titles: &Default::default(),
+        efforts: &Default::default(),
         renamed: &Default::default(),
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -735,6 +741,7 @@ fn a_specialist_desk_names_the_specialist_and_an_interrupted_call_reads_as_unkno
         manual_projects: &[],
         sidebar: &Default::default(),
         titles: &Default::default(),
+        efforts: &Default::default(),
         renamed: &Default::default(),
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -896,6 +903,7 @@ fn dispatch_trees_merge_turns_and_name_the_dispatching_bot() {
         manual_projects: &[],
         sidebar: &Default::default(),
         titles: &Default::default(),
+        efforts: &Default::default(),
         renamed: &Default::default(),
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -997,6 +1005,7 @@ fn delegation_body(snapshots: Vec<crate::data::snapshot::Snapshot>) -> serde_jso
         manual_projects: &[],
         sidebar: &Default::default(),
         titles: &Default::default(),
+        efforts: &Default::default(),
         renamed: &Default::default(),
         root: "".as_ref(),
         accounts: &Default::default(),
@@ -1364,4 +1373,73 @@ fn running_seat_dispatched_layer3_reviewers_stay_on_desk_threads_with_reply_to_a
         desks[0], desks[1],
         "two reviewers sharing a cwd must keep distinct desks"
     );
+}
+
+#[test]
+fn manager_effort_passes_through_speaker_and_boss_effort_header() {
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+    let group_id = "s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let snap = origin_snapshot(
+        "conv-effort",
+        "task",
+        json!({
+            "mode": "task",
+            "created": "2026-12-26T09:59:00Z",
+            "tasks": [{
+                "id": "t1",
+                "provider": "codex",
+                "model": "gpt-5.4",
+                "status": "succeeded",
+                "time": "2026-12-26T10:00:00Z",
+                "elapsed_ms": 1000,
+                "prompt": "check",
+                "output": "ok",
+                "manager_host": "claude",
+                "manager_reported_model": "claude-opus-4-6",
+                "manager_reported_effort": "high",
+                "identity": {"key": "thread:t1", "provider": "codex", "model": "gpt-5.4"}
+            }]
+        }),
+    );
+    let mut efforts = HashMap::new();
+    efforts.insert(group_id.to_owned(), "medium".to_owned());
+    let places = super::Places {
+        dirs: &[],
+        origins: &Default::default(),
+        projects: &Default::default(),
+        links: &[],
+        manual_projects: &[],
+        sidebar: &Default::default(),
+        titles: &Default::default(),
+        efforts: &efforts,
+        renamed: &Default::default(),
+        root: "".as_ref(),
+        accounts: &Default::default(),
+    };
+    let res = super::respond(
+        &format!("/app/chats/{group_id}"),
+        vec![snap],
+        true,
+        8,
+        &Default::default(),
+        &Default::default(),
+        &places,
+    );
+    let body: Value = serde_json::from_slice(&res.body).unwrap();
+    assert_eq!(body["boss_effort"], "medium");
+    let prompt = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "prompt")
+        .unwrap();
+    assert_eq!(prompt["speaker"]["effort"], "high");
+    let boss_msg = body["boss_messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["kind"] == "prompt")
+        .unwrap();
+    assert_eq!(boss_msg["speaker"]["effort"], "high");
 }

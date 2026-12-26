@@ -81,7 +81,7 @@ test("one to seven small wheels are in the mesh of the large one at any time: no
 test("neighbours never touch, in the mesh or back from it, and everyone stays within the parts others keep clear of", () => {
   const { G } = gears(), { tip } = G.wheel(G.TEETH.member);
   const spots = (Z, a) => [0, G.OUT].map((out) => [(G.apart(Z) + out) * Math.cos(a), (G.apart(Z) + out) * Math.sin(a)]);
-  for (const [n, more] of [[0], [1], [2], [3], [4], [5], [6], [7], [7, true]]) {
+  for (const [n, more] of [[0], [0, true], [1], [2], [3], [4], [5], [6], [7], [7, true]]) {
     const { Z, cells, parts, more: count, half } = G.team(n, more), what = `${n}${more ? " and more" : ""}`;
     assert.deepEqual([cells.length, Boolean(count)], [n, Boolean(more)]);
     near(cells.reduce((a, b) => a + b, 0), 0, 1e-9, `${what}: even to both sides`);
