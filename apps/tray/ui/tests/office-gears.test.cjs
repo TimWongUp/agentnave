@@ -242,7 +242,7 @@ test("a failure costs a member three teeth, never a wheel that turns others, and
   const whole = teeth(lead);
   G.set(lead, { ...spec(G, hosts, 2, [], { bad: [1] }), gone: 3, calm: true });
   assert.ok(teeth(lead) < whole);
-  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /\.gear path \{ --part: var\(--state, var\(--office-rest\)\);/);
+  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /\.gear path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
 });
 
 // ---- the chain
@@ -322,23 +322,6 @@ test("a message is a link of the chain: it lies where a link does, goes with it 
     assert.ok(!cut() && covers(drawn(), 0) && drawn()[0] > -4 * step && run.children.length === 1, `${what}: and then it is as it was`);
     G.slack(node);
     assert.equal(runs.length, 0, `${what}: nothing is left`);
-  }
-});
-
-test("between a lead and a member the teeth that meet say it, on the one's wheel and then on the other's", () => {
-  const { G, host, runs, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")];
-  G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
-  at(4000);
-  for (const [i, back] of [[0, false], [1, true]]) {
-    runs.length = 0;
-    G.pass(lead, hosts[i], "return", back);
-    assert.deepEqual(runs.map((r) => [r.node.parentNode.parentNode === (back ? [hosts[i], lead] : [lead, hosts[i]])[runs.indexOf(r)].gear.b, r.node.getAttribute("class"), r.frames.every((f) => Object.keys(f).every((k) => ["opacity", "offset"].includes(k)))]), [[true, "lit ride-return", true], [true, "lit ride-return", true]]);
-    // Three teeth, the middle one toward the other wheel at that time.
-    for (const r of runs) {
-      const h = r.node.parentNode.parentNode.parentNode.parentNode, points = [...r.node.getAttribute("d").matchAll(/L(\S+) (\S+?)(?=[LQA])/g)].map(([, x, y]) => [Number(x), Number(y)]), sum = points.reduce(([x, y], [X, Y]) => [x + X, y + Y], [0, 0]);
-      const seen = Math.atan2(sum[1], sum[0]) + h.gear.at(r.from + 310).a, toward = hosts[i].gear.th + (h === lead ? 0 : Math.PI);
-      assert.ok(Math.abs(mod(seen - toward, TAU)) < G.wheel(h.gear.z).step, `${i} on ${h === lead ? "the lead's" : "their own"}`);
-    }
   }
 });
 

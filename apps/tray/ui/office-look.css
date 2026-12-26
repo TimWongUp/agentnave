@@ -7,10 +7,12 @@
 }
 :root[data-theme="light"] { --brass: #94794a; --metal: #5d5d66; }
 /* A part of clockwork is a solid piece with an outline: --cut and --solid say how much of its state's colour either has. In the
-   dark the canvas is a warm grey for it to stand out from, and the plates in it are a little deeper. */
-:root:not([data-office-theme="tide"]) .stage { --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 82%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage { --bg: #1b1917; --office-ground: #141210; --muted: #bfbdba; --office-wire: #8d8983; --office-rest: #969189;
-  --cut: 70%; --cut-bad: 80%; --cut-near: 88%; --links: 74%; --solid: 40%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
+   dark all parts are duller than the state's own colour (--hue), so the figures are the brightest there is; the marks and the
+   text keep it. */
+:root:not([data-office-theme="tide"]) .stage { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
+:root:not([data-office-theme="tide"])[data-theme="dark"] .stage { --hue: 55%; --cut: 66%; --cut-bad: 76%; --cut-near: 84%; --links: 80%; --solid: 40%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
+:root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-mood="working"], [data-mood="review"]) .boss-ring { --halo: color-mix(in srgb, color-mix(in srgb, var(--part) var(--hue), var(--office-rest)) var(--cut-near), var(--bg)); --part: var(--office-run-line); }
+:root:not([data-office-theme="tide"])[data-theme="dark"] .stage [data-mood="review"] .boss-ring { --part: var(--office-ask); }
 :root[data-office-theme="tide"] { /* tide: sea water, and the warm light on it */
   --office-run: #2fb3a3; --office-run-line: #46d3c1; --office-ask: #ffb65c; --office-amber: #ffc17a; --office-bad-line: #ff7a78; --office-done: #7f9ca3; --office-rest: #7f9ca3;
   --office-cell: #284146; --office-wire: #456068; --metal: #b9dfe4; --office-pro: #b9dfe4;
@@ -64,13 +66,11 @@
 .gear { position: absolute; z-index: 7; left: 50%; top: 50%; display: block; pointer-events: none; }
 .gear b { position: absolute; inset: 0; display: block; will-change: transform; }
 .gear svg { display: block; width: 100%; height: 100%; overflow: visible; }
-.gear path { --part: var(--state, var(--office-rest)); fill: color-mix(in srgb, var(--part) var(--solid), var(--bg)); stroke: color-mix(in srgb, var(--part) var(--cut), var(--bg)); stroke-width: 2; stroke-linejoin: round; pointer-events: all; transition: fill 220ms ease-out, stroke 220ms ease-out; }
+.gear path { --part: color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)); fill: color-mix(in srgb, var(--part) var(--solid), var(--bg)); stroke: color-mix(in srgb, var(--part) var(--cut), var(--bg)); stroke-width: 2; stroke-linejoin: round; pointer-events: all; transition: fill 220ms ease-out, stroke 220ms ease-out; }
 :root[data-still] .gear path { transition: none; }
 [data-tone="bad"] > .gear path { --cut: var(--cut-bad); }
 :is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --part: var(--office-rest); --solid: 10%; }
 :is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table > .gear path { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
-/* the teeth that meet, while something is said across them */
-.gear .lit { fill: var(--mail); stroke: var(--mail); opacity: 0; transition: none; pointer-events: none; }
 
 /* ---- its chain: two runs of links from behind the supervisor's plate to behind a wheel. A link that carries something is one
    of them, in the colour of what it is. ---- */
@@ -78,13 +78,18 @@
 .strand.run { --part: var(--office-run-line); }
 .strand.bad { --part: var(--office-bad-line); }
 .strand.ask { --part: var(--office-ask); }
+/* on white its thin lines are as deep as a wheel's outline */
+:root[data-theme="light"] .strand { --part: color-mix(in srgb, var(--office-wire) 95%, var(--ink)); }
+:root[data-theme="light"] .strand.run { --part: color-mix(in srgb, var(--office-run-line) 94%, var(--bg)); }
+:root[data-theme="light"] .strand.bad { --part: color-mix(in srgb, var(--office-bad-line) 82%, var(--bg)); }
+:root[data-theme="light"] .strand.ask { --part: color-mix(in srgb, var(--office-ask) 80%, var(--ink)); }
 .chain { left: 0; top: 50%; }
 .chain.hurries { overflow: hidden; }
 .chain > i { position: absolute; left: 0; top: calc(50% - 3.2 * var(--u)); width: 0; height: 0; }
 .chain > .comes { top: calc(50% + 3.2 * var(--u)); }
 .chain b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; }
 .chain svg { position: absolute; display: block; width: 1px; height: 1px; overflow: visible; }
-.chain path { fill: none; stroke: color-mix(in srgb, var(--part) var(--links), var(--bg)); transition: stroke 220ms ease-out; }
+.chain path { fill: none; stroke: color-mix(in srgb, color-mix(in srgb, var(--part) var(--hue), var(--office-rest)) var(--links), var(--bg)); transition: stroke 220ms ease-out; }
 .chain .pins { stroke-width: calc(.8 * var(--u)); }
 .chain .links { stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; }
 [data-far] .chain .links { display: none; }
@@ -108,7 +113,23 @@
 :root:not([data-office-theme="tide"]) .stage > .floor :is(.worker, .seat) .finished-face { pointer-events: auto; }
 :root:not([data-office-theme="tide"]) .stage .worker .frame .mark { r: 93px; }
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .mark { r: 94.2px; }
+:root:not([data-office-theme="tide"]) .stage .desk[data-kind="lead"] > .frame .mark { stroke: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
 :root:not([data-office-theme="tide"]) .stage :is(.worker, .seat) .label { z-index: 8; }
+/* a small wheel is open: behind the face is the canvas */
+:root:not([data-office-theme="tide"]) .stage > .floor :is(.worker, .seat) .finished-face .head { background-color: var(--bg); }
+/* under a figure stand the name, the model and its effort, a line each (chat-office.js, PLATES); the name's place is the same
+   for all, whether the others are there or not */
+:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .role:not(:empty) { max-width: var(--line1); line-height: calc(17 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .pod-toggle { max-width: var(--line1); }
+:root:not([data-office-theme="tide"]) .stage > .floor .pod-name { line-height: calc(17 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .nm { flex-direction: column; align-items: center; max-width: var(--line2); line-height: calc(13 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact, [data-named]) .nm { max-width: var(--line1); line-height: calc(17 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .desk:not(.compact) .nm > :first-child { max-width: 100%; }
+:root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(23 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .zone-h .r { top: calc(var(--name) + 23 * var(--u)); max-width: var(--line2); line-height: calc(17 * var(--u)); text-align: center; }
+:root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff { display: block; max-width: var(--line3); overflow: hidden; text-overflow: ellipsis; font-size: calc(9.4 * var(--u)); line-height: calc(11 * var(--u)); font-weight: 450; color: color-mix(in srgb, var(--office-muted) 88%, var(--bg)); }
+:root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .eff { margin: 0 auto; font-size: calc(11 * var(--u)); line-height: calc(14 * var(--u)); }
+:root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff[hidden], :root:not([data-office-theme="tide"]) .stage > .floor :is(.desk:not(.compact), .boss-zone) .eff i { display: none; }
 .minutes { stroke: var(--brass); stroke-width: .7; opacity: .9; }
 .hours { stroke: var(--brass); stroke-width: 1.3; }
 .second { stroke: color-mix(in srgb, var(--brass) 45%, var(--ink)); stroke-width: 1.9; stroke-linecap: round; }

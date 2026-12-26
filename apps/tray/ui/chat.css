@@ -848,7 +848,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .desk:not(.compact) .nm { justify-content: center; }
 .desk .nm > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .desk .nm > .eff { flex: none; }
-.desk .nm > .eff i { font-style: normal; white-space: pre; }
+.eff i { font-style: normal; white-space: pre; }
 [data-tall] { --lift: calc(-6 * var(--u)); --leading: 12; }
 [data-tall] .nm { flex-direction: column; align-items: center; }
 [data-tall] .nm > :first-child { max-width: 100%; }

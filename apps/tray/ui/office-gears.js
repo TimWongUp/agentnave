@@ -33,12 +33,6 @@ globalThis.OfficeGears = (() => {
     const teeth = Array.from({ length: z }, (_, i) => `${i ? arc(i * step - half) : ""}${(i - first + z) % z >= gone ? over(z, i * step, inset) : ""}`).join("");
     return `M${spot(low, -half)}${teeth}${arc(-half)}ZM${hole} 0A${hole} ${hole} 0 1 0 ${-hole} 0A${hole} ${hole} 0 1 0 ${hole} 0Z`;
   }
-  // `n` teeth next to one another with the rim under them, number `first` the first.
-  function part(z, first, n, inset = INK / 2) {
-    const { root, step } = wheel(z), low = root - inset, half = tooth(z, low, inset), deep = root - RIM + inset, [a, b] = [first * step - half, (first + n - 1) * step + half];
-    const teeth = Array.from({ length: n }, (_, i) => `${i ? `A${low} ${low} 0 0 1 ${spot(low, (first + i) * step - half)}` : ""}${over(z, (first + i) * step, inset)}`).join("");
-    return `M${spot(low, a)}${teeth}L${spot(deep, b)}A${deep} ${deep} 0 0 0 ${spot(deep, a)}Z`;
-  }
 
   // ---- how they turn. Everything that runs is on one clock (ms): a large wheel has turned by drive(t), and a small one at
   // angle `at` around it, their middles a pitch radius of each apart, the other way and as much faster as it has fewer
@@ -362,21 +356,6 @@ globalThis.OfficeGears = (() => {
     node.belt = null;
   }
 
-  // Between a lead and a member there is no chain, their teeth meet: the ones that do so take the colour of what is said, first
-  // on the wheel it comes from and then on the other.
-  const LIGHT = 620;
-  function pass(lead, member, kind, back, delay = 0) {
-    if (!lead.gear?.at || !member.gear?.at || still() || held !== null || typeof lead.animate !== "function") return;
-    const t = now() + delay, order = back ? [member, lead] : [lead, member];
-    order.forEach((host, i) => {
-      const { gear } = host, { step } = wheel(gear.z), from = t + i * LIGHT * 0.55, first = Math.round((member.gear.th + (gear.small ? Math.PI : 0) - gear.at(from + LIGHT / 2).a) / step) - 1;
-      const lit = sv("path", { class: `lit ride-${kind}`, d: part(gear.z, first, 3) });
-      gear.path.parentNode.append(lit);
-      const { run } = play(lit, [{ opacity: 0 }, { opacity: 1, offset: 0.25 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], { duration: LIGHT }, from), over = () => lit.remove();
-      run.finished?.then(over, over);
-    });
-  }
-
   // Motion was turned off or on again: everyone stands where the clock began, in the mesh, or runs.
   function refresh() {
     for (const node of belts) {
@@ -390,5 +369,5 @@ globalThis.OfficeGears = (() => {
       if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
     }
   }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, wheel, tooth, outline, drive, mesh, apart, team, meeting, chain, pace, set, bare, belt, send, slack, pass, hold, refresh };
+  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, wheel, tooth, outline, drive, mesh, apart, team, meeting, chain, pace, set, bare, belt, send, slack, hold, refresh };
 })();

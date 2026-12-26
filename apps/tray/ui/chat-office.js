@@ -298,18 +298,18 @@ function handoffParts(c) {
   return parts;
 }
 // `model`: what the supervisor runs on, and how hard it tries where that is told.
-function renderBossState(rec, parts, tookOver, model) {
+function renderBossState(rec, parts, tookOver, model, effort = "") {
   const linkTexts = parts.map((p) => p.text);
   const allTexts = [...linkTexts, tookOver, model].filter(Boolean);
-  const full = allTexts.join(" · ");
-  if (!parts.length) {
+  const full = [...allTexts, effort].filter(Boolean).join(" · ");
+  if (!parts.length && !effort) {
     if (rec.stateKey) {
       rec.state.replaceChildren?.();
       rec.stateKey = "";
     }
     setText(rec.state, full);
   } else {
-    const key = JSON.stringify([parts, tookOver || "", model]);
+    const key = JSON.stringify([parts, tookOver || "", model, effort]);
     if (rec.stateKey !== key) {
       rec.stateKey = key;
       const items = [
@@ -332,6 +332,7 @@ function renderBossState(rec, parts, tookOver, model) {
           nodes.push(item.text);
         }
       });
+      if (effort) nodes.push(h("span.eff", {}, h("i", {}, " · "), h("span", {}, effort)));
       rec.state.replaceChildren(...nodes);
     }
   }
@@ -372,7 +373,8 @@ function updateBoss(rec, c, n) {
   setText(rec.cli, c.label);
   setText(rec.st, statusText); // on the canvas for a screen reader and the hive's caption: there the ring says it
   if (!linearOffice()) OfficeLook.wear(el.boss, { kind: "boss", tone: n.running || n.review ? "run" : "rest" });
-  const notes = renderBossState(rec, handoffParts(c), c.took_over, model ? deskName({ identity: { provider: holder.host, model, model_short: model } }) : "");
+  const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model } }) : { name: "", effort: "" };
+  const notes = renderBossState(rec, handoffParts(c), c.took_over, named.name, named.effort);
   const zhNote = notes.length ? `${notes.join("，")}，` : "";
   const enNote = notes.length ? `${notes.join(", ")}, ` : "";
   setAttr(
@@ -1107,11 +1109,23 @@ const FIT = 1.35; // the overview never shows the floor larger than this
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
 // and `lines` of text that end at `end` of its height, where the ring is still wide enough for them. The scene is as large
-// as they leave room for, up to `most` of the ring's width; what is left over is shared above and below it.
-function inRing(R, u, lines, most, end) {
+// as they leave room for, up to `most` of the ring's width; what is left over is shared above and below it. The text begins
+// `off` of that width below the desk.
+function inRing(R, u, { lines, most, end, off = 0.012 }) {
   const wide = 2 * R, least = 0.082 * wide, room = end * wide - least - lines * u, scene = Math.min(most * wide, room / (DESK_FOOT - HAIR));
   const top = least + 0.5 * (room - (DESK_FOOT - HAIR) * scene) - HAIR * scene, foot = DESK_FOOT * scene;
-  return { scene, top, foot, name: top + foot + 0.012 * wide };
+  return { scene, top, foot, name: top + foot + off * wide };
+}
+const TEXTS = { lead: { lines: 32, most: 0.9, end: 0.88 }, boss: { lines: 43, most: 0.86, end: 0.908 } };
+// Inside a wheel, or the dial, the text has three lines, `rows` high: the name, the model and its effort, closer under the desk.
+// `free` is the radius it has to itself, short of the rim; a line is no wider than that leaves it where it stands.
+const PLATES = {
+  lead: { lines: 41, most: 0.9, end: 0.945, off: -0.0105, rows: [17, 13, 11], free: 130 },
+  boss: { lines: 54, most: 0.86, end: 0.944, off: -0.001, rows: [23, 17, 14], free: 220 },
+};
+function inPlate(R, u, { rows, free, ...plate }) {
+  const at = inRing(R, u, plate), low = rows.map((_, i) => at.name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u);
+  return { ...at, ...Object.fromEntries(low.map((y, i) => [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, free * free - y * y))])) };
 }
 
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
@@ -1420,14 +1434,19 @@ const Orbit = (() => {
       OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), gone: host.dataset.tone === "bad" ? 5 : 0, turn: spot.turn, small, calm: !drawn || !canAnimate() });
     }
   }
+  let inWheels = null; // which of the two ways the text was last placed
   const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
   function arrange(blocks) {
     write(world, { face: OfficeLook.geared() ? OfficeGears.FACE : RING.face });
+    const geared = OfficeLook.geared();
+    if (geared !== inWheels) for (const name of Object.keys(inPlate(1, 1, PLATES.lead))) for (const node of [world, el.boss]) node.style.setProperty(`--${name}`, "");
     const at = (size) => {
-      if (size !== text) {
+      if (size !== text || geared !== inWheels) {
         text = size;
-        write(world, { u: size, R: RING.lead, ...inRing(RING.lead, size, 32, 0.9, 0.88) });
-        write(el.boss, { R: RING.boss, ...inRing(RING.boss, size, 43, 0.86, 0.908) });
+        inWheels = geared;
+        const inside = (who) => (geared ? inPlate(RING[who], size, PLATES[who]) : inRing(RING[who], size, TEXTS[who]));
+        write(world, { u: size, R: RING.lead, ...inside("lead") });
+        write(el.boss, { R: RING.boss, ...inside("boss") });
       }
       return survey(blocks);
     };
@@ -1481,13 +1500,14 @@ const Orbit = (() => {
     anchor();
     drawn = true;
   }
-  // Whether the model and its effort need a line each under someone's desk. Only another text or size is measured.
+  // Whether the model and its effort need a line each under someone's desk. Only another text or size is measured. In a wheel
+  // they always have.
   const measured = new WeakMap();
   function twoLines(node) {
-    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm"), [model, effort] = nm.children, key = `${nm.textContent}|${text}`;
+    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm"), [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
     if (measured.get(node) === key) return;
     measured.set(node, key);
-    setAttr(node, "data-tall", !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
+    setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {
@@ -1533,11 +1553,10 @@ const Orbit = (() => {
     }
   }
 
-  // What is said goes along the chain of a block, or between a lead's wheel and a member's.
+  // What the supervisor and a block say goes along the chain between them. A lead and its members have none, and nothing shows it.
   function carry(kind, from, to, delay) {
-    const back = strands.has(from) || from.classList.contains("worker"), [near, far] = back ? [to, from] : [from, to];
-    if (strands.has(far)) OfficeGears.send(strands.get(far).node, kind, back, delay);
-    else OfficeGears.pass(near, far, kind, back, delay);
+    const back = strands.has(from), strand = strands.get(back ? from : to);
+    if (strand) OfficeGears.send(strand.node, kind, back, delay);
   }
 
   // ---- the blocks hang at their places on springs, the supervisor in the middle as well, only heavier. A block is off its
@@ -1601,7 +1620,7 @@ const Orbit = (() => {
     world.style.transform = shown = "";
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
-    for (const node of [world, el.boss]) for (const name of ["u", "R", "face", ...Object.keys(inRing(1, 1, 1, 1, 1))]) node.style.setProperty(`--${name}`, "");
+    for (const node of [world, el.boss]) for (const name of ["u", "R", "face", ...Object.keys(inPlate(1, 1, PLATES.lead))]) node.style.setProperty(`--${name}`, "");
     oval = bounds = view = detail = null;
     text = 0;
     owed = drawn = false;

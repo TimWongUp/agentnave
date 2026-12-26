@@ -357,7 +357,7 @@ test("the supervisor is by far the largest, and a figure and its desk fill every
   assert.deepEqual({ ...ring }, RING);
   assert.ok(ring.boss / ring.lead >= 1.6, `${ring.boss / ring.lead} times as wide as a lead's ring`);
   for (const [u, least] of [[1.3, 0.51], [1.6, 0.51], [2.2, 0.39]]) {
-    const lead = inRing(ring.lead, u, 32, 0.9, 0.88), boss = inRing(ring.boss, u, 43, 0.86, 0.908);
+    const lead = inRing(ring.lead, u, page.run("TEXTS").lead), boss = inRing(ring.boss, u, page.run("TEXTS").boss);
     assert.ok(boss.scene / lead.scene >= 1.5, `${u}: and its figure ${(boss.scene / lead.scene).toFixed(2)} times as large`);
     for (const [R, { scene, top, name }, lines] of [[ring.lead, lead, 33], [ring.boss, boss, 43]]) {
       // From the top of the hair to the end of the desk's legs.
@@ -631,7 +631,7 @@ test("every line is one piece in one colour, its state's; tide says every state 
     assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.tagName)], [1, "chain", ["goes", "comes", "U"]]);
     assert.equal(strand.belt.on, /run/.test(strand.className), strand.className);
   }
-  assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, var\(--part\) var\(--links\), var\(--bg\)\)/);
+  assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, color-mix\(in srgb, var\(--part\) var\(--hue\), var\(--office-rest\)\) var\(--links\), var\(--bg\)\)/);
   const parts = [["", "wire"], [".run", "run-line"], [".bad", "bad-line"], [".ask", "ask"]].map(([state, tone]) => { const line = `.strand${state} { --part: var(--office-${tone}); }`; assert.ok(css.includes(line), line); return css.indexOf(line); });
   assert.deepEqual(parts, [...parts].sort((x, y) => x - y), "a question comes first");
   assert.match(css, /\.strand\.bad:not\(\.run, \.ask\) \.chain > u \{ opacity: 1;/);
@@ -1101,8 +1101,8 @@ test("brass is for the dial alone, and clockwork comes in one strength", () => {
   for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js", "office-look.css", "preview.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
 });
 
-test("where the model and its effort do not fit side by side, each has a line of its own", () => {
-  const o = office(), long = desk("solo", null, { identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort: "xhigh" });
+test("in tide, where the model and its effort do not fit side by side, each has a line of its own", () => {
+  const o = office({ theme: "tide" }), long = desk("solo", null, { identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort: "xhigh" });
   o.draw(chat(long, desk("other")), true);
   const nm = o.node("solo").querySelector(".nm"), [model, effort] = nm.children;
   assert.deepEqual([model.textContent, effort.textContent, effort.hidden], ["DeepSeek V4", " · xhigh", false]);
@@ -1116,6 +1116,65 @@ test("where the model and its effort do not fit side by side, each has a line of
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(css, /\[data-tall\] \.nm \{ flex-direction: column;/);
   assert.match(css, /\[data-tall\] \.nm > \.eff i \{ display: none; \}/);
+});
+
+test("in a wheel the name, the model and its effort have a line each, close under the desk and clear of the rim", () => {
+  const { page } = office(), [RINGS, PLATES, TEXTS, inRing, inPlate] = ["RING", "PLATES", "TEXTS", "inRing", "inPlate"].map((name) => page.run(name)), G = page.run("OfficeGears");
+  const rim = { lead: G.wheel(G.TEETH.lead).root - G.RIM, boss: RINGS.boss - 3.5 };
+  for (const who of ["lead", "boss"]) for (const u of [1.3, 1.6, 2.2]) {
+    const R = RINGS[who], { rows } = PLATES[who], at = inPlate(R, u, PLATES[who]), was = inRing(R, u, TEXTS[who]), what = `${who} at ${u}`;
+    assert.ok(at.name - at.top - at.foot < was.name - was.top - was.foot - 2, `${what}: closer than in a plain ring`);
+    assert.ok(at.scene >= 0.98 * was.scene, `${what}: the figure is as large: ${at.scene} ${was.scene}`);
+    let y = at.name - R;
+    rows.forEach((row, i) => {
+      y += row * u;
+      assert.ok(Math.hypot(at[`line${i + 1}`] / 2, y - 2 * u) <= rim[who] - 7, `${what}: line ${i + 1} keeps clear of the rim at its widest`);
+      assert.ok(at[`line${i + 1}`] >= [8, 7, 3][i] * 10 * u, `${what}: and has room: ${at[`line${i + 1}`]}`);
+    });
+  }
+  // One place for the name, whether an effort is there or not; and none leaves nothing behind.
+  const o = office(), some = (effort) => desk(`d${effort}`, null, { identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort });
+  o.draw(chat(some("xhigh"), some("")), true);
+  assert.deepEqual(["dxhigh", "d"].map((key) => o.node(key)).map((n) => [n.dataset.tall, n.querySelector(".eff").hidden, n.style.getPropertyValue("--name")]), [[undefined, false, ""], [undefined, true, ""]]);
+  // The supervisor's stands in an element of its own as well, for those whose model's name ends in one.
+  const rec = o.state.bossRec, line = rec.state;
+  o.page.run("renderBossState")(rec, [], "", "Gemini 3.1 Pro", "high");
+  assert.deepEqual([line.textContent, line.children.at(-1).className], ["Gemini 3.1 Pro · high", "eff"]);
+  o.page.run("renderBossState")(rec, [], "", "Opus 4.6");
+  assert.deepEqual([line.textContent, line.querySelectorAll(".eff").length], ["Opus 4.6", 0]);
+  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8");
+  assert.match(css, /\.desk:not\(\.compact\) \.nm \{ flex-direction: column;/);
+  assert.match(css, /\.eff\[hidden\], [^{]*\.eff i \{ display: none; \}/);
+});
+
+test("another theme places the text anew, as if it had been there from the start", () => {
+  const placed = (o) => [o.el.floor, o.el.boss].map((node) => ["name", "top", "scene", "line1", "line3"].map((name) => node.style.getPropertyValue(`--${name}`) || "")), people = () => chat(team("ui", "w"), desk("solo"));
+  const fresh = Object.fromEntries(["clockwork", "tide"].map((theme) => { const o = office({ theme }); o.draw(people(), true); return [theme, placed(o)]; }));
+  assert.notDeepEqual(fresh.clockwork, fresh.tide);
+  const o = office({ theme: "clockwork" });
+  o.draw(people(), true);
+  for (const theme of ["tide", "clockwork", "tide"]) {
+    o.page.document.documentElement.dataset.officeTheme = theme;
+    o.draw();
+    assert.deepEqual(placed(o), fresh[theme], theme);
+  }
+});
+
+test("clockwork stands on the office's own canvas, and a small wheel is open to it", () => {
+  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/:not\(\[data-office-theme="tide"\]\)/.test(selector)) assert.doesNotMatch(body, /--(bg|office-ground|muted|office-rest|office-wire|office-run-line|office-bad-line|office-ask):/, selector);
+  assert.match(css, /\.floor :is\(\.worker, \.seat\) \.finished-face \.head \{ background-color: var\(--bg\); \}/);
+});
+
+test("what a lead and a member say touches no wheel; between the supervisor and a lead it goes along the chain", () => {
+  const o = office({ motion: true }), busy = { status: "running" };
+  o.draw(chat(team("ui", "w"), desk("w", { lead: "ui", status: "running", asking: 0 }, busy)), true);
+  const lead = o.node("ui"), member = o.node("w"), pod = lead.closest(".pod"), drawn = () => [lead, member].map((n) => n.gear.b.querySelectorAll("path").length);
+  o.runs.length = 0;
+  for (const kind of ["dispatch", "return", "forward", "ask", "failed"]) for (const [from, to] of [[lead, member], [member, lead]]) o.orbit.carry(kind, from, to, 0);
+  assert.deepEqual([o.runs.length, drawn()], [0, [1, 1]]);
+  o.orbit.carry("dispatch", o.el.boss, pod, 0);
+  assert.ok(o.runs.length > 0 && o.runs.every(({ node }) => node.closest(".chain")));
 });
 
 test("a state gives way to the next by one short fade", () => {
