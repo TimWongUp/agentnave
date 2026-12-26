@@ -45,19 +45,20 @@ WAIT_AGAIN = (
     "before ending your turn; increment seq on each wait to distinguish repeated calls."
 )
 
-_CODEX_EXEC_HINT = (
-    "In functions.exec use yield_time_ms=300000 (or the host limit). If it yields a cell_id, "
-    "collect that cell with functions.wait using the same timeout. Increment seq for each new "
-    "AgentNave wait."
+CODEX_EXEC_HINT = (
+    "If functions.exec is available and you have no other work, wait with yield_time_ms=300000 "
+    "(or host limit); yield early only for other work. For a running cell_id, wait on that cell "
+    "with functions.wait using the same timeout (no short polls or duplicate AgentNave waits); "
+    "increment seq only for a new AgentNave wait."
 )
 CODEX_WAIT_NEXT = (
     "Ends are not pushed: before ending your turn, call wait (omit ids, same "
-    f"manager_session_id) until all_finished. {_CODEX_EXEC_HINT}"
+    f"manager_session_id) until all_finished. {CODEX_EXEC_HINT}"
 )
 CODEX_WAIT_AGAIN = (
     "Still pending: reply to any new user message first, and handle any prompt_pending or "
     "review_needed, then call wait again before ending your turn. "
-    f"{_CODEX_EXEC_HINT}"
+    f"{CODEX_EXEC_HINT}"
 )
 
 CLAUDE_LONG_WAIT_NEXT = (
@@ -88,13 +89,17 @@ TASK_WAIT_NEXT = (
     "it runs as an MCP wait task; if your host backgrounds it, wait for the host to deliver "
     "results, otherwise wait for it to return."
 )
-TASK_WAIT_AGAIN = (
+_TASK_WAIT_AGAIN_BASE = (
     "Still pending: reply to any new user message first, and handle any prompt_pending or "
     "review_needed, then call wait again (omit ids and wait_seconds, same manager_session_id) "
     "before ending your turn — it runs as an MCP wait task (if your host backgrounds it, wait "
-    "for delivery; otherwise wait for it to return); increment seq on each wait to distinguish "
-    "repeated calls."
+    "for delivery; otherwise wait for it to return)"
 )
+TASK_WAIT_AGAIN = (
+    f"{_TASK_WAIT_AGAIN_BASE}; increment seq on each wait to distinguish repeated calls."
+)
+CODEX_TASK_WAIT_NEXT = f"{TASK_WAIT_NEXT} {CODEX_EXEC_HINT}"
+CODEX_TASK_WAIT_AGAIN = f"{_TASK_WAIT_AGAIN_BASE}. {CODEX_EXEC_HINT}"
 TASK_FOREGROUND_WAIT_NEXT = (
     "Backgrounding of MCP tasks is disabled in this environment: before ending your turn, call "
     "wait (omit ids and wait_seconds, same manager_session_id); it runs as an MCP wait task and "
@@ -133,6 +138,7 @@ BLOCKING_WAIT_AGAIN = frozenset(
         CLAUDE_LONG_WAIT_AGAIN,
         CLAUDE_SHORT_WAIT_AGAIN,
         TASK_WAIT_AGAIN,
+        CODEX_TASK_WAIT_AGAIN,
         TASK_FOREGROUND_WAIT_AGAIN,
         AGY_WAIT_AGAIN,
     }
@@ -1089,11 +1095,13 @@ def _host_wait_guidance(
 ) -> str:
     """Select receipt `next` text according to host self-wake capabilities (ADR-0114, ADR-0121);
     `tasks` marks a request that accepts MCP Tasks (ADR-0131)."""
+    t3_active = t3_main or t3_mode != "none"
     if tasks:
         if host.name == "claude" and claude_task_background_disabled():
             return TASK_FOREGROUND_WAIT_AGAIN if again else TASK_FOREGROUND_WAIT_NEXT
+        if host.name == "codex" and not t3_active:
+            return CODEX_TASK_WAIT_AGAIN if again else CODEX_TASK_WAIT_NEXT
         return TASK_WAIT_AGAIN if again else TASK_WAIT_NEXT
-    t3_active = t3_main or t3_mode != "none"
     # Antigravity self-wakes only on versions that background run_command; older ones wait.
     if (
         t3_main

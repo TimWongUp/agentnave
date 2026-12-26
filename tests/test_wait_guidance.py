@@ -596,7 +596,7 @@ def test_mcp_tasks_guidance_separates_protocol_from_host_wakeup(
 ) -> None:
     _clear_claude_env(monkeypatch)
     # Generic / non-Claude tasks host never promises Claude Code or an automatic new turn.
-    for host in (Host(), Host("codex", "env"), Host("claude", "env")):
+    for host in (Host(), Host("claude", "env")):
         next_text = wait_guidance.build_wait_guidance(
             host, root=tmp_path, pid=1, started_at=10.0, tasks=True
         )
@@ -609,6 +609,56 @@ def test_mcp_tasks_guidance_separates_protocol_from_host_wakeup(
         assert "starts a new turn" not in next_text
         assert "Claude Code" not in again_text
         assert "starts a new turn" not in again_text
+        assert wait_guidance.CODEX_EXEC_HINT not in next_text
+        assert wait_guidance.CODEX_EXEC_HINT not in again_text
+
+    # Non-T3 Codex on MCP Tasks keeps task semantics and appends the shared conditional exec hint.
+    codex = Host("codex", "env")
+    codex_task_next = wait_guidance.build_wait_guidance(
+        codex, root=tmp_path, pid=1, started_at=10.0, tasks=True
+    )
+    codex_task_again = wait_guidance.build_wait_guidance(
+        codex, root=tmp_path, pid=1, started_at=10.0, again=True, tasks=True
+    )
+    assert codex_task_next == wait_guidance.CODEX_TASK_WAIT_NEXT
+    assert codex_task_again == wait_guidance.CODEX_TASK_WAIT_AGAIN
+    assert codex_task_again in wait_guidance.BLOCKING_WAIT_AGAIN
+    assert wait_guidance.blocking_wait_again(f"{codex_task_again} {wait_guidance.GATHER_NOTE}")
+    assert not wait_guidance.blocking_wait_again(codex_task_next)
+    assert wait_guidance.CODEX_EXEC_HINT in codex_task_next
+    assert wait_guidance.CODEX_EXEC_HINT in codex_task_again
+    assert "omit ids and wait_seconds" in codex_task_again
+    for text in (codex_task_next, codex_task_again):
+        assert "MCP wait task" in text
+        assert "Claude Code" not in text
+        assert "starts a new turn" not in text
+        assert "wait_seconds=300000" not in text
+    for t3_main, t3_mode in ((True, "none"), (False, "main"), (False, "child")):
+        assert (
+            wait_guidance.build_wait_guidance(
+                codex,
+                root=tmp_path,
+                pid=1,
+                started_at=10.0,
+                tasks=True,
+                t3_main=t3_main,
+                t3_mode=t3_mode,
+            )
+            == wait_guidance.TASK_WAIT_NEXT
+        )
+        assert (
+            wait_guidance.build_wait_guidance(
+                codex,
+                root=tmp_path,
+                pid=1,
+                started_at=10.0,
+                again=True,
+                tasks=True,
+                t3_main=t3_main,
+                t3_mode=t3_mode,
+            )
+            == wait_guidance.TASK_WAIT_AGAIN
+        )
     assert "new turn" not in wait_guidance.TASK_ALREADY_WAITING
 
     # Claude with task backgrounding disabled gets a brief foreground-safe hint.
@@ -793,15 +843,31 @@ def test_codex_and_pi_and_other_hosts_foreground_wait(tmp_path: Path) -> None:
         == wait_guidance.CODEX_WAIT_AGAIN
     )
     assert wait_guidance.CODEX_WAIT_AGAIN in wait_guidance.BLOCKING_WAIT_AGAIN
-    for token in (
-        "functions.exec",
-        "yield_time_ms",
-        "300000",
-        "functions.wait",
-        "cell_id",
+    assert wait_guidance.CODEX_TASK_WAIT_AGAIN in wait_guidance.BLOCKING_WAIT_AGAIN
+    codex_instructions = mcp_runtime.build_mcp_instructions(codex)
+    assert wait_guidance.CODEX_EXEC_HINT in codex_instructions
+    for text in (
+        codex_instructions,
+        wait_guidance.CODEX_WAIT_NEXT,
+        wait_guidance.CODEX_WAIT_AGAIN,
+        wait_guidance.CODEX_TASK_WAIT_NEXT,
+        wait_guidance.CODEX_TASK_WAIT_AGAIN,
     ):
-        assert token in wait_guidance.CODEX_WAIT_NEXT
-        assert token in wait_guidance.CODEX_WAIT_AGAIN
+        assert wait_guidance.CODEX_EXEC_HINT in text
+        for token in (
+            "If functions.exec is available",
+            "no other work",
+            "yield_time_ms=300000",
+            "host limit",
+            "yield early only for other work",
+            "cell_id",
+            "functions.wait",
+            "no short polls or duplicate AgentNave waits",
+            "increment seq only for a new AgentNave wait",
+        ):
+            assert token in text
+        assert "wait_seconds=300000" not in text
+        assert "starts a new turn" not in text
 
     # Pi, Hermes, ZCode and unknown hosts never use the watch command even if watch_supported is True.
     for name in ("pi", "hermes", "zcode", None):
@@ -877,6 +943,30 @@ async def test_mcp_codex_blocking_wait_includes_exec_yield_and_seq_increment(
         assert not elapsed.is_error, elapsed.content
         elapsed_payload = cast(dict[str, object], elapsed.structured_content)
         assert elapsed_payload["next"] == f"{wait_guidance.CODEX_WAIT_AGAIN} Next wait: seq=2."
+        batch_gather = await client.call_tool(
+            "wait",
+            {
+                "ids": [started_payload["invocation_id"]],
+                "wait_seconds": 0,
+                "gather": True,
+                "seq": 2,
+            },
+        )
+        assert not batch_gather.is_error, batch_gather.content
+        batch_payload = cast(dict[str, object], batch_gather.structured_content)
+        assert batch_payload["next"] == (
+            "Continue this batch with wait(ids=pending_ids, gather=true). "
+            f"{wait_guidance.CODEX_WAIT_AGAIN} Next wait: seq=3."
+        )
+        inbox_gather = await client.call_tool(
+            "wait",
+            {"wait_seconds": 0, "gather": True, "seq": 3},
+        )
+        assert not inbox_gather.is_error, inbox_gather.content
+        inbox_payload = cast(dict[str, object], inbox_gather.structured_content)
+        assert inbox_payload["next"] == (
+            f"{wait_guidance.CODEX_WAIT_AGAIN} {wait_guidance.GATHER_NOTE} Next wait: seq=4."
+        )
         await client.call_tool("cancel", {"id": started_payload["invocation_id"]})
 
 
