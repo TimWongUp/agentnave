@@ -266,8 +266,8 @@ def _restore(runtime: Runtime, session: str | None, refs: str) -> list[Invocatio
             "message_id": value.split("@")[0],
             "elapsed_ms": task.elapsed_ms,
             "output": task.output,
-            **cast(Any, resume_fields(task)),
         }
+        row.update(cast(InvocationPayload, resume_fields(task)))
         if task.session_id:
             row["session_id"] = task.session_id
         if task.capture_incomplete:
