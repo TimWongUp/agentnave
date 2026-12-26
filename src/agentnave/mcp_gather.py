@@ -61,7 +61,14 @@ async def gather_wait(
     pending = list(handles)
     while pending:
         found = await _receive(
-            pending, True, None, manager_session_id, ctx, window=0.0, gather=True
+            pending,
+            True,
+            None,
+            manager_session_id,
+            ctx,
+            window=0.0,
+            gather=True,
+            attach_next=False,
         )
         if found["reason"] != "ready":
             if not updates:
@@ -117,6 +124,7 @@ async def deliver_gathered(
         receipt["next"] = runtime.already_waiting_next()
     else:
         receipt.pop("next", None)
+        runtime.clear_wait_guidance(ctx, conversations.boss_key_of(manager_session_id))
     started = receipt.get("results", [receipt])
     for item in started:
         if "conversation_id" in item:
@@ -197,5 +205,5 @@ def point_at_wait(
         "完成后会通知，期间不要重复做，也不要猜结果。"
         if payload["next"] in (AGY_WAIT_NEXT, CLAUDE_LONG_WAIT_NEXT)
         or "inbox_watch" in payload["next"]
-        else "按 next 收取结果，期间不要重复做，也不要猜结果。"
+        else "期间不要重复做，也不要猜结果。"
     )

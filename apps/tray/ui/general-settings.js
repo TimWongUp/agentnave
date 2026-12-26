@@ -111,7 +111,7 @@
       macOnly: true,
       label: () => L("菜单栏数字字体", "Menu bar count font"),
       choices: () => [
-        ["futura", "Futura", "font-family: Futura; font-weight: 500"],
+        ["futura", "Futura", "font-family: Futura; font-weight: var(--fw-medium)"],
         ["baskerville", "Baskerville", "font-family: Baskerville; font-style: italic"],
         ["typewriter", "Typewriter", "font-family: 'American Typewriter'"],
         ["marker", "Marker", "font-family: 'Marker Felt'"],

@@ -508,6 +508,7 @@ _NON_RESTART_GATING_RUNTIME_ATTRS = frozenset(
         "inbox_watchers",  # in-flight waiter wakeup events
         "_inbox_scheduled",  # event-loop coalescing handle
         "_inbox_closed",  # shutdown flag
+        "wait_guidance_state",  # dedup cache: losing it on hot-swap only resends full wait guidance once
     }
 )
 

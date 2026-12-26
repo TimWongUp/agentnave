@@ -55,7 +55,7 @@ description: 代码评审流程：先跑检查、按风险分级，派 review-ma
 
 按 [简报模板](references/brief.md) 给每个工位写简报，多个工位并行派出，互不可见，一起等待。
 
-- **非 T3 主管（非蜂群）**：`start_agent(tasks=[{seat: "review-main"|"review-quick"|"review-verify", role: "<展示标签>", access: "read", prompt: ...}], cwd=...)`。`seat` 决定模型，`role` 只是展示和统计标签。派发后核对回执 `defaults_applied` 的来源。评审前先提交；评审期间还要改原目录时，传候选目录作 `cwd` 并带 `isolation={"ref": "<head>"}` 在独立目录读固定提交（无改动自动释放），结论只对该提交有效，之后改动按增量补审。
+- **非 T3 主管（非蜂群）**：`start_agent(tasks=[{seat: "review-main"|"review-quick"|"review-verify", role: "<展示标签>", access: "read", prompt: ...}], cwd=...)`。`seat` 决定模型，`role` 只是展示和统计标签。派发后核对回执的 `provider`/`model`/`effort`、`review_family`、`seat_fallback` 与（若有）`defaults_applied` 中的继承或兼容提醒。评审前先提交；评审期间还要改原目录时，传候选目录作 `cwd` 并带 `isolation={"ref": "<head>"}` 在独立目录读固定提交（无改动自动释放），结论只对该提交有效，之后改动按增量补审。
   - 逐项看回执。遇到 `status="not_started"` 且 `reason="native_seat"`，按回执交给宿主自带子代理只读执行，不为该项调用 AgentNave 的 `wait`。已启动的其他项按 `next` 继续收齐，不重复派发。
 - **非 T3 组长** 仅经本轮受控通道执行 `dispatch "<简报>" --seat review-main --access read`，按深度替换槽位。评审前先提交；需固定评审提交时加 `--isolation`（入队即固定当前 `HEAD`，未提交改动不在评审内，无改动自动释放）。组长结束本轮会睡眠等评审，不亲自并发改代码，同组其他员工可继续改，之后的改动按增量补审。核对 `model`、`reported_model`（若有）、`inherited_from`、`seat_fallback` 与 `isolation_base_oid`（带 `--isolation` 时）。主审未配置或点名要求无法用槽位满足时，停止并上报主管。不传任意 provider 或模型。
 - **T3 组长或非蜂群主线程** 按 [T3 派法](references/t3.md) 经 `recommend_seat` + `delegate_task`。

@@ -2095,8 +2095,8 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
             assert p1["model"] == "haiku"
             assert p1.get("seat_fallback") is not None
             rec1 = _payload(p1["recommendation"])
-            assert rec1["account"] == "clean-2"
-            assert rec1["model"] == "haiku"
+            assert rec1["bot"] == "video"
+            assert "account" not in rec1 and "model" not in rec1 and "candidates" not in rec1
             assert len(fake_client.requests) == 1
             await client.call_tool(
                 "wait",

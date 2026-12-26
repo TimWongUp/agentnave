@@ -244,11 +244,15 @@ def test_receipt_follows_the_account_that_really_started() -> None:
     )
     started = cast(TaskStartPayload, {"status": "running", "reason": "started", "provider": "grok"})
     payload = recommendation_payload(found, started)
-    for receipt in (payload, payload["candidates"][0]):
-        assert receipt.get("provider") == "grok"
-        assert "account" not in receipt and "account_kind" not in receipt
-        assert "seat" not in receipt
-    assert recommendation_payload(found).get("account_kind") == "clean"
+    assert payload == {
+        "role": "视频制作师",
+        "bot": "video",
+        "decision_model_called": False,
+    }
+    standalone = recommendation_payload(found)
+    assert standalone.get("account_kind") == "clean"
+    standalone_candidates = standalone.get("candidates")
+    assert standalone_candidates is not None and standalone_candidates[0].get("bot") == "video"
 
 
 @pytest.mark.asyncio
