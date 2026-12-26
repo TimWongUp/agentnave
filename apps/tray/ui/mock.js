@@ -1081,7 +1081,7 @@ All checks passed!
     if (DEMO) {
       const round = Math.floor(demoTime() / ROUND);
       // Someone is at work from one second of the round to another, and may ask from one to another meanwhile.
-      const run = (key, role, index, lead, from, to, prompt, result, { ask, failed, ...rest } = {}) => {
+      const run = (key, role, index, lead, from, to, prompt, result, { ask, failed, again, ...rest } = {}) => {
         if (w.s < from) return null;
         const over = w.s >= to, asks = Boolean(ask) && w.s >= ask[0], asking = asks && w.s < ask[1], n = messages.length;
         const d = task(key, role, index, lead, prompt, over ? result : null, { ...rest, question: asks ? ask[2] : undefined });
@@ -1097,6 +1097,14 @@ All checks passed!
         delegations.at(-1).message += `:${round}`;
         if (over && failed) d.status = delegations.at(-1).status = "failed";
         if (over && failed && d.swarm) d.swarm.status = "failed";
+        if (again && w.s >= again[0]) { // whoever was through is given another turn
+          const [since, until, more, answer] = again, through = w.s >= until, first = messages[n], next = { ...first, id: `${first.id}:2`, task_id: "2", turn_index: 2, time: time(since), text: more };
+          messages.push(next, { ...messages[n + 1], id: `${first.id}:2${through ? ":result" : ":typing"}`, task_id: "2", turn_index: 2, reply_to: next.id, time: time(through ? until : since),
+            kind: through ? "reply" : "typing", status: through ? "succeeded" : undefined, text: through ? answer : "正在复查。" });
+          d.status = through ? "idle" : "running";
+          d.swarm.status = delegations.at(-1).status = through ? "succeeded" : "running";
+          Object.assign(d, { last_prompted: time(since), last_active: time(through ? until : since), activities: through ? [] : [{ kind: "private", room: null, seat: key, status: "running" }] });
+        }
         return d;
       };
       const ui = run("ui", "办公室界面", 0, null, 2, 46, "重绘办公室，完成深浅色与布局验收。", "两套布局都已验收。", { leader: true });
@@ -1109,7 +1117,7 @@ All checks passed!
         run("menu", "菜单项", 0, win, 11.5, 27, "检查快捷键。", "快捷键和菜单顺序都已确认。");
       }
       if (ui) for (const [key, role, index, from, to, prompt, result, rest] of [
-        ["wide", "长标题适配", 2, 13, 21.5, "检查连续英文名称。", "窄栏超长标题已省略。"],
+        ["wide", "长标题适配", 2, 13, 21.5, "检查连续英文名称。", "窄栏超长标题已省略。", { again: [24.5, 29.5, "再核对一遍中文长标题。", "中文长标题也已省略。"] }],
         ["review", "独立评审", 1, 14.5, 23, "复核分组与搜索。", "搜索词切换后丢失，未通过。", { failed: true }],
         ["palette", "纯黑色板", 3, 16, 40, "替换底色并核对气泡对比度。", "对比度全部达标。", { ask: [19, 26, "终端底色也跟着改成纯黑，还是保留原有层次？"] }],
         ["shots", "截图比对", 2, 17.5, 28.5, "比对修改前后截图。", "两套主题逐张比对完毕。", { bot: "screen" }],

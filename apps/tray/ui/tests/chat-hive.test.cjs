@@ -26,6 +26,7 @@ function hive({ orbit = false } = {}) {
     openScope: (scope) => { calls.push(["open", { ...scope }]); state.drawer = scope; },
     ANMotion: { scrollBehavior: () => "smooth" } });
   if (orbit) context.Orbit = { on: () => true, wide: () => calls.push(["wide"]) };
+  page.load("office-gears.js");
   page.load("office-look.js");
   page.load("chat-swarm.js");
   const swarm = page.run("ChatSwarm");

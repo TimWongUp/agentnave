@@ -4,10 +4,8 @@
    data-theme to light or dark before anything here is drawn. */
 :root:root { /* clockwork: the office's own colours, and brass for the dial and the marks on it, never for a state */
   --brass: #bda277; --metal: #a9a9b1; --office-done: var(--office-rest); --office-pro: var(--brass); --bezel: color-mix(in srgb, var(--brass) 62%, var(--bg));
-  --teeth: .9; --cogs: .9; --index: .85; --minutes: .9; /* how strongly each of its marks shows */
 }
 :root[data-theme="light"] { --brass: #94794a; --metal: #5d5d66; }
-:root[data-office-tone="a"] { --teeth: .5; --cogs: .22; --index: .45; --minutes: .55; }
 :root[data-office-theme="tide"] { /* tide: sea water, and the warm light on it */
   --office-run: #2fb3a3; --office-run-line: #46d3c1; --office-ask: #ffb65c; --office-amber: #ffc17a; --office-bad-line: #ff7a78; --office-done: #7f9ca3; --office-rest: #7f9ca3;
   --office-cell: #284146; --office-wire: #456068; --metal: #b9dfe4; --office-pro: #b9dfe4;
@@ -66,19 +64,27 @@
 .token-ask { --mail: var(--office-ask); }
 .token-failed { --mail: var(--office-bad-line); }
 
-/* ---- clockwork: one layer more on what is there. Teeth around whoever is at work, which stand still while they wait; the
-   four hours of a dial on whoever is at rest; a dial of sixty minutes with its hand around the supervisor; and a cogged rim
-   on the pieces of a team and of a meeting ---- */
-.teeth { stroke-width: 2.5; opacity: var(--teeth); }
-.index { stroke: var(--brass); stroke-width: 1.1; opacity: var(--index); }
-.minutes { stroke: var(--brass); stroke-width: .7; opacity: var(--minutes); }
+/* ---- clockwork: everyone on the canvas but the supervisor is a wheel (office-gears.js), a hollow one that lies over the edge
+   of whoever stands in it; it stands in for the ring and the piece the figure has otherwise. Its colour is the state. ---- */
+.gear { position: absolute; z-index: 7; left: 50%; top: 50%; display: block; pointer-events: none; }
+.gear b { position: absolute; inset: 0; display: block; will-change: transform; }
+.gear svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.gear path { --edge: var(--state, var(--office-rest)); fill: color-mix(in srgb, var(--edge) 13%, var(--bg)); stroke: var(--edge); stroke-width: 2; stroke-linejoin: round; pointer-events: all; transition: fill 220ms ease-out, stroke 220ms ease-out; }
+:root[data-still] .gear path { transition: none; }
+:is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --edge: color-mix(in srgb, var(--office-rest) 55%, var(--bg)); }
+:is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table > .gear path { fill: color-mix(in srgb, var(--edge) 30%, var(--bg)); }
+:root:not([data-office-theme="tide"]) .stage :is(.desk:not(.compact), .table) > .frame .line { stroke: none; }
+:root:not([data-office-theme="tide"]) .stage .floor .slice { display: none; }
+:root:not([data-office-theme="tide"]) .stage > .floor :is(.worker, .seat) .finished-face { pointer-events: auto; }
+:root:not([data-office-theme="tide"]) .stage .worker .frame .mark { r: 93px; }
+:root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .mark { r: 94.2px; }
+:root:not([data-office-theme="tide"]) .stage :is(.worker, .seat) .label { z-index: 8; }
+:root:not([data-office-theme="tide"]) .strand .rail { right: -22px; } /* down to between the teeth */
+.minutes { stroke: var(--brass); stroke-width: .7; opacity: .9; }
 .hours { stroke: var(--brass); stroke-width: 1.3; }
 .second { stroke: color-mix(in srgb, var(--brass) 45%, var(--ink)); stroke-width: 1.5; stroke-linecap: round; }
-.slice .cogs { fill: none; stroke: var(--state, var(--office-edge)); stroke-width: 4; stroke-dasharray: 5 5; opacity: var(--cogs); }
-[data-tone="bad"] > .slice .cogs { display: none; } /* its teeth are gone */
-.sign .cog { stroke-width: 2.2; stroke-linecap: butt; opacity: var(--teeth); }
+.sign .cog { stroke-width: 2.2; stroke-linecap: butt; opacity: .9; }
 .token i { clip-path: polygon(40.7% 15.2%, 42.2% 0.6%, 57.8% 0.6%, 59.3% 15.2%, 68.0% 18.8%, 79.4% 9.5%, 90.5% 20.6%, 81.2% 32.0%, 84.8% 40.7%, 99.4% 42.2%, 99.4% 57.8%, 84.8% 59.3%, 81.2% 68.0%, 90.5% 79.4%, 79.4% 90.5%, 68.0% 81.2%, 59.3% 84.8%, 57.8% 99.4%, 42.2% 99.4%, 40.7% 84.8%, 32.0% 81.2%, 20.6% 90.5%, 9.5% 79.4%, 18.8% 68.0%, 15.2% 59.3%, 0.6% 57.8%, 0.6% 42.2%, 15.2% 40.7%, 18.8% 32.0%, 9.5% 20.6%, 20.6% 9.5%, 32.0% 18.8%); }
-:root:not([data-office-theme="tide"]) .stage .desk:not(.worker):is([data-tone="run"], [data-tone="ask"]) > .frame .mark { visibility: hidden; } /* the teeth are their second ring */
 
 /* ---- tide ---- */
 [data-office-theme="tide"] { --lap: 80s; }
@@ -117,5 +123,4 @@
 [data-office-theme="tide"] :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 11%, var(--bg)); }
 [data-office-theme="tide"] .stage :is(.worker, .seat):is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); }
 [data-office-theme="tide"] [data-tone="done"] > .slice .lit { stroke-width: 2; }
-[data-office-theme="tide"] .slice .cogs { display: none; }
 [data-office-theme="tide"] .hive-map .c[data-s="bad"] { fill: color-mix(in srgb, var(--office-bad-line) 34%, var(--bg)); stroke: var(--office-bad-line); stroke-width: .3; stroke-dasharray: 2.1 .8; }

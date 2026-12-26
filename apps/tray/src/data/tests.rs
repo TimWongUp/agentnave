@@ -109,6 +109,7 @@ fn routes_serve_views_and_reject_everything_else() {
         "/chat/office-settings.js",
         "/chat/chat-topics.js",
         "/chat/chat-swarm.js",
+        "/chat/office-gears.js",
         "/chat/office-look.js",
         "/chat/office-look.css",
         "/chat/chat-groups.js",

@@ -49,6 +49,7 @@ function office(routes = {}) {
   };
   context.renderAll = draw;
   context.openScope = (scope, opener) => { state.drawer = scope; state.opener = opener; draw(); };
+  page.load("office-gears.js");
   page.load("office-look.js");
   page.load("chat-swarm.js");
   page.load("chat-office.js");

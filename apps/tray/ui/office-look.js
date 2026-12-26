@@ -1,7 +1,7 @@
 "use strict";
-// The office's two looks. Clockwork adds a movement's marks to the figure chat.css draws: fine teeth that go round whoever is
-// at work, a dial with a running hand around the supervisor. Tide is water: layers and long swells. Who wears a mark, when it
-// moves and when it rests is here once; a look only draws. Their colours are in office-look.css.
+// The office's two looks. In clockwork everyone is a wheel (office-gears.js) and the supervisor has a dial with a running hand.
+// Tide is water: layers and long swells. Who wears a mark, when it moves and when it rests is here once; a look only draws.
+// Their colours are in office-look.css.
 //   state   run turns, slowly, and nothing else ever does · ask, bad, done and rest stand still
 globalThis.OfficeLook = (() => {
   const root = document.documentElement, listen = globalThis.window?.addEventListener?.bind(window) || (() => {});
@@ -25,20 +25,18 @@ globalThis.OfficeLook = (() => {
 
   // ---- a look: `turn` is how long the mark of whoever is at work takes to go round, `turns` whose mark does and how, `marks`
   // who wears one and in which state, `mark` draws it, `plate` what stands still beneath it, and `mini` the sign beside text.
+  // With `gears` whoever else is on the canvas stands in a wheel, a team's in the mesh of its lead's.
   // A look with `flow` draws its lines itself; else they are one plain line.
   const swells = (n, u) => `M0 0${Array.from({ length: n }, (_, i) => { const x = (v) => ((i * PITCH + v) * u).toFixed(1), y = (v) => (v * u).toFixed(1); return `C${x(9)} ${y(0)} ${x(13)} ${y(-4.4)} ${x(17)} ${y(-4.4)}S${x(20)} ${y(3.2)} ${x(24)} ${y(3.2)}S${x(27)} ${y(0)} ${x(30)} ${y(0)}`; }).join("")}`;
   const PITCH = 30; // from one swell on a line to the next; they lean the way they run
   const LOOKS = {
     clockwork: {
       turn: 60000,
-      turns: { ring: "round", boss: "round" },
-      marks: (kind, tone) => kind === "boss" || (kind === "ring" && tone !== "bad"),
-      // Whoever waits has their teeth stand still, like a clock that has stopped.
-      mark: (kind, tone) => (tone !== "run" && tone !== "ask" ? disc() : kind === "boss" ? disc(svg("path", { class: "second", d: arc(109.1, -Math.PI / 2 - 0.2, -Math.PI / 2 + 0.2) })) : disc(ring(102.6, "teeth", "4 6", 840))),
-      plate: (kind, tone) => {
-        if (kind === "boss") return disc(svg("path", { class: "minutes", d: strokes(60, 104.8, 107.3, 5) }), svg("path", { class: "hours", d: strokes(12, 104.8, 108.8) }));
-        return tone === "run" || tone === "ask" ? null : disc(svg("path", { class: "index", d: strokes(4, 93.4, 97.4) }));
-      },
+      gears: true,
+      turns: { boss: "round" },
+      marks: (kind) => kind === "boss",
+      mark: (_, tone) => (tone === "run" ? disc(svg("path", { class: "second", d: arc(109.1, -Math.PI / 2 - 0.2, -Math.PI / 2 + 0.2) })) : disc()),
+      plate: () => disc(svg("path", { class: "minutes", d: strokes(60, 104.8, 107.3, 5) }), svg("path", { class: "hours", d: strokes(12, 104.8, 108.8) })),
       mini: () => [svg("circle", { class: "dot", r: 3.4 }), ring(5.9, "cog", "4 6", 80)],
     },
     tide: {
@@ -77,10 +75,16 @@ globalThis.OfficeLook = (() => {
   const resting = () => root.classList.contains("paused") || root.classList.contains("blurred");
   const phase = (node) => node.style.setProperty("--t", `${-Math.round(((since || time()) - lost) % LOOKS[theme()].turn)}ms`);
   const rest = () => {
+    OfficeGears.hold(resting());
     if (resting()) since ||= time();
     else if (since) { lost += time() - since; since = 0; }
   };
-  const still = () => root.toggleAttribute("data-still", Boolean(globalThis.ANAppearance?.uiReducedMotion?.matches));
+  const still = () => {
+    const on = Boolean(globalThis.ANAppearance?.uiReducedMotion?.matches);
+    if (on === root.hasAttribute("data-still")) return;
+    root.toggleAttribute("data-still", on);
+    OfficeGears.refresh();
+  };
   // Out of sight nothing turns.
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
@@ -187,5 +191,5 @@ globalThis.OfficeLook = (() => {
   if (typeof MutationObserver === "function") new MutationObserver(rest).observe(root, { attributes: true, attributeFilter: ["class"] });
   globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", still);
   still();
-  return { theme, wear, strip, sign, flow };
+  return { theme, geared: () => Boolean(LOOKS[theme()].gears), wear, strip, sign, flow };
 })();

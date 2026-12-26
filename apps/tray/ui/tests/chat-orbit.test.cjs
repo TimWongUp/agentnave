@@ -11,9 +11,10 @@ const { createPage } = require("./helpers/dom.cjs");
 const SIZE = { boss: [500, 574], stage: [1020, 1080] };
 // `text`: how much of a block's height is text and grows with it. `motion`: the camera glides, and `o.arrive()` ends it;
 // blocks swing, and `o.run(ms)` lets that much time pass, frame by frame.
-function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motion = false } = {}) {
+function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motion = false, theme = "clockwork" } = {}) {
   const page = createPage({});
   const { context, document } = page;
+  document.documentElement.dataset.officeTheme = theme;
   const proto = Object.getPrototypeOf(document.body);
   const has = (node, name) => node.classList.contains(name);
   const placed = (node) => ["boss", "pod", "room", "desk"].find((name) => has(node, name));
@@ -114,6 +115,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     draw();
     page.run("Orbit").follow(state.drawer);
   };
+  page.load("office-gears.js");
   page.load("office-look.js");
   page.load("chat-swarm.js");
   page.load("chat-office.js");
@@ -179,21 +181,27 @@ const clear = (list, others, room) => list.every(({ shape: a, at: [x, y, r] }) =
 const sized = (shapes) => shapes.map((shape) => ({ shape, at: middle(shape) }));
 const RING = { boss: 232, halo: 22, lead: 144, face: 74, inset: 7, table: 122 };
 const AIR = 10; // between either end of a line and the ring there
-// Everyone who stands around the supervisor in the clock's order: their own middle and their shapes.
+// Everyone who stands around the supervisor in the clock's order: their own middle, how far from it their line ends, and
+// their shapes, the first of them the one the line comes to.
 function standing(o) {
-  const px = (node, name) => parseFloat(node.style[name]), { ctx } = o.state;
+  const px = (node, name) => parseFloat(node.style[name]), { ctx } = o.state, G = o.page.run("OfficeLook").geared() && o.page.run("OfficeGears");
+  // In clockwork everyone is a wheel; a small one stands in the mesh of the large one, or a tooth's height back from it.
+  const wheels = (Z, at, small) => { const { tip } = G.wheel(12); return [disc(G.wheel(Z).tip, ...at), ...small.flatMap((n) => { const x = px(n, "left") + G.FACE / 2, y = px(n, "top") + G.FACE / 2, base = n.closest(".pod, .room"), [X, Y] = [px(base, "left") + x, px(base, "top") + y], far = Math.hypot(X - at[0], Y - at[1]); near(far, G.apart(Z), "in the mesh", 0.2); return [disc(tip, X, Y), disc(tip, at[0] + ((X - at[0]) * (far + G.OUT)) / far, at[1] + ((Y - at[1]) * (far + G.OUT)) / far)]; })]; };
   return Array.from(o.page.run("ChatSwarm").clock(ctx)).filter((id) => id.startsWith("room:") || ctx.drawn.has(id)).map((id) => {
     if (id.startsWith("room:")) {
       // A meeting is round: its table with the seats all the way round it.
-      const node = o.state.roomRecs.get(id.slice(5)).el, { reach } = o.page.run("ChatSwarm").round(node.querySelectorAll(".seat").length, RING.table), at = ["left", "top"].map((name) => px(node, name) + reach);
-      return { id, node, at, faces: [], shapes: [disc(reach, ...at)] };
+      const node = o.state.roomRecs.get(id.slice(5)).el, chairs = node.querySelectorAll(".seat");
+      if (G) { const at = [px(node, "left") + parseFloat(node.style.getPropertyValue("--lx")), px(node, "top") + parseFloat(node.style.getPropertyValue("--ly"))], { Z, edge } = G.meeting(chairs.length); return { id, node, at, edge, faces: [], shapes: wheels(Z, at, chairs) }; }
+      const { reach } = o.page.run("ChatSwarm").round(node.querySelectorAll(".seat").length, RING.table), at = ["left", "top"].map((name) => px(node, name) + reach);
+      return { id, node, at, edge: reach, faces: [], shapes: [disc(reach, ...at)] };
     }
     const desk = o.node(id), pod = desk.closest(".pod"), node = pod || desk;
     const at = pod ? ["--lx", "--ly"].map((name, i) => px(pod, i ? "top" : "left") + parseFloat(pod.style.getPropertyValue(name))) : [px(desk, "left") + RING.lead, px(desk, "top") + RING.lead];
-    const faces = pod ? pod.querySelectorAll(".worker").map((n) => [px(pod, "left") + px(n, "left") + RING.face / 2, px(pod, "top") + px(n, "top") + RING.face / 2]) : [];
+    const half = (G ? G.FACE : RING.face) / 2, faces = pod ? pod.querySelectorAll(".worker").map((n) => [px(pod, "left") + px(n, "left") + half, px(pod, "top") + px(n, "top") + half]) : [];
+    if (G) return { id, node, at, edge: G.wheel(G.TEETH.lead).tip, faces, shapes: wheels(G.TEETH.lead, at, pod ? pod.querySelectorAll(".worker") : []) };
     const { cells } = o.page.run("ChatSwarm").fan(faces.length, RING.lead, pod?.querySelector(".pod-more").hidden === false);
     const pieces = faces.flatMap(([x, y], i) => piece([0, ...cells[i].slice(1)], ...at, Math.atan2(y - at[1], x - at[0])));
-    return { id, node, at, faces, shapes: [disc(RING.lead, ...at), ...pieces] };
+    return { id, node, at, edge: RING.lead, faces, shapes: [disc(RING.lead, ...at), ...pieces] };
   });
 }
 const SUPERVISOR = [disc(RING.boss + RING.halo, 0, 0), quad(-250, RING.boss, 500, 110)];
@@ -204,7 +212,9 @@ function checkFloor(o, what) {
     assert.ok(clear(one.sized, boss, 30), `${what}: ${one.id} keeps clear of the supervisor`);
     for (const other of all.slice(i + 1)) assert.ok(clear(one.sized, other.sized, 18), `${what}: ${one.id} and ${other.id}`);
     if (i) assert.ok(turn(one.at) > (i > 1 ? turn(all[i - 1].at) : 0), `${what}: ${one.id} comes after ${all[i - 1].id}, clockwise`);
-    for (const face of one.faces) assert.ok(Math.hypot(...face) > Math.hypot(...one.at), `${what}: the lead of ${one.id} is nearer to the supervisor than any member`);
+    // Seven wheels need a little more than half of the way round a lead: the two at the ends stand up to 10 degrees past its middle.
+    const past = one.edge > RING.lead ? 36 : 0;
+    for (const face of one.faces) assert.ok(Math.hypot(...face) > Math.hypot(...one.at) - past, `${what}: the lead of ${one.id} is nearer to the supervisor than any member`);
   });
   if (all.length) assert.ok(Math.abs(all[0].at[0]) < 1 && all[0].at[1] < 0, `${what}: the latest is right above`);
   const routes = o.page.run("routes");
@@ -217,7 +227,7 @@ function checkFloor(o, what) {
     assert.ok(Math.abs(apart(one.shapes[0], dot(x2, y2)) - AIR) < 2.5, `${what}: it ends just short of ${one.id}`);
     near(Math.hypot(x1, y1), RING.boss + AIR, `${what}: and begins as far from the supervisor`);
     const line = sized(Array.from({ length: 41 }, (_, i) => dot(x1 + ((x2 - x1) * i) / 40, y1 + ((y2 - y1) * i) / 40)));
-    for (const other of all) if (other !== one) assert.ok(clear(line, other.sized, 0), `${what}: the line to ${one.id} runs through ${other.id}`);
+    for (const other of all) assert.ok(clear(line, other === one ? one.sized.slice(1) : other.sized, 0), `${what}: the line to ${one.id} runs through ${other.id}`);
   }
   assert.equal(o.el.wires.querySelectorAll(".strand").length, all.length, `${what}: one line to each`);
   return all;
@@ -231,19 +241,19 @@ const later = (minute, desks) => desks.map((d) => ({ ...d, last_prompted: when(m
 const crew = (lead, n) => team(lead, ...Array.from({ length: n }, (_, i) => `${lead}-${i}`));
 
 test("no one covers another and no line runs through anyone, however many teams, meetings and desks there are", () => {
-  const random = dice(7), rooms = [{ id: "r", title: "评审", status: "running", seats: [], round: null }];
-  for (const [width, height] of [[1020, 1080], [1460, 1080], [640, 780], [2240, 960]]) for (const teams of [0, 1, 2, 3, 5, 8]) for (const direct of [0, 1, 4, 9]) {
+  const random = dice(7), meeting = (n) => [{ id: "r", title: "评审", status: "running", seats: Array.from({ length: n }, (_, i) => ({ seat: `s${i}` })), round: null }];
+  for (const theme of ["clockwork", "tide"]) for (const [width, height] of [[1020, 1080], [1460, 1080], [640, 780], [2240, 960]]) for (const teams of [0, 1, 2, 3, 5, 8]) for (const direct of [0, 1, 4, 9]) {
     if (teams + direct > 12 && width !== 1020) continue; // so many take a while to place; once is enough
-    const o = office({ width, height });
+    const o = office({ width, height, theme });
     const desks = [...Array.from({ length: teams }, (_, i) => later(random(0, 90), crew(`team${i}`, random(0, 9)))), ...Array.from({ length: direct }, (_, i) => later(random(0, 90), [desk(`solo${i}`)]))];
-    o.draw({ ...chat(...desks), rooms: direct === 4 ? rooms : [] }, true);
-    assert.equal(checkFloor(o, `${teams} teams, ${direct} desks at ${width}x${height}`).length, teams + direct + Number(direct === 4));
+    o.draw({ ...chat(...desks), rooms: direct === 4 ? meeting(teams + 1) : [] }, true);
+    assert.equal(checkFloor(o, `${theme}: ${teams} teams, ${direct} desks at ${width}x${height}`).length, teams + direct + Number(direct === 4));
   }
 });
 
 test("the same holds as teams and desks come and go, whether or not the reader is looking at something", () => {
   for (let run = 1; run <= 12; run++) {
-    const random = dice(run * 7919), o = office({ width: random(640, 2000), height: random(640, 1100) });
+    const random = dice(run * 7919), o = office({ width: random(640, 2000), height: random(640, 1100), theme: run % 3 ? "clockwork" : "tide" });
     let teams = [], direct = [], next = 0;
     for (let step = 0; step < 12; step++) {
       const what = random(0, 6);
@@ -419,7 +429,7 @@ test("only the team the camera is on shows its members by name; going back leave
 });
 
 test("colour is state and form is identity, on both levels, and nothing carries a tick", () => {
-  const o = office();
+  const o = office({ theme: "tide" }); // in clockwork a wheel stands in for the pieces (office-gears.test.cjs)
   const as = (key, status, end = status, asking = 0) => ({ ...desk(key, { lead: "ui", status: end, asking }), status });
   const people = [["run", "running"], ["ask", "running", "running", 1], ["bad", "failed"], ["done", "idle", "succeeded"], ["off", "idle", "cancelled"]];
   o.draw(chat(team("ui"), people.map((one) => as(...one)), people.map(([key, status]) => ({ ...desk(`solo-${key}`), status: key === "ask" ? "review" : key === "off" ? "unknown" : status }))), true);
@@ -428,7 +438,7 @@ test("colour is state and form is identity, on both levels, and nothing carries 
     assert.deepEqual([o.node(key).dataset.tone, o.node(`solo-${key}`).dataset.tone], [key, key]);
     // A direct report has rings around the whole figure; a member a piece of the fan, lit along its edge, and a ring around the face.
     assert.deepEqual([own(`solo-${key}`, "frame").length, own(`solo-${key}`, "slice").length, own(key, "frame").length, own(key, "slice").length], [1, 0, 0, 1]);
-    assert.deepEqual(own(key, "slice")[0].children.map((n) => [n.getAttribute("class"), /^M.+A.+/.test(n.getAttribute("d"))]), [["line", true], ["cogs", true], ["lit", true]]);
+    assert.deepEqual(own(key, "slice")[0].children.map((n) => [n.getAttribute("class"), /^M.+A.+/.test(n.getAttribute("d"))]), [["line", true], ["lit", true]]);
     assert.equal(o.node(key).querySelector(".frame").parentNode, o.node(key).querySelector(".finished-face"));
   }
   assert.deepEqual([o.el.boss.querySelectorAll(".boss-ring").length, o.el.boss.querySelectorAll(".frame").length], [1, 0], "the supervisor has one ring, the largest");
@@ -679,7 +689,7 @@ test("a team drawn aside pulls its neighbours a little, keeps its line, swings b
     assert.ok(middleOf > 2 && middleOf < Math.min(...beside), `and the supervisor, who is heavy, less: ${middleOf}`);
     assert.equal(o.run(300), 0, "a hand that holds still costs nothing");
     const end = lineEnd(o.el.wires.children[1]), middle = [all[1].at[0] + 60, all[1].at[1] + 45];
-    near(Math.hypot(end[0] - middle[0], end[1] - middle[1]), RING.lead + AIR, "the line still ends just short of the ring", 0.2);
+    near(Math.hypot(end[0] - middle[0], end[1] - middle[1]), all[1].edge + AIR, "the line still ends just short of the ring", 0.2);
     o.fire(grip, "pointerup", {});
     o.fire(grip, "click");
     const way = [];
@@ -697,7 +707,7 @@ test("a team drawn aside pulls its neighbours a little, keeps its line, swings b
   o.run(300);
   assert.ok(Math.hypot(...shift(pods[1])) < 245);
   const end = lineEnd(o.el.wires.children[1]), [dx, dy] = shift(pods[1]);
-  near(Math.hypot(end[0] - all[1].at[0] - dx, end[1] - all[1].at[1] - dy), RING.lead + AIR, "and the line stretches with it", 0.2);
+  near(Math.hypot(end[0] - all[1].at[0] - dx, end[1] - all[1].at[1] - dy), all[1].edge + AIR, "and the line stretches with it", 0.2);
   // A poll with the team in the hand changes nothing about it.
   o.draw();
   assert.deepEqual(shift(pods[1]), [dx, dy]);
@@ -714,8 +724,8 @@ test("the supervisor hangs in the middle on a spring of its own: drawn by the ri
     return [Math.hypot(x - bx, y - by), Math.hypot(end[0] - all[i].at[0] - dx, end[1] - all[i].at[1] - dy)];
   });
   // Two rings that are nearly together have no line between them.
-  const gap = (i) => { const [bx, by] = shift(o.el.boss), [dx, dy] = shift(pods[i]); return Math.hypot(all[i].at[0] + dx - bx, all[i].at[1] + dy - by) - RING.boss - RING.lead; };
-  const tight = (what) => { for (const [i, [root, end]] of lines().entries()) { if (gap(i) < 2 * AIR) { assert.match(o.el.wires.children[i].style.transform, /scaleX\(0\.0000\)/, what); continue; } near(root, RING.boss + AIR, `${what}: begins just off the supervisor's ring`, 0.2); near(end, RING.lead + AIR, `${what}: ends just short of the team's`, 0.2); } };
+  const gap = (i) => { const [bx, by] = shift(o.el.boss), [dx, dy] = shift(pods[i]); return Math.hypot(all[i].at[0] + dx - bx, all[i].at[1] + dy - by) - RING.boss - all[i].edge; };
+  const tight = (what) => { for (const [i, [root, end]] of lines().entries()) { if (gap(i) < 2 * AIR) { assert.match(o.el.wires.children[i].style.transform, /scaleX\(0\.0000\)/, what); continue; } near(root, RING.boss + AIR, `${what}: begins just off the supervisor's ring`, 0.2); near(end, all[i].edge + AIR, `${what}: ends just short of the team's`, 0.2); } };
   tight("at rest");
   const grip = o.el.boss.querySelector(".boss-ring");
   o.take(grip, 70 * camera.k, -50 * camera.k);
@@ -789,7 +799,7 @@ test("someone who joins comes out from behind the supervisor and the others make
   const frames = o.run(3000);
   assert.ok(frames > 10 && frames < 100, `${frames} frames`);
   assert.ok(all.every((one) => shift(one.node).every((v) => v === 0)));
-  assert.equal(o.runs.length, 1, "only the camera has an animation of its own");
+  assert.equal(o.runs.filter(({ node }) => !node.closest(".gear") && !node.classList.contains("worker")).length, 1, "only the camera has an animation of its own, and the wheels");
   checkFloor(o, "after it joined");
   // Another place while it is still on its way: it goes on from where it is.
   o.arrive();
@@ -1009,7 +1019,7 @@ test("a desk always covers its figure, and the world is made of small layers: it
   assert.match(body(".front"), /will-change: transform/);
   assert.ok(level(".front") > level(".scene > .fig"));
   // What moves around someone lies over the scene, in layers that are there as long as the state is, and a mark over that.
-  const mark = ".stage :is(.desk, .table) > .say, .stage .pod .pod-ask", moving = [".trim b"], bubble = '.trim[data-kind="bub"] b';
+  const mark = ".stage :is(.desk, .table) > .say, .stage .pod .pod-ask", moving = [".trim b", ".gear b"], bubble = '.trim[data-kind="bub"] b';
   for (const one of [mark, ...moving]) assert.match(body(one), /will-change: transform/, one);
   assert.match(body(".trim"), /will-change: opacity/, "it fades without becoming a layer first");
   assert.match(body(bubble), /will-change: auto/, "a bubble's edge never moves");
@@ -1031,7 +1041,7 @@ test("a desk always covers its figure, and the world is made of small layers: it
   crowded.draw(chat(...Array.from({ length: 8 }, (_, i) => later(i, crew(`t${i}`, 3 * i)))), true);
   for (const { node } of standing(crowded)) assert.ok(parseFloat(node.style.width) < 1000 && parseFloat(node.style.height) < 1000, `${node.style.width} ${node.style.height}`);
   for (const [selector, text] of rules) {
-    if (!/\.stage|\.cam\b|\.corner|\.strand|\.slice|\.frame|\.trim|\.lane|\.pod-more/.test(selector)) continue;
+    if (!/\.stage|\.cam\b|\.corner|\.strand|\.slice|\.frame|\.trim|\.gear|\.lane|\.pod-more/.test(selector)) continue;
     assert.doesNotMatch(text, /backdrop-filter|clip-path/, selector);
     if (!selector.includes(".corner")) assert.doesNotMatch(text, /(?<![-\w])filter:/, selector);
     if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ".trim", bubble, ...moving].includes(selector), selector);
@@ -1054,7 +1064,7 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   assert.deepEqual([...look.matchAll(/@keyframes ([\w-]+)/g)].map(([, name]) => name), ["turn", "pass-by"]);
   assert.doesNotMatch(look.slice(look.indexOf("@keyframes")).split("\n").filter((line) => line.startsWith("@keyframes")).join(), /scale|opacity|steps/);
 
-  // Whose mark turns: whoever is at work at a desk, and the supervisor's hand while anyone is.
+  // Who turns: whoever is at work, and the supervisor's hand while anyone is.
   const o = office(), busy = { status: "running" };
   const running = desk("a", { lead: "ui", status: "running", asking: 0 }, busy);
   const room = { id: "r", title: "评审", status: "running", seats: [{ seat: "s", desk: "sat" }, { seat: "t", desk: "said" }], round: null };
@@ -1063,24 +1073,20 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   o.draw({ ...chat(team("ui"), running, desk("solo", null, busy), sat, said), rooms: [room] }, true);
   const worn = (node) => { const trim = node.children.find((n) => n.classList.contains("trim")); return trim ? [trim.dataset.kind, trim.dataset.tone, trim.dataset.turns].filter(Boolean).join(" ") : null; };
   const seats = o.el.rooms.querySelectorAll(".seat"), all = () => [o.node("solo"), o.node("ui"), o.el.boss, o.node("a"), o.el.rooms.querySelector(".table"), ...seats].map(worn);
-  assert.deepEqual(all(), ["ring run round", "ring done", "boss run round", null, null, null, null], "the pieces of a team and of a meeting stand still");
+  assert.deepEqual(all(), [null, null, "boss run round", null, null, null, null], "everyone else in clockwork is a wheel");
+  const turns = () => Object.fromEntries([...o.el.floor.querySelectorAll(".gear")].map((el) => [el.parentNode.dataset.key || "table", el.parentNode.gear.on]));
+  assert.deepEqual(turns(), { solo: true, ui: true, a: true, table: true, "r|s": true, "r|t": false }, "whoever is at work turns, and what they are in the mesh of");
   o.draw(chat(team("ui"), desk("solo", { lead: null, status: "running", asking: 1 }, busy), desk("lost", { lead: null, status: "failed", asking: 0 }, { status: "failed" })));
-  assert.deepEqual(["solo", "ui", "lost"].map((key) => worn(o.node(key))), ["ring ask", "ring done", null], "whoever waits has teeth that stand still, a failure has none");
+  assert.deepEqual(turns(), { solo: false, ui: false, lost: false }, "whoever waits, is through or failed stands still");
   o.draw(chat(team("ui"), desk("solo")));
   assert.equal(worn(o.el.boss), "boss rest", "the dial stays, its hand is gone");
 });
 
-test("clockwork's two strengths are the same drawing: one only sets how strongly its marks show", () => {
+test("brass is for the dial alone, and clockwork comes in one strength", () => {
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const toned = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, selector]) => selector.includes("office-tone"));
-  assert.equal(toned.length, 1);
-  assert.deepEqual([...toned[0][2].matchAll(/(--\w+): ([\d.]+)/g)].map(([, name]) => name), ["--teeth", "--cogs", "--index", "--minutes"]);
-  const full = /^:root:root \{([\s\S]*?)\}/m.exec(css)[1];
-  for (const [, name, value] of toned[0][2].matchAll(/(--\w+): ([\d.]+)/g)) assert.ok(Number(value) > 0 && Number(value) < Number(new RegExp(`${name}: ([\\d.]+)`).exec(full)[1]), name);
-  // Brass is for the dial and its marks alone: no state, line or piece has it.
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.(index|minutes|hours|second)$/);
-  // The App never sets it: it is there to be chosen from in the preview.
-  for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
+  // No state, line or wheel has it.
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.(minutes|hours|second)$/);
+  for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js", "office-look.css", "preview.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
 });
 
 test("where the model and its effort do not fit side by side, each has a line of its own", () => {
@@ -1101,7 +1107,7 @@ test("where the model and its effort do not fit side by side, each has a line of
 });
 
 test("a state gives way to the next by one short fade", () => {
-  const o = office({ motion: true }), as = (status, asking = 0) => chat(desk("solo", { lead: null, status: "succeeded", asking }, { status }), desk("other"));
+  const o = office({ motion: true, theme: "tide" }), as = (status, asking = 0) => chat(desk("solo", { lead: null, status: "succeeded", asking }, { status }), desk("other"));
   o.draw(as("running"), true);
   const trims = () => o.node("solo").children.filter((n) => n.classList.contains("trim")).map((n) => n.dataset.tone), faded = () => o.runs.splice(0).filter((r) => r.node.classList.contains("trim") && r.node.dataset.kind === "ring").map((r) => [r.node.dataset.tone, Array.from(r.frames.opacity), r.timing.duration <= 250]);
   assert.deepEqual([trims(), faded()], [["run"], []], "nothing plays when someone is first drawn");
@@ -1111,14 +1117,19 @@ test("a state gives way to the next by one short fade", () => {
   assert.deepEqual(faded(), [], "a question calls once");
   o.draw(as("running"));
   assert.deepEqual(faded(), [["ask", [1, 0], true], ["run", [0, 1], true]]);
-  // The same in tide, where whoever is through wears nothing.
-  o.page.document.documentElement.dataset.officeTheme = "tide";
-  o.draw(as("running"));
-  faded();
   o.draw(as("running", 1));
-  assert.deepEqual(faded(), [["run", [1, 0], true], ["ask", [0, 1], true]]);
+  faded();
+  // Whoever is through wears nothing.
   o.draw(as("idle"));
   assert.deepEqual(faded(), [["ask", [1, 0], true]]);
+  // In clockwork a wheel changes its colour, as shortly; it stays the same wheel.
+  const wheel = office({ motion: true });
+  wheel.draw(as("running"), true);
+  const { gear } = wheel.node("solo");
+  wheel.draw(as("running", 1));
+  assert.ok(gear && wheel.node("solo").gear === gear);
+  const [, fill, stroke] = /\.gear path \{[^}]*transition: fill (\d+)ms ease-out, stroke (\d+)ms/.exec(readFileSync(`${__dirname}/../office-look.css`, "utf8")).map(Number);
+  assert.ok(fill <= 250 && stroke <= 250);
 });
 
 test("envelopes and lines share the world's coordinates, and linear keeps nothing of the canvas", () => {

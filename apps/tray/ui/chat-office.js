@@ -79,7 +79,7 @@ const svg = (tag, attrs, ...children) => {
 // lead's fan, lit along its outer edge.
 const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200", "aria-hidden": "true" },
   svg("circle", { class: "line", r: "99", pathLength: "360" }), svg("circle", { class: "mark", r: "95", pathLength: "144" }));
-const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "cogs" }), svg("path", { class: "lit" }));
+const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
   kimi: "#dfe3ee", minimax: "#ffbfd0", qwen: "#dacdfb", hunyuan: "#bfe9fd", doubao: "#fde09a", muse: "#ffc8cd" };
@@ -1098,9 +1098,10 @@ function ingest(c, ctx, newGroup) {
 // ---------------------------------------------------------------- orbit: the floor plan
 // Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor's ring has its
 // middle at 0,0; everyone who answers to them stands around like the hours on a clock, the latest at twelve
-// (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members fan out behind it (ChatSwarm.fan).
+// (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members fan out behind it (ChatSwarm.fan) or, in a theme with gears, stand
+// around it as wheels in its mesh (OfficeGears.team).
 const RING = { boss: 232, halo: 22, lead: 144, face: 74, inset: 7, table: 122 }; // px in the world: radii, the halo around the supervisor's, a member's face and how far it stands in from the middle of its piece
-const GAP = { blocks: 26, boss: 58, rest: 34, line: 10 }; // line: the same air at either end of every line
+const GAP = { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 48 }, rest: 34, line: 10 }; // wheels: their teeth have air between them already; line: the same air at either end of every line
 const FIT = 1.35; // the overview never shows the floor larger than this
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
@@ -1321,9 +1322,11 @@ const Orbit = (() => {
   const isRoom = (node) => node.classList.contains("room");
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
-    const units = blocks.map((node) => {
-      if (!isRoom(node)) return { ...ChatSwarm.fan(crowd(node).length, RING.lead, Boolean(countOf(node))), edge: RING.lead };
-      const { cells, table, reach } = ChatSwarm.round(crowd(node).length, RING.table);
+    const geared = OfficeLook.geared(), units = blocks.map((node) => {
+      const n = crowd(node).length, more = Boolean(countOf(node));
+      if (geared) return isRoom(node) ? { ...OfficeGears.meeting(n), still: true } : OfficeGears.team(n, more);
+      if (!isRoom(node)) return { ...ChatSwarm.fan(n, RING.lead, more), edge: RING.lead };
+      const { cells, table, reach } = ChatSwarm.round(n, RING.table);
       return { cells, table, edge: reach, parts: [[0, 0, 0, 0, reach]], still: true };
     });
     // The supervisor: the ring with its halo, and what lies under it.
@@ -1331,14 +1334,16 @@ const Orbit = (() => {
     const core = [[0, 0, 0, 0, out], ...(under ? [[0, RING.boss + under / 2, w / 2, under / 2, 0]] : [])];
     const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
     // Polls ask again and again; only another question is worth solving.
-    const key = JSON.stringify([units.map(({ still, cells, more }) => [still, cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
-    if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(units, core, room, { gap: GAP.blocks, clear: GAP.boss, oval, loyal: view ? Infinity : 1.08 }) };
+    const key = JSON.stringify([geared, units.map(({ still, cells, more }) => [still, cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
+    const { blocks: gap, boss: clear } = geared ? GAP.wheels : GAP;
+    if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(units, core, room, { gap, clear, oval, loyal: view ? Infinity : 1.08 }) };
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
     blocks.forEach((node, i) => {
       const [fx, fy] = plan.spots[i].map(Math.round), side = (at, pick, sign) => pick(...plan.parts[i].map((p) => p[at] + sign * (p[at + 2] + p[4])));
-      const l = Math.floor(side(0, Math.min, -1)), t = Math.floor(side(1, Math.min, -1)), r = Math.ceil(side(0, Math.max, 1)), b = Math.ceil(side(1, Math.max, 1));
-      spots.set(node, { x: fx + l, y: fy + t, w: r - l, h: b - t, fx, fy, turn: units[i].still ? 0 : Math.atan2(plan.spots[i][1], plan.spots[i][0]), cells: units[i].cells, more: units[i].more, table: units[i].table, reach: units[i].edge });
+      const alone = !isRoom(node) && !node.classList.contains("pod"); // a desk is as large as its ring, whatever teeth stand around that
+      const [l, t, r, b] = alone ? [-1, -1, 1, 1].map((v) => v * RING.lead) : [Math.floor(side(0, Math.min, -1)), Math.floor(side(1, Math.min, -1)), Math.ceil(side(0, Math.max, 1)), Math.ceil(side(1, Math.max, 1))];
+      spots.set(node, { x: fx + l, y: fy + t, w: r - l, h: b - t, fx, fy, turn: Math.atan2(plan.spots[i][1], plan.spots[i][0]), cells: units[i].cells, more: units[i].more, half: units[i].half, table: units[i].table, reach: units[i].edge, Z: units[i].Z });
     });
     let { x, y, w: across, h: high } = plan.bounds;
     if (rest) {
@@ -1360,17 +1365,17 @@ const Orbit = (() => {
   // outer edge, and their face in its middle. They read from left to right, or from the top down.
   const dressed = new WeakMap();
   function dress(node, spot) {
-    const people = crowd(node), key = JSON.stringify([spot.w, spot.h, spot.fx - spot.x, spot.fy - spot.y, spot.turn, Boolean(spot.more), people.map((desk) => desk.dataset.key)]);
+    const people = crowd(node), key = JSON.stringify([spot.Z, spot.w, spot.h, spot.fx - spot.x, spot.fy - spot.y, spot.turn, Boolean(spot.more), people.map((desk) => desk.dataset.key)]);
     if (dressed.get(node) === key) return;
     dressed.set(node, key);
-    const lead = [spot.fx - spot.x, spot.fy - spot.y], flip = (Math.abs(Math.cos(spot.turn)) > Math.SQRT1_2 ? Math.cos(spot.turn) < 0 : Math.sin(spot.turn) > 0) ? -1 : 1;
+    const lead = [spot.fx - spot.x, spot.fy - spot.y], flip = !spot.table && (Math.abs(Math.cos(spot.turn)) > Math.SQRT1_2 ? Math.cos(spot.turn) < 0 : Math.sin(spot.turn) > 0) ? -1 : 1;
     Object.assign(node.style, { width: `${spot.w}px`, height: `${spot.h}px` });
     node.style.setProperty("--lx", `${lead[0]}px`);
     node.style.setProperty("--ly", `${lead[1]}px`);
     if (spot.table) for (const [name, r] of [["--R", spot.table], ["--rim", spot.reach]]) node.style.setProperty(name, `${r}px`);
     // A team's mark stands on the supervisor's side of the lead's ring, the upper one, clear of the members and of the line.
     else {
-      const mark = [1.85, -1.85].map((off) => spot.turn + off).sort((a, b) => Math.sin(a) - Math.sin(b))[0];
+      const side = spot.Z ? Math.max(1.85, (spot.half + Math.PI) / 2) : 1.85, mark = [side, -side].map((off) => spot.turn + off).sort((a, b) => Math.sin(a) - Math.sin(b))[0];
       node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
       node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
       node.style.setProperty("--crack", `${((mark * 180) / Math.PI + 45).toFixed(1)}deg`);
@@ -1379,24 +1384,45 @@ const Orbit = (() => {
       const turn = spot.turn + flip * spot.more[0], r = spot.more[1] - RING.inset;
       Object.assign(countOf(node).style, { left: `${(lead[0] + r * Math.cos(turn)).toFixed(1)}px`, top: `${(lead[1] + r * Math.sin(turn)).toFixed(1)}px` });
     }
+    if (spot.Z) return engage(node, spot, people, lead, flip);
     people.forEach((desk, i) => {
-      const [middle, half, near, far] = spot.cells[i], turn = spot.turn + flip * middle, mid = (near + far) / 2 - RING.inset, x = mid * Math.cos(turn), y = mid * Math.sin(turn);
+      const [middle, half, near, far] = spot.cells[i], turn = (spot.table ? 0 : spot.turn) + flip * middle, mid = (near + far) / 2 - RING.inset, x = mid * Math.cos(turn), y = mid * Math.sin(turn);
       const at = (r, a) => `${(r * Math.cos(turn + a) - x).toFixed(1)} ${(r * Math.sin(turn + a) - y).toFixed(1)}`;
       const big = half > Math.PI / 2 ? 1 : 0, n = half - 4.5 / near, f = half - 4.5 / far, e = half - 10 / far; // the slit is as wide outside as inside; 3px of the edge are the outline's
       Object.assign(desk.style, { left: `${(lead[0] + x - RING.face / 2).toFixed(1)}px`, top: `${(lead[1] + y - RING.face / 2).toFixed(1)}px` });
       setAttr(desk.querySelector(".slice .line"), "d", `M${at(near + 3, -n)}A${near + 3} ${near + 3} 0 ${big} 1 ${at(near + 3, n)}L${at(far - 3, f)}A${far - 3} ${far - 3} 0 ${big} 0 ${at(far - 3, -f)}Z`);
       const edge = (r) => `M${at(r, -e)}A${r} ${r} 0 ${e > Math.PI / 2 ? 1 : 0} 1 ${at(r, e)}`;
       setAttr(desk.querySelector(".slice .lit"), "d", edge(far - 2.5));
-      setAttr(desk.querySelector(".slice .cogs"), "d", edge(far + 1.5));
       OfficeLook.wear(desk, { arc: { key: `${key.length}|${i}|${turn.toFixed(3)}|${e.toFixed(3)}`, cx: -x, cy: -y, r: far - 2.5, turn, span: e } });
     });
   }
+  // The same with gears: where each small wheel meets the large one. A meeting's first seat is the first from twelve on.
+  function engage(node, { table, turn, cells, Z }, people, lead, flip) {
+    const from = turn + Math.PI + Math.PI / 2, first = table ? Math.max(0, cells.findIndex((a) => (from + a) % (2 * Math.PI) < (2 * Math.PI) / cells.length)) : 0;
+    node.mesh = people.map((desk, i) => {
+      const th = table ? turn + Math.PI + cells[(first + i) % cells.length] : turn + flip * cells[i], far = OfficeGears.apart(Z), half = OfficeGears.FACE / 2;
+      Object.assign(desk.style, { left: `${(lead[0] + far * Math.cos(th) - half).toFixed(1)}px`, top: `${(lead[1] + far * Math.sin(th) - half).toFixed(1)}px` });
+      return { host: desk, th };
+    });
+  }
+  // Turns everyone's wheel as their state has it: a small one runs in the mesh while its member is at work, and the large one
+  // while anyone in the block is. Without gears there are none.
+  function turnGears(spots) {
+    if (!OfficeLook.geared()) return world.querySelectorAll(".gear").forEach((el) => OfficeGears.bare(el.parentNode));
+    for (const [node, spot] of spots) {
+      if (!spot.Z) continue;
+      const host = isRoom(node) ? node.querySelector(".table") : node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node;
+      const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run", gone: host.dataset.tone === "bad" ? 2 : 0 }));
+      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), gone: host.dataset.tone === "bad" ? 3 : 0, turn: spot.turn, small, calm: !drawn || !canAnimate() });
+    }
+  }
   const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
   function arrange(blocks) {
+    write(world, { face: OfficeLook.geared() ? OfficeGears.FACE : RING.face });
     const at = (size) => {
       if (size !== text) {
         text = size;
-        write(world, { u: size, R: RING.lead, face: RING.face, ...inRing(RING.lead, size, 32, 0.9, 0.88) });
+        write(world, { u: size, R: RING.lead, ...inRing(RING.lead, size, 32, 0.9, 0.88) });
         write(el.boss, { R: RING.boss, ...inRing(RING.boss, size, 43, 0.86, 0.908) });
       }
       return survey(blocks);
@@ -1442,6 +1468,7 @@ const Orbit = (() => {
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
+    turnGears(spots);
     for (const node of blocks) if (!isRoom(node)) twoLines(node);
     wire(lines);
     for (const body of bodies.values()) hang(body);
@@ -1541,6 +1568,7 @@ const Orbit = (() => {
       }
       for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
     }
+    for (const el of world.querySelectorAll(".gear")) OfficeGears.bare(el.parentNode);
     placed.clear();
     bodies.clear();
     strands.clear();

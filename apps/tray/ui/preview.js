@@ -22,7 +22,6 @@
   if (["light", "dark"].includes(params.get("theme"))) html.documentElement.dataset.theme = params.get("theme");
   const styles = ["clockwork", "tide"], style = params.get("style");
   if (styles.includes(style)) html.documentElement.dataset.officeTheme = style;
-  html.documentElement.dataset.officeTone = params.get("tone") === "a" ? "a" : "b"; // clockwork, lighter or fuller: for choosing one
   if (params.get("language") === "en") html.documentElement.lang = "en";
   document.open();
   document.write("<!doctype html>" + html.documentElement.outerHTML);
@@ -39,12 +38,6 @@
       button.className = "pod-talk";
       button.textContent = name;
       button.onclick = () => dispatchEvent(new CustomEvent("agentnave:preferences", { detail: { office_theme: styles[i] } }));
-      bar.append(button);
-    }
-    for (const [tone, name] of [["a", "淡"], ["b", "浓"]]) {
-      const button = document.createElement("button");
-      Object.assign(button, { type: "button", className: "pod-talk", textContent: name });
-      button.onclick = () => { document.documentElement.dataset.officeTone = tone; };
       bar.append(button);
     }
     if (params.has("demo")) {

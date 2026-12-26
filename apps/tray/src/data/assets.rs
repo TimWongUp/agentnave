@@ -395,6 +395,10 @@ fn chat_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/chat-usage.js").to_vec(),
         ),
+        "office-gears.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/office-gears.js").to_vec(),
+        ),
         "office-look.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/office-look.js").to_vec(),
