@@ -137,7 +137,17 @@ function tpDirectory(c, ctx) {
       scope: { kind: "room", id: room.id },
     });
   }
-  for (const t of topics.filter((x) => x.kind === "task")) {
+  const taskTopics = topics.filter((x) => x.kind === "task");
+  const firstTaskByConv = new Map();
+  for (const t of taskTopics) {
+    if (t.conversation && !firstTaskByConv.has(t.conversation)) {
+      firstTaskByConv.set(t.conversation, {
+        id: t.prompt.id,
+        title: t.prompt.task_title || tpFirst(t.prompt.text),
+      });
+    }
+  }
+  for (const t of taskTopics) {
     const last = t.replies.at(-1);
     const desk = ctx.desks.get(t.prompt.desk) || ctx.desks.get(last?.desk);
     const named = last?.speaker?.identity
@@ -145,11 +155,14 @@ function tpDirectory(c, ctx) {
       : (t.prompt.to || t.prompt.recipients || []).find((target) => target.identity) || {};
     const running = t.replies.some((m) => m.kind === "typing");
     const bad = tpBad(last);
+    const first = t.conversation ? firstTaskByConv.get(t.conversation) : null;
+    const resumed = (Number(t.prompt.turn_index) || 1) > 1 || (first && first.id !== t.prompt.id);
+    const title = (resumed && (t.prompt.task_title || first?.title)) || tpFirst(t.prompt.text);
     items.push({
       id: t.prompt.id,
       ...tpWhen(t, running),
       tag: AN.L("任务", "Task"),
-      title: tpFirst(t.prompt.text),
+      title,
       status: bad ? [AN.L("失败", "Failed"), "bad"] : running ? [AN.L("进行中", "Running"), "run"] : last ? [AN.L("已完成", "Done"), "done"] : [AN.L("等待中", "Pending"), "idle"],
       faces: desk ? [desk] : [],
       meta: [deskName(named), accountOf(named)].filter(Boolean).join(" · "),

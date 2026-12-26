@@ -36,6 +36,22 @@ impl Group {
     pub(in crate::stage) fn tasks(&mut self, snapshot: &Snapshot) {
         let item = &snapshot.item;
         let title = self.dispatch_title(snapshot);
+        let first_prompt_line =
+            array(&snapshot.view["director"], "tasks")
+                .next()
+                .and_then(|first| {
+                    let lines: Vec<&str> = text(first, "prompt")
+                        .lines()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                        .collect();
+                    lines
+                        .iter()
+                        .find(|l| l.chars().count() > 6)
+                        .or_else(|| lines.first())
+                        .copied()
+                });
+        let original_title = title.or(first_prompt_line);
         for (index, task) in array(&snapshot.view["director"], "tasks").enumerate() {
             let task_id = task["id"]
                 .as_str()
@@ -117,8 +133,15 @@ impl Group {
                     msg["isolation_branch"] =
                         json!(branch.strip_prefix("refs/heads/").unwrap_or(&branch));
                 }
+                let turn_index = task["turn_index"].as_u64().unwrap_or(1);
                 msg["task_id"] = json!(task_id);
-                msg["turn_index"] = json!(task["turn_index"].as_u64().unwrap_or(1));
+                msg["turn_index"] = json!(turn_index);
+                if (index > 0 || turn_index > 1)
+                    && let Some(orig) = original_title
+                    && !orig.is_empty()
+                {
+                    msg["task_title"] = json!(orig);
+                }
                 project(&mut msg, task, Field::Prompt);
                 self.messages.push(msg);
             }
