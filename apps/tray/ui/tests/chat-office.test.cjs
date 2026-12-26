@@ -1023,6 +1023,34 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
   app.context.fitHandoffTitle(titleSpan);
   assert.equal(titleSpan.textContent, "办公室重绘与发布验收超长标题", "widening restores the full handoff title");
 
+  // ResizeObserver recovers full handoff title when #head widens even if .fh-sub stayed shrunk to truncated text.
+  let roCb = null;
+  app.context.ResizeObserver = class { constructor(cb) { roCb = cb; } observe() {} };
+  const headEl = app.context.el.head;
+  headEl.clientWidth = 600;
+  headEl.querySelector = () => ({ offsetWidth: 200 });
+  app.head().subKey = "";
+  app.head().hoResize = null;
+  app.update({
+    host: "claude", label: "Claude Code", handoff: null,
+    handoff_from: [{ status: "linked", group: "s-ro", host: "codex", label: "Codex", title: "办公室重绘与发布验收超长标题", claimed_at: "2026-11-05T10:00:00Z" }],
+    messages: [speech("claude", "claude-opus-4-6", "2026-11-05T11:00:00Z")],
+  });
+  const roTitle = app.head().hoTitle;
+  roTitle.dataset = { fullTitle: "办公室重绘与发布验收超长标题" };
+  // Shrink #head -> truncates
+  headEl.clientWidth = 420;
+  roTitle.clientWidth = 37;
+  roTitle.scrollWidth = 180;
+  roCb();
+  assert.equal(roTitle.textContent, "办公…", "ResizeObserver shrinks title on narrower #head");
+  // Widen #head back -> ResizeObserver fires and restores full title
+  headEl.clientWidth = 820;
+  roTitle.clientWidth = 300;
+  roTitle.scrollWidth = 180;
+  roCb();
+  assert.equal(roTitle.textContent, "办公室重绘与发布验收超长标题", "ResizeObserver restores full title when #head widens");
+
   // Without a recorded model, model line stays completely empty (never replaced by handoff text).
   app.update({
     host: "codex", label: "Codex", handoff: null,

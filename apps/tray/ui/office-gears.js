@@ -506,10 +506,12 @@ globalThis.OfficeGears = (() => {
     const span = 3;
     const Z = Math.round((2 / M) * (Math.max(TABLE.near, ((span - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
     const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, end = ((span - 1) / 2 + TABLE.over) * each, z = TEETH.pinion;
-    const pitchPx = 56;
+    // Two staggered non-overlapping rows of 56px avatars sitting across the table (above the bench layer):
+    // 64px horizontal pitch (8px clear gap) and 60px radial row spacing (12px diagonal gap).
+    const pitchPx = 64;
     const seats = layout.slots.map(({ row, col, overflow }) => {
-      const a = (col * pitchPx) / R;
-      const rSeat = R - (row === 0 ? 6 : 56);
+      const rSeat = R + (row === 0 ? 42 : -18);
+      const a = (col * pitchPx) / rSeat;
       return { a, x: rSeat * Math.sin(a), y: rSeat * Math.cos(a), row, col, overflow };
     });
     // Match 3-seat meeting's vertical footprint so crossing between 3 and 5..12 seats never rescales the floor.

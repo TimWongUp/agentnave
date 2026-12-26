@@ -1171,11 +1171,15 @@ test("in a wheel model+effort sit on the top inner arc and the name (and boss st
       assert.ok(at[`line${i + 1}`] >= [7.5, 4.5][i] * 10 * u, `${what}: and has room: ${at[`line${i + 1}`]}`);
     });
   }
-  // Top arc fits model · effort · fast when room allows, drops fast first, then drops effort, and never truncates model name.
+  // Top arc fits model · effort · fast when room allows, drops fast first, then drops effort, and hides bare model rather than clipping SVG textPath.
   assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 400, 12), "Opus 5.6 · xhigh · fast");
   assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 125, 12), "Opus 5.6 · xhigh");
   assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 105, 12), "Gemini 4 Neon");
-  assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 40, 12), "Gemini 4 Neon", "model name is never truncated");
+  assert.equal(fitArcMeta("Gemini 3.1 Pro Preview", "high", 105, 12, 110), "", "overlong bare model hides cleanly instead of clipping ends on SVG textPath");
+  for (const [m, e, lim] of [["Opus 5.6", "xhigh · fast", 125], ["Gemini 4 Neon", "medium", 105], ["Gemini 3.1 Pro Preview", "high", 105]]) {
+    const shown = fitArcMeta(m, e, lim, 12, lim);
+    assert.ok(page.run("measureArcPx")(shown, 12) <= lim + 0.01, `arc output "${shown}" never overflows path width ${lim}`);
+  }
   // Static .arc-meta mounts on boss and full layer-2 desks (never inside rotating .gear b), while linear/aria keep full info.
   const o = office(), some = (effort) => desk(`d${effort}`, null, { role: "编排卡点", identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort });
   o.draw(chat(some("xhigh"), some("")), true);
@@ -1327,7 +1331,7 @@ test("the hive has whom the canvas has, each at the same hour, and nobody the li
   }
 });
 
-test("a head in a round frame is a window onto the whole figure, with the ears it wears as layers", async () => {
+test("a head in a round frame is a window onto the whole figure, with the ears it wears as anti-aliased art/m img layers", async () => {
   const parts = JSON.parse(readFileSync(`${__dirname}/../art/parts.json`, "utf8")), { readdirSync, existsSync } = require("node:fs");
   const { context } = createPage({ "/art/parts.json": parts });
   await new Promise(setImmediate);
@@ -1335,18 +1339,19 @@ test("a head in a round frame is a window onto the whole figure, with the ears i
   for (const name of readdirSync(`${__dirname}/../art/h`)) {
     const node = roundHead(name);
     await new Promise(setImmediate);
-    const files = [...node.style.backgroundImage.matchAll(/\/art\/(s\/[^?"]+)/g)].map(([, file]) => file);
-    assert.equal(files.at(-1), `s/${name}/idle.webp`, "the figure lies undermost");
-    for (const part of ["ear-l", "ear-r", "lop-l", "lop-r", "tuft", "pendant"]) assert.equal(files.includes(`s/${name}/${part}-idle.webp`), Boolean(parts[name]?.[part]?.idle), `${name}: ${part}`);
+    const imgs = node.children.filter((c) => c.tagName === "IMG");
+    const files = imgs.map((im) => /\/art\/(m\/[^?"]+)/.exec(im.getAttribute("src") || "")?.[1]).filter(Boolean);
+    assert.equal(files[0], `m/${name}/idle.webp`, "the figure lies undermost");
+    for (const part of ["ear-l", "ear-r", "lop-l", "lop-r", "tuft", "pendant"]) assert.equal(files.includes(`m/${name}/${part}-idle.webp`), Boolean(parts[name]?.[part]?.idle), `${name}: ${part}`);
     for (const file of files) assert.ok(existsSync(`${__dirname}/../art/${file}`), file);
-    const size = parseFloat(node.style.backgroundSize);
+    const size = parseFloat(imgs[0].style.width);
     assert.ok(size > 140 && size < 225, `${name}: ${size}`);
-    assert.equal(node.style.backgroundRepeat, "no-repeat");
+    assert.equal(node.style.overflow, "hidden");
     sizes.add(size);
   }
   assert.ok(sizes.size >= 12, "each measured by itself");
   // A replacement set has no layers and nobody measured it: more of the figure is shown.
-  assert.match(roundHead("@qwen@7").style.backgroundImage, /^url\("\/character\/qwen\/m\/idle\.webp\?v=7"\)$/);
+  assert.match(roundHead("@qwen@7").children[0].getAttribute("src"), /^\/character\/qwen\/m\/idle\.webp\?v=7$/);
   // Everywhere the office draws a round face.
   assert.match(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), /function officeFace\(d\) \{\s*return linearOffice\(\) \? modelLogo\(d\) : ART\.roundHead\(deskChar\(d\)\);/);
 });
@@ -1682,7 +1687,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
         assert.ok(namePx >= 13, `${tag}: name ${namePx.toFixed(2)}px < 13px`);
         assert.ok(statusPx >= 12, `${tag}: boss status ${statusPx.toFixed(2)}px < 12px`);
         assert.ok(meetBubblePx >= 12, `${tag}: meeting bubble ${meetBubblePx.toFixed(2)}px < 12px`);
-        assert.ok(meetNamePx >= 11, `${tag}: meeting name ${meetNamePx.toFixed(2)}px < 11px`);
+        assert.ok(meetNamePx >= 12, `${tag}: meeting name ${meetNamePx.toFixed(2)}px < 12px`);
         assert.ok(compact || modelPx >= 12, `${tag}: arc model/effort ${modelPx.toFixed(2)}px < 12px while visible`);
         if (compact) {
           let uWrites = 0;
@@ -1733,12 +1738,23 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       const d3 = makeMeetingScene([3, 3]), d12 = makeMeetingScene([12, 12]);
       const dkDiff = Math.abs(d12.orbit.camera().k - d3.orbit.camera().k) / d3.orbit.camera().k;
       assert.ok(dkDiff <= 0.03, `${theme} ${win}: dual 3->12 seat scale delta ${(dkDiff * 100).toFixed(2)}% > 3%`);
-      // > 12 attendees cap at 11 avatars + "+N".
+      // > 12 attendees cap at 11 avatars + "+N", with answered/review seats grey (never amber) and full aria coverage.
       const m14 = makeMeetingScene([14]);
       const r14 = m14.el.rooms.querySelector(".room");
       assert.equal(r14.querySelectorAll(".seat").length, 11);
       assert.equal(r14.querySelector(".seat-more").hidden, false);
       assert.equal(r14.querySelector(".seat-more").textContent, "+3");
+      assert.match(r14.querySelector(".seat-more").getAttribute("aria-label"), /已作答/, "+N aria-label includes folded statuses");
+      assert.match(r14.getAttribute("aria-label"), /席13/, "room aria-label includes folded attendees");
+      // Answered seat awaiting review stays grey (done), never amber (ask).
+      const revSeats = Array.from({ length: 6 }, (_, i) => desk(`rev${i}`, null, {
+        room: "rrev", role: `席${i}`, status: i === 0 ? "running" : "idle",
+        activities: [{ kind: "meeting", room: "rrev", seat: `rev${i}`, status: i === 0 ? "running" : "review" }],
+      }));
+      const mRev = office({ width, height, theme });
+      mRev.draw({ ...chat(desk("d1"), ...revSeats), rooms: [{ id: "rrev", title: "审阅会议", status: "review", pending_review: 5, round: { number: 1, order: "parallel" }, seats: revSeats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+      const revTones = [...mRev.el.rooms.querySelectorAll(".seat")].map((s) => s.dataset.tone);
+      assert.deepEqual(revTones, ["run", "done", "done", "done", "done", "done"], "answered seats awaiting review render grey (done), never amber");
       // Smooth 4 <-> 5 threshold switch: same room DOM node preserved, shared CROWD_AT constant, and 5..12 stay 0-move.
       const mLive = makeMeetingScene([4]);
       const roomNode = mLive.el.rooms.querySelector(".room");
@@ -1779,7 +1795,39 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 28 \* var\(--u\)\);/);
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
   assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
+  assert.match(chatCss, /data-battery-still="true"\] :is\([^)]*\.crowd-face/, "battery-still pauses crowded meeting avatar animation");
+  assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
+  assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*99%;\s*top:\s*52%;/, "direct-report status badges sit at 3 o'clock clear of top arc text");
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 24 \* var\(--u\) - 34px\)\);/);
+});
+
+test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI keyframe so screen font sizes never flash or exceed 20px", () => {
+  const o = office({ width: 760, height: 764, theme: "clockwork", motion: true });
+  const units = Array.from({ length: 8 }, (_, i) => team(`lead${i}`, `m${i}a`, `m${i}b`));
+  o.draw(chat(...units), true);
+  o.arrive();
+  o.runs.length = 0;
+  const checkFlight = (what) => {
+    const run = o.runs.findLast((r) => r.node === o.el.floor);
+    assert.ok(run && run.frames.length >= 20, `${what}: flight frames emitted`);
+    for (let i = 0; i < run.frames.length; i++) {
+      const f = run.frames[i];
+      const k = Number(/scale\(([^)]+)\)/.exec(f.transform)[1]);
+      const fk = parseFloat(f["--k"]), ftu = parseFloat(f["--tu"]);
+      assert.ok(Math.abs(fk - k) < 0.002, `${what} frame ${i}: --k (${fk}) matches scale (${k})`);
+      const leadPx = 13 * ftu * k, bossPx = Math.min(15 * ftu, 19.5 / fk) * k;
+      assert.ok(leadPx >= 12.8 && leadPx <= 20.01, `${what} frame ${i}: lead ${leadPx.toFixed(1)}px out of [12.8, 20]`);
+      assert.ok(bossPx >= 14.8 && bossPx <= 20.01, `${what} frame ${i}: boss ${bossPx.toFixed(1)}px out of [14.8, 20]`);
+    }
+  };
+  o.orbit.follow({ kind: "channel", lead: "lead0", key: "lead0" });
+  checkFlight("focus");
+  o.arrive();
+  o.orbit.wide();
+  checkFlight("return");
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /@property --k \{[^}]*syntax:\s*"<number>"/);
+  assert.match(css, /@property --tu \{[^}]*syntax:\s*"<length>"/);
 });
 
 test("zoomed-in text stays capped <= 20px on focus and max manual zoom, while +N (with outline gear) and canvas labels stay >= 12px in overview", () => {

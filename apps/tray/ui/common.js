@@ -1073,13 +1073,13 @@
     else parts.then((all) => { if (el.dataset.char === name && (el.dataset.state || "idle") === state) draw(ON_HEAD.filter((part) => all[char]?.[part]?.[state]).map((part) => `${part}-${state}`)); });
     return el;
   }
-  function headFrame(el) {
-    const name = el.dataset.char, own = name.startsWith("@") && !activeVideoPack(), char = videoChar(name), state = el.dataset.state || "idle";
-    const [x, y, wide] = own ? HEAD_OWN : HEAD[char] || HEAD.default;
+  function imgFrame(el, table, fallback, state) {
+    const name = el.dataset.char, own = name.startsWith("@") && !activeVideoPack(), char = videoChar(name);
+    const [x, y, wide] = own ? fallback : table[char] || table.default;
     const scale = 100 / wide, size = `${(scale * 100).toFixed(2)}%`;
     const left = `${(-(x - wide / 2) * scale).toFixed(2)}%`, top = `${(-(y - wide / 2) * scale).toFixed(2)}%`;
     // Render <img> layers from art/m (320px) so Chromium/Edge uses high-quality mipmapped downsampling
-    // instead of jagged CSS background-image bilinear scaling at 34px.
+    // instead of jagged CSS background-image bilinear scaling at small sizes (1x and 2x DPR).
     const makeLayer = (frame) => {
       const img = h("img", { src: frameUrl(name, "m", frame), alt: "", draggable: false, decoding: "async" });
       Object.assign(img.style, { position: "absolute", pointerEvents: "none", maxWidth: "none", width: size, height: size, left, top });
@@ -1098,7 +1098,8 @@
     });
     return el;
   }
-  const roundFrame = (el) => cropFrame(el, ROUND, ROUND_OWN, "idle");
+  const headFrame = (el) => imgFrame(el, HEAD, HEAD_OWN, el.dataset.state || "idle");
+  const roundFrame = (el) => imgFrame(el, ROUND, ROUND_OWN, "idle");
   const roundHead = (name) => roundFrame(h("span.head.round", { "data-char": name, "aria-hidden": "true" }));
   const head = (name, state = "idle") => headFrame(h("span.head", { "data-char": name, "data-state": state, "aria-hidden": "true" }));
   // A CLI's or host app's own mark (LobeHub icons, art/cli); models never borrow it. The value is its tile, if any;

@@ -88,8 +88,8 @@ const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, s
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
 const ARC_SPEC = {
-  lead: { R: 144, outer: 134, span: (65 * Math.PI) / 180 },
-  boss: { R: 232, outer: 218, span: (60 * Math.PI) / 180 },
+  lead: { R: 144, outer: 134, span: (65 * Math.PI) / 180, maxSpan: (74 * Math.PI) / 180 },
+  boss: { R: 232, outer: 218, span: (60 * Math.PI) / 180, maxSpan: (70 * Math.PI) / 180 },
 };
 function arcPathD(r, span) {
   const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
@@ -121,7 +121,7 @@ function measureArcPx(text, fontPx) {
   for (const ch of text) w += ch.charCodeAt(0) > 127 ? fontPx * 0.98 : fontPx * 0.56;
   return w;
 }
-function fitArcMeta(model, effort, maxPx, fontPx) {
+function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
   if (!model && !effort) return "";
   if (!model) return measureArcPx(effort, fontPx) <= maxPx ? effort : "";
   const full = effort ? `${model} · ${effort}` : model;
@@ -130,18 +130,22 @@ function fitArcMeta(model, effort, maxPx, fontPx) {
     const noFast = `${model} · ${effort.replace(/ · fast$/, "")}`;
     if (measureArcPx(noFast, fontPx) <= maxPx) return noFast;
   }
-  return model;
+  // Never clip the model name on SVG textPath: show it whole if it fits the arc, otherwise hide (hover still shows it).
+  return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
 }
 function syncArc(arc, tu = Orbit?.tu?.() || 1.3) {
   if (!arc) return;
-  const { outer, span } = ARC_SPEC[arc.kind], fontPx = 12 * tu;
+  const { outer, span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * tu;
   const r = Math.max(40, outer - 0.86 * fontPx);
-  if (Math.abs(arc.r - r) > 0.2) {
-    arc.r = r;
-    setAttr(arc.path, "d", arcPathD(r, span));
-  }
   const usable = 2 * r * (span - 0.06);
-  const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx);
+  const maxUsable = 2 * r * ((maxSpan || span) - 0.06);
+  const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
+  const needSpan = shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
+  if (Math.abs(arc.r - r) > 0.2 || arc.span !== needSpan) {
+    arc.r = r;
+    arc.span = needSpan;
+    setAttr(arc.path, "d", arcPathD(r, needSpan));
+  }
   if (arc.text !== shown) {
     arc.text = shown;
     setText(arc.tp, shown);
@@ -417,16 +421,18 @@ function renderHeadSub(t, c) {
     : null;
   const tip = notes.length ? notes.map((p) => p.text).join("\n") : null;
   const key = JSON.stringify([c.label || "", latest, tip || ""]);
+  const fitKey = () => `${el.head?.clientWidth || 0}|${el.head?.querySelector?.(".fh-sum")?.offsetWidth || 0}`;
   if (t.subKey === key) {
-    if (t.hoTitle && el.head?.clientWidth && t.hoHeadW !== el.head.clientWidth) {
-      t.hoHeadW = el.head.clientWidth;
+    const nextKey = fitKey();
+    if (t.hoTitle && el.head?.clientWidth && t.hoFitKey !== nextKey) {
+      t.hoFitKey = nextKey;
       fitHandoffTitle(t.hoTitle);
     }
     return;
   }
   t.subKey = key;
   t.hoTitle = null;
-  t.hoHeadW = 0;
+  t.hoFitKey = "";
   const nodes = [h("span.fh-app", {}, c.label || "")];
   if (latest) {
     let content;
@@ -453,16 +459,17 @@ function renderHeadSub(t, c) {
     if (!t.hoResize && typeof ResizeObserver === "function") {
       t.hoResize = new ResizeObserver(() => {
         if (!t.hoTitle) return;
-        const w = t.sub.clientWidth || el.head.clientWidth;
-        if (t.hoHeadW === w) return;
-        t.hoHeadW = w;
+        const nextKey = fitKey();
+        if (t.hoFitKey === nextKey) return;
+        t.hoFitKey = nextKey;
         fitHandoffTitle(t.hoTitle);
       });
       t.hoResize.observe(el.head);
-      t.hoResize.observe(t.sub);
+      const sumEl = el.head.querySelector?.(".fh-sum");
+      if (sumEl) t.hoResize.observe(sumEl);
     }
-    t.hoHeadW = t.sub.clientWidth || el.head.clientWidth || 0;
-    if (t.hoHeadW) fitHandoffTitle(t.hoTitle);
+    t.hoFitKey = fitKey();
+    if (el.head.clientWidth) fitHandoffTitle(t.hoTitle);
     else if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => t.hoTitle && fitHandoffTitle(t.hoTitle));
   }
 }
@@ -904,8 +911,9 @@ function updateRoom(rec, r, ctx) {
     const absent = !d && !seat.desk;
     const act = d && activities(d).find((a) => a.kind === "meeting" && a.room === r.id);
     const own = absent ? "none" : ChatSwarm.seatTone(r, d);
-    const crowdTone = !absent && act?.status === "review" ? "ask" : own;
-    if (own === "done" || crowdTone === "ask") answered += 1;
+    // In crowded meetings amber is strictly for pending questions; answered seats ("done" / awaiting review) stay grey.
+    const crowdTone = !absent && (d?.swarm?.asking || act?.status === "waiting") ? "ask" : own;
+    if (own === "done") answered += 1;
     const info = (SEAT[crowded ? crowdTone : own] || SEAT.done)();
     const name = d ? deskParts(d).name : seat.identity ? handleOf(seat).replace(/^@/, "") : seat.seat;
     return { seat, d, absent, own, crowdTone, info, name };
@@ -960,12 +968,13 @@ function updateRoom(rec, r, ctx) {
   }
   if (crowded && crowdInfo.overflow > 0) {
     const rest = seatMeta.slice(crowdInfo.shown);
-    const restTip = rest.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · ")).join("\n");
+    const restParts = rest.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
     setText(rec.more, `+${crowdInfo.overflow}`);
-    setAttr(rec.more, "title", restTip);
-    setAttr(rec.more, "aria-label", L(`其余 ${crowdInfo.overflow} 位参会者：${rest.map(({ d, name }) => d?.role || name).join("、")}`, `${crowdInfo.overflow} more attendees: ${rest.map(({ d, name }) => d?.role || name).join(", ")}`));
+    setAttr(rec.more, "title", restParts.join("\n"));
+    setAttr(rec.more, "aria-label", L(`其余 ${crowdInfo.overflow} 位参会者：${restParts.join("；")}`, `${crowdInfo.overflow} more attendees: ${restParts.join("; ")}`));
     setHidden(rec.more, false);
     nodes.push(rec.more);
+    for (const { d, name, info } of rest) said.push([d?.role, name, info.word].filter(Boolean).join(" "));
   } else {
     setHidden(rec.more, true);
   }
@@ -1397,7 +1406,7 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, bias = 0.35 }) {
+function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
   const least = arc ? Math.max(0.082 * wide, arcTop + 12 * u + arcGap) : 0.082 * wide;
   const room = end * wide - least - lines * u;
@@ -1407,33 +1416,38 @@ function inRing(R, u, { lines, most, end, off = 0.012, arc = false, arcTop = 10,
   const maxDeskBot = R + Math.sqrt(Math.max(0, rSafe * rSafe - legHalf * legHalf));
   const maxTopHair = maxDeskBot - (DESK_FOOT - HAIR) * scene;
   const topHair = Math.min(least + bias * Math.max(0, room - (DESK_FOOT - HAIR) * scene), Math.max(least, maxTopHair));
-  const top = topHair - HAIR * scene, foot = DESK_FOOT * scene;
+  const top = topHair - HAIR * scene, foot = DESK_FOOT * scene, name = top + foot + off * wide;
+  const chords = rows && free
+    ? Object.fromEntries(rows.map((_, i) => {
+        const y = name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
+        return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, free * free - y * y))];
+      }))
+    : {};
   return {
-    scene, top, foot, name: top + foot + off * wide,
+    scene, top, foot, name, ...chords,
     say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u),
   };
 }
 const TEXTS = {
-  lead: { lines: 20, most: 0.92, end: 0.925, arc: true, arcTop: 10, arcGap: 3, bias: 0.15 },
-  boss: { lines: 37, most: 0.94, end: 0.945, arc: true, arcTop: 14, arcGap: 2, bias: 0.14 },
+  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.012, rows: [16, 16], free: 135, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
+  boss: { lines: 37, most: 0.94, end: 0.945, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 2, bias: 0.14 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 34, most: 0.92, end: 0.955, bias: 0.15 },
-  boss: { lines: 37, most: 0.94, end: 0.955, bias: 0.14 },
+  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.012, rows: [16, 16], free: 135, bias: 0.08 },
+  boss: { lines: 37, most: 0.94, end: 0.955, rows: [20, 16], free: 221, bias: 0.14 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc; below the desk stands only the name (and, for the
 // supervisor, the status line under it). `free` is the radius text has to itself inside the rim.
 const PLATES = {
-  lead: { lines: 20, most: 0.92, end: 0.925, off: -0.014, rows: [17.5], free: 130.5, arc: true, arcTop: 10, arcGap: 3, bias: 0.15 },
+  lead: { lines: 32, most: 0.92, end: 0.945, off: -0.020, rows: [16, 16], free: 130.5, arc: true, arcTop: 10, arcGap: 3, bias: 0.08 },
   boss: { lines: 37, most: 0.94, end: 0.945, off: -0.004, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 2, bias: 0.14 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.014, rows: [17.5, 17.5], free: 130.5, bias: 0.15 },
+  lead: { lines: 32, most: 0.92, end: 0.968, off: -0.020, rows: [16, 16], free: 130.5, bias: 0.08 },
   boss: { lines: 37, most: 0.94, end: 0.955, off: -0.004, rows: [20, 16], free: 221, bias: 0.14 },
 };
-function inPlate(R, u, { rows, free, ...plate }) {
-  const at = inRing(R, u, plate), low = rows.map((_, i) => at.name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u);
-  return { ...at, ...Object.fromEntries(low.map((y, i) => [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, free * free - y * y))])) };
+function inPlate(R, u, plate) {
+  return inRing(R, u, plate);
 }
 
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
@@ -1480,25 +1494,31 @@ const Orbit = (() => {
   const FOCUS_PAD = 36;
   const EDGE = 120; // this much of the floor always stays in view
   const DRAG = 5;
-  // The further out the overview's camera has to be, the larger the text is set in the world, so that it reads
-  // on the stage. The size is picked with the arrangement, at rest in the overview, and never by the camera:
-  // zooming only moves and scales the finished picture.
+  // The further out the overview's camera has to be, the larger the text is set in the world (--u), so that it reads
+  // on the stage. While zooming in, --tu smoothly clamps the screen font size in lockstep with the camera scale so
+  // zoomed-in names never overshoot 20px or jump mid-flight.
   const TEXT = [1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.75, 1.9, 2.05, 2.2, 2.35], U_COMPACT_MAX = 3.5, READ = 1.01, MAX_READ = 1.30;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   let cam = { x: 0, y: 0, k: 1 };
   let shown = ""; // the transform as written: read back, a browser spells it its own way
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
-  let text = 0, textUnit = 0; // --u: world text size; --tu: zoom-clamped text size
-  function syncTextScale(k = cam.k) {
+  let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0;
+  function syncTextScale(k = cam.k, force = false) {
     const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
     const tu = Math.min(base, MAX_READ / safeK);
     textUnit = tu;
+    if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
+    lastScaleK = safeK;
+    lastScaleTu = tu;
     world.style.setProperty("--k", safeK.toFixed(4));
     world.style.setProperty("--tu", `${tu.toFixed(3)}px`);
     world.toggleAttribute("data-hide-arc", safeK * tu * 12 < 11.8);
-    if (state.bossRec?.arc) syncArc(state.bossRec.arc, tu);
-    for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, tu);
+    if (force || Math.abs(tu - lastArcTu) > 0.03) {
+      lastArcTu = tu;
+      if (state.bossRec?.arc) syncArc(state.bossRec.arc, tu);
+      for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, tu);
+    }
     // Never truncate 1-4 seat bubbles ("作答中"/"已作答") to "作…": hide them when too wide for a seat.
     const hideSay = OfficeLook.geared() && tu * 56 > OfficeGears.TABLE.seat - 6;
     for (const room of el.rooms.children) {
@@ -1576,7 +1596,12 @@ const Orbit = (() => {
     flight?.run.cancel();
     flight = null;
   }
-  // The compositor plays the whole move by itself, however busy the page is meanwhile.
+  const flightFrame = (p) => {
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK);
+    return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px` };
+  };
+  // The compositor plays the whole move by itself (including @property --k and --tu in lockstep with scale),
+  // requiring zero rAF frames and never flashing or overshooting 20px mid-flight.
   function apply(next, raw = false) {
     const transform = written(next);
     if (shown === transform) return;
@@ -1591,10 +1616,11 @@ const Orbit = (() => {
     anchor();
     if (raw || !drawn || !canAnimate()) return;
     flight = { from, speed, to: next, run: { currentTime: 0 } };
-    const count = Math.round(CAMERA.time * 60), frames = Array.from({ length: count + 1 }, (_, i) => ({ transform: written(pose((i / count) * CAMERA.time).at) }));
+    const count = Math.round(CAMERA.time * 60), frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(pose((i / count) * CAMERA.time).at));
     flight.run = world.animate(frames, { duration: CAMERA.time * 1000, easing: "linear" });
     gliding = setTimeout(() => {
       land();
+      syncTextScale(cam.k, true);
       if (owed) place();
     }, CAMERA.time * 1000 + 40);
   }
@@ -1738,7 +1764,7 @@ const Orbit = (() => {
       if (roomed.get(node) === key) return;
       roomed.set(node, key);
       const layout = OfficeGears.crowdSlots(total);
-      const w = 376, h = 148, pitch = 56, half = 28;
+      const w = 408, h = 128, pitch = 64, half = 28;
       node.style.width = node.style.height = "";
       scene.style.width = `${w}px`;
       scene.style.height = `${h}px`;
@@ -1747,9 +1773,9 @@ const Orbit = (() => {
         const elItem = items[i];
         if (!elItem) return;
         const left = w / 2 + slot.col * pitch - half;
-        const top = slot.row === 0 ? 54 : 4;
+        const top = slot.row === 0 ? 64 : 2;
         Object.assign(elItem.style, { left: `${left.toFixed(1)}px`, top: `${top.toFixed(1)}px` });
-        elItem.style.setProperty("--near", slot.row === 0 ? "18" : "10");
+        elItem.style.setProperty("--near", slot.row === 0 ? "24" : "23");
       });
       return;
     }
@@ -1762,7 +1788,7 @@ const Orbit = (() => {
     scene.style.setProperty("--S", `${seatW}px`);
     scene.style.width = n ? `${row * seatW}px` : "";
     // the wood goes on from one seat of a row to the next
-    seats.forEach((seat, i) => { seat.style.left = seat.style.top = ""; seat.style.setProperty("--x", `${-(i % row) * seatW}px`); });
+    seats.forEach((seat, i) => { seat.style.left = seat.style.top = ""; seat.style.removeProperty("--near"); seat.style.setProperty("--x", `${-(i % row) * seatW}px`); });
   }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node);
@@ -1785,7 +1811,7 @@ const Orbit = (() => {
         const elItem = items[i];
         if (!elItem) return;
         Object.assign(elItem.style, { left: `${(at[0] + sx - 28).toFixed(1)}px`, top: `${(at[1] + sy - 28).toFixed(1)}px` });
-        elItem.style.setProperty("--near", row === 0 ? "18" : "10");
+        elItem.style.setProperty("--near", row === 0 ? "24" : "23");
       });
       return;
     }
@@ -1806,8 +1832,13 @@ const Orbit = (() => {
     Object.assign(node.style, { width: `${spot.w}px`, height: `${spot.h}px` });
     node.style.setProperty("--lx", `${lead[0]}px`);
     node.style.setProperty("--ly", `${lead[1]}px`);
-    // A team's mark stands on the supervisor's side of the lead's ring, the upper one, clear of the members and of the line.
-    const side = spot.Z ? Math.max(1.85, (spot.half + Math.PI) / 2) : 1.85, mark = [side, -side].map((off) => spot.turn + off).sort((a, b) => Math.sin(a) - Math.sin(b))[0];
+    // A team's mark sits on the horizontal side (3 or 9 o'clock) when clear of workers and the wire, never over the top arc text.
+    const angDist = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+    const side = spot.Z ? Math.max(1.85, (spot.half + Math.PI) / 2) : 1.85;
+    const clearOfArc = (a) => Math.sin(a) >= -0.15;
+    const clearOfPod = (a) => (!spot.cells.length || angDist(a, spot.turn) > spot.half + 0.35) && angDist(a, spot.turn + Math.PI) > 0.35;
+    const mark = [0.06, Math.PI - 0.06].find(clearOfPod)
+      ?? [spot.turn + side, spot.turn - side].sort((a, b) => (clearOfArc(b) - clearOfArc(a)) || (Math.abs(Math.sin(a) - 0.1) - Math.abs(Math.sin(b) - 0.1)))[0];
     node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
     node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
     node.style.setProperty("--crack", `${((mark * 180) / Math.PI + 45).toFixed(1)}deg`);
@@ -1930,18 +1961,23 @@ const Orbit = (() => {
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn);
-    syncTextScale(cam.k);
+    if (!flight) syncTextScale(cam.k, true);
     anchor();
     drawn = true;
   }
-  // Whether the model and its effort need a line each under someone's desk. Only another text or size is measured. In a wheel
-  // they always have.
+  // Whether a layer-2 name wraps to two lines (so line 2 narrows to the inner chord --line2 and never touches the rim).
   const measured = new WeakMap();
   function twoLines(node) {
     const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm"), [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
-    if (measured.get(node) === key) return;
-    measured.set(node, key);
-    setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
+    if (measured.get(node) !== key) {
+      measured.set(node, key);
+      setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
+    }
+    const labelEl = node.classList.contains("pod") ? node.querySelector(".pod-name") : node.querySelector(".role:not(:empty), .nm");
+    if (labelEl && labelEl.scrollHeight && text) {
+      const wrapped = labelEl.scrollHeight > 22 * (textUnit || text);
+      setAttr(node, "data-wrap", wrapped ? "" : null);
+    }
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {
@@ -2063,7 +2099,7 @@ const Orbit = (() => {
     for (const node of [world, el.boss]) for (const name of ["u", "R", "face", "say-w", ...Object.keys(inPlate(1, 1, PLATES.lead))]) node.style.setProperty(`--${name}`, "");
     world.removeAttribute("data-compact-text");
     oval = bounds = view = detail = null;
-    text = 0;
+    text = textUnit = lastScaleK = lastScaleTu = lastArcTu = 0;
     compactText = false;
     owed = drawn = false;
   }
