@@ -24,10 +24,10 @@
 
 ## 读回执
 
-回执的 `recommendation` 给出选中的 `seat`、`role`、`difficulty`、`confidence` 和前几名 `candidates`（各带 `difficulty`）。选择是数据，主管照常对结果负责：
+成功启动回执的 `recommendation` 给出命中的 `seat`（或 `bot`）、`role`、`difficulty`、`confidence`（独立 `recommend_seat` 与未启动回执另含前几名 `candidates`）。选择是数据，主管照常对结果负责：
 
-- **正常相近候选不轻易改派**：`confidence` 偏低或前两名方向职责接近时，若选中方向本身合理，不单独因此触发核对、查 `list_members` 或 `cancel`，照常等待，失败再升级；某专项缺目标难度档时服务选该专项最近档也不算选错，与顺位耗尽时的同难度回退分开处理。
-- **两类明显错配先查再改派**：仅在（1）明显跨方向不对题（或前两名方向接近、核对后确认不对题），或（2）跨两档难度明显错配（如步骤已写明的机械小改选了 `hard`，或开放架构／未知根因的复杂任务选了 `easy`）时，先查 `list_members.orchestration` 的启用分组和 `custom_seats`，确认存在可用的更合适工位（优先选能完成任务的最低难度档）后，再 `cancel`（已启动时），按 `role`、`description`、`difficulty` 直接指定 `seat` 重派，并在回报里说明改选理由；若目标专项缺档或更合适档位不可用，则不 `cancel`。
+- **正常相近候选不轻易改派**：`confidence` 偏低时，若选中方向本身合理，不单独因此触发核对、查 `list_members` 或 `cancel`，照常等待，失败再升级；某专项缺目标难度档时服务选该专项最近档也不算选错，与顺位耗尽时的同难度回退分开处理。
+- **两类明显错配先查再改派**：仅在（1）明显跨方向不对题，或（2）跨两档难度明显错配（如步骤已写明的机械小改选了 `hard`，或开放架构／未知根因的复杂任务选了 `easy`）时，先查 `list_members.orchestration` 的启用分组和 `custom_seats`，确认存在可用的更合适工位（优先选能完成任务的最低难度档）后，再 `cancel`（已启动时），按 `role`、`description`、`difficulty` 直接指定 `seat` 重派，并在回报里说明改选理由；若目标专项缺档或更合适档位不可用，则不 `cancel`。
 - `seat_fallback`：按回执 `note` 均属于用户设置，不改派（生图工位始终按顺位；分组与自建工位开启随机选且传 `session_id` 续接同一工位时，若原模型仍在候选中则沿用原候选）。
 
 ## 没启动时

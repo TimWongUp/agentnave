@@ -941,7 +941,9 @@ async def test_mcp_codex_blocking_wait_includes_exec_yield_and_seq_increment(
         )
         assert not elapsed.is_error, elapsed.content
         elapsed_payload = cast(dict[str, object], elapsed.structured_content)
-        assert elapsed_payload["next"] == f"{wait_guidance.CODEX_WAIT_AGAIN} Next wait: seq=2."
+        assert (
+            elapsed_payload["next"] == f"{wait_guidance.CODEX_WAIT_AGAIN_SHORT} Next wait: seq=2."
+        )
         batch_gather = await client.call_tool(
             "wait",
             {
@@ -955,7 +957,7 @@ async def test_mcp_codex_blocking_wait_includes_exec_yield_and_seq_increment(
         batch_payload = cast(dict[str, object], batch_gather.structured_content)
         assert batch_payload["next"] == (
             "Continue this batch with wait(ids=pending_ids, gather=true). "
-            f"{wait_guidance.CODEX_WAIT_AGAIN} Next wait: seq=3."
+            f"{wait_guidance.CODEX_WAIT_AGAIN_SHORT} Next wait: seq=3."
         )
         inbox_gather = await client.call_tool(
             "wait",
@@ -964,7 +966,8 @@ async def test_mcp_codex_blocking_wait_includes_exec_yield_and_seq_increment(
         assert not inbox_gather.is_error, inbox_gather.content
         inbox_payload = cast(dict[str, object], inbox_gather.structured_content)
         assert inbox_payload["next"] == (
-            f"{wait_guidance.CODEX_WAIT_AGAIN} {wait_guidance.GATHER_NOTE} Next wait: seq=4."
+            f"{wait_guidance.CODEX_WAIT_AGAIN_SHORT} {wait_guidance.GATHER_NOTE_SHORT} "
+            "Next wait: seq=4."
         )
         await client.call_tool("cancel", {"id": started_payload["invocation_id"]})
 
@@ -1810,3 +1813,200 @@ def test_codebuddy_version_probe_isolates_credentials(
     # Non-codebuddy CLIs keep their normal environment.
     _, grok_env, _ = captured[2]
     assert grok_env.get("CODEBUDDY_CONFIG_DIR") == str(fake_home / ".workbuddy")
+
+
+def test_wait_guidance_short_anchors_preserve_host_constraints_and_gather_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_claude_env(monkeypatch)
+    cases: list[tuple[Host, dict[str, Any], str]] = [
+        (Host(), {}, wait_guidance.WAIT_AGAIN_SHORT),
+        (Host("codex", "env"), {}, wait_guidance.CODEX_WAIT_AGAIN_SHORT),
+        (Host("codex", "env"), {"tasks": True}, wait_guidance.CODEX_TASK_WAIT_AGAIN_SHORT),
+        (Host(), {"tasks": True}, wait_guidance.TASK_WAIT_AGAIN_SHORT),
+        (
+            Host("antigravity", "env"),
+            {"watch_supported": _watch_all, "agy_config": _agy_bg_long},
+            wait_guidance.AGY_WAIT_AGAIN_SHORT,
+        ),
+    ]
+    for host, extra, expected in cases:
+        text = wait_guidance.build_wait_guidance(
+            host, root=tmp_path, pid=1, started_at=10.0, again=True, short=True, **extra
+        )
+        assert text == expected
+        assert text.startswith("Still pending")
+        for anchor in ("prompt_pending", "worker_ask_pending", "review_needed", "seq"):
+            assert anchor in text
+        assert wait_guidance.blocking_wait_again(text)
+        gathered = wait_guidance.build_wait_guidance(
+            host,
+            root=tmp_path,
+            pid=1,
+            started_at=10.0,
+            again=True,
+            short=True,
+            gather=True,
+            **extra,
+        )
+        assert gathered == f"{expected} {wait_guidance.GATHER_NOTE_SHORT}"
+        assert wait_guidance.blocking_wait_again(gathered)
+
+    assert "yield_time_ms=300000" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
+    assert "cell_id" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
+    assert "before ending your turn" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
+    assert "no short polls" in wait_guidance.CODEX_WAIT_AGAIN_SHORT
+    assert "yield_time_ms=300000" in wait_guidance.CODEX_TASK_WAIT_AGAIN_SHORT
+    assert "cell_id" in wait_guidance.CODEX_TASK_WAIT_AGAIN_SHORT
+    assert "before ending your turn" in wait_guidance.WAIT_AGAIN_SHORT
+    assert "end your turn" in wait_guidance.AGY_WAIT_AGAIN_SHORT
+    assert "without re-dispatching" in wait_guidance.AGY_WAIT_AGAIN_SHORT
+
+    # Claude CLI long/short/task-foreground short anchors.
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    claude = Host("claude", "env")
+    assert (
+        wait_guidance.build_wait_guidance(
+            claude, root=tmp_path, pid=1, started_at=10.0, again=True, short=True
+        )
+        == wait_guidance.CLAUDE_LONG_WAIT_AGAIN_SHORT
+    )
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+    assert (
+        wait_guidance.build_wait_guidance(
+            claude, root=tmp_path, pid=1, started_at=10.0, again=True, short=True
+        )
+        == wait_guidance.CLAUDE_SHORT_WAIT_AGAIN_SHORT
+    )
+    assert (
+        wait_guidance.build_wait_guidance(
+            claude, root=tmp_path, pid=1, started_at=10.0, again=True, short=True, tasks=True
+        )
+        == wait_guidance.TASK_FOREGROUND_WAIT_AGAIN_SHORT
+    )
+
+    # Background inbox_watch hosts keep their full executable command even when short=True.
+    grok_watch = wait_guidance.build_wait_guidance(
+        Host("grok", "env"),
+        root=tmp_path,
+        pid=42,
+        started_at=10.0,
+        boss_key="s-boss",
+        again=True,
+        short=True,
+        watch_supported=_watch_all,
+    )
+    assert "-I -m agentnave.inbox_watch" in grok_watch
+
+
+@pytest.mark.asyncio
+async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_lifecycle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+
+    async with Client(mcp) as client:
+        # 1. Fresh server is restart_safe.
+        listed0 = cast(
+            dict[str, Any], (await client.call_tool("list_invocations", {})).structured_content
+        )
+        assert listed0["restart_safe"] is True
+
+        # 2. First dispatch delivers full CODEX_WAIT_NEXT and marks guidance state active.
+        started = cast(
+            dict[str, Any],
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "Private instruction for you only:\nSLEEP",
+                            }
+                        ],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "boss-life",
+                    },
+                )
+            ).structured_content,
+        )
+        assert started["next"] == wait_guidance.CODEX_WAIT_NEXT
+        assert started["notice"] == "期间不要重复做，也不要猜结果。"
+        listed1 = cast(
+            dict[str, Any], (await client.call_tool("list_invocations", {})).structured_content
+        )
+        assert listed1["restart_safe"] is False
+
+        # 3. Repeated wait in the same session switches to short anchor with seq increment.
+        w1 = cast(
+            dict[str, Any],
+            (
+                await client.call_tool(
+                    "wait",
+                    {"wait_seconds": 0, "seq": 1, "manager_session_id": "boss-life"},
+                )
+            ).structured_content,
+        )
+        assert w1["next"] == f"{wait_guidance.CODEX_WAIT_AGAIN_SHORT} Next wait: seq=2."
+
+        # 4. Cancelling the only task drains the session and restores restart_safe=True.
+        await client.call_tool("cancel", {"id": started["invocation_id"]})
+        listed2 = cast(
+            dict[str, Any], (await client.call_tool("list_invocations", {})).structured_content
+        )
+        assert listed2["restart_safe"] is True
+
+        # 5. Cross-session explicit cancel/collection (session A starts, session B cancels) never
+        #    leaves stale wait_guidance_state blocking restart_safe (dedup cache exemption).
+        started_a = cast(
+            dict[str, Any],
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "Private instruction for you only:\nSLEEP",
+                            }
+                        ],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "boss-a",
+                    },
+                )
+            ).structured_content,
+        )
+        assert started_a["next"] == wait_guidance.CODEX_WAIT_NEXT
+        await client.call_tool(
+            "cancel", {"id": started_a["invocation_id"], "manager_session_id": "boss-b"}
+        )
+        listed3 = cast(
+            dict[str, Any], (await client.call_tool("list_invocations", {})).structured_content
+        )
+        assert listed3["restart_safe"] is True
+
+    # 6. After a server restart (fresh Client/Runtime), the same session receives full guidance again.
+    async with Client(mcp) as client:
+        restarted = cast(
+            dict[str, Any],
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "provider": "claude",
+                                "prompt": "Private instruction for you only:\nSLEEP",
+                            }
+                        ],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "boss-a",
+                    },
+                )
+            ).structured_content,
+        )
+        assert restarted["next"] == wait_guidance.CODEX_WAIT_NEXT
+        await client.call_tool("cancel", {"id": restarted["invocation_id"]})

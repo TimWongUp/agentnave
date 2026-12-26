@@ -3102,15 +3102,88 @@ def test_only_recommendation_payload_includes_provider_and_account(
     payload = recommendation_payload(rec)
     assert payload.get("provider") == "claude"
     assert payload.get("account") == "a1"
-    assert payload["candidates"][0].get("provider") == "claude"
-    assert payload["candidates"][0].get("account") == "a1"
-    assert payload["candidates"][1].get("provider") == "codex"
-    assert "account" not in payload["candidates"][1]
-    # A fallback that started elsewhere moves the chosen candidate's target along with the top.
+    candidates = payload.get("candidates")
+    assert candidates is not None
+    assert candidates[0].get("provider") == "claude"
+    assert candidates[0].get("account") == "a1"
+    assert candidates[1].get("provider") == "codex"
+    assert "account" not in candidates[1]
+    # A non-running receipt (e.g., native_seat/not_started) still moves the chosen candidate.
     moved = recommendation_payload(rec, cast(Any, {"provider": "codex", "reason": "started"}))
     assert moved.get("provider") == "codex" and "account" not in moved
-    assert moved["candidates"][0].get("provider") == "codex"
-    assert "account" not in moved["candidates"][0]
+    moved_candidates = moved.get("candidates")
+    assert moved_candidates is not None
+    assert moved_candidates[0].get("provider") == "codex"
+    assert "account" not in moved_candidates[0]
+    # A running start_agent receipt keeps the hit summary and omits candidates / top-level duplicates.
+    running = recommendation_payload(
+        rec, cast(Any, {"status": "running", "provider": "codex", "reason": "started"})
+    )
+    assert running == {
+        "role": "后端",
+        "seat": "backend-hard",
+        "difficulty": "hard",
+        "confidence": 0.9,
+        "decision_model_called": True,
+    }
+    # Confidence is rounded to 2 decimal places on running receipts.
+    rec_precise = Recommendation(
+        seat="backend-hard",
+        role="后端",
+        confidence=0.8333333333333334,
+        decision_model_called=True,
+        native=False,
+        candidates=rec.candidates,
+        difficulty="hard",
+        provider="claude",
+    )
+    running_precise = recommendation_payload(
+        rec_precise, cast(Any, {"status": "running", "provider": "claude", "reason": "started"})
+    )
+    assert running_precise.get("confidence") == 0.83
+    assert "candidates" not in running_precise and "provider" not in running_precise
+    # Compact seat_fallback shortens freeze/cooldown tutorials while keeping ADR-0107 note.
+    from agentnave.seat_fallbacks import (
+        ORDERED_FALLBACK_NOTE,
+        SeatFallback,
+        SkippedChoice,
+        compact_seat_fallback,
+    )
+
+    raw_fb = SeatFallback(
+        position=2,
+        skipped=[
+            SkippedChoice(
+                provider="codex",
+                model="gpt-5.4",
+                reason=(
+                    "codex CLI (all accounts) is frozen by the user until 2026-12-27T00:00:00Z "
+                    "and resumes automatically then; this is not a quota or sign-in failure. "
+                    "See list_members for a replacement. The user can lift it earlier in App, "
+                    "or ask you to call clear_provider_cooldown(provider='codex')."
+                ),
+            ),
+            SkippedChoice(
+                provider="grok",
+                model="grok-4",
+                reason=(
+                    "grok CLI model grok-4 recently reported quota; cooling down until "
+                    "2026-12-27T01:00:00.123456Z. See list_members for a replacement. The user can "
+                    "clear it in App, or ask you to call clear_provider_cooldown."
+                ),
+            ),
+        ],
+        note=ORDERED_FALLBACK_NOTE,
+    )
+    compacted_fb = compact_seat_fallback(raw_fb)
+    assert compacted_fb["position"] == 2
+    assert compacted_fb["note"] == ORDERED_FALLBACK_NOTE
+    assert compacted_fb["skipped"][0]["reason"] == "frozen until 2026-12-27T00:00:00Z"
+    assert (
+        compacted_fb["skipped"][1]["reason"] == "quota cooldown until 2026-12-27T01:00:00.123456Z"
+    )
+    # Original object is untouched.
+    assert "clear_provider_cooldown" in raw_fb["skipped"][0]["reason"]
 
 
 def test_replacements_skip_the_same_login_and_the_hosts_account_for_images(
