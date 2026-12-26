@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal, NotRequired, TypedDict, cast
@@ -38,6 +39,22 @@ from agentnave.members import (
     auto_specialists_enabled,
 )
 from agentnave.orchestration_roles import IMAGE_KIND, CustomSeatDifficulty, StrictModel
+from agentnave.review_depth import (
+    REVIEW_WAIVED_NEXT,
+    ReviewBrief,
+    ReviewDepthPayload,
+    decide_depth,
+)
+from agentnave.review_family import (
+    MAX_IMPLEMENTERS,
+    Implementer,
+    Relation,
+    ReviewFamily,
+    families,
+    family_first,
+    relation_to,
+    review_family,
+)
 from agentnave.review_slots import (
     REVIEW_SLOTS,
     T3SlotConfig,
@@ -165,6 +182,12 @@ T3_REMOTE_PEER_BOSS_NEXT = (
     'isolation="worktree" (unsupported for cross-machine delegate_task). Remote tasks run '
     "as the target environment's supervisor with no local seat fallback; report the model used "
     "or the blockage."
+)
+
+
+T3_REVIEW_DEPTH_NEXT = (
+    "For each review item, call recommend_seat again with one task per returned slot "
+    "(seat=<slot>, access=read, implementers=[...]), and put `record` in the review record."
 )
 
 
@@ -300,6 +323,27 @@ class T3RecommendTask(BaseModel):
         ),
     ] = None
 
+    review: Annotated[
+        ReviewBrief | None,
+        Field(
+            description=(
+                "Judge only how deep a review this change needs (picker=decision); task is its "
+                "title, access is read, other fields are omitted. Not when the user asked for a "
+                "review or named its depth."
+            ),
+        ),
+    ] = None
+    implementers: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=256)]] | None,
+        Field(
+            max_length=MAX_IMPLEMENTERS,
+            description=(
+                "Review slot only: models that wrote the change (or start_bot task ids), so "
+                "targets of another model family come first."
+            ),
+        ),
+    ] = None
+
 
 class T3UnavailableReason(StrictModel):
     reason: str
@@ -337,6 +381,8 @@ class T3TargetPayload(TypedDict):
 
 class T3TargetCandidatePayload(TypedDict):
     target: T3TargetPayload
+    # Review slots: this target's model family against the implementers'.
+    family_relation: NotRequired[Relation]
 
 
 class T3SpecialistStartPayload(TypedDict):
@@ -346,7 +392,7 @@ class T3SpecialistStartPayload(TypedDict):
 
 class T3RecommendItemPayload(TypedDict):
     task: str
-    status: Literal["selected", "unavailable"]
+    status: Literal["selected", "unavailable", "review_depth"]
     bot: NotRequired[str]
     bot_name: NotRequired[str]
     seat: NotRequired[str]
@@ -359,6 +405,8 @@ class T3RecommendItemPayload(TypedDict):
     note: NotRequired[str]
     reason: NotRequired[str]
     earliest_reset_at: NotRequired[str]
+    review: NotRequired[ReviewDepthPayload]
+    review_family: NotRequired[ReviewFamily]  # of the first target
 
 
 class T3RecommendSeatPayload(TypedDict):
@@ -451,8 +499,19 @@ class _RemotePeerBossSelection:
     staged: bool = False
 
 
+@dataclass(frozen=True)
+class _ReviewDepthOutcome:
+    review: ReviewDepthPayload
+
+
 type _JointOption = _T3OptionEntry | SpecialistOption | _T3NoMatchEntry
-type _Outcome = _Selection | _SpecialistSelection | _RemotePeerBossSelection | _Unavailable
+type _Outcome = (
+    _Selection
+    | _SpecialistSelection
+    | _RemotePeerBossSelection
+    | _ReviewDepthOutcome
+    | _Unavailable
+)
 
 
 class _DecisionFailed(Exception):
@@ -642,6 +701,20 @@ def _resolve_review_slot(
 
 
 def _validate_t3_task(item: T3RecommendTask, *, child: bool) -> None:
+    if item.review is not None:
+        others = [
+            name
+            for name in ("seat", "bot", "remote", "may_implement", "swarm_role", "implementers")
+            if getattr(item, name)
+        ]
+        if item.access != "read" or others:
+            raise ToolError(
+                "review only judges a depth: pass it with task (the change title) and "
+                "access='read' alone, then recommend each returned slot by seat."
+            )
+        return
+    if item.implementers is not None and resolve_review_slot_name(item.seat) is None:
+        raise ToolError("implementers needs a review slot as seat.")
     if item.may_implement and item.access != "read":
         raise ToolError(
             "may_implement=true is only valid with access='read' (use access='write' "
@@ -1028,8 +1101,11 @@ def _build_item_payload(
     target_model: Callable[[T3Candidate], str],
     randomize: bool,
     randrange: Callable[[int], int] | None,
+    implementers: Sequence[Implementer] = (),
 ) -> tuple[T3RecommendItemPayload, list[T3Candidate]]:
     summary = seat_picks.summarize(item.task)
+    if isinstance(resolved, _ReviewDepthOutcome):
+        return {"task": summary, "status": "review_depth", "review": resolved.review}, []
     if isinstance(resolved, _Unavailable):
         payload: T3RecommendItemPayload = {
             "task": summary,
@@ -1079,11 +1155,13 @@ def _build_item_payload(
             payload["note"] = resolved.note
         return payload, []
     image = resolved.kind == IMAGE_KIND
-    # Image and review seats keep their saved order: a later candidate only stands in when an
-    # earlier one is unusable (ADR-0093), so they are never drawn.
+    review = resolved.kind == "review"
+    # Image and review seats are never drawn: a later candidate only stands in when an earlier
+    # one is unusable (ADR-0093). Reviewers of another family than the implementers' go first,
+    # in the saved order within each group (ADR-0172).
     ordered = (
-        list(resolved.filtered.usable)
-        if image or resolved.kind == "review"
+        family_first(resolved.filtered.usable, lambda cand: cand.model, families(implementers))
+        if image or review
         else order_candidates(resolved.filtered.usable, randomize=randomize, randrange=randrange)
     )
     candidates_payload: list[T3TargetCandidatePayload] = [
@@ -1096,6 +1174,9 @@ def _build_item_payload(
         }
         for cand in ordered
     ]
+    if review:
+        for entry, cand in zip(candidates_payload, ordered, strict=True):
+            entry["family_relation"] = relation_to(cand.model, implementers)
     payload = {
         "task": summary,
         "status": "selected",
@@ -1106,6 +1187,8 @@ def _build_item_payload(
     }
     if resolved.difficulty is not None:
         payload["difficulty"] = resolved.difficulty
+    if review:
+        payload["review_family"] = review_family(ordered[0].model, implementers)
     zh = chinese_task(item.task)
     if item.swarm_role == "sub_boss":
         suffix = T3_SUB_BOSS_ZH if zh else T3_SUB_BOSS_SUFFIX
@@ -1144,6 +1227,18 @@ def _build_item_payload(
     return payload, ordered
 
 
+async def _implementers(
+    names: Sequence[str],
+    find: Callable[[Sequence[str]], Awaitable[list[Implementer]]] | None,
+) -> list[Implementer]:
+    if find is None:
+        return [Implementer(name, "caller") for name in names]
+    try:
+        return await find(names)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 async def recommend_t3_seats(
     tasks: Sequence[T3RecommendTask],
     doc: T3SeatsFile,
@@ -1154,6 +1249,7 @@ async def recommend_t3_seats(
     host_obj: Host | None = None,
     excluded: frozenset[str] = frozenset(),
     child: bool = False,
+    find_implementers: Callable[[Sequence[str]], Awaitable[list[Implementer]]] | None = None,
 ) -> T3RecommendSeatPayload:
     """Core T3 seat recommendation across 1-8 tasks (jointly evaluates T3 seats & local specialists)."""
     for item in tasks:
@@ -1181,11 +1277,16 @@ async def recommend_t3_seats(
             t3_slots_cache = _t3_review_slots(doc)
         return t3_slots_cache
 
+    if not decision and any(item.review is not None for item in tasks):
+        refused = seat_recommendation.review_depth_refusal()
+        raise ToolError(f"{refused.code}: {refused.message}")
     if has_local and not decision:
         missing = [
             item
             for item in tasks
-            if not item.remote and ((item.seat is None and item.bot is None) or item.seat == "auto")
+            if not item.remote
+            and item.review is None
+            and ((item.seat is None and item.bot is None) or item.seat == "auto")
         ]
         if missing:
             raise _seat_required_error(missing, doc, _t3_review_slots_or_empty(doc), child=child)
@@ -1217,7 +1318,18 @@ async def recommend_t3_seats(
     resolved: list[_Outcome | None] = [None] * len(tasks)
     pending: list[tuple[int, T3RecommendTask, dict[str, _JointOption]]] = []
     considered: dict[int, tuple[_Considered, ...]] = {}
+    implementers: dict[int, list[Implementer]] = {}
     for index, item in enumerate(tasks):
+        if item.implementers is not None:
+            implementers[index] = await _implementers(item.implementers, find_implementers)
+    depths = await asyncio.gather(
+        *(decide_depth(item.task, item.review) for item in tasks if item.review is not None)
+    )
+    remaining_depths = iter(depths)
+    for index, item in enumerate(tasks):
+        if item.review is not None:
+            resolved[index] = _ReviewDepthOutcome(next(remaining_depths))
+            continue
         if item.remote:
             considered[index] = ()
             resolved[index] = _RemotePeerBossSelection(
@@ -1351,9 +1463,10 @@ async def recommend_t3_seats(
             target_model=target_model,
             randomize=randomize,
             randrange=randrange,
+            implementers=implementers.get(index, ()),
         )
         results.append(entry)
-        if not isinstance(outcome, _RemotePeerBossSelection):
+        if not isinstance(outcome, _RemotePeerBossSelection | _ReviewDepthOutcome):
             _record(
                 effective_host.name,
                 item,
@@ -1365,7 +1478,8 @@ async def recommend_t3_seats(
     any_t3_selected = any("candidates" in entry for entry in results)
     any_remote_selected = any(isinstance(outcome, _RemotePeerBossSelection) for outcome in resolved)
     any_specialist_selected = any("start_bot" in entry for entry in results)
-    if not any_t3_selected and not any_remote_selected and not any_specialist_selected:
+    depth_items = [entry["review"] for entry in results if "review" in entry]
+    if not (any_t3_selected or any_remote_selected or any_specialist_selected or depth_items):
         next_text = T3_ALL_UNAVAILABLE_NEXT
     else:
         parts: list[str] = []
@@ -1387,6 +1501,10 @@ async def recommend_t3_seats(
             parts.append(T3_REMOTE_PEER_BOSS_NEXT)
         if any_specialist_selected:
             parts.append(T3_CHILD_SPECIALIST_NEXT if child else T3_SPECIALIST_NEXT)
+        if any(found["depth"] != "waived" for found in depth_items):
+            parts.append(T3_REVIEW_DEPTH_NEXT)
+        if any(found["depth"] == "waived" for found in depth_items):
+            parts.append(REVIEW_WAIVED_NEXT)
         next_text = " ".join(parts)
     distinct_suffixes = {entry["brief_suffix"] for entry in results if "brief_suffix" in entry}
     shared_suffix: str | None = None
@@ -1618,7 +1736,7 @@ def catalog_t3_seats(
 
 
 def normalize_t3_recommend_args(arguments: dict[str, Any]) -> dict[str, Any]:
-    """Accept legacy `{task, access[, seat][, bot][, remote][, may_implement][, swarm_role][, manager_session_id]}` as a single-item tasks list in T3."""
+    """Accept legacy `{task, access[, seat][, bot][, remote][, may_implement][, swarm_role][, review][, implementers][, manager_session_id]}` as a single-item tasks list in T3."""
     if "tasks" in arguments or not ("task" in arguments or "access" in arguments):
         return arguments
     if set(arguments) - {
@@ -1629,11 +1747,23 @@ def normalize_t3_recommend_args(arguments: dict[str, Any]) -> dict[str, Any]:
         "remote",
         "may_implement",
         "swarm_role",
+        "review",
+        "implementers",
         "manager_session_id",
     }:
         return arguments
     one: dict[str, Any] = {}
-    for key in ("task", "access", "seat", "bot", "remote", "may_implement", "swarm_role"):
+    for key in (
+        "task",
+        "access",
+        "seat",
+        "bot",
+        "remote",
+        "may_implement",
+        "swarm_role",
+        "review",
+        "implementers",
+    ):
         if key in arguments:
             one[key] = arguments[key]
     return {"tasks": [one]}

@@ -47,6 +47,7 @@ from agentnave.mcp_tasks import (
     TaskLaunch,
     _known_invocation,
     _known_round,
+    check_implementers,
     check_sub_boss_retry,
     launch_task,
 )
@@ -59,6 +60,7 @@ from agentnave.members import (
 )
 from agentnave.models import ACCOUNT_ID, InvocationRequest, ProviderOption
 from agentnave.orchestration_roles import AUTO_SEAT, ReviewSlot
+from agentnave.review_family import MAX_IMPLEMENTERS
 from agentnave.seat_recommendation import (
     BatchTaskSpec,
     Recommendation,
@@ -95,7 +97,7 @@ class StartTask(BaseModel):
         Field(
             min_length=1,
             max_length=128,
-            description="Specialist id or unique name; omit seat.",
+            description="Specialist id or name; omit seat.",
         ),
     ] = None
     cwd: Annotated[str | None, Field(min_length=1)] = None
@@ -117,18 +119,23 @@ class StartTask(BaseModel):
     isolation: IsolationInput | None = None
     forward: Annotated[
         ForwardSpecs | None,
-        Field(
-            description=(
-                "Pass wait message_id as data (success/committed in workspace "
-                "or claimed source); works with session_id."
-            )
-        ),
+        Field(description=("Finished wait message_id as data; works with session_id.")),
     ] = None
     forward_mode: ForwardMode = "auto"
     board_keys: Annotated[list[str] | None, Field(max_length=64)] = None
     authorized_refs: Annotated[list[str] | None, Field(max_length=32)] = None
     enable_worker_channel: bool = False
     swarm_role: Literal["worker", "sub_boss"] | None = None
+    implementers: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=256)]] | None,
+        Field(
+            max_length=MAX_IMPLEMENTERS,
+            description=(
+                "Review slot only: models or task ids that wrote the change, so another model "
+                "family reviews it."
+            ),
+        ),
+    ] = None
 
 
 @dataclass(frozen=True)
@@ -162,12 +169,13 @@ class Dispatch:
             enable_worker_channel=task.enable_worker_channel,
             sub_boss=task.swarm_role == "sub_boss",
             earlier_writers=self.earlier_writers,
+            implementers=task.implementers,
         )
 
 
 async def start_agent(
     tasks: Annotated[list[StartTask], Field(min_length=1, max_length=MAX_TASKS)],
-    cwd: Annotated[str | None, Field(min_length=1, description="Default task cwd.")] = None,
+    cwd: Annotated[str | None, Field(min_length=1)] = None,
     title: Annotated[
         str | None,
         Field(description="Short name, <=48 cols (CJK=2)."),
@@ -368,6 +376,7 @@ def _new_task_problem(task: StartTask, cwd: str) -> str | None:
     try:
         InvocationRequest(provider="codex", prompt="-", cwd=Path(cwd))
         normalize_role(task.role)
+        check_implementers(task.implementers, cast(str | None, task.seat), task.role, None)
     except ValueError as exc:
         return str(exc)
     return None

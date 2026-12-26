@@ -28,6 +28,7 @@ _IDENTITY_FIELDS = ("handle", "model_source")
 # rule for nested rounds/modes and the untyped history/handoff reply containers.
 _REQUIRED_CONTAINERS = frozenset(
     {
+        "candidates",
         "invocations",
         "invocation_ids",
         "fallbacks",

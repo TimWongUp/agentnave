@@ -592,6 +592,14 @@ def _only(option: _DecisionOption) -> Recommendation:
     raise AssertionError("a lone option is an ordinary seat")
 
 
+def review_depth_refusal() -> RecommendationError:
+    return RecommendationError(
+        "not_enabled",
+        "The decision model does not judge review depth with picker=boss; set the depth yourself "
+        "per agn-review.",
+    )
+
+
 @scoped
 async def recommend(
     task: str,
@@ -1018,6 +1026,7 @@ __all__ = [
     "decide_seats",
     "decision_config",
     "recommend",
+    "review_depth_refusal",
     "recommend_many",
     "seat_request",
     "task_question",

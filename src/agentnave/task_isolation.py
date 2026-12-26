@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -66,15 +66,19 @@ def shares_work_tree(cwd: Path, others: Sequence[Path]) -> bool:
     checkout still share its files and index, while an isolated directory is a tree of its own;
     outside Git, the same directory or one nested in the other.
     """
+    return next(sharing_work_tree(cwd, others), None) is not None
+
+
+def sharing_work_tree(cwd: Path, others: Iterable[Path]) -> Iterator[Path]:
+    """Those of others that share a checkout with cwd, as shares_work_tree tells it (blocking)."""
     root = _work_tree_root(cwd)
     for other in others:
         other_root = _work_tree_root(other)
         if root is not None and other_root is not None:
             if same_dir(root, other_root):
-                return True
+                yield other
         elif shares_cwd_tree(cwd, other):
-            return True
-    return False
+            yield other
 
 
 def may_touch_isolated_dirs(

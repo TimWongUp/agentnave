@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -35,7 +35,17 @@ from agentnave.members import (
 )
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import IMAGE_KIND, ReviewSeat
-from agentnave.review_slots import resolve_local_slots, resolve_review_slot_name
+from agentnave.review_depth import REVIEW_WAIVED_NEXT, ReviewBrief, decide_depth
+from agentnave.review_family import (
+    MAX_IMPLEMENTERS,
+    Implementer,
+    ReviewFamily,
+    cross_family,
+    families,
+    review_family,
+)
+from agentnave.review_implementers import group_implementers
+from agentnave.review_slots import is_review_slot, resolve_local_slots, resolve_review_slot_name
 from agentnave.seat_fallbacks import (
     SeatFallback,
     select_with_group_fallback,
@@ -45,9 +55,10 @@ from agentnave.seat_recommendation import (
     Recommendation,
     RecommendationError,
     recommend,
+    review_depth_refusal,
     specialist_options,
 )
-from agentnave.store import TaskRecord
+from agentnave.store import Conversation, TaskRecord
 from agentnave.task_isolation import check_resumed_cwd_not_redirected
 from agentnave.task_start import (
     StartArguments,
@@ -62,6 +73,12 @@ if TYPE_CHECKING:
     from agentnave.conversations import Conversations
 
 
+_REVIEW_NEXT = (
+    "Dispatch one new reviewer per slot with dispatch --seat <slot> --access read, and put "
+    "`record` in the review record."
+)
+
+
 class Brief(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     prompt: str = Field(min_length=1, max_length=32000)
@@ -70,7 +87,16 @@ class Brief(BaseModel):
     bot: str | None = Field(None, min_length=1, max_length=128)
 
 
+class SeatBrief(Brief):
+    # Judge only the review depth of the change whose title is prompt.
+    review: ReviewBrief | None = None
+
+
 class Dispatch(Brief):
+    # Models, or tasks of this group, that wrote the change a new review looks at.
+    implementers: list[Annotated[str, Field(min_length=1, max_length=256)]] | None = Field(
+        None, max_length=MAX_IMPLEMENTERS
+    )
     seat: str | None = Field(None, min_length=1, max_length=128)
     session_id: str | None = Field(None, min_length=1, max_length=256)
 
@@ -88,6 +114,7 @@ class Target:
     resolved_skills: tuple[ResolvedBotSkill, ...] = ()
     include_general: bool = False
     inherited_from: str | None = None
+    review_family: ReviewFamily | None = None
 
 
 def list_seats(spec: SwarmSpec) -> dict[str, object]:
@@ -182,11 +209,23 @@ async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
     )
 
 
-def group_session(conversations: Conversations, spec: SwarmSpec, session_id: str) -> TaskRecord:
-    """A conversation can contain unrelated native sessions. Match both the run and the thread."""
-    state = conversations.records[spec.group_conversation_id].state
+async def review_depth(spec: SwarmSpec, brief: SeatBrief) -> dict[str, object]:
+    assert brief.review is not None
+    if brief.access != "read" or brief.bot is not None or brief.isolation:
+        raise ValueError("Review depth takes a title with read access, and no bot or isolation")
+    if not decision_picker(spec.host):
+        raise review_depth_refusal()
+    found = await decide_depth(brief.prompt, brief.review)
+    return {
+        "review": found,
+        "next": REVIEW_WAIVED_NEXT if found["depth"] == "waived" else _REVIEW_NEXT,
+    }
+
+
+def _group_invocations(state: Conversation, spec: SwarmSpec) -> tuple[TaskRecord, set[str]]:
+    """The lead's latest turn, and every invocation of its thread: each may have had workers."""
     parent = next(t for t in reversed(state.tasks) if t.invocation_id == spec.root_invocation_id)
-    parents = {
+    return parent, {
         t.invocation_id
         for t in state.tasks
         if t.swarm_role == "sub_boss"
@@ -202,6 +241,22 @@ def group_session(conversations: Conversations, spec: SwarmSpec, session_id: str
             )
         )
     }
+
+
+def _review_implementers(
+    conversations: Conversations, spec: SwarmSpec, req: Dispatch
+) -> list[Implementer]:
+    state = conversations.records[spec.group_conversation_id].state
+    lead, group = _group_invocations(state, spec)
+    return group_implementers(
+        conversations, state.manager_session, lead, group, req.implementers or ()
+    )
+
+
+def group_session(conversations: Conversations, spec: SwarmSpec, session_id: str) -> TaskRecord:
+    """A conversation can contain unrelated native sessions. Match both the run and the thread."""
+    state = conversations.records[spec.group_conversation_id].state
+    _lead, parents = _group_invocations(state, spec)
     task = conversations.resume_task(session_id, None, None, workspace=state.manager_session)
     if (
         not task
@@ -339,6 +394,8 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     selectors = sum(bool(x) for x in (req.seat, req.bot, req.session_id))
     if selectors != 1 or (req.session_id and req.isolation):
         raise ValueError("Pass seat or bot for new work, or session_id alone for rework")
+    if req.implementers is not None and not is_review_slot(req.seat):
+        raise ValueError("implementers needs a review slot as seat")
     resumed = group_session(conversations, spec, req.session_id) if req.session_id else None
     cwd = Path(resumed.cwd) if resumed else spec.cwd_boundary
     if req.bot is not None or (resumed is not None and resumed.bot is not None):
@@ -352,6 +409,9 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         args.inherit(resumed)
     review = _review_seat(spec, args)
     configured, inherited_from = review or (None, None)
+    implementers = (
+        _review_implementers(conversations, spec, req) if review and not resumed else None
+    )
     if resumed and configured:
         args.selected, fallback = _resumed_reviewer(configured, resumed)
     if not resumed:
@@ -361,8 +421,9 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
             raise ValueError("Tasks in Swarm mode cannot use image seats")
         configured = configured or role_seat(name, spec.host, required=True)
         assert configured
+        avoid = families(implementers or ())
         for queued in (False, True):
-            args.selected, fallback = select_with_group_fallback(
+            chosen, receipt = select_with_group_fallback(
                 name,
                 configured,
                 spec.host,
@@ -371,8 +432,14 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
                 randomize=uses_random_candidates(name, spec.host),
                 allow_native_subagent=False,
                 queued=queued,
+                avoid_families=avoid,
             )
-            if args.selected:
+            # A worker may wait for its account, so a busy reviewer of another family still goes
+            # before a free one of an implementer's family.
+            crosses = chosen is not None and cross_family(chosen.model, avoid)
+            if chosen and (args.selected is None or crosses):
+                args.selected, fallback = chosen, receipt
+            if args.selected and (not avoid or crosses):
                 break
         if not args.selected:
             if review and (
@@ -430,4 +497,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
         resumed,
         fallback,
         inherited_from=inherited_from,
+        review_family=review_family(model or "", implementers)
+        if implementers is not None
+        else None,
     )

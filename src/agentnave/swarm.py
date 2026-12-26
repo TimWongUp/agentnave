@@ -28,13 +28,14 @@ from agentnave.native_prompts import mask_secrets, validate_answer
 from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import BotProjectRecord, TaskLineage
 from agentnave.swarm_seats import (
-    Brief,
     Dispatch,
+    SeatBrief,
     Target,
     choose,
     group_session,
     list_seats,
     resolve_target,
+    review_depth,
 )
 from agentnave.task_isolation import shares_work_tree
 from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
@@ -154,7 +155,10 @@ class SwarmCoordinator:
             if action == "dispatch":
                 return await self._dispatch(group, binding, Dispatch.model_validate(data))
             if action == "recommend-seat":
-                rec = await choose(group.spec, Brief.model_validate(data))
+                brief = SeatBrief.model_validate(data)
+                if brief.review is not None:
+                    return {"ok": True, **await review_depth(group.spec, brief)}
+                rec = await choose(group.spec, brief)
                 if rec.bot is not None:
                     return {
                         "ok": True,
@@ -313,6 +317,8 @@ class SwarmCoordinator:
             info["bot"] = child.target.bot.id
         if child.target.fallback:
             info["seat_fallback"] = child.target.fallback
+        if child.target.review_family:
+            info["review_family"] = child.target.review_family
         if child.error:
             info["error"] = child.error
         if task:

@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agentnave import provider_health
 from agentnave.accounts import AccountListing
 from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
-from agentnave.host import HostName, HostSource
+from agentnave.host import HostName, HostSource, host_session_id
 from agentnave.mcp_payloads import BotSummary, ProviderDetails
 from agentnave.member_summary import (
     CompactMeetingStatus,
@@ -34,7 +34,9 @@ from agentnave.members import (
 )
 from agentnave.members import list_members as read_member_list
 from agentnave.read_snapshot import shared_reads
-from agentnave.t3 import current_t3_mode
+from agentnave.review_family import Implementer
+from agentnave.review_implementers import workspace_implementers
+from agentnave.t3 import current_t3_mode, t3_child_session_id
 from agentnave.t3_recommend import (
     MAX_T3_TASKS,
     T3RecommendSeatPayload,
@@ -46,6 +48,7 @@ from agentnave.t3_recommend import (
 )
 from agentnave.t3_seats import t3_call_state
 from agentnave.t3_seats import t3_state_for_host as t3_state_for_host
+from agentnave.transport.read_api import reading_scope
 
 T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 
@@ -53,7 +56,7 @@ _RECOMMEND_DESC = (
     "Omit tasks to list T3 seats, review slots, and specialists. Pass 1–8 tasks to get "
     "delegate_task targets or start_bot args without starting. {selection} Use bot for a "
     "specialist, remote=true for dispatch to a remote supervisor, may_implement on read "
-    "for staged writes."
+    "for staged writes, review for a review depth."
 )
 
 _LIST_MEMBERS_DESC = (
@@ -98,6 +101,8 @@ class T3MemberListPayload(BaseModel):
 
 async def t3_recommend_seat(
     tasks: Annotated[list[T3RecommendTask] | None, Field(max_length=MAX_T3_TASKS)] = None,
+    *,
+    ctx: Context[Any],
 ) -> T3RecommendSeatPayload:
     """List T3 Code seats and local specialists, or resolve per-item delegate_task targets or
     start_bot arguments without starting anything."""
@@ -112,12 +117,21 @@ async def t3_recommend_seat(
         child = current_t3_mode(runtime.HOST) == "child"
         if not tasks:
             return catalog_t3_seats(doc, mode=mode, child=child)
+
+        async def find_implementers(names: Sequence[str]) -> list[Implementer]:
+            conversations = runtime._conversations(ctx)  # pyright: ignore[reportPrivateUsage]
+            session = t3_child_session_id() if child else host_session_id(runtime.HOST)
+            return await workspace_implementers(
+                conversations, reading_scope(conversations, session), names
+            )
+
         payload = await recommend_t3_seats(
             tasks,
             doc,
             host_obj=runtime.HOST,
             excluded=runtime.task_excluded_providers(),
             child=child,
+            find_implementers=find_implementers,
         )
         if runtime.HOST.name == "antigravity" and any(
             item["status"] == "selected" and "clientRequestId" in item

@@ -139,12 +139,27 @@ def _build_parser() -> argparse.ArgumentParser:
 
     rec = sub.add_parser(
         "recommend-seat",
-        help="Ask the configured decision model to pick an ordinary seat or specialist",
+        help="Ask the decision model to pick a seat or specialist, or judge a review depth",
     )
-    rec.add_argument("prompt", help="Task brief for seat selection (omit secrets)")
+    rec.add_argument(
+        "prompt", help="Task brief for seat selection, or the change title with --numstat"
+    )
     rec.add_argument("--access", choices=("read", "write"), required=True, help="Task access")
     rec.add_argument("--isolation", action="store_true", help="Whether task uses isolated dir")
     rec.add_argument("--bot", default=None, help="Explicit specialist id or unique name")
+
+    rec.add_argument(
+        "--numstat",
+        default=None,
+        help="Judge only the review depth: `git diff --numstat` output, or '-' to read stdin",
+    )
+    rec.add_argument("--description", default=None, help="Change description, with --numstat")
+    rec.add_argument(
+        "--minimum",
+        choices=("quick", "standard", "deep"),
+        default=None,
+        help="Lowest review depth the project allows, with --numstat",
+    )
 
     disp = sub.add_parser(
         "dispatch",
@@ -159,6 +174,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     disp.add_argument("--bot", default=None, help="Specialist id or unique name from list-seats")
     disp.add_argument("--session-id", default=None, help="Resume a worker session from this group")
+    disp.add_argument(
+        "--implementer",
+        action="append",
+        default=[],
+        help="Review slot only: a model or task id that wrote the change; repeat for more. "
+        "This group's writing workers count by themselves",
+    )
     disp.add_argument("--isolation", action="store_true", help="Request isolated git worktree")
 
     st = sub.add_parser("status", help="Inspect children of this team lead's group")
@@ -232,6 +254,16 @@ def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], floa
         }
         if args.bot is not None:
             payload["bot"] = args.bot
+        if args.numstat is not None:
+            numstat = sys.stdin.read() if args.numstat == "-" else args.numstat
+            review: dict[str, object] = {"numstat": numstat}
+            if args.description is not None:
+                review["description"] = args.description
+            if args.minimum is not None:
+                review["minimum"] = args.minimum
+            payload["review"] = review
+        elif args.description is not None or args.minimum is not None:
+            raise ValueError("--description and --minimum need --numstat")
         return payload, 60.0
     if cmd == "dispatch":
         payload = {"action": "dispatch", "prompt": args.prompt}
@@ -243,6 +275,8 @@ def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], floa
         ):
             if value is not None:
                 payload[key] = value
+        if args.implementer:
+            payload["implementers"] = list(args.implementer)
         if args.isolation:
             payload["isolation"] = True
         return payload, 60.0
