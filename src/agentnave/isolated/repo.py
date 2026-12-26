@@ -446,9 +446,9 @@ def recheck_repo_locked(ctx: RepoContext) -> None:
         raise IsolationError("Repository identity changed before acquiring lock")
     if not ctx.main_root.is_dir():
         raise IsolationError(f"Main worktree is missing: {ctx.main_root}")
-    if source_root != ctx.main_root:  # a linked worktree does not show its main one as bare
-        if _main_worktree(ctx.cwd) != ctx.main_root:
-            raise IsolationError("Repository identity changed before acquiring lock")
+    # From a linked worktree, rev-parse does not tell that the main one became bare.
+    if source_root != ctx.main_root and _main_worktree(ctx.cwd) != ctx.main_root:
+        raise IsolationError("Repository identity changed before acquiring lock")
     _check_main_root(ctx.main_root, source_root, common_dir)
 
 
