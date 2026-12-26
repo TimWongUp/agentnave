@@ -2,6 +2,9 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 跨进程重读长回执时，同一段号可能漏字或重字。诊断字段、标题或宿主预算变化会改变每段可用字节。恢复时按已交付的原文字符偏移续读，测试要跨进程并逐字核对全文，不能只对段号。适用于按剩余空间分页的传输。（出处：回执改造反证评审、`test_report_cursor_restarts_and_preserves_text`）[2026-12-26]
+- 查主管是否收全 MCP 返回时，Codex 的原始工具事件可能完整而模型收到的 `exec` 输出已截断，agy 的简版会话日志也可能截断而模型实际已收全。用逐行随机码核对模型回答和 Codex 的 `custom_tool_call_output`、agy 的 `transcript_full.jsonl`，同时检查嵌套转义及 `structuredContent` 是否重复计量。适用于更换宿主版本、测算工具返回预算。（出处：[三家 CLI 实测](testing/wait-receipts.md)）[2026-12-26]
+
 - 打分详情的单选说明只有几十字就撑出卡片，右栏随之出现横向滚动条。标题行允许换行，但结果项使用 `flex: none`，长内容独占一行后仍按原宽度排版。托盘里有外部文案的弹性布局需同时检查子项宽度和无空格串的换行，展开概率明细后实测右栏的 `scrollWidth` 与 `clientWidth`，假 DOM 只能检查内容。出处为 `apps/tray/ui/score.css`、`score.js` 和 `preview.html?mock&page=score&scene=worst` 的窄窗及双栏复现。 [2026-12-26]
 - Claude 交互运行时在 `bypassPermissions` 下写 `.py` 后约 2.7 秒被 `permission dialog without a corresponding hook request` 中断，且没有留下任何屏幕记录；同时实测真实 Claude Code 2.1.358 在拉起 `PermissionRequest` hook 约 0.42 秒后就会先把权限框画到屏幕上（不等 hook 启动完），原 1 秒超时在机器繁忙或 Windows 冷启动 Python hook 偏慢时会误杀真正的权限框。原因是：本机 `PATH` 有 `pyright-langserver` 且该账号未装 `pyright-lsp` 插件时，Claude 写完 `.py` 约 0.5 秒后会弹出不会自行消失的非权限底部弹窗「LSP plugin recommendation」，而 `await_turn` 把所有无 `pending_prompts` 的 `dialog_open` 都当权限框处理，且调用 `blocked()` 时漏传了 `screen` 参数；此外 `dialog_region` 在真实 `Write`/`Edit` 权限框里会包含文件预览，若只按关键字识别非权限弹窗，编辑含弹窗文案的文件时会被误判为非权限弹窗而按 `Esc`。避免方法：所有 `blocked()` 分支始终传入 `screen` 让屏幕摘录写入 `warnings`（不进 `error`）；非权限弹窗识别必须严格锚定在底部 `dialog_region` 的页脚、完整选项集合、提问行和标题（且排除 `in_input_box`），并在等待弹窗稳定时只比较 `dialog_region`（避开上方 spinner 动画重绘）；无对应 hook 的弹窗超时留出 `UNHANDLED_DIALOG_TIMEOUT`（5 秒）容忍慢启动 hook。回归覆盖见 `tests/test_claude_tui.py`（含慢 hook + LSP 弹窗真子进程端到端、权限框预览引用防误触发）和 `tests/test_windows_claude_terminal.py`。适用范围：Claude 交互运行时所有运行期弹窗识别、按键关闭与超时阻断逻辑。（出处：Claude Code 2.1.358 本地假 API 离线复现与实测，ADR-0056） [2026-12-26]
 

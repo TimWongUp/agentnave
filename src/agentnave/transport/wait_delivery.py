@@ -7,12 +7,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from agentnave.host import tray_private_client
 from agentnave.locks import locked_conversations
 from agentnave.mcp_payloads import WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS
 from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.packer import Detail
+from agentnave.transport.report_pages import PAGE_RESERVE, budget, cursor_next, deliver, report_page
+from agentnave.transport.report_pages import WAIT_BYTES as WAIT_BYTES
+from agentnave.transport.reports import REPORT_NOTICE, project_report
 from agentnave.transport.sections import SectionLocation, index_message, wait_summary
 
 if TYPE_CHECKING:
@@ -22,7 +26,6 @@ if TYPE_CHECKING:
     from agentnave.group import Round
     from agentnave.mcp_runtime import Runtime
 
-WAIT_BYTES = 8000
 _CURSOR = "0" * 32
 _TERMINAL_FIELDS = (
     "model",
@@ -111,7 +114,8 @@ _Field = tuple[dict[str, object], dict[str, object], str, object]
 
 
 class _Receipt:
-    def __init__(self, payload: WaitPayload, outer: dict[str, object] | None) -> None:
+    def __init__(self, payload: WaitPayload, outer: dict[str, object] | None, limit: int) -> None:
+        self.limit = limit
         self.payload = payload
         self.outer = outer
         self.envelope = payload if outer is None else outer
@@ -123,7 +127,7 @@ class _Receipt:
     def place(self, row: dict[str, object], fields: dict[str, object]) -> bool:
         previous = {key: row[key] for key in fields if key in row}
         row.update(fields)
-        if _size(self.envelope) <= WAIT_BYTES:
+        if _size(self.envelope) <= self.limit:
             return True
         for key in fields:
             row.pop(key)
@@ -157,13 +161,13 @@ class _Receipt:
         together with its own fields while they fit, so the first page carries the questions and
         errors of the rows it shows; spilled rows carry theirs into the cursor.
         """
-        if _size(self.envelope) <= WAIT_BYTES:
+        if _size(self.envelope) <= self.limit:
             return
         payload = self.payload
         updates, rounds, pending = payload["updates"], payload["rounds"], payload["pending_ids"]
         scores = payload.pop("scores", None)
         payload.update(updates=[], rounds=[], pending_ids=[])
-        if (outer := self.outer) is not None and _size(outer) > WAIT_BYTES:
+        if (outer := self.outer) is not None and _size(outer) > self.limit:
             keys = ("wait", "invocation_id", "conversation_id", "group_id", "status", "reason")
             excess = {key: outer.pop(key) for key in list(outer) if key not in keys}
             self.overflow.insert(0, {"dispatch": excess})
@@ -522,17 +526,81 @@ def budget_wait(
 ) -> None:
     runtime = ctx.request_context.lifespan_context
     conversations = runtime.conversations
+    # The App's internal Bot import client reads attachment_path and transport_items.
+    if tray_private_client() or not payload["updates"] or delivery.detail in ("card", "outline"):
+        _budget_details(payload, delivery, manager_session_id, ctx, outer=outer)
+        return
+    _cap_file_conflicts(payload)
+    payload["notice"] = REPORT_NOTICE
+    for update in payload["updates"]:
+        if delivery.detail == "auto":
+            project_report(cast(dict[str, Any], update), conversations)
+        elif update["status"] != "running":
+            _terminal(cast(dict[str, object], update))
+    envelope = payload if outer is None else outer
+    chars = delivery.max_chars
+    if (
+        not payload["rounds"]
+        and _size(envelope) <= budget(conversations)
+        and (chars is None or sum(len(u.get("output", "")) for u in payload["updates"]) <= chars)
+    ):
+        conversations.file_conflict_dedup.finish_delivery(
+            id(payload), delivered="file_conflicts_total" in payload
+        )
+        return
+    reports = [u for u in payload["updates"] if u["status"] != "running" and u.get("output")]
+    payload["updates"] = [
+        u for u in payload["updates"] if u["status"] == "running" or not u.get("output")
+    ]
+    if not reports:
+        _budget_details(payload, delivery, manager_session_id, ctx, outer=outer)
+        return
+    for report in reports:
+        if (
+            delivery.detail == "full"
+            and _size({k: v for k, v in report.items() if k != "output"}) > PAGE_RESERVE
+        ):
+            project_report(cast(dict[str, Any], report), conversations)
+        if any(key in report for key in _ACTION_REQUIRED):
+            alert = report.copy()
+            alert.pop("output", None)
+            payload["updates"].append(alert)
+            for key in _ACTION_REQUIRED:
+                cast(dict[str, object], report).pop(key, None)
+    # Keep actions and meeting results on the normal metadata transport.
+    if payload["rounds"] or _size(envelope) > budget(conversations) - PAGE_RESERVE:
+        _budget_details(
+            payload, delivery, manager_session_id, ctx, outer=outer, reserve=PAGE_RESERVE
+        )
+    else:
+        conversations.file_conflict_dedup.finish_delivery(
+            id(payload), delivered="file_conflicts_total" in payload
+        )
+    deliver(payload, reports, runtime, manager_session_id, chars, outer)
+
+
+def _budget_details(
+    payload: WaitPayload,
+    delivery: WaitDelivery,
+    manager_session_id: str | None,
+    ctx: Context[Runtime],
+    *,
+    outer: dict[str, object] | None = None,
+    reserve: int = 0,
+) -> None:
+    runtime = ctx.request_context.lifespan_context
+    conversations = runtime.conversations
     dedup = getattr(conversations, "file_conflict_dedup", None)
     _cap_file_conflicts(payload)
     rows, bodies = _collect(payload, conversations.root)
-    if _fits_inline(payload if outer is None else outer, bodies, delivery):
+    if not reserve and _fits_inline(payload if outer is None else outer, bodies, delivery):
         if dedup is not None:
             dedup.finish_delivery(
                 id(payload),
                 delivered="file_conflicts" in payload or "file_conflicts_total" in payload,
             )
         return
-    receipt = _Receipt(payload, outer)
+    receipt = _Receipt(payload, outer, WAIT_BYTES - reserve)
     action_fields, diagnostic_fields, previews = _take_fields(rows)
     _trim_score_tops(payload, outer)
     # Reserve each kept row's action items and attachment reference only; Layer 3 diagnostics
@@ -562,9 +630,13 @@ def budget_wait(
         )
     if receipt.overflow:
         owner = _owner(conversations, manager_session_id)
-        payload["cursor"] = runtime.transport_snapshots.put(
-            owner, _overflow_items(receipt.overflow)
-        )
+        items = _overflow_items(receipt.overflow)
+        if reserve:
+            # Keep the host's original continuation after the last metadata page.
+            items.append(
+                {"resume_wait": payload["all_finished"], "next": receipt.envelope.get("next")}
+            )
+        payload["cursor"] = runtime.transport_snapshots.put(owner, items, pending=True)
     else:
         payload.pop("cursor")
         payload.pop("cursor_lifetime")
@@ -577,6 +649,13 @@ def _owner(conversations: Conversations, manager_session_id: str | None) -> str:
 def wait_page(
     ctx: Context[Runtime], manager_session_id: str | None, cursor: str, seq: int | None
 ) -> WaitPayload:
+    if (
+        manager_session_id is not None
+        and not ctx.request_context.lifespan_context.conversations.boss_key_of(manager_session_id)
+    ):
+        raise ValueError("Invalid manager_session_id")
+    if cursor.startswith("r:"):
+        return report_page(ctx.request_context.lifespan_context, manager_session_id, cursor, seq)
     page: WaitPayload = {
         "reason": "ready",
         "pending_ids": [],
@@ -585,6 +664,7 @@ def wait_page(
         "rounds": [],
         "cursor": f"{_CURSOR}.{'0' * 12}",
         "cursor_lifetime": "process",
+        "next": cursor_next(f"{_CURSOR}.{'0' * 12}", manager_session_id),
     }
     if seq is not None:
         page["seq"] = seq
@@ -599,7 +679,16 @@ def wait_page(
     page["transport_items"] = items
     if following:
         page["cursor"] = following
+        page["next"] = cursor_next(following, manager_session_id)
     else:
+        runtime.transport_snapshots.received(cursor)
         page.pop("cursor")
         page.pop("cursor_lifetime")
+        page.pop("next")
+        if items and "resume_wait" in items[-1]:
+            footer = items[-1]
+            page["transport_items"] = items[:-1]
+            page["all_finished"] = bool(footer["resume_wait"])
+            if isinstance(after := footer.get("next"), str):
+                page["next"] = after
     return page

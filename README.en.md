@@ -18,6 +18,8 @@
 
 You may have Claude Code, Codex and Grok installed, but use them one at a time. With AGN you still chat with just one of them. It becomes the **supervisor**, hands work to the others (the **workers**), and tells you the results when they finish.
 
+Supervisors receive full worker reports by default. Reports may arrive in batches. A long report arrives in numbered parts, with the next call in `next`. Team leads receive the entire report in their wake-up message.
+
 AGN also comes with a small desktop app that works like an office: open it to see who is working, who is in a meeting and what everyone said.
 
 ## 🎬 Live demo

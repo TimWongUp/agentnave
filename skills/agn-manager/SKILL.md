@@ -48,7 +48,7 @@ description: AgentNave（AGN）开会、多写并行、流水线/择优/反证�
 - 跨工作区的 `session_id`、`conversation_id`、`group_id` 均被拒绝；需来源工作区结果时先认领再 `forward` 或 `read_conversation`。
 <!-- /shared:boss-session -->
 - 工作区沿用首场会议或首项私聊标题；私聊省略 `title` 取首行截到 48 列。新任务传绝对 `cwd`，发送前去密钥与敏感信息。
-2. **收件与阻塞**：按回执 `next` 收齐至 `all_finished=true`（独立组用 `wait(gather=false)`，多批各自等齐用 `wait(ids=[该批句柄], gather=true)`，见[多波次收件](references/workflows.md#多波次收件)）。`execution_blocked`、`background_tasks_pending`、`progress_stalled` 不等于失败，先查 `wait(wait_seconds=0)` 或 `background_reply` 再定继续等或 `cancel`；`worker_ask_pending` 用 `send_to_agent(mode="reply")` 答复后续等。
+2. **收件与阻塞**：默认直接收全文。有 `cursor` 时按 `next` 续收，沿用原 `manager_session_id`。`remaining` 包含尚未收完的当前报告，`part` / `parts` 标明原文段序。收齐至无 `cursor` 且 `all_finished=true`（独立组用 `wait(gather=false)`，多批各自等齐用 `wait(ids=[该批句柄], gather=true)`，见[多波次收件](references/workflows.md#多波次收件)）。`execution_blocked`、`background_tasks_pending`、`progress_stalled` 不等于失败，先查 `wait(wait_seconds=0)` 或 `background_reply` 再定继续等或 `cancel`；`worker_ask_pending` 用 `send_to_agent(mode="reply")` 答复后续等。
 3. **验收**：`succeeded` 不代表完成，须核对产物、命令结果与未完成项；`warnings` 报工具被拒按未完成处理；处理完 `follow_up`。
 
 <!-- shared:closing -->

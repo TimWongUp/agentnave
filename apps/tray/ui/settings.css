@@ -321,7 +321,7 @@ dialog.account-login > h2 { margin: 0 0 4px; font-size: 15px; font-weight: 650; 
 
 .cli-update-slot { display: inline-flex; flex: 0 0 132px; min-width: 0; height: 26px; }
 .cli-update { max-width: 100%; padding: 3px 8px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cli-update-error { height: 32px; line-height: 16px; overflow: auto; white-space: pre-wrap; }
+.cli-update-error { flex: 1 1 100%; min-width: 0; max-width: 100%; line-height: 1.5; max-height: 120px; overflow-y: auto; overflow-x: hidden; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .cli-install-methods { display: grid; gap: 8px; min-width: 0; }
 .cli-install-command { display: grid; grid-template-columns: 76px minmax(0, 1fr) 64px; align-items: center; gap: 8px; }
 .cli-install-command code { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; font-size: 11px; }

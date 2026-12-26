@@ -206,6 +206,265 @@ async def _wait_schema() -> Validator:
     return Draft202012Validator(schema)
 
 
+@pytest.mark.parametrize(
+    "host,cap",
+    [("claude", 36000), ("codex", 16000), ("antigravity", 8000), ("pi", 8000), (None, 8000)],
+)
+@pytest.mark.asyncio
+async def test_report_host_budget(
+    host: Any, cap: int, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_runtime, "HOST", Host(host, "env") if host else Host())
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        # One body just under the cap arrives whole. One just over it is paged within the cap.
+        for body in ("文" * ((cap - 700) // 3), "文" * (cap // 3)):
+            payload: WaitPayload = {
+                "reason": "ready",
+                "updates": [
+                    {
+                        "invocation_id": "task",
+                        "status": "succeeded",
+                        "reason": "finished",
+                        "output": body,
+                        "elapsed_ms": 123,
+                        "model": "secret",
+                        "swarm": {"children": [{}]},
+                    }
+                ],
+                "rounds": [],
+                "pending_ids": [],
+                "all_finished": True,
+            }
+            budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+            row = payload["updates"][0]
+            assert row.get("elapsed_ms") == 123 and "swarm" not in row and "model" not in row
+            assert bool(payload.get("cursor")) == (len(body) * 3 >= cap - 2)
+            size = len(compact_json(without_empty_fields(payload)).encode())
+            assert cap - 2048 < size <= cap
+            assert "attachment_path" not in row and "conclusion" not in row and "toc" not in row
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("detail", ["auto", "full"])
+async def test_report_cursor_restarts_and_preserves_text(
+    tmp_path: Path, detail: str, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    body = (
+        "开头\n\n"
+        + ("中文🙂\n" * 1500)
+        + "\n"
+        + chr(96) * 3
+        + "python\n"
+        + 'a"\\🙂' * 4200
+        + "\n"
+        + chr(96) * 3
+    )
+    done = tmp_path / "done"
+    async with Client(mcp) as client:
+        handle = await _start(client, tmp_path, done)
+        conversations = runtimes[0].conversations
+        cid, tid = conversations.task_invocations[handle]
+        saved = next(t for t in conversations.records[cid].state.tasks if t.id == tid)
+        saved.bot, saved.swarm_role = "analyst", "sub_boss"
+        done.write_text("RESULT:" + body, encoding="utf-8")
+        first = _data(await client.call_tool("wait", {"ids": [handle], "detail": detail}))
+        assert first["updates"][0]["part"] == 1
+        assert "cursor" in first and first["cursor"] in first["next"]
+        assert (
+            await client.call_tool("wait", {"cursor": first["cursor"], "manager_session_id": "   "})
+        ).is_error
+        assert not _data(await client.call_tool("list_invocations", {}))["restart_safe"]
+    async with Client(mcp) as client:
+        cursor = first["cursor"]
+        prefix, ref = cursor.rsplit("@", 1)
+        changed = prefix + "@" + ("1" if ref[0] == "0" else "0") + ref[1:]
+        mismatch = await client.call_tool("wait", {"cursor": changed})
+        assert mismatch.is_error and "version mismatch" in str(mismatch.content)
+        for invalid in (
+            {"cursor": cursor, "manager_session_id": "wrong"},
+            {"cursor": cursor + "!"},
+        ):
+            assert (await client.call_tool("wait", invalid)).is_error
+        repeated = _data(await client.call_tool("wait", {"cursor": cursor}))
+        assert repeated == _data(await client.call_tool("wait", {"cursor": cursor}))
+        data = first
+        rows = [first["updates"][0]]
+        while cursor:
+            reply = await client.call_tool("wait", {"cursor": cursor})
+            assert len(cast(TextContent, reply.content[0]).text.encode()) <= 8000
+            data = _data(reply)
+            rows.extend(data["updates"])
+            cursor = data.get("cursor")
+        assert [row["part"] for row in rows] == list(range(1, len(rows) + 1))
+        assert all(row["parts"] == len(rows) and row["invocation_id"] == handle for row in rows)
+        assert "".join(row["output"] for row in rows) == body
+        # Pages rebuilt from the saved history name what a resume needs, as the first one did.
+        assert all(row["bot"] == "analyst" for row in rows)
+        assert all(row["swarm_role"] == "sub_boss" for row in rows[1:])
+        assert data["all_finished"]
+        assert _data(await client.call_tool("list_invocations", {}))["restart_safe"]
+
+
+@pytest.mark.asyncio
+async def test_report_then_metadata_keeps_next_and_session(
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        body = "测" * 5000
+        payload: WaitPayload = {
+            "reason": "ready",
+            "updates": [
+                {"invocation_id": "a", "status": "succeeded", "output": body},
+                {
+                    "invocation_id": "b",
+                    "status": "running",
+                    "worker_asks": [{"question": str(i) + "?" * 3000} for i in range(5)],
+                },
+            ],
+            "rounds": [],
+            "pending_ids": ["b"],
+            "all_finished": False,
+            "next": "resume batch b",
+        }
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, "manager", ctx)
+        result = ""
+        while True:
+            result += "".join(u.get("output", "") for u in payload["updates"])
+            assert len(compact_json(without_empty_fields(payload)).encode()) <= 8000
+            if not (cursor := payload.get("cursor")):
+                break
+            assert cursor in payload.get("next", "") and "manager_session_id" in payload.get(
+                "next", ""
+            )
+            payload = wait_delivery.wait_page(ctx, "manager", cursor, None)
+        assert result == body and payload.get("next") == "resume batch b"
+        assert not payload["all_finished"]
+
+
+@pytest.mark.asyncio
+async def test_mixed_report_keeps_meeting_budget(
+    runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "updates": [{"invocation_id": "a", "status": "succeeded", "output": "task"}],
+                "rounds": [
+                    {
+                        "round_id": "r",
+                        "group_id": "g",
+                        "status": "finished",
+                        "elapsed_ms": 50,
+                        "entries": [],
+                        "seats": [
+                            {
+                                "seat_id": "s",
+                                "status": "succeeded",
+                                "model": "hidden",
+                                "output": "answer",
+                            }
+                        ],
+                    }
+                ],
+                "pending_ids": [],
+                "all_finished": True,
+            },
+        )
+        budget_wait(payload, wait_delivery.WaitDelivery(max_chars=6), None, ctx)
+        assert "elapsed_ms" not in payload["rounds"][0]
+        assert "model" not in payload["rounds"][0]["seats"][0]
+        assert payload["rounds"][0]["seats"][0].get("output") == "answer"
+        assert not payload["updates"]
+        page = wait_delivery.wait_page(ctx, None, payload.get("cursor", ""), None)
+        assert page["updates"][0].get("output") == "task"
+
+
+@pytest.mark.asyncio
+async def test_report_preserves_action_fields_and_conflicts(
+    runtimes: list[mcp_runtime.Runtime],
+) -> None:
+    async with Client(mcp):
+        ctx = cast(
+            Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtimes[0]))
+        )
+        alert = {"code": "stop", "message": "denied"}
+        conflicts = [{"path": "same.py", "invocation_ids": ["a", "b"]}]
+        follow = [{"kind": "task", "id": "old", "status": "cancelled"}]
+        prompt = {"prompt_id": "p", "kind": "permission", "tool_name": "Edit"}
+        ask = {"ask_id": "q", "question": "which?"}
+        payload = cast(
+            WaitPayload,
+            {
+                "reason": "ready",
+                "pending_ids": ["live"],
+                "all_finished": False,
+                "rounds": [],
+                "file_conflicts": conflicts,
+                "follow_up": follow,
+                "updates": [
+                    {
+                        "invocation_id": "live",
+                        "status": "running",
+                        "reason": "prompt_pending",
+                        "prompts": [prompt],
+                        "worker_asks": [ask],
+                    },
+                    {
+                        "invocation_id": "a",
+                        "status": "failed",
+                        "error": alert,
+                        "warnings": ["original"],
+                    },
+                    {"invocation_id": "b", "status": "cancelled", "error": alert},
+                    {"invocation_id": "c", "status": "blocked", "error": alert},
+                    {
+                        "invocation_id": "clean",
+                        "status": "succeeded",
+                        "isolation": {"uncommitted": False},
+                    },
+                    {
+                        "invocation_id": "written",
+                        "status": "succeeded",
+                        "warnings": ["check"],
+                        "isolation": {"uncommitted": True},
+                        "output": "长" * 8000,
+                    },
+                ],
+            },
+        )
+        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        by_id = {x["invocation_id"]: x for x in payload["updates"]}
+        assert by_id["live"].get("prompts") == [prompt] and by_id["live"].get("worker_asks") == [
+            ask
+        ]
+        assert all(by_id[key].get("error") == alert for key in ("a", "b", "c"))
+        assert by_id["a"].get("warnings") == ["original"]
+        assert "warnings" not in by_id["clean"] and "error" not in by_id["clean"]
+        assert by_id["written"].get("warnings") == [
+            "check",
+            "写任务报告成功，但目录仍有未提交改动。",
+        ]
+        assert payload.get("follow_up") == follow and payload.get("file_conflicts") == conflicts
+        assert "isolation" not in by_id["written"]
+        output = "".join(row.get("output", "") for row in payload["updates"])
+        while cursor := payload.get("cursor"):
+            payload = wait_delivery.wait_page(ctx, None, cursor, None)
+            output += "".join(row.get("output", "") for row in payload["updates"])
+        assert output == "长" * 8000
+
+
 @pytest.mark.asyncio
 async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
     tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
@@ -246,12 +505,22 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         assert done["statusMessage"] == "✨ Claude Code turned in the work — handing it over…"
         payload = done["result"]["structuredContent"]
         (await _wait_schema()).validate(payload)
-        assert payload["reason"] == "ready" and payload["all_finished"] is True
+        assert payload["reason"] == "ready" and payload["all_finished"] is False
         assert payload["seq"] == 1
         assert payload["updates"][0]["invocation_id"] == started["invocation_id"]
         assert payload["updates"][0]["status"] == "succeeded"
-        assert Path(payload["updates"][0]["attachment_path"]).read_text(encoding="utf-8") == body
-        assert payload["updates"][0]["toc"] == [
+        assert "attachment_path" not in payload["updates"][0]
+        last = payload
+        output = payload["updates"][0]["output"]
+        while last.get("cursor"):
+            last = _data(await client.call_tool("wait", {"cursor": last["cursor"]}))
+            output += last["updates"][0]["output"]
+        assert last["all_finished"] and output == body
+        card = _data(
+            await client.call_tool("wait", {"ids": [started["invocation_id"]], "detail": "card"})
+        )
+        assert Path(card["updates"][0]["attachment_path"]).read_text(encoding="utf-8") == body
+        assert card["updates"][0]["toc"] == [
             {"section_id": "s1", "heading": "Summary", "line_start": 1, "line_end": 3},
             {"section_id": "s2", "heading": "Evidence", "line_start": 4, "line_end": 5},
         ]
@@ -282,17 +551,38 @@ async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
         result = await runtimes[0].manager.wait(handles[1])
         assert result is not None
         actual = result.output
-        arguments = {"ids": handles, "wait_seconds": 0, "seq": 1}
+        arguments: dict[str, Any] = {"ids": handles, "wait_seconds": 0, "seq": 1}
         reply = await client.call_tool("wait", arguments)
         assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
-        inline, attached = _data(reply)["updates"]
-        assert inline["output"] == actual
+        first = _data(reply)
+        assert first["remaining"] == 1 and first["cursor"] in first["next"]
+        (inline,) = first["updates"]
+        last = _data(await client.call_tool("wait", {"cursor": first["cursor"]}))
+        (second,) = last["updates"]
+        assert inline["output"] == second["output"] == actual
+        assert last["all_finished"] and "cursor" not in last
+        for index, item in enumerate((inline, second)):
+            assert item["session_id"] == f"sess-done-{index}" and item["elapsed_ms"] >= 0
+            assert set(item) == {
+                "title",
+                "invocation_id",
+                "message_id",
+                "session_id",
+                "elapsed_ms",
+                "status",
+                "output",
+            }
+        monkeypatch.setenv("AGENTNAVE_TRAY_PRIVATE_CLIENT", "1")
+        tray_inline, attached = _data(await client.call_tool("wait", arguments))["updates"]
+        assert tray_inline["output"] == actual
+        monkeypatch.delenv("AGENTNAVE_TRAY_PRIVATE_CLIENT")
+        arguments["detail"] = "card"
         assert "output" not in attached
         assert attached["conclusion"] == "完成" and attached["total_chars"] == len(actual)
         path = Path(attached["attachment_path"])
         assert path.is_absolute() and path.read_bytes() == actual.encode("utf-8")
         assert "toc" not in inline and len(attached["toc"]) == 2
-        for index, update in enumerate((inline, attached)):
+        for index, update in enumerate((tray_inline, attached)):
             assert update["identity"].keys() == {"handle"}
             assert update["session_id"] == f"sess-done-{index}"
             assert {
@@ -308,7 +598,9 @@ async def test_wait_fits_two_ready_tasks_and_reuses_the_markdown_attachment(
             raise OSError("disk full")
 
         monkeypatch.setattr(attachments, "write_file", fail_write)
-        repeated = _data(await client.call_tool("wait", arguments | {"seq": 2}))["updates"][1]
+        repeated = _data(
+            await client.call_tool("wait", arguments | {"seq": 2, "ids": handles[1:]})
+        )["updates"][0]
         assert repeated["attachment_path"] == str(path)
         reversed_reply = _data(await client.call_tool("wait", arguments | {"ids": handles[::-1]}))
         fallback = reversed_reply["updates"][1]
@@ -410,7 +702,7 @@ async def test_wait_drops_catalog_when_required_fields_fill_the_page(
             "rounds": [],
             "follow_up": follow_up,
         }
-        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        budget_wait(payload, wait_delivery.WaitDelivery("card"), None, ctx)
         assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
         update = payload["updates"][0]
         assert update.get("error") == error and payload.get("follow_up") == follow_up
@@ -475,7 +767,7 @@ async def test_wait_keeps_row_details_on_rows_shown_when_identities_alone_overfl
                 "rounds": [],
             },
         )
-        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        budget_wait(payload, wait_delivery.WaitDelivery("card"), None, ctx)
         assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
         shown = payload["updates"]
         assert 0 < len(shown) < len(finished) and "cursor" in payload
@@ -560,7 +852,9 @@ async def test_wait_prioritizes_questions_and_pages_oversized_prompt_details(
         waiting_run.prompts.receive(prompt)
         waiting_run.prompts.receive(large)
         waiting_run.attention_event.set()
-        reply = await client.call_tool("wait", {"ids": [finished, waiting], "wait_seconds": 0})
+        reply = await client.call_tool(
+            "wait", {"ids": [finished, waiting], "wait_seconds": 0, "detail": "card"}
+        )
         assert len(cast(TextContent, reply.content[0]).text.encode("utf-8")) <= 8000
         payload = _data(reply)
         terminal, running = payload["updates"]
@@ -606,10 +900,21 @@ async def test_direct_wait_counts_the_dispatch_receipt(tmp_path: Path) -> None:
         assert len(cast(TextContent, answer.content[0]).text.encode("utf-8")) <= 8000
         payload = _data(answer)
         assert payload["model"] == "test-model" and payload["effort"] == "low"
-        (update,) = payload["wait"]["updates"]
-        assert update["invocation_id"] == payload["invocation_id"]
-        assert "model" not in update and "effort" not in update
-        assert Path(update["attachment_path"]).read_text(encoding="utf-8") == body
+        wait = payload["wait"]
+        output = ""
+        while True:
+            for update in wait["updates"]:
+                assert update["invocation_id"] == payload["invocation_id"]
+                assert (
+                    "model" not in update
+                    and "effort" not in update
+                    and "attachment_path" not in update
+                )
+                output += update["output"]
+            if not wait.get("cursor"):
+                break
+            wait = _data(await client.call_tool("wait", {"cursor": wait["cursor"]}))
+        assert output == body and wait["all_finished"]
 
 
 def _strip(reply: dict[str, Any]) -> dict[str, Any]:
@@ -745,10 +1050,15 @@ async def test_dispatch_wait_becomes_a_task_that_gathers_every_task(
         receipt = done["result"]["structuredContent"]
         handles = [item["invocation_id"] for item in receipt["results"]]
         waited = receipt["wait"]
-        assert waited["all_finished"] is True and waited["pending_ids"] == []
-        assert {update["invocation_id"] for update in waited["updates"]} == set(handles)
-        assert {update["status"] for update in waited["updates"]} == {"succeeded"}
-        assert "next" not in receipt
+        assert waited["pending_ids"] == [] and waited["cursor"] in receipt["next"]
+        updates = list(waited["updates"])
+        while waited.get("cursor"):
+            waited = _data(await client.call_tool("wait", {"cursor": waited["cursor"]}))
+            updates.extend(waited["updates"])
+        assert waited["all_finished"] and "next" not in waited
+        assert {update["invocation_id"] for update in updates} == set(handles)
+        assert {update["status"] for update in updates} == {"succeeded"}
+        assert "".join(u["output"] for u in updates if u["invocation_id"] == handles[1]) == body
         assert _data(await client.call_tool("wait", {}))["reason"] == "nothing_pending"
 
         # Stopping the task in /tasks only stops waiting; the end still reaches the inbox.
@@ -1606,7 +1916,7 @@ async def test_wait_three_layer_ordering_and_conflict_cap_protect_body_and_actio
                 "file_conflicts": many_conflicts,
             },
         )
-        budget_wait(payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+        budget_wait(payload, wait_delivery.WaitDelivery("card"), None, ctx)
         assert len(compact_json(without_empty_fields(payload)).encode("utf-8")) <= 8000
         review_row = payload["updates"][0]
         run_row = payload["updates"][1]
@@ -1695,6 +2005,7 @@ async def test_wait_three_layer_ordering_and_conflict_cap_protect_body_and_actio
             for i in range(10)
         ]
         probe = {
+            "notice": wait_delivery.REPORT_NOTICE,
             "reason": "ready",
             "pending_ids": [],
             "all_finished": False,
@@ -1806,7 +2117,15 @@ async def test_wait_file_conflicts_deduplicated_and_retriggered_on_new_overlap(
             (wt_a / "first.py").write_text("a\n", encoding="utf-8")
             (wt_b / "first.py").write_text("b\n", encoding="utf-8")
 
-            # First wait sees the initial overlap.
+            from agentnave.transport.artifacts import FileConflictDedup, wait_conflicts
+
+            team = FileConflictDedup()
+            conversations = runtimes[0].conversations
+            assert await wait_conflicts(conversations, set(ids), team=team) == [
+                {"path": "first.py", "invocation_ids": ids}
+            ]
+            assert not await wait_conflicts(conversations, set(ids), team=team)
+            # First supervisor wait still sees the initial overlap.
             w1 = _data(
                 await client.call_tool(
                     "wait", {"wait_seconds": 0, "manager_session_id": "dedup-boss"}

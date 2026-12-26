@@ -137,7 +137,7 @@ async def _wait(client: Client, round_id: object) -> dict[str, object]:
 
 
 async def _wait_task(client: Client, invocation_id: object) -> dict[str, object]:
-    updates = (await _call(client, "wait", {"ids": [invocation_id]}))["updates"]
+    updates = (await _call(client, "wait", {"ids": [invocation_id], "detail": "full"}))["updates"]
     update = _data(cast(list[object], updates)[0])
     if "output" not in update and "attachment_path" in update:
         # A long echoed prompt is delivered as an attachment rather than inline.
@@ -3631,7 +3631,12 @@ async def test_dispatch_brief_and_resume_at_fake_cli(tmp_path: Path, data_root: 
         assert "不改文件" in first and "测试" in first and "临时文件" in first
         suffix = TASK_SEPARATOR + "员工\n"
         assert resumed == task + suffix + "本轮仍只读，不改文件、不外发。"
-        assert changed == task + suffix + "本轮解除任务只读限制，仅在已授权范围内修改。"
+        assert (
+            changed
+            == task
+            + suffix
+            + "完成时写明提交号、测试结果和没验证的部分。本轮解除任务只读限制，仅在已授权范围内修改。"
+        )
         _, unchanged = await run(session, "write")
         assert unchanged == task
         _, enabled = await run(session, "write", channel=True)
@@ -4676,7 +4681,9 @@ async def test_private_identity_receipts_live_history_and_native_alias_agree(
             await asyncio.sleep(0.02)
         assert live_identity["model"] == "claude-reported-model"
         assert live_identity["handle"] == "@claude-reported-model·Claude Code·实现 #2"
-        polled = await _call(client, "wait", {"ids": [second["invocation_id"]], "wait_seconds": 0})
+        polled = await _call(
+            client, "wait", {"ids": [second["invocation_id"]], "wait_seconds": 0, "detail": "full"}
+        )
         assert (
             cast(list[dict[str, Any]], polled["updates"])[0]["identity"].items()
             <= live_identity.items()
@@ -4755,6 +4762,7 @@ async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
             {
                 "ids": [sleeping["invocation_id"]],
                 "wait_seconds": 0,
+                "detail": "full",
                 "manager_session_id": "resume-model",
             },
         )

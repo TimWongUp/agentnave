@@ -2480,6 +2480,11 @@ def test_handed_out_note_and_no_shared_memory_block(
 
     handed = prefix(InvocationRequest("claude", "task", tmp_path))
     assert HANDED_OUT_INSTRUCTIONS in handed and "<user_memory>" not in handed
+    assert "Lead with the conclusion" in handed and "commit hash, test results" in handed
+    chinese = prefix(InvocationRequest("claude", "执行任务", tmp_path))
+    assert "先写结论，再写依据。" in chinese and "提交号、测试结果和没验证的部分" in chinese
+    read = prefix(InvocationRequest("claude", "核对任务", tmp_path, read_only=True))
+    assert "先写结论，再写依据。" in read and "提交号" not in read
     direct = prefix(
         InvocationRequest(
             "claude",
@@ -2875,7 +2880,7 @@ async def test_running_update_shows_only_background_and_a_masked_reply_preview(
         assert isinstance(alert, InvocationError) and alert.code == BACKGROUND_TASKS_PENDING
         assert "background_reply" in alert.message and token not in alert.message
         blocked = update_payload(manager, conversations, handle, alert)
-        assert blocked["reason"] == "execution_blocked"
+        assert blocked.get("reason") == "execution_blocked"
         assert blocked.get("background_reply") == preview
 
         settled = await asyncio.wait_for(manager.cancel(handle), 5.0)

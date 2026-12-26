@@ -208,7 +208,37 @@ fn execute(plan: &Plan, timeout: Duration) -> Result<(), String> {
     ))
 }
 
+fn npm_error_body(line: &str) -> Option<&str> {
+    line.strip_prefix("npm error ")
+        .or_else(|| line.strip_prefix("npm ERR! "))
+}
+
+fn is_npm_error_heading(body: &str) -> bool {
+    let body = body.trim_start();
+    let Some(colon) = body.find(':') else {
+        return false;
+    };
+    let head = &body[..colon];
+    let name = head
+        .split_once(" [")
+        .filter(|(_, code)| code.ends_with(']'))
+        .map_or(head, |(name, _)| name);
+    name.ends_with("Error") && name.chars().all(|c| c.is_ascii_alphabetic())
+}
+
+fn is_npm_meta_line(body: &str) -> bool {
+    let body = body.trim_start();
+    body.is_empty()
+        || body.starts_with("code ")
+        || body.starts_with("path ")
+        || body.starts_with("syscall ")
+        || body.starts_with("errno ")
+        || body.starts_with("command ")
+        || body.starts_with("A complete log")
+}
+
 fn error_tail(text: &str) -> String {
+    const ERROR_LINES: usize = 3;
     // CSI (colors/cursor controls), OSC (titles/hyperlinks), and two-byte escapes.
     let mut clean = String::new();
     let mut chars = text.chars().peekable();
@@ -243,7 +273,25 @@ fn error_tail(text: &str) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    lines[lines.len().saturating_sub(3)..].join("\n")
+    let start = lines
+        .iter()
+        .rposition(|line| line.starts_with("Error:"))
+        .or_else(|| {
+            lines
+                .iter()
+                .position(|line| npm_error_body(line).is_some_and(is_npm_error_heading))
+        })
+        .or_else(|| {
+            lines
+                .iter()
+                .position(|line| npm_error_body(line).is_some_and(|body| !is_npm_meta_line(body)))
+        })
+        .or_else(|| lines.iter().position(|line| npm_error_body(line).is_some()));
+    if let Some(start) = start {
+        lines[start..(start + ERROR_LINES).min(lines.len())].join("\n")
+    } else {
+        lines[lines.len().saturating_sub(ERROR_LINES)..].join("\n")
+    }
 }
 
 pub(crate) fn request(

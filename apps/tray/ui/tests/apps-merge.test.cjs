@@ -542,6 +542,8 @@ test("Rule 4 & Rule 6 & Rule 7: disconnect lives in Advanced with confirmation, 
     },
   });
 
+  // Expand Codex to inspect its detail alerts and Advanced fold.
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0].listeners.click[0]();
   // Rule 6: alerts (reload, stale launcher, auth expired) are visible while Advanced is closed!
   const codexAlerts = textOf(walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-alerts"))[0]);
   assert.match(codexAlerts, /接入配置已更新/);
@@ -671,6 +673,8 @@ test("Round 2 #3 & #4: Advanced host entries collapse technical details by defau
     },
   });
 
+  // Expand Claude to inspect its alerts and Advanced fold.
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:claude")[0].listeners.click[0]();
   // #3: Blocked Skill alert is visible OUTSIDE Advanced on the Claude card and in alerts.
   const claudeItem = walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-item") && n.dataset.app === "claude")[0];
   assert.match(textOf(claudeItem), /Skill 无法安装/);
@@ -1679,7 +1683,8 @@ test("r3 #2: while toggling Codex, Codex controls are locked (preventing lost ed
     },
   });
 
-  // Start toggling Codex OFF (held in flight).
+  // Expand Codex so its detail controls are rendered, then start toggling Codex OFF (held in flight).
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0].listeners.click[0]();
   const codexSw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
   const toggleP = codexSw.listeners.change[0]({ target: { checked: false } });
   await new Promise(setImmediate);
@@ -2053,7 +2058,8 @@ test("r5 #1b: single connect in flight blocks scene Off select and split toggle 
     },
   });
 
-  // Open Advanced so split toggle button renders.
+  // Expand Codex and open Advanced so split toggle button renders.
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0].listeners.click[0]();
   const advBtn = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/adv")[0];
   advBtn.listeners.click[0]();
 
@@ -2161,6 +2167,8 @@ test("r5 #3: 500 and network failures revert clean draft to savedSnapshot, while
     },
   });
 
+  // Expand Codex to edit its default model selector.
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0].listeners.click[0]();
   // 1) 500 -> reverts to savedSnapshot ("gpt-6"), dirty=false
   postBehavior = "500";
   const sel1 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
@@ -2289,6 +2297,8 @@ test("r5 #5: back-to-back saves preserve dropped_providers notice from the first
     },
   });
 
+  // Expand Codex and make two back-to-back model edits (first POST held on firstSave).
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0].listeners.click[0]();
   // First edit triggers first POST (held on firstSave)
   const sel1 = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
   sel1.listeners.change[0]({ target: { value: "gpt-7" } });
@@ -2383,6 +2393,7 @@ test("r6 #1: initial loadMembers waits past short sync timeout without showing l
   assert.equal(app.context.AN.settings.documentLoadFailed, false, "initial loadMembers must not enter load-failed read-only mode");
   const sw = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/membership")[0];
   assert.equal(Boolean(sw.disabled), false, "app switch must be editable after slow initial load");
+  walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:codex")[0].listeners.click[0]();
   const sel = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "codex/both/model")[0];
   sel.listeners.change[0]({ target: { value: "gpt-7" } });
   await new Promise(setImmediate);
@@ -2641,4 +2652,98 @@ test("r4 #5: toggling two apps back-to-back locks and keeps target checked state
 
   secondGate.resolve();
   await p2;
+});
+
+test("apps page starts with all apps collapsed, opens only targeted app, and preserves open/collapsed state across rerenders", async () => {
+  let cliUpdateVersion = 0;
+  const host = (id, boss, label) => ({
+    id, boss, label, mark: boss, status: "connected", tested: true, installed: true, has_host_env: true,
+    config_path: `/home/.${id}/config.json`,
+    root: { path: `/home/.${id}`, source: "default" },
+    layers: [{ path: `/home/.${id}/config.json`, scope: "user", has_entry: true }],
+    skill: { state: "app", path: `/home/.${id}/skills`, version: "1.22.1" },
+    reload: { state: "ok", copies: [] },
+  });
+  const app = await bootAppsPage({
+    hostsPayload: {
+      service: { installed: true, launcher: "/bin/agentnave-mcp" },
+      backups: { dir: "/home/backups", config: 0, skill: 0 },
+      absent: [],
+      hosts: [
+        host("codex", "codex", "Codex"),
+        host("claude", "claude", "Claude Code"),
+        host("codebuddy", "codebuddy", "CodeBuddy Code"),
+      ],
+    },
+    membersPayload: {
+      document: {
+        version: 1,
+        clis: {},
+        modes: {
+          task: { codex: { models: [], overrides: {} }, claude: { models: [], overrides: {} }, codebuddy: { models: [], overrides: {} } },
+          discussion: { codex: { models: [], overrides: {} }, claude: { models: [], overrides: {} }, codebuddy: { models: [], overrides: {} } },
+        },
+      },
+      detected: {
+        codex: { installed: true, models: [{ id: "gpt-6" }], efforts: ["medium", "high"] },
+        claude: { installed: true, models: [{ id: "sonnet" }], efforts: ["medium", "high"] },
+        codebuddy: { installed: true, models: [{ id: "cb-1" }], efforts: [] },
+      },
+      disabled_members: {},
+    },
+    onGet: async (url) => {
+      if (url === "/app/cli-updates") {
+        cliUpdateVersion += 1;
+        return {
+          clis: cliUpdateVersion > 1
+            ? { codebuddy: { version: "2.190.0", latest: "2.191.6", update: true, command: "brew upgrade codebuddy-code" } }
+            : {},
+        };
+      }
+      return undefined;
+    },
+  });
+
+  const openApps = () => walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-item") && n.className?.includes("is-open")).map((n) => n.dataset.app);
+  const details = () => walk(app.getEl("cli-cards"), (n) => n.className?.includes("app-detail"));
+
+  // Initial load: all apps collapsed even though all three are connected and enabled.
+  assert.deepEqual(openApps(), [], "no app should be expanded by default on initial load");
+  assert.equal(details().length, 0);
+
+  // Refresh, update check completion, and saving settings keep all apps collapsed.
+  await app.context.AN.settings.refreshAllApps();
+  assert.deepEqual(openApps(), [], "refresh must keep all apps collapsed");
+  await app.context.AN.settings.loadCliUpdates();
+  assert.deepEqual(openApps(), [], "update check completion must keep all apps collapsed");
+  await app.context.AN.settings.toggleProvider("codebuddy", false);
+  assert.deepEqual(openApps(), [], "saving toggle must keep all apps collapsed");
+
+  // Explicit open helpers expand only the target app.
+  app.context.AN.settings.openApp("claude");
+  assert.deepEqual(openApps(), ["claude"]);
+  app.context.AN.settings.openAppByHost({ id: "workbuddy", boss: "workbuddy" });
+  assert.deepEqual(openApps(), ["codebuddy"]);
+  app.context.AN.settings.cleanProviders = ["codex", "claude"];
+  app.context.AN.settings.openClientEnvironment("codex");
+  assert.deepEqual(openApps(), ["codex"]);
+
+  // User-clicked open state persists across refresh, update check, and save.
+  const claudePick = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:claude")[0];
+  claudePick.listeners.click[0]();
+  assert.deepEqual(openApps(), ["claude"]);
+  await app.context.AN.settings.refreshAllApps();
+  assert.deepEqual(openApps(), ["claude"], "refresh must preserve user-expanded app");
+  await app.context.AN.settings.loadCliUpdates();
+  assert.deepEqual(openApps(), ["claude"], "update check must preserve user-expanded app");
+  app.context.AN.settings.changeSlot("claude", null, { model: "sonnet", effort: "high" });
+  await app.context.AN.settings.saveMembers();
+  assert.deepEqual(openApps(), ["claude"], "saveMembers must preserve user-expanded app");
+
+  // Clicking the expanded app collapses it again, and subsequent rerenders keep it collapsed.
+  const claudePickOpen = walk(app.getEl("cli-cards"), (n) => n.dataset?.focusKey === "select/cli:claude")[0];
+  claudePickOpen.listeners.click[0]();
+  assert.deepEqual(openApps(), []);
+  await app.context.AN.settings.refreshAllApps();
+  assert.deepEqual(openApps(), []);
 });

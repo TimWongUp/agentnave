@@ -994,14 +994,14 @@ async def wait(
         int | None,
         Field(
             ge=1,
-            description="Optional total inline body character limit within the 8000-byte reply cap.",
+            description="Optional limit on body characters per page.",
         ),
     ] = None,
     cursor: Annotated[
         str | None,
         Field(
             description=(
-                "Overflow cursor from an earlier wait in this server; pass the same "
+                "Continuation from an earlier wait. Pass the same "
                 "manager_session_id if the earlier wait used one."
             )
         ),
@@ -1041,12 +1041,12 @@ async def wait(
 
     wait_seconds=0 and include_output=false still receive ready items; only 0 includes running
     public progress heads and age. Inbox ends and round answers arrive once; output_returned means
-    use read_conversation. Replies fit 8000 UTF-8 bytes; read attachment_path for overflow bodies.
+    use read_conversation. Task reports arrive in full or in numbered original-text parts. Follow
+    next until no cursor remains, even when tasks have finished. Card/outline use attachment_path.
     file_conflicts lists at most 5 overlapping paths with file_conflicts_total (never paged via
     cursor); inspect remaining overlaps with read_conversation(mode="artifacts") or git diff in
     the isolated directories.
-    If a cursor is present, collect remaining fields with wait(cursor=...). Join json_fragment
-    values for the same item in part order to recover a field larger than one page.
+    For an expired process cursor use read_conversation with the saved message_id or workspace history.
     Unknown/expired/duplicate ids reject the whole call.
     """
     delivery = WaitDelivery(detail, max_output_chars)
@@ -1808,6 +1808,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
         and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
         and ctx.request_context.lifespan_context.scores.restart_safe()
         and ctx.request_context.lifespan_context.dreams.restart_safe()
+        and ctx.request_context.lifespan_context.transport_snapshots.restart_safe()
     )
     return {
         "invocations": items,
@@ -1819,6 +1820,7 @@ async def list_invocations(*, ctx: Context[Runtime]) -> InvocationListPayload:
             and ctx.request_context.lifespan_context.wait_tasks.restart_safe()
             and ctx.request_context.lifespan_context.scores.restart_safe()
             and ctx.request_context.lifespan_context.dreams.restart_safe()
+            and ctx.request_context.lifespan_context.transport_snapshots.restart_safe()
         ),
         "bots_version": BOTS_SCHEMA_VERSION,
         "blockers": cast(
