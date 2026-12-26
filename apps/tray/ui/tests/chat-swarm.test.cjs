@@ -568,6 +568,9 @@ test("linear tells who is who: the supervisor heads the page, every part has its
     return [o.desk("lead").querySelector(".row-state").textContent, button.hidden ? "" : button.textContent];
   };
   assert.deepEqual([asks(1, 0), asks(0, 1), asks(1, 1)], [["待答复", ""], ["", "1 待答复"], ["待答复", "1 待答复"]]);
+  // Leads answer to the supervisor as much as the others do: both headings say so.
+  const page = require("node:fs").readFileSync(__dirname + "/../chat.html", "utf8");
+  assert.deepEqual([...page.matchAll(/>(直属[^<]+)<span id="(direct|desks)-count"/g)].map(([, name]) => name), ["直属员工", "直属小组"]);
   // On the canvas nothing of this is said twice.
   o.el.floor.dataset.layout = "orbit";
   o.draw();
