@@ -241,6 +241,8 @@ class ProviderAdapter(Protocol):
 
     def event_model(self, event: dict[str, object]) -> str | None: ...
 
+    def event_effort(self, event: dict[str, object]) -> str | None: ...
+
     def session_model(
         self, session_id: str | None, *, since: datetime, home: Path | None = None
     ) -> str | None: ...
@@ -339,6 +341,10 @@ class AdapterHooks:
 
     def event_model(self, event: dict[str, object]) -> str | None:
         """The main assistant's model named by one native stream event."""
+        return None
+
+    def event_effort(self, event: dict[str, object]) -> str | None:
+        """The confirmed reasoning effort named by one native stream event."""
         return None
 
     def session_model(

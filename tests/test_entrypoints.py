@@ -67,6 +67,7 @@ EXPECTED_TOOLS = [
     "send_to_agent",
     "workspace_board",
     "score",
+    "run_card_state",
 ]
 
 
@@ -1061,6 +1062,20 @@ async def test_mcp_lists_lifecycle_and_discovery_tools_with_structured_contracts
     assert [tool.name for tool in result.tools] == EXPECTED_TOOLS
     names = json.loads(Path(mcp_runtime.__file__).with_name("tool_names.json").read_text())
     assert names == sorted(tool.name for tool in result.tools)
+    import ast
+
+    verify_ast = ast.parse(
+        (Path(__file__).resolve().parents[1] / "scripts" / "verify_install.py").read_text(
+            encoding="utf-8"
+        )
+    )
+    verify_tools = next(
+        ast.literal_eval(node.value)
+        for node in verify_ast.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "TOOLS" for t in node.targets)
+    )
+    assert verify_tools == EXPECTED_TOOLS
     assert all(tool.output_schema is None for tool in result.tools)
     tools = {tool.name: tool for tool in result.tools}
     start = tools["start_agent"].annotations

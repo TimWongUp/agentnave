@@ -41,7 +41,7 @@ There are no commands to learn. Talk to the AI assistant you already use:
 
 ### 👯 Tasks and meetings
 
-Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from different companies think differently, so having them check each other is more reliable than asking just one. Claude Code and Antigravity also take their questions to the supervisor first, so you don't have to keep watch.
+Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from different companies think differently, so having them check each other is more reliable than asking just one. Claude Code and Antigravity also take their questions to the supervisor first, so you don't have to keep watch. In hosts that support MCP Apps card rendering, async dispatch receipts also attach an interactive run card to track progress, expand the timeline, and confirm steer, reply, or cancel actions; hosts without UI support keep receiving the normal plain-text and structured receipts.
 
 ### 🐝 Swarm mode
 

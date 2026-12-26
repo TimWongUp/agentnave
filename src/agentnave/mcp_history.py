@@ -766,6 +766,8 @@ async def read_conversation(
         own = current is None or source is None or current == source
         if include_private and not own:
             raise ValueError("Private timeline requires the conversation's manager workspace")
+        if own:
+            conversations.sync_live_models(record)
         data = views.timeline(
             record.state,
             since_round=since_round,
