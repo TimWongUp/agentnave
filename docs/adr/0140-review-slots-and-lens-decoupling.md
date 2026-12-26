@@ -1,6 +1,7 @@
 # ADR-0140：评审工位收敛为三槽位并解耦审查视角，统一落入 `review-slots.json`
 
 - 状态：部分修订
+- [ADR-0172](0172-review-depth-and-family.md) 修订三槽位的候选选择顺序。
 - 日期：2026-12-01
 - 取代：
   - [ADR-0030](0030-optional-review-gate-skill.md) 中按固定评审角色列表在 `review.json` 配置模型、以及角色列表在三处硬编码的条款（可选 Skill 机制与调用方承担评审判断保留）。
