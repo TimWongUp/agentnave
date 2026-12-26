@@ -49,15 +49,16 @@ function makeH() {
   return h;
 }
 
-function loadChatUsage({ lang = "zh", onLoad } = {}) {
+function loadChatUsage({ lang = "zh", onLoad, now = () => Date.now() } = {}) {
   const h = makeH();
   let currentLang = lang;
   const loads = [];
   const observers = [];
+  const FakeDate = { now };
   const context = vm.createContext({
     window: {},
     Intl,
-    Date,
+    Date: FakeDate,
     MutationObserver: class {
       constructor(cb) {
         this.cb = cb;
@@ -213,4 +214,101 @@ test("team lead shows both own usage and whole-team total, and exposes split tur
   ChatUsage.hideDesk(node);
   assert.equal(node.hidden, true);
   assert.equal(node.textContent, "");
+});
+
+test("unsettled desk usage refreshes after scan catches up, then stops polling once settled", async () => {
+  let clock = 1_000_000;
+  let calls = 0;
+  const responses = [
+    {
+      group: "g1",
+      desk: "thread:fresh",
+      has_data: true,
+      is_lead: false,
+      total: { calls: 1, total_tokens: 1000, unpriced_tokens: 0, cost_usd: 0.01, cache_hit_rate: 0.5 },
+      team: null,
+      turn_split: false,
+      turns: {},
+      settled: false,
+    },
+    {
+      group: "g1",
+      desk: "thread:fresh",
+      has_data: true,
+      is_lead: false,
+      total: { calls: 4, total_tokens: 9000, unpriced_tokens: 0, cost_usd: 0.09, cache_hit_rate: 0.8 },
+      team: null,
+      turn_split: false,
+      turns: {},
+      settled: true,
+    },
+  ];
+  const { ChatUsage, h, loads } = loadChatUsage({
+    now: () => clock,
+    onLoad: async () => responses[Math.min(calls++, responses.length - 1)],
+  });
+  const node = h("div.dr-usage", { hidden: true });
+  ChatUsage.showDesk(node, "g1", "thread:fresh", "rev-idle", false);
+  await tick();
+  assert.equal(node.textContent, "$0.01 · 1K · 命中 50%");
+  assert.equal(loads.length, 1);
+
+  // Within 10s throttle window: no refetch yet.
+  clock += 5_000;
+  ChatUsage.showDesk(node, "g1", "thread:fresh", "rev-idle", false);
+  await tick();
+  assert.equal(loads.length, 1);
+
+  // After 10s while unsettled: refetches, updates to 9K and marks settled.
+  clock += 6_000;
+  ChatUsage.showDesk(node, "g1", "thread:fresh", "rev-idle", false);
+  await tick();
+  assert.equal(loads.length, 2);
+  assert.equal(node.textContent, "$0.09 · 9K · 命中 80%");
+
+  // Once settled, even 30 minutes later with same rev: zero additional requests.
+  clock += 30 * 60_000;
+  ChatUsage.showDesk(node, "g1", "thread:fresh", "rev-idle", false);
+  await tick();
+  assert.equal(loads.length, 2);
+});
+
+test("failed desk usage load backs off for 10s before retrying", async () => {
+  let clock = 2_000_000;
+  let attempts = 0;
+  const { ChatUsage, h, loads } = loadChatUsage({
+    now: () => clock,
+    onLoad: async () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("network");
+      return {
+        group: "g1",
+        desk: "thread:retry",
+        has_data: true,
+        is_lead: false,
+        total: { calls: 1, total_tokens: 2000, unpriced_tokens: 0, cost_usd: 0.02, cache_hit_rate: 0.7 },
+        team: null,
+        turn_split: false,
+        turns: {},
+        settled: true,
+      };
+    },
+  });
+  const node = h("div.dr-usage", { hidden: true });
+  ChatUsage.showDesk(node, "g1", "thread:retry", "rev1", false);
+  await tick();
+  assert.equal(node.hidden, true);
+  assert.equal(loads.length, 1);
+
+  clock += 2_000;
+  ChatUsage.showDesk(node, "g1", "thread:retry", "rev1", false);
+  await tick();
+  assert.equal(loads.length, 1);
+
+  clock += 9_000;
+  ChatUsage.showDesk(node, "g1", "thread:retry", "rev1", false);
+  await tick();
+  assert.equal(loads.length, 2);
+  assert.equal(node.hidden, false);
+  assert.equal(node.textContent, "$0.02 · 2K · 命中 70%");
 });

@@ -873,6 +873,7 @@ struct DeskTask {
     thread: Option<String>,
     start: i64,
     end: i64,
+    running: bool,
     invocation_id: Option<String>,
     parent_invocation_id: Option<String>,
     root_invocation_id: Option<String>,
@@ -902,7 +903,8 @@ fn group_desk_tasks(snapshots: &[Snapshot], group: &str, now_ms: i64) -> Vec<Des
                 continue;
             };
             let task_id = opt_str(task, "id").unwrap_or_else(|| index.to_string());
-            let end = if task["status"] == "running" {
+            let running = task["status"] == "running";
+            let end = if running {
                 now_ms.max(start)
             } else {
                 start.saturating_add(task["elapsed_ms"].as_i64().unwrap_or(0).max(0))
@@ -913,6 +915,7 @@ fn group_desk_tasks(snapshots: &[Snapshot], group: &str, now_ms: i64) -> Vec<Des
                 thread: opt_str(task, "thread"),
                 start,
                 end,
+                running,
                 invocation_id: opt_str(task, "invocation_id"),
                 parent_invocation_id: opt_str(task, "parent_invocation_id"),
                 root_invocation_id: opt_str(task, "root_invocation_id"),
@@ -939,7 +942,11 @@ struct DeskPlan<'a> {
     target_thread: &'a str,
     own_tasks: Vec<&'a DeskTask>,
     worker_tasks: Vec<&'a DeskTask>,
+    /// Worker threads that also ran tasks outside this team in the same workspace.
+    mixed_worker_threads: HashSet<&'a str>,
     is_lead: bool,
+    latest_end_ms: i64,
+    any_running: bool,
 }
 
 fn plan_desk<'a>(tasks: &'a [DeskTask], desk_key: &'a str) -> Option<DeskPlan<'a>> {
@@ -978,6 +985,7 @@ fn plan_desk<'a>(tasks: &'a [DeskTask], desk_key: &'a str) -> Option<DeskPlan<'a
     let is_lead = !lead_invs.is_empty() && !latest_is_worker;
 
     let mut worker_tasks = Vec::new();
+    let mut mixed_worker_threads = HashSet::new();
     if is_lead {
         let mut team_invs = lead_invs.clone();
         loop {
@@ -1007,13 +1015,46 @@ fn plan_desk<'a>(tasks: &'a [DeskTask], desk_key: &'a str) -> Option<DeskPlan<'a
                         .is_some_and(|inv| team_invs.contains(inv) && !lead_invs.contains(inv))
             })
             .collect();
+        let worker_threads: HashSet<&str> = worker_tasks
+            .iter()
+            .filter_map(|t| t.thread.as_deref())
+            .collect();
+        for t in tasks {
+            let Some(th) = t.thread.as_deref() else {
+                continue;
+            };
+            if !worker_threads.contains(th) {
+                continue;
+            }
+            let in_team_worker = t
+                .invocation_id
+                .as_deref()
+                .is_some_and(|inv| team_invs.contains(inv) && !lead_invs.contains(inv));
+            if !in_team_worker {
+                mixed_worker_threads.insert(th);
+            }
+        }
     }
+
+    let latest_end_ms = own_tasks
+        .iter()
+        .chain(worker_tasks.iter())
+        .map(|t| t.end)
+        .max()
+        .unwrap_or(0);
+    let any_running = own_tasks
+        .iter()
+        .chain(worker_tasks.iter())
+        .any(|t| t.running);
 
     Some(DeskPlan {
         target_thread,
         own_tasks,
         worker_tasks,
+        mixed_worker_threads,
         is_lead,
+        latest_end_ms,
+        any_running,
     })
 }
 
@@ -1080,7 +1121,7 @@ fn split_turns(own_tasks: &[&DeskTask], own_events: &[&Event]) -> Option<Map<Str
     Some(map)
 }
 
-fn empty_desk(group: &str, desk_key: &str) -> Value {
+fn empty_desk(group: &str, desk_key: &str, updated_at: i64) -> Value {
     let zero = Aggregate::default();
     json!({
         "group": group,
@@ -1091,6 +1132,9 @@ fn empty_desk(group: &str, desk_key: &str) -> Value {
         "team": Value::Null,
         "turn_split": false,
         "turns": {},
+        "truncated_7d": false,
+        "updated_at": updated_at,
+        "settled": true,
     })
 }
 
@@ -1100,11 +1144,17 @@ pub(super) fn desk(
     desk_key: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
     let now_ms = now();
+    let updated_at = UPDATED.load(Ordering::Relaxed);
     let snapshots = reader.usage_views().0;
     let tasks = group_desk_tasks(&snapshots, group, now_ms);
     let Some(plan) = plan_desk(&tasks, desk_key) else {
-        return Ok(empty_desk(group, desk_key));
+        return Ok(empty_desk(group, desk_key, updated_at));
     };
+    let settled =
+        !plan.any_running && updated_at >= plan.latest_end_ms.saturating_add(TASK_WINDOW_SLACK_MS);
+    if !settled && cfg!(not(test)) {
+        super::refresh(false, reader);
+    }
     let mut threads = BTreeSet::new();
     threads.insert(plan.target_thread.to_owned());
     for t in &plan.worker_tasks {
@@ -1115,7 +1165,9 @@ pub(super) fn desk(
     let thread_list: Vec<String> = threads.into_iter().collect();
     let conn = db::open(reader.root())?;
     let events = db::events_by_threads(&conn, &thread_list)?;
-    Ok(desk_with_plan(&plan, &events, group, desk_key))
+    Ok(desk_with_plan(
+        &plan, &events, group, desk_key, now_ms, updated_at,
+    ))
 }
 
 #[cfg(test)]
@@ -1126,34 +1178,70 @@ pub(super) fn desk_of(
     desk_key: &str,
     now_ms: i64,
 ) -> Value {
-    let tasks = group_desk_tasks(snapshots, group, now_ms);
-    let Some(plan) = plan_desk(&tasks, desk_key) else {
-        return empty_desk(group, desk_key);
-    };
-    desk_with_plan(&plan, events, group, desk_key)
+    desk_of_at(snapshots, events, group, desk_key, now_ms, now_ms)
 }
 
-fn desk_with_plan(plan: &DeskPlan<'_>, events: &[Event], group: &str, desk_key: &str) -> Value {
+#[cfg(test)]
+pub(super) fn desk_of_at(
+    snapshots: &[Snapshot],
+    events: &[Event],
+    group: &str,
+    desk_key: &str,
+    now_ms: i64,
+    updated_at: i64,
+) -> Value {
+    let tasks = group_desk_tasks(snapshots, group, now_ms);
+    let Some(plan) = plan_desk(&tasks, desk_key) else {
+        return empty_desk(group, desk_key, updated_at);
+    };
+    desk_with_plan(&plan, events, group, desk_key, now_ms, updated_at)
+}
+
+fn desk_with_plan(
+    plan: &DeskPlan<'_>,
+    events: &[Event],
+    group: &str,
+    desk_key: &str,
+    now_ms: i64,
+    updated_at: i64,
+) -> Value {
+    let detail_cutoff = now_ms.saturating_sub(buckets::DETAIL_WINDOW_MS);
+    let own_truncated = plan.own_tasks.iter().any(|t| t.start < detail_cutoff);
+    let team_truncated = own_truncated || plan.worker_tasks.iter().any(|t| t.start < detail_cutoff);
+    let settled =
+        !plan.any_running && updated_at >= plan.latest_end_ms.saturating_add(TASK_WINDOW_SLACK_MS);
+
     let mut seen_own: HashSet<&str> = HashSet::new();
     let mut own_events: Vec<&Event> = Vec::new();
     let mut self_agg = Aggregate::default();
-    for e in events {
-        if e.thread != plan.target_thread {
-            continue;
-        }
-        if plan.own_tasks.iter().any(|t| matches_task(e, t)) && seen_own.insert(e.key.as_str()) {
-            self_agg.add(e);
-            own_events.push(e);
+    if !own_truncated {
+        for e in events {
+            if e.thread != plan.target_thread {
+                continue;
+            }
+            if plan.own_tasks.iter().any(|t| matches_task(e, t)) && seen_own.insert(e.key.as_str())
+            {
+                self_agg.add(e);
+                own_events.push(e);
+            }
         }
     }
 
     let turns_map = split_turns(&plan.own_tasks, &own_events);
     let turn_split = turns_map.is_some();
 
+    // Hermes and Devin store a single cumulative event per session (stamped at last activity), so
+    // a worker session reused both inside and outside this team cannot be split without estimating.
+    let mixed_session_only_worker = plan.is_lead
+        && events.iter().any(|e| {
+            matches!(e.provider.as_str(), "hermes" | "devin")
+                && plan.mixed_worker_threads.contains(e.thread.as_str())
+        });
+
     let mut team_agg = self_agg.clone();
     let mut seen_team = seen_own;
     let mut worker_events = 0usize;
-    if plan.is_lead {
+    if plan.is_lead && !team_truncated && !mixed_session_only_worker {
         for e in events {
             if seen_team.contains(e.key.as_str()) {
                 continue;
@@ -1167,8 +1255,11 @@ fn desk_with_plan(plan: &DeskPlan<'_>, events: &[Event], group: &str, desk_key: 
         }
     }
 
-    let show_team =
-        plan.is_lead && team_agg.calls > 0 && (worker_events > 0 || self_agg.calls == 0);
+    let show_team = plan.is_lead
+        && !team_truncated
+        && !mixed_session_only_worker
+        && team_agg.calls > 0
+        && (worker_events > 0 || self_agg.calls == 0);
     let has_data = self_agg.calls > 0 || show_team;
     json!({
         "group": group,
@@ -1179,5 +1270,8 @@ fn desk_with_plan(plan: &DeskPlan<'_>, events: &[Event], group: &str, desk_key: 
         "team": if show_team { team_agg.value() } else { Value::Null },
         "turn_split": turn_split,
         "turns": Value::Object(turns_map.unwrap_or_default()),
+        "truncated_7d": own_truncated || (plan.is_lead && team_truncated),
+        "updated_at": updated_at,
+        "settled": settled,
     })
 }

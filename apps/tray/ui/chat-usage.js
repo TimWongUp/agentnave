@@ -182,11 +182,18 @@ window.ChatUsage = (() => {
       );
       if (mine !== deskSeq || deskGroup !== g || deskKeyCur !== key) return;
       deskData = next;
-      rememberDesk(cacheKey, { rev, at: Date.now(), data: next });
+      rememberDesk(cacheKey, { rev, at: Date.now(), data: next, failed: false });
       paintDesk(node, next);
       deskOnUpdate?.();
     } catch {
       if (mine !== deskSeq || deskGroup !== g || deskKeyCur !== key) return;
+      const prev = deskCache.get(cacheKey);
+      rememberDesk(cacheKey, {
+        rev,
+        at: Date.now(),
+        data: prev?.data ?? null,
+        failed: true,
+      });
       if (!deskData) paintDesk(node, null);
     }
   }
@@ -204,14 +211,17 @@ window.ChatUsage = (() => {
     deskKeyCur = key;
     if (cached) {
       deskData = cached.data;
-      if (!same || document.documentElement.lang !== deskLang || node.hidden !== !cached.data?.has_data) {
+      if (cached.data && (!same || document.documentElement.lang !== deskLang || node.hidden !== !cached.data?.has_data)) {
         paintDesk(node, cached.data);
+      } else if (!cached.data && !same) {
+        node.hidden = true;
+        node.replaceChildren();
       }
       const age = Date.now() - cached.at;
+      const unsettled = cached.data?.settled === false;
       const stale =
         cached.rev !== rev ||
-        (running && age >= RUNNING_TTL_MS) ||
-        (!same && !cached.data?.has_data && age >= RUNNING_TTL_MS);
+        ((running || unsettled || cached.failed) && age >= RUNNING_TTL_MS);
       if (!stale) return;
       loadDesk(node, g, key, rev, cacheKey);
       return;

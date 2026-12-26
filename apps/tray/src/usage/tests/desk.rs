@@ -514,3 +514,227 @@ fn desk_http_route_and_thread_index_query_work_end_to_end() {
     assert!((body["total"]["cache_hit_rate"].as_f64().unwrap() - 0.8).abs() < 1e-9);
     assert!(body["total"]["cost_usd"].as_f64().unwrap() > 0.0);
 }
+
+#[test]
+fn desk_settled_flag_tracks_last_scan_watermark() {
+    let group = "s-test-settled";
+    let start = ts("2026-12-26T00:00:00Z");
+    let end = start + 5_000;
+    let snapshots = [task_snapshot(
+        group,
+        "c1",
+        json!([{
+            "id": "t1",
+            "thread": "th-settle",
+            "time": "2026-12-26T00:00:00Z",
+            "elapsed_ms": 5000,
+            "status": "succeeded",
+        }]),
+    )];
+    let events = [make_event(
+        "e1",
+        "claude",
+        "th-settle",
+        start + 1000,
+        "claude-sonnet-4-5",
+        (100, 0, 50),
+    )];
+
+    // Before background scan covers end + 2s slack: unsettled so UI keeps polling until scanned.
+    let before = query::desk_of_at(
+        &snapshots,
+        &events,
+        group,
+        "thread:th-settle",
+        end + 1_000,
+        end,
+    );
+    assert_eq!(before["settled"], false);
+    assert_eq!(before["updated_at"], end);
+
+    // Once background scan passes end + 2s slack: settled, UI stops polling.
+    let after = query::desk_of_at(
+        &snapshots,
+        &events,
+        group,
+        "thread:th-settle",
+        end + 5_000,
+        end + 3_000,
+    );
+    assert_eq!(after["settled"], true);
+    assert_eq!(after["updated_at"], end + 3_000);
+}
+
+#[test]
+fn desk_team_omits_mixed_hermes_or_devin_worker_reused_outside_team() {
+    let group = "s-test-hermes-mix";
+    let t0 = ts("2026-12-26T00:00:00Z");
+    // Case 1: team first, then outside team (cumulative event lands in outside window).
+    let snaps_team_first = [task_snapshot(
+        group,
+        "c1",
+        json!([
+            {
+                "id": "lead",
+                "thread": "th-lead",
+                "time": "2026-12-26T00:00:00Z",
+                "elapsed_ms": 20_000,
+                "status": "succeeded",
+                "invocation_id": "inv-lead",
+                "swarm_role": "sub_boss",
+            },
+            {
+                "id": "w-in",
+                "thread": "th-hermes",
+                "time": "2026-12-26T00:00:05Z",
+                "elapsed_ms": 10_000,
+                "status": "succeeded",
+                "invocation_id": "inv-w-in",
+                "parent_invocation_id": "inv-lead",
+                "root_invocation_id": "inv-lead",
+                "swarm_role": "worker",
+            },
+            {
+                "id": "w-out",
+                "thread": "th-hermes",
+                "time": "2026-12-26T00:05:00Z",
+                "elapsed_ms": 10_000,
+                "status": "succeeded",
+                "invocation_id": "inv-w-out",
+            }
+        ]),
+    )];
+    let evs_team_first = [
+        make_event(
+            "e-lead",
+            "claude",
+            "th-lead",
+            t0 + 2000,
+            "claude-sonnet-4-5",
+            (10, 0, 0),
+        ),
+        make_event(
+            "hermes:h1:m",
+            "hermes",
+            "th-hermes",
+            t0 + 305_000,
+            "claude-sonnet-4-5",
+            (9100, 0, 0),
+        ),
+    ];
+    let v1 = query::desk_of(
+        &snaps_team_first,
+        &evs_team_first,
+        group,
+        "thread:th-lead",
+        t0 + 400_000,
+    );
+    assert_eq!(v1["total"]["total_tokens"], 10);
+    assert!(v1["team"].is_null());
+
+    // Case 2: outside team first, then inside team (cumulative event lands in team window).
+    let snaps_outside_first = [task_snapshot(
+        group,
+        "c1",
+        json!([
+            {
+                "id": "w-out",
+                "thread": "th-hermes",
+                "time": "2026-12-26T00:00:00Z",
+                "elapsed_ms": 10_000,
+                "status": "succeeded",
+                "invocation_id": "inv-w-out",
+            },
+            {
+                "id": "lead",
+                "thread": "th-lead",
+                "time": "2026-12-26T00:05:00Z",
+                "elapsed_ms": 20_000,
+                "status": "succeeded",
+                "invocation_id": "inv-lead",
+                "swarm_role": "sub_boss",
+            },
+            {
+                "id": "w-in",
+                "thread": "th-hermes",
+                "time": "2026-12-26T00:05:05Z",
+                "elapsed_ms": 10_000,
+                "status": "succeeded",
+                "invocation_id": "inv-w-in",
+                "parent_invocation_id": "inv-lead",
+                "root_invocation_id": "inv-lead",
+                "swarm_role": "worker",
+            }
+        ]),
+    )];
+    let evs_outside_first = [
+        make_event(
+            "e-lead",
+            "claude",
+            "th-lead",
+            t0 + 302_000,
+            "claude-sonnet-4-5",
+            (10, 0, 0),
+        ),
+        make_event(
+            "hermes:h1:m",
+            "hermes",
+            "th-hermes",
+            t0 + 310_000,
+            "claude-sonnet-4-5",
+            (9100, 0, 0),
+        ),
+    ];
+    let v2 = query::desk_of(
+        &snaps_outside_first,
+        &evs_outside_first,
+        group,
+        "thread:th-lead",
+        t0 + 400_000,
+    );
+    assert_eq!(v2["total"]["total_tokens"], 10);
+    assert!(v2["team"].is_null());
+}
+
+#[test]
+fn desk_hides_incomplete_total_when_session_spans_past_7d_detail_window() {
+    let group = "s-test-7d";
+    let old_iso = "2026-12-18T00:00:00Z";
+    let new_iso = "2026-12-26T00:00:00Z";
+    let now_ms = ts("2026-12-26T01:00:00Z");
+    let snapshots = [task_snapshot(
+        group,
+        "c1",
+        json!([
+            {
+                "id": "t-old",
+                "thread": "th-7d",
+                "time": old_iso,
+                "elapsed_ms": 5000,
+                "status": "succeeded",
+            },
+            {
+                "id": "t-new",
+                "thread": "th-7d",
+                "time": new_iso,
+                "elapsed_ms": 5000,
+                "status": "succeeded",
+            }
+        ]),
+    )];
+    // Only the recent turn survives in usage_events after 7d prune.
+    let events = [make_event(
+        "e-new",
+        "claude",
+        "th-7d",
+        ts(new_iso) + 1000,
+        "claude-sonnet-4-5",
+        (1000, 0, 0),
+    )];
+
+    let v = query::desk_of(&snapshots, &events, group, "thread:th-7d", now_ms);
+    assert_eq!(v["truncated_7d"], true);
+    assert_eq!(v["has_data"], false);
+    assert_eq!(v["turn_split"], false);
+    assert_eq!(v["total"]["total_tokens"], 0);
+}
