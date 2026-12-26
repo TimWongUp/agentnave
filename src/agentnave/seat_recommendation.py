@@ -32,6 +32,7 @@ from agentnave.members import (
     auto_specialists_enabled,
     list_members,
     orchestration_enabled,
+    orchestration_mode,
 )
 from agentnave.orchestration_roles import (
     IMAGE_KIND,
@@ -595,13 +596,13 @@ def _only(option: _DecisionOption) -> Recommendation:
 
 REVIEW_DEPTH_NOT_ENABLED = (
     "The decision model does not judge review depth here (review_settings.auto_depth is off or "
-    "dispatch is not enabled); set the depth yourself per agn-review."
+    "the host is in meetings-only mode); set the depth yourself per agn-review."
 )
 
 
 def check_review_depth(host: Host | None) -> None:
     """Refuse unless the decision model judges review depth, whoever picks ordinary seats.
-    host: the supervisor whose dispatch must be enabled; None in T3 Code, which has its own."""
+    Only meetings-only mode excludes reviews. T3 Code checks its own mode."""
     from agentnave.review_settings import auto_depth
 
     try:
@@ -610,7 +611,7 @@ def check_review_depth(host: Host | None) -> None:
         enabled = auto_depth()
     except (ValueError, OSError) as exc:
         raise RecommendationError("config_error", str(exc)) from exc
-    if not enabled or (host is not None and not orchestration_enabled(host)):
+    if not enabled or (host is not None and orchestration_mode(host) == "meetings"):
         raise RecommendationError("not_enabled", REVIEW_DEPTH_NOT_ENABLED)
 
 

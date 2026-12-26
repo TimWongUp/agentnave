@@ -739,7 +739,7 @@ class _Server(MCPServer[Runtime]):
         medium = frozenset(card.kind for card in cards.values() if card.difficulty == "medium")
         image_enabled = IMAGE_SEAT_ID in cards
         decision = enabled and catalog.picker == "decision"
-        depth_only = enabled and not decision and t3_error is None and safe_auto_depth()
+        depth_only = mode != "meetings" and not decision and t3_error is None and safe_auto_depth()
         # An image card added after `image-generator` has a random id, as a custom card has.
         custom = any(
             card.kind == CUSTOM_KIND or (card.kind == IMAGE_KIND and card.id != IMAGE_SEAT_ID)

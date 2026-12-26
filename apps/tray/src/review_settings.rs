@@ -29,7 +29,7 @@ fn check_switches<'a>(fields: impl Iterator<Item = (&'a String, &'a Value)>) -> 
     Ok(())
 }
 
-fn validate(document: &Value) -> Result<(), String> {
+pub(crate) fn validate(document: &Value) -> Result<(), String> {
     let top = document
         .as_object()
         .ok_or_else(|| format!("{FILE} 必须为对象"))?;

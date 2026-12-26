@@ -849,9 +849,32 @@ async def test_the_switches_apply_from_the_next_call(
         (root / "orchestration.json").write_text('{"version": 1, "preset": "meetings"}')
         meetings = await client.list_tools(cache_mode="refresh")
         assert "recommend_seat" not in [tool.name for tool in meetings.tools]
+        listed = await _structured(client, "list_members")
+        assert listed["review_settings"]["auto_depth"] is False
         refused = await client.call_tool("recommend_seat", depth)
         assert refused.is_error and "not_enabled" in str(refused.content)
     assert len(decider.requests) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_review_depth_without_ordinary_orchestration(
+    boss: Path, root: Path, decider: _Decider, explicit: bool
+) -> None:
+    _picker(root, "boss" if explicit else "decision")
+    if explicit:
+        _settings(root, auto_depth=True)
+    (root / "orchestration.json").write_text('{"version": 1, "preset": "off"}')
+    async with Client(mcp) as client:
+        listed = await _structured(client, "list_members")
+        assert listed["review_settings"]["auto_depth"] is True
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        assert "review" in tools["recommend_seat"].input_schema["required"]
+        task = {"task": "t", "access": "read"}
+        ordinary = await client.call_tool("recommend_seat", task)
+        assert ordinary.is_error and not decider.requests
+        review = await client.call_tool("recommend_seat", {**task, "review": {"numstat": _NUMSTAT}})
+        assert not review.is_error and len(decider.requests) == 1
 
 
 @pytest.mark.asyncio

@@ -47,6 +47,7 @@ from agentnave.orchestration_roles import (
     SeatsFile,
     role_catalog,
 )
+from agentnave.review_settings import ReviewSettingsFile
 from agentnave.review_slots import ReviewSlotsFile
 from agentnave.seats import DecisionModelFileError, SeatsFileError, read_decision_model, task_seats
 from agentnave.t3_seats import T3SeatsFile
@@ -58,6 +59,7 @@ APP_MODELS: dict[
     type[
         MemberFile
         | ReviewFile
+        | ReviewSettingsFile
         | ReviewSlotsFile
         | OrchestrationFile
         | PermissionFile
@@ -79,6 +81,7 @@ APP_MODELS: dict[
     "seats": SeatsFile,
     "decision-model": DecisionModelFile,
     "review": ReviewFile,
+    "review-settings": ReviewSettingsFile,
     "review-slots": ReviewSlotsFile,
     "orchestration": OrchestrationFile,
     "permissions": PermissionFile,

@@ -1638,6 +1638,7 @@ fn app_file_samples_agree_with_the_server() {
             "bot-rooms" => |document| crate::bots::validate_rooms(&document.to_string()),
             "members" => validate,
             "review" => validate_review,
+            "review-settings" => crate::review_settings::validate,
             "review-slots" => crate::review_slots::validate,
             "orchestration" => |document| {
                 let mut document = document.clone();
