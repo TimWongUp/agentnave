@@ -565,7 +565,7 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
     masked_keys: { chatcut: { CHATCUT_API_KEY: "sk-s…9999" } },
     native_mcp_names: ["chatcut"],
     proposals: [{
-      id: "prop-1", created_at: "2026-12-20T00:00:00Z", source_host: "claude",
+      id: "prop-1", proposal_sha256: "sha-prop-1", created_at: "2026-12-20T00:00:00Z", source_host: "claude",
       summary: "给老王加上 ChatCut", skills: [], mcps: [],
       bot_assignments: [{ bot: "coder", add_skills: ["cut"], remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] }],
     }],
@@ -582,7 +582,7 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
   assert.ok(page.$('.bot-proposal-card[data-proposal-id="prop-1"]'));
   assert.match(page.$('.bot-card[data-bot="reviewer"] .bot-meta').textContent, /1 个 MCP · ChatCut/);
   await page.click(".bot-proposal-confirm");
-  assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-1" }]);
+  assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-1", proposal_sha256: "sha-prop-1" }]);
   assert.equal(page.$(".bot-proposal-card"), null);
 
   // Edit specialist: toggle MCP checkbox and save -> posts /app/bots/library/bot-mcps.

@@ -3,6 +3,10 @@ use crate::bots::{BotConfig, BotsFile};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+fn prop_sha(data: &Path, id: &str) -> String {
+    sha256_hex(&fs::read(data.join("library-proposals").join(format!("{id}.json"))).unwrap())
+}
+
 fn fixture(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/app-files/library")
@@ -299,6 +303,7 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
         tmp.path(),
         &json!({
             "id": "prop-1",
+            "proposal_sha256": prop_sha(&data, "prop-1"),
             "secret_values": { "chatcut": { "CHATCUT_API_KEY": "sk-confirm-secret" } }
         }),
         None,
@@ -323,9 +328,13 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
     stale.id = "prop-stale".into();
     stale.base_sha256 = "0".repeat(64);
     fs::write(&stale_path, serde_json::to_vec(&stale).unwrap()).unwrap();
-    let conflict =
-        proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-stale" }), None)
-            .unwrap_err();
+    let conflict = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-stale", "proposal_sha256": prop_sha(&data, "prop-stale") }),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(conflict.0, 409);
     assert!(stale_path.exists());
 
@@ -364,7 +373,13 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
         serde_json::to_vec(&remove_prop).unwrap(),
     )
     .unwrap();
-    proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-rm" }), None).unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-rm", "proposal_sha256": prop_sha(&data, "prop-rm") }),
+        None,
+    )
+    .unwrap();
     let after_lib = read_library(&data).unwrap();
     assert_eq!(after_lib.skills.len(), 1);
     assert_eq!(after_lib.skills[0].name, "剪辑技能 v2");
@@ -526,7 +541,11 @@ fn confirming_a_new_specialist_saves_it_whole_or_not_at_all() {
             proposal.to_string(),
         )
         .unwrap();
-        let payload = json!({"id": "prop-new", "secret_values": {"chatcut": {"TOKEN": "sk"}}});
+        let payload = json!({
+            "id": "prop-new",
+            "proposal_sha256": prop_sha(&data, "prop-new"),
+            "secret_values": {"chatcut": {"TOKEN": "sk"}}
+        });
         proposals::confirm_proposal(&data, tmp.path(), &payload, None)
     };
     let before = fs::read(data.join("bots.json")).unwrap();
@@ -535,6 +554,7 @@ fn confirming_a_new_specialist_saves_it_whole_or_not_at_all() {
         assert!(!bots_root.join("maker").exists());
         assert!(!data.join("library.json").exists());
         assert!(!data.join("library-keys.json").exists());
+        assert!(!data.join("members.json").exists());
         assert!(data.join("library-proposals/prop-new.json").exists());
     };
 
@@ -590,7 +610,11 @@ fn confirming_a_new_specialist_saves_it_whole_or_not_at_all() {
     let err = proposals::confirm_proposal_with(
         &data,
         tmp.path(),
-        &json!({"id": "prop-lib-rollback", "secret_values": {"chatcut": {"TOKEN": "sk"}}}),
+        &json!({
+            "id": "prop-lib-rollback",
+            "proposal_sha256": prop_sha(&data, "prop-lib-rollback"),
+            "secret_values": {"chatcut": {"TOKEN": "sk"}}
+        }),
         None,
         save_keys,
         |_, _| Err("模拟库写入失败".into()),
@@ -604,6 +628,7 @@ fn confirming_a_new_specialist_saves_it_whole_or_not_at_all() {
     );
     assert!(!data.join("library.json").exists());
     assert!(!data.join("library-keys.json").exists());
+    assert!(!data.join("members.json").exists());
     assert!(
         data.join("library-proposals/prop-lib-rollback.json")
             .exists()
@@ -611,7 +636,12 @@ fn confirming_a_new_specialist_saves_it_whole_or_not_at_all() {
 
     let mut fast_maker = new_bot("maker", None);
     fast_maker["fast"] = json!(true);
-    propose(json!([fast_maker])).unwrap();
+    let ok_res = propose(json!([fast_maker])).unwrap();
+    // R3: absent members.json is initialized with the new specialist's model and returned.
+    assert!(ok_res["members_document"]["clis"]["claude"]["models"]["opus"].is_object());
+    let created_members: Value =
+        serde_json::from_slice(&fs::read(data.join("members.json")).unwrap()).unwrap();
+    assert!(created_members["clis"]["claude"]["models"]["opus"].is_object());
     let file = crate::bots::store::read_bots(&data).unwrap();
     let maker = file.bots.iter().find(|b| b.id == "maker").unwrap();
     assert_eq!(maker.name.as_deref(), Some("视频制作师"));
@@ -666,14 +696,19 @@ fn proposal_validation_and_confirm_protect_symlinks_members_sha_and_remove_failu
         )
         .unwrap();
         assert!(pending_proposals(&data).is_empty());
-        let err = proposals::confirm_proposal(&data, tmp.path(), &json!({"id": "prop-bad"}), None)
-            .unwrap_err();
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-bad", "proposal_sha256": prop_sha(&data, "prop-bad")}),
+            None,
+        )
+        .unwrap_err();
         assert_eq!(err.0, 400);
         fs::remove_file(data.join("library-proposals/prop-bad.json")).unwrap();
     }
 
-    // E-01: filename != proposal.id is hidden from pending_proposals and rejected on confirm;
-    // proposal_sha256 mismatch is rejected with 409.
+    // E-01 / R5: filename != proposal.id is hidden from pending_proposals and rejected on confirm;
+    // missing/null/mismatched proposal_sha256 is rejected with 400/409.
     let valid_bot = json!({
         "id": "maker", "name": "视频制作师", "description": "做宣传片", "persona": "先交脚本",
         "provider": "claude", "model": "haiku", "effort": "high",
@@ -690,8 +725,13 @@ fn proposal_validation_and_confirm_protect_symlinks_members_sha_and_remove_failu
     )
     .unwrap();
     assert!(pending_proposals(&data).is_empty());
-    let err = proposals::confirm_proposal(&data, tmp.path(), &json!({"id": "prop-mismatch"}), None)
-        .unwrap_err();
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-mismatch", "proposal_sha256": prop_sha(&data, "prop-mismatch")}),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(err.0, 400);
     fs::remove_file(data.join("library-proposals/prop-mismatch.json")).unwrap();
 
@@ -716,6 +756,13 @@ fn proposal_validation_and_confirm_protect_symlinks_members_sha_and_remove_failu
     assert_eq!(listed.len(), 1);
     let sha = listed[0]["proposal_sha256"].as_str().unwrap().to_owned();
     assert_eq!(sha.len(), 64);
+    for missing_sha in [
+        json!({"id": "prop-good"}),
+        json!({"id": "prop-good", "proposal_sha256": null}),
+    ] {
+        let err = proposals::confirm_proposal(&data, tmp.path(), &missing_sha, None).unwrap_err();
+        assert_eq!(err.0, 400);
+    }
     let err = proposals::confirm_proposal(
         &data,
         tmp.path(),
@@ -833,6 +880,88 @@ fn proposal_validation_and_confirm_protect_symlinks_members_sha_and_remove_failu
         assert_eq!(fs::metadata(&ext_persona).unwrap().ino(), ext_ino);
         assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
         fs::remove_file(bots_root.join("maker")).unwrap();
+
+        // Case C (R2): bots_root itself is a symlink to outside containing a plain maker/PERSONA.md
+        let outside_root = tmp.path().join("outside-root");
+        fs::create_dir_all(outside_root.join("maker")).unwrap();
+        let outside_root_persona = outside_root.join("maker/PERSONA.md");
+        fs::write(&outside_root_persona, "根目录外部原文件").unwrap();
+        let outside_root_ino = fs::metadata(&outside_root_persona).unwrap().ino();
+        let link_root = tmp.path().join("bots-root-link");
+        symlink(&outside_root, &link_root).unwrap();
+        let link_bots_doc = json!({
+            "version": 3, "root": link_root.display().to_string(), "steward_enabled": false,
+            "bots": [{"id": "coder", "description": "写代码"}]
+        });
+        fs::write(data.join("bots.json"), link_bots_doc.to_string()).unwrap();
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-good", "proposal_sha256": sha}),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert_eq!(
+            fs::read_to_string(&outside_root_persona).unwrap(),
+            "根目录外部原文件"
+        );
+        assert_eq!(
+            fs::metadata(&outside_root_persona).unwrap().ino(),
+            outside_root_ino
+        );
+        fs::write(data.join("bots.json"), &bots_before).unwrap();
+
+        // Case D (R4): members.json as a symlink is rejected before writing anything.
+        let ext_members = outside.join("members.json");
+        fs::write(&ext_members, &members_before).unwrap();
+        fs::remove_file(data.join("members.json")).unwrap();
+        symlink(&ext_members, data.join("members.json")).unwrap();
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-good", "proposal_sha256": sha}),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409);
+        assert!(
+            fs::symlink_metadata(data.join("members.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        fs::remove_file(data.join("members.json")).unwrap();
+        fs::write(data.join("members.json"), &members_before).unwrap();
+
+        // Case E (R4): symlinked data root still rolls back library/bots/keys/members on failure.
+        let data_link = tmp.path().join("data-link");
+        symlink(&data, &data_link).unwrap();
+        let err = proposals::confirm_proposal_tx(
+            &data_link,
+            tmp.path(),
+            &json!({
+                "id": "prop-good",
+                "proposal_sha256": sha,
+                "secret_values": {"chatcut": {"TOKEN": "sk"}}
+            }),
+            None,
+            save_keys,
+            save_library,
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+        assert!(!bots_root.join("maker").exists());
+        assert!(!data.join("library.json").exists());
+        assert!(!data.join("library-keys.json").exists());
     }
 
     // Happy path: confirms atomically, updates members.json with both main & fallback models, returns members_document.
@@ -915,8 +1044,13 @@ fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
         serde_json::to_vec(&prop).unwrap(),
     )
     .unwrap();
-    let err = proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-v1" }), None)
-        .unwrap_err();
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-v1", "proposal_sha256": prop_sha(&data, "prop-v1") }),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(err.0, 400);
     // library.json must NOT have been created on failure.
     assert!(!data.join("library.json").exists());
@@ -1424,8 +1558,13 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     // 1. Confirming a new MCP without secret_values must clear stale keys for that ID.
     seed_stale();
     write_prop("prop-new-empty", String::new(), "node");
-    proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-new-empty" }), None)
-        .unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-new-empty", "proposal_sha256": prop_sha(&data, "prop-new-empty") }),
+        None,
+    )
+    .unwrap();
     let after = read_keys(&data).unwrap();
     assert!(!after.mcps.contains_key("chatcut"));
     assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
@@ -1462,7 +1601,10 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     proposals::confirm_proposal(
         &data,
         tmp.path(),
-        &json!({ "id": "prop-new-nosecret" }),
+        &json!({
+            "id": "prop-new-nosecret",
+            "proposal_sha256": prop_sha(&data, "prop-new-nosecret")
+        }),
         None,
     )
     .unwrap();
@@ -1478,6 +1620,7 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
         tmp.path(),
         &json!({
             "id": "prop-new-partial",
+            "proposal_sha256": prop_sha(&data, "prop-new-partial"),
             "secret_values": { "chatcut": { "KEY_A": fresh_a } }
         }),
         None,
@@ -1492,7 +1635,13 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     // 3. Confirming an update to an existing MCP (including command change) preserves existing keys.
     let cur_sha = read_library_sha(&data).unwrap();
     write_prop("prop-update", cur_sha, "python3");
-    proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-update" }), None).unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-update", "proposal_sha256": prop_sha(&data, "prop-update") }),
+        None,
+    )
+    .unwrap();
     let after = read_keys(&data).unwrap();
     assert_eq!(after.mcps["chatcut"]["KEY_A"], fresh_a);
     assert!(!after.mcps["chatcut"].contains_key("KEY_B"));
@@ -1503,7 +1652,7 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     let err = proposals::confirm_proposal_with(
         &data,
         tmp.path(),
-        &json!({ "id": "prop-keys-fail" }),
+        &json!({ "id": "prop-keys-fail", "proposal_sha256": prop_sha(&data, "prop-keys-fail") }),
         None,
         |_, _| Err("模拟密钥写入失败".into()),
         save_library,
@@ -1522,7 +1671,7 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     let err = proposals::confirm_proposal_with(
         &data,
         tmp.path(),
-        &json!({ "id": "prop-lib-fail" }),
+        &json!({ "id": "prop-lib-fail", "proposal_sha256": prop_sha(&data, "prop-lib-fail") }),
         None,
         save_keys,
         |_, _| Err("模拟库写入失败".into()),

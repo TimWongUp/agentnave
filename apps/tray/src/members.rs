@@ -710,25 +710,74 @@ fn same_model_spelling(provider: &str, a: &str, b: &str) -> bool {
     false
 }
 
-/// Result of atomically recording missing seat models in `members.json` for a proposal.
-pub(crate) struct MembersUpdate {
-    pub document: Value,
-    pub previous: Option<Vec<u8>>,
+/// Holds `MEMBERS_LOCK` across a proposal confirmation so concurrent `/app/members` writes cannot
+/// interleave between adding missing models and rolling back on failure (ADR-0175).
+pub(crate) struct MembersTransaction {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    root: PathBuf,
+    pub document: Option<Value>,
+    previous: Option<Option<Vec<u8>>>,
+}
+
+impl MembersTransaction {
+    /// Restores `members.json` under the held `MEMBERS_LOCK`; never overwrites or removes a symlink.
+    pub(crate) fn rollback(&self) {
+        let Some(previous) = &self.previous else {
+            return;
+        };
+        let path = self.root.join(FILE);
+        match previous {
+            Some(bytes) => {
+                if let Ok(meta) = fs::symlink_metadata(&path)
+                    && (!meta.is_file() || meta.file_type().is_symlink())
+                {
+                    return;
+                }
+                if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&self.root)
+                    && tmp.write_all(bytes).is_ok()
+                    && tmp.as_file().sync_all().is_ok()
+                {
+                    let _ = tmp.persist(&path);
+                }
+            }
+            None => {
+                if fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
 }
 
 /// Atomically checks `allowed_models` and records any missing models for proposal `new_bots`
-/// under `MEMBERS_LOCK` (ADR-0175). Returns `Some(MembersUpdate)` only when `members.json` was
-/// modified on disk; call `restore_members_snapshot` if a later step fails.
-pub(crate) fn ensure_seat_models(
+/// under `MEMBERS_LOCK` (ADR-0175). Keeps `MEMBERS_LOCK` held in the returned `MembersTransaction`
+/// until the confirmation finishes or rolls back.
+pub(crate) fn begin_seat_models(
     root: &Path,
     picks: &[(&str, &str)],
-) -> Result<Option<MembersUpdate>, (u16, String)> {
+) -> Result<Option<MembersTransaction>, (u16, String)> {
     if picks.is_empty() || crate::PREVIEW {
         return Ok(None);
     }
-    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(mut doc) = read(root).map_err(|e| (409, e))? else {
-        return Ok(None);
+    let guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = root.join(FILE);
+    let previous = match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(err) => return Err((409, format!("无法读取 {FILE}：{err}"))),
+        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+            return Err((409, format!("{FILE} 必须是普通文件")));
+        }
+        Ok(_) => Some(fs::read(&path).map_err(|err| (409, format!("无法读取 {FILE}：{err}")))?),
+    };
+    let mut doc = match read(root).map_err(|e| (409, e))? {
+        Some(doc) => doc,
+        None => {
+            let mut doc = empty();
+            doc["modes"] = json!({"task": {}, "discussion": {}});
+            doc
+        }
     };
     let mut dirty = false;
     for &(provider, model) in picks {
@@ -769,44 +818,13 @@ pub(crate) fn ensure_seat_models(
         return Ok(None);
     }
     validate(&doc).map_err(|e| (400, e))?;
-    let path = root.join(FILE);
-    let previous = fs::symlink_metadata(&path)
-        .ok()
-        .filter(|m| m.is_file() && !m.file_type().is_symlink())
-        .and_then(|_| fs::read(&path).ok());
     write_atomic(root, FILE, &doc).map_err(|e| (409, e))?;
-    Ok(Some(MembersUpdate {
-        document: doc,
-        previous,
+    Ok(Some(MembersTransaction {
+        _guard: guard,
+        root: root.to_path_buf(),
+        document: Some(doc),
+        previous: Some(previous),
     }))
-}
-
-/// Restores `members.json` from a prior snapshot under `MEMBERS_LOCK` when a proposal confirmation
-/// rolls back; never overwrites or removes a symlink.
-pub(crate) fn restore_members_snapshot(root: &Path, previous: Option<&[u8]>) {
-    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let path = root.join(FILE);
-    match previous {
-        Some(bytes) => {
-            if let Ok(meta) = fs::symlink_metadata(&path)
-                && (!meta.is_file() || meta.file_type().is_symlink())
-            {
-                return;
-            }
-            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(root)
-                && tmp.write_all(bytes).is_ok()
-                && tmp.as_file().sync_all().is_ok()
-            {
-                let _ = tmp.persist(&path);
-            }
-        }
-        None => {
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-            {
-                let _ = fs::remove_file(&path);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

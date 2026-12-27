@@ -30,11 +30,17 @@ fn safe_proposal_path(root: &Path, id: &str) -> Result<PathBuf, (u16, String)> {
     Ok(path)
 }
 
-fn snapshot_file(path: &Path) -> Option<Vec<u8>> {
-    fs::symlink_metadata(path)
-        .ok()
-        .filter(|m| m.is_file() && !m.file_type().is_symlink())
-        .and_then(|_| fs::read(path).ok())
+fn snapshot_checked(path: &Path, label: &str) -> Result<Option<Vec<u8>>, (u16, String)> {
+    match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err((409, format!("无法读取 {label}"))),
+        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+            Err((409, format!("{label} 必须是普通文件")))
+        }
+        Ok(_) => fs::read(path)
+            .map(Some)
+            .map_err(|_| (409, format!("无法读取 {label}"))),
+    }
 }
 
 fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
@@ -43,9 +49,6 @@ fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
             let Some(parent) = path.parent() else {
                 return;
             };
-            if !bots::store::plain_dir(parent) {
-                return;
-            }
             if let Ok(meta) = fs::symlink_metadata(path)
                 && (!meta.is_file() || meta.file_type().is_symlink())
             {
@@ -69,20 +72,24 @@ fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
 
 /// How one new specialist's directory is undone on rollback without touching symlinks.
 enum HomeUndo {
-    /// Directory did not exist before; remove only if created as a plain directory.
+    /// Directory did not exist before; remove only if created as a plain directory with no
+    /// escaping symlinks in its ancestors.
     RemoveNewDir(PathBuf),
-    /// Plain directory existed before; restore or remove only a plain PERSONA.md.
+    /// Plain directory existed before (with no escaping symlinks in its ancestors); restore or
+    /// remove only a plain PERSONA.md.
     RestorePersona {
         dir: PathBuf,
         previous: Option<Vec<u8>>,
     },
-    /// Pre-existing symlink/non-dir or symlink PERSONA.md: never touch on rollback.
+    /// Pre-existing symlink/non-dir (on the dir, any ancestor, or PERSONA.md): never touch.
     Untouched,
 }
 
 /// The specialists one confirmation creates, undone together when a later write fails.
 struct CreatedBots {
     bots_path: PathBuf,
+    home: PathBuf,
+    bots_root: PathBuf,
     previous: Option<Vec<u8>>,
     homes: Vec<HomeUndo>,
 }
@@ -92,10 +99,26 @@ impl CreatedBots {
         restore_snapshot(&self.bots_path, self.previous.as_deref());
         for home in &self.homes {
             match home {
-                HomeUndo::RemoveNewDir(dir) if bots::store::plain_dir(dir) => {
+                HomeUndo::RemoveNewDir(dir)
+                    if bots::store::check_no_escaping_symlinks(
+                        dir,
+                        &self.home,
+                        &self.bots_root,
+                    )
+                    .is_ok()
+                        && bots::store::plain_dir(dir) =>
+                {
                     let _ = fs::remove_dir_all(dir);
                 }
-                HomeUndo::RestorePersona { dir, previous } if bots::store::plain_dir(dir) => {
+                HomeUndo::RestorePersona { dir, previous }
+                    if bots::store::check_no_escaping_symlinks(
+                        dir,
+                        &self.home,
+                        &self.bots_root,
+                    )
+                    .is_ok()
+                        && bots::store::plain_dir(dir) =>
+                {
                     restore_snapshot(&dir.join(bots::PERSONA_FILENAME), previous.as_deref());
                 }
                 _ => {}
@@ -104,7 +127,10 @@ impl CreatedBots {
     }
 }
 
-fn capture_home_undo(dir: PathBuf) -> HomeUndo {
+fn capture_home_undo(dir: PathBuf, home: &Path, bots_root: &Path) -> HomeUndo {
+    if bots::store::check_no_escaping_symlinks(&dir, home, bots_root).is_err() {
+        return HomeUndo::Untouched;
+    }
     match fs::symlink_metadata(&dir) {
         Err(err) if err.kind() == ErrorKind::NotFound => HomeUndo::RemoveNewDir(dir),
         Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
@@ -115,9 +141,12 @@ fn capture_home_undo(dir: PathBuf) -> HomeUndo {
                     previous: None,
                 },
                 Ok(pm) if pm.is_file() && !pm.file_type().is_symlink() => {
-                    HomeUndo::RestorePersona {
-                        dir,
-                        previous: fs::read(&persona).ok(),
+                    match fs::read(&persona) {
+                        Ok(bytes) => HomeUndo::RestorePersona {
+                            dir,
+                            previous: Some(bytes),
+                        },
+                        Err(_) => HomeUndo::Untouched,
                     }
                 }
                 _ => HomeUndo::Untouched,
@@ -140,14 +169,17 @@ fn create_bots(
     let bots_root = bots::store::read_bots(root)
         .map_err(|e| (e.status, e.message))?
         .bots_root(home);
+    let previous = snapshot_checked(&bots_path, "bots.json")?;
     let mut created = CreatedBots {
-        previous: snapshot_file(&bots_path),
+        previous,
         bots_path,
+        home: home.to_path_buf(),
+        bots_root: bots_root.clone(),
         homes: Vec::new(),
     };
     for bot in new_bots {
         let dir = bots::store::bot_home(&bots_root, &bot.id);
-        let undo = capture_home_undo(dir);
+        let undo = capture_home_undo(dir, home, &bots_root);
         let saved = bots::store::save_bot_locked(
             root,
             home,
@@ -227,18 +259,18 @@ where
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
         return Err((400, "缺少有效提议 ID".to_owned()));
     };
-    let expected_proposal_sha = match payload.get("proposal_sha256") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => return Err((400, "proposal_sha256 格式错误".to_owned())),
+    let Some(expected_proposal_sha) = payload
+        .get("proposal_sha256")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err((400, "缺少提议校验摘要，请刷新后重新核对".to_owned()));
     };
     let bots_guard = bots::store::writing();
     let path = safe_proposal_path(root, id)?;
     let raw_proposal =
         read_regular_bytes(&path).map_err(|_| (400, "提议文件无法读取".to_owned()))?;
-    if let Some(expected) = expected_proposal_sha
-        && sha256_hex(&raw_proposal) != expected
-    {
+    if sha256_hex(&raw_proposal) != expected_proposal_sha {
         return Err((409, "提议内容已变化，请刷新后重新核对".to_owned()));
     }
     let proposal: LibraryProposal =
@@ -442,18 +474,24 @@ where
         })
         .collect();
 
-    let members_updated = crate::members::ensure_seat_models(root, &seat_picks)?;
-    let (members_document, prev_members) = match members_updated {
-        Some(updated) => (Some(updated.document), Some(updated.previous)),
-        None => (None, None),
-    };
-
     let keys_path = root.join("library-keys.json");
     let bots_path = root.join("bots.json");
     let library_path = root.join("library.json");
-    let prev_keys = snapshot_file(&keys_path);
-    let prev_bots = snapshot_file(&bots_path);
-    let prev_library = snapshot_file(&library_path);
+    let prev_keys = if keys_to_save.is_some() {
+        snapshot_checked(&keys_path, "library-keys.json")?
+    } else {
+        None
+    };
+    let prev_bots = if touches_bot_skills || !proposal.new_bots.is_empty() {
+        snapshot_checked(&bots_path, "bots.json")?
+    } else {
+        None
+    };
+    let prev_library = snapshot_checked(&library_path, "library.json")?;
+
+    let members_tx = crate::members::begin_seat_models(root, &seat_picks)?;
+    let members_document = members_tx.as_ref().and_then(|tx| tx.document.clone());
+
     let mut wrote_keys = false;
     let mut wrote_bots = false;
     let mut created: Option<CreatedBots> = None;
@@ -472,8 +510,8 @@ where
             if wrote_keys {
                 restore_snapshot(&keys_path, prev_keys.as_deref());
             }
-            if let Some(prev) = &prev_members {
-                crate::members::restore_members_snapshot(root, prev.as_deref());
+            if let Some(tx) = &members_tx {
+                tx.rollback();
             }
         };
 

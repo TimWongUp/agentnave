@@ -1564,7 +1564,7 @@ All checks passed!
   const mockSkills = [["cut", "粗剪、精剪和删除停顿"], ["captions", "生成并校对字幕"], ["motion", "制作标题与转场动画"], ["export", "导出成片并检查画面与声音"]]
     .map(([id, description]) => ({ id, name: `chatcut-${id}`, description, root: "/Users/preview/.claude/skills", path: `chatcut-${id}/SKILL.md` }));
   let mockProposals = q.has("proposal") ? [{
-    id: "prop-preview", created_at: "2026-12-25T00:00:00Z", source_host: "claude", summary: "新建视频制作师，负责宣传片与演示视频",
+    id: "prop-preview", proposal_sha256: "sha-prop-preview", created_at: "2026-12-25T00:00:00Z", source_host: "claude", summary: "新建视频制作师，负责宣传片与演示视频",
     skills: mockSkills,
     mcps: [{ id: "chatcut", name: "ChatCut", description: "读取和修改本机剪辑工程", command: "/Applications/ChatCut.app/chatcut-mcp", args: [], env: {}, secret_env_keys: [] }],
     bot_assignments: [{ bot: "video-maker", add_skills: mockSkills.map((s) => s.id), remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] }],
