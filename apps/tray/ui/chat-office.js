@@ -196,7 +196,12 @@ function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.cam
 }
 // Where a name may go on in a second line, best first: after a dot, then at a space, then between two words, and only if
 // nothing else will do within one; never so that a single character stands alone. Of those alike, the evenest.
-let wordsOf;
+let wordsOf, lettersOf;
+// What is read as one character stays in one piece: an emoji of several, a letter and its accent.
+function letters(text) {
+  lettersOf ??= typeof Intl === "object" && Intl.Segmenter ? new Intl.Segmenter("zh", { granularity: "grapheme" }) : null;
+  return lettersOf ? Array.from(lettersOf.segment(text), ({ segment }) => segment) : [...text];
+}
 // Where a word begins. Characters on their own are taken for a word by twos, and the last of an odd number goes with what is
 // before it: 组员, 办公室.
 function wordStarts(text) {
@@ -216,14 +221,14 @@ function wordStarts(text) {
 function nameBreaks(text, measure) {
   const starts = wordStarts(text), all = [];
   let i = 0;
-  for (const char of [...text].slice(0, -1)) {
+  for (const char of letters(text).slice(0, -1)) {
     i += char.length;
     const a = text.slice(0, i).trim(), b = text.slice(i).trim(), next = text[i];
     if (!a || !b || char === " " || /[·、，,.)）\]】/\-]/.test(next)) continue;
-    const letters = /[A-Za-z0-9]/.test(char) && /[A-Za-z0-9]/.test(next);
-    const rank = char === "·" ? 0 : next === " " ? 1 : letters ? 4 : !starts.size || starts.has(i) || /[/\-]/.test(char) ? 2 : 3;
+    const latin = /[A-Za-z0-9]/.test(char) && /[A-Za-z0-9]/.test(next);
+    const rank = char === "·" ? 0 : next === " " ? 1 : latin ? 4 : !starts.size || starts.has(i) || /[/\-]/.test(char) ? 2 : 3;
     const wa = measure(a), wb = measure(b);
-    all.push({ lines: [a, b], widths: [wa, wb], rank: rank + (Math.min([...a].length, [...b].length) < 2 ? 5 : 0), off: Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) });
+    all.push({ lines: [a, b], widths: [wa, wb], rank: rank + (Math.min(letters(a).length, letters(b).length) < 2 ? 5 : 0), off: Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) });
   }
   return all.sort((a, b) => a.rank - b.rank || a.off - b.off);
 }
@@ -1154,6 +1159,7 @@ function updateRoom(rec, r, ctx) {
     for (const { d, name, info } of folded) said.push([d?.role, name, info.word].filter(Boolean).join(" "));
   } else {
     setHidden(rec.more, true);
+    setAttr(rec.more, "aria-expanded", "false"); // the wheel under it is drawn by this (office-look.css)
   }
   setAttr(
     rec.el,
@@ -1604,10 +1610,11 @@ function underSoles(raw, u, { scene, top }, kind, measure) {
     const near = fair.filter((one) => lack(one) <= most).sort((a, b) => lack(a) + 2 * a.rank * u - lack(b) - 2 * b.rank * u)[0];
     if (near) return stand(near, Math.min(most, lack(near) + give * u));
   }
-  const wide = (i) => 2 * Math.sqrt(Math.max(0, inner * inner - Math.max(0, feet([0]) - most + (clear - from + i * row + corner) * u) ** 2));
-  const first = nameBreaks(text, measure).filter(({ rank, widths }) => rank < 3 && widths[0] <= wide(0)).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
-  const fill = (part, room) => { let cut = [...part]; while (cut.length > 1 && measure(`${cut.join("")}…`) > room) cut.pop(); return `${cut.join("").trimEnd()}…`; };
-  const lines = first ? [first, fill(text.slice(first.length).trim(), wide(1))] : [fill(text, wide(0))];
+  const wide = (i, w) => 2 * Math.sqrt(Math.max(0, inner * inner - Math.max(0, feet([w]) - most + (clear - from + i * row + corner) * u) ** 2));
+  const between = 2 * (DESK_LEGS * scene - 2 * u), room = Math.min(wide(0, 0), Math.max(between, wide(0, Infinity))); // between the legs of the desk, or under them
+  const first = nameBreaks(text, measure).filter(({ rank, widths }) => rank < 3 && widths[0] <= room).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
+  const fill = (part, most) => { let cut = letters(part); while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop(); return `${cut.join("").trimEnd()}…`; };
+  const lines = first ? [first, fill(text.slice(first.length).trim(), wide(1, measure(first)))] : [fill(text, room)];
   return stand({ lines, widths: lines.map(measure) }, most);
 }
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
@@ -1678,9 +1685,10 @@ const Orbit = (() => {
   const sayUnit = (safeK) => Math.max(0.55, 1 / safeK);
   const SAY_PITCH = OfficeGears.sayPitch * 0.94; // from one bubble to the next, less some air
   const arcUnit = (safeK) => Math.min(4.2, Math.max(0.55, 1.01 / safeK));
+  const textAt = (k) => Math.min(text || TEXT[0], MAX_READ / Math.max(0.1, k || 1));
   function syncTextScale(k = cam.k, force = false) {
-    const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
-    const tu = Math.min(base, MAX_READ / safeK);
+    const safeK = Math.max(0.1, k || 1);
+    const tu = textAt(k);
     const su = sayUnit(safeK);
     const au = arcUnit(safeK);
     textUnit = tu;
@@ -1795,13 +1803,18 @@ const Orbit = (() => {
     const { at: from, speed } = pose();
     land();
     cam = next;
+    // Names have the lines the text needs at once, or before it grows; while it gets smaller they wait for the end of the move.
+    // Before the rest, which reads styles: so the page is styled once for both.
+    const was = textUnit, still = raw || !drawn || !canAnimate();
+    textUnit = textAt(next.k);
+    if (drawn && (still ? textUnit !== was : textUnit > was)) standNames();
     syncTextScale(next.k);
     world.style.transform = shown = transform;
     world.toggleAttribute("data-near", next.k > 1.05); // the marks on the rings are drawn smaller up close
     world.toggleAttribute("data-far", next.k * text < 0.6); // links too small to be told apart are left out
     hidePeek();
     anchor();
-    if (raw || !drawn || !canAnimate()) {
+    if (still) {
       if (drawn && el.rooms.children.length) fitSeatCards();
       return;
     }
@@ -1813,7 +1826,7 @@ const Orbit = (() => {
       syncTextScale(cam.k, true);
       if (owed) place();
       else {
-        for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) standName(node);
+        standNames();
         fitSeatCards();
       }
     }, CAMERA.time * 1000 + 40);
@@ -2182,14 +2195,26 @@ const Orbit = (() => {
   }
   // The name in a wheel: in how many lines, where it stands, and whether the figure makes room for it (underSoles).
   let plate = null; // the figure's place in a wheel, as inPlate has it
+  // How wide a part of a name is, in ems: measured once, since a pinch asks for all of them again at every step.
+  const ems = new Map();
+  function nameEms(part) {
+    if (!ems.has(part)) {
+      if (ems.size > 4000) ems.clear();
+      ems.set(part, measureArcPx(part, 26, "--fw-medium") / 26);
+    }
+    return ems.get(part);
+  }
+  function standNames() {
+    for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) standName(node);
+  }
   function standName(node) {
     const desk = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, nm = desk?.querySelector(".nm");
     if (!nm || !text || !plate) return;
     // Without a name of its own the model is what stands there, and .nm keeps its [model, effort] children intact.
-    const role = desk.querySelector(".role"), label = node === desk ? (role?.textContent ? role : nm.children[0]) : node.querySelector(".pod-name");
+    const named = node === desk ? desk.querySelector(".role") : node.querySelector(".pod-name"), label = named?.textContent ? named : nm.children[0];
     if (!label) return;
     if (label.textContent !== label.dataset.shown) label.dataset.fullName = label.textContent;
-    const u = textUnit || text, { lines, top, lift } = underSoles(label.dataset.fullName, u, plate, desk.dataset.kind || "", (s) => measureArcPx(s, 13 * u, "--fw-medium") * 1.001);
+    const u = textUnit || text, { lines, top, lift } = underSoles(label.dataset.fullName, u, plate, desk.dataset.kind || "", (s) => nameEms(s) * 13 * u * 1.001);
     label.dataset.shown = lines.join("\n");
     setText(label, label.dataset.shown);
     for (const [name, value] of [["--name", top], ["--lift", lift]]) if (node.style.getPropertyValue(name) !== `${value.toFixed(2)}px`) node.style.setProperty(name, `${value.toFixed(2)}px`);

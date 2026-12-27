@@ -1099,7 +1099,7 @@ test("a meeting's wheel is right under its table and has the supervisor's line, 
   assert.match(css, /#wires \{[^}]*z-index: -1/);
 });
 
-test("four at a meeting are all there; from five on it is four and a number in the fifth place, and either way it goes without a jump", () => {
+test("four at a meeting are all there; from five on it is four and a number on the wheel under the table, and either way it goes without a jump", () => {
   for (const theme of ["clockwork", "tide"]) {
     const o = office({ theme, motion: true }), G = o.page.run("OfficeGears");
     const draw = (n, busy = [0, 1, 2, 3], first = false) => {
@@ -1134,9 +1134,14 @@ test("four at a meeting are all there; from five on it is four and a number in t
     o.runs.length = 0;
     draw(5);
     assert.deepEqual([who(), o.runs.length], [["s0", "s1", "s2", "s3"], 0]);
+    o.page.run("state").restOf = `room:${more().dataset.room}`; // and with the list of the others open
+    draw(5);
+    assert.equal(more().getAttribute("aria-expanded"), "true");
+    o.runs.length = 0;
     draw(4);
     even(4);
     const back = where();
+    assert.equal(more().getAttribute("aria-expanded"), "false", `${theme}: nor does the wheel look as if its list were open`);
     assert.deepEqual([more().hidden, room().hasAttribute("data-crowd"), o.runs.length, room().querySelectorAll(".room-more").length], [true, false, 0, 1], `${theme}: and it goes as it came`);
     assert.deepEqual([back.bench, back.at, back.k, stand(), drawn()], [four.bench, four.at, four.k, stood, table]);
     draw(12);
@@ -2408,6 +2413,16 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.equal(broken("Windows 托盘", winMeasure("Windows 托") + 2, 160), "Windows\n托盘", "Windows 托盘 splits at space, never leaving orphan 盘");
   assert.equal(broken("办公室界面", winMeasure("办公室界") + 2, 160), "办公室\n界面", "办公室界面 balances 3+2, never leaving orphan 面");
   assert.equal(broken("办公室界面布局优化", winMeasure("办公室界面布局"), 200), "办公室界面\n布局优化", "9-char CJK balances 5+4 without orphan");
+  // What reads as one character is never taken apart, neither between two lines nor where a name is cut short.
+  const coder = "\u{1F469}\u200D\u{1F4BB}", pieces = (text) => text.split(coder).join("").replace(/[^\u{1F469}\u200D\u{1F4BB}]/gu, "");
+  for (const { lines } of nameBreaks(coder.repeat(4), winMeasure)) assert.equal(lines.map(pieces).join(""), "");
+  const [ring, spec, within, stood] = ["RING", "PLATES", "inPlate", "underSoles"].map((name) => crowded.page.run(name));
+  for (const u of [1, 1.15, 1.3, 1.6, 1.9]) for (const long of ["深浅色主题与状态配色方案第三次复核以及窗口缩放时的表现记录", "Supercalifragilisticexpialidocious".repeat(2), coder.repeat(30)]) {
+    const at = within(ring.lead, u, spec.lead), wide = (s) => [...s].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 13 : 7.5) * u, 0), { lines, top, lift } = stood(long, u, at, "", wide);
+    const under = wide(lines[0]) / 2 > 0.425 * at.scene ? 0.708 : 0.668;
+    assert.ok(top + 1.2 * u - (at.top + under * at.scene - lift) >= 1.99 * u, `u=${u} "${lines.join("/")}": cut short, it keeps clear of soles and legs as well`);
+    assert.equal(lines.map(pieces).join(""), "", `u=${u}: ${lines.join("/")}`);
+  }
   // First after a dot, else between two words, 组员 and 办公室 among them, and within one only if nothing else will do.
   for (const [raw, wide, want] of [["调查·启动耗时", [6, 6], "调查·\n启动耗时"], ["调查·启动耗时", [6, 3], "调查·启动\n耗时"], ["失败组员收起", [5, 5], "失败组员\n收起"], ["评审·办公室标题间距", [7, 5], "评审·办公室\n标题间距"], ["MCP 协议核对员", [9, 9], "MCP\n协议核对员"], ["Provider", [5, 5], "Prov\nider"]])
     assert.equal(broken(raw, ...wide.map((n) => winMeasure("字".repeat(n)))), want, `${raw} in ${wide}`);
@@ -2497,9 +2512,20 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   stands(smallBoss, "a small window");
   const direct0 = crowded.el.direct.querySelector(".desk");
   assert.equal(direct0.querySelector(".role").dataset.shown, direct0.querySelector(".role").textContent, "a direct report's name is .role, not the hidden .nm");
+  // By the fingers, or without animation, there is no end of a move to wait for: they stand right at once, there and back.
   crowded.orbit.zoom(3, 200, 200, true);
-  crowded.orbit.place(true);
   assert.equal(stands(crowded, "nearer"), 0, "nearer, nobody has to make room");
+  crowded.orbit.place(true);
+  assert.equal(stands(crowded, "nearer still"), 0);
+  crowded.orbit.zoom(1 / 3, 200, 200, true);
+  assert.ok(stands(crowded, "and back") > 0, "and further away they do again");
+  // A team whose lead has no name of its own has the model there, which is broken and stands like any name.
+  const anon = office({ width: 1100, height: 700, theme: "clockwork", motion: true });
+  anon.draw(chat(...Array.from({ length: 10 }, (_, i) => [desk(`t${i}`, { lead: null, model: "claude-sonnet-4-6" }, { role: null }), desk(`t${i}w`, { lead: `t${i}` })])), true);
+  const [of] = anon.el.desks.querySelectorAll(".pod"), shown = of.querySelector(".desk:not(.worker) .nm").children[0];
+  assert.equal(of.querySelector(".pod-name").textContent, "");
+  assert.ok(shown.textContent && shown.dataset.shown === shown.textContent && parseFloat(of.style.getPropertyValue("--name")) > 0, "the model is what is measured");
+  stands(anon, "teams without a name");
   assert.match(chatCss, /\.stage \[data-lifted\] \.desk:not\(\.compact, \.worker\) \.arc-meta, \.stage \.desk\[data-lifted\]:not\(\.compact, \.worker\) \.arc-meta \{ opacity: 0; \}/);
   const emptyOffice = office({ width: 760, height: 764, theme: "clockwork", motion: true });
   emptyOffice.draw(chat(), true);
