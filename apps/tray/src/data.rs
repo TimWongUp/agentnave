@@ -125,7 +125,11 @@ type RouteKey = (
     (usize, crate::accounts::Names),
     Vec<(String, crate::stage::Handoff)>,
     Vec<(String, &'static str)>,
-    (Vec<(String, boss_app::CliTitle)>, BTreeSet<String>),
+    (
+        Vec<(String, boss_app::CliTitle)>,
+        BTreeSet<String>,
+        Vec<(String, String)>,
+    ),
     Vec<crate::isolated::Dir>,
     (
         Vec<(String, String)>,
@@ -650,7 +654,7 @@ impl Reader {
             / ROUTE_REUSE.as_secs();
         let limit = crate::settings::office_desk_limit(&self.root);
         let accounts = crate::accounts::Names::read(&self.root);
-        let (apps, titles, boss_cwds) = self
+        let (apps, titles, boss_cwds, boss_efforts) = self
             .boss_apps
             .route_data_from(&scan.boss_rows, || self.boss_homes());
         let renamed = crate::manage::renamed_titles(&self.projects_dir);
@@ -671,93 +675,115 @@ impl Reader {
         } else {
             (Vec::new(), Default::default())
         };
-        let (sources, stage_ids, key_handoffs, key_apps, key_titles, key_links, key_origins, views) =
-            if let Some(group_id) = crate::stage::watched_group(path) {
-                let group_id = group_id.as_str();
-                dirs.retain(|dir| dir.workspace == group_id);
-                let rel_links: Vec<_> = scan
-                    .links
-                    .iter()
-                    .filter(|l| {
-                        l.source == group_id
-                            || l.target.as_deref() == Some(group_id)
-                            || (l.target.is_none() && l.target_boss == group_id)
-                    })
-                    .cloned()
-                    .collect();
-                let mut watched = HashSet::from([group_id.to_owned()]);
-                for l in &rel_links {
-                    watched.insert(l.source.clone());
-                    if let Some(target) = &l.target {
-                        watched.insert(target.clone());
-                    }
+        let (
+            sources,
+            stage_ids,
+            key_handoffs,
+            key_apps,
+            key_titles,
+            key_efforts,
+            key_links,
+            key_origins,
+            views,
+        ) = if let Some(group_id) = crate::stage::watched_group(path) {
+            let group_id = group_id.as_str();
+            dirs.retain(|dir| dir.workspace == group_id);
+            let rel_links: Vec<_> = scan
+                .links
+                .iter()
+                .filter(|l| {
+                    l.source == group_id
+                        || l.target.as_deref() == Some(group_id)
+                        || (l.target.is_none() && l.target_boss == group_id)
+                })
+                .cloned()
+                .collect();
+            let mut watched = HashSet::from([group_id.to_owned()]);
+            for l in &rel_links {
+                watched.insert(l.source.clone());
+                if let Some(target) = &l.target {
+                    watched.insert(target.clone());
                 }
-                projects.retain(|id, _| watched.contains(id));
-                let mut sources = Vec::new();
-                let mut views = Vec::new();
-                for s in &scan.visible_snapshots {
-                    if crate::stage::chat_group(&s.item).is_some_and(|id| watched.contains(&id)) {
-                        sources.push(crate::stage::source_key(s));
-                        views.push(s.view.clone());
-                    }
+            }
+            projects.retain(|id, _| watched.contains(id));
+            let mut sources = Vec::new();
+            let mut views = Vec::new();
+            for s in &scan.visible_snapshots {
+                if crate::stage::chat_group(&s.item).is_some_and(|id| watched.contains(&id)) {
+                    sources.push(crate::stage::source_key(s));
+                    views.push(s.view.clone());
                 }
-                let h = scan
-                    .handoffs
-                    .iter()
-                    .filter(|(id, _)| watched.contains(id))
-                    .cloned()
-                    .collect();
-                let a = apps
-                    .iter()
-                    .filter(|(id, _)| watched.contains(id))
-                    .cloned()
-                    .collect();
-                let t = titles
-                    .iter()
-                    .filter(|(id, _)| watched.contains(id))
-                    .cloned()
-                    .collect();
-                let o = origins
-                    .iter()
-                    .filter(|(id, _)| watched.contains(*id))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                (
-                    sources,
-                    scan.stage_ids.clone(),
-                    h,
-                    a,
-                    t,
-                    rel_links,
-                    o,
-                    views,
-                )
-            } else {
-                let sources = scan
-                    .visible_snapshots
-                    .iter()
-                    .map(crate::stage::source_key)
-                    .collect();
-                let views = scan
-                    .visible_snapshots
-                    .iter()
-                    .map(|s| s.view.clone())
-                    .collect();
-                let o = origins
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                (
-                    sources,
-                    Vec::new(),
-                    scan.handoffs.clone(),
-                    apps.clone(),
-                    titles.clone(),
-                    scan.links.clone(),
-                    o,
-                    views,
-                )
-            };
+            }
+            let h = scan
+                .handoffs
+                .iter()
+                .filter(|(id, _)| watched.contains(id))
+                .cloned()
+                .collect();
+            let a = apps
+                .iter()
+                .filter(|(id, _)| watched.contains(id))
+                .cloned()
+                .collect();
+            let t = titles
+                .iter()
+                .filter(|(id, _)| watched.contains(id))
+                .cloned()
+                .collect();
+            let mut e: Vec<_> = boss_efforts
+                .iter()
+                .filter(|(id, _)| watched.contains(*id))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            e.sort_unstable();
+            let o = origins
+                .iter()
+                .filter(|(id, _)| watched.contains(*id))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            (
+                sources,
+                scan.stage_ids.clone(),
+                h,
+                a,
+                t,
+                e,
+                rel_links,
+                o,
+                views,
+            )
+        } else {
+            let sources = scan
+                .visible_snapshots
+                .iter()
+                .map(crate::stage::source_key)
+                .collect();
+            let views = scan
+                .visible_snapshots
+                .iter()
+                .map(|s| s.view.clone())
+                .collect();
+            let mut e: Vec<_> = boss_efforts
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            e.sort_unstable();
+            let o = origins
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            (
+                sources,
+                Vec::new(),
+                scan.handoffs.clone(),
+                apps.clone(),
+                titles.clone(),
+                e,
+                scan.links.clone(),
+                o,
+                views,
+            )
+        };
         let key = (
             sources,
             stage_ids,
@@ -766,7 +792,7 @@ impl Reader {
             (limit, accounts.clone()),
             key_handoffs,
             key_apps,
-            (key_titles, renamed.clone()),
+            (key_titles, renamed.clone(), key_efforts),
             dirs.clone(),
             (key_origins, projects.clone().into_iter().collect()),
             key_links,
@@ -795,6 +821,7 @@ impl Reader {
                 manual_projects: &manual_projects,
                 sidebar: &sidebar,
                 titles: &title_map,
+                efforts: &boss_efforts,
                 renamed: &renamed,
                 root: &self.root,
                 accounts: &accounts,

@@ -411,12 +411,14 @@ function applyConvHead(head, L) {
     el.drIco.dataset.key = head.key;
     el.drIco.replaceChildren(head.ico());
   }
-  for (const [node, text] of [[el.drTitle, head.title], [el.drSub, head.sub]]) {
-    setText(node, text);
-    setAttr(node, "title", text); // a narrow column cuts them
-  }
+  const fullTitle = head.fullTitle || head.title;
+  const fullSub = head.fullSub || head.sub;
+  setText(el.drTitle, head.title);
+  setAttr(el.drTitle, "title", fullTitle);
+  setText(el.drSub, head.sub);
+  setAttr(el.drSub, "title", fullSub);
   el.drAll.hidden = state.drawer.kind === "all";
-  setAttr(el.drawer, "aria-label", L(`${head.title} 的对话`, `${head.title} conversation`));
+  setAttr(el.drawer, "aria-label", L(`${fullTitle} 的对话`, `${fullTitle} conversation`));
 }
 function renderConv(c, ctx) {
   const L = AN.L || ((zh) => zh);
@@ -560,7 +562,8 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   const ordered = new Set();
   let day = null,
     round = null,
-    stamped = null;
+    stamped = null,
+    prevSpeaker = "";
   const node = (id, make) => {
     let rec = state.nodes.get(id);
     if (!rec) state.nodes.set(id, (rec = make()));
@@ -569,6 +572,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
     return rec;
   };
   const separator = (id, text) => {
+    prevSpeaker = "";
     const rec = node(id, () => ({ el: h("div.sep", {}, ""), sep: true }));
     setText(rec.el, text);
   };
@@ -603,6 +607,11 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
     }
     rec = node(m.id, () => createMessage(m));
     updateMessage(rec, m, ctx, m.id);
+    const spKey = typeof messageSpeakerKey === "function" ? messageSpeakerKey(m, ctx) : "";
+    const hasMeta = Boolean(rec.verb?.textContent || rec.verb2?.textContent || rec.lock?.textContent);
+    const cont = Boolean(spKey && spKey === prevSpeaker && !hasMeta);
+    setAttr(rec.el, "data-cont", cont ? "" : null);
+    prevSpeaker = spKey;
     if (!state.seenIds.has(m.id)) {
       state.seenIds.add(m.id);
       if (state.ready && !reset && m.kind !== "typing") fresh++;
@@ -716,10 +725,10 @@ function renderTicker(c, ctx) {
   el.ticker.hidden = !last;
   if (!last || state.tickId === last.id) return;
   state.tickId = last.id;
-  const { text } = eventText(last, ctx);
+  const { text, fullText } = eventText(last, ctx);
   el.tick.replaceChildren(h("time", {}, clock(last.time)), text);
   globalThis.ANMotion?.reveal?.(el.tick, { dy: 4 });
-  setAttr(el.tick, "title", `${fullTime(last.time)} ${text}`);
+  setAttr(el.tick, "title", `${fullTime(last.time)} ${fullText || text}`);
 }
 
 // ---------------------------------------------------------------- body states

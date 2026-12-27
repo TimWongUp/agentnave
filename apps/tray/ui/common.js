@@ -528,7 +528,7 @@
     version++;
     for (const el of document.querySelectorAll?.(".head[data-char]") || []) {
       if (el.classList.contains("round")) roundFrame(el);
-      else el.style.backgroundImage = `url("${frameUrl(el.dataset.char, "h", el.dataset.state || "idle")}")`;
+      else headFrame(el);
     }
     for (const fig of document.querySelectorAll?.(".fig[data-char]") || []) {
       if (fig.dataset.staticOnly === "true") continue;
@@ -1058,17 +1058,41 @@
     minimax: [50, 33.5, 44.9], muse: [48.6, 37, 52.6], qwen: [52, 35.6, 52.9] };
   const ROUND_OWN = [50, 35, 69]; // a replacement set stands in the same frame, but nobody has measured its head
   const ON_HEAD = ["ear-l", "ear-r", "lop-l", "lop-r", "tuft", "pendant"]; // parts that are layers of their own
-  function roundFrame(el) {
+  // Square head frames (`ART.head`) also window onto the whole figure with a small margin around
+  // hair, ears, horns and worn parts so nothing is cropped in message lists, headers, or panels.
+  const HEAD = { claude: [50.0, 34.5, 68.0], codex: [50.2, 28.9, 72.2], deepseek: [48.0, 33.8, 76.0], default: [50.0, 34.9, 57.5],
+    doubao: [49.9, 40.5, 71.5], gemini: [49.5, 31.4, 76.0], glm: [49.6, 32.2, 70.0], grok: [49.6, 37.1, 80.5],
+    hunyuan: [57.5, 33.0, 76.0], kimi: [49.8, 31.5, 72.0], minimax: [50.0, 32.3, 51.2], muse: [49.0, 35.8, 60.0], qwen: [51.4, 34.7, 60.3] };
+  const HEAD_OWN = [50, 35, 74];
+  function imgFrame(el, table, fallback, state) {
     const name = el.dataset.char, own = name.startsWith("@") && !activeVideoPack(), char = videoChar(name);
-    const [x, y, wide] = own ? ROUND_OWN : ROUND[char] || ROUND.default, at = (middle) => `${((100 * (middle - wide / 2)) / (100 - wide)).toFixed(2)}%`;
-    const draw = (worn) => { el.style.backgroundImage = [...worn, "idle"].map((frame) => `url("${frameUrl(name, own ? "m" : "s", frame)}")`).join(", "); };
-    Object.assign(el.style, { backgroundRepeat: "no-repeat", backgroundSize: `${(1e4 / wide).toFixed(1)}%`, backgroundPosition: `${at(x)} ${at(y)}` });
-    if (own) draw([]);
-    else parts.then((all) => { if (el.dataset.char === name) draw(ON_HEAD.filter((part) => all[char]?.[part]?.idle).map((part) => `${part}-idle`)); });
+    const [x, y, wide] = own ? fallback : table[char] || table.default;
+    const scale = 100 / wide, size = `${(scale * 100).toFixed(2)}%`;
+    const left = `${(-(x - wide / 2) * scale).toFixed(2)}%`, top = `${(-(y - wide / 2) * scale).toFixed(2)}%`;
+    // Render <img> layers from art/m (320px) so Chromium/Edge uses high-quality mipmapped downsampling
+    // instead of jagged CSS background-image bilinear scaling at small sizes (1x and 2x DPR).
+    const makeLayer = (frame) => {
+      const img = h("img", { src: frameUrl(name, "m", frame), alt: "", draggable: false, decoding: "async" });
+      Object.assign(img.style, { position: "absolute", pointerEvents: "none", maxWidth: "none", width: size, height: size, left, top });
+      return img;
+    };
+    const draw = (worn) => {
+      Object.assign(el.style, { position: "relative", overflow: "hidden", backgroundImage: "" });
+      el.replaceChildren(makeLayer(state), ...[...worn].reverse().map(makeLayer));
+    };
+    draw([]);
+    if (!own) parts.then((all) => {
+      if (el.dataset.char === name && (el.dataset.state || "idle") === state) {
+        const worn = ON_HEAD.filter((part) => all[char]?.[part]?.[state]).map((part) => `${part}-${state}`);
+        if (worn.length) draw(worn);
+      }
+    });
     return el;
   }
+  const headFrame = (el) => imgFrame(el, HEAD, HEAD_OWN, el.dataset.state || "idle");
+  const roundFrame = (el) => imgFrame(el, ROUND, ROUND_OWN, "idle");
   const roundHead = (name) => roundFrame(h("span.head.round", { "data-char": name, "aria-hidden": "true" }));
-  const head = (name, state = "idle") => h("span.head", { "data-char": name, "data-state": state, "aria-hidden": "true", style: `background-image:url("${frameUrl(name, "h", state)}")` });
+  const head = (name, state = "idle") => headFrame(h("span.head", { "data-char": name, "data-state": state, "aria-hidden": "true" }));
   // A CLI's or host app's own mark (LobeHub icons, art/cli); models never borrow it. The value is its tile, if any;
   // a desktop app's mark takes the colours of its app icon.
   const CLI_MARK = { claude: "", "claude-desktop": "claude-tile", codex: "", "codex-desktop": "", codebuddy: "", workbuddy: "", antigravity: "dark-tile", "antigravity-desktop": "", deepseek: "", grok: "mono", pi: "mono", hermes: "", zcode: "mono" };
@@ -1246,6 +1270,19 @@
     if (p > 0 && p < 1) return "<1%";
     return p < 100 ? `${Math.min(99, Math.round(p))}%` : "100%";
   }
+  // Strip a leading role prefix that duplicates a nearby role badge or context (e.g. "组长·失败组员" -> "失败组员").
+  function stripRolePrefix(name, rank) {
+    if (!name || !rank) return name || "";
+    const list = Array.isArray(rank) ? rank : [rank];
+    const raw = String(name);
+    for (const r of list) {
+      if (!r) continue;
+      const escaped = String(r).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const stripped = raw.replace(new RegExp(`^${escaped}\\s*[·・:：\\-]\\s*`, "i"), "").trim();
+      if (stripped && stripped !== raw) return stripped;
+    }
+    return raw;
+  }
   const usageFormat = { num: usageNum, compact: usageCompact, money: usageMoney, unpricedAll: usageUnpricedAll, costText: usageCostText, pct: usagePct };
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
 }

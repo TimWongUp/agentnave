@@ -44,6 +44,7 @@ pub(super) fn is_settled(modified: SystemTime) -> bool {
 
 mod antigravity;
 mod cwd;
+mod effort;
 mod other;
 mod title;
 pub(crate) use title::CliTitle;
@@ -101,6 +102,7 @@ pub(super) type RouteData = (
     Vec<(String, &'static str)>,
     Vec<(String, CliTitle)>,
     HashMap<String, String>,
+    HashMap<String, String>,
 );
 
 /// What a sweep of the session folders found, by boss key.
@@ -126,6 +128,7 @@ pub(super) struct BossRows {
     bosses: Vec<Boss>,
     other_title_rows: Vec<(String, String, String)>,
     missing_grok: Vec<(String, String)>,
+    missing_pi: Vec<(String, String)>,
     agy_rows: Vec<(String, String, Option<String>)>,
     cwd_bosses: Vec<Boss>,
 }
@@ -164,6 +167,14 @@ impl BossRows {
                 )
                 .and_then(|mut s| s.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()),
         );
+        let missing_pi = take(
+            &mut ok,
+            connection
+                .prepare(
+                    "SELECT id, owner FROM workspaces WHERE owner_host = 'pi' AND owner_file IS NULL",
+                )
+                .and_then(|mut s| s.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()),
+        );
         let agy_rows = take(
             &mut ok,
             connection
@@ -182,6 +193,7 @@ impl BossRows {
                 bosses,
                 other_title_rows,
                 missing_grok,
+                missing_pi,
                 agy_rows,
                 cwd_bosses,
             },
@@ -236,13 +248,15 @@ impl BossApps {
             &mut found,
             &rows.bosses,
             &rows.missing_grok,
+            &rows.missing_pi,
             &rows.cwd_bosses,
             &homes,
         );
         let apps = self.resolve_apps(&rows.bosses, &found);
         let titles = resolve_titles(rows, &found, &homes);
         let cwds = cwd::resolve_cwds(self, &rows.cwd_bosses, &found, &homes);
-        (apps, titles, cwds)
+        let efforts = resolve_efforts(rows, &found);
+        (apps, titles, cwds, efforts)
     }
 
     /// Working directory of each workspace's original boss session, read from its session records.
@@ -306,7 +320,14 @@ impl BossApps {
         let (rows, _) = BossRows::load(connection);
         let homes = homes();
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
-        self.refresh_all(&mut found, &rows.bosses, &rows.missing_grok, &[], &homes);
+        self.refresh_all(
+            &mut found,
+            &rows.bosses,
+            &rows.missing_grok,
+            &[],
+            &[],
+            &homes,
+        );
         resolve_titles(&rows, &found, &homes)
     }
 
@@ -328,7 +349,7 @@ impl BossApps {
             return;
         }
         let homes = homes();
-        self.refresh_all(found, bosses, &[], &[], &homes);
+        self.refresh_all(found, bosses, &[], &[], &[], &homes);
     }
 
     /// Unified refresh across `of`, `titles`, and `cwds`: sweeps only the host groups that actually
@@ -338,6 +359,7 @@ impl BossApps {
         found: &mut Found,
         bosses: &[Boss],
         missing_grok: &[(String, String)],
+        missing_pi: &[(String, String)],
         cwd_bosses: &[Boss],
         homes: &Homes,
     ) {
@@ -391,6 +413,17 @@ impl BossApps {
                 found.searched.remove(owner);
             }
             missing_swept = true;
+            record_missing(owner);
+        }
+
+        for (_, owner) in missing_pi {
+            if let Some(known) = found.other_transcripts.get(owner) {
+                if known.is_file() {
+                    continue;
+                }
+                found.searched.remove(owner);
+            }
+            missing_other.insert("pi".to_owned());
             record_missing(owner);
         }
 
@@ -506,6 +539,41 @@ impl BossApps {
         lock().insert(file.to_owned(), (len, app));
         app
     }
+}
+
+fn resolve_efforts(rows: &BossRows, found: &Found) -> HashMap<String, String> {
+    let mut efforts = HashMap::new();
+    for boss in &rows.bosses {
+        let Some(file) = transcript(boss, found) else {
+            continue;
+        };
+        let found_effort = match boss.host.as_str() {
+            "claude" => effort::claude(file),
+            "codex" => effort::codex(file),
+            _ => None,
+        };
+        if let Some(level) = found_effort {
+            efforts.insert(boss.workspace.clone(), level);
+        }
+    }
+    for (workspace, host, file) in &rows.other_title_rows {
+        if host == "pi"
+            && let Some(level) = effort::pi(Path::new(file))
+        {
+            efforts.insert(workspace.clone(), level);
+        }
+    }
+    for (workspace, owner) in &rows.missing_pi {
+        if efforts.contains_key(workspace) {
+            continue;
+        }
+        if let Some(file) = found.other_transcripts.get(owner)
+            && let Some(level) = effort::pi(file)
+        {
+            efforts.insert(workspace.clone(), level);
+        }
+    }
+    efforts
 }
 
 fn resolve_titles(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String, CliTitle)> {

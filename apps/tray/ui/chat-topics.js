@@ -44,7 +44,9 @@ function channelName(ctx, lead) {
 }
 function channelTitle(ctx, d) {
   const key = d.key || d.lead, title = channelName(ctx, key);
-  return ChatSwarm.isLead(ctx, d) ? L(`${title} · 小组群`, `${title} · Team`) : title;
+  if (!ChatSwarm.isLead(ctx, d)) return title;
+  const short = AN.stripRolePrefix ? AN.stripRolePrefix(title, ["组长", "Lead"]) : title;
+  return L(`${short} · 小组群`, `${short} · Team`);
 }
 // The same list for the ear. Its host is whoever hands out the work in it.
 function voiceChannel(ctx, d) {
@@ -57,14 +59,23 @@ function voiceChannel(ctx, d) {
 function channelHead(ctx, d) {
   const key = d.key || d.lead, who = ctx.desks.get(key);
   const icon = who || (ctx.logo && { provider: ctx.c.host, model: ctx.c.boss_art_model || seatHolder(ctx.c).model });
+  const isLead = ChatSwarm.isLead(ctx, d);
+  const fullName = channelName(ctx, key);
+  const leadFull = d.lead ? channelName(ctx, d.lead) : "";
+  const leadShort = leadFull && AN.stripRolePrefix ? AN.stripRolePrefix(leadFull, ["组长", "Lead"]) : leadFull;
   const team = [...ctx.desks.values()].filter(m => m.swarm?.lead === key).length;
-  const about = ChatSwarm.isLead(ctx, d) ? team ? L(`与主管、${team} 位组员`, `With the supervisor and ${team} members`) : L("与主管 · 还没派组员", "With the supervisor · no members yet")
-    : d.lead ? L(`与组长「${channelName(ctx, d.lead)}」`, `With their lead, ${channelName(ctx, d.lead)}`) : L("与主管", "With the supervisor");
+  const about = isLead ? team ? L(`与主管、${team} 位组员`, `With the supervisor and ${team} members`) : L("与主管 · 还没派组员", "With the supervisor · no members yet")
+    : d.lead ? L(`与组长「${leadShort}」`, `With their lead, ${leadShort}`) : L("与主管", "With the supervisor");
+  const fullAbout = !isLead && d.lead ? L(`与组长「${leadFull}」`, `With their lead, ${leadFull}`) : about;
+  const title = channelTitle(ctx, d);
+  const fullTitle = isLead ? L(`${fullName} · 小组群`, `${fullName} · Team`) : fullName;
+  const sub = [who && deskName(who), accountOf(who), about].filter(Boolean).join(" · ");
+  const fullSub = [who && deskName(who), accountOf(who), fullAbout].filter(Boolean).join(" · ");
   return {
     key: `channel|${!!ctx.logo}|${key}|${ctx.logo ? modelLogoKey(icon) : who ? deskChar(who) : ctx.c.host}`,
     ico: () => ctx.logo?.(icon)
       || (who ? ART.head(deskChar(who)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label)),
-    title: channelTitle(ctx, d), sub: [who && deskName(who), accountOf(who), about].filter(Boolean).join(" · "),
+    title, fullTitle, sub, fullSub,
   };
 }
 function taskDispatchLabel(m, ctx) {

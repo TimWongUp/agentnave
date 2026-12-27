@@ -315,6 +315,81 @@ def test_native_session_model_uses_exact_chat_latest_turn_not_defaults(
     assert list(_proto_fields(b"\xff" * 100_000)) == []
 
 
+def test_native_session_model_and_effort_reads_real_effort_without_guessing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.host import Host
+    from agentnave.native_sessions import session_model_and_effort
+
+    session = "01a14d5a-d23d-7263-b50d-ca6b5ac429dd"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    claude = tmp_path / "claude" / "projects" / "p" / f"{session}.jsonl"
+    claude.parent.mkdir(parents=True)
+    claude.write_text(
+        json.dumps(
+            {
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "effort": "high",
+                "message": {"model": "claude-opus-4-6"},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "assistant",
+                "timestamp": "2026-01-01T00:05:00Z",
+                "parent_tool_use_id": "sub-1",
+                "effort": "low",
+                "message": {"model": "claude-haiku"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert session_model_and_effort(Host("claude"), session) == ("claude-opus-4-6", "high")
+
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    codex = tmp_path / "codex" / "sessions" / "2026" / "01" / "01" / f"rollout-1-{session}.jsonl"
+    codex.parent.mkdir(parents=True)
+    codex.write_text(
+        json.dumps(
+            {
+                "type": "turn_context",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "payload": {"model": "gpt-5.4", "effort": "medium"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert session_model_and_effort(Host("codex"), session) == ("gpt-5.4", "medium")
+
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(tmp_path / "pi"))
+    pi = tmp_path / "pi" / "sessions" / "--proj--" / f"2026-01-01T00-00-00-000Z_{session}.jsonl"
+    pi.parent.mkdir(parents=True)
+    pi.write_text(
+        json.dumps(
+            {
+                "type": "message",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "message": {
+                    "role": "assistant",
+                    "model": "gemini-helium",
+                    "thinkingLevel": "xhigh",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert session_model_and_effort(Host("pi"), session) == ("gemini-helium", "xhigh")
+
+    # Hosts without a real recorded effort return None instead of guessing a default.
+    monkeypatch.setenv("GROK_HOME", str(tmp_path / "grok"))
+    grok = tmp_path / "grok" / "sessions" / "proj" / session / "chat_history.jsonl"
+    grok.parent.mkdir(parents=True)
+    grok.write_text(json.dumps({"type": "assistant", "model_id": "grok-build"}), encoding="utf-8")
+    assert session_model_and_effort(Host("grok"), session) == ("grok-build", None)
+
+
 def test_host_env_priority_validation_and_windows_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     from agentnave import host
 

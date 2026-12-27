@@ -53,7 +53,7 @@ test("large and small wheels have teeth of one size, and stand a pitch radius of
     const air = G.apart(Z) - G.wheel(Z).tip - G.wheel(G.TEETH.member).root;
     assert.ok(air > 0 && air < 2.5, `${air}`);
   }
-  assert.ok(G.wheel(Z).root >= 144 && G.wheel(m).root - G.RIM >= G.FACE / 2 - 0.6, "the teeth stand outside whoever is in the wheel, and the rim of a small one around the face");
+  assert.ok(G.wheel(Z).root >= 144 && G.wheel(m).root - 2 >= G.FACE / 2, "the teeth stand outside whoever is in the wheel, and the outer-only small gear leaves uniform clearance around the enlarged 80px face");
   // Drawn alike: the same rim, and teeth as high.
   const rim = (z) => { const d = G.outline(z), hole = Number(/ZM(\S+) 0A/.exec(d)[1]); return [G.wheel(z).root - hole, Math.max(...[...d.matchAll(/[LQ]([-\d.]+) ([-\d.]+)/g)].map(([, x, y]) => Math.hypot(x, y))) - hole]; };
   rim(m).forEach((v, i) => near(v, rim(Z)[i], 0.03, "rim and tooth"));
@@ -81,7 +81,7 @@ test("one to seven small wheels are in the mesh of the large one at any time: no
 test("neighbours never touch, in the mesh or back from it, and everyone stays within the parts others keep clear of", () => {
   const { G } = gears(), { tip } = G.wheel(G.TEETH.member);
   const spots = (Z, a) => [0, G.OUT].map((out) => [(G.apart(Z) + out) * Math.cos(a), (G.apart(Z) + out) * Math.sin(a)]);
-  for (const [n, more] of [[0], [1], [2], [3], [4], [5], [6], [7], [7, true]]) {
+  for (const [n, more] of [[0], [0, true], [1], [2], [3], [4], [5], [6], [7], [7, true]]) {
     const { Z, cells, parts, more: count, half } = G.team(n, more), what = `${n}${more ? " and more" : ""}`;
     assert.deepEqual([cells.length, Boolean(count)], [n, Boolean(more)]);
     near(cells.reduce((a, b) => a + b, 0), 0, 1e-9, `${what}: even to both sides`);
@@ -291,10 +291,83 @@ test("with less motion wanted nothing turns, and whoever is at work is in the me
 test("whatever became of someone their wheel has all its teeth, and the state is its colour", () => {
   const { G, host } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], drawn = (h) => h.gear.el.querySelector("path").getAttribute("d");
   G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
-  assert.deepEqual([drawn(hosts[0]), drawn(hosts[1]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  assert.deepEqual([drawn(hosts[0]), drawn(hosts[1]), drawn(lead)], [G.outerOutline(G.TEETH.member), G.outerOutline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  assert.equal(hosts[0].gear.el.className, "gear gear-outline");
+  assert.equal(hosts[0].gear.el.querySelector("path").getAttribute("fill-rule"), null, "small member gear has no inner cutout");
+  assert.equal((G.outerOutline(G.TEETH.member).match(/Z/g) || []).length, 1, "outerOutline is a single closed contour");
+  assert.equal(G.FACE, 80);
   G.set(lead, { ...spec(G, hosts, 2, []), calm: true });
-  assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outline(G.TEETH.member), G.outline(G.TEETH.lead)]);
+  assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outerOutline(G.TEETH.member), G.outline(G.TEETH.lead)]);
   assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
+});
+
+test("crowded 5+ seat meetings show up to 3 working full figures with stable in-place slot replacement and fixed 3-seat + '+N' footprint", () => {
+  const { G } = gears();
+  assert.equal(G.CROWD_AT, 5);
+  assert.equal(G.CROWD_SEATS, 3);
+  // Priority: ask before run, roster order within each tier; < 3 working shows only those (no padding).
+  const mk = (key, extra = {}) => ({ key, ask: false, run: false, done: false, lastAt: 0, ...extra });
+  const pick1 = G.crowdPick([
+    mk("a", { done: true }),
+    mk("b", { run: true }),
+    mk("c", { ask: true }),
+    mk("d", { run: true }),
+    mk("e", { run: true }),
+  ]);
+  assert.deepEqual([...pick1.slots], ["c", "b", "d"], "ask takes priority over run, capped at 3");
+  assert.equal(pick1.hidden, 2);
+  // Fewer than 3 working: show only those 2, never pad with done.
+  const pick2 = G.crowdPick([mk("a", { done: true }), mk("b", { run: true }), mk("c", { done: true }), mk("d", { run: true }), mk("e", { done: true })]);
+  assert.deepEqual([...pick2.slots], ["b", "d"]);
+  assert.equal(pick2.hidden, 3);
+  // In-place replacement: when middle seat finishes and a new worker takes over, other 2 stay in their exact slots.
+  const swap = G.crowdPick([
+    mk("c", { ask: true }),
+    mk("b", { done: true }),
+    mk("d", { run: true }),
+    mk("e", { run: true }),
+    mk("f", { done: true }),
+  ], ["c", "b", "d"]);
+  assert.deepEqual([...swap.slots], ["c", "e", "d"], "continuing seats c(0) and d(2) stay fixed while e replaces b at slot 1");
+  // Still-working seated attendees are never evicted by an earlier-roster attendee who starts running; only 'ask' can preempt.
+  const stay = G.crowdPick([
+    mk("a", { run: true }),
+    mk("b", { run: true }),
+    mk("c", { run: true }),
+    mk("d", { run: true }),
+    mk("e", { done: true }),
+  ], ["b", "c", "d"]);
+  assert.deepEqual([...stay.slots], ["b", "c", "d"], "newcomer running a must not evict still-running seated d");
+  const preempt = G.crowdPick([
+    mk("a", { ask: true }),
+    mk("b", { run: true }),
+    mk("c", { run: true }),
+    mk("d", { run: true }),
+    mk("e", { done: true }),
+  ], ["b", "c", "d"]);
+  assert.deepEqual([...preempt.slots], ["b", "c", "a"], "asking attendee a preempts slot 2 while b and c keep slots 0 and 1");
+  // Nobody working: show up to 3 most recently replied (by lastAt, or roster order fallback), never empty.
+  const idleTimed = G.crowdPick([
+    mk("s0", { done: true, lastAt: 100 }),
+    mk("s1", { done: true, lastAt: 500 }),
+    mk("s2", { done: true, lastAt: 300 }),
+    mk("s3", { done: true, lastAt: 400 }),
+    mk("s4", { done: true, lastAt: 200 }),
+  ]);
+  assert.deepEqual([...idleTimed.slots], ["s1", "s3", "s2"], "idle fallback orders by latest reply time");
+  const idleOrder = G.crowdPick(Array.from({ length: 6 }, (_, i) => mk(`k${i}`, { done: true })));
+  assert.deepEqual([...idleOrder.slots], ["k0", "k1", "k2"], "idle fallback uses roster order without timestamps");
+  // Fixed footprint: 1, 2, or 3 shown seats produce the exact same bench, pinion, parts, and key.
+  for (const side of ["under", "left", "right"]) {
+    const p1 = G.crowdTable(1, side), p2 = G.crowdTable(2, side), p3 = G.crowdTable(3, side);
+    assert.equal(p3.crowd, true);
+    assert.deepEqual(p1.parts, p3.parts, `crowdTable(1..3, ${side}) keeps identical footprint parts`);
+    assert.deepEqual(p2.parts, p3.parts);
+    assert.equal(p1.key, p3.key);
+    assert.ok(p3.more.x > p3.seats[2].x + 60, `crowdTable(${side}) places '+N' clear to the right of seat 3`);
+    const { pitch } = G.wheel(p3.Z);
+    near(Math.hypot(...p3.pin), pitch + G.wheel(p3.z).pitch, 1e-9, `crowdTable(${side}) pinion meshes`);
+  }
 });
 
 // ---- the chain

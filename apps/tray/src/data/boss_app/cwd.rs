@@ -40,7 +40,7 @@ pub(super) fn of(
     }
     let homes = homes();
     let mut found = apps.found.lock().unwrap_or_else(|p| p.into_inner());
-    apps.refresh_all(&mut found, &[], &[], &bosses, &homes);
+    apps.refresh_all(&mut found, &[], &[], &[], &bosses, &homes);
     resolve_cwds(apps, &bosses, &found, &homes)
 }
 

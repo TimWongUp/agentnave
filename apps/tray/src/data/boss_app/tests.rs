@@ -1211,3 +1211,221 @@ fn t3_antigravity_acp_records_provide_cwd_but_are_not_resumable_cli_or_desktop()
     assert_eq!(cwds.get("ws-file").map(String::as_str), Some(expected_proj));
     assert_eq!(cwds.get("ws-key").map(String::as_str), Some(expected_key));
 }
+
+#[test]
+fn boss_efforts_read_real_levels_from_claude_codex_and_pi_transcripts() {
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir
+        .path()
+        .join(format!("claude/projects/p/{CLAUDE_SESSION}.jsonl"));
+    write(
+        &claude,
+        concat!(
+            r#"{"type":"assistant","effort":"high","message":{"model":"claude-opus-4-6"}}"#,
+            "\n",
+            r#"{"type":"assistant","isSidechain":true,"effort":"low","message":{"model":"claude-haiku"}}"#,
+            "\n",
+        ),
+    );
+    let codex = dir.path().join(format!(
+        "codex/sessions/2026/01/01/rollout-1-{CODEX_SESSION}.jsonl"
+    ));
+    write(
+        &codex,
+        r#"{"type":"turn_context","payload":{"model":"gpt-5.4","effort":"xhigh"}}"#,
+    );
+    let pi = dir
+        .path()
+        .join(format!("pi/sessions/p/2026-01-01_{CLAUDE_SESSION}.jsonl"));
+    write(
+        &pi,
+        r#"{"type":"message","message":{"role":"assistant","model":"gemini-helium","thinkingLevel":"medium"}}"#,
+    );
+    let no_effort = dir
+        .path()
+        .join("claude/projects/p/01a14d5a-d23d-7263-b50d-ca6b5ac429ee.jsonl");
+    write(
+        &no_effort,
+        r#"{"type":"assistant","message":{"model":"claude-sonnet-4-6"}}"#,
+    );
+
+    let ws_db = rusqlite::Connection::open_in_memory().unwrap();
+    ws_db
+        .execute_batch(
+            "CREATE TABLE workspaces (
+                id TEXT PRIMARY KEY,
+                origin TEXT,
+                owner TEXT,
+                owner_host TEXT,
+                owner_file TEXT,
+                previous_host TEXT,
+                previous_file TEXT
+            );
+            CREATE TABLE conversations (
+                manager_session TEXT,
+                host TEXT
+            );",
+        )
+        .unwrap();
+    for (ws, host, file) in [
+        ("ws-claude", "claude", &claude),
+        ("ws-codex", "codex", &codex),
+        ("ws-pi", "pi", &pi),
+        ("ws-none", "claude", &no_effort),
+    ] {
+        ws_db
+            .execute(
+                "INSERT INTO workspaces VALUES (?1, ?1, ?1, ?2, ?3, NULL, NULL)",
+                rusqlite::params![ws, host, file.to_string_lossy().as_ref()],
+            )
+            .unwrap();
+    }
+
+    let (rows, ok) = BossRows::load(&ws_db);
+    assert!(ok);
+    let apps = BossApps::new();
+    let (_, _, _, efforts) = apps.route_data_from(&rows, Homes::default);
+    assert_eq!(efforts.get("ws-claude").map(String::as_str), Some("high"));
+    assert_eq!(efforts.get("ws-codex").map(String::as_str), Some("xhigh"));
+    assert_eq!(efforts.get("ws-pi").map(String::as_str), Some("medium"));
+    assert_eq!(efforts.get("ws-none"), None);
+}
+
+#[test]
+fn boss_efforts_never_leak_previous_pi_owner_after_handoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let pi_old = dir
+        .path()
+        .join(format!("pi/sessions/p/2026-01-01_{CLAUDE_SESSION}.jsonl"));
+    write(
+        &pi_old,
+        r#"{"type":"message","message":{"role":"assistant","model":"gemini-helium","thinkingLevel":"medium"}}"#,
+    );
+    let claude_new = dir
+        .path()
+        .join("claude/projects/p/01a14d5a-d23d-7263-b50d-ca6b5ac429ee.jsonl");
+    write(
+        &claude_new,
+        r#"{"type":"assistant","message":{"model":"claude-haiku-4-5"}}"#,
+    );
+    let pi_key = boss_key("pi", CLAUDE_SESSION);
+    let pi_home = dir.path().join("pi");
+
+    let ws_db = rusqlite::Connection::open_in_memory().unwrap();
+    ws_db
+        .execute_batch(
+            "CREATE TABLE workspaces (
+                id TEXT PRIMARY KEY,
+                origin TEXT,
+                owner TEXT,
+                owner_host TEXT,
+                owner_file TEXT,
+                previous_host TEXT,
+                previous_file TEXT
+            );
+            CREATE TABLE conversations (
+                manager_session TEXT,
+                host TEXT
+            );",
+        )
+        .unwrap();
+    // Handed off from Pi (with medium effort) to Claude (no effort recorded) and to Grok (no effort).
+    ws_db
+        .execute(
+            "INSERT INTO workspaces VALUES ('ws-ho-claude', ?1, 'new-claude', 'claude', ?2, 'pi', ?3)",
+            rusqlite::params![
+                &pi_key,
+                claude_new.to_string_lossy().as_ref(),
+                pi_old.to_string_lossy().as_ref()
+            ],
+        )
+        .unwrap();
+    ws_db
+        .execute(
+            "INSERT INTO workspaces VALUES ('ws-ho-grok', ?1, 'new-grok', 'grok', NULL, 'pi', ?2)",
+            rusqlite::params![&pi_key, pi_old.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+    // Current owner is Pi without saved owner_file: should still resolve by owner key.
+    ws_db
+        .execute(
+            "INSERT INTO workspaces VALUES ('ws-pi-key', ?1, ?1, 'pi', NULL, NULL, NULL)",
+            rusqlite::params![&pi_key],
+        )
+        .unwrap();
+
+    let homes = Homes {
+        other: vec![("pi".to_owned(), pi_home)],
+        ..Homes::default()
+    };
+    let (rows, ok) = BossRows::load(&ws_db);
+    assert!(ok);
+    let apps = BossApps::new();
+    let (_, _, _, efforts) = apps.route_data_from(&rows, || homes.clone());
+    assert_eq!(efforts.get("ws-ho-claude"), None);
+    assert_eq!(efforts.get("ws-ho-grok"), None);
+    assert_eq!(efforts.get("ws-pi-key").map(String::as_str), Some("medium"));
+}
+
+#[test]
+fn codex_effort_survives_long_turns_beyond_tail_window_and_clears_on_explicit_none() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let codex = dir.path().join(format!(
+        "codex/sessions/2026/01/01/rollout-long-{CODEX_SESSION}.jsonl"
+    ));
+    let pad = format!(
+        "{{\"type\":\"response_item\",\"payload\":\"{}\"}}\n",
+        "x".repeat(4096)
+    );
+    let mut initial = String::from(
+        "{\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-5.4\",\"effort\":\"xhigh\"}}\n",
+    );
+    // Push turn_context ~320 KiB behind EOF (beyond single 256 KiB WINDOW).
+    for _ in 0..80 {
+        initial.push_str(&pad);
+    }
+    write(&codex, &initial);
+
+    // Cold read steps back across bounded chunks and finds xhigh.
+    assert_eq!(effort::codex(&codex).as_deref(), Some("xhigh"));
+
+    // Growing file appends another ~320 KiB of tool output without a new turn_context:
+    // warm tail scan misses turn_context and retains cached xhigh instead of clearing.
+    effort::expire_cache_for_test(&codex);
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&codex).unwrap();
+        for _ in 0..80 {
+            f.write_all(pad.as_bytes()).unwrap();
+        }
+    }
+    assert_eq!(effort::codex(&codex).as_deref(), Some("xhigh"));
+
+    // Growing file appends a new `low` turn_context followed by >256 KiB of tool output in one
+    // burst: bounded scan back to previous `len` catches the new effort instead of staying stuck.
+    effort::expire_cache_for_test(&codex);
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&codex).unwrap();
+        writeln!(
+            f,
+            "{{\"type\":\"turn_context\",\"payload\":{{\"model\":\"gpt-5.4\",\"effort\":\"low\"}}}}"
+        )
+        .unwrap();
+        for _ in 0..80 {
+            f.write_all(pad.as_bytes()).unwrap();
+        }
+    }
+    assert_eq!(effort::codex(&codex).as_deref(), Some("low"));
+
+    // Explicit new turn_context with no effort field clears the cached effort.
+    effort::expire_cache_for_test(&codex);
+    {
+        let mut f = fs::OpenOptions::new().append(true).open(&codex).unwrap();
+        writeln!(
+            f,
+            "{{\"type\":\"turn_context\",\"payload\":{{\"model\":\"gpt-5.4\"}}}}"
+        )
+        .unwrap();
+    }
+    assert_eq!(effort::codex(&codex), None);
+}

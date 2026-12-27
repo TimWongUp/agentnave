@@ -22,7 +22,7 @@
 .voice-cover-heads[data-count="2"] > * { grid-row: span 2; }
 .voice-cover-heads[data-count="3"] > :first-child { grid-row: span 2; }
 .voice-cover-heads[data-count="5"] > :nth-child(n+3), .voice-cover-heads[data-count="6"] > * { grid-column: span 2; }
-.voice-cover-heads .head { display: block; width: 100%; height: 100%; background: center / cover no-repeat; }
+.voice-cover-heads .head { display: block; width: 100%; height: 100%; }
 .voice-album-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .voice-album-title { max-width: 100%; align-self: flex-start; padding: 0; border: 0; background: none; overflow: hidden; color: var(--ink); font: inherit; font-size: var(--text-sm); font-weight: var(--fw-semibold); line-height: var(--lh-snug); text-align: left; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .voice-album-title:disabled { cursor: default; }
@@ -39,7 +39,7 @@
 .voice-queue-row:hover { background: var(--card-hover); }
 /* The row's play button covers it. */
 .voice-queue-play { position: absolute; inset: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
-.voice-queue-head .head { display: block; width: 34px; height: 34px; border-radius: 6px; background: var(--card-hover) center / cover no-repeat; box-shadow: 0 0 0 .5px var(--line); }
+.voice-queue-head .head { display: block; width: 34px; height: 34px; border-radius: 6px; background-color: var(--card-hover); box-shadow: 0 0 0 .5px var(--line); }
 .voice-queue-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; pointer-events: none; }
 .voice-queue-line { overflow: hidden; color: var(--ink); font-size: var(--text-sm); font-weight: var(--fw-medium); white-space: nowrap; text-overflow: ellipsis; }
 .voice-queue-who { display: flex; align-items: baseline; gap: 5px; min-width: 0; color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }

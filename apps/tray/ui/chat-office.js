@@ -85,6 +85,151 @@ const svg = (tag, attrs, ...children) => {
 const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200", "aria-hidden": "true" },
   svg("circle", { class: "line", r: "99", pathLength: "360" }), svg("circle", { class: "mark", r: "95", pathLength: "144" }));
 const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
+// Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
+let arcSeq = 0;
+const ARC_RIM_GAP = 2.4; // screen px between glyph cap/ascender top (incl. AA) and innermost ring/gear edge across all zooms
+const ARC_ASCENDER = 0.77; // rendered glyph ascender + AA height above SVG baseline as a share of fontPx
+const ARC_SPEC = {
+  // Innermost visible rim radius in disc coordinates (R=144 for layer-2, R=232 for boss):
+  // - plain direct: Clockwork gear hole inner edge (137.0), Tide .frame .line r=99 inner edge (141.3)
+  // - lead/review with .frame .mark: Clockwork r=94.2 inner edge (135.1), Tide r=95 inner edge (136.3)
+  // - pro with dotted .frame .mark (stroke 1.7): Clockwork (134.4), Tide (135.6)
+  // - boss inner white ring: 229.2
+  lead: {
+    R: 144, rim: 137.0, tideRim: 141.3,
+    markRim: { lead: 135.1, review: 135.1, pro: 134.4 },
+    tideMarkRim: { lead: 136.3, review: 136.3, pro: 135.6 },
+    outer: 134, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180,
+  },
+  boss: { R: 232, rim: 229.2, tideRim: 229.2, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
+};
+function arcRim(kind, geared = true, markKind = "") {
+  const spec = ARC_SPEC[kind];
+  if (markKind) {
+    const map = geared ? spec.markRim : spec.tideMarkRim;
+    if (map && map[markKind]) return map[markKind];
+  }
+  return geared ? spec.rim : spec.tideRim;
+}
+function arcRadius(kind, au, k = 1, geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true, markKind = "") {
+  const fontPx = 12 * au, safeK = Math.max(0.1, k || 1);
+  const rim = arcRim(kind, geared, markKind);
+  return Math.max(40, rim - Math.min(12, ARC_RIM_GAP / safeK) - ARC_ASCENDER * fontPx);
+}
+function arcPathD(r, span) {
+  const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
+  return `M${-x} ${y}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${x} ${y}`;
+}
+function arcFrame(kind) {
+  const { R, outer, span } = ARC_SPEC[kind], id = `arc-m-${++arcSeq}`;
+  const path = svg("path", { id, d: arcPathD(outer - 16, span) });
+  const tp = svg("textPath", { href: `#${id}`, startOffset: "50%", "text-anchor": "middle" });
+  tp.setAttributeNS?.("http://www.w3.org/1999/xlink", "xlink:href", `#${id}`);
+  const node = svg("svg", { class: "arc-meta", viewBox: `${-R} ${-R} ${2 * R} ${2 * R}`, "aria-hidden": "true" },
+    svg("defs", {}, path),
+    svg("text", {}, tp),
+  );
+  node.dataset.arcKind = kind;
+  return { node, path, tp, kind, r: 0, text: "", model: "", effort: "" };
+}
+let arcMeasureCtx = null;
+function arcMeasureFont(fontPx, weightToken = "--fw-regular") {
+  const cs = typeof getComputedStyle === "function" && globalThis.document?.documentElement
+    ? getComputedStyle(document.documentElement)
+    : null;
+  const weight = cs?.getPropertyValue(weightToken).trim() || "normal";
+  const family = cs?.getPropertyValue("--sans").trim() || "sans-serif";
+  return [weight, `${fontPx}px`, family].join(" ");
+}
+function measureArcPx(text, fontPx, weightToken = "--fw-regular") {
+  if (!text) return 0;
+  if (globalThis.document?.createElement) {
+    if (!arcMeasureCtx) arcMeasureCtx = document.createElement("canvas").getContext?.("2d") || null;
+    if (arcMeasureCtx) {
+      arcMeasureCtx.font = arcMeasureFont(fontPx, weightToken);
+      return arcMeasureCtx.measureText(text).width;
+    }
+  }
+  let w = 0;
+  for (const ch of text) w += ch.charCodeAt(0) > 127 ? fontPx * 0.98 : fontPx * 0.56;
+  return w;
+}
+function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
+  if (!model && !effort) return "";
+  if (!model) return measureArcPx(effort, fontPx) <= maxPx ? effort : "";
+  const full = effort ? `${model} · ${effort}` : model;
+  if (measureArcPx(full, fontPx) <= maxPx) return full;
+  if (effort && / · fast$/.test(effort)) {
+    const noFast = `${model} · ${effort.replace(/ · fast$/, "")}`;
+    if (measureArcPx(noFast, fontPx) <= maxPx) return noFast;
+  }
+  // Never clip the model name on SVG textPath: show it whole if it fits the arc, otherwise hide (hover still shows it).
+  return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
+}
+function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.camera?.()?.k || 1) {
+  if (!arc) return;
+  const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
+  const geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true;
+  const r = arcRadius(arc.kind, au, k, geared, arc.markKind || "");
+  const usable = 2 * r * (span - 0.06);
+  const maxUsable = 2 * r * ((maxSpan || span) - 0.06);
+  const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
+  const needSpan = shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
+  if (Math.abs(arc.r - r) > 0.2 || arc.span !== needSpan) {
+    arc.r = r;
+    arc.span = needSpan;
+    setAttr(arc.path, "d", arcPathD(r, needSpan));
+  }
+  if (arc.text !== shown) {
+    arc.text = shown;
+    setText(arc.tp, shown);
+  }
+  setAttr(arc.node, "data-empty", shown ? null : "");
+}
+// Break a two-line disc label without leaving a single orphan character: prefer splitting at a space,
+// otherwise balance the two lines while staying within each row's chord (line1Px, line2Px).
+function balanceTwoLines(raw, line1Px, line2Px, measurePx) {
+  const text = String(raw || "").trim();
+  if (!text || !line1Px || measurePx(text) <= line1Px) return { text, narrow: false };
+  const spaces = [];
+  for (let i = 0; i < text.length; i++) if (text[i] === " ") spaces.push(i);
+  let bestOverflow = null;
+  if (spaces.length) {
+    let best = null;
+    for (const i of spaces) {
+      const a = text.slice(0, i).trim(), b = text.slice(i + 1).trim();
+      if (!a || !b) continue;
+      const wa = measurePx(a), wb = measurePx(b);
+      const orphan = [...a].length <= 1 || [...b].length <= 1;
+      if (wa <= line1Px && wb <= line2Px) {
+        const score = (orphan ? 1e6 : 0) + Math.abs(wa - wb);
+        if (!best || score < best.score) best = { text: `${a}\n${b}`, narrow: false, score };
+      } else if (wa <= line2Px && [...a].length >= 2) {
+        if (!bestOverflow || wa > bestOverflow.wa) bestOverflow = { text: `${a}\n${b}`, narrow: true, wa };
+      }
+    }
+    if (best) return { text: best.text, narrow: false };
+  }
+  const chars = [...text];
+  if (chars.length >= 4) {
+    // Character-level split: prefer CJK/word boundaries, penalize mid-Latin-word splits heavily but still prefer them over ellipsis.
+    let best = null;
+    for (let k = 2; k <= chars.length - 2; k++) {
+      const a = chars.slice(0, k).join("").trim(), b = chars.slice(k).join("").trim();
+      if ([...a].length < 2 || [...b].length < 2) continue;
+      const wa = measurePx(a), wb = measurePx(b);
+      if (wa <= line1Px && wb <= line2Px) {
+        const midWord = /[A-Za-z0-9]/.test(chars[k - 1]) && /[A-Za-z0-9]/.test(chars[k]);
+        const punctBonus = /[·/\- ]$/.test(a) ? -8 : 0;
+        const score = (midWord ? 1e4 : 0) + Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) + punctBonus;
+        if (!best || score < best.score) best = { text: `${a}\n${b}`, narrow: false, score };
+      }
+    }
+    if (best) return { text: best.text, narrow: false };
+  }
+  if (bestOverflow) return { text: bestOverflow.text, narrow: true };
+  return { text, narrow: true };
+}
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
   kimi: "#dfe3ee", minimax: "#ffbfd0", qwen: "#dacdfb", hunyuan: "#bfe9fd", doubao: "#fde09a", muse: "#ffc8cd" };
@@ -118,6 +263,8 @@ function renderHead(c, n) {
     state.head = {
       title: h("h1"),
       sub: h("span.fh-sub"),
+      subKey: "",
+      usage: typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null,
       run: h("span.pill.tone-run"),
       iso: h("button.pill.act", { type: "button" }),
     };
@@ -126,18 +273,19 @@ function renderHead(c, n) {
       back,
       state.head.title,
       state.head.sub,
-      h("span.fh-sum", {}, state.head.iso, state.head.run),
+      h("span.fh-sum", {}, state.head.usage, state.head.iso, state.head.run),
     );
   }
   const t = state.head;
   setText(t.title, shownName(c));
-  setText(t.sub, c.label);
+  renderHeadSub(t, c);
   const dirs = c.isolated?.length || 0;
   t.iso.hidden = !dirs;
   setClass(t.iso, "pill act tone-idle");
   setText(t.iso, isolatedCount(dirs));
   t.run.hidden = !n.running && !n.review;
   setText(t.run, n.running ? L(`${n.running} 个在工作`, `${n.running} working`) : L("会议进行中", "In meeting"));
+  if (typeof ChatUsage !== "undefined") ChatUsage.show(c.group);
   if (typeof ChatGit !== "undefined") ChatGit.decorateHead?.(t, c);
 }
 
@@ -158,14 +306,21 @@ function seatHolder(c) {
   const at = marks.length && c.handoff === "changed" ? Math.max(...marks) : null;
   const later = (m) => m.speaker.provider === c.host && (at === null || AN.at(m.time) >= at);
   const earlier = (m) => !later(m);
-  const modelOf = (when) => bossSpeech(c, (m) => m.speaker.model && when(m))?.model || "";
+  // Pick model and effort from the same message so a newer model never inherits an older turn's effort.
+  const metaOf = (when) => {
+    const s = bossSpeech(c, (m) => m.speaker.model && when(m));
+    return { model: s?.model || "", effort: s?.effort || "" };
+  };
   const before = c.previous_host || (c.handoff === "changed" && bossSpeech(c, earlier)?.provider) || "";
   // Handoff metadata alone is not work: only a dispatch or hosting message earns a portrait.
   const workedBefore = (m) => earlier(m) && m.speaker.provider === before;
-  if (!before || !bossSpeech(c, workedBefore)) return { host: c.host, model: modelOf(later), former: null };
-  const former = { host: before, model: modelOf((m) => earlier(m) && m.speaker.provider === before) };
-  if (!bossSpeech(c, later)) return { ...former, former: null };
-  return { host: c.host, model: modelOf(later), former };
+  if (!before || !bossSpeech(c, workedBefore)) return { host: c.host, ...metaOf(later), current: true, former: null };
+  const former = {
+    host: before,
+    ...metaOf((m) => earlier(m) && m.speaker.provider === before),
+  };
+  if (!bossSpeech(c, later)) return { ...former, current: false, former: null };
+  return { host: c.host, ...metaOf(later), current: true, former };
 }
 // `live` only means a server is running work right now; an idle boss dozes off like its desks do.
 function recentlyActive(c) {
@@ -252,17 +407,17 @@ function createBoss() {
     rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.front);
   }
   OfficeLook.strip(el.boss);
-  const ring = linearOffice() ? [] : [h("i.boss-ring")];
+  rec.arc = linearOffice() ? null : arcFrame("boss");
+  const ring = linearOffice() ? [] : [h("i.boss-ring"), rec.arc.node];
   // linear lists the meetings under the supervisor; the canvas has them in its corner
   rec.meetsSec = h("div.side-sec", { hidden: true });
   rec.meets = h("div.boss-side", { hidden: true }, rec.meetsSec);
-  const usage = typeof ChatUsage !== "undefined" ? ChatUsage.mount() : null;
   el.boss.replaceChildren(
     h("h2.zone-h", {}, h("span.zone-name", {}, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office")), rec.state),
     (rec.row = h(
       "div.boss-row",
       {},
-      h("div.boss-mid", {}, ...ring, rec.scene, h("div.label", {}, rec.cli, rec.st), usage),
+      h("div.boss-mid", {}, ...ring, rec.scene, h("div.label", {}, rec.cli, rec.st)),
       rec.meets,
     )),
   );
@@ -287,72 +442,135 @@ function activeSelection() {
 function handoffParts(c) {
   const parts = [];
   for (const item of c.handoff_from || []) {
+    const at = AN.at(item.claimed_at);
     if (item.status === "linked" && item.group) {
-      parts.push({
-        text: L(`接手自 ${item.label}「${item.title}」`, `Taken over from ${item.label} "${item.title}"`),
-        group: item.group,
-      });
+      const prefix = L(`接手自 ${item.label}「`, `Taken over from ${item.label} "`), suffix = L("」", '"');
+      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent") });
+      parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent"), at });
     }
   }
   for (const item of c.handoff_to || []) {
+    const at = AN.at(item.claimed_at);
     if (item.status === "marked") {
-      parts.push({ text: L("已标为已接手", "Marked as taken over") });
+      parts.push({ text: L("已标为已接手", "Marked as taken over"), at });
     } else if (item.status === "claimed") {
-      parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`) });
+      parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`), at });
     } else if (item.status === "linked" && item.group) {
-      parts.push({
-        text: L(`已由 ${item.label}「${item.title}」接手`, `Taken over by ${item.label} "${item.title}"`),
-        group: item.group,
-      });
+      const prefix = L(`已由 ${item.label}「`, `Taken over by ${item.label} "`), suffix = L("」接手", '"');
+      parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L(`已由 ${item.label} 接手（已清理）`, `Taken over by ${item.label} (cleaned)`) });
+      parts.push({ text: L(`已由 ${item.label} 接手（已清理）`, `Taken over by ${item.label} (cleaned)`), at });
     }
   }
   return parts;
 }
-// `model`: what the supervisor runs on, and how hard it tries where that is told.
-function renderBossState(rec, parts, tookOver, model, effort = "") {
-  const linkTexts = parts.map((p) => p.text);
-  const allTexts = [...linkTexts, tookOver, model].filter(Boolean);
-  const full = [...allTexts, effort].filter(Boolean).join(" · ");
-  if (!parts.length && !effort) {
+function handoffNotes(c) {
+  return [...handoffParts(c), ...(c.took_over ? [{ text: c.took_over, at: 0 }] : [])];
+}
+let handoffMeasureCtx = null;
+function measureHandoffPx(text, node) {
+  if (!globalThis.document?.createElement || typeof getComputedStyle !== "function") return 0;
+  if (!handoffMeasureCtx) handoffMeasureCtx = document.createElement("canvas").getContext?.("2d") || null;
+  if (!handoffMeasureCtx) return 0;
+  const cs = getComputedStyle(node);
+  handoffMeasureCtx.font = cs.font || `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  return handoffMeasureCtx.measureText(text).width;
+}
+function fitHandoffTitle(titleEl) {
+  const full = titleEl?.dataset?.fullTitle;
+  if (!full) return;
+  setText(titleEl, full);
+  const avail = titleEl.clientWidth;
+  if (!avail || titleEl.scrollWidth <= avail + 0.5) return;
+  const chars = [...full];
+  let lo = 0, hi = chars.length;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (measureHandoffPx(`${chars.slice(0, mid).join("")}…`, titleEl) <= avail - 0.5) lo = mid;
+    else hi = mid - 1;
+  }
+  setText(titleEl, lo > 0 ? `${chars.slice(0, lo).join("")}…` : "…");
+}
+// The office header carries the app name and the latest handoff record (by claimed_at when present); earlier ones stay in its tooltip.
+function renderHeadSub(t, c) {
+  const notes = handoffNotes(c);
+  const latest = notes.length
+    ? notes.reduce((best, cur) => (cur.at > 0 && cur.at >= (best.at || 0)) || (!best.at && !cur.at) ? cur : best, notes[0])
+    : null;
+  const tip = notes.length ? notes.map((p) => p.text).join("\n") : null;
+  const key = JSON.stringify([c.label || "", latest, tip || ""]);
+  const fitKey = () => `${el.head?.clientWidth || 0}|${el.head?.querySelector?.(".fh-sum")?.offsetWidth || 0}`;
+  if (t.subKey === key) {
+    const nextKey = fitKey();
+    if (t.hoTitle && el.head?.clientWidth && t.hoFitKey !== nextKey) {
+      t.hoFitKey = nextKey;
+      fitHandoffTitle(t.hoTitle);
+    }
+    return;
+  }
+  t.subKey = key;
+  t.hoTitle = null;
+  t.hoFitKey = "";
+  const nodes = [h("span.fh-app", {}, c.label || "")];
+  if (latest) {
+    let content;
+    if (latest.title != null) {
+      t.hoTitle = h("span.fh-ho-title", { "data-full-title": latest.title }, latest.title);
+      content = [h("span.fh-ho-fix", {}, latest.prefix), t.hoTitle, h("span.fh-ho-fix", {}, latest.suffix)];
+    } else {
+      content = [h("span.fh-ho-title", {}, latest.text)];
+    }
+    const ho = latest.group
+      ? h("a.fh-ho", { href: href(`/chat/${encodeURIComponent(latest.group)}`), title: tip }, ...content)
+      : h("span.fh-ho", { title: tip }, ...content);
+    if (latest.group) {
+      ho.addEventListener?.("click", (e) => {
+        e.preventDefault();
+        go(`/chat/${encodeURIComponent(latest.group)}`);
+      });
+    }
+    nodes.push(h("span.fh-sep", {}, " · "), ho);
+  }
+  t.sub.replaceChildren(...nodes);
+  setAttr(t.sub, "title", tip);
+  if (t.hoTitle && el.head) {
+    if (!t.hoResize && typeof ResizeObserver === "function") {
+      t.hoResize = new ResizeObserver(() => {
+        if (!t.hoTitle) return;
+        const nextKey = fitKey();
+        if (t.hoFitKey === nextKey) return;
+        t.hoFitKey = nextKey;
+        fitHandoffTitle(t.hoTitle);
+      });
+      t.hoResize.observe(el.head);
+      const sumEl = el.head.querySelector?.(".fh-sum");
+      if (sumEl) t.hoResize.observe(sumEl);
+    }
+    t.hoFitKey = fitKey();
+    if (el.head.clientWidth) fitHandoffTitle(t.hoTitle);
+    else if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => t.hoTitle && fitHandoffTitle(t.hoTitle));
+  }
+}
+// Only the supervisor's model and effort live under their name; without a recorded model, leave it empty.
+function renderBossState(rec, model, effort = "") {
+  const shownModel = model || "";
+  const shownEffort = shownModel ? effort || "" : "";
+  const full = [shownModel, shownEffort].filter(Boolean).join(" · ");
+  if (!shownEffort) {
     if (rec.stateKey) {
       rec.state.replaceChildren?.();
       rec.stateKey = "";
     }
-    setText(rec.state, full);
+    setText(rec.state, shownModel);
   } else {
-    const key = JSON.stringify([parts, tookOver || "", model, effort]);
+    const key = JSON.stringify([shownModel, shownEffort]);
     if (rec.stateKey !== key) {
       rec.stateKey = key;
-      const items = [
-        ...parts,
-        ...(tookOver ? [{ text: tookOver }] : []),
-        ...(model ? [{ text: model }] : []),
-      ];
-      const nodes = [];
-      items.forEach((item, index) => {
-        if (index > 0) nodes.push(" · ");
-        if (item.group) {
-          const link = h("a.boss-link", { href: href(`/chat/${encodeURIComponent(item.group)}`) }, item.text);
-          link.addEventListener?.("click", (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            go(`/chat/${encodeURIComponent(item.group)}`);
-          });
-          nodes.push(link);
-        } else {
-          nodes.push(item.text);
-        }
-      });
-      if (effort) nodes.push(h("span.eff", {}, h("i", {}, " · "), h("span", {}, effort)));
-      rec.state.replaceChildren(...nodes);
+      rec.state.replaceChildren(shownModel, h("span.eff", {}, h("i", {}, " · "), h("span", {}, shownEffort)));
     }
   }
   setAttr(rec.state, "title", full || null);
-  return [...linkTexts, tookOver].filter(Boolean);
 }
 function updateBoss(rec, c, n) {
   const holder = seatHolder(c);
@@ -391,17 +609,19 @@ function updateBoss(rec, c, n) {
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
   if (!linearOffice()) OfficeLook.wear(el.boss, { kind: "boss", tone: mood === "working" ? "run" : "rest" });
-  const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model } }) : { name: "", effort: "" };
-  const notes = renderBossState(rec, handoffParts(c), c.took_over, named.name, named.effort);
-  const zhNote = notes.length ? `${notes.join("，")}，` : "";
-  const enNote = notes.length ? `${notes.join(", ")}, ` : "";
-  setAttr(
-    el.boss,
-    "aria-label",
-    L(`主管办公室，${zhNote}${rec.st.textContent}，查看全部消息`, `Supervisor’s office, ${enNote}${rec.st.textContent}, view all messages`),
-  );
+  const effort = holder.effort || (holder.current && holder.host === c.host ? c.boss_effort : "") || "";
+  const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model }, effort }) : { name: "", effort: "" };
+  renderBossState(rec, named.name, named.effort);
+  if (rec.arc) {
+    rec.arc.model = named.name || "";
+    rec.arc.effort = named.name ? named.effort || "" : "";
+    syncArc(rec.arc);
+  }
+  const notes = handoffNotes(c).map((p) => p.text);
+  const meta = [named.name, named.effort].filter(Boolean).join(" · ");
+  const zhParts = [L("主管办公室", "Supervisor’s office"), meta, ...notes, rec.st.textContent, L("查看全部消息", "view all messages")].filter(Boolean);
+  setAttr(el.boss, "aria-label", zhParts.join(L("，", ", ")));
   el.boss.classList.toggle("sel", activeSelection()?.kind === "boss");
-  if (typeof ChatUsage !== "undefined") ChatUsage.show(c.group);
 }
 
 // Once the new boss has spoken, a different former character hangs on the wall to its left.
@@ -510,17 +730,48 @@ function meetingsNode(c, ctx) {
   toggle.addEventListener("click", (e) => { e.stopPropagation(); showCorner(open ? null : "meets"); });
   return (rec.el = h("div.optimized.meets", { "aria-label": L(`会议，${c.rooms.length} 场`, `Meetings, ${c.rooms.length}`) }, toggle, open ? rec.list : null));
 }
-// The members of a team that have no place on the canvas, in the same rows, beside the number that counts them there.
+function restTarget(key) {
+  if (!key) return null;
+  if (typeof key === "string" && key.startsWith("room:")) {
+    const id = key.slice(5), rec = state.roomRecs.get(id);
+    if (!rec?.el?.isConnected || !rec.crowdFolded?.length || rec.more.hidden) return null;
+    return {
+      roomId: id,
+      name: rec.title.textContent || L("会议", "Meeting"),
+      button: rec.more,
+      items: rec.crowdFolded.map(({ seat, d, info, name, tone }) => ({
+        scope: { kind: "room", id, key: seat.desk || undefined },
+        heads: d ? [d] : [],
+        name: d?.role || name,
+        tone,
+        sub: [d?.role && name, info.word].filter(Boolean).join(" · "),
+        time: "",
+      })),
+    };
+  }
+  const rest = ChatSwarm.others(key);
+  if (!rest) return null;
+  return {
+    name: rest.name,
+    button: rest.button,
+    items: rest.list.map((d) => ({
+      scope: { kind: "desk", key: d.key },
+      heads: [d],
+      name: d.role || deskName(d),
+      tone: ChatSwarm.ownTone ? ChatSwarm.ownTone(d) : ChatSwarm.tone(d),
+      sub: [d.role && deskName(d), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · "),
+      time: d.last_active ? relTime(d.last_active) : "",
+    })),
+  };
+}
+// The members of a team or meeting that have no place on the canvas, in the same rows, beside the number that counts them there.
 function restNode(ctx) {
-  const rest = state.restOf && ChatSwarm.others(state.restOf);
+  const rest = restTarget(state.restOf);
   if (!rest) return (state.restOf = null);
   const rec = (state.restRec ||= { list: h("div.optimized-rows.side-sec") });
-  sideList(rec.list, rest.name, rest.list.map((d) => ({
-    scope: { kind: "desk", key: d.key }, heads: [d], name: d.role || deskName(d), tone: ChatSwarm.tone(d),
-    sub: [d.role && deskName(d), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · "), time: d.last_active ? relTime(d.last_active) : "",
-  })));
+  sideList(rec.list, rest.name, rest.items);
   rec.el ||= h("div.optimized.rest", {}, rec.list);
-  setAttr(rec.el, "aria-label", L(`${rest.name}的其余成员，${rest.list.length} 人`, `More members of ${rest.name}, ${rest.list.length}`));
+  setAttr(rec.el, "aria-label", L(`${rest.name}的其余成员，${rest.items.length} 人`, `More members of ${rest.name}, ${rest.items.length}`));
   return rec.el;
 }
 function renderSides(rec, c, ctx) {
@@ -580,7 +831,7 @@ function deskArt(rec, d, compact, inFan) {
     if (inFan) rec.el.prepend(rec.slice);
   }
   if (compact) {
-    if (rec.scene?.parentNode) { rec.scene.remove(); rec.frame.remove(); }
+    if (rec.scene?.parentNode) { rec.scene.remove(); rec.frame.remove(); rec.arc?.node?.remove(); }
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
     if (rec.faceKey !== key) {
       rec.faceKey = key;
@@ -598,7 +849,7 @@ function deskArt(rec, d, compact, inFan) {
   }
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
-    rec.el.prepend((rec.frame ||= ringFrame()));
+    rec.el.prepend((rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
     OfficeLook.strip(rec.el);
   }
   dress(rec, deskChar(d), rec.scene, rec.front);
@@ -616,6 +867,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   const worker = Boolean(led);
   const compact = worker || folded || linear || Boolean(d.room);
   const tone = typeof ChatSwarm !== "undefined" ? ChatSwarm.tone(d) : "";
+  const own = typeof ChatSwarm !== "undefined" && ChatSwarm.ownTone ? ChatSwarm.ownTone(d) : tone;
   const caption = worker && !linear;
   setHidden(rec.lead, !team || worker);
   setText(rec.lead, L("组长", "Lead"));
@@ -627,9 +879,10 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.reviewer, L("评审", "Review"));
   setAttr(rec.specialist, "title", d.bot || null);
   setHidden(rec.state, !linear);
-  if (linear) setState(rec.state, tone, { ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped") }[tone]);
+  if (linear) setState(rec.state, own, { ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped") }[own]);
   setAttr(rec.el, "data-tone", tone);
-  setAttr(rec.el, "data-kind", !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null);
+  const deskKind = !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null;
+  setAttr(rec.el, "data-kind", deskKind);
   deskArt(rec, d, compact, worker && !folded && !linear);
   setAttr(rec.el, "data-key", d.key);
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
@@ -651,9 +904,17 @@ function updateDesk(rec, d, ctx, folded = false) {
   setText(rec.model, bare);
   setText(rec.word, effort);
   setHidden(rec.effort, !effort);
+  if (rec.arc && !compact) {
+    rec.arc.model = d.role ? bare : "";
+    rec.arc.effort = effort || "";
+    rec.arc.markKind = deskKind || "";
+    syncArc(rec.arc);
+  }
   OfficeLook.wear(rec.el, { kind: linear || (compact && !rec.slice) ? null : rec.slice ? "arc" : "ring", tone });
   setText(rec.cliText, cliOf(d));
-  setText(rec.role, d.role || "");
+  const isLead = !rec.lead.hidden;
+  const shownRole = d.role && isLead && AN.stripRolePrefix ? AN.stripRolePrefix(d.role, ["组长", "Lead"]) : d.role || "";
+  setText(rec.role, shownRole);
   setAttr(rec.role, "title", d.role || null);
   setAttr(rec.el, "data-named", d.role ? "" : null);
   setText(
@@ -684,6 +945,7 @@ function roundText(r) {
 // A meeting is a room of its own: everyone's figure sits at one table, what they say over their head, their name and their
 // part below it. How the table is built and the room is walled is the theme's (chat.css, office-look.css).
 function createRoom(r) {
+  const moreText = h("span");
   const rec = {
     id: r.id,
     title: h("span.zone-title"),
@@ -691,13 +953,24 @@ function createRoom(r) {
     count: h("b.room-n"), // answers that wait for the supervisor
     table: h("i.table", { "aria-hidden": "true" }),
     bench: svg("svg", { class: "bench", "aria-hidden": "true" }, ...["top", "front", "edge"].map((part) => svg("path", { class: part }))),
+    moreText,
+    more: h("button.seat-more", { type: "button", hidden: true }, moreText),
     scene: h("div.mscene"),
+    crowdSlots: [],
+    crowdAll: null,
+    crowdFolded: null,
   };
   rec.el = h("section.zone.room", { role: "button", tabindex: "0" },
     rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
-  const open = event => {
+  const open = (event) => {
+    if (event?.target?.closest?.(".seat-more")) {
+      event.stopPropagation();
+      const restKey = `room:${r.id}`;
+      showCorner(state.restOf === restKey ? null : "rest", true, restKey);
+      return;
+    }
     const seat = event?.target?.closest?.(".seat");
-    openScope({ kind: "room", id: r.id, key: seat?.dataset.desk }, rec.el);
+    openScope({ kind: "room", id: r.id, key: seat?.dataset.desk }, seat || rec.el);
   };
   rec.el.addEventListener("click", open);
   rec.el.addEventListener("contextmenu", (e) => Actions.roomMenu(r.id, e));
@@ -706,7 +979,7 @@ function createRoom(r) {
     if (e.target?.isContentEditable || tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      open();
+      open(e);
     }
   });
   return rec;
@@ -714,7 +987,11 @@ function createRoom(r) {
 function seatRec(id) {
   let seat = state.seatRecs.get(id);
   if (!seat) {
-    seat = { say: h("span.say", { "aria-hidden": "true" }), plate: h("span.plate.tag"), nm: h("span.seat-nm") };
+    seat = {
+      say: h("span.say", { "aria-hidden": "true" }),
+      plate: h("span.plate.tag"),
+      nm: h("span.seat-nm"),
+    };
     seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), h("span.card", {}, seat.nm, seat.plate));
     state.seatRecs.set(id, seat);
   }
@@ -724,50 +1001,174 @@ function seatRec(id) {
 const SEAT = {
   run: () => ({ mood: "speaking", word: L("作答中", "Replying"), busy: true }),
   done: () => ({ mood: "idle", word: L("已作答", "Replied") }),
+  ask: () => ({ mood: "idle", word: L("待审核", "Pending review") }),
   bad: () => ({ mood: "failed", word: L("未成功", "Failed") }),
   wait: () => ({ mood: "idle", word: L("等待发言", "Waiting to speak"), quiet: true }),
   none: () => ({ mood: "idle", word: L("缺席", "Absent"), quiet: true }),
 };
+function swapFade(scene, meta, arrivingEl) {
+  if (!meta || !arrivingEl) return;
+  if (meta.pos.left) arrivingEl.style.left = meta.pos.left;
+  if (meta.pos.top) arrivingEl.style.top = meta.pos.top;
+  for (const [v, val] of meta.pos.vars) if (val) arrivingEl.style.setProperty(v, val);
+  if (!meta.ghost || typeof arrivingEl.animate !== "function") return;
+  // In flex-laid rooms (Tide), seats have no inline left/top: pin the absolute ghost to the exact leaving slot box
+  // so it never joins the flex row or shifts neighboring seats / "+N".
+  if (!meta.ghost.style.left && Number.isFinite(meta.pos.offLeft)) meta.ghost.style.left = `${meta.pos.offLeft}px`;
+  if (!meta.ghost.style.top && Number.isFinite(meta.pos.offTop)) meta.ghost.style.top = `${meta.pos.offTop}px`;
+  scene.append(meta.ghost);
+  const out = moves(meta.ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" }));
+  const drop = () => meta.ghost.remove();
+  out.finished.then(drop, drop);
+  moves(arrivingEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" }));
+}
 function updateRoom(rec, r, ctx) {
   const sel = activeSelection(), tone = roomTone(r), over = state.closing.has(r.id);
+  const CROWD_AT = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_AT) || 5;
+  const CROWD_SEATS = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_SEATS) || 3;
+  const crowded = r.seats.length >= CROWD_AT;
   setClass(
     rec.el,
     `zone room${over ? " closing" : ""}${sel?.kind === "room" && sel.id === r.id ? " sel" : ""}`,
   );
+  setAttr(rec.el, "data-crowd", crowded ? "" : null);
   setText(rec.title, r.title);
   setAttr(rec.title, "title", r.title);
-  setText(rec.state, roundText(r));
+  // Latest room reply timestamps (if present in messages) let idle 5+ meetings show the most recently replied attendees.
+  const repliedAt = new Map();
+  for (const m of ctx.c?.messages || []) {
+    if (m.thread?.kind !== "room" || m.conversation !== r.id || m.kind === "typing") continue;
+    const at = AN.at(m.time);
+    if (!at) continue;
+    if (m.desk) repliedAt.set(m.desk, Math.max(repliedAt.get(m.desk) || 0, at));
+    if (m.seat) repliedAt.set(m.seat, Math.max(repliedAt.get(m.seat) || 0, at));
+  }
+  let answered = 0;
+  const seatMeta = r.seats.map((seat) => {
+    const d = ctx.desks.get(seat.desk);
+    // a seat always names its desk; one missing from the payload is unknown, not absent
+    const absent = !d && !seat.desk;
+    const act = d && activities(d).find((a) => a.kind === "meeting" && a.room === r.id);
+    const own = absent ? "none" : ChatSwarm.seatTone(r, d);
+    const asking = crowded && !absent && (Boolean(d?.swarm?.asking) || act?.status === "waiting");
+    const seatTone = asking ? "ask" : own;
+    if (!asking && own === "done") answered += 1;
+    const info = asking
+      ? { mood: "idle", word: L("等待答复", "Waiting for reply") }
+      : (SEAT[own] || SEAT.done)();
+    const name = d ? deskParts(d).name : seat.identity ? handleOf(seat).replace(/^@/, "") : seat.seat;
+    const lastAt = Math.max(repliedAt.get(seat.desk) || 0, repliedAt.get(seat.seat) || 0);
+    return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, lastAt };
+  });
+  const roundNum = r.round?.number || 1;
+  const stateLabel = crowded
+    ? L(`第 ${roundNum} 轮 · 已作答 ${answered}/${r.seats.length}`, `Round ${roundNum} · ${answered}/${r.seats.length} replied`)
+    : roundText(r);
+  setText(rec.state, stateLabel);
   setText(rec.count, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.el, "data-tone", tone);
   OfficeLook.wear(rec.el, { kind: "room", tone });
   const nodes = [rec.bench], said = [];
-  for (const seat of r.seats) {
+  let visible = seatMeta;
+  const swaps = [];
+  if (crowded) {
+    const prevSlots = rec.crowdSlots || [];
+    const pick = typeof OfficeGears !== "undefined" && OfficeGears.crowdPick
+      ? OfficeGears.crowdPick(seatMeta.map((m) => ({ key: m.seat.seat, ask: m.ask, run: m.run, done: m.done, lastAt: m.lastAt })), prevSlots, CROWD_SEATS)
+      : { slots: seatMeta.slice(0, CROWD_SEATS).map((m) => m.seat.seat), hidden: Math.max(0, seatMeta.length - CROWD_SEATS) };
+    const byKey = new Map(seatMeta.map((m) => [m.seat.seat, m]));
+    visible = pick.slots.map((k) => byKey.get(k)).filter(Boolean);
+    if (prevSlots.length === pick.slots.length) {
+      pick.slots.forEach((nextKey, i) => {
+        if (prevSlots[i] && prevSlots[i] !== nextKey) swaps.push([prevSlots[i], nextKey]);
+      });
+    }
+    rec.crowdSlots = pick.slots;
+    rec.crowdAll = seatMeta;
+    const shownSet = new Set(pick.slots);
+    rec.crowdFolded = seatMeta.filter((m) => !shownSet.has(m.seat.seat));
+  } else {
+    rec.crowdSlots = [];
+    rec.crowdAll = null;
+    rec.crowdFolded = null;
+    if (state.restOf === `room:${r.id}`) state.restOf = null;
+  }
+  const leavingMeta = new Map();
+  for (const [oldKey] of swaps) {
+    const oldEl = state.seatRecs.get(`${r.id}|${oldKey}`)?.el;
+    if (!oldEl) continue;
+    const pos = {
+      left: oldEl.style.left,
+      top: oldEl.style.top,
+      offLeft: oldEl.offsetLeft,
+      offTop: oldEl.offsetTop,
+      vars: ["--cx", "--cy", "--tilt", "--near", "--x"].map((v) => [v, oldEl.style.getPropertyValue(v)]),
+    };
+    let ghost = null;
+    if (canAnimate() && oldEl.isConnected && typeof oldEl.cloneNode === "function") {
+      ghost = oldEl.cloneNode(true);
+      ghost.classList.add("seat-ghost");
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.removeAttribute("data-desk");
+    }
+    leavingMeta.set(oldKey, { pos, ghost });
+  }
+  for (const { seat, d, absent, tone: sTone, info, name } of visible) {
     const s = seatRec(`${r.id}|${seat.seat}`);
-    const d = ctx.desks.get(seat.desk);
-    // a seat always names its desk; one missing from the payload is unknown, not absent
-    const absent = !d && !seat.desk, own = absent ? "none" : ChatSwarm.seatTone(r, d), { mood, word, busy, quiet } = SEAT[own]();
+    const { mood, word, busy, quiet } = info;
     s.word = word;
-    setAttr(s.el, "data-tone", own);
+    setAttr(s.el, "data-tone", sTone);
     setAttr(s.el, "data-mood", mood);
     setAttr(s.el, "data-key", `${r.id}|${seat.seat}`);
     setAttr(s.el, "data-desk", seat.desk || null);
     setClass(s.el, `seat${absent ? " empty" : ""}`);
+    setAttr(s.el, "tabindex", null);
+    setAttr(s.el, "role", null);
+    setAttr(s.el, "title", null);
+    setAttr(s.el, "aria-label", null);
     dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
     setSay(s.say, quiet || over ? "" : word, busy);
-    const name = d ? deskParts(d).name : seat.identity ? handleOf(seat).replace(/^@/, "") : seat.seat;
     // the model's name and their part only; the card on hover has the rest
     setText(s.nm, name);
     setText(s.plate, absent ? word : d?.role || "");
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
   }
+  if (crowded && rec.crowdFolded?.length > 0) {
+    const folded = rec.crowdFolded;
+    const allLines = seatMeta.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+    const alerts = folded.filter((m) => m.ask || m.own === "bad").map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+    const tip = alerts.length
+      ? `${L("待处理", "Needs attention")}：${alerts.join("；")}\n${allLines.join("\n")}`
+      : allLines.join("\n");
+    setText(rec.moreText, `+${folded.length}`);
+    setAttr(rec.more, "data-room", r.id);
+    setAttr(rec.more, "aria-expanded", String(state.restOf === `room:${r.id}`));
+    setAttr(rec.more, "title", tip);
+    setAttr(
+      rec.more,
+      "aria-label",
+      L(`其余 ${folded.length} 位参会者，全部 ${seatMeta.length} 人：${allLines.join("；")}`, `${folded.length} more attendees, all ${seatMeta.length}: ${allLines.join("; ")}`),
+    );
+    setHidden(rec.more, false);
+    if (typeof OfficeGears !== "undefined") OfficeGears.moreGear?.(rec.more, typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : false);
+    nodes.push(rec.more);
+    for (const { d, name, info } of folded) said.push([d?.role, name, info.word].filter(Boolean).join(" "));
+  } else {
+    setHidden(rec.more, true);
+    if (typeof OfficeGears !== "undefined") OfficeGears.moreGear?.(rec.more, false);
+  }
   setAttr(
     rec.el,
     "aria-label",
-    L(`会议室 ${r.title}，${roundText(r)}，${tone === "ask" ? `${r.pending_review} 份回答等待审核，` : ""}${said.join("；")}，会议记录 ${r.board ?? 0} 条，查看会议`,
-      `Meeting room ${r.title}, ${roundText(r)}, ${tone === "ask" ? `${r.pending_review} answers to review, ` : ""}${said.join("; ")}, ${r.board ?? 0} notes, view meeting`),
+    L(`会议室 ${r.title}，${stateLabel}，${tone === "ask" ? `${r.pending_review} 份回答等待审核，` : ""}${said.join("；")}，会议记录 ${r.board ?? 0} 条，查看会议`,
+      `Meeting room ${r.title}, ${stateLabel}, ${tone === "ask" ? `${r.pending_review} answers to review, ` : ""}${said.join("; ")}, ${r.board ?? 0} notes, view meeting`),
   );
   reconcile(rec.scene, nodes);
+  for (const [oldKey, newKey] of swaps) {
+    const meta = leavingMeta.get(oldKey), arrivingEl = state.seatRecs.get(`${r.id}|${newKey}`)?.el;
+    swapFade(rec.scene, meta, arrivingEl);
+  }
 }
 // Whoever is called to a meeting vanishes at their desk and drops in at their seat, and goes back the same way when it is
 // over. Someone whose only place is the seat just comes in or leaves there. Nobody crosses the floor.
@@ -813,6 +1214,7 @@ const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const DESK_W = 248; // about a full desk's scene on the canvas, whose scale is the camera's
 const DESK_FOOT = 0.708; // where the legs of a desk end in its scene, as a share of its width; the rest under them is empty
+const DESK_BOARD = 0.523; // bottom of the wooden tabletop inside .scene (measured from rendered pixels)
 function deskSceneWidth() {
   const desk = el.floor?.querySelector?.(".desk:not(.worker)") || el.desks.querySelector(".desk");
   if (el.direct) return DESK_W;
@@ -1004,7 +1406,12 @@ function renderOffice(c, ctx, n, newGroup) {
   reconcile(el.desks, deskNodes, still);
   if (focused && focused !== document.body && document.activeElement === document.body && (el.desks.contains(focused) || el.direct?.contains(focused))) focused.focus({ preventScroll: true });
   setText(el.deskCount, String(floor.filter(d => ctx.teams?.get(d.key)?.lead === d).length));
-  layoutIfChanged(JSON.stringify([c.desks.length, c.rooms.length, !state.bossRec.meets.hidden]));
+  layoutIfChanged(JSON.stringify([
+    c.desks.length,
+    c.rooms.length,
+    !state.bossRec.meets.hidden,
+    rooms.map((r) => [r.id, state.roomRecs.get(r.id)?.crowdSlots || r.seats.length]),
+  ]));
   if (el.wires) drawWires();
   attend(state.ready && !newGroup && !changed, before);
 }
@@ -1081,7 +1488,7 @@ function optimizedNode(opt, ctx) {
 // One list at a time is open over the canvas: "optimized", "meets", the "rest" of a team (`lead`) or none. The buttons are
 // made anew with their lists, so the focus is handed on.
 function showCorner(which, focus = true, lead = null) {
-  const node = which || (state.restOf ? "rest" : state.meetsOpen ? "meets" : "optimized"), button = ChatSwarm.others(lead || state.restOf)?.button;
+  const node = which || (state.restOf ? "rest" : state.meetsOpen ? "meets" : "optimized"), button = restTarget(lead || state.restOf)?.button;
   state.restOf = which === "rest" ? lead : null;
   state.optimizedOpen = which === "optimized";
   state.meetsOpen = which === "meets";
@@ -1143,7 +1550,7 @@ function ingest(c, ctx, newGroup) {
     if (m.kind !== "typing") fresh.push(m);
   }
   if (newGroup || !state.ready || !fresh.length) return;
-  const spoken = fresh.map((m) => plain(eventText(m, ctx).text));
+  const spoken = fresh.map((m) => plain(eventText(m, ctx).fullText || eventText(m, ctx).text));
   if (spoken.length) $("announce").textContent = spoken.join("；");
   if (fresh.length > MAX_FLIGHTS || !canAnimate()) return;
   const carry = OfficeLook.geared() ? Orbit.carry : fly;
@@ -1171,28 +1578,139 @@ function ingest(c, ctx, newGroup) {
 // (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members fan out behind it (ChatSwarm.fan) or, in a theme with gears, stand
 // around it as wheels in its mesh (OfficeGears.team).
 const RING = { boss: 232, halo: 22, case: 44, lead: 144, face: 74, inset: 7 }; // px in the world: radii, the halo around the supervisor's or the case of their clock, a member's face and how far it stands in from the middle of its piece
-const GAP = { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 44 }, rest: 34, line: 10 }; // wheels: their teeth have air between them already; line: the same air at either end of every line
+const GAP = {
+  blocks: 26, boss: 58, wheels: { blocks: 19, boss: 44 },
+  tight: { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 36 } },
+  rest: 34, line: 10,
+}; // wheels: their teeth have air between them already; line: the same air at either end of every line
 const FIT = 1.35; // the overview never shows the floor larger than this
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
 // and `lines` of text that end at `end` of its height, where the ring is still wide enough for them. The scene is as large
 // as they leave room for, up to `most` of the ring's width; what is left over is shared above and below it. The text begins
 // `off` of that width below the desk.
-function inRing(R, u, { lines, most, end, off = 0.012 }) {
-  const wide = 2 * R, least = 0.082 * wide, room = end * wide - least - lines * u, scene = Math.min(most * wide, room / (DESK_FOOT - HAIR));
-  const top = least + 0.5 * (room - (DESK_FOOT - HAIR) * scene) - HAIR * scene, foot = DESK_FOOT * scene;
-  return { scene, top, foot, name: top + foot + off * wide, say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u) }; // say: where a word of 20 lines stands over the hair
+// Largest scene whose desk bounding box (half-width 0.47*s, bottom at least + (DESK_FOOT - HAIR)*s) stays inside radius rSafe.
+function deskFit(R, least, rSafe) {
+  const a = 0.47 * 0.47 + (DESK_FOOT - HAIR) * (DESK_FOOT - HAIR);
+  const dy = least - R, b = 2 * (DESK_FOOT - HAIR) * dy, c = dy * dy - rSafe * rSafe;
+  const disc = b * b - 4 * a * c;
+  return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-const TEXTS = { lead: { lines: 32, most: 0.9, end: 0.88 }, boss: { lines: 43, most: 0.86, end: 0.908 } };
-// Inside a wheel, or the dial, the text has three lines, `rows` high: the name, the model and its effort, closer under the desk.
-// `free` is the radius it has to itself, short of the rim; a line is no wider than that leaves it where it stands.
-const PLATES = {
-  lead: { lines: 41, most: 0.9, end: 0.945, off: -0.0105, rows: [17, 13, 11], free: 130 },
-  boss: { lines: 54, most: 0.86, end: 0.944, off: -0.001, rows: [23, 17, 14], free: 220 },
+function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, rim = 0, rimPad1 = 0, rimPad = 0, fitNames = false, liftMax = 0, bias = 0.35, rows, free }) {
+  const wide = 2 * R, rSafe = R - 5.2;
+  const arcU = Math.min(u, arcMaxU);
+  const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
+  const room = end * wide - least - lines * Math.min(u, linesMaxU);
+  const fitCircle = deskFit(R, least, rSafe);
+  const baseScene = Math.min(most * wide, room / (DESK_FOOT - HAIR), fitCircle || Infinity);
+  const legHalf = 0.47 * baseScene;
+  const maxDeskBot = R + Math.sqrt(Math.max(0, rSafe * rSafe - legHalf * legHalf));
+  const maxTopHair = maxDeskBot - (DESK_FOOT - HAIR) * baseScene;
+  const baseTopHair = Math.min(least + bias * Math.max(0, room - (DESK_FOOT - HAIR) * baseScene), Math.max(least, maxTopHair));
+  let scene = baseScene;
+  let top = baseTopHair - HAIR * scene;
+  let rowh = rows ? rows[0] : 14.2;
+  // Shrink the safe inner radius by rimPad*u so rendered line corners keep >= 2px screen clearance (incl. AA) to the tightest inner rim.
+  const safeR1 = Math.min(free || Infinity, rim && (rimPad1 || rimPad) ? rim - (rimPad1 || rimPad) * u : Infinity);
+  const safeR2 = Math.min(free || Infinity, rim && rimPad ? rim - rimPad * u : Infinity);
+  const boundR1 = Number.isFinite(safeR1) ? safeR1 : 0;
+  const boundR2 = Number.isFinite(safeR2) ? safeR2 : 0;
+  let name = top + DESK_FOOT * scene + off * wide;
+  let name2 = name;
+  if (fitNames && rows && boundR1 && boundR2) {
+    // Continuous concession order for <= 8 CJK-width names (5+3 split) across all u:
+    // (a) overlap shoes/desk legs down to DESK_BOARD (including whole-word 2nd line like "修复 / Provider" when room allows),
+    // (b) tighten line-height continuously to at most 1.05x (13.65),
+    // (c) lift figure+desk slightly toward liftFloor keeping arc-to-hair >= 3px, (d) shrink figure+desk continuously up to 12%.
+    const need1 = 5 * 13 * 1.001 * u + 0.8;
+    const need2 = Math.max(minLine2 * u, 3 * 13 * 1.001 * u + 0.8);
+    const maxY1 = Math.sqrt(Math.max(0, boundR1 * boundR1 - (need1 / 2) ** 2));
+    const maxY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - (need2 / 2) ** 2));
+    const reqFor = (lh) => Math.min(R + maxY1 - (lh - 2) * u, R + maxY2 - (2 * lh - 2) * u);
+    const boardOf = (t, s) => t + DESK_BOARD * s;
+    const minLH = 13.65; // 1.05 * 13px floor
+    // Bound Step c upward lift by arc-to-horn clearance: keep lift <= 1.21 when figure is near full size (u<=3.35) so
+    // lead GPT horns stay >= 3.1px clear of the top arc, then smoothly open toward liftMax as Step d shrinks the figure (u=3.35..3.50).
+    const liftCap = liftMax * Math.min(1, 0.55 + 0.45 * Math.max(0, (u - 3.35) / 0.15));
+    const liftFloor = least - liftCap;
+    const wideY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - (62 * u / 2) ** 2));
+    const reqWide = R + wideY2 - (2 * rowh - 2) * u;
+    let reqName2 = reqFor(rowh);
+    if (reqName2 >= boardOf(top, scene)) {
+      // Pure Step a: when room above DESK_BOARD permits, also open line 2 to 62*u for whole-word mixed CN/EN names.
+      reqName2 = Math.max(boardOf(top, scene), Math.min(reqName2, reqWide));
+    } else {
+      const reqMin = reqFor(minLH);
+      if (reqMin >= boardOf(top, scene)) {
+        let lo = minLH, hi = rowh;
+        for (let i = 0; i < 14; i++) {
+          const mid = (lo + hi) / 2;
+          if (reqFor(mid) >= boardOf(top, scene)) lo = mid;
+          else hi = mid;
+        }
+        rowh = lo;
+        reqName2 = reqFor(rowh);
+      } else {
+        rowh = minLH;
+        reqName2 = reqMin;
+        const minTop = liftFloor - HAIR * scene;
+        if (reqName2 >= boardOf(minTop, scene)) {
+          top = reqName2 - DESK_BOARD * scene;
+        } else {
+          const needScene = (reqName2 - liftFloor) / (DESK_BOARD - HAIR);
+          scene = Math.max(0.88 * baseScene, Math.min(baseScene, needScene));
+          top = liftFloor - HAIR * scene;
+        }
+      }
+    }
+    const boardBot = boardOf(top, scene);
+    const nameNat = top + DESK_FOOT * scene + off * wide;
+    const maxY1s = Math.sqrt(Math.max(0, boundR2 * boundR2 - ((4 * 13 * 1.001 * u + 1.0) / 2) ** 2));
+    name = Math.max(boardBot, Math.min(nameNat, R + maxY1s - (rowh - 2) * u));
+    name2 = Math.max(boardBot, Math.min(name, reqName2));
+  } else if (minLine2 && rows && boundR2) {
+    const spanU = rows.reduce((a, b) => a + b) - 2;
+    const needHalf = (minLine2 * u) / 2;
+    const maxY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - needHalf * needHalf));
+    name = name2 = Math.min(name, R + maxY2 - spanU * u);
+  }
+  const foot = DESK_FOOT * scene;
+  const effRows = fitNames && rows ? [rowh, rowh] : rows;
+  const chords = effRows && boundR2
+    ? Object.fromEntries(effRows.map((_, i) => {
+        const y = name2 - R + (effRows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
+        const r = i === 0 && boundR1 ? boundR1 : boundR2;
+        return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, r * r - y * y))];
+      }))
+    : {};
+  const line1s = effRows && boundR2
+    ? 2 * Math.sqrt(Math.max(0, boundR2 * boundR2 - (name - R + (effRows[0] - 2) * u) ** 2))
+    : 0;
+  return {
+    scene, top, foot, name, name2, line1s, rowh, ...chords,
+    say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u),
+  };
+}
+const TEXTS = {
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.042, rows: [14.2, 14.2], free: 129.8, rim: 135.6, rimPad1: 1.92, rimPad: 2.08, minLine2: 45, fitNames: true, arc: true, arcTop: 5.5, arcGap: 6.2, arcSlope: 17.8, bias: 0.25 },
+  boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
-function inPlate(R, u, { rows, free, ...plate }) {
-  const at = inRing(R, u, plate), low = rows.map((_, i) => at.name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u);
-  return { ...at, ...Object.fromEntries(low.map((y, i) => [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, free * free - y * y))])) };
+const COMPACT_TEXTS = {
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.036, rows: [14.2, 14.2], rim: 135.6, rimPad1: 1.92, rimPad: 2.08, fitNames: true, liftMax: 2.2, arc: true, arcTop: 7.5, arcGap: 9.2, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
+  boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
+};
+// Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
+// independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
+const PLATES = {
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.052, rows: [14.2, 14.2], free: 127.0, rim: 134.4, rimPad1: 1.88, rimPad: 2.02, minLine2: 45, fitNames: true, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
+  boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
+};
+const COMPACT_PLATES = {
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [14.2, 14.2], rim: 134.4, rimPad1: 1.88, rimPad: 2.02, fitNames: true, liftMax: 2.2, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
+  boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
+};
+function inPlate(R, u, plate) {
+  return inRing(R, u, plate);
 }
 
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
@@ -1239,16 +1757,52 @@ const Orbit = (() => {
   const FOCUS_PAD = 36;
   const EDGE = 120; // this much of the floor always stays in view
   const DRAG = 5;
-  // The further out the overview's camera has to be, the larger the text is set in the world, so that it reads
-  // on the stage. The size is picked with the arrangement, at rest in the overview, and never by the camera:
-  // zooming only moves and scales the finished picture.
-  const TEXT = [1.3, 1.45, 1.6, 1.8, 2, 2.2], READ = 1.08;
+  // The further out the overview's camera has to be, the larger the text is set in the world (--u), so that it reads
+  // on the stage. While zooming in, --tu smoothly clamps the screen font size in lockstep with the camera scale so
+  // zoomed-in names never overshoot 20px or jump mid-flight.
+  const TEXT = [1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.75, 1.9, 2.05, 2.2, 2.35], U_COMPACT_MAX = 3.5, READ = 1.01, MAX_READ = 1.30;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   let cam = { x: 0, y: 0, k: 1 };
   let shown = ""; // the transform as written: read back, a browser spells it its own way
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
-  let text = 0; // --u: the text's size in the world
+  let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0, lastArcK = 0;
+  const sayUnit = (safeK, tu) => {
+    const raw = Math.max(0.55, 1 / safeK);
+    return OfficeLook.geared() ? raw : Math.min(raw, tu);
+  };
+  const arcUnit = (safeK) => Math.min(4.2, Math.max(0.55, 1.01 / safeK));
+  function syncTextScale(k = cam.k, force = false) {
+    const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
+    const tu = Math.min(base, MAX_READ / safeK);
+    const su = sayUnit(safeK, tu);
+    const au = arcUnit(safeK);
+    textUnit = tu;
+    if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
+    lastScaleK = safeK;
+    lastScaleTu = tu;
+    world.style.setProperty("--k", safeK.toFixed(4));
+    world.style.setProperty("--tu", `${tu.toFixed(3)}px`);
+    world.style.setProperty("--su", `${su.toFixed(3)}px`);
+    world.style.setProperty("--au", `${au.toFixed(3)}px`);
+    world.toggleAttribute("data-hide-arc", safeK * au * 12 < 11.5);
+    if (force || Math.abs(au - lastArcTu) > 0.03 || Math.abs(safeK - lastArcK) > 0.01) {
+      lastArcTu = au;
+      lastArcK = safeK;
+      if (state.bossRec?.arc) syncArc(state.bossRec.arc, au, safeK);
+      for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au, safeK);
+    }
+    // 1-4 seat bubbles hold exact 12px on screen in Clockwork (--su = 1/k): drop trailing dots early enough to keep
+    // >= 4px screen gap even with +8% wider Windows CJK fonts, and hide cleanly if bare 12px labels would come too close.
+    const geared = OfficeLook.geared();
+    const pitch = OfficeGears.TABLE.seat * 0.94;
+    const tightSay = geared && su * 64 > pitch;
+    const hideSay = geared && su * 45 > pitch;
+    for (const room of el.rooms.children) {
+      setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
+      setAttr(room, "data-hide-say", hideSay ? "" : null);
+    }
+  }
   let solved = {}; // the last arrangement worked out, and what for
   let flight = null; // the camera's move under way: { run, from, speed, to }
   let gliding = 0, owed = false; // the timer of that move, and whether a layout waits for its end
@@ -1283,7 +1837,7 @@ const Orbit = (() => {
   }
   function aim(r) {
     const w = stage.clientWidth - covered(), h = stage.clientHeight;
-    const most = clamp(2.5 / text, 1.3, ZOOM.focus); // text set large needs less of it
+    const most = clamp(2.2 / (text || TEXT[0]), 1.05, 1.35); // cap focus zoom so names stay calm and legible
     const k = clamp(Math.min((w - 2 * FOCUS_PAD) / r.w, (h - 2 * FOCUS_PAD) / r.h), ZOOM.min, most);
     return { k, x: w / 2 - (r.x + r.w / 2) * k, y: h / 2 - (r.y + r.h / 2) * k };
   }
@@ -1319,34 +1873,49 @@ const Orbit = (() => {
     flight?.run.cancel();
     flight = null;
   }
-  // The compositor plays the whole move by itself, however busy the page is meanwhile.
+  const flightFrame = (p) => {
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK, tu), au = arcUnit(safeK);
+    return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px`, "--au": `${au.toFixed(3)}px` };
+  };
+  // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
+  // font jumps or >20px spikes; custom-property interpolation runs on the main thread).
   function apply(next, raw = false) {
     const transform = written(next);
     if (shown === transform) return;
     const { at: from, speed } = pose();
     land();
     cam = next;
+    syncTextScale(next.k);
     world.style.transform = shown = transform;
     world.toggleAttribute("data-near", next.k > 1.05); // the marks on the rings are drawn smaller up close
     world.toggleAttribute("data-far", next.k * text < 0.6); // links too small to be told apart are left out
     hidePeek();
     anchor();
-    if (raw || !drawn || !canAnimate()) return;
+    if (raw || !drawn || !canAnimate()) {
+      if (drawn && el.rooms.children.length) fitSeatCards();
+      return;
+    }
     flight = { from, speed, to: next, run: { currentTime: 0 } };
-    const count = Math.round(CAMERA.time * 60), frames = Array.from({ length: count + 1 }, (_, i) => ({ transform: written(pose((i / count) * CAMERA.time).at) }));
+    const count = Math.round(CAMERA.time * 60), frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(pose((i / count) * CAMERA.time).at));
     flight.run = world.animate(frames, { duration: CAMERA.time * 1000, easing: "linear" });
     gliding = setTimeout(() => {
       land();
+      syncTextScale(cam.k, true);
       if (owed) place();
+      else {
+        for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) twoLines(node);
+        fitSeatCards();
+      }
     }, CAMERA.time * 1000 + 40);
   }
   // The list of a team's others lies beside the number it was opened from, wherever the camera takes that.
   function anchor() {
-    const list = state.restOf && el.corner.querySelector(".rest"), from = list && ChatSwarm.others(state.restOf)?.button;
+    const list = state.restOf && el.corner.querySelector(".rest"), from = list && restTarget(state.restOf)?.button;
     if (!from?.isConnected) return;
     const seen = (node, r = box(node)) => ({ x: r.x * cam.k + cam.x, y: r.y * cam.k + cam.y, w: r.w * cam.k, h: r.h * cam.k });
     const r = seen(from), w = stage.clientWidth - covered(), h = stage.clientHeight, wide = list.offsetWidth, high = list.offsetHeight;
-    const lead = seen(from.closest(".pod").querySelector(".desk:not(.worker)")), middle = [r.x + r.w / 2 - wide / 2, r.y + r.h / 2 - high / 2];
+    const owner = from.closest(".pod")?.querySelector(".desk:not(.worker)") || from.closest(".room");
+    const lead = seen(owner || from), middle = [r.x + r.w / 2 - wide / 2, r.y + r.h / 2 - high / 2];
     // Beside the number, on whichever side it hides least of the lead, whose name is what tells whose list it is.
     const over = ({ x, y }) => Math.max(0, Math.min(x + wide, lead.x + lead.w) - Math.max(x, lead.x)) * Math.max(0, Math.min(y + high, lead.y + lead.h) - Math.max(y, lead.y));
     const [at] = [[middle[0], r.y + r.h + 8], [r.x + r.w + 8, middle[1]], [r.x - 8 - wide, middle[1]], [middle[0], r.y - 8 - high]]
@@ -1404,19 +1973,21 @@ const Orbit = (() => {
   const crowd = (node) => [...node.querySelectorAll(".worker")];
   const countOf = (node) => { const more = node.querySelector(".pod-more"); return more && !more.hidden ? more : null; }; // the number of a team's others, if it has any
   const isRoom = (node) => node.classList.contains("room");
-  const seatsOf = (node) => [...node.querySelectorAll(".seat")];
+  const seatsOf = (node) => [...node.querySelectorAll(".seat:not(.seat-ghost)")];
   const halo = () => (OfficeLook.geared() ? RING.case : RING.halo);
   // A meeting's room, where the way to it from the supervisor is `way`. With gears it is as wide as its table, and its line ends
   // at the pinion: under the middle for a room above, else at the near end, and the lower it stands the more it hangs from
   // there, so the line never crosses those who sit in it. Without, it has straight walls.
   function roomUnit(node, way) {
+    const crowded = node.hasAttribute("data-crowd");
     const n = seatsOf(node).length;
     if (!OfficeLook.geared()) {
       seatRows(node);
-      const w = node.offsetWidth / 2, h = node.offsetHeight / 2, r = Math.min(ROOM.corner, w, h);
+      const w = (node.offsetWidth || (crowded ? 520 : 320)) / 2, h = (node.offsetHeight || 220) / 2, r = Math.min(ROOM.corner, w, h);
       return { still: true, parts: [[0, 0, w - r, h - r, r]], walls: [w, h], edge: 0 };
     }
-    const plan = OfficeGears.meeting(n, way.y < -0.25 ? "under" : way.x >= 0 ? "left" : "right");
+    const side = way.y < -0.25 ? "under" : way.x >= 0 ? "left" : "right";
+    const plan = crowded && OfficeGears.crowdTable ? OfficeGears.crowdTable(n, side) : OfficeGears.meeting(n, side);
     const span = [0, 1].map((at) => (Math.min(...plan.parts.map((p) => p[at] - p[at + 2] - p[4])) + Math.max(...plan.parts.map((p) => p[at] + p[at + 2] + p[4]))) / 2);
     const by = clamp((way.y - 0.5) / 0.4, 0, 1), from = span.map((v, i) => v + (plan.pin[i] - v) * by), off = (parts) => parts.map(([x, y, ...size]) => [x - from[0], y - from[1], ...size]);
     return { still: true, plan, parts: off(plan.parts), shy: off(plan.shy), hook: plan.pin.map((v, i) => v - from[i]), curve: from.map((v) => -v), edge: OfficeGears.wheel(plan.z).tip };
@@ -1433,8 +2004,9 @@ const Orbit = (() => {
     const core = [[0, 0, 0, 0, out], ...(under ? [[0, RING.boss + under / 2, w / 2, under / 2, 0]] : [])];
     const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
     // Polls ask again and again; only another question is worth solving.
-    const key = JSON.stringify([geared, units.map(({ plan, walls, cells, more }) => plan?.key || walls || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
-    const { blocks: gap, boss: clear } = geared ? GAP.wheels : GAP;
+    const gaps = blocks.length >= 7 ? GAP.tight : GAP;
+    const { blocks: gap, boss: clear } = geared ? gaps.wheels : gaps;
+    const key = JSON.stringify([geared, gap, clear, units.map(({ plan, walls, cells, more }) => plan?.key || walls || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
     if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(units, core, room, { gap, clear, oval, loyal: view ? Infinity : 1.08 }) };
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
@@ -1468,35 +2040,81 @@ const Orbit = (() => {
   const ROOM = { figure: 128, seat: 112, row: 4, corner: 22 }; // px: a figure's width at the curved table and at a straight one, where so many sit side by side
   const roomed = new WeakMap(); // a room -> how it was furnished last
   function seatRows(node) {
-    const scene = node.querySelector(".mscene"), seats = seatsOf(node), n = seats.length, row = Math.ceil(n / Math.max(1, Math.ceil(n / ROOM.row))), key = `rows|${n}`;
+    const scene = node.querySelector(".mscene"), seats = seatsOf(node);
+    const moreBtn = node.querySelector(".seat-more");
+    const crowded = node.hasAttribute("data-crowd");
+    const seatW = Math.round(Math.max(ROOM.seat, 70 * (text || TEXT[0])));
+    if (crowded) {
+      const span = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_SEATS) || 3;
+      const pad = Math.round(Math.max(84, 46 * (text || TEXT[0])));
+      const key = `crowd-tide|${seats.map((s) => s.dataset.key).join(",")}|${seatW}|${pad}`;
+      if (roomed.get(node) === key) return;
+      roomed.set(node, key);
+      node.style.width = node.style.height = "";
+      scene.style.height = "";
+      scene.style.setProperty("--S", `${seatW}px`);
+      scene.style.width = `${span * seatW + pad}px`;
+      seats.forEach((seat, i) => {
+        seat.style.left = seat.style.top = "";
+        seat.style.removeProperty("--near");
+        seat.style.setProperty("--x", `${-i * seatW}px`);
+      });
+      if (moreBtn) {
+        moreBtn.style.left = moreBtn.style.top = "";
+        OfficeGears.moreGear?.(moreBtn, false);
+      }
+      return;
+    }
+    const n = seats.length, row = Math.ceil(n / Math.max(1, Math.ceil(n / ROOM.row)));
+    const key = `rows|${n}|${seatW}`;
     if (roomed.get(node) === key) return;
     roomed.set(node, key);
     node.style.width = node.style.height = "";
-    scene.style.width = n ? `${row * ROOM.seat}px` : "";
+    scene.style.height = "";
+    scene.style.setProperty("--S", `${seatW}px`);
+    scene.style.width = n ? `${row * seatW}px` : "";
     // the wood goes on from one seat of a row to the next
-    seats.forEach((seat, i) => { seat.style.left = seat.style.top = ""; seat.style.setProperty("--x", `${-(i % row) * ROOM.seat}px`); });
+    seats.forEach((seat, i) => { seat.style.left = seat.style.top = ""; seat.style.removeProperty("--near"); seat.style.setProperty("--x", `${-(i % row) * seatW}px`); });
   }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }) {
-    const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node), key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
+    const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node);
+    const moreBtn = node.querySelector(".seat-more:not([hidden])");
+    const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key), moreBtn ? moreBtn.textContent : ""]);
     if (roomed.get(node) === key) return;
     roomed.set(node, key);
     const { TABLE } = OfficeGears, { R, end, title } = plan, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
-    node.querySelector(".mscene").style.width = "";
+    const scene = node.querySelector(".mscene");
+    scene.style.width = scene.style.height = "";
     for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     setAttr(node, "data-lines", String(title.lines));
     // the table: its top, seen a little from above, and the front the names are on
     const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
     for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench .${name}`), "d", d);
     seats.forEach((seat, i) => {
-      const { a, x: sx, y: sy } = plan.seats[i], card = (R + TABLE.deep / 2 + 9);
+      const { a, x: sx, y: sy } = plan.seats[i] || plan.seats[plan.seats.length - 1], card = R + (16 + TABLE.deep) / 2;
       Object.assign(seat.style, { left: `${(at[0] + sx - ROOM.figure / 2).toFixed(1)}px`, top: `${(at[1] + sy - TABLE.head).toFixed(1)}px` });
       for (const [name, v] of [["cx", `${(card * Math.sin(a) - sx + ROOM.figure / 2).toFixed(1)}px`], ["cy", `${(card * Math.cos(a) - sy + TABLE.head).toFixed(1)}px`], ["tilt", `${-a.toFixed(4)}rad`], ["near", String(20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2)))]]) seat.style.setProperty(`--${name}`, v);
     });
+    if (moreBtn && plan.more) {
+      Object.assign(moreBtn.style, { left: `${(at[0] + plan.more.x).toFixed(1)}px`, top: `${(at[1] + plan.more.y).toFixed(1)}px` });
+      OfficeGears.moreGear?.(moreBtn, true);
+    }
   }
   // Draws a team's fan, once for each shape it takes: every member's piece of a band, the line of their state along its
   // outer edge, and their face in its middle. They read from left to right, or from the top down.
   const dressed = new WeakMap();
+  // Fixed primary badge position at 3 o'clock (0.06 rad) with a single fallback at 9 o'clock (PI - 0.06 rad)
+  // when 3 o'clock is blocked by workers, "+N", or the wire to the supervisor.
+  const angDist = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  function pickSideMark(wireAngle, workerAngles = []) {
+    const primary = 0.06, fallback = Math.PI - 0.06;
+    const clear = (a) => angDist(a, wireAngle) > 0.35 && workerAngles.every((w) => angDist(a, w) > 0.44);
+    if (clear(primary)) return primary;
+    if (clear(fallback)) return fallback;
+    const clearance = (a) => Math.min(angDist(a, wireAngle), ...workerAngles.map((w) => angDist(a, w)));
+    return clearance(primary) >= clearance(fallback) ? primary : fallback;
+  }
   function dress(node, spot) {
     const people = crowd(node), key = JSON.stringify([spot.Z, spot.w, spot.h, spot.fx - spot.x, spot.fy - spot.y, spot.turn, Boolean(spot.more), people.map((desk) => desk.dataset.key)]);
     if (dressed.get(node) === key) return;
@@ -1505,14 +2123,18 @@ const Orbit = (() => {
     Object.assign(node.style, { width: `${spot.w}px`, height: `${spot.h}px` });
     node.style.setProperty("--lx", `${lead[0]}px`);
     node.style.setProperty("--ly", `${lead[1]}px`);
-    // A team's mark stands on the supervisor's side of the lead's ring, the upper one, clear of the members and of the line.
-    const side = spot.Z ? Math.max(1.85, (spot.half + Math.PI) / 2) : 1.85, mark = [side, -side].map((off) => spot.turn + off).sort((a, b) => Math.sin(a) - Math.sin(b))[0];
+    const workerAngles = [...spot.cells.map((c) => spot.turn + flip * (Array.isArray(c) ? c[0] : c)), ...(spot.more ? [spot.turn + flip * spot.more[0]] : [])];
+    const mark = pickSideMark(spot.turn + Math.PI, workerAngles);
     node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
     node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
     node.style.setProperty("--crack", `${((mark * 180) / Math.PI + 45).toFixed(1)}deg`);
     if (spot.more) {
-      const turn = spot.turn + flip * spot.more[0], r = spot.more[1] - RING.inset;
-      Object.assign(countOf(node).style, { left: `${(lead[0] + r * Math.cos(turn)).toFixed(1)}px`, top: `${(lead[1] + r * Math.sin(turn)).toFixed(1)}px` });
+      const moreBtn = countOf(node);
+      const turn = spot.turn + flip * spot.more[0], r = spot.Z ? spot.more[1] : spot.more[1] - RING.inset;
+      Object.assign(moreBtn.style, { left: `${(lead[0] + r * Math.cos(turn)).toFixed(1)}px`, top: `${(lead[1] + r * Math.sin(turn)).toFixed(1)}px` });
+      OfficeGears.moreGear?.(moreBtn, Boolean(spot.Z));
+      const labelLen = (moreBtn.querySelector?.("span")?.textContent || moreBtn.textContent || "").trim().length;
+      setAttr(moreBtn, "data-plain", spot.Z && labelLen * 9 * (text || TEXT[0]) > 64 ? "" : null);
     }
     if (spot.Z) return engage(node, spot, people, lead, flip);
     people.forEach((desk, i) => {
@@ -1549,26 +2171,34 @@ const Orbit = (() => {
       OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), turn: spot.turn, small, calm: !drawn || !canAnimate() });
     }
   }
-  let inWheels = null; // which of the two ways the text was last placed
-  const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
+  let inWheels = null, compactText = false; // which of the two ways the text was last placed
+  const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, name === "rowh" ? String(Number(value.toFixed(3))) : `${Number(value.toFixed(2))}px`); };
   function arrange(blocks) {
     write(world, { face: OfficeLook.geared() ? OfficeGears.FACE : RING.face });
     const geared = OfficeLook.geared();
     if (geared !== inWheels) for (const name of Object.keys(inPlate(1, 1, PLATES.lead))) for (const node of [world, el.boss]) node.style.setProperty(`--${name}`, "");
-    const at = (size) => {
-      if (size !== text || geared !== inWheels) {
+    const at = (size, compact = false) => {
+      if (size !== text || geared !== inWheels || compact !== compactText) {
         text = size;
         inWheels = geared;
-        const inside = (who) => (geared ? inPlate(RING[who], size, PLATES[who]) : inRing(RING[who], size, TEXTS[who]));
+        compactText = compact;
+        world.toggleAttribute("data-compact-text", compact);
+        const plates = compact ? COMPACT_PLATES : PLATES, texts = compact ? COMPACT_TEXTS : TEXTS;
+        const inside = (who) => (geared ? inPlate(RING[who], size, plates[who]) : inRing(RING[who], size, texts[who]));
         write(world, { u: size, R: RING.lead, ...inside("lead") });
         write(el.boss, { R: RING.boss, ...inside("boss") });
       }
       return survey(blocks);
     };
-    let found = at(text || TEXT[0]);
-    if (drawn && (view || ((found.reads >= READ * 0.94 || text === TEXT.at(-1)) && (found.reads <= READ * 1.3 || text === TEXT[0])))) return found;
-    for (const size of TEXT) if ((found = at(size)).reads >= READ) break;
-    return found;
+    let found = at(text || TEXT[0], compactText);
+    if (drawn && view) return found;
+    if (drawn && !compactText && found.reads >= READ * 0.96 && (found.reads <= READ * 1.3 || text === TEXT[0])) return found;
+    if (drawn && compactText && (found.reads >= READ * 0.96 || text === U_COMPACT_MAX) && found.reads <= READ * 1.3 && (fit(found.bounds).k || 1) * TEXT.at(-1) < READ) return found;
+    for (const size of TEXT) if ((found = at(size, false)).reads >= READ) return found;
+    // Crowded floor: hide model & effort lines (hover card still shows them) so names and status stay legible.
+    const k = fit(found.bounds).k || 1;
+    const need = clamp(Math.ceil((READ / k) * 20) / 20, TEXT.at(-1), U_COMPACT_MAX);
+    return at(need, true);
   }
   function place() {
     if (!visible() || !state.bossRec) return;
@@ -1597,6 +2227,11 @@ const Orbit = (() => {
     for (const [node, spot] of spots) {
       if (spot.cells) dress(node, spot);
       else if (spot.plan) furnish(node, spot);
+      else if (node !== el.boss && !isRoom(node) && typeof spot.turn === "number") {
+        const mark = pickSideMark(spot.turn + Math.PI);
+        node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
+        node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
+      }
       if (isRoom(node)) OfficeLook.wear(node, { arc: { key: `${spot.w}|${spot.h}`, w: spot.w, h: spot.h, r: ROOM.corner } });
       const was = placed.get(node);
       if (!was) sizes.observe(node);
@@ -1612,22 +2247,102 @@ const Orbit = (() => {
     placed.clear();
     for (const entry of spots) placed.set(...entry);
     turnGears(spots);
-    for (const node of blocks) if (!isRoom(node)) twoLines(node);
     wire(lines);
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn);
+    if (!flight) {
+      syncTextScale(cam.k, true);
+      for (const node of blocks) if (!isRoom(node)) twoLines(node);
+      fitSeatCards();
+    }
     anchor();
     drawn = true;
   }
-  // Whether the model and its effort need a line each under someone's desk. Only another text or size is measured. In a wheel
-  // they always have.
+  // In 1-4 seat meetings, if a 2-line model name + role plate overflows the bench face, omit the role plate
+  // on that seat (hover tooltip still shows the role) so text never spills onto the gear teeth or room edge.
+  function fitSeatCards() {
+    const geared = OfficeLook.geared();
+    const maxH = geared ? OfficeGears.TABLE.deep - 20 : 42 * (textUnit || text || TEXT[0]);
+    for (const room of el.rooms.children) {
+      for (const seat of seatsOf(room)) {
+        setAttr(seat, "data-hide-plate", null);
+        const plate = seat.querySelector(".plate");
+        const card = seat.querySelector(".card");
+        if (!plate || !plate.textContent || !card) continue;
+        if (card.offsetHeight > maxH) setAttr(seat, "data-hide-plate", "");
+      }
+    }
+  }
+  // Only narrow a two-line name to the lower chord (--line2) when line 2 itself would reach past that chord;
+  // always clear data-wrap before measuring so widening the window restores single-line layout cleanly.
   const measured = new WeakMap();
   function twoLines(node) {
-    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm"), [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
-    if (measured.get(node) === key) return;
-    measured.set(node, key);
-    setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
+    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm");
+    if (!nm) return;
+    const [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
+    if (measured.get(node) !== key) {
+      measured.set(node, key);
+      setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
+    }
+    setAttr(node, "data-wrap", null);
+    const roleEl = node.querySelector(".role");
+    // For nameless desks, balance only the model child span so .nm keeps its [model, effort] children intact.
+    const labelEl = node.classList.contains("pod")
+      ? node.querySelector(".pod-name")
+      : (roleEl?.textContent ? roleEl : model);
+    if (!labelEl || !text) return;
+    if (labelEl.textContent !== labelEl.dataset.balancedText) labelEl.dataset.fullName = labelEl.textContent;
+    const raw = labelEl.dataset.fullName || "";
+    const line1 = parseFloat(world.style.getPropertyValue("--line1")) || 0;
+    const line1s = parseFloat(world.style.getPropertyValue("--line1s")) || line1;
+    const line2 = parseFloat(world.style.getPropertyValue("--line2")) || 0;
+    const fontPx = 13 * (textUnit || text);
+    const measureLabel = (s) => measureArcPx(s, fontPx, "--fw-medium") * 1.001;
+    let overLine2 = false;
+    let isTwo = false;
+    let balanced = null;
+    if (line1 > 0 && line2 > 0 && raw) {
+      const fitsSingle = measureLabel(raw) <= line1s - 0.5;
+      balanced = fitsSingle ? { text: raw, narrow: false } : balanceTwoLines(raw, Math.min(line1 - 0.5, measureLabel(raw) - 1), line2 - 0.5, measureLabel);
+      if (labelEl.textContent !== balanced.text) setText(labelEl, balanced.text);
+      labelEl.dataset.balancedText = balanced.text;
+      overLine2 = balanced.narrow;
+      isTwo = balanced.text.includes("\n");
+    }
+    if (line2 > 0 && typeof document !== "undefined" && typeof document.createRange === "function" && (labelEl.firstChild || labelEl.textContent)) {
+      const readRows = () => {
+        const range = document.createRange();
+        range.selectNodeContents(labelEl);
+        const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+        const out = [];
+        for (const r of rects) {
+          const cur = out.find((row) => Math.abs(row.top - r.top) < Math.max(4, r.height * 0.45));
+          if (cur) { cur.left = Math.min(cur.left, r.left); cur.right = Math.max(cur.right, r.right); }
+          else out.push({ top: r.top, left: r.left, right: r.right });
+        }
+        return out;
+      };
+      const k = Math.max(0.1, cam.k || 1);
+      let rows = readRows();
+      // If the platform font (e.g. wider Windows CJK) wrapped an unsplit string into 2 lines, force a balanced non-orphan split.
+      if (rows.length >= 2 && balanced && !balanced.text.includes("\n") && raw) {
+        const forced = balanceTwoLines(raw, Math.min(line1 - 2, measureLabel(raw) - 1), line2 - 2, measureLabel);
+        if (forced.text !== labelEl.textContent) {
+          setText(labelEl, forced.text);
+          labelEl.dataset.balancedText = forced.text;
+          overLine2 = forced.narrow;
+          rows = readRows();
+        }
+      }
+      if (rows.length >= 2) isTwo = true;
+      if (!overLine2 && rows.length >= 2) {
+        const line2W = (rows[1].right - rows[1].left) / k;
+        overLine2 = line2W > line2 + 1;
+      }
+    }
+    setAttr(node, "data-two-lines", isTwo ? "" : null);
+    setAttr(node, "data-wrap", overLine2 ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {
@@ -1737,6 +2452,10 @@ const Orbit = (() => {
       for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
     }
     OfficeGears.prune();
+    world.style.setProperty("--k", "");
+    world.style.setProperty("--tu", "");
+    world.style.setProperty("--su", "");
+    world.style.setProperty("--au", "");
     order = [];
     placed.clear();
     bodies.clear();
@@ -1746,9 +2465,11 @@ const Orbit = (() => {
     world.style.transform = shown = "";
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);
-    for (const node of [world, el.boss]) for (const name of ["u", "R", "face", ...Object.keys(inPlate(1, 1, PLATES.lead))]) node.style.setProperty(`--${name}`, "");
+    for (const node of [world, el.boss]) for (const name of ["u", "R", "face", "say-w", ...Object.keys(inPlate(1, 1, PLATES.lead))]) node.style.setProperty(`--${name}`, "");
+    world.removeAttribute("data-compact-text");
     oval = bounds = view = detail = null;
-    text = 0;
+    text = textUnit = lastScaleK = lastScaleTu = lastArcTu = lastArcK = 0;
+    compactText = false;
     owed = drawn = false;
   }
 
@@ -1758,7 +2479,7 @@ const Orbit = (() => {
     swallow = false;
     if (!visible() || !bounds || e.button || e.target.closest(".cam, .corner")) return;
     // The supervisor is taken by the ring; the buttons and the meetings under it are floor.
-    const boss = el.boss.contains(e.target) && !e.target.closest("button, .boss-usage") ? el.boss : null;
+    const boss = el.boss.contains(e.target) && !e.target.closest("button") ? el.boss : null;
     const node = boss || e.target.closest(".pod, .room") || e.target.closest(".desk");
     pan = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, node: bodies.has(node) ? node : null };
   });
@@ -1846,7 +2567,7 @@ const Orbit = (() => {
     } else if (view) wide();
   });
   // Before the click does what it does, which may draw the page anew.
-  document.addEventListener("click", (e) => { if (on() && (state.optimizedOpen || state.meetsOpen || state.restOf) && !e.target.closest?.(".corner, .pod-more")) showCorner(null, false); }, true);
+  document.addEventListener("click", (e) => { if (on() && (state.optimizedOpen || state.meetsOpen || state.restOf) && !e.target.closest?.(".corner, .pod-more, .seat-more")) showCorner(null, false); }, true);
   const buttons = { out: () => zoom(1 / 1.25), fit: wide, in: () => zoom(1.25) };
   for (const button of $("cam")?.querySelectorAll("button") || []) button.addEventListener("click", buttons[button.dataset.cam]);
 
@@ -1860,8 +2581,27 @@ const Orbit = (() => {
     if (peek) peek.hidden = true;
   }
   function drawPeek(node) {
+    if (!node.isConnected || node.closest("[hidden]") || pan?.moved) return;
+    if (node.matches(".seat-more")) {
+      const rec = state.roomRecs.get(node.dataset.room);
+      if (!rec?.crowdAll?.length) return;
+      const folded = rec.crowdFolded || [];
+      const alerts = folded.filter((m) => m.ask || m.own === "bad").map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+      const lines = rec.crowdAll.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+      peek.replaceChildren(...[
+        h("b", {}, `${rec.title.textContent || L("会议", "Meeting")} · ${L(`全部 ${rec.crowdAll.length} 人`, `All ${rec.crowdAll.length}`)}`),
+        alerts.length && h("small", {}, `${L("收起中待处理", "Folded attention")}：${alerts.join("；")}`),
+        ...lines.map((line) => h("small", {}, line)),
+      ].filter(Boolean));
+      peek.hidden = false;
+      const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;
+      const above = r.top - s.top - 10 - high >= 8;
+      peek.style.left = `${clamp(r.left + r.width / 2 - s.left, half + 10, s.width - half - 10)}px`;
+      peek.style.top = `${stage.scrollTop + (above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10))}px`;
+      return;
+    }
     const d = state.ctx?.desks.get(node.dataset.desk || node.dataset.key);
-    if (!d || !node.isConnected || node.closest("[hidden]") || pan?.moved) return;
+    if (!d) return;
     const word = node.dataset.desk ? state.seatRecs.get(node.dataset.key)?.word : state.deskRecs.get(d.key)?.mood?.word;
     const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
     const linear = linearOffice(), rec = state.deskRecs.get(d.key), access = linear && { read: L("只读", "Read-only"), write: L("可写", "Writable") }[d.access];
@@ -1880,18 +2620,24 @@ const Orbit = (() => {
   }
   if (peek) {
     stage.addEventListener("pointerover", (e) => {
-      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk]") : null;
-      if ((node?.dataset.key ?? null) === peekKey) return;
+      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk], .seat-more") : null;
+      const nextKey = node ? (node.matches(".seat-more") ? `more:${node.dataset.room}` : node.dataset.key) : null;
+      if (nextKey === peekKey) return;
       hidePeek();
       if (!node || e.buttons) return;
-      peekKey = node.dataset.key;
-      // A face without a name under it says at once whose it is.
-      peekTimer = setTimeout(() => drawPeek(node), node.matches(".worker") && !node.closest("[data-detail]") ? 120 : 420);
+      peekKey = nextKey;
+      // A face without a name under it, or a meeting "+N" button, says at once who is inside.
+      peekTimer = setTimeout(() => drawPeek(node), node.matches(".seat-more") || (node.matches(".worker") && !node.closest("[data-detail]")) ? 120 : 420);
     });
     stage.addEventListener("pointerleave", hidePeek);
     for (const type of ["pointerdown", "scroll", "focusout"]) stage.addEventListener(type, hidePeek);
-    // In linear it comes with the keyboard too.
-    stage.addEventListener("focusin", (e) => { if (linearOffice() && e.target.matches(".desk:focus-visible")) { hidePeek(); drawPeek(e.target); } });
+    // Keyboard focus reveals meeting "+N" roster in either view, and desks in linear view.
+    stage.addEventListener("focusin", (e) => {
+      if (e.target.matches(".seat-more:focus-visible") || (linearOffice() && e.target.matches(".desk:focus-visible"))) {
+        hidePeek();
+        drawPeek(e.target);
+      }
+    });
   }
 
   // The stage takes another size: at once if it is a step, as when a column folds. While a border is dragged, the window's
@@ -1916,7 +2662,7 @@ const Orbit = (() => {
     sizing = setTimeout(rest, 140);
   }).observe(stage);
   window.addEventListener("agentnave:resized", rest);
-  return { on, place, reset, carry, follow, wide, zoom, camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
+  return { on, place, reset, carry, follow, wide, zoom, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
 
 if (el.wires) {

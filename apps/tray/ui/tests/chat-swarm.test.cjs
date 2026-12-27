@@ -80,7 +80,7 @@ test("a team stands in one frame at its lead's place and ordinary desks stay as 
   const inside = pod.querySelector(".pod-grid").children;
   assert.deepEqual(inside, ["lead", "w1", "w2"].map(o.desk), "the lead first, then workers as they joined");
   assert.equal(pod.querySelector(".pod-name").textContent, "职责 lead");
-  assert.equal(pod.querySelector(".pod-tally").textContent, "1 进行中1 完成");
+  assert.equal(pod.querySelector(".pod-tally").textContent, "1 进行中1 已结束");
   assert.equal(o.state.deskRecs.get("lead").say.textContent, "", "nothing stands over a lead in the usual course of things");
   assert.match(o.desk("lead").getAttribute("aria-label"), /等 1 位员工/, "it is read out all the same");
   assert.equal(o.state.deskRecs.get("lead").lead.hidden, false);
@@ -119,12 +119,12 @@ test("legacy payloads retain all desks and a split team follows its lead on eith
   assert.equal(o.pods()[0].querySelector(".desk"), o.desk("lead"));
 });
 
-test("progress counts every worker by how its call really ended, also those past the running limit", () => {
+test("progress counts every ended worker together, also those past the running limit", () => {
   const o = office();
   const desks = [worker("stop", "idle", { status: "cancelled" }), worker("cut", "unknown", { status: "interrupted" }), worker("ask", "running", { asking: 2 }), lead()];
   o.draw(chat(desks, { optimized: { count: 1, desks: [worker("gone", "idle")] } }), true);
   const [pod] = o.pods();
-  assert.equal(pod.querySelector(".pod-tally").textContent, "1 完成2 未成功");
+  assert.equal(pod.querySelector(".pod-tally").textContent, "3 已结束");
   assert.equal(pod.querySelector(".pod-ask").textContent, "1 待答复");
   assert.match(pod.querySelector(".pod-ask").getAttribute("aria-label"), /1 个工位待答复/);
   assert.equal(o.state.deskRecs.get("ask").say.textContent, "?");
@@ -213,19 +213,38 @@ function linearTeam() {
     said: () => row() && [row().children[1].textContent, row().getAttribute("aria-expanded"), rest().hidden] };
 }
 
-test("in linear the members who have finished wait behind one row, be it only one; whoever needs an eye stands in the open", () => {
+test("in linear every ended member (succeeded, failed, blocked, stopped) waits behind one row; expanding still shows their true outcome", () => {
   const o = linearTeam();
   // Newest first in the payload, oldest first in the list.
-  o.draw(chat([worker("lost", "idle", { status: "unknown" }), worker("bad", "failed"), worker("ask", "running", { asking: 1 }),
+  o.draw(chat([worker("lost", "idle", { status: "unknown" }), worker("bad", "failed"), worker("blk", "idle", { status: "blocked" }), worker("ask", "running", { asking: 1 }),
     worker("one", "idle"), worker("run", "running"), lead()]), true);
-  assert.deepEqual([o.open(), o.put(), o.said()], [["run", "ask", "bad", "lost"], ["one"], ["已完成 1", "false", true]]);
+  assert.deepEqual([o.open(), o.put(), o.said()], [["run", "ask"], ["one", "blk", "bad", "lost"], ["已结束 4", "false", true]]);
   assert.equal(o.row().tagName, "BUTTON");
-  assert.match(o.row().getAttribute("aria-label"), /^已完成 1，小组 职责 lead$/);
+  assert.match(o.row().getAttribute("aria-label"), /^已结束 4，小组 职责 lead$/);
   assert.equal(o.grid().children.at(-1), o.rest(), "they come right after their row");
-  // Nobody has finished: no row for it.
+  // Expanding the ended row still shows each member's real result and screen-reader status.
+  o.row().click();
+  assert.deepEqual(o.said(), ["已结束 4", "true", false]);
+  assert.equal(o.desk("bad").querySelector(".row-state").textContent, "未成功");
+  assert.equal(o.desk("blk").querySelector(".row-state").textContent, "未成功");
+  assert.equal(o.desk("lost").querySelector(".row-state").textContent, "已停止");
+  assert.equal(o.desk("one").querySelector(".row-state").textContent, "");
+  assert.match(o.desk("bad").getAttribute("aria-label"), /上次失败/);
+  assert.match(o.desk("blk").getAttribute("aria-label"), /受阻/);
+  // English copy switches "已结束 N" -> "N ended" as well.
+  o.document.documentElement.lang = "en";
+  o.draw();
+  assert.equal(o.row().children[1].textContent, "4 ended");
+  assert.match(o.row().getAttribute("aria-label"), /^4 ended, team 职责 lead$/);
+  o.document.documentElement.lang = "zh-CN";
+  // A failed member dispatched again comes back out as running.
+  o.draw(chat([worker("lost", "idle", { status: "unknown" }), worker("bad", "running"), worker("blk", "idle", { status: "blocked" }), worker("ask", "running", { asking: 1 }),
+    worker("one", "idle"), worker("run", "running"), lead()]));
+  assert.deepEqual([o.open(), o.put()], [["run", "ask", "bad"], ["one", "blk", "lost"]]);
+  // Nobody has ended: no row for it.
   o.draw(chat([worker("run", "running"), lead()]));
   assert.deepEqual([o.open(), o.row()], [["run"], null]);
-  // On the canvas nothing is put away.
+  // On the canvas nothing is put away behind a linear row.
   const orbit = office();
   orbit.draw(chat([worker("run", "running"), worker("one", "idle"), lead()]), true);
   assert.equal(orbit.pods()[0].querySelector(".pod-done"), null);
@@ -237,16 +256,16 @@ test("opened by the reader it stays open across polls and a new session name, an
   o.draw(chat(desks()), true);
   o.row().focus();
   o.row().click();
-  assert.deepEqual(o.said(), ["已完成 1", "true", false]);
+  assert.deepEqual(o.said(), ["已结束 1", "true", false]);
   assert.equal(o.document.activeElement, o.row());
   o.draw(chat(desks()));
-  assert.deepEqual(o.said(), ["已完成 1", "true", false]);
+  assert.deepEqual(o.said(), ["已结束 1", "true", false]);
   o.draw(chat(desks("idle")));
-  assert.deepEqual([o.open(), o.put(), o.said()], [[], ["w1", "w2"], ["已完成 2", "true", false]]);
+  assert.deepEqual([o.open(), o.put(), o.said()], [[], ["w1", "w2"], ["已结束 2", "true", false]]);
   o.draw(chat(desks("idle").map((d) => (d.key === "lead" ? { ...d, key: "thread", aliases: ["lead"] } : { ...d, swarm: { ...d.swarm, lead: "thread" } }))));
-  assert.deepEqual(o.said(), ["已完成 2", "true", false]);
+  assert.deepEqual(o.said(), ["已结束 2", "true", false]);
   o.row().click();
-  assert.deepEqual(o.said(), ["已完成 2", "false", true]);
+  assert.deepEqual(o.said(), ["已结束 2", "false", true]);
   // Set to work again, a member comes out by itself.
   o.draw(chat(desks()));
   assert.deepEqual([o.open(), o.put()], [["w2"], ["w1"]]);
@@ -274,14 +293,14 @@ test("someone put away is brought out when they are to be read, also from within
   assert.equal(reveal("w2"), null, "nothing to open for whoever is in the open");
   assert.equal(reveal("w1"), o.desk("w1"));
   o.draw();
-  assert.deepEqual(o.said(), ["已完成 1", "true", false]);
+  assert.deepEqual(o.said(), ["已结束 1", "true", false]);
   assert.equal(reveal("w1"), null);
   o.row().click();
   o.pods()[0].querySelector(".pod-toggle").click();
   assert.equal(o.grid().hidden, true);
   reveal("w1");
   o.draw();
-  assert.deepEqual([o.grid().hidden, o.said()], [false, ["已完成 1", "true", false]]);
+  assert.deepEqual([o.grid().hidden, o.said()], [false, ["已结束 1", "true", false]]);
 });
 
 test("only leads and direct employees get scenes, workers keep their button and status avatar", () => {
@@ -294,7 +313,7 @@ test("only leads and direct employees get scenes, workers keep their button and 
   const cell = (key) => o.desk(key).querySelector(".finished-face").children.map((n) => n.getAttribute("class"));
   const [, line] = cell("w1");
   assert.equal(line, "frame");
-  for (const [key, tone] of Object.entries({ art: "done", w1: "done", w2: "run", fail: "bad", wait: "ask", audit: "done" })) {
+  for (const [key, tone] of Object.entries({ art: "done", w1: "done", w2: "run", fail: "done", wait: "ask", audit: "done" })) {
     assert.equal(o.desk(key).dataset.tone, tone);
     assert.equal(o.desk(key).querySelector(".scene"), null);
     assert.deepEqual([cell(key).length, cell(key)[1]], [2, "frame"]);
@@ -312,6 +331,11 @@ test("only leads and direct employees get scenes, workers keep their button and 
   assert.equal(o.desk("w1"), done);
   assert.equal(done.querySelector(".scene"), null);
   assert.equal(done.dataset.tone, "run");
+  // Leads and direct employees who fail still alert with data-tone="bad" and "!".
+  o.draw(chat([lead("failed", { status: "failed" }), desk("directFail", "failed"), worker("fail", "failed")]));
+  assert.deepEqual([o.desk("lead").dataset.tone, o.state.deskRecs.get("lead").say.textContent], ["bad", "!"]);
+  assert.deepEqual([o.desk("directFail").dataset.tone, o.state.deskRecs.get("directFail").say.textContent], ["bad", "!"]);
+  assert.deepEqual([o.desk("fail").dataset.tone, o.state.deskRecs.get("fail").say.textContent], ["done", ""]);
 });
 
 test("folded Orbit workers place specialist and review captions below their names", () => {
@@ -520,13 +544,13 @@ test("in linear every row ends with its state: a small wheel goes round for whoe
   assert.match(o.desk("run").getAttribute("aria-label"), /进行中|处理中/);
   const pod = o.pods()[0], talk = pod.querySelector(".pod-talk");
   assert.deepEqual([pod.querySelector(".pod-tally").textContent, talk.textContent, talk.getAttribute("title"), talk.children.length], ["3/5", "", "群聊", 1]);
-  assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /1 进行中.*1 完成.*2 未成功/);
+  assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /1 进行中，3 已结束/);
   pod.querySelector(".pod-toggle").click();
-  assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "3/52 未成功", "with the members folded away a failure is told by the lead");
-  // Tide's sign is its own, and stands still.
+  assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "3/5", "with the members folded away a team shows ended/total without alarming on member failures");
+  // Tide's running sign also animates with its own wave motion (F1).
   root.dataset.officeTheme = "tide";
   o.draw();
-  assert.deepEqual(state(o.desk("run")), ["", "run", false]);
+  assert.deepEqual(state(o.desk("run")), ["", "run", true]);
   delete root.dataset.officeTheme;
   o.draw();
   assert.deepEqual(state(o.desk("run")), ["", "run", true]);

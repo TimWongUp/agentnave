@@ -116,6 +116,7 @@ class Entry:
     manager_model: str | None = None
     reported_model: str | None = None
     manager_reported_model: str | None = None
+    manager_reported_effort: str | None = None
     forward_id: str | None = None
     forward_source: str | None = None
     checkpoint: bool = False
@@ -435,6 +436,7 @@ class Groups:
         manager_host: str | None = None,
         manager_model: str | None = None,
         manager_reported_model: str | None = None,
+        manager_reported_effort: str | None = None,
         board_context: str | None = None,
         allow_pass: bool = False,
         is_winding_down: bool = False,
@@ -475,6 +477,7 @@ class Groups:
                 manager_host=manager_host,
                 manager_model=manager_model,
                 manager_reported_model=manager_reported_model,
+                manager_reported_effort=manager_reported_effort,
             )
         )
         round_.on_inbox_change = self.on_inbox_change

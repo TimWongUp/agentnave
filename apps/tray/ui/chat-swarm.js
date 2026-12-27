@@ -52,7 +52,11 @@ const ChatSwarm = (() => {
   // the fan to the other, and behind the last one where the others are counted [angle, radius], if there are `more`; and
   // the round parts neighbours keep clear of.
   function fan(n, R, more = false) {
-    if (!n) return { cells: [], parts: [[0, 0, 0, 0, R]], more: null, half: 0, reach: R };
+    if (!n) {
+      if (!more) return { cells: [], parts: [[0, 0, 0, 0, R]], more: null, half: 0, reach: R };
+      const out = 19, draw = R + out + 7, r = draw + 7; // matches RING.inset = 7 in chat-office.js
+      return { cells: [], parts: [[0, 0, 0, 0, R], [draw, 0, 0, 0, out + 4]], more: [0, r], half: out / draw, reach: draw + out };
+    }
     const r = R + BAND.open + BAND.thick / 2, near = r - BAND.thick / 2, far = r + BAND.thick / 2;
     const step = Math.max(BAND.least, Math.min(BAND.arc, (2 * BAND.half * r) / n)) / r, tail = more ? BAND.more / r : 0, half = (n * step + tail) / 2;
     const cells = Array.from({ length: n }, (_, i) => [-half + step * (i + 0.5), step / 2, near, far]), parts = [[0, 0, 0, 0, R]];
@@ -109,11 +113,18 @@ const ChatSwarm = (() => {
     return best;
   }
 
-  function tone(d) {
+  // What really happened to a desk, before a team absorbs its member's failure.
+  function ownTone(d) {
     if (d.swarm?.asking || d.status === "review") return "ask";
     if (open(d)) return "run";
     if (d.status === "idle" && (!d.swarm || d.swarm.status === "succeeded")) return "done";
     return d.status === "failed" || ["failed", "blocked"].includes(d.swarm?.status) ? "bad" : "off";
+  }
+
+  // A member with a lead is handled by that lead once their call ends: succeeded, failed, blocked or stopped all read as done.
+  function tone(d) {
+    const own = ownTone(d);
+    return d.swarm?.lead && (own === "bad" || own === "off") ? "done" : own;
   }
 
   // What the hive counts someone as, and the supervisor's numbers with it: whoever waits for an answer is not at work, and who
@@ -144,19 +155,21 @@ const ChatSwarm = (() => {
   }
 
   function progress(workers) {
-    const n = { run: 0, done: 0, bad: 0 };
-    for (const d of workers) if (!d.swarm.asking) n[open(d) ? "run" : d.swarm.status === "succeeded" ? "done" : "bad"]++;
+    const n = { run: 0, done: 0 };
+    for (const d of workers) {
+      const t = tone(d);
+      if (t === "run" || t === "done") n[t]++;
+    }
     return [
       ["run", n.run, L(`${n.run} 进行中`, `${n.run} running`)],
-      ["done", n.done, L(`${n.done} 完成`, `${n.done} done`)],
-      ["bad", n.bad, L(`${n.bad} 未成功`, `${n.bad} unsuccessful`)],
+      ["done", n.done, L(`${n.done} 已结束`, `${n.done} ended`)],
     ].filter(([, count]) => count);
   }
 
   const tallied = (list) => list.map(([tone, count, text]) => h(`span.pod-n.${tone}`, {}, h("b", {}, String(count)), h("span", {}, text.slice(String(count).length))));
 
-  // Linear has it as how many of them are back; a failure is told as well where the members are folded away.
-  const briefly = (workers, more = []) => [h("span.pod-back", {}, `${workers.filter((d) => !open(d)).length}/${workers.length}`), ...tallied(more)];
+  // Linear has it as how many of them have ended out of the total.
+  const briefly = (workers) => [h("span.pod-back", {}, `${workers.filter((d) => tone(d) === "done").length}/${workers.length}`)];
 
   // Resolve historical turns by invocation before using the desk's *current* assignment.
   // Steers, native prompts and live tails point back to their dispatch via reply_to.
@@ -222,28 +235,31 @@ const ChatSwarm = (() => {
     });
   }
 
-  // ---- whom of a team the canvas shows: the SHOWN who ran last. Whoever is at it, or waits for an answer, comes before
-  // whoever is through; among the first the latest given work leads, among the others the latest to end. Everyone keeps
-  // their place for as long as they are shown, and a newcomer has the place of whoever makes room.
+  // ---- whom of a team the canvas shows: the SHOWN who ran last, excluding failed/blocked/stopped members who wait behind "+N".
+  // Whoever is at it, or waits for an answer, comes before whoever succeeded; among the first the latest given work leads, among
+  // the others the latest to end. Everyone keeps their place for as long as they are shown, and a newcomer takes the vacated spot.
   const atWork = (d) => open(d) || Boolean(d.swarm?.asking) || d.status === "review";
+  const retired = (d) => { const own = ownTone(d); return own === "bad" || own === "off"; };
   function shown(workers, before = []) {
     const at = (time) => AN.at?.(time) || 0, ran = (d) => at(atWork(d) ? d.last_prompted || d.last_active : d.last_active), old = new Set(before);
-    const latest = [...workers].sort((a, b) => Number(atWork(b)) - Number(atWork(a)) || ran(b) - ran(a) || Number(old.has(b.key)) - Number(old.has(a.key)));
-    const want = new Set(latest.slice(0, SHOWN).map((d) => d.key)), fresh = workers.map((d) => d.key).filter((key) => want.has(key) && !old.has(key));
-    return { places: [...before.map((key) => (want.has(key) ? key : fresh.shift())), ...fresh].filter(Boolean), others: latest.slice(SHOWN) };
+    const byRecency = (a, b) => Number(atWork(b)) - Number(atWork(a)) || ran(b) - ran(a) || Number(old.has(b.key)) - Number(old.has(a.key));
+    const keep = workers.filter((d) => !retired(d)).sort(byRecency);
+    const want = new Set(keep.slice(0, SHOWN).map((d) => d.key)), fresh = workers.map((d) => d.key).filter((key) => want.has(key) && !old.has(key));
+    const others = [...keep.slice(SHOWN), ...workers.filter(retired)].sort(byRecency);
+    return { places: [...before.map((key) => (want.has(key) ? key : fresh.shift())), ...fresh].filter(Boolean), others };
   }
-  // Puts them in their places, and the number of the others at the end of the row: it says when one of those failed or asks.
+  // Puts them in their places, and the number of the others at the end of the row: it says only when one of those asks.
   function stand(rec, team) {
     const { lead, workers } = team, had = rec.shown, focus = globalThis.document?.activeElement, node = (key) => state.deskRecs.get(key).el;
     ({ places: rec.shown, others: rec.others } = shown(workers, had));
     reconcile(rec.grid, [node(lead.key), ...rec.shown.map(node)]);
     if (had && canAnimate()) for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
-    const count = (which) => rec.others.filter((d) => tone(d) === which).length, ask = count("ask"), bad = count("bad"), n = rec.others.length;
+    const ask = rec.others.filter((d) => tone(d) === "ask").length, n = rec.others.length;
     setHidden(rec.more, !n);
-    setText(rec.more.children[0], `+${n}`);
-    setText(rec.more.children[1], ask ? "?" : bad ? "!" : "");
-    setAttr(rec.more, "data-tone", ask ? "ask" : bad ? "bad" : null);
-    const say = [L(`另有 ${n} 位成员`, `${n} more members`), ask && L(`${ask} 位待答复`, `${ask} waiting for an answer`), bad && L(`${bad} 位未成功`, `${bad} unsuccessful`)].filter(Boolean).join(L("，", ", "));
+    setText(rec.moreText, `+${n}`);
+    setText(rec.moreMark, ask ? "?" : "");
+    setAttr(rec.more, "data-tone", ask ? "ask" : null);
+    const say = [L(`另有 ${n} 位成员`, `${n} more members`), ask && L(`${ask} 位待答复`, `${ask} waiting for an answer`)].filter(Boolean).join(L("，", ", "));
     setAttr(rec.more, "title", say);
     setAttr(rec.more, "aria-label", `${lead.role || deskName(lead)}${L("，", ", ")}${say}`);
     setAttr(rec.more, "aria-expanded", String(state.restOf === lead.key));
@@ -262,8 +278,10 @@ const ChatSwarm = (() => {
       done: h("button.pod-done", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), h("span")),
       rest: h("div.pod-rest"),
       loose: new Set(), // the members that stand in the open
-      more: h("button.pod-more", { type: "button", hidden: true }, h("span"), h("i")),
+      moreText: h("span"),
+      moreMark: h("i"),
     };
+    rec.more = h("button.pod-more", { type: "button", hidden: true }, rec.moreText, rec.moreMark);
     rec.toggle = h("button.pod-toggle", { type: "button" }, linearOffice() ? h("i.pod-caret", { "aria-hidden": "true" }) : null, rec.name, rec.tally);
     rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid, rec.more);
     const talk = (opener) => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, opener);
@@ -304,11 +322,12 @@ const ChatSwarm = (() => {
     const { lead, workers } = team;
     const shut = isFolded(lead);
     const name = lead.role || deskName(lead);
+    const shortName = lead.role && AN.stripRolePrefix ? AN.stripRolePrefix(lead.role, ["组长", "Lead"]) : lead.role || "";
     const tally = progress(workers);
     const asking = askers(team).length;
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
-    setText(rec.name, canvas() ? lead.role || "" : name); // a figure without a name is its model already
+    setText(rec.name, canvas() ? shortName : (shortName || name)); // a figure without a name is its model already
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", [name, who, linearOffice() && tally.map(([, , text]) => text).join(" · ")].filter(Boolean).join("\n"));
@@ -316,10 +335,10 @@ const ChatSwarm = (() => {
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));
     setHidden(rec.grid, shut);
     setHidden(rec.toggle, linearOffice() && !workers.length); // nobody to count or to fold away yet
-    const short = linearOffice() && (shut ? "shut" : "open"), key = JSON.stringify([short, tally, workers.length]);
+    const short = linearOffice(), key = JSON.stringify([short, tally, workers.length]);
     if (rec.key !== key) {
       rec.key = key;
-      rec.tally.replaceChildren(...(short ? briefly(workers, tally.filter(([kind]) => shut && kind === "bad")) : tallied(tally)));
+      rec.tally.replaceChildren(...(short ? briefly(workers) : tallied(tally)));
     }
     if (!asking && globalThis.document?.activeElement === rec.ask) rec.toggle.focus({ preventScroll: true });
     setHidden(rec.ask, !asking);
@@ -364,8 +383,8 @@ const ChatSwarm = (() => {
       rec.held ||= held;
       (over && !held ? done : loose).push(row);
     }
-    setText(rec.done.children[1], L(`已完成 ${done.length}`, `${done.length} done`));
-    setAttr(rec.done, "aria-label", L(`已完成 ${done.length}，小组 ${name}`, `${done.length} done, team ${name}`));
+    setText(rec.done.children[1], L(`已结束 ${done.length}`, `${done.length} ended`));
+    setAttr(rec.done, "aria-label", L(`已结束 ${done.length}，小组 ${name}`, `${done.length} ended, team ${name}`));
     setAttr(rec.done, "aria-expanded", String(open));
     rec.done.classList.toggle("sel", !open && done.some((row) => row.dataset.key === selected));
     const rows = done.length ? [...loose, rec.done, rec.rest] : loose, same = (node, list) => node.children.length === list.length && list.every((row, i) => node.children[i] === row);
@@ -425,7 +444,7 @@ const ChatSwarm = (() => {
         direct.push(head.el);
         continue;
       }
-      const all = progress(team.workers), tally = linearOffice() ? briefly(team.workers, all.filter(([kind]) => kind === "bad")) : tallied(all);
+      const all = progress(team.workers), tally = linearOffice() ? briefly(team.workers) : tallied(all);
       const talk = h("button.pod-talk", { type: "button", title: L("群聊", "Group chat"), "aria-label": L(`打开${d.role || deskName(d)}小组群聊`, `Open ${d.role || deskName(d)} team chat`) }, talkIcon());
       talk.onclick = () => openScope({ kind: "channel", lead: d.key, key: d.key }, talk);
       const children = team.workers.map(w => {
@@ -478,7 +497,7 @@ const ChatSwarm = (() => {
     node.append(...children);
     return node;
   };
-  const KEYS = () => [["run", L("进行中", "Running")], ["ask", L("待答复", "Waiting")], ["done", L("已完成", "Done")], ["bad", L("未成功", "Other")]];
+  const KEYS = () => [["run", L("进行中", "Running")], ["ask", L("待答复", "Waiting")], ["done", L("已结束", "Ended")], ["bad", L("未成功", "Other")]];
   // Built once per page: only the map inside it is drawn again, so nothing around it can move.
   function hiveParts() {
     if (el.hive.firstChild) return el.hive.parts;
@@ -624,5 +643,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
     (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { clock, hours, fan, ring, shown, others, teams, tone, stateOf, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { clock, hours, fan, ring, shown, others, teams, ownTone, tone, stateOf, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

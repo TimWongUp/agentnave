@@ -193,16 +193,16 @@ globalThis.OfficeLook = (() => {
     done: () => [svg("circle", { r: 5.8 }), svg("path", { d: "M-2.5.2L-.7 2L2.6-1.7" })],
     off: () => [svg("circle", { r: 5.8, "stroke-dasharray": "2.3 2.26" })],
   };
-  // `turns`: that of whoever is at work goes round, in a look with gears; it stands still wherever it only explains.
+  // `turns`: that of whoever is at work animates (gear turns in clockwork, swell flows in tide); it stands still wherever it only explains.
   function sign(node, tone, turns = node.signTurns) {
-    const key = `${theme()}|${tone}`, on = Boolean(turns && tone === "run" && LOOKS[theme()].gears);
+    const key = `${theme()}|${tone}`, on = Boolean(turns && tone === "run");
     node.signTurns = turns;
-    if (node.signKey === key) return node;
     if (on !== node.hasAttribute("data-live")) {
       node.toggleAttribute("data-live", on);
       if (on) { phase(node); sight?.observe(node); }
       else { sight?.unobserve(node); node.removeAttribute("data-unseen"); }
     }
+    if (node.signKey === key) return node;
     node.signKey = key;
     node.classList.add("sign");
     setAttr(node, "data-tone", tone);

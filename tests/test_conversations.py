@@ -2171,11 +2171,12 @@ async def test_native_model_is_saved_and_round_recipients_match_selected_seats(
     data_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     current_model = "manager-first"
+    current_effort: str | None = "high"
 
-    def native_model(_host: object, _session: str | None) -> str:
-        return current_model
+    def native_meta(_host: object, _session: str | None) -> tuple[str, str | None]:
+        return current_model, current_effort
 
-    monkeypatch.setattr("agentnave.conversations_store.session_model", native_model)
+    monkeypatch.setattr("agentnave.conversations_store.session_model_and_effort", native_meta)
     async with Client(mcp) as client:
         task = await _call(
             client,
@@ -2199,6 +2200,7 @@ async def test_native_model_is_saved_and_round_recipients_match_selected_seats(
             },
         )
         current_model = "manager-second"
+        current_effort = "xhigh"
         round_ = await _run(
             client,
             {
@@ -2213,14 +2215,42 @@ async def test_native_model_is_saved_and_round_recipients_match_selected_seats(
     saved_task = _state(data_root, str(task["conversation_id"]))
     assert saved_task["tasks"][0]["reported_model"] == "claude-reported-model"
     assert saved_task["tasks"][0]["manager_reported_model"] == "manager-first"
+    assert saved_task["tasks"][0]["manager_reported_effort"] == "high"
+    reloaded_task = Record.read(
+        Database(data_root), data_root / "locks", str(task["conversation_id"])
+    )
+    assert reloaded_task.state.tasks[0].manager_reported_effort == "high"
     view = _views(data_root, str(show["group_id"]))["director"]
     prompt = next(entry for entry in view["messages"] if entry["kind"] == "task")
     assert prompt["manager_reported_model"] == "manager-second"
+    assert prompt["manager_reported_effort"] == "xhigh"
     assert [recipient["seat"] for recipient in prompt["recipients"]] == ["b", "a"]
     assert {recipient["model"] for recipient in prompt["recipients"]} == {"claude-reported-model"}
     assert {entry["reported_model"] for entry in view["messages"] if entry["kind"] == "answer"} == {
         "claude-reported-model"
     }
+    # Host post also persists manager_reported_effort through save -> reload -> view snapshot.
+    current_model = "manager-third"
+    current_effort = "medium"
+    studio = Conversations(InvocationManager(), data_root)
+    try:
+        studio.post(
+            str(show["group_id"]),
+            "follow-up note",
+            manager_session_id="manager-chat",
+        )
+    finally:
+        await studio.close()
+    reloaded_group = Record.read(Database(data_root), data_root / "locks", str(show["group_id"]))
+    assert reloaded_group.state.entries[-1].manager_reported_effort == "medium"
+    post_view = cast(dict[str, Any], views.snapshot(reloaded_group.state)["director"])
+    host_note = next(
+        entry
+        for entry in post_view["messages"]
+        if entry["kind"] == "host" and entry["text"] == "follow-up note"
+    )
+    assert host_note["manager_reported_model"] == "manager-third"
+    assert host_note["manager_reported_effort"] == "medium"
     saved = Record.read(Database(data_root), data_root / "locks", str(show["group_id"]))
     saved.state.rounds[0].seats[0].status = "failed"
     saved.state.rounds[0].seats[0].error = "launch_error: missing binary"

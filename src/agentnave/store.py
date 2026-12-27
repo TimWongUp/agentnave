@@ -70,6 +70,7 @@ class EntryRecord(BaseModel):
     manager_host: str | None = None
     manager_model: str | None = None
     manager_reported_model: str | None = None
+    manager_reported_effort: str | None = None
     reported_model: str | None = None
     # Set only on forward entries: the referenced workspace message and its origin.
     forward_id: str | None = None
@@ -193,6 +194,7 @@ class TaskRecord(BaseModel):
     manager_host: str | None = None
     manager_model: str | None = None
     manager_reported_model: str | None = None
+    manager_reported_effort: str | None = None
     role: str | None = None
     seat: str | None = None  # a catalog seat, or one of the user's own seats
     bot: str | None = None

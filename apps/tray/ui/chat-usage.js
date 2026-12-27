@@ -90,7 +90,7 @@ window.ChatUsage = (() => {
     tokensEl = h("span.boss-usage-tokens");
     hitEl = h("span.boss-usage-hit");
     refreshBtn = h("button.boss-usage-refresh", { type: "button", "aria-label": L("刷新", "Refresh"), title: L("刷新", "Refresh") }, icon());
-    root = h("div.boss-usage", { hidden: true }, costEl, "·", tokensEl, "·", hitEl, refreshBtn);
+    root = h("div.boss-usage", { hidden: true }, costEl, h("span.boss-usage-detail", {}, "·", tokensEl, "·", hitEl), refreshBtn);
     root.addEventListener("click", (e) => e.stopPropagation());
     refreshBtn.addEventListener("click", (e) => {
       e.stopPropagation();

@@ -86,12 +86,13 @@ test("a dispatched task names the bot that sent it and sits one level in", () =>
   const office = drawer(chat);
   const rec = office.show("c:task:inv-2:prompt");
   assert.equal(rec.name.textContent, "video-bot");
-  assert.equal(rec.verb.textContent, "派活 · L2");
+  assert.equal(rec.verb.textContent, "派活");
   assert.match(rec.el.className, /\bdelegated depth-2\b/);
   assert.doesNotMatch(rec.el.className, /\bboss\b/);
   const plain = office.show("c:task:plain:prompt");
   assert.equal(plain.tree.hidden, true);
-  assert.equal(plain.name.textContent, "主管");
+  assert.equal(plain.name.textContent, "Claude Code");
+  assert.equal(plain.rank.textContent, "主管");
 });
 
 test("a bot woken twice shows its tree once, under the turn that dispatched", () => {

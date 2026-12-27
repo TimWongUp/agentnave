@@ -189,8 +189,31 @@ function createTimelineEnv({ io = false } = {}) {
       assert.equal(rec.roll.children.length, 1, "one line, never a list");
       return rec.roll.textContent;
     },
-    words: (rec) => rec.stream.children.map((part) => part.textContent),
-    progressWords: (rec) => (rec.progress.hidden ? [] : rec.progress.children.map((part) => part.textContent)),
+    plain: (node) => {
+      const read = (cur) =>
+        (cur.childNodes || [])
+          .map((child) => (child.tagName ? (child.classList?.contains?.("seg-at") ? "" : read(child)) : child.text))
+          .join("");
+      return read(node);
+    },
+    words: (rec) =>
+      rec.stream.children.map((part) => {
+        const read = (cur) =>
+          (cur.childNodes || [])
+            .map((child) => (child.tagName ? (child.classList?.contains?.("seg-at") ? "" : read(child)) : child.text))
+            .join("");
+        return read(part);
+      }),
+    progressWords: (rec) =>
+      rec.progress.hidden
+        ? []
+        : rec.progress.children.map((part) => {
+            const read = (cur) =>
+              (cur.childNodes || [])
+                .map((child) => (child.tagName ? (child.classList?.contains?.("seg-at") ? "" : read(child)) : child.text))
+                .join("");
+            return read(part);
+          }),
   };
 }
 
@@ -278,7 +301,8 @@ test("running bubble rolls one line and streams intermediate text, then transiti
   const done = c.node(reply());
   assert.deepEqual(c.progressWords(done), ["先看配色", "两份文件都已核对"]);
   assert.equal(done.divider.hidden, false);
-  assert.equal(done.md.textContent, "你好，世界");
+  assert.equal(c.plain(done.md), "你好，世界");
+  assert.equal(done.md.querySelector(".seg-at")?.textContent, c.context.clock(events[0].at));
   assert.equal(done.bub.querySelector(".run-strip, .run-text, .execution"), null);
   assert.ok(done.progress.closest(".bub") === done.bub && done.divider.closest(".bub") === done.bub);
   assert.ok(done.bub.children.indexOf(done.progress) < done.bub.children.indexOf(done.divider));
@@ -528,7 +552,8 @@ test("folded finished bubbles keep divider and final result visible across all f
   await trunc.rec.more.click();
   await tick();
   assert.equal(fetchedUrl, "/app/body/t1");
-  assert.equal(trunc.rec.md.textContent, "完整最终结果正文内容");
+  assert.equal(trunc.c.plain(trunc.rec.md), "完整最终结果正文内容");
+  assert.equal(trunc.rec.md.querySelector(".seg-at")?.textContent, trunc.c.context.clock(events[0].at));
   assert.equal(trunc.rec.md.classList.contains("fold"), false);
   assert.equal(trunc.rec.more.textContent, "收起");
   await trunc.rec.more.click();
@@ -703,8 +728,13 @@ test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in le
     });
     await tick();
     const rec = state.nodes.get(rev1Typing.id);
+    const plain = (cur) =>
+      (cur.childNodes || [])
+        .map((child) => (child.tagName ? (child.classList?.contains?.("seg-at") ? "" : plain(child)) : child.text))
+        .join("");
     assert.equal(rec.roll.textContent, "Grep", label);
-    assert.deepEqual(rec.stream.children.map((n) => n.textContent), ["已定位锁逻辑，准备核对竞态。"], label);
+    assert.deepEqual(rec.stream.children.map(plain), ["已定位锁逻辑，准备核对竞态。"], label);
+    assert.equal(rec.stream.querySelector(".seg-at")?.textContent, context.clock(at(2, "assistant", "append", "running", "a1").at), label);
   }
 
   // Entry 3: All messages directory shows running layer-3 card as "进行中" with live progress, and finished as "已完成"
@@ -731,9 +761,14 @@ test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in le
     });
     await tick();
     const done = state.nodes.get(rev1Reply.id);
-    assert.deepEqual(done.progress.children.map((n) => n.textContent), ["已定位锁逻辑，准备核对竞态。"]);
+    const plain = (cur) =>
+      (cur.childNodes || [])
+        .map((child) => (child.tagName ? (child.classList?.contains?.("seg-at") ? "" : plain(child)) : child.text))
+        .join("");
+    assert.deepEqual(done.progress.children.map(plain), ["已定位锁逻辑，准备核对竞态。"]);
     assert.equal(done.divider.hidden, false);
-    assert.equal(done.md.textContent, "评审通过，无阻塞项。");
+    assert.equal(plain(done.md), "评审通过，无阻塞项。");
+    assert.equal(done.md.querySelector(".seg-at")?.textContent, context.clock(at(2, "assistant", "finish", "succeeded", "a2").at));
   }
 });
 
@@ -840,4 +875,213 @@ test("expanded truncated reply deduplicates using full cached text instead of 20
     [...c.api.progress(flow, rec)].map((x) => x.text),
     [prefix + "中间版本"],
   );
+});
+
+test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, caret animates and stops on reduced motion, tail shares bubble border, and ART.head frames full heads", async () => {
+  const c = createTimelineEnv();
+  c.load("office-look.js");
+  const { prompt, typing, reply } = c.message;
+  for (const theme of ["clockwork", "tide"]) {
+    c.api.clear();
+    c.document.documentElement.dataset.officeTheme = theme;
+    c.draw(prompt(), typing(undefined, "输出中", { doing: "tool:Read" }));
+    const live = c.node(typing());
+    assert.equal(live.sign.hasAttribute("data-live"), true, `${theme}: running bubble sign animates`);
+    // Waiting step clears data-live and marks waiting state on message root.
+    await c.answer(page([at(1, "phase", "start", "waiting", "p1", { phase: "waiting_answer" })]));
+    assert.equal(live.sign.hasAttribute("data-live"), false, `${theme}: waiting bubble sign stops`);
+    assert.equal(live.el.getAttribute("data-state"), "waiting");
+    // Finished reply removes the running sign altogether.
+    c.draw(prompt(), reply(undefined, "结束"));
+    assert.equal(c.node(reply()).el.querySelector(".run-dot"), null);
+  }
+
+  // F2: caret keyframes & reduced-motion stop exist in chat-timeline.css.
+  const tlCss = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
+  assert.match(tlCss, /@keyframes caret\s*\{\s*to\s*\{\s*visibility:\s*hidden;\s*\}\s*\}/);
+  assert.match(tlCss, /animation:\s*caret 1s steps\(2, start\) infinite/);
+  assert.match(tlCss, /:root\[data-still\][\s\S]*animation:\s*none;\s*visibility:\s*visible;/);
+  assert.match(tlCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation:\s*none;\s*visibility:\s*visible;/);
+
+  // F3: bubble tail uses the same border token & thickness as .bub; borderless bubbles keep --im-edge-w: 0px.
+  const chatCss = fs.readFileSync(path.join(__dirname, "../chat.css"), "utf8");
+  assert.match(chatCss, /\.tp-im \.msg \{[^}]*--im-edge-w:\s*0px;/);
+  assert.match(chatCss, /\.tp-im \.m-h::after \{[^}]*border-left:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
+  assert.match(chatCss, /\.tp-im \.msg \.bub \{[^}]*border:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
+
+  // F4/Item 5: ART.head renders smooth <img> layers from art/m (320px) with explicit full-head framing.
+  const headEl = c.context.AN.art.head("codex", "idle");
+  const headImg = headEl.querySelector("img");
+  assert.ok(headImg, "ART.head mounts an <img> layer for smooth Chromium/Edge downsampling");
+  assert.match(headImg.getAttribute("src"), /\/art\/m\/codex\/idle\.webp/);
+  assert.match(headImg.style.width, /\d+(\.\d+)?%/);
+  assert.match(headImg.style.left, /-?\d+(\.\d+)?%/);
+  assert.match(headImg.style.top, /-?\d+(\.\d+)?%/);
+});
+
+test("F6: segment timestamps keep first-seen at across streaming appends, support same-minute & non-today stamps, and avoid redundant markdown renders", async () => {
+  const c = createTimelineEnv();
+  const { prompt, typing } = c.message;
+  const t1 = "2025-03-04T06:07:08.000Z";
+  const t1Later = "2025-03-04T06:12:30.000Z";
+  const t2SameMinute = "2025-03-04T06:07:45.000Z";
+  c.draw(prompt(), typing());
+  const live = c.node(typing());
+  assert.equal(live.stream.querySelector(".seg-at"), null, "fallback typing tail without timeline invents no timestamp");
+
+  await c.answer(
+    page([
+      { ...at(1, "assistant", "append", "running", "a1", { text: "先看**配色**" }), at: t1 },
+    ]),
+  );
+  const seg1 = live.stream.children[0];
+  const p1 = seg1.children[0];
+  const stamp1 = p1.querySelector(".seg-at");
+  assert.ok(stamp1, "inline timestamp rendered on first paragraph");
+  assert.equal(p1.childNodes[0], stamp1, "timestamp precedes leading text node");
+  assert.equal(stamp1.className, "seg-at");
+  assert.equal(stamp1.textContent, c.context.clock(t1));
+  assert.equal(stamp1.getAttribute("title"), c.context.fullTime(t1));
+  assert.equal(stamp1.getAttribute("aria-label"), c.context.fullTime(t1));
+  assert.equal(c.plain(seg1), "先看配色");
+
+  // Subsequent append to the same item_id with a later timestamp keeps first-seen t1 unchanged.
+  c.draw(prompt(), typing());
+  await c.answer(
+    page([
+      { ...at(2, "assistant", "append", "running", "a1", { text: "和对比度" }), at: t1Later },
+      { ...at(3, "assistant", "append", "running", "a2", { text: "再查字体" }), at: t2SameMinute },
+    ]),
+  );
+  const stamps = live.stream.querySelectorAll(".seg-at");
+  assert.equal(stamps.length, 2, "two segments in the same minute each show their timestamp");
+  assert.equal(stamps[0].textContent, c.context.clock(t1), "first-seen at stays fixed across appends");
+  assert.equal(stamps[0].getAttribute("datetime"), t1);
+  assert.equal(stamps[1].textContent, c.context.clock(t2SameMinute));
+  assert.deepEqual(c.words(live), ["先看配色和对比度", "再查字体"]);
+
+  // Updating only `at` on an already-rendered progress segment (e.g. initial event lacked `at`, later event supplies it)
+  // triggers `applySegTime` via `progressKey` WITHOUT re-running `renderMarkdown`.
+  const c2 = createTimelineEnv();
+  const { reply } = c2.message;
+  let mdCalls = 0;
+  const origMd = c2.context.renderMarkdown;
+  c2.context.renderMarkdown = (root, text) => {
+    mdCalls += 1;
+    return origMd(root, text);
+  };
+  c2.draw(c2.message.prompt("t9", true), reply("t9", "最终结论"));
+  const done = c2.node(reply("t9", "最终结论"));
+  await c2.answer({
+    ...page([], { status: "running" }),
+    task_id: "t9",
+    events: [{ ...at(1, "assistant", "finish", "succeeded", "s1", { text: "中间一步" }), task_id: "t9", at: "" }],
+  });
+  assert.equal(done.progress.querySelector(".seg-at"), null, "no timestamp rendered while at is missing");
+  const callsAfterFirst = mdCalls;
+  c2.draw(c2.message.prompt("t9", true), reply("t9", "最终结论"));
+  await c2.answer({
+    ...page([], { status: "succeeded", final: { output: "最终结论" } }),
+    task_id: "t9",
+    events: [{ ...at(2, "assistant", "finish", "succeeded", "s1", { text: "中间一步" }), task_id: "t9", at: t1 }],
+  });
+  assert.equal(mdCalls, callsAfterFirst, "timestamp-only update must not re-render Markdown");
+  assert.equal(done.progress.querySelector(".seg-at")?.textContent, c2.context.clock(t1), "timestamp applied in place without re-rendering Markdown");
+});
+
+test("F6: finished reply uses deduplicated assistant at, falls back to m.time when unmatched, and omits timestamps on legacy/boss/user messages", async () => {
+  // 1. Matched final entry: deduplicated and its `at` is applied to final result.
+  const c1 = createTimelineEnv();
+  const tMid = "2026-12-24T01:02:00.000Z";
+  const tFinal = "2026-12-24T01:05:00.000Z";
+  const tMsg = "2026-12-24T01:09:00.000Z";
+  c1.draw(c1.message.prompt("t1", true), c1.message.reply("t1", "最终答案", { time: tMsg }));
+  await c1.answer({
+    ...page([], { status: "succeeded", final: { output: "最终答案" } }),
+    task_id: "t1",
+    events: [
+      { ...at(1, "assistant", "finish", "succeeded", "a1", { text: "先查目录" }), task_id: "t1", at: tMid },
+      { ...at(2, "assistant", "finish", "succeeded", "a2", { text: "最终答案" }), task_id: "t1", at: tFinal },
+    ],
+  });
+  const r1 = c1.node(c1.message.reply("t1", "最终答案"));
+  assert.equal(r1.progress.querySelector(".seg-at")?.textContent, c1.context.clock(tMid));
+  assert.equal(r1.md.querySelector(".seg-at")?.textContent, c1.context.clock(tFinal));
+  assert.equal(r1.md.querySelector(".seg-at")?.getAttribute("datetime"), tFinal);
+
+  // 2. Unmatched final output with progress present: falls back to message's own time.
+  const c2 = createTimelineEnv();
+  c2.draw(c2.message.prompt("t2", true), c2.message.reply("t2", "整理后的结论", { time: tMsg }));
+  await c2.answer({
+    ...page([], { status: "succeeded", final: { output: "整理后的结论" } }),
+    task_id: "t2",
+    events: [{ ...at(1, "assistant", "finish", "succeeded", "a1", { text: "原始草稿" }), task_id: "t2", at: tMid }],
+  });
+  const r2 = c2.node(c2.message.reply("t2", "整理后的结论"));
+  assert.equal(r2.md.querySelector(".seg-at")?.textContent, c2.context.clock(tMsg));
+  assert.equal(r2.md.querySelector(".seg-at")?.getAttribute("datetime"), tMsg);
+
+  // 3. Single-segment timeline matching final output: no divider, final result still carries that segment's `at`.
+  const c3 = createTimelineEnv();
+  c3.draw(c3.message.prompt("t3", true), c3.message.reply("t3", "一步到位", { time: tMsg }));
+  await c3.answer({
+    ...page([], { status: "succeeded", final: { output: "一步到位" } }),
+    task_id: "t3",
+    events: [{ ...at(1, "assistant", "finish", "succeeded", "a1", { text: "一步到位" }), task_id: "t3", at: tFinal }],
+  });
+  const r3 = c3.node(c3.message.reply("t3", "一步到位"));
+  assert.equal(r3.divider.hidden, true);
+  assert.equal(r3.md.querySelector(".seg-at")?.textContent, c3.context.clock(tFinal));
+
+  // 4. Legacy message without timeline, supervisor prompt, and user message never render `.seg-at`.
+  const c4 = createTimelineEnv();
+  const bossPrompt = c4.message.prompt("old", false);
+  const oldReply = c4.message.reply("old", "旧记录答复", { has_timeline: false });
+  const userMsg = { ...c4.message.prompt("u1", false), id: "c123:user:1", kind: "instruction", speaker: { role: "user" }, text: "用户的指令" };
+  c4.draw(bossPrompt, oldReply, userMsg);
+  assert.equal(c4.requests.length, 0);
+  assert.equal(c4.node(bossPrompt).el.querySelector(".seg-at"), null);
+  assert.equal(c4.node(oldReply).el.querySelector(".seg-at"), null);
+  assert.equal(c4.node(userMsg).el.querySelector(".seg-at"), null);
+});
+
+test("F6: block-level markdown openings place timestamp on its own line above headings, lists, code blocks, tables, and blockquotes", async () => {
+  const c = createTimelineEnv();
+  const cases = [
+    ["heading", "## 小节标题\n正文", "P", "md-h"],
+    ["unordered list", "- 第一项\n- 第二项", "UL", null],
+    ["ordered list", "1. 第一步\n2. 第二步", "OL", null],
+    ["code block", "```js\nconst a = 1;\n```", "PRE", null],
+    ["table", "| 列一 | 列二 |\n| --- | --- |\n| 1 | 2 |", "DIV", "md-table"],
+    ["blockquote", "> 引用一段原文\n续行", "P", null],
+  ];
+  const t = "2026-12-24T09:15:00.000Z";
+  for (const [label, mdText, tag, cls] of cases) {
+    const box = c.document.createElement("div");
+    c.context.renderMarkdown(box, mdText);
+    c.context.applySegTime(box, t, mdText, {});
+    const stamp = box.childNodes[0];
+    assert.equal(stamp?.tagName, "TIME", `${label}: timestamp is direct first child of container`);
+    assert.equal(stamp.classList.contains("seg-at"), true, label);
+    assert.equal(stamp.classList.contains("seg-at-block"), true, `${label}: uses block-level timestamp class`);
+    assert.equal(stamp.textContent, c.context.clock(t), label);
+    const block = box.children[1];
+    assert.equal(block?.tagName, tag, `${label}: markdown block stays intact right below timestamp`);
+    if (cls) assert.equal(block.classList.contains(cls), true, `${label}: preserves ${cls}`);
+    assert.equal(block.querySelector(".seg-at"), null, `${label}: timestamp is not injected inside block element`);
+  }
+
+  // Plain paragraph keeps inline timestamp inside <p> before text.
+  const para = c.document.createElement("div");
+  c.context.renderMarkdown(para, "普通段落内容");
+  c.context.applySegTime(para, t, "普通段落内容", {});
+  assert.equal(para.children.length, 1);
+  assert.equal(para.children[0].tagName, "P");
+  assert.equal(para.children[0].childNodes[0]?.tagName, "TIME");
+  assert.equal(para.children[0].childNodes[0]?.className, "seg-at");
+
+  // CSS contract: 12px muted tabular-nums, non-selectable, overrides `.chat-page time` & `.tp-im .note time`, block variant on own line.
+  const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
+  assert.match(css, /\.seg-at,\s*\.chat-page time\.seg-at,\s*\.tp-im \.note\.has-progress time\.seg-at \{[^}]*font-size:\s*12px;[^}]*font-variant-numeric:\s*tabular-nums;[^}]*color:\s*var\(--muted\);[^}]*user-select:\s*none;/);
+  assert.match(css, /\.seg-at\.seg-at-block,\s*\.chat-page time\.seg-at\.seg-at-block,\s*\.tp-im \.note\.has-progress time\.seg-at\.seg-at-block \{[^}]*display:\s*block;/);
 });

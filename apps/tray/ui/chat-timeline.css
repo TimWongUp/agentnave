@@ -11,7 +11,17 @@
 .run-text { max-height: min(44vh, 380px); margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--line-strong); overflow: hidden auto; scrollbar-width: thin; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .run-text[hidden] { display: none; }
 .run-text > * + * { margin-top: 6px; }
-.run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); }
+.seg-at, .chat-page time.seg-at, .tp-im .note.has-progress time.seg-at { display: inline; margin-right: 6px; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; font-weight: 400; color: var(--muted); user-select: none; -webkit-user-select: none; }
+.seg-at.seg-at-block, .chat-page time.seg-at.seg-at-block, .tp-im .note.has-progress time.seg-at.seg-at-block { display: block; margin: 0 0 2px; line-height: 1.4; }
+@keyframes caret { to { visibility: hidden; } }
+.run-text > .tail { display: block; }
+.run-text > .tail::after, .run-text > .md:last-child > p:last-child::after { content: "\258D"; display: inline-block; width: 0; margin-left: 2px; color: var(--run); animation: caret 1s steps(2, start) infinite; }
+:root[data-still] .run-text > .tail::after,
+:root[data-still] .run-text > .md:last-child > p:last-child::after { animation: none; visibility: visible; }
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion="full"]) .run-text > .tail::after,
+  :root:not([data-motion="full"]) .run-text > .md:last-child > p:last-child::after { animation: none; visibility: visible; }
+}
 
 /* Finished bubble: intermediate text above an explicit divider, visually softer than the final result.
    When folded, intermediate text caps separately with a subtle fade so the divider and start of the
@@ -35,10 +45,10 @@
 .note:not(.has-progress) > .note-head,
 .note:not(.has-progress) > .bub { display: contents; }
 .tp-im .note.has-progress { display: flex; flex-direction: column; align-items: flex-start; width: auto; max-width: calc(100% - 42px); margin: 12px 0 0 42px; padding: 0; background: none; border-radius: 0; justify-content: flex-start; text-align: left; }
-.tp-im .note.has-progress > .note-head { position: relative; display: flex; align-items: center; gap: 6px; min-height: 12px; font-size: 11px; line-height: 12px; color: var(--muted); }
-.tp-im .note.has-progress > .note-head > .m-ava { display: inline-flex; position: absolute; top: 0; left: -42px; }
+.tp-im .note.has-progress > .note-head { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 18px; font-size: 12px; line-height: 1.35; color: var(--muted); }
+.tp-im .note.has-progress > .note-head > .m-ava { display: flex; flex-direction: column; align-items: center; gap: 3px; position: absolute; top: 0; left: -42px; width: 34px; }
 .tp-im .note.has-progress > .note-head > .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; font-size: 13px; }
-.tp-im .note.has-progress > .note-head > .m-ava .head { background: var(--im-member) center / cover; }
+.tp-im .note.has-progress > .note-head > .m-ava .head { background-color: var(--im-member); }
 .tp-im .note.has-progress > .bub { width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border-radius: 6px; background: var(--im-member); color: var(--im-member-ink); font-size: 13px; line-height: 1.6; text-align: left; }
 .tp-im .note.has-progress > .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
 .tp-im .note.has-progress > .bub > .note-text { display: block; font-size: 13px; font-weight: 600; color: var(--tone, var(--bad)); }
