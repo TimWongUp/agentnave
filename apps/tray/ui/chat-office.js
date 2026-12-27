@@ -194,49 +194,38 @@ function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.cam
   }
   setAttr(arc.node, "data-empty", shown ? null : "");
 }
-// Break a two-line disc label without leaving a single orphan character: prefer splitting at a space,
-// otherwise balance the two lines while staying within each row's chord (line1Px, line2Px).
-function balanceTwoLines(raw, line1Px, line2Px, measurePx) {
-  const text = String(raw || "").trim();
-  if (!text || !line1Px || measurePx(text) <= line1Px) return { text, narrow: false };
-  const spaces = [];
-  for (let i = 0; i < text.length; i++) if (text[i] === " ") spaces.push(i);
-  let bestOverflow = null;
-  if (spaces.length) {
-    let best = null;
-    for (const i of spaces) {
-      const a = text.slice(0, i).trim(), b = text.slice(i + 1).trim();
-      if (!a || !b) continue;
-      const wa = measurePx(a), wb = measurePx(b);
-      const orphan = [...a].length <= 1 || [...b].length <= 1;
-      if (wa <= line1Px && wb <= line2Px) {
-        const score = (orphan ? 1e6 : 0) + Math.abs(wa - wb);
-        if (!best || score < best.score) best = { text: `${a}\n${b}`, narrow: false, score };
-      } else if (wa <= line2Px && [...a].length >= 2) {
-        if (!bestOverflow || wa > bestOverflow.wa) bestOverflow = { text: `${a}\n${b}`, narrow: true, wa };
-      }
-    }
-    if (best) return { text: best.text, narrow: false };
+// Where a name may go on in a second line, best first: after a dot, then at a space, then between two words, and only if
+// nothing else will do within one; never so that a single character stands alone. Of those alike, the evenest.
+let wordsOf;
+// Where a word begins. Characters on their own are taken for a word by twos, and the last of an odd number goes with what is
+// before it: 组员, 办公室.
+function wordStarts(text) {
+  wordsOf ??= typeof Intl === "object" && Intl.Segmenter ? new Intl.Segmenter("zh", { granularity: "word" }) : null;
+  const starts = new Set();
+  let first = null;
+  for (const { segment, index } of wordsOf?.segment(text) || []) {
+    const single = /^\p{Script=Han}$/u.test(segment);
+    if (single && first != null) { first = null; continue; }
+    if (!single && first != null) starts.delete(first);
+    starts.add(index);
+    first = single ? index : null;
   }
-  const chars = [...text];
-  if (chars.length >= 4) {
-    // Character-level split: prefer CJK/word boundaries, penalize mid-Latin-word splits heavily but still prefer them over ellipsis.
-    let best = null;
-    for (let k = 2; k <= chars.length - 2; k++) {
-      const a = chars.slice(0, k).join("").trim(), b = chars.slice(k).join("").trim();
-      if ([...a].length < 2 || [...b].length < 2) continue;
-      const wa = measurePx(a), wb = measurePx(b);
-      if (wa <= line1Px && wb <= line2Px) {
-        const midWord = /[A-Za-z0-9]/.test(chars[k - 1]) && /[A-Za-z0-9]/.test(chars[k]);
-        const punctBonus = /[·/\- ]$/.test(a) ? -8 : 0;
-        const score = (midWord ? 1e4 : 0) + Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) + punctBonus;
-        if (!best || score < best.score) best = { text: `${a}\n${b}`, narrow: false, score };
-      }
-    }
-    if (best) return { text: best.text, narrow: false };
+  if (first != null) starts.delete(first);
+  return starts;
+}
+function nameBreaks(text, measure) {
+  const starts = wordStarts(text), all = [];
+  let i = 0;
+  for (const char of [...text].slice(0, -1)) {
+    i += char.length;
+    const a = text.slice(0, i).trim(), b = text.slice(i).trim(), next = text[i];
+    if (!a || !b || char === " " || /[·、，,.)）\]】/\-]/.test(next)) continue;
+    const letters = /[A-Za-z0-9]/.test(char) && /[A-Za-z0-9]/.test(next);
+    const rank = char === "·" ? 0 : next === " " ? 1 : letters ? 4 : !starts.size || starts.has(i) || /[/\-]/.test(char) ? 2 : 3;
+    const wa = measure(a), wb = measure(b);
+    all.push({ lines: [a, b], widths: [wa, wb], rank: rank + (Math.min([...a].length, [...b].length) < 2 ? 5 : 0), off: Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) });
   }
-  if (bestOverflow) return { text: bestOverflow.text, narrow: true };
-  return { text, narrow: true };
+  return all.sort((a, b) => a.rank - b.rank || a.off - b.off);
 }
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
 const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#ecd2fb", deepseek: "#bdd2fb", glm: "#bfeed8",
@@ -1201,7 +1190,8 @@ const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const DESK_W = 248; // about a full desk's scene on the canvas, whose scale is the camera's
 const DESK_FOOT = 0.708; // where the legs of a desk end in its scene, as a share of its width; the rest under them is empty
-const DESK_BOARD = 0.523; // bottom of the wooden tabletop inside .scene (measured from rendered pixels)
+const DESK_LEGS = 0.42; // how far to its sides they begin
+const SOLE = 0.668; // and where shoes and the wheels of a chair do, whoever sits there (measured from rendered pixels)
 function deskSceneWidth() {
   const desk = el.floor?.querySelector?.(".desk:not(.worker)") || el.desks.querySelector(".desk");
   if (el.direct) return DESK_W;
@@ -1549,6 +1539,7 @@ const GAP = {
   rest: 34, // and over the line that says nobody is there
 };
 const FIT = 1.35; // the overview never shows the floor larger than this
+const SLIM = [3.19, 3.5]; // the sizes of text between which a figure gets slimmer
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
 // and `lines` of text that end at `end` of its height, where the ring is still wide enough for them. The scene is as large
@@ -1561,7 +1552,7 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, rim = 0, rimPad1 = 0, rimPad = 0, fitNames = false, liftMax = 0, bias = 0.35, rows, free }) {
+function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, slim = 0, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
   const arcU = Math.min(u, arcMaxU);
   const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
@@ -1572,98 +1563,61 @@ function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fa
   const maxDeskBot = R + Math.sqrt(Math.max(0, rSafe * rSafe - legHalf * legHalf));
   const maxTopHair = maxDeskBot - (DESK_FOOT - HAIR) * baseScene;
   const baseTopHair = Math.min(least + bias * Math.max(0, room - (DESK_FOOT - HAIR) * baseScene), Math.max(least, maxTopHair));
-  let scene = baseScene;
-  let top = baseTopHair - HAIR * scene;
-  let rowh = rows ? rows[0] : 14.2;
-  // Shrink the safe inner radius by rimPad*u so rendered line corners keep >= 2px screen clearance (incl. AA) to the tightest inner rim.
-  const safeR1 = Math.min(free || Infinity, rim && (rimPad1 || rimPad) ? rim - (rimPad1 || rimPad) * u : Infinity);
-  const safeR2 = Math.min(free || Infinity, rim && rimPad ? rim - rimPad * u : Infinity);
-  const boundR1 = Number.isFinite(safeR1) ? safeR1 : 0;
-  const boundR2 = Number.isFinite(safeR2) ? safeR2 : 0;
-  let name = top + DESK_FOOT * scene + off * wide;
-  let name2 = name;
-  if (fitNames && rows && boundR1 && boundR2) {
-    // Continuous concession order for <= 8 CJK-width names (5+3 split) across all u:
-    // (a) overlap shoes/desk legs down to DESK_BOARD (including whole-word 2nd line like "修复 / Provider" when room allows),
-    // (b) tighten line-height continuously to at most 1.05x (13.65),
-    // (c) lift figure+desk slightly toward liftFloor keeping arc-to-hair >= 3px, (d) shrink figure+desk continuously up to 12%.
-    const need1 = 5 * 13 * 1.001 * u + 0.8;
-    const need2 = Math.max(minLine2 * u, 3 * 13 * 1.001 * u + 0.8);
-    const maxY1 = Math.sqrt(Math.max(0, boundR1 * boundR1 - (need1 / 2) ** 2));
-    const maxY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - (need2 / 2) ** 2));
-    const reqFor = (lh) => Math.min(R + maxY1 - (lh - 2) * u, R + maxY2 - (2 * lh - 2) * u);
-    const boardOf = (t, s) => t + DESK_BOARD * s;
-    const minLH = 13.65; // 1.05 * 13px floor
-    // Bound Step c upward lift by arc-to-horn clearance: keep lift <= 1.21 when figure is near full size (u<=3.35) so
-    // lead GPT horns stay >= 3.1px clear of the top arc, then smoothly open toward liftMax as Step d shrinks the figure (u=3.35..3.50).
-    const liftCap = liftMax * Math.min(1, 0.55 + 0.45 * Math.max(0, (u - 3.35) / 0.15));
-    const liftFloor = least - liftCap;
-    const wideY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - (62 * u / 2) ** 2));
-    const reqWide = R + wideY2 - (2 * rowh - 2) * u;
-    let reqName2 = reqFor(rowh);
-    if (reqName2 >= boardOf(top, scene)) {
-      // Pure Step a: when room above DESK_BOARD permits, also open line 2 to 62*u for whole-word mixed CN/EN names.
-      reqName2 = Math.max(boardOf(top, scene), Math.min(reqName2, reqWide));
-    } else {
-      const reqMin = reqFor(minLH);
-      if (reqMin >= boardOf(top, scene)) {
-        let lo = minLH, hi = rowh;
-        for (let i = 0; i < 14; i++) {
-          const mid = (lo + hi) / 2;
-          if (reqFor(mid) >= boardOf(top, scene)) lo = mid;
-          else hi = mid;
-        }
-        rowh = lo;
-        reqName2 = reqFor(rowh);
-      } else {
-        rowh = minLH;
-        reqName2 = reqMin;
-        const minTop = liftFloor - HAIR * scene;
-        if (reqName2 >= boardOf(minTop, scene)) {
-          top = reqName2 - DESK_BOARD * scene;
-        } else {
-          const needScene = (reqName2 - liftFloor) / (DESK_BOARD - HAIR);
-          scene = Math.max(0.88 * baseScene, Math.min(baseScene, needScene));
-          top = liftFloor - HAIR * scene;
-        }
-      }
-    }
-    const boardBot = boardOf(top, scene);
-    const nameNat = top + DESK_FOOT * scene + off * wide;
-    const maxY1s = Math.sqrt(Math.max(0, boundR2 * boundR2 - ((4 * 13 * 1.001 * u + 1.0) / 2) ** 2));
-    name = Math.max(boardBot, Math.min(nameNat, R + maxY1s - (rowh - 2) * u));
-    name2 = Math.max(boardBot, Math.min(name, reqName2));
-  } else if (minLine2 && rows && boundR2) {
-    const spanU = rows.reduce((a, b) => a + b) - 2;
-    const needHalf = (minLine2 * u) / 2;
-    const maxY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - needHalf * needHalf));
-    name = name2 = Math.min(name, R + maxY2 - spanU * u);
+  // On the fullest floors, where the text is largest, the figure gives a little of its size as well.
+  const scene = baseScene * (1 - slim * Math.min(1, Math.max(0, (u - SLIM[0]) / (SLIM[1] - SLIM[0]))));
+  const top = baseTopHair - HAIR * scene, foot = DESK_FOOT * scene;
+  let name = top + foot + off * wide;
+  if (minLine2) {
+    const spanU = rows.reduce((a, b) => a + b) - 2, half = (minLine2 * u) / 2;
+    name = Math.min(name, R + Math.sqrt(Math.max(0, free * free - half * half)) - spanU * u);
   }
-  const foot = DESK_FOOT * scene;
-  const effRows = fitNames && rows ? [rowh, rowh] : rows;
-  const chords = effRows && boundR2
-    ? Object.fromEntries(effRows.map((_, i) => {
-        const y = name2 - R + (effRows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
-        const r = i === 0 && boundR1 ? boundR1 : boundR2;
-        return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, r * r - y * y))];
-      }))
-    : {};
-  const line1s = effRows && boundR2
-    ? 2 * Math.sqrt(Math.max(0, boundR2 * boundR2 - (name - R + (effRows[0] - 2) * u) ** 2))
-    : 0;
-  return {
-    scene, top, foot, name, name2, line1s, rowh, ...chords,
-    say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u),
+  const chords = rows ? Object.fromEntries(rows.map((_, i) => {
+    const y = name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
+    return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, free * free - y * y))];
+  })) : {};
+  return { scene, top, foot, name, ...chords, say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u) };
+}
+// The name in a wheel has what is left between the soles and the rim to itself, and stands a little above the middle of it,
+// where the round is wider. In units of the text: one line under the other, where the ink of a line begins and ends in it, and
+// the air it keeps to the soles; `pad` is what its corners keep to the innermost line of the wheel, and `air` what a figure does that is lifted.
+const NAME = { row: 14.2, from: 1.2, to: 13.1, corner: 12.2, clear: 2, pad: 2.02, share: 0.42, give: 3, air: 2.3 };
+// How `raw` stands under a figure whose hair, scene and soles are where inPlate has them: { lines, top, lift }. In one line if
+// there is room for it, else in two. On a full floor, where the text is large for the wheel, the figure goes up by `lift` to make
+// room: into that of the model along the upper rim, which is not shown there then (a hover says it). What fits in no way is cut short.
+function underSoles(raw, u, { scene, top }, kind, measure) {
+  const { row, from, to, corner, clear, pad, share, give, air } = NAME, R = RING.lead, rim = arcRim("lead", kind), text = String(raw || "").trim();
+  const inner = rim - pad * u, feet = (widths) => top + (widths[0] / 2 + 2 * u > DESK_LEGS * scene ? DESK_FOOT : SOLE) * scene - R; // a wide one ends under the legs of the desk
+  const lack = ({ widths }) => feet(widths) + (clear - from) * u - low(widths); // how far up the figure has to go for it
+  // As far up as the rim lets what is highest on them: a spark over the head, and horns and ears to its sides.
+  const most = Math.max(0, Math.min(...[[0.08, HAIR], [0.17, 0.056]].map(([x, y]) => top + y * scene - R + Math.sqrt(Math.max(0, (rim - air * u) ** 2 - (x * scene) ** 2)))));
+  const under = (i, w) => Math.sqrt(Math.max(0, inner * inner - (w * w) / 4)) - (i * row + corner) * u;
+  const low = (widths) => Math.min(...widths.map((w, i) => (w < 2 * inner ? under(i, w) : -Infinity)));
+  const stand = ({ lines, widths }, lift) => {
+    const soles = feet(widths) - lift, free = rim - soles - ((lines.length - 1) * row + to - from) * u;
+    return { lines, lift, top: R + Math.min(Math.max(soles + share * free - from * u, soles + (clear - from) * u), low(widths)) };
   };
+  const whole = { lines: [text], widths: [measure(text)], rank: 0 }, ways = [whole, ...nameBreaks(text, measure)];
+  // The first that fits as they sit; if none does, the one they have to make least room for, or a little more for a better break.
+  for (const rank of [2, 9]) {
+    const fair = ways.filter((one) => one.rank <= rank), way = fair.find((one) => lack(one) <= 0);
+    if (way) return stand(way, 0);
+    const near = fair.filter((one) => lack(one) <= most).sort((a, b) => lack(a) + 2 * a.rank * u - lack(b) - 2 * b.rank * u)[0];
+    if (near) return stand(near, Math.min(most, lack(near) + give * u));
+  }
+  const wide = (i) => 2 * Math.sqrt(Math.max(0, inner * inner - Math.max(0, feet([0]) - most + (clear - from + i * row + corner) * u) ** 2));
+  const first = nameBreaks(text, measure).filter(({ rank, widths }) => rank < 3 && widths[0] <= wide(0)).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
+  const fill = (part, room) => { let cut = [...part]; while (cut.length > 1 && measure(`${cut.join("")}…`) > room) cut.pop(); return `${cut.join("").trimEnd()}…`; };
+  const lines = first ? [first, fill(text.slice(first.length).trim(), wide(1))] : [fill(text, wide(0))];
+  return stand({ lines, widths: lines.map(measure) }, most);
 }
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.052, rows: [14.2, 14.2], free: 127.0, rim: 134.4, rimPad1: 1.88, rimPad: 2.02, minLine2: 45, fitNames: true, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [14.2, 14.2], rim: 134.4, rimPad1: 1.88, rimPad: 2.02, fitNames: true, liftMax: 2.2, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, slim: 0.104, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 
@@ -1859,7 +1813,7 @@ const Orbit = (() => {
       syncTextScale(cam.k, true);
       if (owed) place();
       else {
-        for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) twoLines(node);
+        for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) standName(node);
         fitSeatCards();
       }
     }, CAMERA.time * 1000 + 40);
@@ -2118,7 +2072,7 @@ const Orbit = (() => {
     });
   }
   let compactText = false; // which of the two ways the text was last placed
-  const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, name === "rowh" ? String(Number(value.toFixed(3))) : `${Number(value.toFixed(2))}px`); };
+  const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
   function arrange(blocks) {
     write(world, { face: OfficeGears.FACE });
     const at = (size, compact = false) => {
@@ -2127,7 +2081,7 @@ const Orbit = (() => {
         compactText = compact;
         world.toggleAttribute("data-compact-text", compact);
         const plates = compact ? COMPACT_PLATES : PLATES, inside = (who) => inPlate(RING[who], size, plates[who]);
-        write(world, { u: size, R: RING.lead, ...inside("lead") });
+        write(world, { u: size, R: RING.lead, ...(plate = inside("lead")) });
         write(el.boss, { R: RING.boss, ...inside("boss") });
       }
       return survey(blocks);
@@ -2154,10 +2108,10 @@ const Orbit = (() => {
     const rest = el.desks.querySelector(".zone-empty");
     const all = [el.boss, ...blocks, ...(rest ? [rest] : [])];
     // While the camera is on its way only someone who has no place yet is worth laying out for;
-    // still re-balance two-line disc labels because updateDesk/ChatSwarm just refreshed their text.
+    // but its name is put as it stands there again, for updateDesk and ChatSwarm have just written it anew.
     owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node));
     if (owed) {
-      for (const node of blocks) if (!isRoom(node)) twoLines(node);
+      for (const node of blocks) if (!isRoom(node)) standName(node);
       return settle(quiet);
     }
     const { spots, ...found } = arrange({ blocks, rest });
@@ -2202,7 +2156,7 @@ const Orbit = (() => {
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn || quiet);
     if (!flight) syncTextScale(cam.k, true);
-    for (const node of blocks) if (!isRoom(node)) twoLines(node);
+    for (const node of blocks) if (!isRoom(node)) standName(node);
     if (!flight) fitSeatCards();
     anchor();
     drawn = true;
@@ -2226,70 +2180,20 @@ const Orbit = (() => {
       }
     }
   }
-  // Only narrow a two-line name to the lower chord (--line2) when line 2 itself would reach past that chord;
-  // always clear data-wrap before measuring so widening the window restores single-line layout cleanly.
-  function twoLines(node) {
-    const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm");
-    if (!nm) return;
-    const model = nm.children[0];
-    setAttr(node, "data-wrap", null);
-    const roleEl = node.querySelector(".role");
-    // For nameless desks, balance only the model child span so .nm keeps its [model, effort] children intact.
-    const labelEl = node.classList.contains("pod")
-      ? node.querySelector(".pod-name")
-      : (roleEl?.textContent ? roleEl : model);
-    if (!labelEl || !text) return;
-    if (labelEl.textContent !== labelEl.dataset.balancedText) labelEl.dataset.fullName = labelEl.textContent;
-    const raw = labelEl.dataset.fullName || "";
-    const line1 = parseFloat(world.style.getPropertyValue("--line1")) || 0;
-    const line1s = parseFloat(world.style.getPropertyValue("--line1s")) || line1;
-    const line2 = parseFloat(world.style.getPropertyValue("--line2")) || 0;
-    const fontPx = 13 * (textUnit || text);
-    const measureLabel = (s) => measureArcPx(s, fontPx, "--fw-medium") * 1.001;
-    let overLine2 = false;
-    let isTwo = false;
-    let balanced = null;
-    if (line1 > 0 && line2 > 0 && raw) {
-      const fitsSingle = measureLabel(raw) <= line1s - 0.5;
-      balanced = fitsSingle ? { text: raw, narrow: false } : balanceTwoLines(raw, Math.min(line1 - 0.5, measureLabel(raw) - 1), line2 - 0.5, measureLabel);
-      if (labelEl.textContent !== balanced.text) setText(labelEl, balanced.text);
-      if (labelEl.dataset.balancedText !== balanced.text) labelEl.dataset.balancedText = balanced.text;
-      overLine2 = balanced.narrow;
-      isTwo = balanced.text.includes("\n");
-    }
-    if (line2 > 0 && typeof document !== "undefined" && typeof document.createRange === "function" && (labelEl.firstChild || labelEl.textContent)) {
-      const readRows = () => {
-        const range = document.createRange();
-        range.selectNodeContents(labelEl);
-        const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
-        const out = [];
-        for (const r of rects) {
-          const cur = out.find((row) => Math.abs(row.top - r.top) < Math.max(4, r.height * 0.45));
-          if (cur) { cur.left = Math.min(cur.left, r.left); cur.right = Math.max(cur.right, r.right); }
-          else out.push({ top: r.top, left: r.left, right: r.right });
-        }
-        return out;
-      };
-      const k = Math.max(0.1, cam.k || 1);
-      let rows = readRows();
-      // If the platform font (e.g. wider Windows CJK) wrapped an unsplit string into 2 lines, force a balanced non-orphan split.
-      if (rows.length >= 2 && balanced && !balanced.text.includes("\n") && raw) {
-        const forced = balanceTwoLines(raw, Math.min(line1 - 2, measureLabel(raw) - 1), line2 - 2, measureLabel);
-        if (forced.text !== labelEl.textContent) {
-          setText(labelEl, forced.text);
-          labelEl.dataset.balancedText = forced.text;
-          overLine2 = forced.narrow;
-          rows = readRows();
-        }
-      }
-      if (rows.length >= 2) isTwo = true;
-      if (!overLine2 && rows.length >= 2) {
-        const line2W = (rows[1].right - rows[1].left) / k;
-        overLine2 = line2W > line2 + 1;
-      }
-    }
-    setAttr(node, "data-two-lines", isTwo ? "" : null);
-    setAttr(node, "data-wrap", overLine2 ? "" : null);
+  // The name in a wheel: in how many lines, where it stands, and whether the figure makes room for it (underSoles).
+  let plate = null; // the figure's place in a wheel, as inPlate has it
+  function standName(node) {
+    const desk = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, nm = desk?.querySelector(".nm");
+    if (!nm || !text || !plate) return;
+    // Without a name of its own the model is what stands there, and .nm keeps its [model, effort] children intact.
+    const role = desk.querySelector(".role"), label = node === desk ? (role?.textContent ? role : nm.children[0]) : node.querySelector(".pod-name");
+    if (!label) return;
+    if (label.textContent !== label.dataset.shown) label.dataset.fullName = label.textContent;
+    const u = textUnit || text, { lines, top, lift } = underSoles(label.dataset.fullName, u, plate, desk.dataset.kind || "", (s) => measureArcPx(s, 13 * u, "--fw-medium") * 1.001);
+    label.dataset.shown = lines.join("\n");
+    setText(label, label.dataset.shown);
+    for (const [name, value] of [["--name", top], ["--lift", lift]]) if (node.style.getPropertyValue(name) !== `${value.toFixed(2)}px`) node.style.setProperty(name, `${value.toFixed(2)}px`);
+    setAttr(node, "data-lifted", lift ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {
@@ -2383,6 +2287,8 @@ const Orbit = (() => {
         for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
       }
       for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
+      for (const name of ["--name", "--lift"]) node.style.setProperty(name, "");
+      setAttr(node, "data-lifted", null);
     }
     OfficeGears.prune();
     world.style.setProperty("--k", "");
@@ -2597,7 +2503,7 @@ const Orbit = (() => {
   window.addEventListener("agentnave:resized", rest);
   document.fonts?.ready?.then(() => {
     if (!drawn || !visible()) return;
-    for (const node of order) if (!isRoom(node)) twoLines(node);
+    for (const node of order) if (!isRoom(node)) standName(node);
     fitSeatCards(true);
   });
   return { on, place, reset, carry, follow, wide, zoom, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };

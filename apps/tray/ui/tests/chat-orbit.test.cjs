@@ -1225,20 +1225,27 @@ test("brass is for the dial alone, and clockwork comes in one strength", () => {
   for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js", "office-look.css", "preview.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
 });
 
-test("in a wheel model+effort sit on the top inner arc and the name (and boss status) sit close under the desk clear of the rim", () => {
-  const { page } = office(), [RINGS, PLATES, inPlate, fitArcMeta] = ["RING", "PLATES", "inPlate", "fitArcMeta"].map((name) => page.run(name)), G = page.run("OfficeGears");
+test("in a wheel model+effort sit on the top inner arc a name of its own stands clear of soles and rim, and the boss status sits close under the desk", () => {
+  const { page } = office(), [RINGS, PLATES, inPlate, fitArcMeta, underSoles] = ["RING", "PLATES", "inPlate", "fitArcMeta", "underSoles"].map((name) => page.run(name)), G = page.run("OfficeGears");
   const rim = { lead: G.wheel(G.TEETH.lead).root - G.RIM, boss: RINGS.boss - 3.5 };
   // As it was in tide's plain rings, when they had a layout of their own (385f653e): how far under the desk the name began, and the figure.
-  const plain = { lead: { under: -12.1, scene: { 1.3: 258.82, 1.6: 255.29, 2.2: 247.9 } }, boss: { under: -3.71, scene: { 1.3: 428.13, 1.6: 425.27, 2.2: 419.39 } } };
+  const plain = { lead: { scene: { 1.3: 258.82, 1.6: 255.29, 2.2: 247.9 } }, boss: { under: -3.71, scene: { 1.3: 428.13, 1.6: 425.27, 2.2: 419.39 } } };
   for (const who of ["lead", "boss"]) for (const u of [1.3, 1.6, 2.2]) {
-    const R = RINGS[who], { rows } = PLATES[who], at = inPlate(R, u, PLATES[who]), was = plain[who], what = `${who} at ${u}`;
-    assert.ok(at.name - at.top - at.foot < was.under - 1.6, `${what}: closer than in a plain ring`);
+    const R = RINGS[who], at = inPlate(R, u, PLATES[who]), was = plain[who], what = `${who} at ${u}`;
     assert.ok(at.scene >= 0.98 * was.scene[u], `${what}: the figure is as large: ${at.scene} ${was.scene[u]}`);
-    let y = (at.name2 ?? at.name) - R;
-    rows.forEach((row, i) => {
-      y += row * u;
-      assert.ok(Math.hypot(at[`line${i + 1}`] / 2, y - 2 * u) <= rim[who] - 7, `${what}: line ${i + 1} keeps clear of the rim at its widest`);
-      assert.ok(at[`line${i + 1}`] >= [7.5, 4.5][i] * 10 * u, `${what}: and has room: ${at[`line${i + 1}`]}`);
+    if (who === "boss") assert.ok(at.name - at.top - at.foot < was.under - 1.6, `${what}: closer than in a plain ring`);
+    // [the ink of a line in units of its text: from, to], [how wide each line is]
+    const lines = who === "boss" ? PLATES.boss.rows.map((_, i) => at[`line${i + 1}`]) : [4 * 13 * u];
+    let y = (who === "boss" ? at.name : underSoles("潮汐重画", u, at, "", (s) => [...s].length * 13 * u).top) - R;
+    if (who === "lead") {
+      const soles = at.top + 0.668 * at.scene - R, over = y + 1.2 * u - soles, under = rim.lead - (y + 13.1 * u);
+      assert.ok(over >= 3.5 * u, `${what}: ${over.toFixed(1)} of air between the soles and the name`);
+      assert.ok(over < under && over > 0.3 * (over + under), `${what}: a little above the middle of what is left: ${over.toFixed(1)} over, ${under.toFixed(1)} under`);
+    }
+    lines.forEach((wide, i) => {
+      y += (who === "boss" ? PLATES.boss.rows[i] : 14.2) * u;
+      assert.ok(Math.hypot(wide / 2, y - 2 * u) <= rim[who] - (who === "boss" ? 7 : 2 * u), `${what}: line ${i + 1} keeps clear of the rim at its widest`);
+      if (who === "boss") assert.ok(wide >= [7.5, 4.5][i] * 10 * u, `${what}: and has room: ${wide}`);
     });
   }
   // Top arc fits model · effort · fast when room allows, drops fast first, then drops effort, and hides bare model rather than clipping SVG textPath.
@@ -1265,8 +1272,8 @@ test("in a wheel model+effort sit on the top inner arc and the name (and boss st
 });
 
 test("the theme moves nobody: every place, size and text is the same in either, also when it changes under way", () => {
-  const vars = ["name", "name2", "top", "scene", "foot", "line1", "line2", "rowh", "u", "tu", "su", "au", "R", "face"];
-  const placed = (o) => [[o.el.floor, o.el.boss].map((node) => vars.map((name) => node.style.getPropertyValue(`--${name}`))), o.el.floor.querySelectorAll(".desk, .room, .seat, .pod, .pod-more, .bench").map((n) => [n.dataset.key, n.style.left, n.style.top, n.style.width, n.style.height, n.textContent]), o.el.floor.querySelectorAll(".hit path, .arc-meta path").map((n) => n.getAttribute("d")), lineUp(o).map((one) => one.replace(/^[^,]*,/, "")), o.orbit.camera().k];
+  const vars = ["name", "top", "scene", "foot", "line1", "line2", "u", "tu", "su", "au", "R", "face"];
+  const placed = (o) => [[o.el.floor, o.el.boss].map((node) => vars.map((name) => node.style.getPropertyValue(`--${name}`))), o.el.floor.querySelectorAll(".desk, .room, .seat, .pod, .pod-more, .bench").map((n) => [n.dataset.key, n.style.left, n.style.top, n.style.width, n.style.height, n.style.getPropertyValue("--name"), n.style.getPropertyValue("--lift"), n.textContent]), o.el.floor.querySelectorAll(".hit path, .arc-meta path").map((n) => n.getAttribute("d")), lineUp(o).map((one) => one.replace(/^[^,]*,/, "")), o.orbit.camera().k];
   const people = () => ({ ...chat(team("ui", ...Array.from({ length: 9 }, (_, i) => `w${i}`)), desk("solo"), team("two", "x")), rooms: [talk("r", 5)] });
   const fresh = Object.fromEntries(["clockwork", "tide"].map((theme) => { const o = office({ theme }); o.draw(people(), true); return [theme, placed(o)]; }));
   assert.ok(fresh.clockwork[1].length > 12);
@@ -1931,7 +1938,7 @@ test("failed, blocked or stopped members never occupy the seven faces and fold i
 
 test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bottom name+status stay strictly inside the inner ring", () => {
   const { page } = office();
-  const [RINGS, PLATES, COMPACT_PLATES, ARC_SPEC, ARC_ASCENDER, arcRadius, inPlate, G] = ["RING", "PLATES", "COMPACT_PLATES", "ARC_SPEC", "ARC_ASCENDER", "arcRadius", "inPlate", "OfficeGears"].map((name) => page.run(name));
+  const [RINGS, PLATES, COMPACT_PLATES, ARC_SPEC, ARC_ASCENDER, arcRadius, inPlate, underSoles, NAME, G] = ["RING", "PLATES", "COMPACT_PLATES", "ARC_SPEC", "ARC_ASCENDER", "arcRadius", "inPlate", "underSoles", "NAME", "OfficeGears"].map((name) => page.run(name));
   const R = RINGS.boss, inner = R - 3.5, innerD = 2 * inner, HAIR = 0.028;
   // 7aad5f56 baselines: boss scene was 399.04px across all u; lead scene was 259.2 (u=1.3), 244.9 (u=2.0), 232.9 (u=2.2).
   for (const [name, atOf, list, hasArc] of [
@@ -1994,8 +2001,8 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     const bc = inPlate(RINGS.boss, u, COMPACT_PLATES.boss);
     assert.ok(bc.line2 >= 12 * u * 5.8, `u=${u}: boss line2 (${bc.line2.toFixed(1)}) fits 等 14 个回复 without truncation`);
   }
-  // All four layer-2 disc kinds (plain direct, lead, pro dotted ring, review) share one line-height source of truth
-  // via --rowh (no higher-specificity Clockwork override clobbering it), and .pod-h must NOT create a stacking context
+  // All four layer-2 disc kinds (plain direct, lead, pro dotted ring, review) share one line-height
+  // (NAME.row; no higher-specificity Clockwork override clobbering it), and .pod-h must NOT create a stacking context
   // that traps z-index:9 .pod-ask ("?"/"1") beneath z-index:7 .gear.
   assert.doesNotMatch(
     lookCssSrc,
@@ -2007,9 +2014,10 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     /\.desk:not\(\.compact, \[data-named\]\) \.nm\s*\{[^}]*line-height:/,
     "office-look.css must not override unnamed .nm line-height",
   );
-  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(var\(--rowh, 14\.2\) \* var\(--tu, var\(--u\)\)\)/);
-  assert.match(chatCssSrc, /\.stage \.pod-name \{[^}]*line-height:\s*calc\(var\(--rowh, 14\.2\) \* var\(--tu, var\(--u\)\)\)/);
-  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact, \[data-named\]\) \.nm \{[^}]*line-height:\s*calc\(var\(--rowh, 14\.2\) \* var\(--tu, var\(--u\)\)\)/);
+  assert.equal(NAME.row, 14.2);
+  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
+  assert.match(chatCssSrc, /\.stage \.pod-name \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
+  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact, \[data-named\]\) \.nm \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
   const podHRule = /\.stage \.pod-h \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
   const podToggleRule = /\.stage \.pod-toggle \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
   const podAskRule = /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
@@ -2022,8 +2030,9 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
   assert.ok(askZ > gearZ && askZ > toggleZ, `.pod-ask z-index (${askZ}) must sit strictly above .gear (${gearZ}) and .pod-toggle (${toggleZ})`);
 
   // Unified continuous sweep u = 1.30 .. 3.50 step 0.05 across all 4 disc kinds (both run & done tones) and 4/6/8-char
-  // + mixed CN/EN names. Tabletop bottom (0.523) and glyph widths (13*u CJK / 7.5*u Latin) are independent of implementation constants.
-  const INDEP_TABLETOP = 0.523;
+  // + mixed CN/EN names. Where the soles are (0.668), where the ink of a line is and glyph widths (13*u CJK / 7.5*u Latin) are
+  // independent of implementation constants, all measured from rendered pixels.
+  const INDEP_SOLE = 0.668, INDEP_LEGS = [0.425, 0.708], INK = [1.2, 13.1];
   const bottomRims = [
     ["clockwork", "plain", 137.0],
     ["clockwork", "lead", (clockMarkR - leadStroke / 2) * scaleLead],
@@ -2060,6 +2069,8 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     "Codex 会话恢复",
     "修复 Provider",
     "重构 Settings",
+    "调查·启动耗时",
+    "失败组员收起",
   ];
   for (const [label, discKind, trueInnerRim] of bottomRims) {
     for (const tone of ["run", "done"]) {
@@ -2086,40 +2097,35 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
         const yArcAtHorn = RINGS.lead - Math.sqrt(Math.max(0, rArcBot * rArcBot - xHorn * xHorn));
         const yHorn = at.top + 0.056 * at.scene;
         const arcToHornPx = (yHorn - yArcAtHorn) * k;
+        // Whoever is not lifted has their model above them, and stands clear of it.
         assert.ok(arcToHornPx >= 3.0, `${label} ${discKind} u=${u}: arc-to-horn screen gap ${arcToHornPx.toFixed(2)}px < 3px`);
-        // Font size >= 13px, line-height >= 1.05x (13.65), tabletop clearance >= 0.523*scene
+        // Font size >= 13px, line-height >= 1.05x (13.65)
         assert.ok(13 * u * k >= 13.0, `${label} ${discKind} u=${u}: screen font size ${(13 * u * k).toFixed(2)}px < 13px`);
-        assert.ok(at.rowh >= 13.65 - 1e-6, `${label} ${discKind} u=${u}: line-height ratio ${(at.rowh / 13).toFixed(3)} tighter than 1.05`);
-        assert.ok(at.name >= at.top + INDEP_TABLETOP * at.scene - 0.01, `${label} ${discKind} u=${u}: single-line top (${at.name.toFixed(1)}) above tabletop (${(at.top + INDEP_TABLETOP * at.scene).toFixed(1)})`);
-        assert.ok(at.name2 >= at.top + INDEP_TABLETOP * at.scene - 0.01, `${label} ${discKind} u=${u}: 2-line top (${at.name2.toFixed(1)}) above tabletop (${(at.top + INDEP_TABLETOP * at.scene).toFixed(1)})`);
-        // Independent glyph width (13*u CJK / 7.5*u Latin) + actual balanceTwoLines truncation & rim-gap assertions
+        assert.ok(NAME.row >= 13.65, `line-height ratio ${(NAME.row / 13).toFixed(3)} tighter than 1.05`);
         const indepW = (s) => [...s].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 13 * u : 7.5 * u), 0);
         const measU = (s) => indepW(s) * 1.001;
         for (const nm of sampleNames) {
-          const fitsSingle = measU(nm) <= at.line1s - 0.5;
-          const split = fitsSingle
-            ? { text: nm, narrow: false }
-            : page.run("balanceTwoLines")(nm, Math.min(at.line1 - 0.5, measU(nm) - 1), at.line2 - 0.5, measU);
-          assert.equal(split.narrow, false, `${label} ${discKind} ${tone} u=${u} "${nm}": must not truncate (line1=${at.line1.toFixed(1)}, line2=${at.line2.toFixed(1)})`);
-          const parts = split.text.split("\n");
+          const { lines: parts, top, lift } = underSoles(nm, u, at, discKind === "plain" ? "" : discKind, measU), split = { text: parts.join("\n") };
+          assert.ok(!split.text.includes("…"), `${label} ${discKind} ${tone} u=${u} "${nm}": must not truncate (${parts.join("/")})`);
           assert.equal(parts.join("").replace(/\s+/g, ""), nm.replace(/\s+/g, ""), `${label} ${discKind} u=${u} "${nm}": no characters dropped`);
           assert.ok(parts.length <= 2, `${label} ${discKind} u=${u} "${nm}": at most 2 lines`);
           if (u <= 2.60 && (nm === "修复 Provider" || nm === "重构 Settings")) {
             assert.ok([nm, nm.replace(" ", "\n")].includes(split.text), `${label} u=${u} "${nm}": stays single-line or whole-word split on general screens (got ${JSON.stringify(split.text)})`);
           }
-          if (parts.length === 1) {
-            const w1 = indepW(parts[0]);
-            const y1 = at.name - RINGS.lead + (at.rowh - 2) * u;
-            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
-            assert.ok(gap1 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}": single-line rim gap ${gap1.toFixed(2)}px < 2px`);
-          } else {
-            const w1 = indepW(parts[0]), w2 = indepW(parts[1]);
-            const y1 = at.name2 - RINGS.lead + (at.rowh - 2) * u;
-            const y2 = at.name2 - RINGS.lead + (2 * at.rowh - 2) * u;
-            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
-            const gap2 = (trueInnerRim - Math.hypot(w2 / 2, y2)) * k;
-            assert.ok(gap1 >= 2.0 && gap2 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): rim gaps ${gap1.toFixed(2)}px / ${gap2.toFixed(2)}px < 2px`);
-          }
+          // The name and the figure over it never meet, however large the text is for the wheel: at least 2px of air from the soles.
+          // One wide enough to reach the legs of the desk stands under those.
+          const soles = at.top + (indepW(parts[0]) / 2 > INDEP_LEGS[0] * at.scene ? INDEP_LEGS[1] : INDEP_SOLE) * at.scene - lift - RINGS.lead, y = top - RINGS.lead, air = (y + INK[0] * u - soles) * k;
+          assert.ok(air >= 1.99, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): ${air.toFixed(2)}px between the soles and the name`);
+          parts.forEach((part, i) => {
+            const gap = (trueInnerRim - Math.hypot(indepW(part) / 2, y + (i * NAME.row + 12.2) * u)) * k;
+            assert.ok(gap >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): rim gap ${gap.toFixed(2)}px < 2px in line ${i + 1}`);
+          });
+          // Who is lifted goes no further up than the rim lets horns and ears, and only where the text is large.
+          assert.ok(lift === 0 || u > 1.9, `${label} ${discKind} u=${u} "${nm}": nobody is lifted where there is room`);
+          assert.ok((trueInnerRim - Math.hypot(xHorn, yHorn - lift - RINGS.lead)) * k >= 2.2, `${label} ${discKind} u=${u} "${nm}": lifted by ${lift.toFixed(1)}, the horns stay within the rim`);
+          // A line ends where a word does.
+          if (nm === "调查·启动耗时") assert.ok(["调查·启动耗时", "调查·\n启动耗时", "调查·启动\n耗时"].includes(split.text), `u=${u}: ${split.text}`);
+          if (nm === "失败组员收起") assert.ok(["失败组员收起", "失败组员\n收起"].includes(split.text), `u=${u}: ${split.text}`);
         }
       }
     }
@@ -2328,9 +2334,8 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     boss_messages: [{ id: "b1", kind: "prompt", time: "2026-01-01T00:00:00Z", text: "go", speaker: { role: "manager", provider: "claude", model: "Opus 4.6", effort: "high" } }],
     rooms: [{ id: "rc", title: "全员评审", status: "running", round: { number: 1, order: "parallel" }, seats: cSeats.map((d) => ({ seat: d.key, desk: d.key })) }],
   }, true);
-  const line1 = parseFloat(crowded.el.floor.style.getPropertyValue("--line1"));
   const cu = parseFloat(crowded.el.floor.style.getPropertyValue("--u"));
-  assert.ok(2 * line1 >= 13 * cu * 8, `2-line lead width ${(2 * line1).toFixed(1)} fits Windows 托盘 / 办公室界面 / 视觉设计 without truncation`);
+  for (const [i, name] of ["视觉设计", "办公室界面", "Windows 托盘"].entries()) assert.equal(crowded.node(`n${i}`).querySelector(".role").textContent.replace("\n", name.includes(" ") ? " " : ""), name, `${name} is there without truncation`);
   const bossLine1 = parseFloat(crowded.el.boss.style.getPropertyValue("--line1"));
   assert.ok(bossLine1 >= 15 * cu * 6.2, `boss line1 ${bossLine1.toFixed(1)} fits Claude Code without truncation`);
 
@@ -2397,11 +2402,15 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     assert.equal(nmEl.children[1].className, "eff", `${theme} nameless desk preserves .eff child`);
   }
   // Two-line balancing never leaves a single orphan character (prefers space splits, else balanced halves, including +8% Windows width).
-  const balanceTwoLines = crowded.page.run("balanceTwoLines");
+  const nameBreaks = crowded.page.run("nameBreaks");
   const winMeasure = (s) => crowded.page.run("measureArcPx")(s, 28) * 1.08;
-  assert.equal(balanceTwoLines("Windows 托盘", winMeasure("Windows 托") + 2, 160, winMeasure).text, "Windows\n托盘", "Windows 托盘 splits at space, never leaving orphan 盘");
-  assert.equal(balanceTwoLines("办公室界面", winMeasure("办公室界") + 2, 160, winMeasure).text, "办公室\n界面", "办公室界面 balances 3+2, never leaving orphan 面");
-  assert.equal(balanceTwoLines("办公室界面布局优化", winMeasure("办公室界面布局"), 200, winMeasure).text, "办公室界面\n布局优化", "9-char CJK balances 5+4 without orphan");
+  const broken = (raw, wide1, wide2) => nameBreaks(raw, winMeasure).find(({ widths: [a, b] }) => a <= wide1 && b <= wide2).lines.join("\n");
+  assert.equal(broken("Windows 托盘", winMeasure("Windows 托") + 2, 160), "Windows\n托盘", "Windows 托盘 splits at space, never leaving orphan 盘");
+  assert.equal(broken("办公室界面", winMeasure("办公室界") + 2, 160), "办公室\n界面", "办公室界面 balances 3+2, never leaving orphan 面");
+  assert.equal(broken("办公室界面布局优化", winMeasure("办公室界面布局"), 200), "办公室界面\n布局优化", "9-char CJK balances 5+4 without orphan");
+  // First after a dot, else between two words, 组员 and 办公室 among them, and within one only if nothing else will do.
+  for (const [raw, wide, want] of [["调查·启动耗时", [6, 6], "调查·\n启动耗时"], ["调查·启动耗时", [6, 3], "调查·启动\n耗时"], ["失败组员收起", [5, 5], "失败组员\n收起"], ["评审·办公室标题间距", [7, 5], "评审·办公室\n标题间距"], ["MCP 协议核对员", [9, 9], "MCP\n协议核对员"], ["Provider", [5, 5], "Prov\nider"]])
+    assert.equal(broken(raw, ...wide.map((n) => winMeasure("字".repeat(n)))), want, `${raw} in ${wide}`);
   assert.doesNotMatch(lookCss, /\[data-compact-text\] \.desk:not\(\.compact\) \.role/, "compact text mode never widens layer-2 names beyond --line1 chord");
   assert.match(lookCss, /\.stage > \.floor \.worker \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle (inside .finished-face) so only the outer gear contour shows");
   assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
@@ -2471,34 +2480,31 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const bossLine2Small = parseFloat(smallBoss.el.boss.style.getPropertyValue("--line2"));
   const smallU = parseFloat(smallBoss.el.floor.style.getPropertyValue("--u"));
   assert.ok(bossLine2Small >= 12 * smallU * 5.8, `small window boss --line2 (${bossLine2Small.toFixed(1)}) fits 等 14 个回复 without truncation`);
-  // Verify twoLines clears stale data-wrap, sets data-wrap when line 2 exceeds --line2 (for leads AND direct reports),
-  // safely ignores empty-office nodes without .nm during zoom, and reset() removes --k and --tu.
-  const pod0 = crowded.el.desks.querySelector(".pod") || crowded.el.direct.querySelector(".desk");
-  assert.ok(pod0);
-  pod0.setAttribute("data-wrap", "");
-  crowded.orbit.place();
-  assert.equal(pod0.hasAttribute("data-wrap"), false, "twoLines clears stale data-wrap when line 2 does not exceed --line2");
+  // Everyone's name stands under their soles with air between, in a crowd as well; whoever makes room for it gives up the model
+  // on the rim meanwhile, and has it back as soon as there is room: nearer, where the text is smaller for the wheel.
+  const stands = (o, what) => {
+    const px = (node, name) => parseFloat(node.style.getPropertyValue(name)), u = px(o.el.floor, "--tu"), soles = px(o.el.floor, "--top") + 0.668 * px(o.el.floor, "--scene");
+    const all = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")];
+    assert.ok(all.length > 0);
+    for (const node of all) {
+      const air = (px(node, "--name") + 1.2 * u - soles + px(node, "--lift")) / u;
+      assert.ok(air >= 1.99, `${what}: ${air.toFixed(2)} of air`);
+      assert.equal(node.hasAttribute("data-lifted"), px(node, "--lift") > 0, what);
+    }
+    return all.filter((node) => node.hasAttribute("data-lifted")).length;
+  };
+  assert.ok(stands(crowded, "a crowd") > 0);
+  stands(smallBoss, "a small window");
   const direct0 = crowded.el.direct.querySelector(".desk");
-  assert.ok(direct0, "direct report present");
-  const origRange = crowded.page.document.createRange;
-  crowded.page.document.createRange = () => ({
-    selectNodeContents(target) { this._t = target; },
-    getClientRects() {
-      const k = crowded.orbit.camera().k || 1;
-      const line2 = parseFloat(crowded.el.floor.style.getPropertyValue("--line2")) || 120;
-      const w = (line2 + 30) * k;
-      return this._t?.classList?.contains("role")
-        ? [{ top: 0, left: 0, right: w, width: w, height: 18 }, { top: 20, left: 0, right: w, width: w, height: 18 }]
-        : [];
-    },
-  });
-  crowded.orbit.place();
-  assert.equal(direct0.hasAttribute("data-wrap"), true, "direct report measures visible .role (not hidden .nm) and sets data-wrap when line 2 exceeds --line2");
-  crowded.page.document.createRange = origRange;
+  assert.equal(direct0.querySelector(".role").dataset.shown, direct0.querySelector(".role").textContent, "a direct report's name is .role, not the hidden .nm");
+  crowded.orbit.zoom(3, 200, 200, true);
+  crowded.orbit.place(true);
+  assert.equal(stands(crowded, "nearer"), 0, "nearer, nobody has to make room");
+  assert.match(chatCss, /\.stage \[data-lifted\] \.desk:not\(\.compact, \.worker\) \.arc-meta, \.stage \.desk\[data-lifted\]:not\(\.compact, \.worker\) \.arc-meta \{ opacity: 0; \}/);
   const emptyOffice = office({ width: 760, height: 764, theme: "clockwork", motion: true });
   emptyOffice.draw(chat(), true);
   emptyOffice.arrive();
-  assert.doesNotThrow(() => { emptyOffice.orbit.zoom(1.2); emptyOffice.arrive(); }, "zooming in an empty office does not throw in twoLines");
+  assert.doesNotThrow(() => { emptyOffice.orbit.zoom(1.2); emptyOffice.arrive(); }, "zooming in an empty office does not throw in standName");
   crowded.orbit.reset();
   assert.equal(crowded.el.floor.style.getPropertyValue("--k"), "", "reset clears --k");
   assert.equal(crowded.el.floor.style.getPropertyValue("--tu"), "", "reset clears --tu");
@@ -2669,7 +2675,7 @@ test("compact disc labels stay balanced during camera flight, clear the desk/fig
   const others = Array.from({ length: 4 }, (_, i) => ({ ...desk(`d${i}`, null, { status: "idle" }), role: `任务面板${i}` }));
   o.draw(chat(winLead, w1, ...others), true);
   // Adding a new running meeting triggers a camera flight AND compact layout:
-  // twoLines must still balance "Windows 托盘" immediately (never leave raw text to orphan-wrap mid-flight),
+  // standName must still break "Windows 托盘" immediately (never leave raw text to orphan-wrap mid-flight),
   // and each occupied meeting seat must animate its chair with the exact same delay as its figure.
   o.runs.length = 0;
   o.draw({ ...chat(winLead, w1, ...others), rooms: [talk("r-new", 3, { status: "running", shown: true })] });
