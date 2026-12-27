@@ -87,13 +87,11 @@ const svg = (tag, attrs, ...children) => {
   node.append(...children);
   return node;
 };
-// The ring around someone is their state (chat.css, by data-tone), a mark within it what they are. A member has a piece of its
-// lead's fan, lit along its outer edge.
+// The ring around someone is their state (chat.css, by data-tone), a mark within it what they are.
 const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200", "aria-hidden": "true" },
   svg("circle", { class: "line", r: "99", pathLength: "360" }), svg("circle", { class: "mark", r: "95", pathLength: "144" }));
 // Where the pointer is on somebody: one plain shape that stands still under all they are drawn with, out to the tips of their
 // teeth. Nothing that moves, no figure and no text takes the pointer (chat.css), so it never changes while the hand rests.
-const SWELL = 6; // how far the water around a ring rises
 const hitArea = () => svg("svg", { class: "hit", "aria-hidden": "true" }, svg("path", { class: "whole" }), svg("path", { class: "band" }), svg("path", { class: "ends" }));
 // Its own box holds all of the shape: `box` is [left, top, width, height] around the middle, which lies at `x`, `y` of the parent.
 function fitArea(area, box, x, y) {
@@ -101,37 +99,31 @@ function fitArea(area, box, x, y) {
   Object.assign(area.style, { left: `calc(${x} + ${box[0].toFixed(1)}px)`, top: `calc(${y} + ${box[1].toFixed(1)}px)`, width: `${box[2].toFixed(1)}px`, height: `${box[3].toFixed(1)}px` });
 }
 const circlePath = (r, x = 0, y = 0) => `M${(x + r).toFixed(1)} ${y.toFixed(1)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
-const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
+
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
 const ARC_RIM_GAP = 2.4; // screen px between glyph cap/ascender top (incl. AA) and innermost ring/gear edge across all zooms
 const ARC_ASCENDER = 0.77; // rendered glyph ascender + AA height above SVG baseline as a share of fontPx
 const ARC_SPEC = {
   // Innermost visible rim radius in disc coordinates (R=144 for layer-2, R=232 for boss):
-  // - plain direct: Clockwork gear hole inner edge (137.0), Tide .frame .line r=99 inner edge (141.3)
-  // - lead/review with .frame .mark: Clockwork r=94.2 inner edge (135.1), Tide r=95 inner edge (136.3)
-  // - pro with dotted .frame .mark (stroke 1.7): Clockwork (134.4), Tide (135.6)
+  // - plain direct: the inner edge of the rim around it (137.0)
+  // - lead/review with .frame .mark: r=94.2 inner edge (135.1)
+  // - pro with dotted .frame .mark (stroke 1.7): 134.4
   // - boss inner white ring: 229.2
   lead: {
-    R: 144, rim: 137.0, tideRim: 141.3,
+    R: 144, rim: 137.0,
     markRim: { lead: 135.1, review: 135.1, pro: 134.4 },
-    tideMarkRim: { lead: 136.3, review: 136.3, pro: 135.6 },
     outer: 134, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180,
   },
-  boss: { R: 232, rim: 229.2, tideRim: 229.2, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
+  boss: { R: 232, rim: 229.2, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
 };
-function arcRim(kind, geared = true, markKind = "") {
+function arcRim(kind, markKind = "") {
   const spec = ARC_SPEC[kind];
-  if (markKind) {
-    const map = geared ? spec.markRim : spec.tideMarkRim;
-    if (map && map[markKind]) return map[markKind];
-  }
-  return geared ? spec.rim : spec.tideRim;
+  return spec.markRim?.[markKind] || spec.rim;
 }
-function arcRadius(kind, au, k = 1, geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true, markKind = "") {
+function arcRadius(kind, au, k = 1, markKind = "") {
   const fontPx = 12 * au, safeK = Math.max(0.1, k || 1);
-  const rim = arcRim(kind, geared, markKind);
-  return Math.max(40, rim - Math.min(12, ARC_RIM_GAP / safeK) - ARC_ASCENDER * fontPx);
+  return Math.max(40, arcRim(kind, markKind) - Math.min(12, ARC_RIM_GAP / safeK) - ARC_ASCENDER * fontPx);
 }
 function arcPathD(r, span) {
   const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
@@ -186,8 +178,7 @@ function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
 function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.camera?.()?.k || 1) {
   if (!arc) return;
   const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
-  const geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true;
-  const r = arcRadius(arc.kind, au, k, geared, arc.markKind || "");
+  const r = arcRadius(arc.kind, au, k, arc.markKind || "");
   const usable = 2 * r * (span - 0.06);
   const maxUsable = 2 * r * ((maxSpan || span) - 0.06);
   const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
@@ -853,14 +844,7 @@ function createDesk(d) {
   return rec;
 }
 // Mount artwork only for a full desk. The button remains focused across role changes.
-function deskArt(rec, d, compact, inFan) {
-  inFan &&= compact;
-  if (inFan !== Boolean(rec.slice)) {
-    rec.slice?.remove();
-    OfficeLook.strip(rec.el);
-    rec.slice = inFan ? sliceFrame() : null;
-    if (inFan) rec.el.prepend(rec.slice);
-  }
+function deskArt(rec, d, compact) {
   if (compact) {
     if (rec.scene?.parentNode) { rec.scene.remove(); rec.hit.remove(); rec.frame.remove(); rec.arc?.node?.remove(); }
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
@@ -881,7 +865,6 @@ function deskArt(rec, d, compact, inFan) {
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
     rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
-    OfficeLook.strip(rec.el);
   }
   dress(rec, deskChar(d), rec.scene, rec.front);
   paintDisc(rec.el, rec.char);
@@ -914,7 +897,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   setAttr(rec.el, "data-tone", tone);
   const deskKind = !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null;
   setAttr(rec.el, "data-kind", deskKind);
-  deskArt(rec, d, compact, worker && !folded && !linear);
+  deskArt(rec, d, compact);
   setAttr(rec.el, "data-key", d.key);
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
   const settled = s.mood === "idle" && !s.away && !s.held;
@@ -941,7 +924,6 @@ function updateDesk(rec, d, ctx, folded = false) {
     rec.arc.markKind = deskKind || "";
     syncArc(rec.arc);
   }
-  OfficeLook.wear(rec.el, { kind: linear || (compact && !rec.slice) ? null : rec.slice ? "arc" : "ring", tone });
   setText(rec.cliText, cliOf(d));
   const isLead = !rec.lead.hidden;
   const shownRole = d.role && isLead && AN.stripRolePrefix ? AN.stripRolePrefix(d.role, ["组长", "Lead"]) : d.role || "";
@@ -1521,50 +1503,13 @@ function showCorner(which, focus = true, lead = null) {
   else if (focus) (node === "meets" ? state.meetsRec?.el : state.optimizedEl)?.querySelector(".optimized-h").focus({ preventScroll: true });
 }
 
-// One geometry for the dotted reporting lines and for the envelopes on them.
-// Routes turn in the gutters between cards and terminate at their borders.
-function wirePath(a, b, base) {
-  const rect = r => ({
-    x: r.left - base.left, y: r.top - base.top,
-    right: r.left - base.left + r.width, bottom: r.top - base.top + r.height,
-    mid: r.left - base.left + r.width / 2,
-  });
-  const p = rect(a), q = rect(b);
-  if (q.y < p.bottom && q.bottom > p.y) {
-    const y = (Math.max(p.y, q.y) + Math.min(p.bottom, q.bottom)) / 2;
-    return `M${q.mid < p.mid ? p.x : p.right} ${y} H${q.mid < p.mid ? q.right : q.x}`;
-  }
-  if (Math.abs(q.mid - p.mid) < 2 && q.y - p.bottom < 48)
-    return `M${p.mid} ${p.bottom} V${q.y}`;
-  const side = q.mid > p.mid + 2;
-  const rail = side ? p.right + 15 : p.x - 15;
-  const y = (q.y + q.bottom) / 2;
-  if (q.x < rail && rail < q.right)
-    return `M${p.mid} ${p.bottom} v14 H${rail} V${q.y - 16} H${q.mid} V${q.y}`;
-  return `M${p.mid} ${p.bottom} v14 H${rail} V${y} H${q.mid < rail ? q.right : q.x}`;
-}
+// Who is at the other end of each one's line: the supervisor, or a member's lead.
 const routes = new Map();
 function drawWires(quiet = false) {
   if (Orbit?.on()) return Orbit.place(quiet);
   routes.clear();
 }
 
-function fly(kind, from, to, delay) {
-  if (!from?.isConnected || !to?.isConnected) return;
-  const backwards = routes.get(from)?.from === to;
-  const route = routes.get(backwards ? from : to);
-  const path = route?.d || wirePath(from.getBoundingClientRect(), to.getBoundingClientRect(), el.fx.getBoundingClientRect());
-  const token = h(`span.token.token-${kind}`, {}, h("i"));
-  token.style.offsetPath = `path("${path}")`;
-  el.fx.append(token);
-  const run = moves(token.animate([
-    { offsetDistance: "0%", opacity: 0 },
-    { opacity: 1, offset: .1 },
-    { opacity: 1, offset: .9 },
-    { offsetDistance: "100%", opacity: 0 },
-  ], { duration: 1050, delay, direction: backwards ? "reverse" : "normal", fill: "backwards" }));
-  run.onfinish = run.oncancel = () => token.remove();
-}
 // New messages since the previous poll tell what moved. Typing bubbles are in-place updates, not events.
 function ingest(c, ctx, newGroup) {
   const fresh = [];
@@ -1577,7 +1522,6 @@ function ingest(c, ctx, newGroup) {
   const spoken = fresh.map((m) => plain(eventText(m, ctx).fullText || eventText(m, ctx).text));
   if (spoken.length) $("announce").textContent = spoken.join("；");
   if (fresh.length > MAX_FLIGHTS || !canAnimate()) return;
-  const carry = OfficeLook.geared() ? Orbit.carry : fly;
   fresh.forEach((m, i) => {
     if (isReport(m)) return; // each member's own result has come back already
     let dest;
@@ -1587,26 +1531,25 @@ function ingest(c, ctx, newGroup) {
       const pod = desk?.closest(".pod");
       dest = pod && !ctx.channels.owner.get(m.id) ? pod : desk;
     }
-    const route = routes.get(dest);
-    if (!route) return;
+    const other = routes.get(dest);
+    if (!other) return;
     const outgoing = isSender(m);
     const kind = m.kind === "approval" ? "ask" : m.status === "failed" ? "failed"
       : m.kind === "steer" || m.kind === "forward" ? "forward" : outgoing ? "dispatch" : "return";
-    carry(kind, outgoing ? route.from : dest, outgoing ? dest : route.from, i * 160);
+    Orbit.carry(kind, outgoing ? other : dest, outgoing ? dest : other, i * 160);
   });
 }
 
 // ---------------------------------------------------------------- orbit: the floor plan
 // Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor's ring has its
 // middle at 0,0; everyone who answers to them stands around like the hours on a clock, the latest at twelve
-// (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members fan out behind it (ChatSwarm.fan) or, in a theme with gears, stand
-// around it as wheels in its mesh (OfficeGears.team).
-const RING = { boss: 232, halo: 22, case: 44, lead: 144, face: 74, inset: 7 }; // px in the world: radii, the halo around the supervisor's or the case of their clock, a member's face and how far it stands in from the middle of its piece
+// (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members stand around it as wheels in its mesh
+// (OfficeGears.team). The theme has no part in any of this.
+const RING = { boss: 232, case: 44, lead: 144 }; // px in the world: radii, and the case of the supervisor's dial around theirs
 const GAP = {
-  blocks: 26, boss: 58, wheels: { blocks: 19, boss: 44 },
-  tight: { blocks: 26, boss: 58, wheels: { blocks: 19, boss: 36 } },
-  rest: 34, line: 10,
-}; // wheels: their teeth have air between them already; line: the same air at either end of every line
+  blocks: 19, boss: 44, tight: { blocks: 19, boss: 36 }, // between two wheels, or one and the supervisor's dial; `tight`: with many
+  rest: 34, // and over the line that says nobody is there
+};
 const FIT = 1.35; // the overview never shows the floor larger than this
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
@@ -1620,7 +1563,7 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, rim = 0, rimPad1 = 0, rimPad = 0, fitNames = false, liftMax = 0, bias = 0.35, rows, free }) {
+function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, rim = 0, rimPad1 = 0, rimPad = 0, fitNames = false, liftMax = 0, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
   const arcU = Math.min(u, arcMaxU);
   const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
@@ -1715,14 +1658,6 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
     say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u),
   };
 }
-const TEXTS = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.042, rows: [14.2, 14.2], free: 129.8, rim: 135.6, rimPad1: 1.92, rimPad: 2.08, minLine2: 45, fitNames: true, arc: true, arcTop: 5.5, arcGap: 6.2, arcSlope: 17.8, bias: 0.25 },
-  boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
-};
-const COMPACT_TEXTS = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.036, rows: [14.2, 14.2], rim: 135.6, rimPad1: 1.92, rimPad: 2.08, fitNames: true, liftMax: 2.2, arc: true, arcTop: 7.5, arcGap: 9.2, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
-  boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
-};
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
@@ -1733,9 +1668,6 @@ const COMPACT_PLATES = {
   lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [14.2, 14.2], rim: 134.4, rimPad1: 1.88, rimPad: 2.02, fitNames: true, liftMax: 2.2, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
-function inPlate(R, u, plate) {
-  return inRing(R, u, plate);
-}
 
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
 // when it sets off, and the blocks, which push and pull one another and are worked out frame by frame.
@@ -1995,7 +1927,6 @@ const Orbit = (() => {
   const countOf = (node) => { const more = node.querySelector(".pod-more"); return more && !more.hidden ? more : null; }; // the number of a team's others, if it has any
   const isRoom = (node) => node.classList.contains("room");
   const seatsOf = (node) => [...node.querySelectorAll(".seat:not(.seat-ghost)")];
-  const halo = () => (OfficeLook.geared() ? RING.case : RING.halo);
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and there the line ends; whatever of the meeting is on its way it runs behind.
   function roomUnit(node) {
@@ -2006,19 +1937,14 @@ const Orbit = (() => {
   }
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
-    const geared = OfficeLook.geared(), units = blocks.map((node) => {
-      if (isRoom(node)) return roomUnit(node);
-      const n = crowd(node).length, more = Boolean(countOf(node));
-      return geared ? OfficeGears.team(n, more) : { ...ChatSwarm.fan(n, RING.lead, more), edge: RING.lead };
-    });
+    const units = blocks.map((node) => (isRoom(node) ? roomUnit(node) : OfficeGears.team(crowd(node).length, Boolean(countOf(node)))));
     // The supervisor: the ring with its halo, and what lies under it.
-    const w = el.boss.offsetWidth, h = el.boss.offsetHeight, under = Math.max(0, h - 2 * RING.boss), out = RING.boss + halo();
+    const w = el.boss.offsetWidth, h = el.boss.offsetHeight, under = Math.max(0, h - 2 * RING.boss), out = RING.boss + RING.case;
     const core = [[0, 0, 0, 0, out], ...(under ? [[0, RING.boss + under / 2, w / 2, under / 2, 0]] : [])];
     const room = { w: stage.clientWidth - 2 * PAD.x, h: stage.clientHeight - PAD.top - PAD.bottom };
     // Polls ask again and again; only another question is worth solving.
-    const gaps = blocks.length >= 7 ? GAP.tight : GAP;
-    const { blocks: gap, boss: clear } = geared ? gaps.wheels : gaps;
-    const key = JSON.stringify([geared, gap, clear, units.map(({ plan, cells, more }) => plan?.key || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
+    const { blocks: gap, boss: clear } = blocks.length >= 7 ? GAP.tight : GAP;
+    const key = JSON.stringify([gap, clear, units.map(({ plan, cells, more }) => plan?.key || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
     if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(units, core, room, { gap, clear, oval, loyal: view ? Infinity : 1.08 }) };
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
@@ -2037,13 +1963,7 @@ const Orbit = (() => {
       high = top + tall - y;
     }
     const bounds = { x, y, w: across, h: high };
-    // One straight line to each, from the supervisor's ring to the lead's, the desk's or the meeting's, short of both by the same air.
-    const lines = blocks.map((node) => {
-      const spot = spots.get(node), [ex, ey] = endOf(spot), far = Math.hypot(ex, ey) || 1, d = [ex / far, ey / far];
-      const edge = spot.reach;
-      return { to: node, start: d.map((v) => v * ROOT), edge: d.map((v) => v * (far - edge - GAP.line)), reach: edge };
-    });
-    return { spots, lines, bounds, oval: plan.oval, reads: fit(bounds).k * text };
+    return { spots, bounds, oval: plan.oval, reads: fit(bounds).k * text };
   }
   // Where the line to a block ends, but for the air before it.
   const endOf = ({ fx, fy, hook = [0, 0] }) => [fx + hook[0], fy + hook[1]];
@@ -2109,8 +2029,7 @@ const Orbit = (() => {
     const run = grows ? fadeIn(bench) : moves(old.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "forwards" }));
     run.finished.then(drop, drop);
   }
-  // Draws a team's fan, once for each shape it takes: every member's piece of a band, the line of their state along its
-  // outer edge, and their face in its middle. They read from left to right, or from the top down.
+  // Puts a team's members around their lead, once for each shape it takes. They read from left to right, or from the top down.
   const dressed = new WeakMap();
   // Fixed primary badge position at 3 o'clock (0.06 rad) with a single fallback at 9 o'clock (PI - 0.06 rad)
   // when 3 o'clock is blocked by workers, "+N", or the wire to the supervisor.
@@ -2125,15 +2044,13 @@ const Orbit = (() => {
   }
   // A lead's or a direct report's own round, and with it a band that all the members and their number stand on: what is
   // between two of them, or between them and the lead, is the team's as well, so the pointer never falls through a gap.
-  function reachOf(node, { Z, cells = [], more }, angles = []) {
+  function reachOf(node, { Z, cells, more }, angles) {
     const area = node.querySelector(".desk:not(.worker) > .hit") || node.querySelector(".hit"), G = OfficeGears;
     if (!area) return;
-    const [whole, band, ends] = area.children, own = Z ? Math.ceil(G.wheel(Z).tip + 1) : RING.lead + SWELL, square = (r) => fitArea(area, [-r, -r, 2 * r, 2 * r], "50%", "50%");
+    const [whole, band, ends] = area.children, own = Math.ceil(G.wheel(Z).tip + 1), square = (r) => fitArea(area, [-r, -r, 2 * r, 2 * r], "50%", "50%");
     setAttr(whole, "d", circlePath(own));
     if (!angles.length) { square(own + 1); setAttr(band, "d", null); return setAttr(ends, "d", null); }
-    const small = G.wheel(G.TEETH.member).tip, [mid, wide] = Z ? [cells.length ? G.apart(Z) + G.OUT / 2 : more[1], 2 * small + G.OUT + 2] : cells.length ? [(cells[0][2] + cells[0][3]) / 2, cells[0][3] - cells[0][2] + 8] : [more[1] - RING.inset, 46];
-    // Its ends are round; where everyone has a piece of a round they go no further than the last piece does.
-    const off = Z || !cells.length ? 0 : Math.max(0, cells[0][1] - wide / 2 / mid), from = Math.min(...angles) - off, to = Math.max(...angles) + off;
+    const small = G.wheel(G.TEETH.member).tip, mid = cells.length ? G.apart(Z) + G.OUT / 2 : more[1], wide = 2 * small + G.OUT + 2, from = Math.min(...angles), to = Math.max(...angles);
     const at = (a) => `${(mid * Math.cos(a)).toFixed(1)} ${(mid * Math.sin(a)).toFixed(1)}`;
     square(mid + wide / 2 + 2);
     setAttr(band, "stroke-width", wide.toFixed(1));
@@ -2150,33 +2067,22 @@ const Orbit = (() => {
     Object.assign(node.style, { width: `${spot.w}px`, height: `${spot.h}px` });
     node.style.setProperty("--lx", `${lead[0]}px`);
     node.style.setProperty("--ly", `${lead[1]}px`);
-    const workerAngles = [...spot.cells.map((c) => spot.turn + flip * (Array.isArray(c) ? c[0] : c)), ...(spot.more ? [spot.turn + flip * spot.more[0]] : [])];
+    const workerAngles = [...spot.cells.map((c) => spot.turn + flip * c), ...(spot.more ? [spot.turn + flip * spot.more[0]] : [])];
     const mark = pickSideMark(spot.turn + Math.PI, workerAngles);
     reachOf(node, spot, workerAngles);
     node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
     node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
-    node.style.setProperty("--crack", `${((mark * 180) / Math.PI + 45).toFixed(1)}deg`);
     if (spot.more) {
       const moreBtn = countOf(node);
-      const turn = spot.turn + flip * spot.more[0], r = spot.Z ? spot.more[1] : spot.more[1] - RING.inset;
+      const turn = spot.turn + flip * spot.more[0], r = spot.more[1];
       Object.assign(moreBtn.style, { left: `${(lead[0] + r * Math.cos(turn)).toFixed(1)}px`, top: `${(lead[1] + r * Math.sin(turn)).toFixed(1)}px` });
-      OfficeGears.moreGear(moreBtn, Boolean(spot.Z));
+      OfficeGears.moreGear(moreBtn);
       const labelLen = (moreBtn.querySelector?.("span")?.textContent || moreBtn.textContent || "").trim().length;
-      setAttr(moreBtn, "data-plain", spot.Z && labelLen * 9 * (text || TEXT[0]) > 64 ? "" : null);
+      setAttr(moreBtn, "data-plain", labelLen * 9 * (text || TEXT[0]) > 64 ? "" : null);
     }
-    if (spot.Z) return engage(node, spot, people, lead, flip);
-    people.forEach((desk, i) => {
-      const [middle, half, near, far] = spot.cells[i], turn = spot.turn + flip * middle, mid = (near + far) / 2 - RING.inset, x = mid * Math.cos(turn), y = mid * Math.sin(turn);
-      const at = (r, a) => `${(r * Math.cos(turn + a) - x).toFixed(1)} ${(r * Math.sin(turn + a) - y).toFixed(1)}`;
-      const big = half > Math.PI / 2 ? 1 : 0, n = half - 4.5 / near, f = half - 4.5 / far, e = half - 10 / far; // the slit is as wide outside as inside; 3px of the edge are the outline's
-      Object.assign(desk.style, { left: `${(lead[0] + x - RING.face / 2).toFixed(1)}px`, top: `${(lead[1] + y - RING.face / 2).toFixed(1)}px` });
-      setAttr(desk.querySelector(".slice .line"), "d", `M${at(near + 3, -n)}A${near + 3} ${near + 3} 0 ${big} 1 ${at(near + 3, n)}L${at(far - 3, f)}A${far - 3} ${far - 3} 0 ${big} 0 ${at(far - 3, -f)}Z`);
-      const edge = (r) => `M${at(r, -e)}A${r} ${r} 0 ${e > Math.PI / 2 ? 1 : 0} 1 ${at(r, e)}`;
-      setAttr(desk.querySelector(".slice .lit"), "d", edge(far - 2.5));
-      OfficeLook.wear(desk, { arc: { key: `${key.length}|${i}|${turn.toFixed(3)}|${e.toFixed(3)}`, cx: -x, cy: -y, r: far - 2.5, turn, span: e } });
-    });
+    engage(node, spot, people, lead, flip);
   }
-  // The same with gears: where each small wheel meets the large one.
+  // Where each small wheel meets the large one.
   function engage(node, { turn, cells, Z }, people, lead, flip) {
     node.mesh = people.map((desk, i) => {
       const th = turn + flip * cells[i], far = OfficeGears.apart(Z), half = OfficeGears.FACE / 2;
@@ -2189,7 +2095,7 @@ const Orbit = (() => {
   // Turns everyone's wheel as their state has it: a small one runs in the mesh while its member is at work, and the large one
   // while anyone in the block is. A meeting's table rocks while someone there is at their answer.
   function turnGears(spots, quiet = false) {
-    OfficeGears.prune(world, OfficeLook.geared());
+    OfficeGears.prune(world);
     const calm = !drawn || quiet || !canAnimate();
     for (const [node, spot] of spots) {
       if (spot.plan) OfficeGears.bench(node.querySelector(".table"), spot.plan, { scene: node.querySelector(".mscene"), on: node.hasAttribute("data-busy"), calm });
@@ -2211,20 +2117,16 @@ const Orbit = (() => {
           moves(part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, delay, easing: ROOM_FADE_EASE, fill: "backwards" }));
     });
   }
-  let inWheels = null, compactText = false; // which of the two ways the text was last placed
+  let compactText = false; // which of the two ways the text was last placed
   const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, name === "rowh" ? String(Number(value.toFixed(3))) : `${Number(value.toFixed(2))}px`); };
   function arrange(blocks) {
-    write(world, { face: OfficeLook.geared() ? OfficeGears.FACE : RING.face });
-    const geared = OfficeLook.geared();
-    if (geared !== inWheels) for (const name of Object.keys(inPlate(1, 1, PLATES.lead))) for (const node of [world, el.boss]) node.style.setProperty(`--${name}`, "");
+    write(world, { face: OfficeGears.FACE });
     const at = (size, compact = false) => {
-      if (size !== text || geared !== inWheels || compact !== compactText) {
+      if (size !== text || compact !== compactText) {
         text = size;
-        inWheels = geared;
         compactText = compact;
         world.toggleAttribute("data-compact-text", compact);
-        const plates = compact ? COMPACT_PLATES : PLATES, texts = compact ? COMPACT_TEXTS : TEXTS;
-        const inside = (who) => (geared ? inPlate(RING[who], size, plates[who]) : inRing(RING[who], size, texts[who]));
+        const plates = compact ? COMPACT_PLATES : PLATES, inside = (who) => inPlate(RING[who], size, plates[who]);
         write(world, { u: size, R: RING.lead, ...inside("lead") });
         write(el.boss, { R: RING.boss, ...inside("boss") });
       }
@@ -2258,7 +2160,7 @@ const Orbit = (() => {
       for (const node of blocks) if (!isRoom(node)) twoLines(node);
       return settle(quiet);
     }
-    const { spots, lines, ...found } = arrange({ blocks, rest });
+    const { spots, ...found } = arrange({ blocks, rest });
     // Under a camera the reader has put somewhere, what is in the middle of the view stays there.
     if (drawn && view?.free) {
       const { x, y, k } = cam, off = (r) => Math.hypot(r.fx * k + x - stage.clientWidth / 2, r.fy * k + y - stage.clientHeight / 2);
@@ -2287,13 +2189,13 @@ const Orbit = (() => {
       const body = before.get(node) || { dx: 0, dy: 0, vx: 0, vy: 0 }, [mx, my] = was ? [was.fx - spot.fx, was.fy - spot.fy] : isRoom(node) ? [0, 0] : [-0.45 * spot.fx, -0.45 * spot.fy];
       if (lively) { body.dx += mx; body.dy += my; }
       if (lively && was && pull?.node === node) { pull.dx += mx; pull.dy += my; }
-      bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, hook: spot.hook, reach: spot.reach }, node === el.boss && { mass: HANG.mass, reach: RING.boss + halo() }));
+      bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, hook: spot.hook, reach: spot.reach }, node === el.boss && { mass: HANG.mass, reach: RING.boss + RING.case }));
     }
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
     turnGears(spots, quiet);
-    wire(lines, enteringRooms, quiet);
+    wire(blocks, enteringRooms, quiet);
     for (const node of enteringRooms) enterRoom(node);
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
@@ -2320,15 +2222,10 @@ const Orbit = (() => {
   }
   // Only narrow a two-line name to the lower chord (--line2) when line 2 itself would reach past that chord;
   // always clear data-wrap before measuring so widening the window restores single-line layout cleanly.
-  const measured = new WeakMap();
   function twoLines(node) {
     const nm = node.querySelector(".desk:not(.worker) .nm") || node.querySelector(".nm");
     if (!nm) return;
-    const [model, effort] = nm.children, key = OfficeLook.geared() ? "" : `${nm.textContent}|${text}`;
-    if (measured.get(node) !== key) {
-      measured.set(node, key);
-      setAttr(node, "data-tall", key && !effort.hidden && model.scrollWidth + effort.lastChild.offsetWidth + 8 * text > 1.26 * RING.lead ? "" : null);
-    }
+    const model = nm.children[0];
     setAttr(node, "data-wrap", null);
     const roleEl = node.querySelector(".role");
     // For nameless desks, balance only the model child span so .nm keeps its [model, effort] children intact.
@@ -2394,50 +2291,32 @@ const Orbit = (() => {
     const tones = isRoom(node) ? [node.dataset.tone] : (node.classList.contains("pod") ? [...node.querySelectorAll(".desk")] : [node]).map((desk) => desk.dataset.tone).concat(more || []);
     return ["run", "ask", "bad"].filter((tone) => tones.includes(tone) && (tone !== "bad" || tones[0] === "bad")).join(" ") || "rest";
   };
-  // The line to each block, made once and patched after that. It lies on the way between the two middles and ends short of
-  // either ring by GAP.line; wherever the two are drawn to, it only turns and stretches.
-  const ROOT = RING.boss + GAP.line;
+  // The line to each block, made once and patched after that. It lies on the way between the two middles; wherever the two are
+  // drawn to, it only turns.
   const strands = new Map();
-  function wire(lines, enteringRooms, quiet = false) {
+  function wire(blocks, enteringRooms, quiet = false) {
     routes.clear();
     const calm = !drawn || quiet || !canAnimate();
-    const ends = new Set(lines.map(({ to }) => to));
+    const ends = new Set(blocks);
     for (const [to, { node }] of strands) if (!ends.has(to)) { OfficeGears.slack(node); node.remove(); strands.delete(to); }
-    for (const { to, start, edge, reach } of lines) {
-      const at = (p) => p.map((v) => Math.round(v * 10) / 10).join(" ");
-      routes.set(to, { from: el.boss, d: `M${at(start)} L${at(edge)}` });
-      if (to.classList.contains("pod")) {
-        // From where the line comes in, round the lead's ring to the member: what goes there never crosses a figure.
-        const { fx, fy, turn } = placed.get(to), lead = to.querySelector(".desk:not(.worker)"), r = RING.lead + 6;
-        for (const desk of crowd(to)) {
-          const { x, y, w, h } = box(desk), on = (a) => at([fx + r * Math.cos(a), fy + r * Math.sin(a)]), way = Math.atan2(y + h / 2 - fy, x + w / 2 - fx);
-          routes.set(desk, { from: lead, d: `M${on(turn + Math.PI)} A${r} ${r} 0 0 ${Math.sin(way - turn) < 0 ? 1 : 0} ${on(way)}` });
-        }
-      }
+    for (const to of blocks) {
+      routes.set(to, el.boss);
+      if (to.classList.contains("pod")) for (const desk of crowd(to)) routes.set(desk, to.querySelector(".desk:not(.worker)"));
       if (!strands.has(to)) {
         strands.set(to, { node: h("i.strand") });
         el.wires.append(strands.get(to).node);
       }
-      const strand = Object.assign(strands.get(to), { reach }), end = endOf(placed.get(to)), long = Math.max(1, Math.round(Math.hypot(...end) - reach - GAP.line - ROOT));
+      const strand = strands.get(to), gear = isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
       setClass(strand.node, `strand ${toneOf(to)}`);
       // It goes with the room it leads to (foldRoom).
       const over = to.classList.contains("closing");
       if (!over) { strand.fold?.cancel(); strand.fold = null; }
       else if (canAnimate()) strand.fold ||= strand.node.animate({ opacity: [1, 0] }, { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" });
       const entering = Boolean(enteringRooms?.has(to));
-      const gear = !OfficeLook.geared() ? null : isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
-      if (gear) {
-        // A chain, from behind the supervisor's plate to behind the wheel it drives: it runs while that turns.
-        const whole = Math.round(Math.hypot(...end));
-        if (strand.long !== whole) strand.node.style.width = `${(strand.long = whole)}px`;
-        OfficeGears.belt(strand.node, { long: whole, from: RING.boss + halo(), to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, calm, enter: entering });
-        if (entering && typeof strand.node.animate === "function")
-          moves(strand.node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
-        continue;
-      }
-      if (strand.node.belt) OfficeGears.slack(strand.node);
-      if (strand.long !== long) strand.node.style.width = `${(strand.long = long)}px`;
-      OfficeLook.flow(strand.node, { from: RING.halo - GAP.line, to: long + GAP.line, u: text });
+      // From behind the supervisor's dial to behind the wheel it drives: it runs while that turns.
+      const whole = Math.round(Math.hypot(...endOf(placed.get(to))));
+      if (strand.long !== whole) strand.node.style.width = `${(strand.long = whole)}px`;
+      OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.case, to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, calm, enter: entering });
       if (entering && typeof strand.node.animate === "function")
         moves(strand.node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
     }
@@ -2459,14 +2338,11 @@ const Orbit = (() => {
     move(node, `translate3d(${dx.toFixed(2)}px, ${dy.toFixed(2)}px, 0px)`);
     const strand = strands.get(node);
     if (!strand) return;
-    // Always along the way from the supervisor's middle to the block's, wherever the two have got to: so its ends keep to both rings.
-    const { long, reach } = strand, boss = bodies.get(el.boss), X = x + hook[0] + dx - boss.dx, Y = y + hook[1] + dy - boss.dy, whole = Math.hypot(X, Y) || 1;
-    if (strand.node.belt) {
-      // A chain neither stretches nor shrinks: it hangs on the wheel, and what is over or short of it is behind the supervisor's plate.
-      const from = clamp(whole - long, -RING.boss, RING.boss), tight = (whole - from) / long;
-      return move(strand.node, `translate3d(${(boss.dx + (X / whole) * from).toFixed(2)}px, ${(boss.dy + (Y / whole) * from).toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad)${Math.abs(tight - 1) > 1e-4 ? ` scaleX(${tight.toFixed(4)})` : ""}`);
-    }
-    move(strand.node, `translate3d(${(boss.dx + (X / whole) * ROOT).toFixed(2)}px, ${(boss.dy + (Y / whole) * ROOT).toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad) scaleX(${(Math.max(0, whole - reach - GAP.line - ROOT) / long).toFixed(4)})`);
+    // Always along the way from the supervisor's middle to the block's, wherever the two have got to. It neither stretches nor
+    // shrinks: it hangs on the wheel, and what is over or short of it is behind the supervisor's dial.
+    const { long } = strand, boss = bodies.get(el.boss), X = x + hook[0] + dx - boss.dx, Y = y + hook[1] + dy - boss.dy, whole = Math.hypot(X, Y) || 1;
+    const from = clamp(whole - long, -RING.boss, RING.boss), tight = (whole - from) / long;
+    move(strand.node, `translate3d(${(boss.dx + (X / whole) * from).toFixed(2)}px, ${(boss.dy + (Y / whole) * from).toFixed(2)}px, 0px) rotate(${Math.atan2(Y, X).toFixed(4)}rad)${Math.abs(tight - 1) > 1e-4 ? ` scaleX(${tight.toFixed(4)})` : ""}`);
   }
   const wake = () => { beat ||= requestAnimationFrame(tick); };
   function tick(time) {

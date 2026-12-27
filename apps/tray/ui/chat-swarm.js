@@ -44,27 +44,8 @@ const ChatSwarm = (() => {
   // The hours of a clock with n of them, as ways from its middle.
   const hours = (n) => Array.from({ length: n }, (_, i) => { const turn = (i / n) * 2 * Math.PI; return { x: Math.sin(turn), y: -Math.cos(turn) }; });
 
-  // ---- rings. Whoever answers to the supervisor sits in a disc of radius `R`; a lead's members fan out behind it
-  // in a band around the same middle, SHOWN at most. A fan is worked out pointing along +x, away from the supervisor.
+  // ---- rings. Whoever answers to the supervisor stands around them, with whoever they lead, SHOWN at most (OfficeGears.team).
   const SHOWN = 7;
-  const BAND = { open: 6, thick: 102, arc: 104, least: 91, half: 1.36, more: 44 }; // px; `half`: a fan's half angle until its pieces are down to `least`; `more`: how much of the band the count of the others takes
-  // For n members: each one's piece of the band [middle angle, half its angle, inner radius, outer radius], from one end of
-  // the fan to the other, and behind the last one where the others are counted [angle, radius], if there are `more`; and
-  // the round parts neighbours keep clear of.
-  function fan(n, R, more = false) {
-    if (!n) {
-      if (!more) return { cells: [], parts: [[0, 0, 0, 0, R]], more: null, half: 0, reach: R };
-      const out = 19, draw = R + out + 7, r = draw + 7; // matches RING.inset = 7 in chat-office.js
-      return { cells: [], parts: [[0, 0, 0, 0, R], [draw, 0, 0, 0, out + 4]], more: [0, r], half: out / draw, reach: draw + out };
-    }
-    const r = R + BAND.open + BAND.thick / 2, near = r - BAND.thick / 2, far = r + BAND.thick / 2;
-    const step = Math.max(BAND.least, Math.min(BAND.arc, (2 * BAND.half * r) / n)) / r, tail = more ? BAND.more / r : 0, half = (n * step + tail) / 2;
-    const cells = Array.from({ length: n }, (_, i) => [-half + step * (i + 0.5), step / 2, near, far]), parts = [[0, 0, 0, 0, R]];
-    const beads = Math.ceil((2 * half * r) / (0.5 * BAND.thick)), inset = BAND.thick / 2 / r; // round parts along the band
-    for (let i = 0; i <= beads; i++) { const a = (half - inset) * ((2 * i) / beads - 1); parts.push([r * Math.cos(a), r * Math.sin(a), 0, 0, BAND.thick / 2 + 5]); }
-    for (const side of [-1, 1]) for (const by of [-1, 1]) { const at = r + by * (BAND.thick / 2 - 14), a = side * (half - 14 / at); parts.push([at * Math.cos(a), at * Math.sin(a), 0, 0, 18]); } // its corners
-    return { cells, parts, more: more ? [half - tail / 2, r] : null, half, reach: far };
-  }
   // A part is a box with round corners [x, y, half its width, half its height, corner]: a disc has no box, a box no
   // corner. How far part b, moved by (x, y), is from part a.
   const between = (a, b, x, y) => Math.hypot(Math.max(0, Math.abs(x + b[0] - a[0]) - a[2] - b[2]), Math.max(0, Math.abs(y + b[1] - a[1]) - a[3] - b[3])) - a[4] - b[4];
@@ -654,5 +635,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
     (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { clock, hours, fan, ring, shown, others, teams, ownTone, tone, stateOf, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { clock, hours, ring, shown, others, teams, ownTone, tone, stateOf, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

@@ -1,37 +1,34 @@
-/* The office's two themes (office-look.js). First their colours, then what both share, then what each draws of its own.
-   chat.css draws the figure itself: rings, pieces, lines and the hive, in the colours of theme.css. In either theme a state has
-   one colour everywhere; whatever is no state (the supervisor, a role) wears the theme's --metal. appearance.js has settled
-   data-theme to light or dark before anything here is drawn. */
-:root:root { /* clockwork: the office's own colours, and brass for the dial and the marks on it, never for a state */
-  --brass: #bda277; --metal: #a9a9b1; --office-done: var(--office-rest); --office-pro: var(--brass); --bezel: color-mix(in srgb, var(--brass) 62%, var(--bg));
+/* The office's two themes (office-look.js): one office, of which only the material differs. First the colours, then what both
+   share, and at the end of each part what is tide's alone. chat.css draws the figure itself. In either theme a state has one
+   colour everywhere, that of theme.css, so whoever is at work is the same green as the supervisor's ring, a line or a sign;
+   whatever is no state (the supervisor, a role) wears the theme's --metal. appearance.js has settled data-theme to light or
+   dark before anything here is drawn. */
+:root:root { /* brass is for the dial and the marks on it, never for a state */
+  --brass: #bda277; --metal: #a9a9b1; --office-done: var(--office-rest); --office-pro: var(--brass); --bezel: color-mix(in srgb, var(--brass) 62%, var(--bg)); --dial: color-mix(in srgb, var(--brass) 11%, var(--bg));
 }
 :root[data-theme="light"] { --brass: #94794a; --metal: #5d5d66; }
-/* A part of clockwork is a solid piece with an outline: --cut and --solid say how much of its state's colour either has. In the
-   dark all parts are duller than the state's own colour (--hue), so the figures are the brightest there is; the marks and the
-   text keep it. */
+/* The rims are duller than the state's own colour (--hue) in the dark, so the figures are the brightest there is; the marks and
+   the text keep it. --cut and --solid: how much of it the outline and the inside of a solid part have. */
 :root:root .stage { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage { --hue: 75%; --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-mood="working"], [data-mood="review"]) .boss-ring { --halo: color-mix(in srgb, color-mix(in srgb, var(--part) var(--hue), var(--office-rest)) var(--cut-near), var(--bg)); --part: var(--office-run-line); }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage [data-mood="review"] .boss-ring { --part: var(--office-ask); }
-:root[data-office-theme="tide"] { /* tide: sea water, and the warm light on it */
-  --office-run: #2fb3a3; --office-run-line: #46d3c1; --office-ask: #ffb65c; --office-amber: #ffc17a; --office-bad-line: #ff7a78; --office-done: #7f9ca3; --office-rest: #7f9ca3;
-  --office-cell: #284146; --office-wire: #456068; --metal: #b9dfe4; --office-pro: #b9dfe4;
-  --office-ground: #04090a; --bezel: initial;
-  --run: #46d3c1; --done: #8fabb1; --review: #ffc17a; --bad: #ff8d8a;
+:root:root[data-theme="dark"] .stage { --hue: 75%; --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
+:root:root[data-theme="dark"] .stage :is([data-mood="working"], [data-mood="review"]) .boss-ring { --halo: color-mix(in srgb, color-mix(in srgb, var(--part) var(--hue), var(--office-rest)) var(--cut-near), var(--bg)); --part: var(--office-run-line); }
+:root:root[data-theme="dark"] .stage [data-mood="review"] .boss-ring { --part: var(--office-ask); }
+:root:root[data-office-theme="tide"] { /* tide: night water, the shore, and the moon over it; thin lines, so none is dulled */
+  --shore: #8ba3ae; --moonlight: #dfe7ea; --night: #0b1215; --hand: var(--moonlight); --metal: #b9cdd6; --office-pro: #b9cdd6;
+  --dial: color-mix(in srgb, #8fb0bd 15%, var(--bg)); --bezel: color-mix(in srgb, #a9c4ce 55%, var(--bg));
   --im-boss: #1b4d52; --im-boss-ink: #ecf8f7; --im-aside: #173b40;
 }
-:root[data-office-theme="tide"][data-theme="light"] {
-  --office-run: #0f8f86; --office-run-line: #12a096; --office-ask: #f0901e; --office-amber: #8f4a00; --office-bad-line: #d94a52; --office-done: #7b979d; --office-rest: #7b979d;
-  --office-cell: #c6d8db; --office-wire: #9ab4ba; --metal: #2b626b; --office-pro: #2b626b;
-  --office-ground: #fbfefe;
-  --run: #0b756e; --done: #526e74; --review: #8f4a00; --bad: #bd3340;
+:root:root[data-office-theme="tide"][data-theme="light"] {
+  --shore: #738c97; --moonlight: #fffef8; --night: #7d98a4; --hand: #3f5b67; --metal: #3f5b67; --office-pro: #3f5b67;
+  --dial: #e8f0f3; --bezel: #a9bfc8;
   --im-boss: #d5efec; --im-boss-ink: #0f2527; --im-boss-edge: #b5dfda; --im-aside: #e3f4f2;
 }
+:root:root[data-office-theme="tide"] .stage { --hue: 100%; --cut-near: 100%; }
 /* a role is no state */
 :is(.floor, .tl) { --show: color-mix(in srgb, var(--metal) 78%, var(--ink)); }
 
 /* ---- what is drawn at rest: the signs beside text, and a line ---- */
-.sign { display: inline-block; width: 14px; height: 14px; --tone: var(--office-done); }
+.sign { position: relative; display: inline-block; width: 14px; height: 14px; --tone: var(--office-done); }
 .sign[data-tone="run"] { --tone: var(--office-run-line); }
 .sign[data-tone="ask"] { --tone: var(--office-ask); }
 .sign[data-tone="bad"] { --tone: var(--office-bad-line); }
@@ -43,28 +40,21 @@
 .strand { --h: calc(12 * var(--u)); position: absolute; left: 0; top: calc(var(--h) / -2); height: var(--h); transform-origin: 0 50%; }
 .strand > i { position: absolute; display: block; }
 
-/* ---- the state around someone: a small layer on top of everything, there for as long as the state is. Only whoever is at
-   work has it turn, slowly and evenly; it fades when the state changes (office-look.js), and nothing else here moves ---- */
+/* ---- what the supervisor's dial has on it, and in tide the edge of a bubble (office-look.js) ---- */
 .trim { position: absolute; z-index: 7; display: block; pointer-events: none; --tone: var(--office-run-line); will-change: opacity; }
 .trim[data-tone="ask"] { --tone: var(--office-ask); }
 .trim b { position: absolute; inset: 0; display: block; will-change: transform; }
 .trim svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); overflow: visible; }
-.trim[data-kind="ring"] { inset: 0; }
 .trim[data-kind="boss"] { left: 0; right: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
-.trim[data-kind="arc"] { left: 50%; top: 50%; width: 1px; height: 1px; }
-[data-kind="arc"] > b { transform-origin: var(--cx) var(--cy); }
 .trim > svg { position: absolute; inset: 0; }
-:root:not([data-still]) :not([data-unseen]) > .trim[data-turns="round"] b { animation: turn var(--lap, 60s) var(--t, 0s) infinite linear; }
-:root:not([data-still]) :not([data-unseen]) > .trim[data-turns="along"] b { animation: pass-by 40s var(--t, 0s) infinite linear alternate; }
 @keyframes turn { to { transform: rotate(360deg); } }
-@keyframes pass-by { from { transform: rotate(calc(-1 * var(--sweep))); } to { transform: rotate(var(--sweep)); } }
 .tp-im .msg.typing-msg { --im-edge: color-mix(in srgb, var(--office-run-line) 45%, var(--line)); --im-edge-w: 1px; }
 .tp-im .msg.typing-msg[data-state="waiting"], .tp-im .msg.typing-msg:has(> .bub[data-state="waiting"]) { --im-edge: color-mix(in srgb, var(--office-ask) 65%, var(--line)); --im-edge-w: 1px; }
 .typing-msg .bub { border: 1px solid var(--im-edge, color-mix(in srgb, var(--office-run-line) 45%, var(--line))); }
 .typing-msg .bub[data-state="waiting"] { border-color: var(--im-edge, color-mix(in srgb, var(--office-ask) 65%, var(--line))); }
 
-/* ---- clockwork: everyone on the canvas but the supervisor is a wheel (office-gears.js), a hollow one that lies over the edge
-   of whoever stands in it; it stands in for the ring and the piece the figure has otherwise. Its colour is the state. ---- */
+/* ---- the rims: everyone on the canvas but the supervisor stands in one (office-gears.js), a hollow one that lies over the edge
+   of whoever stands in it. Its colour is the state. In clockwork it is a wheel. ---- */
 .gear { position: absolute; z-index: 7; left: 50%; top: 50%; display: block; pointer-events: none; }
 .gear.gear-outline { z-index: 1; }
 .gear b { position: absolute; inset: 0; display: block; will-change: transform; }
@@ -75,20 +65,20 @@
 :root[data-theme="light"] [data-tone="ask"] > :is(.gear, .table > i) path { stroke: color-mix(in srgb, var(--office-ask) 80%, var(--ink)); }
 [data-tone="bad"] > .gear path { --cut: var(--cut-bad); }
 :is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --part: var(--office-rest); --solid: 10%; }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > :is(.gear, .gear-outline) path,
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table path,
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is(.pod-more, .seat-more) .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
+:root:root[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > :is(.gear, .gear-outline) path,
+:root:root[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table path,
+:root:root[data-theme="dark"] .stage :is(.pod-more, .seat-more) .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
 :is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table path { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
 :is(.worker:hover, .worker:focus-visible, .worker.sel) > .gear-outline path { stroke-width: 2.6; }
-:root:not([data-office-theme="tide"]) .stage .pod-more:not([data-plain]) { min-width: 72px; height: 72px; padding: 0; background: none; box-shadow: none; }
-:root:not([data-office-theme="tide"]) .stage .pod-more:not([data-plain]) > span { position: relative; z-index: 2; }
-:root:not([data-office-theme="tide"]) .stage .pod-more:not([data-plain]) > i:not(.gear-more) { z-index: 3; }
-:root:not([data-office-theme="tide"]) .stage .pod-more .gear-more { z-index: 0; }
-:root:not([data-office-theme="tide"]) .stage .pod-more .gear-more path { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
-:root:not([data-office-theme="tide"]) .stage .pod-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more path { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
-:root:not([data-office-theme="tide"]) .stage .pod-more[data-plain] .gear-more { display: none; }
+:root:root .stage .pod-more:not([data-plain]) { min-width: 72px; height: 72px; padding: 0; background: none; box-shadow: none; }
+:root:root .stage .pod-more:not([data-plain]) > span { position: relative; z-index: 2; }
+:root:root .stage .pod-more:not([data-plain]) > i:not(.gear-more) { z-index: 3; }
+:root:root .stage .pod-more .gear-more { z-index: 0; }
+:root:root .stage .pod-more .gear-more :is(path, circle) { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
+:root:root .stage .pod-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more :is(path, circle) { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
+:root:root .stage .pod-more[data-plain] .gear-more { display: none; }
 
-/* ---- its chain: two runs of links from behind the supervisor's plate to behind a wheel. A link that carries something is one
+/* ---- in clockwork its chain: two runs of links from behind the supervisor's plate to behind a wheel. A link that carries something is one
    of them, in the colour of what it is. ---- */
 .strand { --part: var(--office-wire); }
 .strand.run { --part: var(--office-run-line); }
@@ -117,28 +107,27 @@
 .ride-return { --mail: color-mix(in srgb, var(--office-run-line) 50%, var(--ink)); }
 .ride-ask { --mail: var(--office-ask); }
 .ride-failed { --mail: var(--office-bad-line); }
-:root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .line { stroke: none; }
-:root:not([data-office-theme="tide"]) .stage .floor .slice { display: none; }
+:root:root .stage .desk:not(.compact) > .frame .line { stroke: none; }
 /* every figure has the glow of its character behind it, less than the supervisor's, and least while it rests */
-:root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame { border-radius: 50%; background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--glow-rest), var(--bg)) 12%, var(--office-ground) 68%); }
-:root:not([data-office-theme="tide"]) .stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .frame { --glow-rest: var(--glow); }
-:root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .line { fill: none; }
-:root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face { z-index: 2; }
-:root:not([data-office-theme="tide"]) .stage > .floor .worker::before { content: ""; position: absolute; inset: -14px; border-radius: 50%; pointer-events: auto; } /* to the tips of its teeth */
+:root:root .stage .desk:not(.compact) > .frame { border-radius: 50%; background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--glow-rest), var(--bg)) 12%, var(--office-ground) 68%); }
+:root:root .stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .frame { --glow-rest: var(--glow); }
+:root:root .stage .desk:not(.compact) > .frame .line { fill: none; }
+:root:root .stage > .floor .worker .finished-face { z-index: 2; }
+:root:root .stage > .floor .worker::before { content: ""; position: absolute; inset: -14px; border-radius: 50%; pointer-events: auto; } /* to the tips of its teeth */
 /* Layer-3 gears show only their toothed outer contour; hide the inner .frame ring inside .finished-face and express specialist/reviewer on the contour itself. */
-:root:not([data-office-theme="tide"]) .stage > .floor .worker .frame { display: none; }
-:root:not([data-office-theme="tide"]) .stage > .floor .worker[data-kind="pro"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: var(--office-pro); }
-:root:not([data-office-theme="tide"]) .stage > .floor .worker[data-kind="review"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: color-mix(in srgb, var(--ink) 62%, var(--bg)); stroke-width: 2.5; }
-:root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .mark { r: 94.2px; }
-:root:not([data-office-theme="tide"]) .stage .desk[data-kind="lead"] > .frame .mark { stroke: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
-:root:not([data-office-theme="tide"]) .stage .worker .label { z-index: 8; }
+:root:root .stage > .floor .worker .frame { display: none; }
+:root:root .stage > .floor .worker[data-kind="pro"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: var(--office-pro); }
+:root:root .stage > .floor .worker[data-kind="review"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: color-mix(in srgb, var(--ink) 62%, var(--bg)); stroke-width: 2.5; }
+:root:root .stage .desk:not(.compact) > .frame .mark { r: 94.2px; }
+:root:root .stage .desk[data-kind="lead"] > .frame .mark { stroke: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
+:root:root .stage .worker .label { z-index: 8; }
 /* a small wheel is an outer contour over solid canvas background: keep the face transparent so no second circle shows */
-:root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face .head { background-color: var(--bg); }
+:root:root .stage > .floor .worker .finished-face .head { background-color: var(--bg); }
 /* under a figure stands only its name (and for the supervisor, its status line below); model & effort curve along the top arc. */
-:root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(20 * var(--tu, var(--u))); }
-:root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .st { max-width: var(--line2); line-height: calc(16 * var(--tu, var(--u))); }
-:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .boss-zone .cli { line-height: calc(18 * var(--tu, var(--u))); }
-:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .boss-zone .st { line-height: calc(14 * var(--tu, var(--u))); }
+:root:root .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(20 * var(--tu, var(--u))); }
+:root:root .stage > .floor .boss-zone .st { max-width: var(--line2); line-height: calc(16 * var(--tu, var(--u))); }
+:root:root .stage > .floor[data-compact-text] .boss-zone .cli { line-height: calc(18 * var(--tu, var(--u))); }
+:root:root .stage > .floor[data-compact-text] .boss-zone .st { line-height: calc(14 * var(--tu, var(--u))); }
 /* ---- a meeting: a curved table that rolls on a small wheel right under it, which the supervisor's line turns
    (office-gears.js). Its title stands within the curve and never moves. Where the line comes down from the supervisor it runs
    behind all of it; title and bubbles have the canvas behind them, so they read as well as anywhere. ---- */
@@ -157,7 +146,7 @@
 .stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--tu, var(--u))) var(--bg); }
 .stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--tu, var(--u))) 0 calc(1 * var(--tu, var(--u))) var(--bg); }
 .gear-more :is(path, circle) { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
-:root:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
+html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
 .stage .room .seat-more .gear-more { z-index: 1; left: 50%; top: 96px; translate: calc(var(--sx, 0) * var(--lift)) calc(var(--sy, -1) * var(--lift)); }
 .stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more :is(path, circle) { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
@@ -170,8 +159,7 @@
 
 /* ---- the supervisor's clock: a brass case around the plate, the hours and minutes on it, and hands that go round on the case
    instead of across the figure. The ring within says what the supervisor is at. ---- */
-:root:not([data-office-theme="tide"]) .stage .boss-zone { --gap: 58px; --case: 44px; }
-:root:not([data-office-theme="tide"]) .stage .boss-ring { box-shadow: 0 0 0 7px var(--bg), 0 0 0 10px var(--halo), 0 0 0 41.5px color-mix(in srgb, var(--brass) 11%, var(--bg)), 0 0 0 44px var(--bezel); }
+:root:root .stage .boss-ring { box-shadow: 0 0 0 7px var(--bg), 0 0 0 10px var(--halo), 0 0 0 41.5px var(--dial), 0 0 0 44px var(--bezel); }
 .minutes, .hours, .quarters { stroke: var(--brass); }
 .minutes { stroke-width: .6; opacity: .85; }
 .hours { stroke-width: 1.7; }
@@ -181,18 +169,88 @@
 :root[data-still] .second { visibility: hidden; }
 .sign .teeth { stroke-width: 1.6; stroke-linecap: butt; }
 /* in linear and running bubbles the sign of whoever is at work animates. Ten times a second the gear moves on by a third of a pixel,
-   which is as even to the eye as every frame would be, for a third of the work; tide's swell turns smoothly. */
-:root:not([data-still]) .sign[data-live]:not([data-unseen]) svg { animation: turn 12s var(--t, 0s) infinite steps(120); }
-:root:not([data-still])[data-office-theme="tide"] .sign[data-live]:not([data-unseen]) svg { animation: turn 14s var(--t, 0s) infinite linear; }
-@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .sign[data-live] svg { animation: none; } }
+   which is as even to the eye as every frame would be, for a third of the work. */
+:root:root:not([data-still], [data-office-theme="tide"]) .sign[data-live]:not([data-unseen]) svg { animation: turn 12s var(--t, 0s) infinite steps(120); }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .sign[data-live] :is(svg, .wave) { animation: none; } }
 
-/* ---- tide ---- */
-[data-office-theme="tide"] { --lap: 80s; }
-.trim .hand { stroke-width: 6.5; stroke-linecap: round; }
-[data-office-theme="tide"] .wave { stroke-width: 2; }
-[data-office-theme="tide"] .under { stroke-width: 1.1; opacity: .5; }
-[data-office-theme="tide"] .swell { stroke-width: 2; }
-/* along the lower edge of the bubble someone is writing in */
+/* ---- tide: water. A rim is a fine line with rings around it (office-gears.js, disc). They stand still, but for whoever is at
+   work: there they go out, slowly, one after the other, and are gone where the teeth would end. ---- */
+[data-office-theme="tide"] .stage { --wet: var(--shore); }
+[data-office-theme="tide"] .stage :is(.desk, .room)[data-tone="run"] { --wet: var(--office-run-line); }
+[data-office-theme="tide"] .stage :is(.desk, .room)[data-tone="ask"] { --wet: var(--office-ask); }
+[data-office-theme="tide"] .stage :is(.desk, .room)[data-tone="bad"] { --wet: var(--office-bad-line); }
+[data-office-theme="tide"] .stage .desk:is([data-tone="done"], [data-tone="off"], [data-tone="wait"], [data-tone="none"]):is(:hover, :focus-visible, .sel) { --wet: color-mix(in srgb, var(--shore) 45%, var(--ink)); }
+.gear :is(.edge, .held) { fill: none; stroke: var(--wet); stroke-width: 2; transition: stroke 220ms ease-out, opacity 400ms ease-out; }
+.gear-outline .edge { fill: var(--bg); }
+.gear .held { opacity: 0; stroke-width: 1.6; }
+/* at rest a large one has one more line around it, fainter; a small one only its own */
+:is([data-tone="done"], [data-tone="off"], [data-tone="wait"], [data-tone="none"]) > .gear:not(.gear-outline) .h1 { opacity: .38; }
+:is([data-tone="done"], [data-tone="off"], [data-tone="wait"], [data-tone="none"]) > .gear-outline .edge { stroke: color-mix(in srgb, var(--wet) 74%, var(--bg)); stroke-width: 1.7; }
+[data-office-theme="tide"] .stage .worker[data-kind="pro"]:is([data-tone="done"], [data-tone="off"]) > .gear-outline .edge { stroke: var(--office-pro); }
+[data-office-theme="tide"] .stage .worker[data-kind="review"]:is([data-tone="done"], [data-tone="off"]) > .gear-outline .edge { stroke: color-mix(in srgb, var(--ink) 62%, var(--bg)); stroke-width: 2; }
+[data-tone="ask"] > .gear .h0 { opacity: .8; }
+[data-tone="ask"] > .gear .h1 { opacity: .45; }
+/* broken into six, the gaps in line, and whole where its line comes in */
+[data-tone="bad"] > .gear :is(.edge, .h0) { stroke-dasharray: 46 14; stroke-dashoffset: -7; transform: rotate(calc(var(--turn, 0rad) + 30deg)); }
+[data-tone="bad"] > .gear .h0 { opacity: .5; }
+[data-office-theme="tide"] .stage .gear-more circle { stroke: color-mix(in srgb, var(--shore) 74%, var(--bg)); stroke-width: 1.7; }
+/* the ground of a large one ends at that line; the mark on it stays as large (94.2 * 144 / 140) */
+:root:root[data-office-theme="tide"] .stage .desk:not(.compact) > .frame { inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); }
+:root:root[data-office-theme="tide"] .stage .desk:not(.compact) > .frame .mark { r: 96.9px; }
+[data-office-theme="tide"] .stage .desk[data-kind="lead"]:not(.compact) > .frame .mark { visibility: hidden; }
+/* the rings that go out: on the compositor alone, and where there are none nothing is drawn or runs */
+.waves { position: absolute; inset: 0; display: block; visibility: hidden; opacity: 0; transition: opacity 400ms ease-out, visibility 0s 400ms; }
+:is([data-tone="run"] > .gear, .room[data-busy] .table) .waves { visibility: visible; opacity: 1; transition-delay: 0s; }
+.wave { --out: 12s; position: absolute; left: 50%; top: 50%; box-sizing: border-box; display: block; border: 2px solid var(--wet, var(--tone)); border-radius: 50%; opacity: 0; pointer-events: none; }
+.gear-outline .wave, .table .wave { --out: 8s; }
+.table svg.wave { left: 0; top: 0; border: 0; border-radius: 0; transform-origin: 0 0; }
+:root:not([data-still]) :is([data-tone="run"] > .gear, .room[data-busy] .table) .wave { will-change: transform, opacity; animation: ripple var(--out) calc(var(--i) * -1 * var(--out)) infinite linear; }
+[data-unseen] .wave { animation-play-state: paused; }
+@keyframes ripple { 0% { transform: scale(1); opacity: 0; } 18% { opacity: 1; } 60% { opacity: .72; } 90% { opacity: .42; } 100% { transform: scale(var(--far)); opacity: 0; } }
+:root[data-still] [data-tone="run"] > .gear .h0 { opacity: .8; }
+:root[data-still] [data-tone="run"] > .gear .h1 { opacity: .45; }
+/* the same beside text */
+.sign .held { opacity: .75; }
+.sign .h1 { opacity: .4; }
+.sign[data-live] .held { opacity: 0; }
+:root[data-still] .sign[data-live] .h0 { opacity: .75; }
+.sign .wave { --far: 1.7; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-width: 1.2px; }
+:root:not([data-still]) .sign[data-live]:not([data-unseen]) .wave { animation: ripple 4s calc(var(--t, 0s) + var(--i) * -4s) infinite linear; }
+
+/* a meeting's table: two circles that touch, water between the wood and the line while someone is at their answer, and a glint
+   in the drop that shows it roll */
+.table .shore path { fill: none; stroke: var(--wet); stroke-width: 2; }
+.table .shore.bed path { stroke: var(--bg); stroke-width: var(--wide); }
+.table .shore.still path { stroke-width: 1.4; opacity: .4; }
+.table :is(.drop, .glint) { fill: none; stroke: var(--wet); stroke-width: 2; stroke-linecap: round; }
+.table .drop { fill: var(--bg); }
+.table .glint { opacity: .75; }
+[data-office-theme="tide"] .pinion .arbor { fill: var(--wet); }
+
+/* its lines: one thin stream, and in it, while it runs, drops far apart. What is said goes along as it does on a chain. */
+[data-office-theme="tide"] .strand { --part: color-mix(in srgb, var(--shore) 62%, var(--bg)); }
+[data-office-theme="tide"] .strand.run { --part: var(--office-run-line); }
+[data-office-theme="tide"] .strand.bad { --part: var(--office-bad-line); }
+[data-office-theme="tide"] .strand.ask { --part: var(--office-ask); }
+.stream { overflow: hidden; }
+.stream .line { left: 0; top: 50%; }
+.stream .line path { stroke: color-mix(in srgb, var(--part) 62%, var(--bg)); stroke-width: calc(1.2 * var(--u)); }
+.stream > i { top: 50%; }
+.stream .links, .stream .pins { stroke: var(--part); stroke-linecap: round; opacity: 0; transition: opacity 400ms ease-out; }
+.stream .links { stroke-width: calc(2.6 * var(--u)); }
+.stream .pins { stroke-width: calc(6.5 * var(--u)); }
+.strand.run .stream .goes .links { opacity: 1; }
+.strand.run .stream .goes .pins { opacity: .22; }
+
+/* the dial: the moon in all its shapes, and a hand at tonight's */
+.moon .dark { fill: var(--night); stroke: none; }
+.moon .lit { fill: var(--moonlight); stroke: none; }
+.moon .limb { stroke: color-mix(in srgb, var(--shore) 70%, var(--bg)); stroke-width: .45; }
+.moon:not(.today) { opacity: .62; }
+.today .limb { stroke: var(--hand); stroke-width: .8; }
+.today-hand { fill: var(--hand); stroke: var(--bg); stroke-width: 1.3; paint-order: stroke; stroke-linejoin: round; }
+
+/* the lower edge of the bubble someone is writing in */
 .trim[data-kind="bub"] { left: 10px; right: 10px; bottom: -4px; height: 8px; overflow: hidden; }
 .trim[data-kind="bub"] b { top: 50%; height: 0; will-change: auto; }
 .trim[data-kind="bub"] svg { width: 1px; height: 1px; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
@@ -201,39 +259,3 @@
 [data-office-theme="tide"] .tp-im .msg.typing-msg:has(> .bub[data-state="waiting"]) { --im-edge: color-mix(in srgb, var(--office-ask) 60%, var(--line)); --im-edge-w: 1px; }
 [data-office-theme="tide"] .typing-msg .bub { border-color: var(--im-edge); border-bottom-color: transparent; padding-bottom: 12px !important; }
 [data-office-theme="tide"] .typing-msg .bub[data-state="waiting"] { border-color: var(--im-edge); border-bottom-color: transparent; }
-/* a line of water with a joint at either end */
-.strand .rail { top: 50%; height: calc(2 * var(--u)); margin-top: calc(-1 * var(--u)); border-radius: 9px; background: var(--office-wire); }
-.strand.run .rail { display: none; }
-.lane { overflow: hidden; }
-.strand > .lane { top: 0; height: 100%; display: none; }
-.strand.run > .lane:not(.tail), .strand.ask > .tail { display: block; }
-.strand > .tail { background: var(--bg); }
-.lane svg { position: absolute; left: 0; top: 50%; display: block; width: 1px; height: 1px; overflow: visible; }
-.lane path { fill: none; stroke: var(--office-run-line); stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; stroke-linejoin: round; }
-.tail path { stroke: var(--office-ask); }
-.joint { --d: calc(6 * var(--u)); top: 50%; box-sizing: border-box; width: var(--d); height: var(--d); margin: calc(var(--d) / -2) 0 0 calc(var(--d) / -2); border-radius: 50%; background: var(--office-wire); box-shadow: 0 0 0 calc(1.6 * var(--u)) var(--bg); }
-.strand.run .joint { background: var(--office-run-line); }
-.strand.ask .joint.far { --d: calc(9 * var(--u)); background: var(--office-ask); }
-.strand.bad .joint.far { background: var(--office-bad-line); }
-/* what goes along it, once, when work is handed over or comes back */
-.token { --mail: var(--metal); position: absolute; left: 0; top: 0; display: block; width: calc(15 * var(--u)); height: calc(15 * var(--u)); offset-rotate: 0deg; }
-.token i { position: absolute; inset: 0; display: block; border-radius: 50%; background: var(--mail); box-shadow: 0 0 0 calc(2.5 * var(--u)) var(--bg); }
-.token i::after { content: ""; position: absolute; inset: -45%; border: calc(1.4 * var(--u)) solid var(--mail); border-radius: 50%; opacity: .5; }
-.token-return { --mail: var(--office-run-line); }
-.token-forward { --mail: color-mix(in srgb, var(--metal) 60%, var(--office-run-line)); }
-.token-ask { --mail: var(--office-ask); }
-.token-failed { --mail: var(--office-bad-line); }
-[data-office-theme="tide"] .stage .boss-ring { --halo: color-mix(in srgb, var(--ink) 30%, var(--bg)); } /* the swell around it says the state */
-[data-office-theme="tide"] :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 11%, var(--bg)); }
-[data-office-theme="tide"] .stage .worker:is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); }
-[data-office-theme="tide"] [data-tone="done"] > .slice .lit { stroke-width: 2; }
-/* a meeting's table: two circles that touch, water between the wood and the line while someone is at their answer, and a glint
-   in the drop that shows it roll */
-.table .shore path { fill: none; stroke: var(--state, var(--office-rest)); stroke-width: 2; }
-.table .shore.bed path { stroke: var(--bg); stroke-width: var(--wide); }
-.table .shore.still path { stroke-width: 1.4; opacity: .4; }
-.table .shore.wave { transform-origin: 0 0; opacity: 0; }
-:root:not([data-still]) .room[data-busy] .shore.wave { animation: ripple 8s calc(var(--i) * -8s) infinite linear; }
-@keyframes ripple { 0% { transform: scale(1); opacity: 0; } 20% { opacity: .9; } 70% { opacity: .6; } 100% { transform: scale(var(--far)); opacity: 0; } }
-.table .drop { fill: var(--bg); stroke: var(--state, var(--office-rest)); stroke-width: 2; }
-.table .glint { fill: none; stroke: var(--state, var(--office-rest)); stroke-width: 2; stroke-linecap: round; opacity: .75; }

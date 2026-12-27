@@ -3,6 +3,7 @@
 // meeting sits at a sector gear: the part of a very large wheel that is a table's width, rocked to and fro by a pinion. All
 // have teeth of one size, so any two mesh. The supervisor drives every large wheel and every pinion by a chain, and what is
 // said between them rides on a link of it. The supervisor's own dial shows the time.
+// In tide the same circles are water; who stands where, how large, and what drives what is the same (`wet`).
 // First what is only geometry, in px of the canvas and radians clockwise from +x; then what turns them.
 globalThis.OfficeGears = (() => {
   const TAU = 2 * Math.PI, clamp = (v, low, high) => Math.min(Math.max(v, low), high);
@@ -58,17 +59,19 @@ globalThis.OfficeGears = (() => {
   // back, both the same way round as the wheels. `u`: the size of the text, which it keeps to, so it is as fine as that at any
   // distance. A link goes by in LAP while the wheel turns; for a message the whole chain runs on by a whole number of links
   // in RUSH, a wheel's ratchet lets it, so afterwards it lies as before.
-  const LINK = 5, APART = 6.4, LAP = 2400, RUSH = 1700;
+  // In tide it is a thin line with drops far apart in it, one of which goes by in DRIFT.
+  const LINK = 5, APART = 6.4, LAP = 2400, RUSH = 1700, DROP = 58, DRIFT = 6400;
   // `long`: from middle to middle; `from`, `to`: how far around either middle a plate hides it. `out` and `back` are where a
   // link sets off for the other end, and `way` is how far it goes: from under one plate to under the other.
-  function chain({ long, from, to, u }) {
-    const step = LINK * u, way = step * Math.ceil(Math.max(0, long - from - to) / step + 3);
+  function chain({ long, from, to, u, link = LINK }) {
+    const step = link * u, way = step * Math.ceil(Math.max(0, long - from - to) / step + 3);
     return { step, apart: APART * u, way, out: from - step, back: long - to + step };
   }
-  const pace = (step) => (t) => (step * t) / LAP;
+  const lap = () => (wet() ? DRIFT : LAP);
+  const pace = (step) => (t) => (step * t) / lap();
 
-  // ---- who stands where. As ChatSwarm.fan and round: `cells` the angles of the small wheels, `parts` the round parts
-  // neighbours keep clear of, `more` where the others are counted, `edge` the large wheel's own.
+  // ---- who stands where, a team pointing along +x, away from the supervisor: `cells` the angles of the small wheels, `parts` the
+  // round parts neighbours keep clear of, `more` where the others are counted, `edge` the large wheel's own.
   const between = (Z, gap) => 2 * Math.asin(Math.min(1, (wheel(TEETH.member).tip + gap / 2) / apart(Z)));
   const apart = (Z) => wheel(Z).pitch + wheel(TEETH.member).pitch;
   const COUNT = Math.ceil(wheel(TEETH.pinion).tip); // outer radius of the "+N" outline gear (z=16, matches member tooth module)
@@ -201,6 +204,7 @@ globalThis.OfficeGears = (() => {
   const drop = (one) => { if (one) { runs.delete(one); one.run.cancel(); } };
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
+      (target.bench?.host || target).toggleAttribute("data-unseen", !isIntersecting);
       if (target.bench) target.bench.unseen = !isIntersecting;
       for (const loop of target.belt?.loops || target.bench?.parts.map((part) => part.loop) || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
     }
@@ -222,17 +226,29 @@ globalThis.OfficeGears = (() => {
     if (!outerShapes.has(z)) outerShapes.set(z, outerOutline(z));
     return outerShapes.get(z);
   };
-  // What a table is made of: clockwork cuts teeth into its edge and into the wheel under it. Tide has the same two circles as
-  // plain lines that touch, with water between the wood and the line, and a glint in the drop, so that it is seen to roll.
+  // ---- what the rims are made of. Clockwork cuts teeth. Tide is water, seen from above, on the same circles: a fine line where
+  // a rim begins, and rings that go out from it and are gone where the teeth would end; `held` are those of water that stands.
+  // They move by CSS (office-look.css), as only whoever is at work has any.
   const wet = () => root.dataset.officeTheme === "tide";
+  const waves = (...kids) => { const box = document.createElement("i"); box.className = "waves"; box.append(...kids); return box; };
+  const wave = (node, i, far) => { node.style.setProperty("--i", String(i)); node.style.setProperty("--far", far.toFixed(5)); return node; };
+  function disc(z, small) {
+    const r = Math.ceil(wheel(z).tip + 1), box = (...kids) => sv("svg", { viewBox: `${-r} ${-r} ${2 * r} ${2 * r}` }, ...kids);
+    if (!wet()) return [box(sv("path", small ? { d: outerShape(z) } : { d: shape(z), "fill-rule": "evenodd" }))];
+    const { tip, root } = wheel(z), edge = small ? root + 1 : root - RIM, line = (cls, at) => sv("circle", { class: cls, r: edge + (tip - edge) * at, pathLength: 360 });
+    const ring = (i) => { const node = document.createElement("i"); node.className = "wave"; Object.assign(node.style, { width: `${2 * edge}px`, height: `${2 * edge}px`, margin: `${-edge}px 0 0 ${-edge}px` }); return wave(node, i, tip / edge); };
+    return [box(line("edge", 0), ...(small ? [0.72] : [0.42, 0.84]).map((at, i) => line(`held h${i}`, at))), waves(...(small ? [0, 1 / 2] : [0, 1 / 3, 2 / 3]).map(ring))];
+  }
+  // A table's edge and the wheel under it. In tide the two are lines that touch, with water between the wood and the line, and a
+  // glint in the drop, so that it is seen to roll.
   const bow = (r, half) => `M${(-r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 0 ${(r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}`;
   function edge({ Z, half }) {
     if (!wet()) return [sv("svg", {}, sv("path", { d: sector(Z, half) }))];
     const { pitch, root } = wheel(Z), near = root - RIM + 3, far = pitch - INK / 2;
-    const line = (cls, r, i = 0) => { const svg = sv("svg", { class: cls }, sv("path", { d: bow(r, half) })); svg.style.setProperty("--i", i); svg.style.setProperty("--far", (far / near).toFixed(5)); return svg; };
+    const line = (cls, r) => sv("svg", { class: cls }, sv("path", { d: bow(r, half) }));
     const bed = line("shore bed", (near + far) / 2 - 3); // what is under the water: no line shows through it
     bed.style.setProperty("--wide", `${(far - near + 6).toFixed(1)}px`);
-    return [bed, line("shore", far), line("shore still", (near + far) / 2), ...[0, 1 / 2].map((i) => line("shore wave", near, i))];
+    return [bed, line("shore", far), line("shore still", (near + far) / 2), waves(...[0, 1 / 2].map((i) => wave(line("shore wave", near), i, far / near)))];
   }
   function roller({ z }) {
     if (!wet()) return [sv("svg", {}, sv("path", { d: outerShape(z) }), sv("circle", { class: "arbor", r: 5 }))];
@@ -246,8 +262,7 @@ globalThis.OfficeGears = (() => {
     if (host.gear?.z === z && host.gear.small === small) return host.gear;
     bare(host);
     const b = document.createElement("b"), el = document.createElement("i"), side = 2 * Math.ceil(wheel(z).tip + 1);
-    const pathAttrs = small ? { d: outerShape(z) } : { d: shape(z), "fill-rule": "evenodd" };
-    b.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, sv("path", pathAttrs)));
+    b.append(...disc(z, small));
     el.className = small ? "gear gear-outline" : "gear";
     el.setAttribute("aria-hidden", "true");
     Object.assign(el.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
@@ -257,13 +272,9 @@ globalThis.OfficeGears = (() => {
     return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
   }
   // What the "+N" overflow count stands in: a wheel in clockwork, a circle in tide (office-look.css shows the one or the other).
-  function moreGear(host, on = true) {
-    if (!host) return;
-    let node = host.querySelector?.(".gear-more") || null;
-    if (!on) { node?.remove(); return; }
-    if (node) return;
-    const z = TEETH.pinion, side = 2 * Math.ceil(wheel(z).tip + 1);
-    node = document.createElement("i");
+  function moreGear(host) {
+    if (host.querySelector(".gear-more")) return;
+    const z = TEETH.pinion, side = 2 * Math.ceil(wheel(z).tip + 1), node = document.createElement("i");
     node.className = "gear gear-outline gear-more";
     node.setAttribute("aria-hidden", "true");
     Object.assign(node.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
@@ -281,7 +292,9 @@ globalThis.OfficeGears = (() => {
   }
   function stop(gear, host) {
     for (const one of [gear.loop, ...gear.way]) drop(one);
-    if (gear.loop) sight?.unobserve(host);
+    if (gear.seen) sight?.unobserve(host);
+    gear.seen = false;
+    host.removeAttribute("data-unseen");
     gear.loop = null;
     gear.way = [];
   }
@@ -292,17 +305,18 @@ globalThis.OfficeGears = (() => {
   function run(host, gear, from, span, beat) {
     stop(gear, host);
     const lasts = gear.at(from + span + 1), rest = gear.on ? beat(0) : lasts.a;
-    gear.b.style.transform = turned(rest);
+    gear.b.style.transform = wet() ? "" : turned(rest); // water does not turn
     if (gear.small) host.style.transform = lasts.out ? off(gear, lasts) : "";
     if (still() || typeof gear.b.animate !== "function") return;
     if (gear.on) {
       const lap = gear.small ? (-TURN * gear.z) / gear.Z : TURN;
-      gear.loop = play(gear.b, [{ transform: turned(rest) }, { transform: turned(rest + Math.sign(lap) * TAU) }], { duration: Math.abs(lap), iterations: Infinity }, 0);
+      if (!wet()) gear.loop = play(gear.b, [{ transform: turned(rest) }, { transform: turned(rest + Math.sign(lap) * TAU) }], { duration: Math.abs(lap), iterations: Infinity }, 0);
       sight?.observe(host);
+      gear.seen = true;
     }
     if (!span) return;
     const n = Math.ceil(span / 24), all = Array.from({ length: n + 1 }, (_, i) => gear.at(from + (i / n) * span)), timing = { duration: span };
-    gear.way = [play(gear.b, all.map(({ a }) => ({ transform: turned(a) })), timing, from)];
+    if (!wet()) gear.way = [play(gear.b, all.map(({ a }) => ({ transform: turned(a) })), timing, from)];
     if (gear.small) gear.way.push(play(host, all.map((at) => ({ transform: off(gear, at) })), timing, from));
   }
 
@@ -314,6 +328,7 @@ globalThis.OfficeGears = (() => {
     const t = now(), big = put(host, Z, false), first = calm || still() || held !== null, swung = big.turn === undefined ? 0 : near(turn - big.turn);
     const leaving = small.some(({ host: one, on: runs }) => !runs && one.gear?.on && one.gear.at(t).mesh);
     big.turn = turn;
+    big.el.style.setProperty("--turn", `${turn.toFixed(3)}rad`); // a broken ring is whole where its line comes in
     if (big.on !== on) {
       const before = big.at, beat = drive, quick = first || !before;
       big.on = on;
@@ -364,13 +379,13 @@ globalThis.OfficeGears = (() => {
       const rack = part("rack", (a) => a), pin = part("pinion", (a) => pinion(plan, a));
       Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
       hosts.add(host);
-      host.bench = { plan, scene, on: null, at: () => ({ a: 0 }), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
+      host.bench = { host, plan, scene, on: null, at: () => ({ a: 0 }), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
       scene.bench = host.bench;
       sight?.observe(scene);
     }
     const own = host.bench, before = own.at;
     if (own.plan.key !== plan.key) stretch(own, plan, quick);
-    if (own.wet !== wet()) { own.wet = wet(); own.parts[0].b.replaceChildren(rim(plan)); own.parts[1].b.replaceChildren(...roller(plan)); }
+    if (own.wet !== wet()) recast(own);
     if (own.on === on) return level(host);
     own.on = on;
     own.from = t;
@@ -387,6 +402,11 @@ globalThis.OfficeGears = (() => {
       own.at = (time) => ({ a: quick ? 0 : run(time - t) });
     }
     swing(host);
+  }
+  function recast(own) {
+    own.wet = wet();
+    own.parts[0].b.replaceChildren(rim(own.plan));
+    own.parts[1].b.replaceChildren(...roller(own.plan));
   }
   const rim = (plan) => { const el = document.createElement("i"); el.append(...edge(plan)); return el; };
   // The table gets longer or shorter where it is, on its way or not: of its two edges the longer one comes or goes.
@@ -428,19 +448,16 @@ globalThis.OfficeGears = (() => {
     if (!host.bench) return;
     const { scene } = host.bench;
     sight?.unobserve(scene);
+    host.removeAttribute("data-unseen");
     scene.bench = null;
     for (const part of host.bench.parts) { halfway(part); part.el ? part.el.remove() : (part.b.style.transform = ""); }
     host.bench = null;
     hosts.delete(host);
   }
-  // Takes the gears off whoever is not within `world`, or off everyone. Whoever was taken out of the page still has theirs, and
+  // Takes everything off whoever is not within `world`, or off everyone. Whoever was taken out of the page still has theirs, and
   // what turns them would go on for good.
-  function prune(world = null, wheels = true) {
-    for (const host of [...hosts]) {
-      const gone = !world?.contains(host);
-      if (gone || !wheels) bare(host);
-      if (gone) clear(host);
-    }
+  function prune(world = null) {
+    for (const host of [...hosts]) if (!world?.contains(host)) { bare(host); clear(host); }
   }
 
   // ---- the chain in motion. `node` lies along the way from the supervisor's middle to the wheel's. Each run is a strip of links
@@ -453,20 +470,20 @@ globalThis.OfficeGears = (() => {
   function belt(node, { long, from, to, u, on, calm = false, enter = false }) {
     const t = now(), first = calm || still() || held !== null;
     let own = node.belt;
-    if (own && own.u !== u) { slack(node); own = null; }
+    if (own && (own.u !== u || own.wet !== wet())) { slack(node); own = null; }
     if (!own) {
       const lines = () => ["pins", "links"].map((name) => sv("path", { class: name }));
-      own = node.belt = { u, on: null, base: 0, at: null, loops: [], way: [], rides: new Set(), free: 0, runs: [strip(lines()), strip(lines())] };
+      own = node.belt = { u, wet: wet(), on: null, base: 0, at: null, loops: [], way: [], rides: new Set(), free: 0, runs: [strip(lines()), strip(lines())] };
       own.runs.forEach((run, i) => { run.className = i ? "comes" : "goes"; });
       const box = document.createElement("i");
-      box.className = "chain";
+      box.className = own.wet ? "chain stream" : "chain";
+      if (own.wet) box.append(sv("svg", { class: "line" }, sv("path", {})));
       box.append(...own.runs);
       node.replaceChildren(box);
-      node.lookKey = "";
       own.box = box;
       belts.add(node);
     }
-    const plan = chain({ long, from, to, u }), { step, apart } = plan;
+    const plan = chain({ long, from, to, u, link: own.wet ? DROP : LINK }), { step, apart } = plan;
     if (own.long !== long || own.to !== to) {
       // It hangs on the wheel: when that gets another place, what lies on the chain keeps its own.
       const by = own.long === undefined ? 0 : long - own.long;
@@ -486,14 +503,15 @@ globalThis.OfficeGears = (() => {
   }
   // Draws both strips, as long as they have to be now.
   function lay(own) {
-    const { step, way } = own.plan, more = own.rides.size ? way : 0, dash = 0.3 * step;
+    const { step, way } = own.plan, more = own.rides.size ? way : 0, dash = own.wet ? 0.01 : 0.3 * step;
     const start = -more - 2 * step + (own.base - step * Math.floor(own.base / step)), d = `M${(start - dash / 2).toFixed(2)} 0h${(Math.ceil((own.long + 2 * more) / step + 4) * step).toFixed(2)}`;
     own.box.classList.toggle("hurries", Boolean(more));
+    own.box.querySelector(".line path")?.setAttribute("d", `M0 0H${own.long}`);
     for (const run of own.runs) {
       const [pins, links] = run.querySelectorAll("path");
       pins.setAttribute("d", d);
       links.setAttribute("d", d);
-      links.setAttribute("stroke-dasharray", `${dash.toFixed(3)} ${(step - dash).toFixed(3)}`);
+      for (const path of own.wet ? [pins, links] : [links]) path.setAttribute("stroke-dasharray", `${dash.toFixed(3)} ${(step - dash).toFixed(3)}`);
     }
   }
   const along = (x) => `translateX(${x.toFixed(2)}px)`;
@@ -505,7 +523,7 @@ globalThis.OfficeGears = (() => {
       const b = run.children[0], way = i ? -1 : 1, rest = own.on ? 0 : part(own.at(from + span + 1).a);
       b.style.transform = along(way * rest);
       if (still() || typeof b.animate !== "function") return;
-      if (own.on) own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: LAP, iterations: Infinity }, 0));
+      if (own.on) own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: lap(), iterations: Infinity }, 0));
       if (!span) return;
       const n = Math.ceil(span / 24), a = own.at(from).a, whole = a - part(a);
       own.way.push(play(b, Array.from({ length: n + 1 }, (_, k) => ({ transform: along(way * (own.at(from + (k / n) * span).a - whole)) })), { duration: span }, from));
@@ -568,6 +586,16 @@ globalThis.OfficeGears = (() => {
       if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
     }
   }
+  // Another theme: everyone's rim, table and line is made anew where it is, and nobody moves.
+  function recut() {
+    for (const host of hosts) {
+      const { gear, bench } = host;
+      if (gear) gear.b.replaceChildren(...disc(gear.z, gear.small));
+      if (bench) recast(bench);
+    }
+    for (const node of [...belts]) { const { long, from, to, u, on } = node.belt; belt(node, { long, from, to, u, on, calm: true }); }
+    refresh();
+  }
   // Who sits at a meeting, by place, when `max` are seen at most: whoever is at their answer, then who waits for a reply, then who
   // answered last, and among equals as they are listed. Whoever sits there stays, in their place, until someone is there who
   // comes before them: a poll alone moves nobody.
@@ -579,5 +607,5 @@ globalThis.OfficeGears = (() => {
     const slots = Array.from({ length: pick.length }, (_, i) => kept[i] || fresh.shift());
     return { slots, hidden: items.length - slots.length };
   }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, sayPitch, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
+  return { recut, M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, sayPitch, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
 })();
