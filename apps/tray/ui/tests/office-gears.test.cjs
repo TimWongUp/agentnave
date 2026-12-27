@@ -105,24 +105,23 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
   const holds = (parts, x, y) => parts.some(([X, Y, w, h, r]) => Math.hypot(Math.max(0, Math.abs(X - x) - w), Math.max(0, Math.abs(Y - y) - h)) <= r + 5); // others keep further off than that
   const on = (r, a) => [r * Math.sin(a), r * Math.cos(a)];
   let wide = 0;
-  for (const [what, plan, n] of [...[1, 2, 3, 4].map((n) => [`${n}`, G.meeting(n), n]), ["a crowd", G.crowdTable(), 4]]) {
-    const { Z, z, seats, end, half, pin, title, parts, R, more } = plan, { step, pitch, root } = G.wheel(Z), top = R - G.TABLE.head - G.TABLE.say + 4;
+  for (const [what, plan, n] of [1, 2, 3, 4].map((n) => [`${n}`, G.meeting(n), n])) {
+    const { Z, z, seats, end, half, pin, title, parts, R } = plan, { step, pitch, root } = G.wheel(Z), top = R - G.TABLE.head - G.TABLE.say + 4;
     assert.equal(seats.length, n);
-    const places = more ? [...seats, more] : seats; // the number has a place like anyone's
-    near(places.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
-    for (let i = 1; i < places.length; i++) near((places[i].a - places[i - 1].a) * R, G.TABLE.seat, 1e-6, `${what}: as far apart as any two`);
-    for (const { a, x, y } of places) { near(Math.hypot(x, y), R, 1e-6, `${what}: their feet are at the edge of the table`); near(Math.atan2(x, y), a, 1e-9, `${what}: and they lean as it does there`); }
-    assert.ok((end - places.at(-1).a) * R >= G.TABLE.seat / 2 - 1e-6, `${what}: the table reaches past the last one`);
+    near(seats.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
+    for (let i = 1; i < seats.length; i++) near((seats[i].a - seats[i - 1].a) * R, G.TABLE.seat, 1e-6, `${what}: as far apart as any two`);
+    for (const { a, x, y } of seats) { near(Math.hypot(x, y), R, 1e-6, `${what}: their feet are at the edge of the table`); near(Math.atan2(x, y), a, 1e-9, `${what}: and they lean as it does there`); }
+    assert.ok((end - seats.at(-1).a) * R >= G.TABLE.seat / 2 - 1e-6, `${what}: the table reaches past the last one`);
     assert.ok(end * R > wide, "the more there are, the longer it is");
     wide = end * R;
-    assert.deepEqual([Z, R, pin], [G.crowdTable().Z, G.crowdTable().R, G.crowdTable().pin], `${what}: a piece of the same round, on the same wheel`);
+    assert.deepEqual([Z, R, pin], [G.meeting(4).Z, G.meeting(4).R, G.meeting(4).pin], `${what}: a piece of the same round, on the same wheel`);
     assert.ok(R + G.TABLE.deep > root - G.RIM && R + G.TABLE.deep < root, `${what}: the teeth stand out from under the table`);
     assert.equal(pin[0], 0, `${what}: the wheel is right under the middle`);
     near(pin[1], pitch + small, 1e-9, `${what}: and they mesh`);
     assert.ok(pin[1] - tip > R + G.TABLE.deep, `${what}: the wheel is clear of whatever is on the table`);
     for (const by of swung) {
       // Nothing is said over the title, and whoever sits there, the table, the wheel and the number are within what others keep clear of.
-      for (const { a } of places) {
+      for (const { a } of seats) {
         // What they say is level, straight over the head whichever way that leans; as its text grows, the title makes way (chat.css, .say; office-look.css, .zone-h).
         for (const u of [1.2, 1.4, 2, 3, 3.5]) assert.ok((R - 96 - 17 * u) * Math.cos(a + by) - 9.5 * u >= title.y - Math.max(0, 27 * u - 38), `${what} at ${by}, text of ${u}: the title is clear of what they say`);
         for (const [r, side] of [[R, -52], [R, 52], [top, -52], [top, 52]]) { const [x, y] = on(r, a + by); assert.ok(holds(parts, x + side * Math.cos(a + by), y - side * Math.sin(a + by)), `${what} at ${by}: their room`); }
@@ -137,9 +136,18 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
   }
   near((G.SWING * 180) / Math.PI, 4, 0.01, "a little");
   assert.ok(Math.max(...Array.from({ length: 999 }, (_, i) => Math.abs(G.rock(i * 37)))) <= G.SWING && G.ROCK >= 6000 && G.ROCK <= 8000, "and slowly");
-  // Up to four take the room of a crowd, so nobody on the canvas moves or gets smaller as others join.
+  // From five on it is the table of four, and its wheel has room for how many more there are: two digits as well, at the
+  // largest their text gets (chat.css, .room-more), within the teeth and in tide within the glint.
+  for (const n of [5, 12, 40]) assert.equal(G.meeting(n), G.meeting(G.CROWD_SEATS));
+  // The widths are what a browser measures of "+8" and "+12", in ems.
+  const { root: inner } = G.wheel(G.meeting(5).z), css = readFileSync(`${__dirname}/../chat.css`, "utf8"), set = (rule) => Number(rule.exec(css)[1]);
+  for (const [size, em] of [[set(/\.room-more > \.n \{ font-size: calc\((\d+) \*/), 1.25], [set(/\.room-more\[data-long\] > \.n \{ font-size: calc\((\d+) \*/), 1.83]]) {
+    assert.ok(size >= 12, "never smaller than any other text there");
+    assert.ok(Math.hypot(em, 0.72) * size * 3.5 / 2 < inner - 3, `${size}: ${Math.hypot(em, 0.72) * size * 3.5 / 2} within ${inner}`);
+  }
+  // Up to four take the room of that, so nobody on the canvas moves or gets smaller as others join.
   const room = ({ parts }) => [[0, -1], [1, -1], [0, 1], [1, 1]].map(([k, sign]) => Math.round(sign * Math.max(...parts.map((p) => sign * p[k] + p[k + 2] + p[4]))));
-  for (const n of [1, 2, 3, 4]) assert.deepEqual(room(G.meeting(n)), room(G.crowdTable()));
+  for (const n of [1, 2, 3, 4]) assert.deepEqual(room(G.meeting(n)), room(G.meeting(5)));
   // What there is to set is in one place.
   assert.deepEqual([G.TABLE.near, G.TABLE.swing, G.TABLE.rock, G.SWING, G.ROCK, G.SETTLE], [560, 4, 7000, (4 * Math.PI) / 180, G.TABLE.rock, G.TABLE.settle]);
 });
@@ -181,7 +189,7 @@ test("a meeting's table starts, stops and comes to rest without a jump, whoever 
   // As others join the table gets longer on its way: it is the same one, and nothing of its move starts anew.
   at(15300);
   const before = turn(15300), going = [...endless()];
-  G.bench(table, G.crowdTable(), { on: true, scene });
+  G.bench(table, G.meeting(5), { on: true, scene });
   assert.deepEqual(endless(), going);
   near(turn(15300), before, 1e-9, "a longer table");
   assert.ok(Math.abs(before) > 0.005);

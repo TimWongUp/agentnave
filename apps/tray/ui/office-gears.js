@@ -11,7 +11,7 @@ globalThis.OfficeGears = (() => {
   // deeper than they are high.
   const M = 5, UP = 0.65 * M, DOWN = 0.8 * M, RIM = 10.5, FLANK = (20 * Math.PI) / 180, PLAY = 0.9; // above and below the pitch circle; the angle they press at; the air between two flanks
   const INK = 2, SOFT = 1; // the width of the outline, which lies inside the tooth; how much of a tooth's corners is rounded off
-  const TEETH = { lead: 61, member: 20, pinion: 16 };
+  const TEETH = { lead: 61, member: 20, pinion: 20, count: 16 }; // the pinion has to hold a number of two digits; `count`: around the number of a team's others
   const FACE = 80; // a member's face inside the outer-only small wheel (root dia 92px -> ~4px uniform margin)
   const OUT = UP + DOWN + 3; // how far a wheel at rest stands back from the mesh: a tooth's height, and seen to be apart
   const wheel = (z) => ({ z, pitch: (M * z) / 2, tip: (M * z) / 2 + UP, root: (M * z) / 2 - DOWN, step: TAU / z });
@@ -29,7 +29,7 @@ globalThis.OfficeGears = (() => {
     const side = (points, way) => points.map(([r, by]) => `L${spot(r, a + way * by)}`).join(""), bend = (way, to) => `Q${spot(high, a + way * end)} ${to}`;
     return `${side(up, -1)}${bend(-1, spot(high, a - end + SOFT / high))}L${spot(high, a + end - SOFT / high)}${bend(1, spot(...((r) => [r, a + tooth(z, r, inset)])(high - SOFT)))}${side(up.toReversed(), 1)}`;
   }
-  // Outer toothed perimeter alone (no inner hole): used for layer-3 member gears, meeting pinions, and "+N" gears.
+  // Outer toothed perimeter alone (no inner hole): used for layer-3 member gears, meeting pinions, and a team's "+N" gear.
   function outerOutline(z, inset = INK / 2) {
     const { root, step } = wheel(z), low = root - inset, half = tooth(z, low, inset), arc = (a) => `A${low} ${low} 0 0 1 ${spot(low, a)}`;
     const teeth = Array.from({ length: z }, (_, i) => `${i ? arc(i * step - half) : ""}${over(z, i * step, inset)}`).join("");
@@ -74,7 +74,7 @@ globalThis.OfficeGears = (() => {
   // round parts neighbours keep clear of, `more` where the others are counted, `edge` the large wheel's own.
   const between = (Z, gap) => 2 * Math.asin(Math.min(1, (wheel(TEETH.member).tip + gap / 2) / apart(Z)));
   const apart = (Z) => wheel(Z).pitch + wheel(TEETH.member).pitch;
-  const COUNT = Math.ceil(wheel(TEETH.pinion).tip); // outer radius of the "+N" outline gear (z=16, matches member tooth module)
+  const COUNT = Math.ceil(wheel(TEETH.count).tip); // outer radius of the "+N" outline gear (z=16, matches member tooth module)
   function team(n, more = false) {
     const Z = TEETH.lead, { tip } = wheel(Z), small = wheel(TEETH.member).tip, far = apart(Z), step = between(Z, n < 4 ? 18 : n < 6 ? 11 : 5), parts = [[0, 0, 0, 0, tip]];
     if (!n) {
@@ -96,22 +96,22 @@ globalThis.OfficeGears = (() => {
   // A meeting: figures side by side behind a curved table that rolls to and fro on a small wheel, always right under its
   // middle. The table is a piece of a very large wheel whose own middle is above it, so it goes round that, and whoever sits
   // at it goes with it. In px from that middle: `seats` where each figure meets the table and at which angle from straight
-  // down, `more` where the others are counted, at the table's right end, `title` where what it is about stands within the
-  // curve, and `pin` the small wheel. `parts` is all of it wherever it swings, so nothing on the canvas ever makes way for it.
+  // down, `title` where what it is about stands within the curve, and `pin` the small wheel, which has the number of whoever is
+  // not seen at the table on it. `parts` is all of it wherever it swings, so nothing on the canvas ever makes way for it.
   // How a meeting is cut, all in one place. In px: `near` from the middle of the curve to where people sit, `seat` from one to
   // the next along it, `deep` the table, `head` and `say` over its edge, `line` of the title and `pad` under it. `lean`: how much of the way a
   // head leans what is said over it goes along, so that two neighbours' words stand further apart than their heads. `over`: how much
   // of a place there is past the last one. `swing`: degrees it goes either way; ms: `rock` to and fro, `settle` back to level.
   const TABLE = { near: 560, seat: 144, over: 0.5, deep: 96, head: 96, say: 40, lean: 0.4, line: 38, pad: 8, swing: 4, rock: 7000, settle: 1800 };
-  const CROWD_SEATS = 4, CROWD_AT = CROWD_SEATS + 1; // so many are seen at most; from one more on the rest are counted beside them
+  const CROWD_SEATS = 4, CROWD_AT = CROWD_SEATS + 1; // so many are seen at most; from one more on the rest are counted on the small wheel
   const SWING = (TABLE.swing * Math.PI) / 180, ROCK = TABLE.rock, SETTLE = TABLE.settle;
-  // `places` along the table, of which the last is the number's if there is one. Every table is a piece of the same round, so
-  // the small wheel stands where it does whoever comes, and a longer one only goes on at both ends.
-  function table(places, count, crowd) {
+  // Every table is a piece of the same round, so the small wheel stands where it does whoever comes, and one for more `places`
+  // only goes on at both ends.
+  function table(places) {
     const Z = Math.round((2 / M) * (TABLE.near + TABLE.deep + RIM + DOWN - 2)), z = TEETH.pinion;
     const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, last = ((places - 1) / 2) * each, end = last + TABLE.over * each, half = end + step / 4;
     const on = (r, a) => ({ a, x: r * Math.sin(a), y: r * Math.cos(a) });
-    const all = Array.from({ length: places }, (_, i) => on(R, i * each - last)), seats = all.slice(0, count), more = crowd ? all[count] : null;
+    const seats = Array.from({ length: places }, (_, i) => on(R, i * each - last));
     // Over whatever is said, however far that swings up.
     const title = { w: 2 * Math.max(170, end * R - 10), y: (R - TABLE.head - TABLE.say + 10) * Math.cos(last + SWING) - 10 - TABLE.pad, h: 2 * TABLE.line };
     const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], [...pin, 0, 0, wheel(z).tip + 2.5]];
@@ -119,23 +119,25 @@ globalThis.OfficeGears = (() => {
     swept((tip + R) / 2, half + SWING, (tip - R) / 2);
     for (const to of [-1, 1]) for (const r of [tip - 10, R + 10]) { const { x, y } = on(r, to * (half + SWING - 10 / r)); parts.push([x, y, 0, 0, 10]); } // round shapes leave its corners out
     for (const up of [0.25, 0.75]) swept(R - up * (TABLE.head + TABLE.say), last + SWING, 62);
-    return { Z, z, R, end, half, pin, seats, more, title, parts, crowd, key: crowd ? "crowd" : String(places) };
+    return { Z, z, R, end, half, pin, seats, title, parts, key: String(places) };
   }
-  // From CROWD_AT on it is always the same table, with CROWD_SEATS people and the number in the last place.
-  const FULL = table(CROWD_SEATS + 1, CROWD_SEATS, true), crowdTable = () => FULL;
-  // Fewer keep the room of that one, so whoever joins moves nobody and makes nothing on the canvas smaller.
+  // More than CROWD_SEATS sit at the table of as many. Fewer keep the room of that one, so whoever joins moves nobody and makes
+  // nothing on the canvas smaller.
+  const FULL = table(CROWD_SEATS);
   const meeting = (n) => {
-    const plan = table(Math.max(1, n), Math.max(1, n), false);
+    if (n >= CROWD_SEATS) return FULL;
+    const plan = table(Math.max(1, n));
     if (!n) return { ...plan, key: "0" }; // nobody to keep it for
     return { ...plan, own: plan.parts, parts: [plan.parts[0], ...FULL.parts] };
   };
   const sayPitch = (() => { const [a, b] = meeting(2).seats, { R } = meeting(2); return (R - TABLE.lean * (TABLE.head + 17)) * (Math.sin(b.a) - Math.sin(a.a)); })(); // how far apart what two neighbours say is
 
+  const pinned = (z) => Math.ceil(wheel(z).tip + 1); // how far from its middle the small wheel is the pointer's
   // Where the pointer is on a meeting, in one piece: all of the table as far as it swings, everyone at it with what they say,
   // the title over them, and the pinion. What lies in the corners between
   // these is the meeting's as well, or the pointer would change there for a few pixels. All of it winds one way round.
-  function zone({ Z, z, R, half, pin, title, seats, more }) {
-    const { tip } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = Math.ceil(wheel(z).tip + 1), from = -half - SWING, to = -from, head = (more || seats.at(-1)).a + SWING + Math.atan2(TABLE.seat / 2 + 2, R - TABLE.head - 28);
+  function zone({ Z, z, R, half, pin, title, seats }) {
+    const { tip } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = pinned(z), from = -half - SWING, to = -from, head = seats.at(-1).a + SWING + Math.atan2(TABLE.seat / 2 + 2, R - TABLE.head - 28);
     const xy = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`, on = (r, a, [x, y] = [0, 0]) => xy(x + r * Math.sin(a), y + r * Math.cos(a)), round = (r, x, y) => `M${xy(x + r, y)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
     const w = title.w / 2, over = `M${xy(-w, title.y - title.h - 14)}H${w.toFixed(1)}V${R.toFixed(1)}H${(-w).toFixed(1)}Z`;
     // Straight across from the head at one end to that at the other: the hollow between them and the title is no gap either.
@@ -253,7 +255,7 @@ globalThis.OfficeGears = (() => {
   }
   function roller({ z }) {
     if (!wet()) return [sv("svg", {}, sv("path", { d: outerShape(z) }), sv("circle", { class: "arbor", r: 5 }))];
-    const r = wheel(z).pitch - INK / 2, glint = 0.72 * r, at = (a) => `${(glint * Math.cos(a)).toFixed(2)} ${(glint * Math.sin(a)).toFixed(2)}`;
+    const r = wheel(z).pitch - INK / 2, glint = 0.86 * r, at = (a) => `${(glint * Math.cos(a)).toFixed(2)} ${(glint * Math.sin(a)).toFixed(2)}`;
     return [sv("svg", {}, sv("circle", { class: "drop", r }), sv("path", { class: "glint", d: `M${at(-2.7)}A${glint.toFixed(2)} ${glint.toFixed(2)} 0 0 1 ${at(-1.9)}` }), sv("circle", { class: "arbor", r: 5 }))];
   }
   const hosts = new Set(); // whoever has a wheel, or is a meeting's table
@@ -275,7 +277,7 @@ globalThis.OfficeGears = (() => {
   // What the "+N" overflow count stands in: a wheel in clockwork, a circle in tide (office-look.css shows the one or the other).
   function moreGear(host) {
     if (host.querySelector(".gear-more")) return;
-    const z = TEETH.pinion, side = 2 * Math.ceil(wheel(z).tip + 1), node = document.createElement("i");
+    const z = TEETH.count, side = 2 * Math.ceil(wheel(z).tip + 1), node = document.createElement("i");
     node.className = "gear gear-outline gear-more";
     node.setAttribute("aria-hidden", "true");
     Object.assign(node.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
@@ -374,7 +376,7 @@ globalThis.OfficeGears = (() => {
   const STRETCH = 260; // ms: as long as anyone takes to come or go (chat-office.js)
   // Only what has a box. WebKit takes a run on what has none off the compositor, and with it the whole page costs more than twice
   // as much; so where the bubbles are hidden they have none, and get it back, in step, when they are shown (`level`).
-  const leveled = (scene) => [...scene.querySelectorAll(`${scene.closest?.("[data-hide-say]") ? "" : ".say, "}.seat-more:not([hidden]) > .n`)];
+  const leveled = (scene) => (scene.closest?.("[data-hide-say]") ? [] : [...scene.querySelectorAll(".say")]);
   function bench(host, plan, { on, scene, calm = false }) {
     const t = now(), quick = calm || still() || held !== null;
     if (!host.bench) {
@@ -615,5 +617,5 @@ globalThis.OfficeGears = (() => {
     const slots = Array.from({ length: pick.length }, (_, i) => kept[i] || fresh.shift());
     return { slots, hidden: items.length - slots.length };
   }
-  return { recut, M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, sayPitch, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
+  return { recut, M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, pinned, sayPitch, crowdPick, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
 })();

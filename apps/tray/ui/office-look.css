@@ -67,7 +67,7 @@
 :is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --part: var(--office-rest); --solid: 10%; }
 :root:root[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > :is(.gear, .gear-outline) path,
 :root:root[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table path:not(.shore *, .glint),
-:root:root[data-theme="dark"] .stage :is(.pod-more, .seat-more) .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
+:root:root[data-theme="dark"] .stage .pod-more .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
 :is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table path:not(.shore *, .glint) { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
 :is(.worker:hover, .worker:focus-visible, .worker.sel) > .gear-outline path { stroke-width: 2.6; }
 :root:root .stage .pod-more:not([data-plain]) { min-width: 72px; height: 72px; padding: 0; background: none; box-shadow: none; }
@@ -133,13 +133,15 @@
    behind all of it; title and bubbles have the canvas behind them, so they read as well as anywhere. ---- */
 .stage .room { pointer-events: none; }
 .stage .room .zone-title { pointer-events: auto; }
-.stage .room :is(.seat, .seat-more)::before { content: ""; position: absolute; inset: -24px -8px -56px; rotate: var(--tilt); transform-origin: 50% 120px; pointer-events: auto; } /* with the word over them and their part of the table */
+.stage .room .seat::before { content: ""; position: absolute; inset: -24px -8px -56px; rotate: var(--tilt); transform-origin: 50% 120px; pointer-events: auto; } /* with the word over them and their part of the table */
 .stage .table { position: absolute; left: var(--lx); top: var(--ly); display: block; }
 .table > i { position: absolute; left: 0; top: 0; display: block; }
 .table b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; will-change: transform; }
 .table b > i { position: absolute; left: 0; top: 0; display: block; }
 .table svg { position: absolute; left: 0; top: 0; display: block; width: 1px; height: 1px; overflow: visible; }
-.pinion .arbor { fill: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
+.pinion .arbor { fill: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); transition: opacity 220ms ease-out; }
+.room[data-crowd] .pinion .arbor { opacity: 0; } /* the number has its place */
+:root:root .stage .room-more:is(:hover, :focus-visible, [aria-expanded="true"]) ~ .table .pinion :is(path:not(.glint), .drop) { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
 .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 27 * var(--su, var(--u)) - 38px)); width: var(--title-w); flex-direction: column; align-items: center; justify-content: flex-end; gap: 0; text-align: center; }
 .stage .room .zone-title { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
 .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
@@ -147,13 +149,11 @@
 .stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--tu, var(--u))) 0 calc(1 * var(--tu, var(--u))) var(--bg); }
 .gear-more :is(path, circle) { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
 html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
-.stage .room .seat-more .gear-more { z-index: 1; left: 50%; top: 96px; translate: calc(var(--sx, 0) * var(--lift)) calc(var(--sy, -1) * var(--lift)); }
-.stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more :is(path, circle) { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .bench .top { fill: #dcab74; }
 .bench .front { fill: #b98550; }
 .bench .edge { fill: none; stroke: #8f6136; stroke-width: 1.5; }
-.stage :is(.seat, .seat-more) .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
+.stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
 .stage .seat .plate { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 400; color: #4f3319; }
 .stage > .floor[data-compact-text] .seat .plate { display: none; }
 

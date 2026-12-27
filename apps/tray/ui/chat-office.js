@@ -970,7 +970,7 @@ function roundText(r) {
 // A meeting is a room of its own: everyone's figure sits at one table, what they say over their head, their name and their
 // part on it. The table rolls on a small wheel under it (OfficeGears.bench); what both are made of is the theme's.
 function createRoom(r) {
-  const moreText = h("span.n"), moreAll = h("span.seat-nm");
+  const moreText = h("span.n");
   const rec = {
     id: r.id,
     title: h("span.zone-title"),
@@ -979,17 +979,16 @@ function createRoom(r) {
     table: h("i.table", { "aria-hidden": "true" }),
     bench: svg("svg", { class: "bench", "aria-hidden": "true" }, ...["top", "front", "edge"].map((part) => svg("path", { class: part }))),
     moreText,
-    moreAll,
-    more: h("button.seat-more", { type: "button", hidden: true }, moreText, h("span.card", { "aria-hidden": "true" }, moreAll)),
+    more: h("button.room-more", { type: "button", hidden: true }, moreText), // how many are not at the table, on the small wheel: that turns under it, the number never does
     scene: h("div.mscene"),
     slots: [], // who sits where
     crowdAll: null,
     crowdFolded: null,
   };
   rec.el = h("section.zone.room", { role: "button", tabindex: "0" },
-    hitArea(), rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
+    hitArea(), rec.more, rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
   const open = (event) => {
-    if (event?.target?.closest?.(".seat-more")) {
+    if (event?.target?.closest?.(".room-more")) {
       event.stopPropagation();
       const restKey = `room:${r.id}`;
       showCorner(state.restOf === restKey ? null : "rest", true, restKey);
@@ -1100,27 +1099,25 @@ function updateRoom(rec, r, ctx) {
   setText(rec.count, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.el, "data-tone", tone);
   setAttr(rec.el, "data-busy", r.status === "running" && seatMeta.some(({ run }) => run) ? "" : null); // someone is at their answer: only then does the table rock
-  const nodes = [rec.bench], said = [], before = rec.slots, hadMore = !rec.more.hidden;
+  const nodes = [rec.bench], said = [], before = rec.slots;
   const { slots } = OfficeGears.crowdPick(seatMeta.map((m) => ({ key: m.seat.seat, ask: m.ask, run: m.run, done: m.done, lastAt: m.lastAt })), before);
   const byKey = new Map(seatMeta.map((m) => [m.seat.seat, m])), visible = slots.map((key) => byKey.get(key)), here = new Set(slots);
   rec.slots = slots;
   rec.crowdAll = crowded ? seatMeta : null;
   rec.crowdFolded = crowded ? seatMeta.filter((m) => !here.has(m.seat.seat)) : null;
   if (!crowded && state.restOf === `room:${r.id}`) state.restOf = null;
-  // Whoever goes fades out where they are, and so does the number; who comes in their stead has the same place at once.
+  // Whoever goes fades out where they are; who comes in their stead has the same place at once.
   const seatEl = (key) => state.seatRecs.get(`${r.id}|${key}`)?.el;
   const leaving = before.map((key, i) => (here.has(key) ? null : { el: seatEl(key), next: before.length === slots.length || !before.includes(slots[i]) ? slots[i] : null })).filter((one) => one?.el);
-  if (hadMore && !crowded) leaving.push({ el: rec.more, next: null });
   for (const one of leaving) {
     const { el } = one;
-    one.pos = { left: el.style.left, top: el.style.top, vars: ["--tilt", "--sx", "--say-x", "--sy", "--near"].map((v) => [v, el.style.getPropertyValue(v)]) };
+    one.pos = { left: el.style.left, top: el.style.top, vars: ["--tilt", "--say-x", "--sy", "--near"].map((v) => [v, el.style.getPropertyValue(v)]) };
     one.ghost = null;
     if (canAnimate() && el.isConnected && typeof el.cloneNode === "function") {
       one.ghost = el.cloneNode(true);
       one.ghost.classList.add("seat-ghost");
       one.ghost.setAttribute("aria-hidden", "true");
       one.ghost.removeAttribute("data-desk");
-      if (el === rec.more) one.ghost.setAttribute("tabindex", "-1");
     }
     el.style.left = ""; // no place any more
   }
@@ -1149,11 +1146,13 @@ function updateRoom(rec, r, ctx) {
     const folded = rec.crowdFolded;
     const allLines = seatMeta.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
     const alerts = folded.filter((m) => m.ask || m.own === "bad").map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
-    const tip = alerts.length
-      ? `${L("待处理", "Needs attention")}：${alerts.join("；")}\n${allLines.join("\n")}`
-      : allLines.join("\n");
+    const tip = [
+      r.status !== "running" && L(`共 ${seatMeta.length} 人`, `${seatMeta.length} in all`), // while it runs the title says so
+      alerts.length && `${L("待处理", "Needs attention")}：${alerts.join("；")}`,
+      ...allLines,
+    ].filter(Boolean).join("\n");
     setText(rec.moreText, `+${folded.length}`);
-    setText(rec.moreAll, L(`共 ${seatMeta.length} 人`, `${seatMeta.length} in all`));
+    setAttr(rec.more, "data-long", folded.length > 9 ? "" : null);
     setAttr(rec.more, "data-room", r.id);
     setAttr(rec.more, "aria-expanded", String(state.restOf === `room:${r.id}`));
     setAttr(rec.more, "title", tip);
@@ -1163,7 +1162,6 @@ function updateRoom(rec, r, ctx) {
       L(`其余 ${folded.length} 位参会者，全部 ${seatMeta.length} 人：${allLines.join("；")}`, `${folded.length} more attendees, all ${seatMeta.length}: ${allLines.join("; ")}`),
     );
     setHidden(rec.more, false);
-    nodes.push(rec.more);
     for (const { d, name, info } of folded) said.push([d?.role, name, info.word].filter(Boolean).join(" "));
   } else {
     setHidden(rec.more, true);
@@ -1935,8 +1933,8 @@ const Orbit = (() => {
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and there the line ends; whatever of the meeting is on its way it runs behind.
   function roomUnit(node) {
-    const n = seatsOf(node).length, plan = node.hasAttribute("data-crowd") ? OfficeGears.crowdTable() : OfficeGears.meeting(n);
-    const { parts: all } = OfficeGears.crowdTable(), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
+    const n = seatsOf(node).length, plan = OfficeGears.meeting(n);
+    const { parts: all } = OfficeGears.meeting(OfficeGears.CROWD_SEATS), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
     return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
@@ -1977,14 +1975,13 @@ const Orbit = (() => {
   const roomed = new WeakMap(); // a room -> how it was furnished last: { key, at, plan, angles }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }, lively = false) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node);
-    const number = node.querySelector(".seat-more"), moreBtn = number && !number.hidden ? number : null;
-    const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key), moreBtn ? moreBtn.textContent : ""]);
+    const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
     const last = roomed.get(node), angles = new Map(), late = lively ? last : null;
     if (last?.key === key) return;
     roomed.set(node, { key, at, plan, angles });
     const { TABLE } = OfficeGears, { R, end, title } = plan, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
-    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
+    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     const area = node.querySelector(".hit");
     fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
     setAttr(area.children[0], "d", OfficeGears.zone(plan));
@@ -1992,19 +1989,18 @@ const Orbit = (() => {
     const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
     if (late && late.plan.end !== plan.end) extend(node.querySelector(".bench:not(.bench-ghost)"), plan.end > late.plan.end);
     for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench:not(.bench-ghost) .${name}`), "d", d);
-    const spots = [...seats.map((seat, i) => [seat, plan.seats[i] || plan.seats.at(-1), 20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2))]), ...(moreBtn && plan.more ? [[moreBtn, plan.more, 0]] : [])];
+    const spots = seats.map((seat, i) => [seat, plan.seats[i] || plan.seats.at(-1), 20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2))]);
     let slid = 0; // how far they all go along the curve, as the table gets longer or shorter
     const came = [];
     for (const [seat, { a, x: sx, y: sy }, near] of spots) {
       const left = at[0] + sx - FIGURE / 2, top = at[1] + sy - TABLE.head, fresh = !seat.style.left;
       Object.assign(seat.style, { left: `${left.toFixed(1)}px`, top: `${top.toFixed(1)}px` });
       // Which way is up at this place: figure and card lean that way, and what is said stands over the head, itself level.
-      for (const [name, v] of [["tilt", `${-a.toFixed(4)}rad`], ["sx", (-Math.sin(a)).toFixed(4)], ["say-x", (-TABLE.lean * Math.sin(a)).toFixed(4)], ["sy", (-Math.cos(a)).toFixed(4)], ["near", String(near)]]) seat.style.setProperty(`--${name}`, v);
+      for (const [name, v] of [["tilt", `${-a.toFixed(4)}rad`], ["say-x", (-TABLE.lean * Math.sin(a)).toFixed(4)], ["sy", (-Math.cos(a)).toFixed(4)], ["near", String(near)]]) seat.style.setProperty(`--${name}`, v);
       angles.set(seat, a);
       if (late?.angles.has(seat)) { const by = a - late.angles.get(seat); if (Math.abs(by) > 1e-4) { slid = by; slide(seat, R, a, a - by, a); } }
       else if (late) came.push([seat, fresh]);
     }
-    if (moreBtn) OfficeGears.moreGear(moreBtn);
     if (!late) return;
     // Who comes or goes does so along with the others.
     for (const [seat, fresh] of came) { const a = angles.get(seat); if (fresh) fadeSeat(seat, true); if (slid) slide(seat, R, a, a - slid, a); }
@@ -2020,8 +2016,7 @@ const Orbit = (() => {
     const timing = { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: to === own ? "none" : "forwards" };
     const by = (a) => [R * (Math.sin(a) - Math.sin(own)), R * (Math.cos(a) - Math.cos(own))].map((v) => `${v.toFixed(1)}px`);
     for (const part of seat.children) {
-      const say = part.matches(".say"), over = say ? "var(--out)" : part.matches(".n, .gear-more") ? "var(--lift)" : null, half = part.matches(".gear-more") ? "0px" : "-50%";
-      const at = (a) => { const [x, y] = by(a); return over ? { translate: `calc(${half} + ${x} - ${((say ? OfficeGears.TABLE.lean : 1) * Math.sin(a)).toFixed(4)} * ${over}) calc(${half} + ${y} - ${Math.cos(a).toFixed(4)} * ${over})` } : { translate: `${x} ${y}`, rotate: `${(-a).toFixed(4)}rad` }; };
+      const at = (a) => { const [x, y] = by(a); return part.matches(".say") ? { translate: `calc(-50% + ${x} - ${(OfficeGears.TABLE.lean * Math.sin(a)).toFixed(4)} * var(--out)) calc(-50% + ${y} - ${Math.cos(a).toFixed(4)} * var(--out))` } : { translate: `${x} ${y}`, rotate: `${(-a).toFixed(4)}rad` }; };
       moves(part.animate([at(from), at(to)], timing));
     }
   }
@@ -2505,7 +2500,7 @@ const Orbit = (() => {
     } else if (view) wide();
   });
   // Before the click does what it does, which may draw the page anew.
-  document.addEventListener("click", (e) => { if (on() && (state.optimizedOpen || state.meetsOpen || state.restOf) && !e.target.closest?.(".corner, .pod-more, .seat-more")) showCorner(null, false); }, true);
+  document.addEventListener("click", (e) => { if (on() && (state.optimizedOpen || state.meetsOpen || state.restOf) && !e.target.closest?.(".corner, .pod-more, .room-more")) showCorner(null, false); }, true);
   const buttons = { out: () => zoom(1 / 1.25), fit: wide, in: () => zoom(1.25) };
   for (const button of $("cam")?.querySelectorAll("button") || []) button.addEventListener("click", buttons[button.dataset.cam]);
 
@@ -2520,7 +2515,7 @@ const Orbit = (() => {
   }
   function drawPeek(node) {
     if (!node.isConnected || node.closest("[hidden]") || pan?.moved) return;
-    if (node.matches(".seat-more")) {
+    if (node.matches(".room-more")) {
       const rec = state.roomRecs.get(node.dataset.room);
       if (!rec?.crowdAll?.length) return;
       const folded = rec.crowdFolded || [];
@@ -2558,20 +2553,20 @@ const Orbit = (() => {
   }
   if (peek) {
     stage.addEventListener("pointerover", (e) => {
-      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk], .seat-more") : null;
-      const nextKey = node ? (node.matches(".seat-more") ? `more:${node.dataset.room}` : node.dataset.key) : null;
+      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk], .room-more") : null;
+      const nextKey = node ? (node.matches(".room-more") ? `more:${node.dataset.room}` : node.dataset.key) : null;
       if (nextKey === peekKey) return;
       hidePeek();
       if (!node || e.buttons) return;
       peekKey = nextKey;
       // A face without a name under it, or a meeting "+N" button, says at once who is inside.
-      peekTimer = setTimeout(() => drawPeek(node), node.matches(".seat-more") || (node.matches(".worker") && !node.closest("[data-detail]")) ? 120 : 420);
+      peekTimer = setTimeout(() => drawPeek(node), node.matches(".room-more") || (node.matches(".worker") && !node.closest("[data-detail]")) ? 120 : 420);
     });
     stage.addEventListener("pointerleave", hidePeek);
     for (const type of ["pointerdown", "scroll", "focusout"]) stage.addEventListener(type, hidePeek);
     // Keyboard focus reveals meeting "+N" roster in either view, and desks in linear view.
     stage.addEventListener("focusin", (e) => {
-      if (e.target.matches(".seat-more:focus-visible") || (linearOffice() && e.target.matches(".desk:focus-visible"))) {
+      if (e.target.matches(".room-more:focus-visible") || (linearOffice() && e.target.matches(".desk:focus-visible"))) {
         hidePeek();
         drawPeek(e.target);
       }
