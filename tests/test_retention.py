@@ -1002,7 +1002,11 @@ def test_bare_runtime_subprocess_exits_cleanly_on_return_and_exception(
 async def test_lifespan_starts_retention_cleans_expired_history_and_exits_cleanly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from agentnave.mcp_runtime import _lifespan, mcp
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+    from agentnave.mcp_runtime import Runtime, _lifespan, mcp
+    from agentnave.mcp_wait_tasks import WaitTaskStore
+    from agentnave.score_tasks import ScoreManager
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     fixture(tmp_path, "expired")
@@ -1022,6 +1026,33 @@ async def test_lifespan_starts_retention_cleans_expired_history_and_exits_cleanl
         ran.set()
         return removed
 
+    order: list[str] = []
+
+    def _trace_sync(cls: type[object], attr: str, label: str) -> None:
+        original = getattr(cls, attr)
+
+        def wrapped(self: object) -> object:
+            order.append(label)
+            return original(self)
+
+        monkeypatch.setattr(cls, attr, wrapped)
+
+    def _trace_async(cls: type[object], attr: str, label: str) -> None:
+        original = getattr(cls, attr)
+
+        async def wrapped(self: object) -> object:
+            order.append(label)
+            return await original(self)
+
+        monkeypatch.setattr(cls, attr, wrapped)
+
+    _trace_sync(WaitTaskStore, "close", "wait_tasks.close")
+    _trace_sync(Runtime, "close_inbox", "close_inbox")
+    _trace_async(ScoreManager, "shutdown", "scores.shutdown")
+    _trace_async(Retention, "close", "retention.close")
+    _trace_async(Conversations, "shutdown", "conversations.shutdown")
+    _trace_async(InvocationManager, "shutdown", "manager.shutdown")
+    _trace_async(Conversations, "close", "conversations.close")
     monkeypatch.setattr("agentnave.retention.cleanup", tracked_cleanup)
 
     async with _lifespan(mcp) as rt:
@@ -1033,6 +1064,15 @@ async def test_lifespan_starts_retention_cleans_expired_history_and_exits_cleanl
         assert rt.retention.restart_safe()
 
     assert rt.retention.restart_safe()
+    assert order == [
+        "wait_tasks.close",
+        "close_inbox",
+        "scores.shutdown",
+        "retention.close",
+        "conversations.shutdown",
+        "manager.shutdown",
+        "conversations.close",
+    ]
     assert not any(t.name == "history-retention" and t.is_alive() for t in threading.enumerate())
 
 
@@ -1063,10 +1103,14 @@ async def test_lifespan_stops_retention_on_body_teardown_and_startup_exceptions(
                 assert not rt.retention.restart_safe()
                 release.set()
                 raise RuntimeError("body boom")
+        assert rt is not None and rt.retention.restart_safe()
+        assert not any(
+            t.name == "history-retention" and t.is_alive() for t in threading.enumerate()
+        )
     finally:
         release.set()
-    assert rt is not None and rt.retention.restart_safe()
-    assert not any(t.name == "history-retention" and t.is_alive() for t in threading.enumerate())
+        if rt is not None:
+            await rt.retention.close()
 
     # 2. Exception in scores.shutdown still closes and joins retention.
     entered.clear()
@@ -1082,10 +1126,14 @@ async def test_lifespan_stops_retention_on_body_teardown_and_startup_exceptions(
             async with _lifespan(mcp) as rt2:
                 assert await asyncio.to_thread(entered.wait, 2)
                 release.set()
+        assert rt2 is not None and rt2.retention.restart_safe()
+        assert not any(
+            t.name == "history-retention" and t.is_alive() for t in threading.enumerate()
+        )
     finally:
         release.set()
-    assert rt2 is not None and rt2.retention.restart_safe()
-    assert not any(t.name == "history-retention" and t.is_alive() for t in threading.enumerate())
+        if rt2 is not None:
+            await rt2.retention.close()
 
     # 3. Startup recovery failure before start() exits cleanly without starting retention.
     monkeypatch.undo()
