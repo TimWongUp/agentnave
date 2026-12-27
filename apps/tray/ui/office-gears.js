@@ -478,54 +478,78 @@ globalThis.OfficeGears = (() => {
       if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
     }
   }
-  // Shared 5+ attendee crowded-meeting layout (used by both Clockwork and Tide):
-  // caps visible avatars at 12 (or 11 + "+N" when > 12) arranged in two staggered rows behind a fixed-width table.
-  const CROWD_AT = 5, CROWD_MAX = 12;
-  function crowdSlots(total) {
-    const n = Math.max(0, Number(total) || 0);
-    if (n < CROWD_AT) return { crowded: false, shown: n, overflow: 0, slots: [] };
-    const overflow = n > CROWD_MAX ? n - (CROWD_MAX - 1) : 0;
-    const shown = overflow ? CROWD_MAX - 1 : n;
-    const count = shown + (overflow ? 1 : 0);
-    const front = Math.ceil(count / 2), back = count - front;
-    const evenShift = front === back ? 0.25 : 0;
-    const slots = [];
-    for (let i = 0; i < count; i++) {
-      const isBack = i >= front;
-      const idx = isBack ? i - front : i;
-      const rowLen = isBack ? back : front;
-      const col = idx - (rowLen - 1) / 2 + (isBack ? evenShift : -evenShift);
-      slots.push({ row: isBack ? 1 : 0, col, overflow: Boolean(overflow && i === count - 1) });
+  // Shared 5+ attendee crowded-meeting rules (used by both Clockwork and Tide):
+  // show only working full figures (up to CROWD_SEATS = 3), with stable in-place slot replacement and "+N" at the right end.
+  const CROWD_AT = 5, CROWD_SEATS = 3;
+  // Pick up to `max` attendees for a 5+ seat meeting:
+  // 1) waiting for user reply (ask) first, then replying (run), preserving roster order within each tier;
+  // 2) if fewer than `max` are working, show only those (never pad with replied attendees);
+  // 3) if nobody is working (between rounds / just finished), show up to `max` most recently replied (fallback: roster order);
+  // 4) keep still-seated attendees in their exact previous slot indices so replacements happen in-place without reshuffling.
+  function crowdPick(items, prevKeys = [], max = CROWD_SEATS) {
+    const list = Array.isArray(items) ? items : [];
+    const active = list
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => item.ask || item.run)
+      .sort((a, b) => (a.item.ask ? 0 : 1) - (b.item.ask ? 0 : 1) || a.idx - b.idx)
+      .map(({ item }) => item.key);
+    let desired;
+    if (active.length) {
+      desired = active.slice(0, max);
+    } else {
+      const doneList = list.map((item, idx) => ({ item, idx })).filter(({ item }) => item.done);
+      const pool = doneList.length ? doneList : list.map((item, idx) => ({ item, idx }));
+      const hasTime = pool.some(({ item }) => (item.lastAt || 0) > 0);
+      if (hasTime) pool.sort((a, b) => (b.item.lastAt || 0) - (a.item.lastAt || 0) || a.idx - b.idx);
+      desired = pool.slice(0, max).map(({ item }) => item.key);
     }
-    return { crowded: true, shown, overflow, slots };
+    const want = new Set(desired);
+    const slots = new Array(desired.length).fill(null);
+    const placed = new Set();
+    if (prevKeys.length && desired.length) {
+      if (desired.length < prevKeys.length) {
+        // Shrinking (e.g. 3 -> 2): keep survivors in their relative order centered at the table.
+        const kept = prevKeys.filter((k) => want.has(k));
+        kept.forEach((k, i) => { if (i < slots.length) { slots[i] = k; placed.add(k); } });
+      } else {
+        // Same size or growing: keep every continuing attendee at their exact previous slot index.
+        prevKeys.forEach((k, i) => { if (k && want.has(k) && i < slots.length) { slots[i] = k; placed.add(k); } });
+      }
+    }
+    const incoming = desired.filter((k) => !placed.has(k));
+    let ptr = 0;
+    for (let i = 0; i < slots.length; i++) if (!slots[i] && ptr < incoming.length) slots[i] = incoming[ptr++];
+    return { slots: slots.filter(Boolean), hidden: Math.max(0, list.length - desired.length) };
   }
-  // Fixed-footprint curved table for 5+ attendees: matches a 3-seat meeting footprint in both width and height
-  // (<= 4 seats wide, keeping 3->12 orbit scale delta ~0% across viewports) with 2 staggered rows of 56px round avatars.
-  function crowdTable(n, side = "under") {
-    const layout = crowdSlots(n);
-    const span = 3;
+  // Fixed-footprint curved table for 5+ attendees: exact 3-seat curved bench + "+N" gear at the right end.
+  // Footprint (`parts`, `shy`, `key`) never changes with total attendees (5..N) or active figure count (1..3).
+  function crowdTable(shown, side = "under") {
+    const count = clamp(Number(shown) || 1, 1, CROWD_SEATS);
+    const span = CROWD_SEATS;
     const Z = Math.round((2 / M) * (Math.max(TABLE.near, ((span - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
     const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, end = ((span - 1) / 2 + TABLE.over) * each, z = TEETH.pinion;
-    // Two staggered non-overlapping rows of 56px avatars sitting across the table (above the bench layer):
-    // 64px horizontal pitch (8px clear gap) and 60px radial row spacing (12px diagonal gap).
-    const pitchPx = 64;
-    const seats = layout.slots.map(({ row, col, overflow }) => {
-      const rSeat = R + (row === 0 ? 52 : -8);
-      const a = (col * pitchPx) / rSeat;
-      return { a, x: rSeat * Math.sin(a), y: rSeat * Math.cos(a), row, col, overflow };
+    const seats = Array.from({ length: count }, (_, i) => {
+      const a = (i - (count - 1) / 2) * each;
+      return { a, x: R * Math.sin(a), y: R * Math.cos(a) };
     });
-    // Match 3-seat meeting's vertical footprint so crossing between 3 and 5..12 seats never rescales the floor.
-    const topY = Math.min(R * Math.cos(each) - TABLE.head - TABLE.say + 4, ...seats.map(({ y }) => y - 30));
+    const rMore = R + 28, aMore = end + (COUNT + 14) / rMore;
+    const more = { a: aMore, x: rMore * Math.sin(aMore), y: rMore * Math.cos(aMore), r: COUNT };
+    const topY = R * Math.cos(each) - TABLE.head - TABLE.say;
     const lines = 1, title = { w: 2 * Math.max(170, end * R - 10), h: (lines + 1) * TABLE.line, y: topY - TABLE.pad, lines };
     const psi = side === "under" ? 0 : (side === "left" ? -1 : 1) * (end - 1.5 * step), far = pitch + wheel(z).pitch, pin = [far * Math.sin(psi), far * Math.cos(psi)];
     const half = end + (SWING + 0.5) * step;
-    const bandHalfW = Math.max(180, end * R - 10) + 6;
-    const bandTop = topY - 4, bandBot = R + 24, bandMidY = (bandTop + bandBot) / 2;
-    const shy = [[0, bandMidY, bandHalfW - 12, (bandBot - bandTop) / 2 - 12, 12], [0, title.y - title.h / 2 - 14, title.w / 2 + 4, title.h / 2 + 14, 2]];
+    const shy = [
+      ...Array.from({ length: span }, (_, i) => {
+        const a = (i - (span - 1) / 2) * each;
+        return [R * Math.sin(a), R * Math.cos(a) - (TABLE.head + TABLE.say) / 2, 46, (TABLE.head + TABLE.say) / 2, 8];
+      }),
+      [more.x, more.y, 0, 0, COUNT + 4],
+      [0, title.y - title.h / 2 - 14, title.w / 2 + 4, title.h / 2 + 14, 2],
+    ];
     const deep = (tip - R) / 2, beads = Math.ceil((2 * end * tip) / deep), parts = [...shy, [...pin, 0, 0, wheel(z).tip + 2.5]];
     const reach = half + SWING * step;
     for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }
-    return { Z, z, R, end, half, side, psi, pin, seats, title, shy, parts, crowd: true, overflow: layout.overflow, shown: layout.shown, key: `crowd|${side}` };
+    return { Z, z, R, end, half, side, psi, pin, seats, more, title, shy, parts, crowd: true, key: `crowd|${side}` };
   }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, CROWD_AT, CROWD_MAX, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, crowdSlots, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, clear, prune, belt, send, slack, hold, refresh };
+  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, clear, prune, belt, send, slack, hold, refresh };
 })();

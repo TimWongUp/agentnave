@@ -87,10 +87,17 @@ const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200
 const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
+const ARC_RIM_GAP = 2.7; // screen px between top of ascenders (h, k, caps) and inner rim of gear/ring across all zooms
+const ARC_ASCENDER = 0.78; // glyph ascender height above SVG baseline as a share of fontPx
 const ARC_SPEC = {
-  lead: { R: 144, outer: 138, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180 },
-  boss: { R: 232, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
+  lead: { R: 144, rim: 137.0, tideRim: 140.5, outer: 134, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180 },
+  boss: { R: 232, rim: 228.5, tideRim: 228.5, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
 };
+function arcRadius(kind, au, k = 1, geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true) {
+  const spec = ARC_SPEC[kind], fontPx = 12 * au, safeK = Math.max(0.1, k || 1);
+  const rim = geared ? spec.rim : spec.tideRim;
+  return Math.max(40, rim - Math.min(12, ARC_RIM_GAP / safeK) - ARC_ASCENDER * fontPx);
+}
 function arcPathD(r, span) {
   const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
   return `M${-x} ${y}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${x} ${y}`;
@@ -141,10 +148,10 @@ function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
   // Never clip the model name on SVG textPath: show it whole if it fits the arc, otherwise hide (hover still shows it).
   return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
 }
-function syncArc(arc, au = Orbit?.tu?.() || 1.3) {
+function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.camera?.()?.k || 1) {
   if (!arc) return;
-  const { outer, span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
-  const r = Math.max(40, outer - 0.74 * fontPx);
+  const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
+  const r = arcRadius(arc.kind, au, k);
   const usable = 2 * r * (span - 0.06);
   const maxUsable = 2 * r * ((maxSpan || span) - 0.06);
   const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
@@ -701,17 +708,48 @@ function meetingsNode(c, ctx) {
   toggle.addEventListener("click", (e) => { e.stopPropagation(); showCorner(open ? null : "meets"); });
   return (rec.el = h("div.optimized.meets", { "aria-label": L(`会议，${c.rooms.length} 场`, `Meetings, ${c.rooms.length}`) }, toggle, open ? rec.list : null));
 }
-// The members of a team that have no place on the canvas, in the same rows, beside the number that counts them there.
+function restTarget(key) {
+  if (!key) return null;
+  if (typeof key === "string" && key.startsWith("room:")) {
+    const id = key.slice(5), rec = state.roomRecs.get(id);
+    if (!rec?.crowdFolded?.length || rec.more.hidden) return null;
+    return {
+      roomId: id,
+      name: rec.title.textContent || L("会议", "Meeting"),
+      button: rec.more,
+      items: rec.crowdFolded.map(({ seat, d, info, name, tone }) => ({
+        scope: { kind: "room", id, key: seat.desk || undefined },
+        heads: d ? [d] : [],
+        name: d?.role || name,
+        tone,
+        sub: [d?.role && name, info.word].filter(Boolean).join(" · "),
+        time: "",
+      })),
+    };
+  }
+  const rest = ChatSwarm.others(key);
+  if (!rest) return null;
+  return {
+    name: rest.name,
+    button: rest.button,
+    items: rest.list.map((d) => ({
+      scope: { kind: "desk", key: d.key },
+      heads: [d],
+      name: d.role || deskName(d),
+      tone: ChatSwarm.ownTone ? ChatSwarm.ownTone(d) : ChatSwarm.tone(d),
+      sub: [d.role && deskName(d), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · "),
+      time: d.last_active ? relTime(d.last_active) : "",
+    })),
+  };
+}
+// The members of a team or meeting that have no place on the canvas, in the same rows, beside the number that counts them there.
 function restNode(ctx) {
-  const rest = state.restOf && ChatSwarm.others(state.restOf);
+  const rest = restTarget(state.restOf);
   if (!rest) return (state.restOf = null);
   const rec = (state.restRec ||= { list: h("div.optimized-rows.side-sec") });
-  sideList(rec.list, rest.name, rest.list.map((d) => ({
-    scope: { kind: "desk", key: d.key }, heads: [d], name: d.role || deskName(d), tone: ChatSwarm.ownTone ? ChatSwarm.ownTone(d) : ChatSwarm.tone(d),
-    sub: [d.role && deskName(d), state.deskRecs.get(d.key)?.mood?.word].filter(Boolean).join(" · "), time: d.last_active ? relTime(d.last_active) : "",
-  })));
+  sideList(rec.list, rest.name, rest.items);
   rec.el ||= h("div.optimized.rest", {}, rec.list);
-  setAttr(rec.el, "aria-label", L(`${rest.name}的其余成员，${rest.list.length} 人`, `More members of ${rest.name}, ${rest.list.length}`));
+  setAttr(rec.el, "aria-label", L(`${rest.name}的其余成员，${rest.items.length} 人`, `More members of ${rest.name}, ${rest.items.length}`));
   return rec.el;
 }
 function renderSides(rec, c, ctx) {
@@ -883,6 +921,7 @@ function roundText(r) {
 // A meeting is a room of its own: everyone's figure sits at one table, what they say over their head, their name and their
 // part below it. How the table is built and the room is walled is the theme's (chat.css, office-look.css).
 function createRoom(r) {
+  const moreText = h("span");
   const rec = {
     id: r.id,
     title: h("span.zone-title"),
@@ -890,16 +929,20 @@ function createRoom(r) {
     count: h("b.room-n"), // answers that wait for the supervisor
     table: h("i.table", { "aria-hidden": "true" }),
     bench: svg("svg", { class: "bench", "aria-hidden": "true" }, ...["top", "front", "edge"].map((part) => svg("path", { class: part }))),
-    strip: h("div.crowd-strip", { "aria-hidden": "true" }),
-    more: h("button.seat-more", { type: "button", hidden: true }),
+    moreText,
+    more: h("button.seat-more", { type: "button", hidden: true }, moreText),
     scene: h("div.mscene"),
+    crowdSlots: [],
+    crowdAll: null,
+    crowdFolded: null,
   };
   rec.el = h("section.zone.room", { role: "button", tabindex: "0" },
     rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
   const open = (event) => {
     if (event?.target?.closest?.(".seat-more")) {
       event.stopPropagation();
-      openScope({ kind: "room", id: r.id }, rec.more);
+      const restKey = `room:${r.id}`;
+      showCorner(state.restOf === restKey ? null : "rest", true, restKey);
       return;
     }
     const seat = event?.target?.closest?.(".seat");
@@ -924,9 +967,8 @@ function seatRec(id) {
       say: h("span.say", { "aria-hidden": "true" }),
       plate: h("span.plate.tag"),
       nm: h("span.seat-nm"),
-      crowdFace: h("span.crowd-face", { hidden: true }),
     };
-    seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), seat.crowdFace, h("span.card", {}, seat.nm, seat.plate));
+    seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), h("span.card", {}, seat.nm, seat.plate));
     state.seatRecs.set(id, seat);
   }
   return seat;
@@ -940,13 +982,30 @@ const SEAT = {
   wait: () => ({ mood: "idle", word: L("等待发言", "Waiting to speak"), quiet: true }),
   none: () => ({ mood: "idle", word: L("缺席", "Absent"), quiet: true }),
 };
+function swapFade(scene, leavingEl, arrivingEl) {
+  if (!leavingEl || !arrivingEl) return;
+  for (const prop of ["left", "top"]) if (leavingEl.style[prop]) arrivingEl.style[prop] = leavingEl.style[prop];
+  for (const v of ["--cx", "--cy", "--tilt", "--near", "--x"]) {
+    const val = leavingEl.style.getPropertyValue(v);
+    if (val) arrivingEl.style.setProperty(v, val);
+  }
+  if (!canAnimate() || !leavingEl.isConnected) return;
+  if (typeof leavingEl.cloneNode === "function" && typeof arrivingEl.animate === "function") {
+    const ghost = leavingEl.cloneNode(true);
+    ghost.classList.add("seat-ghost");
+    ghost.setAttribute("aria-hidden", "true");
+    ghost.removeAttribute("data-desk");
+    scene.append(ghost);
+    const out = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" });
+    out.onfinish = out.oncancel = () => ghost.remove();
+    arrivingEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
+  }
+}
 function updateRoom(rec, r, ctx) {
   const sel = activeSelection(), tone = roomTone(r), over = state.closing.has(r.id);
   const CROWD_AT = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_AT) || 5;
-  const crowdInfo = typeof OfficeGears !== "undefined" && OfficeGears.crowdSlots
-    ? OfficeGears.crowdSlots(r.seats.length)
-    : { crowded: r.seats.length >= CROWD_AT, shown: r.seats.length > 12 ? 11 : r.seats.length, overflow: r.seats.length > 12 ? r.seats.length - 11 : 0 };
-  const crowded = crowdInfo.crowded;
+  const CROWD_SEATS = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_SEATS) || 3;
+  const crowded = r.seats.length >= CROWD_AT;
   setClass(
     rec.el,
     `zone room${over ? " closing" : ""}${sel?.kind === "room" && sel.id === r.id ? " sel" : ""}`,
@@ -954,6 +1013,15 @@ function updateRoom(rec, r, ctx) {
   setAttr(rec.el, "data-crowd", crowded ? "" : null);
   setText(rec.title, r.title);
   setAttr(rec.title, "title", r.title);
+  // Latest room reply timestamps (if present in messages) let idle 5+ meetings show the most recently replied attendees.
+  const repliedAt = new Map();
+  for (const m of ctx.c?.messages || []) {
+    if (m.thread?.kind !== "room" || m.conversation !== r.id || m.kind === "typing") continue;
+    const at = AN.at(m.time);
+    if (!at) continue;
+    if (m.desk) repliedAt.set(m.desk, Math.max(repliedAt.get(m.desk) || 0, at));
+    if (m.seat) repliedAt.set(m.seat, Math.max(repliedAt.get(m.seat) || 0, at));
+  }
   let answered = 0;
   const seatMeta = r.seats.map((seat) => {
     const d = ctx.desks.get(seat.desk);
@@ -961,14 +1029,15 @@ function updateRoom(rec, r, ctx) {
     const absent = !d && !seat.desk;
     const act = d && activities(d).find((a) => a.kind === "meeting" && a.room === r.id);
     const own = absent ? "none" : ChatSwarm.seatTone(r, d);
-    // In crowded meetings amber is strictly for pending questions; answered seats ("done" / awaiting review) stay grey.
-    const crowdTone = !absent && (d?.swarm?.asking || act?.status === "waiting") ? "ask" : own;
+    const asking = !absent && (Boolean(d?.swarm?.asking) || act?.status === "waiting");
+    const seatTone = asking ? "ask" : own;
     if (own === "done") answered += 1;
-    const info = crowded && crowdTone === "ask"
+    const info = asking
       ? { mood: "idle", word: L("等待答复", "Waiting for reply") }
-      : (SEAT[crowded ? crowdTone : own] || SEAT.done)();
+      : (SEAT[own] || SEAT.done)();
     const name = d ? deskParts(d).name : seat.identity ? handleOf(seat).replace(/^@/, "") : seat.seat;
-    return { seat, d, absent, own, crowdTone, info, name };
+    const lastAt = Math.max(repliedAt.get(seat.desk) || 0, repliedAt.get(seat.seat) || 0);
+    return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, lastAt };
   });
   const roundNum = r.round?.number || 1;
   const stateLabel = crowded
@@ -978,57 +1047,80 @@ function updateRoom(rec, r, ctx) {
   setText(rec.count, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.el, "data-tone", tone);
   OfficeLook.wear(rec.el, { kind: "room", tone });
-  const nodes = [rec.bench, ...(crowded ? [rec.strip] : [])], said = [];
-  const visible = crowded ? seatMeta.slice(0, crowdInfo.shown) : seatMeta;
-  for (const { seat, d, absent, own, crowdTone, info, name } of visible) {
+  const nodes = [rec.bench], said = [];
+  let visible = seatMeta;
+  const swaps = [];
+  if (crowded) {
+    const prevSlots = rec.crowdSlots || [];
+    const pick = typeof OfficeGears !== "undefined" && OfficeGears.crowdPick
+      ? OfficeGears.crowdPick(seatMeta.map((m) => ({ key: m.seat.seat, ask: m.ask, run: m.run, done: m.done, lastAt: m.lastAt })), prevSlots, CROWD_SEATS)
+      : { slots: seatMeta.slice(0, CROWD_SEATS).map((m) => m.seat.seat), hidden: Math.max(0, seatMeta.length - CROWD_SEATS) };
+    const byKey = new Map(seatMeta.map((m) => [m.seat.seat, m]));
+    visible = pick.slots.map((k) => byKey.get(k)).filter(Boolean);
+    if (prevSlots.length === pick.slots.length) {
+      pick.slots.forEach((nextKey, i) => {
+        if (prevSlots[i] && prevSlots[i] !== nextKey) swaps.push([prevSlots[i], nextKey]);
+      });
+    }
+    rec.crowdSlots = pick.slots;
+    rec.crowdAll = seatMeta;
+    const shownSet = new Set(pick.slots);
+    rec.crowdFolded = seatMeta.filter((m) => !shownSet.has(m.seat.seat));
+  } else {
+    rec.crowdSlots = [];
+    rec.crowdAll = null;
+    rec.crowdFolded = null;
+    if (state.restOf === `room:${r.id}`) state.restOf = null;
+  }
+  const leavingEls = new Map();
+  for (const [oldKey] of swaps) {
+    const oldRec = state.seatRecs.get(`${r.id}|${oldKey}`);
+    if (oldRec?.el?.isConnected) leavingEls.set(oldKey, oldRec.el);
+  }
+  for (const { seat, d, absent, tone: sTone, info, name } of visible) {
     const s = seatRec(`${r.id}|${seat.seat}`);
     const { mood, word, busy, quiet } = info;
     s.word = word;
-    setAttr(s.el, "data-tone", crowded ? crowdTone : own);
+    setAttr(s.el, "data-tone", sTone);
     setAttr(s.el, "data-mood", mood);
     setAttr(s.el, "data-key", `${r.id}|${seat.seat}`);
     setAttr(s.el, "data-desk", seat.desk || null);
     setClass(s.el, `seat${absent ? " empty" : ""}`);
-    if (crowded) {
-      const ch = d ? deskChar(d) : "default";
-      setHidden(s.crowdFace, false);
-      if (s.crowdChar !== ch || s.crowdVer !== ART.version()) {
-        s.crowdChar = ch;
-        s.crowdVer = ART.version();
-        s.crowdFace.replaceChildren(ART.roundHead(ch));
-      }
-      const label = [d?.role, name, d ? deskName(d) : "", word].filter(Boolean).join(" · ");
-      setAttr(s.el, "tabindex", "0");
-      setAttr(s.el, "role", "button");
-      setAttr(s.el, "title", label);
-      setAttr(s.el, "aria-label", L(`${label}，查看消息`, `${label}, view messages`));
-      setSay(s.say, "", false);
-    } else {
-      setHidden(s.crowdFace, true);
-      setAttr(s.el, "tabindex", null);
-      setAttr(s.el, "role", null);
-      setAttr(s.el, "title", null);
-      setAttr(s.el, "aria-label", null);
-      dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
-      setSay(s.say, quiet || over ? "" : word, busy);
-    }
+    setAttr(s.el, "tabindex", null);
+    setAttr(s.el, "role", null);
+    setAttr(s.el, "title", null);
+    setAttr(s.el, "aria-label", null);
+    dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
+    setSay(s.say, quiet || over ? "" : word, busy);
     // the model's name and their part only; the card on hover has the rest
     setText(s.nm, name);
     setText(s.plate, absent ? word : d?.role || "");
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
   }
-  if (crowded && crowdInfo.overflow > 0) {
-    const rest = seatMeta.slice(crowdInfo.shown);
-    const restParts = rest.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
-    setText(rec.more, `+${crowdInfo.overflow}`);
-    setAttr(rec.more, "title", restParts.join("\n"));
-    setAttr(rec.more, "aria-label", L(`其余 ${crowdInfo.overflow} 位参会者：${restParts.join("；")}`, `${crowdInfo.overflow} more attendees: ${restParts.join("; ")}`));
+  if (crowded && rec.crowdFolded?.length > 0) {
+    const folded = rec.crowdFolded;
+    const allLines = seatMeta.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+    const alerts = folded.filter((m) => m.ask || m.own === "bad").map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+    const tip = alerts.length
+      ? `${L("待处理", "Needs attention")}：${alerts.join("；")}\n${allLines.join("\n")}`
+      : allLines.join("\n");
+    setText(rec.moreText, `+${folded.length}`);
+    setAttr(rec.more, "data-room", r.id);
+    setAttr(rec.more, "aria-expanded", String(state.restOf === `room:${r.id}`));
+    setAttr(rec.more, "title", tip);
+    setAttr(
+      rec.more,
+      "aria-label",
+      L(`其余 ${folded.length} 位参会者，全部 ${seatMeta.length} 人：${allLines.join("；")}`, `${folded.length} more attendees, all ${seatMeta.length}: ${allLines.join("; ")}`),
+    );
     setHidden(rec.more, false);
+    if (typeof OfficeGears !== "undefined") OfficeGears.moreGear?.(rec.more, typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : false);
     nodes.push(rec.more);
-    for (const { d, name, info } of rest) said.push([d?.role, name, info.word].filter(Boolean).join(" "));
+    for (const { d, name, info } of folded) said.push([d?.role, name, info.word].filter(Boolean).join(" "));
   } else {
     setHidden(rec.more, true);
+    if (typeof OfficeGears !== "undefined") OfficeGears.moreGear?.(rec.more, false);
   }
   setAttr(
     rec.el,
@@ -1037,6 +1129,10 @@ function updateRoom(rec, r, ctx) {
       `Meeting room ${r.title}, ${stateLabel}, ${tone === "ask" ? `${r.pending_review} answers to review, ` : ""}${said.join("; ")}, ${r.board ?? 0} notes, view meeting`),
   );
   reconcile(rec.scene, nodes);
+  for (const [oldKey, newKey] of swaps) {
+    const leavingEl = leavingEls.get(oldKey), arrivingEl = state.seatRecs.get(`${r.id}|${newKey}`)?.el;
+    swapFade(rec.scene, leavingEl, arrivingEl);
+  }
 }
 // Whoever is called to a meeting vanishes at their desk and drops in at their seat, and goes back the same way when it is
 // over. Someone whose only place is the seat just comes in or leaves there. Nobody crosses the floor.
@@ -1273,7 +1369,12 @@ function renderOffice(c, ctx, n, newGroup) {
   reconcile(el.desks, deskNodes, still);
   if (focused && focused !== document.body && document.activeElement === document.body && (el.desks.contains(focused) || el.direct?.contains(focused))) focused.focus({ preventScroll: true });
   setText(el.deskCount, String(floor.filter(d => ctx.teams?.get(d.key)?.lead === d).length));
-  layoutIfChanged(JSON.stringify([c.desks.length, c.rooms.length, !state.bossRec.meets.hidden]));
+  layoutIfChanged(JSON.stringify([
+    c.desks.length,
+    c.rooms.length,
+    !state.bossRec.meets.hidden,
+    rooms.map((r) => [r.id, state.roomRecs.get(r.id)?.crowdSlots || r.seats.length]),
+  ]));
   if (el.wires) drawWires();
   attend(state.ready && !newGroup && !changed, before);
 }
@@ -1350,7 +1451,7 @@ function optimizedNode(opt, ctx) {
 // One list at a time is open over the canvas: "optimized", "meets", the "rest" of a team (`lead`) or none. The buttons are
 // made anew with their lists, so the focus is handed on.
 function showCorner(which, focus = true, lead = null) {
-  const node = which || (state.restOf ? "rest" : state.meetsOpen ? "meets" : "optimized"), button = ChatSwarm.others(lead || state.restOf)?.button;
+  const node = which || (state.restOf ? "rest" : state.meetsOpen ? "meets" : "optimized"), button = restTarget(lead || state.restOf)?.button;
   state.restOf = which === "rest" ? lead : null;
   state.optimizedOpen = which === "optimized";
   state.meetsOpen = which === "meets";
@@ -1490,21 +1591,21 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   };
 }
 const TEXTS = {
-  lead: { lines: 26.5, most: 0.92, end: 0.945, off: -0.016, rows: [15, 13.5], free: 135, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.036, rows: [15, 13.5], free: 135, arc: true, arcTop: 6, arcGap: 5.5, arcSlope: 17.5, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.036, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.5, linesMaxU: 2.85, most: 0.92, end: 0.943, off: -0.040, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 8, arcGap: 7.5, arcSlope: 15.4, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
-  lead: { lines: 26.5, most: 0.92, end: 0.941, off: -0.024, rows: [15, 13.5], free: 130.5, arc: true, arcTop: 7, arcGap: 6.5, arcSlope: 15.0, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.044, rows: [15, 13.5], free: 130.5, arc: true, arcTop: 6, arcGap: 5.5, arcSlope: 17.5, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 21.5, linesMaxU: 2.85, most: 0.92, end: 0.935, off: -0.044, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7, arcGap: 4.5, arcSlope: 14.6, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.5, linesMaxU: 2.85, most: 0.92, end: 0.943, off: -0.048, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 8, arcGap: 7.5, arcSlope: 15.4, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 function inPlate(R, u, plate) {
@@ -1564,7 +1665,7 @@ const Orbit = (() => {
   let shown = ""; // the transform as written: read back, a browser spells it its own way
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
-  let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0;
+  let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0, lastArcK = 0;
   const sayUnit = (safeK, tu) => {
     const raw = Math.max(0.55, 1 / safeK);
     return OfficeLook.geared() ? raw : Math.min(raw, tu);
@@ -1584,10 +1685,11 @@ const Orbit = (() => {
     world.style.setProperty("--su", `${su.toFixed(3)}px`);
     world.style.setProperty("--au", `${au.toFixed(3)}px`);
     world.toggleAttribute("data-hide-arc", safeK * au * 12 < 11.5);
-    if (force || Math.abs(au - lastArcTu) > 0.03) {
+    if (force || Math.abs(au - lastArcTu) > 0.03 || Math.abs(safeK - lastArcK) > 0.01) {
       lastArcTu = au;
-      if (state.bossRec?.arc) syncArc(state.bossRec.arc, au);
-      for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au);
+      lastArcK = safeK;
+      if (state.bossRec?.arc) syncArc(state.bossRec.arc, au, safeK);
+      for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au, safeK);
     }
     // 1-4 seat bubbles hold exact 12px on screen in Clockwork (--su = 1/k): drop trailing dots early enough to keep
     // >= 4px screen gap even with +8% wider Windows CJK fonts, and hide cleanly if bare 12px labels would come too close.
@@ -1596,13 +1698,8 @@ const Orbit = (() => {
     const tightSay = geared && su * 64 > pitch;
     const hideSay = geared && su * 45 > pitch;
     for (const room of el.rooms.children) {
-      if (!room.hasAttribute("data-crowd")) {
-        setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
-        setAttr(room, "data-hide-say", hideSay ? "" : null);
-      } else {
-        setAttr(room, "data-tight-say", null);
-        setAttr(room, "data-hide-say", null);
-      }
+      setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
+      setAttr(room, "data-hide-say", hideSay ? "" : null);
     }
   }
   let solved = {}; // the last arrangement worked out, and what for
@@ -1712,11 +1809,12 @@ const Orbit = (() => {
   }
   // The list of a team's others lies beside the number it was opened from, wherever the camera takes that.
   function anchor() {
-    const list = state.restOf && el.corner.querySelector(".rest"), from = list && ChatSwarm.others(state.restOf)?.button;
+    const list = state.restOf && el.corner.querySelector(".rest"), from = list && restTarget(state.restOf)?.button;
     if (!from?.isConnected) return;
     const seen = (node, r = box(node)) => ({ x: r.x * cam.k + cam.x, y: r.y * cam.k + cam.y, w: r.w * cam.k, h: r.h * cam.k });
     const r = seen(from), w = stage.clientWidth - covered(), h = stage.clientHeight, wide = list.offsetWidth, high = list.offsetHeight;
-    const lead = seen(from.closest(".pod").querySelector(".desk:not(.worker)")), middle = [r.x + r.w / 2 - wide / 2, r.y + r.h / 2 - high / 2];
+    const owner = from.closest(".pod")?.querySelector(".desk:not(.worker)") || from.closest(".room");
+    const lead = seen(owner || from), middle = [r.x + r.w / 2 - wide / 2, r.y + r.h / 2 - high / 2];
     // Beside the number, on whichever side it hides least of the lead, whose name is what tells whose list it is.
     const over = ({ x, y }) => Math.max(0, Math.min(x + wide, lead.x + lead.w) - Math.max(x, lead.x)) * Math.max(0, Math.min(y + high, lead.y + lead.h) - Math.max(y, lead.y));
     const [at] = [[middle[0], r.y + r.h + 8], [r.x + r.w + 8, middle[1]], [r.x - 8 - wide, middle[1]], [middle[0], r.y - 8 - high]]
@@ -1774,18 +1872,17 @@ const Orbit = (() => {
   const crowd = (node) => [...node.querySelectorAll(".worker")];
   const countOf = (node) => { const more = node.querySelector(".pod-more"); return more && !more.hidden ? more : null; }; // the number of a team's others, if it has any
   const isRoom = (node) => node.classList.contains("room");
-  const seatsOf = (node) => [...node.querySelectorAll(".seat")];
+  const seatsOf = (node) => [...node.querySelectorAll(".seat:not(.seat-ghost)")];
   const halo = () => (OfficeLook.geared() ? RING.case : RING.halo);
   // A meeting's room, where the way to it from the supervisor is `way`. With gears it is as wide as its table, and its line ends
   // at the pinion: under the middle for a room above, else at the near end, and the lower it stands the more it hangs from
   // there, so the line never crosses those who sit in it. Without, it has straight walls.
   function roomUnit(node, way) {
     const crowded = node.hasAttribute("data-crowd");
-    const moreBtn = node.querySelector(".seat-more:not([hidden])");
-    const n = seatsOf(node).length + (moreBtn ? Number(moreBtn.textContent.replace(/^\+/, "")) || 1 : 0);
+    const n = seatsOf(node).length;
     if (!OfficeLook.geared()) {
       seatRows(node);
-      const w = (node.offsetWidth || (crowded ? 440 : 320)) / 2, h = (node.offsetHeight || 220) / 2, r = Math.min(ROOM.corner, w, h);
+      const w = (node.offsetWidth || (crowded ? 520 : 320)) / 2, h = (node.offsetHeight || 220) / 2, r = Math.min(ROOM.corner, w, h);
       return { still: true, parts: [[0, 0, w - r, h - r, r]], walls: [w, h], edge: 0 };
     }
     const side = way.y < -0.25 ? "under" : way.x >= 0 ? "left" : "right";
@@ -1843,30 +1940,32 @@ const Orbit = (() => {
   const roomed = new WeakMap(); // a room -> how it was furnished last
   function seatRows(node) {
     const scene = node.querySelector(".mscene"), seats = seatsOf(node);
-    const moreBtn = node.querySelector(".seat-more:not([hidden])");
-    if (node.hasAttribute("data-crowd") && typeof OfficeGears !== "undefined" && OfficeGears.crowdSlots) {
-      const total = seats.length + (moreBtn ? Number(moreBtn.textContent.replace(/^\+/, "")) || 1 : 0);
-      const key = `crowd-tide|${seats.length}|${moreBtn ? moreBtn.textContent : ""}`;
+    const moreBtn = node.querySelector(".seat-more");
+    const crowded = node.hasAttribute("data-crowd");
+    const seatW = Math.round(Math.max(ROOM.seat, 70 * (text || TEXT[0])));
+    if (crowded) {
+      const span = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_SEATS) || 3;
+      const pad = Math.round(Math.max(84, 46 * (text || TEXT[0])));
+      const key = `crowd-tide|${seats.map((s) => s.dataset.key).join(",")}|${seatW}|${pad}`;
       if (roomed.get(node) === key) return;
       roomed.set(node, key);
-      const layout = OfficeGears.crowdSlots(total);
-      const w = 408, h = 128, pitch = 64, half = 28;
       node.style.width = node.style.height = "";
-      scene.style.width = `${w}px`;
-      scene.style.height = `${h}px`;
-      const items = [...seats, ...(moreBtn ? [moreBtn] : [])];
-      layout.slots.forEach((slot, i) => {
-        const elItem = items[i];
-        if (!elItem) return;
-        const left = w / 2 + slot.col * pitch - half;
-        const top = slot.row === 0 ? 64 : 2;
-        Object.assign(elItem.style, { left: `${left.toFixed(1)}px`, top: `${top.toFixed(1)}px` });
-        elItem.style.setProperty("--near", slot.row === 0 ? "24" : "23");
+      scene.style.height = "";
+      scene.style.setProperty("--S", `${seatW}px`);
+      scene.style.width = `${span * seatW + pad}px`;
+      seats.forEach((seat, i) => {
+        seat.style.left = seat.style.top = "";
+        seat.style.removeProperty("--near");
+        seat.style.setProperty("--x", `${-i * seatW}px`);
       });
+      if (moreBtn) {
+        moreBtn.style.left = moreBtn.style.top = "";
+        OfficeGears.moreGear?.(moreBtn, false);
+      }
       return;
     }
     const n = seats.length, row = Math.ceil(n / Math.max(1, Math.ceil(n / ROOM.row)));
-    const seatW = Math.round(Math.max(ROOM.seat, 70 * (text || TEXT[0]))), key = `rows|${n}|${seatW}`;
+    const key = `rows|${n}|${seatW}`;
     if (roomed.get(node) === key) return;
     roomed.set(node, key);
     node.style.width = node.style.height = "";
@@ -1891,21 +1990,15 @@ const Orbit = (() => {
     // the table: its top, seen a little from above, and the front the names are on
     const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
     for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench .${name}`), "d", d);
-    if (plan.crowd) {
-      const items = [...seats, ...(moreBtn ? [moreBtn] : [])];
-      plan.seats.forEach(({ x: sx, y: sy, row }, i) => {
-        const elItem = items[i];
-        if (!elItem) return;
-        Object.assign(elItem.style, { left: `${(at[0] + sx - 28).toFixed(1)}px`, top: `${(at[1] + sy - 28).toFixed(1)}px` });
-        elItem.style.setProperty("--near", row === 0 ? "24" : "23");
-      });
-      return;
-    }
     seats.forEach((seat, i) => {
-      const { a, x: sx, y: sy } = plan.seats[i], card = R + (16 + TABLE.deep) / 2;
+      const { a, x: sx, y: sy } = plan.seats[i] || plan.seats[plan.seats.length - 1], card = R + (16 + TABLE.deep) / 2;
       Object.assign(seat.style, { left: `${(at[0] + sx - ROOM.figure / 2).toFixed(1)}px`, top: `${(at[1] + sy - TABLE.head).toFixed(1)}px` });
       for (const [name, v] of [["cx", `${(card * Math.sin(a) - sx + ROOM.figure / 2).toFixed(1)}px`], ["cy", `${(card * Math.cos(a) - sy + TABLE.head).toFixed(1)}px`], ["tilt", `${-a.toFixed(4)}rad`], ["near", String(20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2)))]]) seat.style.setProperty(`--${name}`, v);
     });
+    if (moreBtn && plan.more) {
+      Object.assign(moreBtn.style, { left: `${(at[0] + plan.more.x).toFixed(1)}px`, top: `${(at[1] + plan.more.y).toFixed(1)}px` });
+      OfficeGears.moreGear?.(moreBtn, true);
+    }
   }
   // Draws a team's fan, once for each shape it takes: every member's piece of a band, the line of their state along its
   // outer edge, and their face in its middle. They read from left to right, or from the top down.
@@ -2071,7 +2164,6 @@ const Orbit = (() => {
     const geared = OfficeLook.geared();
     const maxH = geared ? OfficeGears.TABLE.deep - 20 : 42 * (textUnit || text || TEXT[0]);
     for (const room of el.rooms.children) {
-      if (room.hasAttribute("data-crowd")) continue;
       for (const seat of seatsOf(room)) {
         setAttr(seat, "data-hide-plate", null);
         const plate = seat.querySelector(".plate");
@@ -2269,7 +2361,7 @@ const Orbit = (() => {
     for (const node of [world, el.boss]) for (const name of ["u", "R", "face", "say-w", ...Object.keys(inPlate(1, 1, PLATES.lead))]) node.style.setProperty(`--${name}`, "");
     world.removeAttribute("data-compact-text");
     oval = bounds = view = detail = null;
-    text = textUnit = lastScaleK = lastScaleTu = lastArcTu = 0;
+    text = textUnit = lastScaleK = lastScaleTu = lastArcTu = lastArcK = 0;
     compactText = false;
     owed = drawn = false;
   }
@@ -2368,7 +2460,7 @@ const Orbit = (() => {
     } else if (view) wide();
   });
   // Before the click does what it does, which may draw the page anew.
-  document.addEventListener("click", (e) => { if (on() && (state.optimizedOpen || state.meetsOpen || state.restOf) && !e.target.closest?.(".corner, .pod-more")) showCorner(null, false); }, true);
+  document.addEventListener("click", (e) => { if (on() && (state.optimizedOpen || state.meetsOpen || state.restOf) && !e.target.closest?.(".corner, .pod-more, .seat-more")) showCorner(null, false); }, true);
   const buttons = { out: () => zoom(1 / 1.25), fit: wide, in: () => zoom(1.25) };
   for (const button of $("cam")?.querySelectorAll("button") || []) button.addEventListener("click", buttons[button.dataset.cam]);
 
@@ -2382,8 +2474,27 @@ const Orbit = (() => {
     if (peek) peek.hidden = true;
   }
   function drawPeek(node) {
+    if (!node.isConnected || node.closest("[hidden]") || pan?.moved) return;
+    if (node.matches(".seat-more")) {
+      const rec = state.roomRecs.get(node.dataset.room);
+      if (!rec?.crowdAll?.length) return;
+      const folded = rec.crowdFolded || [];
+      const alerts = folded.filter((m) => m.ask || m.own === "bad").map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+      const lines = rec.crowdAll.map(({ d, name, info }) => [d?.role || name, info.word].filter(Boolean).join(" · "));
+      peek.replaceChildren(...[
+        h("b", {}, `${rec.title.textContent || L("会议", "Meeting")} · ${L(`全部 ${rec.crowdAll.length} 人`, `All ${rec.crowdAll.length}`)}`),
+        alerts.length && h("small", {}, `${L("收起中待处理", "Folded attention")}：${alerts.join("；")}`),
+        ...lines.map((line) => h("small", {}, line)),
+      ].filter(Boolean));
+      peek.hidden = false;
+      const r = node.getBoundingClientRect(), s = stage.getBoundingClientRect(), half = peek.offsetWidth / 2, high = peek.offsetHeight;
+      const above = r.top - s.top - 10 - high >= 8;
+      peek.style.left = `${clamp(r.left + r.width / 2 - s.left, half + 10, s.width - half - 10)}px`;
+      peek.style.top = `${stage.scrollTop + (above ? r.top - s.top - 10 - high : Math.min(r.bottom - s.top + 10, s.height - high - 10))}px`;
+      return;
+    }
     const d = state.ctx?.desks.get(node.dataset.desk || node.dataset.key);
-    if (!d || !node.isConnected || node.closest("[hidden]") || pan?.moved) return;
+    if (!d) return;
     const word = node.dataset.desk ? state.seatRecs.get(node.dataset.key)?.word : state.deskRecs.get(d.key)?.mood?.word;
     const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
     const linear = linearOffice(), rec = state.deskRecs.get(d.key), access = linear && { read: L("只读", "Read-only"), write: L("可写", "Writable") }[d.access];
@@ -2402,18 +2513,24 @@ const Orbit = (() => {
   }
   if (peek) {
     stage.addEventListener("pointerover", (e) => {
-      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk]") : null;
-      if ((node?.dataset.key ?? null) === peekKey) return;
+      const node = e.pointerType !== "touch" ? e.target.closest(".desk, .seat[data-desk], .seat-more") : null;
+      const nextKey = node ? (node.matches(".seat-more") ? `more:${node.dataset.room}` : node.dataset.key) : null;
+      if (nextKey === peekKey) return;
       hidePeek();
       if (!node || e.buttons) return;
-      peekKey = node.dataset.key;
-      // A face without a name under it says at once whose it is.
-      peekTimer = setTimeout(() => drawPeek(node), node.matches(".worker") && !node.closest("[data-detail]") ? 120 : 420);
+      peekKey = nextKey;
+      // A face without a name under it, or a meeting "+N" button, says at once who is inside.
+      peekTimer = setTimeout(() => drawPeek(node), node.matches(".seat-more") || (node.matches(".worker") && !node.closest("[data-detail]")) ? 120 : 420);
     });
     stage.addEventListener("pointerleave", hidePeek);
     for (const type of ["pointerdown", "scroll", "focusout"]) stage.addEventListener(type, hidePeek);
-    // In linear it comes with the keyboard too.
-    stage.addEventListener("focusin", (e) => { if (linearOffice() && e.target.matches(".desk:focus-visible")) { hidePeek(); drawPeek(e.target); } });
+    // Keyboard focus reveals meeting "+N" roster in either view, and desks in linear view.
+    stage.addEventListener("focusin", (e) => {
+      if (e.target.matches(".seat-more:focus-visible") || (linearOffice() && e.target.matches(".desk:focus-visible"))) {
+        hidePeek();
+        drawPeek(e.target);
+      }
+    });
   }
 
   // The stage takes another size: at once if it is a step, as when a column folds. While a border is dragged, the window's
@@ -2438,7 +2555,7 @@ const Orbit = (() => {
     sizing = setTimeout(rest, 140);
   }).observe(stage);
   window.addEventListener("agentnave:resized", rest);
-  return { on, place, reset, carry, follow, wide, zoom, tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
+  return { on, place, reset, carry, follow, wide, zoom, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
 
 if (el.wires) {

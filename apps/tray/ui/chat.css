@@ -551,7 +551,7 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 @keyframes fig-sway { 50% { transform: rotate(2deg); } }
 @keyframes fig-hop { 50% { transform: translateY(-8px); } }
 html:is(.paused, .blurred) *, html:is(.paused, .blurred) *::before, html:is(.paused, .blurred) *::after { animation-play-state: paused !important; }
-html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *::before, .fig *::after, .crowd-face, .crowd-face *) { animation-play-state: paused !important; }
+html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *::before, .fig *::after) { animation-play-state: paused !important; }
 
 /* ---- boss office ---- */
 /* the boss before a takeover: a framed head on the wall */
@@ -1010,36 +1010,21 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat::after { content: ""; position: absolute; left: -.5px; right: -.5px; top: calc(var(--S) * 0.684); height: calc(var(--S) * 0.42); z-index: 21; will-change: transform; background: url(/art/office/meeting-strip.webp) repeat-x var(--x, 0) top / auto 100%; }
 .bench { display: none; }
 .seat .card { position: absolute; z-index: 23; left: 3px; right: 3px; top: calc(var(--S) * 1.104 + 6px); text-align: center; }
-.seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; overflow-wrap: break-word; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 500; color: var(--ink); }
+.seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: break-word; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 500; color: var(--ink); }
 .seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 400; color: var(--muted); }
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
 .stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-26 * var(--su, var(--tu, var(--u)))); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; }
 .stage .room[data-tight-say] .seat .say { padding: 0 calc(2 * var(--su, var(--tu, var(--u)))); }
 .stage .room[data-tight-say] .seat .say .dots { display: none; }
-/* 5+ attendee crowded meeting: fixed-footprint two-row staggered round avatars behind one table; state shown by ring & opacity. */
-.stage .room[data-crowd] .mscene { position: relative; display: block; margin: 14px auto 0; gap: 0; }
-.stage .room[data-crowd] .crowd-strip { position: absolute; left: 0; right: 0; bottom: 0; height: 64px; z-index: 21; border-radius: 8px; background: url(/art/office/meeting-strip.webp) repeat-x 0 top / auto 100%; pointer-events: none; }
-.stage .room[data-crowd] .seat { position: absolute; width: 56px; height: 56px; z-index: var(--near, 23); cursor: pointer; border-radius: 50%; outline: none; transition: transform 180ms var(--ease-out); }
-.stage .room[data-crowd] .seat::after,
-.stage .room[data-crowd] .seat > :is(.fig, .l-chair, .card, .say) { display: none; }
-.stage .room[data-crowd] .seat .crowd-face { position: absolute; inset: 0; display: block; box-sizing: border-box; padding: 3px; border: 2.2px solid var(--rim, var(--office-edge)); border-radius: 50%; background: var(--bg); transition: opacity 180ms var(--ease-out), border-color 220ms ease-out; }
-.stage .room[data-crowd] .seat .crowd-face .head { display: block; width: 100%; height: 100%; border-radius: 50%; background-color: var(--bg); }
-.stage .room[data-crowd] .seat[data-tone="run"] { --rim: var(--office-run-line); }
-.stage .room[data-crowd] .seat[data-tone="done"] { --rim: var(--office-rest, var(--muted)); }
-.stage .room[data-crowd] .seat[data-tone="ask"] { --rim: var(--office-ask); }
-.stage .room[data-crowd] .seat[data-tone="bad"] { --rim: var(--office-bad-line); }
-.stage .room[data-crowd] .seat[data-tone="wait"] { --rim: var(--office-rest, var(--line-strong)); opacity: .58; }
-.stage .room[data-crowd] .seat[data-tone="none"] { --rim: var(--office-rest, var(--line-strong)); opacity: .42; }
-.stage .room[data-crowd] .seat:is(:hover, :focus-visible) { transform: scale(1.08); z-index: 26; }
-.stage .room[data-crowd] .seat:is(:hover, :focus-visible) .crowd-face { border-width: 2.6px; border-color: var(--ink); }
-.stage .room[data-crowd] .seat-more { position: absolute; width: 56px; height: 56px; z-index: var(--near, 24); display: grid; place-items: center; box-sizing: border-box; padding: 0; border: 2.2px solid var(--office-rest, var(--line-strong)); border-radius: 50%; background: var(--bg); font: inherit; font-size: calc(12 * var(--tu, var(--u))); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--soft); cursor: pointer; pointer-events: auto; }
-.stage .room[data-crowd] .seat-more:is(:hover, :focus-visible) { border-width: 2.6px; border-color: var(--ink); color: var(--ink); outline: none; }
-@keyframes crowd-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-2.5px); } }
-:root:not([data-still]) .stage .room[data-crowd]:not([data-unseen]) .seat[data-tone="run"] .crowd-face { animation: crowd-bob 2.2s ease-in-out infinite; }
-@media (prefers-reduced-motion: reduce) { :root:not([data-motion="full"]) .stage .room[data-crowd] .seat[data-tone="run"] .crowd-face { animation: none; } }
-.room.closing .seat > .crowd-face { opacity: 0; }
+/* 5+ attendee crowded meeting: fixed 3-seat table + right-end "+N" badge (circular outline in Tide, outer-outline gear in Clockwork). */
+.stage .room[data-crowd] .mscene { position: relative; flex-wrap: nowrap; padding-right: max(84px, calc(46 * var(--tu, var(--u)))); box-sizing: border-box; }
+.stage .room .seat-more { position: absolute; right: 6px; top: calc(var(--S) * 0.684); z-index: 25; display: inline-grid; place-items: center; box-sizing: border-box; min-width: max(46px, calc(32 * var(--tu, var(--u)))); height: max(46px, calc(32 * var(--tu, var(--u)))); margin: 0; padding: 0 calc(5 * var(--tu, var(--u))); border: 2px solid var(--line-strong); border-radius: 50%; background: var(--bg); transform: translateY(-50%); font: inherit; font-size: calc(12 * var(--au, var(--tu, var(--u)))); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--soft); cursor: pointer; pointer-events: auto; }
+.stage .room .seat-more[hidden] { display: none; }
+.stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) { border-color: var(--ink); color: var(--ink); outline: none; }
+.stage .seat.seat-ghost { pointer-events: none; z-index: 22; }
 .seat[data-tone="run"] { --rim: var(--office-run-line); }
+.seat[data-tone="ask"] { --rim: var(--office-ask); }
 .seat[data-tone="bad"] { --rim: var(--office-bad-line); }
 :root[data-theme="light"] .seat[data-tone="run"] { --rim: var(--run); }
 .dots { display: inline-flex; gap: calc(1.5 * var(--su, var(--tu, var(--u, 1px)))); margin-left: calc(2 * var(--su, var(--tu, var(--u, 1px)))); vertical-align: middle; }

@@ -301,23 +301,55 @@ test("whatever became of someone their wheel has all its teeth, and the state is
   assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
 });
 
-test("crowded 5+ seat meetings share a fixed-footprint 2-row avatar layout capped at 11 + overflow and never wider than 4 seats", () => {
+test("crowded 5+ seat meetings show up to 3 working full figures with stable in-place slot replacement and fixed 3-seat + '+N' footprint", () => {
   const { G } = gears();
-  for (const n of [1, 2, 3, 4]) assert.equal(G.crowdSlots(n).crowded, false);
-  for (const n of [5, 6, 9, 12, 16]) {
-    const s = G.crowdSlots(n);
-    assert.equal(s.crowded, true);
-    assert.equal(s.shown, n > 12 ? 11 : n);
-    assert.equal(s.overflow, n > 12 ? n - 11 : 0);
-    assert.equal(s.slots.length, n > 12 ? 12 : n);
-    assert.equal(s.slots.filter((x) => x.row === 0).length + s.slots.filter((x) => x.row === 1).length, s.slots.length);
-    for (const side of ["under", "left", "right"]) {
-      const plan = G.crowdTable(n, side), wide4 = G.meeting(4, side);
-      assert.equal(plan.crowd, true);
-      assert.ok(plan.end * plan.R <= wide4.end * wide4.R + 0.1, `crowdTable(${n}, ${side}) stays <= 4-seat width`);
-      const { pitch } = G.wheel(plan.Z);
-      near(Math.hypot(...plan.pin), pitch + G.wheel(plan.z).pitch, 1e-9, `crowdTable(${n}, ${side}) pinion meshes`);
-    }
+  assert.equal(G.CROWD_AT, 5);
+  assert.equal(G.CROWD_SEATS, 3);
+  // Priority: ask before run, roster order within each tier; < 3 working shows only those (no padding).
+  const mk = (key, extra = {}) => ({ key, ask: false, run: false, done: false, lastAt: 0, ...extra });
+  const pick1 = G.crowdPick([
+    mk("a", { done: true }),
+    mk("b", { run: true }),
+    mk("c", { ask: true }),
+    mk("d", { run: true }),
+    mk("e", { run: true }),
+  ]);
+  assert.deepEqual([...pick1.slots], ["c", "b", "d"], "ask takes priority over run, capped at 3");
+  assert.equal(pick1.hidden, 2);
+  // Fewer than 3 working: show only those 2, never pad with done.
+  const pick2 = G.crowdPick([mk("a", { done: true }), mk("b", { run: true }), mk("c", { done: true }), mk("d", { run: true }), mk("e", { done: true })]);
+  assert.deepEqual([...pick2.slots], ["b", "d"]);
+  assert.equal(pick2.hidden, 3);
+  // In-place replacement: when middle seat finishes and a new worker takes over, other 2 stay in their exact slots.
+  const swap = G.crowdPick([
+    mk("c", { ask: true }),
+    mk("b", { done: true }),
+    mk("d", { run: true }),
+    mk("e", { run: true }),
+    mk("f", { done: true }),
+  ], ["c", "b", "d"]);
+  assert.deepEqual([...swap.slots], ["c", "e", "d"], "continuing seats c(0) and d(2) stay fixed while e replaces b at slot 1");
+  // Nobody working: show up to 3 most recently replied (by lastAt, or roster order fallback), never empty.
+  const idleTimed = G.crowdPick([
+    mk("s0", { done: true, lastAt: 100 }),
+    mk("s1", { done: true, lastAt: 500 }),
+    mk("s2", { done: true, lastAt: 300 }),
+    mk("s3", { done: true, lastAt: 400 }),
+    mk("s4", { done: true, lastAt: 200 }),
+  ]);
+  assert.deepEqual([...idleTimed.slots], ["s1", "s3", "s2"], "idle fallback orders by latest reply time");
+  const idleOrder = G.crowdPick(Array.from({ length: 6 }, (_, i) => mk(`k${i}`, { done: true })));
+  assert.deepEqual([...idleOrder.slots], ["k0", "k1", "k2"], "idle fallback uses roster order without timestamps");
+  // Fixed footprint: 1, 2, or 3 shown seats produce the exact same bench, pinion, parts, and key.
+  for (const side of ["under", "left", "right"]) {
+    const p1 = G.crowdTable(1, side), p2 = G.crowdTable(2, side), p3 = G.crowdTable(3, side);
+    assert.equal(p3.crowd, true);
+    assert.deepEqual(p1.parts, p3.parts, `crowdTable(1..3, ${side}) keeps identical footprint parts`);
+    assert.deepEqual(p2.parts, p3.parts);
+    assert.equal(p1.key, p3.key);
+    assert.ok(p3.more.x > p3.seats[2].x + 60, `crowdTable(${side}) places '+N' clear to the right of seat 3`);
+    const { pitch } = G.wheel(p3.Z);
+    near(Math.hypot(...p3.pin), pitch + G.wheel(p3.z).pitch, 1e-9, `crowdTable(${side}) pinion meshes`);
   }
 });
 

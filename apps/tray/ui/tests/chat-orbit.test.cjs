@@ -197,8 +197,8 @@ function standing(o) {
       // title, and the table with the teeth in front of it as far as they swing.
       const { plan } = node.querySelector(".table").bench, X = x + parseFloat(node.style.getPropertyValue("--lx")), Y = y + parseFloat(node.style.getPropertyValue("--ly")), on = (r, a) => [X + r * Math.sin(a), Y + r * Math.cos(a)];
       const at = plan.pin.map((v, i) => v + [X, Y][i]), { title, R } = plan, { tip, step } = G.wheel(plan.Z), far = plan.half + G.SWING * step;
-      const seats = node.querySelectorAll(".seat").map((n) =>
-        plan.crowd ? quad(x + px(n, "left"), y + px(n, "top"), 56, 56) : quad(x + px(n, "left") + 12, y + px(n, "top") - 28, 104, 28 + 96 + 20),
+      const seats = node.querySelectorAll(".seat:not(.seat-ghost)").map((n) =>
+        quad(x + px(n, "left") + 12, y + px(n, "top") - 28, 104, 28 + 96 + 20),
       );
       const table = Array.from({ length: 8 }, (_, i) => [[R, i], [tip, i], [tip, i + 1], [R, i + 1]].map(([r, k]) => on(r, far * (k / 4 - 1))));
       return { id, node, at, middle, faces: [], shapes: [disc(G.wheel(plan.z).tip, ...at), ...table, ...seats, quad(X - title.w / 2, Y + title.y - title.h, title.w, title.h)] };
@@ -1095,11 +1095,6 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   // And the streaming bubble caret (F2): 1s steps(2, start) infinite, stopped on reduced motion.
   const caret = endless.findIndex(([selector]) => /run-text > \.tail::after/.test(selector));
   assert.match(endless.splice(caret, 1)[0][1], /animation: caret 1s steps\(2, start\) infinite/);
-  // And the gentle bob on speaking avatars in 5+ seat crowded meetings: gated on still/unseen and stopped on reduced motion.
-  const crowdBob = endless.findIndex(([selector]) => /\.room\[data-crowd\]:not\(\[data-unseen\]\) \.seat\[data-tone="run"\] \.crowd-face/.test(selector));
-  assert.ok(crowdBob >= 0 && endless[crowdBob][0].startsWith(":root:not([data-still])"), "crowd-bob is gated on still & unseen");
-  assert.match(endless.splice(crowdBob, 1)[0][1], /animation: crowd-bob 2\.2s ease-in-out infinite/);
-  assert.match(read("chat.css"), /@media \(prefers-reduced-motion: reduce\) \{[^}]*crowd-face \{ animation: none; \}/);
   assert.equal(endless.length, 2);
   const laps = [...read("office-look.css").matchAll(/var\(--lap, (\d+)s\)|--lap: (\d+)s/g)].map(([, own, tide]) => Number(own || tide));
   assert.deepEqual(laps.sort(), [60, 80], "a lap of each look");
@@ -1634,7 +1629,7 @@ test("failed, blocked or stopped members never occupy the seven faces and fold i
 
 test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bottom name+status stay strictly inside the inner ring", () => {
   const { page } = office();
-  const [RINGS, PLATES, TEXTS, COMPACT_PLATES, COMPACT_TEXTS, ARC_SPEC, inRing, inPlate] = ["RING", "PLATES", "TEXTS", "COMPACT_PLATES", "COMPACT_TEXTS", "ARC_SPEC", "inRing", "inPlate"].map((name) => page.run(name));
+  const [RINGS, PLATES, TEXTS, COMPACT_PLATES, COMPACT_TEXTS, ARC_SPEC, ARC_ASCENDER, arcRadius, inRing, inPlate] = ["RING", "PLATES", "TEXTS", "COMPACT_PLATES", "COMPACT_TEXTS", "ARC_SPEC", "ARC_ASCENDER", "arcRadius", "inRing", "inPlate"].map((name) => page.run(name));
   const R = RINGS.boss, inner = R - 3.5, innerD = 2 * inner, HAIR = 0.028;
   // 7aad5f56 baselines: boss scene was 399.04px across all u; lead scene was 259.2 (u=1.3), 244.9 (u=2.0), 232.9 (u=2.2).
   for (const [name, atOf, list, hasArc] of [
@@ -1649,7 +1644,7 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       const deskPct = (at.scene * 0.9424) / innerD;
       assert.ok(deskPct >= 0.78, `${name} u=${u}: boss desk ${(deskPct * 100).toFixed(1)}% must be >= 78%`);
       assert.ok(at.scene > 399.04, `${name} u=${u}: boss scene ${at.scene.toFixed(1)} must exceed 7aad5f56 (399.04)`);
-      // Top arc text clears inner ring by >= 4px and sits above the figure's hair.
+      // Top arc text clears inner ring by >= 2px on screen (2-3px target) and sits above the figure's hair.
       if (hasArc) {
         const arcTop = R - ARC_SPEC.boss.outer;
         assert.ok(ARC_SPEC.boss.outer <= inner - 4, `${name} u=${u}: arc outer radius stays >= 4px inside inner ring`);
@@ -1658,6 +1653,18 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       // Bottom name (20u) + status (16u) stay strictly inside the inner ring with >= 4px clearance.
       const bottomY = at.name + 36 * u;
       assert.ok(bottomY <= R + inner - 4, `${name} u=${u}: name+status bottom (${bottomY.toFixed(1)}) stays inside inner ring`);
+    }
+  }
+  // Across overview (normal & compact) and single-disc focus zoom levels, ascenders stay >= 2px (target 2-3px) inside inner rim in both themes.
+  for (const geared of [true, false]) {
+    for (const kind of ["lead", "boss"]) {
+      const rim = geared ? ARC_SPEC[kind].rim : ARC_SPEC[kind].tideRim;
+      for (const k of [0.30, 0.334, 0.396, 0.436, 0.517, 0.554, 1.05, 1.35, 1.6]) {
+        const au = Math.min(4.2, Math.max(0.55, 1.01 / k));
+        const r = arcRadius(kind, au, k, geared);
+        const rimGapScreenPx = (rim - (r + ARC_ASCENDER * 12 * au)) * k;
+        assert.ok(rimGapScreenPx >= 2.0 && rimGapScreenPx <= 3.1, `${geared ? "clockwork" : "tide"} ${kind} k=${k}: arc-to-rim screen gap ${rimGapScreenPx.toFixed(2)}px must stay within 2-3px`);
+      }
     }
   }
   // Layer-2 figure size vs 7aad5f56: normal stays >= 7aad5f56 (no shrink); compact with arc shrinks at most 6% across all u.
@@ -1717,84 +1724,111 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
           assert.equal(uWrites, 0, `${tag}: unchanged crowded poll must not rewrite --u`);
         }
       }
-      // Item 6: 4-seat Tide meeting scales seat width; 5..14 seat meetings use fixed-footprint data-crowd
-      // with summary header, keyboard accessibility, 11 + "+N" cap, and <= 3% camera scale change from 3 to 12 seats.
-      const makeMeetingScene = (seatCounts) => {
+      // 5+ seat meetings show at most 3 working full figures + "+N" at the right end with fixed footprint across 5..14 seats and 0..12 active.
+      const makeMeetingScene = (seatCounts, activeCount = 2) => {
         const m = office({ width, height, theme });
         const allSeats = [], rooms = [];
         seatCounts.forEach((n, ri) => {
           const id = `r${ri}`;
           const seats = Array.from({ length: n }, (_, i) => desk(`${id}s${i}`, null, {
-            room: id, role: `席${i}`, status: i < 2 ? "running" : "idle",
-            activities: [{ kind: "meeting", room: id, seat: `${id}s${i}`, status: i < 2 ? "running" : "succeeded" }],
+            room: id, role: `席${i}`, status: i < activeCount ? "running" : "idle",
+            activities: [{ kind: "meeting", room: id, seat: `${id}s${i}`, status: i < activeCount ? "running" : "succeeded" }],
           }));
           allSeats.push(...seats);
-          rooms.push({ id, title: `配色评审${ri + 1}`, status: "running", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) });
+          rooms.push({ id, title: `配色评审${ri + 1}`, status: activeCount > 0 ? "running" : "review", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) });
         });
         const baseTeams = [team("l1", "w1", "w2"), team("l2", "w3"), desk("d1"), desk("d2")];
         m.draw({ ...chat(...baseTeams, ...allSeats), rooms }, true);
         return m;
       };
       if (theme === "tide") {
-        const m4 = makeMeetingScene([4]);
+        const m4 = makeMeetingScene([4], 2);
         const mscene = m4.el.rooms.querySelector(".mscene");
         const mu = parseFloat(m4.el.floor.style.getPropertyValue("--u"));
         const seatW = parseFloat(mscene.style.getPropertyValue("--S"));
         assert.ok(seatW >= Math.round(70 * mu) - 1, `${theme} ${win}: 4-seat tide width ${seatW}px scales with --u`);
         assert.equal(m4.el.rooms.querySelector(".room").hasAttribute("data-crowd"), false);
       }
-      const m3 = makeMeetingScene([3]), m12 = makeMeetingScene([12]);
-      const k3 = m3.orbit.camera().k, k12 = m12.orbit.camera().k;
-      const diffPct = Math.abs(k12 - k3) / k3;
-      assert.ok(diffPct <= 0.03, `${theme} ${win}: 3->12 seat scale delta ${(diffPct * 100).toFixed(2)}% > 3% (k3=${k3.toFixed(4)}, k12=${k12.toFixed(4)})`);
-      const room12 = m12.el.rooms.querySelector(".room");
+      // 12-person meeting with 12 active -> at most 3 working full figures + "+9", all 12 reachable from table + "+N" roster.
+      const m12All = makeMeetingScene([12], 12);
+      const room12 = m12All.el.rooms.querySelector(".room");
       assert.equal(room12.hasAttribute("data-crowd"), true);
-      assert.match(room12.querySelector(".r").textContent, /第 1 轮 · 已作答 10\/12/);
-      assert.equal(room12.querySelectorAll(".seat").every((s) => s.getAttribute("tabindex") === "0"), true, "crowded avatars are keyboard focusable");
-      // Dual simultaneous meetings: 3+3 vs 12+12 also stays within 3%.
-      const d3 = makeMeetingScene([3, 3]), d12 = makeMeetingScene([12, 12]);
-      const dkDiff = Math.abs(d12.orbit.camera().k - d3.orbit.camera().k) / d3.orbit.camera().k;
-      assert.ok(dkDiff <= 0.03, `${theme} ${win}: dual 3->12 seat scale delta ${(dkDiff * 100).toFixed(2)}% > 3%`);
-      // > 12 attendees cap at 11 avatars + "+N", with answered/review seats grey (never amber) and full aria coverage.
-      const m14 = makeMeetingScene([14]);
-      const r14 = m14.el.rooms.querySelector(".room");
-      assert.equal(r14.querySelectorAll(".seat").length, 11);
-      assert.equal(r14.querySelector(".seat-more").hidden, false);
-      assert.equal(r14.querySelector(".seat-more").textContent, "+3");
-      assert.match(r14.querySelector(".seat-more").getAttribute("aria-label"), /已作答/, "+N aria-label includes folded statuses");
-      assert.match(r14.getAttribute("aria-label"), /席13/, "room aria-label includes folded attendees");
-      // Answered seat awaiting review stays grey (done), never amber (ask); genuine asking seat shows "等待答复".
+      assert.equal(room12.querySelectorAll(".seat").length, 3, `${theme} ${win}: 12 active caps at 3 full figures`);
+      assert.equal(room12.querySelectorAll(".seat").every((s) => s.dataset.tone === "run"), true, "all shown seats are working");
+      const more12 = room12.querySelector(".seat-more");
+      assert.equal(more12.hidden, false);
+      assert.equal(more12.textContent, "+9");
+      assert.equal(Boolean(more12.querySelector(".gear-more")), theme === "clockwork", `${theme}: +N gear outline only in Clockwork`);
+      // Clicking +N opens the folded roster (same .rest popover as layer-3 +N) so all 12 attendees are reachable.
+      m12All.fire(more12, "click");
+      const restRows = m12All.el.corner.querySelectorAll(".rest .td-row");
+      assert.equal(restRows.length, 9, `${theme} ${win}: +9 roster lists all 9 folded attendees`);
+      const visibleKeys = new Set([...room12.querySelectorAll(".seat")].map((s) => s.dataset.desk));
+      const allFound = new Set([...visibleKeys]);
+      for (const line of more12.getAttribute("title").split("\n")) {
+        const hit = /席(\d+)/.exec(line);
+        if (hit) allFound.add(`r0s${hit[1]}`);
+      }
+      assert.equal(allFound.size, 12, `${theme} ${win}: all 12 attendees are listed on table or +N roster`);
+      // 12-person meeting with 2 active -> shows ONLY those 2 (never pads with answered) + "+10", header shows 已作答 10/12.
+      const m12Two = makeMeetingScene([12], 2);
+      const r12Two = m12Two.el.rooms.querySelector(".room");
+      assert.equal(r12Two.querySelectorAll(".seat").length, 2, `${theme} ${win}: 2 active shows only 2 working figures`);
+      assert.equal(r12Two.querySelector(".seat-more").textContent, "+10");
+      assert.match(r12Two.querySelector(".r").textContent, /第 1 轮 · 已作答 10\/12/);
+      // 12-person meeting with 0 active (between rounds) -> shows up to 3 recently replied ("已作答"), never empty table.
+      const m12Idle = makeMeetingScene([12], 0);
+      const r12Idle = m12Idle.el.rooms.querySelector(".room");
+      assert.equal(r12Idle.querySelectorAll(".seat").length, 3, `${theme} ${win}: 0 active keeps 3 replied figures (never empty table)`);
+      assert.equal(r12Idle.querySelectorAll(".seat").every((s) => s.querySelector(".say").textContent === "已作答"), true);
+      // 5-person meeting with 1 asking + 1 failed folded -> asking prioritized onto table, folded failed noted in hover tooltip.
       const revSeats = Array.from({ length: 6 }, (_, i) => desk(`rev${i}`, null, {
-        room: "rrev", role: `席${i}`, status: i === 0 ? "running" : "idle",
+        room: "rrev", role: `席${i}`, status: i === 4 ? "failed" : i === 0 || i === 1 || i === 2 ? "running" : "idle",
         swarm: i === 5 ? { lead: "l0", asking: true, status: "running" } : undefined,
-        activities: [{ kind: "meeting", room: "rrev", seat: `rev${i}`, status: i === 0 ? "running" : i === 5 ? "waiting" : "review" }],
+        activities: [{ kind: "meeting", room: "rrev", seat: `rev${i}`, status: i === 5 ? "waiting" : i === 4 ? "failed" : i < 3 ? "running" : "succeeded" }],
       }));
       const mRev = office({ width, height, theme });
-      mRev.draw({ ...chat(desk("d1"), ...revSeats), rooms: [{ id: "rrev", title: "审阅会议", status: "review", pending_review: 4, round: { number: 1, order: "parallel" }, seats: revSeats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+      mRev.draw({ ...chat(desk("d1"), ...revSeats), rooms: [{ id: "rrev", title: "审阅会议", status: "running", round: { number: 1, order: "parallel" }, seats: revSeats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
       const revSeatEls = [...mRev.el.rooms.querySelectorAll(".seat")];
-      assert.deepEqual(revSeatEls.map((s) => s.dataset.tone), ["run", "done", "done", "done", "done", "ask"], "answered seats awaiting review render grey (done); genuine asking seat renders amber (ask)");
-      assert.match(revSeatEls[5].getAttribute("aria-label"), /等待答复/, "asking seat announces 等待答复 instead of 待审核");
-      assert.doesNotMatch(revSeatEls[5].getAttribute("aria-label"), /待审核/);
-      // Smooth 4 <-> 5 threshold switch: same room DOM node preserved, shared CROWD_AT constant, and 5..12 stay 0-move.
-      const mLive = makeMeetingScene([4]);
+      assert.deepEqual(revSeatEls.map((s) => s.dataset.desk), ["rev5", "rev0", "rev1"], `${theme}: asking seat prioritized first, followed by running in roster order`);
+      assert.equal(revSeatEls[0].querySelector(".say").textContent, "等待答复");
+      assert.match(mRev.el.rooms.querySelector(".seat-more").getAttribute("title"), /席4 · 未成功/, "folded failed attendee is explicitly noted in +N tooltip");
+      // Stable in-place slot replacement & invariant footprint across 5..12 attendees and 12/3/1/0 active.
+      const mLive = makeMeetingScene([4], 3);
       const roomNode = mLive.el.rooms.querySelector(".room");
       assert.equal(mLive.page.run("OfficeGears").CROWD_AT, 5);
+      assert.equal(mLive.page.run("OfficeGears").CROWD_SEATS, 3);
       assert.equal(roomNode.hasAttribute("data-crowd"), false);
-      const seats5 = Array.from({ length: 5 }, (_, i) => desk(`r0s${i}`, null, {
-        room: "r0", role: `席${i}`, status: i < 2 ? "running" : "idle",
-        activities: [{ kind: "meeting", room: "r0", seat: `r0s${i}`, status: i < 2 ? "running" : "succeeded" }],
-      }));
       const baseTeams = [team("l1", "w1", "w2"), team("l2", "w3"), desk("d1"), desk("d2")];
-      mLive.draw({ ...chat(...baseTeams, ...seats5), rooms: [{ id: "r0", title: "配色评审1", status: "running", round: { number: 1, order: "parallel" }, seats: seats5.map((d) => ({ seat: d.key, desk: d.key })) }] });
+      const drawCrowd = (n, activeSet) => {
+        const seats = Array.from({ length: n }, (_, i) => desk(`r0s${i}`, null, {
+          room: "r0", role: `席${i}`, status: activeSet.has(i) ? "running" : "idle",
+          activities: [{ kind: "meeting", room: "r0", seat: `r0s${i}`, status: activeSet.has(i) ? "running" : "succeeded" }],
+        }));
+        mLive.draw({ ...chat(...baseTeams, ...seats), rooms: [{ id: "r0", title: "配色评审1", status: activeSet.size ? "running" : "review", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] });
+      };
+      drawCrowd(5, new Set([0, 1, 2, 3]));
       assert.equal(mLive.el.rooms.querySelector(".room"), roomNode, `${theme} ${win}: 4->5 keeps the same room node`);
       assert.equal(roomNode.hasAttribute("data-crowd"), true);
       const k5 = mLive.orbit.camera().k;
-      const seats10 = Array.from({ length: 10 }, (_, i) => desk(`r0s${i}`, null, {
-        room: "r0", role: `席${i}`, status: i < 2 ? "running" : "idle",
-        activities: [{ kind: "meeting", room: "r0", seat: `r0s${i}`, status: i < 2 ? "running" : "succeeded" }],
-      }));
-      mLive.draw({ ...chat(...baseTeams, ...seats10), rooms: [{ id: "r0", title: "配色评审1", status: "running", round: { number: 1, order: "parallel" }, seats: seats10.map((d) => ({ seat: d.key, desk: d.key })) }] });
-      assert.equal(mLive.orbit.camera().k, k5, `${theme} ${win}: 5->10 keeps exact same floor scale`);
+      const beforeOrder = [...roomNode.querySelectorAll(".seat")].map((s) => s.dataset.desk);
+      assert.deepEqual(beforeOrder, ["r0s0", "r0s1", "r0s2"]);
+      const slot1Before = roomNode.querySelectorAll(".seat")[1];
+      const slot1Pos = theme === "clockwork" ? [slot1Before.style.left, slot1Before.style.top] : [slot1Before.style.getPropertyValue("--x")];
+      // Middle seat r0s1 finishes; r0s3 takes slot 1 in-place while r0s0 (slot 0) and r0s2 (slot 2) stay put with exact slot geometry!
+      drawCrowd(5, new Set([0, 2, 3]));
+      const afterSeats = [...roomNode.querySelectorAll(".seat")];
+      assert.deepEqual(afterSeats.map((s) => s.dataset.desk), ["r0s0", "r0s3", "r0s2"], `${theme} ${win}: in-place replacement keeps slots 0 and 2 unchanged`);
+      const slot1AfterPos = theme === "clockwork" ? [afterSeats[1].style.left, afterSeats[1].style.top] : [afterSeats[1].style.getPropertyValue("--x")];
+      assert.deepEqual(slot1AfterPos, slot1Pos, `${theme} ${win}: arriving seat inherits exact slot coordinates immediately`);
+      assert.equal(mLive.orbit.camera().k, k5, `${theme} ${win}: replacement keeps exact same floor scale`);
+      // Grow to 12 attendees with 1 active, then 0 active -> exact same floor scale (footprint invariant).
+      drawCrowd(12, new Set([3]));
+      assert.equal(roomNode.querySelectorAll(".seat").length, 1);
+      assert.equal(mLive.orbit.camera().k, k5, `${theme} ${win}: 5->12 with 1 active keeps exact same floor scale`);
+      drawCrowd(12, new Set());
+      assert.equal(roomNode.querySelectorAll(".seat").length, 3);
+      assert.equal(mLive.orbit.camera().k, k5, `${theme} ${win}: 12 with 0 active keeps exact same floor scale`);
     }
   }
   // Item 7: 12 layer-2 units + 12-person meeting at 1440x900 still leaves ample 2-line width for real names and never ellipsizes meeting bubbles.
@@ -1822,7 +1856,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 44 \* var\(--u\)\);/, "Tide 1-4 seat height reserves room for 2-line name + plate");
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
   assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
-  assert.match(chatCss, /data-battery-still="true"\] :is\([^)]*\.crowd-face/, "battery-still pauses crowded meeting avatar animation");
+  assert.doesNotMatch(chatCss, /crowd-face|crowd-strip|crowd-bob/, "old two-row avatar CSS and keyframes are completely removed");
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");
   assert.match(chatCss, /\.stage \.seat\[data-hide-plate\] \.plate \{ display: none; \}/, "overflowing role plate can hide cleanly while model stays inside bench");

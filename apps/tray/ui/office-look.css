@@ -76,9 +76,7 @@
 [data-tone="bad"] > .gear path { --cut: var(--cut-bad); }
 :is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --part: var(--office-rest); --solid: 10%; }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > :is(.gear, .gear-outline) path,
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage .pod-more .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage .room[data-crowd] :is(.seat[data-tone="done"], .seat[data-tone="wait"], .seat[data-tone="none"]) .crowd-face,
-:root:not([data-office-theme="tide"])[data-theme="dark"] .stage .room[data-crowd] .seat-more { border-color: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
+:root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is(.pod-more, .seat-more) .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
 :is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table path { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
 :is(.worker:hover, .worker:focus-visible, .worker.sel) > .gear-outline path { stroke-width: 2.6; }
 :root:not([data-office-theme="tide"]) .stage .pod-more:not([data-plain]) { min-width: 72px; height: 72px; padding: 0; background: none; box-shadow: none; }
@@ -160,17 +158,18 @@
 :root:not([data-office-theme="tide"]) .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage .mscene { position: absolute; inset: 0; --S: 128px; display: block; margin: 0; pointer-events: none; }
 :root:not([data-office-theme="tide"]) .stage .seat { position: absolute; height: var(--S); }
-:root:not([data-office-theme="tide"]) .stage .room[data-crowd] .zone-h { bottom: calc(100% - var(--title-y)); }
-:root:not([data-office-theme="tide"]) .stage .room[data-crowd] .mscene { position: absolute; inset: 0; margin: 0; }
-:root:not([data-office-theme="tide"]) .stage .room[data-crowd] .crowd-strip { display: none; }
-:root:not([data-office-theme="tide"]) .stage .room[data-crowd] .seat { height: 56px; }
-:root:not([data-office-theme="tide"]) .stage .room[data-crowd] :is(.seat, .seat-more) { pointer-events: auto; }
+:root:not([data-office-theme="tide"]) .stage .room[data-crowd] .mscene { position: absolute; inset: 0; margin: 0; padding-right: 0; }
+:root:not([data-office-theme="tide"]) .stage .room .seat-more { right: auto; min-width: 72px; height: 72px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; transform: translate(-50%, -50%); }
+:root:not([data-office-theme="tide"]) .stage .room .seat-more > span { position: relative; z-index: 2; }
+:root:not([data-office-theme="tide"]) .stage .room .seat-more .gear-more { z-index: 0; }
+:root:not([data-office-theme="tide"]) .stage .room .seat-more .gear-more path { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
+:root:not([data-office-theme="tide"]) .stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more path { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
 :root:not([data-office-theme="tide"]) .stage .seat::after { content: none; }
 :root:not([data-office-theme="tide"]) .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .bench .top { fill: #dcab74; }
 .bench .front { fill: #b98550; }
 .bench .edge { fill: none; stroke: #8f6136; stroke-width: 1.5; }
-:root:not([data-office-theme="tide"]) .stage .seat .card { left: var(--cx); right: auto; top: var(--cy); width: 136px; margin-left: -68px; transform: translateY(-50%) rotate(var(--tilt)); }
+:root:not([data-office-theme="tide"]) .stage .seat .card { left: var(--cx); right: auto; top: var(--cy); width: 146px; margin-left: -73px; transform: translateY(-50%) rotate(var(--tilt)); }
 :root:not([data-office-theme="tide"]) .stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
 :root:not([data-office-theme="tide"]) .stage .seat .plate { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 400; color: #4f3319; }
 :root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .seat .plate { display: none; }
