@@ -91,6 +91,16 @@ const svg = (tag, attrs, ...children) => {
 // lead's fan, lit along its outer edge.
 const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200", "aria-hidden": "true" },
   svg("circle", { class: "line", r: "99", pathLength: "360" }), svg("circle", { class: "mark", r: "95", pathLength: "144" }));
+// Where the pointer is on somebody: one plain shape that stands still under all they are drawn with, out to the tips of their
+// teeth. Nothing that moves, no figure and no text takes the pointer (chat.css), so it never changes while the hand rests.
+const SWELL = 6; // how far the water around a ring rises
+const hitArea = () => svg("svg", { class: "hit", "aria-hidden": "true" }, svg("path", { class: "whole" }), svg("path", { class: "band" }), svg("path", { class: "ends" }));
+// Its own box holds all of the shape: `box` is [left, top, width, height] around the middle, which lies at `x`, `y` of the parent.
+function fitArea(area, box, x, y) {
+  setAttr(area, "viewBox", box.map((v) => v.toFixed(1)).join(" "));
+  Object.assign(area.style, { left: `calc(${x} + ${box[0].toFixed(1)}px)`, top: `calc(${y} + ${box[1].toFixed(1)}px)`, width: `${box[2].toFixed(1)}px`, height: `${box[3].toFixed(1)}px` });
+}
+const circlePath = (r, x = 0, y = 0) => `M${(x + r).toFixed(1)} ${y.toFixed(1)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
 const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
@@ -849,7 +859,7 @@ function deskArt(rec, d, compact, inFan) {
     if (inFan) rec.el.prepend(rec.slice);
   }
   if (compact) {
-    if (rec.scene?.parentNode) { rec.scene.remove(); rec.frame.remove(); rec.arc?.node?.remove(); }
+    if (rec.scene?.parentNode) { rec.scene.remove(); rec.hit.remove(); rec.frame.remove(); rec.arc?.node?.remove(); }
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
     if (rec.faceKey !== key) {
       rec.faceKey = key;
@@ -867,7 +877,7 @@ function deskArt(rec, d, compact, inFan) {
   }
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
-    rec.el.prepend((rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
+    rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
     OfficeLook.strip(rec.el);
   }
   dress(rec, deskChar(d), rec.scene, rec.front);
@@ -991,7 +1001,7 @@ function createRoom(r) {
     crowdFolded: null,
   };
   rec.el = h("section.zone.room", { role: "button", tabindex: "0" },
-    rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
+    hitArea(), rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
   const open = (event) => {
     if (event?.target?.closest?.(".seat-more")) {
       event.stopPropagation();
@@ -2058,6 +2068,9 @@ const Orbit = (() => {
     scene.style.width = scene.style.height = "";
     for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     setAttr(node, "data-lines", String(title.lines));
+    const area = node.querySelector(".hit");
+    fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
+    setAttr(area.children[0], "d", OfficeGears.zone(plan));
     // the table: its top, seen a little from above, and the front the names are on
     const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
     for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench .${name}`), "d", d);
@@ -2085,6 +2098,25 @@ const Orbit = (() => {
     const clearance = (a) => Math.min(angDist(a, wireAngle), ...workerAngles.map((w) => angDist(a, w)));
     return clearance(primary) >= clearance(fallback) ? primary : fallback;
   }
+  // A lead's or a direct report's own round, and with it a band that all the members and their number stand on: what is
+  // between two of them, or between them and the lead, is the team's as well, so the pointer never falls through a gap.
+  function reachOf(node, { Z, cells = [], more }, angles = []) {
+    const area = node.querySelector(".desk:not(.worker) > .hit") || node.querySelector(".hit"), G = OfficeGears;
+    if (!area) return;
+    const [whole, band, ends] = area.children, own = Z ? Math.ceil(G.wheel(Z).tip + 1) : RING.lead + SWELL, square = (r) => fitArea(area, [-r, -r, 2 * r, 2 * r], "50%", "50%");
+    setAttr(whole, "d", circlePath(own));
+    if (!angles.length) { square(own + 1); setAttr(band, "d", null); return setAttr(ends, "d", null); }
+    const small = G.wheel(G.TEETH.member).tip, [mid, wide] = Z ? [cells.length ? G.apart(Z) + G.OUT / 2 : more[1], 2 * small + G.OUT + 2] : cells.length ? [(cells[0][2] + cells[0][3]) / 2, cells[0][3] - cells[0][2] + 8] : [more[1] - RING.inset, 46];
+    // Its ends are round; where everyone has a piece of a round they go no further than the last piece does.
+    const off = Z || !cells.length ? 0 : Math.max(0, cells[0][1] - wide / 2 / mid), from = Math.min(...angles) - off, to = Math.max(...angles) + off;
+    const at = (a) => `${(mid * Math.cos(a)).toFixed(1)} ${(mid * Math.sin(a)).toFixed(1)}`;
+    square(mid + wide / 2 + 2);
+    setAttr(band, "stroke-width", wide.toFixed(1));
+    setAttr(band, "d", to - from < 0.01 ? `M${at(from)}l.01 0` : `M${at(from)}A${mid} ${mid} 0 ${to - from > Math.PI ? 1 : 0} 1 ${at(to)}`);
+    // And the corner between either end of the band and the round, up to the line that touches both.
+    const lean = Math.acos((own - wide / 2) / mid), on = (r, a, [x, y] = [0, 0]) => `${(x + r * Math.cos(a)).toFixed(1)} ${(y + r * Math.sin(a)).toFixed(1)}`;
+    setAttr(ends, "d", [[from, -1], [to, 1]].map(([a, way]) => { const cap = [mid * Math.cos(a), mid * Math.sin(a)]; return `M0 0L${on(own, a + way * lean)}L${on(wide / 2, a + way * lean, cap)}L${on(0, 0, cap)}Z`; }).join(""));
+  }
   function dress(node, spot) {
     const people = crowd(node), key = JSON.stringify([spot.Z, spot.w, spot.h, spot.fx - spot.x, spot.fy - spot.y, spot.turn, Boolean(spot.more), people.map((desk) => desk.dataset.key)]);
     if (dressed.get(node) === key) return;
@@ -2095,6 +2127,7 @@ const Orbit = (() => {
     node.style.setProperty("--ly", `${lead[1]}px`);
     const workerAngles = [...spot.cells.map((c) => spot.turn + flip * (Array.isArray(c) ? c[0] : c)), ...(spot.more ? [spot.turn + flip * spot.more[0]] : [])];
     const mark = pickSideMark(spot.turn + Math.PI, workerAngles);
+    reachOf(node, spot, workerAngles);
     node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
     node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
     node.style.setProperty("--crack", `${((mark * 180) / Math.PI + 45).toFixed(1)}deg`);
@@ -2218,6 +2251,7 @@ const Orbit = (() => {
       else if (spot.plan) furnish(node, spot);
       else if (node !== el.boss && !isRoom(node) && typeof spot.turn === "number") {
         const mark = pickSideMark(spot.turn + Math.PI);
+        reachOf(node, spot);
         node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
         node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
       }

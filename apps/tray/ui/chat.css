@@ -827,9 +827,22 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-tone="bad"] > .frame .line { stroke-dasharray: 118 9 170 36 27 0; } /* the wider gap is where the mark stands */
 .pod .desk:not(.worker) > .frame .line { transform: rotate(var(--crack)); }
 [data-tone="off"] > .frame .line { stroke-dasharray: 5 5; }
-/* only the disc or the piece itself is there for the pointer: the corners of its box lie on its neighbours */
+/* ---- the pointer. Each of them has one plain shape for it that stands still (chat-office.js, hitArea), below all they are drawn
+   with: teeth, water, chains, figures and text let it through, or it would change under a resting hand as they move. Over it are
+   only what has a click of its own: a mark, a seat, a number. ---- */
+.hit { display: none; }
+.stage .hit { position: absolute; z-index: -1; display: block; fill: none; stroke: transparent; stroke-linecap: round; pointer-events: none; } /* Chrome leaves a stroke of `none` out of what it asks, and WebKit whatever is outside the svg's own box */
+.hit :is(.whole, .ends) { pointer-events: all; }
+.hit .band { pointer-events: stroke; }
 .stage > .floor .desk { pointer-events: none; }
-.stage > .floor .desk > :is(.frame, .slice) .line { pointer-events: all; }
+.stage > .floor .desk > .slice .line { pointer-events: all; }
+.stage > .floor .desk > .say:not(:empty) { pointer-events: auto; }
+.stage :is(.boss-ring, .pod-more, .seat-more)::before { content: ""; position: absolute; border-radius: 50%; pointer-events: auto; }
+.stage .boss-ring::before { inset: calc(-3.5px - var(--case, 22px)); }
+.stage :is(.pod-more, .seat-more)::before { inset: -9px; }
+.stage :is(.room .mscene, .pod-more) * { pointer-events: none; }
+.stage .room .mscene :is(.seat, .seat-more) { pointer-events: auto; }
+.stage .room.closing * { pointer-events: none !important; }
 
 /* the supervisor has the centre. What stands in a ring is placed by chat-office.js (--top --name: where the scene and the
    text begin). */
@@ -837,7 +850,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone :is(.zone-h, .boss-row, .boss-mid) { display: contents; }
 .stage .zone-name { display: none; }
 .stage .boss-zone { pointer-events: none; }
-.stage .boss-zone :is(.boss-ring, .st, .cli, .r, .side-sec, button) { pointer-events: auto; }
+.stage .boss-zone :is(.boss-ring, .side-sec, button) { pointer-events: auto; }
 .stage .boss-zone :is(.boss-ring, .scene, .zone-h .r) { position: absolute; left: 0; right: 0; margin: 0 auto; }
 .stage .boss-zone .label { position: absolute; z-index: 2; left: 0; right: 0; top: var(--name); display: flex; flex-direction: column; align-items: center; gap: calc(1.5 * var(--tu, var(--u))); margin: 0 auto; pointer-events: none; }
 .stage .boss-ring { z-index: -1; --halo: color-mix(in srgb, var(--ink) 30%, var(--bg)); top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 3.5px solid var(--ink); border-radius: 50%;
@@ -952,8 +965,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .corner { display: none; }
 .stage > .corner { --u: 1px; position: absolute; z-index: 13; left: 16px; bottom: 14px; display: flex; gap: 6px; cursor: default; }
 .corner .optimized { padding: 0; border: 0; }
-.corner .optimized-h { width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
+.corner .optimized-h { position: relative; width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
 .corner .optimized-h:is(:hover, [aria-expanded="true"]) { color: var(--ink); }
+.corner .optimized-h::before { content: ""; position: absolute; inset: 0 -3px; } /* they meet half way, with no gap for the pointer */
 .corner .optimized-h:focus-visible { outline: 1px solid var(--muted); outline-offset: 1px; }
 .corner .optimized-h b { color: inherit; font-weight: inherit; }
 .corner .optimized-h .r { width: 5px; height: 5px; margin: 0 1px -3px 4px; overflow: hidden; border: solid currentColor; border-width: 1.5px 0 0 1.5px; font-size: 0; transform: rotate(45deg); }
@@ -1068,8 +1082,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 
 /* the camera's buttons, and the card that shows on resting the pointer on someone */
 .cam, .peek { display: none; }
-.stage > .cam { position: absolute; z-index: 12; right: 16px; bottom: 14px; display: flex; gap: 2px; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: default; }
-.cam button { min-width: 28px; height: 26px; padding: 0 9px; border-radius: 99px; color: var(--muted); font-size: 12px; font-weight: 550; line-height: 26px; text-align: center; cursor: pointer; }
+.stage > .cam { position: absolute; z-index: 12; right: 16px; bottom: 14px; display: flex; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: default; }
+.cam button::before { content: ""; position: absolute; inset: 0; } /* square, so two of them leave no corner between */
+.cam button { position: relative; min-width: 28px; height: 26px; padding: 0 9px; border-radius: 99px; color: var(--muted); font-size: 12px; font-weight: 550; line-height: 26px; text-align: center; cursor: pointer; }
 .cam button:not([data-cam="fit"]) { padding: 0; font-size: 16px; font-weight: 400; }
 .cam button:hover { color: var(--ink); background: var(--office-active); }
 .office > .peek:not([hidden]) { position: absolute; z-index: 14; display: block; width: max-content; max-width: 268px; padding: 10px 14px 11px; border-radius: 14px; background: var(--office-panel); box-shadow: 0 0 0 1px var(--line-strong), 0 12px 32px #0004; transform: translateX(-50%); pointer-events: none; animation: peek var(--dur-in) var(--ease-out); }
@@ -1170,6 +1185,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .floor[data-layout="linear"] :is(.pod, .folded-team) { margin: 0 0 10px; padding: calc(var(--box) - 1px); border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--ink) 3.5%, transparent); }
 .floor[data-layout="linear"] .desk[data-kind="lead"] { display: grid; grid-column: 1/-1; grid-row: 1; grid-template-columns: subgrid; font-weight: 650; }
 [data-layout="linear"] .desk[data-kind="lead"] .row-state { grid-column: 5; }
+[data-layout="linear"] .pod-h { pointer-events: none; } /* what is between its buttons is the lead's own row */
+[data-layout="linear"] .pod-h > * { pointer-events: auto; }
 [data-layout="linear"] .pod-h { z-index: 1; grid-column: 3/5; grid-row: 1; gap: 2px; }
 [data-layout="linear"] .folded-head > :is(.pod-tally, .pod-talk) { z-index: 1; grid-row: 1; }
 [data-layout="linear"] .folded-head > .pod-tally { grid-column: 3; }

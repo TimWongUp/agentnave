@@ -2443,3 +2443,97 @@ test("compact disc labels stay balanced during camera flight, clear the desk/fig
   assert.match(css, /\.stage \.desk:not\(\.compact\) \.label > \* \{[^}]*z-index: 7;/);
   assert.match(css, /\.stage \.pod-h \{[^}]*z-index: 7;/);
 });
+
+// ---- the pointer: what of a shape is asked for it, worked out from the path itself.
+// Every piece of a path as points; arcs are cut into short lines.
+function outlines(d) {
+  const all = [], t = d.match(/[a-zA-Z]|-?[\d.]+/g) || [];
+  let i = 0, x = 0, y = 0, op;
+  const num = () => Number(t[i++]), to = (X, Y) => all.at(-1).push([(x = X), (y = Y)]);
+  while (i < t.length) {
+    if (/[a-zA-Z]/.test(t[i])) op = t[i++];
+    if (op === "M") { all.push([]); to(num(), num()); op = "L"; }
+    else if (op === "L") to(num(), num());
+    else if (op === "l") to(x + num(), y + num());
+    else if (op === "H") to(num(), y);
+    else if (op === "V") to(x, num());
+    else if (op === "Z") [x, y] = all.at(-1)[0];
+    else if (op === "A" || op === "a") {
+      const r = num(), [, , large, sweep] = [num(), num(), num(), num()], [x0, y0] = [x, y], X = num() + (op === "a" ? x0 : 0), Y = num() + (op === "a" ? y0 : 0);
+      const long = Math.hypot(X - x0, Y - y0), up = Math.sqrt(Math.max(0, r * r - (long * long) / 4)) * (large === sweep ? -1 : 1), cx = (x0 + X) / 2 - (up * (Y - y0)) / long, cy = (y0 + Y) / 2 + (up * (X - x0)) / long;
+      const from = Math.atan2(y0 - cy, x0 - cx); let by = Math.atan2(Y - cy, X - cx) - from;
+      if (sweep && by <= 0) by += 2 * Math.PI; else if (!sweep && by >= 0) by -= 2 * Math.PI;
+      for (let k = 1; k <= 64; k++) to(cx + r * Math.cos(from + (by * k) / 64), cy + r * Math.sin(from + (by * k) / 64));
+    } else assert.fail(`${op} in ${d}`);
+  }
+  return all;
+}
+// Whether the pointer is on a `.hit`: in what its shapes fill, by the nonzero rule, or on the band's stroke.
+function reach(area) {
+  const [whole, band, ends] = area.children, fills = [whole, ends].filter((n) => n?.getAttribute("d")).map((n) => outlines(n.getAttribute("d")));
+  const line = band?.getAttribute("d") ? outlines(band.getAttribute("d"))[0] : [], wide = Number(band?.getAttribute("stroke-width")) / 2;
+  const [left, top, w, h] = area.getAttribute("viewBox").split(" ").map(Number);
+  const wound = (paths, x, y) => { let n = 0; for (const p of paths) p.forEach(([ax, ay], i) => { const [bx, by] = p[(i + 1) % p.length]; if (ay <= y !== by <= y && x < ax + ((y - ay) / (by - ay)) * (bx - ax)) n += by > ay ? 1 : -1; }); return n !== 0; };
+  const on = (x, y) => line.some(([ax, ay], i) => { const [bx, by] = line[i + 1] || [ax, ay], l = (bx - ax) ** 2 + (by - ay) ** 2, k = l ? Math.min(1, Math.max(0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l)) : 0; return Math.hypot(x - ax - k * (bx - ax), y - ay - k * (by - ay)) <= wide; });
+  return { box: [left, top, w, h], has: (x, y) => x >= left && x <= left + w && y >= top && y <= top + h && (fills.some((one) => wound(one, x, y)) || on(x, y)) };
+}
+// Along every line across it the pointer changes going in and coming out, and never for a few pixels between.
+function noGaps({ box: [left, top, w, h], has }, what) {
+  for (let y = top + 1; y < top + h; y += 7) {
+    let out = null, seen = false;
+    for (let x = left; x <= left + w; x += 4) {
+      if (!has(x, y)) { if (seen) out ??= x; continue; }
+      if (out !== null) assert.ok(x - out >= 32, `${what}: at ${y.toFixed(0)} the pointer changes for ${x - out}px, from ${out.toFixed(0)}`);
+      [seen, out] = [true, null];
+    }
+  }
+}
+
+test("each of them has one still shape for the pointer, out to the tips of their teeth and with no gap in it, in both themes", () => {
+  for (const theme of ["clockwork", "tide"]) for (const n of [1, 2, 3, 5, 7, 9]) {
+    const o = office({ theme }), G = o.page.run("OfficeGears"), what = `${theme}, ${n}`;
+    const people = (minute) => [crew("t", n), crew("u", 2), [desk("solo")]].map((list, i) => list.map((d) => ({ ...d, last_prompted: when(i), last_active: when(minute) })));
+    o.draw(chat(...people(0)), true);
+    const area = o.node("t").querySelector(".hit"), at = reach(area), shape = () => area.children.map((c) => c.getAttribute("d")).join();
+    noGaps(at, what);
+    noGaps(reach(o.node("solo").querySelector(".hit")), `${what}, on their own`);
+    const pod = o.pod("t"), [cx, cy] = ["--lx", "--ly"].map((k) => parseFloat(pod.style.getPropertyValue(k))), small = G.wheel(G.TEETH.member).tip;
+    if (theme === "clockwork") {
+      const tips = G.wheel(G.TEETH.lead).tip;
+      for (let a = 0; a < 6.28; a += 0.1) assert.ok(at.has(tips * Math.cos(a), tips * Math.sin(a)), `${what}: the lead's own teeth`);
+      for (const node of [...pod.querySelectorAll(".worker"), pod.querySelector(".pod-more")].filter((one) => one && !one.hidden && one.style.left)) for (let a = 0; a < 6.28; a += 0.2) {
+        const [r, half] = node.className.includes("pod-more") ? [G.wheel(G.TEETH.pinion).tip, 0] : [small, G.FACE / 2], x = parseFloat(node.style.left) + half - cx + r * Math.cos(a), y = parseFloat(node.style.top) + half - cy + r * Math.sin(a);
+        assert.ok(at.has(x, y), `${what}: ${node.dataset.key || "+N"} lies on the team's shape`);
+      }
+    }
+    // While they stand where they stood a poll leaves it alone, whatever they did meanwhile.
+    const was = shape();
+    const place = () => ["left", "top"].map((k) => o.node("t-0").style[k]).join(), stood = place();
+    o.draw(chat(...people(9)));
+    assert.equal(place(), stood, `${what}: nobody moved`);
+    assert.deepEqual([o.node("t").querySelector(".hit") === area, shape() === was], [true, true], `${what}: the same shape`);
+  }
+});
+
+test("a meeting's shape for the pointer holds the table as far as it goes, everyone at it, the pinion and the count", () => {
+  const o = office(), G = o.page.run("OfficeGears"), svg = (tag, attrs, ...children) => { const n = o.page.document.createElementNS("", tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...children); return n; };
+  const plans = ["under", "left", "right"].flatMap((side) => [...[1, 2, 3, 4].map((n) => [`${n} seats, ${side}`, G.meeting(n, side)]), [`a crowd, ${side}`, G.crowdTable(3, side)]]);
+  for (const [what, plan] of plans) {
+    const wheel = G.wheel(plan.Z), pinion = G.wheel(plan.z), ends = (k) => plan.parts.map((p) => [p[k] - p[k + 2] - p[4], p[k] + p[k + 2] + p[4]]).flat(), [xs, ys] = [ends(0), ends(1)];
+    const [left, top] = [Math.min(...xs) - 20, Math.min(...ys) - 20];
+    const zone = reach(svg("svg", { viewBox: [left, top, Math.max(...xs) + 20 - left, Math.max(...ys) + 20 - top].join(" ") }, svg("path", { d: G.zone(plan) })));
+    noGaps(zone, what);
+    for (let a = 0; a < 6.28; a += 0.2) assert.ok(zone.has(plan.pin[0] + pinion.tip * Math.cos(a), plan.pin[1] + pinion.tip * Math.sin(a)), `${what}: the pinion's teeth`);
+    for (let a = -plan.half; a <= plan.half; a += plan.half / 20) assert.ok(zone.has(wheel.tip * Math.sin(a), wheel.tip * Math.cos(a)), `${what}: the table's teeth at ${a}`);
+    if (plan.more) assert.ok(zone.has(plan.more.x, plan.more.y), `${what}: the count`);
+  }
+});
+
+test("teeth, water, figures and text let the pointer through; only still shapes and what has a click of its own take it", () => {
+  const css = ["chat.css", "office-look.css"].map((name) => readFileSync(`${__dirname}/../${name}`, "utf8")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
+  const takes = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /pointer-events: (?!none)/.test(body)).map(([, selector]) => selector.trim()).filter((s) => /\.stage|\.hit|\.desk|\.worker|\.room|\.bench|\.seat/.test(s));
+  for (const selector of takes) assert.doesNotMatch(selector, /path|\.bench|\.gear|\.trim|\.fig|\.part|\.finished-face|\.label|\.st\b|\.cli|\.frame|\.chain|\.lane/, `${selector} moves or has no plain edge`);
+  assert.ok(takes.includes(".hit :is(.whole, .ends)") && takes.includes(".hit .band"));
+  assert.match(css, /\.stage :is\(\.room \.mscene, \.pod-more\) \* \{ pointer-events: none; \}/);
+  assert.match(css, /\.stage > \.floor \.desk \{ pointer-events: none; \}/);
+});
