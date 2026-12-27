@@ -1651,12 +1651,19 @@ fn meetings_share_office_slot_limit_by_the_figures_shown_with_overflow_recency_a
         "succeeded",
         "2026-12-27T10:09:00Z",
     ));
-    let (desks, _, shown, hidden) = project_at(&pushed, 2, "2026-12-27T10:10:00Z");
+    // On its own it has room in 4. After d5 and d4 it has none, and that goes to the older d1 and d2.
+    let (mut desks, _, shown, hidden) = project_at(&pushed, 4, "2026-12-27T10:10:00Z");
     assert!(shown.is_empty());
     assert_eq!(hidden, ["meet-6"]);
-    assert_eq!(desks.len(), 2);
-    assert!(
-        desks.contains(&"thread:th-d4".to_owned()) && desks.contains(&"thread:th-d5".to_owned())
+    desks.sort();
+    assert_eq!(
+        desks,
+        [
+            "thread:th-d1",
+            "thread:th-d2",
+            "thread:th-d4",
+            "thread:th-d5"
+        ]
     );
 
     // 3. Running, pending-review, and asking meetings always appear (allowing overflow past limit).
@@ -1705,6 +1712,20 @@ fn meetings_share_office_slot_limit_by_the_figures_shown_with_overflow_recency_a
     assert_eq!(hidden, ["r-idle"]);
     assert!(desks.is_empty());
     assert_eq!(opt, 1);
+    // One that is running takes as many slots as a quiet one.
+    let mut running = snaps.clone();
+    running[0] = slot_room_snapshot(
+        "r-run",
+        "running",
+        "running",
+        6,
+        "2026-12-27T10:00:00Z",
+        false,
+        false,
+    );
+    let (desks, opt, shown, _) = project_at(&running, 4, "2026-12-27T10:10:00Z");
+    assert_eq!(shown, ["r-run"]);
+    assert_eq!((desks, opt), (vec!["thread:th-d1".to_owned()], 2));
 
     // 4. Failed meeting stays within 30 min (`FAILURE_SETTLES_AFTER`) and settles after 30 min.
     let fail_snaps = vec![

@@ -149,7 +149,7 @@ globalThis.OfficeGears = (() => {
   // the title over them, and the pinion. What lies in the corners between
   // these is the meeting's as well, or the pointer would change there for a few pixels. All of it winds one way round.
   function zone({ Z, z, R, half, pin, title, seats, cut: { seat, head: high, say } }) {
-    const { tip } = wheel(Z), near = R - say, far = tip + 1, small = pinned(z), from = -half - SWING, to = -from, brow = R - high - 28, head = seats.at(-1).a + SWING + Math.atan2(seat / 2 + 2, brow);
+    const { tip } = wheel(Z), near = R - say, far = tip + 1, small = pinned(z), from = -half - SWING, to = -from, brow = Math.max(near, R - high - 28), head = seats.at(-1).a + SWING + Math.atan2(seat / 2 + 2, brow);
     const xy = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`, on = (r, a, [x, y] = [0, 0]) => xy(x + r * Math.sin(a), y + r * Math.cos(a)), round = (r, x, y) => `M${xy(x + r, y)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
     const w = title.w / 2, over = `M${xy(-w, title.y - title.h - 14)}H${w.toFixed(1)}V${R.toFixed(1)}H${(-w).toFixed(1)}Z`;
     // Straight across from the head at one end to that at the other: the hollow between them and the title is no gap either.
@@ -405,7 +405,7 @@ globalThis.OfficeGears = (() => {
       own.plan = plan;
       stand(own.parts[1], plan);
       recast(own);
-      if (own.on !== null) swing(host);
+      if (own.on === on) swing(host); // otherwise below
     } else if (own.plan.key !== plan.key) stretch(own, plan, quick);
     if (own.wet !== wet()) recast(own);
     if (own.on === on) return level(host);

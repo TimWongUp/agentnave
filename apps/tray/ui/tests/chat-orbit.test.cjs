@@ -2850,7 +2850,7 @@ test("each of them has one still shape for the pointer, out to the tips of their
 
 test("a meeting's shape for the pointer holds the table as far as it goes, everyone at it, and the pinion", () => {
   const o = office(), G = o.page.run("OfficeGears"), svg = (tag, attrs, ...children) => { const n = o.page.document.createElementNS("", tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...children); return n; };
-  const plans = [1, 2, 3, 4, 12].flatMap((n) => [[175, 1.3], [165, 2.45], [132.4, 3.5]].map((cut) => [`${n} seats of ${cut}`, G.meeting(n, ...cut)]));
+  const plans = [1, 2, 3, 4, 12].flatMap((n) => [[175, 1], [175, 1.3], [165, 2.45], [132.4, 3.5]].map((cut) => [`${n} seats of ${cut}`, G.meeting(n, ...cut)]));
   for (const [what, plan] of plans) {
     const wheel = G.wheel(plan.Z), pinion = G.wheel(plan.z), ends = (k) => plan.parts.map((p) => [p[k] - p[k + 2] - p[4], p[k] + p[k + 2] + p[4]]).flat(), [xs, ys] = [ends(0), ends(1)];
     const [left, top] = [Math.min(...xs) - 20, Math.min(...ys) - 20];

@@ -2191,7 +2191,7 @@ const Orbit = (() => {
       for (const seat of seatsOf(room)) {
         const plate = seat.querySelector(".plate");
         const card = seat.querySelector(".card");
-        const fits = `${size}|${world.hasAttribute("data-compact-text")}|${seat.querySelector(".seat-nm")?.textContent}|${plate?.textContent}`;
+        const fits = `${size}|${cut.size}|${cut.text}|${world.hasAttribute("data-compact-text")}|${seat.querySelector(".seat-nm")?.textContent}|${plate?.textContent}`;
         if (!anew && seat.fits === fits) continue;
         seat.fits = fits;
         setAttr(seat, "data-hide-plate", null);
