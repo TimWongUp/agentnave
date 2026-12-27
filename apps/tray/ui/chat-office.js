@@ -1546,6 +1546,7 @@ const GAP = {
 };
 const FIT = 1.35; // the overview never shows the floor larger than this
 const SLIM = [3.19, 3.5]; // the sizes of text between which a figure gets slimmer
+const FIGURE = 2 / 3; // how wide a figure is in its scene (chat.css, .scene > .fig); one at a meeting is as large
 const HAIR = 0.028; // the open strip over a figure in its scene, as a share of the scene's width; horns and sparks reach that high
 // What stands in a ring of radius R at text size u, from the top: some air, the figure at its desk
 // and `lines` of text that end at `end` of its height, where the ring is still wide enough for them. The scene is as large
@@ -1682,8 +1683,8 @@ const Orbit = (() => {
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
   let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0, lastArcK = 0;
-  const sayUnit = (safeK) => Math.max(0.55, 1 / safeK);
-  const SAY_PITCH = OfficeGears.sayPitch * 0.94; // from one bubble to the next, less some air
+  // What is said at a meeting is 12px on the screen, but no larger than the text its room was made for.
+  const sayUnit = (safeK) => Math.max(0.55, Math.min(1 / safeK, text || TEXT[0]));
   const arcUnit = (safeK) => Math.min(4.2, Math.max(0.55, 1.01 / safeK));
   const textAt = (k) => Math.min(text || TEXT[0], MAX_READ / Math.max(0.1, k || 1));
   function syncTextScale(k = cam.k, force = false) {
@@ -1706,15 +1707,16 @@ const Orbit = (() => {
       if (state.bossRec?.arc) syncArc(state.bossRec.arc, au, safeK);
       for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au, safeK);
     }
-    fitSays(su);
+    fitSays(safeK);
   }
-  function fitSays(su) {
+  function fitSays(safeK) {
     // Bubbles hold exact 12px on screen (--su = 1/k): drop trailing dots early enough to keep
     // >= 4px screen gap even with +8% wider Windows CJK fonts, and hide cleanly if bare 12px labels would come too close.
-    const pitch = SAY_PITCH;
-    const tightSay = su * 64 > pitch;
-    const hideSay = su * 45 > pitch;
+    const su = sayUnit(safeK);
     for (const room of el.rooms.children) {
+      const plan = roomed.get(room)?.plan;
+      if (!plan) continue;
+      const pitch = plan.say * 0.94, tightSay = su * 64 > pitch, hideSay = su * 45 > pitch || su > plan.cut.aloud * 1.01 || su * safeK < 0.9; // less some air; or no room up there; or too small to read
       setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
       if (room.hasAttribute("data-hide-say") === hideSay) continue;
       setAttr(room, "data-hide-say", hideSay ? "" : null);
@@ -1900,8 +1902,7 @@ const Orbit = (() => {
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and there the line ends; whatever of the meeting is on its way it runs behind.
   function roomUnit(node) {
-    const n = seatsOf(node).length, plan = OfficeGears.meeting(n);
-    const { parts: all } = OfficeGears.meeting(OfficeGears.CROWD_SEATS), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
+    const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
     return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
@@ -1938,29 +1939,28 @@ const Orbit = (() => {
   // Where the line to a block ends, but for the air before it.
   const endOf = ({ fx, fy, hook = [0, 0] }) => [fx + hook[0], fy + hook[1]];
   // ---- a meeting's room. Its seats stand behind the curved table, each upright on it.
-  const FIGURE = 128; // px: a figure's width
   const roomed = new WeakMap(); // a room -> how it was furnished last: { key, at, plan, angles }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }, lively = false) {
-    const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node);
+    const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node), { cut } = plan;
     const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
-    const last = roomed.get(node), angles = new Map(), late = lively ? last : null;
+    const last = roomed.get(node), angles = new Map(), late = lively && last?.plan.cut === cut ? last : null; // another size is there at once, as everyone else's is
     if (last?.key === key) return;
     roomed.set(node, { key, at, plan, angles });
-    const { TABLE } = OfficeGears, { R, end, title } = plan, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
+    const { TABLE } = OfficeGears, { R, end, title } = plan, card = (cut.lip + cut.deep) / 2, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
-    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
+    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)], ["seat", cut.seat], ["deep", cut.deep], ["card", card], ["card-w", cut.seat * (1 + card / R) - 2.5 * cut.text]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     const area = node.querySelector(".hit");
     fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
     setAttr(area.children[0], "d", OfficeGears.zone(plan));
     // the table: its top, seen a little from above, and the front the names are on
-    const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
+    const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + cut.lip;
     if (late && late.plan.end !== plan.end) extend(node.querySelector(".bench:not(.bench-ghost)"), plan.end > late.plan.end);
-    for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench:not(.bench-ghost) .${name}`), "d", d);
+    for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + cut.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench:not(.bench-ghost) .${name}`), "d", d);
     const spots = seats.map((seat, i) => [seat, plan.seats[i] || plan.seats.at(-1), 20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2))]);
     let slid = 0; // how far they all go along the curve, as the table gets longer or shorter
     const came = [];
     for (const [seat, { a, x: sx, y: sy }, near] of spots) {
-      const left = at[0] + sx - FIGURE / 2, top = at[1] + sy - TABLE.head, fresh = !seat.style.left;
+      const left = at[0] + sx - cut.size / 2, top = at[1] + sy - cut.head, fresh = !seat.style.left;
       Object.assign(seat.style, { left: `${left.toFixed(1)}px`, top: `${top.toFixed(1)}px` });
       // Which way is up at this place: figure and card lean that way, and what is said stands over the head, itself level.
       for (const [name, v] of [["tilt", `${-a.toFixed(4)}rad`], ["say-x", (-TABLE.lean * Math.sin(a)).toFixed(4)], ["sy", (-Math.cos(a)).toFixed(4)], ["near", String(near)]]) seat.style.setProperty(`--${name}`, v);
@@ -2105,9 +2105,13 @@ const Orbit = (() => {
     if (drawn && compactText && (found.reads >= READ * 0.96 || text === U_COMPACT_MAX) && found.reads <= READ * 1.3 && (fit(found.bounds).k || 1) * TEXT.at(-1) < READ) return found;
     for (const size of TEXT) if ((found = at(size, false)).reads >= READ) return found;
     // Crowded floor: hide model & effort lines (hover card still shows them) so names and status stay legible.
-    const k = fit(found.bounds).k || 1;
-    const need = clamp(Math.ceil((READ / k) * 20) / 20, TEXT.at(-1), U_COMPACT_MAX);
-    return at(need, true);
+    // A meeting is as large as its text needs, so what that takes is asked once more.
+    for (let i = 0; i < 3; i++) {
+      const need = clamp(Math.ceil((READ / (fit(found.bounds).k || 1)) * 20) / 20, i ? text : TEXT.at(-1), U_COMPACT_MAX);
+      if (i && need === text) break;
+      found = at(need, true);
+    }
+    return found;
   }
   function place(quiet = false) {
     if (!visible() || !state.bossRec) return;
@@ -2161,7 +2165,7 @@ const Orbit = (() => {
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
-    fitSays(sayUnit(Math.max(0.1, cam.k || 1))); // a new meeting as well, though the camera may be on its way
+    fitSays(Math.max(0.1, cam.k || 1)); // a new meeting as well, though the camera may be on its way
     turnGears(spots, quiet);
     wire(blocks, enteringRooms, quiet);
     for (const node of enteringRooms) enterRoom(node);
@@ -2179,8 +2183,11 @@ const Orbit = (() => {
   // Taking the attribute off to measure lays out and paints the seat again, so that is only done when its words or their size are
   // others than the last time (or `anew`: with another font).
   function fitSeatCards(anew = false) {
-    const maxH = OfficeGears.TABLE.deep - 20, size = world.style.getPropertyValue("--tu");
+    const size = world.style.getPropertyValue("--tu");
     for (const room of el.rooms.children) {
+      const cut = roomed.get(room)?.plan.cut;
+      if (!cut) continue;
+      const maxH = cut.deep - cut.lip - 4;
       for (const seat of seatsOf(room)) {
         const plate = seat.querySelector(".plate");
         const card = seat.querySelector(".card");

@@ -998,24 +998,25 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-tone="bad"] .room-n { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
 .room-n:empty { display: none; }
 /* The scene goes round the middle of the curve with the table (OfficeGears.bench). Everyone sits upright on it: figure, chair and
-   card lean by --tilt about the point where they meet it, 96px down the seat, and only what is said stands level over the head. */
-.mscene { --S: 128px; transform-origin: var(--lx) var(--ly); }
+   card lean by --tilt about the point where they meet it, --head down the seat, and only what is said stands level over the head. */
+/* A figure here is as large as one in its wheel: two thirds of the scene there, as .scene > .fig is. */
+.mscene { --S: calc(var(--scene) * 2 / 3); --head: calc(.75 * var(--S)); transform-origin: var(--lx) var(--ly); }
 .stage > .floor .mscene { position: absolute; inset: 0; pointer-events: none; }
 .seat { position: absolute; width: var(--S); height: var(--S); }
-.seat > :is(.fig, .l-chair) { rotate: var(--tilt); transform-origin: 50% 96px; }
+.seat > :is(.fig, .l-chair) { rotate: var(--tilt); transform-origin: 50% var(--head); }
 .seat .l-chair { left: 0; width: 100%; z-index: 0; }
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: var(--near, 1); }
 .seat.empty > .fig { opacity: 0; }
 .seat.empty .card { opacity: .6; }
-.seat .card { position: absolute; z-index: 23; left: 50%; top: 152px; width: 156px; margin-left: -78px; rotate: var(--tilt); transform-origin: 50% -56px; transform: translateY(-50%); text-align: center; }
+.seat .card { position: absolute; z-index: 23; left: 50%; top: calc(var(--head) + var(--card)); width: var(--card-w); margin-left: calc(var(--card-w) / -2); rotate: var(--tilt); transform-origin: 50% calc(-1 * var(--card)); transform: translateY(-50%); text-align: center; }
 .seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: break-word; }
 .seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; }
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
-.stage .seat .say { --out: calc(96px + 17 * var(--su, var(--tu, var(--u)))); position: absolute; z-index: 24; left: 50%; top: 96px; translate: calc(-50% + var(--say-x, 0) * var(--out)) calc(-50% + var(--sy, -1) * var(--out)); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
+.stage .seat .say { --out: calc(var(--head) + 17 * var(--su, var(--tu, var(--u)))); position: absolute; z-index: 24; left: 50%; top: var(--head); translate: calc(-50% + var(--say-x, 0) * var(--out)) calc(-50% + var(--sy, -1) * var(--out)); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; } /* and nothing keeps it level then: OfficeGears.level */
 .stage .room[data-tight-say] .seat .say { padding: 0 calc(2 * var(--su, var(--tu, var(--u)))); }
 .stage .room[data-tight-say] .seat .say .dots { display: none; }
-/* From five on four are seen, and how many more there are stands on the wheel under the table, in place of its hub. The wheel turns
+/* From four on three are seen, and how many more there are stands on the wheel under the table, in place of its hub. The wheel turns
    under it; the number, and where it is clicked, stand still. */
 .stage .room .room-more { position: absolute; z-index: 7; left: calc(var(--lx) - var(--pin-r)); top: calc(var(--pin-y) - var(--pin-r)); display: grid; place-items: center; width: calc(2 * var(--pin-r)); height: calc(2 * var(--pin-r)); margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; font: inherit; color: var(--soft); cursor: pointer; pointer-events: auto; transition: opacity 220ms ease-out, display 220ms allow-discrete; }
 .stage .room .room-more > .n { font-size: calc(16 * var(--tu, var(--u))); line-height: 1; font-weight: 500; font-variant-numeric: tabular-nums; pointer-events: none; }

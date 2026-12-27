@@ -1549,7 +1549,8 @@ fn slot_room_snapshot(
 }
 
 #[test]
-fn meetings_share_office_slot_limit_as_one_slot_each_with_overflow_recency_and_failure_settling() {
+fn meetings_share_office_slot_limit_by_the_figures_shown_with_overflow_recency_and_failure_settling()
+ {
     let project_at = |snaps: &[crate::data::snapshot::Snapshot], limit: usize, now_iso: &str| {
         let mut group = super::Group::new("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned());
         for (i, snap) in snaps.iter().enumerate() {
@@ -1581,7 +1582,7 @@ fn meetings_share_office_slot_limit_as_one_slot_each_with_overflow_recency_and_f
         )
     };
 
-    // 1. One 6-seat ended meeting occupies exactly 1 slot alongside direct desks (not 6 slots).
+    // 1. One 6-seat ended meeting occupies the 3 slots of the figures seen at it (neither 6 nor 1).
     let snaps = vec![
         slot_room_snapshot(
             "meet-6",
@@ -1596,7 +1597,7 @@ fn meetings_share_office_slot_limit_as_one_slot_each_with_overflow_recency_and_f
         slot_task_snapshot("d2", "succeeded", "2026-12-27T10:03:00Z"),
         slot_task_snapshot("d3", "succeeded", "2026-12-27T10:01:00Z"),
     ];
-    let (desks, opt, shown, hidden) = project_at(&snaps, 3, "2026-12-27T10:10:00Z");
+    let (desks, opt, shown, hidden) = project_at(&snaps, 5, "2026-12-27T10:10:00Z");
     assert_eq!(shown, ["meet-6"]);
     assert!(hidden.is_empty());
     assert_eq!(desks.len(), 2);
@@ -1605,8 +1606,38 @@ fn meetings_share_office_slot_limit_as_one_slot_each_with_overflow_recency_and_f
     );
     assert_eq!(
         opt, 1,
-        "only d3 is folded; the 6-seat meeting consumed 1 slot"
+        "only d3 is folded; the 6-seat meeting consumed 3 slots"
     );
+    let (desks, opt, shown, _) = project_at(&snaps, 3, "2026-12-27T10:10:00Z");
+    assert_eq!(
+        (desks.len(), opt, shown.len()),
+        (0, 3, 1),
+        "alone it fills 3"
+    );
+    // A quiet meeting is never cut to what is left: it goes as a whole, and older work has the room.
+    let (desks, _, shown, hidden) = project_at(&snaps, 2, "2026-12-27T10:10:00Z");
+    assert!(shown.is_empty());
+    assert_eq!(hidden, ["meet-6"]);
+    assert_eq!(desks.len(), 2);
+    // Up to three count as they are, and a fourth no longer does.
+    for (seats, taken) in [(1, 1), (2, 2), (3, 3), (4, 3), (12, 3)] {
+        let mut sized = snaps.clone();
+        sized[0] = slot_room_snapshot(
+            "meet",
+            "finished",
+            "finished",
+            seats,
+            "2026-12-27T10:05:00Z",
+            false,
+            false,
+        );
+        let (desks, _, shown, _) = project_at(&sized, 4, "2026-12-27T10:10:00Z");
+        assert_eq!(
+            (shown.len(), desks.len()),
+            (1, 4 - taken),
+            "{seats} at the table"
+        );
+    }
 
     // 2. Newer work pushes an older ended meeting out of the slot limit (`shown: false`).
     let mut pushed = snaps.clone();
@@ -1688,14 +1719,14 @@ fn meetings_share_office_slot_limit_as_one_slot_each_with_overflow_recency_and_f
         ),
         slot_task_snapshot("d-old", "succeeded", "2026-12-27T09:00:00Z"),
     ];
-    let (_, _, shown_recent, _) = project_at(&fail_snaps, 1, "2026-12-27T10:29:00Z");
+    let (_, _, shown_recent, _) = project_at(&fail_snaps, 2, "2026-12-27T10:29:00Z");
     assert_eq!(
         shown_recent,
         ["r-fail"],
         "unsettled failed meeting stays within 30 min"
     );
     let (desks_settled, _, shown_settled, hidden_settled) =
-        project_at(&fail_snaps, 1, "2026-12-27T10:31:00Z");
+        project_at(&fail_snaps, 2, "2026-12-27T10:31:00Z");
     assert!(
         shown_settled.is_empty(),
         "failed meeting settles after 30 min"

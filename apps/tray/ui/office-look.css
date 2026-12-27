@@ -133,7 +133,7 @@
    behind all of it; title and bubbles have the canvas behind them, so they read as well as anywhere. ---- */
 .stage .room { pointer-events: none; }
 .stage .room .zone-title { pointer-events: auto; }
-.stage .room .seat::before { content: ""; position: absolute; inset: -24px -8px -56px; rotate: var(--tilt); transform-origin: 50% 120px; pointer-events: auto; } /* with the word over them and their part of the table */
+.stage .room .seat::before { content: ""; position: absolute; inset: -24px calc((var(--S) - var(--seat)) / 2) calc(var(--S) - var(--head) - var(--deep) + 8px); rotate: var(--tilt); transform-origin: 50% calc(var(--head) + 24px); pointer-events: auto; } /* with the word over them and their part of the table */
 .stage .table { position: absolute; left: var(--lx); top: var(--ly); display: block; }
 .table > i { position: absolute; left: 0; top: 0; display: block; }
 .table b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; will-change: transform; }
@@ -142,7 +142,7 @@
 .pinion .arbor { fill: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); transition: opacity 220ms ease-out; }
 .room[data-crowd] .pinion .arbor { opacity: 0; } /* the number has its place */
 :root:root .stage .room-more:is(:hover, :focus-visible, [aria-expanded="true"]) ~ .table .pinion :is(path:not(.glint), .drop) { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
-.stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 27 * var(--su, var(--u)) - 38px)); width: var(--title-w); flex-direction: column; align-items: center; justify-content: flex-end; gap: 0; text-align: center; }
+.stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y)); width: var(--title-w); flex-direction: column; align-items: center; justify-content: flex-end; gap: 0; text-align: center; }
 .stage .room .zone-title { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
 .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
 .stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--tu, var(--u))) var(--bg); }

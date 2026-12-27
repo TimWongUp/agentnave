@@ -98,50 +98,62 @@ globalThis.OfficeGears = (() => {
   // at it goes with it. In px from that middle: `seats` where each figure meets the table and at which angle from straight
   // down, `title` where what it is about stands within the curve, and `pin` the small wheel, which has the number of whoever is
   // not seen at the table on it. `parts` is all of it wherever it swings, so nothing on the canvas ever makes way for it.
-  // How a meeting is cut, all in one place. In px: `near` from the middle of the curve to where people sit, `seat` from one to
-  // the next along it, `deep` the table, `head` and `say` over its edge, `line` of the title and `pad` under it. `lean`: how much of the way a
-  // head leans what is said over it goes along, so that two neighbours' words stand further apart than their heads. `over`: how much
-  // of a place there is past the last one. `swing`: degrees it goes either way; ms: `rock` to and fro, `settle` back to level.
-  const TABLE = { near: 560, seat: 144, over: 0.5, deep: 96, head: 96, say: 40, lean: 0.4, line: 38, pad: 8, swing: 4, rock: 7000, settle: 1800 };
-  const CROWD_SEATS = 4, CROWD_AT = CROWD_SEATS + 1; // so many are seen at most; from one more on the rest are counted on the small wheel
+  // How a meeting is cut, all in one place, from two sizes: that of a figure, which is the one the second level has (chat-office.js),
+  // and the text's (--u). So it gets larger and smaller with them, and what stands on it always has its room. In px: `seat` from one
+  // to the next along the curve, as wide as a figure or as what is said over it; `near` from the middle of the curve to where people
+  // sit; `head` from there up to the top of a figure, `say` where the words over it end; `lip` the board seen from above and `deep`
+  // all of the table, with two lines of a name on its front; `aloud` the largest text there is room for over a head: on the fullest
+  // floors that room goes to everyone's size, and what is said shows up close only; `title` half the width of what stands over them all, and `lines` its height.
+  const cut = (size, text) => {
+    const seat = Math.max(1.125 * size, 52.5 * text), aloud = text > 3 ? 1.2 : text, lip = 0.12 * size, deep = Math.max(0.6 * size, 26 * text + lip + 14), head = 0.75 * size;
+    return { size, text, seat, near: 3.9 * seat, head, aloud, say: head + 26.5 * aloud, lip, deep, title: Math.max(1.5 * seat - 10, 78 * text), lines: 32 * text, pad: 4 + 2 * text };
+  };
+  // `lean`: how much of the way a head leans what is said over it goes along, so that two neighbours' words stand further apart
+  // than their heads. `over`: how much of a place there is past the last one. `swing`: degrees it goes either way; ms: `rock` to and
+  // fro, `settle` back to level.
+  const TABLE = { over: 0.5, lean: 0.4, swing: 4, rock: 7000, settle: 1800 };
+  const CROWD_SEATS = 3, CROWD_AT = CROWD_SEATS + 1; // so many are seen at most; from one more on the rest are counted on the small wheel
   const SWING = (TABLE.swing * Math.PI) / 180, ROCK = TABLE.rock, SETTLE = TABLE.settle;
-  // Every table is a piece of the same round, so the small wheel stands where it does whoever comes, and one for more `places`
-  // only goes on at both ends.
-  function table(places) {
-    const Z = Math.round((2 / M) * (TABLE.near + TABLE.deep + RIM + DOWN - 2)), z = TEETH.pinion;
-    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, last = ((places - 1) / 2) * each, end = last + TABLE.over * each, half = end + step / 4;
+  // Every table of one cut is a piece of the same round, so the small wheel stands where it does whoever comes, and one for more
+  // `places` only goes on at both ends.
+  function table(places, cut) {
+    const { size, text, seat, near, head, aloud, say, deep } = cut, Z = Math.round((2 / M) * (near + deep + RIM + DOWN - 2)), z = TEETH.pinion;
+    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - deep + 2, each = seat / R, last = ((places - 1) / 2) * each, end = last + TABLE.over * each, half = end + step / 4;
     const on = (r, a) => ({ a, x: r * Math.sin(a), y: r * Math.cos(a) });
     const seats = Array.from({ length: places }, (_, i) => on(R, i * each - last));
     // Over whatever is said, however far that swings up.
-    const title = { w: 2 * Math.max(170, end * R - 10), y: (R - TABLE.head - TABLE.say + 10) * Math.cos(last + SWING) - 10 - TABLE.pad, h: 2 * TABLE.line };
+    const title = { w: 2 * cut.title, y: (R - head - 17 * aloud) * Math.cos(last + SWING) - 9.5 * aloud - cut.pad, h: cut.lines };
     const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], [...pin, 0, 0, wheel(z).tip + 2.5]];
     const swept = (r, to, wide) => { const n = Math.ceil((2 * to * r) / (0.8 * wide)); for (let i = 0; i <= n; i++) { const { x, y } = on(r, to * ((2 * i) / n - 1)); parts.push([x, y, 0, 0, wide]); } };
     swept((tip + R) / 2, half + SWING, (tip - R) / 2);
     for (const to of [-1, 1]) for (const r of [tip - 10, R + 10]) { const { x, y } = on(r, to * (half + SWING - 10 / r)); parts.push([x, y, 0, 0, 10]); } // round shapes leave its corners out
-    for (const up of [0.25, 0.75]) swept(R - up * (TABLE.head + TABLE.say), last + SWING, 62);
-    return { Z, z, R, end, half, pin, seats, title, parts, key: String(places) };
+    for (const up of [0.25, 0.75]) swept(R - up * say, last + SWING, 0.485 * size);
+    // How far apart what two neighbours say is, at the end where the table is steepest and with it swung there.
+    const pitchOf = (R - TABLE.lean * (head + 17 * aloud)) * (Math.sin(each + SWING) - Math.sin(SWING));
+    return { Z, z, R, end, half, pin, seats, title, parts, cut, say: pitchOf, key: `${places}|${size.toFixed(2)}|${text}` };
   }
   // More than CROWD_SEATS sit at the table of as many. Fewer keep the room of that one, so whoever joins moves nobody and makes
-  // nothing on the canvas smaller.
-  const FULL = table(CROWD_SEATS);
-  const meeting = (n) => {
-    if (n >= CROWD_SEATS) return FULL;
-    const plan = table(Math.max(1, n));
-    if (!n) return { ...plan, key: "0" }; // nobody to keep it for
-    return { ...plan, own: plan.parts, parts: [plan.parts[0], ...FULL.parts] };
-  };
-  const sayPitch = (() => { const [a, b] = meeting(2).seats, { R } = meeting(2); return (R - TABLE.lean * (TABLE.head + 17)) * (Math.sin(b.a) - Math.sin(a.a)); })(); // how far apart what two neighbours say is
+  // nothing on the canvas smaller. Made once for each size the canvas takes.
+  const cuts = new Map();
+  function meeting(n, size = 171, text = 1.3) {
+    const key = `${size.toFixed(2)}|${text}`;
+    if (!cuts.has(key)) cuts.set(key, { cut: cut(size, text), plans: [] });
+    const { cut: own, plans } = cuts.get(key), at = Math.min(n, CROWD_SEATS), full = (plans[CROWD_SEATS] ||= table(CROWD_SEATS, own));
+    if (plans[at]) return plans[at];
+    const plan = table(Math.max(1, at), own);
+    return (plans[at] = at ? { ...plan, own: plan.parts, parts: [plan.parts[0], ...full.parts] } : { ...plan, key: `0|${key}` }); // nobody to keep it for
+  }
 
   const pinned = (z) => Math.ceil(wheel(z).tip + 1); // how far from its middle the small wheel is the pointer's
   // Where the pointer is on a meeting, in one piece: all of the table as far as it swings, everyone at it with what they say,
   // the title over them, and the pinion. What lies in the corners between
   // these is the meeting's as well, or the pointer would change there for a few pixels. All of it winds one way round.
-  function zone({ Z, z, R, half, pin, title, seats }) {
-    const { tip } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = pinned(z), from = -half - SWING, to = -from, head = seats.at(-1).a + SWING + Math.atan2(TABLE.seat / 2 + 2, R - TABLE.head - 28);
+  function zone({ Z, z, R, half, pin, title, seats, cut: { seat, head: high, say } }) {
+    const { tip } = wheel(Z), near = R - say, far = tip + 1, small = pinned(z), from = -half - SWING, to = -from, brow = R - high - 28, head = seats.at(-1).a + SWING + Math.atan2(seat / 2 + 2, brow);
     const xy = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`, on = (r, a, [x, y] = [0, 0]) => xy(x + r * Math.sin(a), y + r * Math.cos(a)), round = (r, x, y) => `M${xy(x + r, y)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
     const w = title.w / 2, over = `M${xy(-w, title.y - title.h - 14)}H${w.toFixed(1)}V${R.toFixed(1)}H${(-w).toFixed(1)}Z`;
     // Straight across from the head at one end to that at the other: the hollow between them and the title is no gap either.
-    const table = `M${on(near, -head)}L${on(near, head)}L${on(far, to)}A${far} ${far} 0 0 1 ${on(far, from)}Z`;
+    const table = `M${on(near, -head)}L${on(near, head)}L${on(brow, head)}L${on(far, to)}A${far} ${far} 0 0 1 ${on(far, from)}L${on(brow, -head)}Z`;
     // The two lines that touch both the rim and the pinion, as far as the table goes.
     const mid = Math.atan2(...pin), lean = Math.acos((far - small) / Math.hypot(...pin)), [a, b] = [Math.max(from, mid - lean), Math.min(to, mid + lean)];
     const neck = `M${on(far, a)}L${on(near, mid)}L${on(far, b)}L${on(small, b, pin)}L${on(0, 0, pin)}L${on(small, a, pin)}Z`;
@@ -381,15 +393,20 @@ globalThis.OfficeGears = (() => {
     const t = now(), quick = calm || still() || held !== null;
     if (!host.bench) {
       const part = (cls, turn) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); el.append(b); host.append(el); return { el, b, turn }; };
-      const rack = part("rack", (a) => a), pin = part("pinion", (a) => pinion(plan, a));
-      Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
+      const rack = part("rack", (a) => a), pin = part("pinion", (a) => pinion(host.bench.plan, a));
+      stand(pin, plan);
       hosts.add(host);
       host.bench = { host, plan, scene, on: null, at: () => ({ a: 0 }), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
       scene.bench = host.bench;
       sight?.observe(scene);
     }
     const own = host.bench, before = own.at;
-    if (own.plan.key !== plan.key) stretch(own, plan, quick);
+    if (own.plan.cut !== plan.cut) { // of another size: all of it is made anew, and goes on from where it is
+      own.plan = plan;
+      stand(own.parts[1], plan);
+      recast(own);
+      if (own.on !== null) swing(host);
+    } else if (own.plan.key !== plan.key) stretch(own, plan, quick);
     if (own.wet !== wet()) recast(own);
     if (own.on === on) return level(host);
     own.on = on;
@@ -408,6 +425,7 @@ globalThis.OfficeGears = (() => {
     }
     swing(host);
   }
+  const stand = ({ el }, { pin }) => Object.assign(el.style, { left: `${pin[0].toFixed(1)}px`, top: `${pin[1].toFixed(1)}px` });
   function recast(own) {
     own.wet = wet();
     own.parts[0].b.replaceChildren(own.rim = rim(own.plan));
@@ -617,5 +635,5 @@ globalThis.OfficeGears = (() => {
     const slots = Array.from({ length: pick.length }, (_, i) => kept[i] || fresh.shift());
     return { slots, hidden: items.length - slots.length };
   }
-  return { recut, M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, pinned, sayPitch, crowdPick, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
+  return { recut, M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, pinned, crowdPick, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
 })();

@@ -586,7 +586,7 @@ pub(crate) fn watched_group(path: &str) -> Option<String> {
     requested_group(path).map(str::to_owned)
 }
 
-/// `limit` counts team leads, direct employees, and meetings (one slot per meeting; ADR-0169).
+/// `limit` counts team leads, direct employees, and meetings (as many as are seen at the table, three at most; ADR-0169).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn respond(
     path: &str,

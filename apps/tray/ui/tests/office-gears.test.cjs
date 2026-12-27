@@ -100,31 +100,34 @@ test("neighbours never touch, in the mesh or back from it, and everyone stays wi
   assert.ok(G.apart(G.TEETH.lead) + G.OUT - tip > G.wheel(G.TEETH.lead).tip, "back from the mesh the teeth are apart");
 });
 
+// How large a figure and how large the text is on the floor: roomy, crowded, and as full as it gets.
+const CUTS = [[175, 1.3], [174, 1.9], [165, 2.45], [153, 2.95], [150, 3.05], [132.4, 3.5]];
+
 test("a meeting's table rolls on a wheel right under its middle: everyone with the same room, upright on it, and no tooth ever in another", () => {
   const { G } = gears(), { tip, pitch: small } = G.wheel(G.TEETH.pinion), swung = [0, G.SWING, -G.SWING, 0.37 * G.SWING, -0.61 * G.SWING];
   const holds = (parts, x, y) => parts.some(([X, Y, w, h, r]) => Math.hypot(Math.max(0, Math.abs(X - x) - w), Math.max(0, Math.abs(Y - y) - h)) <= r + 5); // others keep further off than that
   const on = (r, a) => [r * Math.sin(a), r * Math.cos(a)];
-  let wide = 0;
-  for (const [what, plan, n] of [1, 2, 3, 4].map((n) => [`${n}`, G.meeting(n), n])) {
-    const { Z, z, seats, end, half, pin, title, parts, R } = plan, { step, pitch, root } = G.wheel(Z), top = R - G.TABLE.head - G.TABLE.say + 4;
+  for (const [size, text] of CUTS) for (const n of [1, 2, 3]) {
+    const what = `${n} of ${size} with text of ${text}`, plan = G.meeting(n, size, text), full = G.meeting(3, size, text), { cut } = plan, half1 = size * 0.41;
+    const { Z, z, seats, end, half, pin, title, parts, R } = plan, { step, pitch, root } = G.wheel(Z), top = R - cut.say + 4;
     assert.equal(seats.length, n);
     near(seats.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
-    for (let i = 1; i < seats.length; i++) near((seats[i].a - seats[i - 1].a) * R, G.TABLE.seat, 1e-6, `${what}: as far apart as any two`);
+    for (let i = 1; i < seats.length; i++) near((seats[i].a - seats[i - 1].a) * R, cut.seat, 1e-6, `${what}: as far apart as any two`);
     for (const { a, x, y } of seats) { near(Math.hypot(x, y), R, 1e-6, `${what}: their feet are at the edge of the table`); near(Math.atan2(x, y), a, 1e-9, `${what}: and they lean as it does there`); }
-    assert.ok((end - seats.at(-1).a) * R >= G.TABLE.seat / 2 - 1e-6, `${what}: the table reaches past the last one`);
-    assert.ok(end * R > wide, "the more there are, the longer it is");
-    wide = end * R;
-    assert.deepEqual([Z, R, pin], [G.meeting(4).Z, G.meeting(4).R, G.meeting(4).pin], `${what}: a piece of the same round, on the same wheel`);
-    assert.ok(R + G.TABLE.deep > root - G.RIM && R + G.TABLE.deep < root, `${what}: the teeth stand out from under the table`);
+    assert.ok((end - seats.at(-1).a) * R >= cut.seat / 2 - 1e-6, `${what}: the table reaches past the last one`);
+    assert.ok(cut.seat >= size, `${what}: nobody is over their neighbour`);
+    if (n > 1) assert.ok(end > G.meeting(n - 1, size, text).end, "the more there are, the longer it is");
+    assert.deepEqual([Z, R, pin], [full.Z, full.R, full.pin], `${what}: a piece of the same round, on the same wheel`);
+    assert.ok(R + cut.deep > root - G.RIM && R + cut.deep < root, `${what}: the teeth stand out from under the table`);
     assert.equal(pin[0], 0, `${what}: the wheel is right under the middle`);
     near(pin[1], pitch + small, 1e-9, `${what}: and they mesh`);
-    assert.ok(pin[1] - tip > R + G.TABLE.deep, `${what}: the wheel is clear of whatever is on the table`);
+    assert.ok(pin[1] - tip > R + cut.deep, `${what}: the wheel is clear of whatever is on the table`);
     for (const by of swung) {
       // Nothing is said over the title, and whoever sits there, the table, the wheel and the number are within what others keep clear of.
       for (const { a } of seats) {
-        // What they say is level, straight over the head whichever way that leans; as its text grows, the title makes way (chat.css, .say; office-look.css, .zone-h).
-        for (const u of [1.2, 1.4, 2, 3, 3.5]) assert.ok((R - 96 - 17 * u) * Math.cos(a + by) - 9.5 * u >= title.y - Math.max(0, 27 * u - 38), `${what} at ${by}, text of ${u}: the title is clear of what they say`);
-        for (const [r, side] of [[R, -52], [R, 52], [top, -52], [top, 52]]) { const [x, y] = on(r, a + by); assert.ok(holds(parts, x + side * Math.cos(a + by), y - side * Math.sin(a + by)), `${what} at ${by}: their room`); }
+        // What they say is level, straight over the head whichever way that leans, and no larger than there is room for (chat.css, .say; chat-office.js, fitSays).
+        for (const u of [0.6, 1.2, cut.aloud]) assert.ok((R - cut.head - 17 * u) * Math.cos(a + by) - 9.5 * u >= title.y + 2, `${what} at ${by}, text of ${u}: the title is clear of what they say`);
+        for (const [r, side] of [[R, -half1], [R, half1], [top, -half1], [top, half1]]) { const [x, y] = on(r, a + by); assert.ok(holds(parts, x + side * Math.cos(a + by), y - side * Math.sin(a + by)), `${what} at ${by}: their room`); }
       }
       for (const a of [-half, -half / 2, 0, half / 2, half]) for (const r of [R, G.wheel(Z).tip]) assert.ok(holds(parts, ...on(r, a + by)), `${what} at ${by}: the table's room`);
       assert.ok(Math.abs(by) + step <= half, `${what}: there are teeth where the wheel is`);
@@ -136,20 +139,20 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
   }
   near((G.SWING * 180) / Math.PI, 4, 0.01, "a little");
   assert.ok(Math.max(...Array.from({ length: 999 }, (_, i) => Math.abs(G.rock(i * 37)))) <= G.SWING && G.ROCK >= 6000 && G.ROCK <= 8000, "and slowly");
-  // From five on it is the table of four, and its wheel has room for how many more there are: two digits as well, at the
+  // From four on it is the table of three, and its wheel has room for how many more there are: two digits as well, at the
   // largest their text gets (chat.css, .room-more), within the teeth and in tide within the glint.
-  for (const n of [5, 12, 40]) assert.equal(G.meeting(n), G.meeting(G.CROWD_SEATS));
-  // The widths are what a browser measures of "+8" and "+12", in ems.
-  const { root: inner } = G.wheel(G.meeting(5).z), css = readFileSync(`${__dirname}/../chat.css`, "utf8"), set = (rule) => Number(rule.exec(css)[1]);
+  for (const cut of CUTS) for (const n of [4, 5, 12, 40]) assert.equal(G.meeting(n, ...cut), G.meeting(G.CROWD_SEATS, ...cut));
+  // The widths are what a browser measures of "+9" and "+12", in ems.
+  const { root: inner } = G.wheel(G.meeting(4).z), css = readFileSync(`${__dirname}/../chat.css`, "utf8"), set = (rule) => Number(rule.exec(css)[1]);
   for (const [size, em] of [[set(/\.room-more > \.n \{ font-size: calc\((\d+) \*/), 1.25], [set(/\.room-more\[data-long\] > \.n \{ font-size: calc\((\d+) \*/), 1.83]]) {
     assert.ok(size >= 12, "never smaller than any other text there");
     assert.ok(Math.hypot(em, 0.72) * size * 3.5 / 2 < inner - 3, `${size}: ${Math.hypot(em, 0.72) * size * 3.5 / 2} within ${inner}`);
   }
-  // Up to four take the room of that, so nobody on the canvas moves or gets smaller as others join.
+  // Up to three take the room of that, so nobody on the canvas moves or gets smaller as others join.
   const room = ({ parts }) => [[0, -1], [1, -1], [0, 1], [1, 1]].map(([k, sign]) => Math.round(sign * Math.max(...parts.map((p) => sign * p[k] + p[k + 2] + p[4]))));
-  for (const n of [1, 2, 3, 4]) assert.deepEqual(room(G.meeting(n)), room(G.meeting(5)));
+  for (const cut of CUTS) for (const n of [1, 2, 3]) assert.deepEqual(room(G.meeting(n, ...cut)), room(G.meeting(4, ...cut)));
   // What there is to set is in one place.
-  assert.deepEqual([G.TABLE.near, G.TABLE.swing, G.TABLE.rock, G.SWING, G.ROCK, G.SETTLE], [560, 4, 7000, (4 * Math.PI) / 180, G.TABLE.rock, G.TABLE.settle]);
+  assert.deepEqual([G.TABLE.swing, G.TABLE.rock, G.SWING, G.ROCK, G.SETTLE], [4, 7000, (4 * Math.PI) / 180, G.TABLE.rock, G.TABLE.settle]);
 });
 
 test("a meeting's table starts, stops and comes to rest without a jump, whoever sits at it goes with it, and what they say stays level", () => {
@@ -352,27 +355,28 @@ test("whatever became of someone their wheel has all its teeth, and the state is
   assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
 });
 
-test("from five on four are seen: whoever is at their answer, who waits for a reply, who answered last, and nobody moves for less", () => {
+test("from four on three are seen: whoever is at their answer, who waits for a reply, who answered last, and nobody moves for less", () => {
   const { G } = gears();
-  assert.deepEqual([G.CROWD_AT, G.CROWD_SEATS], [5, 4]);
+  assert.deepEqual([G.CROWD_AT, G.CROWD_SEATS], [4, 3]);
   const mk = (key, extra = {}) => ({ key, ask: false, run: false, done: false, lastAt: 0, ...extra }), run = { run: true }, ask = { ask: true }, done = (lastAt = 0) => ({ done: true, lastAt });
   const pick = (list, prev) => { const { slots, hidden } = G.crowdPick(list.map(([key, extra]) => mk(key, extra)), prev); return [slots.join(""), hidden]; };
-  assert.deepEqual(pick([["a", run], ["b", done()], ["c"], ["d", ask]]), ["abcd", 0], "up to four everyone is there, as listed");
-  assert.deepEqual(pick([["a", done(9)], ["b", run], ["c", ask], ["d", run], ["e", run], ["f", ask]]), ["bcde", 2], "at work before waiting, and among equals as listed");
-  assert.deepEqual(pick([["a", done(1)], ["b", run], ["c", done(3)], ["d", run], ["e", done(2)]]), ["bcde", 1], "the places left go to who answered last");
-  assert.deepEqual(pick([["a", done(100)], ["b", done(500)], ["c", done(300)], ["d", done(400)], ["e", done(200)]]), ["bcde", 1]);
-  assert.deepEqual(pick([["a"], ["b", done()], ["c", done()], ["d"], ["e", done()], ["f", done()]]), ["bcef", 2], "who has not been asked yet comes last");
+  assert.deepEqual(pick([["a", run], ["b", done()], ["c", ask]]), ["abc", 0], "up to three everyone is there, as listed");
+  assert.deepEqual(pick([["a", done(9)], ["b", ask], ["c", run], ["d", run], ["e", ask]]), ["bcd", 2], "at work before waiting, and among equals as listed");
+  assert.deepEqual(pick([["a", ask], ["b", run], ["c", run], ["d", run]]), ["bcd", 1], "nor does who waits come before one at work");
+  assert.deepEqual(pick([["a", done(1)], ["b", run], ["c", done(3)], ["d", done(2)]]), ["bcd", 1], "the places left go to who answered last");
+  assert.deepEqual(pick([["a", done(100)], ["b", done(500)], ["c", done(300)], ["d", done(400)], ["e", done(200)]]), ["bcd", 2]);
+  assert.deepEqual(pick([["a"], ["b", done()], ["c"], ["d", done()], ["e", done()]]), ["bde", 2], "who has not been asked yet comes last");
   // A poll that brings nothing new, and a later answer of someone else, move nobody.
   const idle = [["a", done(100)], ["b", done(500)], ["c", done(300)], ["d", done(400)], ["e", done(900)]];
-  assert.deepEqual(pick(idle, ["a", "b", "c", "d"]), ["abcd", 1]);
+  assert.deepEqual(pick(idle, ["a", "b", "c"]), ["abc", 2]);
   // Someone sets to work: they get the place of who comes last by now, and the others keep theirs.
-  assert.deepEqual(pick([["a", run], ["b", done(5)], ["c", run], ["d", run], ["e", run]], ["a", "b", "c", "d"]), ["aecd", 1]);
-  assert.deepEqual(pick([["a", run], ["b", run], ["c", run], ["d", run], ["e", run]], ["b", "c", "d", "e"]), ["bcde", 1], "nobody at work makes way for another");
-  assert.deepEqual(pick([["a", ask], ["b", run], ["c", run], ["d", run], ["e", run]], ["b", "c", "d", "e"]), ["bcde", 1], "nor for one who waits");
-  assert.deepEqual(pick([["a", ask], ["b", run], ["c", done(9)], ["d", run], ["e", run]], ["b", "c", "d", "e"]), ["bade", 1], "one who has answered does");
+  assert.deepEqual(pick([["a", run], ["b", done(5)], ["c", run], ["d", run]], ["a", "b", "c"]), ["adc", 1]);
+  assert.deepEqual(pick([["a", run], ["b", run], ["c", run], ["d", run]], ["b", "c", "d"]), ["bcd", 1], "nobody at work makes way for another");
+  assert.deepEqual(pick([["a", ask], ["b", run], ["c", run], ["d", run]], ["b", "c", "d"]), ["bcd", 1], "nor for one who waits");
+  assert.deepEqual(pick([["a", ask], ["b", run], ["c", done(9)], ["d", run]], ["b", "c", "d"]), ["bad", 1], "one who has answered does");
   // Someone leaves the meeting, or joins it.
-  assert.deepEqual(pick([["a", run], ["c", run], ["d", run], ["e", done()]], ["a", "b", "c", "d"]), ["aecd", 0]);
-  assert.deepEqual(pick([["a", run], ["c", run], ["d", run]], ["a", "b", "c", "d"]), ["acd", 0]);
+  assert.deepEqual(pick([["a", run], ["c", run], ["d", done()]], ["a", "b", "c"]), ["adc", 0]);
+  assert.deepEqual(pick([["a", run], ["c", run]], ["a", "b", "c"]), ["ac", 0]);
   assert.deepEqual(pick([["x", run], ["a", run], ["b", run]], ["a", "b"]), ["abx", 0]);
 });
 
@@ -455,9 +459,9 @@ test("a table that gets shorter and longer again before that is over keeps the e
     const { G, host, runs, root } = gears(), table = host("table"), scene = host("mscene"), edges = () => [...table.querySelectorAll(".rack b")[0].children];
     root.dataset.officeTheme = theme;
     const seat = (n) => G.bench(table, G.meeting(n), { on: true, scene });
-    seat(4);
+    seat(3);
     const seen = [];
-    for (const n of [3, 4, 2, 4]) {
+    for (const n of [2, 3, 1, 3]) {
       const before = edges().find((one) => !seen.includes(one) && one === table.bench.rim);
       seat(n);
       assert.ok(before && table.bench.rim !== before && edges().includes(table.bench.rim) && edges().includes(before), `${theme}: to ${n}, the one it had and the one it gets`);
@@ -542,4 +546,25 @@ test("with less motion wanted no message moves and the chain lies still", () => 
   root.removeAttribute("data-still");
   G.refresh();
   assert.equal(runs.length, 2);
+});
+
+test("a table of another size is made anew where it is, goes on as it was, and its wheel is under it", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const { G, host, root } = gears(), table = host("table"), scene = host("mscene");
+    root.dataset.officeTheme = theme;
+    G.bench(table, G.meeting(3, 175, 1.3), { on: true, scene });
+    const { bench } = table, { rim } = bench, small = G.meeting(3, 132.4, 3.5), swing = bench.at(5000).a;
+    G.bench(table, small, { on: true, scene });
+    assert.ok(table.bench === bench && bench.rim !== rim && bench.at(5000).a === swing, theme);
+    assert.deepEqual([...table.querySelectorAll(".rack b")[0].children], [bench.rim], `${theme}: one edge, and nothing of the old one`);
+    assert.equal(table.querySelector(".pinion").style.top, `${small.pin[1].toFixed(1)}px`, `${theme}: the wheel stands where it does for this table`);
+    const [, pin] = bench.parts;
+    assert.ok(Math.abs(pin.turn(0.05) - G.pinion(small, 0.05)) < 1e-9, `${theme}: and turns as this table takes it along`);
+  }
+});
+
+test("a meeting shows as many as it is counted for in the limit of the office", () => {
+  const { G } = gears(), rust = readFileSync(`${__dirname}/../../src/stage/group.rs`, "utf8");
+  assert.equal(Number(/const MEETING_FIGURES: usize = (\d+);/.exec(rust)[1]), G.CROWD_SEATS);
+  assert.equal(Number(/u\.item\.seats\?\.length \|\| 0, 1\), (\d+)\)/.exec(readFileSync(`${__dirname}/../mock.js`, "utf8"))[1]), G.CROWD_SEATS);
 });
