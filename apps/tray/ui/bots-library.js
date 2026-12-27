@@ -88,6 +88,7 @@
     const [oldSkills, oldMcps] = [byId(library?.skills), byId(library?.mcps)];
     const [newSkills, newMcps] = [byId(prop.skills), byId(prop.mcps)];
     const placed = new Set();
+    const resolve = (ids, added, old) => (ids || []).map((id) => added.get(id) || old.get(id) || { id, name: id });
     const take = (kind, ids, added, old) => (ids || []).map((id) => {
       placed.add(`${kind}:${id}`);
       return added.get(id) || old.get(id) || { id, name: id };
@@ -109,8 +110,8 @@
 
     const section = (title, id, head, assignment) => {
       const removed = [
-        ...take("skill", assignment?.remove_skills, newSkills, oldSkills),
-        ...take("mcp", assignment?.remove_mcps, newMcps, oldMcps),
+        ...resolve(assignment?.remove_skills, newSkills, oldSkills),
+        ...resolve(assignment?.remove_mcps, newMcps, oldMcps),
       ].map((item) => item.name);
       return h("section.bot-proposal-bot", { "data-proposal-bot": id },
         h("div.bot-name-row", {}, h("b.bot-name", {}, title), h("span.bot-id-tag", {}, id)),
@@ -123,7 +124,7 @@
     const sections = (prop.new_bots || []).map((bot) => {
       const assignment = assignments.get(bot.id);
       assignments.delete(bot.id);
-      const picks = [bot, ...(bot.fallbacks || [])].map(hooks.pickText);
+      const picks = [bot, ...(bot.fallbacks || []).filter((pick) => pick && typeof pick === "object")].map(hooks.pickText);
       return section(L(`新员工：${bot.name}`, `New specialist: ${bot.name}`), bot.id, [
         h("p.bot-desc", {}, bot.description),
         h("dl.bot-proposal-seat", {},
@@ -190,10 +191,11 @@
               const [mcpId, key] = compound.split("\0");
               (secret_values[mcpId] ||= {})[key] = val;
             }
-            const body = Object.keys(secret_values).length ? { id: prop.id, secret_values } : { id: prop.id };
-            // As the form does: a seat's model must be one the client settings list.
-            for (const bot of prop.new_bots || []) await hooks.listSeat(bot);
+            const body = { id: prop.id };
+            if (prop.proposal_sha256) body.proposal_sha256 = prop.proposal_sha256;
+            if (Object.keys(secret_values).length) body.secret_values = secret_values;
             const res = await AN.post("/app/bots/library/proposals/confirm", body);
+            if (res?.members_document) hooks.applyMembers?.(res.members_document);
             await hooks.reload();
             const failure = res?.failures?.[0];
             if (failure) hooks.say(failure.error || L("已应用，但部分宿主规则同步失败", "Applied, but some host rule updates failed"), true);

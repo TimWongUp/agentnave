@@ -700,6 +700,115 @@ fn save_merged_with_disabled(
     })
 }
 
+fn same_model_spelling(provider: &str, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if provider == "codex" {
+        return a.strip_prefix("codex/").unwrap_or(a) == b.strip_prefix("codex/").unwrap_or(b);
+    }
+    false
+}
+
+/// Result of atomically recording missing seat models in `members.json` for a proposal.
+pub(crate) struct MembersUpdate {
+    pub document: Value,
+    pub previous: Option<Vec<u8>>,
+}
+
+/// Atomically checks `allowed_models` and records any missing models for proposal `new_bots`
+/// under `MEMBERS_LOCK` (ADR-0175). Returns `Some(MembersUpdate)` only when `members.json` was
+/// modified on disk; call `restore_members_snapshot` if a later step fails.
+pub(crate) fn ensure_seat_models(
+    root: &Path,
+    picks: &[(&str, &str)],
+) -> Result<Option<MembersUpdate>, (u16, String)> {
+    if picks.is_empty() || crate::PREVIEW {
+        return Ok(None);
+    }
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(mut doc) = read(root).map_err(|e| (409, e))? else {
+        return Ok(None);
+    };
+    let mut dirty = false;
+    for &(provider, model) in picks {
+        if let Some(pool) = doc["clis"][provider]["allowed_models"].as_array()
+            && !pool.iter().any(|item| {
+                item.as_str()
+                    .is_some_and(|m| same_model_spelling(provider, m, model))
+            })
+        {
+            return Err((400, format!("{model} 不在 {provider} 的可用模型里")));
+        }
+        let already = doc["clis"][provider]["models"]
+            .as_object()
+            .is_some_and(|models| {
+                models
+                    .keys()
+                    .any(|known| same_model_spelling(provider, known, model))
+            });
+        if !already {
+            if !doc["clis"].is_object() {
+                doc["clis"] = json!({});
+            }
+            let clis = doc["clis"].as_object_mut().expect("clis object");
+            let cli = clis
+                .entry(provider.to_owned())
+                .or_insert_with(|| json!({"models": {}}));
+            if !cli["models"].is_object() {
+                cli["models"] = json!({});
+            }
+            cli["models"]
+                .as_object_mut()
+                .expect("models object")
+                .insert(model.to_owned(), json!({}));
+            dirty = true;
+        }
+    }
+    if !dirty {
+        return Ok(None);
+    }
+    validate(&doc).map_err(|e| (400, e))?;
+    let path = root.join(FILE);
+    let previous = fs::symlink_metadata(&path)
+        .ok()
+        .filter(|m| m.is_file() && !m.file_type().is_symlink())
+        .and_then(|_| fs::read(&path).ok());
+    write_atomic(root, FILE, &doc).map_err(|e| (409, e))?;
+    Ok(Some(MembersUpdate {
+        document: doc,
+        previous,
+    }))
+}
+
+/// Restores `members.json` from a prior snapshot under `MEMBERS_LOCK` when a proposal confirmation
+/// rolls back; never overwrites or removes a symlink.
+pub(crate) fn restore_members_snapshot(root: &Path, previous: Option<&[u8]>) {
+    let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = root.join(FILE);
+    match previous {
+        Some(bytes) => {
+            if let Ok(meta) = fs::symlink_metadata(&path)
+                && (!meta.is_file() || meta.file_type().is_symlink())
+            {
+                return;
+            }
+            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(root)
+                && tmp.write_all(bytes).is_ok()
+                && tmp.as_file().sync_all().is_ok()
+            {
+                let _ = tmp.persist(&path);
+            }
+        }
+        None => {
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());

@@ -249,7 +249,11 @@
     isMigrationBlocked,
     pickText,
     botName: (id) => botOf(id)?.name || id,
-    listSeat: (bot) => S.listSeatModel?.(bot),
+    applyMembers: (doc) => {
+      if (!doc) return;
+      if (typeof S.applyServerMembers === "function") S.applyServerMembers(doc);
+      else S.savedSnapshot = JSON.stringify(doc);
+    },
   });
 
   function renderLibraryTabs() {

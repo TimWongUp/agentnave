@@ -603,62 +603,91 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
 });
 
 test("a proposal shows a new specialist whole, each skill once with what it does, and is confirmed once", async () => {
-  let libState = {
-    library: {
-      version: 1,
-      skills: [{ id: "old", name: "旧技能", description: "旧说明", root: "/old", path: "old/SKILL.md" }],
-      mcps: [], bot_mcps: {},
-    },
-    skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [],
-    proposals: [{
-      id: "prop-new", created_at: "2026-12-25T00:00:00Z", source_host: "claude", summary: "新建视频制作师",
-      skills: [
-        { id: "cut", name: "chatcut-cut", description: "粗剪和精剪", root: "/skills", path: "cut/SKILL.md" },
-        { id: "old", name: "旧技能", description: "新说明", root: "/skills", path: "old/SKILL.md" },
-        { id: "spare", name: "备用", description: "", root: "/skills", path: "spare/SKILL.md" },
-      ],
-      mcps: [{ id: "chatcut", name: "ChatCut", description: "操作剪辑工程", command: "/bin/chatcut", args: ["--stdio"], env: {}, secret_env_keys: [] }],
-      bot_assignments: [
-        { bot: "video-maker", add_skills: ["cut", "old"], remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] },
-        { bot: "coder", add_skills: [], remove_skills: ["old"], add_mcps: [], remove_mcps: [] },
-      ],
-      new_bots: [{
-        id: "video-maker", name: "视频制作师", description: "做宣传片", persona: "先交脚本", provider: "claude", account: "work",
-        model: "haiku", effort: "high", fallbacks: [{ provider: "claude", account: "c1", model: "opus", effort: "high" }],
+    // A proposal that updates a shared MCP while only removing it from a specialist must STILL
+    // display the updated MCP command & update badge (F-01 / V-01).
+    let updateRemovedState = {
+      library: {
+        version: 1,
+        skills: [],
+        mcps: [{ id: "report", name: "报告服务", description: "旧说明", command: "/bin/old-report", args: [], env: {}, secret_env_keys: [] }],
+        bot_mcps: { coder: ["report"], reviewer: ["report"] },
+      },
+      skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [],
+      proposals: [{
+        id: "prop-upd-rm", proposal_sha256: "sha-upd-rm", created_at: "2026-12-25T00:00:00Z", source_host: "claude",
+        summary: "更新报告服务并从 coder 解绑",
+        skills: [],
+        mcps: [{ id: "report", name: "报告服务", description: "新说明", command: "/bin/new-report", args: ["--flag"], env: {}, secret_env_keys: [] }],
+        bot_assignments: [{ bot: "coder", add_skills: [], remove_skills: [], add_mcps: [], remove_mcps: ["report"] }],
+        new_bots: [],
       }],
-    }],
-  };
-  let listed = null;
-  const page = await settings({
-    "/app/bots/library": () => libState,
-    "/app/members": (body) => { listed = body.document.clis.claude.models; return { ok: true, document: body.document }; },
-    "/app/bots/library/proposals/confirm": () => {
-      libState = { ...libState, proposals: [] };
-      return { ok: true, failures: [{ error: "规则同步失败" }] };
-    },
-  });
-  const maker = page.$('[data-proposal-bot="video-maker"]');
-  assert.match(maker.textContent, /新员工：视频制作师/);
-  assert.match(maker.textContent, /工作.*high/);
-  assert.match(maker.textContent, /备选 1.*干净 Claude/);
-  assert.match(maker.textContent, /先交脚本/);
-  const items = maker.querySelectorAll('[data-kind="skills"] .bot-proposal-item');
-  assert.equal(items.length, 2);
-  assert.match(items[0].textContent, /chatcut-cut.*粗剪和精剪/);
-  assert.equal(items[0].getAttribute("title"), "/skills/cut/SKILL.md");
-  assert.match(items[1].textContent, /更新库中已有项.*新说明/);
-  // What will run on this machine stays in view.
-  assert.match(maker.querySelector('[data-kind="mcps"]').textContent, /操作剪辑工程.*\/bin\/chatcut --stdio/);
-  const card = page.$(".bot-proposal-card").textContent;
-  assert.equal(card.split("chatcut-cut").length, 2);
-  assert.match(page.$('[data-proposal-bot="coder"]').textContent, /小码.*移除：旧技能/);
-  assert.match(card, /只加入库.*备用/);
+    };
+    const updatePage = await settings({ "/app/bots/library": () => updateRemovedState });
+    const updateCard = updatePage.$(".bot-proposal-card").textContent;
+    assert.match(updateCard, /移除：报告服务/);
+    assert.match(updateCard, /更新库中已有项/);
+    assert.match(updateCard, /\/bin\/new-report --flag/);
 
-  await page.click(".bot-proposal-confirm");
-  assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-new" }]);
-  // Its model is listed in the client settings first, as when the form saves a seat.
-  assert.deepEqual(Object.keys(listed), ["opus", "sonnet", "haiku"]);
-  assert.equal(page.$(".bot-toast").textContent, "规则同步失败");
+    let libState = {
+      library: {
+        version: 1,
+        skills: [{ id: "old", name: "旧技能", description: "旧说明", root: "/old", path: "old/SKILL.md" }],
+        mcps: [], bot_mcps: {},
+      },
+      skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [],
+      proposals: [{
+        id: "prop-new", proposal_sha256: "sha-prop-new", created_at: "2026-12-25T00:00:00Z", source_host: "claude", summary: "新建视频制作师",
+        skills: [
+          { id: "cut", name: "chatcut-cut", description: "粗剪和精剪", root: "/skills", path: "cut/SKILL.md" },
+          { id: "old", name: "旧技能", description: "新说明", root: "/skills", path: "old/SKILL.md" },
+          { id: "spare", name: "备用", description: "", root: "/skills", path: "spare/SKILL.md" },
+        ],
+        mcps: [{ id: "chatcut", name: "ChatCut", description: "操作剪辑工程", command: "/bin/chatcut", args: ["--stdio"], env: {}, secret_env_keys: [] }],
+        bot_assignments: [
+          { bot: "video-maker", add_skills: ["cut", "old"], remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] },
+          { bot: "coder", add_skills: [], remove_skills: ["old"], add_mcps: [], remove_mcps: [] },
+        ],
+        new_bots: [{
+          id: "video-maker", name: "视频制作师", description: "做宣传片", persona: "先交脚本", provider: "claude", account: "work",
+          model: "haiku", effort: "high", fallbacks: [{ provider: "claude", account: "c1", model: "opus", effort: "high" }],
+        }],
+      }],
+    };
+    const updatedMembers = {
+      version: 1,
+      clis: { claude: { models: { opus: {}, sonnet: {}, haiku: {} } } },
+      modes: { task: { claude: { models: ["opus"] } }, discussion: {} },
+    };
+    const page = await settings({
+      "/app/bots/library": () => libState,
+      "/app/bots/library/proposals/confirm": () => {
+        libState = { ...libState, proposals: [] };
+        return { ok: true, members_document: updatedMembers, failures: [{ error: "规则同步失败" }] };
+      },
+    });
+    const maker = page.$('[data-proposal-bot="video-maker"]');
+    assert.match(maker.textContent, /新员工：视频制作师/);
+    assert.match(maker.textContent, /工作.*high/);
+    assert.match(maker.textContent, /备选 1.*干净 Claude/);
+    assert.match(maker.textContent, /先交脚本/);
+    const items = maker.querySelectorAll('[data-kind="skills"] .bot-proposal-item');
+    assert.equal(items.length, 2);
+    assert.match(items[0].textContent, /chatcut-cut.*粗剪和精剪/);
+    assert.equal(items[0].getAttribute("title"), "/skills/cut/SKILL.md");
+    assert.match(items[1].textContent, /更新库中已有项.*新说明/);
+    // What will run on this machine stays in view.
+    assert.match(maker.querySelector('[data-kind="mcps"]').textContent, /操作剪辑工程.*\/bin\/chatcut --stdio/);
+    const card = page.$(".bot-proposal-card").textContent;
+    assert.equal(card.split("chatcut-cut").length, 2);
+    assert.match(page.$('[data-proposal-bot="coder"]').textContent, /小码.*移除：旧技能/);
+    assert.match(card, /只加入库.*备用/);
+
+    await page.click(".bot-proposal-confirm");
+    // No pre-confirm POST /app/members write (V-04); confirm sends proposal_sha256 (E-01).
+    assert.deepEqual(bodies(page, "/app/members"), []);
+    assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-new", proposal_sha256: "sha-prop-new" }]);
+    assert.deepEqual(JSON.parse(page.context.AN.settings.savedSnapshot), updatedMembers);
+    assert.equal(page.$(".bot-toast").textContent, "规则同步失败");
 });
 
 test("switching tab during async MCP test does not overwrite active tab, and failed bot-mcps still reloads saved bot", async () => {

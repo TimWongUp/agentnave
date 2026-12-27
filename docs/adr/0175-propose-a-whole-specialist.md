@@ -11,7 +11,7 @@
 ## 决定
 
 - `library-proposals/<id>.json` 增加可选的 `new_bots`（最多 8 位），每项含 `id`、`name`、`description`、`persona` 与固定工位（`provider`、`account`、`model`、`effort`、可选 `fast`、`fallbacks`）。技能和 MCP 仍写在同 `id` 的 `bot_assignments` 里，格式版本不变。没有新员工时不写这个字段，旧版 App 照常读取其他提议。
-- 服务在提交时就拒绝已占用的 `id`、未登记的账号和不在可用模型里的模型。托盘仍是唯一写入者，用户点「同意并应用」后按设置页保存员工的同一路径落盘，任何一步失败都撤回这次确认的全部写入。已有员工的 v1/v2 文件须先在设置页保存一次完成升级，迁移目录无法随提议撤回。
+- 服务在提交时就拒绝已占用的 `id`、未登记的账号和不在该 CLI 已配置的可用模型名单（`allowed_models`）里的模型。托盘仍是唯一写入者，展示待确认提议时校验文件名与 `id` 一致并附带提议内容摘要（`proposal_sha256`）；用户点「同意并应用」后在统一写锁下校验摘要、原子补齐 `members.json` 缺失模型并按设置页保存员工的同一路径落盘，任一步失败（含删除提议文件失败）都撤回这次确认的全部写入且不触碰既有符号链接。已有员工的 v1/v2 文件须先在设置页保存一次完成升级，迁移目录无法随提议撤回。
 - 确认卡按员工分组，新员工显示职责、工位、备选与人设。每个技能和 MCP 只出现一次并带说明；MCP 的启动命令始终可见，技能路径收进悬停提示。
 - 托盘在 `cli-defaults.json` 的各 CLI 条目中加写 `models`（CLI 自己列出的模型 ID 与名称）。`list_members(provider=...)` 的 `provider_details.selectable_models`（及 `list_members(provider="all")` 各平台的 `selectable_models`）返回其中 App 允许使用的全部模型，无参默认总览保持精简不变。
 - 设置页新建员工时，标识放在名称下方。名称得不出英文标识时由用户填写，不再统一填 `specialist`，因为标识建后不可改。

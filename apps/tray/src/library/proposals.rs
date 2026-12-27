@@ -1,15 +1,17 @@
 //! Atomic Agent proposal confirmation & rejection (`library-proposals/<id>.json`).
 
 use super::{
-    LibraryProposal, ProposalNewBot, read_json, read_keys, read_library, read_library_sha,
-    root_key, save_keys, save_library, valid_id, validate_keys, validate_library,
+    LibraryProposal, ProposalNewBot, read_keys, read_library, read_library_sha, read_regular_bytes,
+    root_key, save_keys, save_library, sha256_hex, valid_id, validate_keys, validate_library,
     validate_proposal,
 };
 use crate::bots::{self, BotSkillRef, store::UpgradeQuiescence};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::MutexGuard;
 
 fn safe_proposal_path(root: &Path, id: &str) -> Result<PathBuf, (u16, String)> {
     if !valid_id(id) {
@@ -38,7 +40,18 @@ fn snapshot_file(path: &Path) -> Option<Vec<u8>> {
 fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
     match previous {
         Some(bytes) => {
-            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(path)) {
+            let Some(parent) = path.parent() else {
+                return;
+            };
+            if !bots::store::plain_dir(parent) {
+                return;
+            }
+            if let Ok(meta) = fs::symlink_metadata(path)
+                && (!meta.is_file() || meta.file_type().is_symlink())
+            {
+                return;
+            }
+            if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(parent) {
                 use std::io::Write;
                 if tmp.write_all(bytes).is_ok() && tmp.as_file().sync_all().is_ok() {
                     let _ = tmp.persist(path);
@@ -46,34 +59,71 @@ fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
             }
         }
         None => {
-            let _ = fs::remove_file(path);
+            if fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+            {
+                let _ = fs::remove_file(path);
+            }
         }
     }
+}
+
+/// How one new specialist's directory is undone on rollback without touching symlinks.
+enum HomeUndo {
+    /// Directory did not exist before; remove only if created as a plain directory.
+    RemoveNewDir(PathBuf),
+    /// Plain directory existed before; restore or remove only a plain PERSONA.md.
+    RestorePersona {
+        dir: PathBuf,
+        previous: Option<Vec<u8>>,
+    },
+    /// Pre-existing symlink/non-dir or symlink PERSONA.md: never touch on rollback.
+    Untouched,
 }
 
 /// The specialists one confirmation creates, undone together when a later write fails.
 struct CreatedBots {
     bots_path: PathBuf,
     previous: Option<Vec<u8>>,
-    /// Each home, and its PERSONA.md when the folder was there already (a specialist deleted
-    /// without its folder); None for a folder this confirmation makes.
-    homes: Vec<(PathBuf, Option<Option<Vec<u8>>>)>,
+    homes: Vec<HomeUndo>,
 }
 
 impl CreatedBots {
     fn undo(&self) {
         restore_snapshot(&self.bots_path, self.previous.as_deref());
-        for (home, before) in &self.homes {
-            match before {
-                Some(persona) => {
-                    restore_snapshot(&home.join(bots::PERSONA_FILENAME), persona.as_deref());
+        for home in &self.homes {
+            match home {
+                HomeUndo::RemoveNewDir(dir) if bots::store::plain_dir(dir) => {
+                    let _ = fs::remove_dir_all(dir);
                 }
-                None if bots::store::plain_dir(home) => {
-                    let _ = fs::remove_dir_all(home);
+                HomeUndo::RestorePersona { dir, previous } if bots::store::plain_dir(dir) => {
+                    restore_snapshot(&dir.join(bots::PERSONA_FILENAME), previous.as_deref());
                 }
-                None => {}
+                _ => {}
             }
         }
+    }
+}
+
+fn capture_home_undo(dir: PathBuf) -> HomeUndo {
+    match fs::symlink_metadata(&dir) {
+        Err(err) if err.kind() == ErrorKind::NotFound => HomeUndo::RemoveNewDir(dir),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+            let persona = dir.join(bots::PERSONA_FILENAME);
+            match fs::symlink_metadata(&persona) {
+                Err(err) if err.kind() == ErrorKind::NotFound => HomeUndo::RestorePersona {
+                    dir,
+                    previous: None,
+                },
+                Ok(pm) if pm.is_file() && !pm.file_type().is_symlink() => {
+                    HomeUndo::RestorePersona {
+                        dir,
+                        previous: fs::read(&persona).ok(),
+                    }
+                }
+                _ => HomeUndo::Untouched,
+            }
+        }
+        _ => HomeUndo::Untouched,
     }
 }
 
@@ -84,6 +134,7 @@ fn create_bots(
     new_bots: &[ProposalNewBot],
     skills: &BTreeMap<String, Vec<BotSkillRef>>,
     quiescence: Option<&UpgradeQuiescence<'_>>,
+    bots_guard: &MutexGuard<'static, ()>,
 ) -> Result<CreatedBots, (u16, String)> {
     let bots_path = root.join("bots.json");
     let bots_root = bots::store::read_bots(root)
@@ -96,11 +147,8 @@ fn create_bots(
     };
     for bot in new_bots {
         let dir = bots::store::bot_home(&bots_root, &bot.id);
-        let before = fs::symlink_metadata(&dir)
-            .is_ok()
-            .then(|| snapshot_file(&dir.join(bots::PERSONA_FILENAME)));
-        created.homes.push((dir, before));
-        let saved = bots::store::save_bot_with(
+        let undo = capture_home_undo(dir);
+        let saved = bots::store::save_bot_locked(
             root,
             home,
             &json!({
@@ -117,7 +165,11 @@ fn create_bots(
                 "skills": skills.get(&bot.id).cloned().unwrap_or_default(),
             }),
             quiescence,
+            bots_guard,
         );
+        // Only record a home for rollback after save_bot_locked may have touched it, or undo prior
+        // bots immediately; `Untouched` is a no-op so symlinks are never mutated or removed.
+        created.homes.push(undo);
         if let Err(err) = saved {
             created.undo();
             return Err((err.status, format!("{}：{}", bot.name, err.message)));
@@ -147,12 +199,53 @@ where
     FKeys: FnOnce(&Path, &super::LibraryKeysFile) -> Result<(), String>,
     FLib: FnOnce(&Path, &super::LibraryFile) -> Result<(), String>,
 {
+    confirm_proposal_tx(
+        root,
+        home,
+        payload,
+        quiescence,
+        write_keys,
+        write_lib,
+        |p| fs::remove_file(p),
+    )
+}
+
+pub(super) fn confirm_proposal_tx<FKeys, FLib, FRemove>(
+    root: &Path,
+    home: &Path,
+    payload: &Value,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+    write_keys: FKeys,
+    write_lib: FLib,
+    remove_proposal: FRemove,
+) -> Result<Value, (u16, String)>
+where
+    FKeys: FnOnce(&Path, &super::LibraryKeysFile) -> Result<(), String>,
+    FLib: FnOnce(&Path, &super::LibraryFile) -> Result<(), String>,
+    FRemove: FnOnce(&Path) -> std::io::Result<()>,
+{
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
         return Err((400, "缺少有效提议 ID".to_owned()));
     };
+    let expected_proposal_sha = match payload.get("proposal_sha256") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(_) => return Err((400, "proposal_sha256 格式错误".to_owned())),
+    };
+    let bots_guard = bots::store::writing();
     let path = safe_proposal_path(root, id)?;
+    let raw_proposal =
+        read_regular_bytes(&path).map_err(|_| (400, "提议文件无法读取".to_owned()))?;
+    if let Some(expected) = expected_proposal_sha
+        && sha256_hex(&raw_proposal) != expected
+    {
+        return Err((409, "提议内容已变化，请刷新后重新核对".to_owned()));
+    }
     let proposal: LibraryProposal =
-        read_json(&path).map_err(|_| (400, "提议文件格式错误".to_owned()))?;
+        serde_json::from_slice(&raw_proposal).map_err(|_| (400, "提议文件格式错误".to_owned()))?;
+    if proposal.id != id {
+        return Err((400, "提议 ID 与文件名不一致".to_owned()));
+    }
     validate_proposal(&proposal).map_err(|e| (400, e))?;
 
     let current_sha = read_library_sha(root).map_err(|e| (409, e))?;
@@ -337,59 +430,99 @@ where
         bots::validate(&encoded).map_err(|e| (400, e))?;
     }
 
+    let seat_picks: Vec<(&str, &str)> = proposal
+        .new_bots
+        .iter()
+        .flat_map(|bot| {
+            std::iter::once((bot.provider.as_str(), bot.model.as_str())).chain(
+                bot.fallbacks
+                    .iter()
+                    .filter_map(|fb| Some((fb["provider"].as_str()?, fb["model"].as_str()?))),
+            )
+        })
+        .collect();
+
+    let members_updated = crate::members::ensure_seat_models(root, &seat_picks)?;
+    let (members_document, prev_members) = match members_updated {
+        Some(updated) => (Some(updated.document), Some(updated.previous)),
+        None => (None, None),
+    };
+
     let keys_path = root.join("library-keys.json");
     let bots_path = root.join("bots.json");
+    let library_path = root.join("library.json");
     let prev_keys = snapshot_file(&keys_path);
     let prev_bots = snapshot_file(&bots_path);
+    let prev_library = snapshot_file(&library_path);
     let mut wrote_keys = false;
     let mut wrote_bots = false;
+    let mut created: Option<CreatedBots> = None;
+
+    let rollback =
+        |wrote_library: bool, created: Option<&CreatedBots>, wrote_bots: bool, wrote_keys: bool| {
+            if wrote_library {
+                restore_snapshot(&library_path, prev_library.as_deref());
+            }
+            if let Some(created) = created {
+                created.undo();
+            }
+            if wrote_bots {
+                restore_snapshot(&bots_path, prev_bots.as_deref());
+            }
+            if wrote_keys {
+                restore_snapshot(&keys_path, prev_keys.as_deref());
+            }
+            if let Some(prev) = &prev_members {
+                crate::members::restore_members_snapshot(root, prev.as_deref());
+            }
+        };
 
     if let Some(keys) = keys_to_save {
-        write_keys(root, &keys).map_err(|e| (409, e))?;
+        if let Err(err) = write_keys(root, &keys) {
+            rollback(false, None, false, false);
+            return Err((409, err));
+        }
         wrote_keys = true;
     }
     if touches_bot_skills && let Some(bots_file) = bots_file_opt {
         if let Err(err) = bots::store::save_bots_doc(root, &bots_file) {
-            if wrote_keys {
-                restore_snapshot(&keys_path, prev_keys.as_deref());
-            }
+            rollback(false, None, false, wrote_keys);
             return Err((err.status, err.message));
         }
         wrote_bots = true;
     }
     // After the edits of other specialists: creating one reads the file again.
-    let created = if proposal.new_bots.is_empty() {
-        None
-    } else {
-        match create_bots(root, home, &proposal.new_bots, &new_skills, quiescence) {
-            Ok(created) => Some(created),
+    if !proposal.new_bots.is_empty() {
+        match create_bots(
+            root,
+            home,
+            &proposal.new_bots,
+            &new_skills,
+            quiescence,
+            &bots_guard,
+        ) {
+            Ok(done) => created = Some(done),
             Err(err) => {
-                if wrote_bots {
-                    restore_snapshot(&bots_path, prev_bots.as_deref());
-                }
-                if wrote_keys {
-                    restore_snapshot(&keys_path, prev_keys.as_deref());
-                }
+                rollback(false, None, wrote_bots, wrote_keys);
                 return Err(err);
             }
         }
-    };
+    }
     // Commit library.json last (its SHA-256 is the proposal commit anchor).
     if let Err(err) = write_lib(root, &library) {
-        if let Some(created) = &created {
-            created.undo();
-        }
-        if wrote_bots {
-            restore_snapshot(&bots_path, prev_bots.as_deref());
-        }
-        if wrote_keys {
-            restore_snapshot(&keys_path, prev_keys.as_deref());
-        }
+        rollback(false, created.as_ref(), wrote_bots, wrote_keys);
         return Err((409, err));
     }
-    fs::remove_file(&path).map_err(|_| (409, "已应用改动，但无法删除提议文件".to_owned()))?;
+    if remove_proposal(&path).is_err() {
+        rollback(true, created.as_ref(), wrote_bots, wrote_keys);
+        return Err((409, "无法删除提议文件，已撤回本次确认的全部改动".to_owned()));
+    }
 
-    Ok(json!({ "ok": true, "library": library }))
+    let mut result = json!({ "ok": true, "library": library });
+    if let Some(doc) = members_document {
+        result["members_document"] = doc;
+    }
+    Ok(result)
 }
 
 pub(crate) fn reject_proposal(root: &Path, payload: &Value) -> Result<Value, (u16, String)> {
