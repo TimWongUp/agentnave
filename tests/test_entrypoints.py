@@ -2111,7 +2111,11 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert not missing.is_error
         missing_payload = _payload(missing.structured_content)
         assert missing_payload["configured"] is False
-        assert missing_payload["providers"] == {"task": [], "discussion": []}
+        missing_providers = _payload(missing_payload["providers"])
+        missing_task = cast(list[str], missing_providers["task"])
+        missing_disc = cast(list[str], missing_providers["discussion"])
+        assert "codex" not in missing_task and "codex" in missing_disc
+        assert set(missing_task) <= set(missing_disc)
         assert "members" not in missing_payload
         assert "accounts" not in missing_payload and "permissions" not in missing_payload
         assert "restricted" not in missing_payload and "modes" not in missing_payload
@@ -2205,9 +2209,19 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
             "members" not in payload and "accounts" not in payload and "permissions" not in payload
         )
         # ADR-0174: overview lists available provider names by mode; errors stay surfaced.
+        # Orchestration restricts task to confirmed CLIs, while empty `modes: {}` leaves discussion unrestricted.
         assert payload["providers"] == {
             "task": ["claude", "codebuddy", "grok", "antigravity", "pi"],
-            "discussion": ["codex", "claude", "codebuddy", "grok", "antigravity", "pi"],
+            "discussion": [
+                "codex",
+                "claude",
+                "codebuddy",
+                "grok",
+                "antigravity",
+                "pi",
+                "deepseek",
+                "zcode",
+            ],
         }
         assert set(_payload(payload["provider_errors"])) == {"codex", "antigravity"}
         expanded = _payload(

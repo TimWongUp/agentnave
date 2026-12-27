@@ -234,6 +234,9 @@ class ProviderAccount(StrictModel):
     id: str
     label: str
     kind: Literal["clean"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Present only when this account's usable modes differ from the default account's (e.g. host
+    # exclusion or default-account cooldown), so callers know to pass `account=<id>`.
+    modes: list[Mode] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
@@ -318,15 +321,38 @@ def _provider_models_and_wildcard(
     return models, any_model
 
 
+def _account_modes(
+    provider: ProviderName,
+    account: str | None,
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+) -> list[Mode]:
+    mode_pairs: tuple[tuple[Mode, ModeStatus], ...] = (
+        ("task", snapshot.task_mode),
+        ("discussion", snapshot.discussion_mode),
+    )
+    return [
+        mode
+        for mode, ms in mode_pairs
+        if _provider_usable_in_mode(
+            provider, mode, ms, snapshot, excluded, host, account_list=(account,)
+        )
+    ]
+
+
 def _provider_accounts_and_cooldowns(
     provider: ProviderName,
     models: Sequence[ProviderModelRow],
     snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
 ) -> tuple[list[ProviderAccount], list[str]]:
     from agentnave.account_limits import full_reason
 
     root = data_root()
     model_names = list(dict.fromkeys(row.model for row in models if row.model))
+    default_modes = _account_modes(provider, None, snapshot, excluded, host)
     provider_accounts: list[ProviderAccount] = []
     for item in snapshot.member_list.accounts:
         if item.provider != provider:
@@ -340,11 +366,13 @@ def _provider_accounts_and_cooldowns(
                 if reason and block.reason not in reason
                 else (reason or block.reason)
             )
+        acc_modes = _account_modes(provider, item.id, snapshot, excluded, host)
         provider_accounts.append(
             ProviderAccount(
                 id=item.id,
                 label=item.label,
                 kind=item.kind,
+                modes=acc_modes if (acc_modes and acc_modes != default_modes) else None,
                 available=available,
                 reason=reason,
             )
@@ -398,7 +426,9 @@ def build_provider_entry(
     models, any_model = _provider_models_and_wildcard(
         provider, snapshot, excluded, host, is_installed=is_installed
     )
-    provider_accounts, cooldowns = _provider_accounts_and_cooldowns(provider, models, snapshot)
+    provider_accounts, cooldowns = _provider_accounts_and_cooldowns(
+        provider, models, snapshot, excluded, host
+    )
     mode_pairs: tuple[tuple[Mode, ModeStatus], ...] = (
         ("task", snapshot.task_mode),
         ("discussion", snapshot.discussion_mode),

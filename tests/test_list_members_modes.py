@@ -576,7 +576,9 @@ async def test_provider_single_and_all_merged_without_sensitive_leaks(
         assert single["permission"] == "auto"
         assert single["available_modes"] == ["task", "discussion"]
         assert single["provider_details"]["any_model"] == ["discussion"]
-        assert single["accounts"] == [{"id": "work", "label": "工作账号"}]
+        assert single["accounts"] == [
+            {"id": "work", "label": "工作账号", "modes": ["task", "discussion"]}
+        ]
         assert "host" not in single and "bots" not in single and "orchestration" not in single
         assert all("provider" not in row for row in single["members"])
 
@@ -589,7 +591,9 @@ async def test_provider_single_and_all_merged_without_sensitive_leaks(
         providers_map = _data(all_res["providers"])
         assert set(providers_map) == set(get_args(ProviderName.__value__))
         assert providers_map["claude"]["permission"] == "auto"
-        assert providers_map["claude"]["accounts"] == [{"id": "work", "label": "工作账号"}]
+        assert providers_map["claude"]["accounts"] == [
+            {"id": "work", "label": "工作账号", "modes": ["task", "discussion"]}
+        ]
         assert providers_map["codex"]["any_model"] == ["task"]
         assert any("quota" in note for note in providers_map["codex"]["cooldowns"])
         assert providers_map["grok"]["installed"] is False
@@ -726,7 +730,9 @@ async def test_real_mcp_stdio_all_four_queries_and_schema(tmp_path: Path) -> Non
         claude_res = _parse(await client.call_tool("list_members", {"provider": "claude"}))
         assert claude_res["provider_details"]["provider"] == "claude"
         assert claude_res["provider_details"]["any_model"] is True
-        assert claude_res["accounts"] == [{"id": "work", "label": "Work"}]
+        assert claude_res["accounts"] == [
+            {"id": "work", "label": "Work", "modes": ["task", "discussion"]}
+        ]
         assert "private-claude-dir" not in json.dumps(claude_res)
 
         # 4. All providers over real STDIO
@@ -801,3 +807,119 @@ async def test_auto_seat_dispatch_does_not_call_mcp_list_members(
         payload = _data(started.structured_content)
         assert _data(payload["recommendation"])["seat"] == "explorer-easy"
         await client.call_tool("wait", {"ids": [payload["invocation_id"]]})
+
+
+@pytest.mark.asyncio
+async def test_unrestricted_modes_and_wildcard_account_mode_differences(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
+    _patch_installed(monkeypatch, {"claude", "codex", "grok"})
+
+    async with Client(mcp_server.mcp) as client:
+        # 1. Missing members.json (configured=False): overview & provider agree on installed CLIs.
+        missing = _data((await client.call_tool("list_members", {})).structured_content)
+        assert missing["configured"] is False
+        assert missing["providers"] == {
+            "task": ["codex", "grok"],
+            "discussion": ["claude", "codex", "grok"],
+        }
+        codex_missing = _data(
+            (await client.call_tool("list_members", {"provider": "codex"})).structured_content
+        )
+        assert codex_missing["available_modes"] == ["task", "discussion"]
+
+        # 2. Empty clis/modes and empty CLI models ({}): unrestricted modes remain available.
+        unrestricted_docs: tuple[dict[str, object], ...] = (
+            {"version": 1, "clis": {}, "modes": {}},
+            {"version": 1, "clis": {"codex": {"models": {}}}, "modes": {}},
+        )
+        for doc in unrestricted_docs:
+            _write_json(root / "members.json", doc)
+            overview = _data((await client.call_tool("list_members", {})).structured_content)
+            assert overview["providers"] == {
+                "task": ["codex", "grok"],
+                "discussion": ["claude", "codex", "grok"],
+            }
+            codex_p = _data(
+                (await client.call_tool("list_members", {"provider": "codex"})).structured_content
+            )
+            assert codex_p["available_modes"] == ["task", "discussion"]
+
+        # 3. Only task restricted -> discussion remains unrestricted for all installed CLIs.
+        _write_json(
+            root / "members.json",
+            {
+                "version": 1,
+                "clis": {"grok": {"models": {"g1": {}}}},
+                "modes": {"task": {"grok": {"models": ["g1"]}}},
+            },
+        )
+        partial = _data((await client.call_tool("list_members", {})).structured_content)
+        assert partial["providers"] == {
+            "task": ["grok"],
+            "discussion": ["grok", "claude", "codex"],
+        }
+        codex_disc = _data(
+            (await client.call_tool("list_members", {"provider": "codex"})).structured_content
+        )
+        assert codex_disc["available_modes"] == ["discussion"]
+
+        # 4. Explicit allowed_models pool with only an errored model stays unavailable even when unrestricted.
+        _write_json(
+            root / "members.json",
+            {
+                "version": 1,
+                "clis": {
+                    "codex": {
+                        "models": {"bad": {"options": {"unknown": True}}},
+                        "allowed_models": ["bad"],
+                    }
+                },
+                "modes": {},
+            },
+        )
+        pooled = _data((await client.call_tool("list_members", {})).structured_content)
+        assert "codex" not in pooled["providers"]["task"]
+        assert "codex" not in pooled["providers"]["discussion"]
+
+        # 5. Host-excluded CLI with named account & wildcard (members=[]): account.modes clarifies work supports task.
+        _write_json(
+            root / "accounts.json",
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "Work",
+                        "dir": str(tmp_path / "claude-work"),
+                        "managed": True,
+                    }
+                ],
+            },
+        )
+        _write_json(
+            root / "members.json",
+            {
+                "version": 1,
+                "clis": {"claude": {"models": {}}},
+                "modes": {
+                    "task": {"claude": {"models": []}},
+                    "discussion": {"claude": {"models": []}},
+                },
+            },
+        )
+        wildcard_claude = _data(
+            (await client.call_tool("list_members", {"provider": "claude"})).structured_content
+        )
+        assert wildcard_claude["provider_details"]["permitted"] is False
+        assert wildcard_claude["provider_details"]["any_model"] is True
+        assert wildcard_claude["available_modes"] == ["task", "discussion"]
+        assert wildcard_claude["members"] == []
+        assert wildcard_claude["accounts"] == [
+            {"id": "work", "label": "Work", "modes": ["task", "discussion"]}
+        ]

@@ -8,12 +8,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal, cast, get_args
 
 from pydantic import Field
 
 from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.host import Host
+from agentnave.member_policy import has_cli_pool
 from agentnave.members import (
     ListedMember,
     MemberDetails,
@@ -42,6 +43,9 @@ from agentnave.orchestration_roles import (
 
 DEFAULT_ACCOUNT = "default"
 _MODES: tuple[Mode, ...] = get_args(Mode.__value__)
+_ALL_PROVIDERS: tuple[ProviderName, ...] = cast(
+    tuple[ProviderName, ...], get_args(ProviderName.__value__)
+)
 
 type SeatSelection = Literal["ordered", "weighted_random"]
 
@@ -154,6 +158,32 @@ class AvailableProviders(StrictModel):
     discussion: list[ProviderName] = Field(default_factory=list[ProviderName])
 
 
+def _single_account_usable_for_model(
+    provider: ProviderName,
+    mode: Mode,
+    model_key: str | None,
+    account: str | None,
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+    *,
+    fast: bool = False,
+) -> bool:
+    if mode == "task" and provider in accounts.without_host_cli(excluded, host, provider, account):
+        return False
+    if (provider, account) in snapshot.full:
+        return False
+    if provider_health.matching(snapshot.active_health, provider, model_key, account) is not None:
+        return False
+    if quota_snapshot.blocking(data_root(), provider, account, model_key) is not None:
+        return False
+    return not (
+        fast
+        and model_key is not None
+        and fast_refusal(provider, account, model_key, Path.cwd()) is not None
+    )
+
+
 def _account_usable_for_model(
     provider: ProviderName,
     mode: Mode,
@@ -163,30 +193,19 @@ def _account_usable_for_model(
     host: Host,
     *,
     fast: bool = False,
+    account_list: Sequence[str | None] | None = None,
 ) -> bool:
-    root = data_root()
-    for account in (None, *snapshot.registered_accounts.get(provider, ())):
-        if mode == "task" and provider in accounts.without_host_cli(
-            excluded, host, provider, account
-        ):
-            continue
-        if (provider, account) in snapshot.full:
-            continue
-        if (
-            provider_health.matching(snapshot.active_health, provider, model_key, account)
-            is not None
-        ):
-            continue
-        if quota_snapshot.blocking(root, provider, account, model_key) is not None:
-            continue
-        if (
-            fast
-            and model_key is not None
-            and fast_refusal(provider, account, model_key, Path.cwd()) is not None
-        ):
-            continue
-        return True
-    return False
+    targets = (
+        account_list
+        if account_list is not None
+        else (None, *snapshot.registered_accounts.get(provider, ()))
+    )
+    return any(
+        _single_account_usable_for_model(
+            provider, mode, model_key, account, snapshot, excluded, host, fast=fast
+        )
+        for account in targets
+    )
 
 
 def _provider_usable_in_mode(
@@ -196,22 +215,47 @@ def _provider_usable_in_mode(
     snapshot: MemberSnapshot,
     excluded: frozenset[str],
     host: Host,
+    *,
+    account_list: Sequence[str | None] | None = None,
 ) -> bool:
     if snapshot.document is None:
         if not snapshot.installed(provider):
             return False
-        return _account_usable_for_model(provider, mode, None, snapshot, excluded, host)
+        return _account_usable_for_model(
+            provider, mode, None, snapshot, excluded, host, account_list=account_list
+        )
     rows = [row for row in mode_status.members if row.provider == provider and row.error is None]
-    if not rows:
-        return False
     for row in rows:
         model_key = None if row.model == "*" else row.model
         fast = row.options.get("fast") is True
         if _account_usable_for_model(
-            provider, mode, model_key, snapshot, excluded, host, fast=fast
+            provider,
+            mode,
+            model_key,
+            snapshot,
+            excluded,
+            host,
+            fast=fast,
+            account_list=account_list,
         ):
             return True
+    # An unrestricted mode without an explicit CLI model pool allows CLI-default / any-model runs
+    # even when the CLI has empty `models: {}` or is omitted from `members.json`.
+    cli = snapshot.document.clis.get(provider)
+    if not mode_status.restricted and not has_cli_pool(cli):
+        if not snapshot.installed(provider):
+            return False
+        return _account_usable_for_model(
+            provider, mode, None, snapshot, excluded, host, account_list=account_list
+        )
     return False
+
+
+def _mode_candidates(mode_status: ModeStatus) -> list[ProviderName]:
+    seen: list[ProviderName] = list(dict.fromkeys(row.provider for row in mode_status.members))
+    if not mode_status.restricted:
+        seen.extend(provider for provider in _ALL_PROVIDERS if provider not in seen)
+    return seen
 
 
 def available_providers(
@@ -219,26 +263,18 @@ def available_providers(
     excluded: frozenset[str],
     host: Host,
 ) -> AvailableProviders:
-    """Available provider names for task vs discussion without probing CLIs when unconfigured."""
-    if snapshot.document is None:
-        return AvailableProviders()
-    task_seen: list[ProviderName] = list(
-        dict.fromkeys(row.provider for row in snapshot.task_mode.members)
-    )
-    disc_seen: list[ProviderName] = list(
-        dict.fromkeys(row.provider for row in snapshot.discussion_mode.members)
-    )
+    """Available provider names for task vs discussion, matching apply_member eligibility."""
     return AvailableProviders(
         task=[
             provider
-            for provider in task_seen
+            for provider in _mode_candidates(snapshot.task_mode)
             if _provider_usable_in_mode(
                 provider, "task", snapshot.task_mode, snapshot, excluded, host
             )
         ],
         discussion=[
             provider
-            for provider in disc_seen
+            for provider in _mode_candidates(snapshot.discussion_mode)
             if _provider_usable_in_mode(
                 provider, "discussion", snapshot.discussion_mode, snapshot, excluded, host
             )
