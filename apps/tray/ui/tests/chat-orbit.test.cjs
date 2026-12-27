@@ -1713,6 +1713,50 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       assert.ok(bc.line2 >= 12 * u * 5.8, `${tag} u=${u}: boss line2 (${bc.line2.toFixed(1)}) fits 等 14 个回复 without truncation`);
     }
   }
+  // All four layer-2 disc kinds (plain direct, lead, pro dotted ring, review) share one line-height source of truth
+  // (no higher-specificity Clockwork override clobbering [data-compact-text]) and keep 2-line bottoms >= 2px inside the innermost ring.
+  assert.doesNotMatch(
+    lookCssSrc,
+    /\.desk:not\(\.compact\) \.role:not\(:empty\)\s*\{[^}]*line-height:/,
+    "office-look.css must not override .role line-height above chat.css [data-compact-text]",
+  );
+  assert.doesNotMatch(
+    lookCssSrc,
+    /\.desk:not\(\.compact, \[data-named\]\) \.nm\s*\{[^}]*line-height:/,
+    "office-look.css must not override unnamed .nm line-height above chat.css [data-compact-text]",
+  );
+  const normalRoleLH = Number(/\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(([\d.]+)/.exec(chatCssSrc)[1]);
+  const normalPodLH = Number(/\.stage \.pod-name \{[^}]*line-height:\s*calc\(([\d.]+)/.exec(chatCssSrc)[1]);
+  const compactLH = Number(/\[data-compact-text\] :is\(\.pod-name[^}]*line-height:\s*calc\(([\d.]+)/.exec(chatCssSrc)[1]);
+  assert.equal(normalRoleLH, normalPodLH, "direct .role and lead .pod-name share identical normal line-height");
+  const bottomRims = [
+    ["clockwork", true, "plain", 137.0],
+    ["clockwork", true, "lead", (clockMarkR - leadStroke / 2) * scaleLead],
+    ["clockwork", true, "pro", (clockMarkR - proStroke / 2) * scaleLead],
+    ["clockwork", true, "review", (clockMarkR - leadStroke / 2) * scaleLead],
+    ["tide", false, "plain", (tideLineR - 1.7 / 2) * scaleLead],
+    ["tide", false, "lead", (tideMarkR - leadStroke / 2) * scaleLead],
+    ["tide", false, "pro", (tideMarkR - proStroke / 2) * scaleLead],
+    ["tide", false, "review", (tideMarkR - leadStroke / 2) * scaleLead],
+  ];
+  for (const [label, geared, discKind, trueInnerRim] of bottomRims) {
+    for (const [mode, spec, lhMult, uList] of [
+      ["normal", geared ? PLATES.lead : TEXTS.lead, normalRoleLH, [1.3, 1.6, 2.0, 2.2, 2.35]],
+      ["compact", geared ? COMPACT_PLATES.lead : COMPACT_TEXTS.lead, compactLH, [2.4, 2.6, 2.85, 3.05, 3.35]],
+    ]) {
+      for (const u of uList) {
+        const at = inRing(RINGS.lead, u, spec);
+        const k = Math.min(1.01 / u, 1);
+        const yBot = at.name - RINGS.lead + (2 * lhMult - 2) * u;
+        const cornerR = Math.hypot(at.line2 / 2, yBot);
+        const bottomGapPx = (trueInnerRim - cornerR) * k;
+        assert.ok(
+          bottomGapPx >= 2.0,
+          `${label} ${discKind} ${mode} u=${u}: 2-line bottom-to-rim screen gap ${bottomGapPx.toFixed(2)}px < 2px`,
+        );
+      }
+    }
+  }
 });
 
 test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings keep scale within 3%, and real names never truncate", () => {
