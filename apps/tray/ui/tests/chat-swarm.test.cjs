@@ -27,7 +27,7 @@ function office(routes = {}) {
   document.activeElement = document.body;
   const zone = (tag, cls) => page.add(tag, { class: cls });
   const el = { boss: zone("section", "boss"), desks: zone("div", "desks"), rooms: zone("div", "rooms"), floor: zone("div", "floor"),
-    fx: zone("div", "fx"), office: zone("div", "office"), deskCount: zone("span", "count"), head: zone("header", "head") };
+    office: zone("div", "office"), deskCount: zone("span", "count"), head: zone("header", "head") };
   const state = { groupsData: [], drawer: { kind: "all" }, ready: true, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), away: new Map(), closing: new Map(), known: new Set() };
   const figure = () => document.createElement("span");
   Object.assign(context, context.AN, {

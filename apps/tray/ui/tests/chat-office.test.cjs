@@ -601,29 +601,25 @@ test("walking, flights and folds are drawn in place while the window is hidden o
   assert.equal(context.canAnimate(), false, "a window the App hid is as good as a hidden page");
 });
 
-test("a flight under way stands still with the pause and goes on after it; a fold due during the pause does not wait", () => {
+test("a move under way stands still with the pause and goes on after it; a fold due during the pause does not wait", () => {
   const classes = new Set(), listeners = {}, calls = [];
   const context = vm.createContext({
     AN: { isHidden: () => false }, ResizeObserver: class { observe() {} }, reduceMotion: { matches: false }, el: { floor: {} },
     window: { addEventListener: (name, fn) => { listeners[name] = fn; } },
     document: { documentElement: { classList: { contains: name => classes.has(name) } } },
-    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout() {}, clearTimeout() {}, h: () => token,
+    Element: class { animate() {} }, getComputedStyle: () => ({}), setTimeout() {}, clearTimeout() {},
     ART: { warp() {} }, FOLD_MS: 1, WALK_MS: 1, HOLD_MS: 1,
   });
-  const box = { left: 0, top: 0, width: 10, height: 10 };
-  const spot = { isConnected: true, getBoundingClientRect: () => box };
   const run = name => ({ finished: new Promise(() => {}), pause: () => calls.push(`${name} pause`), play: () => calls.push(`${name} play`) });
-  const token = { style: {}, animate: () => run("flight"), remove() {} };
-  context.el.fx = { getBoundingClientRect: () => box, append() {} };
   context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
-  context.fly("dispatch", spot, spot, 0);
+  context.moves(run("move"));
   context.foldRoom({ offsetHeight: 40, animate: () => run("fold") });
   classes.add("blurred");
   listeners["agentnave:pause"]();
   classes.clear();
   listeners["agentnave:pause"]();
-  assert.deepEqual(calls, ["flight pause", "flight play"], "the fold runs on: the room leaves on a wall-clock timer");
+  assert.deepEqual(calls, ["move pause", "move play"], "the fold runs on: the room leaves on a wall-clock timer");
 });
 
 test("a side list patches its relative times in place and lays out only when desks or seats change", () => {

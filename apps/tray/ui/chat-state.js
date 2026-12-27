@@ -92,7 +92,6 @@ const el = {
   desks: $("desks"),
   desksZone: $("desks")?.closest(".desks-zone"),
   rooms: $("rooms"),
-  fx: $("fx"),
   hive: $("hive"),
   wires: $("wires"),
   corner: $("corner"),

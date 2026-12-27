@@ -930,8 +930,9 @@ All checks passed!
     const shownRooms = new Set();
     let used = 0;
     for (const u of units) {
-      if (u.busy || used < limit) {
-        used += 1;
+      const figures = u.kind === "room" ? Math.min(Math.max(u.item.seats?.length || 0, 1), 3) : 1; // as stage/group.rs counts them
+      if (u.busy || used + figures <= limit) {
+        used += figures;
         if (u.kind === "desk") keep.add(u.key);
         else shownRooms.add(u.item.id);
       }

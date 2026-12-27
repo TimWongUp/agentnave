@@ -11,7 +11,7 @@ function office() {
   const buttons = add("div", { id: "floor-layout" });
   const orbit = add("button", { "data-layout": "orbit" }, buttons);
   const linear = add("button", { "data-layout": "linear" }, buttons);
-  const el = Object.fromEntries(["floor", "wires", "fx", "hive", "drawer", "drIco", "drTitle", "drSub", "drAll", "jump", "tl"].map(key => [key, add("div")]));
+  const el = Object.fromEntries(["floor", "wires", "hive", "drawer", "drIco", "drTitle", "drSub", "drAll", "jump", "tl"].map(key => [key, add("div")]));
   let saved = "linear";
   const state = { deskRecs: new Map(), roomRecs: new Map(), drawer: { kind: "channel", lead: "a", key: "x" }, nodes: new Map(), expanded: new Set() };
   const opened = [];
@@ -513,9 +513,6 @@ test("layout restores and persists the choice, with one default grid column, fix
   const html = readFileSync(__dirname + "/../chat.html", "utf8");
   assert.equal(html.match(/<input|<textarea|contenteditable/g).length, 1);
   assert.match(html, /<input id="side-search-input"/);
-  const rect = (left, top) => ({ left, top, width: 100, height: 100 });
-  assert.equal(context.wirePath(rect(10, 0), rect(142, 0), rect(0, 0)), "M110 50 H142");
-  assert.equal(context.wirePath(rect(10, 0), rect(10, 132), rect(0, 0)), "M60 100 V132");
 });
 
 test("in All messages what the supervisor gives again is called by its own first sentence, and a system continuation keeps the original task name", () => {

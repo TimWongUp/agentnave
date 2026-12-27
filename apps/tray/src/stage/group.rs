@@ -6,6 +6,9 @@ mod tasks;
 
 pub(super) use delegation::{Delegation, RoomRun, room_lineage};
 
+/// Full figures a meeting shows at most (`CROWD_SEATS` in `ui/office-gears.js`); the rest are a number.
+const MEETING_FIGURES: usize = 3;
+
 impl Group {
     pub(super) fn new(id: String) -> Self {
         Self {
@@ -239,8 +242,10 @@ impl Group {
         messages
     }
     /// Select whole teams, direct employees, and meetings in the office under one `limit`
-    /// (ADR-0169): each meeting consumes one slot, busy units always appear (allowing overflow),
-    /// and settled failures drop out after the same half-hour window.
+    /// (ADR-0169), which counts the full figures on the canvas: one for a team or a direct employee,
+    /// up to `MEETING_FIGURES` for a meeting. Busy units always appear (allowing overflow), a quiet
+    /// one only where all of its figures still fit, and settled failures drop out after the same
+    /// half-hour window.
     pub(super) fn office_slots(
         &self,
         limit: usize,
@@ -330,8 +335,14 @@ impl Group {
         let mut shown_rooms = vec![false; rooms.len()];
         let mut used = 0;
         for (busy, _, _, settled, unit) in units {
-            if busy || (used < limit && !settled) {
-                used += 1;
+            let figures = match unit {
+                Unit::Desk(_) => 1,
+                Unit::Room(idx) => array(&rooms[idx], "seats")
+                    .count()
+                    .clamp(1, MEETING_FIGURES),
+            };
+            if busy || (used + figures <= limit && !settled) {
+                used += figures;
                 match unit {
                     Unit::Desk(d) => {
                         shown.push(d);

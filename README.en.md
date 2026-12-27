@@ -59,6 +59,8 @@ In group chat or any member’s conversation, each task bubble shows tool progre
 
 Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md) (guide in Chinese).
 
+The office comes in two looks, which you can switch in Settings → General. Clockwork is a running clock with everyone standing in meshing gears. Tide is water at night, with ripples around everyone and tonight’s moon on the supervisor’s dial.
+
 <p align="center">
   <img src="docs/assets/readme-cast-en.webp" alt="The thirteen office characters: Claude, GPT, Gemini, Grok, DeepSeek, GLM, Qwen, Kimi, MiniMax, Hunyuan, Doubao, Muse and the Newcomer" width="100%">
 </p>
