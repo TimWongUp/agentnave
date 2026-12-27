@@ -40,6 +40,7 @@ from agentnave.dispatch_prompt import (
     DispatchState,
     chinese_task,
 )
+from agentnave.launch_gate import LaunchGateLease, acquire_launch_gate
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import (
     InvocationError,
@@ -55,6 +56,7 @@ from agentnave.native_prompts import NativePrompt, PromptChannel, mask_secrets, 
 from agentnave.processes import (
     ProviderCompletion,
     SupervisedProcess,
+    provider_environment,
     spawn_process,
     terminate_process_tree,
 )
@@ -435,10 +437,13 @@ class _InvocationRecord:
         line: bytes,
         adapter: ProviderAdapter,
         on_late_steer_ack: Callable[[dict[str, object]], None] | None = None,
+        on_launch_ready: Callable[[], None] | None = None,
     ) -> None:
         event = parse_json_object(line.decode(errors="replace"))
         if event is None:
             return
+        if on_launch_ready is not None and adapter.launch_ready_event(event):
+            on_launch_ready()
         if event.get("type") == "agentnave_timeline_delta":
             self._observe_timeline(adapter, event, None)
             return
@@ -788,6 +793,7 @@ class _Launched:
     kept: KeptProcess | None
     prepared: PreparedCommand
     scratch: str | None = None
+    launch_gate: LaunchGateLease | None = None
 
 
 async def _terminal_grace(event: asyncio.Event) -> None:
@@ -826,6 +832,7 @@ def _start_run_io(
     progress_task: asyncio.Task[None],
     on_late_steer_ack: Callable[[dict[str, object]], None],
     kept: KeptProcess | None = None,
+    on_launch_ready: Callable[[], None] | None = None,
 ) -> _RunIO:
     """Start one run's readers, stdin writer and guards. A kept process runs one turn: its
     stdout is read up to the turn's terminal event and its stdin stays open (ADR-0120)."""
@@ -839,7 +846,9 @@ def _start_run_io(
             process.stdout,
             _MAX_STDOUT_BYTES,
             output_exceeded,
-            lambda line: record.observe_event(line, adapter, on_late_steer_ack),
+            lambda line: record.observe_event(
+                line, adapter, on_late_steer_ack, on_launch_ready=on_launch_ready
+            ),
             prepared.capture_line or (_retain_line if kept is not None else None),
             prepared.skip_oversized_line,
             event_limit=_MAX_EVENT_BYTES,
@@ -2179,13 +2188,18 @@ class InvocationManager:
         kept = None
         tasks: list[asyncio.Task[object]] = []
         scratch = None
+        launch_gate: LaunchGateLease | None = None
         prepared, signature = self._command_for(record, prepared)
         try:
             launched = await self._launch(record, prepared, signature, invocation_id)
             if launched is None:
                 return _cancelled_before_spawn(record, prepared)
             supervised, kept = launched.supervised, launched.kept
-            prepared, scratch = launched.prepared, launched.scratch
+            prepared, scratch, launch_gate = (
+                launched.prepared,
+                launched.scratch,
+                launched.launch_gate,
+            )
             process = supervised.process
             if kept is not None:
                 kept.turn_seq += 1
@@ -2224,6 +2238,7 @@ class InvocationManager:
                 progress_task,
                 lambda entry: self._late_steer_ack(invocation_id, entry),
                 kept,
+                on_launch_ready=launch_gate.release if launch_gate is not None else None,
             )
             tasks.extend(io.tasks)
 
@@ -2242,7 +2257,18 @@ class InvocationManager:
             record.finish_steers()
             try:
                 try:
-                    if record.kept is not None:
+                    # A gated cold start that never reached launch-ready (failed/cancelled/exited
+                    # before init) must never stay alive in WarmPool or outlive the gate lock.
+                    if launch_gate is not None and not launch_gate.released:
+                        if record.kept is not None:
+                            kept, record.kept = record.kept, None
+                        if kept is not None:
+                            await kept.end()
+                        elif supervised is not None and supervised.process.returncode is None:
+                            await terminate_process_tree(
+                                supervised.process, completion=supervised.completion
+                            )
+                    elif record.kept is not None:
                         pass  # the run's outcome decides whether the process is kept
                     elif kept is not None:
                         await kept.end()
@@ -2252,14 +2278,18 @@ class InvocationManager:
                         )
                 finally:
                     try:
-                        for task in tasks:
-                            if not task.done():
-                                task.cancel()
-                        if tasks:
-                            await asyncio.gather(*tasks, return_exceptions=True)
+                        if launch_gate is not None:
+                            launch_gate.release()
                     finally:
-                        for path in prepared.cleanup_paths:
-                            Path(path).unlink(missing_ok=True)
+                        try:
+                            for task in tasks:
+                                if not task.done():
+                                    task.cancel()
+                            if tasks:
+                                await asyncio.gather(*tasks, return_exceptions=True)
+                        finally:
+                            for path in prepared.cleanup_paths:
+                                Path(path).unlink(missing_ok=True)
             finally:
                 try:
                     if scratch is not None:
@@ -2338,9 +2368,24 @@ class InvocationManager:
                 signature = launch_signature(prepared, request.account, request.session_id)
                 keepable = can_keep(prepared) and not record.isolated and record.keep_warm
             await self._pool.ended(request.provider, request.session_id)
-        if not await self._wait_to_spawn(record):
+        launch_gate: LaunchGateLease | None = None
+        if prepared.launch_gate_dir is not None:
+            child_env = {
+                **provider_environment(prepared.argv, unset_env=prepared.unset_env),
+                **prepared.extra_env,
+            }
+            gate_dir = prepared.launch_gate_dir(child_env)
+            launch_gate = await acquire_launch_gate(
+                self._launch_lock_root(), gate_dir, record.cancel_event
+            )
+            if launch_gate is None:
+                return None
+        elif not await self._wait_to_spawn(record):
             return None
         scratch = None
+        supervised: SupervisedProcess | None = None
+        kept: KeptProcess | None = None
+        handed_off = False
         try:
             if record.cancel_event.is_set():
                 return None
@@ -2362,17 +2407,23 @@ class InvocationManager:
                     ),
                 },
             )
-            self._last_spawn[request.provider] = time.monotonic()
+            if prepared.launch_gate_dir is None:
+                self._last_spawn[request.provider] = time.monotonic()
+            if keepable:
+                kept = KeptProcess.adopt(supervised, signature, prepared, on_end=self.on_warm_end)
+            handed_off = True
         except BaseException:
+            if supervised is not None and supervised.process.returncode is None:
+                await terminate_process_tree(supervised.process, completion=supervised.completion)
             if scratch is not None:
                 shutil.rmtree(scratch, ignore_errors=True)
             raise
         finally:
-            self._spawn_locks[request.provider].release()
-        if not keepable:
-            return _Launched(supervised, None, prepared, scratch)
-        kept = KeptProcess.adopt(supervised, signature, prepared, on_end=self.on_warm_end)
-        return _Launched(supervised, kept, prepared, scratch)
+            if prepared.launch_gate_dir is None:
+                self._spawn_locks[request.provider].release()
+            elif not handed_off and launch_gate is not None:
+                launch_gate.release()
+        return _Launched(supervised, kept, prepared, scratch, launch_gate)
 
     async def _collect_run(
         self,
@@ -2501,6 +2552,17 @@ class InvocationManager:
                 record, adapter, result, parsed.error_message, stdout.data, stderr.data
             )
         )
+
+    def _launch_lock_root(self) -> Path:
+        if self.session_locks is not None:
+            base = self.session_locks.parent
+        elif self.health_root is not None:
+            base = self.health_root
+        elif raw := os.environ.get("AGENTNAVE_DATA_DIR", "").strip():
+            base = Path(raw).expanduser()
+        else:
+            base = Path.home() / ".agentnave"
+        return base / "launch-gates"
 
     async def _wait_to_spawn(self, record: _InvocationRecord) -> bool:
         """Hold the provider lock through spawn; cancellation never reserves a slot."""
