@@ -2356,13 +2356,21 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   // Wheel/manual zoom updates fitSeatCards() synchronously (when card grows > 76px on zoom-out, hides plate; when <= 76px on zoom-in, restores it).
   const seat2 = rm3v.querySelectorAll(".seat")[2];
   const card2 = seat2.querySelector(".card");
-  let mockCardH = 86;
-  Object.defineProperty(card2, "offsetHeight", { get: () => mockCardH, configurable: true });
-  m3vis.orbit.zoom(1.2, 200, 200, true); // out from nearer by: the whole floor is as far out as it goes
-  m3vis.orbit.zoom(0.95, 200, 200, true);
+  // It is as high as the size its words are set in makes it, and that is what a zoom changes.
+  let read = 0;
+  const size = () => parseFloat(rm3v.closest(".floor").style.getPropertyValue("--tu")), full = size(), height = () => (size() > 0.95 * full ? 86 : 54);
+  Object.defineProperty(card2, "offsetHeight", { get: () => { read++; return height(); }, configurable: true });
+  m3vis.orbit.zoom(1.8, 200, 200, true);
+  assert.equal(height(), 54, "nearer, the words are set smaller");
+  assert.equal(seat2.hasAttribute("data-hide-plate"), false);
+  m3vis.orbit.zoom(0.6, 200, 200, true);
+  assert.equal(height(), 86);
   assert.equal(seat2.hasAttribute("data-hide-plate"), true, "wheel zoom-out hides overflowing role plate immediately");
-  mockCardH = 54;
-  m3vis.orbit.zoom(1.4, 200, 200, true);
+  // Drawn again with nothing new it is neither shown nor measured: that would lay out and paint every seat, every time.
+  const before = read;
+  m3vis.orbit.place(true);
+  assert.deepEqual([read, seat2.hasAttribute("data-hide-plate")], [before, true]);
+  m3vis.orbit.zoom(1.8, 200, 200, true);
   assert.equal(seat2.hasAttribute("data-hide-plate"), false, "wheel zoom-in restores role plate once it fits");
   // Extreme zoom-out (k ~ 0.22) triggers real data-hide-say protection instead of tiny unreadable text or overlap.
   const tiny = office({ width: 520, height: 420, theme: "clockwork" });

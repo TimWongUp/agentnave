@@ -2208,13 +2208,18 @@ const Orbit = (() => {
   }
   // In 1-4 seat meetings, if a 2-line model name + role plate overflows the bench face, omit the role plate
   // on that seat (hover tooltip still shows the role) so text never spills onto the gear teeth or room edge.
-  function fitSeatCards() {
-    const maxH = OfficeGears.TABLE.deep - 20;
+  // Taking the attribute off to measure lays out and paints the seat again, so that is only done when its words or their size are
+  // others than the last time (or `anew`: with another font).
+  function fitSeatCards(anew = false) {
+    const maxH = OfficeGears.TABLE.deep - 20, size = world.style.getPropertyValue("--tu");
     for (const room of el.rooms.children) {
       for (const seat of seatsOf(room)) {
-        setAttr(seat, "data-hide-plate", null);
         const plate = seat.querySelector(".plate");
         const card = seat.querySelector(".card");
+        const fits = `${size}|${world.hasAttribute("data-compact-text")}|${seat.querySelector(".seat-nm")?.textContent}|${plate?.textContent}`;
+        if (!anew && seat.fits === fits) continue;
+        seat.fits = fits;
+        setAttr(seat, "data-hide-plate", null);
         if (!plate || !plate.textContent || !card) continue;
         if (card.offsetHeight > maxH) setAttr(seat, "data-hide-plate", "");
       }
@@ -2247,7 +2252,7 @@ const Orbit = (() => {
       const fitsSingle = measureLabel(raw) <= line1s - 0.5;
       balanced = fitsSingle ? { text: raw, narrow: false } : balanceTwoLines(raw, Math.min(line1 - 0.5, measureLabel(raw) - 1), line2 - 0.5, measureLabel);
       if (labelEl.textContent !== balanced.text) setText(labelEl, balanced.text);
-      labelEl.dataset.balancedText = balanced.text;
+      if (labelEl.dataset.balancedText !== balanced.text) labelEl.dataset.balancedText = balanced.text;
       overLine2 = balanced.narrow;
       isTwo = balanced.text.includes("\n");
     }
@@ -2592,7 +2597,7 @@ const Orbit = (() => {
   document.fonts?.ready?.then(() => {
     if (!drawn || !visible()) return;
     for (const node of order) if (!isRoom(node)) twoLines(node);
-    fitSeatCards();
+    fitSeatCards(true);
   });
   return { on, place, reset, carry, follow, wide, zoom, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
