@@ -972,6 +972,7 @@ async def test_repeated_task_cancel_during_handshake_still_reaps_before_unlock(
 async def test_supervisor_death_before_init_still_sweeps_group_before_unlock(
     gated_agy: tuple[Path, Path, Path], tmp_path: Path
 ) -> None:
+    assert sys.platform != "win32"
     import signal as _signal
 
     home, data, state = gated_agy
@@ -1019,6 +1020,7 @@ async def test_supervisor_death_with_cancel_during_sweep_reaps_before_unlock(
     monkeypatch: pytest.MonkeyPatch,
     keep_alive: bool,
 ) -> None:
+    assert sys.platform != "win32"
     import signal as _signal
 
     from agentnave.warm_pool import KeptProcess
@@ -1096,6 +1098,7 @@ async def test_supervisor_lost_permission_error_on_second_sweep_keeps_supervisio
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert sys.platform != "win32"
     import signal as _signal
 
     home, data, state = gated_agy
