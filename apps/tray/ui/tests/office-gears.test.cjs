@@ -105,27 +105,29 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
   const holds = (parts, x, y) => parts.some(([X, Y, w, h, r]) => Math.hypot(Math.max(0, Math.abs(X - x) - w), Math.max(0, Math.abs(Y - y) - h)) <= r + 5); // others keep further off than that
   const on = (r, a) => [r * Math.sin(a), r * Math.cos(a)];
   let wide = 0;
-  for (const [what, plan, n] of [...Array.from({ length: 12 }, (_, i) => [`${i + 1}`, G.meeting(i + 1), i + 1]), ...[1, 2, 3].map((n) => [`a crowd, ${n} of it seen`, G.crowdTable(n), n])]) {
+  for (const [what, plan, n] of [...[1, 2, 3, 4].map((n) => [`${n}`, G.meeting(n), n]), ["a crowd", G.crowdTable(), 4]]) {
     const { Z, z, seats, end, half, pin, title, parts, R, more } = plan, { step, pitch, root } = G.wheel(Z), top = R - G.TABLE.head - G.TABLE.say + 4;
     assert.equal(seats.length, n);
-    near(seats.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
-    for (let i = 1; i < n; i++) near((seats[i].a - seats[i - 1].a) * R, G.TABLE.seat, 1e-6, `${what}: as far apart as any two`);
-    for (const { a, x, y } of seats) { near(Math.hypot(x, y), R, 1e-6, `${what}: their feet are at the edge of the table`); near(Math.atan2(x, y), a, 1e-9, `${what}: and they lean as it does there`); }
-    assert.ok((end - seats.at(-1).a) * R >= G.TABLE.seat / 2, `${what}: the table reaches past the last one`);
-    if (!more) { assert.ok(end * R >= wide - 1e-6, "the more there are, the longer it is"); wide = end * R; }
+    const places = more ? [...seats, more] : seats; // the number has a place like anyone's
+    near(places.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
+    for (let i = 1; i < places.length; i++) near((places[i].a - places[i - 1].a) * R, G.TABLE.seat, 1e-6, `${what}: as far apart as any two`);
+    for (const { a, x, y } of places) { near(Math.hypot(x, y), R, 1e-6, `${what}: their feet are at the edge of the table`); near(Math.atan2(x, y), a, 1e-9, `${what}: and they lean as it does there`); }
+    assert.ok((end - places.at(-1).a) * R >= G.TABLE.seat / 2 - 1e-6, `${what}: the table reaches past the last one`);
+    assert.ok(end * R > wide, "the more there are, the longer it is");
+    wide = end * R;
+    assert.deepEqual([Z, R, pin], [G.crowdTable().Z, G.crowdTable().R, G.crowdTable().pin], `${what}: a piece of the same round, on the same wheel`);
     assert.ok(R + G.TABLE.deep > root - G.RIM && R + G.TABLE.deep < root, `${what}: the teeth stand out from under the table`);
     assert.equal(pin[0], 0, `${what}: the wheel is right under the middle`);
     near(pin[1], pitch + small, 1e-9, `${what}: and they mesh`);
     assert.ok(pin[1] - tip > R + G.TABLE.deep, `${what}: the wheel is clear of whatever is on the table`);
     for (const by of swung) {
       // Nothing is said over the title, and whoever sits there, the table, the wheel and the number are within what others keep clear of.
-      for (const { a } of seats) {
+      for (const { a } of places) {
         // What they say is level, straight over the head whichever way that leans; as its text grows, the title makes way (chat.css, .say; office-look.css, .zone-h).
         for (const u of [1.2, 1.4, 2, 3, 3.5]) assert.ok((R - 96 - 17 * u) * Math.cos(a + by) - 9.5 * u >= title.y - Math.max(0, 27 * u - 38), `${what} at ${by}, text of ${u}: the title is clear of what they say`);
         for (const [r, side] of [[R, -52], [R, 52], [top, -52], [top, 52]]) { const [x, y] = on(r, a + by); assert.ok(holds(parts, x + side * Math.cos(a + by), y - side * Math.sin(a + by)), `${what} at ${by}: their room`); }
       }
       for (const a of [-half, -half / 2, 0, half / 2, half]) for (const r of [R, G.wheel(Z).tip]) assert.ok(holds(parts, ...on(r, a + by)), `${what} at ${by}: the table's room`);
-      if (more) assert.ok(holds(parts, ...on(Math.hypot(more.x, more.y), more.a + by)));
       assert.ok(Math.abs(by) + step <= half, `${what}: there are teeth where the wheel is`);
       // It goes round by as much as the table goes on: neither slips.
       near((G.pinion(plan, by) - G.pinion(plan, 0)) * small, -by * pitch, 1e-9, `${what}: as far along the one as along the other`);
@@ -135,9 +137,11 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
   }
   near((G.SWING * 180) / Math.PI, 4, 0.01, "a little");
   assert.ok(Math.max(...Array.from({ length: 999 }, (_, i) => Math.abs(G.rock(i * 37)))) <= G.SWING && G.ROCK >= 6000 && G.ROCK <= 8000, "and slowly");
-  // Up to three take the room of a crowd, so nobody on the canvas moves or gets smaller as others join.
+  // Up to four take the room of a crowd, so nobody on the canvas moves or gets smaller as others join.
   const room = ({ parts }) => [[0, -1], [1, -1], [0, 1], [1, 1]].map(([k, sign]) => Math.round(sign * Math.max(...parts.map((p) => sign * p[k] + p[k + 2] + p[4]))));
-  for (const plan of [1, 2, 3].flatMap((n) => [G.meeting(n), G.crowdTable(n)])) assert.deepEqual(room(plan), room(G.crowdTable(3)));
+  for (const n of [1, 2, 3, 4]) assert.deepEqual(room(G.meeting(n)), room(G.crowdTable()));
+  // What there is to set is in one place.
+  assert.deepEqual([G.TABLE.near, G.TABLE.swing, G.TABLE.rock, G.SWING, G.ROCK, G.SETTLE], [560, 4, 7000, (4 * Math.PI) / 180, G.TABLE.rock, G.TABLE.settle]);
 });
 
 test("a meeting's table starts, stops and comes to rest without a jump, whoever sits at it goes with it, and what they say stays level", () => {
@@ -174,19 +178,21 @@ test("a meeting's table starts, stops and comes to rest without a jump, whoever 
   at(11600);
   G.bench(table, plan, { on: true, scene });
   smooth(10900, 15000, "stopped and started again on its way");
-  // As others join the table is another one, which goes on from where that was.
+  // As others join the table gets longer on its way: it is the same one, and nothing of its move starts anew.
   at(15300);
-  const before = turn(15300);
-  G.bench(table, G.crowdTable(3), { on: true, scene });
+  const before = turn(15300), going = [...endless()];
+  G.bench(table, G.crowdTable(), { on: true, scene });
+  assert.deepEqual(endless(), going);
   near(turn(15300), before, 1e-9, "a longer table");
   assert.ok(Math.abs(before) > 0.005);
   smooth(15300, 21000, "a longer table");
+  const rocking = () => runs.filter(({ timing }) => timing.duration !== 260); // but for the end of the table that comes in
   G.hold(true);
-  assert.ok(runs.every(({ playing }) => !playing));
+  assert.ok(rocking().length && rocking().every(({ playing }) => !playing));
   G.hold(false);
   root.toggleAttribute("data-still", true);
   G.refresh();
-  assert.equal(runs.length, 0);
+  assert.equal(rocking().length, 0);
   G.clear(table);
   assert.equal(table.children.length, 0);
 });
@@ -338,73 +344,28 @@ test("whatever became of someone their wheel has all its teeth, and the state is
   assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
 });
 
-test("crowded 5+ seat meetings show up to 3 working full figures with stable in-place slot replacement and fixed 3-seat + '+N' footprint", () => {
+test("from five on four are seen: whoever is at their answer, who waits for a reply, who answered last, and nobody moves for less", () => {
   const { G } = gears();
-  assert.equal(G.CROWD_AT, 5);
-  assert.equal(G.CROWD_SEATS, 3);
-  // Priority: ask before run, roster order within each tier; < 3 working shows only those (no padding).
-  const mk = (key, extra = {}) => ({ key, ask: false, run: false, done: false, lastAt: 0, ...extra });
-  const pick1 = G.crowdPick([
-    mk("a", { done: true }),
-    mk("b", { run: true }),
-    mk("c", { ask: true }),
-    mk("d", { run: true }),
-    mk("e", { run: true }),
-  ]);
-  assert.deepEqual([...pick1.slots], ["c", "b", "d"], "ask takes priority over run, capped at 3");
-  assert.equal(pick1.hidden, 2);
-  // Fewer than 3 working: show only those 2, never pad with done.
-  const pick2 = G.crowdPick([mk("a", { done: true }), mk("b", { run: true }), mk("c", { done: true }), mk("d", { run: true }), mk("e", { done: true })]);
-  assert.deepEqual([...pick2.slots], ["b", "d"]);
-  assert.equal(pick2.hidden, 3);
-  // In-place replacement: when middle seat finishes and a new worker takes over, other 2 stay in their exact slots.
-  const swap = G.crowdPick([
-    mk("c", { ask: true }),
-    mk("b", { done: true }),
-    mk("d", { run: true }),
-    mk("e", { run: true }),
-    mk("f", { done: true }),
-  ], ["c", "b", "d"]);
-  assert.deepEqual([...swap.slots], ["c", "e", "d"], "continuing seats c(0) and d(2) stay fixed while e replaces b at slot 1");
-  // Still-working seated attendees are never evicted by an earlier-roster attendee who starts running; only 'ask' can preempt.
-  const stay = G.crowdPick([
-    mk("a", { run: true }),
-    mk("b", { run: true }),
-    mk("c", { run: true }),
-    mk("d", { run: true }),
-    mk("e", { done: true }),
-  ], ["b", "c", "d"]);
-  assert.deepEqual([...stay.slots], ["b", "c", "d"], "newcomer running a must not evict still-running seated d");
-  const preempt = G.crowdPick([
-    mk("a", { ask: true }),
-    mk("b", { run: true }),
-    mk("c", { run: true }),
-    mk("d", { run: true }),
-    mk("e", { done: true }),
-  ], ["b", "c", "d"]);
-  assert.deepEqual([...preempt.slots], ["b", "c", "a"], "asking attendee a preempts slot 2 while b and c keep slots 0 and 1");
-  // Nobody working: show up to 3 most recently replied (by lastAt, or roster order fallback), never empty.
-  const idleTimed = G.crowdPick([
-    mk("s0", { done: true, lastAt: 100 }),
-    mk("s1", { done: true, lastAt: 500 }),
-    mk("s2", { done: true, lastAt: 300 }),
-    mk("s3", { done: true, lastAt: 400 }),
-    mk("s4", { done: true, lastAt: 200 }),
-  ]);
-  assert.deepEqual([...idleTimed.slots], ["s1", "s3", "s2"], "idle fallback orders by latest reply time");
-  const idleOrder = G.crowdPick(Array.from({ length: 6 }, (_, i) => mk(`k${i}`, { done: true })));
-  assert.deepEqual([...idleOrder.slots], ["k0", "k1", "k2"], "idle fallback uses roster order without timestamps");
-  // Fixed footprint: 1, 2, or 3 shown seats produce the exact same bench, pinion, parts, and key.
-  for (const side of ["under", "left", "right"]) {
-    const p1 = G.crowdTable(1, side), p2 = G.crowdTable(2, side), p3 = G.crowdTable(3, side);
-    assert.equal(p3.crowd, true);
-    assert.deepEqual(p1.parts, p3.parts, `crowdTable(1..3, ${side}) keeps identical footprint parts`);
-    assert.deepEqual(p2.parts, p3.parts);
-    assert.equal(p1.key, p3.key);
-    assert.ok(p3.more.x > p3.seats[2].x + 60, `crowdTable(${side}) places '+N' clear to the right of seat 3`);
-    const { pitch } = G.wheel(p3.Z);
-    near(Math.hypot(...p3.pin), pitch + G.wheel(p3.z).pitch, 1e-9, `crowdTable(${side}) pinion meshes`);
-  }
+  assert.deepEqual([G.CROWD_AT, G.CROWD_SEATS], [5, 4]);
+  const mk = (key, extra = {}) => ({ key, ask: false, run: false, done: false, lastAt: 0, ...extra }), run = { run: true }, ask = { ask: true }, done = (lastAt = 0) => ({ done: true, lastAt });
+  const pick = (list, prev) => { const { slots, hidden } = G.crowdPick(list.map(([key, extra]) => mk(key, extra)), prev); return [slots.join(""), hidden]; };
+  assert.deepEqual(pick([["a", run], ["b", done()], ["c"], ["d", ask]]), ["abcd", 0], "up to four everyone is there, as listed");
+  assert.deepEqual(pick([["a", done(9)], ["b", run], ["c", ask], ["d", run], ["e", run], ["f", ask]]), ["bcde", 2], "at work before waiting, and among equals as listed");
+  assert.deepEqual(pick([["a", done(1)], ["b", run], ["c", done(3)], ["d", run], ["e", done(2)]]), ["bcde", 1], "the places left go to who answered last");
+  assert.deepEqual(pick([["a", done(100)], ["b", done(500)], ["c", done(300)], ["d", done(400)], ["e", done(200)]]), ["bcde", 1]);
+  assert.deepEqual(pick([["a"], ["b", done()], ["c", done()], ["d"], ["e", done()], ["f", done()]]), ["bcef", 2], "who has not been asked yet comes last");
+  // A poll that brings nothing new, and a later answer of someone else, move nobody.
+  const idle = [["a", done(100)], ["b", done(500)], ["c", done(300)], ["d", done(400)], ["e", done(900)]];
+  assert.deepEqual(pick(idle, ["a", "b", "c", "d"]), ["abcd", 1]);
+  // Someone sets to work: they get the place of who comes last by now, and the others keep theirs.
+  assert.deepEqual(pick([["a", run], ["b", done(5)], ["c", run], ["d", run], ["e", run]], ["a", "b", "c", "d"]), ["aecd", 1]);
+  assert.deepEqual(pick([["a", run], ["b", run], ["c", run], ["d", run], ["e", run]], ["b", "c", "d", "e"]), ["bcde", 1], "nobody at work makes way for another");
+  assert.deepEqual(pick([["a", ask], ["b", run], ["c", run], ["d", run], ["e", run]], ["b", "c", "d", "e"]), ["bcde", 1], "nor for one who waits");
+  assert.deepEqual(pick([["a", ask], ["b", run], ["c", done(9)], ["d", run], ["e", run]], ["b", "c", "d", "e"]), ["bade", 1], "one who has answered does");
+  // Someone leaves the meeting, or joins it.
+  assert.deepEqual(pick([["a", run], ["c", run], ["d", run], ["e", done()]], ["a", "b", "c", "d"]), ["aecd", 0]);
+  assert.deepEqual(pick([["a", run], ["c", run], ["d", run]], ["a", "b", "c", "d"]), ["acd", 0]);
+  assert.deepEqual(pick([["x", run], ["a", run], ["b", run]], ["a", "b"]), ["abx", 0]);
 });
 
 // ---- the chain

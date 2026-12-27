@@ -95,51 +95,52 @@ globalThis.OfficeGears = (() => {
   // at it goes with it. In px from that middle: `seats` where each figure meets the table and at which angle from straight
   // down, `more` where the others are counted, at the table's right end, `title` where what it is about stands within the
   // curve, and `pin` the small wheel. `parts` is all of it wherever it swings, so nothing on the canvas ever makes way for it.
-  const TABLE = { seat: 148, deep: 96, near: 560, bend: 0.95, over: 0.6, head: 96, say: 40, line: 38, pad: 8 };
-  const CROWD_AT = 5, CROWD_SEATS = 3; // from so many on it is a crowd, and so many of one are seen
-  const SWING = (4 * Math.PI) / 180, ROCK = 7000; // how far it goes either way, and how long to and fro takes
-  function table(span, count, crowd) {
-    const Z = Math.round((2 / M) * (Math.max(TABLE.near, ((span - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2)), z = TEETH.pinion;
-    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, last = ((span - 1) / 2) * each, end = last + TABLE.over * each, half = end + step / 4;
+  // How a meeting is cut, all in one place. In px: `near` from the middle of the curve to where people sit, `seat` from one to
+  // the next along it, `deep` the table, `head` and `say` over its edge, `line` of the title and `pad` under it. `lean`: how much of the way a
+  // head leans what is said over it goes along, so that two neighbours' words stand further apart than their heads. `over`: how much
+  // of a place there is past the last one. `swing`: degrees it goes either way; ms: `rock` to and fro, `settle` back to level.
+  const TABLE = { near: 560, seat: 144, over: 0.5, deep: 96, head: 96, say: 40, lean: 0.4, line: 38, pad: 8, swing: 4, rock: 7000, settle: 1800 };
+  const CROWD_SEATS = 4, CROWD_AT = CROWD_SEATS + 1; // so many are seen at most; from one more on the rest are counted beside them
+  const SWING = (TABLE.swing * Math.PI) / 180, ROCK = TABLE.rock, SETTLE = TABLE.settle;
+  // `places` along the table, of which the last is the number's if there is one. Every table is a piece of the same round, so
+  // the small wheel stands where it does whoever comes, and a longer one only goes on at both ends.
+  function table(places, count, crowd) {
+    const Z = Math.round((2 / M) * (TABLE.near + TABLE.deep + RIM + DOWN - 2)), z = TEETH.pinion;
+    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, last = ((places - 1) / 2) * each, end = last + TABLE.over * each, half = end + step / 4;
     const on = (r, a) => ({ a, x: r * Math.sin(a), y: r * Math.cos(a) });
-    const seats = Array.from({ length: count }, (_, i) => on(R, (i - (count - 1) / 2) * each));
-    const more = crowd ? { ...on(R + 28, end + (COUNT + 6) / (R + 28)), r: COUNT } : null;
+    const all = Array.from({ length: places }, (_, i) => on(R, i * each - last)), seats = all.slice(0, count), more = crowd ? all[count] : null;
     // Over whatever is said, however far that swings up.
-    const title = { w: 2 * Math.max(170, end * R - 10), lines: !crowd && span > 3 ? 2 : 1, y: (R - TABLE.head - TABLE.say + 10) * Math.cos(last + SWING) - 10 - TABLE.pad };
-    title.h = (title.lines + 1) * TABLE.line;
+    const title = { w: 2 * Math.max(170, end * R - 10), y: (R - TABLE.head - TABLE.say + 10) * Math.cos(last + SWING) - 10 - TABLE.pad, h: 2 * TABLE.line };
     const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], [...pin, 0, 0, wheel(z).tip + 2.5]];
     const swept = (r, to, wide) => { const n = Math.ceil((2 * to * r) / (0.8 * wide)); for (let i = 0; i <= n; i++) { const { x, y } = on(r, to * ((2 * i) / n - 1)); parts.push([x, y, 0, 0, wide]); } };
     swept((tip + R) / 2, half + SWING, (tip - R) / 2);
     for (const to of [-1, 1]) for (const r of [tip - 10, R + 10]) { const { x, y } = on(r, to * (half + SWING - 10 / r)); parts.push([x, y, 0, 0, 10]); } // round shapes leave its corners out
     for (const up of [0.25, 0.75]) swept(R - up * (TABLE.head + TABLE.say), last + SWING, 62);
-    if (more) for (const by of [-SWING, 0, SWING]) { const { x, y } = on(R + 28, more.a + by); parts.push([x, y, 0, 0, COUNT + 4]); }
-    return { Z, z, R, end, half, pin, seats, more, title, parts, crowd, key: crowd ? "crowd" : String(span) };
+    return { Z, z, R, end, half, pin, seats, more, title, parts, crowd, key: crowd ? "crowd" : String(places) };
   }
-  // Up to CROWD_SEATS people keep the room that as many with a number beside them take, so whoever joins moves nobody and
-  // makes nothing on the canvas smaller.
+  // From CROWD_AT on it is always the same table, with CROWD_SEATS people and the number in the last place.
+  const FULL = table(CROWD_SEATS + 1, CROWD_SEATS, true), crowdTable = () => FULL;
+  // Fewer keep the room of that one, so whoever joins moves nobody and makes nothing on the canvas smaller.
   const meeting = (n) => {
     const plan = table(Math.max(1, n), Math.max(1, n), false);
     if (!n) return { ...plan, key: "0" }; // nobody to keep it for
-    return n > CROWD_SEATS ? plan : { ...plan, own: plan.parts, parts: [plan.parts[0], ...table(CROWD_SEATS, CROWD_SEATS, true).parts] };
+    return { ...plan, own: plan.parts, parts: [plan.parts[0], ...FULL.parts] };
   };
-  const sayPitch = (() => { const [a, b] = meeting(2).seats, { R } = meeting(2); return (R - TABLE.head - 17) * (Math.sin(b.a) - Math.sin(a.a)); })(); // how far apart what two neighbours say is
-  // For CROWD_AT or more there is always the same table, with CROWD_SEATS places and a number at its right end.
-  const crowdTable = (shown) => table(CROWD_SEATS, clamp(Number(shown) || 1, 1, CROWD_SEATS), true);
+  const sayPitch = (() => { const [a, b] = meeting(2).seats, { R } = meeting(2); return (R - TABLE.lean * (TABLE.head + 17)) * (Math.sin(b.a) - Math.sin(a.a)); })(); // how far apart what two neighbours say is
 
   // Where the pointer is on a meeting, in one piece: all of the table as far as it swings, everyone at it with what they say,
-  // the title over them, the pinion, and at the table's end where the others are counted. What lies in the corners between
+  // the title over them, and the pinion. What lies in the corners between
   // these is the meeting's as well, or the pointer would change there for a few pixels. All of it winds one way round.
-  function zone({ Z, z, R, half, pin, more, title }) {
-    const { tip } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = Math.ceil(wheel(z).tip + 1), from = -half - SWING, to = more ? more.a + SWING : -from;
+  function zone({ Z, z, R, half, pin, title, seats, more }) {
+    const { tip } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = Math.ceil(wheel(z).tip + 1), from = -half - SWING, to = -from, head = (more || seats.at(-1)).a + SWING + Math.atan2(TABLE.seat / 2 + 2, R - TABLE.head - 28);
     const xy = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`, on = (r, a, [x, y] = [0, 0]) => xy(x + r * Math.sin(a), y + r * Math.cos(a)), round = (r, x, y) => `M${xy(x + r, y)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
     const w = title.w / 2, over = `M${xy(-w, title.y - title.h - 14)}H${w.toFixed(1)}V${R.toFixed(1)}H${(-w).toFixed(1)}Z`;
     // Straight across from the head at one end to that at the other: the hollow between them and the title is no gap either.
-    const table = `M${on(near, from)}L${on(near, to)}L${on(far, to)}A${far} ${far} 0 0 1 ${on(far, from)}Z`;
+    const table = `M${on(near, -head)}L${on(near, head)}L${on(far, to)}A${far} ${far} 0 0 1 ${on(far, from)}Z`;
     // The two lines that touch both the rim and the pinion, as far as the table goes.
     const mid = Math.atan2(...pin), lean = Math.acos((far - small) / Math.hypot(...pin)), [a, b] = [Math.max(from, mid - lean), Math.min(to, mid + lean)];
     const neck = `M${on(far, a)}L${on(near, mid)}L${on(far, b)}L${on(small, b, pin)}L${on(0, 0, pin)}L${on(small, a, pin)}Z`;
-    const count = more ? [-SWING, 0, SWING].map((by) => { const r = Math.hypot(more.x, more.y), x = r * Math.sin(more.a + by), y = r * Math.cos(more.a + by); return `${round(COUNT + 2, x, y)}M${xy(0, y - COUNT - 2)}H${x.toFixed(1)}V${y.toFixed(1)}H0Z`; }).join("") : "";
-    return over + table + neck + round(small, ...pin) + count;
+    return over + table + neck + round(small, ...pin);
   }
 
   // ---- what turns them. A wheel is in one of two states, on the clock or at rest, and `at(t)` says where it is at any time:
@@ -256,7 +257,7 @@ globalThis.OfficeGears = (() => {
     return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
   }
   // What the "+N" overflow count stands in: a wheel in clockwork, a circle in tide (office-look.css shows the one or the other).
-  function moreGear(host, on) {
+  function moreGear(host, on = true) {
     if (!host) return;
     let node = host.querySelector?.(".gear-more") || null;
     if (!on) { node?.remove(); return; }
@@ -354,22 +355,22 @@ globalThis.OfficeGears = (() => {
   // `scene`, where the wood is and everyone sits, goes round that middle; the small wheel turns against it; and what has to be
   // read stays level (`leveled`). `plan`: as from meeting(). It rocks while someone is answering; when nobody is any more it
   // comes back to level, and it sets out from there, or from wherever it has got to.
-  const leveled = (scene) => [...scene.querySelectorAll(".say, .seat-more > span")];
+  const STRETCH = 260; // ms: as long as anyone takes to come or go (chat-office.js)
+  const leveled = (scene) => [...scene.querySelectorAll(".say, .seat-more > .n")];
   function bench(host, plan, { on, scene, calm = false }) {
     const t = now(), quick = calm || still() || held !== null;
-    const last = host.bench?.plan.key !== plan.key ? host.bench : null; // another table takes over where that one is on its way
-    if (last) clear(host);
     if (!host.bench) {
       const part = (cls, turn) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); el.append(b); host.append(el); return { el, b, turn }; };
       const rack = part("rack", (a) => a), pin = part("pinion", (a) => pinion(plan, a));
       Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
       hosts.add(host);
-      host.bench = { plan, scene, on: null, at: last?.at || (() => ({ a: 0 })), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
+      host.bench = { plan, scene, on: null, at: () => ({ a: 0 }), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
       scene.bench = host.bench;
       sight?.observe(scene);
     }
     const own = host.bench, before = own.at;
-    if (own.wet !== wet()) { own.wet = wet(); own.parts[0].b.replaceChildren(...edge(plan)); own.parts[1].b.replaceChildren(...roller(plan)); }
+    if (own.plan.key !== plan.key) stretch(own, plan, quick);
+    if (own.wet !== wet()) { own.wet = wet(); own.parts[0].b.replaceChildren(rim(plan)); own.parts[1].b.replaceChildren(...roller(plan)); }
     if (own.on === on) return level(host);
     own.on = on;
     own.from = t;
@@ -387,7 +388,16 @@ globalThis.OfficeGears = (() => {
     }
     swing(host);
   }
-  const SETTLE = 1800; // ms to come back to level
+  const rim = (plan) => { const el = document.createElement("i"); el.append(...edge(plan)); return el; };
+  // The table gets longer or shorter where it is, on its way or not: of its two edges the longer one comes or goes.
+  function stretch(own, plan, quick) {
+    const { b } = own.parts[0], old = [...b.children].pop(), next = rim(plan), grows = plan.half > own.plan.half;
+    own.plan = plan;
+    if (quick || typeof next.animate !== "function") return b.replaceChildren(next);
+    b.replaceChildren(...(grows ? [old, next] : [next, old]));
+    const run = (grows ? next : old).animate([{ opacity: grows ? 0 : 1 }, { opacity: grows ? 1 : 0 }], { duration: STRETCH, easing: "ease-out", fill: grows ? "none" : "forwards" }), over = () => old.remove();
+    run.finished?.then(over, over);
+  }
   function swing(host) {
     const own = host.bench;
     for (const part of own.parts) halfway(part);
@@ -558,59 +568,16 @@ globalThis.OfficeGears = (() => {
       if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
     }
   }
-  // Shared 5+ attendee crowded-meeting rules (used by both Clockwork and Tide):
-  // show only working full figures (up to CROWD_SEATS = 3), with stable in-place slot replacement and "+N" at the right end.
-  // Pick up to `max` attendees for a 5+ seat meeting:
-  // 1) waiting for user reply (ask) first, then replying (run), preserving roster order within each tier;
-  // 2) if fewer than `max` are working, show only those (never pad with replied attendees);
-  // 3) if nobody is working (between rounds / just finished), show up to `max` most recently replied (fallback: roster order);
-  // 4) keep still-seated attendees in their exact previous slot indices so replacements happen in-place without reshuffling.
-  function crowdPick(items, prevKeys = [], max = CROWD_SEATS) {
-    const list = Array.isArray(items) ? items : [];
-    const byKey = new Map(list.map((item, idx) => [item.key, { item, idx }]));
-    const prevList = Array.isArray(prevKeys) ? prevKeys.filter((k) => byKey.has(k)) : [];
-    const askingAll = list.map((item, idx) => ({ item, idx })).filter(({ item }) => item.ask);
-    const runningAll = list.map((item, idx) => ({ item, idx })).filter(({ item }) => !item.ask && item.run);
-    let desired = [];
-    const picked = new Set();
-    const add = (key) => {
-      if (desired.length < max && !picked.has(key)) {
-        picked.add(key);
-        desired.push(key);
-      }
-    };
-    if (askingAll.length || runningAll.length) {
-      // 1) Waiting-for-reply attendees always take priority (keeping already-seated asking ones first).
-      for (const k of prevList) if (byKey.get(k).item.ask) add(k);
-      for (const { item } of askingAll) add(item.key);
-      // 2) Keep still-working seated attendees in place — never evict someone still replying for a newcomer.
-      for (const k of prevList) if (!byKey.get(k).item.ask && byKey.get(k).item.run) add(k);
-      // 3) Fill remaining open seats with waiting running attendees in roster order.
-      for (const { item } of runningAll) add(item.key);
-    } else {
-      const doneList = list.map((item, idx) => ({ item, idx })).filter(({ item }) => item.done);
-      const pool = doneList.length ? doneList : list.map((item, idx) => ({ item, idx }));
-      const hasTime = pool.some(({ item }) => (item.lastAt || 0) > 0);
-      if (hasTime) pool.sort((a, b) => (b.item.lastAt || 0) - (a.item.lastAt || 0) || a.idx - b.idx);
-      desired = pool.slice(0, max).map(({ item }) => item.key);
-    }
-    const want = new Set(desired);
-    const slots = new Array(desired.length).fill(null);
-    const placed = new Set();
-    if (prevKeys.length && desired.length) {
-      if (desired.length < prevKeys.length) {
-        // Shrinking (e.g. 3 -> 2): keep survivors in their relative order centered at the table.
-        const kept = prevKeys.filter((k) => want.has(k));
-        kept.forEach((k, i) => { if (i < slots.length) { slots[i] = k; placed.add(k); } });
-      } else {
-        // Same size or growing: keep every continuing attendee at their exact previous slot index.
-        prevKeys.forEach((k, i) => { if (k && want.has(k) && i < slots.length) { slots[i] = k; placed.add(k); } });
-      }
-    }
-    const incoming = desired.filter((k) => !placed.has(k));
-    let ptr = 0;
-    for (let i = 0; i < slots.length; i++) if (!slots[i] && ptr < incoming.length) slots[i] = incoming[ptr++];
-    return { slots: slots.filter(Boolean), hidden: Math.max(0, list.length - desired.length) };
+  // Who sits at a meeting, by place, when `max` are seen at most: whoever is at their answer, then who waits for a reply, then who
+  // answered last, and among equals as they are listed. Whoever sits there stays, in their place, until someone is there who
+  // comes before them: a poll alone moves nobody.
+  function crowdPick(items, prev = [], max = CROWD_SEATS) {
+    const seated = new Set(prev), rank = ({ ask, run, done }) => (ask ? 1 : run ? 0 : done ? 2 : 3);
+    const all = items.map((item, i) => ({ key: item.key, i, rank: rank(item), out: seated.has(item.key) ? 0 : 1, at: item.done ? item.lastAt || 0 : 0 }));
+    const pick = [...all].sort((a, b) => a.rank - b.rank || a.out - b.out || b.at - a.at || a.i - b.i).slice(0, max).sort((a, b) => a.i - b.i).map(({ key }) => key), want = new Set(pick);
+    const kept = pick.length < prev.length ? prev.filter((key) => want.has(key)) : prev.map((key) => (want.has(key) ? key : null)), stay = new Set(kept), fresh = pick.filter((key) => !stay.has(key));
+    const slots = Array.from({ length: pick.length }, (_, i) => kept[i] || fresh.shift());
+    return { slots, hidden: items.length - slots.length };
   }
   return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, sayPitch, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
 })();

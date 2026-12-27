@@ -988,7 +988,7 @@ function roundText(r) {
 // A meeting is a room of its own: everyone's figure sits at one table, what they say over their head, their name and their
 // part on it. The table rolls on a small wheel under it (OfficeGears.bench); what both are made of is the theme's.
 function createRoom(r) {
-  const moreText = h("span");
+  const moreText = h("span.n"), moreAll = h("span.seat-nm");
   const rec = {
     id: r.id,
     title: h("span.zone-title"),
@@ -997,9 +997,10 @@ function createRoom(r) {
     table: h("i.table", { "aria-hidden": "true" }),
     bench: svg("svg", { class: "bench", "aria-hidden": "true" }, ...["top", "front", "edge"].map((part) => svg("path", { class: part }))),
     moreText,
-    more: h("button.seat-more", { type: "button", hidden: true }, moreText),
+    moreAll,
+    more: h("button.seat-more", { type: "button", hidden: true }, moreText, h("span.card", { "aria-hidden": "true" }, moreAll)),
     scene: h("div.mscene"),
-    crowdSlots: [],
+    slots: [], // who sits where
     crowdAll: null,
     crowdFolded: null,
   };
@@ -1049,23 +1050,32 @@ const SEAT = {
   wait: () => ({ mood: "idle", word: L("等待发言", "Waiting to speak"), quiet: true }),
   none: () => ({ mood: "idle", word: L("缺席", "Absent"), quiet: true }),
 };
-function swapFade(scene, meta, arrivingEl) {
-  if (!meta || !arrivingEl) return;
-  if (meta.pos.left) arrivingEl.style.left = meta.pos.left;
-  if (meta.pos.top) arrivingEl.style.top = meta.pos.top;
-  for (const [v, val] of meta.pos.vars) if (val) arrivingEl.style.setProperty(v, val);
-  if (!meta.ghost || typeof arrivingEl.animate !== "function") return;
-  scene.append(meta.ghost);
-  const out = moves(meta.ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" }));
-  const drop = () => meta.ghost.remove();
-  out.finished.then(drop, drop);
-  moves(arrivingEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" }));
+// Whoever sits at a meeting comes or goes part by part: as a whole they would leave the layers of the scene, where the table
+// is over the figure and the name over the table.
+function fadeSeat(seat, on) {
+  let last = null;
+  for (const part of seat.children) {
+    if (part.classList.contains("fig") && seat.classList.contains("empty")) continue;
+    last = moves(part.animate([{ opacity: on ? 0 : 1 }, { opacity: on ? 1 : 0 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: on ? "none" : "forwards" }));
+  }
+  return last;
+}
+// Someone takes another's place, or one goes: the one fades out where they were and the other in.
+function swapFade(scene, { pos, ghost }, arrivingEl) {
+  if (arrivingEl) {
+    if (pos.left) arrivingEl.style.left = pos.left;
+    if (pos.top) arrivingEl.style.top = pos.top;
+    for (const [v, val] of pos.vars) if (val) arrivingEl.style.setProperty(v, val);
+  }
+  if (!ghost || typeof scene.animate !== "function") return;
+  scene.append(ghost);
+  const drop = () => ghost.remove();
+  fadeSeat(ghost, false).finished.then(drop, drop);
+  if (arrivingEl) fadeSeat(arrivingEl, true);
 }
 function updateRoom(rec, r, ctx) {
   const sel = activeSelection(), tone = roomTone(r), over = state.closing.has(r.id);
-  const CROWD_AT = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_AT) || 5;
-  const CROWD_SEATS = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_SEATS) || 3;
-  const crowded = r.seats.length >= CROWD_AT;
+  const crowded = r.seats.length >= OfficeGears.CROWD_AT;
   setClass(
     rec.el,
     `zone room${over ? " closing" : ""}${sel?.kind === "room" && sel.id === r.id ? " sel" : ""}`,
@@ -1108,48 +1118,29 @@ function updateRoom(rec, r, ctx) {
   setText(rec.count, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.el, "data-tone", tone);
   setAttr(rec.el, "data-busy", r.status === "running" && seatMeta.some(({ run }) => run) ? "" : null); // someone is at their answer: only then does the table rock
-  const nodes = [rec.bench], said = [];
-  let visible = seatMeta;
-  const swaps = [];
-  if (crowded) {
-    const prevSlots = rec.crowdSlots || [];
-    const pick = typeof OfficeGears !== "undefined" && OfficeGears.crowdPick
-      ? OfficeGears.crowdPick(seatMeta.map((m) => ({ key: m.seat.seat, ask: m.ask, run: m.run, done: m.done, lastAt: m.lastAt })), prevSlots, CROWD_SEATS)
-      : { slots: seatMeta.slice(0, CROWD_SEATS).map((m) => m.seat.seat), hidden: Math.max(0, seatMeta.length - CROWD_SEATS) };
-    const byKey = new Map(seatMeta.map((m) => [m.seat.seat, m]));
-    visible = pick.slots.map((k) => byKey.get(k)).filter(Boolean);
-    if (prevSlots.length === pick.slots.length) {
-      pick.slots.forEach((nextKey, i) => {
-        if (prevSlots[i] && prevSlots[i] !== nextKey) swaps.push([prevSlots[i], nextKey]);
-      });
+  const nodes = [rec.bench], said = [], before = rec.slots, hadMore = !rec.more.hidden;
+  const { slots } = OfficeGears.crowdPick(seatMeta.map((m) => ({ key: m.seat.seat, ask: m.ask, run: m.run, done: m.done, lastAt: m.lastAt })), before);
+  const byKey = new Map(seatMeta.map((m) => [m.seat.seat, m])), visible = slots.map((key) => byKey.get(key)), here = new Set(slots);
+  rec.slots = slots;
+  rec.crowdAll = crowded ? seatMeta : null;
+  rec.crowdFolded = crowded ? seatMeta.filter((m) => !here.has(m.seat.seat)) : null;
+  if (!crowded && state.restOf === `room:${r.id}`) state.restOf = null;
+  // Whoever goes fades out where they are, and so does the number; who comes in their stead has the same place at once.
+  const seatEl = (key) => state.seatRecs.get(`${r.id}|${key}`)?.el;
+  const leaving = before.map((key, i) => (here.has(key) ? null : { el: seatEl(key), next: before.length === slots.length || !before.includes(slots[i]) ? slots[i] : null })).filter((one) => one?.el);
+  if (hadMore && !crowded) leaving.push({ el: rec.more, next: null });
+  for (const one of leaving) {
+    const { el } = one;
+    one.pos = { left: el.style.left, top: el.style.top, vars: ["--tilt", "--sx", "--say-x", "--sy", "--near"].map((v) => [v, el.style.getPropertyValue(v)]) };
+    one.ghost = null;
+    if (canAnimate() && el.isConnected && typeof el.cloneNode === "function") {
+      one.ghost = el.cloneNode(true);
+      one.ghost.classList.add("seat-ghost");
+      one.ghost.setAttribute("aria-hidden", "true");
+      one.ghost.removeAttribute("data-desk");
+      if (el === rec.more) one.ghost.setAttribute("tabindex", "-1");
     }
-    rec.crowdSlots = pick.slots;
-    rec.crowdAll = seatMeta;
-    const shownSet = new Set(pick.slots);
-    rec.crowdFolded = seatMeta.filter((m) => !shownSet.has(m.seat.seat));
-  } else {
-    rec.crowdSlots = [];
-    rec.crowdAll = null;
-    rec.crowdFolded = null;
-    if (state.restOf === `room:${r.id}`) state.restOf = null;
-  }
-  const leavingMeta = new Map();
-  for (const [oldKey] of swaps) {
-    const oldEl = state.seatRecs.get(`${r.id}|${oldKey}`)?.el;
-    if (!oldEl) continue;
-    const pos = {
-      left: oldEl.style.left,
-      top: oldEl.style.top,
-      vars: ["--tilt", "--sx", "--sy", "--near"].map((v) => [v, oldEl.style.getPropertyValue(v)]),
-    };
-    let ghost = null;
-    if (canAnimate() && oldEl.isConnected && typeof oldEl.cloneNode === "function") {
-      ghost = oldEl.cloneNode(true);
-      ghost.classList.add("seat-ghost");
-      ghost.setAttribute("aria-hidden", "true");
-      ghost.removeAttribute("data-desk");
-    }
-    leavingMeta.set(oldKey, { pos, ghost });
+    el.style.left = ""; // no place any more
   }
   for (const { seat, d, absent, tone: sTone, info, name } of visible) {
     const s = seatRec(`${r.id}|${seat.seat}`);
@@ -1167,7 +1158,7 @@ function updateRoom(rec, r, ctx) {
     dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
     setSay(s.say, quiet || over || quietRoom ? "" : word, !quietRoom && busy);
     // the model's name and their part only; the card on hover has the rest
-    setText(s.nm, name);
+    setText(s.nm, name.replace(/([a-z])([A-Z])/g, "$1\u200b$2")); // where it may go on in the next line: Deep|Seek
     setText(s.plate, absent ? word : d?.role || "");
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
@@ -1180,6 +1171,7 @@ function updateRoom(rec, r, ctx) {
       ? `${L("待处理", "Needs attention")}：${alerts.join("；")}\n${allLines.join("\n")}`
       : allLines.join("\n");
     setText(rec.moreText, `+${folded.length}`);
+    setText(rec.moreAll, L(`共 ${seatMeta.length} 人`, `${seatMeta.length} in all`));
     setAttr(rec.more, "data-room", r.id);
     setAttr(rec.more, "aria-expanded", String(state.restOf === `room:${r.id}`));
     setAttr(rec.more, "title", tip);
@@ -1201,10 +1193,7 @@ function updateRoom(rec, r, ctx) {
       `Meeting room ${r.title}, ${stateLabel}, ${tone === "ask" ? `${r.pending_review} answers to review, ` : ""}${said.join("; ")}, ${r.board ?? 0} notes, view meeting`),
   );
   reconcile(rec.scene, nodes);
-  for (const [oldKey, newKey] of swaps) {
-    const meta = leavingMeta.get(oldKey), arrivingEl = state.seatRecs.get(`${r.id}|${newKey}`)?.el;
-    swapFade(rec.scene, meta, arrivingEl);
-  }
+  for (const one of leaving) swapFade(rec.scene, one, one.next && seatEl(one.next));
   OfficeGears.level(rec.table);
 }
 // Participants appear directly at their seats in the room (enterRoom handles room + seat fade-in).
@@ -1444,7 +1433,7 @@ function renderOffice(c, ctx, n, newGroup) {
     c.desks.length,
     c.rooms.length,
     !state.bossRec.meets.hidden,
-    rooms.map((r) => [r.id, state.roomRecs.get(r.id)?.crowdSlots || r.seats.length]),
+    rooms.map((r) => [r.id, state.roomRecs.get(r.id)?.slots, r.seats.length]),
   ]));
   if (el.wires) drawWires(quiet);
   attend(state.ready && !newGroup && !changed && !quiet);
@@ -2010,8 +1999,8 @@ const Orbit = (() => {
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and there the line ends; whatever of the meeting is on its way it runs behind.
   function roomUnit(node) {
-    const n = seatsOf(node).length, plan = node.hasAttribute("data-crowd") ? OfficeGears.crowdTable(n) : OfficeGears.meeting(n);
-    const up = (Math.min(...plan.parts.map(([, y, , h, r]) => y - h - r)) + Math.max(...plan.parts.map(([, y, , h, r]) => y + h + r))) / 2;
+    const n = seatsOf(node).length, plan = node.hasAttribute("data-crowd") ? OfficeGears.crowdTable() : OfficeGears.meeting(n);
+    const { parts: all } = OfficeGears.crowdTable(), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
     return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
@@ -2060,33 +2049,65 @@ const Orbit = (() => {
   const endOf = ({ fx, fy, hook = [0, 0] }) => [fx + hook[0], fy + hook[1]];
   // ---- a meeting's room. Its seats stand behind the curved table, each upright on it.
   const FIGURE = 128; // px: a figure's width
-  const roomed = new WeakMap(); // a room -> how it was furnished last
-  function furnish(node, { x, y, w, h, fx, fy, curve, plan }) {
+  const roomed = new WeakMap(); // a room -> how it was furnished last: { key, at, plan, angles }
+  function furnish(node, { x, y, w, h, fx, fy, curve, plan }, lively = false) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node);
     const number = node.querySelector(".seat-more"), moreBtn = number && !number.hidden ? number : null;
     const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key), moreBtn ? moreBtn.textContent : ""]);
-    if (roomed.get(node) === key) return;
-    roomed.set(node, key);
+    const last = roomed.get(node), angles = new Map(), late = lively ? last : null;
+    if (last?.key === key) return;
+    roomed.set(node, { key, at, plan, angles });
     const { TABLE } = OfficeGears, { R, end, title } = plan, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
     for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
-    setAttr(node, "data-lines", String(title.lines));
     const area = node.querySelector(".hit");
     fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
     setAttr(area.children[0], "d", OfficeGears.zone(plan));
     // the table: its top, seen a little from above, and the front the names are on
     const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
-    for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench .${name}`), "d", d);
-    seats.forEach((seat, i) => {
-      const { a, x: sx, y: sy } = plan.seats[i] || plan.seats[plan.seats.length - 1];
-      Object.assign(seat.style, { left: `${(at[0] + sx - FIGURE / 2).toFixed(1)}px`, top: `${(at[1] + sy - TABLE.head).toFixed(1)}px` });
+    if (late && late.plan.end !== plan.end) extend(node.querySelector(".bench:not(.bench-ghost)"), plan.end > late.plan.end);
+    for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench:not(.bench-ghost) .${name}`), "d", d);
+    const spots = [...seats.map((seat, i) => [seat, plan.seats[i] || plan.seats.at(-1), 20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2))]), ...(moreBtn && plan.more ? [[moreBtn, plan.more, 0]] : [])];
+    let slid = 0; // how far they all go along the curve, as the table gets longer or shorter
+    const came = [];
+    for (const [seat, { a, x: sx, y: sy }, near] of spots) {
+      const left = at[0] + sx - FIGURE / 2, top = at[1] + sy - TABLE.head, fresh = !seat.style.left;
+      Object.assign(seat.style, { left: `${left.toFixed(1)}px`, top: `${top.toFixed(1)}px` });
       // Which way is up at this place: figure and card lean that way, and what is said stands over the head, itself level.
-      for (const [name, v] of [["tilt", `${-a.toFixed(4)}rad`], ["sx", (-Math.sin(a)).toFixed(4)], ["sy", (-Math.cos(a)).toFixed(4)], ["near", String(20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2)))]]) seat.style.setProperty(`--${name}`, v);
-    });
-    if (moreBtn && plan.more) {
-      Object.assign(moreBtn.style, { left: `${(at[0] + plan.more.x).toFixed(1)}px`, top: `${(at[1] + plan.more.y).toFixed(1)}px` });
-      OfficeGears.moreGear?.(moreBtn, true);
+      for (const [name, v] of [["tilt", `${-a.toFixed(4)}rad`], ["sx", (-Math.sin(a)).toFixed(4)], ["say-x", (-TABLE.lean * Math.sin(a)).toFixed(4)], ["sy", (-Math.cos(a)).toFixed(4)], ["near", String(near)]]) seat.style.setProperty(`--${name}`, v);
+      angles.set(seat, a);
+      if (late?.angles.has(seat)) { const by = a - late.angles.get(seat); if (Math.abs(by) > 1e-4) { slid = by; slide(seat, R, a, a - by, a); } }
+      else if (late) came.push([seat, fresh]);
     }
+    if (moreBtn) OfficeGears.moreGear(moreBtn);
+    if (!late) return;
+    // Who comes or goes does so along with the others.
+    for (const [seat, fresh] of came) { const a = angles.get(seat); if (fresh) fadeSeat(seat, true); if (slid) slide(seat, R, a, a - slid, a); }
+    for (const ghost of node.querySelectorAll(".seat-ghost")) {
+      Object.assign(ghost.style, { left: `${(parseFloat(ghost.style.left) + at[0] - last.at[0]).toFixed(1)}px`, top: `${(parseFloat(ghost.style.top) + at[1] - last.at[1]).toFixed(1)}px` });
+      if (slid) { const a = -parseFloat(ghost.style.getPropertyValue("--tilt")); slide(ghost, R, a, a, a + slid); }
+    }
+    const rise = late.plan.title.y - title.y;
+    if (Math.abs(rise) > 0.5) moves(node.querySelector(".zone-h").animate([{ transform: `translateY(${rise.toFixed(1)}px)` }, { transform: "none" }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE }));
+  }
+  // Someone whose place is at `own` goes along the curve from one angle to another, each part leaning as it does there.
+  function slide(seat, R, own, from, to) {
+    const timing = { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: to === own ? "none" : "forwards" };
+    const by = (a) => [R * (Math.sin(a) - Math.sin(own)), R * (Math.cos(a) - Math.cos(own))].map((v) => `${v.toFixed(1)}px`);
+    for (const part of seat.children) {
+      const say = part.matches(".say"), over = say ? "var(--out)" : part.matches(".n, .gear-more") ? "var(--lift)" : null, half = part.matches(".gear-more") ? "0px" : "-50%";
+      const at = (a) => { const [x, y] = by(a); return over ? { translate: `calc(${half} + ${x} - ${((say ? OfficeGears.TABLE.lean : 1) * Math.sin(a)).toFixed(4)} * ${over}) calc(${half} + ${y} - ${Math.cos(a).toFixed(4)} * ${over})` } : { translate: `${x} ${y}`, rotate: `${(-a).toFixed(4)}rad` }; };
+      moves(part.animate([at(from), at(to)], timing));
+    }
+  }
+  const fadeIn = (node) => moves(node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE }));
+  // The table as it was, under the longer one that comes or over the shorter one that is left.
+  function extend(bench, grows) {
+    const old = bench.cloneNode(true), drop = () => old.remove();
+    old.classList.add("bench-ghost");
+    bench.parentNode.insertBefore(old, grows ? bench : bench.nextSibling);
+    const run = grows ? fadeIn(bench) : moves(old.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "forwards" }));
+    run.finished.then(drop, drop);
   }
   // Draws a team's fan, once for each shape it takes: every member's piece of a band, the line of their state along its
   // outer edge, and their face in its middle. They read from left to right, or from the top down.
@@ -2139,7 +2160,7 @@ const Orbit = (() => {
       const moreBtn = countOf(node);
       const turn = spot.turn + flip * spot.more[0], r = spot.Z ? spot.more[1] : spot.more[1] - RING.inset;
       Object.assign(moreBtn.style, { left: `${(lead[0] + r * Math.cos(turn)).toFixed(1)}px`, top: `${(lead[1] + r * Math.sin(turn)).toFixed(1)}px` });
-      OfficeGears.moreGear?.(moreBtn, Boolean(spot.Z));
+      OfficeGears.moreGear(moreBtn, Boolean(spot.Z));
       const labelLen = (moreBtn.querySelector?.("span")?.textContent || moreBtn.textContent || "").trim().length;
       setAttr(moreBtn, "data-plain", spot.Z && labelLen * 9 * (text || TEXT[0]) > 64 ? "" : null);
     }
@@ -2249,7 +2270,7 @@ const Orbit = (() => {
     bodies.clear();
     for (const [node, spot] of spots) {
       if (spot.cells) dress(node, spot);
-      else if (spot.plan) furnish(node, spot);
+      else if (spot.plan) furnish(node, spot, lively);
       else if (node !== el.boss && !isRoom(node) && typeof spot.turn === "number") {
         const mark = pickSideMark(spot.turn + Math.PI);
         reachOf(node, spot);

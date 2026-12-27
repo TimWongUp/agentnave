@@ -99,7 +99,7 @@
 :root[data-theme="light"] .strand.run { --part: color-mix(in srgb, var(--office-run-line) 94%, var(--bg)); }
 :root[data-theme="light"] .strand.bad { --part: color-mix(in srgb, var(--office-bad-line) 82%, var(--bg)); }
 :root[data-theme="light"] .strand.ask { --part: color-mix(in srgb, var(--office-ask) 80%, var(--ink)); }
-.chain { left: 0; top: 50%; }
+.chain { overflow-x: clip; left: 0; top: 50%; }
 .chain.hurries { overflow: hidden; }
 .chain > i { position: absolute; left: 0; top: calc(50% - 3.2 * var(--u)); width: 0; height: 0; }
 .chain > .comes { top: calc(50% + 3.2 * var(--u)); }
@@ -144,27 +144,27 @@
    behind all of it; title and bubbles have the canvas behind them, so they read as well as anywhere. ---- */
 .stage .room { pointer-events: none; }
 .stage .room .zone-title { pointer-events: auto; }
-.stage .room .seat::before { content: ""; position: absolute; inset: -24px -8px -56px; pointer-events: auto; } /* with the word over them and their part of the table */
+.stage .room :is(.seat, .seat-more)::before { content: ""; position: absolute; inset: -24px -8px -56px; rotate: var(--tilt); transform-origin: 50% 120px; pointer-events: auto; } /* with the word over them and their part of the table */
 .stage .table { position: absolute; left: var(--lx); top: var(--ly); display: block; }
 .table > i { position: absolute; left: 0; top: 0; display: block; }
 .table b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; will-change: transform; }
+.table b > i { position: absolute; left: 0; top: 0; display: block; }
 .table svg { position: absolute; left: 0; top: 0; display: block; width: 1px; height: 1px; overflow: visible; }
 .pinion .arbor { fill: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
 .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 27 * var(--su, var(--u)) - 38px)); width: var(--title-w); flex-direction: column; align-items: center; justify-content: flex-end; gap: 0; text-align: center; }
-.stage .room .zone-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-.stage [data-lines="1"] .zone-title { -webkit-line-clamp: 1; }
+.stage .room .zone-title { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
 .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
 .stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--tu, var(--u))) var(--bg); }
 .stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--tu, var(--u))) 0 calc(1 * var(--tu, var(--u))) var(--bg); }
 .gear-more :is(path, circle) { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
 :root:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
-.stage .room .seat-more .gear-more { z-index: 0; }
+.stage .room .seat-more .gear-more { z-index: 1; left: 50%; top: 96px; translate: calc(var(--sx, 0) * var(--lift)) calc(var(--sy, -1) * var(--lift)); }
 .stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more :is(path, circle) { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .bench .top { fill: #dcab74; }
 .bench .front { fill: #b98550; }
 .bench .edge { fill: none; stroke: #8f6136; stroke-width: 1.5; }
-.stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
+.stage :is(.seat, .seat-more) .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
 .stage .seat .plate { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 400; color: #4f3319; }
 .stage > .floor[data-compact-text] .seat .plate { display: none; }
 

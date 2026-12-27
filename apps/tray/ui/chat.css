@@ -837,11 +837,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor .desk { pointer-events: none; }
 .stage > .floor .desk > .slice .line { pointer-events: all; }
 .stage > .floor .desk > .say:not(:empty) { pointer-events: auto; }
-.stage :is(.boss-ring, .pod-more, .seat-more)::before { content: ""; position: absolute; border-radius: 50%; pointer-events: auto; }
+.stage :is(.boss-ring, .pod-more)::before { content: ""; position: absolute; border-radius: 50%; pointer-events: auto; }
 .stage .boss-ring::before { inset: calc(-3.5px - var(--case, 22px)); }
-.stage :is(.pod-more, .seat-more)::before { inset: -9px; }
+.stage .pod-more::before { inset: -9px; }
 .stage :is(.room .mscene, .pod-more) * { pointer-events: none; }
-.stage .room .mscene :is(.seat, .seat-more) { pointer-events: auto; }
 .stage .room.closing *, .stage .room.closing *::before { pointer-events: none !important; }
 
 /* the supervisor has the centre. What stands in a ring is placed by chat-office.js (--top --name: where the scene and the
@@ -1024,20 +1023,22 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: var(--near, 1); }
 .seat.empty > .fig { opacity: 0; }
 .seat.empty .card { opacity: .6; }
-.seat .card { position: absolute; z-index: 23; left: 50%; top: 152px; width: 156px; margin-left: -78px; rotate: var(--tilt); transform-origin: 50% -56px; transform: translateY(-50%); text-align: center; }
-.seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: break-word; }
+:is(.seat, .seat-more) .card { position: absolute; z-index: 23; left: 50%; top: 152px; width: 156px; margin-left: -78px; rotate: var(--tilt); transform-origin: 50% -56px; transform: translateY(-50%); text-align: center; }
+:is(.seat, .seat-more) .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: break-word; }
 .seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; }
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
-.stage .seat .say { --out: calc(96px + 17 * var(--su, var(--tu, var(--u)))); position: absolute; z-index: 24; left: 50%; top: 96px; translate: calc(-50% + var(--sx, 0) * var(--out)) calc(-50% + var(--sy, -1) * var(--out)); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
+.stage .seat .say { --out: calc(96px + 17 * var(--su, var(--tu, var(--u)))); position: absolute; z-index: 24; left: 50%; top: 96px; translate: calc(-50% + var(--say-x, 0) * var(--out)) calc(-50% + var(--sy, -1) * var(--out)); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; }
 .stage .room[data-tight-say] .seat .say { padding: 0 calc(2 * var(--su, var(--tu, var(--u)))); }
 .stage .room[data-tight-say] .seat .say .dots { display: none; }
-/* 5+ attendee crowded meeting: always the same 3-seat table with "+N" at its right end, in the outline of a small wheel. */
-.stage .room .seat-more { position: absolute; z-index: 25; display: inline-grid; place-items: center; box-sizing: border-box; min-width: 72px; height: 72px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; transform: translate(-50%, -50%); font: inherit; font-size: calc(12 * var(--au, var(--tu, var(--u)))); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--soft); cursor: pointer; pointer-events: auto; }
-.stage .room .seat-more > span { position: relative; z-index: 2; }
+/* From five on four are seen, and the rest have the last place: a round plate that stands behind the edge of the table as people do,
+   with how many more there are on it, and on the table under it how many there are in all. */
+.stage .room .seat-more { --lift: 34px; position: absolute; display: block; width: var(--S); height: var(--S); margin: 0; padding: 0; border: 0; background: none; box-shadow: none; font: inherit; color: var(--soft); cursor: pointer; }
+.stage .room .seat-more > .n { position: absolute; z-index: 2; left: 50%; top: 96px; translate: calc(-50% + var(--sx, 0) * var(--lift)) calc(-50% + var(--sy, -1) * var(--lift)); font-size: calc(14 * var(--tu, var(--u))); line-height: 1; font-weight: 500; font-variant-numeric: tabular-nums; }
+.stage .room .seat-more .seat-nm { display: block; margin: 0 -30px; overflow: visible; white-space: nowrap; }
 .stage .room .seat-more[hidden] { display: none; }
 .stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--ink); outline: none; }
-.stage .seat.seat-ghost { position: absolute; pointer-events: none; z-index: 22; }
+.stage .seat-ghost, .stage .seat-ghost::before { pointer-events: none !important; }
 .seat[data-tone="run"] { --rim: var(--office-run-line); }
 .seat[data-tone="ask"] { --rim: var(--office-ask); }
 .seat[data-tone="bad"] { --rim: var(--office-bad-line); }
