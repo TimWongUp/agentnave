@@ -193,8 +193,9 @@ function balanceTwoLines(raw, line1Px, line2Px, measurePx) {
   if (!text || !line1Px || measurePx(text) <= line1Px) return { text, narrow: false };
   const spaces = [];
   for (let i = 0; i < text.length; i++) if (text[i] === " ") spaces.push(i);
+  let bestOverflow = null;
   if (spaces.length) {
-    let best = null, bestOverflow = null;
+    let best = null;
     for (const i of spaces) {
       const a = text.slice(0, i).trim(), b = text.slice(i + 1).trim();
       if (!a || !b) continue;
@@ -208,23 +209,25 @@ function balanceTwoLines(raw, line1Px, line2Px, measurePx) {
       }
     }
     if (best) return { text: best.text, narrow: false };
-    if (bestOverflow) return { text: bestOverflow.text, narrow: true };
   }
   const chars = [...text];
   if (chars.length >= 4) {
+    // Character-level split: prefer CJK/word boundaries, penalize mid-Latin-word splits heavily but still prefer them over ellipsis.
     let best = null;
     for (let k = 2; k <= chars.length - 2; k++) {
       const a = chars.slice(0, k).join("").trim(), b = chars.slice(k).join("").trim();
       if ([...a].length < 2 || [...b].length < 2) continue;
       const wa = measurePx(a), wb = measurePx(b);
       if (wa <= line1Px && wb <= line2Px) {
-        const punctBonus = /[·/\-]$/.test(a) ? -8 : 0;
-        const score = Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) + punctBonus;
+        const midWord = /[A-Za-z0-9]/.test(chars[k - 1]) && /[A-Za-z0-9]/.test(chars[k]);
+        const punctBonus = /[·/\- ]$/.test(a) ? -8 : 0;
+        const score = (midWord ? 1e4 : 0) + Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) + punctBonus;
         if (!best || score < best.score) best = { text: `${a}\n${b}`, narrow: false, score };
       }
     }
     if (best) return { text: best.text, narrow: false };
   }
+  if (bestOverflow) return { text: bestOverflow.text, narrow: true };
   return { text, narrow: true };
 }
 // The disc behind a figure carries its character's colour; chat.css mixes it into either ground.
@@ -1593,7 +1596,7 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, rim = 0, rimPad = 0, fitNames = false, liftMax = 0, bias = 0.35, rows, free }) {
+function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, rim = 0, rimPad1 = 0, rimPad = 0, fitNames = false, liftMax = 0, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
   const arcU = Math.min(u, arcMaxU);
   const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
@@ -1607,25 +1610,33 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   let scene = baseScene;
   let top = baseTopHair - HAIR * scene;
   let rowh = rows ? rows[0] : 14.2;
-  // Shrink the safe inner radius by rimPad*u so rendered line corners keep >= 2px screen clearance to the tightest inner rim.
-  const safeR = Math.min(free || Infinity, rim && rimPad ? rim - rimPad * u : Infinity);
-  const boundR = Number.isFinite(safeR) ? safeR : 0;
+  // Shrink the safe inner radius by rimPad*u so rendered line corners keep >= 2px screen clearance (incl. AA) to the tightest inner rim.
+  const safeR1 = Math.min(free || Infinity, rim && (rimPad1 || rimPad) ? rim - (rimPad1 || rimPad) * u : Infinity);
+  const safeR2 = Math.min(free || Infinity, rim && rimPad ? rim - rimPad * u : Infinity);
+  const boundR1 = Number.isFinite(safeR1) ? safeR1 : 0;
+  const boundR2 = Number.isFinite(safeR2) ? safeR2 : 0;
   let name = top + DESK_FOOT * scene + off * wide;
   let name2 = name;
-  if (fitNames && rows && boundR) {
-    // Continuous concession order for <= 8 CJK names (5+3 split) across all u:
-    // (a) overlap shoes/desk legs down to DESK_BOARD, (b) tighten line-height continuously to at most 1.05x (13.65),
+  if (fitNames && rows && boundR1 && boundR2) {
+    // Continuous concession order for <= 8 CJK-width names (5+3 split) across all u:
+    // (a) overlap shoes/desk legs down to DESK_BOARD (including whole-word 2nd line like "修复 / Provider" when room allows),
+    // (b) tighten line-height continuously to at most 1.05x (13.65),
     // (c) lift figure+desk slightly toward liftFloor keeping arc-to-hair >= 3px, (d) shrink figure+desk continuously up to 12%.
     const need1 = 5 * 13 * 1.001 * u + 1.0;
     const need2 = Math.max(minLine2 * u, 3 * 13 * 1.001 * u + 1.0);
-    const maxY1 = Math.sqrt(Math.max(0, boundR * boundR - (need1 / 2) ** 2));
-    const maxY2 = Math.sqrt(Math.max(0, boundR * boundR - (need2 / 2) ** 2));
+    const maxY1 = Math.sqrt(Math.max(0, boundR1 * boundR1 - (need1 / 2) ** 2));
+    const maxY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - (need2 / 2) ** 2));
     const reqFor = (lh) => Math.min(R + maxY1 - (lh - 2) * u, R + maxY2 - (2 * lh - 2) * u);
     const boardOf = (t, s) => t + DESK_BOARD * s;
     const minLH = 13.65; // 1.05 * 13px floor
     const liftFloor = least - liftMax;
+    const wideY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - (62 * u / 2) ** 2));
+    const reqWide = R + wideY2 - (2 * rowh - 2) * u;
     let reqName2 = reqFor(rowh);
-    if (reqName2 < boardOf(top, scene)) {
+    if (reqName2 >= boardOf(top, scene)) {
+      // Pure Step a: when room above DESK_BOARD permits, also open line 2 to 62*u for whole-word mixed CN/EN names.
+      reqName2 = Math.max(boardOf(top, scene), Math.min(reqName2, reqWide));
+    } else {
       const reqMin = reqFor(minLH);
       if (reqMin >= boardOf(top, scene)) {
         let lo = minLH, hi = rowh;
@@ -1651,25 +1662,26 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
     }
     const boardBot = boardOf(top, scene);
     const nameNat = top + DESK_FOOT * scene + off * wide;
-    const maxY1s = Math.sqrt(Math.max(0, boundR * boundR - ((4 * 13 * 1.005 * u + 1.5) / 2) ** 2));
+    const maxY1s = Math.sqrt(Math.max(0, boundR2 * boundR2 - ((4 * 13 * 1.001 * u + 1.0) / 2) ** 2));
     name = Math.max(boardBot, Math.min(nameNat, R + maxY1s - (rowh - 2) * u));
     name2 = Math.max(boardBot, Math.min(name, reqName2));
-  } else if (minLine2 && rows && boundR) {
+  } else if (minLine2 && rows && boundR2) {
     const spanU = rows.reduce((a, b) => a + b) - 2;
     const needHalf = (minLine2 * u) / 2;
-    const maxY2 = Math.sqrt(Math.max(0, boundR * boundR - needHalf * needHalf));
+    const maxY2 = Math.sqrt(Math.max(0, boundR2 * boundR2 - needHalf * needHalf));
     name = name2 = Math.min(name, R + maxY2 - spanU * u);
   }
   const foot = DESK_FOOT * scene;
   const effRows = fitNames && rows ? [rowh, rowh] : rows;
-  const chords = effRows && boundR
+  const chords = effRows && boundR2
     ? Object.fromEntries(effRows.map((_, i) => {
         const y = name2 - R + (effRows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
-        return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, boundR * boundR - y * y))];
+        const r = i === 0 && boundR1 ? boundR1 : boundR2;
+        return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, r * r - y * y))];
       }))
     : {};
-  const line1s = effRows && boundR
-    ? 2 * Math.sqrt(Math.max(0, boundR * boundR - (name - R + (effRows[0] - 2) * u) ** 2))
+  const line1s = effRows && boundR2
+    ? 2 * Math.sqrt(Math.max(0, boundR2 * boundR2 - (name - R + (effRows[0] - 2) * u) ** 2))
     : 0;
   return {
     scene, top, foot, name, name2, line1s, rowh, ...chords,
@@ -1677,21 +1689,21 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   };
 }
 const TEXTS = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.042, rows: [14.2, 14.2], free: 129.8, rim: 135.6, rimPad: 2.35, minLine2: 45, fitNames: true, arc: true, arcTop: 5.5, arcGap: 6.2, arcSlope: 17.8, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.042, rows: [14.2, 14.2], free: 129.8, rim: 135.6, rimPad1: 2.15, rimPad: 2.30, minLine2: 45, fitNames: true, arc: true, arcTop: 5.5, arcGap: 6.2, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.036, rows: [14.2, 14.2], rim: 135.6, rimPad: 2.35, fitNames: true, liftMax: 2.5, arc: true, arcTop: 7.5, arcGap: 7.2, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.036, rows: [14.2, 14.2], rim: 135.6, rimPad1: 2.15, rimPad: 2.30, fitNames: true, liftMax: 0, arc: true, arcTop: 7.5, arcGap: 9.2, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.052, rows: [14.2, 14.2], free: 127.0, rim: 134.4, rimPad: 2.02, minLine2: 45, fitNames: true, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.052, rows: [14.2, 14.2], free: 127.0, rim: 134.4, rimPad1: 2.02, rimPad: 2.25, minLine2: 45, fitNames: true, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [14.2, 14.2], rim: 134.4, rimPad: 2.02, fitNames: true, liftMax: 2.5, arc: true, arcTop: 7.5, arcGap: 6.5, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [14.2, 14.2], rim: 134.4, rimPad1: 2.02, rimPad: 2.25, fitNames: true, liftMax: 0, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 function inPlate(R, u, plate) {

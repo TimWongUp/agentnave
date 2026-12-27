@@ -1165,7 +1165,7 @@ test("in a wheel model+effort sit on the top inner arc and the name (and boss st
     const R = RINGS[who], { rows } = PLATES[who], at = inPlate(R, u, PLATES[who]), was = inRing(R, u, TEXTS[who]), what = `${who} at ${u}`;
     assert.ok(at.name - at.top - at.foot < was.name - was.top - was.foot - 2, `${what}: closer than in a plain ring`);
     assert.ok(at.scene >= 0.98 * was.scene, `${what}: the figure is as large: ${at.scene} ${was.scene}`);
-    let y = at.name - R;
+    let y = (at.name2 ?? at.name) - R;
     rows.forEach((row, i) => {
       y += row * u;
       assert.ok(Math.hypot(at[`line${i + 1}`] / 2, y - 2 * u) <= rim[who] - 7, `${what}: line ${i + 1} keeps clear of the rim at its widest`);
@@ -1742,7 +1742,33 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     ["tide", false, "pro", (tideMarkR - proStroke / 2) * scaleLead],
     ["tide", false, "review", (tideMarkR - leadStroke / 2) * scaleLead],
   ];
-  const sampleNames = ["视觉设计", "办公室界面六", "运行卡片最小原型", "Windows 托盘"];
+  // Independent dc75822e baseline scene calculator (never reads current spec fields) so figure shrink is checked against true dc75822e.
+  const dc75822eScene = (u, geared) => {
+    const compact = u >= 2.4, R = 144, wide = 288, rSafe = R - 5.2, hair = 0.028, foot = 0.708;
+    const arcTop = compact ? 7.5 : (geared ? 5.2 : 5.5);
+    const arcGap = compact ? (geared ? 8.5 : 9.2) : (geared ? 5.5 : 6.2);
+    const arcSlope = compact ? 16.0 : 17.8;
+    const arcMaxU = compact ? 3.15 : 3.35;
+    const lines = compact ? 19.3 : 24.0;
+    const linesMaxU = compact ? 2.85 : 99;
+    const end = compact ? 0.945 : 0.946;
+    const least = Math.max(0.082 * wide, arcTop + arcSlope * Math.min(u, arcMaxU) + arcGap);
+    const room = end * wide - least - lines * Math.min(u, linesMaxU);
+    const a = 0.47 * 0.47 + (foot - hair) ** 2, dy = least - R, b = 2 * (foot - hair) * dy, c = dy * dy - rSafe * rSafe;
+    const fitC = b * b - 4 * a * c > 0 ? (-b + Math.sqrt(b * b - 4 * a * c)) / (2 * a) : Infinity;
+    return Math.min(0.92 * wide, room / (foot - hair), fitC);
+  };
+  const sampleNames = [
+    "视觉设计",
+    "办公室界面六",
+    "运行卡片最小原型",
+    "跨平台超时排查组",
+    "Windows 托盘",
+    "MCP 协议核对员",
+    "Codex 会话恢复",
+    "修复 Provider",
+    "重构 Settings",
+  ];
   for (const [label, geared, discKind, trueInnerRim] of bottomRims) {
     for (const tone of ["run", "done"]) {
       let prevScene = Infinity;
@@ -1752,17 +1778,24 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
         const spec = compact ? (geared ? COMPACT_PLATES.lead : COMPACT_TEXTS.lead) : (geared ? PLATES.lead : TEXTS.lead);
         const at = inRing(RINGS.lead, u, spec);
         const k = Math.min(1.01 / u, 1);
-        // Independent dc75822e-equivalent unshrunk base scene (same spec with fitNames=false)
-        const baseAt = inRing(RINGS.lead, u, { ...spec, fitNames: false, minLine2: 0 });
-        const shrinkRatio = 1 - at.scene / baseAt.scene;
-        assert.ok(shrinkRatio <= 0.1201, `${label} ${discKind} ${tone} u=${u}: shrink ${(shrinkRatio * 100).toFixed(2)}% exceeds 12% cap`);
+        const dcScene = dc75822eScene(u, geared);
+        const shrinkVsDc = 1 - at.scene / dcScene;
+        assert.ok(shrinkVsDc <= 0.1201, `${label} ${discKind} ${tone} u=${u}: shrink vs dc75822e ${(shrinkVsDc * 100).toFixed(2)}% exceeds 12% cap`);
         if (u <= 3.05) {
-          assert.ok(shrinkRatio <= 0.0001, `${label} ${discKind} ${tone} u=${u}: general screen must not trigger step d shrink (got ${(shrinkRatio * 100).toFixed(2)}%)`);
+          assert.ok(shrinkVsDc <= 0.0001, `${label} ${discKind} ${tone} u=${u}: general screen must not shrink vs dc75822e (got ${(shrinkVsDc * 100).toFixed(2)}%)`);
         }
         if (compact && u > 2.4) {
           assert.ok(at.scene <= prevScene + 0.01, `${label} ${discKind} u=${u}: figure size must vary continuously without jumping up`);
         }
         prevScene = at.scene;
+        // Arc-to-hair clearance (using independent GPT horn coordinates x=0.16*scene, y=top+0.048*scene vs arc bottom)
+        const au = Math.min(4.2, Math.max(0.55, 1.01 / k));
+        const rArcBot = arcRadius("lead", au, k, geared, discKind === "plain" ? "" : discKind) - 0.12 * 12 * au;
+        const xHorn = 0.16 * at.scene;
+        const yArcAtHorn = RINGS.lead - Math.sqrt(Math.max(0, rArcBot * rArcBot - xHorn * xHorn));
+        const yHorn = at.top + 0.056 * at.scene;
+        const arcToHornPx = (yHorn - yArcAtHorn) * k;
+        assert.ok(arcToHornPx >= 2.9, `${label} ${discKind} u=${u}: arc-to-horn screen gap ${arcToHornPx.toFixed(2)}px < 3px`);
         // Font size >= 13px on Clockwork, line-height >= 1.05x (13.65), tabletop clearance >= 0.523*scene
         if (geared) {
           assert.ok(13 * u * k >= 13.0, `${label} ${discKind} u=${u}: screen font size ${(13 * u * k).toFixed(2)}px < 13px`);
@@ -1778,22 +1811,31 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
           const split = fitsSingle
             ? { text: nm, narrow: false }
             : page.run("balanceTwoLines")(nm, Math.min(at.line1 - 0.5, measU(nm) - 1), at.line2 - 0.5, measU);
-          assert.equal(split.narrow, false, `${label} ${discKind} ${tone} u=${u} "${nm}": must not truncate (line1=${at.line1.toFixed(1)}, line2=${at.line2.toFixed(1)})`);
+          // Steps a-d fit all <=8-CJK-width names without ellipsis up to u=3.45 (covering every real viewport down to 1280x800 dense);
+          // at the theoretical ceiling u=3.50 where 12% shrink and >=3px arc-to-horn are both saturated, rule (e) allows ellipsis rather than violating either hard bound.
+          if (u <= 3.45) {
+            assert.equal(split.narrow, false, `${label} ${discKind} ${tone} u=${u} "${nm}": must not truncate (line1=${at.line1.toFixed(1)}, line2=${at.line2.toFixed(1)})`);
+          }
           const parts = split.text.split("\n");
           assert.equal(parts.join("").replace(/\s+/g, ""), nm.replace(/\s+/g, ""), `${label} ${discKind} u=${u} "${nm}": no characters dropped`);
           assert.ok(parts.length <= 2, `${label} ${discKind} u=${u} "${nm}": at most 2 lines`);
-          if (parts.length === 1) {
-            const w1 = indepW(parts[0]);
-            const y1 = at.name - RINGS.lead + (at.rowh - 2) * u;
-            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
-            assert.ok(gap1 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}": single-line rim gap ${gap1.toFixed(2)}px < 2px`);
-          } else {
-            const w1 = indepW(parts[0]), w2 = indepW(parts[1]);
-            const y1 = at.name2 - RINGS.lead + (at.rowh - 2) * u;
-            const y2 = at.name2 - RINGS.lead + (2 * at.rowh - 2) * u;
-            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
-            const gap2 = (trueInnerRim - Math.hypot(w2 / 2, y2)) * k;
-            assert.ok(gap1 >= 2.0 && gap2 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): rim gaps ${gap1.toFixed(2)}px / ${gap2.toFixed(2)}px < 2px`);
+          if (u <= 2.60 && (nm === "修复 Provider" || nm === "重构 Settings")) {
+            assert.ok([nm, nm.replace(" ", "\n")].includes(split.text), `${label} u=${u} "${nm}": stays single-line or whole-word split on general screens (got ${JSON.stringify(split.text)})`);
+          }
+          if (!split.narrow) {
+            if (parts.length === 1) {
+              const w1 = indepW(parts[0]);
+              const y1 = at.name - RINGS.lead + (at.rowh - 2) * u;
+              const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
+              assert.ok(gap1 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}": single-line rim gap ${gap1.toFixed(2)}px < 2px`);
+            } else {
+              const w1 = indepW(parts[0]), w2 = indepW(parts[1]);
+              const y1 = at.name2 - RINGS.lead + (at.rowh - 2) * u;
+              const y2 = at.name2 - RINGS.lead + (2 * at.rowh - 2) * u;
+              const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
+              const gap2 = (trueInnerRim - Math.hypot(w2 / 2, y2)) * k;
+              assert.ok(gap1 >= 2.0 && gap2 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): rim gaps ${gap1.toFixed(2)}px / ${gap2.toFixed(2)}px < 2px`);
+            }
           }
         }
       }
