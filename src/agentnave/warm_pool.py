@@ -232,10 +232,9 @@ class KeptProcess:
         """Stop the process tree through its supervisor, as any other run's cleanup does."""
         try:
             try:
-                if self.supervised.process.returncode is None:
-                    await terminate_process_tree(
-                        self.supervised.process, completion=self.supervised.completion
-                    )
+                await terminate_process_tree(
+                    self.supervised.process, completion=self.supervised.completion
+                )
             finally:
                 await self.stderr.close()
                 # A process kept and then ended has nobody left to collect its stdin writer.

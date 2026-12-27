@@ -84,7 +84,10 @@ SKILL_TESTS = (*CONTRACT_TESTS, "tests/test_skill_sync.py")
 # Every Python change is also type-checked as Windows and macOS on Linux.
 PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     "src/agentnave/accounts.py": ("tests/test_members.py",),
-    "src/agentnave/adapters/antigravity.py": ("tests/test_core.py",),
+    "src/agentnave/adapters/antigravity.py": (
+        "tests/test_core.py",
+        "tests/test_agy_launch_gate.py",
+    ),
     "src/agentnave/adapters/claude.py": (
         "tests/test_adapters.py",
         "tests/test_windows_claude_terminal.py",
@@ -119,6 +122,7 @@ PLATFORM_CODE: dict[str, tuple[str, ...]] = {
     ),
     "src/agentnave/inbox_watch.py": ("tests/test_inbox_watch.py",),
     "src/agentnave/isolated/": ("tests/test_isolated_dirs.py",),
+    "src/agentnave/launch_gate.py": ("tests/test_agy_launch_gate.py",),
     "src/agentnave/library.py": ("tests/test_library.py",),
     "src/agentnave/locks.py": ("tests/test_locks.py", "tests/test_retention.py"),
     "src/agentnave/mcp_bridge.py": ("tests/test_mcp_bridge.py",),
