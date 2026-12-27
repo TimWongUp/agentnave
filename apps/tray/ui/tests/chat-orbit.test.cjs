@@ -2601,12 +2601,12 @@ test("the wheels of a floor all show their model or none does, and no name meets
     assert.ok(wheels.length > 0, what);
     const shown = wheels.map((node) => {
       const lead = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, arc = lead.querySelector(".arc-meta"), label = node === lead ? lead.querySelector(".role") : node.querySelector(".pod-name");
-      const lines = label.textContent.split("\n"), lift = px(node, "--lift"), row = px(node, "--row"), close = (14.2 - row) / 0.8, wide = (line) => [...line].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 0.98 : 0.56), 0) * 13 * u, at = `${what}, ${lines.join("/")}`;
+      const lines = label.textContent.split("\n"), lift = px(node, "--lift"), row = px(node, "--row"), close = 14.2 - row, wide = (line) => [...line].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 0.98 : 0.56), 0) * 13 * u, at = `${what}, ${lines.join("/")}`;
       const soles = top + (wide(lines[0]) / 2 > 0.425 * scene ? 0.708 : 0.668) * scene - lift, y = px(node, "--name") - R;
-      // Its lines come closer to each other, the soles and the rim only for a name that has no room else, and by a hair.
+      // Its lines come closer to each other and to the soles only for a name that has no room else, and by a hair.
       assert.ok(close > -0.01 && close < 1.01, at);
-      assert.ok((y + (1.2 - 0.4 * close) * u - soles) / u >= 1.99 - close, `${at}: air between the soles and the name`);
-      lines.forEach((line, i) => assert.ok(Math.hypot(wide(line) / 2, y + (i * row + 12.2 - 0.4 * close) * u) <= G.wheel(G.TEETH.lead).root - G.RIM - (2 - 0.62 * close) * u + 0.1, `${at}: line ${i + 1} stays in the wheel`));
+      assert.ok((y + (1.2 - close / 2) * u - soles) / u >= 1.99 - close, `${at}: air between the soles and the name`);
+      lines.forEach((line, i) => assert.ok(Math.hypot(wide(line) / 2, y + (i * row + 12.2 - close / 2) * u) <= G.wheel(G.TEETH.lead).root - G.RIM - 2 * u + 0.1, `${at}: line ${i + 1} stays in the wheel`));
       // A name is whole, or cut short at its end; and what is cut short is whole where one hovers.
       const said = lines.join("").replace(/\s/g, ""), full = label.dataset.fullName.replace(/\s/g, "");
       assert.ok(said === full || (said.endsWith("…") && full.startsWith(said.slice(0, -1)) && said.length > 3), at);
@@ -2655,9 +2655,10 @@ test("a name has both its lines filled before it is cut short, and they come clo
       assert.deepEqual(all.slice(0, 3).map((one) => one.said), ["运行卡片最小\n原型交付", "主 AGN 重复\n加载探索", "消息列表收尾"], `${width}x${height}`);
       assert.ok(all.every((one) => !one.said.includes("…")));
       assert.ok(Number(all[0].row) < 14.2);
-      assert.deepEqual([all[2].row, all[5].row], ["14.2", "14.2"], "with room enough nothing is any closer");
+      assert.deepEqual([all[2].row, all[5].row], ["14.20", "14.20"], "with room enough nothing is any closer");
     }
-    assert.deepEqual(names(648, 676, theme).slice(2).map((one) => one.said), ["消息列表\n收尾", "会议桌滚动\n评审", "Windows\n托盘", "界面字号"], "in a small window six characters have two lines");
+    // At the camera of 1280x800 (0.406), which this page without a layout of its own has on a stage some pixels larger.
+    assert.deepEqual(names(655, 683, theme).slice(2).map((one) => one.said), ["消息列表\n收尾", "会议桌滚动\n评审", "Windows\n托盘", "界面字号"], "in a small window six characters have two lines");
   }
   assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /:is\(\.pod-name, [^{]*\{ line-height: calc\(var\(--row, 14\.2\) \* /, "and the page sets them so");
 });

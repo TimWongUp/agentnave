@@ -1598,9 +1598,9 @@ function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fa
 // where the round is wider. In units of the text: one line under the other, where the ink of a line begins and ends in it, and
 // the air it keeps to the soles; `pad` is what its corners keep to the innermost line of the wheel, and `air` what a figure does that is lifted.
 const NAME = { row: 14.2, from: 1.2, to: 13.1, corner: 12.2, clear: 2, pad: 2.02, share: 0.42, give: 3, air: 2.3 };
-// The same with its lines `by` (0 to 1) of the way nearer to each other, to the soles and to the rim: before a name is cut short.
-// The glyphs still keep a pixel or more to all of them.
-const closer = (by) => ({ ...NAME, row: NAME.row - 0.8 * by, from: NAME.from - 0.4 * by, to: NAME.to - 0.4 * by, corner: NAME.corner - 0.4 * by, clear: NAME.clear - by, pad: NAME.pad - 0.62 * by });
+// The same with its lines `by` (0 to 1) of the way nearer to each other and to the soles, before a name is cut short. What they
+// keep to the rim stays; and closer than this the outline of one line would lie on the other.
+const closer = (by) => ({ ...NAME, row: NAME.row - by, from: NAME.from - by / 2, to: NAME.to - by / 2, corner: NAME.corner - by / 2, clear: NAME.clear - by });
 // How far up a figure can go until what is highest on it, a spark over the head or horns and ears to its sides, is `r` from the
 // middle of the wheel.
 const headroom = (r, { scene, top }) => Math.min(...[[0.08, HAIR], [0.17, 0.056]].map(([x, y]) => top + y * scene - RING.lead + Math.sqrt(Math.max(0, r ** 2 - (x * scene) ** 2))));
@@ -1625,15 +1625,16 @@ function modelsFit(u, at, k, kinds) {
 // How `raw` stands under a figure whose hair, scene and soles are where inPlate has them: { lines, top, lift, row }. In one line if
 // there is room for it, else in two. On a full floor, where the text is large for the wheel, the figure goes up by `lift` to make
 // room, as far as `spare` lets it: until it is under the model. Without `spare` no model is shown, and it has the room of that as
-// well. Where that is not enough its lines move closer together. What fits in no way is cut short, and a hover says it all.
+// well; with one, its lines move closer together where that is not enough. What fits in no way is cut short, and a hover says it all.
 function underSoles(raw, u, plate, kind, measure, spare) {
   const text = String(raw || "").trim(), whole = { lines: [text], widths: [measure(text)], rank: 0 }, ways = [whole, ...nameBreaks(text, measure)];
+  const steps = spare != null ? [0, 0.25, 0.5, 0.75, 1] : [0]; // how close they may come: under a model only, and no closer than it takes
   // A good break first, however close; then any. Under a model it is rather cut short than broken off for a single character.
-  for (const rank of [2, spare != null ? 4 : 9]) for (const by of [0, 0.5, 1]) {
+  for (const rank of [2, spare != null ? 4 : 9]) for (const by of steps) {
     const found = standing(closer(by), u, plate, kind, spare).fit(ways.filter((one) => one.rank <= rank));
     if (found) return found;
   }
-  return standing(closer(1), u, plate, kind, spare).cut(text, ways, measure);
+  return standing(closer(steps.at(-1)), u, plate, kind, spare).cut(text, ways, measure);
 }
 // That for one spacing of the lines: `fit` is how the first of `ways` stands there that does, `cut` how `text` does cut short.
 function standing({ row, from, to, corner, clear, pad, share, give, air }, u, { scene, top }, kind, spare) {
@@ -2279,7 +2280,7 @@ const Orbit = (() => {
     const u = textUnit || text, kind = desk.dataset.kind || "", { lines, top, lift, row } = underSoles(label.dataset.fullName, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
     label.dataset.shown = lines.join("\n");
     setText(label, label.dataset.shown);
-    for (const [name, value] of [["--name", `${top.toFixed(2)}px`], ["--lift", `${lift.toFixed(2)}px`], ["--row", row.toFixed(1)]]) if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
+    for (const [name, value] of [["--name", `${top.toFixed(2)}px`], ["--lift", `${lift.toFixed(2)}px`], ["--row", row.toFixed(2)]]) if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
     setAttr(node, "data-lifted", lift ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
