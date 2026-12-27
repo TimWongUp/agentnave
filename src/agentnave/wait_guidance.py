@@ -41,8 +41,8 @@ WAIT_NEXT = (
     "manager_session_id) until all_finished."
 )
 WAIT_AGAIN = (
-    "Still pending: reply to any new user message first, and handle any prompt_pending or "
-    "review_needed, then call wait again "
+    "Still pending: reply to any new user message first, and handle any prompt_pending, "
+    "worker_ask_pending, or review_needed, then call wait again "
     "before ending your turn; increment seq on each wait to distinguish repeated calls."
 )
 
@@ -57,8 +57,8 @@ CODEX_WAIT_NEXT = (
     f"manager_session_id) until all_finished. {CODEX_EXEC_HINT}"
 )
 CODEX_WAIT_AGAIN = (
-    "Still pending: reply to any new user message first, and handle any prompt_pending or "
-    "review_needed, then call wait again before ending your turn. "
+    "Still pending: reply to any new user message first, and handle any prompt_pending, "
+    "worker_ask_pending, or review_needed, then call wait again before ending your turn. "
     f"{CODEX_EXEC_HINT}"
 )
 
@@ -67,10 +67,11 @@ CLAUDE_LONG_WAIT_NEXT = (
     "Claude Code moves this long wait to the background and starts a new turn when results arrive."
 )
 CLAUDE_LONG_WAIT_AGAIN = (
-    "Still pending: reply to any new user message first, and handle any prompt_pending or "
-    "review_needed, then call wait again (omit ids and wait_seconds, same manager_session_id) "
-    "before ending your turn — Claude Code moves it to the background and starts a new turn when "
-    "results arrive; increment seq on each wait to distinguish repeated calls."
+    "Still pending: reply to any new user message first, and handle any prompt_pending, "
+    "worker_ask_pending, or review_needed, then call wait again (omit ids and wait_seconds, "
+    "same manager_session_id) before ending your turn — Claude Code moves it to the background "
+    "and starts a new turn when results arrive; increment seq on each wait to distinguish "
+    "repeated calls."
 )
 
 CLAUDE_SHORT_WAIT_NEXT = (
@@ -79,8 +80,9 @@ CLAUDE_SHORT_WAIT_NEXT = (
 )
 CLAUDE_SHORT_WAIT_AGAIN = (
     "Still pending (background tasks disabled): reply to any new user message first, and handle "
-    f"any prompt_pending or review_needed, then call wait(wait_seconds={WAIT_SECONDS}) again "
-    "before ending your turn; increment seq on each wait to distinguish repeated calls."
+    "any prompt_pending, worker_ask_pending, or review_needed, then call "
+    f"wait(wait_seconds={WAIT_SECONDS}) again before ending your turn; increment seq on each wait "
+    "to distinguish repeated calls."
 )
 
 # Hosts that accept MCP Tasks: protocol capability only — whether the host UI backgrounds the
@@ -91,10 +93,10 @@ TASK_WAIT_NEXT = (
     "results, otherwise wait for it to return."
 )
 _TASK_WAIT_AGAIN_BASE = (
-    "Still pending: reply to any new user message first, and handle any prompt_pending or "
-    "review_needed, then call wait again (omit ids and wait_seconds, same manager_session_id) "
-    "before ending your turn — it runs as an MCP wait task (if your host backgrounds it, wait "
-    "for delivery; otherwise wait for it to return)"
+    "Still pending: reply to any new user message first, and handle any prompt_pending, "
+    "worker_ask_pending, or review_needed, then call wait again (omit ids and wait_seconds, "
+    "same manager_session_id) before ending your turn — it runs as an MCP wait task (if your "
+    "host backgrounds it, wait for delivery; otherwise wait for it to return)"
 )
 TASK_WAIT_AGAIN = (
     f"{_TASK_WAIT_AGAIN_BASE}; increment seq on each wait to distinguish repeated calls."
@@ -108,9 +110,10 @@ TASK_FOREGROUND_WAIT_NEXT = (
 )
 TASK_FOREGROUND_WAIT_AGAIN = (
     "Still pending (task backgrounding disabled): reply to any new user message first, and handle "
-    "any prompt_pending or review_needed, then call wait again (omit ids and wait_seconds, same "
-    "manager_session_id) before ending your turn — it runs as an MCP wait task and may stay in "
-    "the foreground until results arrive; increment seq on each wait to distinguish repeated calls."
+    "any prompt_pending, worker_ask_pending, or review_needed, then call wait again (omit ids "
+    "and wait_seconds, same manager_session_id) before ending your turn — it runs as an MCP wait "
+    "task and may stay in the foreground until results arrive; increment seq on each wait to "
+    "distinguish repeated calls."
 )
 TASK_ALREADY_WAITING = (
     "A wait task for this chat is already running and will deliver its results when ready: do not "
@@ -126,10 +129,11 @@ AGY_WAIT_NEXT = (
     "If a background wait times out, call wait again without re-dispatching."
 )
 AGY_WAIT_AGAIN = (
-    "Still pending: reply to any new user message first, and handle any prompt_pending or "
-    "review_needed, then call wait again (omit ids and wait_seconds, same manager_session_id) "
-    "and end your turn — Antigravity wakes you with the result; increment seq on each wait. "
-    "If a background wait times out, call wait again without re-dispatching."
+    "Still pending: reply to any new user message first, and handle any prompt_pending, "
+    "worker_ask_pending, or review_needed, then call wait again (omit ids and wait_seconds, "
+    "same manager_session_id) and end your turn — Antigravity wakes you with the result; "
+    "increment seq on each wait. If a background wait times out, call wait again without "
+    "re-dispatching."
 )
 
 WAIT_AGAIN_SHORT = (
@@ -1128,8 +1132,8 @@ def watch_guidance(
         raise ValueError(f"Unsupported watch CLI: {cli!r}")
     if again:
         return (
-            "Still pending: reply to any new user message first, and handle any prompt_pending or "
-            f"review_needed, then {body}"
+            "Still pending: reply to any new user message first, and handle any prompt_pending, "
+            f"worker_ask_pending, or review_needed, then {body}"
         )
     return body[0].upper() + body[1:]
 
@@ -1171,8 +1175,8 @@ def t3_watch_guidance(
         )
     if again:
         return (
-            "Still pending: reply to any new user message first, and handle any prompt_pending or "
-            f"review_needed, then {body}"
+            "Still pending: reply to any new user message first, and handle any prompt_pending, "
+            f"worker_ask_pending, or review_needed, then {body}"
         )
     return body[0].upper() + body[1:]
 
