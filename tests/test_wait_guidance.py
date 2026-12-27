@@ -1899,6 +1899,85 @@ def test_wait_guidance_short_anchors_preserve_host_constraints_and_gather_flag(
     assert "-I -m agentnave.inbox_watch" in grok_watch
 
 
+def test_full_wait_again_guidance_mentions_worker_ask_pending_and_fits_page_reserve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.transport.report_pages import PAGE_RESERVE
+
+    _clear_claude_env(monkeypatch)
+    blocking_cases: list[tuple[Host, dict[str, Any], str]] = [
+        (Host(), {}, wait_guidance.WAIT_AGAIN),
+        (Host("codex", "env"), {}, wait_guidance.CODEX_WAIT_AGAIN),
+        (Host("codex", "env"), {"tasks": True}, wait_guidance.CODEX_TASK_WAIT_AGAIN),
+        (Host(), {"tasks": True}, wait_guidance.TASK_WAIT_AGAIN),
+        (
+            Host("antigravity", "env"),
+            {"watch_supported": _watch_all, "agy_config": _agy_bg_long},
+            wait_guidance.AGY_WAIT_AGAIN,
+        ),
+    ]
+    for host, extra, expected in blocking_cases:
+        text = wait_guidance.build_wait_guidance(
+            host, root=tmp_path, pid=1, started_at=10.0, again=True, short=False, **extra
+        )
+        assert text == expected
+        for anchor in ("prompt_pending", "worker_ask_pending", "review_needed"):
+            assert anchor in text
+        with_gather_seq = f"{text} {wait_guidance.GATHER_NOTE} Next wait: seq=2."
+        assert len(with_gather_seq.encode()) < PAGE_RESERVE
+
+    # Claude CLI long/short/task-foreground full wait-again strings.
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    claude = Host("claude", "env")
+    claude_long = wait_guidance.build_wait_guidance(
+        claude, root=tmp_path, pid=1, started_at=10.0, again=True, short=False
+    )
+    assert claude_long == wait_guidance.CLAUDE_LONG_WAIT_AGAIN
+    assert "worker_ask_pending" in claude_long
+    assert len(f"{claude_long} {wait_guidance.GATHER_NOTE} Next wait: seq=2.".encode()) < (
+        PAGE_RESERVE
+    )
+
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+    claude_short = wait_guidance.build_wait_guidance(
+        claude, root=tmp_path, pid=1, started_at=10.0, again=True, short=False
+    )
+    assert claude_short == wait_guidance.CLAUDE_SHORT_WAIT_AGAIN
+    assert "worker_ask_pending" in claude_short
+    task_fg = wait_guidance.build_wait_guidance(
+        claude, root=tmp_path, pid=1, started_at=10.0, again=True, short=False, tasks=True
+    )
+    assert task_fg == wait_guidance.TASK_FOREGROUND_WAIT_AGAIN
+    assert "worker_ask_pending" in task_fg
+
+    # Watch CLI and T3 main thread full wait-again strings (no short variant).
+    for host_name in ("grok", "codebuddy", "deepseek"):
+        watched = wait_guidance.build_wait_guidance(
+            Host(host_name, "env"),
+            root=tmp_path,
+            pid=42,
+            started_at=10.0,
+            boss_key="s-boss",
+            again=True,
+            watch_supported=_watch_all,
+        )
+        for anchor in ("prompt_pending", "worker_ask_pending", "review_needed"):
+            assert anchor in watched
+    for t3_host in ("claude", "codex", "antigravity"):
+        t3_watched = wait_guidance.build_wait_guidance(
+            Host(t3_host, "env"),
+            root=tmp_path,
+            pid=42,
+            started_at=10.0,
+            boss_key="s-boss",
+            again=True,
+            t3_main=True,
+            t3_watch_supported=_watch_all,
+        )
+        for anchor in ("prompt_pending", "worker_ask_pending", "review_needed"):
+            assert anchor in t3_watched
+
+
 @pytest.mark.asyncio
 async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_lifecycle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

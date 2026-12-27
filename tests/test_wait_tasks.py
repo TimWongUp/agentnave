@@ -2336,3 +2336,206 @@ async def test_mcp_tasks_probe_wait_discarded_does_not_mark_full_guidance_sent(
         for flag in (first, second):
             if not flag.exists():
                 flag.touch()
+
+
+@pytest.mark.asyncio
+async def test_expired_wait_task_guidance_preserves_scope_and_gather_across_paths(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expired WaitTasks must advise keeping original scope/gather/manager_session_id so
+    explicit-ids callers do not steal unrelated waves, while inbox and unreceived
+    start_agent(wait=true) callers still omit ids."""
+    monkeypatch.setattr(mcp_wait_tasks, "LEASE_SECONDS", 0.05)
+    monkeypatch.setattr(mcp_wait_tasks, "ORPHAN_SECONDS", 0.05)
+    monkeypatch.setattr(mcp_wait_tasks, "_TICK_SECONDS", 0.02)
+    tasks = _Tasks()
+    w1a, w1b, w2, inbox_flag, dispatch_flag = (
+        tmp_path / "exp_w1a",
+        tmp_path / "exp_w1b",
+        tmp_path / "exp_w2",
+        tmp_path / "exp_inbox",
+        tmp_path / "exp_dispatch",
+    )
+    all_flags = (w1a, w1b, w2, inbox_flag, dispatch_flag)
+    try:
+        async with _client(tasks) as client, asyncio.timeout(20):
+            runtime = runtimes[-1]
+            # 1. Explicit ids + gather=true wait expires while an unrelated wave finishes.
+            started_w1 = _data(
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {"provider": "claude", "prompt": f"WAIT:{w1a}"},
+                            {"provider": "claude", "prompt": f"WAIT:{w1b}"},
+                        ],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "exp-explicit",
+                    },
+                )
+            )
+            batch1 = [item["invocation_id"] for item in started_w1["results"]]
+            started_w2 = _data(
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [{"provider": "claude", "prompt": f"WAIT:{w2}"}],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "exp-explicit",
+                    },
+                )
+            )
+            wave2 = started_w2["invocation_id"]
+            await client.call_tool(
+                "wait", {"ids": batch1, "gather": True, "manager_session_id": "exp-explicit"}
+            )
+            explicit_tid = tasks.created[-1]["taskId"]
+            w2.touch()
+            await _ended(runtime, wave2)
+            await _until_value(
+                lambda: True if explicit_tid not in runtime.wait_tasks._tasks else None  # pyright: ignore[reportPrivateUsage]
+            )
+            with pytest.raises(MCPError) as exc_info:
+                await _raw(client, "tasks/get", {"taskId": explicit_tid})
+            assert exc_info.value.code == -32602
+            msg = exc_info.value.error.message
+            assert "Call wait again" in msg
+            assert "(omit ids," not in msg
+            assert "keep the original ids if specified" in msg
+            assert "gather" in msg
+            assert "omit ids" in msg
+            assert "start_agent(wait=true)" in msg
+
+            # Retrying with the original ids + gather collects only batch1; wave2 stays in inbox.
+            w1a.touch()
+            w1b.touch()
+            await _ended(runtime, batch1[0])
+            await _ended(runtime, batch1[1])
+            retry_batch = _data(
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": batch1,
+                        "gather": True,
+                        "manager_session_id": "exp-explicit",
+                        "wait_seconds": 0,
+                    },
+                )
+            )
+            assert retry_batch["all_finished"] is True
+            assert {u["invocation_id"] for u in retry_batch["updates"]} == set(batch1)
+            inbox_left = _data(
+                await client.call_tool(
+                    "wait", {"manager_session_id": "exp-explicit", "wait_seconds": 0}
+                )
+            )
+            assert [u["invocation_id"] for u in inbox_left["updates"]] == [wave2]
+
+            # 2. Inbox wait task expires: retrying with omitted ids collects the inbox item.
+            inbox_id = _data(
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [{"provider": "claude", "prompt": f"WAIT:{inbox_flag}"}],
+                        "cwd": str(tmp_path),
+                        "manager_session_id": "exp-inbox",
+                    },
+                )
+            )["invocation_id"]
+            await client.call_tool("wait", {"manager_session_id": "exp-inbox"})
+            inbox_tid = tasks.created[-1]["taskId"]
+            await _until_value(
+                lambda: True if inbox_tid not in runtime.wait_tasks._tasks else None  # pyright: ignore[reportPrivateUsage]
+            )
+            with pytest.raises(MCPError) as inbox_err:
+                await _raw(client, "tasks/get", {"taskId": inbox_tid})
+            assert inbox_err.value.code == -32602
+            inbox_flag.touch()
+            await _ended(runtime, inbox_id)
+            inbox_recovered = _data(
+                await client.call_tool(
+                    "wait", {"manager_session_id": "exp-inbox", "wait_seconds": 0}
+                )
+            )
+            assert [u["invocation_id"] for u in inbox_recovered["updates"]] == [inbox_id]
+
+            # 3. Unreceived start_agent(wait=true) task expires (boss never got ids): omitting ids
+            #    with the same manager_session_id still recovers the result.
+            before_ids = {item.invocation_id for item in runtime.manager.list_invocations()}
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"provider": "claude", "prompt": f"WAIT:{dispatch_flag}"}],
+                    "cwd": str(tmp_path),
+                    "wait": True,
+                    "manager_session_id": "exp-dispatch",
+                },
+            )
+            dispatch_tid = tasks.created[-1]["taskId"]
+            (dispatch_id,) = {
+                item.invocation_id for item in runtime.manager.list_invocations()
+            } - before_ids
+            await _until_value(
+                lambda: True if dispatch_tid not in runtime.wait_tasks._tasks else None  # pyright: ignore[reportPrivateUsage]
+            )
+            with pytest.raises(MCPError) as dispatch_err:
+                await _raw(client, "tasks/get", {"taskId": dispatch_tid})
+            assert dispatch_err.value.code == -32602
+            dispatch_flag.touch()
+            await _ended(runtime, dispatch_id)
+            dispatch_recovered = _data(
+                await client.call_tool(
+                    "wait", {"manager_session_id": "exp-dispatch", "wait_seconds": 0}
+                )
+            )
+            assert [u["invocation_id"] for u in dispatch_recovered["updates"]] == [dispatch_id]
+    finally:
+        for flag in all_flags:
+            if not flag.exists():
+                flag.touch()
+
+
+@pytest.mark.asyncio
+async def test_worker_ask_pending_first_full_wait_again_includes_worker_ask_pending(
+    tmp_path: Path, runtimes: list[mcp_runtime.Runtime]
+) -> None:
+    """When start_agent(wait=true) returns early on worker_ask_pending, its first full `next`
+    guidance must include worker_ask_pending alongside prompt_pending and review_needed."""
+    from agentnave.core import WorkerAskNotice
+
+    tasks = _Tasks()
+    flag = tmp_path / "ask_done"
+    try:
+        async with _client(tasks) as client, asyncio.timeout(20):
+            runtime = runtimes[-1]
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "provider": "claude",
+                            "prompt": f"WAIT:{flag}",
+                            "enable_worker_channel": True,
+                        }
+                    ],
+                    "cwd": str(tmp_path),
+                    "wait": True,
+                    "manager_session_id": "ask-full-next",
+                },
+            )
+            tid = tasks.created[-1]["taskId"]
+            handle = (runtime.wait_tasks.lookup(tid).arguments.ids or [])[0]
+            runtime.conversations.collab.sidecar._bindings[handle].ask_ids.add("ask-1")  # pyright: ignore[reportPrivateUsage]
+            runtime.manager.notify_worker_ask(
+                handle, WorkerAskNotice("ask-1", "Which mode?", None, "now")
+            )
+            done = (await _completed(client, tid))["result"]["structuredContent"]
+            update = done["wait"]["updates"][0]
+            assert update["reason"] == "worker_ask_pending"
+            assert update["worker_asks"][0]["ask_id"] == "ask-1"
+            assert done["wait"]["all_finished"] is False
+            assert done["next"] == f"{TASK_WAIT_AGAIN} {GATHER_NOTE}"
+            assert "worker_ask_pending" in done["next"]
+    finally:
+        if not flag.exists():
+            flag.touch()

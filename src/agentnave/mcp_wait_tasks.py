@@ -352,8 +352,10 @@ class WaitTaskStore:
             raise MCPError(
                 code=INVALID_PARAMS,
                 message=(
-                    f"Unknown or expired AgentNave wait task {task_id!r}. Call wait again (omit "
-                    "ids, same manager_session_id) to collect results."
+                    f"Unknown or expired AgentNave wait task {task_id!r}. Call wait again with "
+                    "the same scope, gather setting, and manager_session_id (keep the original "
+                    "ids if specified; otherwise omit ids, including for an inbox wait or "
+                    "unreceived start_agent(wait=true)) to collect results."
                 ),
                 data={"taskId": task_id},
             )
