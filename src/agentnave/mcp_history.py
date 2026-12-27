@@ -45,18 +45,22 @@ from agentnave.mcp_runtime import (
 from agentnave.mcp_tasks import (
     _invocation_items,
 )
+from agentnave.member_expand import (
+    build_provider_entry,
+    project_all_providers,
+    project_seat_detail,
+)
 from agentnave.member_summary import (
+    available_providers,
     project_meeting,
-    project_members,
     project_orchestration,
     project_review,
+    provider_errors,
 )
 from agentnave.members import (
-    MemberFileError,
     ProviderName,
-    read_members,
+    read_member_snapshot,
 )
-from agentnave.members import list_members as read_member_list
 from agentnave.models import ACCOUNT_ID
 from agentnave.native_sessions import shared_session_id
 from agentnave.store import Record, Unavailable
@@ -262,89 +266,130 @@ def _boss_invocations(
     return [item for item in items if item["invocation_id"] not in dropped], len(dropped)
 
 
+type ProviderQuery = Literal[
+    "antigravity",
+    "claude",
+    "codebuddy",
+    "codex",
+    "deepseek",
+    "grok",
+    "pi",
+    "zcode",
+    "all",
+]
+
+
+def _supported_options_map() -> dict[ProviderName, str]:
+    return {
+        provider: "model, effort, " + desc for provider, desc in runtime.PROVIDER_OPTIONS.items()
+    }
+
+
 async def list_members(
     provider: Annotated[
-        ProviderName | None,
+        ProviderQuery | None,
+        Field(description="CLI name or 'all' for models, options, accounts, permissions, health."),
+    ] = None,
+    seat: Annotated[
+        str | None,
         Field(
-            description=(
-                "Expand this CLI's model rows and return its permitted status and supported "
-                "options."
-            )
+            min_length=1,
+            max_length=128,
+            description="Seat ID or review slot to expand all candidates.",
         ),
     ] = None,
 ) -> MemberListPayload:
-    """Read current App members, accounts, permissions, and configured seats.
-    Omit provider for CLI summaries and seats, or pass it for only that CLI's model rows,
-    permitted status and supported options. Missing modes means all modes; [] means none.
-    A default account can be omitted. any_model allows a concrete unlisted model.
-    With dispatch enabled, orchestration lists the picker, explorer/worker difficulty tiers
-    (seat `<group>-<difficulty>`), grouped custom seats with tier IDs/duties/access, and image
-    seats. See review for slots, review_settings for the review switches in effect and meeting for
-    meeting seats. An unavailable seat includes its
-    reason and optional replacement. Check the dispatch receipt for the actual candidate.
+    """Read available CLIs and seats/reviews/meetings, or expand one seat or CLI(s).
+    No args: available task/discussion CLIs, compact seats (candidates/usable/selection; native
+    keeps model/effort), reviews, meetings, bots, freezes/errors.
+    Pass seat for all candidates/weights/status/reset, or provider ('all' for all CLIs);
+    mutually exclusive.
     """
+    if provider is not None and seat is not None:
+        raise ToolError("Pass either seat or provider, not both. Correct the request and retry.")
+    excluded = runtime.task_excluded_providers()
     try:
-        members = read_member_list(runtime.task_excluded_providers(), runtime.HOST)
+        snapshot = read_member_snapshot(excluded, runtime.HOST)
     except (OSError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
-    listed = members.model_dump()
-    if provider is not None:
-        # One CLI's question: its rows, tier and accounts; seats and meetings come without it.
-        listed.update(
-            review={},
-            review_settings=None,
-            orchestration=None,
-            meeting=None,
-            permissions={key: tier for key, tier in members.permissions.items() if key == provider},
-            accounts=[item for item in listed["accounts"] if item["provider"] == provider],
-            frozen=provider_health.freeze_reasons(provider_health.active(), provider),
+    if seat is not None:
+        try:
+            return MemberListPayload(seat=project_seat_detail(snapshot, seat))
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+    members = snapshot.member_list
+    if provider == "all":
+        return MemberListPayload(
+            configured=members.configured,
+            restricted=members.restricted,
+            providers=project_all_providers(
+                snapshot, excluded, runtime.HOST, _supported_options_map()
+            ),
+            permissions_error=members.permissions_error,
+            accounts_error=members.accounts_error,
         )
-    else:
-        listed.update(
-            review=project_review(members.review),
-            orchestration=project_orchestration(members.orchestration),
-            meeting=project_meeting(members.meeting),
+    if provider is not None:
+        entry = build_provider_entry(
+            provider,
+            snapshot,
+            excluded,
+            runtime.HOST,
+            "model, effort, " + runtime.PROVIDER_OPTIONS[provider],
+        )
+        return MemberListPayload(
+            configured=members.configured,
+            restricted=members.restricted,
+            provider_details=ProviderDetails(
+                provider=provider,
+                permitted=entry.permitted,
+                show_permitted=entry.show_permitted,
+                supported_options=entry.supported_options,
+                any_model=entry.any_model,
+            ),
+            available_modes=entry.available_modes,
+            installed=entry.installed,
+            permission=entry.permission,
+            members=entry.models,
+            accounts=entry.accounts,
+            frozen=entry.frozen,
+            cooldowns=entry.cooldowns,
+            permissions_error=members.permissions_error,
+            accounts_error=members.accounts_error,
+        )
+    orchestration_error = members.orchestration_error
+    from agentnave.t3_mcp import t3_state_for_host
+
+    _, _, t3_error = t3_state_for_host(runtime.HOST)
+    if t3_error is not None:
+        orchestration_error = (
+            f"{orchestration_error} {t3_error}" if orchestration_error else str(t3_error)
         )
     bots_doc, bots_error = read_bots_safe()
     listed_bots = [
         BotSummary.from_config(bot)
         for bot in (bots_doc.bots if bots_doc is not None else ())
-        if bot.id != STEWARD_BOT_ID and (provider is None or bot.provider == provider)
+        if bot.id != STEWARD_BOT_ID
     ]
-    payload = MemberListPayload.model_validate(
-        {
-            **listed,
-            "members": [
-                row
-                for row in project_members(members.members, provider)
-                if provider is None or row.provider == provider
-            ],
-            "bots": listed_bots,
-            "bots_error": bots_error,
-        }
+    return MemberListPayload(
+        configured=members.configured,
+        error=members.error,
+        host=members.host,
+        host_source=members.host_source,
+        restricted=members.restricted,
+        providers=available_providers(snapshot, excluded, runtime.HOST),
+        provider_errors=provider_errors(snapshot) or None,
+        review=project_review(members.review),
+        review_error=members.review_error,
+        review_settings=members.review_settings,
+        orchestration=project_orchestration(members.orchestration),
+        orchestration_error=orchestration_error,
+        meeting=project_meeting(members.meeting),
+        permissions_error=members.permissions_error,
+        accounts_error=members.accounts_error,
+        frozen=members.frozen,
+        bots=listed_bots,
+        bots_error=bots_error,
     )
-    from agentnave.t3_mcp import t3_state_for_host
-
-    _, _, t3_error = t3_state_for_host(runtime.HOST)
-    if t3_error is not None:
-        payload.orchestration_error = (
-            f"{payload.orchestration_error} {t3_error}"
-            if payload.orchestration_error
-            else str(t3_error)
-        )
-    if provider is not None:
-        try:
-            document = read_members()
-        except MemberFileError as exc:
-            raise ToolError(str(exc)) from exc
-        discussion = document.modes.get("discussion") if document is not None else None
-        payload.provider_details = ProviderDetails(
-            provider=provider,
-            permitted=provider not in runtime.task_excluded_providers(),
-            show_permitted=discussion is None or provider in discussion,
-            supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
-        )
-    return payload
 
 
 async def set_provider_cooldown(

@@ -202,10 +202,12 @@ def statuses[Role: str](
                 effort=c.effort,
                 fast=c.fast,
                 account=c.account,
+                weight=c.weight,
                 available=item.reason is None,
                 reason=item.reason,
                 blocked_by=item.blocked_by,
                 blocked_until=item.blocked_until,
+                native=item.native,
             )
             for c, item in zip(choices, items, strict=True)
         ]

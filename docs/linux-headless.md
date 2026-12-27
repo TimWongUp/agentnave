@@ -102,7 +102,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
   "modes": {                        // 写了某个 mode 就是白名单：没列出的 CLI 在该 mode 下被拒
     "task": {
       "pi": {"models": ["opencode-go/deepseek-v4.1-flash"], "default": "opencode-go/deepseek-v4.1-flash"},
-      "codebuddy": {"models": []},  // [] = 不限模型（list_members 显示 "*"）
+      "codebuddy": {"models": []},  // [] = 不限模型（list_members(provider=...) 显示 any_model）
       "deepseek":  {"models": []}
       // 不写 codex / antigravity = 暂停它们
     },

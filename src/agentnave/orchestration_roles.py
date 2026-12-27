@@ -580,6 +580,7 @@ class FallbackStatus(SeatChoice):
     reason: str | None = None
     blocked_by: BlockedBy | None = Field(default=None, exclude=True)
     blocked_until: datetime | None = Field(default=None, exclude=True)
+    native: Literal[True] | None = Field(default=None, exclude=True)
 
 
 class MeetingFallbackStatus(MeetingSeatChoice):
@@ -747,6 +748,7 @@ class CustomSeatStatus(ReviewSeatStatus):
 class OrchestrationStatus(StrictModel):
     picker: Picker = "boss"
     enabled: bool = False
+    random_candidates: bool = Field(default=False, exclude=True)
     explorer: dict[Difficulty, CustomSeatStatus] = {}
     worker: dict[Difficulty, CustomSeatStatus] = {}
     # Every visible image card by id; `image-generator` is only the first card's id.

@@ -1667,9 +1667,11 @@ async def test_slim_non_t3_list_members_preserves_native_and_avoids_wrong_merge(
     payload = await mcp_history.list_members()
     wire = cast(dict[str, Any], without_empty_fields(payload.model_dump(mode="json")))
     orch = cast(dict[str, Any], wire["orchestration"])
-    # ADR-0037: same-CLI seat keeps native=True + provider/model/effort.
+    # ADR-0037 + ADR-0174: same-CLI seat keeps native=True + provider/model/effort with counts.
     exp_easy = orch["explorer"]["easy"]
     assert exp_easy == {
+        "candidates": 1,
+        "usable": 1,
         "provider": "claude",
         "model": "claude-haiku-4-5",
         "effort": "low",
@@ -1681,6 +1683,8 @@ async def test_slim_non_t3_list_members_preserves_native_and_avoids_wrong_merge(
     assert custom[0]["role"] == "调研" and custom[0]["description"] == "网页调研"
     assert custom[0]["seats"]["easy"] == {
         "id": "spec-1-easy",
+        "candidates": 1,
+        "usable": 1,
         "provider": "claude",
         "model": "claude-sonnet-4-5",
         "effort": "medium",
@@ -1688,10 +1692,24 @@ async def test_slim_non_t3_list_members_preserves_native_and_avoids_wrong_merge(
     }
     assert custom[0]["seats"]["hard"] == {
         "id": "spec-1-hard",
-        "provider": "codex",
-        "model": "gpt-5",
-        "effort": "high",
+        "candidates": 1,
+        "usable": 1,
     }
+    spec_hard = cast(
+        dict[str, Any],
+        without_empty_fields(
+            (await mcp_history.list_members(seat="spec-1-hard")).model_dump(mode="json")
+        ),
+    )["seat"]
+    assert spec_hard["candidates"] == [
+        {
+            "position": 0,
+            "provider": "codex",
+            "model": "gpt-5",
+            "effort": "high",
+            "available": True,
+        }
+    ]
     assert custom[1]["description"] == "代码调研" and custom[1]["access"] == "write"
     assert '"fallbacks":[]' not in compact_json(wire)
 

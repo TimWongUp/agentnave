@@ -592,7 +592,7 @@ not as part of a release. Keep the installed runtime's stable launcher registrat
 
 ## 5. Verify MCP and Skill discovery
 
-主管先调用 `list_members`，按 task／discussion 模式的组员及说明选择，再用 `list_members(provider=...)` 核对该 CLI 的允许状态与参数。App 将默认值存于数据根（`AGENTNAVE_DATA_DIR`，默认 `~/.agentnave`）下的 `members.json`；服务每次调用现读，未传的 model／effort／options 自动补齐（成功启动回执直接返回生效的 `model`/`effort`，`defaults_applied` 仅在自动隔离或兼容提醒等实质变更时出现）。显式参数优先，但超出模式范围会拒绝。未配置字段继续继承 CLI 原生设置，其中档位由服务按 CLI 自身设置显式传入；要请求完全原生的对应字段，须同时移除 App 默认值，单纯省略调用参数并不跳过默认值。
+主管先调用 `list_members()` 查看可用平台与紧凑工位/评审/会议总览，按需传 `seat=...` 展开单个工位全部候选，或传 `provider=...`（单平台名或 `"all"`）核对登记模型、默认、账号、权限、允许/冻结冷却与支持参数。App 将默认值存于数据根（`AGENTNAVE_DATA_DIR`，默认 `~/.agentnave`）下的 `members.json`；服务每次调用现读，未传的 model／effort／options 自动补齐（成功启动回执直接返回生效的 `model`/`effort`，`defaults_applied` 仅在自动隔离或兼容提醒等实质变更时出现）。显式参数优先，但超出模式范围会拒绝。未配置字段继续继承 CLI 原生设置，其中档位由服务按 CLI 自身设置显式传入；要请求完全原生的对应字段，须同时移除 App 默认值，单纯省略调用参数并不跳过默认值。
 
 配置文件缺失时保留原有行为、不创建目录；损坏时返回明确错误，需在 App 修复。工具为 17 个。已有 PATH 不需改写；排除宿主自身的遗留排除项由 App 自动去掉。
 
@@ -659,7 +659,7 @@ Use `"version": 1` and an `"accounts"` array. Each entry needs a unique `id`, a
 - For Antigravity, keep `Library` out of that directory, and sign in with the same Google account
   you normally use. AgentNave sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` for it. To sign in by hand,
   run `agy acp --login` with that `HOME` and variable set, open the link, and paste back the code.
-- Use `list_members` to find the account id and set `account` on a `start_agent.tasks` item, a
+- Use `list_members(provider=...)` (or `provider="all"`) to find the account id and set `account` on a `start_agent.tasks` item, a
   meeting member, or a seat. A resumed task keeps its original account.
 
 Without the App (Linux, or a host that skips it), the service runs on defaults: each CLI uses its

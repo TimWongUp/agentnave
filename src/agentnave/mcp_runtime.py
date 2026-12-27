@@ -355,8 +355,8 @@ class GroupSeatSpec(BaseModel):
         default=None,
         pattern=ACCOUNT_ID,
         description=(
-            "Account id of the CLI from list_members(accounts), a clean one included; omitted is "
-            "the default account. A seat keeps its account for the whole meeting."
+            "Account id of the CLI from list_members(provider=...), a clean one included; "
+            "omitted is the default account. A seat keeps its account for the whole meeting."
         ),
     )
     fallbacks: list[MeetingSeatChoice] = Field(
@@ -872,6 +872,12 @@ class _Server(MCPServer[Runtime]):
             compacted = compact_input_schema(schema)
             if name == "start_agent":
                 compacted = compact_start_agent_schema(compacted)
+            elif name == "list_members":
+                seat_prop = compacted.get("properties", {}).get("seat")
+                if isinstance(seat_prop, dict):
+                    seat_dict = cast(dict[str, Any], seat_prop)
+                    seat_dict.pop("minLength", None)
+                    seat_dict.pop("maxLength", None)
             update: dict[str, Any] = {
                 "input_schema": compacted,
                 "output_schema": None,

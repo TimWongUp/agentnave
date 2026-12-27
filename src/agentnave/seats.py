@@ -147,6 +147,7 @@ def catalog_status(
     return OrchestrationStatus(
         enabled=True,
         picker=catalog.picker,
+        random_candidates=catalog.random_candidates,
         scopes=scopes,
         custom_seats={k: v for k, v in cards.items() if v.kind == CUSTOM_KIND},
         image_generation={k: v for k, v in cards.items() if v.kind == IMAGE_KIND},

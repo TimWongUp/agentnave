@@ -1087,41 +1087,33 @@ def _account_listings(
     return result
 
 
-@scoped  # one request: each App file is read once
-def list_members(
+@dataclass(frozen=True)
+class MemberSnapshot:
+    """Consistent single-request read of App member/seat files for MCP list_members projections."""
+
+    member_list: MemberList
+    document: MemberFile | None
+    task_mode: ModeStatus
+    discussion_mode: ModeStatus
+    active_health: dict[provider_health.Key, provider_health.Health]
+    full: dict[tuple[str, str | None], int]
+    registered_accounts: dict[str, list[str]]
+    installed: Callable[[str], bool]
+    orchestration_enabled: bool
+
+
+def _read_review_statuses(
+    task_mode: ModeStatus,
     excluded: frozenset[str],
     host: Host,
+    installed: Callable[[str], bool],
+    document: MemberFile | None,
+    active_health: dict[provider_health.Key, provider_health.Health],
     *,
-    allow_native_subagent: bool = True,
-    queued: bool = False,
-) -> MemberList:
-    @cache
-    def installed(provider: str) -> bool:
-        return get_adapter(provider).is_installed()
-
-    active_health = provider_health.active(data_root())
-    document = read_members()
-    full = {} if queued else _full_accounts()
-    roles = None
-    catalog = None
-    orchestration_error = None
-    try:
-        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-    except MemberFileError as exc:
-        orchestration_error = str(exc)
-    try:
-        catalog = _catalog().read_seats()
-    except MemberFileError as exc:
-        orchestration_error = f"{orchestration_error} {exc}" if orchestration_error else str(exc)
-    enabled = roles is not None and roles.enabled(host)
-    modes = _member_modes(document, excluded, installed)
-    task_mode = (
-        _member_modes(document, excluded, installed, cli_only=True)["task"]
-        if enabled
-        else modes["task"]
-    )
+    full: Mapping[tuple[str, str | None], int],
+    allow_native_subagent: bool,
+) -> tuple[dict[ReviewSlot, ReviewSlotStatus], str | None]:
     review: dict[ReviewSlot, ReviewSlotStatus] = {}
-    review_error = None
     try:
         slots_mod = _review_slots()
         local_slots = slots_mod.resolve_local_slots()
@@ -1162,8 +1154,70 @@ def list_members(
                     derived_from=cfg.derived_from,
                     **{name: getattr(seat_status, name) for name in ReviewSeatStatus.model_fields},
                 )
+        return review, None
     except MemberFileError as exc:
-        review_error = str(exc)
+        return {}, str(exc)
+
+
+def _read_permission_tiers() -> tuple[
+    dict[ProviderName, PermissionTier], str | None, PermissionFile | None
+]:
+    permissions: dict[ProviderName, PermissionTier] = {}
+    try:
+        saved = read_permissions()
+    except PermissionFileError as exc:
+        return {}, str(exc), None
+    for provider in cast(tuple[ProviderName, ...], get_args(ProviderName.__value__)):
+        if provider in PERMISSION_TIERS:
+            tier = saved.clis.get(provider, "full") if saved else "full"
+            # A CLI whose auto is full access runs full whatever is saved.
+            tiers = PERMISSION_TIERS[provider]
+            permissions[provider] = "full" if tiers["auto"] == tiers["full"] else tier
+    return permissions, None, saved
+
+
+@scoped  # one request: each App file is read once
+def read_member_snapshot(
+    excluded: frozenset[str],
+    host: Host,
+    *,
+    allow_native_subagent: bool = True,
+    queued: bool = False,
+) -> MemberSnapshot:
+    @cache
+    def installed(provider: str) -> bool:
+        return get_adapter(provider).is_installed()
+
+    active_health = provider_health.active(data_root())
+    document = read_members()
+    full = {} if queued else _full_accounts()
+    roles, catalog, orchestration_error = None, None, None
+    try:
+        roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
+    except MemberFileError as exc:
+        orchestration_error = str(exc)
+    try:
+        catalog = _catalog().read_seats()
+    except MemberFileError as exc:
+        orchestration_error = f"{orchestration_error} {exc}" if orchestration_error else str(exc)
+    enabled = roles is not None and roles.enabled(host)
+    modes = _member_modes(document, excluded, installed)
+    task_mode = (
+        _member_modes(document, excluded, installed, cli_only=True)["task"]
+        if enabled
+        else modes["task"]
+    )
+    discussion_mode = modes["discussion"]
+    review, review_error = _read_review_statuses(
+        task_mode,
+        excluded,
+        host,
+        installed,
+        document,
+        active_health,
+        full=full,
+        allow_native_subagent=allow_native_subagent,
+    )
     orchestration = OrchestrationStatus(picker=catalog.picker if catalog else "boss")
     if enabled and catalog is not None:
         orchestration = _catalog().catalog_status(
@@ -1177,20 +1231,7 @@ def list_members(
             full=full,
             allow_native_subagent=allow_native_subagent,
         )
-    permissions: dict[ProviderName, PermissionTier] = {}
-    permissions_error = None
-    saved_permissions: PermissionFile | None = None
-    try:
-        saved_permissions = read_permissions()
-    except PermissionFileError as exc:
-        permissions_error = str(exc)
-    else:
-        for provider in cast(tuple[ProviderName, ...], get_args(ProviderName.__value__)):
-            if provider in PERMISSION_TIERS:
-                tier = saved_permissions.clis.get(provider, "full") if saved_permissions else "full"
-                # A CLI whose auto is full access runs full whatever is saved.
-                tiers = PERMISSION_TIERS[provider]
-                permissions[provider] = "full" if tiers["auto"] == tiers["full"] else tier
+    permissions, permissions_error, saved_permissions = _read_permission_tiers()
     listed: list[AccountListing] = []
     accounts_error = None
     try:
@@ -1203,14 +1244,14 @@ def list_members(
     meeting_status = _meeting_status(
         roles,
         host,
-        modes["discussion"],
+        discussion_mode,
         installed,
         document,
         active_health,
         full=full,
         permissions=saved_permissions,
     )
-    return MemberList(
+    member_list = MemberList(
         configured=document is not None,
         host=host.name,
         host_source=host.source,
@@ -1230,6 +1271,33 @@ def list_members(
         accounts_error=accounts_error,
         frozen=provider_health.freeze_reasons(active_health),
     )
+    return MemberSnapshot(
+        member_list=member_list,
+        document=document,
+        task_mode=task_mode,
+        discussion_mode=discussion_mode,
+        active_health=active_health,
+        full=full,
+        registered_accounts=registered_accounts,
+        installed=installed,
+        orchestration_enabled=enabled,
+    )
+
+
+@scoped  # one request: each App file is read once
+def list_members(
+    excluded: frozenset[str],
+    host: Host,
+    *,
+    allow_native_subagent: bool = True,
+    queued: bool = False,
+) -> MemberList:
+    return read_member_snapshot(
+        excluded,
+        host,
+        allow_native_subagent=allow_native_subagent,
+        queued=queued,
+    ).member_list
 
 
 def _meeting_status(
