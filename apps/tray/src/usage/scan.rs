@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_LINE: u64 = 4 * 1024 * 1024;
@@ -128,25 +129,109 @@ fn latest_deepseek(dir: &Path, now_ms: i64, out: &mut Found) {
     }
 }
 
-#[cfg(test)]
-pub(super) fn discover(dir: &Path, provider: &'static str, depth: usize, out: &mut Found) {
-    discover_at(dir, provider, depth, now(), out);
+// Only the last level has no descendants left to visit. Remember matching paths, never
+// their freshness: appending to a log does not change the directory's mtime.
+#[derive(PartialEq)]
+struct LeafStamp {
+    provider: &'static str,
+    modified: SystemTime,
+    identity: (u64, u64, i64, i64),
 }
 
-fn discover_at(dir: &Path, provider: &'static str, depth: usize, now_ms: i64, out: &mut Found) {
+// Windows already gets file metadata in read_dir. Keep its native enumeration.
+#[cfg(not(unix))]
+fn leaf_stamp(_dir: &Path, _provider: &'static str) -> Option<LeafStamp> {
+    None
+}
+
+#[cfg(unix)]
+fn leaf_stamp(dir: &Path, provider: &'static str) -> Option<LeafStamp> {
+    use std::os::unix::fs::MetadataExt;
+
+    let meta = fs::symlink_metadata(dir).ok()?;
+    let modified = meta.modified().ok()?;
+    if !meta.is_dir() || !crate::data::boss_app::is_settled(modified) {
+        return None;
+    }
+    Some(LeafStamp {
+        provider,
+        modified,
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+    })
+}
+
+type Listings = HashMap<PathBuf, (LeafStamp, Vec<PathBuf>)>;
+
+#[derive(Default)]
+struct Leaves {
+    previous: Listings,
+    next: Listings,
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl Leaves {
+    fn finish(&mut self) {
+        self.previous = std::mem::take(&mut self.next);
+    }
+}
+
+#[cfg(test)]
+pub(super) fn discover(dir: &Path, provider: &'static str, depth: usize, out: &mut Found) {
+    discover_at(dir, provider, depth, now(), out, &mut Leaves::default());
+}
+
+fn discover_at(
+    dir: &Path,
+    provider: &'static str,
+    depth: usize,
+    now_ms: i64,
+    out: &mut Found,
+    leaves: &mut Leaves,
+) {
     if depth == 0 {
         return;
     }
     if provider == "deepseek" && depth == 1 {
         return latest_deepseek(dir, now_ms, out);
     }
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let Ok(kind) = entry.file_type() else {
+    let mut stamp = if depth == 1 {
+        leaf_stamp(dir, provider)
+    } else {
+        None
+    };
+    if let Some(current) = &stamp
+        && let Some((key, (known, paths))) = leaves.previous.remove_entry(dir)
+        && *current == known
+    {
+        #[cfg(test)]
+        {
+            leaves.hits += 1;
+        }
+        for path in &paths {
+            if let Ok(meta) = fs::symlink_metadata(path)
+                && meta.is_file()
+                && let Ok(modified) = meta.modified()
+                && recent(modified, now_ms)
+            {
+                out.push((provider, path.clone(), modified));
+            }
+        }
+        leaves.next.insert(key, (known, paths));
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let Ok((kind, entry)) = entry.and_then(|e| Ok((e.file_type()?, e))) else {
+            stamp = None;
             continue;
         };
         let path = entry.path();
         if kind.is_dir() {
-            discover_at(&path, provider, depth - 1, now_ms, out);
+            discover_at(&path, provider, depth - 1, now_ms, out, leaves);
             continue;
         }
         if !kind.is_file() {
@@ -170,12 +255,23 @@ fn discover_at(dir: &Path, provider: &'static str, depth: usize, now_ms: i64, ou
             "minimax" => name.starts_with("messages") && name.ends_with(".jsonl"),
             _ => name == "transcript_full.jsonl",
         };
-        if valid
-            && let Ok(modified) = entry.metadata().and_then(|m| m.modified())
+        if !valid {
+            continue;
+        }
+        // Include old files too: a later append can bring one back into the retention window.
+        if stamp.is_some() {
+            paths.push(path.clone());
+        }
+        if let Ok(modified) = entry.metadata().and_then(|m| m.modified())
             && recent(modified, now_ms)
         {
             out.push((provider, path, modified));
         }
+    }
+    if let Some(stamp) = stamp
+        && leaf_stamp(dir, provider).as_ref() == Some(&stamp)
+    {
+        leaves.next.insert(dir.to_owned(), (stamp, paths));
     }
 }
 
@@ -255,9 +351,15 @@ pub(super) fn run_with(
     let scan_now = now();
     let discovered_roots = discover::roots(homes);
     let agy_cwds = load_antigravity_cwds(&discovered_roots);
+    // SCANNING serializes scans. Dropping this index only costs a cold listing on restart.
+    static LEAVES: LazyLock<Mutex<Leaves>> = LazyLock::new(Mutex::default);
     let mut files = Vec::new();
-    for (provider, path, depth) in &discovered_roots {
-        discover_at(path, provider, *depth, scan_now, &mut files);
+    {
+        let mut leaves = LEAVES.lock().unwrap_or_else(|p| p.into_inner());
+        for (provider, path, depth) in &discovered_roots {
+            discover_at(path, provider, *depth, scan_now, &mut files, &mut leaves);
+        }
+        leaves.finish();
     }
     files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.1.cmp(&b.1)));
     let mut conn = db::open(root)?;
@@ -447,4 +549,82 @@ fn lines(
         offset += count as u64;
     }
     Ok(offset)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaf_reuse_rechecks_old_logs_and_invalidates_the_listing() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("leaf");
+        fs::create_dir(&dir).unwrap();
+        let log = dir.join("one.jsonl");
+        fs::write(&log, b"{}").unwrap();
+        File::options()
+            .write(true)
+            .open(&log)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000))
+            .unwrap();
+        File::open(&dir)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(5))
+            .unwrap();
+
+        let scan = |leaves: &mut Leaves, provider| {
+            let mut found = Vec::new();
+            discover_at(temp.path(), provider, 2, now(), &mut found, leaves);
+            leaves.finish();
+            found
+                .into_iter()
+                .map(|(_, path, _)| path)
+                .collect::<Vec<_>>()
+        };
+        let mut leaves = Leaves::default();
+        assert!(scan(&mut leaves, "claude").is_empty());
+        fs::write(&log, b"{}\n{}\n").unwrap();
+        assert_eq!(scan(&mut leaves, "claude"), std::slice::from_ref(&log));
+        assert_eq!(leaves.hits, 1);
+        assert!(scan(&mut leaves, "grok").is_empty());
+        assert_eq!(leaves.hits, 1);
+        assert_eq!(scan(&mut leaves, "claude"), std::slice::from_ref(&log));
+        let new = dir.join("two.jsonl");
+        fs::rename(log, &new).unwrap();
+        assert_eq!(scan(&mut leaves, "claude"), [new]);
+        assert_eq!(leaves.hits, 1);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(scan(&mut leaves, "claude").is_empty());
+        assert!(leaves.previous.is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual synthetic usage log discovery benchmark"]
+    fn benchmark_usage_discovery() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for i in 0..2560 {
+            let dir = root.join(format!(
+                "{}/{}/{}/{}",
+                i / 512,
+                i / 64 % 8,
+                i / 8 % 8,
+                i % 8
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("transcript_full.jsonl"), b"{}\n").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(2100));
+        let mut leaves = Leaves::default();
+        for round in 0..6 {
+            let start = std::time::Instant::now();
+            let mut files = Vec::new();
+            discover_at(root, "antigravity", 5, now(), &mut files, &mut leaves);
+            leaves.finish();
+            assert_eq!(leaves.hits, 2560 * round);
+            assert_eq!(files.len(), 2560);
+            println!("discovery {:.2}ms", start.elapsed().as_secs_f64() * 1000.);
+        }
+    }
 }

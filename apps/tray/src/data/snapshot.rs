@@ -105,15 +105,15 @@ pub(crate) fn is_background_dream_parts(
     let Some(ms) = manager_session else {
         return false;
     };
-    if ms != dream_manager_session(host) {
+    // Most office rows are ordinary tasks. Reject them before hashing the host on every poll.
+    if let Some(tasks) = view.and_then(|v| v["director"]["tasks"].as_array())
+        && tasks
+            .iter()
+            .any(|task| task["role"].as_str() != Some("dream"))
+    {
         return false;
     }
-    match view.and_then(|v| v["director"]["tasks"].as_array()) {
-        Some(tasks) if !tasks.is_empty() => tasks
-            .iter()
-            .all(|task| task["role"].as_str() == Some("dream")),
-        _ => true,
-    }
+    ms == dream_manager_session(host)
 }
 
 pub(crate) fn is_background_dream(snapshot: &Snapshot) -> bool {
