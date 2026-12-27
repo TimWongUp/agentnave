@@ -2461,6 +2461,7 @@ async def test_expired_wait_task_guidance_preserves_scope_and_gather_across_path
 
             # 3. Unreceived start_agent(wait=true) task expires (boss never got ids): omitting ids
             #    with the same manager_session_id still recovers the result.
+            before_ids = {item.invocation_id for item in runtime.manager.list_invocations()}
             await client.call_tool(
                 "start_agent",
                 {
@@ -2471,7 +2472,9 @@ async def test_expired_wait_task_guidance_preserves_scope_and_gather_across_path
                 },
             )
             dispatch_tid = tasks.created[-1]["taskId"]
-            dispatch_id = (runtime.wait_tasks.lookup(dispatch_tid).arguments.ids or [])[0]
+            (dispatch_id,) = {
+                item.invocation_id for item in runtime.manager.list_invocations()
+            } - before_ids
             await _until_value(
                 lambda: True if dispatch_tid not in runtime.wait_tasks._tasks else None  # pyright: ignore[reportPrivateUsage]
             )
