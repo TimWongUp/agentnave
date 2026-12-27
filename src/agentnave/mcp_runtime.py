@@ -12,7 +12,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast, get_args
 
@@ -439,7 +439,7 @@ class Runtime:
         self.transport_snapshots = Snapshots()
         self.manager = InvocationManager()
         self.conversations = Conversations(self.manager, data_root(), host=HOST)
-        self.retention = Retention(data_root())
+        self.retention = Retention(data_root(), auto_start=False)
         from agentnave.dream import DreamTracker
 
         self.scores = ScoreManager(data_root(), on_change=self.schedule_inbox)
@@ -527,38 +527,34 @@ def remove_spawn_requests(root: Path) -> None:
 @asynccontextmanager
 async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
     runtime = Runtime()
-    try:
-        await asyncio.to_thread(runtime.conversations.isolated.recover)
-    except (OSError, ValueError):
-        logging.getLogger(__name__).warning("Isolated directory recovery failed", exc_info=True)
-    try:
-        await asyncio.to_thread(remove_spawn_requests, data_root())
-    except OSError:
-        logging.getLogger(__name__).warning("Could not remove spawn-requests", exc_info=True)
-    try:
-        await asyncio.to_thread(runtime.scores.recover_interrupted)
-    except OSError:
-        logging.getLogger(__name__).warning("Score interruption recovery failed", exc_info=True)
-    try:
-        runtime.conversations.recover_orphaned_tasks()
-    except (OSError, ValueError):
-        logging.getLogger(__name__).warning(
-            "Orphaned task interruption recovery failed", exc_info=True
-        )
-    try:
-        yield runtime
-    finally:
-        runtime.wait_tasks.close()
-        runtime.close_inbox()
+    async with AsyncExitStack() as stack:
+        stack.push_async_callback(runtime.conversations.close)
+        stack.push_async_callback(runtime.manager.shutdown)
+        stack.push_async_callback(runtime.conversations.shutdown)
+        stack.push_async_callback(runtime.retention.close)
+        stack.push_async_callback(runtime.scores.shutdown)
+        stack.callback(runtime.close_inbox)
+        stack.callback(runtime.wait_tasks.close)
         try:
-            await runtime.scores.shutdown()
-            await runtime.retention.close()
-            await runtime.conversations.shutdown()
-        finally:
-            try:
-                await runtime.manager.shutdown()
-            finally:
-                await runtime.conversations.close()
+            await asyncio.to_thread(runtime.conversations.isolated.recover)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning("Isolated directory recovery failed", exc_info=True)
+        try:
+            await asyncio.to_thread(remove_spawn_requests, data_root())
+        except OSError:
+            logging.getLogger(__name__).warning("Could not remove spawn-requests", exc_info=True)
+        try:
+            await asyncio.to_thread(runtime.scores.recover_interrupted)
+        except OSError:
+            logging.getLogger(__name__).warning("Score interruption recovery failed", exc_info=True)
+        try:
+            runtime.conversations.recover_orphaned_tasks()
+        except (OSError, ValueError):
+            logging.getLogger(__name__).warning(
+                "Orphaned task interruption recovery failed", exc_info=True
+            )
+        runtime.retention.start()
+        yield runtime
 
 
 # Internal tools callable by name (relay idle probe and tray-private Bot memory ops),
