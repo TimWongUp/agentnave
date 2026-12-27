@@ -81,6 +81,71 @@
   }
 
   // ---------------------------------------------------------------- Agent proposals banner
+  // What one proposal changes, by the specialist it is for: each skill and MCP server once, with
+  // what it does; a skill's path stays in its tooltip, its folder is named once per list.
+  function proposalSections(prop, library, hooks) {
+    const byId = (items) => new Map((items || []).map((item) => [item.id, item]));
+    const [oldSkills, oldMcps] = [byId(library?.skills), byId(library?.mcps)];
+    const [newSkills, newMcps] = [byId(prop.skills), byId(prop.mcps)];
+    const placed = new Set();
+    const take = (kind, ids, added, old) => (ids || []).map((id) => {
+      placed.add(`${kind}:${id}`);
+      return added.get(id) || old.get(id) || { id, name: id };
+    });
+    const row = (item, old, extra, tip) => h("li.bot-proposal-item", { title: tip || null },
+      h("b", {}, item.name),
+      old.has(item.id) && (item.command ? newMcps : newSkills).has(item.id)
+        && h("span.bot-skill-badge.is-warn", {}, L("更新库中已有项", "Updates library entry")),
+      item.description && h("span.s-muted", {}, item.description),
+      extra);
+    const skillList = (items) => items.length > 0 && h("div.bot-proposal-group", { "data-kind": "skills" },
+      h("div.bot-proposal-label", {}, L(`技能 ${items.length} 项`, `${items.length} skill(s)`),
+        ...[...new Set(items.map((item) => item.root).filter(Boolean))].map((root) => h("code", {}, root))),
+      h("ul.bot-proposal-list", {}, ...items.map((item) => row(item, oldSkills, null, item.root && `${item.root}/${item.path}`))));
+    const mcpList = (items) => items.length > 0 && h("div.bot-proposal-group", { "data-kind": "mcps" },
+      h("div.bot-proposal-label", {}, `MCP ${items.length}`),
+      h("ul.bot-proposal-list", {}, ...items.map((item) => row(item, oldMcps,
+        item.command && h("code", {}, [item.command, ...(item.args || [])].join(" "))))));
+
+    const section = (title, id, head, assignment) => {
+      const removed = [
+        ...take("skill", assignment?.remove_skills, newSkills, oldSkills),
+        ...take("mcp", assignment?.remove_mcps, newMcps, oldMcps),
+      ].map((item) => item.name);
+      return h("section.bot-proposal-bot", { "data-proposal-bot": id },
+        h("div.bot-name-row", {}, h("b.bot-name", {}, title), h("span.bot-id-tag", {}, id)),
+        ...head,
+        skillList(take("skill", assignment?.add_skills, newSkills, oldSkills)),
+        mcpList(take("mcp", assignment?.add_mcps, newMcps, oldMcps)),
+        removed.length > 0 && h("p.bot-proposal-removed", {}, L(`移除：${removed.join("、")}`, `Removes: ${removed.join(", ")}`)));
+    };
+    const assignments = new Map((prop.bot_assignments || []).map((item) => [item.bot, item]));
+    const sections = (prop.new_bots || []).map((bot) => {
+      const assignment = assignments.get(bot.id);
+      assignments.delete(bot.id);
+      const picks = [bot, ...(bot.fallbacks || [])].map(hooks.pickText);
+      return section(L(`新员工：${bot.name}`, `New specialist: ${bot.name}`), bot.id, [
+        h("p.bot-desc", {}, bot.description),
+        h("dl.bot-proposal-seat", {},
+          ...picks.flatMap((text, index) => [
+            h("dt", {}, index ? L(`备选 ${index}`, `Fallback ${index}`) : L("固定工位", "Seat")),
+            h("dd", {}, text)])),
+        bot.persona && h("details.bot-proposal-persona", {},
+          h("summary", {}, L("人设", "Persona")),
+          h("pre", {}, bot.persona)),
+      ], assignment);
+    });
+    for (const [id, assignment] of assignments) sections.push(section(hooks.botName(id), id, [], assignment));
+    const loose = (kind, items) => (items || []).filter((item) => !placed.has(`${kind}:${item.id}`));
+    const [skills, mcps] = [loose("skill", prop.skills), loose("mcp", prop.mcps)];
+    if (skills.length || mcps.length) {
+      sections.push(h("section.bot-proposal-bot", {},
+        h("div.bot-name-row", {}, h("b.bot-name", {}, L("只加入库，不分配给员工", "Library only, not assigned"))),
+        skillList(skills), mcpList(mcps)));
+    }
+    return sections;
+  }
+
   function renderProposals(container, libState, hooks) {
     const proposals = Array.isArray(libState?.proposals) ? libState.proposals : [];
     container.hidden = proposals.length === 0;
@@ -92,13 +157,7 @@
     container.replaceChildren(
       ...proposals.map((prop) => {
         const secretInputs = new Map(); // `${mcpId}\0${key}` -> input element
-        const changes = [];
-        for (const s of prop.skills || []) {
-          changes.push(h("li", {}, L(`技能：${s.name}（${s.path}）`, `Skill: ${s.name} (${s.path})`)));
-        }
         for (const m of prop.mcps || []) {
-          const cmd = [m.command, ...(m.args || [])].join(" ");
-          changes.push(h("li", {}, L(`MCP：${m.name}（${cmd}）`, `MCP: ${m.name} (${cmd})`)));
           const have = new Set(configured[m.id] || []);
           for (const key of m.secret_env_keys || []) {
             if (!have.has(key)) {
@@ -111,14 +170,6 @@
               secretInputs.set(`${m.id}\0${key}`, inp);
             }
           }
-        }
-        for (const a of prop.bot_assignments || []) {
-          const parts = [];
-          if (a.add_skills?.length) parts.push(`+${a.add_skills.join(", ")}`);
-          if (a.remove_skills?.length) parts.push(`-${a.remove_skills.join(", ")}`);
-          if (a.add_mcps?.length) parts.push(`+MCP:${a.add_mcps.join(", ")}`);
-          if (a.remove_mcps?.length) parts.push(`-MCP:${a.remove_mcps.join(", ")}`);
-          changes.push(h("li", {}, L(`员工 ${a.bot}：${parts.join("；")}`, `Specialist ${a.bot}: ${parts.join("; ")}`)));
         }
 
         const secretBox = secretInputs.size
@@ -140,9 +191,13 @@
               (secret_values[mcpId] ||= {})[key] = val;
             }
             const body = Object.keys(secret_values).length ? { id: prop.id, secret_values } : { id: prop.id };
-            await AN.post("/app/bots/library/proposals/confirm", body);
+            // As the form does: a seat's model must be one the client settings list.
+            for (const bot of prop.new_bots || []) await hooks.listSeat(bot);
+            const res = await AN.post("/app/bots/library/proposals/confirm", body);
             await hooks.reload();
-            hooks.say(L("已应用主管提议", "Proposal applied"));
+            const failure = res?.failures?.[0];
+            if (failure) hooks.say(failure.error || L("已应用，但部分宿主规则同步失败", "Applied, but some host rule updates failed"), true);
+            else hooks.say(L("已应用主管提议", "Proposal applied"));
           }),
           { disabled: hooks.isMigrationBlocked() },
           ".primary.bot-proposal-confirm",
@@ -163,7 +218,7 @@
             h("strong", {}, L(`待确认提议（来自 ${prop.source_host}）`, `Pending proposal (from ${prop.source_host})`)),
             h("div.bot-proposal-actions", {}, rejectBtn, confirmBtn)),
           h("p.bot-proposal-summary", {}, prop.summary),
-          changes.length && h("ul.bot-proposal-list", {}, ...changes),
+          ...proposalSections(prop, libState?.library, hooks),
           secretBox);
       }),
     );

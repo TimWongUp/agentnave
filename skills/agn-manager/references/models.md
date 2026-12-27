@@ -4,7 +4,7 @@
 
 ## 未开启编排
 
-- `list_members()`（同一聊天复用结果）默认返回按任务与讨论区分的可用平台名（`providers.task` / `providers.discussion`，不含仅开会、受限、冻结或不可用平台）、紧凑工位与评审摘要（含候选数 `candidates`、可用数 `usable`、实际选法 `selection` 与确定性 `native` 交还模型），以及 `review_settings`、会议、专业员工、冻结与报错，默认省略顶层账号、权限和模型明细。需要展开某工位全部候选、顺序/权重与恢复时间时传 `seat="..."`；需要查看登记模型、努力档、默认、`any_model`、账号、权限、冻结/冷却与支持参数时传 `provider="..."` 或 `provider="all"`（`seat` 与 `provider` 互斥）。模型行内 `modes` 省略表示所有模式可用，空数组表示均不可用，`default=true` 表示两模式均为默认，模式列表表示仅这些模式默认。
+- `list_members()`（同一聊天复用结果）默认返回按任务与讨论区分的可用平台名（`providers.task` / `providers.discussion`，不含仅开会、受限、冻结或不可用平台）、紧凑工位与评审摘要（含候选数 `candidates`、可用数 `usable`、实际选法 `selection` 与确定性 `native` 交还模型），以及 `review_settings`、会议、专业员工、冻结与报错，默认省略顶层账号、权限和模型明细。需要展开某工位全部候选、顺序/权重与恢复时间时传 `seat="..."`；需要查看登记模型、完整可选模型（`selectable_models`）、努力档、默认、`any_model`、账号、权限、冻结/冷却与支持参数时传 `provider="..."` 或 `provider="all"`（`seat` 与 `provider` 互斥）。模型行内 `modes` 省略表示所有模式可用，空数组表示均不可用，`default=true` 表示两模式均为默认，模式列表表示仅这些模式默认。
 - 模型和档位由服务按 App 设置传入（直接体现在回执的 `model`/`effort`）；App 没配模型时临时用 CLI 自身的模型与档位。
 
 ## 开启编排

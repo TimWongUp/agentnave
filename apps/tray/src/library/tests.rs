@@ -30,11 +30,15 @@ fn golden_library_fixtures_match_python_contract() {
     let keys: LibraryKeysFile = serde_json::from_value(fixture("valid-library-keys.json")).unwrap();
     assert!(validate_keys(&keys).is_ok());
 
-    let proposal: LibraryProposal = serde_json::from_value(fixture("valid-proposal.json")).unwrap();
-    assert!(validate_proposal(&proposal).is_ok());
-    let empty_prop: LibraryProposal =
-        serde_json::from_value(fixture("invalid-empty-proposal.json")).unwrap();
-    assert!(validate_proposal(&empty_prop).is_err());
+    for (name, valid) in [
+        ("valid-proposal.json", true),
+        ("valid-new-bot-proposal.json", true),
+        ("invalid-empty-proposal.json", false),
+        ("invalid-new-bot-id-proposal.json", false),
+    ] {
+        let proposal: LibraryProposal = serde_json::from_value(fixture(name)).unwrap();
+        assert_eq!(validate_proposal(&proposal).is_ok(), valid, "{name}");
+    }
 }
 
 #[test]
@@ -286,15 +290,18 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
             add_mcps: vec!["chatcut".into()],
             remove_mcps: vec![],
         }],
+        new_bots: vec![],
     };
     fs::write(&prop_path, serde_json::to_vec(&proposal).unwrap()).unwrap();
 
     let res = proposals::confirm_proposal(
         &data,
+        tmp.path(),
         &json!({
             "id": "prop-1",
             "secret_values": { "chatcut": { "CHATCUT_API_KEY": "sk-confirm-secret" } }
         }),
+        None,
     )
     .unwrap();
     assert_eq!(res["ok"], true);
@@ -316,7 +323,9 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
     stale.id = "prop-stale".into();
     stale.base_sha256 = "0".repeat(64);
     fs::write(&stale_path, serde_json::to_vec(&stale).unwrap()).unwrap();
-    let conflict = proposals::confirm_proposal(&data, &json!({ "id": "prop-stale" })).unwrap_err();
+    let conflict =
+        proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-stale" }), None)
+            .unwrap_err();
     assert_eq!(conflict.0, 409);
     assert!(stale_path.exists());
 
@@ -348,13 +357,14 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
             add_mcps: vec![],
             remove_mcps: vec!["chatcut".into()],
         }],
+        new_bots: vec![],
     };
     fs::write(
         proposals_dir.join("prop-rm.json"),
         serde_json::to_vec(&remove_prop).unwrap(),
     )
     .unwrap();
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-rm" })).unwrap();
+    proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-rm" }), None).unwrap();
     let after_lib = read_library(&data).unwrap();
     assert_eq!(after_lib.skills.len(), 1);
     assert_eq!(after_lib.skills[0].name, "剪辑技能 v2");
@@ -478,6 +488,150 @@ print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message
 }
 
 #[test]
+fn confirming_a_new_specialist_saves_it_whole_or_not_at_all() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let bots_root = tmp.path().join("bots");
+    let skills_root = tmp.path().join("skills");
+    fs::create_dir_all(data.join("library-proposals")).unwrap();
+    fs::create_dir_all(&bots_root).unwrap();
+    fs::create_dir_all(skills_root.join("cut")).unwrap();
+    fs::write(skills_root.join("cut/SKILL.md"), "# cut").unwrap();
+    let bots_doc = json!({
+        "version": 3, "root": bots_root.display().to_string(), "steward_enabled": false,
+        "bots": [{"id": "coder", "description": "写代码"}]
+    });
+    fs::write(data.join("bots.json"), bots_doc.to_string()).unwrap();
+    let new_bot = |id: &str, account: Option<&str>| {
+        json!({"id": id, "name": "视频制作师", "description": "做宣传片", "persona": "先交脚本",
+            "provider": "claude", "account": account, "model": "opus", "effort": "high"})
+    };
+    let propose = |new_bots: Value| {
+        let proposal = json!({
+            "version": 1, "id": "prop-new", "created_at": "2026-12-25T00:00:00Z",
+            "source_host": "claude", "summary": "新建员工",
+            "base_sha256": read_library_sha(&data).unwrap(),
+            "skills": [{"id": "cut", "name": "剪辑", "root": skills_root.display().to_string(),
+                "path": "cut/SKILL.md"}],
+            "mcps": [{"id": "chatcut", "name": "ChatCut", "command": "node",
+                "secret_env_keys": ["TOKEN"]}],
+            "bot_assignments": [
+                {"bot": "maker", "add_skills": ["cut"], "add_mcps": ["chatcut"]},
+                {"bot": "coder", "add_skills": ["cut"]}
+            ],
+            "new_bots": new_bots
+        });
+        fs::write(
+            data.join("library-proposals/prop-new.json"),
+            proposal.to_string(),
+        )
+        .unwrap();
+        let payload = json!({"id": "prop-new", "secret_values": {"chatcut": {"TOKEN": "sk"}}});
+        proposals::confirm_proposal(&data, tmp.path(), &payload, None)
+    };
+    let before = fs::read(data.join("bots.json")).unwrap();
+    let untouched = || {
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), before);
+        assert!(!bots_root.join("maker").exists());
+        assert!(!data.join("library.json").exists());
+        assert!(!data.join("library-keys.json").exists());
+        assert!(data.join("library-proposals/prop-new.json").exists());
+    };
+
+    // The second one names an account nobody registered: the first one is undone with it.
+    let err = propose(json!([
+        new_bot("maker", None),
+        new_bot("late", Some("gone"))
+    ]))
+    .unwrap_err();
+    assert_eq!(err.0, 400, "{}", err.1);
+    untouched();
+    assert!(!bots_root.join("late").exists());
+    // An ID in use is refused before anything is written.
+    let err = propose(json!([new_bot("maker", None), new_bot("coder", None)])).unwrap_err();
+    assert_eq!(err.0, 409, "{}", err.1);
+    untouched();
+
+    // A folder kept from an earlier specialist survives a failed confirmation with its persona.
+    fs::create_dir_all(bots_root.join("maker")).unwrap();
+    fs::write(bots_root.join("maker/PERSONA.md"), "旧人设").unwrap();
+    propose(json!([
+        new_bot("maker", None),
+        new_bot("late", Some("gone"))
+    ]))
+    .unwrap_err();
+    assert_eq!(
+        fs::read_to_string(bots_root.join("maker/PERSONA.md")).unwrap(),
+        "旧人设"
+    );
+
+    // A library.json write failure after saving keys, editing coder, and creating maker rolls back all writes.
+    let mut lib_fail_bot = new_bot("maker", None);
+    lib_fail_bot["fast"] = json!(true);
+    let lib_fail_proposal = json!({
+        "version": 1, "id": "prop-lib-rollback", "created_at": "2026-12-25T00:00:00Z",
+        "source_host": "claude", "summary": "新建员工库写失败回滚",
+        "base_sha256": read_library_sha(&data).unwrap(),
+        "skills": [{"id": "cut", "name": "剪辑", "root": skills_root.display().to_string(),
+            "path": "cut/SKILL.md"}],
+        "mcps": [{"id": "chatcut", "name": "ChatCut", "command": "node",
+            "secret_env_keys": ["TOKEN"]}],
+        "bot_assignments": [
+            {"bot": "maker", "add_skills": ["cut"], "add_mcps": ["chatcut"]},
+            {"bot": "coder", "add_skills": ["cut"]}
+        ],
+        "new_bots": [lib_fail_bot]
+    });
+    fs::write(
+        data.join("library-proposals/prop-lib-rollback.json"),
+        lib_fail_proposal.to_string(),
+    )
+    .unwrap();
+    let err = proposals::confirm_proposal_with(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-lib-rollback", "secret_values": {"chatcut": {"TOKEN": "sk"}}}),
+        None,
+        save_keys,
+        |_, _| Err("模拟库写入失败".into()),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 409);
+    assert_eq!(fs::read(data.join("bots.json")).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("maker/PERSONA.md")).unwrap(),
+        "旧人设"
+    );
+    assert!(!data.join("library.json").exists());
+    assert!(!data.join("library-keys.json").exists());
+    assert!(
+        data.join("library-proposals/prop-lib-rollback.json")
+            .exists()
+    );
+
+    let mut fast_maker = new_bot("maker", None);
+    fast_maker["fast"] = json!(true);
+    propose(json!([fast_maker])).unwrap();
+    let file = crate::bots::store::read_bots(&data).unwrap();
+    let maker = file.bots.iter().find(|b| b.id == "maker").unwrap();
+    assert_eq!(maker.name.as_deref(), Some("视频制作师"));
+    assert_eq!(maker.model.as_deref(), Some("opus"));
+    assert_eq!(maker.effort.as_deref(), Some("high"));
+    assert!(maker.fast);
+    assert_eq!(maker.skills[0].path, "cut/SKILL.md");
+    let coder = file.bots.iter().find(|b| b.id == "coder").unwrap();
+    assert_eq!(coder.skills.len(), 1);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("maker/PERSONA.md")).unwrap(),
+        "先交脚本"
+    );
+    let library = read_library(&data).unwrap();
+    assert_eq!(library.bot_mcps["maker"], ["chatcut"]);
+    assert_eq!(read_keys(&data).unwrap().mcps["chatcut"]["TOKEN"], "sk");
+    assert!(!data.join("library-proposals/prop-new.json").exists());
+}
+
+#[test]
 fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
@@ -528,13 +682,15 @@ fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
             add_mcps: vec![],
             remove_mcps: vec![],
         }],
+        new_bots: vec![],
     };
     fs::write(
         proposals_dir.join("prop-v1.json"),
         serde_json::to_vec(&prop).unwrap(),
     )
     .unwrap();
-    let err = proposals::confirm_proposal(&data, &json!({ "id": "prop-v1" })).unwrap_err();
+    let err = proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-v1" }), None)
+        .unwrap_err();
     assert_eq!(err.0, 400);
     // library.json must NOT have been created on failure.
     assert!(!data.join("library.json").exists());
@@ -1030,6 +1186,7 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
                 source_host: None,
             }],
             bot_assignments: vec![],
+            new_bots: vec![],
         };
         fs::write(
             data.join("library-proposals").join(format!("{id}.json")),
@@ -1041,7 +1198,8 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     // 1. Confirming a new MCP without secret_values must clear stale keys for that ID.
     seed_stale();
     write_prop("prop-new-empty", String::new(), "node");
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-new-empty" })).unwrap();
+    proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-new-empty" }), None)
+        .unwrap();
     let after = read_keys(&data).unwrap();
     assert!(!after.mcps.contains_key("chatcut"));
     assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
@@ -1068,13 +1226,20 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
             source_host: None,
         }],
         bot_assignments: vec![],
+        new_bots: vec![],
     };
     fs::write(
         data.join("library-proposals/prop-new-nosecret.json"),
         serde_json::to_vec(&no_secret_prop).unwrap(),
     )
     .unwrap();
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-new-nosecret" })).unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-new-nosecret" }),
+        None,
+    )
+    .unwrap();
     let after = read_keys(&data).unwrap();
     assert!(!after.mcps.contains_key("chatcut"));
     assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
@@ -1084,10 +1249,12 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     write_prop("prop-new-partial", String::new(), "node");
     proposals::confirm_proposal(
         &data,
+        tmp.path(),
         &json!({
             "id": "prop-new-partial",
             "secret_values": { "chatcut": { "KEY_A": fresh_a } }
         }),
+        None,
     )
     .unwrap();
     let after = read_keys(&data).unwrap();
@@ -1099,7 +1266,7 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     // 3. Confirming an update to an existing MCP (including command change) preserves existing keys.
     let cur_sha = read_library_sha(&data).unwrap();
     write_prop("prop-update", cur_sha, "python3");
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-update" })).unwrap();
+    proposals::confirm_proposal(&data, tmp.path(), &json!({ "id": "prop-update" }), None).unwrap();
     let after = read_keys(&data).unwrap();
     assert_eq!(after.mcps["chatcut"]["KEY_A"], fresh_a);
     assert!(!after.mcps["chatcut"].contains_key("KEY_B"));
@@ -1109,7 +1276,9 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     write_prop("prop-keys-fail", String::new(), "node");
     let err = proposals::confirm_proposal_with(
         &data,
+        tmp.path(),
         &json!({ "id": "prop-keys-fail" }),
+        None,
         |_, _| Err("模拟密钥写入失败".into()),
         save_library,
     )
@@ -1126,7 +1295,9 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     write_prop("prop-lib-fail", String::new(), "node");
     let err = proposals::confirm_proposal_with(
         &data,
+        tmp.path(),
         &json!({ "id": "prop-lib-fail" }),
+        None,
         save_keys,
         |_, _| Err("模拟库写入失败".into()),
     )
