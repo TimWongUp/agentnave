@@ -1108,6 +1108,20 @@ test("a meeting's wheel is right under its table and has the supervisor's line, 
   assert.match(css, /#wires \{[^}]*z-index: -1/);
 });
 
+test("back from linear a meeting has its size again, and can be brought to the middle", () => {
+  const o = office(), seats = [0, 1, 2].map((i) => desk(`s${i}`, null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: "running" }] }));
+  const payload = { ...chat(desk("solo"), ...seats), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] };
+  o.draw(payload, true);
+  const node = o.el.rooms.querySelector(".room"), size = [node.style.width, node.style.height];
+  assert.ok(parseFloat(size[0]) > 400);
+  o.orbit.reset();
+  assert.equal(node.style.width, "");
+  o.orbit.place();
+  assert.deepEqual([node.style.width, node.style.height], size);
+  o.orbit.follow({ kind: "room", id: "r" });
+  assert.equal(o.orbit.camera().view, "focus");
+});
+
 test("one loop is all there is besides the figures' own: whoever is at work, slowly and evenly", () => {
   const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = (name) => [...read(name).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);

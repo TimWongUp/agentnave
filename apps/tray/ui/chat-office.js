@@ -2474,6 +2474,7 @@ const Orbit = (() => {
     pull = null;
     for (const node of placed.keys()) {
       sizes.unobserve(node);
+      roomed.delete(node); // its width and height go as well
       if (node.classList.contains("pod")) {
         dressed.delete(node);
         for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
