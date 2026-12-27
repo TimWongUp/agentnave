@@ -2209,9 +2209,18 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
             "members" not in payload and "accounts" not in payload and "permissions" not in payload
         )
         # ADR-0174: overview lists available provider names by mode; errors stay surfaced.
-        # Orchestration restricts task to confirmed CLIs, while empty `modes: {}` leaves discussion unrestricted.
+        # With empty `modes: {}`, cli_confirmed accepts all installed non-excluded CLIs for tasks
+        # (including deepseek and zcode) and discussion is unrestricted.
         assert payload["providers"] == {
-            "task": ["claude", "codebuddy", "grok", "antigravity", "pi"],
+            "task": [
+                "claude",
+                "codebuddy",
+                "grok",
+                "antigravity",
+                "pi",
+                "deepseek",
+                "zcode",
+            ],
             "discussion": [
                 "codex",
                 "claude",
@@ -2271,7 +2280,11 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         path.write_text('{"version": 1, "clis": {}, "modes": {"discussion": {}}}', encoding="utf-8")
         fresh = _payload((await client.call_tool("list_members", {})).structured_content)
         assert fresh["configured"] is True
-        assert fresh["providers"] == {"task": [], "discussion": []}
+        # discussion is restricted to {}, while omitted modes.task leaves installed non-excluded CLIs confirmed.
+        assert fresh["providers"] == {
+            "task": ["antigravity", "codebuddy", "deepseek", "grok", "pi", "zcode"],
+            "discussion": [],
+        }
         assert fresh["restricted"] == ["task", "discussion"]
         # The App file currently accepts an empty model key; its reply must still validate.
         path.write_text(

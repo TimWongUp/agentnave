@@ -14,7 +14,7 @@ from pydantic import Field
 
 from agentnave import accounts, provider_health, quota_snapshot
 from agentnave.host import Host
-from agentnave.member_policy import has_cli_pool
+from agentnave.member_policy import cli_confirmed, has_cli_pool
 from agentnave.members import (
     ListedMember,
     MemberDetails,
@@ -224,8 +224,10 @@ def _provider_usable_in_mode(
         return _account_usable_for_model(
             provider, mode, None, snapshot, excluded, host, account_list=account_list
         )
-    rows = [row for row in mode_status.members if row.provider == provider and row.error is None]
-    for row in rows:
+    provider_rows = [row for row in mode_status.members if row.provider == provider]
+    for row in provider_rows:
+        if row.error is not None:
+            continue
         model_key = None if row.model == "*" else row.model
         fast = row.options.get("fast") is True
         if _account_usable_for_model(
@@ -239,9 +241,23 @@ def _provider_usable_in_mode(
             account_list=account_list,
         ):
             return True
+    cli = snapshot.document.clis.get(provider)
+    if mode == "task" and snapshot.orchestration_enabled:
+        # Orchestration uses cli_confirmed (scenario=False). Only fall back when the CLI has no
+        # registered rows, so an inherited discussion model pool is never bypassed.
+        if (
+            not provider_rows
+            and cli_confirmed(snapshot.document, provider)
+            and not has_cli_pool(cli)
+        ):
+            if not snapshot.installed(provider):
+                return False
+            return _account_usable_for_model(
+                provider, mode, None, snapshot, excluded, host, account_list=account_list
+            )
+        return False
     # An unrestricted mode without an explicit CLI model pool allows CLI-default / any-model runs
     # even when the CLI has empty `models: {}` or is omitted from `members.json`.
-    cli = snapshot.document.clis.get(provider)
     if not mode_status.restricted and not has_cli_pool(cli):
         if not snapshot.installed(provider):
             return False
@@ -251,9 +267,20 @@ def _provider_usable_in_mode(
     return False
 
 
-def _mode_candidates(mode_status: ModeStatus) -> list[ProviderName]:
+def _mode_candidates(
+    snapshot: MemberSnapshot, mode: Mode, mode_status: ModeStatus
+) -> list[ProviderName]:
     seen: list[ProviderName] = list(dict.fromkeys(row.provider for row in mode_status.members))
-    if not mode_status.restricted:
+    if mode == "task" and snapshot.orchestration_enabled:
+        if snapshot.document is None:
+            seen.extend(provider for provider in _ALL_PROVIDERS if provider not in seen)
+        else:
+            seen.extend(
+                provider
+                for provider in _ALL_PROVIDERS
+                if provider not in seen and cli_confirmed(snapshot.document, provider)
+            )
+    elif not mode_status.restricted:
         seen.extend(provider for provider in _ALL_PROVIDERS if provider not in seen)
     return seen
 
@@ -267,14 +294,14 @@ def available_providers(
     return AvailableProviders(
         task=[
             provider
-            for provider in _mode_candidates(snapshot.task_mode)
+            for provider in _mode_candidates(snapshot, "task", snapshot.task_mode)
             if _provider_usable_in_mode(
                 provider, "task", snapshot.task_mode, snapshot, excluded, host
             )
         ],
         discussion=[
             provider
-            for provider in _mode_candidates(snapshot.discussion_mode)
+            for provider in _mode_candidates(snapshot, "discussion", snapshot.discussion_mode)
             if _provider_usable_in_mode(
                 provider, "discussion", snapshot.discussion_mode, snapshot, excluded, host
             )

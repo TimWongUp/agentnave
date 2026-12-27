@@ -923,3 +923,80 @@ async def test_unrestricted_modes_and_wildcard_account_mode_differences(
         assert wildcard_claude["accounts"] == [
             {"id": "work", "label": "Work", "modes": ["task", "discussion"]}
         ]
+
+
+@pytest.mark.asyncio
+async def test_orchestration_enabled_task_availability_matches_apply_task_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.task_start import apply_task_defaults
+
+    root = tmp_path / "data"
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    host = Host("claude", "env")
+    excluded = frozenset({"claude"})
+    monkeypatch.setattr(mcp_runtime, "HOST", host)
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", excluded)
+    _patch_installed(monkeypatch, {"claude", "codex", "grok"})
+    _write_json(root / "orchestration.json", {"version": 1, "preset": "split"})
+    _write_json(root / "seats.json", {"version": 1, "picker": "boss", "enabled_roles": []})
+
+    cases: tuple[tuple[dict[str, object], list[str], list[str], list[str]], ...] = (
+        # (members.json, expected task providers, expected discussion providers, expected codex available_modes)
+        (
+            {"version": 1, "clis": {}, "modes": {}},
+            ["codex", "grok"],
+            ["claude", "codex", "grok"],
+            ["task", "discussion"],
+        ),
+        (
+            {"version": 1, "clis": {"grok": {"models": {"g1": {}}}}, "modes": {}},
+            ["grok", "codex"],
+            ["grok", "claude", "codex"],
+            ["task", "discussion"],
+        ),
+        (
+            {
+                "version": 1,
+                "clis": {"grok": {"models": {"g1": {}}}},
+                "modes": {"discussion": {"grok": {"models": ["g1"]}}},
+            },
+            ["grok", "codex"],
+            ["grok"],
+            ["task"],
+        ),
+        # Inherited discussion model pool with only an errored model must NOT be bypassed.
+        (
+            {
+                "version": 1,
+                "clis": {"grok": {"models": {"bad": {"options": {"unknown": True}}}}},
+                "modes": {"discussion": {"grok": {"models": ["bad"]}}},
+            },
+            ["codex"],
+            [],
+            ["task"],
+        ),
+        # Both task and discussion present with empty objects -> cli_confirmed is False for all.
+        (
+            {"version": 1, "clis": {}, "modes": {"task": {}, "discussion": {}}},
+            [],
+            [],
+            [],
+        ),
+    )
+
+    async with Client(mcp_server.mcp) as client:
+        for doc, exp_task, exp_disc, exp_codex in cases:
+            _write_json(root / "members.json", doc)
+            overview = _data((await client.call_tool("list_members", {})).structured_content)
+            assert overview["providers"] == {"task": exp_task, "discussion": exp_disc}
+            codex_p = _data(
+                (await client.call_tool("list_members", {"provider": "codex"})).structured_content
+            )
+            assert codex_p["available_modes"] == exp_codex
+            # Cross-check against real apply_task_defaults for codex.
+            if "task" in exp_codex:
+                apply_task_defaults("codex", None, {}, [], excluded, host)
+            else:
+                with pytest.raises(ValueError, match="disabled in the App"):
+                    apply_task_defaults("codex", None, {}, [], excluded, host)
