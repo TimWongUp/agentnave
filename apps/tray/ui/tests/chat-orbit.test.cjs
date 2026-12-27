@@ -1319,6 +1319,14 @@ test("what a lead and a member say touches no wheel; between the supervisor and 
   assert.ok(o.runs.length > 0 && o.runs.every(({ node }) => node.closest(".chain")));
 });
 
+test("what colours a wheel's teeth by state or under the pointer leaves the water at a table alone", () => {
+  // The bed under it is as wide as the water: with a line's colour it is a solid band.
+  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const teeth = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /stroke:/.test(body)).flatMap(([, selector]) => selector.trim().split(/,\n/)).filter((one) => /\.table\b.* path/.test(one) && !/^\.table \.shore/.test(one));
+  assert.equal(teeth.length, 3);
+  for (const one of teeth) assert.match(one, / path:not\(\.shore \*, \.glint\)$/, one);
+});
+
 test("a state gives way to the next by one short fade", () => {
   // Someone's rim changes its colour, and stays the same rim.
   const as = (status, asking = 0) => chat(desk("solo", { lead: null, status: "succeeded", asking }, { status }), desk("other")), css = readFileSync(`${__dirname}/../office-look.css`, "utf8");

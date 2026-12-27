@@ -61,14 +61,14 @@
 .gear svg { display: block; width: 100%; height: 100%; overflow: visible; }
 :is(.gear, .rack, .pinion) path { --part: color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)); fill: color-mix(in srgb, var(--part) var(--solid), var(--bg)); stroke: color-mix(in srgb, var(--part) var(--cut), var(--bg)); stroke-width: 2; stroke-linejoin: round; transition: fill 220ms ease-out, stroke 220ms ease-out; }
 .gear-outline path, .pinion path { fill: var(--bg); stroke-width: 2.2; }
-:root[data-still] :is(.gear, .rack, .pinion) path { transition: none; }
-:root[data-theme="light"] [data-tone="ask"] > :is(.gear, .table > i) path { stroke: color-mix(in srgb, var(--office-ask) 80%, var(--ink)); }
+:root[data-still] :is(.gear, .rack, .pinion) :is(path, circle) { transition: none; }
+:root[data-theme="light"] [data-tone="ask"] > :is(.gear, .table > i) path:not(.shore *, .glint) { stroke: color-mix(in srgb, var(--office-ask) 80%, var(--ink)); }
 [data-tone="bad"] > .gear path { --cut: var(--cut-bad); }
 :is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --part: var(--office-rest); --solid: 10%; }
 :root:root[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > :is(.gear, .gear-outline) path,
-:root:root[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table path,
+:root:root[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table path:not(.shore *, .glint),
 :root:root[data-theme="dark"] .stage :is(.pod-more, .seat-more) .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
-:is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table path { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
+:is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table path:not(.shore *, .glint) { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
 :is(.worker:hover, .worker:focus-visible, .worker.sel) > .gear-outline path { stroke-width: 2.6; }
 :root:root .stage .pod-more:not([data-plain]) { min-width: 72px; height: 72px; padding: 0; background: none; box-shadow: none; }
 :root:root .stage .pod-more:not([data-plain]) > span { position: relative; z-index: 2; }
@@ -179,7 +179,7 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 [data-office-theme="tide"] .stage :is(.desk, .room)[data-tone="run"] { --wet: var(--office-run-line); }
 [data-office-theme="tide"] .stage :is(.desk, .room)[data-tone="ask"] { --wet: var(--office-ask); }
 [data-office-theme="tide"] .stage :is(.desk, .room)[data-tone="bad"] { --wet: var(--office-bad-line); }
-[data-office-theme="tide"] .stage .desk:is([data-tone="done"], [data-tone="off"], [data-tone="wait"], [data-tone="none"]):is(:hover, :focus-visible, .sel) { --wet: color-mix(in srgb, var(--shore) 45%, var(--ink)); }
+[data-office-theme="tide"] .stage :is(.desk, .room):is([data-tone="done"], [data-tone="off"], [data-tone="wait"], [data-tone="none"]):is(:hover, :focus-visible, .sel) { --wet: color-mix(in srgb, var(--shore) 45%, var(--ink)); }
 .gear :is(.edge, .held) { fill: none; stroke: var(--wet); stroke-width: 2; transition: stroke 220ms ease-out, opacity 400ms ease-out; }
 .gear-outline .edge { fill: var(--bg); }
 .gear .held { opacity: 0; stroke-width: 1.6; }
@@ -223,7 +223,7 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 .table .shore.bed path { stroke: var(--bg); stroke-width: var(--wide); }
 .table .shore.still path { stroke-width: 1.4; opacity: .4; }
 .table :is(.drop, .glint) { fill: none; stroke: var(--wet); stroke-width: 2; stroke-linecap: round; }
-.table .drop { fill: var(--bg); }
+.table .drop { fill: var(--bg); transition: stroke 220ms ease-out; }
 .table .glint { opacity: .75; }
 [data-office-theme="tide"] .pinion .arbor { fill: var(--wet); }
 
