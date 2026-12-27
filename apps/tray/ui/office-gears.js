@@ -488,14 +488,26 @@ globalThis.OfficeGears = (() => {
   // 4) keep still-seated attendees in their exact previous slot indices so replacements happen in-place without reshuffling.
   function crowdPick(items, prevKeys = [], max = CROWD_SEATS) {
     const list = Array.isArray(items) ? items : [];
-    const active = list
-      .map((item, idx) => ({ item, idx }))
-      .filter(({ item }) => item.ask || item.run)
-      .sort((a, b) => (a.item.ask ? 0 : 1) - (b.item.ask ? 0 : 1) || a.idx - b.idx)
-      .map(({ item }) => item.key);
-    let desired;
-    if (active.length) {
-      desired = active.slice(0, max);
+    const byKey = new Map(list.map((item, idx) => [item.key, { item, idx }]));
+    const prevList = Array.isArray(prevKeys) ? prevKeys.filter((k) => byKey.has(k)) : [];
+    const askingAll = list.map((item, idx) => ({ item, idx })).filter(({ item }) => item.ask);
+    const runningAll = list.map((item, idx) => ({ item, idx })).filter(({ item }) => !item.ask && item.run);
+    let desired = [];
+    const picked = new Set();
+    const add = (key) => {
+      if (desired.length < max && !picked.has(key)) {
+        picked.add(key);
+        desired.push(key);
+      }
+    };
+    if (askingAll.length || runningAll.length) {
+      // 1) Waiting-for-reply attendees always take priority (keeping already-seated asking ones first).
+      for (const k of prevList) if (byKey.get(k).item.ask) add(k);
+      for (const { item } of askingAll) add(item.key);
+      // 2) Keep still-working seated attendees in place — never evict someone still replying for a newcomer.
+      for (const k of prevList) if (!byKey.get(k).item.ask && byKey.get(k).item.run) add(k);
+      // 3) Fill remaining open seats with waiting running attendees in roster order.
+      for (const { item } of runningAll) add(item.key);
     } else {
       const doneList = list.map((item, idx) => ({ item, idx })).filter(({ item }) => item.done);
       const pool = doneList.length ? doneList : list.map((item, idx) => ({ item, idx }));

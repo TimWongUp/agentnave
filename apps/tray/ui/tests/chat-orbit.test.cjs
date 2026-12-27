@@ -93,6 +93,12 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     context.AN.isHidden = () => false;
     context.Element = { prototype: { animate() {} } };
     proto.animate = function (frames, timing) { const run = { node: this, frames, timing, currentTime: 0, finished: Promise.resolve(), cancel() {} }; runs.push(run); return run; };
+    proto.cloneNode = function () {
+      const copy = document.createElement(this.tagName || "div");
+      if (this.className) copy.className = this.className;
+      for (const prop of ["left", "top"]) if (this.style?.[prop]) copy.style[prop] = this.style[prop];
+      return copy;
+    };
     context.setTimeout = (fn, ms) => (ms > 600 && ms < 900 ? glides.push(fn) : ms === 140 ? -rests.push(fn) : 0);
     context.clearTimeout = (id) => { if (id > 0) glides[id - 1] = null; if (id < 0) rests[-id - 1] = null; };
   }
@@ -1655,16 +1661,33 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       assert.ok(bottomY <= R + inner - 4, `${name} u=${u}: name+status bottom (${bottomY.toFixed(1)}) stays inside inner ring`);
     }
   }
-  // Across overview (normal & compact) and single-disc focus zoom levels, ascenders stay >= 2px (target 2-3px) inside inner rim in both themes.
-  for (const geared of [true, false]) {
-    for (const kind of ["lead", "boss"]) {
-      const rim = geared ? ARC_SPEC[kind].rim : ARC_SPEC[kind].tideRim;
-      for (const k of [0.30, 0.334, 0.396, 0.436, 0.517, 0.554, 1.05, 1.35, 1.6]) {
-        const au = Math.min(4.2, Math.max(0.55, 1.01 / k));
-        const r = arcRadius(kind, au, k, geared);
-        const rimGapScreenPx = (rim - (r + ARC_ASCENDER * 12 * au)) * k;
-        assert.ok(rimGapScreenPx >= 2.0 && rimGapScreenPx <= 3.1, `${geared ? "clockwork" : "tide"} ${kind} k=${k}: arc-to-rim screen gap ${rimGapScreenPx.toFixed(2)}px must stay within 2-3px`);
-      }
+  // Independently derive the true innermost visible rim from .frame SVG geometry (r=95 in Tide, r=94.2 in Clockwork,
+  // line r=99 in Tide, gear hole 137 in Clockwork, boss inner white ring 229.2) rather than reading ARC_SPEC back,
+  // and verify ascender-to-rim screen gap stays within 2-3px for plain, lead/review, dotted pro, and boss discs.
+  const chatCssSrc = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  const lookCssSrc = readFileSync(`${__dirname}/../office-look.css`, "utf8");
+  const clockMarkR = Number(/\.frame \.mark \{[^}]*r:\s*([\d.]+)px/.exec(lookCssSrc)[1]);
+  const proStroke = Number(/\[data-kind="pro"\] \.frame \.mark \{[^}]*stroke-width:\s*([\d.]+)/.exec(chatCssSrc)[1]);
+  const leadStroke = Number(/\[data-kind="lead"\] > \.frame \.mark \{[^}]*stroke-width:\s*([\d.]+)/.exec(chatCssSrc)[1]);
+  const tideMarkR = 95;
+  const tideLineR = 99;
+  const scaleLead = RINGS.lead / 100;
+  const realRims = [
+    ["clockwork", true, "lead", "", 137.0],
+    ["clockwork", true, "lead", "lead", (clockMarkR - leadStroke / 2) * scaleLead],
+    ["clockwork", true, "lead", "pro", (clockMarkR - proStroke / 2) * scaleLead],
+    ["tide", false, "lead", "", (tideLineR - 1.7 / 2) * scaleLead],
+    ["tide", false, "lead", "lead", (tideMarkR - leadStroke / 2) * scaleLead],
+    ["tide", false, "lead", "pro", (tideMarkR - proStroke / 2) * scaleLead],
+    ["clockwork", true, "boss", "", RINGS.boss - 2.8],
+    ["tide", false, "boss", "", RINGS.boss - 2.8],
+  ];
+  for (const [label, geared, kind, markKind, trueInnerRim] of realRims) {
+    for (const k of [0.30, 0.334, 0.396, 0.436, 0.517, 0.554, 1.05, 1.35, 1.6]) {
+      const au = Math.min(4.2, Math.max(0.55, 1.01 / k));
+      const r = arcRadius(kind, au, k, geared, markKind);
+      const rimGapScreenPx = (trueInnerRim - (r + ARC_ASCENDER * 12 * au)) * k;
+      assert.ok(rimGapScreenPx >= 2.0 && rimGapScreenPx <= 3.0, `${label} ${kind}/${markKind || "plain"} k=${k}: arc-to-rim screen gap ${rimGapScreenPx.toFixed(2)}px must stay within 2-3px`);
     }
   }
   // Layer-2 figure size vs 7aad5f56: normal stays >= 7aad5f56 (no shrink); compact with arc shrinks at most 6% across all u.
@@ -1749,6 +1772,16 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
         assert.ok(seatW >= Math.round(70 * mu) - 1, `${theme} ${win}: 4-seat tide width ${seatW}px scales with --u`);
         assert.equal(m4.el.rooms.querySelector(".room").hasAttribute("data-crowd"), false);
       }
+      // Restore 3->12 seat meeting scale invariance (<= 3%) for both single and dual meetings!
+      const kSingle3 = makeMeetingScene([3], 3).orbit.camera().k;
+      const kSingle12 = makeMeetingScene([12], 12).orbit.camera().k;
+      const singleDiff = Math.abs(kSingle12 - kSingle3) / kSingle3;
+      assert.ok(singleDiff <= 0.03, `${theme} ${win}: single meeting 3->12 scale diff ${(singleDiff * 100).toFixed(2)}% > 3%`);
+      const kDual3 = makeMeetingScene([3, 3], 3).orbit.camera().k;
+      const kDual12 = makeMeetingScene([12, 12], 12).orbit.camera().k;
+      const dualDiff = Math.abs(kDual12 - kDual3) / kDual3;
+      assert.ok(dualDiff <= 0.03, `${theme} ${win}: dual meeting 3->12 scale diff ${(dualDiff * 100).toFixed(2)}% > 3%`);
+
       // 12-person meeting with 12 active -> at most 3 working full figures + "+9", all 12 reachable from table + "+N" roster.
       const m12All = makeMeetingScene([12], 12);
       const room12 = m12All.el.rooms.querySelector(".room");
@@ -1763,6 +1796,11 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       m12All.fire(more12, "click");
       const restRows = m12All.el.corner.querySelectorAll(".rest .td-row");
       assert.equal(restRows.length, 9, `${theme} ${win}: +9 roster lists all 9 folded attendees`);
+      // Ending the meeting while +N is open must immediately close the dangling .rest popover.
+      const endedChat = { ...m12All.state.chat, rooms: m12All.state.chat.rooms.map((r) => ({ ...r, status: "idle" })) };
+      m12All.draw(endedChat);
+      assert.equal(m12All.state.restOf, null, `${theme} ${win}: ended meeting clears state.restOf`);
+      assert.equal(m12All.el.corner.querySelector(".rest"), null, `${theme} ${win}: ended meeting closes open +N roster`);
       const visibleKeys = new Set([...room12.querySelectorAll(".seat")].map((s) => s.dataset.desk));
       const allFound = new Set([...visibleKeys]);
       for (const line of more12.getAttribute("title").split("\n")) {
@@ -1792,6 +1830,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       const revSeatEls = [...mRev.el.rooms.querySelectorAll(".seat")];
       assert.deepEqual(revSeatEls.map((s) => s.dataset.desk), ["rev5", "rev0", "rev1"], `${theme}: asking seat prioritized first, followed by running in roster order`);
       assert.equal(revSeatEls[0].querySelector(".say").textContent, "等待答复");
+      assert.match(mRev.el.rooms.querySelector(".r").textContent, /已作答 1\/6/, `${theme}: waiting-for-reply seat is NOT counted as replied`);
       assert.match(mRev.el.rooms.querySelector(".seat-more").getAttribute("title"), /席4 · 未成功/, "folded failed attendee is explicitly noted in +N tooltip");
       // Stable in-place slot replacement & invariant footprint across 5..12 attendees and 12/3/1/0 active.
       const mLive = makeMeetingScene([4], 3);
@@ -1829,6 +1868,31 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       drawCrowd(12, new Set());
       assert.equal(roomNode.querySelectorAll(".seat").length, 3);
       assert.equal(mLive.orbit.camera().k, k5, `${theme} ${win}: 12 with 0 active keeps exact same floor scale`);
+      // Motion enabled: in-place replacement clones a fading .seat-ghost BEFORE reconcile and runs fade-out + fade-in animations;
+      // while a newcomer starting to run cannot evict someone who is still seated and running.
+      const mAnim = office({ width, height, theme, motion: true });
+      const drawAnim = (activeSet) => {
+        const seats = Array.from({ length: 6 }, (_, i) => desk(`a${i}`, null, {
+          room: "ra", role: `席${i}`, status: activeSet.has(i) ? "running" : "idle",
+          activities: [{ kind: "meeting", room: "ra", seat: `a${i}`, status: activeSet.has(i) ? "running" : "succeeded" }],
+        }));
+        mAnim.draw({ ...chat(desk("d1"), ...seats), rooms: [{ id: "ra", title: "换位动效", status: "running", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] });
+      };
+      drawAnim(new Set([1, 2, 3]));
+      assert.deepEqual([...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")].map((s) => s.dataset.desk), ["a1", "a2", "a3"]);
+      // Earlier-roster a0 starts running while a1,a2,a3 are still working -> a3 must NOT be evicted!
+      drawAnim(new Set([0, 1, 2, 3]));
+      assert.deepEqual([...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")].map((s) => s.dataset.desk), ["a1", "a2", "a3"], `${theme} ${win}: newcomer running never evicts still-working seated attendees`);
+      // Now a2 finishes -> a0 replaces a2 in-place in slot 1 with a real fade-out ghost + fade-in animation!
+      mAnim.runs.length = 0;
+      drawAnim(new Set([0, 1, 3]));
+      const swappedSeats = [...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")];
+      assert.deepEqual(swappedSeats.map((s) => s.dataset.desk), ["a1", "a0", "a3"], `${theme} ${win}: a0 takes slot 1 in-place`);
+      const ghosts = mAnim.el.rooms.querySelectorAll(".seat-ghost");
+      assert.equal(ghosts.length, 1, `${theme} ${win}: swapFade appends fading ghost when motion is enabled`);
+      const fadeOut = mAnim.runs.find((r) => r.node === ghosts[0] && r.frames[0]?.opacity === 1 && r.frames[1]?.opacity === 0);
+      const fadeIn = mAnim.runs.find((r) => r.node === swappedSeats[1] && r.frames[0]?.opacity === 0 && r.frames[1]?.opacity === 1);
+      assert.ok(fadeOut && fadeIn, `${theme} ${win}: swapFade runs both ghost fade-out and arriving fade-in Web Animations`);
     }
   }
   // Item 7: 12 layer-2 units + 12-person meeting at 1440x900 still leaves ample 2-line width for real names and never ellipsizes meeting bubbles.

@@ -87,15 +87,33 @@ const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200
 const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
-const ARC_RIM_GAP = 2.7; // screen px between top of ascenders (h, k, caps) and inner rim of gear/ring across all zooms
-const ARC_ASCENDER = 0.78; // glyph ascender height above SVG baseline as a share of fontPx
+const ARC_RIM_GAP = 2.7; // screen px between glyph cap/ascender top (incl. AA) and innermost ring/gear edge across all zooms
+const ARC_ASCENDER = 0.78; // rendered glyph ascender + AA height above SVG baseline as a share of fontPx
 const ARC_SPEC = {
-  lead: { R: 144, rim: 137.0, tideRim: 140.5, outer: 134, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180 },
-  boss: { R: 232, rim: 228.5, tideRim: 228.5, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
+  // Innermost visible rim radius in disc coordinates (R=144 for layer-2, R=232 for boss):
+  // - plain direct: Clockwork gear hole inner edge (137.0), Tide .frame .line r=99 inner edge (141.3)
+  // - lead/review with .frame .mark: Clockwork r=94.2 inner edge (135.1), Tide r=95 inner edge (136.3)
+  // - pro with dotted .frame .mark (stroke 1.7): Clockwork (134.4), Tide (135.6)
+  // - boss inner white ring: 229.2
+  lead: {
+    R: 144, rim: 137.0, tideRim: 141.3,
+    markRim: { lead: 135.1, review: 135.1, pro: 134.4 },
+    tideMarkRim: { lead: 136.3, review: 136.3, pro: 135.6 },
+    outer: 134, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180,
+  },
+  boss: { R: 232, rim: 229.2, tideRim: 229.2, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
 };
-function arcRadius(kind, au, k = 1, geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true) {
-  const spec = ARC_SPEC[kind], fontPx = 12 * au, safeK = Math.max(0.1, k || 1);
-  const rim = geared ? spec.rim : spec.tideRim;
+function arcRim(kind, geared = true, markKind = "") {
+  const spec = ARC_SPEC[kind];
+  if (markKind) {
+    const map = geared ? spec.markRim : spec.tideMarkRim;
+    if (map && map[markKind]) return map[markKind];
+  }
+  return geared ? spec.rim : spec.tideRim;
+}
+function arcRadius(kind, au, k = 1, geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true, markKind = "") {
+  const fontPx = 12 * au, safeK = Math.max(0.1, k || 1);
+  const rim = arcRim(kind, geared, markKind);
   return Math.max(40, rim - Math.min(12, ARC_RIM_GAP / safeK) - ARC_ASCENDER * fontPx);
 }
 function arcPathD(r, span) {
@@ -151,7 +169,8 @@ function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
 function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.camera?.()?.k || 1) {
   if (!arc) return;
   const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
-  const r = arcRadius(arc.kind, au, k);
+  const geared = typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : true;
+  const r = arcRadius(arc.kind, au, k, geared, arc.markKind || "");
   const usable = 2 * r * (span - 0.06);
   const maxUsable = 2 * r * ((maxSpan || span) - 0.06);
   const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
@@ -712,7 +731,7 @@ function restTarget(key) {
   if (!key) return null;
   if (typeof key === "string" && key.startsWith("room:")) {
     const id = key.slice(5), rec = state.roomRecs.get(id);
-    if (!rec?.crowdFolded?.length || rec.more.hidden) return null;
+    if (!rec?.el?.isConnected || !rec.crowdFolded?.length || rec.more.hidden) return null;
     return {
       roomId: id,
       name: rec.title.textContent || L("会议", "Meeting"),
@@ -859,7 +878,8 @@ function updateDesk(rec, d, ctx, folded = false) {
   setHidden(rec.state, !linear);
   if (linear) setState(rec.state, own, { ask: L("待答复", "Waiting"), bad: L("未成功", "Failed"), off: L("已停止", "Stopped") }[own]);
   setAttr(rec.el, "data-tone", tone);
-  setAttr(rec.el, "data-kind", !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null);
+  const deskKind = !rec.lead.hidden ? "lead" : d.bot ? "pro" : !rec.reviewer.hidden ? "review" : null;
+  setAttr(rec.el, "data-kind", deskKind);
   deskArt(rec, d, compact, worker && !folded && !linear);
   setAttr(rec.el, "data-key", d.key);
   // The backend reports a finished task as idle; a desk that just stopped working cheers briefly.
@@ -884,6 +904,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   if (rec.arc && !compact) {
     rec.arc.model = d.role ? bare : "";
     rec.arc.effort = effort || "";
+    rec.arc.markKind = deskKind || "";
     syncArc(rec.arc);
   }
   OfficeLook.wear(rec.el, { kind: linear || (compact && !rec.slice) ? null : rec.slice ? "arc" : "ring", tone });
@@ -982,24 +1003,17 @@ const SEAT = {
   wait: () => ({ mood: "idle", word: L("等待发言", "Waiting to speak"), quiet: true }),
   none: () => ({ mood: "idle", word: L("缺席", "Absent"), quiet: true }),
 };
-function swapFade(scene, leavingEl, arrivingEl) {
-  if (!leavingEl || !arrivingEl) return;
-  for (const prop of ["left", "top"]) if (leavingEl.style[prop]) arrivingEl.style[prop] = leavingEl.style[prop];
-  for (const v of ["--cx", "--cy", "--tilt", "--near", "--x"]) {
-    const val = leavingEl.style.getPropertyValue(v);
-    if (val) arrivingEl.style.setProperty(v, val);
-  }
-  if (!canAnimate() || !leavingEl.isConnected) return;
-  if (typeof leavingEl.cloneNode === "function" && typeof arrivingEl.animate === "function") {
-    const ghost = leavingEl.cloneNode(true);
-    ghost.classList.add("seat-ghost");
-    ghost.setAttribute("aria-hidden", "true");
-    ghost.removeAttribute("data-desk");
-    scene.append(ghost);
-    const out = ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" });
-    out.onfinish = out.oncancel = () => ghost.remove();
-    arrivingEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
-  }
+function swapFade(scene, meta, arrivingEl) {
+  if (!meta || !arrivingEl) return;
+  if (meta.pos.left) arrivingEl.style.left = meta.pos.left;
+  if (meta.pos.top) arrivingEl.style.top = meta.pos.top;
+  for (const [v, val] of meta.pos.vars) if (val) arrivingEl.style.setProperty(v, val);
+  if (!meta.ghost || typeof arrivingEl.animate !== "function") return;
+  scene.append(meta.ghost);
+  const out = moves(meta.ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" }));
+  const drop = () => meta.ghost.remove();
+  out.finished.then(drop, drop);
+  moves(arrivingEl.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" }));
 }
 function updateRoom(rec, r, ctx) {
   const sel = activeSelection(), tone = roomTone(r), over = state.closing.has(r.id);
@@ -1029,9 +1043,9 @@ function updateRoom(rec, r, ctx) {
     const absent = !d && !seat.desk;
     const act = d && activities(d).find((a) => a.kind === "meeting" && a.room === r.id);
     const own = absent ? "none" : ChatSwarm.seatTone(r, d);
-    const asking = !absent && (Boolean(d?.swarm?.asking) || act?.status === "waiting");
+    const asking = crowded && !absent && (Boolean(d?.swarm?.asking) || act?.status === "waiting");
     const seatTone = asking ? "ask" : own;
-    if (own === "done") answered += 1;
+    if (!asking && own === "done") answered += 1;
     const info = asking
       ? { mood: "idle", word: L("等待答复", "Waiting for reply") }
       : (SEAT[own] || SEAT.done)();
@@ -1072,10 +1086,23 @@ function updateRoom(rec, r, ctx) {
     rec.crowdFolded = null;
     if (state.restOf === `room:${r.id}`) state.restOf = null;
   }
-  const leavingEls = new Map();
+  const leavingMeta = new Map();
   for (const [oldKey] of swaps) {
-    const oldRec = state.seatRecs.get(`${r.id}|${oldKey}`);
-    if (oldRec?.el?.isConnected) leavingEls.set(oldKey, oldRec.el);
+    const oldEl = state.seatRecs.get(`${r.id}|${oldKey}`)?.el;
+    if (!oldEl) continue;
+    const pos = {
+      left: oldEl.style.left,
+      top: oldEl.style.top,
+      vars: ["--cx", "--cy", "--tilt", "--near", "--x"].map((v) => [v, oldEl.style.getPropertyValue(v)]),
+    };
+    let ghost = null;
+    if (canAnimate() && oldEl.isConnected && typeof oldEl.cloneNode === "function") {
+      ghost = oldEl.cloneNode(true);
+      ghost.classList.add("seat-ghost");
+      ghost.setAttribute("aria-hidden", "true");
+      ghost.removeAttribute("data-desk");
+    }
+    leavingMeta.set(oldKey, { pos, ghost });
   }
   for (const { seat, d, absent, tone: sTone, info, name } of visible) {
     const s = seatRec(`${r.id}|${seat.seat}`);
@@ -1130,8 +1157,8 @@ function updateRoom(rec, r, ctx) {
   );
   reconcile(rec.scene, nodes);
   for (const [oldKey, newKey] of swaps) {
-    const leavingEl = leavingEls.get(oldKey), arrivingEl = state.seatRecs.get(`${r.id}|${newKey}`)?.el;
-    swapFade(rec.scene, leavingEl, arrivingEl);
+    const meta = leavingMeta.get(oldKey), arrivingEl = state.seatRecs.get(`${r.id}|${newKey}`)?.el;
+    swapFade(rec.scene, meta, arrivingEl);
   }
 }
 // Whoever is called to a meeting vanishes at their desk and drops in at their seat, and goes back the same way when it is
@@ -1591,21 +1618,21 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   };
 }
 const TEXTS = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.036, rows: [15, 13.5], free: 135, arc: true, arcTop: 6, arcGap: 5.5, arcSlope: 17.5, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.036, rows: [15, 13.5], free: 135, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 19.5, linesMaxU: 2.85, most: 0.92, end: 0.943, off: -0.040, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 8, arcGap: 7.5, arcSlope: 15.4, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.040, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.044, rows: [15, 13.5], free: 130.5, arc: true, arcTop: 6, arcGap: 5.5, arcSlope: 17.5, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.044, rows: [15, 13.5], free: 130.5, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 19.5, linesMaxU: 2.85, most: 0.92, end: 0.943, off: -0.048, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 8, arcGap: 7.5, arcSlope: 15.4, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.048, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 function inPlate(R, u, plate) {

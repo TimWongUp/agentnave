@@ -329,6 +329,23 @@ test("crowded 5+ seat meetings show up to 3 working full figures with stable in-
     mk("f", { done: true }),
   ], ["c", "b", "d"]);
   assert.deepEqual([...swap.slots], ["c", "e", "d"], "continuing seats c(0) and d(2) stay fixed while e replaces b at slot 1");
+  // Still-working seated attendees are never evicted by an earlier-roster attendee who starts running; only 'ask' can preempt.
+  const stay = G.crowdPick([
+    mk("a", { run: true }),
+    mk("b", { run: true }),
+    mk("c", { run: true }),
+    mk("d", { run: true }),
+    mk("e", { done: true }),
+  ], ["b", "c", "d"]);
+  assert.deepEqual([...stay.slots], ["b", "c", "d"], "newcomer running a must not evict still-running seated d");
+  const preempt = G.crowdPick([
+    mk("a", { ask: true }),
+    mk("b", { run: true }),
+    mk("c", { run: true }),
+    mk("d", { run: true }),
+    mk("e", { done: true }),
+  ], ["b", "c", "d"]);
+  assert.deepEqual([...preempt.slots], ["b", "c", "a"], "asking attendee a preempts slot 2 while b and c keep slots 0 and 1");
   // Nobody working: show up to 3 most recently replied (by lastAt, or roster order fallback), never empty.
   const idleTimed = G.crowdPick([
     mk("s0", { done: true, lastAt: 100 }),
