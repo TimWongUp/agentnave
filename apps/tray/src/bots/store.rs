@@ -1213,6 +1213,18 @@ pub(crate) fn save_bot_with(
     payload: &Value,
     quiescence: Option<&UpgradeQuiescence<'_>>,
 ) -> Result<Value, StoreError> {
+    let guard = writing();
+    save_bot_locked(root, home, payload, quiescence, &guard, None)
+}
+
+pub(crate) fn save_bot_locked(
+    root: &Path,
+    home: &Path,
+    payload: &Value,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+    _guard: &MutexGuard<'static, ()>,
+    touched_home: Option<&mut bool>,
+) -> Result<Value, StoreError> {
     let original_id = opt_nonblank_string(payload, "original_id")?;
     // ADR-0153: the steward keeps only its history and assets, and a steward proposal no longer
     // creates a Bot; neither path writes a Bot.
@@ -1292,7 +1304,6 @@ pub(crate) fn save_bot_with(
         return Err(StoreError::gone(super::RETIRED));
     }
 
-    let _guard = writing();
     if let Some(message) = super::roots::blocking_message(root) {
         return Err(StoreError::conflict(message));
     }
@@ -1407,6 +1418,9 @@ pub(crate) fn save_bot_with(
     bot.skills = bot_skills;
     bot.team = members;
 
+    if let Some(touched) = touched_home {
+        *touched = true;
+    }
     prepare_home(dir_path)?;
     if let Some(text) = persona_text {
         write_persona(dir_path, PERSONA_FILENAME, text)?;

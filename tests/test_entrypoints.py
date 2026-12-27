@@ -1289,6 +1289,39 @@ async def test_provider_details_are_disclosed_only_on_request(
 
 
 @pytest.mark.asyncio
+async def test_an_expanded_cli_names_every_model_it_offers(tmp_path: Path) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    models: dict[str, dict[str, object]] = {"claude": {"models": {"opus": {}}}}
+    listed = [{"id": "opus", "label": "Opus 5.6"}, {"id": "claude-opus-5-5", "label": None}]
+    (root / "members.json").write_text(json.dumps({"version": 1, "clis": models, "modes": {}}))
+    (root / "cli-defaults.json").write_text(
+        json.dumps({"version": 1, "clis": {"claude": {"model": "opus", "models": listed}}})
+    )
+
+    async def selectable() -> tuple[object, object]:
+        async with Client(mcp) as client:
+            overview = _payload((await client.call_tool("list_members", {})).structured_content)
+            assert "selectable_models" not in overview and "provider_details" not in overview
+            single = _payload(
+                (await client.call_tool("list_members", {"provider": "claude"})).structured_content
+            )
+            all_res = _payload(
+                (await client.call_tool("list_members", {"provider": "all"})).structured_content
+            )
+        details = _payload(single["provider_details"])
+        claude_all = _payload(_payload(all_res["providers"])["claude"])
+        return details["selectable_models"], claude_all["selectable_models"]
+
+    expected_all = {"opus": "Opus 5.6", "claude-opus-5-5": "claude-opus-5-5"}
+    assert await selectable() == (expected_all, expected_all)
+    # The user's own model list for the CLI narrows it.
+    models["claude"]["allowed_models"] = ["opus"]
+    (root / "members.json").write_text(json.dumps({"version": 1, "clis": models, "modes": {}}))
+    assert await selectable() == ({"opus": "Opus 5.6"}, {"opus": "Opus 5.6"})
+
+
+@pytest.mark.asyncio
 async def test_mcp_starts_and_waits_for_provider_with_structured_result(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

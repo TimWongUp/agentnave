@@ -3,6 +3,10 @@ use crate::bots::{BotConfig, BotsFile};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+fn prop_sha(data: &Path, id: &str) -> String {
+    sha256_hex(&fs::read(data.join("library-proposals").join(format!("{id}.json"))).unwrap())
+}
+
 fn fixture(name: &str) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/app-files/library")
@@ -30,11 +34,15 @@ fn golden_library_fixtures_match_python_contract() {
     let keys: LibraryKeysFile = serde_json::from_value(fixture("valid-library-keys.json")).unwrap();
     assert!(validate_keys(&keys).is_ok());
 
-    let proposal: LibraryProposal = serde_json::from_value(fixture("valid-proposal.json")).unwrap();
-    assert!(validate_proposal(&proposal).is_ok());
-    let empty_prop: LibraryProposal =
-        serde_json::from_value(fixture("invalid-empty-proposal.json")).unwrap();
-    assert!(validate_proposal(&empty_prop).is_err());
+    for (name, valid) in [
+        ("valid-proposal.json", true),
+        ("valid-new-bot-proposal.json", true),
+        ("invalid-empty-proposal.json", false),
+        ("invalid-new-bot-id-proposal.json", false),
+    ] {
+        let proposal: LibraryProposal = serde_json::from_value(fixture(name)).unwrap();
+        assert_eq!(validate_proposal(&proposal).is_ok(), valid, "{name}");
+    }
 }
 
 #[test]
@@ -286,15 +294,19 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
             add_mcps: vec!["chatcut".into()],
             remove_mcps: vec![],
         }],
+        new_bots: vec![],
     };
     fs::write(&prop_path, serde_json::to_vec(&proposal).unwrap()).unwrap();
 
     let res = proposals::confirm_proposal(
         &data,
+        tmp.path(),
         &json!({
             "id": "prop-1",
+            "proposal_sha256": prop_sha(&data, "prop-1"),
             "secret_values": { "chatcut": { "CHATCUT_API_KEY": "sk-confirm-secret" } }
         }),
+        None,
     )
     .unwrap();
     assert_eq!(res["ok"], true);
@@ -316,7 +328,13 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
     stale.id = "prop-stale".into();
     stale.base_sha256 = "0".repeat(64);
     fs::write(&stale_path, serde_json::to_vec(&stale).unwrap()).unwrap();
-    let conflict = proposals::confirm_proposal(&data, &json!({ "id": "prop-stale" })).unwrap_err();
+    let conflict = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-stale", "proposal_sha256": prop_sha(&data, "prop-stale") }),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(conflict.0, 409);
     assert!(stale_path.exists());
 
@@ -348,13 +366,20 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
             add_mcps: vec![],
             remove_mcps: vec!["chatcut".into()],
         }],
+        new_bots: vec![],
     };
     fs::write(
         proposals_dir.join("prop-rm.json"),
         serde_json::to_vec(&remove_prop).unwrap(),
     )
     .unwrap();
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-rm" })).unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-rm", "proposal_sha256": prop_sha(&data, "prop-rm") }),
+        None,
+    )
+    .unwrap();
     let after_lib = read_library(&data).unwrap();
     assert_eq!(after_lib.skills.len(), 1);
     assert_eq!(after_lib.skills[0].name, "剪辑技能 v2");
@@ -478,6 +503,794 @@ print(json.dumps({"jsonrpc":"2.0","id":msg["id"],"error":{"code":-32000,"message
 }
 
 #[test]
+fn confirming_a_new_specialist_saves_it_whole_or_not_at_all() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let bots_root = tmp.path().join("bots");
+    let skills_root = tmp.path().join("skills");
+    fs::create_dir_all(data.join("library-proposals")).unwrap();
+    fs::create_dir_all(&bots_root).unwrap();
+    fs::create_dir_all(skills_root.join("cut")).unwrap();
+    fs::write(skills_root.join("cut/SKILL.md"), "# cut").unwrap();
+    let bots_doc = json!({
+        "version": 3, "root": bots_root.display().to_string(), "steward_enabled": false,
+        "bots": [{"id": "coder", "description": "写代码"}]
+    });
+    fs::write(data.join("bots.json"), bots_doc.to_string()).unwrap();
+    let new_bot = |id: &str, account: Option<&str>| {
+        json!({"id": id, "name": "视频制作师", "description": "做宣传片", "persona": "先交脚本",
+            "provider": "claude", "account": account, "model": "opus", "effort": "high"})
+    };
+    let propose = |new_bots: Value| {
+        let proposal = json!({
+            "version": 1, "id": "prop-new", "created_at": "2026-12-25T00:00:00Z",
+            "source_host": "claude", "summary": "新建员工",
+            "base_sha256": read_library_sha(&data).unwrap(),
+            "skills": [{"id": "cut", "name": "剪辑", "root": skills_root.display().to_string(),
+                "path": "cut/SKILL.md"}],
+            "mcps": [{"id": "chatcut", "name": "ChatCut", "command": "node",
+                "secret_env_keys": ["TOKEN"]}],
+            "bot_assignments": [
+                {"bot": "maker", "add_skills": ["cut"], "add_mcps": ["chatcut"]},
+                {"bot": "coder", "add_skills": ["cut"]}
+            ],
+            "new_bots": new_bots
+        });
+        fs::write(
+            data.join("library-proposals/prop-new.json"),
+            proposal.to_string(),
+        )
+        .unwrap();
+        let payload = json!({
+            "id": "prop-new",
+            "proposal_sha256": prop_sha(&data, "prop-new"),
+            "secret_values": {"chatcut": {"TOKEN": "sk"}}
+        });
+        proposals::confirm_proposal(&data, tmp.path(), &payload, None)
+    };
+    let before = fs::read(data.join("bots.json")).unwrap();
+    let untouched = || {
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), before);
+        assert!(!bots_root.join("maker").exists());
+        assert!(!data.join("library.json").exists());
+        assert!(!data.join("library-keys.json").exists());
+        assert!(!data.join("members.json").exists());
+        assert!(data.join("library-proposals/prop-new.json").exists());
+    };
+
+    // The second one names an account nobody registered: the first one is undone with it.
+    let err = propose(json!([
+        new_bot("maker", None),
+        new_bot("late", Some("gone"))
+    ]))
+    .unwrap_err();
+    assert_eq!(err.0, 400, "{}", err.1);
+    untouched();
+    assert!(!bots_root.join("late").exists());
+    // An ID in use is refused before anything is written.
+    let err = propose(json!([new_bot("maker", None), new_bot("coder", None)])).unwrap_err();
+    assert_eq!(err.0, 409, "{}", err.1);
+    untouched();
+
+    // A folder kept from an earlier specialist survives a failed confirmation with its persona.
+    fs::create_dir_all(bots_root.join("maker")).unwrap();
+    fs::write(bots_root.join("maker/PERSONA.md"), "旧人设").unwrap();
+    propose(json!([
+        new_bot("maker", None),
+        new_bot("late", Some("gone"))
+    ]))
+    .unwrap_err();
+    assert_eq!(
+        fs::read_to_string(bots_root.join("maker/PERSONA.md")).unwrap(),
+        "旧人设"
+    );
+
+    // A library.json write failure after saving keys, editing coder, and creating maker rolls back all writes.
+    let mut lib_fail_bot = new_bot("maker", None);
+    lib_fail_bot["fast"] = json!(true);
+    let lib_fail_proposal = json!({
+        "version": 1, "id": "prop-lib-rollback", "created_at": "2026-12-25T00:00:00Z",
+        "source_host": "claude", "summary": "新建员工库写失败回滚",
+        "base_sha256": read_library_sha(&data).unwrap(),
+        "skills": [{"id": "cut", "name": "剪辑", "root": skills_root.display().to_string(),
+            "path": "cut/SKILL.md"}],
+        "mcps": [{"id": "chatcut", "name": "ChatCut", "command": "node",
+            "secret_env_keys": ["TOKEN"]}],
+        "bot_assignments": [
+            {"bot": "maker", "add_skills": ["cut"], "add_mcps": ["chatcut"]},
+            {"bot": "coder", "add_skills": ["cut"]}
+        ],
+        "new_bots": [lib_fail_bot]
+    });
+    fs::write(
+        data.join("library-proposals/prop-lib-rollback.json"),
+        lib_fail_proposal.to_string(),
+    )
+    .unwrap();
+    let err = proposals::confirm_proposal_with(
+        &data,
+        tmp.path(),
+        &json!({
+            "id": "prop-lib-rollback",
+            "proposal_sha256": prop_sha(&data, "prop-lib-rollback"),
+            "secret_values": {"chatcut": {"TOKEN": "sk"}}
+        }),
+        None,
+        save_keys,
+        |_, _| Err("模拟库写入失败".into()),
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 409);
+    assert_eq!(fs::read(data.join("bots.json")).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("maker/PERSONA.md")).unwrap(),
+        "旧人设"
+    );
+    assert!(!data.join("library.json").exists());
+    assert!(!data.join("library-keys.json").exists());
+    assert!(!data.join("members.json").exists());
+    assert!(
+        data.join("library-proposals/prop-lib-rollback.json")
+            .exists()
+    );
+
+    let mut fast_maker = new_bot("maker", None);
+    fast_maker["fast"] = json!(true);
+    let ok_res = propose(json!([fast_maker])).unwrap();
+    // R3: absent members.json is initialized with the new specialist's model and returned.
+    assert!(ok_res["members_document"]["clis"]["claude"]["models"]["opus"].is_object());
+    let created_members: Value =
+        serde_json::from_slice(&fs::read(data.join("members.json")).unwrap()).unwrap();
+    assert!(created_members["clis"]["claude"]["models"]["opus"].is_object());
+    let file = crate::bots::store::read_bots(&data).unwrap();
+    let maker = file.bots.iter().find(|b| b.id == "maker").unwrap();
+    assert_eq!(maker.name.as_deref(), Some("视频制作师"));
+    assert_eq!(maker.model.as_deref(), Some("opus"));
+    assert_eq!(maker.effort.as_deref(), Some("high"));
+    assert!(maker.fast);
+    assert_eq!(maker.skills[0].path, "cut/SKILL.md");
+    let coder = file.bots.iter().find(|b| b.id == "coder").unwrap();
+    assert_eq!(coder.skills.len(), 1);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("maker/PERSONA.md")).unwrap(),
+        "先交脚本"
+    );
+    let library = read_library(&data).unwrap();
+    assert_eq!(library.bot_mcps["maker"], ["chatcut"]);
+    assert_eq!(read_keys(&data).unwrap().mcps["chatcut"]["TOKEN"], "sk");
+    assert!(!data.join("library-proposals/prop-new.json").exists());
+}
+
+#[test]
+fn proposal_validation_and_confirm_protect_symlinks_members_sha_and_remove_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let bots_root = tmp.path().join("bots");
+    let skills_root = tmp.path().join("skills");
+    fs::create_dir_all(data.join("library-proposals")).unwrap();
+    fs::create_dir_all(&bots_root).unwrap();
+    fs::create_dir_all(skills_root.join("cut")).unwrap();
+    fs::write(skills_root.join("cut/SKILL.md"), "# cut").unwrap();
+    let bots_doc = json!({
+        "version": 3, "root": bots_root.display().to_string(), "steward_enabled": false,
+        "bots": [{"id": "coder", "description": "写代码"}]
+    });
+    fs::write(data.join("bots.json"), bots_doc.to_string()).unwrap();
+
+    // V-05: invalid seat shapes (null fallback, empty provider/model) fail validate_proposal
+    // and are omitted from pending_proposals.
+    for bad_bot in [
+        json!({"id": "bad-fb", "name": "坏备选", "description": "desc", "provider": "claude", "model": "opus", "fallbacks": [null]}),
+        json!({"id": "empty-seat", "name": "空工位", "description": "desc", "provider": "", "model": ""}),
+    ] {
+        let bad_prop = json!({
+            "version": 1, "id": "prop-bad", "created_at": "2026-12-25T00:00:00Z",
+            "source_host": "claude", "summary": "非法工位", "base_sha256": "",
+            "new_bots": [bad_bot]
+        });
+        let parsed: LibraryProposal = serde_json::from_value(bad_prop.clone()).unwrap();
+        assert!(validate_proposal(&parsed).is_err());
+        fs::write(
+            data.join("library-proposals/prop-bad.json"),
+            bad_prop.to_string(),
+        )
+        .unwrap();
+        assert!(pending_proposals(&data).is_empty());
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-bad", "proposal_sha256": prop_sha(&data, "prop-bad")}),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400);
+        fs::remove_file(data.join("library-proposals/prop-bad.json")).unwrap();
+    }
+
+    // E-01 / R5: filename != proposal.id is hidden from pending_proposals and rejected on confirm;
+    // missing/null/mismatched proposal_sha256 is rejected with 400/409.
+    let valid_bot = json!({
+        "id": "maker", "name": "视频制作师", "description": "做宣传片", "persona": "先交脚本",
+        "provider": "claude", "model": "haiku", "effort": "high",
+        "fallbacks": [{"provider": "codex", "model": "gpt-6.1-sol", "effort": "medium"}]
+    });
+    let mismatch_prop = json!({
+        "version": 1, "id": "other-id", "created_at": "2026-12-25T00:00:00Z",
+        "source_host": "claude", "summary": "ID 不一致", "base_sha256": "",
+        "new_bots": [valid_bot]
+    });
+    fs::write(
+        data.join("library-proposals/prop-mismatch.json"),
+        mismatch_prop.to_string(),
+    )
+    .unwrap();
+    assert!(pending_proposals(&data).is_empty());
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-mismatch", "proposal_sha256": prop_sha(&data, "prop-mismatch")}),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 400);
+    fs::remove_file(data.join("library-proposals/prop-mismatch.json")).unwrap();
+
+    let good_prop = json!({
+        "version": 1, "id": "prop-good", "created_at": "2026-12-25T00:00:00Z",
+        "source_host": "claude", "summary": "新建员工",
+        "base_sha256": read_library_sha(&data).unwrap(),
+        "skills": [{"id": "cut", "name": "剪辑", "root": skills_root.display().to_string(), "path": "cut/SKILL.md"}],
+        "mcps": [{"id": "chatcut", "name": "ChatCut", "command": "node", "secret_env_keys": ["TOKEN"]}],
+        "bot_assignments": [
+            {"bot": "maker", "add_skills": ["cut"], "add_mcps": ["chatcut"]},
+            {"bot": "coder", "add_skills": ["cut"]}
+        ],
+        "new_bots": [valid_bot]
+    });
+    fs::write(
+        data.join("library-proposals/prop-good.json"),
+        good_prop.to_string(),
+    )
+    .unwrap();
+    let listed = pending_proposals(&data);
+    assert_eq!(listed.len(), 1);
+    let sha = listed[0]["proposal_sha256"].as_str().unwrap().to_owned();
+    assert_eq!(sha.len(), 64);
+    for missing_sha in [
+        json!({"id": "prop-good"}),
+        json!({"id": "prop-good", "proposal_sha256": null}),
+    ] {
+        let err = proposals::confirm_proposal(&data, tmp.path(), &missing_sha, None).unwrap_err();
+        assert_eq!(err.0, 400);
+    }
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-good", "proposal_sha256": "0".repeat(64)}),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 409);
+
+    // V-04: members.json allowed_models blocks before any write; missing models roll back on failure.
+    let members_restricted = json!({
+        "version": 1,
+        "clis": {"claude": {"models": {"opus": {}}, "allowed_models": ["opus"]}},
+        "modes": {"task": {}, "discussion": {}}
+    });
+    fs::write(data.join("members.json"), members_restricted.to_string()).unwrap();
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-good", "proposal_sha256": sha}),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 400);
+    assert!(!bots_root.join("maker").exists());
+    assert!(!data.join("library.json").exists());
+
+    let members_open = json!({
+        "version": 1,
+        "clis": {"claude": {"models": {"opus": {}}}},
+        "modes": {"task": {}, "discussion": {}}
+    });
+    fs::write(data.join("members.json"), members_open.to_string()).unwrap();
+    let members_before = fs::read(data.join("members.json")).unwrap();
+    let bots_before = fs::read(data.join("bots.json")).unwrap();
+
+    // V-07: proposal file removal failure rolls back library.json, bots.json, new bot dir, keys, and members.json.
+    let err = proposals::confirm_proposal_tx(
+        &data,
+        tmp.path(),
+        &json!({
+            "id": "prop-good",
+            "proposal_sha256": sha,
+            "secret_values": {"chatcut": {"TOKEN": "sk"}}
+        }),
+        None,
+        save_keys,
+        save_library,
+        |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "locked",
+            ))
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 409);
+    assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+    assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+    assert!(!bots_root.join("maker").exists());
+    assert!(!data.join("library.json").exists());
+    assert!(!data.join("library-keys.json").exists());
+    assert!(data.join("library-proposals/prop-good.json").exists());
+
+    // V-02 (Unix): rollback must never remove a symlink PERSONA.md or mutate through a dir symlink.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let ext_persona = outside.join("PERSONA.md");
+        fs::write(&ext_persona, "外部原文件").unwrap();
+        let ext_ino = fs::metadata(&ext_persona).unwrap().ino();
+
+        // Case A: regular maker dir with symlink PERSONA.md
+        fs::create_dir_all(bots_root.join("maker")).unwrap();
+        let link_persona = bots_root.join("maker/PERSONA.md");
+        symlink(&ext_persona, &link_persona).unwrap();
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-good", "proposal_sha256": sha}),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(
+            fs::symlink_metadata(&link_persona)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&ext_persona).unwrap(), "外部原文件");
+        assert_eq!(fs::metadata(&ext_persona).unwrap().ino(), ext_ino);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        fs::remove_dir_all(bots_root.join("maker")).unwrap();
+
+        // Case B: maker dir itself is a symlink to outside
+        symlink(&outside, bots_root.join("maker")).unwrap();
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-good", "proposal_sha256": sha}),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert!(
+            fs::symlink_metadata(bots_root.join("maker"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read_to_string(&ext_persona).unwrap(), "外部原文件");
+        assert_eq!(fs::metadata(&ext_persona).unwrap().ino(), ext_ino);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        fs::remove_file(bots_root.join("maker")).unwrap();
+
+        // Case C (R2): bots_root itself is a symlink to outside containing a plain maker/PERSONA.md
+        let outside_root = tmp.path().join("outside-root");
+        fs::create_dir_all(outside_root.join("maker")).unwrap();
+        let outside_root_persona = outside_root.join("maker/PERSONA.md");
+        fs::write(&outside_root_persona, "根目录外部原文件").unwrap();
+        let outside_root_ino = fs::metadata(&outside_root_persona).unwrap().ino();
+        let link_root = tmp.path().join("bots-root-link");
+        symlink(&outside_root, &link_root).unwrap();
+        let link_bots_doc = json!({
+            "version": 3, "root": link_root.display().to_string(), "steward_enabled": false,
+            "bots": [{"id": "coder", "description": "写代码"}]
+        });
+        fs::write(data.join("bots.json"), link_bots_doc.to_string()).unwrap();
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-good", "proposal_sha256": sha}),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400);
+        assert_eq!(
+            fs::read_to_string(&outside_root_persona).unwrap(),
+            "根目录外部原文件"
+        );
+        assert_eq!(
+            fs::metadata(&outside_root_persona).unwrap().ino(),
+            outside_root_ino
+        );
+        fs::write(data.join("bots.json"), &bots_before).unwrap();
+
+        // Case D (R4): members.json as a symlink is rejected before writing anything.
+        let ext_members = outside.join("members.json");
+        fs::write(&ext_members, &members_before).unwrap();
+        fs::remove_file(data.join("members.json")).unwrap();
+        symlink(&ext_members, data.join("members.json")).unwrap();
+        let err = proposals::confirm_proposal(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-good", "proposal_sha256": sha}),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409);
+        assert!(
+            fs::symlink_metadata(data.join("members.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        fs::remove_file(data.join("members.json")).unwrap();
+        fs::write(data.join("members.json"), &members_before).unwrap();
+
+        // Case E (R4): symlinked data root still rolls back library/bots/keys/members on failure.
+        let data_link = tmp.path().join("data-link");
+        symlink(&data, &data_link).unwrap();
+        let err = proposals::confirm_proposal_tx(
+            &data_link,
+            tmp.path(),
+            &json!({
+                "id": "prop-good",
+                "proposal_sha256": sha,
+                "secret_values": {"chatcut": {"TOKEN": "sk"}}
+            }),
+            None,
+            save_keys,
+            save_library,
+            |_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "locked",
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+        assert!(!bots_root.join("maker").exists());
+        assert!(!data.join("library.json").exists());
+        assert!(!data.join("library-keys.json").exists());
+    }
+
+    // Happy path: confirms atomically, updates members.json with both main & fallback models, returns members_document.
+    let res = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({
+            "id": "prop-good",
+            "proposal_sha256": sha,
+            "secret_values": {"chatcut": {"TOKEN": "sk"}}
+        }),
+        None,
+    )
+    .unwrap();
+    assert_eq!(res["ok"], true);
+    assert!(res["members_document"]["clis"]["claude"]["models"]["haiku"].is_object());
+    assert!(res["members_document"]["clis"]["codex"]["models"]["gpt-6.1-sol"].is_object());
+    let saved_members: Value =
+        serde_json::from_slice(&fs::read(data.join("members.json")).unwrap()).unwrap();
+    assert!(saved_members["clis"]["claude"]["models"]["haiku"].is_object());
+    assert!(saved_members["clis"]["codex"]["models"]["gpt-6.1-sol"].is_object());
+    assert!(!data.join("library-proposals/prop-good.json").exists());
+}
+
+#[test]
+fn confirm_proposal_preflights_new_bot_homes_and_rolls_back_only_attempted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let bots_root = tmp.path().join("bots");
+    fs::create_dir_all(data.join("library-proposals")).unwrap();
+    fs::create_dir_all(&bots_root).unwrap();
+    let bots_doc = json!({
+        "version": 3, "root": bots_root.display().to_string(), "steward_enabled": false,
+        "bots": [{"id": "coder", "description": "写代码"}]
+    });
+    fs::write(data.join("bots.json"), bots_doc.to_string()).unwrap();
+    let members_doc = json!({
+        "version": 1,
+        "clis": {"claude": {"models": {"opus": {}}}},
+        "modes": {"task": {}, "discussion": {}}
+    });
+    fs::write(data.join("members.json"), members_doc.to_string()).unwrap();
+    let bots_before = fs::read(data.join("bots.json")).unwrap();
+    let members_before = fs::read(data.join("members.json")).unwrap();
+
+    let bot_json = |id: &str, persona: &str, account: Option<&str>| {
+        json!({
+            "id": id, "name": format!("员工-{id}"), "description": "职责", "persona": persona,
+            "provider": "claude", "account": account, "model": "haiku", "effort": "high"
+        })
+    };
+    let write_batch = |id: &str, new_bots: Value| {
+        let prop = json!({
+            "version": 1, "id": id, "created_at": "2026-12-27T00:00:00Z",
+            "source_host": "claude", "summary": "批量新建员工",
+            "base_sha256": read_library_sha(&data).unwrap(),
+            "new_bots": new_bots
+        });
+        fs::write(
+            data.join("library-proposals").join(format!("{id}.json")),
+            prop.to_string(),
+        )
+        .unwrap();
+        prop_sha(&data, id)
+    };
+
+    // 1. Batch execution failure on 2nd specialist rolls back 1st (restoring existing readable
+    // PERSONA.md), never creates 2nd's dir, and never touches 3rd's unattempted directory.
+    fs::create_dir_all(bots_root.join("first")).unwrap();
+    fs::write(bots_root.join("first/PERSONA.md"), "旧人设-一").unwrap();
+    fs::create_dir_all(bots_root.join("third")).unwrap();
+    let third_persona = bots_root.join("third/PERSONA.md");
+    fs::write(&third_persona, "旧人设-三").unwrap();
+    #[cfg(unix)]
+    let third_ino = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&third_persona).unwrap().ino()
+    };
+    let sha = write_batch(
+        "prop-second-fail",
+        json!([
+            bot_json("first", "新人设-一", None),
+            bot_json("second", "新人设-二", Some("missing-acct")),
+            bot_json("third", "新人设-三", None),
+        ]),
+    );
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-second-fail", "proposal_sha256": sha}),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 400);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+        "旧人设-一"
+    );
+    assert!(!bots_root.join("second").exists());
+    assert_eq!(fs::read_to_string(&third_persona).unwrap(), "旧人设-三");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(&third_persona).unwrap().ino(), third_ino);
+    }
+    assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+    assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+    assert!(!data.join("library.json").exists());
+    assert!(
+        data.join("library-proposals/prop-second-fail.json")
+            .exists()
+    );
+    fs::remove_file(data.join("library-proposals/prop-second-fail.json")).unwrap();
+
+    // 2. Unreadable existing PERSONA.md (e.g. chmod 0200 on Unix) on 2nd specialist fails batch
+    // preflight BEFORE writing 1st specialist, members.json, bots.json, or overwriting 2nd's file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let first_persona = bots_root.join("first/PERSONA.md");
+        let first_ino = fs::metadata(&first_persona).unwrap().ino();
+        fs::create_dir_all(bots_root.join("locked")).unwrap();
+        let locked_persona = bots_root.join("locked/PERSONA.md");
+        fs::write(&locked_persona, "不可读旧人设").unwrap();
+        let locked_ino = fs::metadata(&locked_persona).unwrap().ino();
+        fs::set_permissions(&locked_persona, fs::Permissions::from_mode(0o200)).unwrap();
+
+        // Only run when the OS actually denies read (e.g. non-root user).
+        if fs::read(&locked_persona).is_err() {
+            let sha = write_batch(
+                "prop-unreadable-persona",
+                json!([
+                    bot_json("first", "新人设-一", None),
+                    bot_json("locked", "覆写人设", None),
+                ]),
+            );
+            let err = proposals::confirm_proposal(
+                &data,
+                tmp.path(),
+                &json!({"id": "prop-unreadable-persona", "proposal_sha256": sha}),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(err.0, 409, "{}", err.1);
+            // 1st specialist was never written (inode & content preserved).
+            assert_eq!(fs::read_to_string(&first_persona).unwrap(), "旧人设-一");
+            assert_eq!(fs::metadata(&first_persona).unwrap().ino(), first_ino);
+            // 2nd specialist's unreadable file was never overwritten (inode & mode preserved).
+            assert_eq!(fs::metadata(&locked_persona).unwrap().ino(), locked_ino);
+            assert_eq!(
+                fs::metadata(&locked_persona).unwrap().permissions().mode() & 0o777,
+                0o200
+            );
+            assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+            assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+            assert!(!data.join("library.json").exists());
+            fs::remove_file(data.join("library-proposals/prop-unreadable-persona.json")).unwrap();
+        }
+        fs::set_permissions(&locked_persona, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read_to_string(&locked_persona).unwrap(), "不可读旧人设");
+        fs::remove_dir_all(bots_root.join("locked")).unwrap();
+    }
+
+    // 3. Post-preflight external drift (V-01) and unattempted 3rd directory mutation (V-02):
+    // 3a. External process creates 2nd bot's NewDir (with notes.txt + unreadable 0200 PERSONA.md)
+    //     after preflight while 1st bot saves -> 2nd bot rejected with 409 before entering
+    //     save_bot_locked, 1st rolled back, and 2nd's external files stay completely intact.
+    //     Also external process mutates unattempted 3rd bot's PERSONA.md -> stays intact (V-02).
+    {
+        let sha = write_batch(
+            "prop-drift-newdir",
+            json!([
+                bot_json("first", "新人设-一", None),
+                bot_json("second", "新人设-二", Some("missing-acct")),
+                bot_json("third", "新人设-三", None),
+            ]),
+        );
+        let second_dir = bots_root.join("second");
+        let second_notes = second_dir.join("notes.txt");
+        let second_persona = second_dir.join("PERSONA.md");
+        let err = proposals::confirm_proposal_tx_hooked(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-drift-newdir", "proposal_sha256": sha}),
+            None,
+            save_keys,
+            save_library,
+            |p| fs::remove_file(p),
+            |idx| {
+                if idx == 1 {
+                    fs::create_dir_all(&second_dir).unwrap();
+                    fs::write(&second_notes, "外部笔记").unwrap();
+                    fs::write(&second_persona, "外部人设").unwrap();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(&second_persona, fs::Permissions::from_mode(0o200))
+                            .unwrap();
+                    }
+                    // Mutate 3rd (unattempted) bot's PERSONA.md to prove rollback does not touch it.
+                    fs::write(&third_persona, "外部更新人设-三").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409, "{}", err.1);
+        assert_eq!(
+            fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+            "旧人设-一"
+        );
+        assert_eq!(fs::read_to_string(&second_notes).unwrap(), "外部笔记");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&second_persona, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&second_persona).unwrap(), "外部人设");
+        assert_eq!(
+            fs::read_to_string(&third_persona).unwrap(),
+            "外部更新人设-三"
+        );
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        fs::remove_dir_all(&second_dir).unwrap();
+        fs::write(&third_persona, "旧人设-三").unwrap();
+        fs::remove_file(data.join("library-proposals/prop-drift-newdir.json")).unwrap();
+    }
+
+    // 3b. External process drops PERSONA.md into 2nd bot's existing empty dir after preflight ->
+    //     rejected with 409, 1st rolled back, and external PERSONA.md is NOT deleted.
+    {
+        let empty_existing = bots_root.join("empty-existing");
+        fs::create_dir_all(&empty_existing).unwrap();
+        let ext_persona = empty_existing.join("PERSONA.md");
+        let sha = write_batch(
+            "prop-drift-empty-dir",
+            json!([
+                bot_json("first", "新人设-一", None),
+                bot_json("empty-existing", "新人设-空目录", None),
+            ]),
+        );
+        let err = proposals::confirm_proposal_tx_hooked(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-drift-empty-dir", "proposal_sha256": sha}),
+            None,
+            save_keys,
+            save_library,
+            |p| fs::remove_file(p),
+            |idx| {
+                if idx == 1 {
+                    fs::write(&ext_persona, "后写入的人设").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409, "{}", err.1);
+        assert_eq!(
+            fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+            "旧人设-一"
+        );
+        assert_eq!(fs::read_to_string(&ext_persona).unwrap(), "后写入的人设");
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        fs::remove_file(&ext_persona).unwrap();
+        fs::remove_file(data.join("library-proposals/prop-drift-empty-dir.json")).unwrap();
+
+        // 3c. Existing empty dir (no PERSONA.md) where 1st bot writes PERSONA.md and 2nd fails
+        //     on missing account -> created PERSONA.md is removed while existing dir is kept,
+        //     and external mutation on unattempted 3rd bot is untouched (V-02).
+        let sha = write_batch(
+            "prop-empty-dir-rollback",
+            json!([
+                bot_json("empty-existing", "临时人设", None),
+                bot_json("second", "新人设-二", Some("missing-acct")),
+                bot_json("third", "新人设-三", None),
+            ]),
+        );
+        let err = proposals::confirm_proposal_tx_hooked(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-empty-dir-rollback", "proposal_sha256": sha}),
+            None,
+            save_keys,
+            save_library,
+            |p| fs::remove_file(p),
+            |idx| {
+                if idx == 1 {
+                    fs::write(&third_persona, "未尝试外部新内容").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400, "{}", err.1);
+        assert!(empty_existing.is_dir());
+        assert!(!ext_persona.exists());
+        assert!(!bots_root.join("second").exists());
+        assert_eq!(
+            fs::read_to_string(&third_persona).unwrap(),
+            "未尝试外部新内容"
+        );
+        fs::remove_dir_all(&empty_existing).unwrap();
+        fs::write(&third_persona, "旧人设-三").unwrap();
+        fs::remove_file(data.join("library-proposals/prop-empty-dir-rollback.json")).unwrap();
+    }
+
+    // 4. Normal path reusing an existing plain readable directory succeeds and updates PERSONA.md.
+    let sha = write_batch(
+        "prop-reuse-ok",
+        json!([bot_json("first", "更新后人设-一", None)]),
+    );
+    let ok = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-reuse-ok", "proposal_sha256": sha}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ok["ok"], true);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+        "更新后人设-一"
+    );
+    let saved_bots = crate::bots::store::read_bots(&data).unwrap();
+    assert!(saved_bots.bots.iter().any(|b| b.id == "first"));
+    assert!(!data.join("library-proposals/prop-reuse-ok.json").exists());
+}
+
+#[test]
 fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
@@ -528,13 +1341,20 @@ fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
             add_mcps: vec![],
             remove_mcps: vec![],
         }],
+        new_bots: vec![],
     };
     fs::write(
         proposals_dir.join("prop-v1.json"),
         serde_json::to_vec(&prop).unwrap(),
     )
     .unwrap();
-    let err = proposals::confirm_proposal(&data, &json!({ "id": "prop-v1" })).unwrap_err();
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-v1", "proposal_sha256": prop_sha(&data, "prop-v1") }),
+        None,
+    )
+    .unwrap_err();
     assert_eq!(err.0, 400);
     // library.json must NOT have been created on failure.
     assert!(!data.join("library.json").exists());
@@ -1030,6 +1850,7 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
                 source_host: None,
             }],
             bot_assignments: vec![],
+            new_bots: vec![],
         };
         fs::write(
             data.join("library-proposals").join(format!("{id}.json")),
@@ -1041,7 +1862,13 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     // 1. Confirming a new MCP without secret_values must clear stale keys for that ID.
     seed_stale();
     write_prop("prop-new-empty", String::new(), "node");
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-new-empty" })).unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-new-empty", "proposal_sha256": prop_sha(&data, "prop-new-empty") }),
+        None,
+    )
+    .unwrap();
     let after = read_keys(&data).unwrap();
     assert!(!after.mcps.contains_key("chatcut"));
     assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
@@ -1068,13 +1895,23 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
             source_host: None,
         }],
         bot_assignments: vec![],
+        new_bots: vec![],
     };
     fs::write(
         data.join("library-proposals/prop-new-nosecret.json"),
         serde_json::to_vec(&no_secret_prop).unwrap(),
     )
     .unwrap();
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-new-nosecret" })).unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({
+            "id": "prop-new-nosecret",
+            "proposal_sha256": prop_sha(&data, "prop-new-nosecret")
+        }),
+        None,
+    )
+    .unwrap();
     let after = read_keys(&data).unwrap();
     assert!(!after.mcps.contains_key("chatcut"));
     assert_eq!(after.mcps["other"]["OTHER_KEY"], other_secret);
@@ -1084,10 +1921,13 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     write_prop("prop-new-partial", String::new(), "node");
     proposals::confirm_proposal(
         &data,
+        tmp.path(),
         &json!({
             "id": "prop-new-partial",
+            "proposal_sha256": prop_sha(&data, "prop-new-partial"),
             "secret_values": { "chatcut": { "KEY_A": fresh_a } }
         }),
+        None,
     )
     .unwrap();
     let after = read_keys(&data).unwrap();
@@ -1099,7 +1939,13 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     // 3. Confirming an update to an existing MCP (including command change) preserves existing keys.
     let cur_sha = read_library_sha(&data).unwrap();
     write_prop("prop-update", cur_sha, "python3");
-    proposals::confirm_proposal(&data, &json!({ "id": "prop-update" })).unwrap();
+    proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({ "id": "prop-update", "proposal_sha256": prop_sha(&data, "prop-update") }),
+        None,
+    )
+    .unwrap();
     let after = read_keys(&data).unwrap();
     assert_eq!(after.mcps["chatcut"]["KEY_A"], fresh_a);
     assert!(!after.mcps["chatcut"].contains_key("KEY_B"));
@@ -1109,7 +1955,9 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     write_prop("prop-keys-fail", String::new(), "node");
     let err = proposals::confirm_proposal_with(
         &data,
-        &json!({ "id": "prop-keys-fail" }),
+        tmp.path(),
+        &json!({ "id": "prop-keys-fail", "proposal_sha256": prop_sha(&data, "prop-keys-fail") }),
+        None,
         |_, _| Err("模拟密钥写入失败".into()),
         save_library,
     )
@@ -1126,7 +1974,9 @@ fn confirm_proposal_new_mcp_clears_stale_keys_and_preserves_existing() {
     write_prop("prop-lib-fail", String::new(), "node");
     let err = proposals::confirm_proposal_with(
         &data,
-        &json!({ "id": "prop-lib-fail" }),
+        tmp.path(),
+        &json!({ "id": "prop-lib-fail", "proposal_sha256": prop_sha(&data, "prop-lib-fail") }),
+        None,
         save_keys,
         |_, _| Err("模拟库写入失败".into()),
     )

@@ -302,8 +302,8 @@ async def list_members(
     """Read available CLIs and seats/reviews/meetings, or expand one seat or CLI(s).
     No args: available task/discussion CLIs, compact seats (candidates/usable/selection; native
     keeps model/effort), reviews, meetings, bots, freezes/errors.
-    Pass seat for all candidates/weights/status/reset, or provider ('all' for all CLIs);
-    mutually exclusive.
+    Pass seat for all candidates/weights/status/reset, or provider ('all' for all CLIs, incl.
+    selectable_models); mutually exclusive.
     """
     if provider is not None and seat is not None:
         raise ToolError("Pass either seat or provider, not both. Correct the request and retry.")
@@ -345,6 +345,7 @@ async def list_members(
                 show_permitted=entry.show_permitted,
                 supported_options=entry.supported_options,
                 any_model=entry.any_model,
+                selectable_models=entry.selectable_models,
             ),
             available_modes=entry.available_modes,
             installed=entry.installed,

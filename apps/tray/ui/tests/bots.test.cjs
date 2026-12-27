@@ -565,7 +565,7 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
     masked_keys: { chatcut: { CHATCUT_API_KEY: "sk-s…9999" } },
     native_mcp_names: ["chatcut"],
     proposals: [{
-      id: "prop-1", created_at: "2026-12-20T00:00:00Z", source_host: "claude",
+      id: "prop-1", proposal_sha256: "sha-prop-1", created_at: "2026-12-20T00:00:00Z", source_host: "claude",
       summary: "给老王加上 ChatCut", skills: [], mcps: [],
       bot_assignments: [{ bot: "coder", add_skills: ["cut"], remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] }],
     }],
@@ -582,7 +582,7 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
   assert.ok(page.$('.bot-proposal-card[data-proposal-id="prop-1"]'));
   assert.match(page.$('.bot-card[data-bot="reviewer"] .bot-meta').textContent, /1 个 MCP · ChatCut/);
   await page.click(".bot-proposal-confirm");
-  assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-1" }]);
+  assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-1", proposal_sha256: "sha-prop-1" }]);
   assert.equal(page.$(".bot-proposal-card"), null);
 
   // Edit specialist: toggle MCP checkbox and save -> posts /app/bots/library/bot-mcps.
@@ -600,6 +600,94 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
   assert.deepEqual(bodies(page, "/app/bots/library/mcps/test"), [{ id: "chatcut" }]);
   assert.match(page.$('.bot-lib-mcp-row[data-lib-mcp="chatcut"]').textContent, /已连接 · 12 个工具/);
 
+});
+
+test("a proposal shows a new specialist whole, each skill once with what it does, and is confirmed once", async () => {
+    // A proposal that updates a shared MCP while only removing it from a specialist must STILL
+    // display the updated MCP command & update badge (F-01 / V-01).
+    let updateRemovedState = {
+      library: {
+        version: 1,
+        skills: [],
+        mcps: [{ id: "report", name: "报告服务", description: "旧说明", command: "/bin/old-report", args: [], env: {}, secret_env_keys: [] }],
+        bot_mcps: { coder: ["report"], reviewer: ["report"] },
+      },
+      skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [],
+      proposals: [{
+        id: "prop-upd-rm", proposal_sha256: "sha-upd-rm", created_at: "2026-12-25T00:00:00Z", source_host: "claude",
+        summary: "更新报告服务并从 coder 解绑",
+        skills: [],
+        mcps: [{ id: "report", name: "报告服务", description: "新说明", command: "/bin/new-report", args: ["--flag"], env: {}, secret_env_keys: [] }],
+        bot_assignments: [{ bot: "coder", add_skills: [], remove_skills: [], add_mcps: [], remove_mcps: ["report"] }],
+        new_bots: [],
+      }],
+    };
+    const updatePage = await settings({ "/app/bots/library": () => updateRemovedState });
+    const updateCard = updatePage.$(".bot-proposal-card").textContent;
+    assert.match(updateCard, /移除：报告服务/);
+    assert.match(updateCard, /更新库中已有项/);
+    assert.match(updateCard, /\/bin\/new-report --flag/);
+
+    let libState = {
+      library: {
+        version: 1,
+        skills: [{ id: "old", name: "旧技能", description: "旧说明", root: "/old", path: "old/SKILL.md" }],
+        mcps: [], bot_mcps: {},
+      },
+      skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [],
+      proposals: [{
+        id: "prop-new", proposal_sha256: "sha-prop-new", created_at: "2026-12-25T00:00:00Z", source_host: "claude", summary: "新建视频制作师",
+        skills: [
+          { id: "cut", name: "chatcut-cut", description: "粗剪和精剪", root: "/skills", path: "cut/SKILL.md" },
+          { id: "old", name: "旧技能", description: "新说明", root: "/skills", path: "old/SKILL.md" },
+          { id: "spare", name: "备用", description: "", root: "/skills", path: "spare/SKILL.md" },
+        ],
+        mcps: [{ id: "chatcut", name: "ChatCut", description: "操作剪辑工程", command: "/bin/chatcut", args: ["--stdio"], env: {}, secret_env_keys: [] }],
+        bot_assignments: [
+          { bot: "video-maker", add_skills: ["cut", "old"], remove_skills: [], add_mcps: ["chatcut"], remove_mcps: [] },
+          { bot: "coder", add_skills: [], remove_skills: ["old"], add_mcps: [], remove_mcps: [] },
+        ],
+        new_bots: [{
+          id: "video-maker", name: "视频制作师", description: "做宣传片", persona: "先交脚本", provider: "claude", account: "work",
+          model: "haiku", effort: "high", fallbacks: [{ provider: "claude", account: "c1", model: "opus", effort: "high" }],
+        }],
+      }],
+    };
+    const updatedMembers = {
+      version: 1,
+      clis: { claude: { models: { opus: {}, sonnet: {}, haiku: {} } } },
+      modes: { task: { claude: { models: ["opus"] } }, discussion: {} },
+    };
+    const page = await settings({
+      "/app/bots/library": () => libState,
+      "/app/bots/library/proposals/confirm": () => {
+        libState = { ...libState, proposals: [] };
+        return { ok: true, members_document: updatedMembers, failures: [{ error: "规则同步失败" }] };
+      },
+    });
+    const maker = page.$('[data-proposal-bot="video-maker"]');
+    assert.match(maker.textContent, /新员工：视频制作师/);
+    assert.match(maker.textContent, /工作.*high/);
+    assert.match(maker.textContent, /备选 1.*干净 Claude/);
+    assert.match(maker.textContent, /先交脚本/);
+    const items = maker.querySelectorAll('[data-kind="skills"] .bot-proposal-item');
+    assert.equal(items.length, 2);
+    assert.match(items[0].textContent, /chatcut-cut.*粗剪和精剪/);
+    assert.equal(items[0].getAttribute("title"), "/skills/cut/SKILL.md");
+    assert.match(items[1].textContent, /更新库中已有项.*新说明/);
+    // What will run on this machine stays in view.
+    assert.match(maker.querySelector('[data-kind="mcps"]').textContent, /操作剪辑工程.*\/bin\/chatcut --stdio/);
+    const card = page.$(".bot-proposal-card").textContent;
+    assert.equal(card.split("chatcut-cut").length, 2);
+    assert.match(page.$('[data-proposal-bot="coder"]').textContent, /小码.*移除：旧技能/);
+    assert.match(card, /只加入库.*备用/);
+
+    await page.click(".bot-proposal-confirm");
+    // No pre-confirm POST /app/members write (V-04); confirm sends proposal_sha256 (E-01).
+    assert.deepEqual(bodies(page, "/app/members"), []);
+    assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-new", proposal_sha256: "sha-prop-new" }]);
+    assert.deepEqual(JSON.parse(page.context.AN.settings.savedSnapshot), updatedMembers);
+    assert.equal(page.$(".bot-toast").textContent, "规则同步失败");
 });
 
 test("switching tab during async MCP test does not overwrite active tab, and failed bot-mcps still reloads saved bot", async () => {
@@ -679,12 +767,12 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   // Empty state has no duplicate primary button next to the header button.
   assert.equal(page.$(".bot-empty-new"), null);
 
-  // Create first specialist using only a Chinese name & responsibility; ID/dir stay folded in Advanced.
+  // Create first specialist using only a Chinese name & responsibility; the folder stays in Advanced.
   await page.click(".bot-new");
   const advanced = page.$("dialog details.bot-form-advanced");
   assert.ok(advanced);
   assert.equal(advanced.hasAttribute("open"), false);
-  assert.ok(advanced.querySelector("[name=id]"));
+  assert.equal(advanced.querySelector("[name=id]"), null);
   assert.ok(advanced.querySelector("[name=dir]"));
 
   // Typing only responsibility without a name surfaces a visible required-name hint.
@@ -693,11 +781,12 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   assert.equal(page.$("dialog .bot-name-error").hidden, false);
 
   page.$("dialog [name=name]").type("视频剪辑师");
-  assert.equal(page.$("dialog [name=id]").value, "specialist");
-  assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  // A Chinese name gives no ID, and the ID is permanent: the user is asked for one.
+  assert.equal(page.$("dialog [name=id]").value, "");
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+  assert.match(page.$("dialog .bot-id-error").textContent, /英文标识/);
   assert.equal(page.$("dialog .bot-name-error").hidden, true);
 
-  // Expert can still customize ID inside Advanced and sees inline validation on reserved IDs.
   page.$("dialog [name=id]").type("steward");
   assert.equal(page.$(".bot-dialog-ok").disabled, true);
   assert.equal(page.$("dialog .bot-id-error").hidden, false);
@@ -712,6 +801,7 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
 
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("文档编辑");
+  page.$("dialog [name=id]").type("doc-editor");
   page.$("dialog [name=description]").type("润色文档");
   await page.click(".bot-dialog-ok");
   assert.equal(savedBots.length, 2);
@@ -747,6 +837,7 @@ test("a seat saved before the form could edit it stays as it was", async () => {
 
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("测试助手");
+  page.$("dialog [name=id]").type("tester");
   page.$("dialog [name=description]").type("写回归测试");
   await page.click(".bot-dialog-ok");
   assert.equal(savedBots.length, 2);

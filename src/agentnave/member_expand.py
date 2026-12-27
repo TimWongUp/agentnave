@@ -25,6 +25,7 @@ from agentnave.members import (
     ProviderName,
     _compact_members,  # pyright: ignore[reportPrivateUsage]
     data_root,
+    selectable_models,
 )
 from agentnave.models import ProviderOption
 from agentnave.orchestration_roles import (
@@ -251,6 +252,9 @@ class ProviderEntry(StrictModel):
     permission: PermissionTier | None = Field(default=None, exclude_if=lambda v: v is None)
     any_model: AnyModelFlag | None = Field(default=None, exclude_if=lambda v: v is None)
     supported_options: str
+    selectable_models: dict[str, str] = Field(
+        default_factory=dict[str, str], exclude_if=lambda v: not v
+    )
     models: list[ProviderModelRow] = Field(
         default_factory=list[ProviderModelRow], exclude_if=lambda v: not v
     )
@@ -446,6 +450,7 @@ def build_provider_entry(
         permission=snapshot.member_list.permissions.get(provider),
         any_model=any_model,
         supported_options=supported_options,
+        selectable_models=selectable_models(snapshot.document, provider),
         models=models,
         accounts=provider_accounts,
         frozen=provider_health.freeze_reasons(snapshot.active_health, provider),

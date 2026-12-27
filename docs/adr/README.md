@@ -144,7 +144,7 @@
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 部分修订 | 0081、0155 |
 | 0151 | [将确定性编排规则下沉至后端并精简规则块与 Skill](0151-offload-deterministic-orchestration-rules-to-backend.md) | 部分修订 | 0155 |
 | 0152 | [通用记忆由 AgentNave 管理，固定页面按大小渐进披露；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 部分修订 | 0153、0154 |
-| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160、0162、0168 |
+| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160、0162、0168、0175 |
 | 0154 | [消息级真增量做梦、自然记忆写法、统一一层分层与托盘透明审计](0154-incremental-auditable-dreaming.md) | 已接受 | — |
 | 0155 | [决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来](0155-decision-model-in-front-and-one-seat-catalog.md) | 部分修订 | 0158、0160、0166 |
 | 0156 | [PR CI 只在 Linux 上跑，macOS 与 Windows 改为本机定向验证](0156-pr-ci-linux-only-local-platform-checks.md) | 已接受 | — |
@@ -153,7 +153,7 @@
 | 0159 | [专业员工只用自己的固定工位，与普通工位互不相通](0159-specialists-run-on-their-own-seat.md) | 已接受 | 0162 |
 | 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 部分修订 | 0161、0167 |
 | 0161 | [T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露](0161-t3-sub-boss-specialist-and-routing-skill.md) | 部分修订 | 0167 |
-| 0162 | [专业员工 Skill 与本地 MCP 共享库](0162-specialist-skill-and-mcp-library.md) | 已接受 | 0163 |
+| 0162 | [专业员工 Skill 与本地 MCP 共享库](0162-specialist-skill-and-mcp-library.md) | 已接受 | 0163、0175 |
 | 0163 | [Agent 按本机清单为专业员工挑选 CLI 已有的 Skill 与 MCP](0163-agents-pick-cli-skills-and-mcps-from-app-inventory.md) | 已接受 | — |
 | 0164 | [中继跟随 App 当前版本，宿主会话不重连也能换用新服务](0164-relay-follows-active-version.md) | 已接受 | — |
 | 0165 | [合并「主助手」与「客户端与环境」为「应用」页，并将新手引导减为两步](0165-merge-apps-settings-and-two-step-onboarding.md) | 已接受 | 0167 |
@@ -165,7 +165,8 @@
 | 0171 | [Codex 与 Claude 共用一个 `fast` 选项，默认不开，只在有依据的模型上可用](0171-one-fast-option-for-codex-and-claude.md) | 已接受 | — |
 | 0172 | [评审独立成页，自动定深与跨系列优先分别设置](0172-review-depth-and-family.md) | 已接受 | — |
 | 0173 | [办公室有机芯与潮汐两套主题，只换画法](0173-office-themes.md) | 已接受 | — |
-| 0174 | [`list_members` 默认总览精简，按工位与平台按需展开](0174-list-members-slim-overview-and-on-demand-expansion.md) | 已接受 | — |
+| 0174 | [`list_members` 默认总览精简，按工位与平台按需展开](0174-list-members-slim-overview-and-on-demand-expansion.md) | 已接受 | 0175 |
+| 0175 | [主管问完后一次提议整位专业员工](0175-propose-a-whole-specialist.md) | 已接受 | — |
 
 ## 已取代或撤销
 

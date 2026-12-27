@@ -700,6 +700,133 @@ fn save_merged_with_disabled(
     })
 }
 
+fn same_model_spelling(provider: &str, a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    if provider == "codex" {
+        return a.strip_prefix("codex/").unwrap_or(a) == b.strip_prefix("codex/").unwrap_or(b);
+    }
+    false
+}
+
+/// Holds `MEMBERS_LOCK` across a proposal confirmation so concurrent `/app/members` writes cannot
+/// interleave between adding missing models and rolling back on failure (ADR-0175).
+pub(crate) struct MembersTransaction {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    root: PathBuf,
+    pub document: Option<Value>,
+    previous: Option<Option<Vec<u8>>>,
+}
+
+impl MembersTransaction {
+    /// Restores `members.json` under the held `MEMBERS_LOCK`; never overwrites or removes a symlink.
+    pub(crate) fn rollback(&self) {
+        let Some(previous) = &self.previous else {
+            return;
+        };
+        let path = self.root.join(FILE);
+        match previous {
+            Some(bytes) => {
+                if let Ok(meta) = fs::symlink_metadata(&path)
+                    && (!meta.is_file() || meta.file_type().is_symlink())
+                {
+                    return;
+                }
+                if let Ok(mut tmp) = tempfile::NamedTempFile::new_in(&self.root)
+                    && tmp.write_all(bytes).is_ok()
+                    && tmp.as_file().sync_all().is_ok()
+                {
+                    let _ = tmp.persist(&path);
+                }
+            }
+            None => {
+                if fs::symlink_metadata(&path)
+                    .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                {
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+    }
+}
+
+/// Atomically checks `allowed_models` and records any missing models for proposal `new_bots`
+/// under `MEMBERS_LOCK` (ADR-0175). Keeps `MEMBERS_LOCK` held in the returned `MembersTransaction`
+/// until the confirmation finishes or rolls back.
+pub(crate) fn begin_seat_models(
+    root: &Path,
+    picks: &[(&str, &str)],
+) -> Result<Option<MembersTransaction>, (u16, String)> {
+    if picks.is_empty() || crate::PREVIEW {
+        return Ok(None);
+    }
+    let guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let path = root.join(FILE);
+    let previous = match fs::symlink_metadata(&path) {
+        Err(err) if err.kind() == ErrorKind::NotFound => None,
+        Err(err) => return Err((409, format!("无法读取 {FILE}：{err}"))),
+        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+            return Err((409, format!("{FILE} 必须是普通文件")));
+        }
+        Ok(_) => Some(fs::read(&path).map_err(|err| (409, format!("无法读取 {FILE}：{err}")))?),
+    };
+    let mut doc = match read(root).map_err(|e| (409, e))? {
+        Some(doc) => doc,
+        None => {
+            let mut doc = empty();
+            doc["modes"] = json!({"task": {}, "discussion": {}});
+            doc
+        }
+    };
+    let mut dirty = false;
+    for &(provider, model) in picks {
+        if let Some(pool) = doc["clis"][provider]["allowed_models"].as_array()
+            && !pool.iter().any(|item| {
+                item.as_str()
+                    .is_some_and(|m| same_model_spelling(provider, m, model))
+            })
+        {
+            return Err((400, format!("{model} 不在 {provider} 的可用模型里")));
+        }
+        let already = doc["clis"][provider]["models"]
+            .as_object()
+            .is_some_and(|models| {
+                models
+                    .keys()
+                    .any(|known| same_model_spelling(provider, known, model))
+            });
+        if !already {
+            if !doc["clis"].is_object() {
+                doc["clis"] = json!({});
+            }
+            let clis = doc["clis"].as_object_mut().expect("clis object");
+            let cli = clis
+                .entry(provider.to_owned())
+                .or_insert_with(|| json!({"models": {}}));
+            if !cli["models"].is_object() {
+                cli["models"] = json!({});
+            }
+            cli["models"]
+                .as_object_mut()
+                .expect("models object")
+                .insert(model.to_owned(), json!({}));
+            dirty = true;
+        }
+    }
+    if !dirty {
+        return Ok(None);
+    }
+    validate(&doc).map_err(|e| (400, e))?;
+    write_atomic(root, FILE, &doc).map_err(|e| (409, e))?;
+    Ok(Some(MembersTransaction {
+        _guard: guard,
+        root: root.to_path_buf(),
+        document: Some(doc),
+        previous: Some(previous),
+    }))
+}
+
 #[cfg(test)]
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {
     let _guard = MEMBERS_LOCK.lock().unwrap_or_else(|p| p.into_inner());

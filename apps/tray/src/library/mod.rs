@@ -20,6 +20,8 @@ use std::path::Path;
 pub(crate) const MAX_SKILLS: usize = 256;
 pub(crate) const MAX_MCPS: usize = 128;
 pub(crate) const MAX_ASSIGNMENTS: usize = 32;
+const MAX_NEW_BOTS: usize = 8;
+const MAX_PERSONA_CHARS: usize = 20_000;
 pub(crate) const RESERVED_MCP_IDS: [&str; 3] = ["agentnave", "agentnave-lib", "agn"];
 const ID_MAX: usize = 64;
 
@@ -88,6 +90,28 @@ pub(crate) struct ProposalBotAssignment {
     pub remove_mcps: Vec<String>,
 }
 
+/// A specialist the user creates by confirming the proposal (ADR-0175); its skills and MCP
+/// servers come from the assignment of the same id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProposalNewBot {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    #[serde(default)]
+    pub persona: String,
+    pub provider: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
+    #[serde(default)]
+    pub fallbacks: Vec<Value>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LibraryProposal {
@@ -103,6 +127,8 @@ pub(crate) struct LibraryProposal {
     pub mcps: Vec<LibraryMcp>,
     #[serde(default)]
     pub bot_assignments: Vec<ProposalBotAssignment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_bots: Vec<ProposalNewBot>,
 }
 
 pub(crate) fn valid_id(value: &str) -> bool {
@@ -347,7 +373,10 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
     {
         return Err("invalid proposal metadata".into());
     }
-    if proposal.skills.is_empty() && proposal.mcps.is_empty() && proposal.bot_assignments.is_empty()
+    if proposal.skills.is_empty()
+        && proposal.mcps.is_empty()
+        && proposal.bot_assignments.is_empty()
+        && proposal.new_bots.is_empty()
     {
         return Err("proposal must contain a change".into());
     }
@@ -371,6 +400,7 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
     if proposal.skills.len() > MAX_SKILLS
         || proposal.mcps.len() > MAX_MCPS
         || proposal.bot_assignments.len() > MAX_SKILLS
+        || proposal.new_bots.len() > MAX_NEW_BOTS
     {
         return Err("proposal exceeds maximum item limits".into());
     }
@@ -396,6 +426,33 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
             return Err("invalid or empty bot assignment".into());
         }
     }
+    let mut new_ids = HashSet::new();
+    for bot in &proposal.new_bots {
+        if !bots::slug(&bot.id)
+            || !new_ids.insert(&bot.id)
+            || !valid_text(&bot.name, 120, true)
+            || !valid_text(&bot.description, 200, true)
+            || !valid_text(&bot.persona, MAX_PERSONA_CHARS, false)
+        {
+            return Err("invalid or duplicate new specialist".into());
+        }
+        let mut seat = serde_json::Map::new();
+        seat.insert("provider".into(), json!(bot.provider));
+        seat.insert("model".into(), json!(bot.model));
+        if let Some(account) = &bot.account {
+            seat.insert("account".into(), json!(account));
+        }
+        if !bot.effort.is_empty() {
+            seat.insert("effort".into(), json!(bot.effort));
+        }
+        if bot.fast {
+            seat.insert("fast".into(), json!(true));
+        }
+        if !bot.fallbacks.is_empty() {
+            seat.insert("fallbacks".into(), Value::Array(bot.fallbacks.clone()));
+        }
+        crate::members::validate_seat(&Value::Object(seat), "新员工固定工位")?;
+    }
     Ok(())
 }
 
@@ -408,12 +465,20 @@ pub(crate) fn root_key(root: &str) -> String {
     }
 }
 
-pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
+pub(crate) fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path).map_err(|_| "文件不存在".to_owned())?;
     if !meta.is_file() || meta.file_type().is_symlink() {
         return Err("文件必须是普通文件".into());
     }
-    let data = fs::read(path).map_err(|_| "无法读取库文件".to_owned())?;
+    fs::read(path).map_err(|_| "无法读取库文件".to_owned())
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
+    let data = read_regular_bytes(path)?;
     serde_json::from_slice(&data).map_err(|_| "库文件格式错误".into())
 }
 
@@ -498,7 +563,7 @@ pub(crate) fn pending_proposals(root: &Path) -> Vec<Value> {
     let Ok(entries) = fs::read_dir(&directory) else {
         return Vec::new();
     };
-    let mut parsed: Vec<LibraryProposal> = entries
+    let mut parsed: Vec<(LibraryProposal, String)> = entries
         .filter_map(Result::ok)
         .filter(|entry| {
             let name = entry.file_name();
@@ -506,23 +571,31 @@ pub(crate) fn pending_proposals(root: &Path) -> Vec<Value> {
             !name.starts_with('.') && name.ends_with(".json") && !name.contains(".tmp")
         })
         .filter_map(|entry| {
-            let proposal: LibraryProposal = read_json(&entry.path()).ok()?;
+            let path = entry.path();
+            let stem = path.file_stem()?.to_str()?;
+            let bytes = read_regular_bytes(&path).ok()?;
+            let proposal: LibraryProposal = serde_json::from_slice(&bytes).ok()?;
+            if proposal.id != stem {
+                return None;
+            }
             validate_proposal(&proposal).ok()?;
-            Some(proposal)
+            Some((proposal, sha256_hex(&bytes)))
         })
         .collect();
-    parsed.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    parsed.sort_by(|a, b| a.0.created_at.cmp(&b.0.created_at));
     parsed
         .into_iter()
-        .map(|proposal| {
+        .map(|(proposal, proposal_sha256)| {
             json!({
                 "id": proposal.id,
+                "proposal_sha256": proposal_sha256,
                 "created_at": proposal.created_at,
                 "source_host": proposal.source_host,
                 "summary": proposal.summary,
                 "skills": proposal.skills,
                 "mcps": proposal.mcps,
                 "bot_assignments": proposal.bot_assignments,
+                "new_bots": proposal.new_bots,
             })
         })
         .collect()

@@ -194,11 +194,12 @@ fn detected_with(
 
 /// Where the service reads each CLI's own default, so a call that names no model (and has no
 /// App default) still gets the settings saved for the model that CLI will run (ADR-0028), and
-/// a call that names no level passes the one the CLI would pick for its model (ADR-0042).
+/// a call that names no level passes the one the CLI would pick for its model (ADR-0042). Also
+/// every model the CLI lists, for an agent asking the user to pick one (ADR-0175).
 pub const NATIVE_FILE: &str = "cli-defaults.json";
 
 /// The published defaults for one probe: a CLI whose probe failed keeps its last known entry,
-/// one that is not installed or knows neither a default model nor any model's level drops out.
+/// one that is not installed or knows neither a default model nor any model drops out.
 fn native_document(all: &Value, previous: &Value) -> Value {
     let mut clis = Map::new();
     for provider in PROVIDERS {
@@ -213,8 +214,15 @@ fn native_document(all: &Value, previous: &Value) -> Value {
                     Some((listed["id"].as_str()?.to_owned(), json!(effort)))
                 })
                 .collect();
+            let models: Vec<Value> = result["models"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|listed| listed["id"].is_string())
+                .map(|listed| json!({"id": listed["id"], "label": listed["label"]}))
+                .collect();
             let mut entry = json!({"model": result["native"]["model"],
-                "effort": result["native"]["effort"], "efforts": efforts});
+                "effort": result["native"]["effort"], "efforts": efforts, "models": models});
             // Claude's own list of what takes fast mode, aliases included; for Codex the service
             // reads the catalog itself (ADR-0171).
             if provider == "claude" {
@@ -235,8 +243,10 @@ fn native_document(all: &Value, previous: &Value) -> Value {
         } else {
             Value::Null
         };
-        let has_efforts = entry["efforts"].as_object().is_some_and(|e| !e.is_empty());
-        if entry["model"].is_string() || has_efforts || entry["fast"].is_array() {
+        // A model with a level is a listed one, so entries of older files count here too.
+        let has_models = entry["efforts"].as_object().is_some_and(|e| !e.is_empty())
+            || entry["models"].as_array().is_some_and(|m| !m.is_empty());
+        if entry["model"].is_string() || has_models || entry["fast"].is_array() {
             clis.insert((*provider).to_owned(), entry);
         }
     }
