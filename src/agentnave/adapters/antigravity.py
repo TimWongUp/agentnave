@@ -69,6 +69,33 @@ _KEYCHAIN_BROWSER_NOTE_EN = (
 )
 
 
+def _env_get(source: Mapping[str, str], name: str, *, windows: bool) -> str:
+    if not windows:
+        return source.get(name, "")
+    for key, value in source.items():
+        if key.upper() == name:
+            return value
+    return ""
+
+
+def mcp_cache_dir(env: Mapping[str, str] | None = None, *, windows: bool | None = None) -> Path:
+    """Actual MCP schema cache directory written by `agy acp` for this launch environment.
+
+    Real `agy 1.6.4 acp` ignores `GEMINI_HOME` when reading `mcp_config.json` and writing its
+    MCP schema cache, always targeting `<home>/.gemini/antigravity-cli/mcp` (where `<home>` is
+    `USERPROFILE` on Windows and `HOME` on POSIX).
+    """
+    source = os.environ if env is None else env
+    is_windows = (os.name == "nt") if windows is None else windows
+    if is_windows:
+        raw = _env_get(source, "USERPROFILE", windows=True).strip()
+        base = Path(raw) if raw else Path.home()
+    else:
+        raw = source.get("HOME", "").strip()
+        base = Path(raw).expanduser() if raw else Path.home()
+    return base.resolve() / ".gemini" / "antigravity-cli" / "mcp"
+
+
 def _antigravity_unset_env() -> tuple[str, ...]:
     """Strip parent Antigravity host session vars, plus what T3 Code's ACP profile injected."""
     return (*_HOST_SESSION_ENV, *t3_injected_env(os.environ))
@@ -263,6 +290,7 @@ class AntigravityAdapter(AdapterHooks):
             keep_stdin_open=True,
             unset_env=_antigravity_unset_env(),
             model_from_result_only=True,
+            launch_gate_dir=mcp_cache_dir,
         )
         if selected.get("dangerously_skip_permissions") is not True:
             return once
@@ -318,6 +346,9 @@ class AntigravityAdapter(AdapterHooks):
 
     def terminal_event(self, event: dict[str, object]) -> bool:
         return event.get("event") == "result"
+
+    def launch_ready_event(self, event: dict[str, object]) -> bool:
+        return event.get("event") == "init"
 
     def event_model(self, event: dict[str, object]) -> str | None:
         if event.get("event") in ("session_model", "agentnave_background_tasks"):

@@ -300,6 +300,45 @@ async def test_spawn_stagger_and_cancel(tmp_path: Path, monkeypatch: pytest.Monk
         await manager.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_self_gated_launch_skips_stagger_while_other_providers_keep_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = InvocationManager()
+    manager.spawn_interval = (0.35, 0.35)
+    original_spawn = core.spawn_process
+    spawned: list[tuple[str, float]] = []
+
+    async def tracked_spawn(*args: Any, **kwargs: Any) -> Any:
+        spawned.append((args[0][-1], time.monotonic()))
+        return await original_spawn(*args, **kwargs)
+
+    monkeypatch.setattr(core, "spawn_process", tracked_spawn)
+
+    def start(provider: str, label: str, *, self_gated: bool = False) -> str:
+        gate_target = tmp_path / f"gate-{label.replace(' ', '_')}"
+        command = PreparedCommand(
+            (sys.executable, "-c", label),
+            tmp_path,
+            launch_gate_dir=(lambda _env, target=gate_target: target) if self_gated else None,
+        )
+        return manager.start(InvocationRequest(provider, label, tmp_path), prepared=command)
+
+    try:
+        # Self-gated launches (agy ACP) do not wait for spawn_interval.
+        g1 = start("antigravity", "pass # gated1", self_gated=True)
+        g2 = start("antigravity", "pass # gated2", self_gated=True)
+        # Non-agy providers keep the exact legacy spawn_interval stagger.
+        c1 = start("codex", "pass # codex1")
+        c2 = start("codex", "pass # codex2")
+        await asyncio.gather(*(manager.wait(item, 5) for item in (g1, g2, c1, c2)))
+        times = dict(spawned)
+        assert times["pass # gated2"] - times["pass # gated1"] < 0.25
+        assert times["pass # codex2"] - times["pass # codex1"] >= 0.35
+    finally:
+        await manager.shutdown()
+
+
 class FakeAdapter(ClaudeAdapter):
     name = "claude"
 

@@ -113,6 +113,11 @@ class PreparedCommand:
     # account home the child actually ran with even if accounts.json is edited mid-run.
     bot_context_account: str | None = None
     dispatch_state: DispatchState | None = None  # Ordinary notes at launch, for successful resumes.
+    # When set, InvocationManager skips the legacy per-provider random spawn stagger and instead
+    # holds a cross-process FIFO launch gate keyed by this callable's returned shared cache
+    # directory from before spawn until `adapter.launch_ready_event(event)` fires or the
+    # supervisor finishes reaping the process tree.
+    launch_gate_dir: Callable[[Mapping[str, str]], Path] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -237,6 +242,8 @@ class ProviderAdapter(Protocol):
 
     def terminal_event(self, event: dict[str, object]) -> bool: ...
 
+    def launch_ready_event(self, event: dict[str, object]) -> bool: ...
+
     def is_progress(self, event: dict[str, object], activity: ProviderActivity | None) -> bool: ...
 
     def event_model(self, event: dict[str, object]) -> str | None: ...
@@ -330,6 +337,11 @@ class AdapterHooks:
         it ends one turn, which is settled at once with no grace, and the process may be kept for
         the next one (ADR-0120).
         """
+        return False
+
+    def launch_ready_event(self, event: dict[str, object]) -> bool:
+        """Whether this native event signals cold-start initialization completed (safe to release
+        a shared-directory launch gate without waiting for the model turn)."""
         return False
 
     def is_progress(self, event: dict[str, object], activity: ProviderActivity | None) -> bool:

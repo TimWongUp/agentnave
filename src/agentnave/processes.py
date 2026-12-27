@@ -194,7 +194,16 @@ async def terminate_process_tree(
     completion: asyncio.Future[ProviderCompletion] | None = None,
 ) -> None:
     """Terminate a provider tree through its platform supervisor."""
-    if process.returncode is not None:
+    # On POSIX, if the supervisor itself died abnormally (supervision_lost), asyncio may already
+    # have reaped it and set returncode while its process group still holds live children.
+    supervisor_lost = (
+        os.name != "nt"
+        and completion is not None
+        and completion.done()
+        and not _reader_gone(completion)
+        and completion.result().kind == "supervisor_error"
+    )
+    if process.returncode is not None and not supervisor_lost:
         return
     if os.name == "nt":
         # Terminating the supervisor closes its kill-on-close Job Object. Windows
@@ -202,10 +211,13 @@ async def terminate_process_tree(
         process.terminate()
         await process.wait()
         return
+    kill_errors: tuple[type[OSError], ...] = (
+        (ProcessLookupError, PermissionError) if supervisor_lost else (ProcessLookupError,)
+    )
     process_group = process.pid
     try:
         os.killpg(process_group, signal.SIGTERM)
-    except ProcessLookupError:
+    except kill_errors:
         await process.wait()
         return
     loop = asyncio.get_running_loop()
@@ -217,8 +229,18 @@ async def terminate_process_tree(
     else:
         # No delivered exit (no reader, reader gone, or timeout): use the rest of the grace.
         await asyncio.sleep(max(0.0, deadline - loop.time()))
-    with suppress(ProcessLookupError):
+    with suppress(*kill_errors):
         os.killpg(process_group, signal.SIGKILL)
+    if supervisor_lost:
+        # The supervisor was already reaped before this sweep, so process.wait() returns
+        # immediately; wait briefly until the kernel confirms the killed group is gone.
+        kill_deadline = loop.time() + 1.0
+        while loop.time() < kill_deadline:
+            try:
+                os.killpg(process_group, 0)
+            except (ProcessLookupError, PermissionError):
+                break
+            await asyncio.sleep(0.01)
     await process.wait()
 
 
