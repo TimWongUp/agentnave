@@ -1739,28 +1739,35 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     ["tide", false, "pro", (tideMarkR - proStroke / 2) * scaleLead],
     ["tide", false, "review", (tideMarkR - leadStroke / 2) * scaleLead],
   ];
+  const DESK_BOARD = page.run("DESK_BOARD");
   for (const [label, geared, discKind, trueInnerRim] of bottomRims) {
     for (const [mode, spec, lhMult, uList] of [
       ["normal", geared ? PLATES.lead : TEXTS.lead, normalRoleLH, [1.3, 1.6, 2.0, 2.2, 2.35]],
-      ["compact", geared ? COMPACT_PLATES.lead : COMPACT_TEXTS.lead, compactLH, [2.4, 2.6, 2.85, 3.05, 3.35]],
+      ["compact", geared ? COMPACT_PLATES.lead : COMPACT_TEXTS.lead, compactLH, [2.4, 2.6, 2.85, 3.05, 3.35, 3.5]],
     ]) {
       for (const u of uList) {
         const at = inRing(RINGS.lead, u, spec);
         const k = Math.min(1.01 / u, 1);
-        // Single-line names stay strictly below desk legs/shoes (>= 0.63*scene in compact, >= 0.61*scene in normal);
-        // 2-line names stay below the wooden desk board (>= 0.54*scene) and clear of the inner rim.
-        const singleMin = mode === "compact" ? 0.63 : 0.61;
-        assert.ok(at.name >= at.top + singleMin * at.scene, `${label} ${discKind} ${mode} u=${u}: single-line name (${at.name.toFixed(1)}) must stay below desk (${(at.top + singleMin * at.scene).toFixed(1)})`);
-        assert.ok(at.name2 >= at.top + 0.54 * at.scene, `${label} ${discKind} ${mode} u=${u}: two-line name (${at.name2.toFixed(1)}) must stay below wooden desk board (${(at.top + 0.54 * at.scene).toFixed(1)})`);
-        assert.ok(at.line1s >= 54 * u, `${label} ${discKind} ${mode} u=${u}: single-line chord (${at.line1s.toFixed(1)}) must fit 4 CJK chars (>= ${(54 * u).toFixed(1)}) without wrapping onto desk`);
-        const yBot = at.name2 - RINGS.lead + (2 * lhMult - 2) * u;
-        const hw2 = Math.min(at.line2 / 2, 18 * u); // 3-char CJK / 2nd line half-width
-        const cornerR = Math.hypot(hw2, yBot);
-        const bottomGapPx = (trueInnerRim - cornerR) * k;
-        assert.ok(
-          bottomGapPx >= 2.0 || u >= 3.05,
-          `${label} ${discKind} ${mode} u=${u}: 2-line bottom-to-rim screen gap ${bottomGapPx.toFixed(2)}px < 2px`,
-        );
+        // Below u=3.05, names stay strictly below the desk legs (>= 0.63*scene single-line, >= 0.61*scene two-line).
+        // Only at ultra-compact u>=3.05 (1280x800 + meeting) may names rise over the lower desk legs/shoes while
+        // staying strictly below the wooden tabletop bottom (DESK_BOARD = 0.521*scene).
+        if (u < 3.05) {
+          const singleMin = mode === "compact" ? 0.63 : 0.61;
+          assert.ok(at.name >= at.top + singleMin * at.scene, `${label} ${discKind} ${mode} u=${u}: single-line name (${at.name.toFixed(1)}) must stay below desk legs (${(at.top + singleMin * at.scene).toFixed(1)})`);
+          assert.ok(at.name2 >= at.top + 0.60 * at.scene, `${label} ${discKind} ${mode} u=${u}: two-line name (${at.name2.toFixed(1)}) must stay below desk legs (${(at.top + 0.60 * at.scene).toFixed(1)})`);
+        } else {
+          assert.ok(at.name >= at.top + 0.56 * at.scene, `${label} ${discKind} ${mode} u=${u}: single-line name (${at.name.toFixed(1)}) must stay well below tabletop`);
+          assert.ok(at.name2 >= at.top + DESK_BOARD * at.scene, `${label} ${discKind} ${mode} u=${u}: two-line name (${at.name2.toFixed(1)}) must stay strictly below wooden tabletop (${(at.top + DESK_BOARD * at.scene).toFixed(1)})`);
+        }
+        assert.ok(at.line1s >= 54 * u, `${label} ${discKind} ${mode} u=${u}: single-line chord (${at.line1s.toFixed(1)}) must fit 4 CJK chars (>= ${(54 * u).toFixed(1)})`);
+        const yBot1 = at.name - RINGS.lead + (lhMult - 2) * u;
+        const cornerR1 = Math.hypot(at.line1s / 2, yBot1);
+        const gap1Px = (trueInnerRim - cornerR1) * k;
+        assert.ok(gap1Px >= 2.0, `${label} ${discKind} ${mode} u=${u}: single-line bottom-to-rim screen gap ${gap1Px.toFixed(2)}px < 2px`);
+        const yBot2 = at.name2 - RINGS.lead + (2 * lhMult - 2) * u;
+        const cornerR2 = Math.hypot(at.line2 / 2, yBot2);
+        const bottomGapPx = (trueInnerRim - cornerR2) * k;
+        assert.ok(bottomGapPx >= 2.0, `${label} ${discKind} ${mode} u=${u}: 2-line bottom-to-rim screen gap ${bottomGapPx.toFixed(2)}px < 2px`);
       }
     }
   }

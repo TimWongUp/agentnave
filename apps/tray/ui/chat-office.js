@@ -1211,6 +1211,7 @@ const DESK_FRAME = 18; // a desk's side padding and border around its scene
 const DESK_PAD = 16; // the same padding alone, inside the card's border
 const DESK_W = 248; // about a full desk's scene on the canvas, whose scale is the camera's
 const DESK_FOOT = 0.708; // where the legs of a desk end in its scene, as a share of its width; the rest under them is empty
+const DESK_BOARD = 0.521; // exact bottom of the wooden tabletop (desk.webp y=0.535 inside .l-desk at top:35% of .scene)
 function deskSceneWidth() {
   const desk = el.floor?.querySelector?.(".desk:not(.worker)") || el.desks.querySelector(".desk");
   if (el.direct) return DESK_W;
@@ -1592,7 +1593,7 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, liftR = 0, deskFloor = 0, bias = 0.35, rows, free }) {
+function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, rim = 0, rimPad = 0, floor1 = 0, floor2 = 0, tightFloor1 = 0, tightFloor2 = 0, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
   const arcU = Math.min(u, arcMaxU);
   const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
@@ -1606,31 +1607,35 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   const top = topHair - HAIR * scene, foot = DESK_FOOT * scene;
   let name = top + foot + off * wide;
   let name2 = name;
-  // For multi-line names (or boss 2-row name+status), lift just enough to keep line 2 clear of the inner rim,
-  // while keeping single-line lead names at `name` (below desk legs) and clamping 2-line lead names below the desk board.
-  if (minLine2 && rows && free) {
-    const safeR = liftR || free;
-    const needHalf = (minLine2 * u) / 2;
-    const maxY2 = Math.sqrt(Math.max(0, safeR * safeR - needHalf * needHalf));
+  // Shrink the safe inner radius by rimPad*u so every rendered line corner keeps >= 2px screen clearance to the tightest inner rim.
+  const safeR = Math.min(free || Infinity, rim && rimPad ? rim - rimPad * u : Infinity);
+  const boundR = Number.isFinite(safeR) ? safeR : 0;
+  if (minLine2 && rows && boundR) {
     const spanU = rows.reduce((a, b) => a + b) - 2;
+    const needHalf = (minLine2 * u) / 2;
+    const maxY2 = Math.sqrt(Math.max(0, boundR * boundR - needHalf * needHalf));
     const lifted = Math.min(name, R + maxY2 - spanU * u);
-    if (deskFloor) {
+    if (floor2) {
+      // Below u=3.05 names stay strictly below desk legs; only at ultra-compact u>=3.05 (1280x800 + meeting) may names rise
+      // over the lower legs/shoes while staying strictly below the wooden tabletop bottom (DESK_BOARD).
+      const f1 = u >= 3.05 && tightFloor1 ? tightFloor1 : floor1;
+      const f2 = u >= 3.05 && tightFloor2 ? tightFloor2 : floor2;
       const needHalf1 = (56 * u) / 2;
-      const maxY1 = Math.sqrt(Math.max(0, free * free - needHalf1 * needHalf1));
-      name = Math.max(top + 0.63 * scene, Math.min(name, R + maxY1 - (rows[0] - 2) * u));
-      name2 = Math.max(top + deskFloor * scene, lifted);
+      const maxY1 = Math.sqrt(Math.max(0, boundR * boundR - needHalf1 * needHalf1));
+      name = Math.max(top + f1 * scene, Math.min(name, R + maxY1 - (rows[0] - 2) * u));
+      name2 = Math.max(top + f2 * scene, lifted);
     } else {
       name = name2 = lifted;
     }
   }
-  const chords = rows && free
+  const chords = rows && boundR
     ? Object.fromEntries(rows.map((_, i) => {
         const y = name2 - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
-        return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, free * free - y * y))];
+        return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, boundR * boundR - y * y))];
       }))
     : {};
-  const line1s = rows && free
-    ? 2 * Math.sqrt(Math.max(0, free * free - (name - R + (rows[0] - 2) * u) ** 2))
+  const line1s = rows && boundR
+    ? 2 * Math.sqrt(Math.max(0, boundR * boundR - (name - R + (rows[0] - 2) * u) ** 2))
     : 0;
   return {
     scene, top, foot, name, name2, line1s, ...chords,
@@ -1638,21 +1643,21 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   };
 }
 const TEXTS = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.042, rows: [14.2, 14.2], free: 129.8, minLine2: 42, arc: true, arcTop: 5.5, arcGap: 6.2, arcSlope: 17.8, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.042, rows: [14.2, 14.2], free: 129.8, rim: 135.6, rimPad: 2.35, minLine2: 45, floor1: 0.61, floor2: 0.60, arc: true, arcTop: 5.5, arcGap: 6.2, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.036, rows: [13.2, 13.2], free: 133.5, liftR: 125.5, minLine2: 38, deskFloor: 0.555, arc: true, arcTop: 7.5, arcGap: 7.2, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.036, rows: [13.2, 13.2], rim: 135.6, rimPad: 2.45, minLine2: 42, floor1: 0.63, floor2: 0.60, tightFloor1: 0.56, tightFloor2: 0.522, arc: true, arcTop: 7.5, arcGap: 7.2, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
 const PLATES = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.052, rows: [14.2, 14.2], free: 127.0, minLine2: 45, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.052, rows: [14.2, 14.2], free: 127.0, rim: 134.4, rimPad: 2.35, minLine2: 45, floor1: 0.61, floor2: 0.60, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [13.2, 13.2], free: 132.5, liftR: 124.5, minLine2: 38, deskFloor: 0.548, arc: true, arcTop: 7.5, arcGap: 6.5, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [13.2, 13.2], rim: 134.4, rimPad: 2.25, minLine2: 42, floor1: 0.63, floor2: 0.60, tightFloor1: 0.56, tightFloor2: 0.522, arc: true, arcTop: 7.5, arcGap: 6.5, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 function inPlate(R, u, plate) {
