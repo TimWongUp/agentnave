@@ -238,26 +238,40 @@ impl Group {
         messages.sort_by_key(|m| timestamp(text(m, "time")));
         messages
     }
-    /// Select whole teams in the office. The panel keeps its independent flat, prompt-ordered
-    /// list of active desks plus the latest idle desks.
-    pub(super) fn desks(
+    /// Select whole teams, direct employees, and meetings in the office under one `limit`
+    /// (ADR-0169): each meeting consumes one slot, busy units always appear (allowing overflow),
+    /// and settled failures drop out after the same half-hour window.
+    pub(super) fn office_slots(
         &self,
         limit: usize,
-        panel: bool,
         listed: usize,
         referenced: &BTreeSet<String>,
-    ) -> (Vec<Value>, Value) {
+    ) -> (Vec<Value>, Value, Vec<Value>) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_micros() as i64);
+        self.office_slots_at(limit, listed, referenced, now)
+    }
+
+    pub(super) fn office_slots_at(
+        &self,
+        limit: usize,
+        listed: usize,
+        referenced: &BTreeSet<String>,
+        now: i64,
+    ) -> (Vec<Value>, Value, Vec<Value>) {
+        enum Unit<'a> {
+            Desk(&'a Desk),
+            Room(usize),
+        }
         let swarm = self.swarm();
         let mut children: BTreeMap<&str, Vec<&Desk>> = BTreeMap::new();
         let mut roots = Vec::new();
         let mut shown = Vec::new();
         for d in self.desks.values() {
-            if !panel && let Some(lead) = swarm.get(&d.key).and_then(|s| s["lead"].as_str()) {
+            if let Some(lead) = swarm.get(&d.key).and_then(|s| s["lead"].as_str()) {
                 children.entry(lead).or_default().push(d);
-            } else if !panel && d.room.is_some() {
+            } else if d.room.is_some() {
                 shown.push(d);
             } else {
                 roots.push(d);
@@ -265,36 +279,76 @@ impl Group {
         }
         let members = |d: &Desk| children.get(d.key.as_str()).into_iter().flatten().copied();
         let working = |d: &Desk| {
-            d.active
-                || (!panel
-                    && swarm.contains_key(&d.key)
-                    && (d.status() == "pending" || d.asking > 0))
+            d.active || d.asking > 0 || (swarm.contains_key(&d.key) && d.status() == "pending")
         };
-        let busy = |d: &Desk| working(d) || members(d).any(working);
-        let recent = |d: &Desk| {
-            if panel {
-                d.prompted()
-            } else {
-                members(d).fold(d.last, |last, m| last.max(m.last))
-            }
-        };
-        roots.sort_by_cached_key(|d| (!busy(d), Reverse(recent(d)), &d.key));
-        let mut rest = Vec::new();
-        let mut used = 0;
-        for d in roots {
-            if busy(d) || (used < limit && (panel || !d.failure_settled(now, recent(d)))) {
-                if !panel || !d.active {
-                    used += 1;
+        let desk_busy = |d: &Desk| working(d) || members(d).any(working);
+        let desk_recent = |d: &Desk| members(d).fold(d.last, |last, m| last.max(m.last));
+
+        let mut rooms = self.rooms();
+        let mut units: Vec<(bool, Option<i64>, String, bool, Unit<'_>)> = roots
+            .into_iter()
+            .map(|d| {
+                let busy = desk_busy(d);
+                let recent = desk_recent(d);
+                let settled = d.failure_settled(now, recent);
+                (busy, recent, d.key.clone(), settled, Unit::Desk(d))
+            })
+            .collect();
+        for (idx, room) in rooms.iter().enumerate() {
+            let room_id = text(room, "id");
+            let room_status = text(room, "status");
+            let pending_review = room["pending_review"].as_u64().unwrap_or(0) > 0;
+            let room_desks: Vec<&Desk> = self
+                .desks
+                .values()
+                .filter(|d| d.room.as_deref() == Some(room_id))
+                .collect();
+            let seat_desks = array(room, "seats")
+                .filter_map(|s| self.desks.get(text(s, "desk")))
+                .chain(room_desks.iter().copied());
+            let mut seat_busy = false;
+            let mut recent = timestamp(text(room, "last_active"));
+            for d in seat_desks {
+                if d.active || d.asking > 0 {
+                    seat_busy = true;
                 }
-                shown.push(d);
-                shown.extend(members(d));
-            } else {
+                recent = recent.max(d.last);
+            }
+            let busy = active(room_status) || pending_review || seat_busy;
+            let settled = desk::failure_settled_status(room_status, now, recent);
+            units.push((
+                busy,
+                recent,
+                format!("room:{room_id}"),
+                settled,
+                Unit::Room(idx),
+            ));
+        }
+        units.sort_by(|a, b| (!a.0, Reverse(a.1), &a.2).cmp(&(!b.0, Reverse(b.1), &b.2)));
+
+        let mut rest = Vec::new();
+        let mut shown_rooms = vec![false; rooms.len()];
+        let mut used = 0;
+        for (busy, _, _, settled, unit) in units {
+            if busy || (used < limit && !settled) {
+                used += 1;
+                match unit {
+                    Unit::Desk(d) => {
+                        shown.push(d);
+                        shown.extend(members(d));
+                    }
+                    Unit::Room(idx) => {
+                        shown_rooms[idx] = true;
+                    }
+                }
+            } else if let Unit::Desk(d) = unit {
                 rest.push(d);
             }
         }
-        if !panel {
-            shown.sort_by_key(|d| (Reverse(d.first.unwrap_or_default()), &d.key));
+        for (room, is_shown) in rooms.iter_mut().zip(shown_rooms) {
+            room["shown"] = json!(is_shown);
         }
+        shown.sort_by_key(|d| (Reverse(d.first.unwrap_or_default()), &d.key));
         let value = |d: &Desk| {
             let mut value = d.value();
             value["swarm"] = swarm.get(&d.key).cloned().unwrap_or_default();
@@ -308,10 +362,59 @@ impl Group {
             let team = std::iter::once(d).chain(members(d));
             count += team.clone().count();
             if index < listed
-                || (!panel && swarm.contains_key(&d.key))
+                || swarm.contains_key(&d.key)
                 || team.clone().any(|m| referenced.contains(&m.key))
             {
                 folded.extend(team.map(value));
+            }
+        }
+        (
+            shown.into_iter().map(value).collect(),
+            json!({"count": count, "desks": folded}),
+            rooms,
+        )
+    }
+
+    /// The panel keeps its independent flat, prompt-ordered list of active desks plus the latest
+    /// idle desks.
+    pub(super) fn desks(
+        &self,
+        limit: usize,
+        panel: bool,
+        listed: usize,
+        referenced: &BTreeSet<String>,
+    ) -> (Vec<Value>, Value) {
+        if !panel {
+            let (desks, optimized, _) = self.office_slots(limit, listed, referenced);
+            return (desks, optimized);
+        }
+        let swarm = self.swarm();
+        let mut roots: Vec<&Desk> = self.desks.values().collect();
+        roots.sort_by_cached_key(|d| (!d.active, Reverse(d.prompted()), &d.key));
+        let mut shown = Vec::new();
+        let mut rest = Vec::new();
+        let mut used = 0;
+        for d in roots {
+            if d.active || used < limit {
+                if !d.active {
+                    used += 1;
+                }
+                shown.push(d);
+            } else {
+                rest.push(d);
+            }
+        }
+        let value = |d: &Desk| {
+            let mut value = d.value();
+            value["swarm"] = swarm.get(&d.key).cloned().unwrap_or_default();
+            value
+        };
+        let mut folded = Vec::new();
+        let mut count = 0;
+        for (index, d) in rest.into_iter().enumerate() {
+            count += 1;
+            if index < listed || referenced.contains(&d.key) {
+                folded.push(value(d));
             }
         }
         (

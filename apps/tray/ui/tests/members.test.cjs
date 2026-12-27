@@ -7,8 +7,8 @@ const { mirrorSettings } = require("./helpers/settings.cjs");
 function editor(fetch = async () => { throw new Error("unexpected request"); }, os = "macos") {
   const listeners = {}, controls = new Map();
   const control = (id) => {
-    if (!controls.has(id)) controls.set(id, { options: [], value: "8", classList: { toggle() {} },
-      append(node) { this.options.push(node); }, replaceChildren() {} });
+    if (!controls.has(id)) controls.set(id, { options: [], value: "6", dataset: {}, classList: { toggle() {} },
+      append(node) { this.options.push(node); }, replaceChildren() { this.options.length = 0; } });
     return controls.get(id);
   };
   const context = vm.createContext({
@@ -16,7 +16,10 @@ function editor(fetch = async () => { throw new Error("unexpected request"); }, 
     CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init?.detail; } },
     document: {
       getElementById: control,
-      createElement: (tag) => ({ tag, dataset: {}, setAttribute() {}, addEventListener() {}, appendChild() {} }),
+      createElement: (tag) => {
+        const node = { tag, attrs: {}, dataset: {}, textContent: "", setAttribute(k, v) { node.attrs[k] = v; }, getAttribute(k) { return node.attrs[k]; }, addEventListener() {}, appendChild(c) { if (typeof c === "string") node.textContent += c; } };
+        return node;
+      },
       createTextNode: (text) => text,
     },
     window: {
@@ -895,15 +898,17 @@ test("office desk limit defaults independently, posts only its key and rolls bac
     return { ok: sent.length === 1, status: 400, json: async () => ({}) };
   });
   await app.run("loadLimit()");
-  assert.equal(app.run("$('office-desk-limit').value"), "8");
+  assert.equal(app.run("$('office-desk-limit').value"), "6");
+  assert.deepEqual(app.run("$('office-desk-limit').options.map(o => o.getAttribute ? o.getAttribute('value') : o.value)"), ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]);
+  assert.equal(app.run("$('office-desk-limit').options[5].textContent"), "6（默认）");
   assert.equal(app.run("$('office-limit-label').textContent"), "办公室最多显示的完整小人数");
-  app.run("$('office-desk-limit').value = '6'");
+  app.run("$('office-desk-limit').value = '5'");
   await app.run("AN.settings.saveOfficeLimit()");
-  assert.deepEqual(sent[0], { version: 1, office_desk_limit: 6 });
+  assert.deepEqual(sent[0], { version: 1, office_desk_limit: 5 });
   assert.equal(app.run("limitDoc.max_running"), 2);
   app.run("$('office-desk-limit').value = '1'");
   await app.run("AN.settings.saveOfficeLimit()");
-  assert.equal(app.run("$('office-desk-limit').value"), "6");
+  assert.equal(app.run("$('office-desk-limit').value"), "5");
   assert.equal(app.run("$('max-running').value"), "2");
 });
 

@@ -70,8 +70,8 @@ const TICK_MS = 10e3;
 const tickOf = () => Math.floor(Date.now() / TICK_MS);
 const FIG = 100; // character size at meeting seats before any desk is drawn, in px (matches --fig in chat.css)
 const DONE_FOR = 8e3; // a desk that just finished shows its done frame this long
-const HOLD_MS = 10e3; // an ended room stays empty this long after its seats are back
-const FOLD_MS = 500; // then the desks below push it shut
+const HOLD_MS = 0; // a pushed-out room folds away immediately
+const FOLD_MS = 500; // fade-out duration when a room leaves the canvas
 const LEAVE_MS = HOLD_MS + FOLD_MS;
 
 // Tags stay short; the full text is in the tooltip.
@@ -165,6 +165,7 @@ const state = {
   locating: false,
   flashTimer: 0,
   ready: false,
+  resumeQuiet: false,
   refreshing: false,
   again: false,
 };

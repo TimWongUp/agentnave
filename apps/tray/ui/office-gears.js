@@ -112,6 +112,22 @@ globalThis.OfficeGears = (() => {
     return { Z, z, R, end, half, side, psi, pin, seats: at, title, shy, parts, key: `${seats}|${side}` };
   }
 
+  // Where the pointer is on a meeting, in one piece: all of the table as far as it swings, everyone at it with what they say,
+  // the title over them, the pinion, and at the table's end where the others are counted. What lies in the corners between
+  // these is the meeting's as well, or the pointer would change there for a few pixels. All of it winds one way round.
+  function zone({ Z, z, R, half, pin, more, title }) {
+    const { tip, step } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = Math.ceil(wheel(z).tip + 1), from = -half - SWING * step, to = more ? Math.max(-from, more.a) : -from;
+    const xy = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`, on = (r, a, [x, y] = [0, 0]) => xy(x + r * Math.sin(a), y + r * Math.cos(a)), round = (r, x, y) => `M${xy(x + r, y)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
+    const w = title.w / 2, over = `M${xy(-w, title.y - title.h - 14)}H${w.toFixed(1)}V${R.toFixed(1)}H${(-w).toFixed(1)}Z`;
+    // Straight across from the head at one end to that at the other: the hollow between them and the title is no gap either.
+    const table = `M${on(near, from)}L${on(near, to)}L${on(far, to)}A${far} ${far} 0 0 1 ${on(far, from)}Z`;
+    // The two lines that touch both the rim and the pinion, as far as the table goes.
+    const mid = Math.atan2(...pin), lean = Math.acos((far - small) / Math.hypot(...pin)), [a, b] = [Math.max(from, mid - lean), Math.min(to, mid + lean)];
+    const neck = `M${on(far, a)}L${on(near, mid)}L${on(far, b)}L${on(small, b, pin)}L${on(0, 0, pin)}L${on(small, a, pin)}Z`;
+    const count = more ? `${round(COUNT + 2, more.x, more.y)}M${xy(0, more.y - COUNT - 2)}H${more.x.toFixed(1)}V${more.y.toFixed(1)}H0Z` : "";
+    return over + table + neck + round(small, ...pin) + count;
+  }
+
   // ---- what turns them. A wheel is in one of two states, on the clock or at rest, and `at(t)` says where it is at any time:
   // its angle, how far it stands back, its place around the large one, and whether its teeth are between the other's.
   const root = document.documentElement, FIND = 420, SLIP = 300; // ms: to find the clock or lose its speed; to go in or out of the mesh
@@ -303,7 +319,7 @@ globalThis.OfficeGears = (() => {
 
   // ---- a meeting's gears: the sector on `host`, whose middle is where the curve's is, and the pinion on it. `plan`: as from
   // meeting(). They rock while the meeting goes on; when that stops they lose their speed where they are.
-  function bench(host, plan, { on, calm = false }) {
+  function bench(host, plan, { on, calm = false, enter = false }) {
     const t = now(), first = calm || still() || held !== null;
     if (host.bench && host.bench.plan.key !== plan.key) clear(host);
     if (!host.bench) {
@@ -313,11 +329,11 @@ globalThis.OfficeGears = (() => {
       hosts.add(host);
       host.bench = { plan, on: null, at: null, loops: [], way: [], parts: [{ ...rack, turn: (a) => (a * TAU) / plan.Z }, { ...pin, turn: (a) => pinion(plan, a) }] };
     }
-    const own = host.bench, before = own.at, quick = first || !before;
+    const own = host.bench, before = own.at, quick = first || (!before && !(enter && on));
     if (own.on === on) return;
     own.on = on;
     if (on && quick) own.at = (time) => ({ a: rock(time) });
-    else if (on) { const end = t + 2 * FIND, run = glide(before(t).a, speed(before, t), rock(end), (rock(end + 1) - rock(end - 1)) / 2, 2 * FIND); own.at = (time) => ({ a: time < end ? run(time - t) : rock(time) }); }
+    else if (on) { const start = before || (() => ({ a: 0 })), end = t + 2 * FIND, run = glide(start(t).a, speed(start, t), rock(end), (rock(end + 1) - rock(end - 1)) / 2, 2 * FIND); own.at = (time) => ({ a: time < end ? run(time - t) : rock(time) }); }
     else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }
     else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
     swing(host, t, quick ? 0 : 2 * FIND);
@@ -361,7 +377,7 @@ globalThis.OfficeGears = (() => {
   const belts = new Set();
   const strip = (kids) => { const i = document.createElement("i"), b = document.createElement("b"); b.append(sv("svg", {}, ...kids)); i.append(b); return i; };
   // `on`: the wheel turns, and so the chain runs. `long` may change while it does; the links stay where they are.
-  function belt(node, { long, from, to, u, on, calm = false }) {
+  function belt(node, { long, from, to, u, on, calm = false, enter = false }) {
     const t = now(), first = calm || still() || held !== null;
     let own = node.belt;
     if (own && own.u !== u) { slack(node); own = null; }
@@ -388,9 +404,9 @@ globalThis.OfficeGears = (() => {
       lay(own);
     }
     if (own.on === on) return;
-    const beat = pace(step), before = own.at, quick = first || !before;
+    const beat = pace(step), before = own.at, quick = first || (!before && !(enter && on));
     own.on = on;
-    if (on) { const a = quick ? beat : find(before, beat, t, step); own.at = (time) => ({ a: a(time) }); }
+    if (on) { const start = before || (() => ({ a: 0 })), a = quick ? beat : find(start, beat, t, step); own.at = (time) => ({ a: a(time) }); }
     else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }
     else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
     walk(node, t, quick ? 0 : FIND);
@@ -563,5 +579,5 @@ globalThis.OfficeGears = (() => {
     for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }
     return { Z, z, R, end, half, side, psi, pin, seats, more, title, shy, parts, crowd: true, key: `crowd|${side}` };
   }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, clear, prune, belt, send, slack, hold, refresh };
+  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, clear, prune, belt, send, slack, hold, refresh };
 })();

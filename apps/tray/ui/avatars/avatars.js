@@ -29,8 +29,13 @@
   }
   function paint(node) {
     const [kind, provider, model] = JSON.parse(node.dataset.avatar);
+    const id = kind === "family" ? provider : family(provider, model);
     const found = source(kind, provider, model);
     const [src, mono] = Array.isArray(found) ? found : [found];
+    if (id && kind !== "host") node.dataset.family = id;
+    else delete node.dataset.family;
+    if (mono) node.dataset.mono = "";
+    else delete node.dataset.mono;
     node.replaceChildren();
     // A clipped square owns the shape; transparent logos must not acquire a white tile.
     node.style.position = "relative";
@@ -42,7 +47,7 @@
       img.alt = "";
       img.src = src;
       const inset = kind === "host" ? "0" : "12%";
-      img.style.cssText = `position:absolute;inset:${inset};width:calc(100% - 2 * ${inset});height:calc(100% - 2 * ${inset});max-width:none;max-height:none;object-fit:contain;display:block${mono ? ";filter:invert(1)" : ""}`;
+      img.style.cssText = `position:absolute;inset:var(--logo-inset,${inset});width:calc(100% - 2 * var(--logo-inset,${inset}));height:calc(100% - 2 * var(--logo-inset,${inset}));max-width:none;max-height:none;object-fit:contain;display:block${mono ? ";filter:invert(1)" : ""}`;
       img.onerror = () => { img.remove(); node.textContent = String(model || "?").slice(0, 1).toUpperCase(); };
       node.append(img);
     } else node.textContent = String(model || "?").slice(0, 1).toUpperCase();

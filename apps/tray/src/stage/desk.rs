@@ -2,7 +2,13 @@
 use super::*;
 
 /// Microseconds, as in `timestamp`; the same half hour after which an idle desk reads as resting.
-const FAILURE_SETTLES_AFTER: i64 = 30 * 60 * 1_000_000;
+pub(super) const FAILURE_SETTLES_AFTER: i64 = 30 * 60 * 1_000_000;
+
+/// A failure nobody needs to act on stops standing out once the office has moved on from it.
+pub(super) fn failure_settled_status(status: &str, now: i64, last_activity: Option<i64>) -> bool {
+    matches!(status, "failed" | "unknown")
+        && last_activity.is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
+}
 
 /// A desk seen in one workspace: one native session (a private thread or a show seat), with
 /// the labels of its latest call and its history.
@@ -159,8 +165,7 @@ impl Desk {
 
     /// A failure nobody needs to act on stops standing out once the office has moved on from it.
     pub(super) fn failure_settled(&self, now: i64, last_activity: Option<i64>) -> bool {
-        matches!(self.status(), "failed" | "unknown")
-            && last_activity.is_some_and(|last| now - last > FAILURE_SETTLES_AFTER)
+        failure_settled_status(self.status(), now, last_activity)
     }
 
     pub(super) fn value(&self) -> Value {

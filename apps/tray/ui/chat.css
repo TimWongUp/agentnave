@@ -319,12 +319,12 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 /* character frames: one image per state; the nearest data-mood picks it. Only transform/opacity move. */
 .fig { display: block; }
 .fig video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% 100%; }
-.fig.video-on:not(.walk) img { display: none !important; }
-.fig.video-on:not(.walk) :is(.fig-a, .fig-b) { animation: none; }
+.fig.video-on img { display: none !important; }
+.fig.video-on :is(.fig-a, .fig-b) { animation: none; }
 /* Until its clip plays, a video character shows only the clip's first frame, still. */
-.fig.video:not(.video-on, .walk) img:not(.poster), .fig.video:not(.video-on) .fx { display: none !important; }
-.fig.video:not(.video-on, .walk) img.poster { display: block; }
-.fig.video:not(.video-on, .walk) :is(.fig-a, .fig-b) { animation: none; }
+.fig.video:not(.video-on) img:not(.poster), .fig.video:not(.video-on) .fx { display: none !important; }
+.fig.video:not(.video-on) img.poster { display: block; }
+.fig.video:not(.video-on) :is(.fig-a, .fig-b) { animation: none; }
 /* Each character's clips are scaled so every head top (hair, not horns or ears) and every pair of shoes line up. */
 /* A released player leaves its last frame as a canvas (and hides the poster) until the next clip shows. */
 .fig canvas.hold { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% 100%; }
@@ -333,10 +333,7 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 .fig video.next { opacity: 0; }
 /* A WebM clip change shows the new player above the old one for a frame, so the figure never blanks. */
 .fig video.over { z-index: 1; }
-.fig.walk :is(video, img.poster, canvas.hold) { display: none; }
-.fig.warping { opacity: 1 !important; filter: none; }
-.fig.warping :is(.fig-a, .fig-b) { animation: none; }
-[data-mood] .fig.video:not(.walk) { filter: none; }
+[data-mood] .fig.video { filter: none; }
 .fig-a, .fig-b { position: absolute; inset: 0; transform-origin: 50% 100%; }
 .fig img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: 50% 100%; display: none; }
 .fig .s-idle { display: block; }
@@ -358,16 +355,16 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 [data-mood="failed"] .fig.no-sad { filter: grayscale(0.6); }
 /* on the frames, not the figure: a filter on the figure re-composites its whole subtree whenever a part moves */
 [data-mood="sleep"] .fig img { filter: saturate(0.8); }
-[data-mood] .fig.video:not(.walk) img, .fig.warping img { filter: none; }
+[data-mood] .fig.video img { filter: none; }
 /* the ahoge swings about its root, wide enough to see at desk size: at rest it drifts and now and
    then springs, it wags while working or speaking, flicks when done and droops asleep. Leaning the
    curl down onto the head creases it past about 10deg, so that side swings less. It stays put
-   through a blink, unlike the idle frame under it; a walking figure steps its two tufts instead */
+   through a blink, unlike the idle frame under it */
 .fig img.tuft { animation: tuft-boing calc(var(--cycle, 7s) / 2) ease-in-out var(--phase, 0s) infinite; }
-[data-mood="working"] .fig:not(.walk) img.tuft { --tilt: 16deg; animation: tuft-wag 0.35s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="speaking"] .fig:not(.walk) img.tuft { --tilt: 20deg; animation: tuft-wag 0.45s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="done"] .fig:not(.walk) img.tuft { --tilt: 26deg; animation: tuft-wag 0.22s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="sleep"] .fig:not(.walk) img.tuft { --tilt: 4deg; animation: tuft-wag 4s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="working"] .fig img.tuft { --tilt: 16deg; animation: tuft-wag 0.35s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="speaking"] .fig img.tuft { --tilt: 20deg; animation: tuft-wag 0.45s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="done"] .fig img.tuft { --tilt: 26deg; animation: tuft-wag 0.22s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="sleep"] .fig img.tuft { --tilt: 4deg; animation: tuft-wag 4s ease-in-out var(--phase, 0s) infinite alternate; }
 @keyframes tuft-boing {
   0%, 100% { transform: rotate(-5deg); } 30% { transform: rotate(5deg); } 56% { transform: rotate(-5deg); }
   62% { transform: rotate(10deg); } 69% { transform: rotate(-20deg); } 76% { transform: rotate(6deg); }
@@ -378,11 +375,11 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
    working and wag while speaking or done; the sleeping frame has no ear layers */
 .fig img.ear-l { --dir: -1; }
 .fig img.ear-r { --dir: 1; }
-.fig:not(.walk) img.part:is(.ear-l, .ear-r) { animation: ear-flick calc(var(--cycle, 7s) / 2) ease-in-out var(--phase, 0s) infinite; }
-.fig:not(.walk) img.part.ear-r { animation-delay: calc(var(--phase, 0s) - 0.12s); }
-[data-mood="working"] .fig:not(.walk) img.part:is(.ear-l, .ear-r) { animation-duration: 1.4s; }
-[data-mood="speaking"] .fig:not(.walk) img.part:is(.ear-l, .ear-r) { --tilt: 7deg; animation: ear-wag 0.45s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="done"] .fig:not(.walk) img.part:is(.ear-l, .ear-r) { --tilt: 10deg; animation: ear-wag 0.22s ease-in-out var(--phase, 0s) infinite alternate; }
+.fig img.part:is(.ear-l, .ear-r) { animation: ear-flick calc(var(--cycle, 7s) / 2) ease-in-out var(--phase, 0s) infinite; }
+.fig img.part.ear-r { animation-delay: calc(var(--phase, 0s) - 0.12s); }
+[data-mood="working"] .fig img.part:is(.ear-l, .ear-r) { animation-duration: 1.4s; }
+[data-mood="speaking"] .fig img.part:is(.ear-l, .ear-r) { --tilt: 7deg; animation: ear-wag 0.45s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="done"] .fig img.part:is(.ear-l, .ear-r) { --tilt: 10deg; animation: ear-wag 0.22s ease-in-out var(--phase, 0s) infinite alternate; }
 @keyframes ear-flick {
   0%, 74%, 91%, 100% { transform: rotate(0deg); } 78% { transform: rotate(calc(var(--dir) * 12deg)); }
   82% { transform: rotate(calc(var(--dir) * -2deg)); } 86% { transform: rotate(calc(var(--dir) * 8deg)); }
@@ -403,10 +400,10 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 /* a doll pendant hangs from a hairpin and swings like a pendulum about its hook: a gentle sway at
    rest, a quick small jiggle while working or speaking, a wide swing when done and almost still asleep */
 .fig img.pendant { --swing: 5deg; animation: pendant-swing 1.6s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="working"] .fig:not(.walk) img.pendant { --swing: 9deg; animation-duration: 0.45s; }
-[data-mood="speaking"] .fig:not(.walk) img.pendant { --swing: 9deg; animation-duration: 0.6s; }
-[data-mood="done"] .fig:not(.walk) img.pendant { --swing: 16deg; animation-duration: 0.3s; }
-[data-mood="sleep"] .fig:not(.walk) img.pendant { --swing: 2deg; animation-duration: 3s; }
+[data-mood="working"] .fig img.pendant { --swing: 9deg; animation-duration: 0.45s; }
+[data-mood="speaking"] .fig img.pendant { --swing: 9deg; animation-duration: 0.6s; }
+[data-mood="done"] .fig img.pendant { --swing: 16deg; animation-duration: 0.3s; }
+[data-mood="sleep"] .fig img.pendant { --swing: 2deg; animation-duration: 3s; }
 @keyframes pendant-swing { from { transform: rotate(calc(-1 * var(--swing))); } to { transform: rotate(var(--swing)); } }
 /* a starburst halo sits behind the head and turns about its centre, slowly at rest, faster at work
    and when done, barely asleep. The rays below the shoulders would pass behind the spreading hair
@@ -430,14 +427,14 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
    (WebKit lets animated custom properties drift apart between the two pieces). Walking frames keep it still */
 .fig img.part.devil-tail, .fig .chain { z-index: -1; }
 .fig .chain { position: absolute; inset: 0; }
-.fig:not(.walk) :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 5deg; --b: 8deg; --lag: 0.45s;
+.fig :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 5deg; --b: 8deg; --lag: 0.45s;
   animation: devil-a 2s ease-in-out var(--phase, 0s) infinite alternate; }
-.fig:not(.walk) img.part.devil-tail-tip { animation-name: devil-b; animation-delay: calc(var(--phase, 0s) - var(--lag)); }
-[data-mood="working"] .fig:not(.walk) :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 2.5deg; --b: 5deg; --lag: 0.12s; animation-duration: 0.5s; }
-[data-mood="speaking"] .fig:not(.walk) :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 8deg; --b: 8deg; --lag: 0.22s; animation-duration: 0.9s; }
-[data-mood="done"] .fig:not(.walk) :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 10deg; --b: 9deg; --lag: 0.09s; animation-duration: 0.35s; }
-:is([data-mood="sleep"], [data-mood="failed"]) .fig:not(.walk) :is(img.part.devil-tail, .devil-tail-chain) { animation: devil-droop-a 4s ease-in-out var(--phase, 0s) infinite alternate; }
-:is([data-mood="sleep"], [data-mood="failed"]) .fig:not(.walk) img.part.devil-tail-tip { animation: devil-droop-b 4s ease-in-out calc(var(--phase, 0s) - 1s) infinite alternate; }
+.fig img.part.devil-tail-tip { animation-name: devil-b; animation-delay: calc(var(--phase, 0s) - var(--lag)); }
+[data-mood="working"] .fig :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 2.5deg; --b: 5deg; --lag: 0.12s; animation-duration: 0.5s; }
+[data-mood="speaking"] .fig :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 8deg; --b: 8deg; --lag: 0.22s; animation-duration: 0.9s; }
+[data-mood="done"] .fig :is(img.part.devil-tail, .devil-tail-chain, img.part.devil-tail-tip) { --a: 10deg; --b: 9deg; --lag: 0.09s; animation-duration: 0.35s; }
+:is([data-mood="sleep"], [data-mood="failed"]) .fig :is(img.part.devil-tail, .devil-tail-chain) { animation: devil-droop-a 4s ease-in-out var(--phase, 0s) infinite alternate; }
+:is([data-mood="sleep"], [data-mood="failed"]) .fig img.part.devil-tail-tip { animation: devil-droop-b 4s ease-in-out calc(var(--phase, 0s) - 1s) infinite alternate; }
 @keyframes devil-a { from { transform: rotate(calc(-0.25 * var(--a))); } to { transform: rotate(var(--a)); } }
 @keyframes devil-b { from { transform: rotate(calc(-0.3 * var(--b))); } to { transform: rotate(var(--b)); } }
 @keyframes devil-droop-a { from { transform: rotate(8deg); } to { transform: rotate(10deg); } }
@@ -450,13 +447,13 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
 .fig img.part.tail { z-index: -1; }
 .fig[data-char="gemini"] { --gentle: 0.5; }
 .fig[data-char="deepseek"] { --gentle: 0.6; --reach: 0.5; }
-.fig:not(.walk) img.part.tail { --amp: 6deg; rotate: 0deg;
+.fig img.part.tail { --amp: 6deg; rotate: 0deg;
   animation: tail-sway 2.4s ease-in-out var(--phase, 0s) infinite alternate, tail-flick calc(var(--cycle, 7s) * 0.9) ease-out var(--phase, 0s) infinite; }
-[data-mood="working"] .fig:not(.walk) img.part.tail { --amp: 5deg; animation: tail-sway 0.6s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="speaking"] .fig:not(.walk) img.part.tail { --amp: 9deg; animation: tail-sway 0.8s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="done"] .fig:not(.walk) img.part.tail { --amp: 12deg; animation: tail-sway 0.3s ease-in-out var(--phase, 0s) infinite alternate; }
-[data-mood="done"] .fig[data-char="deepseek"]:not(.walk) img.part.tail { --amp: 6deg; }
-:is([data-mood="sleep"], [data-mood="failed"]) .fig:not(.walk) img.part.tail { --amp: 2deg; animation: tail-sway 4s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="working"] .fig img.part.tail { --amp: 5deg; animation: tail-sway 0.6s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="speaking"] .fig img.part.tail { --amp: 9deg; animation: tail-sway 0.8s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="done"] .fig img.part.tail { --amp: 12deg; animation: tail-sway 0.3s ease-in-out var(--phase, 0s) infinite alternate; }
+[data-mood="done"] .fig[data-char="deepseek"] img.part.tail { --amp: 6deg; }
+:is([data-mood="sleep"], [data-mood="failed"]) .fig img.part.tail { --amp: 2deg; animation: tail-sway 4s ease-in-out var(--phase, 0s) infinite alternate; }
 @keyframes tail-sway { from { rotate: calc(-1 * var(--amp) * var(--gentle, 1)); } to { rotate: calc(var(--amp) * var(--gentle, 1) * var(--reach, 1)); } }
 @keyframes tail-flick {
   0%, 80%, 100% { transform: none; } 84% { transform: rotate(calc(-12deg * var(--gentle, 1))); }
@@ -466,24 +463,24 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
    where they join the head, hair or body, so they turn without a cut edge. They sway out and back the way the
    clips do, every 1.25s and half as fast asleep, by less than the clips so the fade stays hidden (--swing) */
 /* :root and the doubled .part outweigh the older per-mood part rules (tails, lop ears, cat ears) above and below */
-:root .fig:is([data-char="gemini"], [data-char="glm"], [data-char="grok"], [data-char="hunyuan"], [data-char="deepseek"], [data-char="codex"]):not(.walk) img.part.part {
+:root .fig:is([data-char="gemini"], [data-char="glm"], [data-char="grok"], [data-char="hunyuan"], [data-char="deepseek"], [data-char="codex"]) img.part.part {
   z-index: -1; --dir: 1; --swing: 8deg; transform: none; animation: hinge-sway 1.25s ease-in-out var(--phase, 0s) infinite; }
-:root .fig:is([data-char="gemini"], [data-char="deepseek"], [data-char="codex"]):not(.walk) img.part.part:is(.ear-l, .lop-l, .wing-l) { --dir: -1; animation-delay: calc(var(--phase, 0s) - 0.1s); }
-:root .fig[data-char="codex"]:not(.walk) img.part.part:is(.wing-l, .wing-r) { --swing: 6deg; }
-:root :is([data-mood="speaking"], [data-mood="review"], [data-mood="done"]) .fig[data-char="gemini"]:not(.walk) img.part.part:is(.ear-l, .ear-r) { --swing: 6deg; }
-:root [data-mood="done"] .fig[data-char="gemini"]:not(.walk) img.part.part { animation-duration: 0.65s; }
-:root [data-mood="sleep"] .fig:is([data-char="gemini"], [data-char="glm"], [data-char="grok"], [data-char="hunyuan"], [data-char="deepseek"], [data-char="codex"]):not(.walk) img.part.part {
+:root .fig:is([data-char="gemini"], [data-char="deepseek"], [data-char="codex"]) img.part.part:is(.ear-l, .lop-l, .wing-l) { --dir: -1; animation-delay: calc(var(--phase, 0s) - 0.1s); }
+:root .fig[data-char="codex"] img.part.part:is(.wing-l, .wing-r) { --swing: 6deg; }
+:root :is([data-mood="speaking"], [data-mood="review"], [data-mood="done"]) .fig[data-char="gemini"] img.part.part:is(.ear-l, .ear-r) { --swing: 6deg; }
+:root [data-mood="done"] .fig[data-char="gemini"] img.part.part { animation-duration: 0.65s; }
+:root [data-mood="sleep"] .fig:is([data-char="gemini"], [data-char="glm"], [data-char="grok"], [data-char="hunyuan"], [data-char="deepseek"], [data-char="codex"]) img.part.part {
   --swing: 4deg; animation-duration: 2.5s; }
 @keyframes hinge-sway { 0%, 100% { rotate: calc(-0.3 * var(--dir) * var(--swing)); } 50% { rotate: calc(var(--dir) * var(--swing)); } }
 /* the dragon's tail slides along itself like a snake, out and back with a pause at each end: it turns
    about the centre of its own arc (parts.json), so it follows its own path. Both ends are cut off under
    the hair and the skirt, and the cuts show past about +5deg and -18deg. Asleep it hardly moves */
-.fig[data-char="codex"]:not(.walk) img.part.tail { --k: 1; rotate: none;
+.fig[data-char="codex"] img.part.tail { --k: 1; rotate: none;
   animation: tail-slither 5.1s var(--phase, 0s) infinite; }
-[data-mood="working"] .fig[data-char="codex"]:not(.walk) img.part.tail { --k: 0.7; animation-duration: 1.8s; }
-[data-mood="speaking"] .fig[data-char="codex"]:not(.walk) img.part.tail { --k: 0.85; animation-duration: 2.6s; }
-[data-mood="done"] .fig[data-char="codex"]:not(.walk) img.part.tail { --k: 1; animation-duration: 1.4s; }
-:is([data-mood="sleep"], [data-mood="failed"]) .fig[data-char="codex"]:not(.walk) img.part.tail { --k: 0.25; animation-duration: 10s; }
+[data-mood="working"] .fig[data-char="codex"] img.part.tail { --k: 0.7; animation-duration: 1.8s; }
+[data-mood="speaking"] .fig[data-char="codex"] img.part.tail { --k: 0.85; animation-duration: 2.6s; }
+[data-mood="done"] .fig[data-char="codex"] img.part.tail { --k: 1; animation-duration: 1.4s; }
+:is([data-mood="sleep"], [data-mood="failed"]) .fig[data-char="codex"] img.part.tail { --k: 0.25; animation-duration: 10s; }
 @keyframes tail-slither {
   0%, 10%, 100% { transform: rotate(calc(4deg * var(--k))); animation-timing-function: cubic-bezier(.45, 0, .15, 1); }
   42%, 56% { transform: rotate(calc(-16deg * var(--k))); animation-timing-function: cubic-bezier(.45, 0, .15, 1); }
@@ -493,13 +490,13 @@ html:has(body.chat-page) { scrollbar-gutter: auto; }
    stretching as it lands. Working, the ears lag the typing bob; asleep they barely stir */
 .fig img.lop-l { --out: 1; }
 .fig img.lop-r { --out: -1; }
-.fig:not(.walk) img.part:is(.lop-l, .lop-r) { --amp: 1.6deg; rotate: 0deg;
+.fig img.part:is(.lop-l, .lop-r) { --amp: 1.6deg; rotate: 0deg;
   animation: lop-sway 2.6s cubic-bezier(.45, 0, .55, 1) var(--phase, 0s) infinite alternate, lop-drop 6s linear var(--phase, 0s) infinite; }
-.fig:not(.walk) img.part.lop-r { animation-delay: calc(var(--phase, 0s) - 1.1s), calc(var(--phase, 0s) - 3.2s); animation-duration: 2.9s, 7s; }
-[data-mood="working"] .fig:not(.walk) img.part:is(.lop-l, .lop-r) { --amp: 1.4deg; animation: lop-sway 1.1s cubic-bezier(.45, 0, .55, 1) var(--phase, 0s) infinite alternate, lop-bob 0.5s ease-in-out var(--phase, 0s) infinite; }
-[data-mood="speaking"] .fig:not(.walk) img.part:is(.lop-l, .lop-r) { --amp: 2.4deg; animation: lop-sway 0.9s cubic-bezier(.45, 0, .55, 1) var(--phase, 0s) infinite alternate; }
-[data-mood="done"] .fig:not(.walk) img.part:is(.lop-l, .lop-r) { animation: lop-drop 1.4s linear var(--phase, 0s) infinite; }
-[data-mood="sleep"] .fig:not(.walk) img.part:is(.lop-l, .lop-r) { --amp: 0.6deg; animation: lop-sway 5s ease-in-out var(--phase, 0s) infinite alternate; }
+.fig img.part.lop-r { animation-delay: calc(var(--phase, 0s) - 1.1s), calc(var(--phase, 0s) - 3.2s); animation-duration: 2.9s, 7s; }
+[data-mood="working"] .fig img.part:is(.lop-l, .lop-r) { --amp: 1.4deg; animation: lop-sway 1.1s cubic-bezier(.45, 0, .55, 1) var(--phase, 0s) infinite alternate, lop-bob 0.5s ease-in-out var(--phase, 0s) infinite; }
+[data-mood="speaking"] .fig img.part:is(.lop-l, .lop-r) { --amp: 2.4deg; animation: lop-sway 0.9s cubic-bezier(.45, 0, .55, 1) var(--phase, 0s) infinite alternate; }
+[data-mood="done"] .fig img.part:is(.lop-l, .lop-r) { animation: lop-drop 1.4s linear var(--phase, 0s) infinite; }
+[data-mood="sleep"] .fig img.part:is(.lop-l, .lop-r) { --amp: 0.6deg; animation: lop-sway 5s ease-in-out var(--phase, 0s) infinite alternate; }
 @keyframes lop-sway {
   from { rotate: calc(var(--out) * -0.5 * var(--amp)); transform: skewX(calc(var(--out) * 1.5 * var(--amp))); }
   to { rotate: calc(var(--out) * var(--amp)); transform: skewX(calc(var(--out) * -1.5 * var(--amp))); }
@@ -721,8 +718,11 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .hive-only button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
 .hive-only [aria-pressed="true"] b { color: inherit; }
 /* the picked state is the only one left standing on the floor too */
-.floor[data-only="run"] .desk:not([data-tone="run"]), .floor[data-only="ask"] .desk:not([data-tone="ask"]), .floor[data-only="done"] .desk:not([data-tone="done"]),
-.floor[data-only="bad"] .desk:not([data-tone="bad"], [data-tone="off"]), .floor[data-only]:not([data-only="run"]) .room { opacity: .2; }
+.floor[data-only="run"] :is(.desk, .room):not([data-tone="run"]),
+.floor[data-only="ask"] :is(.desk, .room):not([data-tone="ask"]),
+.floor[data-only="done"] .desk:not([data-tone="done"]),
+.floor[data-only="done"] .room,
+.floor[data-only="bad"] :is(.desk, .room):not([data-tone="bad"], [data-tone="off"]) { opacity: .2; }
 
 /* Shared by both layouts. */
 .floor { padding: 14px 18px 24px; align-items: start; }
@@ -827,9 +827,22 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 [data-tone="bad"] > .frame .line { stroke-dasharray: 118 9 170 36 27 0; } /* the wider gap is where the mark stands */
 .pod .desk:not(.worker) > .frame .line { transform: rotate(var(--crack)); }
 [data-tone="off"] > .frame .line { stroke-dasharray: 5 5; }
-/* only the disc or the piece itself is there for the pointer: the corners of its box lie on its neighbours */
+/* ---- the pointer. Each of them has one plain shape for it that stands still (chat-office.js, hitArea), below all they are drawn
+   with: teeth, water, chains, figures and text let it through, or it would change under a resting hand as they move. Over it are
+   only what has a click of its own: a mark, a seat, a number. ---- */
+.hit { display: none; }
+.stage .hit { position: absolute; z-index: -1; display: block; fill: none; stroke: transparent; stroke-linecap: round; pointer-events: none; } /* Chrome leaves a stroke of `none` out of what it asks, and WebKit whatever is outside the svg's own box */
+.hit :is(.whole, .ends) { pointer-events: all; }
+.hit .band { pointer-events: stroke; }
 .stage > .floor .desk { pointer-events: none; }
-.stage > .floor .desk > :is(.frame, .slice) .line { pointer-events: all; }
+.stage > .floor .desk > .slice .line { pointer-events: all; }
+.stage > .floor .desk > .say:not(:empty) { pointer-events: auto; }
+.stage :is(.boss-ring, .pod-more, .seat-more)::before { content: ""; position: absolute; border-radius: 50%; pointer-events: auto; }
+.stage .boss-ring::before { inset: calc(-3.5px - var(--case, 22px)); }
+.stage :is(.pod-more, .seat-more)::before { inset: -9px; }
+.stage :is(.room .mscene, .pod-more) * { pointer-events: none; }
+.stage .room .mscene :is(.seat, .seat-more) { pointer-events: auto; }
+.stage .room.closing *, .stage .room.closing *::before { pointer-events: none !important; }
 
 /* the supervisor has the centre. What stands in a ring is placed by chat-office.js (--top --name: where the scene and the
    text begin). */
@@ -837,7 +850,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone :is(.zone-h, .boss-row, .boss-mid) { display: contents; }
 .stage .zone-name { display: none; }
 .stage .boss-zone { pointer-events: none; }
-.stage .boss-zone :is(.boss-ring, .st, .cli, .r, .side-sec, button) { pointer-events: auto; }
+.stage .boss-zone :is(.boss-ring, .side-sec, button) { pointer-events: auto; }
 .stage .boss-zone :is(.boss-ring, .scene, .zone-h .r) { position: absolute; left: 0; right: 0; margin: 0 auto; }
 .stage .boss-zone .label { position: absolute; z-index: 2; left: 0; right: 0; top: var(--name); display: flex; flex-direction: column; align-items: center; gap: calc(1.5 * var(--tu, var(--u))); margin: 0 auto; pointer-events: none; }
 .stage .boss-ring { z-index: -1; --halo: color-mix(in srgb, var(--ink) 30%, var(--bg)); top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 3.5px solid var(--ink); border-radius: 50%;
@@ -953,8 +966,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .corner { display: none; }
 .stage > .corner { --u: 1px; position: absolute; z-index: 13; left: 16px; bottom: 14px; display: flex; gap: 6px; cursor: default; }
 .corner .optimized { padding: 0; border: 0; }
-.corner .optimized-h { width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
+.corner .optimized-h { position: relative; width: auto; height: 32px; gap: 6px; padding: 0 13px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--muted); font-size: 12px; font-weight: 550; line-height: 32px; white-space: nowrap; }
 .corner .optimized-h:is(:hover, [aria-expanded="true"]) { color: var(--ink); }
+.corner .optimized-h::before { content: ""; position: absolute; inset: 0 -3px; } /* they meet half way, with no gap for the pointer */
 .corner .optimized-h:focus-visible { outline: 1px solid var(--muted); outline-offset: 1px; }
 .corner .optimized-h b { color: inherit; font-weight: inherit; }
 .corner .optimized-h .r { width: 5px; height: 5px; margin: 0 1px -3px 4px; overflow: hidden; border: solid currentColor; border-width: 1.5px 0 0 1.5px; font-size: 0; transform: rotate(45deg); }
@@ -1034,11 +1048,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .dots i:nth-child(2) { animation-delay: .2s !important; }
 .dots i:nth-child(3) { animation-delay: .4s !important; }
 @keyframes dot { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
-/* over: they have gone back, and the empty room fades where it stands. A figure is gone once it has hopped away. */
-.room.closing .seat > .fig { opacity: 0; }
+/* displaced from the slot limit: the whole room fades out cleanly where it stands. */
 .stage > .floor .room.closing { transform-origin: 50% 0; }
-:root:not([data-still]) :is(.room.closing .seat > .fig, .stage .desk.away .scene > .fig) { transition: opacity 0s .72s; }
-:root:not([data-still]) .stage .desk.away > .say { transition: visibility 0s .7s; }
 
 /* the one mark that stands on a ring: a question or a failure */
 .floor .say { display: none; }
@@ -1072,8 +1083,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 
 /* the camera's buttons, and the card that shows on resting the pointer on someone */
 .cam, .peek { display: none; }
-.stage > .cam { position: absolute; z-index: 12; right: 16px; bottom: 14px; display: flex; gap: 2px; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: default; }
-.cam button { min-width: 28px; height: 26px; padding: 0 9px; border-radius: 99px; color: var(--muted); font-size: 12px; font-weight: 550; line-height: 26px; text-align: center; cursor: pointer; }
+.stage > .cam { position: absolute; z-index: 12; right: 16px; bottom: 14px; display: flex; padding: 3px; border-radius: 99px; background: color-mix(in srgb, var(--bg) 94%, transparent); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: default; }
+.cam button::before { content: ""; position: absolute; inset: 0; } /* square, so two of them leave no corner between */
+.cam button { position: relative; min-width: 28px; height: 26px; padding: 0 9px; border-radius: 99px; color: var(--muted); font-size: 12px; font-weight: 550; line-height: 26px; text-align: center; cursor: pointer; }
 .cam button:not([data-cam="fit"]) { padding: 0; font-size: 16px; font-weight: 400; }
 .cam button:hover { color: var(--ink); background: var(--office-active); }
 .office > .peek:not([hidden]) { position: absolute; z-index: 14; display: block; width: max-content; max-width: 268px; padding: 10px 14px 11px; border-radius: 14px; background: var(--office-panel); box-shadow: 0 0 0 1px var(--line-strong), 0 12px 32px #0004; transform: translateX(-50%); pointer-events: none; animation: peek var(--dur-in) var(--ease-out); }
@@ -1139,20 +1151,43 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .floor[data-layout="linear"] .boss-zone::after { content: ""; grid-area: 3 / 1 / 4 / -1; height: 1px; margin: 8px 0 -4px; background: var(--line); }
 [data-layout="linear"] .side-sec:not([hidden]) { display: block; }
 [data-layout="linear"] .side-rows { gap: 0; max-height: 204px; margin: 0; padding-inline: var(--box); scrollbar-gutter: auto; }
+.floor[data-layout="linear"] { --logo-box: 24px; }
+.floor[data-layout="linear"] .worker { --logo-box: 22px; }
+.floor[data-layout="linear"] .td-head { --logo-box: 17px; }
+.floor[data-layout="linear"] .model-logo, .floor[data-layout="linear"] .model-logo > :is(.avatar, img) { width: var(--logo-box); height: var(--logo-box); border-radius: 6px; }
+.floor[data-layout="linear"] .worker .model-logo, .floor[data-layout="linear"] .worker .model-logo > :is(.avatar, img) { border-radius: 5.5px; }
+/* Single shared per-family optical equalization across direct, lead, worker, and meeting rows in linear view. */
+.floor[data-layout="linear"] .model-logo > .avatar { --logo-inset: 8%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="claude"] { --logo-inset: 9%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="deepseek"] { --logo-inset: 8%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="gemini"] { --logo-inset: 2%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="doubao"] { --logo-inset: 12%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="qwen"] { --logo-inset: 13%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="hunyuan"] { --logo-inset: 20%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="minimax"] { --logo-inset: 3%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-family="muse"] { --logo-inset: 5%; }
+.floor[data-layout="linear"] .model-logo > .avatar[data-mono] { --logo-inset: 5%; transform: scale(.92); }
+.floor[data-layout="linear"] .model-logo > .avatar[data-mono][data-family="grok"],
+.floor[data-layout="linear"] .model-logo > .avatar[data-mono][data-family="kimi"] { --logo-inset: 2%; }
+.floor[data-layout="linear"] .finished-face { display: flex; align-items: center; justify-content: center; flex: none; }
 /* a meeting begins with the people in it, one behind the other; whoever is at their answer stands out of the round */
 [data-layout="linear"] .td-row:not([data-tone="run"], [data-tone="ask"]) { color: var(--soft); }
-[data-layout="linear"] .td-heads { --face: 22px; gap: 0; width: 56px; padding: 0; }
+[data-layout="linear"] .td-heads { --face: 26px; gap: 0; width: 70px; padding: 0; }
 [data-layout="linear"] .td-heads > * { display: grid; flex: none; place-items: center; box-sizing: border-box; width: var(--face); height: var(--face); margin: 0; border: 1.5px solid var(--bg); border-radius: 50%; background: var(--office-hover); box-shadow: none; font-size: 10px; }
-[data-layout="linear"] .td-heads > * + * { margin-left: -5px; }
-[data-layout="linear"] .td-head .model-logo, [data-layout="linear"] .td-head .model-logo > * { width: 13px; height: 13px; border-radius: 4px; }
+[data-layout="linear"] .td-heads > * + * { margin-left: -4px; }
+.floor[data-layout="linear"] .td-head .model-logo { border-radius: 0; }
+.floor[data-layout="linear"] .td-head .model-logo > .avatar { border-radius: 4px; }
+.floor[data-layout="linear"] .td-head .model-logo > .avatar[data-mono] { border-radius: 50%; }
 [data-layout="linear"] .td-row[data-tone="run"] .td-head:not([data-tone="run"]) .model-logo { opacity: .45; }
-[data-layout="linear"] .td-name { min-width: calc(var(--name) - 38px); } /* the people take 38px more than a logo */
+[data-layout="linear"] .td-name { min-width: calc(var(--name) - 46px); } /* the people take 46px more than a 24px logo */
 [data-layout="linear"] #direct .pod-grid { margin: 0 var(--box); }
 /* a team: at the end of the lead's row how many are back, and what opens the team or talks to it; its members one step in */
-.floor[data-layout="linear"] .pod, [data-layout="linear"] .folded-head { display: grid; grid-template-columns: 28px minmax(0,1fr) auto auto calc(var(--end) + 10px); align-items: center; column-gap: 10px; }
+.floor[data-layout="linear"] .pod, [data-layout="linear"] .folded-head { display: grid; grid-template-columns: 34px minmax(0,1fr) auto auto calc(var(--end) + 10px); align-items: center; column-gap: 10px; }
 .floor[data-layout="linear"] :is(.pod, .folded-team) { margin: 0 0 10px; padding: calc(var(--box) - 1px); border: 1px solid var(--line); border-radius: 12px; background: color-mix(in srgb, var(--ink) 3.5%, transparent); }
 .floor[data-layout="linear"] .desk[data-kind="lead"] { display: grid; grid-column: 1/-1; grid-row: 1; grid-template-columns: subgrid; font-weight: 650; }
 [data-layout="linear"] .desk[data-kind="lead"] .row-state { grid-column: 5; }
+[data-layout="linear"] .pod-h { pointer-events: none; } /* what is between its buttons is the lead's own row */
+[data-layout="linear"] .pod-h > * { pointer-events: auto; }
 [data-layout="linear"] .pod-h { z-index: 1; grid-column: 3/5; grid-row: 1; gap: 2px; }
 [data-layout="linear"] .folded-head > :is(.pod-tally, .pod-talk) { z-index: 1; grid-row: 1; }
 [data-layout="linear"] .folded-head > .pod-tally { grid-column: 3; }
@@ -1169,8 +1204,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .floor[data-layout="linear"] .pod-ask:not(:hover) { background: none; }
 .floor[data-layout="linear"] .pod-grid:not([hidden]) { display: grid; grid-template-columns: minmax(0,1fr); grid-column: 1/-1; gap: 0; margin: 0; }
 .floor[data-layout="linear"] :is(.worker, .pod-done) { --step: 28px; width: calc(100% - var(--step)); margin-left: var(--step); color: var(--soft); font-weight: 400; }
-.floor[data-layout="linear"] .worker[data-named] .who { min-width: calc(var(--name) + 2px - var(--step)); } /* its logo is 2px smaller */
-[data-layout="linear"] .worker .finished-face .model-logo, [data-layout="linear"] .worker .finished-face .model-logo > * { width: 16px; height: 16px; }
+.floor[data-layout="linear"] .worker[data-named] .who { min-width: calc(var(--name) + 2px - var(--step)); } /* its logo is 2px smaller (22px vs 24px) */
 /* the members who have finished, behind one row of the same list */
 .pod-rest[hidden] { display: none; }
 .pod-done { font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }

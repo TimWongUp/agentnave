@@ -69,13 +69,14 @@
 .gear.gear-outline { z-index: 1; }
 .gear b { position: absolute; inset: 0; display: block; will-change: transform; }
 .gear svg { display: block; width: 100%; height: 100%; overflow: visible; }
-:is(.gear, .rack, .pinion) path { --part: color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)); fill: color-mix(in srgb, var(--part) var(--solid), var(--bg)); stroke: color-mix(in srgb, var(--part) var(--cut), var(--bg)); stroke-width: 2; stroke-linejoin: round; pointer-events: all; transition: fill 220ms ease-out, stroke 220ms ease-out; }
+:is(.gear, .rack, .pinion) path { --part: color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)); fill: color-mix(in srgb, var(--part) var(--solid), var(--bg)); stroke: color-mix(in srgb, var(--part) var(--cut), var(--bg)); stroke-width: 2; stroke-linejoin: round; transition: fill 220ms ease-out, stroke 220ms ease-out; }
 .gear-outline path, .pinion path { fill: var(--bg); stroke-width: 2.2; }
 :root[data-still] :is(.gear, .rack, .pinion) path { transition: none; }
 :root[data-theme="light"] [data-tone="ask"] > :is(.gear, .table > i) path { stroke: color-mix(in srgb, var(--office-ask) 80%, var(--ink)); }
 [data-tone="bad"] > .gear path { --cut: var(--cut-bad); }
 :is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --part: var(--office-rest); --solid: 10%; }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > :is(.gear, .gear-outline) path,
+:root:not([data-office-theme="tide"])[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table path,
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is(.pod-more, .seat-more) .gear-more path { stroke: color-mix(in srgb, var(--ink) 44%, var(--bg)); }
 :is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table path { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
 :is(.worker:hover, .worker:focus-visible, .worker.sel) > .gear-outline path { stroke-width: 2.6; }
@@ -122,7 +123,8 @@
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame { border-radius: 50%; background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--glow-rest), var(--bg)) 12%, var(--office-ground) 68%); }
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact):is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .frame { --glow-rest: var(--glow); }
 :root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame .line { fill: none; }
-:root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face { z-index: 2; pointer-events: auto; }
+:root:not([data-office-theme="tide"]) .stage > .floor .worker .finished-face { z-index: 2; }
+:root:not([data-office-theme="tide"]) .stage > .floor .worker::before { content: ""; position: absolute; inset: -14px; border-radius: 50%; pointer-events: auto; } /* to the tips of its teeth */
 /* Layer-3 gears show only their toothed outer contour; hide the inner .frame ring inside .finished-face and express specialist/reviewer on the contour itself. */
 :root:not([data-office-theme="tide"]) .stage > .floor .worker .frame { display: none; }
 :root:not([data-office-theme="tide"]) .stage > .floor .worker[data-kind="pro"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: var(--office-pro); }
@@ -140,7 +142,8 @@
 /* ---- a meeting: a curved table on a sector gear, which a pinion on the supervisor's chain rocks to and fro (office-gears.js).
    The room has no walls; its title stands within the curve. ---- */
 :root:not([data-office-theme="tide"]) .stage .room { min-width: 0; max-width: none; padding: 0; border: 0; border-radius: 0; background: none; pointer-events: none; }
-:root:not([data-office-theme="tide"]) .stage .room :is(.zone-h, .seat, .bench path) { pointer-events: auto; }
+:root:not([data-office-theme="tide"]) .stage .room .zone-title { pointer-events: auto; }
+:root:not([data-office-theme="tide"]) .stage .room .seat::before { content: ""; position: absolute; inset: -24px -8px -56px; pointer-events: auto; } /* with the word over them and their part of the table */
 :root:not([data-office-theme="tide"]) .stage .table { position: absolute; left: var(--lx); top: var(--ly); display: block; }
 .table > i { position: absolute; left: 0; top: 0; display: block; }
 .table b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; will-change: transform; }
@@ -171,7 +174,7 @@
 
 /* ---- the supervisor's clock: a brass case around the plate, the hours and minutes on it, and hands that go round on the case
    instead of across the figure. The ring within says what the supervisor is at. ---- */
-:root:not([data-office-theme="tide"]) .stage .boss-zone { --gap: 58px; }
+:root:not([data-office-theme="tide"]) .stage .boss-zone { --gap: 58px; --case: 44px; }
 :root:not([data-office-theme="tide"]) .stage .boss-ring { box-shadow: 0 0 0 7px var(--bg), 0 0 0 10px var(--halo), 0 0 0 41.5px color-mix(in srgb, var(--brass) 11%, var(--bg)), 0 0 0 44px var(--bezel); }
 .minutes, .hours, .quarters { stroke: var(--brass); }
 .minutes { stroke-width: .6; opacity: .85; }

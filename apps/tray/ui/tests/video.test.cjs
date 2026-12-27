@@ -122,9 +122,8 @@ function player({ delayed = false, noFrameCallback = false, ext, jitter = 0 } = 
     },
     window: { devicePixelRatio: 2, addEventListener: (n, f) => { events[n] = f; }, matchMedia: () => ({ addEventListener() {} }) },
   });
-  const source = readFileSync(`${__dirname}/../common.js`, "utf8");
-  vm.runInContext(source.slice(source.indexOf("  const VIDEO_STATES"), source.indexOf("  // Every character teleports"))
-    + source.slice(source.indexOf("  let videoSync"), source.indexOf("  const head ="))
+  const source = readFileSync(`${__dirname}/../common.js`, "utf8").replace(/\r\n/g, "\n");
+  vm.runInContext(source.slice(source.indexOf("  const VIDEO_STATES"), source.indexOf("  const head ="))
     + "\nglobalThis.api = { syncVideo, videoPlayers };", ctx);
   async function step() {
     await Promise.resolve();
@@ -629,7 +628,7 @@ test("video packs stay off in static mode and switch figures in place across 272
       return { ok: true };
     },
   });
-  vm.runInContext(`${source.slice(start, end)}\nglobalThis.api = { figure, canWarp, loadVideoPacks };`, ctx);
+  vm.runInContext(`${source.slice(start, end)}\nglobalThis.api = { figure, loadVideoPacks };`, ctx);
   await new Promise(r => setImmediate(r));
 
   const gemini = ctx.api.figure("gemini");
@@ -640,8 +639,6 @@ test("video packs stay off in static mode and switch figures in place across 272
   assert.match(customGpt.style.cssText, /--vs:1\.092;--vo:95\.4%/);
   assert.equal(gemini.classList.contains("video"), false);
   assert.equal(customGpt.classList.contains("video"), false);
-  assert.equal(ctx.api.canWarp("gemini"), false);
-  assert.equal(ctx.api.canWarp("@gpt@c1"), false);
   assert.equal(fetches.some(u => u.includes("/art/video/")), false);
   await new Promise(r => setImmediate(r));
   const partsOf = fig => fig.querySelector(".fig-b").children.filter(c => c.classList.contains("part"));
@@ -654,8 +651,6 @@ test("video packs stay off in static mode and switch figures in place across 272
   assert.equal(customGpt.classList.contains("video"), true);
   assert.equal(previewGpt.classList.contains("video"), false);
   assert.equal(partsOf(gemini).length, 0);
-  assert.equal(ctx.api.canWarp("gemini"), true);
-  assert.equal(ctx.api.canWarp("@gpt@c1"), true);
   assert.equal(gemini.querySelector("img.poster").src, "/art/video/272/gemini/idle.webp?v=s272");
   assert.equal(customGpt.querySelector("img.poster").src, "/art/video/272/codex/idle.webp?v=s272");
   assert.ok(fetches.includes("/art/video/272/gemini/idle.mov?v=s272"));
@@ -682,8 +677,6 @@ test("video packs stay off in static mode and switch figures in place across 272
   await new Promise(r => setImmediate(r));
   assert.equal(gemini.classList.contains("video"), false);
   assert.equal(customGpt.classList.contains("video"), false);
-  assert.equal(ctx.api.canWarp("gemini"), false);
-  assert.equal(ctx.api.canWarp("@gpt@c1"), false);
   assert.equal(made.filter(v => v.src).length, 0);
   assert.equal(partsOf(gemini).length, 1);
   assert.equal(partsOf(ctx.api.figure("gemini", "s", true)).length, 0);

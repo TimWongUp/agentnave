@@ -4,11 +4,18 @@ function counts(c, ctx) {
   const states = [...ctx.desks.values()].map((d) => ChatSwarm.stateOf(d, ctx)), of = (state) => states.filter((one) => one === state).length;
   return { running: of("run"), asking: of("ask"), review: c.rooms.reduce((n, r) => n + (r.pending_review || 0), 0) };
 }
+// Whether a meeting is actively in session (running or awaiting supervisor review).
+const liveRoom = (r) => Boolean(r && urgent(r.status));
+// Whether a meeting occupies an office canvas slot: backend decides (`r.shown`);
+// older payloads without `shown` fall back to `liveRoom(r)`.
+const fullRoom = (r) => Boolean(r && (typeof r.shown === "boolean" ? r.shown : liveRoom(r)));
+const isLiveRoom = (id, ctx) => (ctx.liveRooms ? ctx.liveRooms.has(id) : Boolean(ctx.fullRooms?.has(id) && (!ctx.rooms?.get(id) || liveRoom(ctx.rooms.get(id)))));
+
 // Mood picks the character frame; word is the plain status shown under the desk.
 function deskMood(d, ctx) {
   const acts = activities(d);
   const meeting =
-    acts.find((a) => a.kind === "meeting" && ctx.fullRooms.has(a.room)) ||
+    acts.find((a) => a.kind === "meeting" && isLiveRoom(a.room, ctx)) ||
     seatedIn(d, ctx);
   const privateRun = acts.some(
     (a) => a.kind === "private" && a.status === "running",
@@ -45,7 +52,7 @@ function deskMood(d, ctx) {
 }
 // A seat that has answered stays at the table until its round ends, so it is never drawn twice.
 function seatedIn(d, ctx) {
-  if (!d.room || !ctx.fullRooms.has(d.room)) return null;
+  if (!d.room || !isLiveRoom(d.room, ctx)) return null;
   const seat = ctx.rooms.get(d.room)?.seats.find((s) => s.desk === d.key);
   return seat ? { room: d.room, seat: seat.seat } : null;
 }
@@ -84,6 +91,16 @@ const svg = (tag, attrs, ...children) => {
 // lead's fan, lit along its outer edge.
 const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200", "aria-hidden": "true" },
   svg("circle", { class: "line", r: "99", pathLength: "360" }), svg("circle", { class: "mark", r: "95", pathLength: "144" }));
+// Where the pointer is on somebody: one plain shape that stands still under all they are drawn with, out to the tips of their
+// teeth. Nothing that moves, no figure and no text takes the pointer (chat.css), so it never changes while the hand rests.
+const SWELL = 6; // how far the water around a ring rises
+const hitArea = () => svg("svg", { class: "hit", "aria-hidden": "true" }, svg("path", { class: "whole" }), svg("path", { class: "band" }), svg("path", { class: "ends" }));
+// Its own box holds all of the shape: `box` is [left, top, width, height] around the middle, which lies at `x`, `y` of the parent.
+function fitArea(area, box, x, y) {
+  setAttr(area, "viewBox", box.map((v) => v.toFixed(1)).join(" "));
+  Object.assign(area.style, { left: `calc(${x} + ${box[0].toFixed(1)}px)`, top: `calc(${y} + ${box[1].toFixed(1)}px)`, width: `${box[2].toFixed(1)}px`, height: `${box[3].toFixed(1)}px` });
+}
+const circlePath = (r, x = 0, y = 0) => `M${(x + r).toFixed(1)} ${y.toFixed(1)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
 const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
@@ -641,10 +658,24 @@ const roomTone = (r) => (answered(r) ? "ask" : urgent(r.status) ? "run" : r.stat
 function sideItems(c, ctx) {
   const recent = (a, b) => AN.at(b.last_active) - AN.at(a.last_active);
   return [...c.rooms]
-    .sort((a, b) => Number(fullRoom(b)) - Number(fullRoom(a)) || recent(a, b))
+    .sort((a, b) => Number(liveRoom(b)) - Number(liveRoom(a)) || Number(fullRoom(b)) - Number(fullRoom(a)) || recent(a, b))
     .map((r) => {
       const here = r.seats.map((s) => ctx.desks.get(s.desk)).filter(Boolean), tone = roomTone(r);
-      const seats = urgent(r.status) ? here.map((d) => ChatSwarm.seatTone(r, d)) : null;
+      const seats = liveRoom(r) ? here.map((d) => ChatSwarm.seatTone(r, d)) : null;
+      const ended = !liveRoom(r) && r.status !== "failed";
+      const waitingNext = r.status === "waiting" || r.round?.status === "waiting";
+      const rounds = (n) => L(`${n} 轮`, `${n} ${n === 1 ? "round" : "rounds"}`);
+      const brief = r.round
+        ? waitingNext
+          ? L(`第 ${r.round.number} 轮 · 等待下一轮`, `Round ${r.round.number} · Waiting for next round`)
+          : ended
+            ? L(`已结束 · ${rounds(r.round.number)}`, `Ended · ${rounds(r.round.number)}`)
+            : L(`第 ${r.round.number} 轮`, `Round ${r.round.number}`)
+        : waitingNext
+          ? L("等待下一轮", "Waiting for next round")
+          : ended
+            ? L("等待开始", "Waiting to start")
+            : "";
       return {
         kind: "room",
         scope: { kind: "room", id: r.id },
@@ -653,7 +684,7 @@ function sideItems(c, ctx) {
         sub: `${roundText(r)} · ${L(`${r.seats.length} 位参会`, `${r.seats.length} seats`)}`,
         tone,
         // linear says no more than this in the row, and the rest on hover
-        brief: r.round ? L(`第 ${r.round.number} 轮`, `Round ${r.round.number}`) : "",
+        brief,
         word: { ask: L("待审核", "To review"), bad: L("未成功", "Failed") }[tone] || "",
         who: seats ? here.map((d, i) => `${d.role || deskName(d)} ${SEAT[seats[i]]().word}`).join(L("、", ", ")) : "",
         seats,
@@ -719,10 +750,10 @@ function sideList(node, title, items) {
 }
 // The canvas keeps every meeting, over or not, behind a button in its corner: no line ever runs through them there.
 function meetingsNode(c, ctx) {
-  const open = Boolean(state.meetsOpen), live = c.rooms.filter(fullRoom).length, sel = activeSelection();
+  const open = Boolean(state.meetsOpen), live = c.rooms.filter(liveRoom).length, shown = c.rooms.filter(fullRoom).length, sel = activeSelection();
   const rec = (state.meetsRec ||= { list: h("div.optimized-rows.side-sec"), key: "" });
   if (open) sideList(rec.list, "", sideItems(c, ctx));
-  const key = JSON.stringify([document.documentElement.lang, open, c.rooms.length, live]);
+  const key = JSON.stringify([document.documentElement.lang, open, c.rooms.length, live, shown]);
   rec.el?.classList.toggle("sel", sel?.kind === "room");
   if (rec.key === key) return rec.el;
   rec.key = key;
@@ -831,7 +862,7 @@ function deskArt(rec, d, compact, inFan) {
     if (inFan) rec.el.prepend(rec.slice);
   }
   if (compact) {
-    if (rec.scene?.parentNode) { rec.scene.remove(); rec.frame.remove(); rec.arc?.node?.remove(); }
+    if (rec.scene?.parentNode) { rec.scene.remove(); rec.hit.remove(); rec.frame.remove(); rec.arc?.node?.remove(); }
     const key = linearOffice() ? JSON.stringify([d.provider, d.model, d.art_model]) : deskChar(d);
     if (rec.faceKey !== key) {
       rec.faceKey = key;
@@ -849,7 +880,7 @@ function deskArt(rec, d, compact, inFan) {
   }
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
-    rec.el.prepend((rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
+    rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
     OfficeLook.strip(rec.el);
   }
   dress(rec, deskChar(d), rec.scene, rec.front);
@@ -934,13 +965,25 @@ function updateDesk(rec, d, ctx, folded = false) {
 }
 
 // ---------------------------------------------------------------- meeting rooms
-// A room in session is drawn in full; finished rooms fold into one line each.
-const fullRoom = (r) => urgent(r.status);
 function roundText(r) {
   const n = r.round;
-  if (!n) return pick(GROUP, AN.ongoing(r.status))[0];
-  const order = n.order === "serial" ? L("依次回复", "In turn") : L("同时回复", "In parallel");
-  return L(`第 ${n.number} 轮 · ${urgent(r.status) ? order : pick(GROUP, r.status)[0]}`, `Round ${n.number} · ${urgent(r.status) ? order : pick(GROUP, r.status)[0]}`);
+  const rounds = (count) => L(`${count} 轮`, `${count} ${count === 1 ? "round" : "rounds"}`);
+  if (r.status === "running") {
+    if (!n) return pick(GROUP, "running")[0];
+    const order = n.order === "serial" ? L("依次回复", "In turn") : L("同时回复", "In parallel");
+    return L(`第 ${n.number} 轮 · ${order}`, `Round ${n.number} · ${order}`);
+  }
+  if (r.status === "review") {
+    return n ? L(`第 ${n.number} 轮 · 待审核`, `Round ${n.number} · Review`) : L("待审核", "Review");
+  }
+  if (r.status === "waiting" || n?.status === "waiting") {
+    return n ? L(`第 ${n.number} 轮 · 等待下一轮`, `Round ${n.number} · Waiting for next round`) : L("等待下一轮", "Waiting for next round");
+  }
+  if (r.status === "failed") {
+    return n ? L(`未成功 · ${rounds(n.number)}`, `Failed · ${rounds(n.number)}`) : L("未成功", "Failed");
+  }
+  if (!n) return L("等待开始", "Waiting to start");
+  return L(`已结束 · ${rounds(n.number)}`, `Ended · ${rounds(n.number)}`);
 }
 // A meeting is a room of its own: everyone's figure sits at one table, what they say over their head, their name and their
 // part below it. How the table is built and the room is walled is the theme's (chat.css, office-look.css).
@@ -961,7 +1004,7 @@ function createRoom(r) {
     crowdFolded: null,
   };
   rec.el = h("section.zone.room", { role: "button", tabindex: "0" },
-    rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
+    hitArea(), rec.table, h("h2.zone-h", {}, rec.title, h("span.room-at", {}, rec.state, rec.count)), rec.scene);
   const open = (event) => {
     if (event?.target?.closest?.(".seat-more")) {
       event.stopPropagation();
@@ -1061,9 +1104,10 @@ function updateRoom(rec, r, ctx) {
     return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, lastAt };
   });
   const roundNum = r.round?.number || 1;
-  const stateLabel = crowded
+  const stateLabel = crowded && r.status === "running"
     ? L(`第 ${roundNum} 轮 · 已作答 ${answered}/${r.seats.length}`, `Round ${roundNum} · ${answered}/${r.seats.length} replied`)
     : roundText(r);
+  const quietRoom = !liveRoom(r);
   setText(rec.state, stateLabel);
   setText(rec.count, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.el, "data-tone", tone);
@@ -1127,7 +1171,7 @@ function updateRoom(rec, r, ctx) {
     setAttr(s.el, "title", null);
     setAttr(s.el, "aria-label", null);
     dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
-    setSay(s.say, quiet || over ? "" : word, busy);
+    setSay(s.say, quiet || over || quietRoom ? "" : word, !quietRoom && busy);
     // the model's name and their part only; the card on hover has the rest
     setText(s.nm, name);
     setText(s.plate, absent ? word : d?.role || "");
@@ -1170,42 +1214,23 @@ function updateRoom(rec, r, ctx) {
     swapFade(rec.scene, meta, arrivingEl);
   }
 }
-// Whoever is called to a meeting vanishes at their desk and drops in at their seat, and goes back the same way when it is
-// over. Someone whose only place is the seat just comes in or leaves there. Nobody crosses the floor.
-const HOP_MS = 900; // from leaving one place until they are in the other
-const arrivals = new WeakMap(); // a figure -> its arrival under way; a newer one takes its place
-function comeIn(fig, wait) {
-  fig.style.visibility = "hidden";
-  clearTimeout(arrivals.get(fig));
-  arrivals.set(fig, setTimeout(() => {
-    arrivals.delete(fig);
-    fig.style.visibility = "";
-    if (fig.isConnected && canAnimate()) ART.warp(fig, "in");
-  }, wait));
-}
-function attend(animate, before) {
-  const lively = animate && (state.deskRecs.size || state.roomRecs.size) && canAnimate(), there = (rec) => rec?.fig?.isConnected && rec.fig, moved = new Set();
+// Participants appear directly at their seats in the room (enterRoom handles room + seat fade-in).
+// Only a participant's own desk fades out when going to a meeting and fades back in when it ends.
+const ROOM_FADE_MS = 260;
+const ROOM_FADE_EASE = "ease-out";
+const SEAT_STAGGER_MS = 60;
+function attend(animate) {
+  const lively = animate && canAnimate();
   for (const [key, rec] of state.deskRecs) {
     const to = rec.mood?.away || null, from = state.away.get(key) ?? null;
     if (to === from) continue;
     if (to) state.away.set(key, to);
     else state.away.delete(key);
-    const desk = there(rec), seat = there(state.seatRecs.get(to || from));
-    if (!lively || !desk || !seat) continue;
-    moved.add(to || from);
-    ART.warp(to ? desk : seat, "out");
-    comeIn(to ? seat : desk, HOP_MS);
+    const fig = rec.fig?.isConnected && rec.fig;
+    if (!lively || !fig) continue;
+    moves(fig.animate([{ opacity: to ? 1 : 0 }, { opacity: to ? 0 : 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE }));
   }
   for (const key of state.away.keys()) if (!state.deskRecs.has(key)) state.away.delete(key);
-  if (!lively) return;
-  for (const [id, rec] of state.roomRecs) {
-    const over = state.closing.has(id);
-    if (before.get(id) === over || (over && !before.has(id))) continue; // it goes on as it did
-    for (const { dataset } of rec.scene.querySelectorAll(".seat:not(.empty)")) {
-      const seat = !moved.has(dataset.key) && there(state.seatRecs.get(dataset.key));
-      if (seat) over ? ART.warp(seat, "out") : comeIn(seat, 0);
-    }
-  }
 }
 // What one desk's scene would measure if nothing held it back: read off a desk's card (the cap set
 // below narrows only the scene inside it, so it never feeds back), or, with none open, worked out
@@ -1281,7 +1306,7 @@ const canAnimate = () =>
   !linearOffice() && !reduceMotion.matches &&
   !AN.isHidden() &&
   !blurred() &&
-  typeof Element.prototype.animate === "function";
+  typeof globalThis.Element?.prototype?.animate === "function";
 // A flight already under way stands still with the window's pause and goes on from there.
 const moving = new Set();
 function moves(run) {
@@ -1292,7 +1317,20 @@ function moves(run) {
 }
 window.addEventListener("agentnave:pause", () => {
   const still = blurred();
-  for (const run of moving) still ? run.pause() : run.play();
+  if (still && typeof state !== "undefined") state.resumeQuiet = true;
+  for (const run of moving) still ? run.pause?.() : run.play?.();
+});
+if (typeof AN !== "undefined" && typeof AN.onVisibility === "function") {
+  AN.onVisibility(() => {
+    if (AN.isHidden?.() && typeof state !== "undefined") state.resumeQuiet = true;
+  });
+} else if (typeof document !== "undefined") {
+  document.addEventListener?.("visibilitychange", () => {
+    if (typeof AN !== "undefined" && AN.isHidden?.() && typeof state !== "undefined") state.resumeQuiet = true;
+  });
+}
+window.addEventListener("agentnave:office-shown", () => {
+  if (typeof state !== "undefined") state.resumeQuiet = true;
 });
 
 function renderOffice(c, ctx, n, newGroup) {
@@ -1322,19 +1360,22 @@ function renderOffice(c, ctx, n, newGroup) {
   if (!state.bossRec) state.bossRec = createBoss();
   updateBoss(state.bossRec, c, n);
 
+  const hiddenNow = AN.isHidden() || blurred() || Boolean(el.app?.inert);
+  if (hiddenNow) state.resumeQuiet = true;
+  const quiet = Boolean(state.resumeQuiet);
   // rooms first: desks need to know which rooms are drawn in full
   for (const id of state.roomRecs.keys())
     if (!ctx.rooms.has(id)) state.roomRecs.delete(id);
-  const live = new Set(), before = new Map([...state.roomRecs].map(([id]) => [id, state.closing.has(id)]));
-  // only rooms in session sit on the floor; finished ones are listed beside the boss. A room
-  // that has just ended stays briefly before fading out.
+  const live = new Set();
+  // Rooms selected by the backend's slot limit sit on the floor (including ended ones);
+  // a room displaced out of the limit fades out before removal.
   const now = Date.now();
   for (const r of c.rooms) {
     const rec = state.roomRecs.get(r.id);
     if (fullRoom(r)) {
       state.closing.delete(r.id);
       reopenFold(rec);
-    } else if (!state.closing.has(r.id) && rec?.el.isConnected && !newGroup && canAnimate()) {
+    } else if (!state.closing.has(r.id) && rec?.el.isConnected && !newGroup && !quiet && canAnimate()) {
       state.closing.set(r.id, now + LEAVE_MS);
       rec.fold = foldRoom(rec.el);
       setTimeout(() => state.chat && renderAll(state.chat), LEAVE_MS + 50);
@@ -1412,8 +1453,9 @@ function renderOffice(c, ctx, n, newGroup) {
     !state.bossRec.meets.hidden,
     rooms.map((r) => [r.id, state.roomRecs.get(r.id)?.crowdSlots || r.seats.length]),
   ]));
-  if (el.wires) drawWires();
-  attend(state.ready && !newGroup && !changed, before);
+  if (el.wires) drawWires(quiet);
+  attend(state.ready && !newGroup && !changed && !quiet);
+  if (!hiddenNow) state.resumeQuiet = false;
 }
 
 // Curves and times come from the shared motion tokens (theme.css), with the same values as fallback.
@@ -1520,8 +1562,8 @@ function wirePath(a, b, base) {
   return `M${p.mid} ${p.bottom} v14 H${rail} V${y} H${q.mid < rail ? q.right : q.x}`;
 }
 const routes = new Map();
-function drawWires() {
-  if (Orbit?.on()) return Orbit.place();
+function drawWires(quiet = false) {
+  if (Orbit?.on()) return Orbit.place(quiet);
   routes.clear();
 }
 
@@ -2088,6 +2130,9 @@ const Orbit = (() => {
     scene.style.width = scene.style.height = "";
     for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     setAttr(node, "data-lines", String(title.lines));
+    const area = node.querySelector(".hit");
+    fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
+    setAttr(area.children[0], "d", OfficeGears.zone(plan));
     // the table: its top, seen a little from above, and the front the names are on
     const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
     for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench .${name}`), "d", d);
@@ -2115,6 +2160,25 @@ const Orbit = (() => {
     const clearance = (a) => Math.min(angDist(a, wireAngle), ...workerAngles.map((w) => angDist(a, w)));
     return clearance(primary) >= clearance(fallback) ? primary : fallback;
   }
+  // A lead's or a direct report's own round, and with it a band that all the members and their number stand on: what is
+  // between two of them, or between them and the lead, is the team's as well, so the pointer never falls through a gap.
+  function reachOf(node, { Z, cells = [], more }, angles = []) {
+    const area = node.querySelector(".desk:not(.worker) > .hit") || node.querySelector(".hit"), G = OfficeGears;
+    if (!area) return;
+    const [whole, band, ends] = area.children, own = Z ? Math.ceil(G.wheel(Z).tip + 1) : RING.lead + SWELL, square = (r) => fitArea(area, [-r, -r, 2 * r, 2 * r], "50%", "50%");
+    setAttr(whole, "d", circlePath(own));
+    if (!angles.length) { square(own + 1); setAttr(band, "d", null); return setAttr(ends, "d", null); }
+    const small = G.wheel(G.TEETH.member).tip, [mid, wide] = Z ? [cells.length ? G.apart(Z) + G.OUT / 2 : more[1], 2 * small + G.OUT + 2] : cells.length ? [(cells[0][2] + cells[0][3]) / 2, cells[0][3] - cells[0][2] + 8] : [more[1] - RING.inset, 46];
+    // Its ends are round; where everyone has a piece of a round they go no further than the last piece does.
+    const off = Z || !cells.length ? 0 : Math.max(0, cells[0][1] - wide / 2 / mid), from = Math.min(...angles) - off, to = Math.max(...angles) + off;
+    const at = (a) => `${(mid * Math.cos(a)).toFixed(1)} ${(mid * Math.sin(a)).toFixed(1)}`;
+    square(mid + wide / 2 + 2);
+    setAttr(band, "stroke-width", wide.toFixed(1));
+    setAttr(band, "d", to - from < 0.01 ? `M${at(from)}l.01 0` : `M${at(from)}A${mid} ${mid} 0 ${to - from > Math.PI ? 1 : 0} 1 ${at(to)}`);
+    // And the corner between either end of the band and the round, up to the line that touches both.
+    const lean = Math.acos((own - wide / 2) / mid), on = (r, a, [x, y] = [0, 0]) => `${(x + r * Math.cos(a)).toFixed(1)} ${(y + r * Math.sin(a)).toFixed(1)}`;
+    setAttr(ends, "d", [[from, -1], [to, 1]].map(([a, way]) => { const cap = [mid * Math.cos(a), mid * Math.sin(a)]; return `M0 0L${on(own, a + way * lean)}L${on(wide / 2, a + way * lean, cap)}L${on(0, 0, cap)}Z`; }).join(""));
+  }
   function dress(node, spot) {
     const people = crowd(node), key = JSON.stringify([spot.Z, spot.w, spot.h, spot.fx - spot.x, spot.fy - spot.y, spot.turn, Boolean(spot.more), people.map((desk) => desk.dataset.key)]);
     if (dressed.get(node) === key) return;
@@ -2125,6 +2189,7 @@ const Orbit = (() => {
     node.style.setProperty("--ly", `${lead[1]}px`);
     const workerAngles = [...spot.cells.map((c) => spot.turn + flip * (Array.isArray(c) ? c[0] : c)), ...(spot.more ? [spot.turn + flip * spot.more[0]] : [])];
     const mark = pickSideMark(spot.turn + Math.PI, workerAngles);
+    reachOf(node, spot, workerAngles);
     node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
     node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
     node.style.setProperty("--crack", `${((mark * 180) / Math.PI + 45).toFixed(1)}deg`);
@@ -2160,16 +2225,31 @@ const Orbit = (() => {
   const hub = (node) => (node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node);
   // Turns everyone's wheel as their state has it: a small one runs in the mesh while its member is at work, and the large one
   // while anyone in the block is. A meeting's table is rocked while it goes on. Without gears there are none.
-  function turnGears(spots) {
+  function turnGears(spots, enteringRooms, quiet = false) {
     OfficeGears.prune(OfficeLook.geared() ? world : null);
     if (!OfficeLook.geared()) return;
+    const calm = !drawn || quiet || !canAnimate();
     for (const [node, spot] of spots) {
-      if (spot.plan) OfficeGears.bench(node.querySelector(".table"), spot.plan, { on: node.dataset.tone === "run", calm: !drawn || !canAnimate() });
+      if (spot.plan) OfficeGears.bench(node.querySelector(".table"), spot.plan, { on: node.dataset.tone === "run", calm, enter: Boolean(enteringRooms?.has(node)) });
       if (!spot.Z) continue;
       const host = hub(node);
       const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run" }));
-      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), turn: spot.turn, small, calm: !drawn || !canAnimate() });
+      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), turn: spot.turn, small, calm });
     }
+  }
+  function enterRoom(node) {
+    if (typeof node.animate !== "function") return;
+    moves(node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
+    seatsOf(node).filter((s) => !s.classList.contains("empty")).forEach((seat, i) => {
+      const delay = Math.min(i * SEAT_STAGGER_MS, 240);
+      const fig = seat.querySelector(".fig") || state.seatRecs.get(seat.dataset.key)?.fig;
+      const chair = seat.querySelector(".l-chair");
+      for (const part of [chair, fig])
+        if (part && typeof part.animate === "function")
+          moves(part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, delay, easing: ROOM_FADE_EASE, fill: "backwards" }));
+    });
+    if (!OfficeLook.geared() && node.lookTrim && typeof node.lookTrim.animate === "function")
+      moves(node.lookTrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: 120, easing: ROOM_FADE_EASE, fill: "backwards" }));
   }
   let inWheels = null, compactText = false; // which of the two ways the text was last placed
   const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, name === "rowh" ? String(Number(value.toFixed(3))) : `${Number(value.toFixed(2))}px`); };
@@ -2200,7 +2280,7 @@ const Orbit = (() => {
     const need = clamp(Math.ceil((READ / k) * 20) / 20, TEXT.at(-1), U_COMPACT_MAX);
     return at(need, true);
   }
-  function place() {
+  function place(quiet = false) {
     if (!visible() || !state.bossRec) return;
     mark();
     const nodeOf = (id) => { const desk = state.deskRecs.get(id)?.el; return id.startsWith("room:") ? state.roomRecs.get(id.slice(5))?.el : desk?.closest(".pod") || desk; };
@@ -2211,9 +2291,13 @@ const Orbit = (() => {
     order = blocks;
     const rest = el.desks.querySelector(".zone-empty");
     const all = [el.boss, ...blocks, ...(rest ? [rest] : [])];
-    // While the camera is on its way only someone who has no place yet is worth laying out for.
+    // While the camera is on its way only someone who has no place yet is worth laying out for;
+    // still re-balance two-line disc labels because updateDesk/ChatSwarm just refreshed their text.
     owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node));
-    if (owed) return settle();
+    if (owed) {
+      for (const node of blocks) if (!isRoom(node)) twoLines(node);
+      return settle(quiet);
+    }
     const { spots, lines, ...found } = arrange({ blocks, rest });
     // Under a camera the reader has put somewhere, what is in the middle of the view stays there.
     if (drawn && view?.free) {
@@ -2222,23 +2306,27 @@ const Orbit = (() => {
       if (was.fx !== now.fx || was.fy !== now.fy) view = { free: { k, x: x + (was.fx - now.fx) * k, y: y + (was.fy - now.fy) * k } };
     }
     ({ bounds, oval } = found);
-    const before = new Map(bodies), lively = drawn && canAnimate();
+    const before = new Map(bodies), lively = drawn && !quiet && canAnimate(), enteringRooms = new Set();
     bodies.clear();
     for (const [node, spot] of spots) {
       if (spot.cells) dress(node, spot);
       else if (spot.plan) furnish(node, spot);
       else if (node !== el.boss && !isRoom(node) && typeof spot.turn === "number") {
         const mark = pickSideMark(spot.turn + Math.PI);
+        reachOf(node, spot);
         node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
         node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
       }
+      if (isRoom(node) && !spot.plan) setAttr(node.querySelector(".hit").children[0], "d", null); // a box is its own shape; the table's is gone with it
       if (isRoom(node)) OfficeLook.wear(node, { arc: { key: `${spot.w}|${spot.h}`, w: spot.w, h: spot.h, r: ROOM.corner } });
       const was = placed.get(node);
       if (!was) sizes.observe(node);
+      if (lively && isRoom(node) && !was && !node.classList.contains("closing")) enteringRooms.add(node);
       if (was?.x !== spot.x || was.y !== spot.y || !node.style.left) Object.assign(node.style, { left: `${spot.x}px`, top: `${spot.y}px` });
       if (node === rest) continue;
-      // Whoever gets another place starts from the old one; a newcomer comes out from behind the supervisor.
-      const body = before.get(node) || { dx: 0, dy: 0, vx: 0, vy: 0 }, [mx, my] = was ? [was.fx - spot.fx, was.fy - spot.fy] : [-0.45 * spot.fx, -0.45 * spot.fy];
+      // Whoever gets another place starts from the old one; a new desk comes out from behind the supervisor,
+      // while a new meeting fades in directly in place without displacing neighbors.
+      const body = before.get(node) || { dx: 0, dy: 0, vx: 0, vy: 0 }, [mx, my] = was ? [was.fx - spot.fx, was.fy - spot.fy] : isRoom(node) ? [0, 0] : [-0.45 * spot.fx, -0.45 * spot.fy];
       if (lively) { body.dx += mx; body.dy += my; }
       if (lively && was && pull?.node === node) { pull.dx += mx; pull.dy += my; }
       bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, hook: spot.hook, reach: spot.reach }, node === el.boss && { mass: HANG.mass, reach: RING.boss + halo() }));
@@ -2246,16 +2334,15 @@ const Orbit = (() => {
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
-    turnGears(spots);
-    wire(lines);
+    turnGears(spots, enteringRooms, quiet);
+    wire(lines, enteringRooms, quiet);
+    for (const node of enteringRooms) enterRoom(node);
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
-    settle(!drawn);
-    if (!flight) {
-      syncTextScale(cam.k, true);
-      for (const node of blocks) if (!isRoom(node)) twoLines(node);
-      fitSeatCards();
-    }
+    settle(!drawn || quiet);
+    if (!flight) syncTextScale(cam.k, true);
+    for (const node of blocks) if (!isRoom(node)) twoLines(node);
+    if (!flight) fitSeatCards();
     anchor();
     drawn = true;
   }
@@ -2354,8 +2441,9 @@ const Orbit = (() => {
   // either ring by GAP.line; wherever the two are drawn to, it only turns and stretches.
   const ROOT = RING.boss + GAP.line;
   const strands = new Map();
-  function wire(lines) {
+  function wire(lines, enteringRooms, quiet = false) {
     routes.clear();
+    const calm = !drawn || quiet || !canAnimate();
     const ends = new Set(lines.map(({ to }) => to));
     for (const [to, { node }] of strands) if (!ends.has(to)) { OfficeGears.slack(node); node.remove(); strands.delete(to); }
     for (const { to, start, edge, reach } of lines) {
@@ -2379,17 +2467,22 @@ const Orbit = (() => {
       const over = to.classList.contains("closing");
       if (!over) { strand.fold?.cancel(); strand.fold = null; }
       else if (canAnimate()) strand.fold ||= strand.node.animate({ opacity: [1, 0] }, { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" });
+      const entering = Boolean(enteringRooms?.has(to));
       const gear = isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
       if (gear) {
         // A chain, from behind the supervisor's plate to behind the wheel it drives: it runs while that turns.
         const whole = Math.round(Math.hypot(...end));
         if (strand.long !== whole) strand.node.style.width = `${(strand.long = whole)}px`;
-        OfficeGears.belt(strand.node, { long: whole, from: RING.boss + halo(), to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, calm: !drawn || !canAnimate() });
+        OfficeGears.belt(strand.node, { long: whole, from: RING.boss + halo(), to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, calm, enter: entering });
+        if (entering && typeof strand.node.animate === "function")
+          moves(strand.node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
         continue;
       }
       if (strand.node.belt) OfficeGears.slack(strand.node);
       if (strand.long !== long) strand.node.style.width = `${(strand.long = long)}px`;
       OfficeLook.flow(strand.node, { from: RING.halo - GAP.line, to: long + GAP.line, u: text });
+      if (entering && typeof strand.node.animate === "function")
+        moves(strand.node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
     }
   }
 
@@ -2662,6 +2755,11 @@ const Orbit = (() => {
     sizing = setTimeout(rest, 140);
   }).observe(stage);
   window.addEventListener("agentnave:resized", rest);
+  document.fonts?.ready?.then(() => {
+    if (!drawn || !visible()) return;
+    for (const node of order) if (!isRoom(node)) twoLines(node);
+    fitSeatCards();
+  });
   return { on, place, reset, carry, follow, wide, zoom, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
 

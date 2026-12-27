@@ -34,7 +34,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 2,
-            "office_desk_limit": 8,
+            "office_desk_limit": 6,
             "history_retention_days": null,
             "account_concurrency": {},
             "memory": {"root": null, "apps": {}}
@@ -51,7 +51,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 5,
-            "office_desk_limit": 8,
+            "office_desk_limit": 6,
             "future": true,
             "x": 1,
             "history_retention_days": null,
@@ -86,24 +86,61 @@ fn desk_limit_is_independent_and_bad_display_settings_do_not_reset_concurrency()
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join(FILE), br#"{"version":1,"max_running":2}"#).unwrap();
-    assert_eq!(office_desk_limit(root), 8);
-    for n in [1, 20] {
+    assert_eq!(office_desk_limit(root), 6);
+    assert_eq!(
+        state(root)["limits"]["office_desk_limit"],
+        json!({"min": 1, "max": 12, "default": 6})
+    );
+    for n in [1, 12] {
         save(root, &json!({"version":1,"office_desk_limit":n})).unwrap();
         assert_eq!(max_running(root), 2);
         assert_eq!(office_desk_limit(root), n);
     }
     save(root, &json!({"version":1,"max_running":3})).unwrap();
-    for bad in [json!(0), json!(21), json!(1.5), json!(false), json!(null)] {
+    for bad in [
+        json!(0),
+        json!(13),
+        json!(20),
+        json!(21),
+        json!(1.5),
+        json!(false),
+        json!(null),
+    ] {
         assert!(save(root, &json!({"version":1,"office_desk_limit":bad})).is_err());
     }
-    assert_eq!(office_desk_limit(root), 20);
+    assert_eq!(office_desk_limit(root), 12);
+    // Legacy values 13–20 on disk read cleanly as 12 without error or dropping to default 6.
+    for legacy in [13, 20] {
+        fs::write(
+            root.join(FILE),
+            format!(
+                r#"{{"version":1,"max_running":4,"history_retention_days":90,"office_desk_limit":{legacy}}}"#
+            ),
+        )
+        .unwrap();
+        let shown = state(root);
+        assert_eq!(
+            shown["error"],
+            Value::Null,
+            "legacy {legacy} must not error"
+        );
+        assert_eq!(shown["settings"]["office_desk_limit"], 12);
+        assert_eq!(shown["settings"]["max_running"], 4);
+        assert_eq!(shown["settings"]["history_retention_days"], 90);
+        assert_eq!(office_desk_limit(root), 12);
+        // Saving another setting preserves the clamped 12 rather than resetting to default 6.
+        save(root, &json!({"version":1,"max_running":5})).unwrap();
+        assert_eq!(office_desk_limit(root), 12);
+        assert_eq!(max_running(root), 5);
+        assert_eq!(state(root)["settings"]["history_retention_days"], 90);
+    }
     fs::write(
         root.join(FILE),
         br#"{"version":1,"max_running":3,"office_desk_limit":0}"#,
     )
     .unwrap();
     assert_eq!(max_running(root), 3);
-    assert_eq!(office_desk_limit(root), 8);
+    assert_eq!(office_desk_limit(root), 6);
     save(root, &json!({"version":1,"history_retention_days":30})).unwrap();
     assert_eq!(max_running(root), 3);
 }

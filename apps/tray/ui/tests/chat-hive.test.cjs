@@ -261,3 +261,22 @@ test("the block keeps its height whatever is in it", () => {
   assert.ok(Number(side) > 0);
   assert.match(css, /\.hive-map \.off \{ opacity: \.18; \}/);
 });
+
+test("ended meetings shown on the canvas take a grey hive cell without increasing running counts, while folded meetings stay out of the hive", () => {
+  const o = hive();
+  const s1 = desk("s1", "idle", null, { room: "ended" });
+  const s2 = desk("s2", "idle", null, { room: "ended" });
+  const foldSeat = desk("f1", "failed", null, { room: "folded" });
+  const rooms = [
+    { id: "ended", title: "配色评审", status: "idle", live: true, pending_review: 0, seats: [{ desk: "s1" }, { desk: "s2" }] },
+    { id: "folded", title: "旧会议", status: "failed", live: false, pending_review: 0, seats: [{ desk: "f1" }] },
+  ];
+  o.draw([desk("solo", "running"), s1, s2, foldSeat], { rooms });
+  assert.ok(o.unit("room:ended"), "ended meeting shown on canvas gets its own hive cell");
+  assert.equal(o.unit("room:folded"), undefined, "folded meeting has no hive cell");
+  assert.deepEqual(o.people("room:ended"), ["idle", "idle"], "ended meeting edge segments render grey");
+  assert.equal(o.unit("room:ended").querySelector(".talk").getAttribute("data-s"), "idle", "ended meeting center icon renders grey");
+  assert.equal(o.button("run").textContent, "进行中1", "ended meeting does not inflate running count");
+  assert.equal(o.button("bad").textContent, "未成功0", "folded failed meeting does not inflate failed count");
+  assert.equal(o.cap(), "直属 1 人 · 1 场会");
+});

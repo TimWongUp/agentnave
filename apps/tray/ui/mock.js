@@ -881,25 +881,68 @@ All checks passed!
   }
 
   // Preview pages share the same saved controls, just as the tray's two windows do.
+  const DEFAULT_OFFICE_DESK_LIMIT = 6, MAX_OFFICE_DESK_LIMIT = 12, LEGACY_OFFICE_DESK_LIMIT_MAX = 20;
+  const clampMockOfficeLimit = (raw) => {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 1 && n <= MAX_OFFICE_DESK_LIMIT) return n;
+    if (Number.isInteger(n) && n > MAX_OFFICE_DESK_LIMIT && n <= LEGACY_OFFICE_DESK_LIMIT_MAX) return MAX_OFFICE_DESK_LIMIT;
+    return DEFAULT_OFFICE_DESK_LIMIT;
+  };
   const mockLimits = () => ({
     max_running: Number(localStorage.getItem("mock.max_running") || 12),
-    office_desk_limit: Number(localStorage.getItem("mock.office_desk_limit") || q.get("limit") || 8),
+    office_desk_limit: clampMockOfficeLimit(localStorage.getItem("mock.office_desk_limit") || q.get("limit") || DEFAULT_OFFICE_DESK_LIMIT),
   });
-  function limited(all, countOnly = false) {
+  function limited(all, countOnly = false, roomList = []) {
     const limit = countOnly ? 8 : mockLimits().office_desk_limit;
     const active = d => isActive(d.status) || Boolean(d.swarm && (d.swarm.asking || d.status === "pending"));
     const parents = new Set(all.filter(active).map(d => d.swarm?.lead));
     const busy = d => countOnly ? isActive(d.status) : active(d) || parents.has(d.key);
-    const roots = countOnly ? all : all.filter(d => !d.room && !d.swarm?.lead);
-    const stampOf = (d) => Date.parse(countOnly ? d.last_prompted || d.last_active : d.last_active);
-    const order = [...roots].sort((a, b) => Number(busy(b)) - Number(busy(a)) || stampOf(b) - stampOf(a));
-    const cap = countOnly ? all.filter(busy).length + limit : Math.max(limit, roots.filter(busy).length);
-    const keep = new Set(order.slice(0, cap).map((d) => d.key));
-    if (!countOnly) for (const d of all) if (d.room || keep.has(d.swarm?.lead)) keep.add(d.key);
+    const stampOf = (d) => Date.parse(countOnly ? d.last_prompted || d.last_active : d.last_active) || 0;
+    if (countOnly) {
+      const order = [...all].sort((a, b) => Number(busy(b)) - Number(busy(a)) || stampOf(b) - stampOf(a));
+      const cap = all.filter(busy).length + limit;
+      const keep = new Set(order.slice(0, cap).map((d) => d.key));
+      const rest = all.filter((d) => !keep.has(d.key));
+      return { desks: order.filter((d) => keep.has(d.key)), optimized: { count: rest.length } };
+    }
+    const byKey = new Map(all.map((d) => [d.key, d]));
+    const children = new Map();
+    for (const d of all) {
+      const lead = d.swarm?.lead;
+      if (lead) {
+        if (!children.has(lead)) children.set(lead, []);
+        children.get(lead).push(d);
+      }
+    }
+    const roots = all.filter((d) => !d.room && !d.swarm?.lead);
+    const units = roots.map((d) => {
+      const team = [d, ...(children.get(d.key) || [])];
+      return { kind: "desk", key: d.key, busy: busy(d), recent: Math.max(...team.map(stampOf)), item: d };
+    });
+    for (const r of roomList) {
+      const seatDesks = (r.seats || []).map((s) => byKey.get(s.desk)).filter(Boolean);
+      const roomBusy = isActive(r.status) || Boolean(r.pending_review) || seatDesks.some((d) => d.active || isActive(d.status) || d.swarm?.asking);
+      const recent = Math.max(Date.parse(r.last_active) || 0, ...seatDesks.map(stampOf));
+      units.push({ kind: "room", key: `room:${r.id}`, busy: roomBusy, recent, item: r });
+    }
+    units.sort((a, b) => Number(b.busy) - Number(a.busy) || b.recent - a.recent || (a.key < b.key ? -1 : 1));
+    const keep = new Set();
+    const shownRooms = new Set();
+    let used = 0;
+    for (const u of units) {
+      if (u.busy || used < limit) {
+        used += 1;
+        if (u.kind === "desk") keep.add(u.key);
+        else shownRooms.add(u.item.id);
+      }
+    }
+    for (const d of all) if (d.room || keep.has(d.swarm?.lead)) keep.add(d.key);
     const rest = all.filter((d) => !keep.has(d.key));
+    const rooms = roomList.map((r) => ({ ...r, shown: shownRooms.has(r.id) }));
     return {
-      desks: (countOnly ? order : all).filter((d) => keep.has(d.key)),
-      optimized: countOnly ? { count: rest.length } : { count: rest.length, desks: rest },
+      desks: all.filter((d) => keep.has(d.key)),
+      optimized: { count: rest.length, desks: rest },
+      rooms,
     };
   }
   function desksOf(g, w) {
@@ -942,6 +985,7 @@ All checks passed!
         const board = (conv.topics || []).filter((t) => w.s >= t.at).length + (conv.forwards || []).filter((f) => w.s >= f.at).length + es.filter((e) => e.status === "succeeded").length;
         return {
           id: conv.id, title: conv.title, status,
+          last_active: last ? stamp(w, last.at) : stamp(w, 0),
           seats: conv.specs.map((sp) => ({ seat: seatOf(conv, sp), desk: sp.desk, identity: sp.identity })),
           pending_review: es.filter((e) => e.status === "review").length,
           board,
@@ -1018,6 +1062,8 @@ All checks passed!
   const ROUND = 64, demo = { at: Number(q.get("demo")) || 0, since: Date.now(), paused: false };
   const demoTime = () => demo.at + (demo.paused ? 0 : (Date.now() - demo.since) / 1000);
   globalThis.addEventListener?.("agentnave:demo", (e) => Object.assign(demo, { at: demoTime(), since: Date.now(), paused: Boolean(e.detail.paused) }));
+  let mockStep = 0;
+  globalThis.addEventListener?.("agentnave:mock-step", (e) => { mockStep = e.detail?.step ?? mockStep + 1; });
   function swarmOffice(w) {
     if (DEMO) w = { s: demoTime() % ROUND, shift: demoTime() % ROUND - elapsed() };
     const group = "swarm-office";
@@ -1090,7 +1136,7 @@ All checks passed!
         : [];
       return { group, label: manager.label, host: manager.provider, boss_effort: manager.effort || null, title: "办公室重绘与发布验收", project: "agentnave",
         project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
-        updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks), rooms, delegations, messages,
+        updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks, false, rooms), delegations, messages,
         handoff_from, isolated: [], members: [] };
     };
     if (DEMO) {
@@ -1220,25 +1266,43 @@ All checks passed!
     }
     // Meetings in session: they speak in turn or all at once, then their answers wait for the supervisor, then it is over.
     const TALKS = [["theme-live", "配色评审"], ["ship", "发版前的风险清单"], ["perf", "性能取舍"]], DUTY = ["体验", "工程", "无障碍", "性能", "发布", "安全", "文档", "测试"];
-    (q.get("meet") || "").split(",").map(Number).filter(Boolean).forEach((size, k) => {
+    const meetEnter = q.has("meetEnter"), meetEnd = q.has("meetEnd"), meetPush = q.has("meetPush");
+    if (!meetEnter || mockStep >= 1) (q.get("meet") || "").split(",").map(Number).filter(Boolean).forEach((size, k) => {
       const [id, name] = TALKS[k % TALKS.length], serial = k % 2 === 1, tick = (w.s + k * 5) % 30;
-      const phase = q.get("phase") || (tick < 16 ? "run" : tick < 24 ? "review" : "idle"), step = Math.floor((w.s + k * 5) / 3) % size;
+      const basePhase = q.get("phase") || (tick < 16 ? "run" : tick < 24 ? "review" : "idle");
+      const phase = meetEnd && mockStep >= 1 ? "idle" : basePhase;
+      const step = Math.floor((w.s + k * 5) / 3) % size;
       const seats = Array.from({ length: size }, (_, i) => {
-        const now = phase === "idle" ? "succeeded" : phase === "review" ? "review" : (serial ? i === step : i >= Math.ceil(size / 3)) ? "running" : !serial || i < step ? "review" : null;
+        const now = phase === "idle" || phase === "waiting" ? "succeeded" : phase === "review" ? "review" : (serial ? i === step : i >= Math.ceil(size / 3)) ? "running" : !serial || i < step ? "review" : null;
         const d = create(`${id}-${i}`, DUTY[i % DUTY.length], i % 4, now === "running" ? "running" : now === "review" ? "review" : "idle", id);
         d.activities = now && now !== "succeeded" ? [{ kind: "meeting", room: id, seat: d.key, status: now }] : [];
         d.last_prompted = time(-60 - k * 90);
+        d.last_active = time(-30 + i * 2);
         return d;
       });
       const title = named(id === "theme-live" ? "theme" : id, name);
-      rooms.push({ id, title, status: { run: "running", review: "review", idle: "idle" }[phase], round: { number: 1 + (k % 3), order: serial ? "serial" : "parallel" },
-        pending_review: phase === "review" ? size : 0, board: 3, last_active: time(-20), seats: seats.map(d => ({ seat: d.key, desk: d.key, identity: d.identity })) });
+      const roundStatus = { run: "running", review: "review", waiting: "waiting", idle: "finished" }[phase] || "finished";
+      const roundNum = phase === "idle" ? 2 : 1 + (k % 3);
+      rooms.push({ id, title, status: { run: "running", review: "review", waiting: "idle", idle: "idle" }[phase] || "idle", round: { number: roundNum, order: serial ? "serial" : "parallel", status: roundStatus },
+        pending_review: phase === "review" ? size : 0, board: 3, last_active: time(-5), seats: seats.map(d => ({ seat: d.key, desk: d.key, identity: d.identity })) });
       const base = { round: 1, conversation: id, thread: { kind: "room", id }, visibility: "public" };
       messages.push({ ...base, id: id + "1", kind: "prompt", time: time(-300 + k), speaker: manager, text: `${name}：各自先列最大的风险。`, to: [{ key: "@all" }] });
+      if (phase === "idle" || phase === "waiting") {
+        seats.forEach((d, i) => messages.push({ ...base, id: `${id}:1:${d.key}`, desk: d.key, kind: "reply", speaker: member(d), reply_to: id + "1",
+          time: time(-280 + i * 5), text: `${d.role}：已核对完成，没有阻塞项。` }));
+      }
     });
+    if (meetPush && mockStep >= 1) {
+      for (const [idx, [key, role]] of [["push-a", "构建核查"], ["push-b", "回归补测"], ["push-c", "发版清单"]].entries()) {
+        const d = task(key, role, idx % 4, null, `${role}。`, "已完成。");
+        d.last_active = time(-3 + idx);
+        d.last_prompted = time(-3 + idx);
+      }
+    }
     for (const [id, title] of [["theme", "配色评审"], ["release", "发布检查"]]) {
       const seats = [create(id + "-a", "体验", 2, "idle", id), create(id + "-b", "工程", 0, "idle", id)];
-      rooms.push({ id, title, status: "idle", round: { number: 2 }, seats: seats.map(d => ({ seat: d.key, desk: d.key })) });
+      seats.forEach((d) => { d.last_active = time(-800); });
+      rooms.push({ id, title, status: "idle", round: { number: 2, status: "finished" }, last_active: time(-800), seats: seats.map(d => ({ seat: d.key, desk: d.key })) });
       for (const round of [1, 2]) {
         const base = { round, conversation: id, thread: { kind: "room", id }, visibility: "public" };
         const reply_to = id + round;
@@ -1427,8 +1491,7 @@ All checks passed!
         .filter((c) => c.specs.some((sp) => w.s >= sp.start))
         .map((c) => ({ id: c.id, title: c.title, mode: c.mode, status: convStatus(c, w) })),
       members,
-      ...limited(desksOf(g, w)),
-      rooms: roomsOf(g, w),
+      ...limited(desksOf(g, w), false, roomsOf(g, w)),
       messages: messagesOf(g, w),
       isolated: isolatedOf(g, w),
       isolated_count: isolatedOf(g, w).length,
@@ -2212,7 +2275,7 @@ All checks passed!
       };
     }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
-    if (path === "/app/settings") return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
+    if (path === "/app/settings") return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
     if (path === "/app/preferences") return preferencesView();
     // &video: the installed 544px clips, if the server behind the preview has them under /art/video.
     if (path === "/app/video-packs") return q.has("video") ? { packs: { 544: { installed: true, stamp: "preview" } }, ext: "mov" } : {};
@@ -2527,7 +2590,7 @@ All checks passed!
       if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
       for (const key of ["office_desk_limit", "max_running"])
         if (Object.hasOwn(body, key)) localStorage.setItem("mock." + key, String(body[key]));
-      return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) } };
+      return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
     }
     if (path === "/app/memory/pick") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });

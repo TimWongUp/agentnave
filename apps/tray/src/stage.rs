@@ -586,7 +586,7 @@ pub(crate) fn watched_group(path: &str) -> Option<String> {
     requested_group(path).map(str::to_owned)
 }
 
-/// `limit` counts only team leads and direct employees (ADR-0169).
+/// `limit` counts team leads, direct employees, and meetings (one slot per meeting; ADR-0169).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn respond(
     path: &str,
@@ -626,12 +626,12 @@ pub(crate) fn respond(
             value["conversations"] = json!(group.conversations);
             value["members"] = json!(group.members());
             value["isolated"] = json!(group.isolated);
-            let rooms = group.rooms();
             let messages = group.timeline(focus, complete);
             let omitted =
                 (group.messages.len() + group.typing.len()).saturating_sub(messages.len());
-            let referenced = referenced_desks(&rooms, &messages);
-            let (desks, optimized) = group.desks(limit, false, OPTIMIZED_LISTED, &referenced);
+            let referenced = referenced_desks(&group.rooms(), &messages);
+            let (desks, optimized, rooms) =
+                group.office_slots(limit, OPTIMIZED_LISTED, &referenced);
             value["desks"] = json!(desks);
             value["optimized"] = optimized;
             value["rooms"] = json!(rooms);

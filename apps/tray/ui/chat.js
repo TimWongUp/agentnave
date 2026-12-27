@@ -858,6 +858,7 @@ function contextOf(c) {
     rooms: new Map(c.rooms.map((r) => [r.id, r])),
     ...delegationContext(c),
     fullRooms: new Set(c.rooms.filter(fullRoom).map((r) => r.id)),
+    liveRooms: new Set(c.rooms.filter(typeof liveRoom === "function" ? liveRoom : fullRoom).map((r) => r.id)),
     sources: new Set(
       c.messages
         .filter((m) => m.message_id)
@@ -1043,6 +1044,8 @@ async function refresh() {
       && !(state.hashKey && !state.focused) && !timeDriven();
     // The voice player keeps following the workspace and reloads its own settings sparingly.
     if (unchanged) {
+      if (!AN.isHidden?.() && !document.documentElement?.classList?.contains?.("blurred") && !el.app?.inert)
+        state.resumeQuiet = false;
       globalThis.ChatTimeline?.refresh();
       AN.voice?.ingest(chat, { whole: !focus });
       return;
