@@ -71,8 +71,8 @@ const ChatSwarm = (() => {
   const turned = (parts, x, y) => { const far = Math.hypot(x, y) || 1, c = x / far, s = y / far; return parts.map(([px, py, w, h, r]) => [px * c - py * s, px * s + py * c, w, h, r]); };
   // Stands units on those hours around the middle at 0,0, on the smallest orbit that keeps them all apart and every
   // line to the middle clear; of the ovals tried it is the one that shows everything largest in `room`. A unit is
-  // { parts, still, hook, shy }: its parts turn with the way it stands, unless it is `still`. Its line ends at `hook`, or in
-  // its middle, and passes by its own `shy` parts. `core`: the middle's own parts.
+  // { parts, still, hook }: its parts turn with the way it stands, unless it is `still`. Its line ends at `hook`, or in its
+  // middle, behind whatever of its own is in the way. `core`: the middle's own parts.
   // An `oval` once chosen stays unless another shows them `loyal` times as large.
   function ring(units, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
     const n = units.length, dial = hours(n);
@@ -81,16 +81,15 @@ const ChatSwarm = (() => {
     const middle = Math.max(...core.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r));
     const stand = (way, by) => way.map(([x, y], i) => { const at = [x * by, y * by + Math.max(0, y) * low]; return { at, parts: units[i].still ? units[i].parts : turned(units[i].parts, ...at) }; });
     // Does the line to number i, at x,y, pass through the parts of someone at X,Y?
-    const meets = (i, x, y, X, Y, others, wide, own) => {
+    const meets = (i, x, y, X, Y, others, wide) => {
       const [ex, ey] = units[i].hook ? [x + units[i].hook[0], y + units[i].hook[1]] : [x, y], far = Math.hypot(ex, ey) || 1, along = (X * ex + Y * ey) / far;
       return along > 0 && along < far + wide && Math.abs(X * ey - Y * ex) / far < wide + gap / 4 && others.some(([px, py, w, h, r]) => {
         const on = ((X + px) * ex + (Y + py) * ey) / far;
-        return on > 0 && on < far && Math.abs((X + px) * ey - (Y + py) * ex) / far < (own ? (w * Math.abs(ey) + h * Math.abs(ex)) / far : Math.hypot(w, h)) + r + gap / 4;
+        return on > 0 && on < far && Math.abs((X + px) * ey - (Y + py) * ex) / far < Math.hypot(w, h) + r + gap / 4;
       });
     };
     const fits = (all) => all.every(({ at: [x, y], parts }, i) => {
       if (Math.hypot(x, y) < middle + wide[i] + clear && core.some((a) => parts.some((b) => between(a, b, x, y) < clear))) return false;
-      if (units[i].shy && meets(i, x, y, x, y, units[i].shy, wide[i], true)) return false;
       return all.every(({ at: [X, Y], parts: others }, j) => {
         if (i === j) return true;
         if (meets(i, x, y, X, Y, others, wide[j])) return false;

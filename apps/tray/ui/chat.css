@@ -784,6 +784,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage :is(#direct:not([hidden]), #direct .pod-grid) { display: contents; }
 .stage #direct .zone-h { display: none; }
 #wires { display: none; }
+.stage #wires { z-index: -1; } /* under everything: a line runs behind discs, tables, figures and text */
 .stage :is(#wires, .fx) { display: block; position: absolute; inset: 0 auto auto 0; width: 0; height: 0; pointer-events: none; }
 .stage .fx { z-index: 8; overflow: visible; } /* the canvas itself has no size: what flies over it must not be cut off */
 
@@ -799,7 +800,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor .pod .desk { isolation: auto; transform: none; transition: none; }
 .stage > .floor .desk-tags { z-index: auto; }
 .stage > .floor :is(.scene, .mscene) { z-index: 6; isolation: isolate; }
-.stage > .floor .mscene { position: relative; }
 
 /* ---- the ring is the state, by its colour; who has to be looked after, by a question or a failure, has a mark on it as
    well, and whoever is at work a brighter piece that goes round (office-look.css) ---- */
@@ -1004,38 +1004,38 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .folded-head { display: flex; align-items: center; gap: 10px; }
 .stage .zone-empty { left: -170px; width: 340px; }
 
-/* a meeting in session is a room of its own (chat-office.js): figures side by side at a table, what they say over their heads,
-   their name and their part below. Here its walls and its table are straight; the clockwork one is in office-look.css. */
-.stage .room { box-sizing: border-box; width: max-content; min-width: 280px; max-width: none; padding: 12px 16px 14px; border: 1.5px solid var(--state, var(--line-strong)); border-radius: 22px; background: var(--office-ground); box-shadow: none; }
-.stage .room:is(:hover, .sel, :focus-visible) { border-color: var(--state, var(--muted)); background: color-mix(in srgb, var(--ink) 4%, var(--office-ground)); outline: none; }
+/* a meeting in session is a room of its own without walls (chat-office.js, office-gears.js): figures side by side behind a curved
+   table, what they say over their heads, their name and their part on it. The table is in office-look.css. */
+.stage .room { box-sizing: border-box; min-width: 0; max-width: none; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; outline: none; pointer-events: none; }
 .stage .room .zone-h { gap: 10px; font-size: calc(13 * var(--tu, var(--u))); line-height: calc(16 * var(--tu, var(--u))); font-weight: 500; letter-spacing: 0; color: var(--ink); }
 .stage .room-at { display: flex; flex: none; align-items: center; gap: 7px; margin-left: auto; font-size: calc(12 * var(--tu, var(--u))); font-weight: 400; color: var(--muted); }
 .stage .room .r { margin: 0; font-weight: inherit; }
 .room-n { min-width: 1.35em; padding: 0 .3em; box-sizing: border-box; border-radius: 99px; background: var(--office-ask); color: #1b1204; font-size: .85em; font-weight: 750; line-height: 1.35; text-align: center; }
 [data-tone="bad"] .room-n { border-radius: 26%; background: var(--office-bad-line); color: #240503; }
 .room-n:empty { display: none; }
-.mscene { --S: 112px; display: flex; flex-wrap: wrap; justify-content: center; align-items: flex-end; gap: max(36px, calc(26 * var(--u))) 0; margin: max(36px, calc(24 * var(--u))) auto 0; }
-.seat { position: relative; flex: none; width: var(--S); height: calc(var(--S) * 1.104 + 10px + 44 * var(--u)); }
+/* The scene goes round the middle of the curve with the table (OfficeGears.bench). Everyone sits upright on it: figure, chair and
+   card lean by --tilt about the point where they meet it, 96px down the seat, and only what is said stands level over the head. */
+.mscene { --S: 128px; transform-origin: var(--lx) var(--ly); }
+.stage > .floor .mscene { position: absolute; inset: 0; pointer-events: none; }
+.seat { position: absolute; width: var(--S); height: var(--S); }
+.seat > :is(.fig, .l-chair) { rotate: var(--tilt); transform-origin: 50% 96px; pointer-events: auto; }
 .seat .l-chair { left: 0; width: 100%; z-index: 0; }
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: var(--near, 1); }
 .seat.empty > .fig { opacity: 0; }
 .seat.empty .card { opacity: .6; }
-/* each seat brings its own stretch of the table; no seam between two at any zoom */
-.seat::after { content: ""; position: absolute; left: -.5px; right: -.5px; top: calc(var(--S) * 0.684); height: calc(var(--S) * 0.42); z-index: 21; will-change: transform; background: url(/art/office/meeting-strip.webp) repeat-x var(--x, 0) top / auto 100%; }
-.bench { display: none; }
-.seat .card { position: absolute; z-index: 23; left: 3px; right: 3px; top: calc(var(--S) * 1.104 + 6px); text-align: center; }
-.seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: break-word; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 500; color: var(--ink); }
-.seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13.5 * var(--tu, var(--u))); font-weight: 400; color: var(--muted); }
+.seat .card { position: absolute; z-index: 23; left: 50%; top: 152px; width: 156px; margin-left: -78px; rotate: var(--tilt); transform-origin: 50% -56px; transform: translateY(-50%); text-align: center; pointer-events: auto; }
+.seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: break-word; }
+.seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; }
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
-.stage .seat .say { position: absolute; z-index: 24; left: 50%; top: calc(-26 * var(--su, var(--tu, var(--u)))); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; transform: translateX(-50%); font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
+.stage .seat .say { --out: calc(96px + 17 * var(--su, var(--tu, var(--u)))); position: absolute; z-index: 24; left: 50%; top: 96px; translate: calc(-50% + var(--sx, 0) * var(--out)) calc(-50% + var(--sy, -1) * var(--out)); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
 .stage .room[data-hide-say] .seat .say { display: none; }
 .stage .room[data-tight-say] .seat .say { padding: 0 calc(2 * var(--su, var(--tu, var(--u)))); }
 .stage .room[data-tight-say] .seat .say .dots { display: none; }
-/* 5+ attendee crowded meeting: fixed 3-seat table + right-end "+N" badge (circular outline in Tide, outer-outline gear in Clockwork). */
-.stage .room[data-crowd] .mscene { position: relative; flex-wrap: nowrap; padding-right: max(84px, calc(46 * var(--tu, var(--u)))); box-sizing: border-box; }
-.stage .room .seat-more { position: absolute; right: 6px; top: calc(var(--S) * 0.684); z-index: 25; display: inline-grid; place-items: center; box-sizing: border-box; min-width: max(46px, calc(32 * var(--tu, var(--u)))); height: max(46px, calc(32 * var(--tu, var(--u)))); margin: 0; padding: 0 calc(5 * var(--tu, var(--u))); border: 2px solid var(--line-strong); border-radius: 50%; background: var(--bg); transform: translateY(-50%); font: inherit; font-size: calc(12 * var(--au, var(--tu, var(--u)))); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--soft); cursor: pointer; pointer-events: auto; }
+/* 5+ attendee crowded meeting: always the same 3-seat table with "+N" at its right end, in the outline of a small wheel. */
+.stage .room .seat-more { position: absolute; z-index: 25; display: inline-grid; place-items: center; box-sizing: border-box; min-width: 72px; height: 72px; margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; box-shadow: none; transform: translate(-50%, -50%); font: inherit; font-size: calc(12 * var(--au, var(--tu, var(--u)))); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--soft); cursor: pointer; pointer-events: auto; }
+.stage .room .seat-more > span { position: relative; z-index: 2; }
 .stage .room .seat-more[hidden] { display: none; }
-.stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) { border-color: var(--ink); color: var(--ink); outline: none; }
+.stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) { color: var(--ink); outline: none; }
 .stage .seat.seat-ghost { position: absolute; pointer-events: none; z-index: 22; }
 .seat[data-tone="run"] { --rim: var(--office-run-line); }
 .seat[data-tone="ask"] { --rim: var(--office-ask); }

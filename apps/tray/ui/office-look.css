@@ -9,7 +9,7 @@
 /* A part of clockwork is a solid piece with an outline: --cut and --solid say how much of its state's colour either has. In the
    dark all parts are duller than the state's own colour (--hue), so the figures are the brightest there is; the marks and the
    text keep it. */
-:root:not([data-office-theme="tide"]) .stage { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
+:root:root .stage { --hue: 100%; --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage { --hue: 75%; --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage :is([data-mood="working"], [data-mood="review"]) .boss-ring { --halo: color-mix(in srgb, color-mix(in srgb, var(--part) var(--hue), var(--office-rest)) var(--cut-near), var(--bg)); --part: var(--office-run-line); }
 :root:not([data-office-theme="tide"])[data-theme="dark"] .stage [data-mood="review"] .boss-ring { --part: var(--office-ask); }
@@ -49,7 +49,7 @@
 .trim[data-tone="ask"] { --tone: var(--office-ask); }
 .trim b { position: absolute; inset: 0; display: block; will-change: transform; }
 .trim svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); overflow: visible; }
-.trim:is([data-kind="ring"], [data-kind="room"]) { inset: 0; }
+.trim[data-kind="ring"] { inset: 0; }
 .trim[data-kind="boss"] { left: 0; right: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
 .trim[data-kind="arc"] { left: 50%; top: 50%; width: 1px; height: 1px; }
 [data-kind="arc"] > b { transform-origin: var(--cx) var(--cy); }
@@ -139,38 +139,33 @@
 :root:not([data-office-theme="tide"]) .stage > .floor .boss-zone .st { max-width: var(--line2); line-height: calc(16 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .boss-zone .cli { line-height: calc(18 * var(--tu, var(--u))); }
 :root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .boss-zone .st { line-height: calc(14 * var(--tu, var(--u))); }
-/* ---- a meeting: a curved table on a sector gear, which a pinion on the supervisor's chain rocks to and fro (office-gears.js).
-   The room has no walls; its title stands within the curve. ---- */
-:root:not([data-office-theme="tide"]) .stage .room { min-width: 0; max-width: none; padding: 0; border: 0; border-radius: 0; background: none; pointer-events: none; }
-:root:not([data-office-theme="tide"]) .stage .room .zone-title { pointer-events: auto; }
-:root:not([data-office-theme="tide"]) .stage .room .seat::before { content: ""; position: absolute; inset: -24px -8px -56px; pointer-events: auto; } /* with the word over them and their part of the table */
-:root:not([data-office-theme="tide"]) .stage .table { position: absolute; left: var(--lx); top: var(--ly); display: block; }
+/* ---- a meeting: a curved table that rolls on a small wheel right under it, which the supervisor's line turns
+   (office-gears.js). Its title stands within the curve and never moves. Where the line comes down from the supervisor it runs
+   behind all of it; title and bubbles have the canvas behind them, so they read as well as anywhere. ---- */
+.stage .room { pointer-events: none; }
+.stage .room .zone-title { pointer-events: auto; }
+.stage .room .seat::before { content: ""; position: absolute; inset: -24px -8px -56px; pointer-events: auto; } /* with the word over them and their part of the table */
+.stage .table { position: absolute; left: var(--lx); top: var(--ly); display: block; }
 .table > i { position: absolute; left: 0; top: 0; display: block; }
 .table b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; will-change: transform; }
-.table svg { position: absolute; display: block; width: 1px; height: 1px; overflow: visible; }
-.pinion circle { fill: var(--bg); }
+.table svg { position: absolute; left: 0; top: 0; display: block; width: 1px; height: 1px; overflow: visible; }
 .pinion .arbor { fill: color-mix(in srgb, color-mix(in srgb, var(--state, var(--office-rest)) var(--hue), var(--office-rest)) var(--cut), var(--bg)); }
-:root:not([data-office-theme="tide"]) .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 27 * var(--su, var(--u)) - 38px)); width: var(--title-w); flex-direction: column; justify-content: flex-end; gap: 0; text-align: center; }
-:root:not([data-office-theme="tide"]) .stage .room .zone-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
-:root:not([data-office-theme="tide"]) .stage [data-lines="1"] .zone-title { -webkit-line-clamp: 1; }
-:root:not([data-office-theme="tide"]) .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
-:root:not([data-office-theme="tide"]) .stage .mscene { position: absolute; inset: 0; --S: 128px; display: block; margin: 0; pointer-events: none; }
-:root:not([data-office-theme="tide"]) .stage .seat { position: absolute; height: var(--S); }
-:root:not([data-office-theme="tide"]) .stage .room[data-crowd] .mscene { position: absolute; inset: 0; margin: 0; padding-right: 0; }
-:root:not([data-office-theme="tide"]) .stage .room .seat-more { right: auto; min-width: 72px; height: 72px; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; transform: translate(-50%, -50%); }
-:root:not([data-office-theme="tide"]) .stage .room .seat-more > span { position: relative; z-index: 2; }
-:root:not([data-office-theme="tide"]) .stage .room .seat-more .gear-more { z-index: 0; }
-:root:not([data-office-theme="tide"]) .stage .room .seat-more .gear-more path { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
-:root:not([data-office-theme="tide"]) .stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more path { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
-:root:not([data-office-theme="tide"]) .stage .seat::after { content: none; }
-:root:not([data-office-theme="tide"]) .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
+.stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y) + max(0px, 27 * var(--su, var(--u)) - 38px)); width: var(--title-w); flex-direction: column; align-items: center; justify-content: flex-end; gap: 0; text-align: center; }
+.stage .room .zone-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.stage [data-lines="1"] .zone-title { -webkit-line-clamp: 1; }
+.stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
+.stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--tu, var(--u))) var(--bg); }
+.stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--tu, var(--u))) 0 calc(1 * var(--tu, var(--u))) var(--bg); }
+.gear-more path { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
+.stage .room .seat-more .gear-more { z-index: 0; }
+.stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more path { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
+.stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .bench .top { fill: #dcab74; }
 .bench .front { fill: #b98550; }
 .bench .edge { fill: none; stroke: #8f6136; stroke-width: 1.5; }
-:root:not([data-office-theme="tide"]) .stage .seat .card { left: var(--cx); right: auto; top: var(--cy); width: 146px; margin-left: -73px; transform: translateY(-50%) rotate(var(--tilt)); }
-:root:not([data-office-theme="tide"]) .stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
-:root:not([data-office-theme="tide"]) .stage .seat .plate { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 400; color: #4f3319; }
-:root:not([data-office-theme="tide"]) .stage > .floor[data-compact-text] .seat .plate { display: none; }
+.stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 500; color: #2f1c0d; }
+.stage .seat .plate { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: 400; color: #4f3319; }
+.stage > .floor[data-compact-text] .seat .plate { display: none; }
 
 /* ---- the supervisor's clock: a brass case around the plate, the hours and minutes on it, and hands that go round on the case
    instead of across the figure. The ring within says what the supervisor is at. ---- */
@@ -231,7 +226,12 @@
 [data-office-theme="tide"] :is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .slice .line { --tint: color-mix(in srgb, var(--state) 11%, var(--bg)); }
 [data-office-theme="tide"] .stage .worker:is(:hover, .sel) > .slice .line { --tint: color-mix(in srgb, var(--state, var(--ink)) 24%, var(--bg)); }
 [data-office-theme="tide"] [data-tone="done"] > .slice .lit { stroke-width: 2; }
-[data-office-theme="tide"] .stage .room[data-tone="run"] { border-color: transparent; } /* the swell along its walls stands for them */
-.trim[data-kind="room"] { will-change: auto; }
-.trim[data-kind="room"] b { will-change: auto; }
-.trim[data-kind="room"] svg { stroke-width: 1.8; stroke-linejoin: round; }
+/* a meeting's table: two circles that touch, water between the wood and the line while someone is at their answer, and a glint
+   in the drop that shows it roll */
+.table .shore path { fill: none; stroke: var(--state, var(--office-rest)); stroke-width: 2; }
+.table .shore.still path { stroke-width: 1.4; opacity: .4; }
+.table .shore.wave { transform-origin: 0 0; opacity: 0; }
+:root:not([data-still]) .room[data-busy] .shore.wave { animation: ripple 8s calc(var(--i) * -8s) infinite linear; }
+@keyframes ripple { 0% { transform: scale(1); opacity: 0; } 20% { opacity: .9; } 70% { opacity: .6; } 100% { transform: scale(var(--far)); opacity: 0; } }
+.table .drop { fill: var(--bg); stroke: var(--state, var(--office-rest)); stroke-width: 2; }
+.table .glint { fill: none; stroke: var(--state, var(--office-rest)); stroke-width: 2; stroke-linecap: round; opacity: .75; }

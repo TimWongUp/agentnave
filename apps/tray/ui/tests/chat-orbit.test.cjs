@@ -194,22 +194,20 @@ const AIR = 10; // between either end of a line and the ring there
 // Everyone who stands around the supervisor in the clock's order: their own middle, how far from it their line ends, and
 // their shapes, the first of them the one the line comes to.
 function standing(o) {
-  const px = (node, name) => parseFloat(node.style[name]), { ctx } = o.state, G = o.page.run("OfficeLook").geared() && o.page.run("OfficeGears");
+  const px = (node, name) => parseFloat(node.style[name]), { ctx } = o.state, gears = o.page.run("OfficeGears"), G = o.page.run("OfficeLook").geared() && gears;
   // In clockwork everyone is a wheel; a small one stands in the mesh of the large one, or a tooth's height back from it.
   const wheels = (Z, at, small) => { const { tip } = G.wheel(G.TEETH.member); return [disc(G.wheel(Z).tip, ...at), ...small.flatMap((n) => { const x = px(n, "left") + G.FACE / 2, y = px(n, "top") + G.FACE / 2, base = n.closest(".pod, .room"), [X, Y] = [px(base, "left") + x, px(base, "top") + y], far = Math.hypot(X - at[0], Y - at[1]); near(far, G.apart(Z), "in the mesh", 0.2); return [disc(tip, X, Y), disc(tip, at[0] + ((X - at[0]) * (far + G.OUT)) / far, at[1] + ((Y - at[1]) * (far + G.OUT)) / far)]; })]; };
   return Array.from(o.page.run("ChatSwarm").clock(ctx)).filter((id) => id.startsWith("room:") || ctx.drawn.has(id)).map((id) => {
     if (id.startsWith("room:")) {
       const node = o.state.roomRecs.get(id.slice(5)).el, x = px(node, "left"), y = px(node, "top"), [w, h] = [node.offsetWidth, node.offsetHeight], middle = [x + w / 2, y + h / 2];
-      if (!G) return { id, node, at: middle, faces: [], shapes: [quad(x, y, w, h)] };
-      // In clockwork the line comes to the pinion, and everyone sits along the curve: a box for each figure with its word, the
-      // title, and the table with the teeth in front of it as far as they swing.
+      // The line comes to the small wheel right under the table, and everyone sits along the curve: a box for each figure with
+      // its word, leaning as the table does there, the title, and the table with its edge, all as far as they swing.
       const { plan } = node.querySelector(".table").bench, X = x + parseFloat(node.style.getPropertyValue("--lx")), Y = y + parseFloat(node.style.getPropertyValue("--ly")), on = (r, a) => [X + r * Math.sin(a), Y + r * Math.cos(a)];
-      const at = plan.pin.map((v, i) => v + [X, Y][i]), { title, R } = plan, { tip, step } = G.wheel(plan.Z), far = plan.half + G.SWING * step;
-      const seats = node.querySelectorAll(".seat:not(.seat-ghost)").map((n) =>
-        quad(x + px(n, "left") + 12, y + px(n, "top") - 28, 104, 28 + 96 + 20),
-      );
+      const at = plan.pin.map((v, i) => v + [X, Y][i]), { title, R } = plan, { tip } = gears.wheel(plan.Z), far = plan.half + gears.SWING;
+      const swung = [-gears.SWING, 0, gears.SWING], seats = plan.seats.flatMap(({ a }) => swung.map((by) => [[R, -52], [R, 52], [R - 132, 52], [R - 132, -52]].map(([r, side]) => { const [u, v] = on(r, a + by); return [u + side * Math.cos(a + by), v - side * Math.sin(a + by)]; })));
+      const more = plan.more ? swung.map((by) => disc(plan.more.r, ...on(Math.hypot(plan.more.x, plan.more.y), plan.more.a + by))) : [];
       const table = Array.from({ length: 8 }, (_, i) => [[R, i], [tip, i], [tip, i + 1], [R, i + 1]].map(([r, k]) => on(r, far * (k / 4 - 1))));
-      return { id, node, at, middle, faces: [], shapes: [disc(G.wheel(plan.z).tip, ...at), ...table, ...seats, quad(X - title.w / 2, Y + title.y - title.h, title.w, title.h)] };
+      return { id, node, at, middle, faces: [], shapes: [disc(gears.wheel(plan.z).tip, ...at), ...table, ...seats, ...more, quad(X - title.w / 2, Y + title.y - title.h, title.w, title.h)] };
     }
     const desk = o.node(id), pod = desk.closest(".pod"), node = pod || desk;
     const at = pod ? ["--lx", "--ly"].map((name, i) => px(pod, i ? "top" : "left") + parseFloat(pod.style.getPropertyValue(name))) : [px(desk, "left") + RING.lead, px(desk, "top") + RING.lead];
@@ -245,7 +243,8 @@ function checkFloor(o, what) {
     assert.ok(Math.abs(apart(one.shapes[0], dot(x2 + (one.at[0] / long) * AIR, y2 + (one.at[1] / long) * AIR))) < 2.5, `${what}: it ends just short of ${one.id}`);
     near(Math.hypot(x1, y1), RING.boss + AIR, `${what}: and begins as far from the supervisor`);
     const line = sized(Array.from({ length: 41 }, (_, i) => dot(x1 + ((x2 - x1) * i) / 40, y1 + ((y2 - y1) * i) / 40)));
-    for (const other of all) assert.ok(clear(line, other === one ? one.sized.slice(1) : other.sized, 0), `${what}: the line to ${one.id} runs through ${other.id}`);
+    // What is in the way of the line to a meeting is the meeting's own: there it runs behind (the lowest layer, see below).
+    for (const other of all) assert.ok(clear(line, other !== one ? other.sized : one.middle ? [] : one.sized.slice(1), 0), `${what}: the line to ${one.id} runs through ${other.id}`);
   }
   assert.equal(o.el.wires.querySelectorAll(".strand").length, all.length, `${what}: one line to each`);
   return all;
@@ -2517,7 +2516,7 @@ test("each of them has one still shape for the pointer, out to the tips of their
 
 test("a meeting's shape for the pointer holds the table as far as it goes, everyone at it, the pinion and the count", () => {
   const o = office(), G = o.page.run("OfficeGears"), svg = (tag, attrs, ...children) => { const n = o.page.document.createElementNS("", tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); n.append(...children); return n; };
-  const plans = ["under", "left", "right"].flatMap((side) => [...[1, 2, 3, 4].map((n) => [`${n} seats, ${side}`, G.meeting(n, side)]), [`a crowd, ${side}`, G.crowdTable(3, side)]]);
+  const plans = [...[1, 2, 3, 4].map((n) => [`${n} seats`, G.meeting(n)]), ["a crowd", G.crowdTable(3)]];
   for (const [what, plan] of plans) {
     const wheel = G.wheel(plan.Z), pinion = G.wheel(plan.z), ends = (k) => plan.parts.map((p) => [p[k] - p[k + 2] - p[4], p[k] + p[k + 2] + p[4]]).flat(), [xs, ys] = [ends(0), ends(1)];
     const [left, top] = [Math.min(...xs) - 20, Math.min(...ys) - 20];

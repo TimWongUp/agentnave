@@ -90,33 +90,39 @@ globalThis.OfficeGears = (() => {
     }
     return { Z, cells, parts, more: count, half: count ? Math.max(wide, count[0] + COUNT / r) : wide, edge: tip };
   }
-  // A meeting: figures side by side behind a curved table, facing the reader, so the more there are the longer it is. Along the
-  // table's front runs the sector gear, and where its teeth are, the pinion: at either end, or under the middle. In px from
-  // the middle of the curve: `seats` where each figure meets the table and at which angle from straight down, `title` where
-  // what it is about stands within the curve, `shy` the parts the chain has to pass by.
-  const TABLE = { seat: 148, deep: 96, near: 380, bend: 1.22, over: 0.6, head: 96, say: 40, line: 38, pad: 8 };
-  const SWING = 1.5; // teeth it goes either way
-  function meeting(n, side = "under") {
-    const seats = Math.max(1, n), Z = Math.round((2 / M) * (Math.max(TABLE.near, ((seats - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
-    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, end = ((seats - 1) / 2 + TABLE.over) * each, z = TEETH.pinion;
-    const at = Array.from({ length: seats }, (_, i) => { const a = (i - (seats - 1) / 2) * each; return { a, x: R * Math.sin(a), y: R * Math.cos(a) }; });
-    // The title stands over the two or three in the middle, as wide as the next ones leave it; of up to three, over them all.
-    const over = ({ y }) => y - TABLE.head - TABLE.say + 4, mid = at.filter(({ x }) => seats < 4 || Math.abs(x) < 1.2 * TABLE.seat), next = at.find(({ x }) => seats > 3 && x > 1.2 * TABLE.seat);
-    const lines = seats < 4 ? 1 : 2, title = { w: 2 * (next ? next.x - TABLE.seat / 2 - TABLE.pad : Math.max(170, end * R - 10)), h: (lines + 1) * TABLE.line, y: Math.min(...mid.map(over)) - TABLE.pad, lines };
-    const psi = side === "under" ? 0 : (side === "left" ? -1 : 1) * (end - 1.5 * step), far = pitch + wheel(z).pitch, pin = [far * Math.sin(psi), far * Math.cos(psi)];
-    const half = end + (SWING + 0.5) * step, shy = at.map(({ x, y }) => { const h = (y + 24 - over({ y })) / 2; return [x, y + 24 - h, TABLE.seat / 2 - 12, h - 12, 12]; });
-    shy.push([0, title.y - title.h / 2 - 14, title.w / 2 + 4, title.h / 2 + 14, 8]);
-    const deep = (tip - R) / 2, beads = Math.ceil((2 * end * tip) / deep), parts = [...shy, [...pin, 0, 0, wheel(z).tip]];
-    const reach = half + SWING * step;
-    for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }
-    return { Z, z, R, end, half, side, psi, pin, seats: at, title, shy, parts, key: `${seats}|${side}` };
+  // A meeting: figures side by side behind a curved table that rolls to and fro on a small wheel, always right under its
+  // middle. The table is a piece of a very large wheel whose own middle is above it, so it goes round that, and whoever sits
+  // at it goes with it. In px from that middle: `seats` where each figure meets the table and at which angle from straight
+  // down, `more` where the others are counted, at the table's right end, `title` where what it is about stands within the
+  // curve, and `pin` the small wheel. `parts` is all of it wherever it swings, so nothing on the canvas ever makes way for it.
+  const TABLE = { seat: 148, deep: 96, near: 560, bend: 0.95, over: 0.6, head: 96, say: 40, line: 38, pad: 8 };
+  const SWING = (4 * Math.PI) / 180, ROCK = 7000; // how far it goes either way, and how long to and fro takes
+  function table(span, count, crowd) {
+    const Z = Math.round((2 / M) * (Math.max(TABLE.near, ((span - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2)), z = TEETH.pinion;
+    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, last = ((span - 1) / 2) * each, end = last + TABLE.over * each, half = end + step / 4;
+    const on = (r, a) => ({ a, x: r * Math.sin(a), y: r * Math.cos(a) });
+    const seats = Array.from({ length: count }, (_, i) => on(R, (i - (count - 1) / 2) * each));
+    const more = crowd ? { ...on(R + 28, end + (COUNT + 6) / (R + 28)), r: COUNT } : null;
+    // Over whatever is said, however far that swings up.
+    const title = { w: 2 * Math.max(170, end * R - 10), lines: !crowd && span > 3 ? 2 : 1, y: (R - TABLE.head - TABLE.say + 10) * Math.cos(last + SWING) - 10 - TABLE.pad };
+    title.h = (title.lines + 1) * TABLE.line;
+    const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], [...pin, 0, 0, wheel(z).tip + 2.5]];
+    const swept = (r, to, wide) => { const n = Math.ceil((2 * to * r) / (0.8 * wide)); for (let i = 0; i <= n; i++) { const { x, y } = on(r, to * ((2 * i) / n - 1)); parts.push([x, y, 0, 0, wide]); } };
+    swept((tip + R) / 2, half + SWING, (tip - R) / 2);
+    for (const up of [0.25, 0.75]) swept(R - up * (TABLE.head + TABLE.say), last + SWING, 62);
+    if (more) for (const by of [-SWING, 0, SWING]) { const { x, y } = on(R + 28, more.a + by); parts.push([x, y, 0, 0, COUNT + 4]); }
+    return { Z, z, R, end, half, pin, seats, more, title, parts, crowd, key: crowd ? "crowd" : String(span) };
   }
+  const meeting = (n) => table(Math.max(1, n), Math.max(1, n), false);
+  const sayPitch = (() => { const [a, b] = meeting(2).seats, { R } = meeting(2); return (R - TABLE.head - 17) * (Math.sin(b.a) - Math.sin(a.a)); })(); // how far apart what two neighbours say is
+  // For CROWD_AT or more there is always the same table, with CROWD_SEATS places and a number at its right end.
+  const crowdTable = (shown) => table(CROWD_SEATS, clamp(Number(shown) || 1, 1, CROWD_SEATS), true);
 
   // Where the pointer is on a meeting, in one piece: all of the table as far as it swings, everyone at it with what they say,
   // the title over them, the pinion, and at the table's end where the others are counted. What lies in the corners between
   // these is the meeting's as well, or the pointer would change there for a few pixels. All of it winds one way round.
   function zone({ Z, z, R, half, pin, more, title }) {
-    const { tip, step } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = Math.ceil(wheel(z).tip + 1), from = -half - SWING * step, to = more ? Math.max(-from, more.a) : -from;
+    const { tip } = wheel(Z), near = R - TABLE.head - TABLE.say, far = tip + 1, small = Math.ceil(wheel(z).tip + 1), from = -half - SWING, to = more ? more.a + SWING : -from;
     const xy = (x, y) => `${x.toFixed(1)} ${y.toFixed(1)}`, on = (r, a, [x, y] = [0, 0]) => xy(x + r * Math.sin(a), y + r * Math.cos(a)), round = (r, x, y) => `M${xy(x + r, y)}a${r} ${r} 0 1 1 ${-2 * r} 0a${r} ${r} 0 1 1 ${2 * r} 0Z`;
     const w = title.w / 2, over = `M${xy(-w, title.y - title.h - 14)}H${w.toFixed(1)}V${R.toFixed(1)}H${(-w).toFixed(1)}Z`;
     // Straight across from the head at one end to that at the other: the hollow between them and the title is no gap either.
@@ -124,7 +130,7 @@ globalThis.OfficeGears = (() => {
     // The two lines that touch both the rim and the pinion, as far as the table goes.
     const mid = Math.atan2(...pin), lean = Math.acos((far - small) / Math.hypot(...pin)), [a, b] = [Math.max(from, mid - lean), Math.min(to, mid + lean)];
     const neck = `M${on(far, a)}L${on(near, mid)}L${on(far, b)}L${on(small, b, pin)}L${on(0, 0, pin)}L${on(small, a, pin)}Z`;
-    const count = more ? `${round(COUNT + 2, more.x, more.y)}M${xy(0, more.y - COUNT - 2)}H${more.x.toFixed(1)}V${more.y.toFixed(1)}H0Z` : "";
+    const count = more ? [-SWING, 0, SWING].map((by) => { const r = Math.hypot(more.x, more.y), x = r * Math.sin(more.a + by), y = r * Math.cos(more.a + by); return `${round(COUNT + 2, x, y)}M${xy(0, y - COUNT - 2)}H${x.toFixed(1)}V${y.toFixed(1)}H0Z`; }).join("") : "";
     return over + table + neck + round(small, ...pin) + count;
   }
 
@@ -138,11 +144,10 @@ globalThis.OfficeGears = (() => {
     return (2 * w - 3 * y + 1) * a + (w - 2 * y + x) * span * va + (3 * y - 2 * w) * b + (w - y) * span * vb;
   };
   const speed = (at, t) => (at(t + 1).a - at(t - 1).a) / 2;
-  // A meeting's sector goes to and fro, in teeth, and the pinion that drives it turns by as many the other way, a gap of its
-  // own at each tooth. `psi`: where it stands along the sector, from straight down.
-  const ROCK = 11000;
+  // The table's angle, from level. It rolls on the small wheel without slipping: where they touch both go as far, so the small
+  // one turns by as much more as it has fewer teeth, the other way, a gap of its own at each tooth.
   const rock = (t) => SWING * Math.sin((TAU * t) / ROCK);
-  const pinion = ({ z, Z, psi }, teeth) => { const at = Math.PI / 2 - psi; return at + Math.PI - Math.PI / z - (psi * Z) / z - (teeth * TAU) / z; };
+  const pinion = ({ z, Z }, a) => 1.5 * Math.PI - Math.PI / z - (a * Z) / z;
 
   // ---- the dial: how far each hand has gone round at a time of the day. The hour hand creeps on with the minutes.
   const hands = (time) => {
@@ -186,7 +191,10 @@ globalThis.OfficeGears = (() => {
   }
   const drop = (one) => { if (one) { runs.delete(one); one.run.cancel(); } };
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) for (const loop of target.belt?.loops || target.bench?.loops || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
+    for (const { target, isIntersecting } of entries) {
+      if (target.bench) target.bench.unseen = !isIntersecting;
+      for (const loop of target.belt?.loops || target.bench?.parts.map((part) => part.loop) || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
+    }
   }, { rootMargin: "60px" }) : null;
 
   const sv = (tag, attrs, ...kids) => {
@@ -205,6 +213,21 @@ globalThis.OfficeGears = (() => {
     if (!outerShapes.has(z)) outerShapes.set(z, outerOutline(z));
     return outerShapes.get(z);
   };
+  // What a table is made of: clockwork cuts teeth into its edge and into the wheel under it. Tide has the same two circles as
+  // plain lines that touch, with water between the wood and the line, and a glint in the drop, so that it is seen to roll.
+  const wet = () => root.dataset.officeTheme === "tide";
+  const bow = (r, half) => `M${(-r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 0 ${(r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}`;
+  function edge({ Z, half }) {
+    if (!wet()) return [sv("svg", {}, sv("path", { d: sector(Z, half) }))];
+    const { pitch, root } = wheel(Z), near = root - RIM + 3, far = pitch - INK / 2;
+    const line = (cls, r, i = 0) => { const svg = sv("svg", { class: cls }, sv("path", { d: bow(r, half) })); svg.style.setProperty("--i", i); svg.style.setProperty("--far", (far / near).toFixed(5)); return svg; };
+    return [line("shore", far), line("shore still", (near + far) / 2), ...[0, 1 / 2].map((i) => line("shore wave", near, i))];
+  }
+  function roller({ z }) {
+    if (!wet()) return [sv("svg", {}, sv("path", { d: outerShape(z) }), sv("circle", { class: "arbor", r: 5 }))];
+    const r = wheel(z).pitch - INK / 2, glint = 0.72 * r, at = (a) => `${(glint * Math.cos(a)).toFixed(2)} ${(glint * Math.sin(a)).toFixed(2)}`;
+    return [sv("svg", {}, sv("circle", { class: "drop", r }), sv("path", { class: "glint", d: `M${at(-2.7)}A${glint.toFixed(2)} ${glint.toFixed(2)} 0 0 1 ${at(-1.9)}` }), sv("circle", { class: "arbor", r: 5 }))];
+  }
   const hosts = new Set(); // whoever has a wheel, or is a meeting's table
   // The wheel around someone: only it turns, never who stands in it. Layer-3 small wheels draw an outer-only
   // contour over solid canvas fill so enlarged faces read cleanly without inner rim clutter.
@@ -317,57 +340,86 @@ globalThis.OfficeGears = (() => {
   }
   const near = (a) => a - TAU * Math.round(a / TAU);
 
-  // ---- a meeting's gears: the sector on `host`, whose middle is where the curve's is, and the pinion on it. `plan`: as from
-  // meeting(). They rock while the meeting goes on; when that stops they lose their speed where they are.
-  function bench(host, plan, { on, calm = false, enter = false }) {
-    const t = now(), first = calm || still() || held !== null;
+  // ---- a meeting's table: its edge and the wheel under it on `host`, whose middle is where the curve's is. The edge, and with it
+  // `scene`, where the wood is and everyone sits, goes round that middle; the small wheel turns against it; and what has to be
+  // read stays level (`leveled`). `plan`: as from meeting(). It rocks while someone is answering; when nobody is any more it
+  // comes back to level, and it sets out from there, or from wherever it has got to.
+  const leveled = (scene) => [...scene.querySelectorAll(".say, .seat-more > span")];
+  function bench(host, plan, { on, scene, calm = false }) {
+    const t = now(), quick = calm || still() || held !== null;
     if (host.bench && host.bench.plan.key !== plan.key) clear(host);
     if (!host.bench) {
-      const part = (cls, ...kids) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); b.append(sv("svg", {}, ...kids)); el.append(b); host.append(el); return { el, b }; };
-      const rack = part("rack", sv("path", { d: sector(plan.Z, plan.half) })), pin = part("pinion", sv("path", { d: outerShape(plan.z) }), sv("circle", { class: "arbor", r: 5 }));
+      const part = (cls, turn) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); el.append(b); host.append(el); return { el, b, turn }; };
+      const rack = part("rack", (a) => a), pin = part("pinion", (a) => pinion(plan, a));
       Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
       hosts.add(host);
-      host.bench = { plan, on: null, at: null, loops: [], way: [], parts: [{ ...rack, turn: (a) => (a * TAU) / plan.Z }, { ...pin, turn: (a) => pinion(plan, a) }] };
+      host.bench = { plan, scene, on: null, at: () => ({ a: 0 }), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
+      scene.bench = host.bench;
+      sight?.observe(scene);
     }
-    const own = host.bench, before = own.at, quick = first || (!before && !(enter && on));
-    if (own.on === on) return;
+    const own = host.bench, before = own.at;
+    if (own.wet !== wet()) { own.wet = wet(); own.parts[0].b.replaceChildren(...edge(plan)); own.parts[1].b.replaceChildren(...roller(plan)); }
+    if (own.on === on) return level(host);
     own.on = on;
-    if (on && quick) own.at = (time) => ({ a: rock(time) });
-    else if (on) { const start = before || (() => ({ a: 0 })), end = t + 2 * FIND, run = glide(start(t).a, speed(start, t), rock(end), (rock(end + 1) - rock(end - 1)) / 2, 2 * FIND); own.at = (time) => ({ a: time < end ? run(time - t) : rock(time) }); }
-    else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }
-    else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
-    swing(host, t, quick ? 0 : 2 * FIND);
-  }
-  function swing(host, from, span) {
-    const own = host.bench, last = own.at(from + span + 1).a;
-    rest(host);
-    for (const { b, turn } of own.parts) {
-      const frames = (n, at) => Array.from({ length: n + 1 }, (_, i) => ({ transform: turned(turn(at(i / n))) }));
-      b.style.transform = turned(turn(own.on ? 0 : last));
-      if (still() || typeof b.animate !== "function") continue;
-      if (own.on) own.loops.push(play(b, frames(48, (x) => rock(x * ROCK)), { duration: ROCK, iterations: Infinity }, 0));
-      if (span) own.way.push(play(b, frames(Math.ceil(span / 24), (x) => own.at(from + x * span).a), { duration: span }, from));
+    own.from = t;
+    if (on) {
+      // By a clock of its own, which stands where the table is and on its way.
+      const { a } = before(t), v = speed(before, t), at = Math.asin(clamp(a / SWING, -1, 1)), span = quick ? 0 : 2 * FIND;
+      own.since = quick ? 0 : t - ((v < -1e-9 ? Math.PI - at : at) / TAU) * ROCK;
+      const beat = (time) => rock(time - own.since), run = glide(a, v, beat(t + span), (beat(t + span + 1) - beat(t + span - 1)) / 2, span || 1);
+      own.span = span;
+      own.at = (time) => ({ a: time < t + span ? run(time - t) : beat(time) });
+    } else {
+      const run = glide(before(t).a, speed(before, t), 0, 0, SETTLE);
+      own.span = quick ? 0 : SETTLE;
+      own.at = (time) => ({ a: quick ? 0 : run(time - t) });
     }
-    if (own.loops.length) sight?.observe(host);
+    swing(host);
   }
-  function rest(host) {
+  const SETTLE = 1800; // ms to come back to level
+  function swing(host) {
     const own = host.bench;
-    for (const one of [...own.loops, ...own.way]) drop(one);
-    if (own.loops.length) sight?.unobserve(host);
-    own.loops = [];
-    own.way = [];
+    for (const part of own.parts) halfway(part);
+    level(host, true);
+    for (const part of own.parts) sets(own, part);
+  }
+  // Has one part do what the table does, from the start of its present move on, wherever in that it is by now.
+  function sets(own, part) {
+    const { from, span, on, since } = own, { b, turn } = part, frames = (n, at) => Array.from({ length: n + 1 }, (_, i) => ({ transform: turned(turn(at(i / n))) }));
+    b.style.transform = turned(turn(0));
+    if (still() || typeof b.animate !== "function") return;
+    if (on) part.loop = play(b, frames(48, (x) => rock(x * ROCK)), { duration: ROCK, iterations: Infinity }, since);
+    if (on && own.unseen) { part.loop.unseen = true; tie(part.loop); }
+    if (span && now() < from + span) part.way = play(b, frames(Math.ceil(span / 24), (x) => own.at(from + x * span).a), { duration: span }, from);
+  }
+  const halfway = (part) => { drop(part.loop); drop(part.way); part.loop = part.way = null; };
+  // Whoever comes to the table or leaves it has what they say kept level from the first moment on.
+  function level(host, anew = false) {
+    const own = host?.bench;
+    if (!own) return;
+    const there = new Set(leveled(own.scene)), gone = own.parts.filter(({ flat, b }) => flat && !there.has(b));
+    for (const part of gone) halfway(part);
+    own.parts = own.parts.filter((part) => !gone.includes(part));
+    for (const { b } of own.parts) there.delete(b);
+    for (const b of there) { const part = { b, flat: true, turn: (a) => -a }; own.parts.push(part); if (!anew) sets(own, part); }
   }
   function clear(host) {
     if (!host.bench) return;
-    rest(host);
-    for (const { el } of host.bench.parts) el.remove();
+    const { scene } = host.bench;
+    sight?.unobserve(scene);
+    scene.bench = null;
+    for (const part of host.bench.parts) { halfway(part); part.el ? part.el.remove() : (part.b.style.transform = ""); }
     host.bench = null;
     hosts.delete(host);
   }
   // Takes the gears off whoever is not within `world`, or off everyone. Whoever was taken out of the page still has theirs, and
   // what turns them would go on for good.
-  function prune(world = null) {
-    for (const host of [...hosts]) if (!world?.contains(host)) { bare(host); clear(host); }
+  function prune(world = null, wheels = true) {
+    for (const host of [...hosts]) {
+      const gone = !world?.contains(host);
+      if (gone || !wheels) bare(host);
+      if (gone) clear(host);
+    }
   }
 
   // ---- the chain in motion. `node` lies along the way from the supervisor's middle to the wheel's. Each run is a strip of links
@@ -486,8 +538,9 @@ globalThis.OfficeGears = (() => {
     }
     for (const el of document.querySelectorAll(".rack")) {
       const host = el.parentNode, own = host.bench;
-      if (own?.on) own.at = (t) => ({ a: rock(t) });
-      if (own) swing(host, now(), 0);
+      if (!own) continue;
+      Object.assign(own, { from: now(), span: 0, at: own.on ? (t) => ({ a: rock(t - own.since) }) : () => ({ a: 0 }) });
+      swing(host);
     }
     for (const el of document.querySelectorAll(".gear")) {
       const host = el.parentNode, gear = host.gear;
@@ -549,35 +602,5 @@ globalThis.OfficeGears = (() => {
     for (let i = 0; i < slots.length; i++) if (!slots[i] && ptr < incoming.length) slots[i] = incoming[ptr++];
     return { slots: slots.filter(Boolean), hidden: Math.max(0, list.length - desired.length) };
   }
-  // Fixed-footprint curved table for 5+ attendees: exact 3-seat curved bench + "+N" gear at the right end.
-  // Footprint (`parts`, `shy`, `key`) never changes with total attendees (5..N) or active figure count (1..3).
-  function crowdTable(shown, side = "under") {
-    const count = clamp(Number(shown) || 1, 1, CROWD_SEATS);
-    const span = CROWD_SEATS;
-    const Z = Math.round((2 / M) * (Math.max(TABLE.near, ((span - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2));
-    const { pitch, tip, root, step } = wheel(Z), R = root - RIM - TABLE.deep + 2, each = TABLE.seat / R, end = ((span - 1) / 2 + TABLE.over) * each, z = TEETH.pinion;
-    const seats = Array.from({ length: count }, (_, i) => {
-      const a = (i - (count - 1) / 2) * each;
-      return { a, x: R * Math.sin(a), y: R * Math.cos(a) };
-    });
-    const rMore = R + 28, aMore = end + (COUNT + 14) / rMore;
-    const more = { a: aMore, x: rMore * Math.sin(aMore), y: rMore * Math.cos(aMore), r: COUNT };
-    const topY = R * Math.cos(each) - TABLE.head - TABLE.say;
-    const lines = 1, title = { w: 2 * Math.max(170, end * R - 10), h: (lines + 1) * TABLE.line, y: topY - TABLE.pad, lines };
-    const psi = side === "under" ? 0 : (side === "left" ? -1 : 1) * (end - 1.5 * step), far = pitch + wheel(z).pitch, pin = [far * Math.sin(psi), far * Math.cos(psi)];
-    const half = end + (SWING + 0.5) * step;
-    const shy = [
-      ...Array.from({ length: span }, (_, i) => {
-        const a = (i - (span - 1) / 2) * each;
-        return [R * Math.sin(a), R * Math.cos(a) - (TABLE.head + TABLE.say) / 2, 46, (TABLE.head + TABLE.say) / 2, 8];
-      }),
-      [more.x, more.y, 0, 0, COUNT + 4],
-      [0, title.y - title.h / 2 - 14, title.w / 2 + 4, title.h / 2 + 14, 2],
-    ];
-    const deep = (tip - R) / 2, beads = Math.ceil((2 * end * tip) / deep), parts = [...shy, [...pin, 0, 0, wheel(z).tip + 2.5]];
-    const reach = half + SWING * step;
-    for (let i = 0; i <= beads; i++) { const a = reach * ((2 * i) / beads - 1); parts.push([(tip - deep) * Math.sin(a), (tip - deep) * Math.cos(a), 0, 0, deep]); }
-    return { Z, z, R, end, half, side, psi, pin, seats, more, title, shy, parts, crowd: true, key: `crowd|${side}` };
-  }
-  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, clear, prune, belt, send, slack, hold, refresh };
+  return { M, RIM, FACE, OUT, TEETH, TURN, LAP, RUSH, TABLE, SWING, ROCK, SETTLE, CROWD_AT, CROWD_SEATS, wheel, tooth, outline, outerOutline, sector, drive, mesh, apart, team, meeting, zone, sayPitch, crowdPick, crowdTable, rock, pinion, hands, chain, pace, set, bare, moreGear, bench, level, clear, prune, belt, send, slack, hold, refresh };
 })();

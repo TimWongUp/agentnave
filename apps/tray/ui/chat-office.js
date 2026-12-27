@@ -983,7 +983,7 @@ function roundText(r) {
   return L(`已结束 · ${rounds(n.number)}`, `Ended · ${rounds(n.number)}`);
 }
 // A meeting is a room of its own: everyone's figure sits at one table, what they say over their head, their name and their
-// part below it. How the table is built and the room is walled is the theme's (chat.css, office-look.css).
+// part on it. The table rolls on a small wheel under it (OfficeGears.bench); what both are made of is the theme's.
 function createRoom(r) {
   const moreText = h("span");
   const rec = {
@@ -1052,10 +1052,6 @@ function swapFade(scene, meta, arrivingEl) {
   if (meta.pos.top) arrivingEl.style.top = meta.pos.top;
   for (const [v, val] of meta.pos.vars) if (val) arrivingEl.style.setProperty(v, val);
   if (!meta.ghost || typeof arrivingEl.animate !== "function") return;
-  // In flex-laid rooms (Tide), seats have no inline left/top: pin the absolute ghost to the exact leaving slot box
-  // so it never joins the flex row or shifts neighboring seats / "+N".
-  if (!meta.ghost.style.left && Number.isFinite(meta.pos.offLeft)) meta.ghost.style.left = `${meta.pos.offLeft}px`;
-  if (!meta.ghost.style.top && Number.isFinite(meta.pos.offTop)) meta.ghost.style.top = `${meta.pos.offTop}px`;
   scene.append(meta.ghost);
   const out = moves(meta.ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" }));
   const drop = () => meta.ghost.remove();
@@ -1108,7 +1104,7 @@ function updateRoom(rec, r, ctx) {
   setText(rec.state, stateLabel);
   setText(rec.count, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.el, "data-tone", tone);
-  OfficeLook.wear(rec.el, { kind: "room", tone });
+  setAttr(rec.el, "data-busy", !quietRoom && seatMeta.some(({ run }) => run) ? "" : null); // someone is at their answer: only then does the table rock
   const nodes = [rec.bench], said = [];
   let visible = seatMeta;
   const swaps = [];
@@ -1141,9 +1137,7 @@ function updateRoom(rec, r, ctx) {
     const pos = {
       left: oldEl.style.left,
       top: oldEl.style.top,
-      offLeft: oldEl.offsetLeft,
-      offTop: oldEl.offsetTop,
-      vars: ["--cx", "--cy", "--tilt", "--near", "--x"].map((v) => [v, oldEl.style.getPropertyValue(v)]),
+      vars: ["--tilt", "--sx", "--sy", "--near"].map((v) => [v, oldEl.style.getPropertyValue(v)]),
     };
     let ghost = null;
     if (canAnimate() && oldEl.isConnected && typeof oldEl.cloneNode === "function") {
@@ -1192,12 +1186,10 @@ function updateRoom(rec, r, ctx) {
       L(`其余 ${folded.length} 位参会者，全部 ${seatMeta.length} 人：${allLines.join("；")}`, `${folded.length} more attendees, all ${seatMeta.length}: ${allLines.join("; ")}`),
     );
     setHidden(rec.more, false);
-    if (typeof OfficeGears !== "undefined") OfficeGears.moreGear?.(rec.more, typeof OfficeLook?.geared === "function" ? OfficeLook.geared() : false);
     nodes.push(rec.more);
     for (const { d, name, info } of folded) said.push([d?.role, name, info.word].filter(Boolean).join(" "));
   } else {
     setHidden(rec.more, true);
-    if (typeof OfficeGears !== "undefined") OfficeGears.moreGear?.(rec.more, false);
   }
   setAttr(
     rec.el,
@@ -1210,6 +1202,7 @@ function updateRoom(rec, r, ctx) {
     const meta = leavingMeta.get(oldKey), arrivingEl = state.seatRecs.get(`${r.id}|${newKey}`)?.el;
     swapFade(rec.scene, meta, arrivingEl);
   }
+  OfficeGears.level(rec.table);
 }
 // Participants appear directly at their seats in the room (enterRoom handles room + seat fade-in).
 // Only a participant's own desk fades out when going to a meeting and fades back in when it ends.
@@ -1747,15 +1740,13 @@ const Orbit = (() => {
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
   let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0, lastArcK = 0;
-  const sayUnit = (safeK, tu) => {
-    const raw = Math.max(0.55, 1 / safeK);
-    return OfficeLook.geared() ? raw : Math.min(raw, tu);
-  };
+  const sayUnit = (safeK) => Math.max(0.55, 1 / safeK);
+  const SAY_PITCH = OfficeGears.sayPitch * 0.94; // from one bubble to the next, less some air
   const arcUnit = (safeK) => Math.min(4.2, Math.max(0.55, 1.01 / safeK));
   function syncTextScale(k = cam.k, force = false) {
     const base = text || TEXT[0], safeK = Math.max(0.1, k || 1);
     const tu = Math.min(base, MAX_READ / safeK);
-    const su = sayUnit(safeK, tu);
+    const su = sayUnit(safeK);
     const au = arcUnit(safeK);
     textUnit = tu;
     if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
@@ -1772,12 +1763,11 @@ const Orbit = (() => {
       if (state.bossRec?.arc) syncArc(state.bossRec.arc, au, safeK);
       for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au, safeK);
     }
-    // 1-4 seat bubbles hold exact 12px on screen in Clockwork (--su = 1/k): drop trailing dots early enough to keep
+    // Bubbles hold exact 12px on screen (--su = 1/k): drop trailing dots early enough to keep
     // >= 4px screen gap even with +8% wider Windows CJK fonts, and hide cleanly if bare 12px labels would come too close.
-    const geared = OfficeLook.geared();
-    const pitch = OfficeGears.TABLE.seat * 0.94;
-    const tightSay = geared && su * 64 > pitch;
-    const hideSay = geared && su * 45 > pitch;
+    const pitch = SAY_PITCH;
+    const tightSay = su * 64 > pitch;
+    const hideSay = su * 45 > pitch;
     for (const room of el.rooms.children) {
       setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
       setAttr(room, "data-hide-say", hideSay ? "" : null);
@@ -1854,7 +1844,7 @@ const Orbit = (() => {
     flight = null;
   }
   const flightFrame = (p) => {
-    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK, tu), au = arcUnit(safeK);
+    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK), au = arcUnit(safeK);
     return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px`, "--au": `${au.toFixed(3)}px` };
   };
   // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
@@ -1955,27 +1945,17 @@ const Orbit = (() => {
   const isRoom = (node) => node.classList.contains("room");
   const seatsOf = (node) => [...node.querySelectorAll(".seat:not(.seat-ghost)")];
   const halo = () => (OfficeLook.geared() ? RING.case : RING.halo);
-  // A meeting's room, where the way to it from the supervisor is `way`. With gears it is as wide as its table, and its line ends
-  // at the pinion: under the middle for a room above, else at the near end, and the lower it stands the more it hangs from
-  // there, so the line never crosses those who sit in it. Without, it has straight walls.
-  function roomUnit(node, way) {
-    const crowded = node.hasAttribute("data-crowd");
-    const n = seatsOf(node).length;
-    if (!OfficeLook.geared()) {
-      seatRows(node);
-      const w = (node.offsetWidth || (crowded ? 520 : 320)) / 2, h = (node.offsetHeight || 220) / 2, r = Math.min(ROOM.corner, w, h);
-      return { still: true, parts: [[0, 0, w - r, h - r, r]], walls: [w, h], edge: 0 };
-    }
-    const side = way.y < -0.25 ? "under" : way.x >= 0 ? "left" : "right";
-    const plan = crowded && OfficeGears.crowdTable ? OfficeGears.crowdTable(n, side) : OfficeGears.meeting(n, side);
-    const span = [0, 1].map((at) => (Math.min(...plan.parts.map((p) => p[at] - p[at + 2] - p[4])) + Math.max(...plan.parts.map((p) => p[at] + p[at + 2] + p[4]))) / 2);
-    const by = clamp((way.y - 0.5) / 0.4, 0, 1), from = span.map((v, i) => v + (plan.pin[i] - v) * by), off = (parts) => parts.map(([x, y, ...size]) => [x - from[0], y - from[1], ...size]);
-    return { still: true, plan, parts: off(plan.parts), shy: off(plan.shy), hook: plan.pin.map((v, i) => v - from[i]), curve: from.map((v) => -v), edge: OfficeGears.wheel(plan.z).tip };
+  // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
+  // it from the supervisor, and there the line ends; whatever of the meeting is on its way it runs behind.
+  function roomUnit(node) {
+    const n = seatsOf(node).length, plan = node.hasAttribute("data-crowd") ? OfficeGears.crowdTable(n) : OfficeGears.meeting(n);
+    const up = (Math.min(...plan.parts.map(([, y, , h, r]) => y - h - r)) + Math.max(...plan.parts.map(([, y, , h, r]) => y + h + r))) / 2;
+    return { still: true, plan, parts: plan.parts.map(([x, y, ...size]) => [x, y - up, ...size]), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
-    const geared = OfficeLook.geared(), ways = ChatSwarm.hours(blocks.length), units = blocks.map((node, i) => {
-      if (isRoom(node)) return roomUnit(node, ways[i]);
+    const geared = OfficeLook.geared(), units = blocks.map((node) => {
+      if (isRoom(node)) return roomUnit(node);
       const n = crowd(node).length, more = Boolean(countOf(node));
       return geared ? OfficeGears.team(n, more) : { ...ChatSwarm.fan(n, RING.lead, more), edge: RING.lead };
     });
@@ -1986,7 +1966,7 @@ const Orbit = (() => {
     // Polls ask again and again; only another question is worth solving.
     const gaps = blocks.length >= 7 ? GAP.tight : GAP;
     const { blocks: gap, boss: clear } = geared ? gaps.wheels : gaps;
-    const key = JSON.stringify([geared, gap, clear, units.map(({ plan, walls, cells, more }) => plan?.key || walls || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
+    const key = JSON.stringify([geared, gap, clear, units.map(({ plan, cells, more }) => plan?.key || [cells.length, Boolean(more)]), core, room, oval, Boolean(view)]);
     if (solved.key !== key) solved = { key, plan: ChatSwarm.ring(units, core, room, { gap, clear, oval, loyal: view ? Infinity : 1.08 }) };
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
@@ -2008,7 +1988,6 @@ const Orbit = (() => {
     // One straight line to each, from the supervisor's ring to the lead's, the desk's or the meeting's, short of both by the same air.
     const lines = blocks.map((node) => {
       const spot = spots.get(node), [ex, ey] = endOf(spot), far = Math.hypot(ex, ey) || 1, d = [ex / far, ey / far];
-      if (isRoom(node) && !spot.plan) spot.reach = Math.min(spot.w / 2 / Math.max(1e-6, Math.abs(d[0])), spot.h / 2 / Math.max(1e-6, Math.abs(d[1])));
       const edge = spot.reach;
       return { to: node, start: d.map((v) => v * ROOT), edge: d.map((v) => v * (far - edge - GAP.line)), reach: edge };
     });
@@ -2016,46 +1995,9 @@ const Orbit = (() => {
   }
   // Where the line to a block ends, but for the air before it.
   const endOf = ({ fx, fy, hook = [0, 0] }) => [fx + hook[0], fy + hook[1]];
-  // ---- a meeting's room. Its seats stand in rows of about the same length, or behind the curved table.
-  const ROOM = { figure: 128, seat: 112, row: 4, corner: 22 }; // px: a figure's width at the curved table and at a straight one, where so many sit side by side
+  // ---- a meeting's room. Its seats stand behind the curved table, each upright on it.
+  const FIGURE = 128; // px: a figure's width
   const roomed = new WeakMap(); // a room -> how it was furnished last
-  function seatRows(node) {
-    const scene = node.querySelector(".mscene"), seats = seatsOf(node);
-    const moreBtn = node.querySelector(".seat-more");
-    const crowded = node.hasAttribute("data-crowd");
-    const seatW = Math.round(Math.max(ROOM.seat, 70 * (text || TEXT[0])));
-    if (crowded) {
-      const span = (typeof OfficeGears !== "undefined" && OfficeGears.CROWD_SEATS) || 3;
-      const pad = Math.round(Math.max(84, 46 * (text || TEXT[0])));
-      const key = `crowd-tide|${seats.map((s) => s.dataset.key).join(",")}|${seatW}|${pad}`;
-      if (roomed.get(node) === key) return;
-      roomed.set(node, key);
-      node.style.width = node.style.height = "";
-      scene.style.height = "";
-      scene.style.setProperty("--S", `${seatW}px`);
-      scene.style.width = `${span * seatW + pad}px`;
-      seats.forEach((seat, i) => {
-        seat.style.left = seat.style.top = "";
-        seat.style.removeProperty("--near");
-        seat.style.setProperty("--x", `${-i * seatW}px`);
-      });
-      if (moreBtn) {
-        moreBtn.style.left = moreBtn.style.top = "";
-        OfficeGears.moreGear?.(moreBtn, false);
-      }
-      return;
-    }
-    const n = seats.length, row = Math.ceil(n / Math.max(1, Math.ceil(n / ROOM.row)));
-    const key = `rows|${n}|${seatW}`;
-    if (roomed.get(node) === key) return;
-    roomed.set(node, key);
-    node.style.width = node.style.height = "";
-    scene.style.height = "";
-    scene.style.setProperty("--S", `${seatW}px`);
-    scene.style.width = n ? `${row * seatW}px` : "";
-    // the wood goes on from one seat of a row to the next
-    seats.forEach((seat, i) => { seat.style.left = seat.style.top = ""; seat.style.removeProperty("--near"); seat.style.setProperty("--x", `${-(i % row) * seatW}px`); });
-  }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node);
     const moreBtn = node.querySelector(".seat-more:not([hidden])");
@@ -2064,8 +2006,6 @@ const Orbit = (() => {
     roomed.set(node, key);
     const { TABLE } = OfficeGears, { R, end, title } = plan, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
-    const scene = node.querySelector(".mscene");
-    scene.style.width = scene.style.height = "";
     for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     setAttr(node, "data-lines", String(title.lines));
     const area = node.querySelector(".hit");
@@ -2075,9 +2015,10 @@ const Orbit = (() => {
     const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + 16;
     for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + TABLE.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench .${name}`), "d", d);
     seats.forEach((seat, i) => {
-      const { a, x: sx, y: sy } = plan.seats[i] || plan.seats[plan.seats.length - 1], card = R + (16 + TABLE.deep) / 2;
-      Object.assign(seat.style, { left: `${(at[0] + sx - ROOM.figure / 2).toFixed(1)}px`, top: `${(at[1] + sy - TABLE.head).toFixed(1)}px` });
-      for (const [name, v] of [["cx", `${(card * Math.sin(a) - sx + ROOM.figure / 2).toFixed(1)}px`], ["cy", `${(card * Math.cos(a) - sy + TABLE.head).toFixed(1)}px`], ["tilt", `${-a.toFixed(4)}rad`], ["near", String(20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2)))]]) seat.style.setProperty(`--${name}`, v);
+      const { a, x: sx, y: sy } = plan.seats[i] || plan.seats[plan.seats.length - 1];
+      Object.assign(seat.style, { left: `${(at[0] + sx - FIGURE / 2).toFixed(1)}px`, top: `${(at[1] + sy - TABLE.head).toFixed(1)}px` });
+      // Which way is up at this place: figure and card lean that way, and what is said stands over the head, itself level.
+      for (const [name, v] of [["tilt", `${-a.toFixed(4)}rad`], ["sx", (-Math.sin(a)).toFixed(4)], ["sy", (-Math.cos(a)).toFixed(4)], ["near", String(20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2)))]]) seat.style.setProperty(`--${name}`, v);
     });
     if (moreBtn && plan.more) {
       Object.assign(moreBtn.style, { left: `${(at[0] + plan.more.x).toFixed(1)}px`, top: `${(at[1] + plan.more.y).toFixed(1)}px` });
@@ -2162,13 +2103,12 @@ const Orbit = (() => {
   // The large wheel of a block: around a lead or a direct report.
   const hub = (node) => (node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node);
   // Turns everyone's wheel as their state has it: a small one runs in the mesh while its member is at work, and the large one
-  // while anyone in the block is. A meeting's table is rocked while it goes on. Without gears there are none.
-  function turnGears(spots, enteringRooms, quiet = false) {
-    OfficeGears.prune(OfficeLook.geared() ? world : null);
-    if (!OfficeLook.geared()) return;
+  // while anyone in the block is. A meeting's table rocks while someone there is at their answer.
+  function turnGears(spots, quiet = false) {
+    OfficeGears.prune(world, OfficeLook.geared());
     const calm = !drawn || quiet || !canAnimate();
     for (const [node, spot] of spots) {
-      if (spot.plan) OfficeGears.bench(node.querySelector(".table"), spot.plan, { on: node.dataset.tone === "run", calm, enter: Boolean(enteringRooms?.has(node)) });
+      if (spot.plan) OfficeGears.bench(node.querySelector(".table"), spot.plan, { scene: node.querySelector(".mscene"), on: node.hasAttribute("data-busy"), calm });
       if (!spot.Z) continue;
       const host = hub(node);
       const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run" }));
@@ -2186,8 +2126,6 @@ const Orbit = (() => {
         if (part && typeof part.animate === "function")
           moves(part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, delay, easing: ROOM_FADE_EASE, fill: "backwards" }));
     });
-    if (!OfficeLook.geared() && node.lookTrim && typeof node.lookTrim.animate === "function")
-      moves(node.lookTrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 220, delay: 120, easing: ROOM_FADE_EASE, fill: "backwards" }));
   }
   let inWheels = null, compactText = false; // which of the two ways the text was last placed
   const write = (node, vars) => { for (const [name, value] of Object.entries(vars)) node.style.setProperty(`--${name}`, `${Number(value.toFixed(2))}px`); };
@@ -2255,7 +2193,6 @@ const Orbit = (() => {
         node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
         node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
       }
-      if (isRoom(node)) OfficeLook.wear(node, { arc: { key: `${spot.w}|${spot.h}`, w: spot.w, h: spot.h, r: ROOM.corner } });
       const was = placed.get(node);
       if (!was) sizes.observe(node);
       if (lively && isRoom(node) && !was && !node.classList.contains("closing")) enteringRooms.add(node);
@@ -2271,7 +2208,7 @@ const Orbit = (() => {
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
-    turnGears(spots, enteringRooms, quiet);
+    turnGears(spots, quiet);
     wire(lines, enteringRooms, quiet);
     for (const node of enteringRooms) enterRoom(node);
     for (const body of bodies.values()) hang(body);
@@ -2286,8 +2223,7 @@ const Orbit = (() => {
   // In 1-4 seat meetings, if a 2-line model name + role plate overflows the bench face, omit the role plate
   // on that seat (hover tooltip still shows the role) so text never spills onto the gear teeth or room edge.
   function fitSeatCards() {
-    const geared = OfficeLook.geared();
-    const maxH = geared ? OfficeGears.TABLE.deep - 20 : 42 * (textUnit || text || TEXT[0]);
+    const maxH = OfficeGears.TABLE.deep - 20;
     for (const room of el.rooms.children) {
       for (const seat of seatsOf(room)) {
         setAttr(seat, "data-hide-plate", null);
@@ -2399,7 +2335,7 @@ const Orbit = (() => {
       if (!over) { strand.fold?.cancel(); strand.fold = null; }
       else if (canAnimate()) strand.fold ||= strand.node.animate({ opacity: [1, 0] }, { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" });
       const entering = Boolean(enteringRooms?.has(to));
-      const gear = isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
+      const gear = !OfficeLook.geared() ? null : isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
       if (gear) {
         // A chain, from behind the supervisor's plate to behind the wheel it drives: it runs while that turns.
         const whole = Math.round(Math.hypot(...end));
