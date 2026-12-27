@@ -165,6 +165,7 @@ const state = {
   locating: false,
   flashTimer: 0,
   ready: false,
+  resumeQuiet: false,
   refreshing: false,
   again: false,
 };

@@ -313,7 +313,7 @@ globalThis.OfficeGears = (() => {
       hosts.add(host);
       host.bench = { plan, on: null, at: null, loops: [], way: [], parts: [{ ...rack, turn: (a) => (a * TAU) / plan.Z }, { ...pin, turn: (a) => pinion(plan, a) }] };
     }
-    const own = host.bench, before = own.at, quick = first || (!before && !enter);
+    const own = host.bench, before = own.at, quick = first || (!before && !(enter && on));
     if (own.on === on) return;
     own.on = on;
     if (on && quick) own.at = (time) => ({ a: rock(time) });
@@ -388,7 +388,7 @@ globalThis.OfficeGears = (() => {
       lay(own);
     }
     if (own.on === on) return;
-    const beat = pace(step), before = own.at, quick = first || (!before && !enter);
+    const beat = pace(step), before = own.at, quick = first || (!before && !(enter && on));
     own.on = on;
     if (on) { const start = before || (() => ({ a: 0 })), a = quick ? beat : find(start, beat, t, step); own.at = (time) => ({ a: a(time) }); }
     else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }

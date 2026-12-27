@@ -982,6 +982,8 @@ async function refresh() {
       && !(state.hashKey && !state.focused) && !timeDriven();
     // The voice player keeps following the workspace and reloads its own settings sparingly.
     if (unchanged) {
+      if (!AN.isHidden?.() && !document.documentElement?.classList?.contains?.("blurred") && !el.app?.inert)
+        state.resumeQuiet = false;
       globalThis.ChatTimeline?.refresh();
       AN.voice?.ingest(chat, { whole: !focus });
       return;

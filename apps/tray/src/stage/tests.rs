@@ -1501,9 +1501,16 @@ fn slot_room_snapshot(
         .collect();
     let runs: Vec<Value> = (0..seat_count)
         .map(|i| {
+            let seat_status = if round_status == "running" || (asking && i == 0) {
+                "running"
+            } else if round_status == "failed" {
+                "failed"
+            } else {
+                "succeeded"
+            };
             let mut run = json!({
                 "seat_id": format!("s{i}"),
-                "status": if round_status == "running" { "running" } else if round_status == "failed" { "failed" } else { "succeeded" },
+                "status": seat_status,
                 "finished": time,
                 "output": "ok",
             });
@@ -1511,7 +1518,8 @@ fn slot_room_snapshot(
                 run["review"] = json!("pending");
             }
             if asking && i == 0 {
-                run["prompts"] = json!([{"prompt_id": "p1", "status": "pending", "kind": "question"}]);
+                run["prompts"] =
+                    json!([{"prompt_id": "p1", "status": "pending", "kind": "question"}]);
             }
             run
         })
@@ -1642,7 +1650,7 @@ fn meetings_share_office_slot_limit_as_one_slot_each_with_overflow_recency_and_f
         ),
         slot_room_snapshot(
             "r-ask",
-            "finished",
+            "running",
             "finished",
             3,
             "2026-12-27T10:02:00Z",

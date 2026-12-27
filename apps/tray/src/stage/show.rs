@@ -534,13 +534,15 @@ impl Group {
             true,
         );
         let desk = seat_desk(&item.id, id);
-        let asking = array(run, "prompts")
-            .filter(|prompt| prompt["status"] == "pending")
-            .count();
-        if asking > 0
-            && let Some(entry) = self.desks.get_mut(&desk)
-        {
-            entry.asking += asking;
+        if status == "running" {
+            let asking = array(run, "prompts")
+                .filter(|prompt| prompt["status"] == "pending")
+                .count();
+            if asking > 0
+                && let Some(entry) = self.desks.get_mut(&desk)
+            {
+                entry.asking += asking;
+            }
         }
         let dispatcher = show.dispatcher(run).filter(|_| committed.is_none());
         if let Some(invocation) = &dispatcher {

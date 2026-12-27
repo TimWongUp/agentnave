@@ -73,11 +73,11 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   for (const layout of ["orbit", "linear"]) page.add("button", { "data-layout": layout }, switcher);
   const el = { office: stage, floor, corner, boss: zone("section", "zone boss", floor), direct, desks: zone("div", "desks", floor), rooms: zone("div", "rooms", floor),
     wires: zone("div", "", floor), fx: zone("div", "fx", floor), deskCount: zone("span", ""), head: zone("header", ""), drawer: zone("aside", "conv") };
-  const state = { groupsData: [], drawer: { kind: "all" }, ready: true, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), away: new Map(), closing: new Map(), known: new Set() };
+  const state = { groupsData: [], drawer: { kind: "all" }, ready: true, resumeQuiet: false, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), away: new Map(), closing: new Map(), known: new Set() };
   const figure = () => document.createElement("span");
   const opened = [], resized = [];
   Object.assign(context, context.AN, {
-    el, state, FIG: 100, DONE_FOR: 8000, HOLD_MS: 10e3, FOLD_MS: 500, LEAVE_MS: 10500, UNKNOWN_MODEL_NOTE: "", deskChar: () => "codex", reduceMotion: { matches: true }, overlay: { matches: false },
+    el, state, FIG: 100, DONE_FOR: 8000, HOLD_MS: 0, FOLD_MS: 500, LEAVE_MS: 500, UNKNOWN_MODEL_NOTE: "", deskChar: () => "codex", reduceMotion: { matches: true }, overlay: { matches: false },
     stored: () => null, store() {}, requestAnimationFrame: (fn) => fn(), cancelAnimationFrame() {},
     ART: { ...context.AN.art, character: () => "codex", figure, head: figure, roundHead: figure, lid: figure, url: (p) => p, version: () => 1 },
     Laptop: { create: () => Object.assign(document.createElement("i"), { laptop: { dress() {} } }) },
@@ -110,8 +110,10 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   const draw = (chat = state.chat, newGroup = false) => {
     state.chat = chat;
     const listed = [...chat.desks, ...(chat.optimized?.desks || [])];
+    const isFull = typeof context.fullRoom === "function" ? context.fullRoom : (r) => (typeof r.shown === "boolean" ? r.shown : context.AN.urgent(r.status));
+    const isLive = typeof context.liveRoom === "function" ? context.liveRoom : (r) => context.AN.urgent(r.status);
     const ctx = state.ctx = { c: chat, desks: new Map(listed.map((d) => [d.key, d])), drawn: new Set(chat.desks.map((d) => d.key)),
-      rooms: new Map(chat.rooms.map((r) => [r.id, r])), fullRooms: new Set(chat.rooms.map((r) => r.id)), aliases: new Map() };
+      rooms: new Map(chat.rooms.map((r) => [r.id, r])), fullRooms: new Set(chat.rooms.filter(isFull).map((r) => r.id)), liveRooms: new Set(chat.rooms.filter(isLive).map((r) => r.id)), aliases: new Map() };
     context.renderOffice(chat, ctx, { running: chat.desks.filter((d) => d.status === "running").length, review: 0 }, newGroup);
   };
   context.renderAll = draw;
@@ -152,7 +154,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     const c = orbit.camera(), [w, h] = sizeOf(block);
     return { x: block.offsetLeft * c.k + c.x, y: block.offsetTop * c.k + c.y, w: w * c.k, h: h * c.k };
   };
-  return { page, context, el, state, orbit, arrive, resize, rest, run, queue, runs, draw, fire, take, drag, escape, node, seen, opened, room, peek, overlay: context.overlay,
+  return { page, context, el, state, orbit, arrive, resize, rest, run, queue, runs, draw, fire, heard, take, drag, escape, node, seen, opened, room, peek, overlay: context.overlay,
     pod: (key) => node(key).closest(".pod"), button: (name) => fire(cam.querySelector(`[data-cam="${name}"]`), "click") };
 }
 const at = "2026-12-24T00:00:00Z";
@@ -1543,8 +1545,23 @@ test("a meeting appears in place by theme fade without warp or 900ms delay, and 
     const deskIn = o.runs.find(({ node }) => node === deskFig);
     assert.ok(deskIn && deskIn.frames[0].opacity === 0 && deskIn.frames[1].opacity === 1 && deskIn.timing.duration === 260, `${theme}: desk figure fades back in`);
     assert.equal(o.context.counts(o.state.chat, o.state.ctx).running, 0, `${theme}: ended meeting adds 0 running`);
+
+    // Review -> next round (running again) keeps attendees in place without replaying room entrance.
+    o.runs.length = 0;
+    o.draw({ ...chat(desk("one", null, seated("review")), guest), rooms: [room("review", { pending_review: 2, round: { number: 2, order: "parallel", status: "review" } })] });
+    assert.equal(o.runs.filter(({ node }) => node === roomEl).length, 0, `${theme}: transitioning to review never replays room entrance`);
+    o.runs.length = 0;
+    o.draw({ ...chat(desk("one", null, seated("running")), guest), rooms: [room("running", { round: { number: 3, order: "parallel", status: "running" } })] });
+    assert.equal(o.runs.filter(({ node }) => node === roomEl).length, 0, `${theme}: starting a new round never replays room entrance`);
+    assert.equal(o.runs.filter(({ node }) => node === seatFig).length, 0, `${theme}: seat figure stays in place across rounds`);
+
+    // Initial open AND workspace switch (`newGroup = true`) with motion ENABLED never replay room entrance animation.
+    o.runs.length = 0;
+    o.draw({ ...chat(desk("one"), guest), rooms: [room("running")] }, true);
+    const initRoom = o.state.roomRecs.get("r").el;
+    assert.equal(o.runs.filter(({ node }) => node === initRoom).length, 0, `${theme}: workspace switch / initial open with motion=true never plays entrance`);
   }
-  // Verify reduced-motion and initial open / workspace switch never play entrance animation.
+  // Reduced-motion switches directly without entrance animation.
   const quiet = office({ motion: false });
   quiet.draw({ ...chat(desk("one")), rooms: [talk("r", 2, { shown: true })] }, true);
   assert.equal(quiet.runs.length, 0, "no entrance animation on initial open / reduced motion");
@@ -1553,6 +1570,74 @@ test("a meeting appears in place by theme fade without warp or 900ms delay, and 
   // Verify common.js no longer exposes ART.warp or WARP.
   const commonSrc = readFileSync(`${__dirname}/../common.js`, "utf8");
   assert.doesNotMatch(commonSrc, /\bconst WARP\b|\bfunction warp\b|\bcanWarp\b/);
+});
+
+test("B1 & B2: non-running rooms entering live canvas never throw in Clockwork/Tide, and returning from background/blur suppresses replayed entrance", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    // B1: folded ended room promoted to shown, brand-new ended/failed/review room entering live canvas.
+    const o = office({ motion: true, theme });
+    o.draw({ ...chat(desk("one")), rooms: [talk("r-folded", 2, { status: "idle", shown: false })] }, true);
+    assert.equal(o.el.rooms.children.length, 0, `${theme}: folded room starts off canvas`);
+    assert.doesNotThrow(() => {
+      o.draw({
+        ...chat(desk("one")),
+        rooms: [
+          talk("r-folded", 2, { status: "idle", shown: true, round: { number: 2, order: "parallel", status: "finished" } }),
+          talk("r-ended", 2, { status: "idle", shown: true, round: { number: 1, order: "parallel", status: "finished" } }),
+          talk("r-failed", 2, { status: "failed", shown: true, round: { number: 1, order: "parallel", status: "failed" } }),
+          talk("r-review", 2, { status: "review", shown: true, pending_review: 2, round: { number: 1, order: "parallel", status: "review" } }),
+        ],
+      });
+    }, `${theme}: non-running rooms entering live canvas never throw`);
+    assert.equal(o.el.rooms.children.length, 4, `${theme}: all 4 non-running rooms mount cleanly`);
+
+    // B2: returning from background (`visibilitychange` hidden -> visible) or blur (`agentnave:pause`) never replays entrance or attend desk fade.
+    const bg = office({ motion: true, theme });
+    const seated = { activities: [{ kind: "meeting", room: "r-bg", seat: "s0", status: "running" }] };
+    const bgRoom = { ...talk("r-bg", 2, { status: "running", shown: true }), seats: [{ seat: "s0", desk: "one" }, { seat: "s1", desk: "guest" }] };
+    bg.draw(chat(desk("one")), true);
+    // Simulate window hidden -> background -> window visible again.
+    bg.context.AN.isHidden = () => true;
+    for (const fn of bg.heard.document.visibilitychange || []) fn();
+    assert.equal(bg.state.resumeQuiet, true, `${theme}: hiding marks resumeQuiet`);
+    bg.context.AN.isHidden = () => false;
+    bg.runs.length = 0;
+    bg.draw({ ...chat(desk("one", null, seated), desk("guest", null, { kind: "seat", room: "r-bg" })), rooms: [bgRoom] });
+    const bgRoomEl = bg.state.roomRecs.get("r-bg").el;
+    assert.equal(bg.runs.filter(({ node }) => node === bgRoomEl).length, 0, `${theme}: no entrance animation on first render after background return`);
+    assert.equal(bg.runs.filter(({ node }) => node === bg.state.deskRecs.get("one").fig).length, 0, `${theme}: no desk fade on first render after background return`);
+    assert.equal(bg.state.resumeQuiet, false, `${theme}: resumeQuiet clears after visible render`);
+
+    // Next live meeting while visible and focused DOES play entrance animation.
+    bg.runs.length = 0;
+    bg.draw({ ...chat(desk("one", null, seated), desk("guest", null, { kind: "seat", room: "r-bg" })), rooms: [bgRoom, talk("r-live2", 2, { status: "running", shown: true })] });
+    const live2El = bg.state.roomRecs.get("r-live2").el;
+    assert.equal(bg.runs.filter(({ node }) => node === live2El).length, 1, `${theme}: subsequent live meeting animates normally`);
+
+    // Blur -> focus (`agentnave:pause`) and overlay dismissal (`agentnave:office-shown`) also suppress entrance on return.
+    bg.page.document.documentElement.classList.add("blurred");
+    for (const fn of bg.heard.window["agentnave:pause"] || []) fn();
+    assert.equal(bg.state.resumeQuiet, true, `${theme}: blurring marks resumeQuiet`);
+    bg.page.document.documentElement.classList.remove("blurred");
+    bg.runs.length = 0;
+    bg.draw({ ...chat(desk("one", null, seated), desk("guest", null, { kind: "seat", room: "r-bg" })), rooms: [bgRoom, talk("r-live2", 2, { status: "running", shown: true }), talk("r-blur", 2, { status: "running", shown: true })] });
+    assert.equal(bg.runs.filter(({ node }) => node === bg.state.roomRecs.get("r-blur").el).length, 0, `${theme}: no entrance animation on return from blur`);
+
+    for (const fn of bg.heard.window["agentnave:office-shown"] || []) fn();
+    assert.equal(bg.state.resumeQuiet, true, `${theme}: office-shown marks resumeQuiet`);
+    bg.runs.length = 0;
+    bg.draw({ ...chat(desk("one", null, seated), desk("guest", null, { kind: "seat", room: "r-bg" })), rooms: [bgRoom, talk("r-live2", 2, { status: "running", shown: true }), talk("r-blur", 2, { status: "running", shown: true }), talk("r-ovl", 2, { status: "running", shown: true })] });
+    assert.equal(bg.runs.filter(({ node }) => node === bg.state.roomRecs.get("r-ovl").el).length, 0, `${theme}: no entrance animation on return from settings overlay`);
+
+    // Tray-driven hide (`agentnave:visibility` / `data-window-hidden` without blur) also suppresses entrance on return (R1).
+    bg.context.AN.isHidden = () => true;
+    for (const fn of bg.heard.window["agentnave:visibility"] || []) fn();
+    assert.equal(bg.state.resumeQuiet, true, `${theme}: tray agentnave:visibility marks resumeQuiet`);
+    bg.context.AN.isHidden = () => false;
+    bg.runs.length = 0;
+    bg.draw({ ...chat(desk("one", null, seated), desk("guest", null, { kind: "seat", room: "r-bg" })), rooms: [bgRoom, talk("r-live2", 2, { status: "running", shown: true }), talk("r-blur", 2, { status: "running", shown: true }), talk("r-ovl", 2, { status: "running", shown: true }), talk("r-tray", 2, { status: "running", shown: true })] });
+    assert.equal(bg.runs.filter(({ node }) => node === bg.state.roomRecs.get("r-tray").el).length, 0, `${theme}: no entrance animation on return from tray hide`);
+  }
 });
 
 test("whoever leaves the canvas takes what turned their wheel along", () => {
