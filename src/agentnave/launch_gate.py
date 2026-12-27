@@ -15,6 +15,7 @@ import asyncio
 import hashlib
 import os
 import re
+import stat
 import sys
 from contextlib import suppress
 from dataclasses import dataclass
@@ -95,6 +96,33 @@ def _ensure_safe_dir(path: Path) -> None:
         raise ValueError(f"Unsafe launch lock directory: {path}")
 
 
+def _check_regular_lock_path(path: Path) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(mode):
+        raise ValueError(f"Unsafe launch lock file: {path}")
+
+
+def _acquire_regular_lock(path: Path, busy_message: str, *, create: bool = True) -> IO[bytes]:
+    """Acquire an OS lock while refusing symlinks or non-regular lock targets."""
+    _check_regular_lock_path(path)
+    handle = lock_file(path, busy_message, create=create)
+    try:
+        link_info = path.lstat()
+        opened_info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(link_info.st_mode) or (
+            link_info.st_dev,
+            link_info.st_ino,
+        ) != (opened_info.st_dev, opened_info.st_ino):
+            raise ValueError(f"Unsafe launch lock file: {path}")
+    except BaseException:
+        handle.close()
+        raise
+    return handle
+
+
 async def _wait_step(cancel_event: asyncio.Event | None, interval: float) -> bool:
     """Wait one poll step; return False if cancelled before or during the wait."""
     if cancel_event is None:
@@ -133,9 +161,11 @@ async def _enqueue(
         if cancel_event is not None and cancel_event.is_set():
             return None
         try:
-            queue_handle = lock_file(queue_lock_path, "Launch queue is busy")
+            queue_handle = _acquire_regular_lock(queue_lock_path, "Launch queue is busy")
             break
-        except ValueError:
+        except ValueError as exc:
+            if str(exc).startswith("Unsafe launch lock"):
+                raise
             if not await _wait_step(cancel_event, poll_interval):
                 return None
     try:
@@ -146,7 +176,7 @@ async def _enqueue(
         )
         my_seq = (earlier[-1][0] if earlier else 0) + 1
         ticket_path = bucket / f"{my_seq:020d}-{uuid4().hex[:12]}.ticket"
-        ticket_handle = lock_file(ticket_path, "Launch ticket collision")
+        ticket_handle = _acquire_regular_lock(ticket_path, "Launch ticket collision")
         return ticket_path, ticket_handle, [entry for _, entry in earlier]
     finally:
         # Never unlink queue.lock so every process locks the same inode.
@@ -182,11 +212,13 @@ async def acquire_launch_gate(
                 # Probe only our immediate predecessor (O(1), zero directory scans in wait loop).
                 prev = predecessors[-1]
                 try:
-                    probe = lock_file(prev, "Launch ticket is held", create=False)
+                    probe = _acquire_regular_lock(prev, "Launch ticket is held", create=False)
                 except FileNotFoundError:
                     predecessors.pop()
                     continue
-                except (OSError, ValueError):
+                except (OSError, ValueError) as exc:
+                    if str(exc).startswith("Unsafe launch lock"):
+                        raise
                     if not await _wait_step(cancel_event, interval):
                         return None
                     continue
@@ -195,9 +227,11 @@ async def acquire_launch_gate(
                 predecessors.pop()
                 continue
             try:
-                active_handle = lock_file(active_path, "Launch gate is busy")
+                active_handle = _acquire_regular_lock(active_path, "Launch gate is busy")
                 break
-            except ValueError:
+            except ValueError as exc:
+                if str(exc).startswith("Unsafe launch lock"):
+                    raise
                 if not await _wait_step(cancel_event, interval):
                     return None
         # Release our queue ticket only AFTER active.lock is held so no later waiter can jump.

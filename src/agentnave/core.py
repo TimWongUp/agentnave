@@ -14,12 +14,12 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Container, Sequence
+from collections.abc import Awaitable, Callable, Container, Coroutine, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import IO
+from typing import IO, Any
 
 from agentnave import accounts, provider_health
 from agentnave.adapters import ProviderAdapter, get_adapter
@@ -318,6 +318,7 @@ class _InvocationRecord:
     private_secrets: tuple[str, ...] = ()
     timeline_sink: Callable[[Update, tuple[str, ...]], None] | None = None
     awaiting_delegates: bool = False
+    waiting_launch_gate: bool = False
     # A later turn under the same invocation id: when it started and, once ended, its length.
     turn_started_at: float | None = None
     turn_ms: int | None = None
@@ -341,6 +342,7 @@ class _InvocationRecord:
         self.phase = InvocationPhase.PREPARING
         self.end_seq = None
         self.awaiting_delegates = False
+        self.waiting_launch_gate = False
         self.terminal_event = asyncio.Event()
         self.background_wait = BackgroundWaitTracker()
         self.background_wait_changed = asyncio.Event()
@@ -628,7 +630,10 @@ class _InvocationRecord:
         self.recent_tools.append(activity.tool_name)
 
     def update_doing(self, now: float) -> None:
-        doing = None if self.prompts.pending() else _doing(self.last_activity)
+        if self.waiting_launch_gate:
+            doing: str | None = "waiting for shared launch gate"
+        else:
+            doing = None if self.prompts.pending() else _doing(self.last_activity)
         if doing != self.doing:
             self.doing, self.doing_since = doing, now if doing is not None else None
 
@@ -794,6 +799,20 @@ class _Launched:
     prepared: PreparedCommand
     scratch: str | None = None
     launch_gate: LaunchGateLease | None = None
+
+
+async def _shield_cleanup(coro: Coroutine[Any, Any, None]) -> None:
+    """Finish stopping a supervised process tree even across repeated task cancellations."""
+    cleanup = asyncio.create_task(coro)
+    cancelled = False
+    while not cleanup.done():
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            cancelled = True
+    cleanup.result()
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 async def _terminal_grace(event: asyncio.Event) -> None:
@@ -2190,6 +2209,15 @@ class InvocationManager:
         scratch = None
         launch_gate: LaunchGateLease | None = None
         prepared, signature = self._command_for(record, prepared)
+        progress_task = asyncio.create_task(
+            progress_stall_guard(
+                record.progress,
+                self.progress_stall_seconds,
+                record.counts_silence,
+                lambda quiet: self.notify_progress_stalled(invocation_id, quiet),
+            )
+        )
+        tasks.append(progress_task)
         try:
             launched = await self._launch(record, prepared, signature, invocation_id)
             if launched is None:
@@ -2209,6 +2237,7 @@ class InvocationManager:
             if prepared.keep_stdin_open:
                 record.prompts.writer = process.stdin
             record.phase = InvocationPhase.RUNNING
+            record.progress.note()
             if process.stdout is None or process.stderr is None or process.stdin is None:
                 raise RuntimeError("provider subprocess pipes were not created")
 
@@ -2219,14 +2248,6 @@ class InvocationManager:
                     lambda state: self.notify_background_tasks_pending(
                         invocation_id, task_ids=state.task_ids
                     ),
-                )
-            )
-            progress_task = asyncio.create_task(
-                progress_stall_guard(
-                    record.progress,
-                    self.progress_stall_seconds,
-                    record.counts_silence,
-                    lambda quiet: self.notify_progress_stalled(invocation_id, quiet),
                 )
             )
             io = _start_run_io(
@@ -2240,7 +2261,7 @@ class InvocationManager:
                 kept,
                 on_launch_ready=launch_gate.release if launch_gate is not None else None,
             )
-            tasks.extend(io.tasks)
+            tasks.extend(task for task in io.tasks if task is not progress_task)
 
             return await self._collect_run(record, adapter, prepared, process, io)
         except (OSError, ValueError) as exc:
@@ -2263,10 +2284,12 @@ class InvocationManager:
                         if record.kept is not None:
                             kept, record.kept = record.kept, None
                         if kept is not None:
-                            await kept.end()
-                        elif supervised is not None and supervised.process.returncode is None:
-                            await terminate_process_tree(
-                                supervised.process, completion=supervised.completion
+                            await _shield_cleanup(kept.end())
+                        elif supervised is not None:
+                            await _shield_cleanup(
+                                terminate_process_tree(
+                                    supervised.process, completion=supervised.completion
+                                )
                             )
                     elif record.kept is not None:
                         pass  # the run's outcome decides whether the process is kept
@@ -2375,9 +2398,15 @@ class InvocationManager:
                 **prepared.extra_env,
             }
             gate_dir = prepared.launch_gate_dir(child_env)
-            launch_gate = await acquire_launch_gate(
-                self._launch_lock_root(), gate_dir, record.cancel_event
-            )
+            record.waiting_launch_gate = True
+            record.update_doing(time.monotonic())
+            try:
+                launch_gate = await acquire_launch_gate(
+                    self._launch_lock_root(), gate_dir, record.cancel_event
+                )
+            finally:
+                record.waiting_launch_gate = False
+                record.update_doing(time.monotonic())
             if launch_gate is None:
                 return None
         elif not await self._wait_to_spawn(record):
@@ -2413,8 +2442,10 @@ class InvocationManager:
                 kept = KeptProcess.adopt(supervised, signature, prepared, on_end=self.on_warm_end)
             handed_off = True
         except BaseException:
-            if supervised is not None and supervised.process.returncode is None:
-                await terminate_process_tree(supervised.process, completion=supervised.completion)
+            if supervised is not None:
+                await _shield_cleanup(
+                    terminate_process_tree(supervised.process, completion=supervised.completion)
+                )
             if scratch is not None:
                 shutil.rmtree(scratch, ignore_errors=True)
             raise

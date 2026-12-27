@@ -20,7 +20,7 @@ from agentnave.adapters.antigravity import AntigravityAdapter, mcp_cache_dir
 from agentnave.core import InvocationManager
 from agentnave.launch_gate import acquire_launch_gate, canonical_gate_key
 from agentnave.locks import lock_file
-from agentnave.models import InvocationRequest, InvocationStatus
+from agentnave.models import InvocationError, InvocationRequest, InvocationStatus
 
 # A fake agy ACP CLI driven by OS locks and marker files so overlap/FIFO/release tests are
 # deterministic without relying on sleep timing.
@@ -862,7 +862,7 @@ def test_multi_process_supervisors_serialize_shared_dir(tmp_path: Path) -> None:
         "from pathlib import Path\n"
         "from agentnave.adapters.antigravity import AntigravityAdapter\n"
         "from agentnave.core import InvocationManager\n"
-        "from agentnave.models import InvocationRequest, InvocationStatus\n"
+        "from agentnave.models import InvocationError, InvocationRequest, InvocationStatus\n"
         "AntigravityAdapter.executable_path = lambda _self: os.environ['FAKE_AGY_BIN']\n"
         "async def run():\n"
         "    m = InvocationManager()\n"
@@ -902,3 +902,305 @@ def test_multi_process_supervisors_serialize_shared_dir(tmp_path: Path) -> None:
     assert len(spawns) == 2
     assert all(e["overlap"] == [] for e in spawns)
     assert (state / "prompt-boss1").exists() and (state / "prompt-boss2").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keep_alive", [False, True])
+async def test_repeated_task_cancel_during_handshake_still_reaps_before_unlock(
+    gated_agy: tuple[Path, Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keep_alive: bool,
+) -> None:
+    from agentnave.warm_pool import KeptProcess
+
+    home, data, state = gated_agy
+    bucket = data / "launch-gates" / _key_for({"HOME": str(home), "USERPROFILE": str(home)})
+    manager = InvocationManager()
+    opts: dict[str, bool] = {"dangerously_skip_permissions": True} if keep_alive else {}
+    kept_end_calls = 0
+    orig_kept_end = KeptProcess.end
+
+    async def spy_kept_end(self: KeptProcess) -> None:
+        nonlocal kept_end_calls
+        kept_end_calls += 1
+        await orig_kept_end(self)
+
+    monkeypatch.setattr(KeptProcess, "end", spy_kept_end)
+    try:
+        inv1 = manager.start(
+            InvocationRequest("antigravity", "cancel-storm", tmp_path, provider_options=opts),
+            keep_warm=keep_alive,
+            extra_env={
+                "FAKE_GATE_TAG": "storm1",
+                "FAKE_GATE_MODE": "hang_after_enter",
+                "FAKE_GATE_IGNORE_SIGTERM": "1",
+            },
+        )
+        await _wait_until(lambda: (state / "entered-storm1").exists())
+        hung_pid = int((state / "entered-storm1").read_text(encoding="utf-8").strip())
+        inv2 = manager.start(
+            InvocationRequest("antigravity", "after-storm", tmp_path, provider_options=opts),
+            keep_warm=keep_alive,
+            extra_env={"FAKE_GATE_TAG": "storm2", "FAKE_GATE_MODE": "normal"},
+        )
+        await _wait_until(lambda: len(list(bucket.glob("*.ticket"))) == 1)
+
+        task1 = manager._records[inv1].task  # pyright: ignore[reportPrivateUsage]
+        assert task1 is not None
+        # Repeatedly cancel the asyncio task while supervisor cleanup is in flight.
+        task1.cancel()
+        await asyncio.sleep(0.05)
+        task1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task1, 10)
+        assert (kept_end_calls > 0) is keep_alive
+
+        r2 = await manager.wait(inv2, 10)
+        assert r2 is not None and r2.status is InvocationStatus.SUCCEEDED
+        if os.name != "nt":
+            with pytest.raises(ProcessLookupError):
+                os.kill(hung_pid, 0)
+        spawns = [e for e in _read_events(state) if e["tag"] == "storm2" and e["kind"] == "spawn"]
+        assert len(spawns) == 1 and spawns[0]["overlap"] == []
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="POSIX supervisor_error process-group sweep")
+async def test_supervisor_death_before_init_still_sweeps_group_before_unlock(
+    gated_agy: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    import signal as _signal
+
+    home, data, state = gated_agy
+    bucket = data / "launch-gates" / _key_for({"HOME": str(home), "USERPROFILE": str(home)})
+    manager = InvocationManager()
+    try:
+        inv1 = manager.start(
+            InvocationRequest("antigravity", "sup-death", tmp_path),
+            extra_env={
+                "FAKE_GATE_TAG": "sup1",
+                "FAKE_GATE_MODE": "hang_after_enter",
+                "FAKE_GATE_IGNORE_SIGTERM": "1",
+            },
+        )
+        await _wait_until(lambda: (state / "entered-sup1").exists())
+        inner_pid = int((state / "entered-sup1").read_text(encoding="utf-8").strip())
+        inv2 = manager.start(
+            InvocationRequest("antigravity", "after-sup", tmp_path),
+            extra_env={"FAKE_GATE_TAG": "sup2", "FAKE_GATE_MODE": "normal"},
+        )
+        await _wait_until(lambda: len(list(bucket.glob("*.ticket"))) == 1)
+
+        sup_proc = manager._records[inv1].process  # pyright: ignore[reportPrivateUsage]
+        assert sup_proc is not None
+        os.kill(sup_proc.pid, _signal.SIGKILL)
+
+        r1, r2 = await asyncio.gather(manager.wait(inv1, 10), manager.wait(inv2, 10))
+        assert r1 is not None and r1.status is InvocationStatus.FAILED
+        assert r1.error is not None and r1.error.code == "supervision_lost"
+        assert r2 is not None and r2.status is InvocationStatus.SUCCEEDED
+        with pytest.raises(ProcessLookupError):
+            os.kill(inner_pid, 0)
+        spawns = [e for e in _read_events(state) if e["tag"] == "sup2" and e["kind"] == "spawn"]
+        assert len(spawns) == 1 and spawns[0]["overlap"] == []
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="POSIX supervisor_error process-group sweep")
+@pytest.mark.parametrize("keep_alive", [False, True])
+async def test_supervisor_death_with_cancel_during_sweep_reaps_before_unlock(
+    gated_agy: tuple[Path, Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    keep_alive: bool,
+) -> None:
+    import signal as _signal
+
+    from agentnave.warm_pool import KeptProcess
+
+    home, data, state = gated_agy
+    bucket = data / "launch-gates" / _key_for({"HOME": str(home), "USERPROFILE": str(home)})
+    manager = InvocationManager()
+    opts: dict[str, bool] = {"dangerously_skip_permissions": True} if keep_alive else {}
+    kept_end_calls = 0
+    orig_kept_end = KeptProcess.end
+
+    async def spy_kept_end(self: KeptProcess) -> None:
+        nonlocal kept_end_calls
+        kept_end_calls += 1
+        await orig_kept_end(self)
+
+    monkeypatch.setattr(KeptProcess, "end", spy_kept_end)
+    try:
+        inv1 = manager.start(
+            InvocationRequest("antigravity", "sup-cancel", tmp_path, provider_options=opts),
+            keep_warm=keep_alive,
+            extra_env={
+                "FAKE_GATE_TAG": "supc1",
+                "FAKE_GATE_MODE": "hang_after_enter",
+                "FAKE_GATE_IGNORE_SIGTERM": "1",
+            },
+        )
+        await _wait_until(lambda: (state / "entered-supc1").exists())
+        inner_pid = int((state / "entered-supc1").read_text(encoding="utf-8").strip())
+        inv2 = manager.start(
+            InvocationRequest("antigravity", "after-sup-cancel", tmp_path, provider_options=opts),
+            keep_warm=keep_alive,
+            extra_env={"FAKE_GATE_TAG": "supc2", "FAKE_GATE_MODE": "normal"},
+        )
+        await _wait_until(lambda: len(list(bucket.glob("*.ticket"))) == 1)
+
+        record1 = manager._records[inv1]  # pyright: ignore[reportPrivateUsage]
+        sup_proc = record1.process
+        task1 = record1.task
+        assert sup_proc is not None and task1 is not None
+        sup_pid = sup_proc.pid
+
+        orig_killpg = os.killpg
+        cancelled_mid_sweep = False
+
+        def cancel_on_first_term(pgid: int, sig: int) -> None:
+            nonlocal cancelled_mid_sweep
+            orig_killpg(pgid, sig)
+            if pgid == sup_pid and sig == _signal.SIGTERM and not cancelled_mid_sweep:
+                cancelled_mid_sweep = True
+                task1.cancel()
+
+        monkeypatch.setattr(os, "killpg", cancel_on_first_term)
+        os.kill(sup_pid, _signal.SIGKILL)
+
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task1, 10)
+        assert cancelled_mid_sweep
+        assert (kept_end_calls > 0) is keep_alive
+
+        r2 = await manager.wait(inv2, 10)
+        assert r2 is not None and r2.status is InvocationStatus.SUCCEEDED
+        with pytest.raises(ProcessLookupError):
+            os.kill(inner_pid, 0)
+        spawns = [e for e in _read_events(state) if e["tag"] == "supc2" and e["kind"] == "spawn"]
+        assert len(spawns) == 1 and spawns[0]["overlap"] == []
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="POSIX macOS zombie killpg PermissionError")
+async def test_supervisor_lost_permission_error_on_second_sweep_keeps_supervision_lost(
+    gated_agy: tuple[Path, Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal as _signal
+
+    home, data, state = gated_agy
+    bucket = data / "launch-gates" / _key_for({"HOME": str(home), "USERPROFILE": str(home)})
+    manager = InvocationManager()
+    try:
+        inv1 = manager.start(
+            InvocationRequest("antigravity", "sup-eperm", tmp_path),
+            keep_warm=False,
+            extra_env={
+                "FAKE_GATE_TAG": "eperm1",
+                "FAKE_GATE_MODE": "hang_after_enter",
+                "FAKE_GATE_IGNORE_SIGTERM": "1",
+            },
+        )
+        await _wait_until(lambda: (state / "entered-eperm1").exists())
+        inv2 = manager.start(
+            InvocationRequest("antigravity", "after-eperm", tmp_path),
+            keep_warm=False,
+            extra_env={"FAKE_GATE_TAG": "eperm2", "FAKE_GATE_MODE": "normal"},
+        )
+        await _wait_until(lambda: len(list(bucket.glob("*.ticket"))) == 1)
+
+        sup_proc = manager._records[inv1].process  # pyright: ignore[reportPrivateUsage]
+        assert sup_proc is not None
+        sup_pid = sup_proc.pid
+
+        orig_killpg = os.killpg
+        sigkill_sent = False
+        injected_eperm = False
+
+        def inject_eperm_after_kill(pgid: int, sig: int) -> None:
+            nonlocal sigkill_sent, injected_eperm
+            if pgid == sup_pid and sigkill_sent and sig == _signal.SIGTERM:
+                injected_eperm = True
+                raise PermissionError("Operation not permitted")
+            orig_killpg(pgid, sig)
+            if pgid == sup_pid and sig == _signal.SIGKILL:
+                sigkill_sent = True
+
+        monkeypatch.setattr(os, "killpg", inject_eperm_after_kill)
+        os.kill(sup_pid, _signal.SIGKILL)
+
+        r1, r2 = await asyncio.gather(manager.wait(inv1, 10), manager.wait(inv2, 10))
+        assert injected_eperm
+        assert r1 is not None and r1.status is InvocationStatus.FAILED
+        assert r1.error is not None and r1.error.code == "supervision_lost"
+        assert r2 is not None and r2.status is InvocationStatus.SUCCEEDED
+        spawns = [e for e in _read_events(state) if e["tag"] == "eperm2" and e["kind"] == "spawn"]
+        assert len(spawns) == 1 and spawns[0]["overlap"] == []
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file symlink creation without developer mode")
+async def test_symlinked_lock_files_are_rejected_without_creating_external_target(
+    tmp_path: Path,
+) -> None:
+    lock_root = tmp_path / "preview-gates"
+    outside = tmp_path / "prod-root" / "outside.lock"
+    outside.parent.mkdir(parents=True)
+    target = tmp_path / "home" / ".gemini" / "antigravity-cli" / "mcp"
+    bucket = lock_root / canonical_gate_key(target)
+    bucket.mkdir(mode=0o700, parents=True)
+
+    for name in ("queue.lock", "active.lock"):
+        link = bucket / name
+        link.symlink_to(outside)
+        with pytest.raises(ValueError, match="Unsafe launch lock file"):
+            await acquire_launch_gate(lock_root, target, poll_interval=0.01)
+        assert not outside.exists()
+        link.unlink()
+
+
+@pytest.mark.asyncio
+async def test_queued_waiter_emits_progress_stalled_when_holder_hangs(
+    gated_agy: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    home, data, state = gated_agy
+    bucket = data / "launch-gates" / _key_for({"HOME": str(home), "USERPROFILE": str(home)})
+    manager = InvocationManager()
+    manager.progress_stall_seconds = 0.25
+    try:
+        inv1 = manager.start(
+            InvocationRequest("antigravity", "hold", tmp_path),
+            extra_env={"FAKE_GATE_TAG": "stall1", "FAKE_GATE_MODE": "hold_open"},
+        )
+        await _wait_until(lambda: (state / "entered-stall1").exists())
+        inv2 = manager.start(
+            InvocationRequest("antigravity", "queued", tmp_path),
+            extra_env={"FAKE_GATE_TAG": "stall2", "FAKE_GATE_MODE": "normal"},
+        )
+        await _wait_until(lambda: len(list(bucket.glob("*.ticket"))) == 1)
+
+        doing, _ = manager.progress(inv2)
+        assert doing == "waiting for shared launch gate"
+        update = await manager.wait_for_update(inv2, 3.0)
+        assert isinstance(update, InvocationError)
+        assert update.code == "progress_stalled"
+        assert "waiting for shared launch gate" in update.message
+
+        (state / "release-stall1").write_text("go", encoding="utf-8")
+        r1, r2 = await asyncio.gather(manager.wait(inv1, 8), manager.wait(inv2, 8))
+        assert r1 is not None and r1.status is InvocationStatus.SUCCEEDED
+        assert r2 is not None and r2.status is InvocationStatus.SUCCEEDED
+    finally:
+        await manager.shutdown()
