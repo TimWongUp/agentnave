@@ -315,11 +315,12 @@ const ChatSwarm = (() => {
     const shut = isFolded(lead);
     const name = lead.role || deskName(lead);
     const shortName = lead.role && AN.stripRolePrefix ? AN.stripRolePrefix(lead.role, ["组长", "Lead"]) : lead.role || "";
+    const onWheel = lead.role && AN.stripRoleEnds ? AN.stripRoleEnds(lead.role, ["组长", "Lead"]) : shortName; // that it leads is what its place says
     const tally = progress(workers);
     const asking = askers(team).length;
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
-    setText(rec.name, canvas() ? shortName : (shortName || name)); // a figure without a name is its model already
+    setText(rec.name, canvas() ? onWheel : (shortName || name)); // a figure without a name is its model already
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", [name, who, linearOffice() && tally.map(([, , text]) => text).join(" · ")].filter(Boolean).join("\n"));
@@ -573,7 +574,9 @@ const ChatSwarm = (() => {
     parts.names.clear();
     const looks = (d) => !d ? "none" : d.room && ["done", "off"].includes(status(d)) ? "idle" : d.status === "pending" && status(d) === "run" ? "queue" : status(d);
     const RANK = ["ask", "bad", "run", "queue", "done", "idle", "off", "wait", "none"];
-    const sign = ([x, y], text, tone) => { const node = sv("text", { class: "c n", x: x.toFixed(2), y: (y + nest.size * 0.155).toFixed(2), "font-size": (nest.size * (text.length > 1 ? 0.36 : 0.44)).toFixed(2), "data-s": tone, "data-k": tone }); node.textContent = text; return node; };
+    // A number is as large as its cell has room for, of the sizes there are (chat.css, .hive-map .n).
+    const sizeOf = (text) => { const room = nest.size * (text.length > 1 ? 0.36 : 0.44); return room > 14 ? "md" : room > 12.5 ? "sm" : room > 11.5 ? "xs" : "micro"; };
+    const sign = ([x, y], text, tone) => { const node = sv("text", { class: "c n", x: x.toFixed(2), y: (y + nest.size * 0.155).toFixed(2), "data-size": sizeOf(text), "data-s": tone, "data-k": tone }); node.textContent = text; return node; };
     const MARK = { ask: "?", bad: "!" };
     const hit = ({ id, title, say, scope }, spot, extra, ...children) => {
       const g = sv("g", { class: `u${extra}${looked === id ? " cur" : ""}`, role: "button", tabindex: "0", title, "aria-label": say, "data-unit": id }, sv("polygon", { class: "hull", points: points(hex(...spot, radius)) }), ...children);

@@ -121,6 +121,14 @@ test("whatever does not read as a report stays as it was sent", () => {
   assert.match(report(good + "\n主管指导（按发送顺序）\n<supervisor_guidance>[坏</supervisor_guidance>").rest, /主管指导.*\n.*\[坏/);
 });
 
+test("what the service sent is told by how it begins, readable or not", () => {
+  const context = vm.createContext({ AN: {} });
+  vm.runInContext(source("message-body.js"), context);
+  const { isUpdate } = context.AN.messageBody;
+  for (const notice of NOTICES) for (const text of [wrap({ events: [result()], pending: [] }, "", notice), wrap(null, "", notice), `\n${notice}\n<swarm_updates>{"ev`]) assert.equal(isUpdate(text), true, text.slice(0, 60));
+  for (const text of ["", undefined, null, "解释 <swarm_updates> 是什么", "<swarm_updates>{}</swarm_updates>", NOTICES[0], `请看：${wrap({ events: [result()], pending: [] })}`]) assert.equal(isUpdate(text), false, String(text).slice(0, 60));
+});
+
 test("the opening of a long report reads at any length it may be cut to", () => {
   const report = parser(), text = wrap({ events: [result({ output: "第一段\t\"引\"\\ 结尾\u0001" }), result({ invocation_id: "y" })], pending: [] });
   const from = text.indexOf('"output"') + 12, to = text.indexOf("</swarm_updates>");

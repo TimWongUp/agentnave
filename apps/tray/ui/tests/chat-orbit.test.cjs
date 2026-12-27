@@ -2542,8 +2542,8 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const bossLine2Small = parseFloat(smallBoss.el.boss.style.getPropertyValue("--line2"));
   const smallU = parseFloat(smallBoss.el.floor.style.getPropertyValue("--u"));
   assert.ok(bossLine2Small >= 12 * smallU * 5.8, `small window boss --line2 (${bossLine2Small.toFixed(1)}) fits 等 14 个回复 without truncation`);
-  // Everyone's name stands under their soles with air between, in a crowd as well; whoever makes room for it gives up the model
-  // on the rim meanwhile, and has it back as soon as there is room: nearer, where the text is smaller for the wheel.
+  // Everyone's name stands under their soles with air between, in a crowd as well; whoever has to make room for it goes up, and
+  // down again as soon as there is room: nearer, where the text is smaller for the wheel.
   const stands = (o, what) => {
     const px = (node, name) => parseFloat(node.style.getPropertyValue(name)), u = px(o.el.floor, "--tu"), soles = px(o.el.floor, "--top") + 0.668 * px(o.el.floor, "--scene");
     const all = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")];
@@ -2573,7 +2573,9 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.equal(of.querySelector(".pod-name").textContent, "");
   assert.ok(shown.textContent && shown.dataset.shown === shown.textContent && parseFloat(of.style.getPropertyValue("--name")) > 0, "the model is what is measured");
   stands(anon, "teams without a name");
-  assert.match(chatCss, /\.stage \[data-lifted\] \.desk:not\(\.compact, \.worker\) \.arc-meta, \.stage \.desk\[data-lifted\]:not\(\.compact, \.worker\) \.arc-meta \{ opacity: 0; \}/);
+  // Whether a model is shown is up to the floor, never to one wheel that makes room for its name.
+  assert.match(chatCss, /\.stage > \.floor\[data-hide-models\] \.desk \.arc-meta \{ opacity: 0; \}/);
+  assert.doesNotMatch(chatCss, /data-lifted[^{}]*\.arc-meta/);
   const emptyOffice = office({ width: 760, height: 764, theme: "clockwork", motion: true });
   emptyOffice.draw(chat(), true);
   emptyOffice.arrive();
@@ -2581,6 +2583,128 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   crowded.orbit.reset();
   assert.equal(crowded.el.floor.style.getPropertyValue("--k"), "", "reset clears --k");
   assert.equal(crowded.el.floor.style.getPropertyValue("--tu"), "", "reset clears --tu");
+});
+
+test("the wheels of a floor all show their model or none does, and no name meets the figure over it", () => {
+  const [RINGS, G, ASCENDER] = ["RING", "OfficeGears", "ARC_ASCENDER"].map((name) => office().page.run(name)), R = RINGS.lead;
+  const names = ["运行卡片最小原型交付组长", "主 AGN 重复加载探索组长", "界面字号", "Accessibility-first contrast palette", "修复 Provider reload 与 MCP 探测", "消息列表收尾", "调查·启动耗时", "Windows 托盘", "会议桌滚动评审", "AgentNave", "评审"];
+  const models = ["Opus 5.6", "GPT-6.1 Sol", "Gemini 3.1 Pro Preview", "DeepSeek V4 Chat", "GLM-5.1", "Qwen 4 Max"];
+  const px = (node, name) => parseFloat(node.style.getPropertyValue(name));
+  const crew = (n) => Array.from({ length: n }, (_, i) => {
+    const own = { role: names[i % names.length], identity: { provider: "claude", model: models[i % models.length], model_short: models[i % models.length] }, effort: i % 2 ? "high" : "xhigh", status: "running" };
+    return i % 3 ? [desk(`t${i}`, { lead: null }, own), desk(`t${i}w`, { lead: `t${i}` })] : [desk(`t${i}`, null, { ...own, bot: i % 2 ? "pro" : undefined })];
+  });
+  // What a reader sees, from what is on the page alone: true if every wheel shows its model, false if none does.
+  const seen = (o, what) => {
+    const { floor } = o.el, wheels = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")], k = o.orbit.camera().k;
+    const u = px(floor, "--tu"), au = px(floor, "--au"), scene = px(floor, "--scene"), top = px(floor, "--top") - R, off = ["data-hide-models", "data-hide-arc"].some((name) => floor.hasAttribute(name));
+    assert.ok(wheels.length > 0, what);
+    const shown = wheels.map((node) => {
+      const lead = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, arc = lead.querySelector(".arc-meta"), label = node === lead ? lead.querySelector(".role") : node.querySelector(".pod-name");
+      const lines = label.textContent.split("\n"), lift = px(node, "--lift"), row = px(node, "--row"), close = 14.2 - row, wide = (line) => [...line].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 0.98 : 0.56), 0) * 13 * u, at = `${what}, ${lines.join("/")}`;
+      const soles = top + (wide(lines[0]) / 2 > 0.425 * scene ? 0.708 : 0.668) * scene - lift, y = px(node, "--name") - R;
+      // Its lines come closer to each other and to the soles only for a name that has no room else, and by a hair.
+      assert.ok(close > -0.01 && close < 1.01, at);
+      assert.ok((y + (1.2 - close / 2) * u - soles) / u >= 1.99 - close, `${at}: air between the soles and the name`);
+      lines.forEach((line, i) => assert.ok(Math.hypot(wide(line) / 2, y + (i * row + 12.2 - close / 2) * u) <= G.wheel(G.TEETH.lead).root - G.RIM - 2 * u + 0.1, `${at}: line ${i + 1} stays in the wheel`));
+      // A name is whole, or cut short at its end; and what is cut short is whole where one hovers.
+      const said = lines.join("").replace(/\s/g, ""), full = label.dataset.fullName.replace(/\s/g, "");
+      assert.ok(said === full || (said.endsWith("…") && full.startsWith(said.slice(0, -1)) && said.length > 3), at);
+      const model = arc.querySelector("textPath").textContent;
+      if (off || !model) return false;
+      const r = Number(/A([\d.]+) /.exec(arc.querySelector("path").getAttribute("d"))[1]) - 0.08 * 12 * au;
+      for (const [x, h] of [[0.08, 0.028], [0.16, 0.056]]) assert.ok((r - Math.hypot(x * scene, top + h * scene - lift)) * k >= 1.6, `${at}: hair, ears and horns keep clear of ${model}`);
+      assert.ok((R - r - ASCENDER * 12 * au) * k > 2, `${at}: and the model of the rim`);
+      return true;
+    });
+    assert.ok(shown.every((one) => one === shown[0]), `${what}: all of them or none, not ${shown}`);
+    return shown[0];
+  };
+  // [the window, the stage in it]
+  const windows = [["1920x1080", 1232, 956], ["1512x889", 824, 765], ["1440x900", 760, 776], ["1280x800", 648, 676], ["1100x700", 662, 576]];
+  for (const theme of ["clockwork", "tide"]) for (const n of [6, 11]) for (const [win, width, height] of windows) {
+    const o = office({ width, height, theme }), what = `${theme} ${win}, ${n}`;
+    o.draw(chat(...crew(n)), true);
+    assert.equal(seen(o, what), true, `${what}: everyone's model is there to read`);
+    assert.equal(o.node("t2").querySelector(".role").textContent.includes("…") || o.node("t2").closest(".pod").querySelector(".pod-name").textContent.includes("…"), false, `${what}: four characters always fit`);
+    // By the fingers as well, further out or nearer, at every step of the way.
+    for (const by of [0.9, 0.9, 1.2, 1.2, 1.2, 1.3]) { o.orbit.zoom(by, width / 2, height / 2, true); seen(o, `${what}, by ${by}`); }
+  }
+  // Where there really is no room for both, nobody shows it, and the names have that room.
+  const small = office({ width: 520, height: 420 });
+  small.draw(chat(...crew(11)), true);
+  assert.equal(seen(small, "a very small window"), false);
+  // And it is back once there is room again; another office starts anew.
+  small.resize(824, 765);
+  assert.equal(seen(small, "larger again"), true);
+  small.orbit.reset();
+  assert.equal(small.el.floor.hasAttribute("data-hide-models"), false);
+});
+
+test("a name has both its lines filled before it is cut short, and they come closer together only for that", () => {
+  const units = ["运行卡片最小原型交付组长", "主 AGN 重复加载探索组长", "消息列表收尾", "会议桌滚动评审", "Windows 托盘", "界面字号"].map((role, i) => [desk(`t${i}`, { lead: null }, { role }), desk(`t${i}w`, { lead: `t${i}` })]);
+  const names = (width, height, theme) => {
+    const o = office({ width, height, theme });
+    o.draw(chat(...units), true);
+    assert.equal(o.el.floor.hasAttribute("data-hide-models"), false);
+    return [...o.el.desks.querySelectorAll(".pod")].map((pod) => ({ said: pod.querySelector(".pod-name").textContent, row: pod.style.getPropertyValue("--row") }));
+  };
+  for (const theme of ["clockwork", "tide"]) {
+    for (const [width, height] of [[824, 765], [760, 776]]) {
+      const all = names(width, height, theme);
+      assert.deepEqual(all.slice(0, 3).map((one) => one.said), ["运行卡片最小\n原型交付", "主 AGN 重复\n加载探索", "消息列表收尾"], `${width}x${height}`);
+      assert.ok(all.every((one) => !one.said.includes("…")));
+      assert.ok(Number(all[0].row) < 14.2);
+      assert.deepEqual([all[2].row, all[5].row], ["14.20", "14.20"], "with room enough nothing is any closer");
+    }
+    // At the camera of 1280x800 (0.406), which this page without a layout of its own has on a stage some pixels larger.
+    assert.deepEqual(names(655, 683, theme).slice(2).map((one) => one.said), ["消息列表\n收尾", "会议桌滚动\n评审", "Windows\n托盘", "界面字号"], "in a small window six characters have two lines");
+  }
+  assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /:is\(\.pod-name, [^{]*\{ line-height: calc\(var\(--row, 14\.2\) \* /, "and the page sets them so");
+});
+
+test("a team's wheel leaves out that it is a lead's, and nothing else does", () => {
+  const o = office({ width: 1232, height: 956 });
+  o.draw(chat([desk("lead", { lead: null }, { role: "界面核对组长" }), desk("w", { lead: "lead" }, { role: "截图组长" })], [desk("bare", { lead: null }, { role: "组长" }), desk("b", { lead: "bare" })], [desk("solo", null, { role: "独立调研组长" })]), true);
+  const pod = (key) => o.node(key).closest(".pod"), said = (node) => node.textContent.replace("\n", "");
+  assert.equal(said(pod("lead").querySelector(".pod-name")), "界面核对");
+  assert.equal(pod("lead").querySelector(".pod-name").dataset.fullName, "界面核对");
+  assert.equal(said(pod("bare").querySelector(".pod-name")), "组长", "there is nothing else to say");
+  assert.equal(said(o.node("solo").querySelector(".role")), "独立调研组长", "who leads nobody");
+  assert.equal(o.node("w").querySelector(".role").textContent, "截图组长", "nor a member");
+  assert.match(o.node("lead").getAttribute("aria-label"), /界面核对组长/);
+  assert.match(pod("lead").querySelector(".pod-toggle").getAttribute("title"), /^界面核对组长/);
+});
+
+test("a camera caught on its way has the names and models of where it stopped, not of where it was going", () => {
+  // Nearer by a little, where the text keeps its size in the world, and by much; and caught by a drag of the floor, by one of a block, or by two fingers.
+  const hands = { floor: (o) => o.take(o.el.office, 10, 0), block: (o) => o.take(o.node("t0").closest(".pod"), 10, 0), fingers: (o) => o.fire(o.el.office, "gesturestart") };
+  const appeared = [];
+  for (const by of [1.3, 1.6, 3]) for (const [hand, take] of Object.entries(hands)) {
+    const o = office({ width: 520, height: 420, motion: true }), { floor } = o.el, what = `by ${by}, ${hand}`;
+    o.draw(chat(...Array.from({ length: 11 }, (_, i) => [desk(`t${i}`, { lead: null }, { role: "运行卡片最小原型交付组长" }), desk(`t${i}w`, { lead: `t${i}` })])), true);
+    const look = () => ({ hidden: floor.hasAttribute("data-hide-models"), units: ["--k", "--tu", "--au"].map((name) => floor.style.getPropertyValue(name)),
+      labels: [...o.el.desks.querySelectorAll(".pod")].map((pod) => [pod.querySelector(".pod-name").textContent, pod.style.getPropertyValue("--name"), pod.style.getPropertyValue("--lift")]) });
+    assert.equal(look().hidden, true, `${what}: too small a window for the models`);
+    o.orbit.zoom(by);
+    o.runs.at(-1).currentTime = 400;
+    take(o);
+    const caught = look();
+    if (!caught.hidden) appeared.push(what);
+    // Exactly what the same place looks like when it is reached by hand.
+    o.orbit.zoom(1.05, 0, 0, true);
+    o.orbit.zoom(1 / 1.05, 0, 0, true);
+    assert.deepEqual(caught, look(), what);
+  }
+  assert.ok(appeared.length >= 3, `in some of them there is room for the models where it was caught: ${appeared}`);
+});
+
+test("a model too long for the rim is cut short there, never left out or run off its end", () => {
+  const run = office().page.run, [cut, width] = ["cutArcModel", "measureArcPx"].map(run);
+  assert.equal(cut("Gemini 3.1 Pro Preview", 110, 12), "Gemini 3.1 Pro…");
+  assert.equal(cut("Supercalifragilistic", 60, 12), "Superca…");
+  assert.equal(cut("Opus 5.6", 1, 12), "", "not even one letter");
+  for (const room of [40, 60, 80, 110]) assert.ok(width(cut("Gemini 3.1 Pro Preview", room, 12), 12) <= room);
 });
 
 test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI keyframe so screen font sizes never flash or exceed 20px", () => {
@@ -2673,7 +2797,7 @@ test("boss effort renders from speaker.effort or existing-session boss_effort fa
   o.draw(c);
   assert.equal(o.el.boss.querySelector(".boss-usage"), null);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: 12px/);
+  assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: var\(--text-xs\)/);
   assert.match(css, /@container \(max-width: 720px\) \{\s*\.boss-usage-detail \{ display: none; \}/);
   assert.match(css, /\.fh-sum \.boss-usage \{ display: none; \}/);
 });

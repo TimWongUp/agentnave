@@ -1082,6 +1082,6 @@ test("F6: block-level markdown openings place timestamp on its own line above he
 
   // CSS contract: 12px muted tabular-nums, non-selectable, overrides `.chat-page time` & `.tp-im .note time`, block variant on own line.
   const css = fs.readFileSync(path.join(__dirname, "../chat-timeline.css"), "utf8");
-  assert.match(css, /\.seg-at,\s*\.chat-page time\.seg-at,\s*\.tp-im \.note\.has-progress time\.seg-at \{[^}]*font-size:\s*12px;[^}]*font-variant-numeric:\s*tabular-nums;[^}]*color:\s*var\(--muted\);[^}]*user-select:\s*none;/);
+  assert.match(css, /\.seg-at,\s*\.chat-page time\.seg-at,\s*\.tp-im \.note\.has-progress time\.seg-at \{[^}]*font-size:\s*var\(--text-xs\);[^}]*font-variant-numeric:\s*tabular-nums;[^}]*color:\s*var\(--muted\);[^}]*user-select:\s*none;/);
   assert.match(css, /\.seg-at\.seg-at-block,\s*\.chat-page time\.seg-at\.seg-at-block,\s*\.tp-im \.note\.has-progress time\.seg-at\.seg-at-block \{[^}]*display:\s*block;/);
 });
