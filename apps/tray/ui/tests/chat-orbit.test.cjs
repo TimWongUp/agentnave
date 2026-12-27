@@ -2639,6 +2639,29 @@ test("the wheels of a floor all show their model or none does, and no name meets
   assert.equal(small.el.floor.hasAttribute("data-hide-models"), false);
 });
 
+test("a camera caught on its way has the names and models of where it stopped, not of where it was going", () => {
+  // Nearer by a little, where the text keeps its size in the world, and by much; and caught by a drag of the floor, by one of a block, or by two fingers.
+  const hands = { floor: (o) => o.take(o.el.office, 10, 0), block: (o) => o.take(o.node("t0").closest(".pod"), 10, 0), fingers: (o) => o.fire(o.el.office, "gesturestart") };
+  const appeared = [];
+  for (const by of [1.3, 1.6, 3]) for (const [hand, take] of Object.entries(hands)) {
+    const o = office({ width: 520, height: 420, motion: true }), { floor } = o.el, what = `by ${by}, ${hand}`;
+    o.draw(chat(...Array.from({ length: 11 }, (_, i) => [desk(`t${i}`, { lead: null }, { role: "运行卡片最小原型交付组长" }), desk(`t${i}w`, { lead: `t${i}` })])), true);
+    const look = () => ({ hidden: floor.hasAttribute("data-hide-models"), units: ["--k", "--tu", "--au"].map((name) => floor.style.getPropertyValue(name)),
+      labels: [...o.el.desks.querySelectorAll(".pod")].map((pod) => [pod.querySelector(".pod-name").textContent, pod.style.getPropertyValue("--name"), pod.style.getPropertyValue("--lift")]) });
+    assert.equal(look().hidden, true, `${what}: too small a window for the models`);
+    o.orbit.zoom(by);
+    o.runs.at(-1).currentTime = 400;
+    take(o);
+    const caught = look();
+    if (!caught.hidden) appeared.push(what);
+    // Exactly what the same place looks like when it is reached by hand.
+    o.orbit.zoom(1.05, 0, 0, true);
+    o.orbit.zoom(1 / 1.05, 0, 0, true);
+    assert.deepEqual(caught, look(), what);
+  }
+  assert.ok(appeared.length >= 3, `in some of them there is room for the models where it was caught: ${appeared}`);
+});
+
 test("a model too long for the rim is cut short there, never left out or run off its end", () => {
   const run = office().page.run, [cut, width] = ["cutArcModel", "measureArcPx"].map(run);
   assert.equal(cut("Gemini 3.1 Pro Preview", 110, 12), "Gemini 3.1 Pro…");

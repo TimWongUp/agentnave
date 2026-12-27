@@ -1916,6 +1916,8 @@ const Orbit = (() => {
     cam = pose().at;
     land();
     world.style.transform = shown = written(cam);
+    syncTextScale(cam.k, true); // it had the text of where it was going
+    standNames();
   }
   function moveTo(next, raw) {
     view = { free: hold(next) };

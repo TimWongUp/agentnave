@@ -47,13 +47,14 @@ const EXPECTED_LH_TOKENS = [
 // camera goes out. There a size is one of the tokens' numbers times such a unit, at most capped for a close camera (--k).
 const CANVAS_FILES = new Set(["chat.css", "office-look.css"]);
 const CANVAS_UNIT = String.raw`var\(--(?:[tsa]u, (?:var\(--tu, )?var\(--u\)\)?|u)\)`;
-const CANVAS_SIZE = new RegExp(String.raw`^(?:calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\)|min\(calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\), calc\([\d.]+px / var\(--k, 1\)\)\))$`);
+const CANVAS_SIZE = new RegExp(String.raw`^(?:calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\)|min\(calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\), calc\((\d+(?:\.\d+)?)px / var\(--k, 1\)\)\))$`);
 const CANVAS_CAPPED = /^min\(var\((--text-[a-z]+)\), calc\(var\((--text-[a-z]+)\) \/ var\(--k, 1\)\)\)$/;
 function onCanvas(file, val, themeTokens) {
   if (!CANVAS_FILES.has(file)) return false;
   const capped = CANVAS_CAPPED.exec(val);
   if (capped) return capped.slice(1).every((name) => name !== "--text-micro" && themeTokens.has(name));
   const size = CANVAS_SIZE.exec(val);
+  if (size?.[3] && Number(size[3]) < Number(size[2])) return false; // a cap below the size itself would set it smaller than any token
   return Boolean(size) && EXPECTED_SIZE_TOKENS.some((name) => name !== "--text-micro" && parseFloat(themeTokens.get(name)) === Number(size[1] ?? size[2]));
 }
 
@@ -389,7 +390,7 @@ test("scanners catch multi-line CSS, non-hundred/keyword font shorthands, JS set
     assert.equal(canvas(size), 0, `the canvas may use: ${size}`);
     assert.ok(canvas(size, "panel.css") > 0, `and nothing else may: ${size}`);
   }
-  for (const size of ["calc(11 * var(--u))", "calc(11.5 * var(--u))", "calc(14 * var(--tu, var(--u)))", "calc(.72 * var(--size))", "calc(12px * 1)", "min(12px, calc(15px / var(--k, 1)))", "min(calc(10.5 * var(--tu, var(--u))), calc(15px / var(--k, 1)))", "min(var(--text-micro), calc(var(--text-md) / var(--k, 1)))"])
+  for (const size of ["calc(11 * var(--u))", "calc(11.5 * var(--u))", "calc(14 * var(--tu, var(--u)))", "calc(.72 * var(--size))", "calc(12px * 1)", "min(12px, calc(15px / var(--k, 1)))", "min(calc(10.5 * var(--tu, var(--u))), calc(15px / var(--k, 1)))", "min(calc(12 * var(--tu, var(--u))), calc(9px / var(--k, 1)))", "min(var(--text-micro), calc(var(--text-md) / var(--k, 1)))"])
     assert.ok(canvas(size) > 0, `CSS scanner must catch on the canvas as well: ${size}`);
 
   const jsCases = [
