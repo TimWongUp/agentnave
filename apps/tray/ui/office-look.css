@@ -89,7 +89,7 @@
 :root[data-theme="light"] .strand.run { --part: color-mix(in srgb, var(--office-run-line) 94%, var(--bg)); }
 :root[data-theme="light"] .strand.bad { --part: color-mix(in srgb, var(--office-bad-line) 82%, var(--bg)); }
 :root[data-theme="light"] .strand.ask { --part: color-mix(in srgb, var(--office-ask) 80%, var(--ink)); }
-.chain { overflow-x: clip; left: 0; top: 50%; }
+.chain { left: 0; top: 50%; }
 .chain.hurries { overflow: hidden; }
 .chain > i { position: absolute; left: 0; top: calc(50% - 3.2 * var(--u)); width: 0; height: 0; }
 .chain > .comes { top: calc(50% + 3.2 * var(--u)); }
@@ -232,7 +232,6 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 [data-office-theme="tide"] .strand.run { --part: var(--office-run-line); }
 [data-office-theme="tide"] .strand.bad { --part: var(--office-bad-line); }
 [data-office-theme="tide"] .strand.ask { --part: var(--office-ask); }
-.stream { overflow: hidden; }
 .stream .line { left: 0; top: 50%; }
 .stream .line path { stroke: color-mix(in srgb, var(--part) 62%, var(--bg)); stroke-width: calc(1.2 * var(--u)); }
 .stream > i { top: 50%; }

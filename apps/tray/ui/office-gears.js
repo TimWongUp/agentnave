@@ -371,7 +371,7 @@ globalThis.OfficeGears = (() => {
   // read stays level (`leveled`). `plan`: as from meeting(). It rocks while someone is answering; when nobody is any more it
   // comes back to level, and it sets out from there, or from wherever it has got to.
   const STRETCH = 260; // ms: as long as anyone takes to come or go (chat-office.js)
-  const leveled = (scene) => [...scene.querySelectorAll(".say, .seat-more > .n")];
+  const leveled = (scene) => [...scene.querySelectorAll(".say, .seat-more:not([hidden]) > .n")]; // only what has a box: see .say in chat.css
   function bench(host, plan, { on, scene, calm = false }) {
     const t = now(), quick = calm || still() || held !== null;
     if (!host.bench) {
@@ -463,7 +463,7 @@ globalThis.OfficeGears = (() => {
   // ---- the chain in motion. `node` lies along the way from the supervisor's middle to the wheel's. Each run is a strip of links
   // whose ends are behind the plates: `b` takes it on by one link again and again, `i` around that by a message's whole way. For
   // that the strips are longer and cut off at both middles; a cut across a turned layer costs a surface of its own on every
-  // frame, so there is none while the chain only walks.
+  // frame, so there is none while the chain only walks (see `lay`).
   const belts = new Set();
   const strip = (kids) => { const i = document.createElement("i"), b = document.createElement("b"); b.append(sv("svg", {}, ...kids)); i.append(b); return i; };
   // `on`: the wheel turns, and so the chain runs. `long` may change while it does; the links stay where they are.
@@ -486,7 +486,7 @@ globalThis.OfficeGears = (() => {
     const plan = chain({ long, from, to, u, link: own.wet ? DROP : LINK }), { step, apart } = plan;
     if (own.long !== long || own.to !== to) {
       // It hangs on the wheel: when that gets another place, what lies on the chain keeps its own.
-      const by = own.long === undefined ? 0 : long - own.long;
+      const by = long - (own.long ?? 0); // one of its links is on the wheel's middle to begin with
       own.base += by;
       for (const ride of own.rides) ride.node.style.left = `${(ride.x += by).toFixed(2)}px`;
       Object.assign(own, { long, from, to, plan });
@@ -501,18 +501,20 @@ globalThis.OfficeGears = (() => {
     else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
     walk(node, t, quick ? 0 : FIND);
   }
-  // Draws both strips, as long as they have to be now.
+  // Draws both strips, as long as they have to be now. While they only walk no link is ever past the wheel's middle, so none shows
+  // beyond a small one and nothing has to be cut off: those that go start a link short of it and end on it, those that come
+  // start on it. A message, or finding the clock, takes them further, and until that is over they are longer and cut off.
   function lay(own) {
-    const { step, way } = own.plan, more = own.rides.size ? way : 0, dash = own.wet ? 0.01 : 0.3 * step;
-    const start = -more - 2 * step + (own.base - step * Math.floor(own.base / step)), d = `M${(start - dash / 2).toFixed(2)} 0h${(Math.ceil((own.long + 2 * more) / step + 4) * step).toFixed(2)}`;
+    const { step, way } = own.plan, more = own.rides.size ? way : own.way.length ? 2 * step : 0, dash = own.wet ? 0.01 : 0.3 * step;
+    const first = own.base - step * Math.floor(own.base / step) - more, whole = Math.round((own.long - first) / step);
     own.box.classList.toggle("hurries", Boolean(more));
     own.box.querySelector(".line path")?.setAttribute("d", `M0 0H${own.long}`);
-    for (const run of own.runs) {
-      const [pins, links] = run.querySelectorAll("path");
+    own.runs.forEach((run, i) => {
+      const [pins, links] = run.querySelectorAll("path"), d = `M${(first - dash / 2).toFixed(2)} 0h${((whole - (i ? 0 : 1)) * step + more + dash).toFixed(2)}`;
       pins.setAttribute("d", d);
       links.setAttribute("d", d);
       for (const path of own.wet ? [pins, links] : [links]) path.setAttribute("stroke-dasharray", `${dash.toFixed(3)} ${(step - dash).toFixed(3)}`);
-    }
+    });
   }
   const along = (x) => `translateX(${x.toFixed(2)}px)`;
   const halt = (own, node) => { for (const one of [...own.loops, ...own.way]) drop(one); if (own.loops.length) sight?.unobserve(node); own.loops = []; own.way = []; };
@@ -526,8 +528,11 @@ globalThis.OfficeGears = (() => {
       if (own.on) own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: lap(), iterations: Infinity }, 0));
       if (!span) return;
       const n = Math.ceil(span / 24), a = own.at(from).a, whole = a - part(a);
-      own.way.push(play(b, Array.from({ length: n + 1 }, (_, k) => ({ transform: along(way * (own.at(from + (k / n) * span).a - whole)) })), { duration: span }, from));
+      const find = play(b, Array.from({ length: n + 1 }, (_, k) => ({ transform: along(way * (own.at(from + (k / n) * span).a - whole)) })), { duration: span }, from), over = () => { if (!own.way.includes(find)) return; own.way = own.way.filter((one) => one !== find); if (!own.way.length) lay(own); };
+      own.way.push(find);
+      find.run.finished?.then(over, over);
     });
+    lay(own);
     if (own.loops.length) sight?.observe(node);
     for (const ride of own.rides) { drop(ride.run); carry(own, ride); }
   }

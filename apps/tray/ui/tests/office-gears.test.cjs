@@ -406,6 +406,42 @@ test("the chain walks while its wheel turns, loses its speed when that stops, an
   assert.deepEqual([runs.length, node.belt, node.children.length], [0, null, 0]);
 });
 
+// The next link at either end, which is not drawn any more, would be under a plate.
+const whole = (from, to, step, long) => from - step <= 254 && to + step >= long - 36;
+// Whether both runs reach all the way from under one plate to under the other wherever they are between two links, and how far.
+const strips = (node) => [".goes path", ".comes path"].map((one) => { const [, x, w] = /^M(\S+) 0h(\S+)$/.exec(node.querySelector(one).getAttribute("d")).map(Number); return [x, x + w]; });
+const covers = (node, far, step, long = 600) => strips(node).every(([from, to], i) => [0, far].every((by) => { const x = i ? -by : by; return whole(from + x, to + x, step, long); }));
+const seen = (node, step, long = 600) => covers(node, step, step, long) && strips(node).every(([from, to], i) => to + (i ? 0 : step) <= long + 0.16 * step && from - (i ? step : 0) >= -232);
+test("a chain that only walks is never cut, as a cut costs a surface on every frame, and yet nothing of it is past the wheel", () => {
+  for (const theme of ["clockwork", "tide"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
+    const { G, host, runs, root, at } = gears(), node = host("strand"), what = `${theme}, ${long} at ${u}`;
+    root.dataset.officeTheme = theme;
+    const spec = { long, from: 254, to: 148.5, u }, cut = () => node.children[0].classList.contains("hurries");
+    G.belt(node, { ...spec, on: true, calm: true });
+    const step = 2 * strips(node)[1][1] - strips(node)[0][1] - strips(node)[1][1];
+    assert.ok(step > 4.9 * u && !cut() && seen(node, step, long), what);
+    // Losing its speed or finding it again takes it further: longer, and cut off until it is there.
+    for (const [on, time] of [[false, 9000], [true, 18000]]) {
+      at(time);
+      runs.length = 0;
+      G.belt(node, { ...spec, on });
+      const finds = runs.filter((r) => r.timing.duration < 1000 && r.timing.iterations !== Infinity);
+      assert.ok(finds.length && cut(), `${what}: ${on}`);
+      for (const { node: b, frames } of finds) {
+        const back = b.parentNode.className === "comes", [from, to] = strips(node)[back ? 1 : 0];
+        for (const { transform } of frames) { const x = Number(/X\((\S+)px/.exec(transform)[1]); assert.ok(whole(from + x, to + x, step, long), `${what}: whole on its way, ${x}`); }
+      }
+      for (const run of finds) run.finish();
+      assert.ok(!cut() && seen(node, step, long), `${what}: ${on}, and then it is not`);
+    }
+    // Another place of the wheel: it still ends there.
+    G.belt(node, { ...spec, on: true, long: long + 41.7 });
+    assert.ok(seen(node, step, long + 41.7), what);
+  }
+  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8");
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\.(chain|stream|strand)\b/.test(selector) && /overflow(-x)?: (?!visible)|clip-path|mask/.test(body)) assert.equal(selector.trim(), ".chain.hurries");
+});
+
 test("a message is a link of the chain: it lies where a link does, goes with it from end to end, and leaves the chain as it was", () => {
   const { G, host, runs, at } = gears(), spec = { long: 600, from: 254, to: 148.5, u: 1.6, on: true, calm: true }, { step, way } = G.chain(spec);
   for (const on of [true, false]) for (const back of [false, true]) {
@@ -414,10 +450,10 @@ test("a message is a link of the chain: it lies where a link does, goes with it 
     at(5000);
     G.belt(node, { ...spec, on });
     // As long as it is seen, and only for a message as much longer as that takes it, and cut off.
-    const drawn = () => { const [, x, w] = /^M(\S+) 0h(\S+)$/.exec(node.querySelector(".goes path").getAttribute("d")).map(Number); return [x, x + w]; }, cut = () => node.children[0].classList.contains("hurries"), short = drawn(), covers = ([a, b], more) => a <= -more - step / 2 && b >= 600 + more + step / 2;
-    assert.ok(covers(short, 0) && short[0] > -4 * step && short[1] < 600 + 4 * step && !cut());
+    const drawn = () => { const [, x, w] = /^M(\S+) 0h(\S+)$/.exec(node.querySelector(".goes path").getAttribute("d")).map(Number); return [x, x + w]; }, cut = () => node.children[0].classList.contains("hurries"), short = drawn();
+    assert.ok(seen(node, step) && !cut(), "as far as it is seen, and never past the wheel's middle");
     G.send(node, "dispatch", back);
-    assert.ok(covers(drawn(), way) && cut());
+    assert.ok(covers(node, way + step, step) && cut(), "and all the way under both of them");
     near(mod(drawn()[0] - short[0], step), 0, 0.02, "and the links are where they were");
     const [ride] = node.belt.rides, run = node.belt.runs[back ? 1 : 0], what = `${on ? "running" : "at rest"}, ${back ? "back" : "out"}`;
     assert.ok(run.children.includes(ride.node) && ride.node.className === "ride ride-dispatch", what);
@@ -442,7 +478,7 @@ test("a message is a link of the chain: it lies where a link does, goes with it 
     assert.ok(runs.every((r) => !r.playing));
     G.hold(false);
     ride.over();
-    assert.ok(!cut() && covers(drawn(), 0) && drawn()[0] > -4 * step && run.children.length === 1, `${what}: and then it is as it was`);
+    assert.ok(!cut() && seen(node, step, 660) && run.children.length === 1, `${what}: and then it is as it was`);
     G.slack(node);
     assert.equal(runs.length, 0, `${what}: nothing is left`);
   }

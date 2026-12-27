@@ -1139,12 +1139,11 @@ test("four at a meeting are all there; from five on it is four and a number in t
   }
 });
 
-test("a long name at a meeting goes on in the next line between its words, and a chain ends behind the wheel it comes to", () => {
+test("a long name at a meeting goes on in the next line between its words", () => {
   const o = office();
   const seats = ["DeepSeek V4", "Opus 5.6"].map((model, i) => desk(`s${i}`, null, { room: "r", identity: { handle: `@s${i}`, handle_short: `@s${i}`, model_short: model, cli: "Codex" }, model, status: "running" }));
   o.draw({ ...chat(...seats), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
   for (const { textContent } of o.el.rooms.querySelectorAll(".seat .seat-nm")) assert.doesNotMatch(textContent, /[a-z][A-Z]/, textContent);
-  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /\.chain \{ overflow-x: clip;/);
 });
 
 test("back from linear a meeting has its size again, and can be brought to the middle", () => {
@@ -2271,7 +2270,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /:is\(\.seat, \.seat-more\) \.card \{[^}]*top: 152px;[^}]*transform-origin: 50% -56px; transform: translateY\(-50%\);/);
   assert.ok(39 * 1.9 <= 2 * (152 - 96 - 16) && crowded.page.run("OfficeGears").TABLE.deep >= 152 - 96 + 40, "the front of the table has room for a name of two lines and the part under it");
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
-  assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
+  assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ visibility: hidden; \}/, "gone, and still with a box: a run on what has none costs WebKit more than all the others together");
   assert.doesNotMatch(chatCss, /crowd-face|crowd-strip|crowd-bob/, "old two-row avatar CSS and keyframes are completely removed");
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");

@@ -1009,7 +1009,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; }
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
 .stage .seat .say { --out: calc(96px + 17 * var(--su, var(--tu, var(--u)))); position: absolute; z-index: 24; left: 50%; top: 96px; translate: calc(-50% + var(--say-x, 0) * var(--out)) calc(-50% + var(--sy, -1) * var(--out)); display: block; height: calc(19 * var(--su, var(--tu, var(--u)))); padding: 0 calc(4.5 * var(--su, var(--tu, var(--u)))); border-radius: 99px; font-size: calc(12 * var(--su, var(--tu, var(--u)))); font-weight: 500; line-height: calc(19 * var(--su, var(--tu, var(--u)))); white-space: nowrap; color: var(--rim, var(--muted)); background: color-mix(in srgb, var(--rim, var(--muted)) 16%, var(--bg)); }
-.stage .room[data-hide-say] .seat .say { display: none; }
+.stage .room[data-hide-say] .seat .say { visibility: hidden; } /* not `display`: it is kept level all along, and WebKit takes a run on what has no box off the compositor, at more than twice the whole page's cost */
 .stage .room[data-tight-say] .seat .say { padding: 0 calc(2 * var(--su, var(--tu, var(--u)))); }
 .stage .room[data-tight-say] .seat .say .dots { display: none; }
 /* From five on four are seen, and the rest have the last place: a round plate that stands behind the edge of the table as people do,
