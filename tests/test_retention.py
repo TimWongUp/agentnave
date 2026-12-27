@@ -8,8 +8,11 @@ import os
 import shutil
 import sqlite3
 import stat
+import subprocess
+import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -878,3 +881,228 @@ async def test_inflight_cleanup_still_blocks_restart_safe_when_guard_appears(
         release.set()
         await worker.close()
     assert worker.restart_safe()
+
+
+@pytest.mark.asyncio
+async def test_retention_deferred_start_is_safe_unstarted_idempotent_and_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered = threading.Event()
+    release = threading.Event()
+    calls: list[Path] = []
+
+    def pass_(root: Path, **_kwargs: object) -> int:
+        calls.append(root)
+        entered.set()
+        assert release.wait(5)
+        return 0
+
+    monkeypatch.setattr("agentnave.retention.cleanup", pass_)
+
+    # 1. Unstarted Retention is restart_safe, closes cleanly, and never starts after close.
+    unstarted = Retention(tmp_path, auto_start=False)
+    assert unstarted.restart_safe()
+    await unstarted.close()
+    unstarted.start()
+    assert unstarted.restart_safe()
+    assert calls == []
+
+    # 2. Explicit start() is idempotent, blocks restart_safe in flight, and close() joins it.
+    worker = Retention(tmp_path, auto_start=False)
+    try:
+        assert worker.restart_safe()
+        assert calls == []
+        worker.start()
+        worker.start()
+        assert await asyncio.to_thread(entered.wait, 2)
+        assert not worker.restart_safe()
+        closing = asyncio.create_task(worker.close())
+        await asyncio.sleep(0)
+        assert not closing.done()
+        release.set()
+        await closing
+        assert worker.restart_safe()
+        assert calls == [tmp_path]
+    finally:
+        release.set()
+        await worker.close()
+
+
+@pytest.mark.parametrize("raise_exc", [False, True])
+def test_bare_runtime_subprocess_exits_cleanly_on_return_and_exception(
+    tmp_path: Path, raise_exc: bool
+) -> None:
+    home = tmp_path / "home"
+    data = tmp_path / "data"
+    home.mkdir()
+    data.mkdir()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith("AGENTNAVE_WORKER_")
+        and k
+        not in {
+            "HOME",
+            "USERPROFILE",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "APPDATA",
+            "LOCALAPPDATA",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+        }
+    }
+    env.update(
+        {
+            "HOME": str(home),
+            "USERPROFILE": str(home),
+            "APPDATA": str(home / "AppData" / "Roaming"),
+            "LOCALAPPDATA": str(home / "AppData" / "Local"),
+            "XDG_CONFIG_HOME": str(home / ".config"),
+            "XDG_DATA_HOME": str(home / ".local" / "share"),
+            "AGENTNAVE_DATA_DIR": str(data),
+            "AGENTNAVE_HOST": "claude",
+            "PYTHONUTF8": "1",
+        }
+    )
+    tail = "raise RuntimeError('boom')" if raise_exc else "print('ok')"
+    code = (
+        "import threading\n"
+        "from agentnave.mcp_runtime import Runtime\n"
+        "rt = Runtime()\n"
+        "assert rt.retention.restart_safe()\n"
+        "assert not any(t.name == 'history-retention' and t.is_alive() "
+        "for t in threading.enumerate())\n"
+        f"{tail}\n"
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-X", "utf8", "-c", code],
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+    if raise_exc:
+        assert proc.returncode != 0
+        assert "RuntimeError: boom" in stderr
+    else:
+        assert proc.returncode == 0, stderr
+        assert stdout.strip() == "ok"
+
+
+@pytest.mark.asyncio
+async def test_lifespan_starts_retention_cleans_expired_history_and_exits_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.mcp_runtime import _lifespan, mcp
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    fixture(tmp_path, "expired")
+    settings(tmp_path, 30)
+
+    ran = threading.Event()
+    real_cleanup = cleanup
+
+    def tracked_cleanup(
+        root: Path,
+        *,
+        now: float | None = None,
+        stopped: Callable[[], bool] = lambda: False,
+    ) -> int:
+        del now
+        removed = real_cleanup(root, now=_NOW, stopped=stopped)
+        ran.set()
+        return removed
+
+    monkeypatch.setattr("agentnave.retention.cleanup", tracked_cleanup)
+
+    async with _lifespan(mcp) as rt:
+        assert await asyncio.to_thread(ran.wait, 5)
+        assert remaining(tmp_path) == []
+        deadline = time.monotonic() + 2
+        while not rt.retention.restart_safe() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert rt.retention.restart_safe()
+
+    assert rt.retention.restart_safe()
+    assert not any(t.name == "history-retention" and t.is_alive() for t in threading.enumerate())
+
+
+@pytest.mark.asyncio
+async def test_lifespan_stops_retention_on_body_teardown_and_startup_exceptions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.mcp_runtime import Runtime, _lifespan, mcp
+    from agentnave.score_tasks import ScoreManager
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+
+    # 1. Body exception still closes and joins the started retention thread.
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_cleanup(root: Path, **_kwargs: object) -> int:
+        entered.set()
+        assert release.wait(5)
+        return 0
+
+    monkeypatch.setattr("agentnave.retention.cleanup", blocking_cleanup)
+    rt: Runtime | None = None
+    try:
+        with pytest.raises(RuntimeError, match="body boom"):
+            async with _lifespan(mcp) as rt:
+                assert await asyncio.to_thread(entered.wait, 2)
+                assert not rt.retention.restart_safe()
+                release.set()
+                raise RuntimeError("body boom")
+    finally:
+        release.set()
+    assert rt is not None and rt.retention.restart_safe()
+    assert not any(t.name == "history-retention" and t.is_alive() for t in threading.enumerate())
+
+    # 2. Exception in scores.shutdown still closes and joins retention.
+    entered.clear()
+    release.clear()
+
+    async def fail_scores_shutdown(self: ScoreManager) -> None:
+        raise RuntimeError("scores shutdown boom")
+
+    monkeypatch.setattr(ScoreManager, "shutdown", fail_scores_shutdown)
+    rt2: Runtime | None = None
+    try:
+        with pytest.raises(RuntimeError, match="scores shutdown boom"):
+            async with _lifespan(mcp) as rt2:
+                assert await asyncio.to_thread(entered.wait, 2)
+                release.set()
+    finally:
+        release.set()
+    assert rt2 is not None and rt2.retention.restart_safe()
+    assert not any(t.name == "history-retention" and t.is_alive() for t in threading.enumerate())
+
+    # 3. Startup recovery failure before start() exits cleanly without starting retention.
+    monkeypatch.undo()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    started_calls: list[Path] = []
+
+    def record_cleanup(root: Path, **_kwargs: object) -> int:
+        started_calls.append(root)
+        return 0
+
+    def fail_remove_spawn_requests(_root: Path) -> None:
+        raise RuntimeError("startup boom")
+
+    monkeypatch.setattr("agentnave.retention.cleanup", record_cleanup)
+    monkeypatch.setattr("agentnave.mcp_runtime.remove_spawn_requests", fail_remove_spawn_requests)
+    with pytest.raises(RuntimeError, match="startup boom"):
+        async with _lifespan(mcp):
+            pass
+    assert started_calls == []
+    assert not any(t.name == "history-retention" and t.is_alive() for t in threading.enumerate())

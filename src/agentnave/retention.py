@@ -534,12 +534,22 @@ def _cleanup_mail_workspaces(
 class Retention:
     """One joined background thread; never uses the event loop's database connection."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, auto_start: bool = True) -> None:
         self.root = root
         self._stop = threading.Event()
         self._busy = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="history-retention")
-        self._thread.start()
+        self._lock = threading.Lock()
+        self._thread: threading.Thread | None = None
+        if auto_start:
+            self.start()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._stop.is_set() or self._thread is not None:
+                return
+            thread = threading.Thread(target=self._run, name="history-retention")
+            thread.start()
+            self._thread = thread
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -558,9 +568,13 @@ class Retention:
                 break
 
     async def close(self) -> None:
-        self._stop.set()
+        with self._lock:
+            self._stop.set()
+            thread = self._thread
+        if thread is None:
+            return
         # Do not cancel an in-flight workspace transaction or let relay replacement kill it.
-        await asyncio.to_thread(self._thread.join)
+        await asyncio.to_thread(thread.join)
 
     def restart_safe(self) -> bool:
         return not self._busy.is_set()
