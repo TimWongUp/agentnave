@@ -522,7 +522,7 @@ globalThis.OfficeGears = (() => {
     own.runs.forEach((run, i) => {
       const b = run.children[0], way = i ? -1 : 1, rest = own.on ? 0 : part(own.at(from + span + 1).a);
       b.style.transform = along(way * rest);
-      if (still() || typeof b.animate !== "function") return;
+      if (still() || typeof b.animate !== "function" || (own.wet && i)) return; // a stream runs one way; only what is said comes back in it
       if (own.on) own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: lap(), iterations: Infinity }, 0));
       if (!span) return;
       const n = Math.ceil(span / 24), a = own.at(from).a, whole = a - part(a);

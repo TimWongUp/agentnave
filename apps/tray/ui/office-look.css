@@ -239,6 +239,7 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 .stream .links, .stream .pins { stroke: var(--part); stroke-linecap: round; opacity: 0; transition: opacity 400ms ease-out; }
 .stream .links { stroke-width: calc(2.6 * var(--u)); }
 .stream .pins { stroke-width: calc(6.5 * var(--u)); }
+.stream .comes > b:not(.ride) { display: none; }
 .strand.run .stream .goes .links { opacity: 1; }
 .strand.run .stream .goes .pins { opacity: .22; }
 

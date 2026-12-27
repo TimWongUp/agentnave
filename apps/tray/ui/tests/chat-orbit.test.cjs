@@ -660,6 +660,7 @@ test("every line is one piece in one colour, its state's, in either theme", () =
   assert.match(rule(".stream .line path"), /stroke: color-mix\(in srgb, var\(--part\) 62%, var\(--bg\)\)/);
   assert.match(rule(".stream .links, .stream .pins"), /opacity: 0;/);
   assert.match(rule(".strand.run .stream .goes .links"), /opacity: 1/);
+  assert.match(rule(".stream .comes > b:not(.ride)"), /display: none/, "it runs one way");
   assert.match(rule('[data-office-theme="tide"] .strand.run'), /--part: var\(--office-run-line\)/, "the supervisor's green");
 });
 
@@ -1767,6 +1768,7 @@ test("whoever leaves the canvas takes what turned their wheel along", () => {
   o.arrive(); // nobody is laid out anew while the camera is on its way
   assert.deepEqual([stray(), [...live].filter(({ node }) => node.closest(".gear")).length], [0, 0], "tide has no wheels");
   assert.ok([...live].some(({ node }) => node.closest(".stream")), "but the streams run on");
+  assert.ok(![...live].some(({ node }) => node.closest(".stream") && node.closest(".comes")), "and only the way that is seen");
   o.look("clockwork");
   o.draw(full, true);
   assert.equal(live.size, many);
