@@ -502,6 +502,8 @@ function renderConv(c, ctx) {
     state.nodes.clear();
     state.seenIds.clear();
     state.unseen = 0;
+    state.unseenIn = null;
+    state.reports = new Map();
     state.expanded.clear();
     state.messageBodies = new Map();
     el.inner.replaceChildren();
@@ -652,6 +654,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   if (follow) {
     el.tl.scrollTop = el.tl.scrollHeight;
     state.unseen = 0;
+    state.unseenIn = null;
   } else {
     held?.();
     if (fresh.length) {
@@ -667,30 +670,37 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
 function holdPlace() {
   const view = el.tl.getBoundingClientRect?.().top;
   if (view === undefined) return null;
+  // The first on screen may be what closes: then the next that is still there tells how far things moved.
+  const seen = [];
   for (const node of el.inner.querySelectorAll(".tm-row, .sep, [data-id]")) {
     const box = node.getBoundingClientRect();
-    if (!box.height || box.bottom <= view) continue;
-    return () => {
-      if (!node.isConnected) return;
-      const by = node.getBoundingClientRect().top - box.top, aim = nodeOf(state.flashId)?.el;
-      if (Math.abs(by) < 1) return;
-      // Any write of scrollTop ends a smooth scroll that is on its way: then go all the way at once.
-      if (aim) aim.scrollIntoView({ block: "center" });
-      else el.tl.scrollTop += by;
-    };
+    if (box.height && box.bottom > view) seen.push([node, box.top]);
+    if (seen.length === 8) break;
   }
-  return null;
+  return () => {
+    const [node, top] = seen.find(([one]) => one.isConnected !== false && one.getBoundingClientRect().height) || [];
+    const by = node ? node.getBoundingClientRect().top - top : 0, aim = nodeOf(state.flashId)?.el;
+    if (Math.abs(by) < 1) return;
+    // Any write of scrollTop ends a smooth scroll that is on its way: then go all the way at once.
+    if (aim) aim.scrollIntoView({ block: "center" });
+    else el.tl.scrollTop += by;
+  };
 }
 
 function updateJump() {
-  setHidden(el.jump, !(state.unseen > 0 && !nearBottom())); // called with every frame of a scroll
+  const show = state.unseen > 0 && !nearBottom();
+  setHidden(el.jump, !show); // called with every frame of a scroll
+  if (!show) return;
   const inside = state.unseenIn && state.nodes.get(state.unseenIn)?.el.closest?.(".tm-one"), up = inside && inside.getBoundingClientRect().top < el.tl.getBoundingClientRect().top ? "↑" : "↓";
   setText(el.jump, L(`${state.unseen} 条新消息 ${up}`, `${state.unseen} new messages ${up}`));
 }
 el.tl.addEventListener(
   "scroll",
   () => {
-    if (nearBottom()) state.unseen = 0;
+    if (nearBottom()) {
+      state.unseen = 0;
+      state.unseenIn = null;
+    }
     updateJump();
   },
   { passive: true },
@@ -752,8 +762,7 @@ function locatePlaying() {
     const target = nodeOf(message.id)?.el;
     if (!target) return;
     // At once: the poll that follows the window coming up would take a smooth scroll back to the end.
-    target.scrollIntoView({ block: "center" });
-    flash(target);
+    flash(target, true);
   }));
   return true;
 }

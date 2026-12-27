@@ -89,12 +89,19 @@ function channelHead(ctx, d) {
 function teamPlan(shown, ctx) {
   const { owner, byId } = ctx.channels, topics = [], entries = [], asides = new Map(), stand = new Map();
   const callOf = (m) => m.delegation || byId.get(m.reply_to)?.delegation || ctx.delegations.get(m.approval?.invocation_id) || null;
-  const topicAt = (inv) => (inv && topics.findLast((t) => t.inv === inv)) || topics.at(-1) || open(null);
-  function open(m) { // null: its task is further back than the list goes
-    const topic = { id: m?.id || "earlier", task: m, inv: m && callOf(m)?.invocation_id, members: new Map(), conflicts: new Set(), waiting: [], rest: [] };
-    topics.push(topic);
-    if (m) entries.push({ m });
-    entries.push({ topic });
+  // A lead who is only told to go on has a turn without a record of its own: what then comes is for the task last given.
+  const known = (inv) => topics.findLast((t) => t.inv === inv), earlier = (inv) => ctx.delegations.get(inv)?.message;
+  const topicAt = (inv) => (inv && (known(inv) || ((earlier(inv) || topics.at(-1)?.inv) && open(null, inv)))) || topics.at(-1) || open(null);
+  function open(m, inv = m && callOf(m)?.invocation_id) { // null: its task is further back than the list goes, and so comes first
+    const topic = { id: m?.id || `earlier:${inv || `${ctx.c.group}|${state.drawer?.lead}`}`, task: m, inv, members: new Map(), conflicts: new Set(), waiting: [], rest: [] };
+    if (m) {
+      topics.push(topic);
+      entries.push({ m }, { topic });
+    } else {
+      const at = topics.filter((t) => !t.task).length;
+      topics.splice(at, 0, topic);
+      entries.splice(at, 0, { topic });
+    }
     return topic;
   }
   const memberOf = (topic, key, name) => {
@@ -106,29 +113,29 @@ function teamPlan(shown, ctx) {
   const parentOf = (m) => {
     let call = callOf(m);
     for (let hops = 0; call && hops < 8; hops++) {
-      const parent = call.parent_invocation_id;
-      if (topics.some((t) => t.inv && t.inv === parent)) return parent;
-      call = ctx.delegations.get(parent);
+      const parent = call.parent_invocation_id, above = ctx.delegations.get(parent);
+      if (parent && (known(parent) || !above?.parent_invocation_id)) return parent;
+      call = above;
     }
     return null;
   };
   const answered = new Set(shown.filter((m) => m.kind === "reply" || m.kind === "notice").map((m) => m.reply_to));
   for (const m of shown) {
-    const report = reportOf(m);
+    const report = wholeReport(m), inv = callOf(m)?.invocation_id;
     if (owner.get(m.id)) memberOf(topicAt(parentOf(m)), m.desk).messages.push(m);
     else if (report) {
-      const topic = topicAt(callOf(m)?.invocation_id), said = report.guidance.filter((text) => !shown.some((one) => one.kind === "steer" && one.text?.trim() === text.trim()));
+      const topic = topicAt(inv), said = report.guidance.filter((text) => !shown.some((one) => one.kind === "steer" && callOf(one)?.invocation_id === inv && one.text?.trim() === text.trim()));
       report.events.forEach((e, i) => {
         const id = handIn(topic, m, e, `${m.id}#${i}`, !answered.has(m.id));
         if (!stand.has(m.id)) stand.set(m.id, id);
       });
       report.conflicts.forEach((path) => topic.conflicts.add(path));
-      topic.waiting = report.waiting;
+      if (!report.partial) topic.waiting = report.waiting;
       if (report.rest) topic.rest.push(report.rest);
       if (said.length) entries.push({ m: { ...m, text: said.join("\n\n"), guidance: true, truncated: false, body_locator: null } });
       else if (!report.events.length) stand.set(m.id, topic.id);
-    } else if (m.kind === "prompt") open(m);
-    else entries.push({ m });
+    } else if (m.kind === "prompt" && !(inv && (known(inv) || (earlier(inv) && earlier(inv) !== m.id)))) open(m);
+    else entries.push({ m }); // also a turn that wakes the lead for a task given before, when what it says cannot be read
   }
   function handIn(topic, m, e, id, fresh) {
     const mine = (one) => callOf(one)?.invocation_id === e.invocation_id;
@@ -150,10 +157,26 @@ function teamPlan(shown, ctx) {
     if (!results.length) return add(["succeeded", "review"].includes(e.status) ? { status: e.status, text: reportText(e) || L("没有正文。", "No text.") } : { kind: "notice", status: e.status, text: pick(AN.MEMBER, e.status)[0], detail: reportText(e) });
     const more = reportParts(e).filter((part) => !results.some((one) => tells(one, part)));
     const last = results.at(-1).id;
-    if (more.length) asides.set(last, more.join("\n\n"));
+    if (more.length) asides.set(last, [asides.get(last), ...more].filter(Boolean).join("\n\n"));
     return last;
   }
   return { entries: entries.filter(({ topic }) => !topic || topic.members.size || topic.conflicts.size || topic.rest.length), asides, stand };
+}
+// A long report is listed cut short, and what it alone says stands at its end: the rest is fetched, and until it is here
+// what there is of it is used. null: it stays a message of its own, which opens in full by hand.
+function wholeReport(m) {
+  const part = reportOf(m);
+  if (!part || m.truncated !== true) return part;
+  const cache = (state.reports ||= new Map()), url = AN.messageBody.path(m);
+  if (!url) return null;
+  if (!cache.has(m.id)) {
+    cache.set(m.id, { ...part, partial: true });
+    AN.messageBody.fetchText(url).then((text) => AN.messageBody.report(text), () => null).then((report) => {
+      cache.set(m.id, report);
+      if (state.reports === cache && state.chat) renderConv(state.chat, state.ctx);
+    });
+  }
+  return cache.get(m.id);
 }
 // Whether a message says what a report quotes of it; either may have been cut short.
 function tells(m, part) {
@@ -168,7 +191,7 @@ function memberState({ messages }, ctx) {
   const last = messages.findLast((m) => m.kind !== "steer" && m.kind !== "approval" && !m.asked);
   const over = last && (last.kind === "reply" || last.kind === "notice");
   if (!over && messages.some(isAsking)) return { word: L("待答复", "Needs answer"), tone: "review", active: true, asks: true };
-  const status = !last ? "unknown" : last.kind === "typing" ? "running" : over ? last.status || "succeeded" : ctx.delegations.get(last.delegation?.invocation_id)?.status || "pending";
+  const status = !last ? ctx.delegations.get(messages.at(-1)?.delegation?.invocation_id)?.status || "unknown" : last.kind === "typing" ? "running" : over ? last.status || "succeeded" : ctx.delegations.get(last.delegation?.invocation_id)?.status || "pending";
   const [word, tone] = pick(AN.MEMBER, status);
   return { word, tone, active: ["running", "pending"].includes(status), failed: last?.kind === "notice" ? humanNoticeDetail(last.detail) : "" };
 }
@@ -245,7 +268,7 @@ function updateTeam(rec, topic, ctx, stream) {
   // Whom the last report still waited for, and who has no message in the list to tell how it went.
   const listed = new Set([...topic.members.values()].flatMap((one) => one.messages.map((m) => m.delegation?.invocation_id)));
   waiting += topic.waiting.filter((inv) => !listed.has(inv) && ["running", "pending", undefined].includes(ctx.delegations.get(inv)?.status)).length;
-  setText(rec.title, L(`组长与 ${topic.members.size} 位组员`, `Lead and ${topic.members.size} members`) + (waiting ? L(` · 还有 ${waiting} 位没有回报`, ` · ${waiting} more to report`) : ""));
+  setText(rec.title, (topic.task ? "" : L("更早的交代 · ", "An earlier task · ")) + L(`组长与 ${topic.members.size} 位组员`, `Lead and ${topic.members.size} members`) + (waiting ? L(` · 还有 ${waiting} 位没有回报`, ` · ${waiting} more to report`) : ""));
   setHidden(rec.all, !topic.members.size);
   rec.head();
   const notes = [topic.conflicts.size && L("多人改了同一文件：", "Changed by several members: ") + [...topic.conflicts].join(L("、", ", ")), ...topic.rest].filter(Boolean);
@@ -342,7 +365,12 @@ function tpDirectory(c, ctx) {
       });
     }
   }
-  const team = (t) => taskTopics.filter((one) => one !== t && t.prompt.delegation && one.prompt.delegation?.parent_invocation_id === t.prompt.delegation.invocation_id);
+  const under = (one, inv) => {
+    let up = one.prompt.delegation?.parent_invocation_id;
+    for (let hops = 0; up && up !== inv && hops < 8; hops++) up = ctx.delegations?.get(up)?.parent_invocation_id;
+    return Boolean(up) && up === inv;
+  };
+  const team = (t) => (t.prompt.delegation?.invocation_id ? taskTopics.filter((one) => one !== t && under(one, t.prompt.delegation.invocation_id)) : []);
   for (const t of taskTopics) {
     const last = t.replies.at(-1), members = team(t);
     const desk = ctx.desks.get(t.prompt.desk) || ctx.desks.get(last?.desk);
