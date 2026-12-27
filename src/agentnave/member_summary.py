@@ -1,20 +1,35 @@
-"""The MCP projection of list_members rows: one summary row per CLI unless a CLI is expanded.
+"""MCP overview projections of list_members: available providers and compact seats (ADR-0174).
 
-Seat selection reads the full rows from members.list_members; only the tool output is shortened.
+Internal callers (seat selection, swarm_seats, T3) keep reading members.list_members(); only the
+MCP tool output layer is projected here.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Literal, get_args
+from pathlib import Path
+from typing import Literal, cast, get_args
 
 from pydantic import Field
 
-from agentnave.members import ListedMember, MemberDetails, Mode, ProviderName
+from agentnave import accounts, provider_health, quota_snapshot
+from agentnave.host import Host
+from agentnave.member_policy import cli_confirmed, has_cli_pool
+from agentnave.members import (
+    ListedMember,
+    MemberDetails,
+    MemberSnapshot,
+    Mode,
+    ModeStatus,
+    ProviderName,
+    data_root,
+    fast_refusal,
+)
 from agentnave.orchestration_roles import (
     CustomSeatDifficulty,
     CustomSeatStatus,
     Difficulty,
+    FallbackStatus,
     MeetingSeatStatus,
     MeetingStatus,
     OrchestrationStatus,
@@ -28,6 +43,11 @@ from agentnave.orchestration_roles import (
 
 DEFAULT_ACCOUNT = "default"
 _MODES: tuple[Mode, ...] = get_args(Mode.__value__)
+_ALL_PROVIDERS: tuple[ProviderName, ...] = cast(
+    tuple[ProviderName, ...], get_args(ProviderName.__value__)
+)
+
+type SeatSelection = Literal["ordered", "weighted_random"]
 
 
 class ModeDefault(StrictModel):
@@ -118,8 +138,7 @@ def project_members(
     expand: ProviderName | None = None,
     all_modes: Sequence[Mode] = _MODES,
 ) -> list[MemberRow]:
-    """Summarize each CLI in first-row order; the expanded CLI keeps its model rows, merged
-    where they differ only by account."""
+    """Summarize each CLI in first-row order; kept for T3 meeting listings and internal tests."""
     by_provider: dict[ProviderName, list[ListedMember]] = {}
     for member in members:
         by_provider.setdefault(member.provider, []).append(member)
@@ -132,16 +151,186 @@ def project_members(
     return result
 
 
+class AvailableProviders(StrictModel):
+    """Currently runnable CLIs by mode (excludes disabled, discussion-only, frozen, and blocked)."""
+
+    task: list[ProviderName] = Field(default_factory=list[ProviderName])
+    discussion: list[ProviderName] = Field(default_factory=list[ProviderName])
+
+
+def _single_account_usable_for_model(
+    provider: ProviderName,
+    mode: Mode,
+    model_key: str | None,
+    account: str | None,
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+    *,
+    fast: bool = False,
+) -> bool:
+    if mode == "task" and provider in accounts.without_host_cli(excluded, host, provider, account):
+        return False
+    if (provider, account) in snapshot.full:
+        return False
+    if provider_health.matching(snapshot.active_health, provider, model_key, account) is not None:
+        return False
+    if quota_snapshot.blocking(data_root(), provider, account, model_key) is not None:
+        return False
+    return not (
+        fast
+        and model_key is not None
+        and fast_refusal(provider, account, model_key, Path.cwd()) is not None
+    )
+
+
+def _account_usable_for_model(
+    provider: ProviderName,
+    mode: Mode,
+    model_key: str | None,
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+    *,
+    fast: bool = False,
+    account_list: Sequence[str | None] | None = None,
+) -> bool:
+    targets = (
+        account_list
+        if account_list is not None
+        else (None, *snapshot.registered_accounts.get(provider, ()))
+    )
+    return any(
+        _single_account_usable_for_model(
+            provider, mode, model_key, account, snapshot, excluded, host, fast=fast
+        )
+        for account in targets
+    )
+
+
+def _provider_usable_in_mode(
+    provider: ProviderName,
+    mode: Mode,
+    mode_status: ModeStatus,
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+    *,
+    account_list: Sequence[str | None] | None = None,
+) -> bool:
+    if snapshot.document is None:
+        if not snapshot.installed(provider):
+            return False
+        return _account_usable_for_model(
+            provider, mode, None, snapshot, excluded, host, account_list=account_list
+        )
+    provider_rows = [row for row in mode_status.members if row.provider == provider]
+    for row in provider_rows:
+        if row.error is not None:
+            continue
+        model_key = None if row.model == "*" else row.model
+        fast = row.options.get("fast") is True
+        if _account_usable_for_model(
+            provider,
+            mode,
+            model_key,
+            snapshot,
+            excluded,
+            host,
+            fast=fast,
+            account_list=account_list,
+        ):
+            return True
+    cli = snapshot.document.clis.get(provider)
+    if mode == "task" and snapshot.orchestration_enabled:
+        # Orchestration uses cli_confirmed (scenario=False). Only fall back when the CLI has no
+        # registered rows, so an inherited discussion model pool is never bypassed.
+        if (
+            not provider_rows
+            and cli_confirmed(snapshot.document, provider)
+            and not has_cli_pool(cli)
+        ):
+            if not snapshot.installed(provider):
+                return False
+            return _account_usable_for_model(
+                provider, mode, None, snapshot, excluded, host, account_list=account_list
+            )
+        return False
+    # An unrestricted mode without an explicit CLI model pool allows CLI-default / any-model runs
+    # even when the CLI has empty `models: {}` or is omitted from `members.json`.
+    if not mode_status.restricted and not has_cli_pool(cli):
+        if not snapshot.installed(provider):
+            return False
+        return _account_usable_for_model(
+            provider, mode, None, snapshot, excluded, host, account_list=account_list
+        )
+    return False
+
+
+def _mode_candidates(
+    snapshot: MemberSnapshot, mode: Mode, mode_status: ModeStatus
+) -> list[ProviderName]:
+    seen: list[ProviderName] = list(dict.fromkeys(row.provider for row in mode_status.members))
+    if mode == "task" and snapshot.orchestration_enabled:
+        if snapshot.document is None:
+            seen.extend(provider for provider in _ALL_PROVIDERS if provider not in seen)
+        else:
+            seen.extend(
+                provider
+                for provider in _ALL_PROVIDERS
+                if provider not in seen and cli_confirmed(snapshot.document, provider)
+            )
+    elif not mode_status.restricted:
+        seen.extend(provider for provider in _ALL_PROVIDERS if provider not in seen)
+    return seen
+
+
+def available_providers(
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+) -> AvailableProviders:
+    """Available provider names for task vs discussion, matching apply_member eligibility."""
+    return AvailableProviders(
+        task=[
+            provider
+            for provider in _mode_candidates(snapshot, "task", snapshot.task_mode)
+            if _provider_usable_in_mode(
+                provider, "task", snapshot.task_mode, snapshot, excluded, host
+            )
+        ],
+        discussion=[
+            provider
+            for provider in _mode_candidates(snapshot, "discussion", snapshot.discussion_mode)
+            if _provider_usable_in_mode(
+                provider, "discussion", snapshot.discussion_mode, snapshot, excluded, host
+            )
+        ],
+    )
+
+
+def provider_errors(snapshot: MemberSnapshot) -> dict[ProviderName, str]:
+    """Config/install errors per configured CLI; empty when every configured CLI is valid."""
+    collected: dict[ProviderName, list[str]] = {}
+    for row in (*snapshot.task_mode.members, *snapshot.discussion_mode.members):
+        if row.error is not None:
+            bucket = collected.setdefault(row.provider, [])
+            if row.error not in bucket:
+                bucket.append(row.error)
+    return {provider: "; ".join(errors) for provider, errors in collected.items()}
+
+
 class CompactSeatStatus(StrictModel):
-    """Slim per-difficulty seat status for MCP list_members replies."""
+    """Slim per-difficulty seat status for MCP list_members() overview."""
 
     id: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    provider: ProviderName
-    model: str
-    effort: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
-    account: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    candidates: int
+    usable: int
     native: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    native_candidates: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    provider: ProviderName | None = Field(default=None, exclude_if=lambda v: v is None)
+    model: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    effort: str | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     fallback_position: int | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -161,16 +350,13 @@ class CompactCustomSeatGroup(StrictModel):
 
 
 class CompactImageSeatStatus(StrictModel):
-    """One image card in list_members; no difficulty, write-only by kind."""
+    """One image card in list_members() overview; no difficulty, write-only, always ordered."""
 
     role: str
     description: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    provider: ProviderName
-    model: str
-    effort: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
-    account: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    native: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
+    candidates: int
+    usable: int
+    selection: Literal["ordered"] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     fallback_position: int | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -180,6 +366,7 @@ class CompactImageSeatStatus(StrictModel):
 class CompactOrchestrationStatus(StrictModel):
     picker: Picker = "boss"
     enabled: bool = False
+    selection: SeatSelection | None = Field(default=None, exclude_if=lambda v: v is None)
     explorer: dict[Difficulty, CompactSeatStatus] | None = Field(
         default=None, exclude_if=lambda v: not v
     )
@@ -199,12 +386,12 @@ class CompactReviewSlotStatus(StrictModel):
     configured: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     inherited_from: ReviewSlot | None = Field(default=None, exclude_if=lambda v: v is None)
     derived_from: ReviewRole | None = Field(default=None, exclude_if=lambda v: v is None)
+    candidates: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    usable: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    native: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     provider: ProviderName | None = Field(default=None, exclude_if=lambda v: v is None)
     model: str | None = Field(default=None, exclude_if=lambda v: v is None)
     effort: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
-    account: str | None = Field(default=None, exclude_if=lambda v: v is None)
-    native: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     fallback_position: int | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -260,37 +447,89 @@ def _combined_unavailable_reason(
     return f"{reason}; {'; '.join(extras)}" if extras else reason
 
 
-def _compact_seat(card: CustomSeatStatus, *, include_id: bool) -> CompactSeatStatus:
+def _candidate_counts(
+    choices: Sequence[FallbackStatus], available: Literal[False] | None
+) -> tuple[int, int]:
+    if choices:
+        return len(choices), sum(1 for item in choices if item.available)
+    return 1, 0 if available is False else 1
+
+
+def _native_handoff(
+    choices: Sequence[FallbackStatus],
+    *,
+    usable: int,
+    randomized: bool,
+    selected_native: Literal[True] | None,
+    selected_provider: ProviderName | None,
+    selected_model: str | None,
+    selected_effort: str | None,
+) -> tuple[Literal[True] | None, int | None, ProviderName | None, str | None, str | None]:
+    if usable <= 0:
+        return None, None, None, None, None
+    if not randomized or usable == 1:
+        if selected_native is True:
+            return True, None, selected_provider, selected_model, selected_effort
+        return None, None, None, None, None
+    native_count = sum(1 for item in choices if item.available and item.native is True)
+    if native_count == 0:
+        return None, None, None, None, None
+    if native_count == usable:
+        return True, native_count, None, None, None
+    return None, native_count, None, None, None
+
+
+def _compact_seat(
+    card: CustomSeatStatus, *, include_id: bool, randomized: bool
+) -> CompactSeatStatus:
+    total, usable = _candidate_counts(card.choices, card.available)
+    native, native_candidates, provider, model, effort = _native_handoff(
+        card.choices,
+        usable=usable,
+        randomized=randomized,
+        selected_native=card.native,
+        selected_provider=card.provider,
+        selected_model=card.model,
+        selected_effort=card.effort,
+    )
     return CompactSeatStatus(
         id=card.id if include_id else None,
-        provider=card.provider,
-        model=card.model,
-        effort=card.effort,
-        fast=card.fast,
-        account=card.account,
-        native=card.native,
+        candidates=total,
+        usable=usable,
+        native=native,
+        native_candidates=native_candidates,
+        provider=provider,
+        model=model,
+        effort=effort,
         available=card.available,
         reason=(
             _combined_unavailable_reason(card.reason, card.fallbacks)
             if card.available is False
             else card.reason
         ),
-        fallback_position=card.fallback_position,
+        fallback_position=card.fallback_position if (not randomized and usable > 0) else None,
         alternatives=card.alternatives if card.available is False else [],
-        replacement=card.replacement,
+        replacement=card.replacement if card.available is False else None,
     )
 
 
 def project_orchestration(status: OrchestrationStatus) -> CompactOrchestrationStatus:
     if not status.enabled:
         return CompactOrchestrationStatus(picker=status.picker, enabled=False)
+    randomized = status.random_candidates
     explorer: dict[Difficulty, CompactSeatStatus] | None = (
-        {diff: _compact_seat(card, include_id=False) for diff, card in status.explorer.items()}
+        {
+            diff: _compact_seat(card, include_id=False, randomized=randomized)
+            for diff, card in status.explorer.items()
+        }
         if status.explorer
         else None
     )
     worker: dict[Difficulty, CompactSeatStatus] | None = (
-        {diff: _compact_seat(card, include_id=False) for diff, card in status.worker.items()}
+        {
+            diff: _compact_seat(card, include_id=False, randomized=randomized)
+            for diff, card in status.worker.items()
+        }
         if status.worker
         else None
     )
@@ -300,7 +539,7 @@ def project_orchestration(status: OrchestrationStatus) -> CompactOrchestrationSt
         if card.difficulty is None:
             continue
         key = (card.role, card.description, card.access)
-        compact = _compact_seat(card, include_id=True)
+        compact = _compact_seat(card, include_id=True, randomized=randomized)
         idx = group_index.get(key)
         if idx is None:
             group_index[key] = len(custom_groups)
@@ -314,34 +553,30 @@ def project_orchestration(status: OrchestrationStatus) -> CompactOrchestrationSt
             )
         else:
             custom_groups[idx].seats[card.difficulty] = compact
-    images = (
-        {
-            seat_id: CompactImageSeatStatus(
+    images: dict[str, CompactImageSeatStatus] | None = None
+    if status.image_generation:
+        images = {}
+        for seat_id, card in status.image_generation.items():
+            total, usable = _candidate_counts(card.choices, card.available)
+            images[seat_id] = CompactImageSeatStatus(
                 role=card.role,
                 description=None if card.description == card.role else card.description,
-                provider=card.provider,
-                model=card.model,
-                effort=card.effort,
-                fast=card.fast,
-                account=card.account,
-                native=card.native,
+                candidates=total,
+                usable=usable,
+                selection="ordered" if (randomized and total > 1) else None,
                 available=card.available,
                 reason=(
                     _combined_unavailable_reason(card.reason, card.fallbacks)
                     if card.available is False
                     else card.reason
                 ),
-                fallback_position=card.fallback_position,
-                replacement=card.replacement,
+                fallback_position=card.fallback_position if usable > 0 else None,
+                replacement=card.replacement if card.available is False else None,
             )
-            for seat_id, card in status.image_generation.items()
-        }
-        if status.image_generation
-        else None
-    )
     return CompactOrchestrationStatus(
         picker=status.picker,
         enabled=True,
+        selection="weighted_random" if randomized else "ordered",
         explorer=explorer,
         worker=worker,
         custom_seats=custom_groups or None,
@@ -353,29 +588,46 @@ def project_orchestration(status: OrchestrationStatus) -> CompactOrchestrationSt
 def project_review(
     review: Mapping[ReviewSlot, ReviewSlotStatus],
 ) -> dict[ReviewSlot, CompactReviewSlotStatus]:
-    return {
-        slot: CompactReviewSlotStatus(
-            configured=False if not status.configured else None,
+    result: dict[ReviewSlot, CompactReviewSlotStatus] = {}
+    for slot, status in review.items():
+        if not status.configured:
+            result[slot] = CompactReviewSlotStatus(
+                configured=False,
+                inherited_from=status.inherited_from,
+                available=status.available,
+                reason=status.reason,
+            )
+            continue
+        total, usable = _candidate_counts(status.choices, status.available)
+        native, _, provider, model, effort = _native_handoff(
+            status.choices,
+            usable=usable,
+            randomized=False,
+            selected_native=status.native,
+            selected_provider=status.provider,
+            selected_model=status.model,
+            selected_effort=status.effort,
+        )
+        result[slot] = CompactReviewSlotStatus(
             inherited_from=status.inherited_from,
             derived_from=status.derived_from,
-            provider=status.provider,
-            model=status.model,
-            effort=status.effort,
-            fast=status.fast,
-            account=status.account,
-            native=status.native,
+            candidates=total,
+            usable=usable,
+            native=native,
+            provider=provider,
+            model=model,
+            effort=effort,
             available=status.available,
             reason=(
                 _combined_unavailable_reason(status.reason, status.fallbacks)
                 if status.available is False
                 else status.reason
             ),
-            fallback_position=status.fallback_position,
+            fallback_position=status.fallback_position if usable > 0 else None,
             alternatives=status.alternatives if status.available is False else [],
-            replacement=status.replacement,
+            replacement=status.replacement if status.available is False else None,
         )
-        for slot, status in review.items()
-    }
+    return result
 
 
 def project_meeting(meeting: MeetingStatus | None) -> CompactMeetingStatus | None:

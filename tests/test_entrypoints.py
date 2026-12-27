@@ -431,13 +431,25 @@ async def test_a_fast_seat_shows_dispatches_and_gives_way_when_its_model_has_non
     async with Client(mcp) as client:
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         worker = _payload(_payload(listed["orchestration"])["worker"])
-        assert _payload(worker["easy"])["fast"] is True
-        assert _payload(worker["medium"])["fast"] is True
-        assert _payload(worker["medium"])["fallback_position"] == 1
-        assert "fast" not in _payload(worker["hard"])
+        assert _payload(worker["easy"]) == {"candidates": 1, "usable": 1}
+        assert _payload(worker["medium"]) == {"candidates": 2, "usable": 1, "fallback_position": 1}
+        assert _payload(worker["hard"]) == {"candidates": 1, "usable": 1}
         review = _payload(listed["review"])
-        assert _payload(review["review-main"])["fast"] is True
+        assert _payload(review["review-main"]) == {"candidates": 1, "usable": 1}
         assert "no fast mode" in str(_payload(review["review-quick"])["reason"])
+        for seat_id, expect_fast, pos in (
+            ("worker-easy", True, 0),
+            ("worker-medium", True, 1),
+            ("worker-hard", False, 0),
+            ("review-main", True, 0),
+        ):
+            detail = _payload(
+                _payload(
+                    (await client.call_tool("list_members", {"seat": seat_id})).structured_content
+                )["seat"]
+            )
+            cand = cast(list[dict[str, object]], detail["candidates"])[pos]
+            assert (cand.get("fast") is True) is expect_fast
 
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy")
         assert started["fast"] is True and "defaults_applied" not in started
@@ -867,10 +879,19 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert _payload(_payload(listed["orchestration"])["image_generation"])[
             "image-generator"
         ] == {
-            **seat,
             "role": "生图",
             "description": "生成图片",
+            "candidates": 1,
+            "usable": 1,
         }
+        img_detail = _payload(
+            _payload(
+                (
+                    await client.call_tool("list_members", {"seat": "image-generator"})
+                ).structured_content
+            )["seat"]
+        )
+        assert img_detail["candidates"] == [{"position": 0, **seat, "available": True}]
         assert "worker" not in _payload(listed["orchestration"])
         assert "worker-easy" not in str(await client.list_tools())
         assert "image-generator" in str(await client.list_tools())
@@ -2090,7 +2111,13 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert not missing.is_error
         missing_payload = _payload(missing.structured_content)
         assert missing_payload["configured"] is False
-        assert missing_payload["members"] == []
+        missing_providers = _payload(missing_payload["providers"])
+        missing_task = cast(list[str], missing_providers["task"])
+        missing_disc = cast(list[str], missing_providers["discussion"])
+        assert "codex" not in missing_task and "codex" in missing_disc
+        assert set(missing_task) <= set(missing_disc)
+        assert "members" not in missing_payload
+        assert "accounts" not in missing_payload and "permissions" not in missing_payload
         assert "restricted" not in missing_payload and "modes" not in missing_payload
         assert not root.exists()
         root.mkdir()
@@ -2135,8 +2162,16 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         review = cast(dict[str, dict[str, object]], _payload(listed.structured_content)["review"])
         assert set(review) == {"review-main", "review-quick", "review-verify"}
         assert "available" not in review["review-main"]
-        assert review["review-main"]["effort"] == "high"
+        assert review["review-main"]["candidates"] == 1 and review["review-main"]["usable"] == 1
         assert "native" not in review["review-main"]
+        review_main_detail = _payload(
+            _payload(
+                (await client.call_tool("list_members", {"seat": "review-main"})).structured_content
+            )["seat"]
+        )
+        assert (
+            cast(list[dict[str, object]], review_main_detail["candidates"])[0]["effort"] == "high"
+        )
         assert review["review-verify"]["available"] is False
         assert _payload(review["review-verify"]["replacement"])["provider"] == "claude"
         assert review["review-verify"]["reason"] == "CLI is excluded by this host"
@@ -2147,8 +2182,17 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         # The host's own CLI goes to its built-in subagent rather than being unavailable.
         assert "available" not in orchestration["explorer"]["easy"]
         assert orchestration["explorer"]["easy"]["native"] is True
+        assert orchestration["explorer"]["easy"]["model"] == "chosen"
         assert orchestration["worker"]["hard"]["available"] is False
-        assert orchestration["worker"]["hard"]["effort"] == "high"
+        assert orchestration["worker"]["hard"]["usable"] == 0
+        worker_hard_detail = _payload(
+            _payload(
+                (await client.call_tool("list_members", {"seat": "worker-hard"})).structured_content
+            )["seat"]
+        )
+        assert (
+            cast(list[dict[str, object]], worker_hard_detail["candidates"])[0]["effort"] == "high"
+        )
         assert review["review-verify"]["alternatives"] == [
             "claude",
             "codebuddy",
@@ -2161,34 +2205,43 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert "alternatives" not in review["review-quick"]
         payload = _payload(listed.structured_content)
         assert "modes" not in payload and payload["restricted"] == ["task"]
-        # One summary row per CLI by default; provider expands that CLI into its model rows.
-        items = cast(list[dict[str, object]], payload["members"])
-        assert {str(item["provider"]): item["model_count"] for item in items} == {
-            "codex": 3,
-            "claude": 1,
-            "codebuddy": 1,
-            "grok": 1,
-            "antigravity": 2,
-            "pi": 1,
+        assert (
+            "members" not in payload and "accounts" not in payload and "permissions" not in payload
+        )
+        # ADR-0174: overview lists available provider names by mode; errors stay surfaced.
+        # With empty `modes: {}`, cli_confirmed accepts all installed non-excluded CLIs for tasks
+        # (including deepseek and zcode) and discussion is unrestricted.
+        assert payload["providers"] == {
+            "task": [
+                "claude",
+                "codebuddy",
+                "grok",
+                "antigravity",
+                "pi",
+                "deepseek",
+                "zcode",
+            ],
+            "discussion": [
+                "codex",
+                "claude",
+                "codebuddy",
+                "grok",
+                "antigravity",
+                "pi",
+                "deepseek",
+                "zcode",
+            ],
         }
-        assert all(item["modes"] == ["discussion"] for item in items)
-        assert all(item["accounts"] == ["default"] and "model" not in item for item in items)
-        assert [item["provider"] for item in items if "error" in item] == ["codex", "antigravity"]
-        assert [(item["provider"], item["defaults"]) for item in items if "defaults" in item] == [
-            ("codex", {"discussion": {"model": "chosen", "effort": "high"}})
-        ]
+        assert set(_payload(payload["provider_errors"])) == {"codex", "antigravity"}
         expanded = _payload(
             (await client.call_tool("list_members", {"provider": "codex"})).structured_content
         )
-        rows = [
-            item
-            for item in cast(list[dict[str, object]], expanded["members"])
-            if item["provider"] == "codex"
-        ]
+        rows = cast(list[dict[str, object]], expanded["members"])
         assert [row["model"] for row in rows] == ["chosen", "bad-option", "bad-type"]
+        assert all("provider" not in row and "accounts" not in row for row in rows)
         assert "error" not in rows[0] and all(row["error"] for row in rows[1:])
-        assert rows[0]["default"] == ["discussion"] and rows[0]["accounts"] == ["default"]
-        assert len(cast(list[object], expanded["members"])) == 3
+        assert rows[0]["default"] == ["discussion"] and rows[0]["modes"] == ["discussion"]
+        assert expanded["available_modes"] == ["discussion"]
         assert _payload(expanded["provider_details"])["provider"] == "codex"
         # Asking about one CLI leaves the configured seats and review slots out.
         assert expanded.get("review") in (None, {})
@@ -2207,12 +2260,15 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
 
         monkeypatch.setattr(AdapterHooks, "is_installed", installed)
         uninstalled = _payload((await client.call_tool("list_members", {})).structured_content)
-        claude_member = next(
-            item
-            for item in cast(list[dict[str, object]], uninstalled["members"])
-            if item["provider"] == "claude"
+        uninstalled_providers = _payload(uninstalled["providers"])
+        assert "claude" not in cast(list[str], uninstalled_providers["task"])
+        assert "claude" not in cast(list[str], uninstalled_providers["discussion"])
+        assert _payload(uninstalled["provider_errors"])["claude"] == "CLI is not installed"
+        uninstalled_claude = _payload(
+            (await client.call_tool("list_members", {"provider": "claude"})).structured_content
         )
-        assert claude_member["error"] == "CLI is not installed"
+        assert uninstalled_claude["installed"] is False
+        assert uninstalled_claude["available_modes"] == []
         native_review = _payload(
             _payload(_payload(uninstalled["orchestration"])["explorer"])["easy"]
         )
@@ -2224,7 +2280,12 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         path.write_text('{"version": 1, "clis": {}, "modes": {"discussion": {}}}', encoding="utf-8")
         fresh = _payload((await client.call_tool("list_members", {})).structured_content)
         assert fresh["configured"] is True
-        assert fresh["members"] == [] and fresh["restricted"] == ["task", "discussion"]
+        # discussion is restricted to {}, while omitted modes.task leaves installed non-excluded CLIs confirmed.
+        assert fresh["providers"] == {
+            "task": ["antigravity", "codebuddy", "deepseek", "grok", "pi", "zcode"],
+            "discussion": [],
+        }
+        assert fresh["restricted"] == ["task", "discussion"]
         # The App file currently accepts an empty model key; its reply must still validate.
         path.write_text(
             json.dumps({"version": 1, "clis": {"claude": {"models": {"": {}}}}, "modes": {}})
@@ -2359,25 +2420,17 @@ async def test_members_apply_defaults_and_enforce_each_mode(
 
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
         summary = _payload((await client.call_tool("list_members", {})).structured_content)
-        assert summary["members"] == [
-            {
-                "provider": "claude",
-                "model_count": 1,
-                "any_model": True,
-                # The task default is left out: tasks exclude the host's claude here.
-                "defaults": {"discussion": {"model": "chosen", "effort": "high"}},
-                "modes": ["discussion"],
-                "accounts": ["default"],
-            }
-        ]
+        assert "members" not in summary
+        assert summary["providers"] == {"task": [], "discussion": ["claude"]}
         listed = _payload(
             (await client.call_tool("list_members", {"provider": "claude"})).structured_content
         )
         assert listed["restricted"] == ["task", "discussion"]
+        assert listed["available_modes"] == ["discussion"]
+        assert _payload(listed["provider_details"])["any_model"] == ["discussion"]
         members = cast(list[dict[str, object]], listed["members"])
-        task_member, discussion_member, wildcard = members
+        task_member, discussion_member = members
         assert task_member == {
-            "provider": "claude",
             "model": "chosen",
             "default": ["task"],
             "effort": "medium",
@@ -2385,18 +2438,10 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             "options": {"agent": "reviewer"},
             "notes": "任务",
             "modes": [],
-            "accounts": ["default"],
         }
         assert discussion_member["effort"] == "high"
         assert discussion_member["default"] == ["discussion"]
         assert discussion_member["modes"] == ["discussion"]
-        assert wildcard == {
-            "provider": "claude",
-            "model": "*",
-            "notes": "不限模型",
-            "modes": ["discussion"],
-            "accounts": ["default"],
-        }
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
         defaulted = await start({})
         assert defaulted["model"] == "chosen" and defaulted["effort"] == "medium"
@@ -2595,7 +2640,8 @@ def test_host_startup_merges_exclusions_and_reports_identity(tmp_path: Path) -> 
             sys.executable,
             "-c",
             "import asyncio, json; from agentnave import mcp_runtime as r, mcp_server as s; "
-            "print(json.dumps([asyncio.run(s.list_members('codebuddy')).model_dump(mode='json'), "
+            "print(json.dumps([asyncio.run(s.list_members()).model_dump(mode='json'), "
+            "asyncio.run(s.list_members('codebuddy')).model_dump(mode='json'), "
             "sorted(r.EXCLUDED_PROVIDERS), r.provider_selection()]))",
         ],
         env=environment,
@@ -2604,8 +2650,8 @@ def test_host_startup_merges_exclusions_and_reports_identity(tmp_path: Path) -> 
         text=True,
         check=True,
     )
-    description, excluded, instructions = json.loads(completed.stdout)
-    assert description["host"] == "workbuddy" and description["host_source"] == "env"
+    overview, description, excluded, instructions = json.loads(completed.stdout)
+    assert overview["host"] == "workbuddy" and overview["host_source"] == "env"
     assert description["provider_details"]["permitted"] is False
     assert excluded == ["codebuddy", "grok"]
     assert "Excluded providers: codebuddy, grok" in instructions
@@ -3025,9 +3071,13 @@ async def test_named_account_runs_apart_with_its_own_home_cooldown_and_sessions(
         )
         assert rejected.is_error and "not registered for codex" in str(rejected.content)
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
-        assert listed["accounts"] == [
-            {"id": "work", "provider": "claude", "label": "工作"},
-            {"id": "a2", "provider": "claude", "label": "个人", "kind": "clean"},
+        assert "accounts" not in listed
+        claude_listed = _payload(
+            (await client.call_tool("list_members", {"provider": "claude"})).structured_content
+        )
+        assert claude_listed["accounts"] == [
+            {"id": "work", "label": "工作"},
+            {"id": "a2", "label": "个人", "kind": "clean"},
         ]
 
 
@@ -4349,9 +4399,20 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
             for tier in cast(dict[str, dict[str, Any]], group["seats"]).values()
         }
         seat = _payload(custom_by_id["claude-w"])
-        assert seat["fallback_position"] == 1 and seat["provider"] == "grok"
+        assert seat["fallback_position"] == 1 and seat["candidates"] == 2 and seat["usable"] == 1
         assert "fallbacks" not in seat
         assert "blocked_by" not in json.dumps(listed) and "choices" not in seat
+        detail = _payload(
+            _payload(
+                (await client.call_tool("list_members", {"seat": "claude-w"})).structured_content
+            )["seat"]
+        )
+        c0, c1 = cast(list[dict[str, object]], detail["candidates"])
+        assert (
+            c0["provider"] == "claude" and c0["available"] is False and c0["blocked_by"] == "quota"
+        )
+        assert "resets_at" in c0
+        assert c1["provider"] == "grok" and c1["available"] is True
 
         picked = _payload((await _recommend(client)).structured_content)
         assert picked["seat"] == "claude-w"
@@ -4391,16 +4452,15 @@ async def test_spent_quota_in_the_snapshot_skips_a_candidate_until_it_resets_or_
         assert [c["status"] for c in seats["pi-w"]["candidates"]] == ["backup"]
 
         async def primary_usable() -> bool:
-            members = _payload((await client.call_tool("list_members", {})).structured_content)
-            own = {
-                tier["id"]: tier
-                for group in cast(
-                    list[dict[str, Any]], _payload(members["orchestration"])["custom_seats"]
-                )
-                for tier in cast(dict[str, dict[str, Any]], group["seats"]).values()
-            }
-            seat = _payload(own["claude-w"])
-            return seat.get("available") is None and seat["provider"] == "claude"
+            detail = _payload(
+                _payload(
+                    (
+                        await client.call_tool("list_members", {"seat": "claude-w"})
+                    ).structured_content
+                )["seat"]
+            )
+            primary = cast(list[dict[str, object]], detail["candidates"])[0]
+            return primary["available"] is True and primary["provider"] == "claude"
 
         # Neither a past reset, a missing one, another model's window nor another account stops it.
         for windows, account in (
@@ -5448,7 +5508,19 @@ async def test_full_accounts_send_new_threads_to_the_next_seat_choice(
         )
         assert first["account"] == "work"
         status = await listed(client)
-        assert status["account"] == "spare" and status["fallback_position"] == 1
+        assert status["candidates"] == 2 and status["usable"] == 1
+        if not random_candidates:
+            assert status["fallback_position"] == 1
+        else:
+            assert "fallback_position" not in status
+        detail = _payload(
+            _payload((await client.call_tool("list_members", {"seat": "a"})).structured_content)[
+                "seat"
+            ]
+        )
+        c0, c1 = cast(list[dict[str, object]], detail["candidates"])
+        assert c0["account"] == "work" and c0["available"] is False and c0["blocked_by"] == "limit"
+        assert c1["account"] == "spare" and c1["available"] is True
         # One seat is left, so the decision model is not called and auto takes the fallback.
         auto = await client.call_tool(
             "start_agent", dispatch_args({**task, "seat": "auto", "access": "read"})
@@ -5787,8 +5859,16 @@ async def test_review_seat_fallback_dispatch_and_resume(
     async with Client(mcp) as client:
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
         seat = _payload(_payload(listed["review"])["review-main"])
-        assert seat["model"] == "second" and seat["fallback_position"] == 1
+        assert seat["candidates"] == 2 and seat["usable"] == 1 and seat["fallback_position"] == 1
         assert "fallbacks" not in seat
+        review_detail = _payload(
+            _payload(
+                (await client.call_tool("list_members", {"seat": "review-main"})).structured_content
+            )["seat"]
+        )
+        r0, r1 = cast(list[dict[str, object]], review_detail["candidates"])
+        assert r0["model"] == "first" and r0["available"] is False
+        assert r1["model"] == "second" and r1["available"] is True
         started = await _start_and_wait(client, cwd=str(tmp_path), role="correctness-reviewer")
         assert started["model"] == "second"
         receipt = _payload(started["seat_fallback"])
@@ -5932,8 +6012,21 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
         listing = _payload((await client.call_tool("list_members", {})).structured_content)
         images = _payload(_payload(listing["orchestration"])["image_generation"])
         status = _payload(images["image-generator"])
-        assert status["provider"] == "claude" and status["fallback_position"] == 1
+        assert (
+            status["candidates"] == 3 and status["usable"] == 1 and status["fallback_position"] == 1
+        )
         assert "fallbacks" not in status and "effort" not in status
+        img_detail = _payload(
+            _payload(
+                (
+                    await client.call_tool("list_members", {"seat": "image-generator"})
+                ).structured_content
+            )["seat"]
+        )
+        i0, i1, i2 = cast(list[dict[str, object]], img_detail["candidates"])
+        assert i0["provider"] == "codex" and i0["available"] is False
+        assert i1["provider"] == "claude" and i1["available"] is True
+        assert i2["provider"] == "codex" and i2["available"] is False
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
         assert started["model"] == "other-image"
         receipt = _payload(started["seat_fallback"])
@@ -6170,7 +6263,15 @@ async def test_decision_image_fallback_skips_host_cli(
         listing = _payload((await client.call_tool("list_members", {})).structured_content)
         images = _payload(_payload(listing["orchestration"])["image_generation"])
         seat = _payload(images["image-generator"])
-        assert seat["provider"] == "claude" and seat["fallback_position"] == 1
+        assert seat["candidates"] == 2 and seat["usable"] == 1 and seat["fallback_position"] == 1
+        img_detail = _payload(
+            _payload(
+                (
+                    await client.call_tool("list_members", {"seat": "image-generator"})
+                ).structured_content
+            )["seat"]
+        )
+        assert cast(list[dict[str, object]], img_detail["candidates"])[1]["provider"] == "claude"
         started = await _start_and_wait(client, cwd=str(tmp_path), seat="image-generator")
         assert started["model"] == "draw-model" and "host's own CLI" in str(
             started["seat_fallback"]
@@ -6325,11 +6426,14 @@ async def test_a_user_freeze_stops_every_way_to_start_work_until_it_is_lifted(
         )
         listed = await call("list_members")
         assert len(cast(list[str], listed["frozen"])) == 2
+        assert "accounts" not in listed
+        assert "claude" not in cast(dict[str, list[str]], listed["providers"])["task"]
         seat = _payload(_payload(listed["review"])["review-main"])
         assert seat["available"] is False and "frozen by the user" in str(seat["reason"])
-        [work] = cast(list[dict[str, object]], listed["accounts"])
+        claude_detail = await call("list_members", provider="claude")
+        [work] = cast(list[dict[str, object]], claude_detail["accounts"])
         assert work["available"] is False and "frozen by the user" in str(work["reason"])
-        [own] = cast(list[str], (await call("list_members", provider="claude"))["frozen"])
+        [own] = cast(list[str], claude_detail["frozen"])
         assert "clear_provider_cooldown(provider='claude')" in own
 
         # A narrower clear cannot lift the wider freeze, and says so.
@@ -8816,8 +8920,14 @@ async def test_review_slots_v2_dispatch_inheritance_aliases_and_errors(
         review_map = _payload(listed["review"])
         assert set(review_map) == {"review-main", "review-quick", "review-verify"}
         assert "configured" not in _payload(review_map["review-main"])
-        assert _payload(review_map["review-main"])["model"] == "main-model"
+        assert _payload(review_map["review-main"]) == {"candidates": 1, "usable": 1}
         assert _payload(review_map["review-verify"])["inherited_from"] == "review-main"
+        main_detail = _payload(
+            _payload(
+                (await client.call_tool("list_members", {"seat": "review-main"})).structured_content
+            )["seat"]
+        )
+        assert cast(list[dict[str, object]], main_detail["candidates"])[0]["model"] == "main-model"
 
         verified = await _start_and_wait(
             client, cwd=str(tmp_path), seat="review-verify", role="独立验证"
@@ -8986,12 +9096,15 @@ for line in sys.stdin:
             )
             assert refused.is_error and f"not registered for {provider}" in str(refused.content)
         listed = _payload((await client.call_tool("list_members", {})).structured_content)
+        assert "accounts" not in listed
+        codex_listed = _payload(
+            (await client.call_tool("list_members", {"provider": "codex"})).structured_content
+        )
         assert {
             "id": "clean-codex",
-            "provider": "codex",
             "label": "Clean",
             "kind": "clean",
-        } in cast(list[object], listed["accounts"])
+        } in cast(list[object], codex_listed["accounts"])
         started = await client.call_tool(
             "start_agent",
             {"cwd": str(tmp_path), "tasks": [{**task, "account": "clean-codex"}, task]},

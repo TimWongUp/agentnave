@@ -11,7 +11,7 @@
 | `wait`、`cancel` | 同时接受任务 `invocation_id` 与轮次 `round_id`；某席失败或受阻而其他席仍在跑时返回一次 `seat_lost`（不交付答案，可用 `run_round` 的 `retry_seats` 在本轮补跑）；审核会议中轮次返回 `review_needed`，席位状态出现 `pending_review`、`private` |
 | `decide_answers` | `round_id` + `{seat_id: publish/private}`，整批校验并保存后生效 |
 | `list`、`read_conversation` | 列出句柄与会话；按 App 的方式读回一个会话的最终消息 |
-| `list_members` | 只读组员工具；每次现读 `members.json`，以一份 `members` 返回生效配置，模式差异由行内 `modes` 标明，参数问题由 `error` 报告；传 `provider` 时另返回该 CLI 的 `permitted`、`show_permitted` 与支持参数 |
+| `list_members` | 只读目录工具（[ADR-0174](adr/0174-list-members-slim-overview-and-on-demand-expansion.md)）；无参返回任务/讨论可用平台名、紧凑工位与评审摘要（含候选/可用数、选法、`native` 交还模型与不可用原因/替代）、`review_settings`、会议及专业员工，默认省略顶层账号、权限与模型明细；传 `seat` 确定性展开单个工位或评审槽位的全部候选、顺序/权重与恢复时间；传 `provider` 展开单平台详情或 `"all"` 按平台合并返回全部平台详情（含模型、努力档、默认、`any_model`、账号、权限、允许与冻结/冷却状态），`seat` 与 `provider` 互斥 |
 | `handoff` | 只在用户要求时把本聊天的整个工作区交给另一个主管聊天：`release=true` 交出（可附交接说明），不带参数列出待接手的工作区，`workspace_id` 认领；认领后老主管的 `start_agent`、`run_round` 与 `handoff` 被拒绝，交接前的待审答案仍由它在原服务里用 `decide_answers` 决定，原服务正常退出时未决回答按不公开处理，崩溃或被强行终止后新主管才能决定（[ADR-0033](adr/0033-boss-workspace-handover.md)） |
 
 标题在创建时给出，之后只在 App 中改名；MCP 不提供改名工具。中继空闲探测使用的 `list_invocations` 仍可调用，但不在工具列表中（[ADR-0024](adr/0024-consolidated-tools-and-private-review.md)）。
