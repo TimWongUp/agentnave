@@ -371,7 +371,9 @@ globalThis.OfficeGears = (() => {
   // read stays level (`leveled`). `plan`: as from meeting(). It rocks while someone is answering; when nobody is any more it
   // comes back to level, and it sets out from there, or from wherever it has got to.
   const STRETCH = 260; // ms: as long as anyone takes to come or go (chat-office.js)
-  const leveled = (scene) => [...scene.querySelectorAll(".say, .seat-more:not([hidden]) > .n")]; // only what has a box: see .say in chat.css
+  // Only what has a box. WebKit takes a run on what has none off the compositor, and with it the whole page costs more than twice
+  // as much; so where the bubbles are hidden they have none, and get it back, in step, when they are shown (`level`).
+  const leveled = (scene) => [...scene.querySelectorAll(`${scene.closest?.("[data-hide-say]") ? "" : ".say, "}.seat-more:not([hidden]) > .n`)];
   function bench(host, plan, { on, scene, calm = false }) {
     const t = now(), quick = calm || still() || held !== null;
     if (!host.bench) {

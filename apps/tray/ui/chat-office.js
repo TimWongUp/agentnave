@@ -1753,7 +1753,9 @@ const Orbit = (() => {
     const hideSay = su * 45 > pitch;
     for (const room of el.rooms.children) {
       setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
+      if (room.hasAttribute("data-hide-say") === hideSay) continue;
       setAttr(room, "data-hide-say", hideSay ? "" : null);
+      OfficeGears.level(room.querySelector(".table"));
     }
   }
   let solved = {}; // the last arrangement worked out, and what for

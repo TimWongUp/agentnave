@@ -1737,6 +1737,30 @@ test("B1 & B2: non-running rooms entering live canvas never throw in Clockwork/T
   }
 });
 
+// A run on something without a box more than doubles what the whole page costs in WebKit.
+test("what is said at a meeting is kept level only while it is shown, and is in step with the table as soon as it is", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const o = office({ motion: true, theme, width: 520, height: 420 }), live = new Set();
+    Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
+      const run = { node: this, timing, currentTime: 0, finished: { then() {} }, pause() {}, cancel() { live.delete(run); } };
+      if (timing.iterations === Infinity) live.add(run);
+      return run;
+    };
+    const seats = [0, 1, 2].map((i) => desk(`s${i}`, null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: "running" }] }));
+    o.draw({ ...chat(team("a", "w1", "w2", "w3"), team("b", "w4", "w5", "w6"), ...["d1", "d2", "d3", "d4", "d5", "d6"].map((key) => desk(key)), ...seats), rooms: [{ id: "r", title: "评审", status: "running", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+    const room = o.el.rooms.querySelector(".room"), of = (name) => [...live].filter(({ node }) => node.classList.contains(name));
+    const [table] = of("mscene");
+    assert.ok(table && room.querySelectorAll(".say").length === 3, theme);
+    const check = (hidden) => { assert.equal(room.hasAttribute("data-hide-say"), hidden, theme); assert.deepEqual([of("mscene").length, of("say").length], [1, hidden ? 0 : 3], theme); };
+    check(true);
+    o.orbit.zoom(5, 100, 100, true);
+    check(false);
+    for (const { startTime, timing } of of("say")) assert.deepEqual([startTime, timing.duration], [table.startTime, table.timing.duration], theme);
+    o.orbit.zoom(0.1, 100, 100, true);
+    check(true);
+  }
+});
+
 test("whoever leaves the canvas takes what turned their wheel along", () => {
   const o = office({ motion: true }), live = new Set(), busy = { status: "running", activities: [{ kind: "private", status: "running" }] };
   Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
@@ -2270,7 +2294,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /:is\(\.seat, \.seat-more\) \.card \{[^}]*top: 152px;[^}]*transform-origin: 50% -56px; transform: translateY\(-50%\);/);
   assert.ok(39 * 1.9 <= 2 * (152 - 96 - 16) && crowded.page.run("OfficeGears").TABLE.deep >= 152 - 96 + 40, "the front of the table has room for a name of two lines and the part under it");
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
-  assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ visibility: hidden; \}/, "gone, and still with a box: a run on what has none costs WebKit more than all the others together");
+  assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
   assert.doesNotMatch(chatCss, /crowd-face|crowd-strip|crowd-bob/, "old two-row avatar CSS and keyframes are completely removed");
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");
