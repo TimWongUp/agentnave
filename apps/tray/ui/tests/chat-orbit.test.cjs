@@ -2601,10 +2601,12 @@ test("the wheels of a floor all show their model or none does, and no name meets
     assert.ok(wheels.length > 0, what);
     const shown = wheels.map((node) => {
       const lead = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, arc = lead.querySelector(".arc-meta"), label = node === lead ? lead.querySelector(".role") : node.querySelector(".pod-name");
-      const lines = label.textContent.split("\n"), lift = px(node, "--lift"), wide = (line) => [...line].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 0.98 : 0.56), 0) * 13 * u, at = `${what}, ${lines.join("/")}`;
+      const lines = label.textContent.split("\n"), lift = px(node, "--lift"), row = px(node, "--row"), close = (14.2 - row) / 0.8, wide = (line) => [...line].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 0.98 : 0.56), 0) * 13 * u, at = `${what}, ${lines.join("/")}`;
       const soles = top + (wide(lines[0]) / 2 > 0.425 * scene ? 0.708 : 0.668) * scene - lift, y = px(node, "--name") - R;
-      assert.ok((y + 1.2 * u - soles) / u >= 1.99, `${at}: air between the soles and the name`);
-      lines.forEach((line, i) => assert.ok(Math.hypot(wide(line) / 2, y + (i * 14.2 + 12.2) * u) <= G.wheel(G.TEETH.lead).root - G.RIM - 2 * u + 0.1, `${at}: line ${i + 1} stays in the wheel`));
+      // Its lines come closer to each other, the soles and the rim only for a name that has no room else, and by a hair.
+      assert.ok(close > -0.01 && close < 1.01, at);
+      assert.ok((y + (1.2 - 0.4 * close) * u - soles) / u >= 1.99 - close, `${at}: air between the soles and the name`);
+      lines.forEach((line, i) => assert.ok(Math.hypot(wide(line) / 2, y + (i * row + 12.2 - 0.4 * close) * u) <= G.wheel(G.TEETH.lead).root - G.RIM - (2 - 0.62 * close) * u + 0.1, `${at}: line ${i + 1} stays in the wheel`));
       // A name is whole, or cut short at its end; and what is cut short is whole where one hovers.
       const said = lines.join("").replace(/\s/g, ""), full = label.dataset.fullName.replace(/\s/g, "");
       assert.ok(said === full || (said.endsWith("…") && full.startsWith(said.slice(0, -1)) && said.length > 3), at);
@@ -2637,6 +2639,40 @@ test("the wheels of a floor all show their model or none does, and no name meets
   assert.equal(seen(small, "larger again"), true);
   small.orbit.reset();
   assert.equal(small.el.floor.hasAttribute("data-hide-models"), false);
+});
+
+test("a name has both its lines filled before it is cut short, and they come closer together only for that", () => {
+  const units = ["运行卡片最小原型交付组长", "主 AGN 重复加载探索组长", "消息列表收尾", "会议桌滚动评审", "Windows 托盘", "界面字号"].map((role, i) => [desk(`t${i}`, { lead: null }, { role }), desk(`t${i}w`, { lead: `t${i}` })]);
+  const names = (width, height, theme) => {
+    const o = office({ width, height, theme });
+    o.draw(chat(...units), true);
+    assert.equal(o.el.floor.hasAttribute("data-hide-models"), false);
+    return [...o.el.desks.querySelectorAll(".pod")].map((pod) => ({ said: pod.querySelector(".pod-name").textContent, row: pod.style.getPropertyValue("--row") }));
+  };
+  for (const theme of ["clockwork", "tide"]) {
+    for (const [width, height] of [[824, 765], [760, 776]]) {
+      const all = names(width, height, theme);
+      assert.deepEqual(all.slice(0, 3).map((one) => one.said), ["运行卡片最小\n原型交付", "主 AGN 重复\n加载探索", "消息列表收尾"], `${width}x${height}`);
+      assert.ok(all.every((one) => !one.said.includes("…")));
+      assert.ok(Number(all[0].row) < 14.2);
+      assert.deepEqual([all[2].row, all[5].row], ["14.2", "14.2"], "with room enough nothing is any closer");
+    }
+    assert.deepEqual(names(648, 676, theme).slice(2).map((one) => one.said), ["消息列表\n收尾", "会议桌滚动\n评审", "Windows\n托盘", "界面字号"], "in a small window six characters have two lines");
+  }
+  assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /:is\(\.pod-name, [^{]*\{ line-height: calc\(var\(--row, 14\.2\) \* /, "and the page sets them so");
+});
+
+test("a team's wheel leaves out that it is a lead's, and nothing else does", () => {
+  const o = office({ width: 1232, height: 956 });
+  o.draw(chat([desk("lead", { lead: null }, { role: "界面核对组长" }), desk("w", { lead: "lead" }, { role: "截图组长" })], [desk("bare", { lead: null }, { role: "组长" }), desk("b", { lead: "bare" })], [desk("solo", null, { role: "独立调研组长" })]), true);
+  const pod = (key) => o.node(key).closest(".pod"), said = (node) => node.textContent.replace("\n", "");
+  assert.equal(said(pod("lead").querySelector(".pod-name")), "界面核对");
+  assert.equal(pod("lead").querySelector(".pod-name").dataset.fullName, "界面核对");
+  assert.equal(said(pod("bare").querySelector(".pod-name")), "组长", "there is nothing else to say");
+  assert.equal(said(o.node("solo").querySelector(".role")), "独立调研组长", "who leads nobody");
+  assert.equal(o.node("w").querySelector(".role").textContent, "截图组长", "nor a member");
+  assert.match(o.node("lead").getAttribute("aria-label"), /界面核对组长/);
+  assert.match(pod("lead").querySelector(".pod-toggle").getAttribute("title"), /^界面核对组长/);
 });
 
 test("a camera caught on its way has the names and models of where it stopped, not of where it was going", () => {

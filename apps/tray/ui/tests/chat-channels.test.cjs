@@ -886,8 +886,31 @@ test("duplicate 组长· / Lead prefix is stripped via one shared AN.stripRolePr
   assert.equal(ev.text, "失败组员收起 派活");
   assert.equal(ev.fullText, "组长·失败组员收起 派活");
 
-  // 5. Shared single function on AN.
+  // 5. A rank at the end goes only from the wheel (chat-orbit.test.cjs): the linear view, a hover and a screen reader have all of it.
+  leadDesk.role = "运行卡片最小原型交付组长";
+  context.updateDesk(leadRec, leadDesk, ctx);
+  context.ChatSwarm.arrange(c, ctx, null);
+  assert.equal(leadRec.role.textContent, "运行卡片最小原型交付组长");
+  assert.equal(leadRec.role.getAttribute("title"), "运行卡片最小原型交付组长");
+  assert.match(leadRec.el.getAttribute("aria-label"), /运行卡片最小原型交付组长/);
+  assert.match(pod.querySelector(".pod-toggle").getAttribute("title"), /^运行卡片最小原型交付组长/);
+  assert.equal(context.channelHead(ctx, { kind: "channel", lead: "lead-x", key: "lead-x" }).title, "运行卡片最小原型交付组长 · 小组群");
+  directDesk.role = "独立调研组长";
+  context.updateDesk(soloRec, directDesk, ctx);
+  assert.equal(soloRec.role.textContent, "独立调研组长", "who leads nobody keeps it");
+
+  // 6. Shared single function on AN.
   assert.equal(context.AN.stripRolePrefix("Lead · Tide Theme", ["组长", "Lead"]), "Tide Theme");
   const msgSrc = require("node:fs").readFileSync(`${__dirname}/../chat-messages.js`, "utf8");
   assert.doesNotMatch(msgSrc, /function stripRolePrefix\(/, "chat-messages.js delegates to AN.stripRolePrefix");
+});
+
+test("the rank goes from either end of a name on a wheel, and nowhere else", () => {
+  const { stripRoleEnds } = office().context.AN, strip = (name) => stripRoleEnds(name, ["组长", "Lead"]);
+  for (const [name, rest] of [
+    ["运行卡片最小原型交付组长", "运行卡片最小原型交付"], ["主 AGN 重复加载探索组长", "主 AGN 重复加载探索"], ["组长·界面核对", "界面核对"], ["组长 界面核对", "界面核对"],
+    ["界面核对 · 组长", "界面核对"], ["界面核对 组长", "界面核对"], ["Lead · Tide Theme", "Tide Theme"], ["Tide Theme lead", "Tide Theme"], ["Tide Theme - Lead", "Tide Theme"], ["界面核对Lead", "界面核对"],
+  ]) assert.equal(strip(name), rest, name);
+  // Nothing would be left, it is in the middle, it is part of another word, or it is not there at all.
+  for (const name of ["组长", "组长·", "Lead", "组长·组长", "组长会", "安排组长轮值表", "质检小组长", "副组长", "Leading indicators", "Mislead", "Team leads", "界面核对", "界面核对-", ""]) assert.equal(strip(name), name, name);
 });

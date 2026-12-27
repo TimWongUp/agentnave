@@ -1598,6 +1598,9 @@ function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fa
 // where the round is wider. In units of the text: one line under the other, where the ink of a line begins and ends in it, and
 // the air it keeps to the soles; `pad` is what its corners keep to the innermost line of the wheel, and `air` what a figure does that is lifted.
 const NAME = { row: 14.2, from: 1.2, to: 13.1, corner: 12.2, clear: 2, pad: 2.02, share: 0.42, give: 3, air: 2.3 };
+// The same with its lines `by` (0 to 1) of the way nearer to each other, to the soles and to the rim: before a name is cut short.
+// The glyphs still keep a pixel or more to all of them.
+const closer = (by) => ({ ...NAME, row: NAME.row - 0.8 * by, from: NAME.from - 0.4 * by, to: NAME.to - 0.4 * by, corner: NAME.corner - 0.4 * by, clear: NAME.clear - by, pad: NAME.pad - 0.62 * by });
 // How far up a figure can go until what is highest on it, a spark over the head or horns and ears to its sides, is `r` from the
 // middle of the wheel.
 const headroom = (r, { scene, top }) => Math.min(...[[0.08, HAIR], [0.17, 0.056]].map(([x, y]) => top + y * scene - RING.lead + Math.sqrt(Math.max(0, r ** 2 - (x * scene) ** 2))));
@@ -1619,12 +1622,22 @@ function modelsFit(u, at, k, kinds) {
     return spare >= 0 && Math.hypot(half, low) <= arcRim("lead", kind) - pad * u;
   });
 }
-// How `raw` stands under a figure whose hair, scene and soles are where inPlate has them: { lines, top, lift }. In one line if
+// How `raw` stands under a figure whose hair, scene and soles are where inPlate has them: { lines, top, lift, row }. In one line if
 // there is room for it, else in two. On a full floor, where the text is large for the wheel, the figure goes up by `lift` to make
 // room, as far as `spare` lets it: until it is under the model. Without `spare` no model is shown, and it has the room of that as
-// well. What fits in no way is cut short, and a hover says it all.
-function underSoles(raw, u, { scene, top }, kind, measure, spare) {
-  const { row, from, to, corner, clear, pad, share, give, air } = NAME, R = RING.lead, rim = arcRim("lead", kind), text = String(raw || "").trim();
+// well. Where that is not enough its lines move closer together. What fits in no way is cut short, and a hover says it all.
+function underSoles(raw, u, plate, kind, measure, spare) {
+  const text = String(raw || "").trim(), whole = { lines: [text], widths: [measure(text)], rank: 0 }, ways = [whole, ...nameBreaks(text, measure)];
+  // A good break first, however close; then any. Under a model it is rather cut short than broken off for a single character.
+  for (const rank of [2, spare != null ? 4 : 9]) for (const by of [0, 0.5, 1]) {
+    const found = standing(closer(by), u, plate, kind, spare).fit(ways.filter((one) => one.rank <= rank));
+    if (found) return found;
+  }
+  return standing(closer(1), u, plate, kind, spare).cut(text, ways, measure);
+}
+// That for one spacing of the lines: `fit` is how the first of `ways` stands there that does, `cut` how `text` does cut short.
+function standing({ row, from, to, corner, clear, pad, share, give, air }, u, { scene, top }, kind, spare) {
+  const R = RING.lead, rim = arcRim("lead", kind);
   const inner = rim - pad * u, legs = betweenLegs(scene, u, spare != null);
   const feet = (widths) => top + (widths[0] / 2 > legs ? DESK_FOOT : SOLE) * scene - R; // a wide one ends under the legs
   const lack = ({ widths }) => feet(widths) + (clear - from) * u - low(widths); // how far up the figure has to go for it
@@ -1633,24 +1646,25 @@ function underSoles(raw, u, { scene, top }, kind, measure, spare) {
   const low = (widths) => Math.min(...widths.map((w, i) => (w < 2 * inner ? under(i, w) : -Infinity)));
   const stand = ({ lines, widths }, lift) => {
     const soles = feet(widths) - lift, free = rim - soles - ((lines.length - 1) * row + to - from) * u;
-    return { lines, lift, top: R + Math.min(Math.max(soles + share * free - from * u, soles + (clear - from) * u), low(widths)) };
+    return { lines, lift, row, top: R + Math.min(Math.max(soles + share * free - from * u, soles + (clear - from) * u), low(widths)) };
   };
-  const whole = { lines: [text], widths: [measure(text)], rank: 0 }, ways = [whole, ...nameBreaks(text, measure)];
   // The first that fits as they sit; if none does, the one they have to make least room for, or a little more for a better break.
-  // Under a model it is rather cut short than broken off for a single character.
-  for (const rank of [2, spare != null ? 4 : 9]) {
-    const fair = ways.filter((one) => one.rank <= rank), way = fair.find((one) => lack(one) <= 0);
+  const fit = (ways) => {
+    const way = ways.find((one) => lack(one) <= 0);
     if (way) return stand(way, 0);
-    const near = fair.filter((one) => lack(one) <= most).sort((a, b) => lack(a) + 2 * a.rank * u - lack(b) - 2 * b.rank * u)[0];
-    if (near) return stand(near, Math.min(most, lack(near) + give * u));
-  }
+    const near = ways.filter((one) => lack(one) <= most).sort((a, b) => lack(a) + 2 * a.rank * u - lack(b) - 2 * b.rank * u)[0];
+    return near && stand(near, Math.min(most, lack(near) + give * u));
+  };
   const wide = (i, w) => 2 * Math.sqrt(Math.max(0, inner * inner - Math.max(0, feet([w]) - most + (clear - from + i * row + corner) * u) ** 2));
   const room = Math.min(wide(0, 0), Math.max(2 * legs, wide(0, Infinity))); // between the legs of the desk, or under them
-  const first = nameBreaks(text, measure).filter(({ rank, widths }) => rank < 3 && widths[0] <= room).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
-  const fill = (part, most) => { let cut = letters(part); while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop(); return `${cut.join("").trimEnd()}…`; };
-  const rest = first && fill(text.slice(first.length).trim(), wide(1, measure(first)));
-  const lines = first && letters(rest).length > 2 && measure(rest) <= wide(1, measure(first)) ? [first, rest] : [fill(text, room)];
-  return stand({ lines, widths: lines.map(measure) }, most);
+  const cut = (text, ways, measure) => {
+    const first = ways.filter(({ lines, rank, widths }) => lines[1] && rank < 3 && widths[0] <= room).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
+    const fill = (part, most) => { let cut = letters(part); while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop(); return `${cut.join("").trimEnd()}…`; };
+    const rest = first && fill(text.slice(first.length).trim(), wide(1, measure(first)));
+    const lines = first && letters(rest).length > 2 && measure(rest) <= wide(1, measure(first)) ? [first, rest] : [fill(text, room)];
+    return stand({ lines, widths: lines.map(measure) }, most);
+  };
+  return { fit, cut };
 }
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
 // independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
@@ -2262,10 +2276,10 @@ const Orbit = (() => {
     const named = node === desk ? desk.querySelector(".role") : node.querySelector(".pod-name"), label = named?.textContent ? named : nm.children[0];
     if (!label) return;
     if (label.textContent !== label.dataset.shown) label.dataset.fullName = label.textContent;
-    const u = textUnit || text, kind = desk.dataset.kind || "", { lines, top, lift } = underSoles(label.dataset.fullName, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
+    const u = textUnit || text, kind = desk.dataset.kind || "", { lines, top, lift, row } = underSoles(label.dataset.fullName, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
     label.dataset.shown = lines.join("\n");
     setText(label, label.dataset.shown);
-    for (const [name, value] of [["--name", top], ["--lift", lift]]) if (node.style.getPropertyValue(name) !== `${value.toFixed(2)}px`) node.style.setProperty(name, `${value.toFixed(2)}px`);
+    for (const [name, value] of [["--name", `${top.toFixed(2)}px`], ["--lift", `${lift.toFixed(2)}px`], ["--row", row.toFixed(1)]]) if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
     setAttr(node, "data-lifted", lift ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
@@ -2360,7 +2374,7 @@ const Orbit = (() => {
         for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
       }
       for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
-      for (const name of ["--name", "--lift"]) node.style.setProperty(name, "");
+      for (const name of ["--name", "--lift", "--row"]) node.style.setProperty(name, "");
       setAttr(node, "data-lifted", null);
     }
     OfficeGears.prune();

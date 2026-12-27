@@ -315,11 +315,12 @@ const ChatSwarm = (() => {
     const shut = isFolded(lead);
     const name = lead.role || deskName(lead);
     const shortName = lead.role && AN.stripRolePrefix ? AN.stripRolePrefix(lead.role, ["组长", "Lead"]) : lead.role || "";
+    const onWheel = lead.role && AN.stripRoleEnds ? AN.stripRoleEnds(lead.role, ["组长", "Lead"]) : shortName; // that it leads is what its place says
     const tally = progress(workers);
     const asking = askers(team).length;
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
-    setText(rec.name, canvas() ? shortName : (shortName || name)); // a figure without a name is its model already
+    setText(rec.name, canvas() ? onWheel : (shortName || name)); // a figure without a name is its model already
     setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", [name, who, linearOffice() && tally.map(([, , text]) => text).join(" · ")].filter(Boolean).join("\n"));

@@ -1244,6 +1244,20 @@
     }
     return raw;
   }
+  // The same where the place itself says the role, as a team's own wheel does: gone from either end, with what joins it there
+  // ("界面交付组长", "组长 界面", "Tide Theme · Lead" -> "界面交付", "界面", "Tide Theme"). Part of another word it stays (小组长, 副组长,
+  // Leading, Mislead), and so does a name that says nothing without it.
+  function stripRoleEnds(name, rank) {
+    const raw = String(name || "").trim(), join = "[\\s·・:：\\-—|/]*";
+    for (const r of [rank].flat().filter(Boolean)) {
+      const word = String(r).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), latin = /^[a-z]+$/i.test(r);
+      const ends = new RegExp(`(^|${latin ? "[^a-z0-9]" : "[^副小大]"})${word}$`, "i");
+      let rest = raw.replace(new RegExp(`^${word}${latin ? "(?![a-z0-9])" : ""}${join}`, "i"), "");
+      if (ends.test(rest)) rest = rest.replace(ends, "$1").replace(new RegExp(`${join}$`), "");
+      if (rest !== raw && [...rest].length > 1) return rest;
+    }
+    return raw;
+  }
   const usageFormat = { num: usageNum, compact: usageCompact, money: usageMoney, unpricedAll: usageUnpricedAll, costText: usageCostText, pct: usagePct };
-  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
+  window.AN = { h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
 }
