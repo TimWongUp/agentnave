@@ -1453,24 +1453,34 @@ test("whoever is at work or asks comes before whoever is through, the latest giv
   assert.deepEqual(after, before.map((key) => (key === "b5" ? "b1" : key)));
 });
 
-test("a meeting that is over keeps its place, empty, until its room has faded; then the others move", () => {
+test("an ended meeting stays in place calmly until displaced by the backend slot limit, then fades out cleanly", () => {
   for (const theme of ["clockwork", "tide"]) {
     const o = office({ motion: true, theme }), people = [later(3, team("ui", "a")), desk("one"), desk("two")], where = () => ["ui", "one", "two"].map((key) => { const n = o.node(key).closest(".pod") || o.node(key); return [n.style.left, n.style.top].join(); });
-    o.context.ART.warp = () => {};
-    o.draw({ ...chat(...people), rooms: [talk("r", 3)] }, true);
+    o.draw({ ...chat(...people), rooms: [talk("r", 3, { shown: true })] }, true);
     const room = o.state.roomRecs.get("r").el, before = where(), place = [room.style.left, room.style.top].join();
-    o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle" })] });
-    assert.ok(room.classList.contains("closing") && room.parentNode === o.el.rooms, theme);
-    assert.deepEqual([where(), [room.style.left, room.style.top].join()], [before, place], `${theme}: nobody moves yet`);
-    assert.deepEqual(room.querySelectorAll(".say").map((n) => n.textContent), ["", "", ""], `${theme}: nobody says anything`);
-    // Its room fades after a while, and the line to it with it.
-    const fades = o.runs.filter(({ timing }) => timing.delay === o.context.HOLD_MS);
-    assert.deepEqual(fades.map(({ node }) => node.classList.contains("strand")).sort(), [false, true]);
+    // Ending the meeting keeps it on canvas in place (not closing), turns it quiet grey, clears seat bubbles, and never shifts other desks.
+    o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle", shown: true, round: { number: 2, order: "parallel", status: "finished" } })] });
+    assert.equal(room.classList.contains("closing"), false, `${theme}: ended room stays on canvas`);
+    assert.equal(room.parentNode, o.el.rooms, `${theme}: remains mounted`);
+    assert.equal(room.dataset.tone, "done", `${theme}: quiet ended tone`);
+    assert.equal(o.state.roomRecs.get("r").state.textContent, "已结束 · 2 轮", `${theme}: ended subtitle`);
+    assert.deepEqual([where(), [room.style.left, room.style.top].join()], [before, place], `${theme}: nobody moves when meeting ends`);
+    assert.deepEqual(room.querySelectorAll(".say").map((n) => n.textContent), ["", "", ""], `${theme}: no replying/replied bubbles when ended`);
+    // Between rounds (waiting for next round) also stays on canvas with waiting copy.
+    o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle", shown: true, round: { number: 1, order: "parallel", status: "waiting" } })] });
+    assert.equal(room.classList.contains("closing"), false, `${theme}: between-rounds room stays`);
+    assert.equal(o.state.roomRecs.get("r").state.textContent, "第 1 轮 · 等待下一轮", `${theme}: between-rounds subtitle`);
+    // Once displaced by backend (`shown: false`), it folds and its strand fades with it, then leaves the floor.
+    o.runs.length = 0;
+    o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle", shown: false, round: { number: 2, order: "parallel", status: "finished" } })] });
+    assert.ok(room.classList.contains("closing") && room.parentNode === o.el.rooms, `${theme}: displaced room enters closing`);
+    const fades = o.runs.filter(({ timing }) => timing.duration === o.context.FOLD_MS && timing.delay === o.context.HOLD_MS);
+    assert.deepEqual(fades.map(({ node }) => node.classList.contains("strand")).sort(), [false, true], `${theme}: room and strand fade together`);
     o.state.closing.set("r", 0);
-    o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle" })] });
-    assert.ok(room.parentNode !== o.el.rooms && where().join() !== before.join(), `${theme}: and then its place is theirs`);
+    o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle", shown: false, round: { number: 2, order: "parallel", status: "finished" } })] });
+    assert.ok(room.parentNode !== o.el.rooms && where().join() !== before.join(), `${theme}: after fold, others take its place`);
   }
-  assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /\.room\.closing \.seat > \.fig \{ opacity: 0; \}/);
+  assert.doesNotMatch(readFileSync(`${__dirname}/../chat.css`, "utf8"), /\.room\.closing \.seat > \.fig \{ opacity: 0; \}/);
 });
 
 test("a seat nobody took is an empty chair that says so, and one whose desk is not in the payload is not called absent", () => {
@@ -1485,30 +1495,64 @@ test("a seat nobody took is an empty chair that says so, and one whose desk is n
   }
 });
 
-test("whoever is called to a meeting vanishes at their desk and drops in at their seat, and goes back the same way", () => {
-  const o = office({ motion: true }), hops = [], seated = (status) => ({ activities: [{ kind: "meeting", room: "r", seat: "s0", status }] }), room = (status) => ({ ...talk("r", 2, { status }), seats: [{ seat: "s0", desk: "one" }, { seat: "s1", desk: "guest" }] });
-  const guest = desk("guest", null, { kind: "seat", room: "r" }), waits = [], later = o.context.setTimeout, name = (fig) => { const at = fig.closest(".seat, .desk"); return at.dataset.key; };
-  o.context.ART.warp = (fig, way) => hops.push(`${way} ${name(fig)}`);
-  o.context.setTimeout = (fn, ms) => (ms === 900 || ms === 0 ? waits.push(fn) : later(fn, ms));
-  o.context.clearTimeout = () => {};
-  const arrive = () => { for (const fn of waits.splice(0)) fn(); };
-  o.draw(chat(desk("one")), true);
-  arrive();
-  assert.deepEqual(hops.splice(0), [], "whoever is there from the start just is");
-  o.draw({ ...chat(desk("one", null, seated("running")), guest), rooms: [room("running")] });
-  const one = o.node("one"), figure = o.state.seatRecs.get("r|s0").fig;
-  assert.deepEqual([hops.splice(0), figure.style.visibility], [["out one"], "hidden"]);
-  assert.ok(one.classList.contains("away") && one.querySelector(".say").textContent === "去开会了");
-  arrive();
-  assert.deepEqual([hops.splice(0), figure.style.visibility], [["in r|s0", "in r|s1"], ""], "a guest without a desk comes in by themselves");
-  // Answered, and the next round: they stay where they are.
-  for (const status of ["review", "running"]) o.draw({ ...chat(desk("one", null, seated(status)), guest), rooms: [room("running")] });
-  arrive();
-  assert.deepEqual(hops, []);
-  o.draw({ ...chat(desk("one"), guest), rooms: [room("idle")] });
-  assert.deepEqual(hops.splice(0), ["out r|s0", "out r|s1"]);
-  arrive();
-  assert.deepEqual([hops, one.classList.contains("away"), one.querySelector(".say").textContent], [["in one"], false, "z z"], "back at the desk, and it has been hours");
+test("a meeting appears in place by theme fade without warp or 900ms delay, and a participant's desk fades out and back when it ends", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const o = office({ motion: true, theme });
+    const seated = (status) => ({ activities: [{ kind: "meeting", room: "r", seat: "s0", status }] });
+    const room = (status, extra = {}) => ({ ...talk("r", 2, { status, shown: true, ...extra }), seats: [{ seat: "s0", desk: "one" }, { seat: "s1", desk: "guest" }] });
+    const guest = desk("guest", null, { kind: "seat", room: "r" });
+    const waits = [];
+    const later = o.context.setTimeout;
+    o.context.setTimeout = (fn, ms) => { waits.push(ms); return later(fn, ms); };
+    let warpCalls = 0;
+    o.context.ART.warp = () => { warpCalls++; };
+
+    o.draw(chat(desk("one")), true);
+    assert.equal(o.runs.filter(({ node }) => node.classList.contains("room")).length, 0, `${theme}: no room yet`);
+    o.runs.length = 0;
+    waits.length = 0;
+
+    // Meeting opens while page is live: fades in directly at its seats (260ms ease-out, <= 500ms total), no warp, no 900ms hop.
+    o.draw({ ...chat(desk("one", null, seated("running")), guest), rooms: [room("running")] });
+    const one = o.node("one"), seatFig = o.state.seatRecs.get("r|s0").fig, deskFig = o.state.deskRecs.get("one").fig, roomEl = o.state.roomRecs.get("r").el;
+    assert.equal(warpCalls, 0, `${theme}: never calls ART.warp`);
+    assert.equal(waits.includes(900), false, `${theme}: never waits 900ms`);
+    assert.notEqual(seatFig.style.visibility, "hidden", `${theme}: seat figure appears immediately, not hidden`);
+    assert.ok(one.classList.contains("away") && one.querySelector(".say").textContent === "去开会了", `${theme}: desk shows away during live meeting`);
+    const roomFade = o.runs.find(({ node }) => node === roomEl);
+    assert.ok(roomFade && roomFade.timing.duration === 260 && roomFade.timing.easing === "ease-out", `${theme}: room fades in over 260ms`);
+    const seatFades = o.runs.filter(({ node }) => node === seatFig || node === o.state.seatRecs.get("r|s1").fig);
+    assert.equal(seatFades.length, 2, `${theme}: both seat figures fade in`);
+    for (const run of seatFades) {
+      assert.equal(run.timing.duration, 260);
+      assert.ok((run.timing.delay || 0) + run.timing.duration <= 500, `${theme}: total entrance <= 500ms`);
+      assert.equal("transform" in run.frames[0], false, `${theme}: no bounce/scale transform on seat fade`);
+    }
+    const deskOut = o.runs.find(({ node }) => node === deskFig);
+    assert.ok(deskOut && deskOut.frames[0].opacity === 1 && deskOut.frames[1].opacity === 0 && deskOut.timing.duration === 260, `${theme}: participant desk fades out`);
+
+    // Meeting ends while staying on canvas (`shown: true`): participant desk returns cleanly, no longer marked "去开会了", counts drop to 0 running.
+    o.runs.length = 0;
+    const beforeOne = [one.style.left, one.style.top].join(), beforeRoom = [roomEl.style.left, roomEl.style.top].join();
+    o.draw({ ...chat(desk("one"), guest), rooms: [room("idle", { round: { number: 2, order: "parallel", status: "finished" } })] });
+    assert.equal(warpCalls, 0, `${theme}: still never calls ART.warp`);
+    assert.equal(one.classList.contains("away"), false, `${theme}: desk no longer away when meeting ends`);
+    assert.notEqual(one.querySelector(".say").textContent, "去开会了", `${theme}: no longer says 去开会了`);
+    assert.equal(roomEl.parentNode, o.el.rooms, `${theme}: ended room stays on canvas`);
+    assert.deepEqual([[one.style.left, one.style.top].join(), [roomEl.style.left, roomEl.style.top].join()], [beforeOne, beforeRoom], `${theme}: no position jump on end`);
+    const deskIn = o.runs.find(({ node }) => node === deskFig);
+    assert.ok(deskIn && deskIn.frames[0].opacity === 0 && deskIn.frames[1].opacity === 1 && deskIn.timing.duration === 260, `${theme}: desk figure fades back in`);
+    assert.equal(o.context.counts(o.state.chat, o.state.ctx).running, 0, `${theme}: ended meeting adds 0 running`);
+  }
+  // Verify reduced-motion and initial open / workspace switch never play entrance animation.
+  const quiet = office({ motion: false });
+  quiet.draw({ ...chat(desk("one")), rooms: [talk("r", 2, { shown: true })] }, true);
+  assert.equal(quiet.runs.length, 0, "no entrance animation on initial open / reduced motion");
+  quiet.draw({ ...chat(desk("one")), rooms: [talk("r", 2, { shown: true }), talk("r2", 2, { shown: true })] });
+  assert.equal(quiet.runs.length, 0, "reduced motion switches directly without entrance animation");
+  // Verify common.js no longer exposes ART.warp or WARP.
+  const commonSrc = readFileSync(`${__dirname}/../common.js`, "utf8");
+  assert.doesNotMatch(commonSrc, /\bconst WARP\b|\bfunction warp\b|\bcanWarp\b/);
 });
 
 test("whoever leaves the canvas takes what turned their wheel along", () => {
@@ -2217,4 +2261,100 @@ test("boss effort renders from speaker.effort or existing-session boss_effort fa
   assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: 12px/);
   assert.match(css, /@container \(max-width: 720px\) \{\s*\.boss-usage-detail \{ display: none; \}/);
   assert.match(css, /\.fh-sum \.boss-usage \{ display: none; \}/);
+});
+
+test("legacy payloads without shown fall back to live rooms, and linear view lists ended meetings with enlarged balanced logos", () => {
+  const o = office();
+  // Legacy payload without `shown`: only urgent (running/review) rooms appear on canvas.
+  o.draw({ ...chat(desk("one")), rooms: [talk("r-live", 2, { status: "running" }), talk("r-old", 2, { status: "idle" })] }, true);
+  assert.deepEqual(o.el.rooms.children.map((n) => n.querySelector(".zone-title").textContent), ["评审"]);
+  assert.equal(o.el.rooms.children.length, 1);
+
+  // Linear view: un-folded ended meetings still show a row with "已结束 · N 轮".
+  const lin = office();
+  lin.el.floor.dataset.layout = "linear";
+  lin.draw({ ...chat(desk("one")), rooms: [talk("r-done", 2, { status: "idle", shown: true, round: { number: 2, order: "parallel", status: "finished" } })] }, true);
+  const rows = lin.state.bossRec.meetsSec.querySelectorAll(".td-row");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].getAttribute("data-tone"), "done");
+  assert.equal(rows[0].querySelector(".td-sub").textContent, "已结束 · 2 轮");
+
+  // Linear view logo sizing, single shared optical balance, bounding-box containment, and non-overlapping meeting circles.
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /\.floor\[data-layout="linear"\] \{ --logo-box: 24px; \}/);
+  assert.match(css, /\.floor\[data-layout="linear"\] \.worker \{ --logo-box: 22px; \}/);
+  assert.match(css, /\.floor\[data-layout="linear"\] \.td-head \{ --logo-box: 17px; \}/);
+  assert.match(css, /\.floor\[data-layout="linear"\] \.model-logo, \.floor\[data-layout="linear"\] \.model-logo > :is\(\.avatar, img\) \{ width: var\(--logo-box\); height: var\(--logo-box\);/);
+  assert.doesNotMatch(css, /\.td-head \.model-logo > \.avatar\[data-mono\] \{[^}]*--logo-inset/, "meeting heads share the single per-family optical balance table instead of overriding it");
+  assert.match(css, /\[data-layout="linear"\] \.td-heads \{ --face: 26px; gap: 0; width: 70px;/);
+  assert.match(css, /\[data-layout="linear"\] \.td-heads > \* \+ \* \{ margin-left: -4px; \}/);
+  assert.match(css, /\[data-layout="linear"\] \.td-name \{ min-width: calc\(var\(--name\) - 46px\); \}/);
+  assert.match(css, /\.floor\[data-layout="linear"\] \.pod, \[data-layout="linear"\] \.folded-head \{ display: grid; grid-template-columns: 34px/);
+
+  // Parse the single shared per-family optical table from chat.css and verify containment & meeting overlap geometry for all 12 families.
+  const face = Number(/\[data-layout="linear"\] \.td-heads \{ --face: ([\d.]+)px/.exec(css)[1]);
+  const overlap = Math.abs(Number(/\[data-layout="linear"\] \.td-heads > \* \+ \* \{ margin-left: (-?[\d.]+)px/.exec(css)[1]));
+  const border = Number(/\[data-layout="linear"\] \.td-heads > \* \{[^}]*border: ([\d.]+)px/.exec(css)[1]);
+  const baseInset = Number(/\.floor\[data-layout="linear"\] \.model-logo > \.avatar \{ --logo-inset: ([\d.]+)%;/.exec(css)[1]) / 100;
+  const monoMatch = /\.floor\[data-layout="linear"\] \.model-logo > \.avatar\[data-mono\] \{ --logo-inset: ([\d.]+)%; transform: scale\(([\d.]+)\);/.exec(css);
+  const monoInset = Number(monoMatch[1]) / 100, monoScale = Number(monoMatch[2]);
+  const families = [
+    ["claude", false], ["gpt", true], ["gemini", false], ["grok", true],
+    ["deepseek", false], ["glm", true], ["qwen", false], ["kimi", true],
+    ["minimax", false], ["hunyuan", false], ["doubao", false], ["muse", false],
+  ];
+  for (const [fam, mono] of families) {
+    const famRule = new RegExp(`\\.avatar(?:\\[data-mono\\])?\\[data-family="${fam}"\\][^{]*\\{ --logo-inset: ([\\d.]+)%;`).exec(css);
+    const inset = famRule ? Number(famRule[1]) / 100 : (mono ? monoInset : baseInset);
+    const scale = mono ? monoScale : 1;
+    assert.ok(inset > 0 && inset < 0.35, `${fam}: inset ${inset} stays strictly inside box`);
+    for (const [place, box] of [["direct/lead", 24], ["worker", 22], ["meeting", 17]]) {
+      const avatarSpan = box * scale;
+      const graphicSpan = avatarSpan * (1 - 2 * inset);
+      assert.ok(avatarSpan <= box + 1e-6 && graphicSpan < box, `${fam} in ${place}: graphic ${graphicSpan.toFixed(2)}px fits strictly inside ${box}px box`);
+      if (place === "meeting") {
+        const outerMargin = (face - graphicSpan) / 2;
+        const innerMargin = (face - 2 * border - graphicSpan) / 2;
+        assert.ok(innerMargin >= 3.0, `${fam} in meeting: inner rim margin ${innerMargin.toFixed(2)}px must be >= 3px`);
+        assert.ok(outerMargin >= 3.0, `${fam} in meeting: outer circle margin ${outerMargin.toFixed(2)}px must be >= 3px`);
+        // Next overlapped circle starts at (face - overlap); previous graphic ends at (face / 2 + graphicSpan / 2).
+        const prevRight = face / 2 + Math.max(graphicSpan, mono ? avatarSpan : 0) / 2;
+        const nextLeft = face - overlap;
+        assert.ok(nextLeft > prevRight, `${fam} in meeting: next circle (${nextLeft.toFixed(2)}px) must not overlap previous graphic (${prevRight.toFixed(2)}px)`);
+      }
+    }
+  }
+});
+
+test("compact disc labels stay balanced during camera flight, clear the desk/figure, and meeting chairs fade in lockstep with figures", () => {
+  const o = office({ width: 880, height: 740, theme: "clockwork", motion: true });
+  const winLead = { ...desk("win", null, { status: "running" }), role: "Windows 托盘", swarm: { lead: null, status: "running", asking: 1 } };
+  const w1 = { ...desk("w1", null, { status: "running" }), swarm: { lead: "win", status: "running", asking: 0 } };
+  const others = Array.from({ length: 4 }, (_, i) => ({ ...desk(`d${i}`, null, { status: "idle" }), role: `任务面板${i}` }));
+  o.draw(chat(winLead, w1, ...others), true);
+  // Adding a new running meeting triggers a camera flight AND compact layout:
+  // twoLines must still balance "Windows 托盘" immediately (never leave raw text to orphan-wrap mid-flight),
+  // and each occupied meeting seat must animate its chair with the exact same delay as its figure.
+  o.runs.length = 0;
+  o.draw({ ...chat(winLead, w1, ...others), rooms: [talk("r-new", 3, { status: "running", shown: true })] });
+  const podName = o.pod("win").querySelector(".pod-name");
+  assert.ok(["Windows 托盘", "Windows\n托盘"].includes(podName.textContent), `during camera flight Windows 托盘 stays cleanly split (got ${JSON.stringify(podName.textContent)})`);
+  const seatNodes = [...o.el.rooms.children[0].querySelectorAll(".seat")];
+  assert.equal(seatNodes.length, 3);
+  seatNodes.forEach((seat, i) => {
+    const chairAnim = o.runs.find(({ node }) => node === seat.querySelector(".l-chair"));
+    const fig = seat.querySelector(".fig") || o.state.seatRecs.get(seat.dataset.key)?.fig;
+    const figAnim = o.runs.find(({ node }) => node === fig);
+    assert.ok(chairAnim && figAnim, `seat ${i}: both chair and figure animate`);
+    assert.equal(chairAnim.timing.delay, figAnim.timing.delay, `seat ${i}: chair fades in lockstep with figure`);
+    assert.equal(chairAnim.timing.duration, figAnim.timing.duration);
+  });
+  // Verify compact inRing at u=2.6 keeps laptop clear above name, and labels stack above .scene (z-index: 7 > 6).
+  const [RINGS, COMPACT_PLATES, inPlate] = ["RING", "COMPACT_PLATES", "inPlate"].map((n) => o.page.run(n));
+  const at26 = inPlate(RINGS.lead, 2.6, COMPACT_PLATES.lead);
+  const lapBot = at26.top + 0.329 * (at26.foot + 3) + 0.46 * 0.75 * at26.scene;
+  assert.ok(at26.name - lapBot >= 8, `u=2.6 name (${at26.name.toFixed(1)}) stays cleanly below laptop (${lapBot.toFixed(1)})`);
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /\.stage \.desk:not\(\.compact\) \.label > \* \{[^}]*z-index: 7;/);
+  assert.match(css, /\.stage \.pod-h \{[^}]*z-index: 7;/);
 });

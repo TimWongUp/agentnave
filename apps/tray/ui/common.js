@@ -430,8 +430,9 @@
   const FAMILY_ART = { claude: "claude", gpt: "codex", deepseek: "deepseek", gemini: "gemini", glm: "glm", grok: "grok", qwen: "qwen",
     kimi: "kimi", minimax: "minimax", hunyuan: "hunyuan", doubao: "doubao", muse: "muse" };
   const STATES = ["idle", "blink", "working", "speaking", "review", "done", "sleep"];
-  // Optional frames: a character without them keeps the older look (grey idle, gliding seat).
+  // Optional frames in custom character packs (avatar-settings.js); office figures only render `sad`.
   const EXTRA = ["sad", "walk-1", "walk-2"];
+  const FIGURE_EXTRA = ["sad"];
   const missing = new Set();
   // The App supplies its release version.
   const artVersion = typeof AGENTNAVE_ART_VERSION === "undefined" ? "preview" : AGENTNAVE_ART_VERSION;
@@ -483,12 +484,12 @@
     const now = performance.now();
     for (const e of emitters) {
       if (!e.fx.isConnected) { if (now - e.born > 5000) emitters.delete(e); continue; }
-      if (e.fig.classList.contains("video") && !e.fig.classList.contains("walk")) {
+      if (e.fig.classList.contains("video")) {
         if (e.fx.childElementCount) e.fx.replaceChildren();
         continue;
       }
       const mood = e.fig.closest("[data-mood]")?.dataset.mood || "idle";
-      const every = !e.fig.classList.contains("walk") && EMIT_EVERY[mood];
+      const every = EMIT_EVERY[mood];
       if (!every || now < e.next) continue;
       e.next = now + every * (0.7 + 0.6 * Math.random());
       const [x, y] = e.spec.origin[mood] || e.spec.origin.idle;
@@ -534,7 +535,7 @@
       if (fig.dataset.staticOnly === "true") continue;
       const name = fig.dataset.char, vchar = videoChar(name), size = fig.dataset.size || "s";
       if (name.startsWith("@")) {
-        for (const s of [...STATES, ...EXTRA]) {
+        for (const s of [...STATES, ...FIGURE_EXTRA]) {
           const img = fig.querySelector(`img.s-${s}`);
           if (img) img.src = frameUrl(name, size, s);
         }
@@ -581,6 +582,7 @@
         // A "<part>-tip" bends about its own pivot inside a box that swings about its "<part>"'s pivot.
         const root = part.endsWith("-tip") ? all[name][part.slice(0, -4)] : null;
         for (const [state, [x, y]] of Object.entries(frames)) {
+          if (state.startsWith("walk")) continue;
           const img = h(`img.part.${part}.s-${state}`, { src: artUrl(`${size}/${name}/${part}-${state}.webp`), alt: "",
             decoding: "async", draggable: "false", style: `transform-origin:${x}% ${y}%;--ox:${x}%;--oy:${y}%` });
           const pivot = root?.[state];
@@ -610,11 +612,11 @@
     fig.style.cssText = `--phase:${(-7 * r()).toFixed(2)}s;--cycle:${(6 + 3 * r()).toFixed(2)}s;--breath:${(2.8 + r()).toFixed(2)}s`;
     const fit = VIDEO_FIT[vchar];
     if (fit) fig.style.cssText += `;--vs:${fit[0]};--vo:${fit[1]}%${fit[2] == null ? "" : `;--vx:${fit[2]}%`}`;
-    const imgs = [...STATES, ...EXTRA].map((s) => {
+    const imgs = [...STATES, ...FIGURE_EXTRA].map((s) => {
       const path = frameUrl(name, size, s, staticOnly);
       if (missing.has(path)) { fig.classList.add(`no-${s}`); return null; }
       const img = h(`img.s-${s}`, { src: path, alt: "", decoding: "async", draggable: "false" });
-      if (EXTRA.includes(s)) img.addEventListener("error", () => { missing.add(path); fig.classList.add(`no-${s}`); img.remove(); }, { once: true });
+      if (FIGURE_EXTRA.includes(s)) img.addEventListener("error", () => { missing.add(path); fig.classList.add(`no-${s}`); img.remove(); }, { once: true });
       return img;
     });
     // A video character shows its clip's own first frame until the clip plays, so the swap is seamless.
@@ -663,7 +665,7 @@
   const windowBlurred = () => Boolean(root.classList?.contains("blurred"));
   const BLUR_RELEASE_MS = 45000, OFFSCREEN_RELEASE_MS = 10000;
   const videoVisible = (fig) => fig.isConnected && !pageMediaHidden(fig) && !windowBlurred()
-    && !still.matches && !fig.classList.contains("offscreen") && !fig.classList.contains("walk");
+    && !still.matches && !fig.classList.contains("offscreen");
   const currentPlayback = (rec, seq) => rec.seq === seq && rec.running && videoVisible(rec.fig);
   function cancelVideoCallbacks(slot) {
     const video = slot.video;
@@ -936,10 +938,6 @@
     const hiddenMedia = still.matches || pageMediaHidden(fig);
     if (hiddenMedia) { rec.failed = false; clearHold(rec); }
     if (hiddenMedia && rec.slots.length) pauseVideos(rec, true);
-    if (fig.classList.contains("warping")) {
-      if (!videoVisible(fig) && rec.running) pauseVideos(rec);
-      return;
-    }
     const mood = fig.closest("[data-mood]")?.dataset.mood || "idle";
     const wanted = mood === "failed" ? "sad" : mood;
     const state = VIDEO[name].includes(wanted) ? wanted : "idle";
@@ -976,40 +974,6 @@
     if (rec.active?.state === state) runClip(rec, rec.active);
     else prepareClip(rec, state, (slot) => startStaggered(rec, slot));
   }
-  // Every character teleports the same way: a small crouch and a springy hop that shrinks her away, or a
-  // drop that grows and settles her. It moves the figure's body, so the desk in front still covers it.
-  const WARP = {
-    out: { duration: 720, easing: "linear", frames: [
-      { transform: "translateY(0) scale(1, 1)", opacity: 1, easing: "cubic-bezier(.3, 0, .5, 1)" },
-      { transform: "translateY(1.5%) scale(1.04, 0.95)", opacity: 1, offset: 0.2, easing: "cubic-bezier(.2, .7, .4, 1)" },
-      { transform: "translateY(-7%) scale(0.97, 1.05)", opacity: 1, offset: 0.48, easing: "cubic-bezier(.5, 0, .75, .4)" },
-      { transform: "translateY(-13%) scale(0.02)", opacity: 0 },
-    ] },
-    in: { duration: 520, easing: globalThis.ANMotion?.EASE_INOUT ?? "ease-in-out", frames: [
-      { transform: "translateY(-14%) scale(0)", opacity: 0 },
-      { transform: "translateY(-6%) scale(1.06)", opacity: 1, offset: 0.7 },
-      { transform: "translateY(0) scale(1)", opacity: 1 },
-    ] },
-  };
-  const canWarp = (name) => videoEnabled(name);
-  // Resolves when the move ends. An exit keeps her shrunk a moment longer, until the figure itself is hidden.
-  // A newer warp of the same figure takes over: the earlier one and its pending clean-up stop first.
-  const warps = new WeakMap();
-  async function warp(fig, kind) {
-    const { duration, easing, frames } = WARP[kind];
-    const earlier = warps.get(fig);
-    if (earlier) { clearTimeout(earlier.timer); earlier.run.cancel(); }
-    fig.classList.add("warping");
-    const body = fig.querySelector(".fig-b");
-    const run = body.animate(frames.map((f) => ({ ...f, transformOrigin: "50% 40%" })), { duration, easing, fill: "forwards" });
-    const mine = { run, timer: 0 };
-    warps.set(fig, mine);
-    await run.finished.catch(() => {});
-    if (warps.get(fig) !== mine) return;
-    fig.classList.remove("warping");
-    if (kind === "out") mine.timer = setTimeout(() => { run.cancel(); if (warps.get(fig) === mine) warps.delete(fig); }, 400);
-    else { run.cancel(); warps.delete(fig); }
-  }
   let videoSync = 0;
   const dirtyVideos = new Set();
   function scheduleVideo(fig) {
@@ -1035,16 +999,13 @@
     for (const m of records) {
       if (m.type === "childList") {
         for (const node of [...m.addedNodes, ...m.removedNodes]) scheduleVideoTree(node);
-      } else if (m.attributeName === "class") {
-        if (m.target.matches(".fig.video") && ["walk", "warping"].some((name) =>
-          (m.oldValue || "").split(/\s+/).includes(name) !== m.target.classList.contains(name))) scheduleVideo(m.target);
       } else if (m.oldValue !== m.target.getAttribute(m.attributeName)) {
         if (m.target === root && m.attributeName === "data-window-hidden") syncPaused();
         scheduleVideoTree(m.target);
       }
     }
   }).observe(root, { subtree: true, childList: true, attributes: true, attributeOldValue: true,
-    attributeFilter: ["data-mood", "hidden", "inert", "class", "data-motion", "data-art-paused", "data-window-hidden", "data-on-battery", "data-battery-still"] });
+    attributeFilter: ["data-mood", "hidden", "inert", "data-motion", "data-art-paused", "data-window-hidden", "data-on-battery", "data-battery-still"] });
   document.addEventListener("visibilitychange", syncAllVideos);
   window.addEventListener("agentnave:pause", syncAllVideos);
   window.addEventListener("pagehide", () => { for (const fig of [...videoPlayers.keys()]) releaseFigure(fig); });
@@ -1234,7 +1195,7 @@
   // A reviewed answer waits only briefly on the boss: it reads as work going on, not a state of its own.
   const ongoing = (status) => (status === "review" ? "running" : status);
 
-  const art = { url: artUrl, character, figure, canWarp, warp, head, roundHead, lid, STATES, EXTRA, charactersChanged, loadVideoPacks, videoPacksChanged,
+  const art = { url: artUrl, character, figure, head, roundHead, lid, STATES, EXTRA, charactersChanged, loadVideoPacks, videoPacksChanged,
     // Bumped whenever a set is replaced or restored: views fold it into their render caches.
     version: () => version };
 

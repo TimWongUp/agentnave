@@ -1443,3 +1443,259 @@ fn manager_effort_passes_through_speaker_and_boss_effort_header() {
         .unwrap();
     assert_eq!(boss_msg["speaker"]["effort"], "high");
 }
+
+fn slot_task_snapshot(id: &str, status: &str, time: &str) -> crate::data::snapshot::Snapshot {
+    use crate::data::snapshot::{Item, Snapshot};
+    use serde_json::json;
+    Snapshot {
+        item: Item {
+            id: id.to_owned(),
+            title: id.to_owned(),
+            mode: "task".to_owned(),
+            host: Some("claude".to_owned()),
+            manager_session: Some("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+            status: status.to_owned(),
+            updated: time.to_owned(),
+        },
+        view: std::sync::Arc::new(json!({
+            "director": {
+                "created": time,
+                "tasks": [{
+                    "id": format!("t-{id}"),
+                    "thread": format!("th-{id}"),
+                    "provider": "codex",
+                    "model": "gpt-5.4",
+                    "status": status,
+                    "time": time,
+                    "elapsed_ms": 0,
+                    "prompt": "work",
+                    "output": if status == "succeeded" { "done" } else { "" },
+                }]
+            }
+        })),
+        live: status == "running",
+        live_updated: None,
+    }
+}
+
+fn slot_room_snapshot(
+    id: &str,
+    item_status: &str,
+    round_status: &str,
+    seat_count: usize,
+    time: &str,
+    review_pending: bool,
+    asking: bool,
+) -> crate::data::snapshot::Snapshot {
+    use crate::data::snapshot::{Item, Snapshot};
+    use serde_json::{Value, json};
+    let seats: Vec<Value> = (0..seat_count)
+        .map(|i| {
+            json!({
+                "id": format!("s{i}"),
+                "provider": "codex",
+                "model": "gpt-5.4",
+                "role": format!("seat-{i}"),
+            })
+        })
+        .collect();
+    let runs: Vec<Value> = (0..seat_count)
+        .map(|i| {
+            let mut run = json!({
+                "seat_id": format!("s{i}"),
+                "status": if round_status == "running" { "running" } else if round_status == "failed" { "failed" } else { "succeeded" },
+                "finished": time,
+                "output": "ok",
+            });
+            if review_pending && i == 0 {
+                run["review"] = json!("pending");
+            }
+            if asking && i == 0 {
+                run["prompts"] = json!([{"prompt_id": "p1", "status": "pending", "kind": "question"}]);
+            }
+            run
+        })
+        .collect();
+    Snapshot {
+        item: Item {
+            id: id.to_owned(),
+            title: format!("Room {id}"),
+            mode: "show".to_owned(),
+            host: Some("claude".to_owned()),
+            manager_session: Some("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+            status: item_status.to_owned(),
+            updated: time.to_owned(),
+        },
+        view: std::sync::Arc::new(json!({
+            "director": {
+                "created": time,
+                "seats": seats,
+                "messages": [{"kind": "task", "speaker": "@host", "round": 1, "time": time, "text": "discuss"}],
+                "rounds": [{"number": 1, "seats": (0..seat_count).map(|i| json!({"seat_id": format!("s{i}")})).collect::<Vec<_>>()}],
+                "round": {"number": 1, "order": "parallel", "status": round_status, "seats": runs},
+            }
+        })),
+        live: round_status == "running",
+        live_updated: None,
+    }
+}
+
+#[test]
+fn meetings_share_office_slot_limit_as_one_slot_each_with_overflow_recency_and_failure_settling() {
+    let project_at = |snaps: &[crate::data::snapshot::Snapshot], limit: usize, now_iso: &str| {
+        let mut group = super::Group::new("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned());
+        for (i, snap) in snaps.iter().enumerate() {
+            group.add(snap, i);
+        }
+        group.project(snaps, false);
+        let now = crate::time_format::timestamp(now_iso).unwrap();
+        let (desks, optimized, rooms) = group.office_slots_at(limit, 200, &Default::default(), now);
+        let desk_keys: Vec<String> = desks
+            .iter()
+            .filter(|d| d["kind"] != "seat")
+            .map(|d| d["key"].as_str().unwrap().to_owned())
+            .collect();
+        let shown_rooms: Vec<String> = rooms
+            .iter()
+            .filter(|r| r["shown"] == true)
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect();
+        let hidden_rooms: Vec<String> = rooms
+            .iter()
+            .filter(|r| r["shown"] == false)
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect();
+        (
+            desk_keys,
+            optimized["count"].as_u64().unwrap(),
+            shown_rooms,
+            hidden_rooms,
+        )
+    };
+
+    // 1. One 6-seat ended meeting occupies exactly 1 slot alongside direct desks (not 6 slots).
+    let snaps = vec![
+        slot_room_snapshot(
+            "meet-6",
+            "finished",
+            "finished",
+            6,
+            "2026-12-27T10:05:00Z",
+            false,
+            false,
+        ),
+        slot_task_snapshot("d1", "succeeded", "2026-12-27T10:04:00Z"),
+        slot_task_snapshot("d2", "succeeded", "2026-12-27T10:03:00Z"),
+        slot_task_snapshot("d3", "succeeded", "2026-12-27T10:01:00Z"),
+    ];
+    let (desks, opt, shown, hidden) = project_at(&snaps, 3, "2026-12-27T10:10:00Z");
+    assert_eq!(shown, ["meet-6"]);
+    assert!(hidden.is_empty());
+    assert_eq!(desks.len(), 2);
+    assert!(
+        desks.contains(&"thread:th-d1".to_owned()) && desks.contains(&"thread:th-d2".to_owned())
+    );
+    assert_eq!(
+        opt, 1,
+        "only d3 is folded; the 6-seat meeting consumed 1 slot"
+    );
+
+    // 2. Newer work pushes an older ended meeting out of the slot limit (`shown: false`).
+    let mut pushed = snaps.clone();
+    pushed.push(slot_task_snapshot(
+        "d4",
+        "succeeded",
+        "2026-12-27T10:08:00Z",
+    ));
+    pushed.push(slot_task_snapshot(
+        "d5",
+        "succeeded",
+        "2026-12-27T10:09:00Z",
+    ));
+    let (desks, _, shown, hidden) = project_at(&pushed, 2, "2026-12-27T10:10:00Z");
+    assert!(shown.is_empty());
+    assert_eq!(hidden, ["meet-6"]);
+    assert_eq!(desks.len(), 2);
+    assert!(
+        desks.contains(&"thread:th-d4".to_owned()) && desks.contains(&"thread:th-d5".to_owned())
+    );
+
+    // 3. Running, pending-review, and asking meetings always appear (allowing overflow past limit).
+    let busy_snaps = vec![
+        slot_room_snapshot(
+            "r-run",
+            "running",
+            "running",
+            3,
+            "2026-12-27T10:00:00Z",
+            false,
+            false,
+        ),
+        slot_room_snapshot(
+            "r-rev",
+            "review",
+            "finished",
+            3,
+            "2026-12-27T10:01:00Z",
+            true,
+            false,
+        ),
+        slot_room_snapshot(
+            "r-ask",
+            "finished",
+            "finished",
+            3,
+            "2026-12-27T10:02:00Z",
+            false,
+            true,
+        ),
+        slot_room_snapshot(
+            "r-idle",
+            "finished",
+            "finished",
+            3,
+            "2026-12-27T10:09:00Z",
+            false,
+            false,
+        ),
+        slot_task_snapshot("d-idle", "succeeded", "2026-12-27T10:09:30Z"),
+    ];
+    let (desks, opt, mut shown, hidden) = project_at(&busy_snaps, 1, "2026-12-27T10:10:00Z");
+    shown.sort();
+    assert_eq!(shown, ["r-ask", "r-rev", "r-run"]);
+    assert_eq!(hidden, ["r-idle"]);
+    assert!(desks.is_empty());
+    assert_eq!(opt, 1);
+
+    // 4. Failed meeting stays within 30 min (`FAILURE_SETTLES_AFTER`) and settles after 30 min.
+    let fail_snaps = vec![
+        slot_room_snapshot(
+            "r-fail",
+            "failed",
+            "failed",
+            2,
+            "2026-12-27T10:00:00Z",
+            false,
+            false,
+        ),
+        slot_task_snapshot("d-old", "succeeded", "2026-12-27T09:00:00Z"),
+    ];
+    let (_, _, shown_recent, _) = project_at(&fail_snaps, 1, "2026-12-27T10:29:00Z");
+    assert_eq!(
+        shown_recent,
+        ["r-fail"],
+        "unsettled failed meeting stays within 30 min"
+    );
+    let (desks_settled, _, shown_settled, hidden_settled) =
+        project_at(&fail_snaps, 1, "2026-12-27T10:31:00Z");
+    assert!(
+        shown_settled.is_empty(),
+        "failed meeting settles after 30 min"
+    );
+    assert_eq!(hidden_settled, ["r-fail"]);
+    assert_eq!(
+        desks_settled,
+        ["thread:th-d-old"],
+        "settled failed meeting does not consume a slot"
+    );
+}

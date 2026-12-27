@@ -303,7 +303,7 @@ globalThis.OfficeGears = (() => {
 
   // ---- a meeting's gears: the sector on `host`, whose middle is where the curve's is, and the pinion on it. `plan`: as from
   // meeting(). They rock while the meeting goes on; when that stops they lose their speed where they are.
-  function bench(host, plan, { on, calm = false }) {
+  function bench(host, plan, { on, calm = false, enter = false }) {
     const t = now(), first = calm || still() || held !== null;
     if (host.bench && host.bench.plan.key !== plan.key) clear(host);
     if (!host.bench) {
@@ -313,11 +313,11 @@ globalThis.OfficeGears = (() => {
       hosts.add(host);
       host.bench = { plan, on: null, at: null, loops: [], way: [], parts: [{ ...rack, turn: (a) => (a * TAU) / plan.Z }, { ...pin, turn: (a) => pinion(plan, a) }] };
     }
-    const own = host.bench, before = own.at, quick = first || !before;
+    const own = host.bench, before = own.at, quick = first || (!before && !enter);
     if (own.on === on) return;
     own.on = on;
     if (on && quick) own.at = (time) => ({ a: rock(time) });
-    else if (on) { const end = t + 2 * FIND, run = glide(before(t).a, speed(before, t), rock(end), (rock(end + 1) - rock(end - 1)) / 2, 2 * FIND); own.at = (time) => ({ a: time < end ? run(time - t) : rock(time) }); }
+    else if (on) { const start = before || (() => ({ a: 0 })), end = t + 2 * FIND, run = glide(start(t).a, speed(start, t), rock(end), (rock(end + 1) - rock(end - 1)) / 2, 2 * FIND); own.at = (time) => ({ a: time < end ? run(time - t) : rock(time) }); }
     else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }
     else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
     swing(host, t, quick ? 0 : 2 * FIND);
@@ -361,7 +361,7 @@ globalThis.OfficeGears = (() => {
   const belts = new Set();
   const strip = (kids) => { const i = document.createElement("i"), b = document.createElement("b"); b.append(sv("svg", {}, ...kids)); i.append(b); return i; };
   // `on`: the wheel turns, and so the chain runs. `long` may change while it does; the links stay where they are.
-  function belt(node, { long, from, to, u, on, calm = false }) {
+  function belt(node, { long, from, to, u, on, calm = false, enter = false }) {
     const t = now(), first = calm || still() || held !== null;
     let own = node.belt;
     if (own && own.u !== u) { slack(node); own = null; }
@@ -388,9 +388,9 @@ globalThis.OfficeGears = (() => {
       lay(own);
     }
     if (own.on === on) return;
-    const beat = pace(step), before = own.at, quick = first || !before;
+    const beat = pace(step), before = own.at, quick = first || (!before && !enter);
     own.on = on;
-    if (on) { const a = quick ? beat : find(before, beat, t, step); own.at = (time) => ({ a: a(time) }); }
+    if (on) { const start = before || (() => ({ a: 0 })), a = quick ? beat : find(start, beat, t, step); own.at = (time) => ({ a: a(time) }); }
     else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }
     else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
     walk(node, t, quick ? 0 : FIND);

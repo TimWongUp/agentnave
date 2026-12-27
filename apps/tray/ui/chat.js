@@ -796,6 +796,7 @@ function contextOf(c) {
     rooms: new Map(c.rooms.map((r) => [r.id, r])),
     ...delegationContext(c),
     fullRooms: new Set(c.rooms.filter(fullRoom).map((r) => r.id)),
+    liveRooms: new Set(c.rooms.filter(typeof liveRoom === "function" ? liveRoom : fullRoom).map((r) => r.id)),
     sources: new Set(
       c.messages
         .filter((m) => m.message_id)

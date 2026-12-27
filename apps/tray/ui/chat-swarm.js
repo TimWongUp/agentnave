@@ -38,7 +38,7 @@ const ChatSwarm = (() => {
       if (!d.room) count(ctx.desks.has(d.swarm?.lead) ? d.swarm.lead : d.key, d);
       else if (ctx.fullRooms?.has(d.room)) count(`room:${d.room}`, d);
     }
-    for (const id of ctx.fullRooms || []) if (!units.has(`room:${id}`)) units.set(`room:${id}`, 0); // nobody has sat down yet
+    for (const id of ctx.fullRooms || []) if (!units.has(`room:${id}`)) units.set(`room:${id}`, at(ctx.rooms?.get(id)?.last_active)); // nobody has sat down yet, or seats are direct desks
     return [...units].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([id]) => id);
   }
   // The hours of a clock with n of them, as ways from its middle.
@@ -131,14 +131,17 @@ const ChatSwarm = (() => {
   // sits in a meeting is by where their seat is.
   function stateOf(d, ctx) {
     const pending = (ctx.pending ||= new Set(ctx.c.messages.filter((m) => m.approval?.status === "pending").map((m) => m.desk)));
-    return pending.has(d.key) ? "ask" : d.room && ctx.fullRooms.has(d.room) ? seatTone(ctx.rooms.get(d.room), d) : tone(d);
+    if (pending.has(d.key)) return "ask";
+    if (d.room && ctx.rooms?.has(d.room)) return seatTone(ctx.rooms.get(d.room), d);
+    return tone(d);
   }
   // Where a seat is in its round: at work on its answer, answered, or not yet asked.
   function seatTone(r, d) {
+    if (!r || !urgent(r.status)) return d?.status === "failed" ? "bad" : "done";
     const act = d && activities(d).find((a) => a.kind === "meeting" && a.room === r.id);
     if (act?.status === "running") return "run";
     if (d?.status === "failed") return "bad";
-    return act || !urgent(r.status) ? "done" : "wait";
+    return act ? "done" : "wait";
   }
 
   // What a team adds to a desk's usual mood: a question waiting for an answer, a cancelled call,
@@ -547,7 +550,7 @@ const ChatSwarm = (() => {
     const lang = document.documentElement.lang;
     const key = JSON.stringify([ctx.c.group, lang, looked, boss, order,
       desks.map(d => [d.key, d.role, d.swarm?.lead, status(d), d.status]),
-      rooms.map(r => [r.id, r.title, r.pending_review, r.seats.map(s => ctx.desks.get(s.desk)).map(d => d && status(d))])]);
+      rooms.map(r => [r.id, r.title, r.status, r.pending_review, r.seats.map(s => ctx.desks.get(s.desk)).map(d => d && status(d))])]);
     if (sifted !== ctx.c.group) { sifted = ctx.c.group; only = null; }
     if (el.hive.dataset.key === key && parts.map.firstChild) return;
     el.hive.dataset.key = key;
@@ -604,7 +607,7 @@ const ChatSwarm = (() => {
       const gap = runs.length > 1 ? Math.min(0.2 / n, 1.5 / (radius * 6)) : 0;
       let from = 0;
       const ring = runs.map(({ s, k, n: many }) => { const to = from + many / n, line = sv("polyline", { class: "c seg", points: points(stretch(corners, from + gap / 2, to - gap / 2)), "stroke-width": edge.toFixed(2), "data-s": s, "data-k": k }); from = to; return line; });
-      const busy = all.filter(({ k }) => k === "run").length, asks = u.room?.pending_review && !busy, top = asks || all.some(({ k }) => k === "ask") ? "ask" : all.some(({ k }) => k === "bad") ? "bad" : null;
+      const busy = all.filter(({ k }) => k === "run").length, asks = u.room?.pending_review && !busy, top = asks || all.some(({ k }) => k === "ask") ? "ask" : u.room?.status === "failed" || all.some(({ k }) => k === "bad") ? "bad" : null;
       const core = top ? [whole(spot, 0.5, top, top), sign(spot, MARK[top], top)] : u.room ? [sv("path", { class: "c talk", d: `M${(spot[0] - nest.size * 0.16).toFixed(2)} ${spot[1].toFixed(2)}h.01m${(nest.size * 0.16).toFixed(2)} 0h.01m${(nest.size * 0.16).toFixed(2)} 0h.01`, "data-s": busy ? "run" : "idle", "data-k": busy ? "run" : "" })] : busy ? [sign(spot, String(busy), "run")]
         : [sv("path", { class: "c tick", d: "M-.15 .01L-.04 .12L.16-.11", transform: `translate(${spot.map((v) => v.toFixed(2)).join(" ")}) scale(${nest.size.toFixed(2)})`, "data-s": "done", "data-k": "done" })];
       kids.push(hit(u, spot, "", ...ring, ...core));
@@ -620,7 +623,7 @@ const ChatSwarm = (() => {
       rooms.length && L(`${rooms.length} 场会`, `${rooms.length} meetings`)].filter(Boolean).join(" · ") || L("还没派人", "Nobody dispatched yet");
     setText(parts.cap, parts.names.get(parts.on) || parts.summary);
     const counts = { run: 0, ask: 0, done: 0, bad: 0 };
-    for (const d of ctx.floor) if (kind(d)) counts[kind(d)]++;
+    for (const d of ctx.floor) if ((!d.room || ctx.fullRooms?.has(d.room)) && kind(d)) counts[kind(d)]++;
     setAttr(parts.only, "aria-label", L("只看某种状态的人", "Show one state only"));
     KEYS().forEach(([k, name], i) => {
       const button = parts.only.children[i];
