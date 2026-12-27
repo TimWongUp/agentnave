@@ -27,7 +27,7 @@ const WINDOW: u64 = 256 * 1024;
 const RECORD_LIMIT: u64 = 8 << 20;
 /// Retry missing transcripts periodically so sessions created slightly after workspace creation resolve.
 const NEGATIVE_TTL: Duration = Duration::from_secs(15);
-/// Only trust a `live/` directory mtime once its last write is older than this window, so
+/// Only trust a directory mtime once its last write is older than this window, so
 /// same-tick writes on coarse filesystems (and fast tests) never see stale listings.
 const RACY_CLEAN: Duration = Duration::from_secs(2);
 
@@ -36,7 +36,7 @@ std::thread_local! {
     pub(crate) static SWEEP_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(super) fn is_settled(modified: SystemTime) -> bool {
+pub(crate) fn is_settled(modified: SystemTime) -> bool {
     SystemTime::now()
         .duration_since(modified)
         .is_ok_and(|age| age >= RACY_CLEAN)
