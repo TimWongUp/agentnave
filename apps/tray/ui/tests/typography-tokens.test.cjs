@@ -10,20 +10,9 @@ const vm = require("node:vm");
 const UI = path.join(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(UI, name), "utf8").replace(/\r\n/g, "\n");
 
-// Round 2 backlog (Office / Chat / mock): currently edited by parallel teams; clear this list in Round 2.
-const ROUND2_CSS_TODO = new Set([
-  "chat.css",
-  "chat-timeline.css",
-  "office-look.css",
-]);
-
-const ROUND2_JS_TODO = new Set([
-  "chat-swarm.js",
-  "mock.js",
-]);
-
 // --text-micro (11px) is strictly limited to chart axis ticks and pure-number badges/counters.
 const MICRO_ALLOWED = new Set([
+  "chat.css::.hive-map .n",
   "panel.css::.quota-pct small",
   "score.css::.s-hist .s-axis",
   "score.css::.s-hist .s-axis-desc",
@@ -53,6 +42,20 @@ const EXPECTED_LH_TOKENS = [
   "--lh-normal",
   "--lh-relaxed",
 ];
+
+// What stands on the office canvas is set in the world under its camera, whose text units (--u, --tu, --su, --au) grow as the
+// camera goes out. There a size is one of the tokens' numbers times such a unit, at most capped for a close camera (--k).
+const CANVAS_FILES = new Set(["chat.css", "office-look.css"]);
+const CANVAS_UNIT = String.raw`var\(--(?:[tsa]u, (?:var\(--tu, )?var\(--u\)\)?|u)\)`;
+const CANVAS_SIZE = new RegExp(String.raw`^(?:calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\)|min\(calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\), calc\([\d.]+px / var\(--k, 1\)\)\))$`);
+const CANVAS_CAPPED = /^min\(var\((--text-[a-z]+)\), calc\(var\((--text-[a-z]+)\) \/ var\(--k, 1\)\)\)$/;
+function onCanvas(file, val, themeTokens) {
+  if (!CANVAS_FILES.has(file)) return false;
+  const capped = CANVAS_CAPPED.exec(val);
+  if (capped) return capped.slice(1).every((name) => name !== "--text-micro" && themeTokens.has(name));
+  const size = CANVAS_SIZE.exec(val);
+  return Boolean(size) && EXPECTED_SIZE_TOKENS.some((name) => name !== "--text-micro" && parseFloat(themeTokens.get(name)) === Number(size[1] ?? size[2]));
+}
 
 function stripCssComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ""));
@@ -99,7 +102,7 @@ function scanCssSource(file, rawCss, themeTokens) {
       const ln = lineAt(clean, partOffset);
 
       if (prop === "font-size") {
-        if (val === "0" || val === "inherit") continue;
+        if (val === "0" || val === "inherit" || onCanvas(file, val, themeTokens)) continue;
         const tok = val.match(/^var\((--text-[a-z0-9-]+)\)$/);
         if (!tok || !themeTokens.has(tok[1])) {
           violations.push(`${file}:${ln} font-size: ${val}`);
@@ -292,6 +295,7 @@ function stripJsComments(rawJs) {
 const JS_PATTERNS = [
   ["inline font-size literal", /\bfont-size\s*:\s*(?!var\(--text-|inherit\b|0\b)[^;'"`}]*\d/gi],
   ["inline font-weight literal", /\bfont-weight\s*:\s*(?!var\(--fw-|inherit\b)[^;'"`}]*(?:\d|\bbold(?:er)?\b|\blighter\b)/gi],
+  ["inline font shorthand literal", /(?<![-\w])font\s*:\s*(?!var\(|inherit\b)[^;'"`}]*\d(?:px|rem|em|pt)\b/gi],
   ["JS fontSize literal", /(?:["']font-size["']|\bfontSize)\s*[:=]\s*(?:['"`][^'"`]*(?:\d|\$\{[^}]+\}\s*(?:px|rem|em|pt))|\d)/gi],
   ["JS fontWeight literal", /(?:["']font-weight["']|\bfontWeight(?:Bold)?)\s*[:=]\s*['"`]?(?:\d|\bbold(?:er)?\b|\blighter\b)/gi],
   ["setAttribute/setProperty font literal", /\b(?:setAttribute|setProperty)\s*\(\s*['"]font-(?:size|weight)['"]\s*,\s*(?!['"]var\(--(?:text|fw)-)/gi],
@@ -339,19 +343,13 @@ test("theme.css defines the exact typography size, weight, and line-height token
   );
 });
 
-test("Round 2 backlog entries exist so the allowlist stays clean and removable", () => {
-  for (const name of [...ROUND2_CSS_TODO, ...ROUND2_JS_TODO]) {
-    assert.equal(fs.existsSync(path.join(UI, name)), true, `Round 2 backlog file ${name} no longer exists; remove it from TODO list`);
-  }
-});
-
-test("all in-scope CSS files use typography tokens and keep --text-micro inside the allowlist", () => {
+test("all CSS files use typography tokens and keep --text-micro inside the allowlist", () => {
   const themeTokens = parseThemeTokens(read("theme.css"));
   const cssFiles = fs.readdirSync(UI)
-    .filter((name) => name.endsWith(".css") && name !== "theme.css" && !ROUND2_CSS_TODO.has(name))
+    .filter((name) => name.endsWith(".css") && name !== "theme.css")
     .sort();
 
-  assert.ok(cssFiles.length >= 13, `expected at least 13 in-scope CSS files, found ${cssFiles.length}`);
+  assert.ok(cssFiles.length >= 16, `expected at least 16 CSS files, found ${cssFiles.length}`);
 
   const violations = [];
   for (const file of cssFiles) {
@@ -360,9 +358,9 @@ test("all in-scope CSS files use typography tokens and keep --text-micro inside 
   assert.deepEqual(violations, [], `Found CSS typography violations:\n${violations.join("\n")}`);
 });
 
-test("all in-scope JS files avoid literal font-size and font-weight numbers", () => {
+test("all JS files avoid literal font-size and font-weight numbers", () => {
   const jsFiles = fs.readdirSync(UI)
-    .filter((name) => name.endsWith(".js") && !ROUND2_JS_TODO.has(name))
+    .filter((name) => name.endsWith(".js"))
     .sort();
 
   const violations = [];
@@ -386,11 +384,19 @@ test("scanners catch multi-line CSS, non-hundred/keyword font shorthands, JS set
   for (const [name, sample] of cssCases) {
     assert.ok(scanCssSource("test.css", sample, themeTokens).length > 0, `CSS scanner must catch: ${name}`);
   }
+  const canvas = (size, file = "chat.css") => scanCssSource(file, `.a { font-size: ${size}; }`, themeTokens).length;
+  for (const size of ["calc(12 * var(--u))", "calc(13 * var(--tu, var(--u)))", "calc(12 * var(--su, var(--tu, var(--u))))", "min(calc(15 * var(--tu, var(--u))), calc(19.5px / var(--k, 1)))", "min(var(--text-xs), calc(var(--text-md) / var(--k, 1)))"]) {
+    assert.equal(canvas(size), 0, `the canvas may use: ${size}`);
+    assert.ok(canvas(size, "panel.css") > 0, `and nothing else may: ${size}`);
+  }
+  for (const size of ["calc(11 * var(--u))", "calc(11.5 * var(--u))", "calc(14 * var(--tu, var(--u)))", "calc(.72 * var(--size))", "calc(12px * 1)", "min(12px, calc(15px / var(--k, 1)))", "min(calc(10.5 * var(--tu, var(--u))), calc(15px / var(--k, 1)))", "min(var(--text-micro), calc(var(--text-md) / var(--k, 1)))"])
+    assert.ok(canvas(size) > 0, `CSS scanner must catch on the canvas as well: ${size}`);
 
   const jsCases = [
     ["quoted font-weight", 'const a = { "font-weight": 700 };'],
     ["setAttribute font-size", 'node.setAttribute("font-size", 11);'],
     ["setProperty font-size", 'el.style.setProperty("font-size", "14px");'],
+    ["font shorthand in an inline style", '`<b style="margin:0;font:13px/1.6 monospace">`;'],
     ["template literal font", "el.style.font = `${n}px sans-serif`;"],
     ["/* inside string does not mask violation", 'const x = "/*"; el.style.fontSize = "11px";\r\n'],
     ["/* inside regex literal does not mask violation", 'const re = /:\\/*[^/]*@/; el.style.fontSize = "11px";\n'],
@@ -402,7 +408,7 @@ test("scanners catch multi-line CSS, non-hundred/keyword font shorthands, JS set
 
 test("every in-scope JS file remains scanned all the way to EOF (no regex/string comment-mode leak)", () => {
   const jsFiles = fs.readdirSync(UI)
-    .filter((name) => name.endsWith(".js") && !ROUND2_JS_TODO.has(name))
+    .filter((name) => name.endsWith(".js"))
     .sort();
   for (const file of jsFiles) {
     const poisoned = `${read(file)}\nconst __eofProbe = { fontSize: "11px" };\n`;

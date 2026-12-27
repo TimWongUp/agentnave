@@ -2542,8 +2542,8 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const bossLine2Small = parseFloat(smallBoss.el.boss.style.getPropertyValue("--line2"));
   const smallU = parseFloat(smallBoss.el.floor.style.getPropertyValue("--u"));
   assert.ok(bossLine2Small >= 12 * smallU * 5.8, `small window boss --line2 (${bossLine2Small.toFixed(1)}) fits 等 14 个回复 without truncation`);
-  // Everyone's name stands under their soles with air between, in a crowd as well; whoever makes room for it gives up the model
-  // on the rim meanwhile, and has it back as soon as there is room: nearer, where the text is smaller for the wheel.
+  // Everyone's name stands under their soles with air between, in a crowd as well; whoever has to make room for it goes up, and
+  // down again as soon as there is room: nearer, where the text is smaller for the wheel.
   const stands = (o, what) => {
     const px = (node, name) => parseFloat(node.style.getPropertyValue(name)), u = px(o.el.floor, "--tu"), soles = px(o.el.floor, "--top") + 0.668 * px(o.el.floor, "--scene");
     const all = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")];
@@ -2573,7 +2573,9 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.equal(of.querySelector(".pod-name").textContent, "");
   assert.ok(shown.textContent && shown.dataset.shown === shown.textContent && parseFloat(of.style.getPropertyValue("--name")) > 0, "the model is what is measured");
   stands(anon, "teams without a name");
-  assert.match(chatCss, /\.stage \[data-lifted\] \.desk:not\(\.compact, \.worker\) \.arc-meta, \.stage \.desk\[data-lifted\]:not\(\.compact, \.worker\) \.arc-meta \{ opacity: 0; \}/);
+  // Whether a model is shown is up to the floor, never to one wheel that makes room for its name.
+  assert.match(chatCss, /\.stage > \.floor\[data-hide-models\] \.desk \.arc-meta \{ opacity: 0; \}/);
+  assert.doesNotMatch(chatCss, /data-lifted[^{}]*\.arc-meta/);
   const emptyOffice = office({ width: 760, height: 764, theme: "clockwork", motion: true });
   emptyOffice.draw(chat(), true);
   emptyOffice.arrive();
@@ -2581,6 +2583,68 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   crowded.orbit.reset();
   assert.equal(crowded.el.floor.style.getPropertyValue("--k"), "", "reset clears --k");
   assert.equal(crowded.el.floor.style.getPropertyValue("--tu"), "", "reset clears --tu");
+});
+
+test("the wheels of a floor all show their model or none does, and no name meets the figure over it", () => {
+  const [RINGS, G, ASCENDER] = ["RING", "OfficeGears", "ARC_ASCENDER"].map((name) => office().page.run(name)), R = RINGS.lead;
+  const names = ["运行卡片最小原型交付组长", "主 AGN 重复加载探索组长", "界面字号", "Accessibility-first contrast palette", "修复 Provider reload 与 MCP 探测", "消息列表收尾", "调查·启动耗时", "Windows 托盘", "会议桌滚动评审", "AgentNave", "评审"];
+  const models = ["Opus 5.6", "GPT-6.1 Sol", "Gemini 3.1 Pro Preview", "DeepSeek V4 Chat", "GLM-5.1", "Qwen 4 Max"];
+  const px = (node, name) => parseFloat(node.style.getPropertyValue(name));
+  const crew = (n) => Array.from({ length: n }, (_, i) => {
+    const own = { role: names[i % names.length], identity: { provider: "claude", model: models[i % models.length], model_short: models[i % models.length] }, effort: i % 2 ? "high" : "xhigh", status: "running" };
+    return i % 3 ? [desk(`t${i}`, { lead: null }, own), desk(`t${i}w`, { lead: `t${i}` })] : [desk(`t${i}`, null, { ...own, bot: i % 2 ? "pro" : undefined })];
+  });
+  // What a reader sees, from what is on the page alone: true if every wheel shows its model, false if none does.
+  const seen = (o, what) => {
+    const { floor } = o.el, wheels = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")], k = o.orbit.camera().k;
+    const u = px(floor, "--tu"), au = px(floor, "--au"), scene = px(floor, "--scene"), top = px(floor, "--top") - R, off = ["data-hide-models", "data-hide-arc"].some((name) => floor.hasAttribute(name));
+    assert.ok(wheels.length > 0, what);
+    const shown = wheels.map((node) => {
+      const lead = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, arc = lead.querySelector(".arc-meta"), label = node === lead ? lead.querySelector(".role") : node.querySelector(".pod-name");
+      const lines = label.textContent.split("\n"), lift = px(node, "--lift"), wide = (line) => [...line].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 0.98 : 0.56), 0) * 13 * u, at = `${what}, ${lines.join("/")}`;
+      const soles = top + (wide(lines[0]) / 2 > 0.425 * scene ? 0.708 : 0.668) * scene - lift, y = px(node, "--name") - R;
+      assert.ok((y + 1.2 * u - soles) / u >= 1.99, `${at}: air between the soles and the name`);
+      lines.forEach((line, i) => assert.ok(Math.hypot(wide(line) / 2, y + (i * 14.2 + 12.2) * u) <= G.wheel(G.TEETH.lead).root - G.RIM - 2 * u + 0.1, `${at}: line ${i + 1} stays in the wheel`));
+      // A name is whole, or cut short at its end; and what is cut short is whole where one hovers.
+      const said = lines.join("").replace(/\s/g, ""), full = label.dataset.fullName.replace(/\s/g, "");
+      assert.ok(said === full || (said.endsWith("…") && full.startsWith(said.slice(0, -1)) && said.length > 3), at);
+      const model = arc.querySelector("textPath").textContent;
+      if (off || !model) return false;
+      const r = Number(/A([\d.]+) /.exec(arc.querySelector("path").getAttribute("d"))[1]) - 0.08 * 12 * au;
+      for (const [x, h] of [[0.08, 0.028], [0.16, 0.056]]) assert.ok((r - Math.hypot(x * scene, top + h * scene - lift)) * k >= 1.6, `${at}: hair, ears and horns keep clear of ${model}`);
+      assert.ok((R - r - ASCENDER * 12 * au) * k > 2, `${at}: and the model of the rim`);
+      return true;
+    });
+    assert.ok(shown.every((one) => one === shown[0]), `${what}: all of them or none, not ${shown}`);
+    return shown[0];
+  };
+  // [the window, the stage in it]
+  const windows = [["1920x1080", 1232, 956], ["1512x889", 824, 765], ["1440x900", 760, 776], ["1280x800", 648, 676], ["1100x700", 662, 576]];
+  for (const theme of ["clockwork", "tide"]) for (const n of [6, 11]) for (const [win, width, height] of windows) {
+    const o = office({ width, height, theme }), what = `${theme} ${win}, ${n}`;
+    o.draw(chat(...crew(n)), true);
+    assert.equal(seen(o, what), true, `${what}: everyone's model is there to read`);
+    assert.equal(o.node("t2").querySelector(".role").textContent.includes("…") || o.node("t2").closest(".pod").querySelector(".pod-name").textContent.includes("…"), false, `${what}: four characters always fit`);
+    // By the fingers as well, further out or nearer, at every step of the way.
+    for (const by of [0.9, 0.9, 1.2, 1.2, 1.2, 1.3]) { o.orbit.zoom(by, width / 2, height / 2, true); seen(o, `${what}, by ${by}`); }
+  }
+  // Where there really is no room for both, nobody shows it, and the names have that room.
+  const small = office({ width: 520, height: 420 });
+  small.draw(chat(...crew(11)), true);
+  assert.equal(seen(small, "a very small window"), false);
+  // And it is back once there is room again; another office starts anew.
+  small.resize(824, 765);
+  assert.equal(seen(small, "larger again"), true);
+  small.orbit.reset();
+  assert.equal(small.el.floor.hasAttribute("data-hide-models"), false);
+});
+
+test("a model too long for the rim is cut short there, never left out or run off its end", () => {
+  const run = office().page.run, [cut, width] = ["cutArcModel", "measureArcPx"].map(run);
+  assert.equal(cut("Gemini 3.1 Pro Preview", 110, 12), "Gemini 3.1 Pro…");
+  assert.equal(cut("Supercalifragilistic", 60, 12), "Superca…");
+  assert.equal(cut("Opus 5.6", 1, 12), "", "not even one letter");
+  for (const room of [40, 60, 80, 110]) assert.ok(width(cut("Gemini 3.1 Pro Preview", room, 12), 12) <= room);
 });
 
 test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI keyframe so screen font sizes never flash or exceed 20px", () => {
@@ -2673,7 +2737,7 @@ test("boss effort renders from speaker.effort or existing-session boss_effort fa
   o.draw(c);
   assert.equal(o.el.boss.querySelector(".boss-usage"), null);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: 12px/);
+  assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: var\(--text-xs\)/);
   assert.match(css, /@container \(max-width: 720px\) \{\s*\.boss-usage-detail \{ display: none; \}/);
   assert.match(css, /\.fh-sum \.boss-usage \{ display: none; \}/);
 });

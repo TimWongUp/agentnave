@@ -70,5 +70,8 @@
       guidance: Array.isArray(guidance) ? guidance.map(String) : [], rest: rest.trim() };
   }
 
-  AN.messageBody = { path, fetchText, report };
+  // Whether the service sent it, readable or not: it begins with the wrapper. Someone may well write about the tag further in.
+  const isUpdate = (text) => OPENING.test(text || "");
+
+  AN.messageBody = { path, fetchText, report, isUpdate };
 })();

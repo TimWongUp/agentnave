@@ -104,6 +104,7 @@ const circlePath = (r, x = 0, y = 0) => `M${(x + r).toFixed(1)} ${y.toFixed(1)}a
 let arcSeq = 0;
 const ARC_RIM_GAP = 2.4; // screen px between glyph cap/ascender top (incl. AA) and innermost ring/gear edge across all zooms
 const ARC_ASCENDER = 0.77; // rendered glyph ascender + AA height above SVG baseline as a share of fontPx
+const ARC_FOOT = 0.08; // and how far under it the glyphs reach there
 const ARC_SPEC = {
   // Innermost visible rim radius in disc coordinates (R=144 for layer-2, R=232 for boss):
   // - plain direct: the inner edge of the rim around it (137.0)
@@ -113,9 +114,9 @@ const ARC_SPEC = {
   lead: {
     R: 144, rim: 137.0,
     markRim: { lead: 135.1, review: 135.1, pro: 134.4 },
-    outer: 134, span: (66 * Math.PI) / 180, maxSpan: (76 * Math.PI) / 180,
+    outer: 134, span: (74 * Math.PI) / 180, maxSpan: (80 * Math.PI) / 180,
   },
-  boss: { R: 232, rim: 229.2, outer: 224, span: (62 * Math.PI) / 180, maxSpan: (72 * Math.PI) / 180 },
+  boss: { R: 232, rim: 229.2, outer: 224, span: (66 * Math.PI) / 180, maxSpan: (77 * Math.PI) / 180 },
 };
 function arcRim(kind, markKind = "") {
   const spec = ARC_SPEC[kind];
@@ -175,14 +176,23 @@ function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
   // Never clip the model name on SVG textPath: show it whole if it fits the arc, otherwise hide (hover still shows it).
   return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
 }
+// A model too long for the rim of a wheel is cut short, at a word if it can be: the wheels all say theirs, or none does.
+function cutArcModel(model, maxPx, fontPx) {
+  const fits = (part) => measureArcPx(`${part}…`, fontPx) <= maxPx, words = model.split(" ");
+  while (words.length > 1) { words.pop(); if (fits(words.join(" "))) return `${words.join(" ")}…`; }
+  const cut = letters(model);
+  while (cut.length > 1 && !fits(cut.join("").trimEnd())) cut.pop();
+  return cut.length > 1 ? `${cut.join("").trimEnd()}…` : "";
+}
 function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.camera?.()?.k || 1) {
   if (!arc) return;
   const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
   const r = arcRadius(arc.kind, au, k, arc.markKind || "");
-  const usable = 2 * r * (span - 0.06);
-  const maxUsable = 2 * r * ((maxSpan || span) - 0.06);
-  const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
-  const needSpan = shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
+  // A browser spaces the letters of an SVG for the size they have on the screen, where small ones stand further apart: they are
+  // measured at that size, and the rim along with them. Measured as large as they are in the world, the last one falls off the arc.
+  const onScreen = 12 / fontPx, usable = 2 * r * (span - 0.06) * onScreen, maxUsable = 2 * r * ((maxSpan || span) - 0.06) * onScreen;
+  const shown = fitArcMeta(arc.model, arc.effort, usable, 12, maxUsable) || (arc.kind === "lead" && arc.model ? cutArcModel(arc.model, maxUsable, 12) : "");
+  const needSpan = shown && measureArcPx(shown, 12) > usable ? (maxSpan || span) : span;
   if (Math.abs(arc.r - r) > 0.2 || arc.span !== needSpan) {
     arc.r = r;
     arc.span = needSpan;
@@ -1588,15 +1598,37 @@ function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fa
 // where the round is wider. In units of the text: one line under the other, where the ink of a line begins and ends in it, and
 // the air it keeps to the soles; `pad` is what its corners keep to the innermost line of the wheel, and `air` what a figure does that is lifted.
 const NAME = { row: 14.2, from: 1.2, to: 13.1, corner: 12.2, clear: 2, pad: 2.02, share: 0.42, give: 3, air: 2.3 };
+// How far up a figure can go until what is highest on it, a spark over the head or horns and ears to its sides, is `r` from the
+// middle of the wheel.
+const headroom = (r, { scene, top }) => Math.min(...[[0.08, HAIR], [0.17, 0.056]].map(([x, y]) => top + y * scene - RING.lead + Math.sqrt(Math.max(0, r ** 2 - (x * scene) ** 2))));
+// The same under the model along the upper rim, at a camera of `k`. On the screen 3px stay between the two, and 2px where everyone is
+// so small that a horn or an ear moves by less. Below 0 the model lies on their heads.
+function underModel(at, kind, k) {
+  const au = Orbit.arcUnit(k), air = Math.min(3, Math.max(2, 10 * k - 1.1));
+  return headroom(arcRadius("lead", au, k, kind) - ARC_FOOT * 12 * au - air / k, at);
+}
+// How far to a side a name between the legs of the desk may reach: under a model right up to them.
+const betweenLegs = (scene, u, near) => (near ? 0.425 * scene - 0.5 * u : DESK_LEGS * scene - 2 * u);
+// Whether there is room for the model over a head and a name of LEAST characters under the soles. That is asked of all wheels
+// at once and not of each name: so everyone's model is shown, or, in the very smallest window or on the very fullest floor, nobody's.
+const LEAST = 4.01;
+function modelsFit(u, at, k, kinds) {
+  const { from, corner, clear, pad } = NAME, half = (LEAST * 13 * u) / 2;
+  return half <= betweenLegs(at.scene, u, true) && kinds.every((kind) => {
+    const spare = underModel(at, kind, k), low = at.top + SOLE * at.scene - RING.lead - spare + (clear - from + corner) * u;
+    return spare >= 0 && Math.hypot(half, low) <= arcRim("lead", kind) - pad * u;
+  });
+}
 // How `raw` stands under a figure whose hair, scene and soles are where inPlate has them: { lines, top, lift }. In one line if
 // there is room for it, else in two. On a full floor, where the text is large for the wheel, the figure goes up by `lift` to make
-// room: into that of the model along the upper rim, which is not shown there then (a hover says it). What fits in no way is cut short.
-function underSoles(raw, u, { scene, top }, kind, measure) {
+// room, as far as `spare` lets it: until it is under the model. Without `spare` no model is shown, and it has the room of that as
+// well. What fits in no way is cut short, and a hover says it all.
+function underSoles(raw, u, { scene, top }, kind, measure, spare) {
   const { row, from, to, corner, clear, pad, share, give, air } = NAME, R = RING.lead, rim = arcRim("lead", kind), text = String(raw || "").trim();
-  const inner = rim - pad * u, feet = (widths) => top + (widths[0] / 2 + 2 * u > DESK_LEGS * scene ? DESK_FOOT : SOLE) * scene - R; // a wide one ends under the legs of the desk
+  const inner = rim - pad * u, legs = betweenLegs(scene, u, spare != null);
+  const feet = (widths) => top + (widths[0] / 2 > legs ? DESK_FOOT : SOLE) * scene - R; // a wide one ends under the legs
   const lack = ({ widths }) => feet(widths) + (clear - from) * u - low(widths); // how far up the figure has to go for it
-  // As far up as the rim lets what is highest on them: a spark over the head, and horns and ears to its sides.
-  const most = Math.max(0, Math.min(...[[0.08, HAIR], [0.17, 0.056]].map(([x, y]) => top + y * scene - R + Math.sqrt(Math.max(0, (rim - air * u) ** 2 - (x * scene) ** 2)))));
+  const most = spare != null ? Math.max(0, spare) : Math.max(0, headroom(rim - air * u, { scene, top }));
   const under = (i, w) => Math.sqrt(Math.max(0, inner * inner - (w * w) / 4)) - (i * row + corner) * u;
   const low = (widths) => Math.min(...widths.map((w, i) => (w < 2 * inner ? under(i, w) : -Infinity)));
   const stand = ({ lines, widths }, lift) => {
@@ -1605,17 +1637,19 @@ function underSoles(raw, u, { scene, top }, kind, measure) {
   };
   const whole = { lines: [text], widths: [measure(text)], rank: 0 }, ways = [whole, ...nameBreaks(text, measure)];
   // The first that fits as they sit; if none does, the one they have to make least room for, or a little more for a better break.
-  for (const rank of [2, 9]) {
+  // Under a model it is rather cut short than broken off for a single character.
+  for (const rank of [2, spare != null ? 4 : 9]) {
     const fair = ways.filter((one) => one.rank <= rank), way = fair.find((one) => lack(one) <= 0);
     if (way) return stand(way, 0);
     const near = fair.filter((one) => lack(one) <= most).sort((a, b) => lack(a) + 2 * a.rank * u - lack(b) - 2 * b.rank * u)[0];
     if (near) return stand(near, Math.min(most, lack(near) + give * u));
   }
   const wide = (i, w) => 2 * Math.sqrt(Math.max(0, inner * inner - Math.max(0, feet([w]) - most + (clear - from + i * row + corner) * u) ** 2));
-  const between = 2 * (DESK_LEGS * scene - 2 * u), room = Math.min(wide(0, 0), Math.max(between, wide(0, Infinity))); // between the legs of the desk, or under them
+  const room = Math.min(wide(0, 0), Math.max(2 * legs, wide(0, Infinity))); // between the legs of the desk, or under them
   const first = nameBreaks(text, measure).filter(({ rank, widths }) => rank < 3 && widths[0] <= room).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
   const fill = (part, most) => { let cut = letters(part); while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop(); return `${cut.join("").trimEnd()}…`; };
-  const lines = first ? [first, fill(text.slice(first.length).trim(), wide(1, measure(first)))] : [fill(text, room)];
+  const rest = first && fill(text.slice(first.length).trim(), wide(1, measure(first)));
+  const lines = first && letters(rest).length > 2 && measure(rest) <= wide(1, measure(first)) ? [first, rest] : [fill(text, room)];
   return stand({ lines, widths: lines.map(measure) }, most);
 }
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
@@ -1809,7 +1843,7 @@ const Orbit = (() => {
     // Before the rest, which reads styles: so the page is styled once for both.
     const was = textUnit, still = raw || !drawn || !canAnimate();
     textUnit = textAt(next.k);
-    if (drawn && (still ? textUnit !== was : textUnit > was)) standNames();
+    if (drawn && (still ? textUnit !== was || next.k !== from.k : textUnit > was || next.k < from.k)) standNames(); // the model along the rim is larger there as well
     syncTextScale(next.k);
     world.style.transform = shown = transform;
     world.toggleAttribute("data-near", next.k > 1.05); // the marks on the rings are drawn smaller up close
@@ -2128,7 +2162,7 @@ const Orbit = (() => {
     // but its name is put as it stands there again, for updateDesk and ChatSwarm have just written it anew.
     owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node));
     if (owed) {
-      for (const node of blocks) if (!isRoom(node)) standName(node);
+      standNames(blocks);
       return settle(quiet);
     }
     const { spots, ...found } = arrange({ blocks, rest });
@@ -2173,7 +2207,7 @@ const Orbit = (() => {
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn || quiet);
     if (!flight) syncTextScale(cam.k, true);
-    for (const node of blocks) if (!isRoom(node)) standName(node);
+    standNames(blocks);
     if (!flight) fitSeatCards();
     anchor();
     drawn = true;
@@ -2211,17 +2245,22 @@ const Orbit = (() => {
     }
     return ems.get(part);
   }
-  function standNames() {
-    for (const node of placed.keys()) if (node !== el.boss && !isRoom(node)) standName(node);
+  const leadOf = (node) => (node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node);
+  function standNames(nodes = placed.keys()) {
+    if (!text || !plate) return;
+    const wheels = [...nodes].filter((node) => node !== el.boss && !isRoom(node)), k = Math.max(0.1, cam.k || 1);
+    const models = modelsFit(textUnit || text, plate, k, [...new Set(wheels.map((node) => leadOf(node)?.dataset.kind || ""))]);
+    world.toggleAttribute("data-hide-models", !models);
+    for (const node of wheels) standName(node, models ? k : 0);
   }
-  function standName(node) {
-    const desk = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, nm = desk?.querySelector(".nm");
-    if (!nm || !text || !plate) return;
+  function standName(node, k) {
+    const desk = leadOf(node), nm = desk?.querySelector(".nm");
+    if (!nm) return;
     // Without a name of its own the model is what stands there, and .nm keeps its [model, effort] children intact.
     const named = node === desk ? desk.querySelector(".role") : node.querySelector(".pod-name"), label = named?.textContent ? named : nm.children[0];
     if (!label) return;
     if (label.textContent !== label.dataset.shown) label.dataset.fullName = label.textContent;
-    const u = textUnit || text, { lines, top, lift } = underSoles(label.dataset.fullName, u, plate, desk.dataset.kind || "", (s) => nameEms(s) * 13 * u * 1.001);
+    const u = textUnit || text, kind = desk.dataset.kind || "", { lines, top, lift } = underSoles(label.dataset.fullName, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
     label.dataset.shown = lines.join("\n");
     setText(label, label.dataset.shown);
     for (const [name, value] of [["--name", top], ["--lift", lift]]) if (node.style.getPropertyValue(name) !== `${value.toFixed(2)}px`) node.style.setProperty(name, `${value.toFixed(2)}px`);
@@ -2327,6 +2366,7 @@ const Orbit = (() => {
     world.style.setProperty("--tu", "");
     world.style.setProperty("--su", "");
     world.style.setProperty("--au", "");
+    world.removeAttribute("data-hide-models");
     order = [];
     placed.clear();
     bodies.clear();
@@ -2535,10 +2575,10 @@ const Orbit = (() => {
   window.addEventListener("agentnave:resized", rest);
   document.fonts?.ready?.then(() => {
     if (!drawn || !visible()) return;
-    for (const node of order) if (!isRoom(node)) standName(node);
+    standNames(order);
     fitSeatCards(true);
   });
-  return { on, place, reset, carry, follow, wide, zoom, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
+  return { on, place, reset, carry, follow, wide, zoom, arcUnit, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
 
 if (el.wires) {

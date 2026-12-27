@@ -6,8 +6,19 @@ function tpFirst(text) {
   const lines = plain(text).split("\n").map((l) => l.trim().replace(/^([-*+]|\d+[.)])\s+/, "")).filter(Boolean);
   return lines.find((l) => l.length > 6) || lines[0] || "";
 }
-// The first sentence that says something.
-const tpSentence = (text) => /^.{6,}?(?:[。！？]|[.!?](?=\s|$))/.exec(tpFirst(text))?.[0] || tpFirst(text);
+// The first sentence that says something. A full stop after a number in a list (1.) or a short form (e.g.) ends none, nor do
+// several in a row, nor one that a small letter follows.
+const TP_SHORT = /(?:^|[^\w.])(?:\d{1,2}|[A-Za-z]|(?:[A-Za-z]\.)+[A-Za-z]|vs|cf|fig|no|approx|Mr|Ms|Mrs|Dr)$/i;
+function tpSentence(text) {
+  const line = tpFirst(text);
+  for (const { 0: mark, index } of line.matchAll(/。+|[！？]|\.+(?=\s|$)|[!?](?=\s|$)/g)) {
+    const end = index + mark.length;
+    if (index < 6 || (end < line.length && mark.length > 1)) continue;
+    if (mark === "." && (TP_SHORT.test(line.slice(0, index)) || /^\s+[a-z]/.test(line.slice(end)))) continue;
+    return line.slice(0, end);
+  }
+  return line;
+}
 const tpRoundKey = (m) => `${m.conversation}|${m.round}`;
 // What a desk's stream lists: its own messages, plus the other seats' answers in its rounds.
 function deskStream(list, ctx, key) {
@@ -375,7 +386,7 @@ function tpDirectory(c, ctx) {
   // A turn the service woke the lead with, whether or not it can be read.
   const woken = (m) => {
     const began = ctx.delegations?.get(m.delegation?.invocation_id)?.message;
-    return Boolean(reportOf(m)) || /<swarm_updates>/.test(m.text || "") || Boolean(began && began !== m.id);
+    return Boolean(reportOf(m)) || Boolean(AN.messageBody?.isUpdate(m.text)) || Boolean(began && began !== m.id);
   };
   const team = (t) => (t.prompt.delegation?.invocation_id ? taskTopics.filter((one) => one !== t && under(one, t.prompt.delegation.invocation_id)) : []);
   for (const t of taskTopics) {

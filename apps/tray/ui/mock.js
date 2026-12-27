@@ -74,15 +74,17 @@
     const btnBg = theme === "light" ? "#1f6feb" : "#3b82f6";
     const cmd = provider === "antigravity" ? "agy acp --login" : provider === "codex" ? "codex login" : "claude auth login";
     const out = mockLoginOutputs[provider] || mockLoginOutputs.claude;
+    const text = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim(); // the frame has none of theme.css
+    const button = `font:${text("--fw-regular")} ${text("--text-sm")}/${text("--lh-snug")} sans-serif`;
     frame.removeAttribute("src");
-    frame.srcdoc = `<!doctype html><html><body style="margin:0;padding:16px;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;background:${bg};color:${fg};display:flex;flex-direction:column;justify-content:space-between;min-height:100vh;box-sizing:border-box;">
+    frame.srcdoc = `<!doctype html><html><body style="margin:0;padding:16px;font:${text("--text-sm")}/${text("--lh-relaxed")} ui-monospace,SFMono-Regular,Menlo,monospace;background:${bg};color:${fg};display:flex;flex-direction:column;justify-content:space-between;min-height:100vh;box-sizing:border-box;">
       <div>
         <div style="color:${muted}">$ ${cmd}  # ${String(label || accountId || "default").replace(/[<>&]/g, "")}</div>
         <pre style="margin:8px 0 0;white-space:pre-wrap;word-break:break-all;font:inherit">${out.replace(/\x1b\][^\x07]*\x07|\x1b\[[0-9;]*m/g, "").replace(/[<>&]/g, "")}</pre>
       </div>
       <div style="display:flex;gap:8px;margin-top:12px">
-        <button id="mock-complete" type="button" style="padding:6px 12px;border:0;border-radius:6px;background:${btnBg};color:#fff;font:12px/1.4 sans-serif;cursor:pointer;">模拟登录成功</button>
-        <button id="mock-fail" type="button" style="padding:6px 12px;border:1px solid ${muted};border-radius:6px;background:transparent;color:${fg};font:12px/1.4 sans-serif;cursor:pointer;">模拟失败</button>
+        <button id="mock-complete" type="button" style="padding:6px 12px;border:0;border-radius:6px;background:${btnBg};color:#fff;${button};cursor:pointer;">模拟登录成功</button>
+        <button id="mock-fail" type="button" style="padding:6px 12px;border:1px solid ${muted};border-radius:6px;background:transparent;color:${fg};${button};cursor:pointer;">模拟失败</button>
       </div>
       <script>
         document.getElementById("mock-complete").addEventListener("click", () => {

@@ -573,7 +573,9 @@ const ChatSwarm = (() => {
     parts.names.clear();
     const looks = (d) => !d ? "none" : d.room && ["done", "off"].includes(status(d)) ? "idle" : d.status === "pending" && status(d) === "run" ? "queue" : status(d);
     const RANK = ["ask", "bad", "run", "queue", "done", "idle", "off", "wait", "none"];
-    const sign = ([x, y], text, tone) => { const node = sv("text", { class: "c n", x: x.toFixed(2), y: (y + nest.size * 0.155).toFixed(2), "font-size": (nest.size * (text.length > 1 ? 0.36 : 0.44)).toFixed(2), "data-s": tone, "data-k": tone }); node.textContent = text; return node; };
+    // A number is as large as its cell has room for, of the sizes there are (chat.css, .hive-map .n).
+    const sizeOf = (text) => { const room = nest.size * (text.length > 1 ? 0.36 : 0.44); return room > 14 ? "md" : room > 12.5 ? "sm" : room > 11.5 ? "xs" : "micro"; };
+    const sign = ([x, y], text, tone) => { const node = sv("text", { class: "c n", x: x.toFixed(2), y: (y + nest.size * 0.155).toFixed(2), "data-size": sizeOf(text), "data-s": tone, "data-k": tone }); node.textContent = text; return node; };
     const MARK = { ask: "?", bad: "!" };
     const hit = ({ id, title, say, scope }, spot, extra, ...children) => {
       const g = sv("g", { class: `u${extra}${looked === id ? " cur" : ""}`, role: "button", tabindex: "0", title, "aria-label": say, "data-unit": id }, sv("polygon", { class: "hull", points: points(hex(...spot, radius)) }), ...children);
