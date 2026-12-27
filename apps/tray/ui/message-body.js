@@ -65,7 +65,7 @@
     const said = GUIDANCE.exec(rest), guidance = said ? parse(unescape(said[1])) : [];
     if (said && Array.isArray(guidance)) rest = rest.slice(said[0].length);
     if (!data.events.length && !guidance?.length) return null; // nothing in it to show
-    return { events: data.events, pending: Array.isArray(data.pending) ? data.pending.length : 0,
+    return { events: data.events, pending: Array.isArray(data.pending) ? data.pending.length : 0, waiting: Array.isArray(data.pending) ? data.pending : [],
       conflicts: (Array.isArray(data.file_conflicts) ? data.file_conflicts : []).map((c) => c?.path).filter(Boolean),
       guidance: Array.isArray(guidance) ? guidance.map(String) : [], rest: rest.trim() };
   }
