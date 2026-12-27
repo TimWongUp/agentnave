@@ -70,56 +70,71 @@ fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
     }
 }
 
-/// How one new specialist's directory is undone on rollback without touching symlinks.
-enum HomeUndo {
-    /// Directory did not exist before; remove only if created as a plain directory with no
-    /// escaping symlinks in its ancestors.
-    RemoveNewDir(PathBuf),
-    /// Plain directory existed before (with no escaping symlinks in its ancestors); restore or
-    /// remove only a plain PERSONA.md.
-    RestorePersona {
+/// Pre-verified recovery plan for one new specialist's home directory, built under
+/// `bots::store::writing()` before any file is written. Every entry is proven recoverable:
+/// any escaping symlink, non-directory home, non-regular PERSONA.md, or unreadable existing
+/// PERSONA.md aborts confirmation during preflight before touching disk.
+enum PlannedHome {
+    /// Directory did not exist before; remove only if this confirmation attempted to create it.
+    NewDir(PathBuf),
+    /// Plain directory existed before; restore or remove only a plain PERSONA.md if mutated.
+    ExistingDir {
         dir: PathBuf,
-        previous: Option<Vec<u8>>,
+        previous_persona: Option<Vec<u8>>,
     },
-    /// Pre-existing symlink/non-dir (on the dir, any ancestor, or PERSONA.md): never touch.
-    Untouched,
 }
 
-/// The specialists one confirmation creates, undone together when a later write fails.
-struct CreatedBots {
-    bots_path: PathBuf,
+/// Batch preflight recovery plan for all `new_bots`, built before any write begins.
+struct NewBotPlan {
     home: PathBuf,
     bots_root: PathBuf,
+    homes: Vec<PlannedHome>,
+}
+
+/// The specialists one confirmation attempted to create; rollback reverts only `..attempted`.
+struct CreatedBots {
+    bots_path: PathBuf,
     previous: Option<Vec<u8>>,
-    homes: Vec<HomeUndo>,
+    plan: NewBotPlan,
+    attempted: usize,
 }
 
 impl CreatedBots {
     fn undo(&self) {
         restore_snapshot(&self.bots_path, self.previous.as_deref());
-        for home in &self.homes {
+        for home in &self.plan.homes[..self.attempted] {
             match home {
-                HomeUndo::RemoveNewDir(dir)
+                PlannedHome::NewDir(dir)
                     if bots::store::check_no_escaping_symlinks(
                         dir,
-                        &self.home,
-                        &self.bots_root,
+                        &self.plan.home,
+                        &self.plan.bots_root,
                     )
                     .is_ok()
                         && bots::store::plain_dir(dir) =>
                 {
                     let _ = fs::remove_dir_all(dir);
                 }
-                HomeUndo::RestorePersona { dir, previous }
-                    if bots::store::check_no_escaping_symlinks(
-                        dir,
-                        &self.home,
-                        &self.bots_root,
-                    )
-                    .is_ok()
-                        && bots::store::plain_dir(dir) =>
+                PlannedHome::ExistingDir {
+                    dir,
+                    previous_persona,
+                } if bots::store::check_no_escaping_symlinks(
+                    dir,
+                    &self.plan.home,
+                    &self.plan.bots_root,
+                )
+                .is_ok()
+                    && bots::store::plain_dir(dir) =>
                 {
-                    restore_snapshot(&dir.join(bots::PERSONA_FILENAME), previous.as_deref());
+                    let persona = dir.join(bots::PERSONA_FILENAME);
+                    if let Some(bytes) = previous_persona
+                        && fs::symlink_metadata(&persona)
+                            .is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
+                        && fs::read(&persona).ok().as_deref() == Some(bytes.as_slice())
+                    {
+                        continue;
+                    }
+                    restore_snapshot(&persona, previous_persona.as_deref());
                 }
                 _ => {}
             }
@@ -127,59 +142,84 @@ impl CreatedBots {
     }
 }
 
-fn capture_home_undo(dir: PathBuf, home: &Path, bots_root: &Path) -> HomeUndo {
-    if bots::store::check_no_escaping_symlinks(&dir, home, bots_root).is_err() {
-        return HomeUndo::Untouched;
-    }
-    match fs::symlink_metadata(&dir) {
-        Err(err) if err.kind() == ErrorKind::NotFound => HomeUndo::RemoveNewDir(dir),
-        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-            let persona = dir.join(bots::PERSONA_FILENAME);
-            match fs::symlink_metadata(&persona) {
-                Err(err) if err.kind() == ErrorKind::NotFound => HomeUndo::RestorePersona {
-                    dir,
-                    previous: None,
-                },
-                Ok(pm) if pm.is_file() && !pm.file_type().is_symlink() => {
-                    match fs::read(&persona) {
-                        Ok(bytes) => HomeUndo::RestorePersona {
+/// Preflights every new specialist's home directory under `bots::store::writing()` before any
+/// write starts. Never follows symlinks and rejects any target whose prior state cannot be
+/// safely captured for rollback (such as an unreadable existing `PERSONA.md`).
+fn plan_new_bot_homes(
+    home: &Path,
+    bots_root: &Path,
+    new_bots: &[ProposalNewBot],
+) -> Result<NewBotPlan, (u16, String)> {
+    let mut homes = Vec::with_capacity(new_bots.len());
+    for bot in new_bots {
+        let dir = bots::store::bot_home(bots_root, &bot.id);
+        bots::store::check_no_escaping_symlinks(&dir, home, bots_root)
+            .map_err(|err| (400, format!("{}：{err}", bot.name)))?;
+        let planned = match fs::symlink_metadata(&dir) {
+            Err(err) if err.kind() == ErrorKind::NotFound => PlannedHome::NewDir(dir),
+            Err(err) => {
+                return Err((409, format!("{}：无法检查员工目录：{err}", bot.name)));
+            }
+            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+                let persona = dir.join(bots::PERSONA_FILENAME);
+                match fs::symlink_metadata(&persona) {
+                    Err(err) if err.kind() == ErrorKind::NotFound => PlannedHome::ExistingDir {
+                        dir,
+                        previous_persona: None,
+                    },
+                    Err(err) => {
+                        return Err((409, format!("{}：无法检查旧人设文件：{err}", bot.name)));
+                    }
+                    Ok(pm) if !pm.is_file() || pm.file_type().is_symlink() => {
+                        return Err((400, format!("{}：人设文件不能是符号链接或目录", bot.name)));
+                    }
+                    Ok(_) => {
+                        let bytes = fs::read(&persona).map_err(|err| {
+                            (
+                                409,
+                                format!("{}：无法读取旧人设文件，已拒绝本次确认：{err}", bot.name),
+                            )
+                        })?;
+                        PlannedHome::ExistingDir {
                             dir,
-                            previous: Some(bytes),
-                        },
-                        Err(_) => HomeUndo::Untouched,
+                            previous_persona: Some(bytes),
+                        }
                     }
                 }
-                _ => HomeUndo::Untouched,
             }
-        }
-        _ => HomeUndo::Untouched,
+            Ok(_) => {
+                return Err((400, format!("{}：Bot 目录不能是符号链接或非目录", bot.name)));
+            }
+        };
+        homes.push(planned);
     }
+    Ok(NewBotPlan {
+        home: home.to_path_buf(),
+        bots_root: bots_root.to_path_buf(),
+        homes,
+    })
 }
 
-/// Saves each new specialist the way the settings page does, or none of them.
+/// Saves each new specialist the way the settings page does, or rolls back only those attempted.
 fn create_bots(
     root: &Path,
     home: &Path,
     new_bots: &[ProposalNewBot],
+    plan: NewBotPlan,
     skills: &BTreeMap<String, Vec<BotSkillRef>>,
     quiescence: Option<&UpgradeQuiescence<'_>>,
     bots_guard: &MutexGuard<'static, ()>,
 ) -> Result<CreatedBots, (u16, String)> {
     let bots_path = root.join("bots.json");
-    let bots_root = bots::store::read_bots(root)
-        .map_err(|e| (e.status, e.message))?
-        .bots_root(home);
     let previous = snapshot_checked(&bots_path, "bots.json")?;
     let mut created = CreatedBots {
         previous,
         bots_path,
-        home: home.to_path_buf(),
-        bots_root: bots_root.clone(),
-        homes: Vec::new(),
+        plan,
+        attempted: 0,
     };
-    for bot in new_bots {
-        let dir = bots::store::bot_home(&bots_root, &bot.id);
-        let undo = capture_home_undo(dir, home, &bots_root);
+    for (idx, bot) in new_bots.iter().enumerate() {
+        created.attempted = idx + 1;
         let saved = bots::store::save_bot_locked(
             root,
             home,
@@ -199,9 +239,6 @@ fn create_bots(
             quiescence,
             bots_guard,
         );
-        // Only record a home for rollback after save_bot_locked may have touched it, or undo prior
-        // bots immediately; `Untouched` is a no-op so symlinks are never mutated or removed.
-        created.homes.push(undo);
         if let Err(err) = saved {
             created.undo();
             return Err((err.status, format!("{}：{}", bot.name, err.message)));
@@ -489,6 +526,16 @@ where
     };
     let prev_library = snapshot_checked(&library_path, "library.json")?;
 
+    let new_bot_plan = if proposal.new_bots.is_empty() {
+        None
+    } else {
+        let bots_root = bots_file_opt
+            .as_ref()
+            .expect("bots_file loaded when new_bots non-empty")
+            .bots_root(home);
+        Some(plan_new_bot_homes(home, &bots_root, &proposal.new_bots)?)
+    };
+
     let members_tx = crate::members::begin_seat_models(root, &seat_picks)?;
     let members_document = members_tx.as_ref().and_then(|tx| tx.document.clone());
 
@@ -530,11 +577,12 @@ where
         wrote_bots = true;
     }
     // After the edits of other specialists: creating one reads the file again.
-    if !proposal.new_bots.is_empty() {
+    if let Some(plan) = new_bot_plan {
         match create_bots(
             root,
             home,
             &proposal.new_bots,
+            plan,
             &new_skills,
             quiescence,
             &bots_guard,

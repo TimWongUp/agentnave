@@ -987,6 +987,167 @@ fn proposal_validation_and_confirm_protect_symlinks_members_sha_and_remove_failu
 }
 
 #[test]
+fn confirm_proposal_preflights_new_bot_homes_and_rolls_back_only_attempted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let bots_root = tmp.path().join("bots");
+    fs::create_dir_all(data.join("library-proposals")).unwrap();
+    fs::create_dir_all(&bots_root).unwrap();
+    let bots_doc = json!({
+        "version": 3, "root": bots_root.display().to_string(), "steward_enabled": false,
+        "bots": [{"id": "coder", "description": "写代码"}]
+    });
+    fs::write(data.join("bots.json"), bots_doc.to_string()).unwrap();
+    let members_doc = json!({
+        "version": 1,
+        "clis": {"claude": {"models": {"opus": {}}}},
+        "modes": {"task": {}, "discussion": {}}
+    });
+    fs::write(data.join("members.json"), members_doc.to_string()).unwrap();
+    let bots_before = fs::read(data.join("bots.json")).unwrap();
+    let members_before = fs::read(data.join("members.json")).unwrap();
+
+    let bot_json = |id: &str, persona: &str, account: Option<&str>| {
+        json!({
+            "id": id, "name": format!("员工-{id}"), "description": "职责", "persona": persona,
+            "provider": "claude", "account": account, "model": "haiku", "effort": "high"
+        })
+    };
+    let write_batch = |id: &str, new_bots: Value| {
+        let prop = json!({
+            "version": 1, "id": id, "created_at": "2026-12-27T00:00:00Z",
+            "source_host": "claude", "summary": "批量新建员工",
+            "base_sha256": read_library_sha(&data).unwrap(),
+            "new_bots": new_bots
+        });
+        fs::write(
+            data.join("library-proposals").join(format!("{id}.json")),
+            prop.to_string(),
+        )
+        .unwrap();
+        prop_sha(&data, id)
+    };
+
+    // 1. Batch execution failure on 2nd specialist rolls back 1st (restoring existing readable
+    // PERSONA.md), never creates 2nd's dir, and never touches 3rd's unattempted directory.
+    fs::create_dir_all(bots_root.join("first")).unwrap();
+    fs::write(bots_root.join("first/PERSONA.md"), "旧人设-一").unwrap();
+    fs::create_dir_all(bots_root.join("third")).unwrap();
+    let third_persona = bots_root.join("third/PERSONA.md");
+    fs::write(&third_persona, "旧人设-三").unwrap();
+    #[cfg(unix)]
+    let third_ino = {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(&third_persona).unwrap().ino()
+    };
+    let sha = write_batch(
+        "prop-second-fail",
+        json!([
+            bot_json("first", "新人设-一", None),
+            bot_json("second", "新人设-二", Some("missing-acct")),
+            bot_json("third", "新人设-三", None),
+        ]),
+    );
+    let err = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-second-fail", "proposal_sha256": sha}),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.0, 400);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+        "旧人设-一"
+    );
+    assert!(!bots_root.join("second").exists());
+    assert_eq!(fs::read_to_string(&third_persona).unwrap(), "旧人设-三");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(fs::metadata(&third_persona).unwrap().ino(), third_ino);
+    }
+    assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+    assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+    assert!(!data.join("library.json").exists());
+    assert!(
+        data.join("library-proposals/prop-second-fail.json")
+            .exists()
+    );
+    fs::remove_file(data.join("library-proposals/prop-second-fail.json")).unwrap();
+
+    // 2. Unreadable existing PERSONA.md (e.g. chmod 0200 on Unix) on 2nd specialist fails batch
+    // preflight BEFORE writing 1st specialist, members.json, bots.json, or overwriting 2nd's file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let first_persona = bots_root.join("first/PERSONA.md");
+        let first_ino = fs::metadata(&first_persona).unwrap().ino();
+        fs::create_dir_all(bots_root.join("locked")).unwrap();
+        let locked_persona = bots_root.join("locked/PERSONA.md");
+        fs::write(&locked_persona, "不可读旧人设").unwrap();
+        let locked_ino = fs::metadata(&locked_persona).unwrap().ino();
+        fs::set_permissions(&locked_persona, fs::Permissions::from_mode(0o200)).unwrap();
+
+        // Only run when the OS actually denies read (e.g. non-root user).
+        if fs::read(&locked_persona).is_err() {
+            let sha = write_batch(
+                "prop-unreadable-persona",
+                json!([
+                    bot_json("first", "新人设-一", None),
+                    bot_json("locked", "覆写人设", None),
+                ]),
+            );
+            let err = proposals::confirm_proposal(
+                &data,
+                tmp.path(),
+                &json!({"id": "prop-unreadable-persona", "proposal_sha256": sha}),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(err.0, 409, "{}", err.1);
+            // 1st specialist was never written (inode & content preserved).
+            assert_eq!(fs::read_to_string(&first_persona).unwrap(), "旧人设-一");
+            assert_eq!(fs::metadata(&first_persona).unwrap().ino(), first_ino);
+            // 2nd specialist's unreadable file was never overwritten (inode & mode preserved).
+            assert_eq!(fs::metadata(&locked_persona).unwrap().ino(), locked_ino);
+            assert_eq!(
+                fs::metadata(&locked_persona).unwrap().permissions().mode() & 0o777,
+                0o200
+            );
+            assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+            assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+            assert!(!data.join("library.json").exists());
+            fs::remove_file(data.join("library-proposals/prop-unreadable-persona.json")).unwrap();
+        }
+        fs::set_permissions(&locked_persona, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(fs::read_to_string(&locked_persona).unwrap(), "不可读旧人设");
+        fs::remove_dir_all(bots_root.join("locked")).unwrap();
+    }
+
+    // 3. Normal path reusing an existing plain readable directory succeeds and updates PERSONA.md.
+    let sha = write_batch(
+        "prop-reuse-ok",
+        json!([bot_json("first", "更新后人设-一", None)]),
+    );
+    let ok = proposals::confirm_proposal(
+        &data,
+        tmp.path(),
+        &json!({"id": "prop-reuse-ok", "proposal_sha256": sha}),
+        None,
+    )
+    .unwrap();
+    assert_eq!(ok["ok"], true);
+    assert_eq!(
+        fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+        "更新后人设-一"
+    );
+    let saved_bots = crate::bots::store::read_bots(&data).unwrap();
+    assert!(saved_bots.bots.iter().any(|b| b.id == "first"));
+    assert!(!data.join("library-proposals/prop-reuse-ok.json").exists());
+}
+
+#[test]
 fn confirm_proposal_rejects_v1_bots_without_mutating_library() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path().join("data");
