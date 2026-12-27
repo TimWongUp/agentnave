@@ -1788,14 +1788,14 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
           assert.ok(at.scene <= prevScene + 0.01, `${label} ${discKind} u=${u}: figure size must vary continuously without jumping up`);
         }
         prevScene = at.scene;
-        // Arc-to-hair clearance (using independent GPT horn coordinates x=0.16*scene, y=top+0.048*scene vs arc bottom)
+        // Arc-to-hair clearance (using independent GPT horn coordinates x=0.16*scene, y=top+0.056*scene vs arc bottom incl. descender margin)
         const au = Math.min(4.2, Math.max(0.55, 1.01 / k));
-        const rArcBot = arcRadius("lead", au, k, geared, discKind === "plain" ? "" : discKind) - 0.12 * 12 * au;
+        const rArcBot = arcRadius("lead", au, k, geared, discKind === "plain" ? "" : discKind) - 0.08 * 12 * au;
         const xHorn = 0.16 * at.scene;
         const yArcAtHorn = RINGS.lead - Math.sqrt(Math.max(0, rArcBot * rArcBot - xHorn * xHorn));
         const yHorn = at.top + 0.056 * at.scene;
         const arcToHornPx = (yHorn - yArcAtHorn) * k;
-        assert.ok(arcToHornPx >= 2.9, `${label} ${discKind} u=${u}: arc-to-horn screen gap ${arcToHornPx.toFixed(2)}px < 3px`);
+        assert.ok(arcToHornPx >= 3.0, `${label} ${discKind} u=${u}: arc-to-horn screen gap ${arcToHornPx.toFixed(2)}px < 3px`);
         // Font size >= 13px on Clockwork, line-height >= 1.05x (13.65), tabletop clearance >= 0.523*scene
         if (geared) {
           assert.ok(13 * u * k >= 13.0, `${label} ${discKind} u=${u}: screen font size ${(13 * u * k).toFixed(2)}px < 13px`);
@@ -1811,31 +1811,25 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
           const split = fitsSingle
             ? { text: nm, narrow: false }
             : page.run("balanceTwoLines")(nm, Math.min(at.line1 - 0.5, measU(nm) - 1), at.line2 - 0.5, measU);
-          // Steps a-d fit all <=8-CJK-width names without ellipsis up to u=3.45 (covering every real viewport down to 1280x800 dense);
-          // at the theoretical ceiling u=3.50 where 12% shrink and >=3px arc-to-horn are both saturated, rule (e) allows ellipsis rather than violating either hard bound.
-          if (u <= 3.45) {
-            assert.equal(split.narrow, false, `${label} ${discKind} ${tone} u=${u} "${nm}": must not truncate (line1=${at.line1.toFixed(1)}, line2=${at.line2.toFixed(1)})`);
-          }
+          assert.equal(split.narrow, false, `${label} ${discKind} ${tone} u=${u} "${nm}": must not truncate (line1=${at.line1.toFixed(1)}, line2=${at.line2.toFixed(1)})`);
           const parts = split.text.split("\n");
           assert.equal(parts.join("").replace(/\s+/g, ""), nm.replace(/\s+/g, ""), `${label} ${discKind} u=${u} "${nm}": no characters dropped`);
           assert.ok(parts.length <= 2, `${label} ${discKind} u=${u} "${nm}": at most 2 lines`);
           if (u <= 2.60 && (nm === "修复 Provider" || nm === "重构 Settings")) {
             assert.ok([nm, nm.replace(" ", "\n")].includes(split.text), `${label} u=${u} "${nm}": stays single-line or whole-word split on general screens (got ${JSON.stringify(split.text)})`);
           }
-          if (!split.narrow) {
-            if (parts.length === 1) {
-              const w1 = indepW(parts[0]);
-              const y1 = at.name - RINGS.lead + (at.rowh - 2) * u;
-              const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
-              assert.ok(gap1 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}": single-line rim gap ${gap1.toFixed(2)}px < 2px`);
-            } else {
-              const w1 = indepW(parts[0]), w2 = indepW(parts[1]);
-              const y1 = at.name2 - RINGS.lead + (at.rowh - 2) * u;
-              const y2 = at.name2 - RINGS.lead + (2 * at.rowh - 2) * u;
-              const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
-              const gap2 = (trueInnerRim - Math.hypot(w2 / 2, y2)) * k;
-              assert.ok(gap1 >= 2.0 && gap2 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): rim gaps ${gap1.toFixed(2)}px / ${gap2.toFixed(2)}px < 2px`);
-            }
+          if (parts.length === 1) {
+            const w1 = indepW(parts[0]);
+            const y1 = at.name - RINGS.lead + (at.rowh - 2) * u;
+            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
+            assert.ok(gap1 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}": single-line rim gap ${gap1.toFixed(2)}px < 2px`);
+          } else {
+            const w1 = indepW(parts[0]), w2 = indepW(parts[1]);
+            const y1 = at.name2 - RINGS.lead + (at.rowh - 2) * u;
+            const y2 = at.name2 - RINGS.lead + (2 * at.rowh - 2) * u;
+            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
+            const gap2 = (trueInnerRim - Math.hypot(w2 / 2, y2)) * k;
+            assert.ok(gap1 >= 2.0 && gap2 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): rim gaps ${gap1.toFixed(2)}px / ${gap2.toFixed(2)}px < 2px`);
           }
         }
       }
