@@ -1761,6 +1761,44 @@ test("what is said at a meeting is kept level only while it is shown, and is in 
   }
 });
 
+test("whoever is fading out at a meeting stays level to the last, and once they are gone nothing turns them any more", async () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const o = office({ motion: true, theme }), live = new Set(), ends = [];
+    Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
+      const endless = timing.iterations === Infinity, run = { node: this, timing, currentTime: 0, finished: endless ? { then() {} } : new Promise((done) => ends.push(done)), pause() {}, cancel() { live.delete(run); } };
+      if (endless) live.add(run);
+      return run;
+    };
+    const seats = [0, 1, 2, 3, 4, 5].map((i) => desk(`s${i}`, null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: "running" }] }));
+    const meet = (n) => o.draw({ ...chat(...seats.slice(0, n)), rooms: [{ id: "r", title: "评审", status: "running", round: { number: 1, order: "parallel" }, seats: seats.slice(0, n).map((d) => ({ seat: d.key, desk: d.key })) }] });
+    const scene = () => o.el.rooms.querySelector(".mscene"), level = () => [...live].map(({ node }) => node).filter((node) => node.classList.contains("say") || node.classList.contains("n"));
+    meet(6);
+    meet(3);
+    const ghosts = scene().querySelectorAll(".seat-ghost");
+    assert.ok(ghosts.length > 0, theme);
+    assert.ok([...ghosts].some((ghost) => level().some((node) => ghost.contains(node))), `${theme}: level as it fades`);
+    for (const done of ends.splice(0)) done();
+    await new Promise((done) => setImmediate(done));
+    assert.equal(scene().querySelectorAll(".seat-ghost").length, 0);
+    assert.equal(level().length, 3, theme);
+    assert.ok(level().every((node) => scene().contains(node)), `${theme}: nobody who is gone is still turned`);
+  }
+});
+
+test("a meeting that comes while the camera moves has its bubbles hidden or shown right away", () => {
+  const o = office({ motion: true, width: 520, height: 420 }), others = [team("a", "w1", "w2", "w3"), team("b", "w4", "w5", "w6"), ...["d1", "d2", "d3", "d4", "d5", "d6"].map((key) => desk(key))];
+  const seats = (id) => [0, 1, 2].map((i) => desk(`${id}${i}`, null, { room: id, status: "running", activities: [{ kind: "meeting", room: id, seat: `${id}${i}`, status: "running" }] }));
+  const room = (id) => ({ id, title: "评审", status: "running", round: { number: 1, order: "parallel" }, seats: seats(id).map((d) => ({ seat: d.key, desk: d.key })) });
+  o.draw({ ...chat(...others, ...seats("r")), rooms: [room("r")] }, true);
+  o.runs.length = 0;
+  o.draw({ ...chat(...others, ...seats("r"), ...seats("q")), rooms: [room("r"), room("q")] });
+  assert.ok(o.runs.some(({ node }) => node === o.el.floor), "the camera is on its way");
+  const rooms = [...o.el.rooms.querySelectorAll(".room")];
+  assert.equal(rooms.length, 2);
+  for (const one of rooms) assert.equal(one.hasAttribute("data-hide-say"), true, one.dataset.room);
+  assert.ok(!o.runs.some(({ node, timing }) => node.classList.contains("say") && timing.iterations === Infinity), "and nothing keeps level what is not shown");
+});
+
 test("whoever leaves the canvas takes what turned their wheel along", () => {
   const o = office({ motion: true }), live = new Set(), busy = { status: "running", activities: [{ kind: "private", status: "running" }] };
   Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {

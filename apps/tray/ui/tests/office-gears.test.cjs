@@ -442,6 +442,44 @@ test("a chain that only walks is never cut, as a cut costs a surface on every fr
   for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\.(chain|stream|strand)\b/.test(selector) && /overflow(-x)?: (?!visible)|clip-path|mask/.test(body)) assert.equal(selector.trim(), ".chain.hurries");
 });
 
+test("a table that gets shorter and longer again before that is over keeps the edge it has now", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const { G, host, runs, root } = gears(), table = host("table"), scene = host("mscene"), edges = () => [...table.querySelectorAll(".rack b")[0].children];
+    root.dataset.officeTheme = theme;
+    const seat = (n) => G.bench(table, G.meeting(n), { on: true, scene });
+    seat(4);
+    const seen = [];
+    for (const n of [3, 4, 2, 4]) {
+      const before = edges().find((one) => !seen.includes(one) && one === table.bench.rim);
+      seat(n);
+      assert.ok(before && table.bench.rim !== before && edges().includes(table.bench.rim) && edges().includes(before), `${theme}: to ${n}, the one it had and the one it gets`);
+      assert.equal(edges().length, 2, theme);
+      seen.push(before);
+    }
+    for (const run of [...runs]) if (run.timing.duration < 1000) run.finish();
+    assert.deepEqual(edges(), [table.bench.rim], `${theme}: and only that is left`);
+  }
+});
+
+test("a meeting out of sight stands still as a whole, with what is written there as well", () => {
+  const seen = [], page = createPage({}), { context, document } = page;
+  context.IntersectionObserver = class { constructor(fn) { this.fn = fn; seen.push(this); } observe() {} unobserve() {} };
+  document.timeline = { currentTime: 0 };
+  document.createElementNS = (_, tag) => document.createElement(tag);
+  Object.getPrototypeOf(document.body).animate = () => ({ pause() {}, cancel() {}, finished: { then() {} } });
+  page.load("office-gears.js");
+  const G = page.run("OfficeGears"), room = page.add("section", { class: "room" }), [table, scene] = ["table", "mscene"].map((name) => { const node = document.createElement("i"); node.className = name; room.append(node); return node; });
+  G.bench(table, G.meeting(3), { on: true, scene });
+  const look = (isIntersecting) => seen[0].fn([{ target: scene, isIntersecting }]);
+  look(false);
+  assert.ok(room.hasAttribute("data-unseen") && !table.hasAttribute("data-unseen"));
+  look(true);
+  assert.equal(room.hasAttribute("data-unseen"), false);
+  look(false);
+  G.clear(table);
+  assert.equal(room.hasAttribute("data-unseen"), false, "and nothing of that is left when the table goes");
+});
+
 test("a message is a link of the chain: it lies where a link does, goes with it from end to end, and leaves the chain as it was", () => {
   const { G, host, runs, at } = gears(), spec = { long: 600, from: 254, to: 148.5, u: 1.6, on: true, calm: true }, { step, way } = G.chain(spec);
   for (const on of [true, false]) for (const back of [false, true]) {

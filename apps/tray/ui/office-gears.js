@@ -202,9 +202,10 @@ globalThis.OfficeGears = (() => {
     for (const one of runs) tie(one);
   }
   const drop = (one) => { if (one) { runs.delete(one); one.run.cancel(); } };
+  const sightOf = (target) => target.bench?.host.closest(".room") || target.bench?.host || target; // what is said at a table goes on in its room
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
-      (target.bench?.host || target).toggleAttribute("data-unseen", !isIntersecting);
+      sightOf(target).toggleAttribute("data-unseen", !isIntersecting);
       if (target.bench) target.bench.unseen = !isIntersecting;
       for (const loop of target.belt?.loops || target.bench?.parts.map((part) => part.loop) || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
     }
@@ -407,13 +408,13 @@ globalThis.OfficeGears = (() => {
   }
   function recast(own) {
     own.wet = wet();
-    own.parts[0].b.replaceChildren(rim(own.plan));
+    own.parts[0].b.replaceChildren(own.rim = rim(own.plan));
     own.parts[1].b.replaceChildren(...roller(own.plan));
   }
   const rim = (plan) => { const el = document.createElement("i"); el.append(...edge(plan)); return el; };
   // The table gets longer or shorter where it is, on its way or not: of its two edges the longer one comes or goes.
   function stretch(own, plan, quick) {
-    const { b } = own.parts[0], old = [...b.children].pop(), next = rim(plan), grows = plan.half > own.plan.half;
+    const { b } = own.parts[0], old = own.rim, next = own.rim = rim(plan), grows = plan.half > own.plan.half;
     own.plan = plan;
     if (quick || typeof next.animate !== "function") return b.replaceChildren(next);
     b.replaceChildren(...(grows ? [old, next] : [next, old]));
@@ -450,7 +451,7 @@ globalThis.OfficeGears = (() => {
     if (!host.bench) return;
     const { scene } = host.bench;
     sight?.unobserve(scene);
-    host.removeAttribute("data-unseen");
+    sightOf(scene).removeAttribute("data-unseen");
     scene.bench = null;
     for (const part of host.bench.parts) { halfway(part); part.el ? part.el.remove() : (part.b.style.transform = ""); }
     host.bench = null;
@@ -519,7 +520,7 @@ globalThis.OfficeGears = (() => {
     });
   }
   const along = (x) => `translateX(${x.toFixed(2)}px)`;
-  const halt = (own, node) => { for (const one of [...own.loops, ...own.way]) drop(one); if (own.loops.length) sight?.unobserve(node); own.loops = []; own.way = []; };
+  const halt = (own, node) => { for (const one of [...own.loops, ...own.way]) drop(one); if (own.loops.length) { sight?.unobserve(node); node.removeAttribute("data-unseen"); } own.loops = []; own.way = []; };
   function walk(node, from, span) {
     const own = node.belt, { step } = own.plan, part = (a) => a - step * Math.floor(a / step);
     halt(own, node);

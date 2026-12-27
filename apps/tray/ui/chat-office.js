@@ -1051,7 +1051,7 @@ function swapFade(scene, { pos, ghost }, arrivingEl) {
   }
   if (!ghost || typeof scene.animate !== "function") return;
   scene.append(ghost);
-  const drop = () => ghost.remove();
+  const drop = () => { ghost.remove(); OfficeGears.level(scene.bench?.host); }; // level to the last, and then nothing turns it any more
   fadeSeat(ghost, false).finished.then(drop, drop);
   if (arrivingEl) fadeSeat(arrivingEl, true);
 }
@@ -1746,6 +1746,9 @@ const Orbit = (() => {
       if (state.bossRec?.arc) syncArc(state.bossRec.arc, au, safeK);
       for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au, safeK);
     }
+    fitSays(su);
+  }
+  function fitSays(su) {
     // Bubbles hold exact 12px on screen (--su = 1/k): drop trailing dots early enough to keep
     // >= 4px screen gap even with +8% wider Windows CJK fonts, and hide cleanly if bare 12px labels would come too close.
     const pitch = SAY_PITCH;
@@ -2196,6 +2199,7 @@ const Orbit = (() => {
     for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
+    fitSays(sayUnit(Math.max(0.1, cam.k || 1))); // a new meeting as well, though the camera may be on its way
     turnGears(spots, quiet);
     wire(blocks, enteringRooms, quiet);
     for (const node of enteringRooms) enterRoom(node);
