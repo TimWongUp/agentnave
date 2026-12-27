@@ -143,7 +143,11 @@ function reportText(e) {
     return e.kind === "question"
       ? list(e.questions).map((q) => [q?.question || q?.header || words(q), ...list(q?.options).map((o) => `- ${o?.label || words(o)}`)].join("\n")).join("\n\n")
       : [L(`请求使用 ${e.tool_name || "工具"}`, `Asks to use ${e.tool_name || "a tool"}`), words(e.tool_input)].filter(Boolean).join("\n\n");
-  return [words(e.output), words(e.error), ...list(e.warnings).map(words), e.capture_incomplete && L("输出可能不完整。", "The output may be incomplete.")].filter(Boolean).join("\n\n");
+  return reportParts(e).join("\n\n");
+}
+function reportParts(e) {
+  const words = (v) => (v == null || v === "" ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 2));
+  return [words(e.output), words(e.error), ...[e.warnings || []].flat().map(words), e.capture_incomplete && L("输出可能不完整。", "The output may be incomplete.")].filter(Boolean);
 }
 function renderReport(root, report, ctx) {
   const part = (head, text) => {
@@ -166,6 +170,8 @@ function renderReport(root, report, ctx) {
 function speakerDesk(m, ctx) {
   return m.desk && ctx.desks.get(m.desk);
 }
+// Everyone goes by one name all the way through, the one on their desk in the office; what they ran on comes second.
+const calledName = (desk, who) => desk?.role || who?.identity?.role || (desk ? deskName(desk) : AN.deskName(who || {}));
 function speakerName(m, ctx) {
   const s = m.speaker || {};
   if (s.role === "system") return s.label || L("系统", "System");
@@ -174,7 +180,9 @@ function speakerName(m, ctx) {
   if (isBoss(m)) return L("主管", "Supervisor");
   if (isDelegator(m)) {
     const desk = s.desk && ctx?.desks?.get(s.desk);
-    return s.label || desk?.role || AN.deskName(s);
+    // A specialist with no role of its own goes by the name it was made under.
+    const made = ctx?.delegations?.get(m.delegation?.parent_invocation_id)?.kind === "bot" && s.label;
+    return desk ? desk.role || made || calledName(desk) : s.label || AN.deskName(s);
   }
   // A message signs with the name it was said under, not what its desk goes by now.
   return AN.deskName(s);
@@ -225,7 +233,7 @@ function speakerDisplay(m, ctx, rank) {
     const model = speakerModelText(m, ctx);
     return { name, fullName, model: model && model !== fullName && model !== name ? model : "" };
   }
-  const role = speakerRole(m);
+  const role = speakerDesk(m, ctx)?.role || speakerRole(m);
   const model = AN.deskName(m.speaker || {});
   if (role) {
     const name = stripRolePrefix(role, rank);
@@ -239,7 +247,7 @@ function targetNames(m, ctx) {
       if (t.kind === "boss") return L("主管", "Supervisor");
       if (t.kind === "all") return L("所有人", "everyone");
       const who = targetWho(t);
-      const role = who.identity?.role || t.d?.role || "";
+      const role = t.d?.role || who.identity?.role || "";
       if (role) return stripRolePrefix(role, L("组长", "Lead"));
       return who.identity ? AN.deskName(who) : "";
     })
@@ -310,7 +318,7 @@ function chip(t, logo) {
   if (t.kind === "all")
     return h("span.at.all", { title: L("会议室里的所有人", "Everyone in the meeting room") }, "@all");
   const who = targetWho(t);
-  const role = who.identity?.role;
+  const role = t.d?.role || who.identity?.role;
   // One run of inline text, so a long name wraps back under the @ instead of beside the head.
   return h(
     "span.at.who",
@@ -362,8 +370,8 @@ function verbOf(m, ctx) {
   if (isBoss(m)) {
     if (t?.kind !== "room") {
       const names = targetNames(m, ctx);
-      const label = reportOf(m)
-        ? L("指导", "Guidance")
+      const label = m.guidance || reportOf(m)
+        ? L(`指导 ${names.join("、")}`, `Guidance for ${names.join(", ")}`).trim()
         : names.length
           ? L(`派给 ${names.join("、")}`, `Assigned to ${names.join(", ")}`)
           : L("任务", "Task");
@@ -398,7 +406,7 @@ function approvalText(m, ctx) {
   const p = m.approval || {}, a = p.answer || {};
   const question = p.kind === "question";
   const tool = p.tool_name || L("工具", "tool");
-  const led = Boolean(ctx?.channels?.owner.get(m.id)), zh = led ? "组长" : "主管", en = led ? "lead" : "supervisor", En = led ? "Lead" : "Supervisor";
+  const led = Boolean(m.relayed || ctx?.channels?.owner.get(m.id)), zh = led ? "组长" : "主管", en = led ? "lead" : "supervisor", En = led ? "Lead" : "Supervisor";
   if (p.tool_name === "ExitPlanMode") return planText(p, a, zh, en, En);
   let text;
   if (a.actor === "service_cancel")
@@ -548,6 +556,7 @@ function createMessage(m) {
     );
     return rec;
   }
+  rec.whom = h("span.m-verb");
   rec.verb = h("span.m-verb");
   rec.to = h("div.m-to");
   rec.verb2 = h("span.m-verb");
@@ -556,9 +565,10 @@ function createMessage(m) {
   rec.fwdBtns = [];
   rec.quote = h("button.reply-quote", { type: "button", hidden: true });
   rec.quote.addEventListener("click", () => {
-    const origin = state.nodes.get(rec.message.reply_to);
+    const origin = nodeOf(rec.message.reply_to);
     if (origin) flash(origin.el);
   });
+  rec.aside = h("p.m-aside", { hidden: true });
   rec.md = h("div.md");
   if (m.kind === "typing") {
     rec.roll = h("div.run-roll");
@@ -590,13 +600,14 @@ function createMessage(m) {
     {},
     rec.ava,
     h("div.m-row1", {}, rec.name, rec.time),
-    h("div.m-row2", {}, rec.model, rec.verb, rec.verb2, rec.lock),
+    h("div.m-row2", {}, rec.model, rec.whom, rec.verb, rec.verb2, rec.lock),
   );
   rec.el = h(
     "article.msg",
     {},
     rec.head,
     rec.bub,
+    rec.aside,
     rec.meta,
     rec.usage || null,
     rec.more || null,
@@ -777,7 +788,7 @@ function jumpToMessage(mid) {
     const message = state.chat.messages.find((m) => m.message_id === mid);
     if (!message) return;
     showMessageScope(tpScopeOf(message, state.ctx));
-    target = find();
+    target = find() || nodeOf(message.id)?.el;
   }
   if (target) flash(target);
 }
@@ -886,6 +897,13 @@ function showQuestion(rec, approval) {
     (Array.isArray(q.options) ? q.options : []).map(o => h("span", { title: o.description }, o.label || String(o))))));
 }
 
+// Whom an answer is for, in a conversation of two: as the task says whom it is given to.
+function answerTo(m, ctx) {
+  if (m.kind !== "reply" || state.drawer?.kind !== "channel" || m.thread?.kind === "room") return "";
+  const lead = m.relayed ? speakerDesk(m, ctx)?.swarm?.lead || state.drawer.lead : ctx.channels?.owner.get(m.id);
+  const who = lead ? stripRolePrefix(calledName(ctx.desks.get(lead), {}), ["组长", "Lead"]) : L("主管", "the supervisor");
+  return m.asked ? L(`提问 ${who}`, `Asked ${who}`) : L(`回复 ${who}`, `To ${who}`);
+}
 function messageRank(m, ctx) {
   const desk = ctx.desks.get(m.desk);
   if (m.speaker?.role === "system") return "";
@@ -896,7 +914,10 @@ function messageRank(m, ctx) {
   if (isDelegator(m)) return L("专业", "Pro");
   if (ctx.channels?.leadKeys.has(m.desk)) return L("组长", "Lead");
   if (m.delegation?.bot || desk?.bot) return L("专业", "Pro");
-  if (/review|评审/i.test(speakerRole(m))) return L("评审", "Review");
+  if (desk?.swarm?.review || /^review-/.test(m.delegation?.seat || "") || /review|评审/i.test(speakerRole(m))) return L("评审", "Review");
+  if (m.thread?.kind === "room") return L("席位", "Seat");
+  // Someone the supervisor gave the work to directly is in nobody's team.
+  if (ctx.channels?.owner.get(m.id) === null) return L("员工", "Staff");
   return L("组员", "Member");
 }
 
@@ -996,7 +1017,7 @@ function updateMessage(rec, m, ctx, id) {
     if (rec.tree) renderDelegationTree(rec, m, ctx);
     return;
   }
-  AN.voice?.decorate(rec, m, ctx);
+  if (!m.relayed) AN.voice?.decorate(rec, m, ctx);
   const [verb, to, verb2 = "", lock = ""] = verbOf(m, ctx);
   const priv =
     m.kind === "instruction" ||
@@ -1008,7 +1029,7 @@ function updateMessage(rec, m, ctx, id) {
   const superior = (isBoss(m) && !isReport(m)) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
   setClass(
     rec.el,
-    `msg${superior ? " boss" : ""}${isUser(m) ? " user" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
+    `msg${superior ? " boss" : ""}${superior && isDelegator(m) ? " lead" : ""}${isUser(m) ? " user" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
   );
   setText(rec.verb, verb);
   setText(rec.verb2, verb2);

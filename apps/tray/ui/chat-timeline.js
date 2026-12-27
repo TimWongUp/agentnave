@@ -15,7 +15,8 @@ globalThis.ChatTimeline = (() => {
   const validId = (id) => typeof id === "string" && /^[\w-]{1,64}$/.test(id);
   const taskRef = (m, prompts) => {
     if (!m) return null;
-    const prompt = m.reply_to ? prompts?.get(m.reply_to) || state.nodes.get(m.reply_to)?.message : null;
+    // What woke a lead has no bubble of its own in their list.
+    const prompt = m.reply_to ? prompts?.get(m.reply_to) || state.nodes.get(m.reply_to)?.message || state.ctx?.channels?.byId.get(m.reply_to) : null;
     const thread = m.thread?.kind || prompt?.thread?.kind;
     if (thread !== "desk") return null;
     const cid = m.conversation || prompt?.conversation;

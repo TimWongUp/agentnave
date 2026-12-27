@@ -554,80 +554,97 @@ function updateDeskUsage(c, ctx) {
     }
   });
 }
+// Like a messenger: a line in the middle only where a day begins or the talk had stopped for a while; each bubble has its time.
+const QUIET_MS = 30 * 60e3, CONT_MS = 5 * 60e3; // the second: how soon after another a bubble goes without a head of its own
 function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   const L = AN.L || ((zh) => zh);
   // Geometry is the truth: a reader who is at the bottom follows new content, anyone else is left alone.
   const follow = reset || (nearBottom() && !state.nodes.has(state.flashId));
-  const order = [];
-  const ordered = new Set();
-  let day = null,
-    round = null,
-    stamped = null,
-    prevSpeaker = "";
+  const held = follow ? null : holdPlace();
+  const d = state.drawer, plan = d.kind === "channel" && ChatSwarm.isLead(ctx, d) ? teamPlan(shown, ctx) : null;
+  const keep = new Set();
+  const fresh = [];
   const node = (id, make) => {
     let rec = state.nodes.get(id);
     if (!rec) state.nodes.set(id, (rec = make()));
-    order.push(id);
-    ordered.add(id);
+    keep.add(id);
     return rec;
   };
-  const separator = (id, text) => {
-    prevSpeaker = "";
-    const rec = node(id, () => ({ el: h("div.sep", {}, ""), sep: true }));
-    setText(rec.el, text);
-  };
-  let fresh = 0;
-  for (const m of shown) {
-    const date = new Date(AN.at(m.time)).toDateString();
-    // a thread stays together: only messages that start one open a new day
-    const inThread = m.reply_to && ordered.has(m.reply_to);
-    if (date !== day && !inThread) {
-      day = date;
-      round = null;
-      separator(`day:${m.id}`, dayLabel(m.time));
-    }
-    if (state.drawer.kind === "room" && m.round > 0 && m.round !== round) {
-      round = m.round;
-      separator(`round:${m.conversation}:${m.round}`, L(`第 ${m.round} 轮`, `Round ${m.round}`));
-    }
-    // Like a messenger: a time line opens each stretch instead of a time on every message.
-    if (m.kind !== "typing") {
-      const at = AN.at(m.time);
-      if (stamped === null || Math.abs(at - stamped) >= 5 * 60e3) {
-        stamped = at;
-        separator(`time:${m.id}`, clock(m.time));
+  state.stand = plan?.stand || new Map();
+  // Draws messages one under the other; `inside` are a member's, within the block of their team.
+  const stream = (entries, inside) => {
+    const recs = [], drawn = new Set();
+    let day = null, round = null, before = null, prevSpeaker = "", asked = null, spoke = 0;
+    const separator = (id, text) => {
+      prevSpeaker = "";
+      const rec = node(id, () => ({ el: h("div.sep", {}, ""), sep: true }));
+      setText(rec.el, text);
+      recs.push(rec);
+    };
+    for (const { m, topic } of entries) {
+      if (topic) {
+        const rec = node(`team:${topic.id}`, createTeam);
+        updateTeam(rec, topic, ctx, (messages) => stream(messages.map((one) => ({ m: one })), topic));
+        recs.push(rec);
+        prevSpeaker = "";
+        continue;
+      }
+      const at = AN.at(m.time), date = new Date(at).toDateString();
+      // a thread stays together: only messages that start one open a new day
+      const inThread = m.reply_to && drawn.has(m.reply_to);
+      if (date !== day && !inThread) {
+        const first = day === null;
+        day = date;
+        round = null;
+        before = null;
+        if (!inside || !first || date !== new Date(AN.at((inside.task || m).time)).toDateString()) separator(`day:${m.id}`, dayLabel(m.time));
+      }
+      if (d.kind === "room" && m.round > 0 && m.round !== round) {
+        round = m.round;
+        separator(`round:${m.conversation}:${m.round}`, L(`第 ${m.round} 轮`, `Round ${m.round}`));
+      }
+      if (m.kind !== "typing") {
+        if (!inside && before !== null && Math.abs(at - before) >= QUIET_MS) separator(`time:${m.id}`, clock(m.time));
+        before = at;
+      }
+      if (state.nodes.has(m.id) && state.nodes.get(m.id).kind !== m.kind) state.nodes.delete(m.id);
+      const rec = node(m.id, () => createMessage(m));
+      drawn.add(m.id);
+      updateMessage(rec, m, ctx, m.id);
+      // An answer right under what it answers has no need to quote it.
+      const origin = state.stand.has(m.reply_to) ? null : m.reply_to;
+      if (rec.quote && (!origin || origin === asked)) rec.quote.hidden = true;
+      if (m.kind === "prompt" && !m.guidance) asked = m.id;
+      if (rec.whom) setText(rec.whom, answerTo(m, ctx));
+      if (rec.aside) {
+        const aside = plan?.asides.get(m.id) || "";
+        setText(rec.aside, aside);
+        setHidden(rec.aside, !aside);
+      }
+      const spKey = messageSpeakerKey(m, ctx);
+      const hasMeta = Boolean(rec.verb?.textContent || rec.verb2?.textContent || rec.lock?.textContent);
+      setAttr(rec.el, "data-cont", spKey && spKey === prevSpeaker && !hasMeta && Math.abs(at - spoke) < CONT_MS ? "" : null);
+      spoke = at;
+      prevSpeaker = spKey;
+      recs.push(rec);
+      if (!state.seenIds.has(m.id)) {
+        state.seenIds.add(m.id);
+        if (state.ready && !reset && m.kind !== "typing") fresh.push({ id: m.id, inside: Boolean(inside) });
       }
     }
-    if (state.drawer.kind === "channel" && m.kind === "prompt")
-      separator(`dispatch:${m.id}`, taskDispatchLabel(m, ctx));
-    let rec = state.nodes.get(m.id);
-    if (rec && rec.kind !== m.kind) {
-      state.nodes.delete(m.id);
-      rec = null;
-    }
-    rec = node(m.id, () => createMessage(m));
-    updateMessage(rec, m, ctx, m.id);
-    const spKey = typeof messageSpeakerKey === "function" ? messageSpeakerKey(m, ctx) : "";
-    const hasMeta = Boolean(rec.verb?.textContent || rec.verb2?.textContent || rec.lock?.textContent);
-    const cont = Boolean(spKey && spKey === prevSpeaker && !hasMeta);
-    setAttr(rec.el, "data-cont", cont ? "" : null);
-    prevSpeaker = spKey;
-    if (!state.seenIds.has(m.id)) {
-      state.seenIds.add(m.id);
-      if (state.ready && !reset && m.kind !== "typing") fresh++;
-    }
-  }
+    return recs;
+  };
+  const top = stream(plan ? plan.entries : shown.map((m) => ({ m })), null);
   if (!shown.length)
-    node("empty", () => ({
+    top.push(node("empty", () => ({
       el: h("div.dr-empty", {}, L("这里还没有消息。", "No messages yet.")),
       sep: true,
-    }));
-  const keep = new Set(order);
+    })));
   for (const id of state.nodes.keys())
     if (!keep.has(id)) state.nodes.delete(id);
   reconcile(
     el.inner,
-    [...keep].map((id) => state.nodes.get(id).el),
+    top.map((rec) => rec.el),
   );
   globalThis.ChatTimeline?.refresh();
   applyFolds(remeasure ? state.nodes.values() : [...state.nodes.values()].filter((rec) => rec.dirty));
@@ -635,13 +652,40 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   if (follow) {
     el.tl.scrollTop = el.tl.scrollHeight;
     state.unseen = 0;
-  } else if (fresh) state.unseen += fresh;
+  } else {
+    held?.();
+    if (fresh.length) {
+      // What a member said is up in their row, not at the end: with nothing else new, that is where the button goes.
+      const inside = fresh.every((one) => one.inside);
+      state.unseenIn = !inside ? null : state.unseen ? state.unseenIn : fresh[0].id;
+      state.unseen += fresh.length;
+    }
+  }
   updateJump();
+}
+// Keeps what the reader looks at where it is while something above it grows or closes.
+function holdPlace() {
+  const view = el.tl.getBoundingClientRect?.().top;
+  if (view === undefined) return null;
+  for (const node of el.inner.querySelectorAll(".tm-row, .sep, [data-id]")) {
+    const box = node.getBoundingClientRect();
+    if (!box.height || box.bottom <= view) continue;
+    return () => {
+      if (!node.isConnected) return;
+      const by = node.getBoundingClientRect().top - box.top, aim = nodeOf(state.flashId)?.el;
+      if (Math.abs(by) < 1) return;
+      // Any write of scrollTop ends a smooth scroll that is on its way: then go all the way at once.
+      if (aim) aim.scrollIntoView({ block: "center" });
+      else el.tl.scrollTop += by;
+    };
+  }
+  return null;
 }
 
 function updateJump() {
   setHidden(el.jump, !(state.unseen > 0 && !nearBottom())); // called with every frame of a scroll
-  setText(el.jump, L(`${state.unseen} 条新消息 ↓`, `${state.unseen} new messages ↓`));
+  const inside = state.unseenIn && state.nodes.get(state.unseenIn)?.el.closest?.(".tm-one"), up = inside && inside.getBoundingClientRect().top < el.tl.getBoundingClientRect().top ? "↑" : "↓";
+  setText(el.jump, L(`${state.unseen} 条新消息 ${up}`, `${state.unseen} new messages ${up}`));
 }
 el.tl.addEventListener(
   "scroll",
@@ -652,6 +696,13 @@ el.tl.addEventListener(
   { passive: true },
 );
 el.jump.addEventListener("click", () => {
+  const inside = nodeOf(state.unseenIn);
+  if (inside) {
+    state.unseen = 0;
+    state.unseenIn = null;
+    flash(inside.el);
+    return updateJump();
+  }
   el.tl.scrollTo({ top: el.tl.scrollHeight, behavior: globalThis.ANMotion?.scrollBehavior?.() || "smooth" });
 });
 el.tl.addEventListener("wheel", () => { state.flashId = null; }, { passive: true }); // the reader takes over
@@ -660,6 +711,7 @@ if (document.fonts?.ready) document.fonts.ready.then(measureAll);
 
 // The poll rewrites class names, so the highlight is kept in state until its animation is over.
 function flash(target, jump = false) {
+  target.closest?.(".tm-one")?.reveal?.(); // it may be in a member's row that is closed
   target.scrollIntoView({ block: "center", behavior: jump || reduceMotion.matches ? "auto" : "smooth" });
   state.flashId = target.dataset.id;
   target.classList.remove("flash");
@@ -675,8 +727,9 @@ function jumpToTask(id) {
   const message = state.chat?.messages.find((m) => m.id === id);
   if (!message) return;
   const scope = tpScopeOf(message, state.ctx);
-  if (JSON.stringify(scope) !== JSON.stringify(state.drawer)) showMessageScope(scope);
-  const target = state.nodes.get(id)?.el;
+  // Listed here already, in a lead's block for instance: the reader stays in the conversation they are in.
+  if (!nodeOf(id) && JSON.stringify(scope) !== JSON.stringify(state.drawer)) showMessageScope(scope);
+  const target = nodeOf(id)?.el;
   if (target) flash(target);
 }
 // Scroll to the message playing, once its workspace and conversation are on screen.
@@ -695,8 +748,8 @@ function locatePlaying() {
     const message = playingMessage();
     state.locate = null;
     if (!message) return;
-    openScope(tpScopeOf(message, state.ctx));
-    const target = state.nodes.get(message.id)?.el;
+    openScope(nodeOf(message.id) ? state.drawer : tpScopeOf(message, state.ctx));
+    const target = nodeOf(message.id)?.el;
     if (!target) return;
     // At once: the poll that follows the window coming up would take a smooth scroll back to the end.
     target.scrollIntoView({ block: "center" });

@@ -417,7 +417,8 @@ test("a native session rename preserves reading and ongoing group listening", as
 
 test("lead dispatches and steers are right-aligned, replies quote their source and pending questions keep literal options", () => {
   const { ctx, context, load, state } = office();
-  const task = { ...prompt("x"), speaker: { role: "delegator", label: "Lead A", desk: "a" } };
+  ctx.desks.get("a").role = "Lead A"; // the name on the desk is the one everybody goes by
+  const task = { ...prompt("x"), speaker: { role: "delegator", label: "Antigravity", desk: "a" } };
   const steer = { ...prompt("x"), delegation: undefined, kind: "steer", id: "steer", reply_to: task.id, status: "delivered_to_runtime" };
   const reply = { ...task, kind: "reply", id: "reply", speaker: { role: "member" }, reply_to: task.id };
   const approval = { ...reply, kind: "approval", id: "ask", approval: { status: "pending", kind: "question",
@@ -636,10 +637,10 @@ test("members handing in is theirs, not a task of the supervisor's, and shows wh
     { event: "child_ask", invocation_id: "x", ask_id: "1", question: "用哪个？", context: "两个都行" },
   ], "\n主管指导（按发送顺序）\n<supervisor_guidance>[\"先收尾\"]</supervisor_guidance>");
   const [m, answer] = ctx.c.messages;
+  ctx.desks.get("a").role = "甲组"; // the desk and whoever sits there carry one role
   ctx.desks.get("x").role = "字体核对";
   state.drawer = { kind: "channel", lead: "a", key: "a" };
   assert.equal(context.eventText(m, ctx).text, "字体核对、旧任务 向 甲组 回报");
-  assert.match(context.taskDispatchLabel(m, ctx), /组员向 a 回报$/);
   const rec = context.createMessage(m);
   context.updateMessage(rec, m, ctx, m.id);
   assert.equal(rec.name.textContent, "组员回报");
@@ -689,6 +690,9 @@ test("fast is said like the effort, once", () => {
 test("F5: message header puts role under avatar, strips duplicate role prefix, deduplicates unnamed model, and writes text destinations", () => {
   const { ctx, context, state } = day();
   state.drawer = { kind: "channel", lead: "a", key: "a" };
+  ctx.desks.get("a").role = "组长·潮汐主题"; // as the service gives it: the desk and whoever sits there carry one role
+  ctx.desks.get("solo").role = null;
+  ctx.desks.get("x").role = "纯黑色板";
   const leadId = { provider: "claude", cli: "Claude Code", model: "claude-opus-5-6", model_short: "Opus 5.6", model_source: "native", role: "组长·潮汐主题" };
   const mLead = {
     id: "m-lead", kind: "reply", desk: "a", conversation: "c-a", thread: { kind: "desk", key: "a" },

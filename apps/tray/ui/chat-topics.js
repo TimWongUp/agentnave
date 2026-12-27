@@ -78,14 +78,185 @@ function channelHead(ctx, d) {
     title, fullTitle, sub, fullSub,
   };
 }
-function taskDispatchLabel(m, ctx) {
-  const desk = ctx.desks.get(m.desk);
-  const target = desk?.role || (desk && deskName(desk)) || L("员工", "worker");
-  if (isReport(m)) return L(`${clock(m.time)} · 组员向 ${target} 回报`, `${clock(m.time)} · Members reported to ${target}`);
-  const who = ctx.channels.owner.get(m.id) ? L("组长", "Team lead") : speakerName(m);
-  return L(`${clock(m.time)} · ${who}派发任务给 ${target}`, `${clock(m.time)} · ${who} assigned a task to ${target}`);
+
+// ---------------------------------------------------------------- a lead's list
+// It is between the supervisor and the lead. What the lead and the members say to each other hangs indented under the task
+// of the supervisor's it was for, a row for each member, which opens on all that passed between the two.
+//
+// Members hand in by a turn of the lead's own (reportOf): what they wrote is there already as their own words, so only what is
+// said nowhere else is kept from it. The plan: `entries` in the order they are read, each { m } or { topic }; `asides`, what a
+// report adds to an answer listed; `stand`, which message to go to for a report that is drawn nowhere itself.
+function teamPlan(shown, ctx) {
+  const { owner, byId } = ctx.channels, topics = [], entries = [], asides = new Map(), stand = new Map();
+  const callOf = (m) => m.delegation || byId.get(m.reply_to)?.delegation || ctx.delegations.get(m.approval?.invocation_id) || null;
+  const topicAt = (inv) => (inv && topics.findLast((t) => t.inv === inv)) || topics.at(-1) || open(null);
+  function open(m) { // null: its task is further back than the list goes
+    const topic = { id: m?.id || "earlier", task: m, inv: m && callOf(m)?.invocation_id, members: new Map(), conflicts: new Set(), waiting: [], rest: [] };
+    topics.push(topic);
+    if (m) entries.push({ m });
+    entries.push({ topic });
+    return topic;
+  }
+  const memberOf = (topic, key, name) => {
+    key = ctx.aliases?.get(key) || key;
+    if (!topic.members.has(key)) topic.members.set(key, { key, name, messages: [] });
+    return topic.members.get(key);
+  };
+  // A nested dispatch is under whoever dispatched it, and with them under the same task.
+  const parentOf = (m) => {
+    let call = callOf(m);
+    for (let hops = 0; call && hops < 8; hops++) {
+      const parent = call.parent_invocation_id;
+      if (topics.some((t) => t.inv && t.inv === parent)) return parent;
+      call = ctx.delegations.get(parent);
+    }
+    return null;
+  };
+  const answered = new Set(shown.filter((m) => m.kind === "reply" || m.kind === "notice").map((m) => m.reply_to));
+  for (const m of shown) {
+    const report = reportOf(m);
+    if (owner.get(m.id)) memberOf(topicAt(parentOf(m)), m.desk).messages.push(m);
+    else if (report) {
+      const topic = topicAt(callOf(m)?.invocation_id), said = report.guidance.filter((text) => !shown.some((one) => one.kind === "steer" && one.text?.trim() === text.trim()));
+      report.events.forEach((e, i) => {
+        const id = handIn(topic, m, e, `${m.id}#${i}`, !answered.has(m.id));
+        if (!stand.has(m.id)) stand.set(m.id, id);
+      });
+      report.conflicts.forEach((path) => topic.conflicts.add(path));
+      topic.waiting = report.waiting;
+      if (report.rest) topic.rest.push(report.rest);
+      if (said.length) entries.push({ m: { ...m, text: said.join("\n\n"), guidance: true, truncated: false, body_locator: null } });
+      else if (!report.events.length) stand.set(m.id, topic.id);
+    } else if (m.kind === "prompt") open(m);
+    else entries.push({ m });
+  }
+  function handIn(topic, m, e, id, fresh) {
+    const mine = (one) => callOf(one)?.invocation_id === e.invocation_id;
+    const desk = [...topic.members.values()].find((one) => one.messages.some(mine))?.key || ctx.delegations.get(e.invocation_id)?.desk;
+    const who = memberOf(topic, desk || `call:${e.invocation_id}`, e.title), there = who.messages.filter(mine);
+    const add = (more) => {
+      const from = there.at(-1), d = ctx.desks.get(who.key);
+      who.messages.push({ id, relayed: true, kind: "reply", conversation: from?.conversation || m.conversation, desk: who.key, thread: { kind: "desk", key: who.key }, time: m.time, visibility: "private", to: [],
+        speaker: from && !isSender(from) ? from.speaker : { role: "member", provider: d?.provider, model: d?.model, identity: d?.identity, effort: d?.effort, account: d?.account, ...(!d && { identity: { role: e.title || L("组员", "Member"), model_source: "unknown" } }) },
+        delegation: { invocation_id: e.invocation_id }, ...more });
+      return id;
+    };
+    // Until the lead's turn on it is over the question stands; then it is something the member once said.
+    const ask = (approval) => add(fresh ? { kind: "approval", text: "", approval: { ...approval, status: "pending", invocation_id: e.invocation_id } } : { asked: true, text: reportText(e) });
+    if (e.event === "child_prompt") return there.find((one) => one.kind === "approval" && (!one.approval?.prompt_id || !e.prompt_id || one.approval.prompt_id === e.prompt_id))?.id || ask({ kind: e.kind, tool_name: e.tool_name, tool_input: e.tool_input, questions: e.questions });
+    if (e.event === "child_ask") return ask({ kind: "question", questions: [e.question, e.context].filter(Boolean).map((question) => ({ question: typeof question === "string" ? question : JSON.stringify(question) })) });
+    if (e.event === "child_blocked") return add({ kind: "notice", status: "blocked", text: AN.MEMBER.blocked[0], detail: reportText(e) });
+    const results = there.filter((one) => one.kind === "reply" || one.kind === "notice").filter((one) => !one.relayed);
+    if (!results.length) return add(["succeeded", "review"].includes(e.status) ? { status: e.status, text: reportText(e) || L("没有正文。", "No text.") } : { kind: "notice", status: e.status, text: pick(AN.MEMBER, e.status)[0], detail: reportText(e) });
+    const more = reportParts(e).filter((part) => !results.some((one) => tells(one, part)));
+    const last = results.at(-1).id;
+    if (more.length) asides.set(last, more.join("\n\n"));
+    return last;
+  }
+  return { entries: entries.filter(({ topic }) => !topic || topic.members.size || topic.conflicts.size || topic.rest.length), asides, stand };
+}
+// Whether a message says what a report quotes of it; either may have been cut short.
+function tells(m, part) {
+  const flat = (text) => String(text || "").replace(/\s+/g, " ").trim(), said = flat(m.text), want = flat(part);
+  return !want || flat(m.detail).includes(want) || said.startsWith(want) || (m.truncated === true && want.startsWith(said.slice(0, 160)));
+}
+// The record on screen for a message; what a report said is read in its members' own words.
+const nodeOf = (id) => state.nodes.get(id) || state.nodes.get(state.stand?.get(id));
+const isAsking = (m) => m.approval?.status === "pending";
+// Where a member stands, by the last that was said.
+function memberState({ messages }, ctx) {
+  const last = messages.findLast((m) => m.kind !== "steer" && m.kind !== "approval" && !m.asked);
+  const over = last && (last.kind === "reply" || last.kind === "notice");
+  if (!over && messages.some(isAsking)) return { word: L("待答复", "Needs answer"), tone: "review", active: true, asks: true };
+  const status = !last ? "unknown" : last.kind === "typing" ? "running" : over ? last.status || "succeeded" : ctx.delegations.get(last.delegation?.invocation_id)?.status || "pending";
+  const [word, tone] = pick(AN.MEMBER, status);
+  return { word, tone, active: ["running", "pending"].includes(status), failed: last?.kind === "notice" ? humanNoticeDetail(last.detail) : "" };
+}
+// What the reader opened or closed stays so. Left alone, someone at work or waiting shows the last of it, and whoever is through a row.
+const teamChoice = (topic, key, ctx) => [key, ...(ctx.desks.get(key)?.aliases || [])].map((k) => state.teamOpen?.get(`${topic.id}|${k}`)).find((v) => v !== undefined);
+function setTeamOpen(one, open) {
+  (state.teamOpen ||= new Map()).set(`${one.topic.id}|${one.key}`, open);
+  showMember(one);
+}
+function showMember(one) {
+  const choice = teamChoice(one.topic, one.key, state.ctx), mode = choice === true ? "open" : choice === false || !one.active ? "shut" : "peek";
+  const opens = one.mode !== mode && mode !== "shut";
+  one.mode = mode;
+  setAttr(one.el, "data-mode", mode);
+  setAttr(one.row, "aria-expanded", mode === "open" ? "true" : "false");
+  setHidden(one.body, mode === "shut");
+  if (opens) applyFolds(one.records || []);
+}
+function createMember(topic, key) {
+  const one = { topic, key, face: h("span.tm-face"), rank: h("span.tm-rank"), name: h("b.tm-name"), model: h("span.tm-model"), times: h("span.tm-times"), word: h("span.tp-badge"), line: h("span.tm-line"), why: h("span.tm-why"), body: h("div.tm-body") };
+  one.row = h("button.tm-row", { type: "button" }, h("span.tm-ava", {}, one.face, one.rank), h("span.tm-who", {}, one.name, one.model), h("span.tm-end", {}, one.times, one.word), one.line, one.why);
+  one.el = h("div.tm-one", {}, one.row, one.body);
+  one.row.addEventListener("click", () => { setTeamOpen(one, one.mode !== "open"); one.block.head(); });
+  one.el.reveal = () => { if (one.mode !== "open") { setTeamOpen(one, true); one.block.head(); } };
+  return one;
+}
+function createTeam() {
+  const rec = { sep: true, ones: new Map(), title: h("span.tm-title"), all: h("button.tm-all", { type: "button" }), list: h("div.tm-list"), notes: h("div.tm-notes") };
+  rec.el = h("section.tm", {}, h("div.tm-head", {}, rec.title, rec.all), rec.list, rec.notes);
+  const allOpen = () => [...rec.ones.values()].every((one) => one.mode === "open");
+  rec.head = () => setText(rec.all, allOpen() ? L("全部收起", "Close all") : L("全部展开", "Open all"));
+  rec.all.addEventListener("click", () => {
+    const open = !allOpen();
+    for (const one of rec.ones.values()) setTeamOpen(one, open);
+    rec.head();
+  });
+  return rec;
+}
+// `stream` draws a run of messages and returns their records (chat.js).
+function updateTeam(rec, topic, ctx, stream) {
+  const was = rec.ones;
+  rec.ones = new Map();
+  let waiting = 0;
+  for (const member of topic.members.values()) {
+    const { key, messages } = member, desk = ctx.desks.get(key), one = was.get(key) || createMember(topic, key);
+    rec.ones.set(key, one);
+    Object.assign(one, { topic, block: rec });
+    const tasks = messages.filter((m) => m.kind === "prompt"), now = memberState(member, ctx), who = messages.findLast((m) => !isSender(m)) || messages.at(-1);
+    const speaker = who && !isSender(who) ? who.speaker : targetWho(targets(messages[0] || {}, ctx)[0] || {}), role = desk?.role || speaker?.identity?.role;
+    const model = desk || speaker?.identity ? deskName(speaker?.identity ? speaker : desk) : "";
+    one.active = now.active;
+    if (now.active) waiting++;
+    const faceKey = `${!!ctx.logo}|${desk ? deskChar(desk) : speaker?.provider}|${ART.version()}`;
+    if (one.faceKey !== faceKey) {
+      one.faceKey = faceKey;
+      one.face.replaceChildren(ctx.logo?.(desk || speaker || {}) || ART.head(desk ? deskChar(desk) : ART.character(speaker?.provider, speaker?.model), "idle"));
+    }
+    setText(one.name, role || model || member.name || L("组员", "Member"));
+    setText(one.model, role ? model : "");
+    setText(one.times, tasks.length > 1 ? L(`来回 ${tasks.length} 轮`, `${tasks.length} rounds`) : "");
+    setText(one.word, now.word);
+    setClass(one.word, `tp-badge tone-${now.tone}`);
+    setText(one.line, tasks.length ? tpFirst(tasks[0].text) : member.name || "");
+    setText(one.rank, messageRank(who && !isSender(who) ? who : { desk: key, speaker: { role: "member" }, delegation: who?.delegation }, ctx));
+    setAttr(one.el, "data-asks", now.asks ? "" : null);
+    setText(one.why, now.failed ? tpFirst(now.failed) : "");
+    setAttr(one.row, "title", [role, model, accountOf(speaker || {})].filter(Boolean).join(" · ") || null);
+    one.records = stream(messages);
+    for (const { el, message } of one.records) setAttr(el, "data-live", message && (message.kind === "typing" || isAsking(message)) ? "" : null);
+    reconcile(one.body, one.records.map((r) => r.el));
+    showMember(one);
+  }
+  reconcile(rec.list, [...rec.ones.values()].map((one) => one.el));
+  // Whom the last report still waited for, and who has no message in the list to tell how it went.
+  const listed = new Set([...topic.members.values()].flatMap((one) => one.messages.map((m) => m.delegation?.invocation_id)));
+  waiting += topic.waiting.filter((inv) => !listed.has(inv) && ["running", "pending", undefined].includes(ctx.delegations.get(inv)?.status)).length;
+  setText(rec.title, L(`组长与 ${topic.members.size} 位组员`, `Lead and ${topic.members.size} members`) + (waiting ? L(` · 还有 ${waiting} 位没有回报`, ` · ${waiting} more to report`) : ""));
+  setHidden(rec.all, !topic.members.size);
+  rec.head();
+  const notes = [topic.conflicts.size && L("多人改了同一文件：", "Changed by several members: ") + [...topic.conflicts].join(L("、", ", ")), ...topic.rest].filter(Boolean);
+  if (rec.notesKey !== notes.join("\n")) {
+    rec.notesKey = notes.join("\n");
+    rec.notes.replaceChildren(...notes.map((text) => h("p", {}, text)));
+  }
+  setHidden(rec.notes, !notes.length);
 }
 
+const ofReport = (t, m) => t.kind === "task" && t.prompt.desk === m.desk && t.prompt.delegation?.invocation_id === m.delegation?.invocation_id;
 function tpTopics(list) {
   const topics = [];
   const byKey = new Map();
@@ -95,6 +266,13 @@ function tpTopics(list) {
     return topic;
   };
   for (const m of list) {
+    // A question goes to the lead in a report, and stands until the lead's turn on it is over.
+    for (const e of reportOf(m)?.events || []) {
+      const t = e.event === "child_ask" && topics.findLast((one) => one.kind === "task" && e.invocation_id && one.prompt.delegation?.invocation_id === e.invocation_id);
+      if (t) t.asked = m.id;
+    }
+    if (m.reply_to && (m.kind === "reply" || m.kind === "notice")) for (const t of topics) if (t.asked === m.reply_to) t.asked = null;
+    if (m.kind === "approval" && m.approval?.status === "pending" && byKey.has(m.reply_to)) byKey.get(m.reply_to).asking = true;
     if (m.kind === "approval" || m.kind === "steer") continue;
     const room = m.thread?.kind === "room";
     if (room && m.round > 0) {
@@ -103,6 +281,9 @@ function tpTopics(list) {
       t.time = m.time;
       if (isBoss(m)) t.prompt ||= m.kind === "prompt" ? m : null;
       else t.replies.push(m);
+    } else if (!room && m.kind === "prompt" && reportOf(m) && topics.some((t) => ofReport(t, m))) {
+      // Members handing in to their lead is the same task of the supervisor's going on.
+      byKey.set(m.id, topics.findLast((t) => ofReport(t, m)));
     } else if (!room && m.kind === "prompt") {
       add(m.id, { kind: "task", conversation: m.conversation, prompt: m, replies: [], time: m.time });
     } else if (m.reply_to && byKey.has(m.reply_to)) {
@@ -161,14 +342,17 @@ function tpDirectory(c, ctx) {
       });
     }
   }
+  const team = (t) => taskTopics.filter((one) => one !== t && t.prompt.delegation && one.prompt.delegation?.parent_invocation_id === t.prompt.delegation.invocation_id);
   for (const t of taskTopics) {
-    const last = t.replies.at(-1);
+    const last = t.replies.at(-1), members = team(t);
     const desk = ctx.desks.get(t.prompt.desk) || ctx.desks.get(last?.desk);
     const named = last?.speaker?.identity
       ? last.speaker
       : (t.prompt.to || t.prompt.recipients || []).find((target) => target.identity) || {};
-    const running = t.replies.some((m) => m.kind === "typing");
-    const bad = tpBad(last);
+    const live = (one) => one.replies.some((m) => m.kind === "typing"), running = live(t) || members.some(live);
+    const bad = tpBad(last), ended = last?.kind === "notice" ? pick(AN.MEMBER, last.status) : [AN.L("已完成", "Done"), "done"];
+    const lead = ctx.channels?.owner.get(t.prompt.id), role = desk?.role || named.identity?.role;
+    const giver = lead ? AN.stripRolePrefix(channelName(ctx, lead), ["组长", "Lead"]) : isBoss(t.prompt) && !isReport(t.prompt) ? AN.L("主管", "Supervisor") : "";
     const key = threadKeyOf(t);
     const first = key ? firstTaskByThread.get(key) : null;
     const resumed = (Number(t.prompt.turn_index) || 1) > 1 || (first && first.id !== t.prompt.id);
@@ -178,8 +362,11 @@ function tpDirectory(c, ctx) {
       ...tpWhen(t, running),
       tag: AN.L("任务", "Task"),
       title,
-      status: bad ? [AN.L("失败", "Failed"), "bad"] : running ? [AN.L("进行中", "Running"), "run"] : last ? [AN.L("已完成", "Done"), "done"] : [AN.L("等待中", "Pending"), "idle"],
+      status: bad ? ended : (t.asking || t.asked) && (!last || last.kind === "typing") ? [AN.L("待答复", "Needs answer"), "review"] : running ? [AN.L("进行中", "Running"), "run"] : last ? ended : [AN.L("等待中", "Pending"), "idle"],
       faces: desk ? [desk] : [],
+      name: role ? AN.stripRolePrefix(role, members.length || ctx.channels?.leadKeys.has(t.prompt.desk) ? ["组长", "Lead"] : null) : "",
+      // What is given to someone again goes on under its first title, and says so.
+      from: !giver ? "" : resumed ? AN.L(`${giver} 再次派给`, `${giver} again to`) : AN.L(`${giver} 派给`, `${giver} to`),
       meta: [deskName(named), accountOf(named)].filter(Boolean).join(" · "),
       line: last ? tpSummary(last) : "",
       scope: ctx.channels ? tpScopeOf(t.prompt, ctx) : desk ? { kind: "desk", key: desk.key } : null,
@@ -228,14 +415,14 @@ function tpClock(time) {
 // A card stays the same node for as long as it says the same, so the list is drawn again under the reader's pointer.
 function tpCard(item, old, c, ctx) {
   const time = tpClock(item.time);
-  const key = JSON.stringify([document.documentElement.lang, c.group, item.tag, item.title, item.status, item.meta, item.line, time, item.scope, item.note,
+  const key = JSON.stringify([document.documentElement.lang, c.group, item.tag, item.title, item.status, item.name, item.from, item.meta, item.line, time, item.scope, item.note,
     item.next && AN.chatName(c), ART.version(), item.faces.map((d) => (ctx.logo ? modelLogoKey(d) : deskChar(d)))]);
   if (old?.key === key) return Object.assign(old, { at: item.at });
   const card = h(
     item.scope ? "button.tp-card" : "div.tp-card",
     item.scope ? { type: "button" } : {},
     h("span.tp-card-top", {}, h("span.tp-tag", {}, item.tag), h("b", {}, item.title), tpBadge(item.status)),
-    h("span.tp-card-meta", {}, h("span.tp-faces", {}, item.faces.map((d) => ctx.logo?.(d) || ART.head(deskChar(d)))), h("span.tp-card-who", { title: item.meta }, item.meta), h("time", {}, time)),
+    h("span.tp-card-meta", {}, h("span.tp-faces", {}, item.faces.map((d) => ctx.logo?.(d) || ART.head(deskChar(d)))), item.from ? h("span.tp-card-from", {}, item.from) : null, item.name ? h("span.tp-card-name", {}, item.name) : null, h("span.tp-card-who", { title: item.meta }, item.meta), h("time", {}, time)),
     item.line ? h("span.tp-card-line", {}, item.line) : null,
     item.next ? handoffNext(c) : null,
     item.note ? handoffNote(item.note) : null,
@@ -291,9 +478,9 @@ function renderDirectory(c, ctx) {
     document.documentElement.lang, c.group, c.handoff, AN.chatName(c),
     Array.isArray(c.conversations) ? c.conversations.length : Boolean(c.conversations),
     !!ctx.logo, ART.version(), new Date().toDateString(),
-    c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.kind === "typing" ? m.tools?.at(-1) : null, m.speaker?.identity, m.speaker?.effort, m.speaker?.account, m.to?.[0]?.account]),
+    c.messages.map((m) => [m.id, m.status, m.kind === "typing" ? m.text : (m.text || "").length, m.detail, m.doing, m.kind === "typing" ? m.tools?.at(-1) : null, m.speaker?.identity, m.speaker?.effort, m.speaker?.account, m.to?.[0]?.account, m.approval?.status]),
     [...ctx.rooms.values()].map((r) => [r.id, r.title, r.status, r.pending_review]),
-    [...ctx.desks.values()].map((d) => [d.key, deskName(d)]),
+    [...ctx.desks.values()].map((d) => [d.key, d.role, deskName(d)]),
     c.omitted,
   ]);
   if (opened || tp.key !== key || !el.inner.querySelector(".tp-card, .dr-empty")) {
