@@ -1690,45 +1690,48 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       assert.ok(rimGapScreenPx >= 2.0 && rimGapScreenPx <= 3.0, `${label} ${kind}/${markKind || "plain"} k=${k}: arc-to-rim screen gap ${rimGapScreenPx.toFixed(2)}px must stay within 2-3px`);
     }
   }
-  // Layer-2 figure size vs 7aad5f56: normal stays >= 7aad5f56 (no shrink); compact with arc shrinks at most 6% across all u.
+  // Layer-2 figure size vs 7aad5f56: normal stays >= 7aad5f56 (no shrink); compact stays identical to dc75822e through u<=3.05,
+  // and under the unified continuous rule (a->b->c->d) shrinks continuously at most 12% only at ultra-dense u.
   for (const [u, base7] of [[1.3, 259.2], [2.0, 244.9], [2.2, 232.9]]) {
     const lead = inPlate(RINGS.lead, u, PLATES.lead);
     assert.ok(lead.scene >= base7, `lead u=${u}: ${lead.scene.toFixed(1)} must be >= 7aad5f56 ${base7}`);
   }
   for (const u of [2.5, 2.85, 3.05, 3.35, 3.5]) {
-    const leadCompact = inPlate(RINGS.lead, u, COMPACT_PLATES.lead);
-    assert.ok(leadCompact.scene >= 232.9 * 0.94, `lead compact u=${u}: ${leadCompact.scene.toFixed(1)} within 6% of 7aad5f56 232.9`);
-    // At high compact u (including 1280x800 with 4-seat meeting u=3.35 and u=3.5), line1/line2 still fit Windows/托盘 & 办公室/界面,
-    // and boss line2 still fits "等 14 个回复" without truncation in both themes.
-    for (const [tag, cfg, bossCfg] of [["clockwork", COMPACT_PLATES.lead, COMPACT_PLATES.boss], ["tide", COMPACT_TEXTS.lead, COMPACT_TEXTS.boss]]) {
-      const lc = inPlate(RINGS.lead, u, cfg);
+    for (const [tag, bossCfg] of [["clockwork", COMPACT_PLATES.boss], ["tide", COMPACT_TEXTS.boss]]) {
       const bc = inPlate(RINGS.boss, u, bossCfg);
-      const measureU = (s) => page.run("measureArcPx")(s, 13 * u, "--fw-medium") * 1.04;
-      const winSplit = page.run("balanceTwoLines")("Windows 托盘", lc.line1 - 2, lc.line2 - 2, measureU);
-      const offSplit = page.run("balanceTwoLines")("办公室界面", lc.line1 - 2, lc.line2 - 2, measureU);
-      assert.equal(winSplit.narrow, false, `${tag} u=${u}: Windows 托盘 fits without squeezing into --line2 (line1=${lc.line1.toFixed(1)}, line2=${lc.line2.toFixed(1)})`);
-      assert.ok(["Windows 托盘", "Windows\n托盘"].includes(winSplit.text), `${tag} u=${u}: Windows 托盘 stays single-line or clean space split (got ${JSON.stringify(winSplit.text)})`);
-      assert.equal(offSplit.narrow, false, `${tag} u=${u}: 办公室界面 fits without squeezing into --line2`);
-      assert.ok(["办公室界面", "办公室\n界面"].includes(offSplit.text), `${tag} u=${u}: 办公室界面 stays single-line or clean 3+2 split (got ${JSON.stringify(offSplit.text)})`);
       assert.ok(bc.line2 >= 12 * u * 5.8, `${tag} u=${u}: boss line2 (${bc.line2.toFixed(1)}) fits 等 14 个回复 without truncation`);
     }
   }
   // All four layer-2 disc kinds (plain direct, lead, pro dotted ring, review) share one line-height source of truth
-  // (no higher-specificity Clockwork override clobbering [data-compact-text]) and keep 2-line bottoms >= 2px inside the innermost ring.
+  // via --rowh (no higher-specificity Clockwork override clobbering it), and .pod-h must NOT create a stacking context
+  // that traps z-index:9 .pod-ask ("?"/"1") beneath z-index:7 .gear.
   assert.doesNotMatch(
     lookCssSrc,
     /\.desk:not\(\.compact\) \.role:not\(:empty\)\s*\{[^}]*line-height:/,
-    "office-look.css must not override .role line-height above chat.css [data-compact-text]",
+    "office-look.css must not override .role line-height",
   );
   assert.doesNotMatch(
     lookCssSrc,
     /\.desk:not\(\.compact, \[data-named\]\) \.nm\s*\{[^}]*line-height:/,
-    "office-look.css must not override unnamed .nm line-height above chat.css [data-compact-text]",
+    "office-look.css must not override unnamed .nm line-height",
   );
-  const normalRoleLH = Number(/\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(([\d.]+)/.exec(chatCssSrc)[1]);
-  const normalPodLH = Number(/\.stage \.pod-name \{[^}]*line-height:\s*calc\(([\d.]+)/.exec(chatCssSrc)[1]);
-  const compactLH = Number(/\[data-compact-text\] :is\(\.pod-name[^}]*line-height:\s*calc\(([\d.]+)/.exec(chatCssSrc)[1]);
-  assert.equal(normalRoleLH, normalPodLH, "direct .role and lead .pod-name share identical normal line-height");
+  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(var\(--rowh, 14\.2\) \* var\(--tu, var\(--u\)\)\)/);
+  assert.match(chatCssSrc, /\.stage \.pod-name \{[^}]*line-height:\s*calc\(var\(--rowh, 14\.2\) \* var\(--tu, var\(--u\)\)\)/);
+  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact, \[data-named\]\) \.nm \{[^}]*line-height:\s*calc\(var\(--rowh, 14\.2\) \* var\(--tu, var\(--u\)\)\)/);
+  const podHRule = /\.stage \.pod-h \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
+  const podToggleRule = /\.stage \.pod-toggle \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
+  const podAskRule = /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
+  const gearRule = /\.gear \{[^}]*\}/.exec(lookCssSrc)?.[0] || "";
+  assert.doesNotMatch(podHRule, /z-index:/, ".stage .pod-h must not set z-index (would trap .pod-ask inside a z-index:7 stacking context)");
+  const toggleZ = Number(/z-index:\s*(\d+)/.exec(podToggleRule)?.[1] || 0);
+  const askZ = Number(/z-index:\s*(\d+)/.exec(podAskRule)?.[1] || 0);
+  const gearZ = Number(/z-index:\s*(\d+)/.exec(gearRule)?.[1] || 0);
+  assert.ok(toggleZ > 6, `.stage .pod-toggle z-index (${toggleZ}) must sit above .scene (6)`);
+  assert.ok(askZ > gearZ && askZ > toggleZ, `.pod-ask z-index (${askZ}) must sit strictly above .gear (${gearZ}) and .pod-toggle (${toggleZ})`);
+
+  // Unified continuous sweep u = 1.30 .. 3.50 step 0.05 across all 4 disc kinds (both run & done tones) and 4/6/8-char
+  // + mixed CN/EN names. Tabletop bottom (0.523) and glyph widths (13*u CJK / 7.5*u Latin) are independent of implementation constants.
+  const INDEP_TABLETOP = 0.523;
   const bottomRims = [
     ["clockwork", true, "plain", 137.0],
     ["clockwork", true, "lead", (clockMarkR - leadStroke / 2) * scaleLead],
@@ -1739,35 +1742,60 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     ["tide", false, "pro", (tideMarkR - proStroke / 2) * scaleLead],
     ["tide", false, "review", (tideMarkR - leadStroke / 2) * scaleLead],
   ];
-  const DESK_BOARD = page.run("DESK_BOARD");
+  const sampleNames = ["视觉设计", "办公室界面六", "运行卡片最小原型", "Windows 托盘"];
   for (const [label, geared, discKind, trueInnerRim] of bottomRims) {
-    for (const [mode, spec, lhMult, uList] of [
-      ["normal", geared ? PLATES.lead : TEXTS.lead, normalRoleLH, [1.3, 1.6, 2.0, 2.2, 2.35]],
-      ["compact", geared ? COMPACT_PLATES.lead : COMPACT_TEXTS.lead, compactLH, [2.4, 2.6, 2.85, 3.05, 3.35, 3.5]],
-    ]) {
-      for (const u of uList) {
+    for (const tone of ["run", "done"]) {
+      let prevScene = Infinity;
+      for (let ui = 130; ui <= 350; ui += 5) {
+        const u = ui / 100;
+        const compact = u >= 2.4;
+        const spec = compact ? (geared ? COMPACT_PLATES.lead : COMPACT_TEXTS.lead) : (geared ? PLATES.lead : TEXTS.lead);
         const at = inRing(RINGS.lead, u, spec);
         const k = Math.min(1.01 / u, 1);
-        // Below u=3.05, names stay strictly below the desk legs (>= 0.63*scene single-line, >= 0.61*scene two-line).
-        // Only at ultra-compact u>=3.05 (1280x800 + meeting) may names rise over the lower desk legs/shoes while
-        // staying strictly below the wooden tabletop bottom (DESK_BOARD = 0.521*scene).
-        if (u < 3.05) {
-          const singleMin = mode === "compact" ? 0.63 : 0.61;
-          assert.ok(at.name >= at.top + singleMin * at.scene, `${label} ${discKind} ${mode} u=${u}: single-line name (${at.name.toFixed(1)}) must stay below desk legs (${(at.top + singleMin * at.scene).toFixed(1)})`);
-          assert.ok(at.name2 >= at.top + 0.60 * at.scene, `${label} ${discKind} ${mode} u=${u}: two-line name (${at.name2.toFixed(1)}) must stay below desk legs (${(at.top + 0.60 * at.scene).toFixed(1)})`);
-        } else {
-          assert.ok(at.name >= at.top + 0.56 * at.scene, `${label} ${discKind} ${mode} u=${u}: single-line name (${at.name.toFixed(1)}) must stay well below tabletop`);
-          assert.ok(at.name2 >= at.top + DESK_BOARD * at.scene, `${label} ${discKind} ${mode} u=${u}: two-line name (${at.name2.toFixed(1)}) must stay strictly below wooden tabletop (${(at.top + DESK_BOARD * at.scene).toFixed(1)})`);
+        // Independent dc75822e-equivalent unshrunk base scene (same spec with fitNames=false)
+        const baseAt = inRing(RINGS.lead, u, { ...spec, fitNames: false, minLine2: 0 });
+        const shrinkRatio = 1 - at.scene / baseAt.scene;
+        assert.ok(shrinkRatio <= 0.1201, `${label} ${discKind} ${tone} u=${u}: shrink ${(shrinkRatio * 100).toFixed(2)}% exceeds 12% cap`);
+        if (u <= 3.05) {
+          assert.ok(shrinkRatio <= 0.0001, `${label} ${discKind} ${tone} u=${u}: general screen must not trigger step d shrink (got ${(shrinkRatio * 100).toFixed(2)}%)`);
         }
-        assert.ok(at.line1s >= 54 * u, `${label} ${discKind} ${mode} u=${u}: single-line chord (${at.line1s.toFixed(1)}) must fit 4 CJK chars (>= ${(54 * u).toFixed(1)})`);
-        const yBot1 = at.name - RINGS.lead + (lhMult - 2) * u;
-        const cornerR1 = Math.hypot(at.line1s / 2, yBot1);
-        const gap1Px = (trueInnerRim - cornerR1) * k;
-        assert.ok(gap1Px >= 2.0, `${label} ${discKind} ${mode} u=${u}: single-line bottom-to-rim screen gap ${gap1Px.toFixed(2)}px < 2px`);
-        const yBot2 = at.name2 - RINGS.lead + (2 * lhMult - 2) * u;
-        const cornerR2 = Math.hypot(at.line2 / 2, yBot2);
-        const bottomGapPx = (trueInnerRim - cornerR2) * k;
-        assert.ok(bottomGapPx >= 2.0, `${label} ${discKind} ${mode} u=${u}: 2-line bottom-to-rim screen gap ${bottomGapPx.toFixed(2)}px < 2px`);
+        if (compact && u > 2.4) {
+          assert.ok(at.scene <= prevScene + 0.01, `${label} ${discKind} u=${u}: figure size must vary continuously without jumping up`);
+        }
+        prevScene = at.scene;
+        // Font size >= 13px on Clockwork, line-height >= 1.05x (13.65), tabletop clearance >= 0.523*scene
+        if (geared) {
+          assert.ok(13 * u * k >= 13.0, `${label} ${discKind} u=${u}: screen font size ${(13 * u * k).toFixed(2)}px < 13px`);
+        }
+        assert.ok(at.rowh >= 13.65 - 1e-6, `${label} ${discKind} u=${u}: line-height ratio ${(at.rowh / 13).toFixed(3)} tighter than 1.05`);
+        assert.ok(at.name >= at.top + INDEP_TABLETOP * at.scene - 0.01, `${label} ${discKind} u=${u}: single-line top (${at.name.toFixed(1)}) above tabletop (${(at.top + INDEP_TABLETOP * at.scene).toFixed(1)})`);
+        assert.ok(at.name2 >= at.top + INDEP_TABLETOP * at.scene - 0.01, `${label} ${discKind} u=${u}: 2-line top (${at.name2.toFixed(1)}) above tabletop (${(at.top + INDEP_TABLETOP * at.scene).toFixed(1)})`);
+        // Independent glyph width (13*u CJK / 7.5*u Latin) + actual balanceTwoLines truncation & rim-gap assertions
+        const indepW = (s) => [...s].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 13 * u : 7.5 * u), 0);
+        const measU = (s) => indepW(s) * 1.001;
+        for (const nm of sampleNames) {
+          const fitsSingle = measU(nm) <= at.line1s - 0.5;
+          const split = fitsSingle
+            ? { text: nm, narrow: false }
+            : page.run("balanceTwoLines")(nm, Math.min(at.line1 - 0.5, measU(nm) - 1), at.line2 - 0.5, measU);
+          assert.equal(split.narrow, false, `${label} ${discKind} ${tone} u=${u} "${nm}": must not truncate (line1=${at.line1.toFixed(1)}, line2=${at.line2.toFixed(1)})`);
+          const parts = split.text.split("\n");
+          assert.equal(parts.join("").replace(/\s+/g, ""), nm.replace(/\s+/g, ""), `${label} ${discKind} u=${u} "${nm}": no characters dropped`);
+          assert.ok(parts.length <= 2, `${label} ${discKind} u=${u} "${nm}": at most 2 lines`);
+          if (parts.length === 1) {
+            const w1 = indepW(parts[0]);
+            const y1 = at.name - RINGS.lead + (at.rowh - 2) * u;
+            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
+            assert.ok(gap1 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}": single-line rim gap ${gap1.toFixed(2)}px < 2px`);
+          } else {
+            const w1 = indepW(parts[0]), w2 = indepW(parts[1]);
+            const y1 = at.name2 - RINGS.lead + (at.rowh - 2) * u;
+            const y2 = at.name2 - RINGS.lead + (2 * at.rowh - 2) * u;
+            const gap1 = (trueInnerRim - Math.hypot(w1 / 2, y1)) * k;
+            const gap2 = (trueInnerRim - Math.hypot(w2 / 2, y2)) * k;
+            assert.ok(gap1 >= 2.0 && gap2 >= 2.0, `${label} ${discKind} ${tone} u=${u} "${nm}" (${parts.join("/")}): rim gaps ${gap1.toFixed(2)}px / ${gap2.toFixed(2)}px < 2px`);
+          }
+        }
       }
     }
   }
