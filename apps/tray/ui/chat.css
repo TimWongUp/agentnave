@@ -842,7 +842,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage :is(.pod-more, .seat-more)::before { inset: -9px; }
 .stage :is(.room .mscene, .pod-more) * { pointer-events: none; }
 .stage .room .mscene :is(.seat, .seat-more) { pointer-events: auto; }
-.stage .room.closing * { pointer-events: none !important; }
+.stage .room.closing *, .stage .room.closing *::before { pointer-events: none !important; }
 
 /* the supervisor has the centre. What stands in a ring is placed by chat-office.js (--top --name: where the scene and the
    text begin). */

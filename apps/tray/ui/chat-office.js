@@ -2317,6 +2317,7 @@ const Orbit = (() => {
         node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
         node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
       }
+      if (isRoom(node) && !spot.plan) setAttr(node.querySelector(".hit").children[0], "d", null); // a box is its own shape; the table's is gone with it
       if (isRoom(node)) OfficeLook.wear(node, { arc: { key: `${spot.w}|${spot.h}`, w: spot.w, h: spot.h, r: ROOM.corner } });
       const was = placed.get(node);
       if (!was) sizes.observe(node);

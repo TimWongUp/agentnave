@@ -2610,6 +2610,27 @@ test("a meeting's shape for the pointer holds the table as far as it goes, every
   }
 });
 
+test("the pointer's shape goes with the theme, and a team of nobody but a number has one as well", () => {
+  const o = office(), root = o.page.document.documentElement, shape = () => o.state.roomRecs.get("r").el.querySelector(".hit").children[0].getAttribute("d");
+  o.draw({ ...chat(desk("solo")), rooms: [talk("r", 3)] }, true);
+  const table = shape();
+  assert.ok(table, "the table's own");
+  root.dataset.officeTheme = "tide";
+  o.draw();
+  assert.ok(!shape(), "in a box nothing is left of it beside the box");
+  root.dataset.officeTheme = "clockwork";
+  o.draw();
+  assert.equal(shape(), table);
+  for (const theme of ["clockwork", "tide"]) {
+    const o = office({ theme });
+    o.draw(chat(crew("t", 3).map((d) => (d.key === "t" ? d : { ...d, status: "failed" })), desk("solo")), true);
+    const pod = o.pod("t"), more = pod.querySelector(".pod-more"), at = reach(o.node("t").querySelector(".hit"));
+    assert.ok(!more.hidden && !pod.querySelectorAll(".worker").some((n) => n.isConnected && !n.hidden), `${theme}: a number and no face`);
+    noGaps(at, `${theme}, only a number`);
+    assert.ok(at.has(...["left", "top"].map((k, i) => parseFloat(more.style[k]) - parseFloat(pod.style.getPropertyValue(["--lx", "--ly"][i])))), `${theme}: the number is on it`);
+  }
+});
+
 test("teeth, water, figures and text let the pointer through; only still shapes and what has a click of its own take it", () => {
   const css = ["chat.css", "office-look.css"].map((name) => readFileSync(`${__dirname}/../${name}`, "utf8")).join("\n").replace(/\/\*[\s\S]*?\*\//g, "");
   const takes = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /pointer-events: (?!none)/.test(body)).map(([, selector]) => selector.trim()).filter((s) => /\.stage|\.hit|\.desk|\.worker|\.room|\.bench|\.seat/.test(s));
@@ -2617,4 +2638,6 @@ test("teeth, water, figures and text let the pointer through; only still shapes 
   assert.ok(takes.includes(".hit :is(.whole, .ends)") && takes.includes(".hit .band"));
   assert.match(css, /\.stage :is\(\.room \.mscene, \.pod-more\) \* \{ pointer-events: none; \}/);
   assert.match(css, /\.stage > \.floor \.desk \{ pointer-events: none; \}/);
+  // `*` is no pseudo-element, and seats and numbers are held by theirs: a room on its way out has to say both, and not within :is(), which drops it.
+  assert.match(css, /\.stage \.room\.closing \*, \.stage \.room\.closing \*::before \{ pointer-events: none !important; \}/);
 });
