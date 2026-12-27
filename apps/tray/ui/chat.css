@@ -1022,7 +1022,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .room .seat-more { position: absolute; right: 6px; top: calc(var(--S) * 0.684); z-index: 25; display: inline-grid; place-items: center; box-sizing: border-box; min-width: max(46px, calc(32 * var(--tu, var(--u)))); height: max(46px, calc(32 * var(--tu, var(--u)))); margin: 0; padding: 0 calc(5 * var(--tu, var(--u))); border: 2px solid var(--line-strong); border-radius: 50%; background: var(--bg); transform: translateY(-50%); font: inherit; font-size: calc(12 * var(--au, var(--tu, var(--u)))); font-weight: 500; font-variant-numeric: tabular-nums; color: var(--soft); cursor: pointer; pointer-events: auto; }
 .stage .room .seat-more[hidden] { display: none; }
 .stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) { border-color: var(--ink); color: var(--ink); outline: none; }
-.stage .seat.seat-ghost { pointer-events: none; z-index: 22; }
+.stage .seat.seat-ghost { position: absolute; pointer-events: none; z-index: 22; }
 .seat[data-tone="run"] { --rim: var(--office-run-line); }
 .seat[data-tone="ask"] { --rim: var(--office-ask); }
 .seat[data-tone="bad"] { --rim: var(--office-bad-line); }

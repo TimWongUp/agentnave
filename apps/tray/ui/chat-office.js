@@ -87,8 +87,8 @@ const ringFrame = () => svg("svg", { class: "frame", viewBox: "-100 -100 200 200
 const sliceFrame = () => svg("svg", { class: "slice", "aria-hidden": "true" }, svg("path", { class: "line" }), svg("path", { class: "lit" }));
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
-const ARC_RIM_GAP = 2.7; // screen px between glyph cap/ascender top (incl. AA) and innermost ring/gear edge across all zooms
-const ARC_ASCENDER = 0.78; // rendered glyph ascender + AA height above SVG baseline as a share of fontPx
+const ARC_RIM_GAP = 2.6; // screen px between glyph cap/ascender top (incl. AA) and innermost ring/gear edge across all zooms
+const ARC_ASCENDER = 0.77; // rendered glyph ascender + AA height above SVG baseline as a share of fontPx
 const ARC_SPEC = {
   // Innermost visible rim radius in disc coordinates (R=144 for layer-2, R=232 for boss):
   // - plain direct: Clockwork gear hole inner edge (137.0), Tide .frame .line r=99 inner edge (141.3)
@@ -1009,6 +1009,10 @@ function swapFade(scene, meta, arrivingEl) {
   if (meta.pos.top) arrivingEl.style.top = meta.pos.top;
   for (const [v, val] of meta.pos.vars) if (val) arrivingEl.style.setProperty(v, val);
   if (!meta.ghost || typeof arrivingEl.animate !== "function") return;
+  // In flex-laid rooms (Tide), seats have no inline left/top: pin the absolute ghost to the exact leaving slot box
+  // so it never joins the flex row or shifts neighboring seats / "+N".
+  if (!meta.ghost.style.left && Number.isFinite(meta.pos.offLeft)) meta.ghost.style.left = `${meta.pos.offLeft}px`;
+  if (!meta.ghost.style.top && Number.isFinite(meta.pos.offTop)) meta.ghost.style.top = `${meta.pos.offTop}px`;
   scene.append(meta.ghost);
   const out = moves(meta.ghost.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, easing: "ease-out", fill: "forwards" }));
   const drop = () => meta.ghost.remove();
@@ -1093,6 +1097,8 @@ function updateRoom(rec, r, ctx) {
     const pos = {
       left: oldEl.style.left,
       top: oldEl.style.top,
+      offLeft: oldEl.offsetLeft,
+      offTop: oldEl.offsetTop,
       vars: ["--cx", "--cy", "--tilt", "--near", "--x"].map((v) => [v, oldEl.style.getPropertyValue(v)]),
     };
     let ghost = null;
@@ -1618,11 +1624,11 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   };
 }
 const TEXTS = {
-  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.036, rows: [15, 13.5], free: 135, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
+  lead: { lines: 24.0, most: 0.92, end: 0.946, off: -0.036, rows: [15, 13.5], free: 135, arc: true, arcTop: 5.5, arcGap: 6.2, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.040, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.040, rows: [13.8, 12.2], free: 135, minLine2: 32, arc: true, arcTop: 7.5, arcGap: 9.2, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc

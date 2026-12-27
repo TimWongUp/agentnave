@@ -1884,15 +1884,26 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       drawAnim(new Set([0, 1, 2, 3]));
       assert.deepEqual([...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")].map((s) => s.dataset.desk), ["a1", "a2", "a3"], `${theme} ${win}: newcomer running never evicts still-working seated attendees`);
       // Now a2 finishes -> a0 replaces a2 in-place in slot 1 with a real fade-out ghost + fade-in animation!
+      const beforeAnimSeats = [...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")];
+      const beforeNeighbors = [0, 2].map((idx) => [beforeAnimSeats[idx].style.left, beforeAnimSeats[idx].style.top, beforeAnimSeats[idx].style.getPropertyValue("--x")]);
+      if (theme === "tide") {
+        // Simulate flex layout offsets for Tide so ghost pinning is exercised with real coordinates.
+        Object.defineProperties(beforeAnimSeats[1], { offsetLeft: { value: 140, configurable: true }, offsetTop: { value: 12, configurable: true } });
+      }
+      const leavingCoords = theme === "clockwork" ? [beforeAnimSeats[1].style.left, beforeAnimSeats[1].style.top] : ["140px", "12px"];
       mAnim.runs.length = 0;
       drawAnim(new Set([0, 1, 3]));
       const swappedSeats = [...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")];
       assert.deepEqual(swappedSeats.map((s) => s.dataset.desk), ["a1", "a0", "a3"], `${theme} ${win}: a0 takes slot 1 in-place`);
+      const afterNeighbors = [0, 2].map((idx) => [swappedSeats[idx].style.left, swappedSeats[idx].style.top, swappedSeats[idx].style.getPropertyValue("--x")]);
+      assert.deepEqual(afterNeighbors, beforeNeighbors, `${theme} ${win}: neighboring seats 0 and 2 do not move during swap`);
       const ghosts = mAnim.el.rooms.querySelectorAll(".seat-ghost");
       assert.equal(ghosts.length, 1, `${theme} ${win}: swapFade appends fading ghost when motion is enabled`);
+      assert.deepEqual([ghosts[0].style.left, ghosts[0].style.top], leavingCoords, `${theme} ${win}: fading ghost stays pinned at exact leaving slot`);
       const fadeOut = mAnim.runs.find((r) => r.node === ghosts[0] && r.frames[0]?.opacity === 1 && r.frames[1]?.opacity === 0);
       const fadeIn = mAnim.runs.find((r) => r.node === swappedSeats[1] && r.frames[0]?.opacity === 0 && r.frames[1]?.opacity === 1);
       assert.ok(fadeOut && fadeIn, `${theme} ${win}: swapFade runs both ghost fade-out and arriving fade-in Web Animations`);
+      assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /\.stage \.seat\.seat-ghost \{[^}]*position:\s*absolute;/, "seat-ghost is absolutely positioned so Tide flex row never shifts");
     }
   }
   // Item 7: 12 layer-2 units + 12-person meeting at 1440x900 still leaves ample 2-line width for real names and never ellipsizes meeting bubbles.
