@@ -6,6 +6,8 @@ function tpFirst(text) {
   const lines = plain(text).split("\n").map((l) => l.trim().replace(/^([-*+]|\d+[.)])\s+/, "")).filter(Boolean);
   return lines.find((l) => l.length > 6) || lines[0] || "";
 }
+// The first sentence that says something.
+const tpSentence = (text) => /^.{6,}?(?:[。！？]|[.!?](?=\s|$))/.exec(tpFirst(text))?.[0] || tpFirst(text);
 const tpRoundKey = (m) => `${m.conversation}|${m.round}`;
 // What a desk's stream lists: its own messages, plus the other seats' answers in its rounds.
 function deskStream(list, ctx, key) {
@@ -370,6 +372,11 @@ function tpDirectory(c, ctx) {
     for (let hops = 0; up && up !== inv && hops < 8; hops++) up = ctx.delegations?.get(up)?.parent_invocation_id;
     return Boolean(up) && up === inv;
   };
+  // A turn the service woke the lead with, whether or not it can be read.
+  const woken = (m) => {
+    const began = ctx.delegations?.get(m.delegation?.invocation_id)?.message;
+    return Boolean(reportOf(m)) || /<swarm_updates>/.test(m.text || "") || Boolean(began && began !== m.id);
+  };
   const team = (t) => (t.prompt.delegation?.invocation_id ? taskTopics.filter((one) => one !== t && under(one, t.prompt.delegation.invocation_id)) : []);
   for (const t of taskTopics) {
     const last = t.replies.at(-1), members = team(t);
@@ -380,11 +387,14 @@ function tpDirectory(c, ctx) {
     const live = (one) => one.replies.some((m) => m.kind === "typing"), running = live(t) || members.some(live);
     const bad = tpBad(last), ended = last?.kind === "notice" ? pick(AN.MEMBER, last.status) : [AN.L("已完成", "Done"), "done"];
     const lead = ctx.channels?.owner.get(t.prompt.id), role = desk?.role || named.identity?.role;
-    const giver = lead ? AN.stripRolePrefix(channelName(ctx, lead), ["组长", "Lead"]) : isBoss(t.prompt) && !isReport(t.prompt) ? AN.L("主管", "Supervisor") : "";
+    const giver = lead ? AN.stripRolePrefix(channelName(ctx, lead), ["组长", "Lead"]) : isBoss(t.prompt) && !woken(t.prompt) ? AN.L("主管", "Supervisor") : "";
     const key = threadKeyOf(t);
     const first = key ? firstTaskByThread.get(key) : null;
     const resumed = (Number(t.prompt.turn_index) || 1) > 1 || (first && first.id !== t.prompt.id);
-    const title = (resumed && (t.prompt.task_title || first?.title)) || gistOf(t.prompt, ctx);
+    // What the supervisor gives someone again is new work, and is called by its own first sentence. Anything else that goes
+    // on, a lead sending work back or a wake-up by the service, keeps the title it began with.
+    const anew = resumed && isBoss(t.prompt) && !woken(t.prompt) ? tpSentence(t.prompt.text) : "";
+    const title = anew || (resumed && (t.prompt.task_title || first?.title)) || gistOf(t.prompt, ctx);
     items.push({
       id: t.prompt.id,
       ...tpWhen(t, running),
@@ -393,7 +403,6 @@ function tpDirectory(c, ctx) {
       status: bad ? ended : (t.asking || t.asked) && (!last || last.kind === "typing") ? [AN.L("待答复", "Needs answer"), "review"] : running ? [AN.L("进行中", "Running"), "run"] : last ? ended : [AN.L("等待中", "Pending"), "idle"],
       faces: desk ? [desk] : [],
       name: role ? AN.stripRolePrefix(role, members.length || ctx.channels?.leadKeys.has(t.prompt.desk) ? ["组长", "Lead"] : null) : "",
-      // What is given to someone again goes on under its first title, and says so.
       from: !giver ? "" : resumed ? AN.L(`${giver} 再次派给`, `${giver} again to`) : AN.L(`${giver} 派给`, `${giver} to`),
       meta: [deskName(named), accountOf(named)].filter(Boolean).join(" · "),
       line: last ? tpSummary(last) : "",

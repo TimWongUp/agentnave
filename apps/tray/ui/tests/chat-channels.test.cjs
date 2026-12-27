@@ -518,7 +518,7 @@ test("layout restores and persists the choice, with one default grid column, fix
   assert.equal(context.wirePath(rect(10, 0), rect(10, 132), rect(0, 0)), "M60 100 V132");
 });
 
-test("resumed tasks in All messages keep the original task name instead of system continuation text", () => {
+test("in All messages what the supervisor gives again is called by its own first sentence, and a system continuation keeps the original task name", () => {
   const o = day(), { context, ctx } = o;
   // Turn 1 + resumed Turn 2 in the same conversation: Turn 2 prompt is a swarm system update.
   ctx.c.messages.push(
@@ -544,7 +544,7 @@ test("resumed tasks in All messages keep the original task name instead of syste
       speaker: { role: "manager", label: "Boss" },
       to: [{ desk: "solo" }],
     },
-    // Resumed turn whose Turn 1 was omitted, carrying backend-provided task_title.
+    // Given again by the supervisor, with Turn 1 omitted and a backend-provided task_title.
     {
       id: "conv-omitted:task:t2:prompt",
       conversation: "conv-omitted",
@@ -553,16 +553,33 @@ test("resumed tasks in All messages keep the original task name instead of syste
       time: "2026-10-15T00:07:00Z",
       turn_index: 2,
       task_title: "打分页溢出检查",
-      text: "第2轮独立定向复核，只读不派发。",
+      text: "第2轮独立定向复核，只读不派发。完成后回报。",
+      speaker: { role: "manager", label: "Boss" },
+      to: [{ desk: "solo" }],
+    },
+    // Given again with nothing to read: the original title stands.
+    {
+      id: "conv-empty:task:t2:prompt",
+      conversation: "conv-empty",
+      kind: "prompt",
+      desk: "solo",
+      time: "2026-10-15T00:07:30Z",
+      turn_index: 2,
+      task_title: "设置页文案核对",
+      text: "",
       speaker: { role: "manager", label: "Boss" },
       to: [{ desk: "solo" }],
     },
   );
   context.openScope({ kind: "all" });
   const titles = o.titles();
-  assert.ok(titles.includes("打分页溢出检查"), `expected original task_title, got ${JSON.stringify(titles)}`);
+  assert.ok(titles.includes("第2轮独立定向复核，只读不派发。"), `expected the new task's first sentence, got ${JSON.stringify(titles)}`);
+  assert.ok(!titles.includes("打分页溢出检查"));
+  assert.ok(titles.includes("设置页文案核对"), `expected original task_title, got ${JSON.stringify(titles)}`);
+  const from = (title) => o.cards()[titles.indexOf(title)].querySelector(".tp-card-from")?.textContent;
+  assert.equal(from("第2轮独立定向复核，只读不派发。"), "主管 再次派给");
   assert.ok(
-    !titles.some((t) => t.includes("下级回报仅作数据") || t.includes("第2轮独立定向复核")),
+    !titles.some((t) => t.includes("下级回报仅作数据")),
     `system continuation text leaked into card titles: ${JSON.stringify(titles)}`,
   );
   assert.equal(
