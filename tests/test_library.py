@@ -25,7 +25,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "app-files" / "library"
 
 @pytest.mark.parametrize("name", ["valid-library.json", "valid-empty-library.json"])
 def test_valid_library_fixtures(name: str) -> None:
-    assert LibraryFile.model_validate_json((FIXTURES / name).read_text())
+    assert LibraryFile.model_validate_json((FIXTURES / name).read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize(
@@ -41,7 +41,7 @@ def test_valid_library_fixtures(name: str) -> None:
 )
 def test_invalid_library_fixtures(name: str) -> None:
     with pytest.raises(ValueError):
-        LibraryFile.model_validate_json((FIXTURES / name).read_text())
+        LibraryFile.model_validate_json((FIXTURES / name).read_text(encoding="utf-8"))
 
 
 def test_proposal_structural_uniqueness_and_empty_assignment() -> None:
@@ -61,14 +61,18 @@ def test_proposal_structural_uniqueness_and_empty_assignment() -> None:
 
 
 def test_keys_and_proposal_fixtures() -> None:
-    assert LibraryKeysFile.model_validate_json((FIXTURES / "valid-library-keys.json").read_text())
+    assert LibraryKeysFile.model_validate_json(
+        (FIXTURES / "valid-library-keys.json").read_text(encoding="utf-8")
+    )
     for name in ("valid-proposal.json", "valid-new-bot-proposal.json"):
-        assert LibraryProposal.model_validate_json((FIXTURES / name).read_text())
-    with pytest.raises(ValueError):
-        LibraryProposal.model_validate_json((FIXTURES / "invalid-empty-proposal.json").read_text())
+        assert LibraryProposal.model_validate_json((FIXTURES / name).read_text(encoding="utf-8"))
     with pytest.raises(ValueError):
         LibraryProposal.model_validate_json(
-            (FIXTURES / "invalid-new-bot-id-proposal.json").read_text()
+            (FIXTURES / "invalid-empty-proposal.json").read_text(encoding="utf-8")
+        )
+    with pytest.raises(ValueError):
+        LibraryProposal.model_validate_json(
+            (FIXTURES / "invalid-new-bot-id-proposal.json").read_text(encoding="utf-8")
         )
 
 
@@ -130,7 +134,7 @@ def test_atomic_proposal_and_base_hash(tmp_path: Path) -> None:
     )
     path = tmp_path / "library-proposals" / f"{receipt['id']}.json"
     assert path.is_file()
-    assert json.loads(path.read_text())["base_sha256"]
+    assert json.loads(path.read_text(encoding="utf-8"))["base_sha256"]
     assert not list((tmp_path / "library-proposals").glob("*.tmp"))
 
 
@@ -183,13 +187,15 @@ def test_proposal_creates_a_specialist_with_its_skills(tmp_path: Path) -> None:
         skills=[{"id": "cut", "name": "Cut", "root": "/skills", "path": "cut/SKILL.md"}],
         bot_assignments=[{"bot": "video-maker", "add_skills": ["cut"]}],
     )
-    saved = json.loads((tmp_path / "library-proposals" / f"{receipt['id']}.json").read_text())
+    saved = json.loads(
+        (tmp_path / "library-proposals" / f"{receipt['id']}.json").read_text(encoding="utf-8")
+    )
     assert saved["new_bots"][0]["account"] == "a1"
     assert "fast" not in saved["new_bots"][0]
 
     fast_receipt = propose(_new_bot(id="fast-maker", fast=True))
     fast_saved = json.loads(
-        (tmp_path / "library-proposals" / f"{fast_receipt['id']}.json").read_text()
+        (tmp_path / "library-proposals" / f"{fast_receipt['id']}.json").read_text(encoding="utf-8")
     )
     assert fast_saved["new_bots"][0]["fast"] is True
 
@@ -201,7 +207,7 @@ def test_proposal_creates_a_specialist_with_its_skills(tmp_path: Path) -> None:
         mcps=[{"id": "mcp", "name": "MCP", "command": "node"}],
     )
     assert "new_bots" not in json.loads(
-        (tmp_path / "library-proposals" / f"{plain['id']}.json").read_text()
+        (tmp_path / "library-proposals" / f"{plain['id']}.json").read_text(encoding="utf-8")
     )
 
     for bad, reason in [
