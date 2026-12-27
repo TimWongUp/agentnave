@@ -25,7 +25,7 @@ description: 代码评审流程：先跑检查、按风险分级，派 review-ma
 
 从已确认的需求、项目承诺和实际使用场景出发，列出这次改动未排除的**失败假设**（什么输入或状态下会出什么错，写成可证伪的形式）。只凭能构造出异常样例不升级。真实的权限边界、不可信外部输入和不可逆数据损失即使罕见也要评估。
 
-先确定项目下限，再从当前目录回执读取 `review_settings`。非 T3 主管用 `list_members()`（不传 `provider`），非 T3 组长用受控通道的 `list-seats`，T3 主线程和组长用 `recommend_seat()`（不传 `tasks`）。`auto_depth` 和 `prefer_different_family` 已是生效值。遇到 `error` 或缺少所需字段时报告异常，不从普通工位的 `picker` 猜测。
+先确定项目下限，再从当前目录回执读取 `review_settings`。非 T3 主管用 `list_members()`（不传 `provider`/`seat`），非 T3 组长用受控通道的 `list-seats`，T3 主线程和组长用 `recommend_seat()`（不传 `tasks`）。`auto_depth` 和 `prefer_different_family` 已是生效值。遇到 `error` 或缺少所需字段时报告异常，不从普通工位的 `picker` 猜测。
 
 用户明确要求评审或指定深度时跳过决策模型，按要求执行并遵守下限，未指定深度时按下表定级。`auto_depth=false` 时也按下表人工定级，不调用决策模型。
 

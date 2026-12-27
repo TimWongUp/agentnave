@@ -271,3 +271,26 @@ $dt = ($t1 - $t0).TotalSeconds
 - **场景 2 分项拆解（字符）**：`defaults_applied` `103 → 0`（无实质变更省略）、`recommendation` `368 → 101`（-72.6%，保留命中摘要与 2 位小数 `confidence`，省略未中标 `candidates` 与重复 `provider`）、`seat_fallback` `734 → 331`（-54.9%，保留 `position`、`skipped` 事实原因与 `ADR-0107` 防重派 `note`，完整保留含小数秒的时间戳）、`notice` `29 → 17`。
 - **刻意保留的效率/防返工项**：不压缩子代理交付正文；MCP `instructions` 与首发 `next` 保持完整；连续 `wait` 短锚点保留 `prompt_pending`/`worker_ask_pending`/`review_needed`、`before ending your turn`、`seq` 递增、`gather=true` 短标记，以及非 T3 Codex 的 `yield_time_ms=300000 on functions.exec and functions.wait for a running cell_id, no short polls or duplicate waits` 与 Antigravity 的 `end your turn without re-dispatching`；独立 `recommend_seat`、`not_started`/`native_seat` 与 `list_members`/失败报错的完整解冻指引保持不变。
 - **局限**：属离线合成配置与 fake CLI 模拟，仅度量回执序列化体积，未包含真实模型推理、真实子代理正文输出或真实宿主短查遵循率验证。
+
+### `list_members` 默认总览精简与按需展开（2026-12-27）
+
+- **性质**：模拟（离线合成假配置与假安装探测，不依赖本机真实配置或外部模型）
+- **平台与环境**：macOS 27.2.1 ARM64、Python 3.14.5
+- **受测版本**：基线 `c7c06345`（`c7c06345d5cabf24f87c8a482d144c85e5988f44`）对比实现 `4ded1637`（`4ded1637ccf9fdb5aae295dd80a5d0548414cca4`，[ADR-0174](../adr/0174-list-members-slim-overview-and-on-demand-expansion.md)）
+- **测法与配置**：在同一临时数据目录、同一合成配置下（`Host("claude", "env")`、`EXCLUDED_PROVIDERS={"claude"}`、17 个工位：通用探索 3 档、通用执行 3 档、3 个自定义专项各 3 档、1 个单档自定义专项、1 个生图工位；3 个评审槽位；3 个带备选的会议席位；3 个已装 CLI 共 15 个登记模型；2 个具名/干净账号；1 位专业员工），通过进程内 MCP `Client(mcp)` 分别调用基线与新版，统计实际发布工具定义与 `without_empty_fields` + `compact_json` 回执文本的字符数、UTF-8 字节数与经验估算 token（ASCII 按 `4 字符/token`、非 ASCII 按 `1.5 字符/token` 四舍五入）。
+
+| 测量项 | 改前 `c7c06345`（字符 / 字节 / 估算 token） | 改后 `4ded1637`（字符 / 字节 / 估算 token） | 变化 |
+| --- | ---: | ---: | ---: |
+| 默认 `list_members()` 总览回执 | 3,290 / 3,590 / ~885 | 2,233 / 2,525 / ~619 | -32.1% 字符 / -29.7% 字节 |
+| `list_members` 发布工具定义总计（名称+说明+Schema+注解） | 1,202 / 1,202 / ~300 | 888 / 888 / ~222 | -26.1% 字节 |
+| └ 工具说明 `description` | 728 / 728 / ~182 | 336 / 336 / ~84 | -53.8% 字节 |
+| └ 参数 `inputSchema`（新增 `seat` 与 `provider="all"`） | 273 / 273 / ~68 | 355 / 355 / ~89 | +30.0% 字节 |
+| 单平台 `list_members(provider="codex")`（非宿主平台） | 1,916 / 1,966 / ~489 | 1,247 / 1,251 / ~313 | -34.9% 字符 / -36.4% 字节 |
+| 单平台 `list_members(provider="claude")`（宿主 CLI 含具名账号 `work`） | 1,605 / 1,617 / ~404 | 1,745 / 1,749 / ~437 | +8.7% 字符 / +8.2% 字节 |
+| 按工位展开 `list_members(seat="explorer-medium")`（新增） | — | 348 / 356 / ~89 | 按需展开（2 候选） |
+| 按工位展开 `list_members(seat="review-main")`（新增） | — | 319 / 319 / ~80 | 按需展开（2 候选） |
+| 全平台合并 `list_members(provider="all")`（新增） | — | 4,703 / 4,711 / ~1,177 | 一次返回 8 家 CLI 合并详情 |
+
+- **说明与局限**：
+  - `provider="claude"` 略增 140 字符是因为基线在编排开启时清空了内部 `task` 行、漏报了具名账号 `work` 的任务可用性；新版如实保留了默认账号（仅讨论）与 `work` 账号（任务+讨论）的差异并在 `accounts` 上标出差异 `modes`，同时仍去掉了重复的 `provider`、`host`、`bots` 与合成 `*` 行。
+  - 上述为离线合成配置模拟（未含真实模型推理或真实多宿主端到端会话 token 计费），不可直接等同于线上真实会话总开销；存在大段不可用原因、冻结提示或更多自定义卡片时体积会相应增加。

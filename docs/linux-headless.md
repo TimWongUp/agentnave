@@ -102,7 +102,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
   "modes": {                        // 写了某个 mode 就是白名单：没列出的 CLI 在该 mode 下被拒
     "task": {
       "pi": {"models": ["opencode-go/deepseek-v4.1-flash"], "default": "opencode-go/deepseek-v4.1-flash"},
-      "codebuddy": {"models": []},  // [] = 不限模型（list_members 显示 "*"）
+      "codebuddy": {"models": []},  // [] = 不限模型（list_members(provider=...) 显示 any_model）
       "deepseek":  {"models": []}
       // 不写 codex / antigravity = 暂停它们
     },
@@ -191,7 +191,7 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
 
 - 只有 `auto` 和 `full` 两档，没写的 CLI 按 `full`。用户要求把某个 CLI 改为自动时才写 `auto`。
 - CodeBuddy、DeepSeek、ZCode 的 `auto` 等同完全放开，`list_members` 显示 `full`。Claude、Grok、Codex 和 Antigravity 支持独立的自动档。Antigravity 用 ACP 原生 `auto`，权限请求与原生提问由主管代答。Pi 没有档位。
-- `list_members.permissions` 返回全部 7 个有档位的 CLI（claude、grok、codex、codebuddy、deepseek、antigravity、zcode），不按已选组员过滤，也不含 Pi。
+- `list_members(provider="all")` 里 7 个有档位的 CLI（claude、grok、codex、codebuddy、deepseek、antigravity、zcode）各带 `permission`，不按已选组员过滤；Pi 无档位、省略该字段。
 - 调用方传了 `PERMISSION_KEYS` 里的任何参数，档位就不再生效，所以 bot 不要自己追加权限参数。
 
 ### 3.5 其余可选文件
@@ -244,10 +244,10 @@ echo "旧版 Skill 备份: $BAK"
 
 调用 `list_members`（不带参数），检查：
 
-- `configured: true`，`members` 里有 pi、codebuddy、deepseek
+- `configured: true`，`providers.task` 与 `providers.discussion` 里包含预期的可用 CLI（如 pi、codebuddy、deepseek）
 - 分工档下 `orchestration.enabled: true`，开启的角色和工位都在，`orchestration.scopes` 列出它们的范围；只开会档为 `false`。核对 `orchestration.picker` 和 `orchestration.custom_seats`
-- `review` 返回三个评审槽位且已写入的槽位 `configured: true`，`permissions` 符合预期
-- 各 `*_error` 字段为空
+- `review` 返回三个评审槽位且已写入的槽位不含 `configured: false`；需要核对权限或模型明细时再调用 `list_members(provider="all")` 检查各平台的 `permission` 与 `models`
+- 各 `*_error` 字段与 `provider_errors` 为空
 
 ### 5.2 派一个小任务
 
@@ -418,9 +418,9 @@ mv members.json.tmp members.json                             # 3) 原子替换
 
 | App 设置（页面） | 文件 / 键 | 出处 | 校验 | 重启/重连 |
 |---|---|---|---|---|
-| 员工、各模式白名单、默认模型 | `members.json`：`clis.<cli>.models`、`modes.{task,discussion}.<cli>.{models,default,overrides}`、`defaults` | `members.py` 的 `MemberFile`；`apps/tray/src/members.rs` | `list_members.members`/`restricted` | 不需要 |
-| 某个模型的默认档位和参数 | `members.json`：`clis.<cli>.models.<m>.{efforts,effort,options,notes}` | `MemberConfig`（`options` 里不能放 model/effort） | `list_members` 的组员 `options`/`effort` | 不需要 |
-| 每个 CLI 的权限档位 | `permissions.json`：`clis.<cli>` = `auto`/`full` | `PermissionFile`、`PERMISSION_TIERS` | `list_members.permissions`（auto 本身就是全权限的 CLI 会显示为 full） | 不需要 |
+| 员工、各模式白名单、默认模型 | `members.json`：`clis.<cli>.models`、`modes.{task,discussion}.<cli>.{models,default,overrides}`、`defaults` | `members.py` 的 `MemberFile`；`apps/tray/src/members.rs` | `list_members().providers`、`restricted` 与 `list_members(provider=...)` | 不需要 |
+| 某个模型的默认档位和参数 | `members.json`：`clis.<cli>.models.<m>.{efforts,effort,options,notes}` | `MemberConfig`（`options` 里不能放 model/effort） | `list_members(provider=...)` 的 `members`（或 `provider="all"` 的 `models`）里对应 `options`/`effort` | 不需要 |
+| 每个 CLI 的权限档位 | `permissions.json`：`clis.<cli>` = `auto`/`full` | `PermissionFile`、`PERMISSION_TIERS` | `list_members(provider="all")` / `list_members(provider=...)` 的 `permission`（auto 本身就是全权限的 CLI 会显示为 full） | 不需要 |
 | 编排档位（关闭/只开会/分工协作/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下主管可主动开会，默认关）、`lead_only`（默认关；打开后主管自己做的那块单块工作也派出）、`boss_core`（默认关；打开后核心设计和主干代码主管自己写，与 `lead_only` 不能同时打开）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
 | 工位与选位 | `seats.json`、`decision-model.json`、`decision-keys.json`（§3.2） | `SeatsFile`、`DecisionModelFile` | `list_members.orchestration` | 不需要 |
 | 评审槽位（评审设置） | `review-slots.json`：`local` 下的三个槽位（§3.3） | `review_seats.json`（槽位定义）；ADR-0140 | `list_members.review`/`review_error` | 不需要 |

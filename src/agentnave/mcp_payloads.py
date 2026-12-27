@@ -8,15 +8,28 @@ from typing import Literal, NotRequired, TypedDict
 from pydantic import BaseModel, Field
 
 from agentnave.bots import BotConfig
+from agentnave.host import HostName, HostSource
+from agentnave.member_expand import (
+    AnyModelFlag,
+    ProviderAccount,
+    ProviderEntry,
+    ProviderModelRow,
+    SeatDetail,
+)
 from agentnave.member_summary import (
+    AvailableProviders,
     CompactMeetingStatus,
     CompactOrchestrationStatus,
     CompactReviewSlotStatus,
-    MemberRow,
 )
-from agentnave.members import MemberList, ProviderName
+from agentnave.members import Mode, PermissionTier, ProviderName
 from agentnave.native_prompts import PromptPayload
-from agentnave.orchestration_roles import CustomSeatDifficulty, ReviewSlot
+from agentnave.orchestration_roles import (
+    CustomSeatDifficulty,
+    ReviewSettingsStatus,
+    ReviewSlot,
+    StrictModel,
+)
 from agentnave.review_depth import ReviewDepthPayload
 from agentnave.review_family import ReviewFamily
 from agentnave.seat_fallbacks import SeatFallback
@@ -30,6 +43,7 @@ class ProviderDetails(BaseModel):
     permitted: bool  # start_agent; host exclusions apply
     show_permitted: bool  # run_round seats; discussion member limits apply
     supported_options: str
+    any_model: AnyModelFlag | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class BotSummary(BaseModel):
@@ -47,15 +61,49 @@ class BotSummary(BaseModel):
         )
 
 
-class MemberListPayload(MemberList):
-    # Summary rows per CLI; the expanded provider's model rows (member_summary).
-    members: list[MemberRow]  # pyright: ignore[reportIncompatibleVariableOverride]
-    review: dict[ReviewSlot, CompactReviewSlotStatus] = {}  # pyright: ignore[reportIncompatibleVariableOverride]
-    orchestration: CompactOrchestrationStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
-    meeting: CompactMeetingStatus | None = None  # pyright: ignore[reportIncompatibleVariableOverride]
-    bots: list[BotSummary] = Field(default_factory=list[BotSummary])
-    bots_error: str | None = None
-    provider_details: ProviderDetails | None = None
+class MemberListPayload(StrictModel):
+    """Four-mode MCP reply for list_members (overview, seat, single provider, all providers)."""
+
+    configured: bool | None = Field(default=None, exclude_if=lambda v: v is None)
+    error: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    host: HostName | None = Field(default=None, exclude_if=lambda v: v is None)
+    host_source: HostSource | None = Field(default=None, exclude_if=lambda v: v is None)
+    restricted: list[Mode] | None = Field(default=None, exclude_if=lambda v: not v)
+    # Default overview: AvailableProviders; provider="all": merged per-provider dict.
+    providers: AvailableProviders | dict[ProviderName, ProviderEntry] | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    provider_errors: dict[ProviderName, str] | None = Field(
+        default=None, exclude_if=lambda v: not v
+    )
+    # Single-provider expansion fields (omitted in overview, seat, and provider="all").
+    provider_details: ProviderDetails | None = Field(default=None, exclude_if=lambda v: v is None)
+    available_modes: list[Mode] | None = Field(default=None, exclude_if=lambda v: v is None)
+    installed: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
+    permission: PermissionTier | None = Field(default=None, exclude_if=lambda v: v is None)
+    members: list[ProviderModelRow] | None = Field(default=None, exclude_if=lambda v: v is None)
+    accounts: list[ProviderAccount] | None = Field(default=None, exclude_if=lambda v: not v)
+    cooldowns: list[str] | None = Field(default=None, exclude_if=lambda v: not v)
+    # Single-seat expansion (only when `seat` is passed).
+    seat: SeatDetail | None = Field(default=None, exclude_if=lambda v: v is None)
+    # Overview-only sections.
+    review: dict[ReviewSlot, CompactReviewSlotStatus] | None = Field(
+        default=None, exclude_if=lambda v: not v
+    )
+    review_error: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    review_settings: ReviewSettingsStatus | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    orchestration: CompactOrchestrationStatus | None = Field(
+        default=None, exclude_if=lambda v: v is None
+    )
+    orchestration_error: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    meeting: CompactMeetingStatus | None = Field(default=None, exclude_if=lambda v: v is None)
+    permissions_error: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    accounts_error: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    frozen: list[str] | None = Field(default=None, exclude_if=lambda v: not v)
+    bots: list[BotSummary] | None = Field(default=None, exclude_if=lambda v: not v)
+    bots_error: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class FreezePayload(TypedDict):
