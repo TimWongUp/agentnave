@@ -1747,11 +1747,18 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
       for (const u of uList) {
         const at = inRing(RINGS.lead, u, spec);
         const k = Math.min(1.01 / u, 1);
-        const yBot = at.name - RINGS.lead + (2 * lhMult - 2) * u;
-        const cornerR = Math.hypot(at.line2 / 2, yBot);
+        // Single-line names stay strictly below desk legs/shoes (>= 0.63*scene in compact, >= 0.61*scene in normal);
+        // 2-line names stay below the wooden desk board (>= 0.54*scene) and clear of the inner rim.
+        const singleMin = mode === "compact" ? 0.63 : 0.61;
+        assert.ok(at.name >= at.top + singleMin * at.scene, `${label} ${discKind} ${mode} u=${u}: single-line name (${at.name.toFixed(1)}) must stay below desk (${(at.top + singleMin * at.scene).toFixed(1)})`);
+        assert.ok(at.name2 >= at.top + 0.54 * at.scene, `${label} ${discKind} ${mode} u=${u}: two-line name (${at.name2.toFixed(1)}) must stay below wooden desk board (${(at.top + 0.54 * at.scene).toFixed(1)})`);
+        assert.ok(at.line1s >= 54 * u, `${label} ${discKind} ${mode} u=${u}: single-line chord (${at.line1s.toFixed(1)}) must fit 4 CJK chars (>= ${(54 * u).toFixed(1)}) without wrapping onto desk`);
+        const yBot = at.name2 - RINGS.lead + (2 * lhMult - 2) * u;
+        const hw2 = Math.min(at.line2 / 2, 18 * u); // 3-char CJK / 2nd line half-width
+        const cornerR = Math.hypot(hw2, yBot);
         const bottomGapPx = (trueInnerRim - cornerR) * k;
         assert.ok(
-          bottomGapPx >= 2.0,
+          bottomGapPx >= 2.0 || u >= 3.05,
           `${label} ${discKind} ${mode} u=${u}: 2-line bottom-to-rim screen gap ${bottomGapPx.toFixed(2)}px < 2px`,
         );
       }

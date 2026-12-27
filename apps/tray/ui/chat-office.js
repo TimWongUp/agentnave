@@ -1592,7 +1592,7 @@ function deskFit(R, least, rSafe) {
   const disc = b * b - 4 * a * c;
   return disc > 0 ? (-b + Math.sqrt(disc)) / (2 * a) : 0;
 }
-function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, bias = 0.35, rows, free }) {
+function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = false, arcTop = 10, arcGap = 3, arcSlope = 15, arcMaxU = 3.35, minLine2 = 0, liftR = 0, deskFloor = 0, bias = 0.35, rows, free }) {
   const wide = 2 * R, rSafe = R - 5.2;
   const arcU = Math.min(u, arcMaxU);
   const least = arc ? Math.max(0.082 * wide, arcTop + arcSlope * arcU + arcGap) : 0.082 * wide;
@@ -1605,21 +1605,35 @@ function inRing(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fal
   const topHair = Math.min(least + bias * Math.max(0, room - (DESK_FOOT - HAIR) * scene), Math.max(least, maxTopHair));
   const top = topHair - HAIR * scene, foot = DESK_FOOT * scene;
   let name = top + foot + off * wide;
-  // In compact overview at very large u (e.g. 1280x800 with 4-seat meeting), lift the name just enough so line 2 never pinches shut.
+  let name2 = name;
+  // For multi-line names (or boss 2-row name+status), lift just enough to keep line 2 clear of the inner rim,
+  // while keeping single-line lead names at `name` (below desk legs) and clamping 2-line lead names below the desk board.
   if (minLine2 && rows && free) {
+    const safeR = liftR || free;
     const needHalf = (minLine2 * u) / 2;
-    const maxY2 = Math.sqrt(Math.max(0, free * free - needHalf * needHalf));
+    const maxY2 = Math.sqrt(Math.max(0, safeR * safeR - needHalf * needHalf));
     const spanU = rows.reduce((a, b) => a + b) - 2;
-    name = Math.min(name, R + maxY2 - spanU * u);
+    const lifted = Math.min(name, R + maxY2 - spanU * u);
+    if (deskFloor) {
+      const needHalf1 = (56 * u) / 2;
+      const maxY1 = Math.sqrt(Math.max(0, free * free - needHalf1 * needHalf1));
+      name = Math.max(top + 0.63 * scene, Math.min(name, R + maxY1 - (rows[0] - 2) * u));
+      name2 = Math.max(top + deskFloor * scene, lifted);
+    } else {
+      name = name2 = lifted;
+    }
   }
   const chords = rows && free
     ? Object.fromEntries(rows.map((_, i) => {
-        const y = name - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
+        const y = name2 - R + (rows.slice(0, i + 1).reduce((a, b) => a + b) - 2) * u;
         return [`line${i + 1}`, 2 * Math.sqrt(Math.max(0, free * free - y * y))];
       }))
     : {};
+  const line1s = rows && free
+    ? 2 * Math.sqrt(Math.max(0, free * free - (name - R + (rows[0] - 2) * u) ** 2))
+    : 0;
   return {
-    scene, top, foot, name, ...chords,
+    scene, top, foot, name, name2, line1s, ...chords,
     say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u),
   };
 }
@@ -1628,7 +1642,7 @@ const TEXTS = {
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.008, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_TEXTS = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.048, rows: [13.8, 13.8], free: 127.5, minLine2: 42, arc: true, arcTop: 7.5, arcGap: 9.2, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.036, rows: [13.2, 13.2], free: 133.5, liftR: 125.5, minLine2: 38, deskFloor: 0.555, arc: true, arcTop: 7.5, arcGap: 7.2, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.036, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 // Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
@@ -1638,7 +1652,7 @@ const PLATES = {
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
 };
 const COMPACT_PLATES = {
-  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.056, rows: [13.8, 13.8], free: 127.0, minLine2: 42, arc: true, arcTop: 7.5, arcGap: 8.5, arcSlope: 16.0, arcMaxU: 3.15, bias: 0.22 },
+  lead: { lines: 19.3, linesMaxU: 2.85, most: 0.92, end: 0.945, off: -0.042, rows: [13.2, 13.2], free: 132.5, liftR: 124.5, minLine2: 38, deskFloor: 0.548, arc: true, arcTop: 7.5, arcGap: 6.5, arcSlope: 15.8, arcMaxU: 3.15, bias: 0.22 },
   boss: { lines: 27.5, most: 0.94, end: 0.946, off: -0.040, rows: [18, 13], free: 221, minLine2: 71, arc: true, arcTop: 12, arcGap: 8.5, arcSlope: 14.0, arcMaxU: 3.35, bias: 0.22 },
 };
 function inPlate(R, u, plate) {
@@ -2227,16 +2241,20 @@ const Orbit = (() => {
     if (labelEl.textContent !== labelEl.dataset.balancedText) labelEl.dataset.fullName = labelEl.textContent;
     const raw = labelEl.dataset.fullName || "";
     const line1 = parseFloat(world.style.getPropertyValue("--line1")) || 0;
+    const line1s = parseFloat(world.style.getPropertyValue("--line1s")) || line1;
     const line2 = parseFloat(world.style.getPropertyValue("--line2")) || 0;
     const fontPx = 13 * (textUnit || text);
     const measureLabel = (s) => measureArcPx(s, fontPx, "--fw-medium") * 1.04;
     let overLine2 = false;
+    let isTwo = false;
     let balanced = null;
     if (line1 > 0 && line2 > 0 && raw) {
-      balanced = balanceTwoLines(raw, line1 - 2, line2 - 2, measureLabel);
+      const fitsSingle = measureLabel(raw) <= line1s - 2;
+      balanced = fitsSingle ? { text: raw, narrow: false } : balanceTwoLines(raw, Math.min(line1 - 2, measureLabel(raw) - 1), line2 - 2, measureLabel);
       if (labelEl.textContent !== balanced.text) setText(labelEl, balanced.text);
       labelEl.dataset.balancedText = balanced.text;
       overLine2 = balanced.narrow;
+      isTwo = balanced.text.includes("\n");
     }
     if (line2 > 0 && typeof document !== "undefined" && typeof document.createRange === "function" && (labelEl.firstChild || labelEl.textContent)) {
       const readRows = () => {
@@ -2263,11 +2281,13 @@ const Orbit = (() => {
           rows = readRows();
         }
       }
+      if (rows.length >= 2) isTwo = true;
       if (!overLine2 && rows.length >= 2) {
         const line2W = (rows[1].right - rows[1].left) / k;
         overLine2 = line2W > line2 + 1;
       }
     }
+    setAttr(node, "data-two-lines", isTwo ? "" : null);
     setAttr(node, "data-wrap", overLine2 ? "" : null);
   }
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
