@@ -156,9 +156,10 @@
 .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
 .stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--tu, var(--u))) var(--bg); }
 .stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--tu, var(--u))) 0 calc(1 * var(--tu, var(--u))) var(--bg); }
-.gear-more path { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
+.gear-more :is(path, circle) { --part: var(--office-rest); fill: var(--bg); stroke: color-mix(in srgb, var(--office-rest) var(--cut), var(--bg)); stroke-width: 2.2; }
+:root:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
 .stage .room .seat-more .gear-more { z-index: 0; }
-.stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more path { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
+.stage .room .seat-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more :is(path, circle) { stroke: color-mix(in srgb, var(--ink) 75%, var(--bg)); stroke-width: 2.6; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .bench .top { fill: #dcab74; }
 .bench .front { fill: #b98550; }
@@ -229,6 +230,7 @@
 /* a meeting's table: two circles that touch, water between the wood and the line while someone is at their answer, and a glint
    in the drop that shows it roll */
 .table .shore path { fill: none; stroke: var(--state, var(--office-rest)); stroke-width: 2; }
+.table .shore.bed path { stroke: var(--bg); stroke-width: var(--wide); }
 .table .shore.still path { stroke-width: 1.4; opacity: .4; }
 .table .shore.wave { transform-origin: 0 0; opacity: 0; }
 :root:not([data-still]) .room[data-busy] .shore.wave { animation: ripple 8s calc(var(--i) * -8s) infinite linear; }

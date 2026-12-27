@@ -84,8 +84,17 @@ const ChatSwarm = (() => {
     const meets = (i, x, y, X, Y, others, wide) => {
       const [ex, ey] = units[i].hook ? [x + units[i].hook[0], y + units[i].hook[1]] : [x, y], far = Math.hypot(ex, ey) || 1, along = (X * ex + Y * ey) / far;
       return along > 0 && along < far + wide && Math.abs(X * ey - Y * ex) / far < wide + gap / 4 && others.some(([px, py, w, h, r]) => {
-        const on = ((X + px) * ex + (Y + py) * ey) / far;
-        return on > 0 && on < far && Math.abs((X + px) * ey - (Y + py) * ex) / far < Math.hypot(w, h) + r + gap / 4;
+        const cx = X + px, cy = Y + py, room = r + gap / 4;
+        if (!w && !h) { const on = Math.min(far, Math.max(0, (cx * ex + cy * ey) / far)); return Math.hypot(cx - (on * ex) / far, cy - (on * ey) / far) < room; }
+        // A box: how much of the line lies between its two sides, and between its top and its foot.
+        let from = 0, to = 1;
+        for (const [c, half, e] of [[cx, w + room, ex], [cy, h + room, ey]]) {
+          if (Math.abs(e) < 1e-6) { if (Math.abs(c) >= half) return false; continue; }
+          const [a, b] = [(c - half) / e, (c + half) / e];
+          from = Math.max(from, Math.min(a, b));
+          to = Math.min(to, Math.max(a, b));
+        }
+        return from < to;
       });
     };
     const fits = (all) => all.every(({ at: [x, y], parts }, i) => {

@@ -1052,11 +1052,11 @@ test("a desk always covers its figure, and the world is made of small layers: it
   assert.match(body(".front"), /will-change: transform/);
   assert.ok(level(".front") > level(".scene > .fig"));
   // What moves around someone lies over the scene, in layers that are there as long as the state is, and a mark over that.
-  // At a meeting the table covers them in the same way, the straight one and the curved one.
-  const bench = ':root:not([data-office-theme="tide"]) .stage .bench', table = [".seat::after", bench];
+  // At a meeting the table covers them in the same way; it is the same one in both looks.
+  const table = [".stage .bench"];
   assert.match(body(".seat > .fig"), /z-index: var\(--near, 1\)/);
   for (const one of table) assert.ok(level(one) > 20 && /will-change: transform/.test(body(one)), `${one} lies over every figure: --near is 20 at most`);
-  const mark = ".stage .desk > .say, .stage .pod .pod-ask", moving = [".trim b", ".gear b", ".table b"], bubble = '.trim[data-kind="bub"] b', walls = '.trim[data-kind="room"]';
+  const mark = ".stage .desk > .say, .stage .pod .pod-ask", moving = [".trim b", ".gear b", ".table b"], bubble = '.trim[data-kind="bub"] b';
   for (const one of [mark, ...moving]) assert.match(body(one), /will-change: transform/, one);
   assert.match(body(".trim"), /will-change: opacity/, "it fades without becoming a layer first");
   assert.match(body(bubble), /will-change: auto/, "a bubble's edge never moves");
@@ -1081,8 +1081,31 @@ test("a desk always covers its figure, and the world is made of small layers: it
     if (!/\.stage|\.cam\b|\.corner|\.strand|\.slice|\.frame|\.trim|\.gear|\.lane|\.chain|\.ride|\.pod-more/.test(selector)) continue;
     assert.doesNotMatch(text, /backdrop-filter|clip-path/, selector);
     if (!selector.includes(".corner")) assert.doesNotMatch(text, /(?<![-\w])filter:/, selector);
-    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ".trim", bubble, walls, `${walls} b`, ...table, ...moving].includes(selector), selector);
+    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ".trim", bubble, ...table, ...moving].includes(selector), selector);
   }
+});
+
+test("a meeting's wheel is right under its table and has the supervisor's line, whatever the way to it, and every line runs under all else", () => {
+  for (const theme of ["clockwork", "tide"]) {
+    const ways = new Set();
+    for (const others of [1, 2, 3]) for (let before = 0; before <= others; before++) {
+      const o = office({ theme }), seats = Array.from({ length: 3 }, (_, i) => desk(`s${i}`, null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: "running" }] }));
+      const solo = Array.from({ length: others }, (_, i) => desk(`d${i}`, null, { last_active: `2026-12-24T00:0${i < before ? 9 - i : 3 - i}:00Z` }));
+      const sat = seats.map((d) => ({ ...d, last_active: "2026-12-24T00:04:00Z", last_prompted: "2026-12-24T00:04:00Z" }));
+      o.draw({ ...chat(...solo.slice(0, before), ...sat, ...solo.slice(before)), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: sat.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+      const node = o.el.rooms.querySelector(".room"), { bench } = node.querySelector(".table"), { plan } = bench, G = o.page.run("OfficeGears");
+      const x = node.offsetLeft + parseFloat(node.style.getPropertyValue("--lx")), y = node.offsetTop + parseFloat(node.style.getPropertyValue("--ly")) + plan.pin[1];
+      ways.add(Math.round(Math.atan2(y, x) / (Math.PI / 2)));
+      assert.equal(plan.pin[0], 0, `${theme}: right under the middle`);
+      assert.ok(plan.pin[1] > plan.R + G.TABLE.deep, `${theme}: below the table`);
+      // One of the lines goes from the supervisor to the middle of that wheel, and stops at its rim.
+      const [, , ex, ey] = /^M(\S+) (\S+) L(\S+) (\S+)$/.exec(o.page.run("routes").get(node).d).slice(1).map(Number), { tip } = G.wheel(plan.z), left = Math.hypot(ex - x, ey - y);
+      assert.ok(Math.abs(left + Math.hypot(ex, ey) - Math.hypot(x, y)) < 1 && left > tip && left < tip + 12, `${theme}: the line ends at the wheel, ${left} from its middle`);
+    }
+    assert.ok(ways.size >= 3, `${theme}: seen from ${ways.size} sides`);
+  }
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
+  assert.match(css, /#wires \{[^}]*z-index: -1/);
 });
 
 test("one loop is all there is besides the figures' own: whoever is at work, slowly and evenly", () => {
@@ -1102,6 +1125,9 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   // And the streaming bubble caret (F2): 1s steps(2, start) infinite, stopped on reduced motion.
   const caret = endless.findIndex(([selector]) => /run-text > \.tail::after/.test(selector));
   assert.match(endless.splice(caret, 1)[0][1], /animation: caret 1s steps\(2, start\) infinite/);
+  // And the water under a meeting's table in tide: two waves, each on its way out for 8s, while someone is at their answer.
+  const wave = endless.findIndex(([selector]) => selector === ":root:not([data-still]) .room[data-busy] .shore.wave");
+  assert.match(endless.splice(wave, 1)[0][1], /animation: ripple 8s calc\(var\(--i\) \* -8s\) infinite linear/);
   assert.equal(endless.length, 2);
   const laps = [...read("office-look.css").matchAll(/var\(--lap, (\d+)s\)|--lap: (\d+)s/g)].map(([, own, tide]) => Number(own || tide));
   assert.deepEqual(laps.sort(), [60, 80], "a lap of each look");
@@ -1110,8 +1136,9 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
     assert.ok((/var\(--lap/.test(body) ? Math.min(...laps) : Number(/ (\d+)s /.exec(body)[1])) * (/alternate/.test(body) ? 2 : 1) >= 40 && / linear/.test(body), body);
   }
   const look = read("office-look.css");
-  assert.deepEqual([...look.matchAll(/@keyframes ([\w-]+)/g)].map(([, name]) => name), ["turn", "pass-by"]);
-  assert.doesNotMatch(look.slice(look.indexOf("@keyframes")).split("\n").filter((line) => line.startsWith("@keyframes")).join(), /scale|opacity|steps/);
+  assert.deepEqual([...look.matchAll(/@keyframes ([\w-]+)/g)].map(([, name]) => name), ["turn", "pass-by", "ripple"]);
+  assert.doesNotMatch(look.split("\n").filter((line) => line.startsWith("@keyframes") && !line.startsWith("@keyframes ripple")).join(), /scale|opacity|steps/);
+  assert.match(/@keyframes ripple .*/.exec(look)[0], /^@keyframes ripple \{ 0% \{ transform: scale\(1\); opacity: 0; \}.* 100% \{ transform: scale\(var\(--far\)\); opacity: 0; \} \}$/, "it comes and goes unseen");
 
   // Who turns: whoever is at work. The supervisor's clock goes by itself, and a meeting's gears rock (office-gears.test.cjs).
   const o = office(), busy = { status: "running" };
@@ -2014,14 +2041,10 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
         m.draw({ ...chat(...baseTeams, ...allSeats), rooms }, true);
         return m;
       };
-      if (theme === "tide") {
-        const m4 = makeMeetingScene([4], 2);
-        const mscene = m4.el.rooms.querySelector(".mscene");
-        const mu = parseFloat(m4.el.floor.style.getPropertyValue("--u"));
-        const seatW = parseFloat(mscene.style.getPropertyValue("--S"));
-        assert.ok(seatW >= Math.round(70 * mu) - 1, `${theme} ${win}: 4-seat tide width ${seatW}px scales with --u`);
-        assert.equal(m4.el.rooms.querySelector(".room").hasAttribute("data-crowd"), false);
-      }
+      // Up to four are all there, along the same curved table in both looks, each leaning as it does at their place.
+      const m4 = makeMeetingScene([4], 2), four = [...m4.el.rooms.querySelectorAll(".seat")], { plan: plan4 } = m4.el.rooms.querySelector(".table").bench;
+      assert.equal(m4.el.rooms.querySelector(".room").hasAttribute("data-crowd"), false);
+      assert.deepEqual(four.map((seat) => parseFloat(seat.style.getPropertyValue("--tilt")).toFixed(3)), [...plan4.seats].map(({ a }) => (-a).toFixed(3)), `${theme} ${win}: four of them, upright on the table`);
       // Restore 3->12 seat meeting scale invariance (<= 3%) for both single and dual meetings!
       const kSingle3 = makeMeetingScene([3], 3).orbit.camera().k;
       const kSingle12 = makeMeetingScene([12], 12).orbit.camera().k;
@@ -2041,7 +2064,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       const more12 = room12.querySelector(".seat-more");
       assert.equal(more12.hidden, false);
       assert.equal(more12.textContent, "+9");
-      assert.equal(Boolean(more12.querySelector(".gear-more")), theme === "clockwork", `${theme}: +N gear outline only in Clockwork`);
+      assert.ok(more12.querySelector(".gear-more"), `${theme}: +N has an outline of its own in either look`);
       // Clicking +N opens the folded roster (same .rest popover as layer-3 +N) so all 12 attendees are reachable.
       m12All.fire(more12, "click");
       const restRows = m12All.el.corner.querySelectorAll(".rest .td-row");
@@ -2103,12 +2126,12 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       const beforeOrder = [...roomNode.querySelectorAll(".seat")].map((s) => s.dataset.desk);
       assert.deepEqual(beforeOrder, ["r0s0", "r0s1", "r0s2"]);
       const slot1Before = roomNode.querySelectorAll(".seat")[1];
-      const slot1Pos = theme === "clockwork" ? [slot1Before.style.left, slot1Before.style.top] : [slot1Before.style.getPropertyValue("--x")];
+      const slot1Pos = [slot1Before.style.left, slot1Before.style.top];
       // Middle seat r0s1 finishes; r0s3 takes slot 1 in-place while r0s0 (slot 0) and r0s2 (slot 2) stay put with exact slot geometry!
       drawCrowd(5, new Set([0, 2, 3]));
       const afterSeats = [...roomNode.querySelectorAll(".seat")];
       assert.deepEqual(afterSeats.map((s) => s.dataset.desk), ["r0s0", "r0s3", "r0s2"], `${theme} ${win}: in-place replacement keeps slots 0 and 2 unchanged`);
-      const slot1AfterPos = theme === "clockwork" ? [afterSeats[1].style.left, afterSeats[1].style.top] : [afterSeats[1].style.getPropertyValue("--x")];
+      const slot1AfterPos = [afterSeats[1].style.left, afterSeats[1].style.top];
       assert.deepEqual(slot1AfterPos, slot1Pos, `${theme} ${win}: arriving seat inherits exact slot coordinates immediately`);
       assert.equal(mLive.orbit.camera().k, k5, `${theme} ${win}: replacement keeps exact same floor scale`);
       // Grow to 12 attendees with 1 active, then 0 active -> exact same floor scale (footprint invariant).
@@ -2136,11 +2159,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
       // Now a2 finishes -> a0 replaces a2 in-place in slot 1 with a real fade-out ghost + fade-in animation!
       const beforeAnimSeats = [...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")];
       const beforeNeighbors = [0, 2].map((idx) => [beforeAnimSeats[idx].style.left, beforeAnimSeats[idx].style.top, beforeAnimSeats[idx].style.getPropertyValue("--x")]);
-      if (theme === "tide") {
-        // Simulate flex layout offsets for Tide so ghost pinning is exercised with real coordinates.
-        Object.defineProperties(beforeAnimSeats[1], { offsetLeft: { value: 140, configurable: true }, offsetTop: { value: 12, configurable: true } });
-      }
-      const leavingCoords = theme === "clockwork" ? [beforeAnimSeats[1].style.left, beforeAnimSeats[1].style.top] : ["140px", "12px"];
+      const leavingCoords = [beforeAnimSeats[1].style.left, beforeAnimSeats[1].style.top];
       mAnim.runs.length = 0;
       drawAnim(new Set([0, 1, 3]));
       const swappedSeats = [...mAnim.el.rooms.querySelectorAll(".seat:not(.seat-ghost)")];
@@ -2177,8 +2196,12 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
 
   const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
   const lookCss = readFileSync(`${__dirname}/../office-look.css`, "utf8");
-  assert.match(chatCss, /\.mscene \{[^}]*gap:\s*max\(36px, calc\(26 \* var\(--u\)\)\) 0;\s*margin:\s*max\(36px, calc\(24 \* var\(--u\)\)\) auto 0;/);
-  assert.match(chatCss, /\.seat \{[^}]*height:\s*calc\(var\(--S\) \* 1\.104 \+ 10px \+ 44 \* var\(--u\)\);/, "Tide 1-4 seat height reserves room for 2-line name + plate");
+  // One table for both looks: everyone has a place along its edge, and no row of boxes lays them out.
+  assert.match(chatCss, /\.mscene \{ --S: 128px; transform-origin: var\(--lx\) var\(--ly\); \}/);
+  assert.doesNotMatch(chatCss, /\.mscene \{[^}]*(?:gap|flex|grid)/);
+  assert.match(chatCss, /\.seat \{ position: absolute; width: var\(--S\); height: var\(--S\); \}/);
+  assert.match(chatCss, /\.seat \.card \{[^}]*top: 152px;[^}]*transform-origin: 50% -56px; transform: translateY\(-50%\);/);
+  assert.ok(39 * 1.9 <= 2 * (152 - 96 - 16) && crowded.page.run("OfficeGears").TABLE.deep >= 152 - 96 + 40, "the front of the table has room for a name of two lines and the part under it");
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
   assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
   assert.doesNotMatch(chatCss, /crowd-face|crowd-strip|crowd-bob/, "old two-row avatar CSS and keyframes are completely removed");
@@ -2187,7 +2210,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /\.stage \.seat\[data-hide-plate\] \.plate \{ display: none; \}/, "overflowing role plate can hide cleanly while model stays inside bench");
   assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su,/, "1-4 seat meeting bubbles use fixed 12px screen unit --su");
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\) \+ max\(0px, 27 \* var\(--su, var\(--u\)\) - 38px\)\);/);
-  assert.match(chatCss, /\.stage \.seat \.say \{[^}]*top:\s*calc\(-26 \* var\(--su,[^}]*height:\s*calc\(19 \* var\(--su,/, "1-4 seat bubbles sit >= 7*su above figure top so they never touch horns/hair");
+  assert.match(chatCss, /\.stage \.seat \.say \{ --out: calc\(96px \+ 17 \* var\(--su,[^}]*top: 96px; translate: calc\(-50% \+ var\(--sx, 0\) \* var\(--out\)\) calc\(-50% \+ var\(--sy, -1\) \* var\(--out\)\);[^}]*height:\s*calc\(19 \* var\(--su,/, "17*su to its middle less half of 19*su: seat bubbles sit >= 7*su above the figure, so they never touch horns/hair");
   // Compact floor still displays boss and layer-2 arc model labels independently (per disc arc length), never blanket-hiding them.
   assert.equal(crowded.el.floor.hasAttribute("data-compact-text"), true, "12-unit + 12-seat floor enters compact mode");
   assert.equal(crowded.el.floor.hasAttribute("data-hide-arc"), false, "compact mode does not blanket-hide .arc-meta");
@@ -2277,12 +2300,14 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const tiny = office({ width: 520, height: 420, theme: "clockwork" });
   tiny.draw({ ...chat(...m3Units, ...m3Seats, desk("d6"), desk("d7"), desk("d8"), desk("d9")), rooms: [{ id: "rm3v", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
   assert.equal(tiny.el.rooms.querySelector(".room").hasAttribute("data-hide-say"), true, "extreme zoom-out cleanly activates data-hide-say");
-  // Tide small window caps --su <= --tu so bubbles never grow beyond room margin and overlap the meeting title.
+  // In a small window bubbles never overlap the meeting title: where there is no room for them at their fixed size they are gone,
+  // and below that the title stands off (geometry in office-gears.test.cjs).
   const tinyTide = office({ width: 1100 - 248 - 320, height: 700 - 136, theme: "tide" });
   tinyTide.draw({ ...chat(...m3Units, ...m3Seats, desk("d6"), desk("d7"), desk("d8"), desk("d9")), rooms: [{ id: "rm3v", title: "深浅色主题与状态配色方案第三次评审会", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
   const tideSu = parseFloat(tinyTide.el.floor.style.getPropertyValue("--su"));
-  const tideTu = parseFloat(tinyTide.el.floor.style.getPropertyValue("--tu"));
-  assert.ok(tideSu <= tideTu + 0.001, `Tide small window --su (${tideSu}) must not exceed --tu (${tideTu})`);
+  assert.ok(tideSu * 45 > tinyTide.page.run("OfficeGears").TABLE.seat * 0.94, `--su is ${tideSu}`);
+  assert.equal(tinyTide.el.rooms.querySelector(".room").hasAttribute("data-hide-say"), true, "Tide small window has no bubbles to cover the title");
+  assert.ok((tinyTide.page.run("OfficeGears").TABLE.seat * 0.94) / 45 < 3.5, "and any that are shown are smaller than the largest checked against the title there");
   // Every second-layer badge angle is strictly 3 o'clock (~99.9%) or 9 o'clock (~0.1%), never 7:30.
   for (const node of [...m3vis.el.desks.querySelectorAll(".pod"), ...m3vis.el.direct.querySelectorAll(".desk")]) {
     const mx = parseFloat(node.style.getPropertyValue("--mx"));
@@ -2616,7 +2641,7 @@ test("the pointer's shape goes with the theme, and a team of nobody but a number
   assert.ok(table, "the table's own");
   root.dataset.officeTheme = "tide";
   o.draw();
-  assert.ok(!shape(), "in a box nothing is left of it beside the box");
+  assert.equal(shape(), table, "it is the same table in either look");
   root.dataset.officeTheme = "clockwork";
   o.draw();
   assert.equal(shape(), table);

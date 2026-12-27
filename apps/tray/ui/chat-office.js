@@ -1107,7 +1107,7 @@ function updateRoom(rec, r, ctx) {
   setText(rec.state, stateLabel);
   setText(rec.count, tone === "ask" ? String(r.pending_review) : tone === "bad" ? "!" : "");
   setAttr(rec.el, "data-tone", tone);
-  setAttr(rec.el, "data-busy", !quietRoom && seatMeta.some(({ run }) => run) ? "" : null); // someone is at their answer: only then does the table rock
+  setAttr(rec.el, "data-busy", r.status === "running" && seatMeta.some(({ run }) => run) ? "" : null); // someone is at their answer: only then does the table rock
   const nodes = [rec.bench], said = [];
   let visible = seatMeta;
   const swaps = [];
@@ -2012,7 +2012,8 @@ const Orbit = (() => {
   function roomUnit(node) {
     const n = seatsOf(node).length, plan = node.hasAttribute("data-crowd") ? OfficeGears.crowdTable(n) : OfficeGears.meeting(n);
     const up = (Math.min(...plan.parts.map(([, y, , h, r]) => y - h - r)) + Math.max(...plan.parts.map(([, y, , h, r]) => y + h + r))) / 2;
-    return { still: true, plan, parts: plan.parts.map(([x, y, ...size]) => [x, y - up, ...size]), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
+    const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
+    return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
@@ -2033,7 +2034,7 @@ const Orbit = (() => {
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
     blocks.forEach((node, i) => {
-      const [fx, fy] = plan.spots[i].map(Math.round), side = (at, pick, sign) => pick(...plan.parts[i].map((p) => p[at] + sign * (p[at + 2] + p[4])));
+      const [fx, fy] = plan.spots[i].map(Math.round), side = (at, pick, sign) => pick(...(units[i].own || plan.parts[i]).map((p) => p[at] + sign * (p[at + 2] + p[4])));
       const alone = !isRoom(node) && !node.classList.contains("pod"); // a desk is as large as its ring, whatever teeth stand around that
       const [l, t, r, b] = alone ? [-1, -1, 1, 1].map((v) => v * RING.lead) : [Math.floor(side(0, Math.min, -1)), Math.floor(side(1, Math.min, -1)), Math.ceil(side(0, Math.max, 1)), Math.ceil(side(1, Math.max, 1))];
       spots.set(node, { x: fx + l, y: fy + t, w: r - l, h: b - t, fx, fy, turn: Math.atan2(plan.spots[i][1], plan.spots[i][0]), cells: units[i].cells, more: units[i].more, half: units[i].half, reach: units[i].edge, Z: units[i].Z, plan: units[i].plan, curve: units[i].curve, hook: units[i].hook });
@@ -2062,7 +2063,7 @@ const Orbit = (() => {
   const roomed = new WeakMap(); // a room -> how it was furnished last
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node);
-    const moreBtn = node.querySelector(".seat-more:not([hidden])");
+    const number = node.querySelector(".seat-more"), moreBtn = number && !number.hidden ? number : null;
     const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key), moreBtn ? moreBtn.textContent : ""]);
     if (roomed.get(node) === key) return;
     roomed.set(node, key);

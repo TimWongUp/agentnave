@@ -100,49 +100,87 @@ test("neighbours never touch, in the mesh or back from it, and everyone stays wi
   assert.ok(G.apart(G.TEETH.lead) + G.OUT - tip > G.wheel(G.TEETH.lead).tip, "back from the mesh the teeth are apart");
 });
 
-test("a meeting sits along a sector gear: everyone with the same room, and the pinion in its teeth however it swings", () => {
-  const { G } = gears(), { tip } = G.wheel(G.TEETH.pinion);
+test("a meeting's table rolls on a wheel right under its middle: everyone with the same room, upright on it, and no tooth ever in another", () => {
+  const { G } = gears(), { tip, pitch: small } = G.wheel(G.TEETH.pinion), swung = [0, G.SWING, -G.SWING, 0.37 * G.SWING, -0.61 * G.SWING];
+  const holds = (parts, x, y) => parts.some(([X, Y, w, h, r]) => Math.hypot(Math.max(0, Math.abs(X - x) - w), Math.max(0, Math.abs(Y - y) - h)) <= r + 5); // others keep further off than that
+  const on = (r, a) => [r * Math.sin(a), r * Math.cos(a)];
   let wide = 0;
-  for (let n = 1; n <= 12; n++) for (const side of ["under", "left", "right"]) {
-    const plan = G.meeting(n, side), { Z, z, seats, end, half, psi, pin, title, parts, shy, R } = plan, what = `${n} ${side}`, { step, pitch, root } = G.wheel(Z);
+  for (const [what, plan, n] of [...Array.from({ length: 12 }, (_, i) => [`${i + 1}`, G.meeting(i + 1), i + 1]), ...[1, 2, 3].map((n) => [`a crowd, ${n} of it seen`, G.crowdTable(n), n])]) {
+    const { Z, z, seats, end, half, pin, title, parts, R, more } = plan, { step, pitch, root } = G.wheel(Z), top = R - G.TABLE.head - G.TABLE.say + 4;
     assert.equal(seats.length, n);
     near(seats.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
     for (let i = 1; i < n; i++) near((seats[i].a - seats[i - 1].a) * R, G.TABLE.seat, 1e-6, `${what}: as far apart as any two`);
+    for (const { a, x, y } of seats) { near(Math.hypot(x, y), R, 1e-6, `${what}: their feet are at the edge of the table`); near(Math.atan2(x, y), a, 1e-9, `${what}: and they lean as it does there`); }
     assert.ok((end - seats.at(-1).a) * R >= G.TABLE.seat / 2, `${what}: the table reaches past the last one`);
-    assert.ok(end * R >= wide - 1e-6 || side !== "under", "the more there are, the longer it is");
-    if (side === "under") wide = end * R;
+    if (!more) { assert.ok(end * R >= wide - 1e-6, "the more there are, the longer it is"); wide = end * R; }
     assert.ok(R + G.TABLE.deep > root - G.RIM && R + G.TABLE.deep < root, `${what}: the teeth stand out from under the table`);
-    // Nothing is said over the title, and the chain comes in where nobody sits.
-    for (const { x, y } of seats) assert.ok(Math.abs(x) - 55 >= title.w / 2 || y - G.TABLE.head - G.TABLE.say + 4 >= title.y, `${what}: the title is clear of what they say`);
-    for (const [x, y, w, h, r] of shy) assert.ok(Math.hypot(Math.max(0, Math.abs(pin[0] - x) - w), Math.max(0, Math.abs(pin[1] - y) - h)) - r > tip, `${what}: and the pinion of everyone`);
-    for (const { x, y } of seats) assert.ok(parts.some(([X, Y, w, h, r]) => Math.abs(X - x) + 50 <= w + r + 0.1 && Y - h - r <= y - G.TABLE.head - G.TABLE.say + 4.1), `${what}: whoever sits there is within what others keep clear of`);
-    near(Math.hypot(...pin), pitch + G.wheel(z).pitch, 1e-9, `${what}: they mesh`);
-    for (const teeth of [0, G.SWING, -G.SWING, 0.37, -1.21]) {
-      assert.ok(Math.abs(psi - teeth * -step) + step <= half + 1e-9 && Math.abs(psi + teeth * -step) + step <= half + 1e-9, `${what}: there are teeth where the pinion is`);
-      assert.ok(depth(G, Z, Math.PI / 2 + teeth * step, z, pin[0], pin[1], G.pinion(plan, teeth)) <= 0.02, `${what}: no tooth in another`);
-      for (const off of [-1, 1]) assert.ok(depth(G, Z, Math.PI / 2 + teeth * step, z, pin[0], pin[1], G.pinion(plan, teeth) + (off * 1.4) / G.wheel(z).pitch) > 0, `${what}: they are in touch`);
+    assert.equal(pin[0], 0, `${what}: the wheel is right under the middle`);
+    near(pin[1], pitch + small, 1e-9, `${what}: and they mesh`);
+    assert.ok(pin[1] - tip > R + G.TABLE.deep, `${what}: the wheel is clear of whatever is on the table`);
+    for (const by of swung) {
+      // Nothing is said over the title, and whoever sits there, the table, the wheel and the number are within what others keep clear of.
+      for (const { a } of seats) {
+        // What they say is level, straight over the head whichever way that leans; as its text grows, the title makes way (chat.css, .say; office-look.css, .zone-h).
+        for (const u of [1.2, 1.4, 2, 3, 3.5]) assert.ok((R - 96 - 17 * u) * Math.cos(a + by) - 9.5 * u >= title.y - Math.max(0, 27 * u - 38), `${what} at ${by}, text of ${u}: the title is clear of what they say`);
+        for (const [r, side] of [[R, -52], [R, 52], [top, -52], [top, 52]]) { const [x, y] = on(r, a + by); assert.ok(holds(parts, x + side * Math.cos(a + by), y - side * Math.sin(a + by)), `${what} at ${by}: their room`); }
+      }
+      for (const a of [-half, -half / 2, 0, half / 2, half]) for (const r of [R, G.wheel(Z).tip]) assert.ok(holds(parts, ...on(r, a + by)), `${what} at ${by}: the table's room`);
+      if (more) assert.ok(holds(parts, ...on(Math.hypot(more.x, more.y), more.a + by)));
+      assert.ok(Math.abs(by) + step <= half, `${what}: there are teeth where the wheel is`);
+      // It goes round by as much as the table goes on: neither slips.
+      near((G.pinion(plan, by) - G.pinion(plan, 0)) * small, -by * pitch, 1e-9, `${what}: as far along the one as along the other`);
+      assert.ok(depth(G, Z, Math.PI / 2 - by, z, pin[0], pin[1], G.pinion(plan, -by)) <= 0.02, `${what} at ${by}: no tooth in another`);
+      for (const off of [-1, 1]) assert.ok(depth(G, Z, Math.PI / 2 - by, z, pin[0], pin[1], G.pinion(plan, -by) + (off * 1.4) / small) > 0, `${what} at ${by}: they are in touch`);
     }
   }
-  assert.ok(Math.max(...Array.from({ length: 999 }, (_, i) => Math.abs(G.rock(i * 37)))) <= G.SWING && G.ROCK >= 8000, "a little, and slowly");
+  near((G.SWING * 180) / Math.PI, 4, 0.01, "a little");
+  assert.ok(Math.max(...Array.from({ length: 999 }, (_, i) => Math.abs(G.rock(i * 37)))) <= G.SWING && G.ROCK >= 6000 && G.ROCK <= 8000, "and slowly");
+  // Up to three take the room of a crowd, so nobody on the canvas moves or gets smaller as others join.
+  const room = ({ parts }) => [[0, -1], [1, -1], [0, 1], [1, 1]].map(([k, sign]) => Math.round(sign * Math.max(...parts.map((p) => sign * p[k] + p[k + 2] + p[4]))));
+  for (const plan of [1, 2, 3].flatMap((n) => [G.meeting(n), G.crowdTable(n)])) assert.deepEqual(room(plan), room(G.crowdTable(3)));
 });
 
-test("a meeting's gears start and stop without a jump, together, and stand still with less motion or while the page rests", () => {
-  const { G, at, runs, host, root, page } = gears(), table = host("table"), plan = G.meeting(3, "left"), teeth = (t) => table.bench.at(t).a;
-  const smooth = (from, to, what) => { for (let t = from; t < to; t += 8) assert.ok(Math.abs(teeth(t + 8) - teeth(t)) < 0.02, `${what} at ${t}: ${teeth(t + 8) - teeth(t)}`); };
-  G.bench(table, plan, { on: true, calm: true });
-  assert.deepEqual([table.querySelectorAll("path").length, runs.length, runs.every(({ timing }) => timing.iterations === Infinity && timing.duration === G.ROCK)], [2, 2, true]);
-  near(teeth(5000), G.rock(5000), 1e-9, "by the clock");
+test("a meeting's table starts, stops and comes to rest without a jump, whoever sits at it goes with it, and what they say stays level", () => {
+  const { G, at, runs, host, root, page } = gears(), table = host("table"), scene = host("mscene"), plan = G.meeting(3), turn = (t) => table.bench.at(t).a;
+  scene.innerHTML = "";
+  const seat = page.document.createElement("div"), say = page.document.createElement("span");
+  seat.className = "seat";
+  say.className = "say";
+  seat.append(say);
+  scene.append(seat);
+  const smooth = (from, to, what) => { for (let t = from; t < to; t += 8) assert.ok(Math.abs(turn(t + 8) - turn(t)) < 0.0012, `${what} at ${t}: ${turn(t + 8) - turn(t)}`); };
+  const endless = () => runs.filter(({ timing }) => timing.iterations === Infinity);
+  G.bench(table, plan, { on: true, scene, calm: true });
+  assert.ok(endless().length === runs.length && runs.every(({ timing }) => timing.duration === G.ROCK), "one loop, in one time");
+  assert.deepEqual(runs.map(({ node }) => node), [...table.querySelectorAll("b"), scene, say], "the table, its wheel, whoever sits there, and what they say");
+  // Only transforms: nothing is laid out anew as it goes.
+  for (const { frames } of runs) for (const frame of frames) assert.deepEqual(Object.keys(frame).filter((key) => !["offset", "easing"].includes(key)).length, 1);
+  near(turn(5000), G.rock(5000), 1e-9, "by the clock");
   at(5000);
-  G.bench(table, plan, { on: true });
-  assert.equal(runs.length, 2, "asked again, nothing plays");
-  G.bench(table, plan, { on: false });
-  smooth(4900, 7000, "stopping");
-  near(teeth(7000), teeth(9000), 1e-9, "it stays where it stopped");
-  assert.ok(runs.every(({ timing }) => timing.iterations === undefined));
+  const count = runs.length;
+  G.bench(table, plan, { on: true, scene });
+  assert.equal(runs.length, count, "asked again, nothing plays");
+  G.bench(table, plan, { on: false, scene });
+  smooth(4900, 5000 + G.SETTLE + 100, "stopping");
+  near(turn(5000 + G.SETTLE), 0, 1e-9, "it comes to rest level");
+  assert.equal(endless().length, 0);
   at(9000);
-  G.bench(table, plan, { on: true });
-  smooth(8900, 12000, "starting");
-  near(teeth(12000), G.rock(12000), 1e-9, "in step again");
+  G.bench(table, plan, { on: true, scene });
+  smooth(8900, 14000, "starting");
+  assert.ok(Math.max(...Array.from({ length: 900 }, (_, i) => Math.abs(turn(9000 + 10 * i)))) <= G.SWING + 1e-9, "never further than it may");
+  // Stopped on its way it goes back from there, and on again from there.
+  at(11000);
+  G.bench(table, plan, { on: false, scene });
+  at(11600);
+  G.bench(table, plan, { on: true, scene });
+  smooth(10900, 15000, "stopped and started again on its way");
+  // As others join the table is another one, which goes on from where that was.
+  at(15300);
+  const before = turn(15300);
+  G.bench(table, G.crowdTable(3), { on: true, scene });
+  near(turn(15300), before, 1e-9, "a longer table");
+  assert.ok(Math.abs(before) > 0.005);
+  smooth(15300, 21000, "a longer table");
   G.hold(true);
   assert.ok(runs.every(({ playing }) => !playing));
   G.hold(false);
@@ -151,7 +189,6 @@ test("a meeting's gears start and stop without a jump, together, and stand still
   assert.equal(runs.length, 0);
   G.clear(table);
   assert.equal(table.children.length, 0);
-  assert.ok(page);
 });
 
 test("the hands of the clock, at any time of the day", () => {

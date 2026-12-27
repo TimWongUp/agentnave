@@ -1019,12 +1019,12 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .mscene { --S: 128px; transform-origin: var(--lx) var(--ly); }
 .stage > .floor .mscene { position: absolute; inset: 0; pointer-events: none; }
 .seat { position: absolute; width: var(--S); height: var(--S); }
-.seat > :is(.fig, .l-chair) { rotate: var(--tilt); transform-origin: 50% 96px; pointer-events: auto; }
+.seat > :is(.fig, .l-chair) { rotate: var(--tilt); transform-origin: 50% 96px; }
 .seat .l-chair { left: 0; width: 100%; z-index: 0; }
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: var(--near, 1); }
 .seat.empty > .fig { opacity: 0; }
 .seat.empty .card { opacity: .6; }
-.seat .card { position: absolute; z-index: 23; left: 50%; top: 152px; width: 156px; margin-left: -78px; rotate: var(--tilt); transform-origin: 50% -56px; transform: translateY(-50%); text-align: center; pointer-events: auto; }
+.seat .card { position: absolute; z-index: 23; left: 50%; top: 152px; width: 156px; margin-left: -78px; rotate: var(--tilt); transform-origin: 50% -56px; transform: translateY(-50%); text-align: center; }
 .seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: break-word; }
 .seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; }
 .seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }

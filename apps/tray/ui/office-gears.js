@@ -96,6 +96,7 @@ globalThis.OfficeGears = (() => {
   // down, `more` where the others are counted, at the table's right end, `title` where what it is about stands within the
   // curve, and `pin` the small wheel. `parts` is all of it wherever it swings, so nothing on the canvas ever makes way for it.
   const TABLE = { seat: 148, deep: 96, near: 560, bend: 0.95, over: 0.6, head: 96, say: 40, line: 38, pad: 8 };
+  const CROWD_AT = 5, CROWD_SEATS = 3; // from so many on it is a crowd, and so many of one are seen
   const SWING = (4 * Math.PI) / 180, ROCK = 7000; // how far it goes either way, and how long to and fro takes
   function table(span, count, crowd) {
     const Z = Math.round((2 / M) * (Math.max(TABLE.near, ((span - 1) * TABLE.seat) / TABLE.bend) + TABLE.deep + RIM + DOWN - 2)), z = TEETH.pinion;
@@ -109,11 +110,18 @@ globalThis.OfficeGears = (() => {
     const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], [...pin, 0, 0, wheel(z).tip + 2.5]];
     const swept = (r, to, wide) => { const n = Math.ceil((2 * to * r) / (0.8 * wide)); for (let i = 0; i <= n; i++) { const { x, y } = on(r, to * ((2 * i) / n - 1)); parts.push([x, y, 0, 0, wide]); } };
     swept((tip + R) / 2, half + SWING, (tip - R) / 2);
+    for (const to of [-1, 1]) for (const r of [tip - 10, R + 10]) { const { x, y } = on(r, to * (half + SWING - 10 / r)); parts.push([x, y, 0, 0, 10]); } // round shapes leave its corners out
     for (const up of [0.25, 0.75]) swept(R - up * (TABLE.head + TABLE.say), last + SWING, 62);
     if (more) for (const by of [-SWING, 0, SWING]) { const { x, y } = on(R + 28, more.a + by); parts.push([x, y, 0, 0, COUNT + 4]); }
     return { Z, z, R, end, half, pin, seats, more, title, parts, crowd, key: crowd ? "crowd" : String(span) };
   }
-  const meeting = (n) => table(Math.max(1, n), Math.max(1, n), false);
+  // Up to CROWD_SEATS people keep the room that as many with a number beside them take, so whoever joins moves nobody and
+  // makes nothing on the canvas smaller.
+  const meeting = (n) => {
+    const plan = table(Math.max(1, n), Math.max(1, n), false);
+    if (!n) return { ...plan, key: "0" }; // nobody to keep it for
+    return n > CROWD_SEATS ? plan : { ...plan, own: plan.parts, parts: [plan.parts[0], ...table(CROWD_SEATS, CROWD_SEATS, true).parts] };
+  };
   const sayPitch = (() => { const [a, b] = meeting(2).seats, { R } = meeting(2); return (R - TABLE.head - 17) * (Math.sin(b.a) - Math.sin(a.a)); })(); // how far apart what two neighbours say is
   // For CROWD_AT or more there is always the same table, with CROWD_SEATS places and a number at its right end.
   const crowdTable = (shown) => table(CROWD_SEATS, clamp(Number(shown) || 1, 1, CROWD_SEATS), true);
@@ -221,7 +229,9 @@ globalThis.OfficeGears = (() => {
     if (!wet()) return [sv("svg", {}, sv("path", { d: sector(Z, half) }))];
     const { pitch, root } = wheel(Z), near = root - RIM + 3, far = pitch - INK / 2;
     const line = (cls, r, i = 0) => { const svg = sv("svg", { class: cls }, sv("path", { d: bow(r, half) })); svg.style.setProperty("--i", i); svg.style.setProperty("--far", (far / near).toFixed(5)); return svg; };
-    return [line("shore", far), line("shore still", (near + far) / 2), ...[0, 1 / 2].map((i) => line("shore wave", near, i))];
+    const bed = line("shore bed", (near + far) / 2 - 3); // what is under the water: no line shows through it
+    bed.style.setProperty("--wide", `${(far - near + 6).toFixed(1)}px`);
+    return [bed, line("shore", far), line("shore still", (near + far) / 2), ...[0, 1 / 2].map((i) => line("shore wave", near, i))];
   }
   function roller({ z }) {
     if (!wet()) return [sv("svg", {}, sv("path", { d: outerShape(z) }), sv("circle", { class: "arbor", r: 5 }))];
@@ -245,7 +255,7 @@ globalThis.OfficeGears = (() => {
     hosts.add(host);
     return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
   }
-  // Static outer-outline gear housing the "+N" overflow count in Clockwork.
+  // What the "+N" overflow count stands in: a wheel in clockwork, a circle in tide (office-look.css shows the one or the other).
   function moreGear(host, on) {
     if (!host) return;
     let node = host.querySelector?.(".gear-more") || null;
@@ -256,7 +266,7 @@ globalThis.OfficeGears = (() => {
     node.className = "gear gear-outline gear-more";
     node.setAttribute("aria-hidden", "true");
     Object.assign(node.style, { width: `${side}px`, height: `${side}px`, margin: `${-side / 2}px 0 0 ${-side / 2}px` });
-    node.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, sv("path", { d: outerShape(z) })));
+    node.append(sv("svg", { viewBox: `${-side / 2} ${-side / 2} ${side} ${side}` }, sv("path", { d: outerShape(z) }), sv("circle", { r: wheel(z).pitch })));
     host.append(node);
   }
   function bare(host) {
@@ -347,13 +357,14 @@ globalThis.OfficeGears = (() => {
   const leveled = (scene) => [...scene.querySelectorAll(".say, .seat-more > span")];
   function bench(host, plan, { on, scene, calm = false }) {
     const t = now(), quick = calm || still() || held !== null;
-    if (host.bench && host.bench.plan.key !== plan.key) clear(host);
+    const last = host.bench?.plan.key !== plan.key ? host.bench : null; // another table takes over where that one is on its way
+    if (last) clear(host);
     if (!host.bench) {
       const part = (cls, turn) => { const el = document.createElement("i"), b = document.createElement("b"); el.className = cls; el.setAttribute("aria-hidden", "true"); el.append(b); host.append(el); return { el, b, turn }; };
       const rack = part("rack", (a) => a), pin = part("pinion", (a) => pinion(plan, a));
       Object.assign(pin.el.style, { left: `${plan.pin[0].toFixed(1)}px`, top: `${plan.pin[1].toFixed(1)}px` });
       hosts.add(host);
-      host.bench = { plan, scene, on: null, at: () => ({ a: 0 }), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
+      host.bench = { plan, scene, on: null, at: last?.at || (() => ({ a: 0 })), since: 0, from: 0, span: 0, parts: [rack, pin, { b: scene, turn: (a) => a }] };
       scene.bench = host.bench;
       sight?.observe(scene);
     }
@@ -549,7 +560,6 @@ globalThis.OfficeGears = (() => {
   }
   // Shared 5+ attendee crowded-meeting rules (used by both Clockwork and Tide):
   // show only working full figures (up to CROWD_SEATS = 3), with stable in-place slot replacement and "+N" at the right end.
-  const CROWD_AT = 5, CROWD_SEATS = 3;
   // Pick up to `max` attendees for a 5+ seat meeting:
   // 1) waiting for user reply (ask) first, then replying (run), preserving roster order within each tier;
   // 2) if fewer than `max` are working, show only those (never pad with replied attendees);
