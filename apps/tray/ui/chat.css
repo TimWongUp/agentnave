@@ -1467,6 +1467,8 @@ dialog.act::backdrop { background: #0006; }
 .tp-tag { flex: none; padding: 0 5px; border-radius: 4px; background: var(--hover); font-size: 11px; font-weight: 500; line-height: 17px; color: var(--muted); }
 .tp-card-meta { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
 .tp-card-meta time { flex: none; margin-left: auto; color: var(--faint); }
+.tp-card-from { flex: none; }
+.tp-card-name { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .tp-card-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tp-faces { display: inline-flex; align-items: center; }
 .tp-faces .head { width: 24px; height: 24px; border-radius: 27%; background-color: var(--surface); box-shadow: 0 0 0 1.5px var(--bg); }
@@ -1489,6 +1491,8 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .msg { --im-bub: var(--im-member); --im-ink: var(--im-member-ink); --im-edge: transparent; --im-edge-style: solid; --im-edge-w: 0px; position: relative; display: flex; flex-direction: column; min-height: 52px; margin: 16px 0 0; padding: 0 44px 0 44px; border: 0; }
 .tp-im .msg[data-cont] { min-height: 0; margin-top: 6px; }
 .tp-im .msg.boss { --im-bub: var(--im-boss); --im-ink: var(--im-boss-ink); --im-edge: var(--im-boss-edge); --im-edge-w: 1px; align-items: flex-end; }
+/* The supervisor's green is theirs alone: a lead giving out work is on the same side, in no colour. */
+.tp-im .msg.boss.lead { --im-bub: var(--card-hover); --im-ink: var(--ink); --im-edge: var(--line); }
 .tp-im .msg.user { --im-bub: var(--im-aside); --im-ink: var(--ink); align-items: flex-end; }
 .tp-im .msg.private:not(.boss) { --im-edge: var(--line-strong); --im-edge-style: dashed; --im-edge-w: 1px; }
 .tp-im .msg.pending { --im-edge: color-mix(in srgb, var(--review) 55%, transparent); --im-edge-style: dashed; --im-edge-w: 1px; }
@@ -1521,15 +1525,71 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .msg .bub { position: relative; z-index: 1; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border: var(--im-edge-w) var(--im-edge-style) var(--im-edge); border-radius: 6px; background: var(--im-bub); color: var(--im-ink); font-size: 13px; }
 .tp-im .msg .bub.fold::after { height: 76px; background: linear-gradient(to bottom, transparent, var(--im-bub) 58%); }
 .tp-im .msg .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
-.tp-im .more { position: relative; z-index: 2; order: 1; display: block; width: fit-content; margin: -27px 0 0 5px; }
+.tp-im .more { position: relative; z-index: 2; order: 1; display: block; width: fit-content; margin: -27px 0 7px 5px; }
 .tp-im .more[hidden] { display: none; }
-.tp-im .msg:is(.boss, .user) .more { margin: -27px 5px 0 0; }
+.tp-im .msg:is(.boss, .user) .more { margin: -27px 5px 7px 0; }
 .tp-im .m-meta { order: 2; flex: none; margin: 6px 0 0; }
 .tp-im .m-usage { order: 2; flex: none; margin: 6px 0 0; }
 .tp-im .note { width: fit-content; max-width: 88%; margin: 12px auto 0; padding: 3px 10px; border-radius: 6px; background: color-mix(in srgb, var(--faint) 18%, transparent); justify-content: center; text-align: center; }
 .tp-im .m-meta.m-round { align-self: center; max-width: 88%; margin-top: 12px; padding: 3px 10px; border-radius: 6px; background: color-mix(in srgb, var(--faint) 18%, transparent); font-size: 11.5px; color: var(--muted); }
 .tp-im .m-round .head { width: 16px; height: 16px; }
+/* How someone's work ended is theirs to say: it stands where their words would. */
+.tp-im .note[data-kind="notice"]:not(.has-progress) { display: block; position: relative; width: auto; max-width: none; min-height: 52px; margin: 16px 0 0; padding: 0 44px; border: 0; border-radius: 0; background: none; text-align: left; }
+.tp-im .note[data-kind="notice"]:not(.has-progress) > .note-head { display: block; font-size: var(--text-xs); line-height: var(--lh-snug); }
+.tp-im .note[data-kind="notice"]:not(.has-progress) > .bub { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border-radius: 6px; background: var(--im-member); font-size: var(--text-sm); line-height: var(--lh-relaxed); }
+.tp-im .note[data-kind="notice"] .m-ava { display: flex; flex-direction: column; align-items: center; gap: 3px; position: absolute; top: 0; left: 0; width: 34px; }
+.tp-im .note[data-kind="notice"] .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; }
+.tp-im .note[data-kind="notice"] .m-ava .m-rank { display: block; font-size: var(--text-xs); line-height: var(--lh-tight); color: var(--muted); white-space: nowrap; }
+.tp-im .note[data-kind="notice"] .note-text { display: block; font-weight: var(--fw-semibold); }
+.tp-im .note[data-kind="notice"] .note-detail { display: block; font-size: var(--text-sm); color: var(--im-member-ink); }
+.tp-im .note[data-kind="notice"] .note-detail:empty { display: none; }
 .tp-im .note time { display: none; }
+.tp-im .note[data-kind="notice"] .m-row1 > time { display: inline; font-size: var(--text-xs); color: var(--muted); }
+.tp-im .m-aside { order: 2; margin: 5px 0 0; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
+.tp-im .m-aside[hidden] { display: none; }
+
+/* ---- a team under the task it works on: one step in, a row for each member, and in it what passed between them and the lead ---- */
+.tm { margin: 14px 0 2px 44px; padding-left: 12px; border-left: 1px solid var(--line-strong); min-width: 0; }
+.tm-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: var(--text-xs); line-height: var(--lh-snug); color: var(--muted); }
+.tm-title { min-width: 0; }
+.tm-all { flex: none; padding: 2px 6px; margin-right: -6px; border-radius: 6px; font-size: var(--text-xs); color: var(--muted); cursor: pointer; }
+.tm-all:hover { background: var(--hover); color: var(--ink); }
+.tm-list { margin-top: 4px; }
+.tm-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 10px; align-items: baseline; width: calc(100% + 12px); margin: 0 -6px; padding: 7px 6px; border-radius: 8px; text-align: left; cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out); }
+.tm-row:hover { background: var(--hover); }
+.tm-ava { grid-row: 1 / span 3; align-self: start; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 28px; }
+.tm-face { display: flex; }
+.tm-rank { font-size: var(--text-xs); line-height: var(--lh-tight); color: var(--muted); white-space: nowrap; }
+.tm-face :is(.avatar, .head, .model-logo, .model-logo > *) { width: 28px; height: 28px; border-radius: 27%; }
+.tm-face .head { background-color: var(--im-member); }
+.tm-who { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.tm-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--fw-semibold); line-height: var(--lh-snug); color: var(--ink); }
+.tm-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--muted); }
+.tm-end { display: flex; align-items: baseline; gap: 10px; font-size: var(--text-xs); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tm-line, .tm-why { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--soft); }
+.tm-why { color: var(--muted); }
+.tm-why:empty, .tm-line:empty { display: none; }
+.tm-body { padding: 0 0 12px 38px; }
+.tm-body[hidden] { display: none; }
+.tm-one[data-mode="peek"] .tm-body > :not([data-live]) { display: none; }
+.tm-notes { margin-top: 6px; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--muted); overflow-wrap: anywhere; }
+.tm-notes[hidden] { display: none; }
+/* Between the two everyone is on one side, and the words need no more room than they take. */
+.tp-im .tm-body .msg, .tp-im .tm-body .note[data-kind="notice"]:not(.has-progress) { align-items: flex-start; min-height: 0; margin-top: 12px; padding: 0; }
+.tp-im .tm-body > :first-child { margin-top: 4px; }
+.tp-im .tm-body .m-h::after { display: none; }
+.tp-im .tm-body :is(.msg, .note, .note[data-kind="notice"]) .m-ava, .tp-im .tm-body .m-model { display: none; }
+.tp-im .tm-body .msg .m-h, .tp-im .tm-body .note[data-kind="notice"]:not(.has-progress) > .note-head { display: flex; flex-flow: row wrap; align-items: baseline; gap: 2px 8px; width: 100%; }
+.tp-im .tm-body :is(.m-row1, .m-row2) { display: contents; }
+.tp-im .tm-body :is(.msg, .msg.boss, .note[data-kind="notice"]) .m-row1 > time { order: 9; margin: 0 0 0 auto; padding: 0 0 0 4px; }
+.tp-im .tm-body .msg .more { margin: -27px 0 7px 5px; }
+.tp-im .tm-body .msg.boss .bub { --im-bub: transparent; --im-ink: var(--soft); --im-edge: var(--line-strong); }
+.tp-im .tm-body .note.has-progress { width: 100%; max-width: 100%; margin: 12px 0 0; }
+.tp-im .tm-body .note.ask-card { width: 100%; max-width: 100%; margin: 12px 0 0; padding: 10px 12px; box-sizing: border-box; }
+.tp-im .tm-one[data-mode="peek"] :is(.m-h, .ask-card > .m-name, .ask-card > .ask-status) { display: none; }
+.tm-one[data-mode="peek"][data-asks] .typing-msg { display: none; }
+.tp-im .tm-one[data-mode="peek"] .tm-body > [data-live] { margin-top: 2px; }
+.tm-one[data-mode="peek"] .run-text { max-height: 3.2em; }
 .tp-im .note .m-ava { display: none; }
 .tp-im .msg[data-peer] .bub.fold { max-height: none; font-size: 12px; cursor: pointer; }
 .tp-im .msg[data-peer] .bub.fold::after { display: none; }
