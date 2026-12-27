@@ -823,9 +823,12 @@
   // settings.json, read by the service before each start. The running limit is saved with 员工 and its
   // draft is the menu itself; the per-CLI settings are saved as soon as they are picked.
   let limitDoc = null;
+  let limitBounds = null;
   let limitError = null;
   let limitRevision = 0; // Ignore reads started before an immediate save.
   const DEFAULT_MAX_RUNNING = 12; // as the service and the tray have it
+  const DEFAULT_OFFICE_DESK_LIMIT = 6;
+  const MAX_OFFICE_DESK_LIMIT = 12;
   const limitSaved = () => limitDoc?.max_running ?? DEFAULT_MAX_RUNNING;
   const limitChanged = () => Boolean($("max-running").options.length) && Number($("max-running").value) !== limitSaved();
 
@@ -833,11 +836,17 @@
     const menu = $("office-desk-limit");
     if (!menu) return;
     $("office-limit-label").textContent = L("办公室最多显示的完整小人数", "Max full desks in office");
-    if (!menu.options.length) {
-      for (let n = 1; n <= 20; n += 1)
-        menu.append(el("option", { value: String(n) }, n === 8 ? L("8（默认）", "8 (default)") : String(n)));
+    const min = limitBounds?.min ?? 1;
+    const max = limitBounds?.max ?? MAX_OFFICE_DESK_LIMIT;
+    const def = limitBounds?.default ?? DEFAULT_OFFICE_DESK_LIMIT;
+    const boundsKey = `${min}|${max}|${def}|${document.documentElement?.lang || ""}`;
+    if (!menu.options.length || menu.dataset?.boundsKey !== boundsKey) {
+      menu.replaceChildren?.();
+      for (let n = min; n <= max; n += 1)
+        menu.append(el("option", { value: String(n) }, n === def ? L(`${n}（默认）`, `${n} (default)`) : String(n)));
+      if (menu.dataset) menu.dataset.boundsKey = boundsKey;
     }
-    menu.value = String(limitDoc?.office_desk_limit ?? 8);
+    menu.value = String(limitDoc?.office_desk_limit ?? def);
     menu.disabled = busy || !limitDoc || Boolean(limitError);
   };
 
@@ -854,6 +863,7 @@
       if (busy || revision !== limitRevision) return;
       const keep = limitChanged();
       limitDoc = data.settings;
+      limitBounds = data.limits?.office_desk_limit || limitBounds;
       limitError = data.error || null;
       if (!keep) $("max-running").value = String(data.settings.max_running);
       if (data.error) showNotice(L(`${data.error}；保存会用当前值覆盖`, `${data.error}; saving will overwrite with the current value`), true);

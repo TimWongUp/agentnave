@@ -2409,9 +2409,9 @@ fn office_timeline_reports_omitted_and_counts_full_threads() {
         );
         listed_len
     };
-    assert_eq!(chat["desks"].as_array().unwrap().len(), 8);
-    assert_eq!(chat["optimized"]["count"], 203);
-    assert!((200..=203).contains(&resolves(&chat)));
+    assert_eq!(chat["desks"].as_array().unwrap().len(), 6);
+    assert_eq!(chat["optimized"]["count"], 205);
+    assert!((200..=205).contains(&resolves(&chat)));
     crate::settings::save(dir.path(), &json!({"version": 1, "max_running": 3})).unwrap();
     assert_eq!(state(&reader, &path)["desks"], chat["desks"]);
     crate::settings::save(dir.path(), &json!({"version": 1, "office_desk_limit": 3})).unwrap();

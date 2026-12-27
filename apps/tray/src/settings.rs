@@ -13,8 +13,9 @@ use serde_json::{Map, Value, json};
 
 const FILE: &str = "settings.json";
 pub const DEFAULT_MAX_RUNNING: u64 = 12;
-const DEFAULT_OFFICE_DESK_LIMIT: u64 = 8;
-const OFFICE_DESK_LIMIT: std::ops::RangeInclusive<u64> = 1..=20;
+const DEFAULT_OFFICE_DESK_LIMIT: u64 = 6;
+const OFFICE_DESK_LIMIT: std::ops::RangeInclusive<u64> = 1..=12;
+const LEGACY_OFFICE_DESK_LIMIT_MAX: u64 = 20;
 const MAX_RUNNING: std::ops::RangeInclusive<u64> = 1..=32;
 const ACCOUNT_CONCURRENCY: std::ops::RangeInclusive<u64> = 1..=10;
 static WRITE: Mutex<()> = Mutex::new(());
@@ -199,7 +200,25 @@ fn desk_limit(document: &Value) -> Result<u64, String> {
         Some(value) => value
             .as_u64()
             .filter(|n| OFFICE_DESK_LIMIT.contains(n))
-            .ok_or_else(|| "office_desk_limit 必须为 1–20 的整数".into()),
+            .ok_or_else(|| {
+                format!(
+                    "office_desk_limit 必须为 {}–{} 的整数",
+                    OFFICE_DESK_LIMIT.start(),
+                    OFFICE_DESK_LIMIT.end()
+                )
+            }),
+    }
+}
+
+/// Values 13–20 were valid before the cap was lowered to 12; clamp them on read so older
+/// settings files stay valid without falling back to the default.
+fn read_desk_limit(document: &Value) -> u64 {
+    match document.get("office_desk_limit").and_then(Value::as_u64) {
+        Some(n) if OFFICE_DESK_LIMIT.contains(&n) => n,
+        Some(n) if (*OFFICE_DESK_LIMIT.end() + 1..=LEGACY_OFFICE_DESK_LIMIT_MAX).contains(&n) => {
+            *OFFICE_DESK_LIMIT.end()
+        }
+        _ => DEFAULT_OFFICE_DESK_LIMIT,
     }
 }
 
@@ -259,10 +278,7 @@ pub(crate) struct SectionErrors {
 /// falls back to its defaults and its error is returned separately.
 pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionErrors), String> {
     let mut normalized = validate_core(document)?;
-    normalized.insert(
-        "office_desk_limit".into(),
-        json!(desk_limit(document).unwrap_or(DEFAULT_OFFICE_DESK_LIMIT)),
-    );
+    normalized.insert("office_desk_limit".into(), json!(read_desk_limit(document)));
     let (memory, memory_error) = match memory_settings(document.get("memory")) {
         Ok(value) => (value, None),
         Err(error) => (default_memory(), Some(error)),
@@ -364,23 +380,37 @@ pub fn account_concurrency(root: &Path, provider: &str) -> Option<u64> {
     }
 }
 
+fn limits_meta() -> Value {
+    json!({
+        "office_desk_limit": {
+            "min": *OFFICE_DESK_LIMIT.start(),
+            "max": *OFFICE_DESK_LIMIT.end(),
+            "default": DEFAULT_OFFICE_DESK_LIMIT,
+        }
+    })
+}
+
 /// What the settings page shows; a broken file reports why and offers the defaults to save.
 pub fn state(root: &Path) -> Value {
+    let limits = limits_meta();
     match read_parts(root) {
         Ok(Some((document, errors))) => json!({
             "settings": document,
+            "limits": limits,
             "saved": true,
             "error": null,
             "memory_error": errors.memory.map(|error| format!("{FILE} 格式错误：{error}")),
         }),
         Ok(None) => json!({
             "settings": defaults(),
+            "limits": limits,
             "saved": false,
             "error": null,
             "memory_error": null,
         }),
         Err(error) => json!({
             "settings": defaults(),
+            "limits": limits,
             "saved": false,
             "error": error,
             "memory_error": null,
@@ -434,12 +464,14 @@ pub(crate) fn save_with_home(
     if !saved_limit.is_some_and(|limit| MAX_RUNNING.contains(&limit)) {
         merged.remove("max_running");
     }
-    if !merged
-        .get("office_desk_limit")
-        .and_then(Value::as_u64)
-        .is_some_and(|n| OFFICE_DESK_LIMIT.contains(&n))
-    {
-        merged.remove("office_desk_limit");
+    match merged.get("office_desk_limit").and_then(Value::as_u64) {
+        Some(n) if OFFICE_DESK_LIMIT.contains(&n) => {}
+        Some(n) if (*OFFICE_DESK_LIMIT.end() + 1..=LEGACY_OFFICE_DESK_LIMIT_MAX).contains(&n) => {
+            merged.insert("office_desk_limit".into(), json!(*OFFICE_DESK_LIMIT.end()));
+        }
+        _ => {
+            merged.remove("office_desk_limit");
+        }
     }
     // The same for a broken saved account map.
     if account_limits(merged.get("account_concurrency")).is_err() {

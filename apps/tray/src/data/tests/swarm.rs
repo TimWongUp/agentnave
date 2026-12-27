@@ -347,7 +347,7 @@ fn a_worker_waiting_to_start_stays_with_its_lead_past_the_limit_but_an_ordinary_
         drawn.contains(&"thread:done"),
         "finished workers remain with their lead"
     );
-    assert_eq!(drawn.len(), 8 + 2);
+    assert_eq!(drawn.len(), 6 + 2);
     crate::settings::save(dir.path(), &json!({"version":1,"office_desk_limit":1})).unwrap();
     let one = office(dir.path());
     assert_eq!(keys(&one), ["thread:w", "thread:done", LEAD]);
@@ -411,8 +411,8 @@ fn folded_teams_include_every_worker_in_the_same_list() {
         .collect();
     store(dir.path(), "newer", MANAGER, json!(newer));
     let chat = office(dir.path());
-    assert_eq!(chat["optimized"]["count"], 246);
-    assert_eq!(keys(&chat).len(), 8);
+    assert_eq!(chat["optimized"]["count"], 248);
+    assert_eq!(keys(&chat).len(), 6);
     let folded = keys(&chat["optimized"]);
     for who in [LEAD, "thread:w", "thread:done"] {
         assert!(folded.contains(&who));
