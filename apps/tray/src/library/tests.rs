@@ -1125,7 +1125,150 @@ fn confirm_proposal_preflights_new_bot_homes_and_rolls_back_only_attempted() {
         fs::remove_dir_all(bots_root.join("locked")).unwrap();
     }
 
-    // 3. Normal path reusing an existing plain readable directory succeeds and updates PERSONA.md.
+    // 3. Post-preflight external drift (V-01) and unattempted 3rd directory mutation (V-02):
+    // 3a. External process creates 2nd bot's NewDir (with notes.txt + unreadable 0200 PERSONA.md)
+    //     after preflight while 1st bot saves -> 2nd bot rejected with 409 before entering
+    //     save_bot_locked, 1st rolled back, and 2nd's external files stay completely intact.
+    //     Also external process mutates unattempted 3rd bot's PERSONA.md -> stays intact (V-02).
+    {
+        let sha = write_batch(
+            "prop-drift-newdir",
+            json!([
+                bot_json("first", "新人设-一", None),
+                bot_json("second", "新人设-二", Some("missing-acct")),
+                bot_json("third", "新人设-三", None),
+            ]),
+        );
+        let second_dir = bots_root.join("second");
+        let second_notes = second_dir.join("notes.txt");
+        let second_persona = second_dir.join("PERSONA.md");
+        let err = proposals::confirm_proposal_tx_hooked(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-drift-newdir", "proposal_sha256": sha}),
+            None,
+            save_keys,
+            save_library,
+            |p| fs::remove_file(p),
+            |idx| {
+                if idx == 1 {
+                    fs::create_dir_all(&second_dir).unwrap();
+                    fs::write(&second_notes, "外部笔记").unwrap();
+                    fs::write(&second_persona, "外部人设").unwrap();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        fs::set_permissions(&second_persona, fs::Permissions::from_mode(0o200))
+                            .unwrap();
+                    }
+                    // Mutate 3rd (unattempted) bot's PERSONA.md to prove rollback does not touch it.
+                    fs::write(&third_persona, "外部更新人设-三").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409, "{}", err.1);
+        assert_eq!(
+            fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+            "旧人设-一"
+        );
+        assert_eq!(fs::read_to_string(&second_notes).unwrap(), "外部笔记");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&second_persona, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&second_persona).unwrap(), "外部人设");
+        assert_eq!(
+            fs::read_to_string(&third_persona).unwrap(),
+            "外部更新人设-三"
+        );
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        fs::remove_dir_all(&second_dir).unwrap();
+        fs::write(&third_persona, "旧人设-三").unwrap();
+        fs::remove_file(data.join("library-proposals/prop-drift-newdir.json")).unwrap();
+    }
+
+    // 3b. External process drops PERSONA.md into 2nd bot's existing empty dir after preflight ->
+    //     rejected with 409, 1st rolled back, and external PERSONA.md is NOT deleted.
+    {
+        let empty_existing = bots_root.join("empty-existing");
+        fs::create_dir_all(&empty_existing).unwrap();
+        let ext_persona = empty_existing.join("PERSONA.md");
+        let sha = write_batch(
+            "prop-drift-empty-dir",
+            json!([
+                bot_json("first", "新人设-一", None),
+                bot_json("empty-existing", "新人设-空目录", None),
+            ]),
+        );
+        let err = proposals::confirm_proposal_tx_hooked(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-drift-empty-dir", "proposal_sha256": sha}),
+            None,
+            save_keys,
+            save_library,
+            |p| fs::remove_file(p),
+            |idx| {
+                if idx == 1 {
+                    fs::write(&ext_persona, "后写入的人设").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 409, "{}", err.1);
+        assert_eq!(
+            fs::read_to_string(bots_root.join("first/PERSONA.md")).unwrap(),
+            "旧人设-一"
+        );
+        assert_eq!(fs::read_to_string(&ext_persona).unwrap(), "后写入的人设");
+        assert_eq!(fs::read(data.join("bots.json")).unwrap(), bots_before);
+        assert_eq!(fs::read(data.join("members.json")).unwrap(), members_before);
+        fs::remove_file(&ext_persona).unwrap();
+        fs::remove_file(data.join("library-proposals/prop-drift-empty-dir.json")).unwrap();
+
+        // 3c. Existing empty dir (no PERSONA.md) where 1st bot writes PERSONA.md and 2nd fails
+        //     on missing account -> created PERSONA.md is removed while existing dir is kept,
+        //     and external mutation on unattempted 3rd bot is untouched (V-02).
+        let sha = write_batch(
+            "prop-empty-dir-rollback",
+            json!([
+                bot_json("empty-existing", "临时人设", None),
+                bot_json("second", "新人设-二", Some("missing-acct")),
+                bot_json("third", "新人设-三", None),
+            ]),
+        );
+        let err = proposals::confirm_proposal_tx_hooked(
+            &data,
+            tmp.path(),
+            &json!({"id": "prop-empty-dir-rollback", "proposal_sha256": sha}),
+            None,
+            save_keys,
+            save_library,
+            |p| fs::remove_file(p),
+            |idx| {
+                if idx == 1 {
+                    fs::write(&third_persona, "未尝试外部新内容").unwrap();
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.0, 400, "{}", err.1);
+        assert!(empty_existing.is_dir());
+        assert!(!ext_persona.exists());
+        assert!(!bots_root.join("second").exists());
+        assert_eq!(
+            fs::read_to_string(&third_persona).unwrap(),
+            "未尝试外部新内容"
+        );
+        fs::remove_dir_all(&empty_existing).unwrap();
+        fs::write(&third_persona, "旧人设-三").unwrap();
+        fs::remove_file(data.join("library-proposals/prop-empty-dir-rollback.json")).unwrap();
+    }
+
+    // 4. Normal path reusing an existing plain readable directory succeeds and updates PERSONA.md.
     let sha = write_batch(
         "prop-reuse-ok",
         json!([bot_json("first", "更新后人设-一", None)]),

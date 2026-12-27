@@ -74,8 +74,10 @@ fn restore_snapshot(path: &Path, previous: Option<&[u8]>) {
 /// `bots::store::writing()` before any file is written. Every entry is proven recoverable:
 /// any escaping symlink, non-directory home, non-regular PERSONA.md, or unreadable existing
 /// PERSONA.md aborts confirmation during preflight before touching disk.
+#[derive(Debug, PartialEq, Eq)]
 enum PlannedHome {
-    /// Directory did not exist before; remove only if this confirmation attempted to create it.
+    /// Directory did not exist before; remove only if this confirmation actually entered
+    /// `prepare_home` after confirming the directory did not exist.
     NewDir(PathBuf),
     /// Plain directory existed before; restore or remove only a plain PERSONA.md if mutated.
     ExistingDir {
@@ -91,7 +93,8 @@ struct NewBotPlan {
     homes: Vec<PlannedHome>,
 }
 
-/// The specialists one confirmation attempted to create; rollback reverts only `..attempted`.
+/// The specialists whose directories this confirmation actually touched; rollback reverts only
+/// `..attempted` so failed pre-write checks or unattempted bots never touch unrelated files.
 struct CreatedBots {
     bots_path: PathBuf,
     previous: Option<Vec<u8>>,
@@ -142,6 +145,46 @@ impl CreatedBots {
     }
 }
 
+fn plan_one_home(
+    home: &Path,
+    bots_root: &Path,
+    bot: &ProposalNewBot,
+) -> Result<PlannedHome, (u16, String)> {
+    let dir = bots::store::bot_home(bots_root, &bot.id);
+    bots::store::check_no_escaping_symlinks(&dir, home, bots_root)
+        .map_err(|err| (400, format!("{}：{err}", bot.name)))?;
+    match fs::symlink_metadata(&dir) {
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(PlannedHome::NewDir(dir)),
+        Err(err) => Err((409, format!("{}：无法检查员工目录：{err}", bot.name))),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
+            let persona = dir.join(bots::PERSONA_FILENAME);
+            match fs::symlink_metadata(&persona) {
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(PlannedHome::ExistingDir {
+                    dir,
+                    previous_persona: None,
+                }),
+                Err(err) => Err((409, format!("{}：无法检查旧人设文件：{err}", bot.name))),
+                Ok(pm) if !pm.is_file() || pm.file_type().is_symlink() => {
+                    Err((400, format!("{}：人设文件不能是符号链接或目录", bot.name)))
+                }
+                Ok(_) => {
+                    let bytes = fs::read(&persona).map_err(|err| {
+                        (
+                            409,
+                            format!("{}：无法读取旧人设文件，已拒绝本次确认：{err}", bot.name),
+                        )
+                    })?;
+                    Ok(PlannedHome::ExistingDir {
+                        dir,
+                        previous_persona: Some(bytes),
+                    })
+                }
+            }
+        }
+        Ok(_) => Err((400, format!("{}：Bot 目录不能是符号链接或非目录", bot.name))),
+    }
+}
+
 /// Preflights every new specialist's home directory under `bots::store::writing()` before any
 /// write starts. Never follows symlinks and rejects any target whose prior state cannot be
 /// safely captured for rollback (such as an unreadable existing `PERSONA.md`).
@@ -152,46 +195,7 @@ fn plan_new_bot_homes(
 ) -> Result<NewBotPlan, (u16, String)> {
     let mut homes = Vec::with_capacity(new_bots.len());
     for bot in new_bots {
-        let dir = bots::store::bot_home(bots_root, &bot.id);
-        bots::store::check_no_escaping_symlinks(&dir, home, bots_root)
-            .map_err(|err| (400, format!("{}：{err}", bot.name)))?;
-        let planned = match fs::symlink_metadata(&dir) {
-            Err(err) if err.kind() == ErrorKind::NotFound => PlannedHome::NewDir(dir),
-            Err(err) => {
-                return Err((409, format!("{}：无法检查员工目录：{err}", bot.name)));
-            }
-            Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => {
-                let persona = dir.join(bots::PERSONA_FILENAME);
-                match fs::symlink_metadata(&persona) {
-                    Err(err) if err.kind() == ErrorKind::NotFound => PlannedHome::ExistingDir {
-                        dir,
-                        previous_persona: None,
-                    },
-                    Err(err) => {
-                        return Err((409, format!("{}：无法检查旧人设文件：{err}", bot.name)));
-                    }
-                    Ok(pm) if !pm.is_file() || pm.file_type().is_symlink() => {
-                        return Err((400, format!("{}：人设文件不能是符号链接或目录", bot.name)));
-                    }
-                    Ok(_) => {
-                        let bytes = fs::read(&persona).map_err(|err| {
-                            (
-                                409,
-                                format!("{}：无法读取旧人设文件，已拒绝本次确认：{err}", bot.name),
-                            )
-                        })?;
-                        PlannedHome::ExistingDir {
-                            dir,
-                            previous_persona: Some(bytes),
-                        }
-                    }
-                }
-            }
-            Ok(_) => {
-                return Err((400, format!("{}：Bot 目录不能是符号链接或非目录", bot.name)));
-            }
-        };
-        homes.push(planned);
+        homes.push(plan_one_home(home, bots_root, bot)?);
     }
     Ok(NewBotPlan {
         home: home.to_path_buf(),
@@ -200,8 +204,10 @@ fn plan_new_bot_homes(
     })
 }
 
-/// Saves each new specialist the way the settings page does, or rolls back only those attempted.
-fn create_bots(
+/// Saves each new specialist the way the settings page does, re-checking each target against its
+/// preflight plan before mutating it and rolling back only directories actually entered.
+#[allow(clippy::too_many_arguments)]
+fn create_bots_with<FHook>(
     root: &Path,
     home: &Path,
     new_bots: &[ProposalNewBot],
@@ -209,7 +215,11 @@ fn create_bots(
     skills: &BTreeMap<String, Vec<BotSkillRef>>,
     quiescence: Option<&UpgradeQuiescence<'_>>,
     bots_guard: &MutexGuard<'static, ()>,
-) -> Result<CreatedBots, (u16, String)> {
+    mut before_bot: FHook,
+) -> Result<CreatedBots, (u16, String)>
+where
+    FHook: FnMut(usize),
+{
     let bots_path = root.join("bots.json");
     let previous = snapshot_checked(&bots_path, "bots.json")?;
     let mut created = CreatedBots {
@@ -219,7 +229,22 @@ fn create_bots(
         attempted: 0,
     };
     for (idx, bot) in new_bots.iter().enumerate() {
-        created.attempted = idx + 1;
+        before_bot(idx);
+        let current = match plan_one_home(&created.plan.home, &created.plan.bots_root, bot) {
+            Ok(state) => state,
+            Err(err) => {
+                created.undo();
+                return Err(err);
+            }
+        };
+        if current != created.plan.homes[idx] {
+            created.undo();
+            return Err((
+                409,
+                format!("{}：员工目录在确认期间发生变化，已撤回本次确认", bot.name),
+            ));
+        }
+        let mut touched_home = false;
         let saved = bots::store::save_bot_locked(
             root,
             home,
@@ -238,7 +263,11 @@ fn create_bots(
             }),
             quiescence,
             bots_guard,
+            Some(&mut touched_home),
         );
+        if touched_home {
+            created.attempted = idx + 1;
+        }
         if let Err(err) = saved {
             created.undo();
             return Err((err.status, format!("{}：{}", bot.name, err.message)));
@@ -292,6 +321,35 @@ where
     FKeys: FnOnce(&Path, &super::LibraryKeysFile) -> Result<(), String>,
     FLib: FnOnce(&Path, &super::LibraryFile) -> Result<(), String>,
     FRemove: FnOnce(&Path) -> std::io::Result<()>,
+{
+    confirm_proposal_tx_hooked(
+        root,
+        home,
+        payload,
+        quiescence,
+        write_keys,
+        write_lib,
+        remove_proposal,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn confirm_proposal_tx_hooked<FKeys, FLib, FRemove, FHook>(
+    root: &Path,
+    home: &Path,
+    payload: &Value,
+    quiescence: Option<&UpgradeQuiescence<'_>>,
+    write_keys: FKeys,
+    write_lib: FLib,
+    remove_proposal: FRemove,
+    before_bot: FHook,
+) -> Result<Value, (u16, String)>
+where
+    FKeys: FnOnce(&Path, &super::LibraryKeysFile) -> Result<(), String>,
+    FLib: FnOnce(&Path, &super::LibraryFile) -> Result<(), String>,
+    FRemove: FnOnce(&Path) -> std::io::Result<()>,
+    FHook: FnMut(usize),
 {
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
         return Err((400, "缺少有效提议 ID".to_owned()));
@@ -578,7 +636,7 @@ where
     }
     // After the edits of other specialists: creating one reads the file again.
     if let Some(plan) = new_bot_plan {
-        match create_bots(
+        match create_bots_with(
             root,
             home,
             &proposal.new_bots,
@@ -586,6 +644,7 @@ where
             &new_skills,
             quiescence,
             &bots_guard,
+            before_bot,
         ) {
             Ok(done) => created = Some(done),
             Err(err) => {
