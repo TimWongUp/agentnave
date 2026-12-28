@@ -160,7 +160,8 @@ const state = {
   messageBodies: new Map(),
   seenIds: new Set(),
   unseen: 0,
-  flashId: null,
+  flashId: null, // the message the list was taken to
+  litId: null, // and the one that blinks
   locate: null,
   locating: false,
   flashTimer: 0,
@@ -614,6 +615,7 @@ function sectionNodes(groups, { prefs, query }) {
   state.order = order;
   return nodes;
 }
+const flashing = new WeakMap(); // a head -> what ends its flash
 function revealProject(key) {
   if (!key) return;
   const id = `project:${key}`;
@@ -638,6 +640,8 @@ function revealProject(key) {
   head.classList?.remove("flash");
   void head.offsetWidth;
   head.classList?.add("flash");
+  clearTimeout(flashing.get(head));
+  flashing.set(head, setTimeout(() => head.classList?.remove("flash"), 1700));
 }
 
 // ---------------------------------------------------------------- what everyone is doing

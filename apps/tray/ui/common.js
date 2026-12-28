@@ -1034,7 +1034,7 @@
     // instead of jagged CSS background-image bilinear scaling at small sizes (1x and 2x DPR).
     const makeLayer = (frame) => {
       const img = h("img", { src: frameUrl(name, "m", frame), alt: "", draggable: false, decoding: "async" });
-      Object.assign(img.style, { position: "absolute", pointerEvents: "none", maxWidth: "none", width: size, height: size, left, top });
+      Object.assign(img.style, { position: "absolute", pointerEvents: "none", maxWidth: "none", width: size, height: size, left, top, transformOrigin: `${x}% ${y}%` }); // the middle of the frame
       return img;
     };
     const draw = (worn) => {

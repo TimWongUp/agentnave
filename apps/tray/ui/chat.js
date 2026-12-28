@@ -52,7 +52,7 @@ function measureAll() {
 }
 
 // ---------------------------------------------------------------- conversation column
-function openScope(scope, opener, at) { // `at`: the message to go to in a member's list
+function openScope(scope, opener, at, lit) { // `at`: the message to go to in a member's list; `lit`: see locateMember
   if (opener) state.opener = opener;
   const officeTop = el.office?.scrollTop ?? 0;
   const floorW = el.floor?.clientWidth ?? 0;
@@ -74,7 +74,7 @@ function openScope(scope, opener, at) { // `at`: the message to go to in a membe
   }
   revealed?.scrollIntoView?.({ block: "nearest" });
   if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer);
-  if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key, state.scopeKey !== before, at);
+  if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key, state.scopeKey !== before, at, lit);
   if (overlay.matches) el.tl.focus({ preventScroll: true });
 }
 function closeConv() {
@@ -585,7 +585,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
       const id = `crew:${topic.id}`, rec = node(id, createCrew);
       updateCrew(rec, topic, ctx);
       setAttr(rec.el, "data-id", id);
-      setClass(rec.el, `crew${state.flashId === id ? " flash" : ""}`);
+      setClass(rec.el, `crew${state.litId === id ? " flash" : ""}`);
       if (rec.asks) state.asking.push(rec);
       recs.push(rec);
       prevSpeaker = "";
@@ -709,17 +709,27 @@ el.tl.addEventListener("wheel", () => { state.flashId = null; }, { passive: true
 window.addEventListener("resize", () => measureAll());
 if (document.fonts?.ready) document.fonts.ready.then(measureAll);
 
-// The poll rewrites class names, so the highlight is kept in state until its animation is over.
-function flash(target, jump = false) {
+// Takes the reader to it, and holds the list there while what is around it still changes. `lit`: it also blinks once, for whoever
+// asked for this very message. The poll rewrites class names, so that is kept in state; and a clock ends it, not its animation,
+// which stands still in a window that is not seen.
+function flash(target, jump = false, lit = true) {
   target.scrollIntoView({ block: "center", behavior: jump || reduceMotion.matches ? "auto" : "smooth" });
   state.flashId = target.dataset.id;
-  target.classList.remove("flash");
-  void target.offsetWidth;
-  target.classList.add("flash");
+  unlight();
+  if (lit) {
+    state.litId = target.dataset.id;
+    void target.offsetWidth;
+    target.classList.add("flash");
+  }
   clearTimeout(state.flashTimer);
   state.flashTimer = setTimeout(() => {
     state.flashId = null;
+    unlight();
   }, 1700);
+}
+function unlight() {
+  state.litId = null;
+  for (const node of el.inner.querySelectorAll(".flash")) node.classList.remove("flash");
 }
 // Open a dispatched task where it is read and point at its prompt.
 function jumpToTask(id) {

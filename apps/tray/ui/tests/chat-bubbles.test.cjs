@@ -46,6 +46,19 @@ test("no theme and no state colours or draws a line around a bubble", () => {
   for (const [selector, body] of rules("chat.css")) if (/data-tone="ask"/.test(selector) && /\.crew/.test(selector)) assert.doesNotMatch(body, /background|box-shadow|border/, selector);
 });
 
+test("what the reader is taken to blinks once: no line, nothing while the window holds animations back, and paler without motion", () => {
+  const css = read("chat.css"), lit = rules("chat.css").filter(([selector]) => /\.flash\b/.test(selector));
+  assert.ok(lit.length >= 2);
+  for (const [selector, body] of lit) {
+    assert.doesNotMatch(selector, /::(?:before|after)/, "nothing is laid over it");
+    assert.doesNotMatch(body, /border|outline|box-shadow|background|forwards|both|infinite/, selector);
+  }
+  // Held at its first frame, as in a window that is not seen, it looks as ever.
+  assert.match(css, /@keyframes flash-blink \{ 0%, 100% \{ opacity: 1; \}/);
+  assert.equal(lit.filter(([, body]) => /animation: none; opacity: \.6;/.test(body)).length, 2, "asked for in the settings or by the system");
+  assert.match(css, /\n:focus-visible \{ outline: 2px solid var\(--ink\); outline-offset: 2px; \}/, "the keyboard keeps its ring");
+});
+
 test("what only some may read, what waits and what came to nothing is told in the bubble, by a sign and in words", () => {
   const page = createPage({}), { context, add } = page;
   const state = { drawer: { kind: "room", id: "r" }, nodes: new Map(), expanded: new Set() };

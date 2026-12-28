@@ -87,8 +87,6 @@
 .chain path { fill: none; stroke: color-mix(in srgb, var(--part) var(--links), var(--bg)); transition: stroke 220ms ease-out; }
 .chain .pins { stroke-width: calc(.8 * var(--u)); }
 .chain .links { stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; }
-[data-far] .chain .links { display: none; }
-[data-far] .chain .pins { stroke-width: calc(1.4 * var(--u)); }
 .ride { --link: calc(5 * var(--u)); opacity: 0; }
 .chain .ride::before { content: ""; position: absolute; left: calc(var(--link) / -2); top: calc(-1.8 * var(--u)); width: var(--link); height: calc(3.6 * var(--u)); border-radius: 9px; background: var(--mail); box-shadow: 0 0 0 calc(.7 * var(--u)) var(--bg); }
 .ride-dispatch { --mail: var(--ink); }
@@ -113,10 +111,10 @@
 /* a small wheel is an outer contour over solid canvas background: keep the face transparent so no second circle shows */
 :root:root .stage > .floor .worker .finished-face .head { background-color: var(--bg); }
 /* under a figure stands only its name (and for the supervisor, its status line below); model & effort curve along the top arc. */
-:root:root .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(20 * var(--tu, var(--u))); }
-:root:root .stage > .floor .boss-zone .st { max-width: var(--line2); line-height: calc(16 * var(--tu, var(--u))); }
-:root:root .stage > .floor[data-compact-text] .boss-zone .cli { line-height: calc(18 * var(--tu, var(--u))); }
-:root:root .stage > .floor[data-compact-text] .boss-zone .st { line-height: calc(14 * var(--tu, var(--u))); }
+:root:root .stage > .floor .boss-zone .cli { max-width: var(--line1); line-height: calc(20 * var(--u)); }
+:root:root .stage > .floor .boss-zone .st { max-width: var(--line2); line-height: calc(16 * var(--u)); }
+:root:root .stage > .floor[data-compact-text] .boss-zone .cli { line-height: calc(18 * var(--u)); }
+:root:root .stage > .floor[data-compact-text] .boss-zone .st { line-height: calc(14 * var(--u)); }
 /* ---- a meeting: a curved table that rolls on a small wheel right under it, which the supervisor's line turns
    (office-gears.js). Its title stands within the curve and never moves. Where the line comes down from the supervisor it runs
    behind all of it; title and bubbles have the canvas behind them, so they read as well as anywhere. ---- */
@@ -133,17 +131,17 @@
 :root:root .stage .room-more:is(:hover, :focus-visible, [aria-expanded="true"]) ~ .table .pinion :is(path:not(.glint), .drop) { stroke: var(--ink); stroke-width: 2.6; }
 .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y)); width: var(--title-w); flex-direction: column; align-items: center; justify-content: flex-end; gap: 0; text-align: center; }
 .stage .room .zone-title { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
-.stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--tu, var(--u))); }
-.stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--tu, var(--u))) var(--bg); }
-.stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--tu, var(--u))) 0 calc(1 * var(--tu, var(--u))) var(--bg); }
+.stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--u)); }
+.stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--u)) var(--bg); }
+.stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--u)) 0 calc(1 * var(--u)) var(--bg); }
 .gear-more :is(path, circle) { fill: var(--bg); stroke: var(--faint); stroke-width: 2.2; }
 html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .bench .top { fill: #dcab74; }
 .bench .front { fill: #b98550; }
 .bench .edge { fill: none; stroke: #8f6136; stroke-width: 1.5; }
-.stage .seat .seat-nm { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: var(--fw-medium); color: #2f1c0d; }
-.stage .seat .plate { font-size: calc(12 * var(--tu, var(--u))); line-height: calc(13 * var(--tu, var(--u))); font-weight: var(--fw-regular); color: #4f3319; }
+.stage .seat .seat-nm { font-size: calc(12 * var(--u)); line-height: calc(13 * var(--u)); font-weight: var(--fw-medium); color: #2f1c0d; }
+.stage .seat .plate { font-size: calc(12 * var(--u)); line-height: calc(13 * var(--u)); font-weight: var(--fw-regular); color: #4f3319; }
 .stage > .floor[data-compact-text] .seat .plate { display: none; }
 
 /* ---- the supervisor's clock: a brass case around the plate, the hours and minutes on it, and hands that go round on the case

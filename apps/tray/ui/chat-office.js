@@ -102,7 +102,7 @@ const circlePath = (r, x = 0, y = 0) => `M${(x + r).toFixed(1)} ${y.toFixed(1)}a
 
 // Model & effort curved along the upper inner arc of a supervisor or layer-2 disc (static SVG, never rotates with gears).
 let arcSeq = 0;
-const ARC_RIM_GAP = 2.4; // screen px between glyph cap/ascender top (incl. AA) and innermost ring/gear edge across all zooms
+const ARC_RIM_GAP = 2.4; // between glyph cap/ascender top (incl. AA) and innermost ring/gear edge, in units of the text
 const ARC_ASCENDER = 0.77; // rendered glyph ascender + AA height above SVG baseline as a share of fontPx
 const ARC_FOOT = 0.08; // and how far under it the glyphs reach there
 const ARC_SPEC = {
@@ -122,10 +122,7 @@ function arcRim(kind, markKind = "") {
   const spec = ARC_SPEC[kind];
   return spec.markRim?.[markKind] || spec.rim;
 }
-function arcRadius(kind, au, k = 1, markKind = "") {
-  const fontPx = 12 * au, safeK = Math.max(0.1, k || 1);
-  return Math.max(40, arcRim(kind, markKind) - Math.min(12, ARC_RIM_GAP / safeK) - ARC_ASCENDER * fontPx);
-}
+const arcRadius = (kind, u, markKind = "") => arcRim(kind, markKind) - (ARC_RIM_GAP + ARC_ASCENDER * 12) * u;
 function arcPathD(r, span) {
   const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
   return `M${-x} ${y}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${x} ${y}`;
@@ -184,15 +181,15 @@ function cutArcModel(model, maxPx, fontPx) {
   while (cut.length > 1 && !fits(cut.join("").trimEnd())) cut.pop();
   return cut.length > 1 ? `${cut.join("").trimEnd()}…` : "";
 }
-function syncArc(arc, au = Orbit?.au?.() || Orbit?.tu?.() || 1.3, k = Orbit?.camera?.()?.k || 1) {
+function syncArc(arc, u = Orbit?.unit() || 1) {
   if (!arc) return;
-  const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * au;
-  const r = arcRadius(arc.kind, au, k, arc.markKind || "");
-  // A browser spaces the letters of an SVG for the size they have on the screen, where small ones stand further apart: they are
-  // measured at that size, and the rim along with them. Measured as large as they are in the world, the last one falls off the arc.
-  const onScreen = 12 / fontPx, usable = 2 * r * (span - 0.06) * onScreen, maxUsable = 2 * r * ((maxSpan || span) - 0.06) * onScreen;
-  const shown = fitArcMeta(arc.model, arc.effort, usable, 12, maxUsable) || (arc.kind === "lead" && arc.model ? cutArcModel(arc.model, maxUsable, 12) : "");
-  const needSpan = shown && measureArcPx(shown, 12) > usable ? (maxSpan || span) : span;
+  const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * u;
+  const r = arcRadius(arc.kind, u, arc.markKind || "");
+  // Left to itself a browser spaces the letters of an SVG for the size they have on the screen, so they would drift apart as the
+  // camera goes out: geometricPrecision (chat.css) keeps them as they are in the world, which is how they are measured.
+  const usable = 2 * r * (span - 0.06), maxUsable = 2 * r * ((maxSpan || span) - 0.06);
+  const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable) || (arc.kind === "lead" && arc.model ? cutArcModel(arc.model, maxUsable, fontPx) : "");
+  const needSpan = shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
   if (Math.abs(arc.r - r) > 0.2 || arc.span !== needSpan) {
     arc.r = r;
     arc.span = needSpan;
@@ -1605,6 +1602,20 @@ function inPlate(R, u, { lines, linesMaxU = 99, most, end, off = 0.012, arc = fa
   })) : {};
   return { scene, top, foot, name, ...chords, say: Math.max(0.018 * wide, top + HAIR * scene - 20 * u) };
 }
+// As much of a name as goes into `most`, and three dots.
+function cutShort(part, most, measure) {
+  const cut = letters(part);
+  while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop();
+  const kept = cut.join(""), whole = inNumber(kept, part.slice(kept.length)) ? kept.replace(/[#＃]\d*$/, "") : kept; // part of a number would be another's
+  return `${(whole.trim() ? whole : kept).trimEnd()}…`;
+}
+// A member's name is one line under the chin (chat.css, .worker .label), `low` below the middle of their round: what goes in there
+// within `r`, whose teeth begin right outside, and otherwise its beginning. The whole of it is in the card and the panel.
+const UNDER_CHIN = { r: 43, low: 30.5 };
+function underChin(text, measure) {
+  const most = 2 * Math.sqrt(UNDER_CHIN.r ** 2 - UNDER_CHIN.low ** 2);
+  return measure(text) <= most ? text : cutShort(text, most, measure);
+}
 // The name in a wheel has what is left between the soles and the rim to itself, and stands a little above the middle of it,
 // where the round is wider. In units of the text: one line under the other, where the ink of a line begins and ends in it, and
 // the air it keeps to the soles; `pad` is what its corners keep to the innermost line of the wheel, and `air` what a figure does that is lifted.
@@ -1615,21 +1626,18 @@ const closer = (by) => ({ ...NAME, row: NAME.row - by, from: NAME.from - by / 2,
 // How far up a figure can go until what is highest on it, a spark over the head or horns and ears to its sides, is `r` from the
 // middle of the wheel.
 const headroom = (r, { scene, top }) => Math.min(...[[0.08, HAIR], [0.17, 0.056]].map(([x, y]) => top + y * scene - RING.lead + Math.sqrt(Math.max(0, r ** 2 - (x * scene) ** 2))));
-// The same under the model along the upper rim, at a camera of `k`. On the screen 3px stay between the two, and 2px where everyone is
-// so small that a horn or an ear moves by less. Below 0 the model lies on their heads.
-function underModel(at, kind, k) {
-  const au = Orbit.arcUnit(k), air = Math.min(3, Math.max(2, 10 * k - 1.1));
-  return headroom(arcRadius("lead", au, k, kind) - ARC_FOOT * 12 * au - air / k, at);
-}
+// The same under the model along the upper rim, for text of size u. Three units stay between the two, and two where everyone is so
+// small that a horn or an ear moves by less. Below 0 the model lies on their heads.
+const underModel = (at, kind, u) => headroom(arcRadius("lead", u, kind) - (ARC_FOOT * 12 + Math.min(3, Math.max(2, 10 / u - 1.1))) * u, at);
 // How far to a side a name between the legs of the desk may reach: under a model right up to them.
 const betweenLegs = (scene, u, near) => (near ? 0.425 * scene - 0.5 * u : DESK_LEGS * scene - 2 * u);
 // Whether there is room for the model over a head and a name of LEAST characters under the soles. That is asked of all wheels
 // at once and not of each name: so everyone's model is shown, or, in the very smallest window or on the very fullest floor, nobody's.
 const LEAST = 4.01;
-function modelsFit(u, at, k, kinds) {
+function modelsFit(u, at, kinds) {
   const { from, corner, clear, pad } = NAME, half = (LEAST * 13 * u) / 2;
   return half <= betweenLegs(at.scene, u, true) && kinds.every((kind) => {
-    const spare = underModel(at, kind, k), low = at.top + SOLE * at.scene - RING.lead - spare + (clear - from + corner) * u;
+    const spare = underModel(at, kind, u), low = at.top + SOLE * at.scene - RING.lead - spare + (clear - from + corner) * u;
     return spare >= 0 && Math.hypot(half, low) <= arcRim("lead", kind) - pad * u;
   });
 }
@@ -1671,12 +1679,7 @@ function standing({ row, from, to, corner, clear, pad, share, give, air }, u, { 
   const room = Math.min(wide(0, 0), Math.max(2 * legs, wide(0, Infinity))); // between the legs of the desk, or under them
   const cut = (text, ways, measure) => {
     const first = ways.filter(({ lines, rank, widths }) => lines[1] && rank < 3 && widths[0] <= room).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
-    const fill = (part, most) => {
-      const cut = letters(part);
-      while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop();
-      const kept = cut.join(""), whole = inNumber(kept, part.slice(kept.length)) ? kept.replace(/[#＃]\d*$/, "") : kept; // part of a number would be another's
-      return `${(whole.trim() ? whole : kept).trimEnd()}…`;
-    };
+    const fill = (part, most) => cutShort(part, most, measure);
     const rest = first && fill(text.slice(first.length).trim(), wide(1, measure(first)));
     const lines = first && letters(rest).length > 2 && measure(rest) <= wide(1, measure(first)) ? [first, rest] : [fill(text, room)];
     return stand({ lines, widths: lines.map(measure) }, most);
@@ -1696,7 +1699,7 @@ const COMPACT_PLATES = {
 
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
 // when it sets off, and the blocks, which push and pull one another and are worked out frame by frame.
-const CAMERA = { pull: 160, drag: 21.7, time: 0.68, late: 0.04 }; // late: how long after the picture the text is seen in WebKit (flightFrame)
+const CAMERA = { pull: 160, drag: 21.7, time: 0.68 };
 const HANG = { pull: 170, drag: 18, push: 85, tie: 20, line: 60, near: 34, mass: 5 }; // tie: to the neighbours; line: to the supervisor, who weighs `mass`
 // A spring let go `a` from its rest with speed `v`: where it is after t seconds, and how fast.
 function swing(a, v, t, { pull, drag }) {
@@ -1733,61 +1736,21 @@ function sway(bodies, dt) {
 const Orbit = (() => {
   const stage = el.office, world = el.floor;
   if (!el.wires || !stage?.addEventListener) return null;
-  const ZOOM = { min: 0.45, max: 2.4, focus: 1.6 };
+  const ZOOM = { min: 0.45, max: 2.4 };
   const PAD = { x: 22, top: 12, bottom: 54 }; // the overview leaves the camera buttons' strip free
   const FOCUS_PAD = 36;
   const EDGE = 120; // this much of the floor always stays in view
   const DRAG = 5;
-  // The further out the overview's camera has to be, the larger the text is set in the world (--u), so that it reads
-  // on the stage. While zooming in, --tu smoothly clamps the screen font size in lockstep with the camera scale so
-  // zoomed-in names never overshoot 20px or jump mid-flight.
-  const TEXT = [1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.75, 1.9, 2.05, 2.2, 2.35], U_COMPACT_MAX = 3.5, READ = 1.01, MAX_READ = 1.30;
+  // The canvas is one picture: the camera shows all of it larger or smaller, text included, and lays nothing out. The further out
+  // the overview has to be, the larger the text is set in the world (--u), so that it reads on the stage. That is settled when the
+  // floor is arranged, for who is there and how large the window is, and never by the camera.
+  const TEXT = [1, 1.1, 1.2, 1.3, 1.45, 1.6, 1.75, 1.9, 2.05, 2.2, 2.35], U_COMPACT_MAX = 3.5, READ = 1.01;
   const clamp = (value, low, high) => Math.min(Math.max(value, low), high);
   let cam = { x: 0, y: 0, k: 1 };
   let shown = ""; // the transform as written: read back, a browser spells it its own way
   let view = null; // null: the whole floor; { scope }: a team, a desk or a meeting; { free }: where the reader left it
   let detail = null; // the scope whose block shows its members by name; everywhere else they are faces only
-  let text = 0, textUnit = 0, lastScaleK = 0, lastScaleTu = 0, lastArcTu = 0, lastArcK = 0;
-  // What is said at a meeting is 12px on the screen, but no larger than the text its room was made for.
-  const sayUnit = (safeK) => Math.max(0.55, Math.min(1 / safeK, text || TEXT[0]));
-  const arcUnit = (safeK) => Math.min(4.2, Math.max(0.55, 1.01 / safeK));
-  const textAt = (k) => Math.min(text || TEXT[0], MAX_READ / Math.max(0.1, k || 1));
-  function syncTextScale(k = cam.k, force = false) {
-    const safeK = Math.max(0.1, k || 1);
-    const tu = textAt(k);
-    const su = sayUnit(safeK);
-    const au = arcUnit(safeK);
-    textUnit = tu;
-    if (!force && Math.abs(safeK - lastScaleK) < 0.002 && Math.abs(tu - lastScaleTu) < 0.002) return;
-    lastScaleK = safeK;
-    lastScaleTu = tu;
-    world.style.setProperty("--k", safeK.toFixed(4));
-    world.style.setProperty("--tu", `${tu.toFixed(3)}px`);
-    world.style.setProperty("--su", `${su.toFixed(3)}px`);
-    world.style.setProperty("--au", `${au.toFixed(3)}px`);
-    world.toggleAttribute("data-hide-arc", safeK * au * 12 < 11.5);
-    if (force || Math.abs(au - lastArcTu) > 0.03 || Math.abs(safeK - lastArcK) > 0.01) {
-      lastArcTu = au;
-      lastArcK = safeK;
-      if (state.bossRec?.arc) syncArc(state.bossRec.arc, au, safeK);
-      for (const rec of state.deskRecs.values()) if (rec.arc && rec.arc.node.isConnected) syncArc(rec.arc, au, safeK);
-    }
-    fitSays(safeK);
-  }
-  function fitSays(safeK) {
-    // Bubbles hold exact 12px on screen (--su = 1/k): drop trailing dots early enough to keep
-    // >= 4px screen gap even with +8% wider Windows CJK fonts, and hide cleanly if bare 12px labels would come too close.
-    const su = sayUnit(safeK);
-    for (const room of el.rooms.children) {
-      const plan = roomed.get(room)?.plan;
-      if (!plan) continue;
-      const pitch = plan.say * 0.94, tightSay = su * 64 > pitch, hideSay = su * 45 > pitch || su > plan.cut.aloud * 1.01 || su * safeK < 0.9; // less some air; or no room up there; or too small to read
-      setAttr(room, "data-tight-say", tightSay && !hideSay ? "" : null);
-      if (room.hasAttribute("data-hide-say") === hideSay) continue;
-      setAttr(room, "data-hide-say", hideSay ? "" : null);
-      OfficeGears.level(room.querySelector(".table"));
-    }
-  }
+  let text = 0; // --u, once the floor has been arranged
   let solved = {}; // the last arrangement worked out, and what for
   let flight = null; // the camera's move under way: { run, from, speed, to }
   let gliding = 0, owed = false; // the timer of that move, and whether a layout waits for its end
@@ -1796,6 +1759,7 @@ const Orbit = (() => {
   let drawn = false;
   let order = []; // the blocks as they stood last, from twelve on
   const placed = new Map(); // node -> its place
+  const layers = new WeakMap(); // node -> { dense }: how much larger than in the world it is painted (sharpen)
   const on = () => world.dataset.layout === "orbit";
   const visible = () => on() && stage.clientWidth > 0 && stage.clientHeight > 0;
 
@@ -1806,6 +1770,7 @@ const Orbit = (() => {
       r.x += n.offsetLeft + (n === node ? 0 : n.clientLeft);
       r.y += n.offsetTop + (n === node ? 0 : n.clientTop);
     }
+    if (node.matches(".pod-more")) { r.x -= r.w / 2; r.y -= r.h / 2; } // it is put about its place by its own transform
     return r;
   };
   // The conversation is a column of its own on a wide window; on a narrow one, or peeking, it lies over the stage.
@@ -1822,7 +1787,7 @@ const Orbit = (() => {
   }
   function aim(r) {
     const w = stage.clientWidth - covered(), h = stage.clientHeight;
-    const most = clamp(2.2 / (text || TEXT[0]), 1.05, 1.35); // cap focus zoom so names stay calm and legible
+    const most = clamp(2.2 / (text || TEXT[0]), 1.05, 1.35); // the larger the text of this floor, the less near
     const k = clamp(Math.min((w - 2 * FOCUS_PAD) / r.w, (h - 2 * FOCUS_PAD) / r.h), ZOOM.min, most);
     return { k, x: w / 2 - (r.x + r.w / 2) * k, y: h / 2 - (r.y + r.h / 2) * k };
   }
@@ -1852,56 +1817,56 @@ const Orbit = (() => {
     }
     return { at, speed };
   }
+  // Every block is a layer, and a browser paints a layer as large as it is in the world: up close that would be a small picture drawn
+  // large. So what is in sight of a camera nearer than 1 is laid out as much larger (zoom) and shown as much smaller again, in the
+  // same place, and only that: painted this large, the whole floor would take several times the memory. It is done where nothing is
+  // seen of it, before the camera sets out and once it rests.
+  let resting = 0;
+  function sharpen({ x, y, k } = cam, growing = false) {
+    clearTimeout(resting);
+    const w = stage.clientWidth, h = stage.clientHeight, near = (r) => r.x * k + x < w && (r.x + r.w) * k + x > 0 && r.y * k + y < h && (r.y + r.h) * k + y > 0;
+    const paint = (node, r, own) => {
+      const now = own.dense || 1, want = Number((k > 1 && near(r) ? k : 1).toFixed(4)), dense = growing ? Math.max(now, want) : want;
+      const back = (v) => `${((v * (1 - dense)) / dense).toFixed(3)}px`, put = dense === 1 || node === own.node ? "" : `${back(r.x + r.w / 2)} ${back(r.y)}`;
+      if (dense === now && put === (own.put || "")) return;
+      Object.assign(own, { dense, put });
+      Object.assign(node.style, dense === 1 ? { zoom: "", scale: "", translate: "" } : { zoom: String(dense), scale: String(1 / dense), translate: put });
+    };
+    for (const [node, r] of placed) {
+      paint(node, r, (layers.get(node) || layers.set(node, {}).get(node)));
+      const strand = strands.get(node), [X, Y] = strand ? endOf(r) : [];
+      if (strand) paint(strand.node, { x: Math.min(0, X), y: Math.min(0, Y), w: Math.abs(X), h: Math.abs(Y) }, strand); // it turns about the middle of the world, and needs no place
+    }
+  }
+  // The camera rests: what it kept waiting is laid out now, unless the floor is in the reader's hand.
+  const rested = () => { if (owed && !pan?.moved) place(); if (!flight) sharpen(); };
+  const soon = () => { clearTimeout(resting); resting = setTimeout(rested, 140); };
   function land() {
     clearTimeout(gliding);
     gliding = 0;
     flight?.run.cancel();
     flight = null;
   }
-  // One frame of the way: the camera at `p`, and the text for a camera at `words`. In WebKit the compositor moves the camera, but the
-  // page sizes the text, and what it has sized is seen some two frames later: so there it is sized for where the camera is by then.
-  // Sized for where it is now, it was up to a third too large on the way in and too small on the way back, and jumped into step
-  // after that. Chromium leaves both to the page as soon as one is not the compositor's: there they are in step as they are.
-  const flightFrame = (p, words) => {
-    const safeK = Math.max(0.1, words.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK), au = arcUnit(safeK);
-    return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px`, "--au": `${au.toFixed(3)}px` };
-  };
-  // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
-  // font jumps or >20px spikes; custom-property interpolation runs on the main thread).
+  // The compositor plays it: nothing but the transform changes, so all of the picture grows by the same in every frame.
   function apply(next, raw = false) {
     const transform = written(next);
     if (shown === transform) return;
     const { at: from, speed } = pose();
     land();
     cam = next;
-    // Names have the lines the text needs at once, or before it grows; while it gets smaller they wait for the end of the move.
-    // Before the rest, which reads styles: so the page is styled once for both.
-    const was = textUnit, still = raw || !drawn || !canAnimate();
-    textUnit = textAt(next.k);
-    if (drawn && (still ? textUnit !== was || next.k !== from.k : textUnit > was || next.k < from.k)) standNames(); // the model along the rim is larger there as well
-    syncTextScale(next.k);
+    const still = raw || !drawn || !canAnimate();
     world.style.transform = shown = transform;
-    world.toggleAttribute("data-near", next.k > 1.05); // the marks on the rings are drawn smaller up close
-    world.toggleAttribute("data-far", next.k * text < 0.6); // links too small to be told apart are left out
     hidePeek();
     anchor();
-    if (still) {
-      if (drawn && el.rooms.children.length) fitSeatCards();
-      return;
-    }
+    if (still) return soon();
+    sharpen(next, true);
     flight = { from, speed, to: next, run: { currentTime: 0 } };
-    const count = Math.round(CAMERA.time * 60), late = typeof GestureEvent === "function" ? CAMERA.late : 0; // only WebKit has it
-    const at = (t) => pose(Math.min(t, CAMERA.time)).at;
-    const frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(at((i / count) * CAMERA.time), at((i / count) * CAMERA.time + late)));
+    const count = Math.round(CAMERA.time * 60);
+    const frames = Array.from({ length: count + 1 }, (_, i) => ({ transform: written(pose((i / count) * CAMERA.time).at) }));
     flight.run = world.animate(frames, { duration: CAMERA.time * 1000, easing: "linear" });
     gliding = setTimeout(() => {
       land();
-      syncTextScale(cam.k, true);
-      if (owed) place();
-      else {
-        standNames();
-        fitSeatCards();
-      }
+      rested();
     }, CAMERA.time * 1000 + 40);
   }
   // The list of a team's others lies beside the number it was opened from, wherever the camera takes that.
@@ -1947,14 +1912,18 @@ const Orbit = (() => {
     if (!on() || !scope || scope.kind === "isolated" || !targetOf(scope)) return;
     look(scope.kind === "all" ? null : scope);
   }
-  // A gesture takes over from wherever a running move has got to.
-  function grab() {
-    if (!flight) return;
+  function halt() {
+    if (!flight) return false;
     cam = pose().at;
     land();
     world.style.transform = shown = written(cam);
-    syncTextScale(cam.k, true); // it had the text of where it was going
-    standNames();
+    return true;
+  }
+  // A gesture takes over from wherever a running move has got to, and no poll takes the camera on from there.
+  function grab() {
+    if (!halt()) return;
+    view = { free: cam };
+    soon();
   }
   function moveTo(next, raw) {
     view = { free: hold(next) };
@@ -1963,6 +1932,7 @@ const Orbit = (() => {
   function zoom(factor, px = (stage.clientWidth - covered()) / 2, py = stage.clientHeight / 2, raw = false) {
     if (!visible() || !bounds) return;
     const k = clamp(cam.k * factor, Math.min(ZOOM.min, fit().k), ZOOM.max);
+    if (k === cam.k) return; // at the end of its range nothing moves, and the view is still the one it was
     moveTo({ k, x: px - ((px - cam.x) / cam.k) * k, y: py - ((py - cam.y) / cam.k) * k }, raw);
   }
 
@@ -2022,6 +1992,8 @@ const Orbit = (() => {
     const { TABLE } = OfficeGears, { R, end, title } = plan, card = (cut.lip + cut.deep) / 2, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
     for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)], ["seat", cut.seat], ["deep", cut.deep], ["card", card], ["card-w", cut.seat * (1 + card / R) - 2.5 * cut.text]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
+    node.style.setProperty("--su", `${cut.aloud}px`); // what is said is no larger than the room over their heads
+    setAttr(node, "data-tight-say", 0.94 * plan.say < 64 * cut.aloud ? "" : null); // two neighbours' would touch, but for the dots
     const area = node.querySelector(".hit");
     fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
     setAttr(area.children[0], "d", OfficeGears.zone(plan));
@@ -2186,6 +2158,17 @@ const Orbit = (() => {
     }
     return found;
   }
+  // A block that has no place of its own any more keeps nothing of it: a desk by itself that becomes a lead stands on in its team.
+  function vacate(node) {
+    sizes.unobserve(node);
+    roomed.delete(node); // its width and height go as well
+    dressed.delete(node);
+    if (node.classList.contains("pod")) for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
+    for (const name of ["left", "top", "width", "height", "transform", "zoom", "scale", "translate"]) node.style[name] = "";
+    layers.delete(node);
+    for (const name of ["--name", "--lift", "--row", "--lx", "--ly", "--mx", "--my"]) node.style.setProperty(name, "");
+    setAttr(node, "data-lifted", null);
+  }
   function place(quiet = false) {
     if (!visible() || !state.bossRec) return;
     mark();
@@ -2209,11 +2192,14 @@ const Orbit = (() => {
     if (drawn && view?.free) {
       const { x, y, k } = cam, off = (r) => Math.hypot(r.fx * k + x - stage.clientWidth / 2, r.fy * k + y - stage.clientHeight / 2);
       const [node, was] = [...placed].filter(([one]) => spots.has(one)).sort((a, b) => off(a[1]) - off(b[1]))[0], now = spots.get(node);
-      if (was.fx !== now.fx || was.fy !== now.fy) view = { free: { k, x: x + (was.fx - now.fx) * k, y: y + (was.fy - now.fy) * k } };
+      const dx = (was.fx - now.fx) * k, dy = (was.fy - now.fy) * k;
+      if (dx || dy) view = { free: { k, x: x + dx, y: y + dy } };
+      if (pan?.from) pan.from = { ...pan.from, x: pan.from.x + dx, y: pan.from.y + dy }; // and in the hand that moves the floor
     }
     ({ bounds, oval } = found);
     const before = new Map(bodies), lively = drawn && !quiet && canAnimate(), enteringRooms = new Set();
     bodies.clear();
+    for (const node of placed.keys()) if (!spots.has(node)) vacate(node); // first: one of them may be given a place in a team below
     for (const [node, spot] of spots) {
       if (spot.cells) dress(node, spot);
       else if (spot.plan) furnish(node, spot, lively);
@@ -2235,20 +2221,20 @@ const Orbit = (() => {
       if (lively && was && pull?.node === node) { pull.dx += mx; pull.dy += my; }
       bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, hook: spot.hook, reach: spot.reach }, node === el.boss && { mass: HANG.mass, reach: RING.boss + RING.case }));
     }
-    for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
-    fitSays(Math.max(0.1, cam.k || 1)); // a new meeting as well, though the camera may be on its way
     turnGears(spots, quiet);
     wire(blocks, enteringRooms, quiet);
     for (const node of enteringRooms) enterRoom(node);
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn || quiet);
-    if (!flight) syncTextScale(cam.k, true);
+    for (const { arc } of [state.bossRec, ...state.deskRecs.values()]) syncArc(arc);
     standNames(blocks);
-    if (!flight) fitSeatCards();
+    fitSeatCards();
     anchor();
+    sharpen(cam, true); // whoever has another place is painted there at once
+    if (!flight) soon();
     drawn = true;
   }
   // In 1-4 seat meetings, if a 2-line model name + role plate overflows the bench face, omit the role plate
@@ -2256,7 +2242,6 @@ const Orbit = (() => {
   // Taking the attribute off to measure lays out and paints the seat again, so that is only done when its words or their size are
   // others than the last time (or `anew`: with another font).
   function fitSeatCards(anew = false) {
-    const size = world.style.getPropertyValue("--tu");
     for (const room of el.rooms.children) {
       const cut = roomed.get(room)?.plan.cut;
       if (!cut) continue;
@@ -2264,7 +2249,7 @@ const Orbit = (() => {
       for (const seat of seatsOf(room)) {
         const plate = seat.querySelector(".plate");
         const card = seat.querySelector(".card");
-        const fits = `${size}|${cut.size}|${cut.text}|${world.hasAttribute("data-compact-text")}|${seat.querySelector(".seat-nm")?.textContent}|${plate?.textContent}`;
+        const fits = `${cut.size}|${cut.text}|${world.hasAttribute("data-compact-text")}|${seat.querySelector(".seat-nm")?.textContent}|${plate?.textContent}`;
         if (!anew && seat.fits === fits) continue;
         seat.fits = fits;
         setAttr(seat, "data-hide-plate", null);
@@ -2275,7 +2260,7 @@ const Orbit = (() => {
   }
   // The name in a wheel: in how many lines, where it stands, and whether the figure makes room for it (underSoles).
   let plate = null; // the figure's place in a wheel, as inPlate has it
-  // How wide a part of a name is, in ems: measured once, since a pinch asks for all of them again at every step.
+  // How wide a part of a name is, in ems: measured once, since every poll asks for all of them again.
   const ems = new Map();
   function nameEms(part) {
     if (!ems.has(part)) {
@@ -2287,17 +2272,27 @@ const Orbit = (() => {
   const leadOf = (node) => (node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node);
   function standNames(nodes = placed.keys()) {
     if (!text || !plate) return;
-    const wheels = [...nodes].filter((node) => node !== el.boss && !isRoom(node)), k = Math.max(0.1, cam.k || 1);
-    const models = modelsFit(textUnit || text, plate, k, [...new Set(wheels.map((node) => leadOf(node)?.dataset.kind || ""))]);
+    const wheels = [...nodes].filter((node) => node !== el.boss && !isRoom(node));
+    const models = modelsFit(text, plate, [...new Set(wheels.map((node) => leadOf(node)?.dataset.kind || ""))]);
     world.toggleAttribute("data-hide-models", !models);
-    for (const node of wheels) standName(node, models ? k : 0);
+    for (const node of wheels) {
+      standName(node, models);
+      for (const desk of node === leadOf(node) ? [] : crowd(node)) {
+        const label = desk.querySelector(".role"), name = underChin(fullName(label), (s) => nameEms(s) * 12 * 1.001);
+        setText(label, (label.dataset.shown = name));
+      }
+    }
   }
-  function standName(node, k) {
+  // A label has its name broken into lines, or cut short, until it is written anew.
+  function fullName(label) {
+    if (label.textContent !== label.dataset.shown) label.dataset.fullName = label.textContent;
+    return label.dataset.fullName;
+  }
+  function standName(node, model) {
     const desk = leadOf(node), label = node === desk ? desk?.querySelector(".role") : node.querySelector(".pod-name");
     if (!desk || !label?.textContent) return;
-    if (label.textContent !== label.dataset.shown) label.dataset.fullName = label.textContent;
-    const u = textUnit || text, kind = desk.dataset.kind || "", full = label.dataset.fullName;
-    const stood = (name) => underSoles(name, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
+    const u = text, kind = desk.dataset.kind || "", full = fullName(label);
+    const stood = (name) => underSoles(name, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, model ? underModel(plate, kind, u) : undefined);
     // The number of someone without a name is there in one piece or not at all: part of it would be another's.
     const [, bare, number] = /^(未命名|Untitled) (#\d+)$/.exec(full) || [], whole = stood(full), cut = bare && !whole.lines.at(-1).endsWith(number);
     const { lines, top, lift, row } = cut ? stood(bare) : whole;
@@ -2386,26 +2381,13 @@ const Orbit = (() => {
   // Another workspace, or linear, which lays the same nodes out as a page: nothing of the canvas may stay on them.
   function reset() {
     land();
+    clearTimeout(resting);
     if (beat) cancelAnimationFrame(beat);
     beat = last = 0;
     pull?.node.classList.remove("held");
     pull = null;
-    for (const node of placed.keys()) {
-      sizes.unobserve(node);
-      roomed.delete(node); // its width and height go as well
-      if (node.classList.contains("pod")) {
-        dressed.delete(node);
-        for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
-      }
-      for (const name of ["left", "top", "width", "height", "transform"]) node.style[name] = "";
-      for (const name of ["--name", "--lift", "--row"]) node.style.setProperty(name, "");
-      setAttr(node, "data-lifted", null);
-    }
+    for (const node of placed.keys()) vacate(node);
     OfficeGears.prune();
-    world.style.setProperty("--k", "");
-    world.style.setProperty("--tu", "");
-    world.style.setProperty("--su", "");
-    world.style.setProperty("--au", "");
     world.removeAttribute("data-hide-models");
     order = [];
     placed.clear();
@@ -2419,7 +2401,7 @@ const Orbit = (() => {
     for (const node of [world, el.boss]) for (const name of ["u", "R", "face", "say-w", ...Object.keys(inPlate(1, 1, PLATES.lead))]) node.style.setProperty(`--${name}`, "");
     world.removeAttribute("data-compact-text");
     oval = bounds = view = detail = null;
-    text = textUnit = lastScaleK = lastScaleTu = lastArcTu = lastArcK = 0;
+    text = 0;
     compactText = false;
     owed = drawn = false;
   }
@@ -2464,6 +2446,7 @@ const Orbit = (() => {
     }
     pan = null;
     stage.classList.remove("panning");
+    if (swallow) soon();
     if (swallow) setTimeout(() => { swallow = false; }, 80); // no click follows a drag that ended elsewhere
   };
   window.addEventListener("pointerup", drop);
@@ -2533,6 +2516,7 @@ const Orbit = (() => {
   }
   function drawPeek(node) {
     if (!node.isConnected || node.closest("[hidden]") || pan?.moved) return;
+    if (flight) return void (peekTimer = setTimeout(() => drawPeek(node), CAMERA.time * 1000 + 60 - (flight.run.currentTime || 0))); // beside where they will be
     if (node.matches(".room-more")) {
       const rec = state.roomRecs.get(node.dataset.room);
       if (!rec?.crowdAll?.length) return;
@@ -2607,10 +2591,11 @@ const Orbit = (() => {
     clearTimeout(sizing);
     if (step || !was?.[0]) rest();
     else if (drawn && !view?.free) {
-      grab();
+      halt();
       cam = { k: cam.k, x: cam.x + (size[0] - was[0]) / 2, y: cam.y + (size[1] - was[1]) / 2 };
       world.style.transform = shown = written(cam);
     }
+    if (drawn) anchor(); // the corner its list hangs on has moved, whatever the camera does
     sizing = setTimeout(rest, 140);
   }).observe(stage);
   window.addEventListener("agentnave:resized", rest);
@@ -2619,7 +2604,7 @@ const Orbit = (() => {
     standNames(order);
     fitSeatCards(true);
   });
-  return { on, place, reset, carry, follow, wide, zoom, arcUnit, au: () => arcUnit(Math.max(0.1, cam.k || 1)), tu: () => textUnit || text || TEXT[0], camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
+  return { on, place, reset, carry, follow, wide, zoom, unit: () => text, camera: () => ({ ...cam, view: !view ? "all" : view.scope ? "focus" : "free" }) };
 })();
 
 if (el.wires) {
