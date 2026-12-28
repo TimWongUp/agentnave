@@ -236,7 +236,7 @@ impl Group {
                 entry.account = account_of(task);
             }
             entry.identify(started_at, &task["identity"]);
-            entry.briefed(started_at, text(task, "prompt"));
+            entry.briefed(started, text(task, "prompt"));
             entry.seen(started_at);
             entry.prompt(started);
             entry.declare(started_at, opt_text(task, "access"));

@@ -2713,11 +2713,19 @@ test("every wheel has its model on the rim and a title under the desk, whether i
   // On a full floor in a small window the number is in one piece or left out; nearer it is there again.
   const full = office({ width: 660, height: 560 }), crowd = Array.from({ length: 10 }, (_, i) => lead(`n${i}`, { role: null, identity: neon(100 + i) }));
   full.draw(chat(...crowd), true);
-  const shown = () => crowd.map(([{ key }]) => full.node(key).closest(".pod").querySelector(".pod-name").textContent);
+  const shown = () => crowd.map(([{ key }]) => full.node(key).closest(".pod").querySelector(".pod-name").textContent.replace("\u200b", ""));
   assert.ok(shown().includes("未命名"), "there is not always room for it");
   for (const [i, one] of shown().entries()) assert.ok(one === "未命名" || one.endsWith(`#${100 + i}`), one);
   full.orbit.zoom(3, 200, 200, true);
   for (const [i, one] of shown().entries()) assert.ok(one.endsWith(`#${100 + i}`), one);
+  // Someone whose number is gone while it was left out does not get it back when nearer.
+  full.orbit.zoom(1 / 3, 200, 200, true);
+  const gone = shown().indexOf("未命名");
+  assert.ok(gone >= 0);
+  crowd[gone][0] = { ...crowd[gone][0], identity: neon(1, false) };
+  full.draw(chat(...crowd));
+  full.orbit.zoom(3, 200, 200, true);
+  assert.equal(shown()[gone], "未命名");
   // A member's face and the rows of linear say what they said before.
   o.draw(chat(lead("line", cases.line[0])), true);
   assert.equal(o.node("line-w").querySelector(".role").textContent, "");

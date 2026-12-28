@@ -2286,9 +2286,9 @@ const Orbit = (() => {
     const u = textUnit || text, kind = desk.dataset.kind || "", full = label.dataset.fullName;
     const stood = (name) => underSoles(name, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
     // The number of someone without a name is there in one piece or not at all: part of it would be another's.
-    const [, bare, number] = /^(未命名|Untitled) (#\d+)$/.exec(full) || [], whole = stood(full);
-    const { lines, top, lift, row } = bare && !whole.lines.at(-1).endsWith(number) ? stood(bare) : whole;
-    label.dataset.shown = lines.join("\n");
+    const [, bare, number] = /^(未命名|Untitled) (#\d+)$/.exec(full) || [], whole = stood(full), cut = bare && !whole.lines.at(-1).endsWith(number);
+    const { lines, top, lift, row } = cut ? stood(bare) : whole;
+    label.dataset.shown = lines.join("\n") + (cut ? "\u200b" : ""); // not the same as "未命名" itself, should they lose their number later
     setText(label, label.dataset.shown);
     for (const [name, value] of [["--name", `${top.toFixed(2)}px`], ["--lift", `${lift.toFixed(2)}px`], ["--row", row.toFixed(2)]]) if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
     setAttr(node, "data-lifted", lift ? "" : null);

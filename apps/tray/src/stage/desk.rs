@@ -80,16 +80,22 @@ impl Desk {
         }
     }
 
-    /// The first call with a prompt says what the desk is for; later ones only carry on.
-    pub(super) fn briefed(&mut self, at: i64, prompt: &str) {
+    /// The first call with a prompt says what the desk is for; later ones only carry on. One
+    /// without a time gives way to any with one, and what the service wakes a lead with is no brief.
+    pub(super) fn briefed(&mut self, at: Option<i64>, prompt: &str) {
         const LIMIT: usize = 200;
-        if self.brief.as_ref().is_some_and(|(old, _)| at >= *old) {
+        let at = at.unwrap_or(i64::MAX);
+        let woken = prompt
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.starts_with("<swarm_updates>"));
+        if woken || self.brief.as_ref().is_some_and(|(old, _)| at >= *old) {
             return;
         }
         let Some(line) = prompt
             .lines()
             .map(str::trim)
-            .find(|line| line.chars().any(char::is_alphanumeric))
+            .find(|line| !line.starts_with("```") && line.chars().any(char::is_alphanumeric))
         else {
             return;
         };
