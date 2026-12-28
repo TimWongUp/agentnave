@@ -2,6 +2,8 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- MCP 测试刚连上时，历史清理线程可能还没开始，也可能正忙，单次读取 `restart_safe` 不能证明启动结束。要验证服务空闲或任务结束后能立即重启，用 `client_after_startup()` 先确认清理已开始并等到服务空闲，保留操作后的即时断言。放慢 `retention.cleanup` 可复现空任务列表仍报 `other_busy`。（出处：Linux CI 与 `tests/test_wait_guidance.py` 本地复现） [2026-12-28]
+
 - 多员工提议确认（`confirm_proposal`）曾采用“逐个边保存边抓目录快照”并在读取旧 `PERSONA.md` 失败时标记 `Untouched` 继续覆盖，若目录可写但旧普通 `PERSONA.md` 不可读（如 `0200`）且后续步骤失败，回滚跳过恢复导致旧人设永久丢失。原因是把可恢复性检查与写入交织在循环内，拿不到备份仍允许覆写。避免方法：多目标原子写入须在持写锁后、首次写盘前对整批目标完成可恢复性预检（含祖先符号链接检查与旧文件可读快照），任一目标无法证明可安全恢复即整批拒绝且不写盘；执行失败仅回滚实际尝试写过的项，不碰未尝试目录。回归由 `apps/tray/src/library/tests.rs::confirm_proposal_preflights_new_bot_homes_and_rolls_back_only_attempted` 覆盖。适用范围：所有批量落盘且承诺失败全量撤回的托盘写事务。（出处：PR #768 整合深审、`apps/tray/src/library/proposals.rs`） [2026-12-27]
 
 - 只在 POSIX 专用测试上写 `@pytest.mark.skipif(os.name == "nt", ...)` 而不在函数体内加静态平台守卫时，本机 macOS 跑 `scripts/review_checks.py`（仅按当前宿主平台跑 `pyright`）会通过，推到 PR CI 的 `uv run pyright --pythonplatform Windows` 才会对 `signal.SIGKILL`、`os.killpg` 等 POSIX 专用符号报错。原因是 `pyright` 不解析 `pytest.mark.skipif` 装饰器，只按函数体或模块内的静态平台条件（如 `sys.platform`、`os.name`）收窄，且本地快检未覆盖跨平台目标。避免方法：POSIX 专用测试在函数体开头按仓库惯例显式写 `assert sys.platform != "win32"`（不加类型豁免或重复跳过）；改动含平台专用符号的 `.py` 文件后，本机按 CI 补跑 `uv run pyright --pythonplatform Windows`、`Linux` 与 `Darwin`。适用范围：所有含平台专用标准库符号的 Python 测试与代码在本地推送前的校验。（出处：PR #825 CI `pyright --pythonplatform Windows`、`tests/test_agy_launch_gate.py`） [2026-12-27]

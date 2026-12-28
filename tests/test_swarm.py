@@ -18,6 +18,7 @@ import pytest
 from conftest import write_group_seats
 from fake_cli import write_fake_cli
 from mcp.client import Client
+from mcp_startup import client_after_startup
 
 from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
@@ -475,7 +476,7 @@ async def test_sleeping_lead_receives_steer_on_wake(
         return live
 
     monkeypatch.setattr(InvocationManager, "supports_steer", supports_steer)
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
         handle, cid = start["invocation_id"], start["conversation_id"]
         await _until((swarm / "ready").exists)
@@ -515,7 +516,7 @@ async def test_sleeping_lead_receives_steer_on_wake(
 
 
 async def test_low_capacity_question_and_resume(swarm: Path) -> None:
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-ask", role="组长", manager_session_id="test-chat")
         handle = start["invocation_id"]
         waiting = await _call(client, "wait")
@@ -631,7 +632,7 @@ async def test_native_prompt_yields_the_only_slot_and_resumes(
     swarm: Path, native_prompts: None, max_running: int, account: int, kind: str
 ) -> None:
     _limit(max_running, account)
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, f"boss-native-{kind}")
         result = await _result(client, start["invocation_id"])
         [event] = json.loads(result["output"])["events"]
@@ -663,7 +664,7 @@ async def test_native_prompt_yields_the_only_slot_and_resumes(
 async def test_only_the_top_boss_can_allow_a_worker_permission(
     swarm: Path, native_prompts: None
 ) -> None:
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(
             client, swarm, "boss-native-escalate", manager_session_id="prompt-chat"
         )
@@ -699,7 +700,7 @@ async def test_only_the_top_boss_can_allow_a_worker_permission(
 async def test_sub_boss_cancels_a_worker_waiting_on_a_prompt(
     swarm: Path, native_prompts: None
 ) -> None:
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-native-cancel")
         result = await _result(client, start["invocation_id"])
         [event] = json.loads(result["output"])["events"]
@@ -714,7 +715,7 @@ async def test_sub_boss_cancels_a_worker_waiting_on_a_prompt(
 async def test_cancelling_the_group_closes_a_pending_prompt(
     swarm: Path, native_prompts: None
 ) -> None:
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-native-hold")
         await _until((swarm / "parent-holds").is_file)
         result = await _call(client, "cancel", id=start["invocation_id"])
@@ -732,7 +733,7 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
 ) -> None:
     """The parent's answer comes too late (closed) or never (ignored): the group goes on and
     the worker is counted again."""
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, f"boss-native-{mode}")
         await _until((swarm / "parent-answered").is_file)
         [before] = (await _call(client, "wait", wait_seconds=0, detail="full"))["updates"]
@@ -1196,7 +1197,7 @@ async def test_swarm_review_rechecks_host_mode_on_dispatch_and_resume(
     def switch_mode() -> None:
         (root / "orchestration.json").write_text(json.dumps({"version": 1, "preset": preset}))
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         results = await _review_after_change(client, swarm, switch_mode, "switched")
         assert results["status"] == "succeeded"
         assert all(not slot["available"] for slot in results["review"].values())
@@ -1208,7 +1209,7 @@ async def test_swarm_review_rechecks_host_mode_on_dispatch_and_resume(
 
 async def test_swarm_running_review_can_be_cancelled_after_switch_off(swarm: Path) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "review-slow")
         await _until((swarm / "ready").is_file)
         (root / "orchestration.json").write_text('{"version":1,"preset":"off"}')
@@ -1244,7 +1245,7 @@ async def test_swarm_frozen_reviewer_is_refused_on_resume_and_when_queued(
     def freeze() -> None:
         provider_health.freeze(root, "claude", datetime.now(UTC) + timedelta(minutes=10), "opus")
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         result = await _review_after_change(client, swarm, freeze, "cooled")
         error = result["resume"]["error"]
         assert "frozen by the user until" in error and "supervisor" in error
@@ -1404,7 +1405,7 @@ async def test_concurrent_retries_start_only_one_lead(
     from agentnave.collab.service import CollabHub
 
     _limit(3)
-    async with Client(mcp) as client, asyncio.timeout(25):
+    async with client_after_startup() as client, asyncio.timeout(25):
         failed = await _start(client, swarm, "start-failed")
         ended = await _call(client, "wait", ids=[failed["invocation_id"]])
         assert ended["updates"][0]["status"] == "failed"
@@ -1793,7 +1794,7 @@ async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_rel
     subprocess.run([*git, "add", ".gitignore", "app.py"], cwd=repo, check=True, timeout=20)
     subprocess.run([*git, "commit", "-q", "-m", "base"], cwd=repo, check=True, timeout=20)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         # 1. Unborn repo: dispatch --isolation refuses at enqueue time instead of falling back.
         unborn_start = await _start(client, unborn, "UNBORN_ISO", access="write")
         unborn_res = await _result(client, unborn_start["invocation_id"])

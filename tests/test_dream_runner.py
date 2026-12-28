@@ -23,6 +23,7 @@ from typing import Any, cast
 
 import pytest
 from mcp.client import Client
+from mcp_startup import client_after_startup
 
 from agentnave import bot_projects
 from agentnave import dream as dream_mod
@@ -540,7 +541,7 @@ async def test_dream_run_read_only_happy_path_zero_increment_and_new_turn(
     ]
     _patch_sources(monkeypatch, current_sources)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         res = await client.call_tool("bot_memory_action", _general_args())
         assert not res.is_error
         payload = _payload(res.structured_content)
@@ -1089,7 +1090,7 @@ async def test_specialist_dream_stale_snapshot_reconcile_and_timeout(
     data_dir, _mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
     bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         # 1. Stale snapshot (wrong methods_sha) is rejected cleanly.
         mode_file.write_text(
             json.dumps(

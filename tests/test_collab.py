@@ -20,6 +20,7 @@ from typing import Literal
 import pytest
 import pytest_asyncio
 from fs_links import link_dir
+from mcp_startup import client_after_startup
 
 from agentnave import adapters
 from agentnave.adapters.base import AdapterHooks, ParsedProviderResult, PreparedCommand
@@ -1477,11 +1478,8 @@ async def test_steer_unsupported_respects_prompt_and_awaiting_delegates_precondi
 async def test_steer_unsupported_without_session_id_voids_and_reports_in_wait(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from mcp.client import Client
-
     from agentnave import mcp_runtime
     from agentnave.host import Host
-    from agentnave.mcp_server import mcp
 
     gate = tmp_path / "done.txt"
     script = tmp_path / "no_session.py"
@@ -1504,7 +1502,7 @@ async def test_steer_unsupported_without_session_id_voids_and_reports_in_wait(
     monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
     monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         started = await client.call_tool(
             "start_agent",
             {
