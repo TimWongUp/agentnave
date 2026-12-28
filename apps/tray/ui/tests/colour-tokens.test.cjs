@@ -46,14 +46,16 @@ const RESCOPED = new Set(["chat.css::.tp-im.tp-chat .tl", "chat.css::.tp-im :is(
 const files = (dir, ext) => fs.readdirSync(path.join(UI, dir)).filter((name) => name.endsWith(ext)).map((name) => path.posix.join(dir, name));
 const CSS = files(".", ".css").filter((name) => name !== "theme.css");
 const JS = [...files(".", ".js").filter((name) => !["mock.js", "preview.js"].includes(name)), ...files("avatars", ".js")]; // those two never ship
-const COLOUR = /#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\w-])|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\([^()]*\)|(?<![\w-])(?:white|black|gr[ae]y|silver|(?:dark|light|dim|slate)\w*gr[ae]y|gainsboro|whitesmoke|snow)(?![\w-])/gi;
+const HEX = "#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3,4})(?![\\w-])", CALL = "(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)";
+const NAMES = "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato turquoise violet wheat white whitesmoke yellow yellowgreen";
+const COLOUR = new RegExp(`${HEX}|${CALL}|(?<![\\w-])(?:${NAMES.replaceAll(" ", "|")})(?![\\w-])`, "gi");
 const rules = (css) => [...bare(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
 const split = (text) => { const out = [""]; let deep = 0; for (const c of text) { if (c === "(") deep++; if (c === ")") deep--; if (c === "," && !deep) out.push(""); else out[out.length - 1] += c; } return out.map((one) => one.trim()); };
 const declarations = (body) => body.split(/;(?![^()]*\))/).map((one) => /^\s*([\w-]+)\s*:\s*([\s\S]*?)\s*$/.exec(one)).filter(Boolean).map(([, name, value]) => [name, value]);
 
 const theme = bare(read("theme.css"));
 const block = (start) => { const from = theme.indexOf(start); assert.ok(from >= 0, start); return Object.fromEntries(declarations(theme.slice(theme.indexOf("{", from) + 1, theme.indexOf("}", from))).filter(([name]) => name.startsWith("--")).map(([name, value]) => [name.slice(2), value])); };
-const DARK = block(":root {"), LIGHT = block(':root[data-theme="light"] {'), SYSTEM = block(':root[data-theme="system"] {');
+const PALETTES = [":root", ':root[data-theme="light"]', ':root[data-theme="system"]'], [DARK, LIGHT, SYSTEM] = PALETTES.map((one) => block(`${one} {`));
 const rgb = (hex) => { assert.match(hex, /^#[0-9a-f]{6}$/, "a tier is opaque, or it is another grey on every ground"); return [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)); };
 const lum = (hex) => rgb(hex).map((c) => c / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
 const contrast = (a, b) => { const [low, high] = [lum(a), lum(b)].sort((x, y) => x - y); return (high + 0.05) / (low + 0.05); };
@@ -73,7 +75,12 @@ test("theme.css has no colour beyond the tiers, the states and what is listed", 
     if (POINTS.includes(token)) assert.match(value, /^var\(--(bg|fill|fill-strong)\)$/, `${name} --${token}`);
   }
   assert.deepEqual(SYSTEM, LIGHT, "the system's light is the same light");
-  for (const [selector, body] of rules(read("theme.css"))) if (!/^:root/.test(selector) && !/^@media/.test(selector)) assert.doesNotMatch(body, COLOUR, selector);
+  const all = rules(read("theme.css"));
+  for (const one of PALETTES) assert.equal(all.filter(([selector]) => selector === one).length, 1, `${one} is written once, or the second one is not looked at`);
+  for (const [selector, body] of all) if (!PALETTES.includes(selector)) for (const [name, value] of declarations(body)) {
+    assert.doesNotMatch(value, COLOUR, `${selector} ${name}`);
+    assert.ok(!known.has(name.slice(2)), `${selector} gives ${name} another value`);
+  }
 });
 
 test("text and signs can be read on the grounds they stand on", () => {
@@ -93,20 +100,24 @@ test("no other file writes a colour of its own, but for the ones listed with the
     const dark = (name === "box-shadow" || /::backdrop$/.test(selector)) && /^#000[0-9a-f]$|^#0{6}[0-9a-f]{2}$|^rgb\(0 0 0 \/ [^)]*\)$/i; // shadows and what dims the page
     for (const [literal] of value.matchAll(COLOUR)) if (!(dark && dark.test(literal))) found(file, literal);
   }
-  for (const file of JS) for (const line of read(file).split("\n")) if (!/^\s*(\/\/|\*)/.test(line)) for (const [literal] of line.matchAll(/(?<=["'`: ])#(?:[0-9a-f]{6}|[0-9a-f]{3})(?=["'`;])|\b(?:rgba?|hsla?)\(\s*\d[^()]*\)/gi)) found(file, literal);
+  const inScript = new RegExp(`(?<![\\w&/])${HEX}|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\(\\s*(?:from\\b|[a-z-]*\\s*[\\d.])[^()]*\\)`, "gi");
+  const script = (file, text) => { for (const line of text.split("\n")) if (!/^\s*(\/\/|\*)/.test(line)) for (const [literal] of line.matchAll(inScript)) found(file, literal); };
+  for (const file of JS) script(file, read(file));
+  for (const file of files(".", ".html").filter((name) => name !== "preview.html")) for (const [, attribute, block] of read(file).matchAll(/\sstyle="([^"]*)"|<style[^>]*>([\s\S]*?)<\/style>/g)) for (const [literal] of (attribute ?? block).matchAll(COLOUR)) found(file, literal);
   for (const [file, literals] of Object.entries(seen)) for (const literal of literals) assert.ok(LITERALS[file]?.[literal], `${file}: ${literal} is no token of theme.css`);
   for (const [file, literals] of Object.entries(LITERALS)) for (const literal of Object.keys(literals)) assert.ok(seen[file]?.has(literal), `${file}: ${literal} is listed and no longer there`);
 });
 
 test("no grey is mixed out of the others, and no tier means something else in a corner of the App", () => {
-  const plain = new RegExp(`^(var\\(--(?:${[...TIERS, "im-ink", "on-bright"].join("|")})\\)|currentColor|transparent)( [\\d.]+%)?$`, "i"), used = new Set();
+  const COLOURS = new Set([...TIERS, ...STATES, ...OTHERS, ...POINTS, ...ANSI]);
+  const plain = new RegExp(`^(var\\(--(?:${[...TIERS, ...POINTS, "im-ink", "on-bright"].join("|")})\\)|currentColor|transparent)( [\\d.]+%)?$`, "i"), used = new Set();
   for (const file of CSS) for (const [selector, body] of rules(read(file))) {
     const at = `${file}::${selector}`;
     for (const [mix] of body.matchAll(/color-mix\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g)) {
       const [, ...parts] = split(mix.slice("color-mix(".length, -1));
       if (parts.every((one) => plain.test(one))) { used.add(at); assert.ok(MIXES[at], `${at}: ${mix} is one more grey: use a tier`); }
     }
-    if (!RESCOPED.has(at)) for (const [name] of declarations(body)) assert.ok(!name.startsWith("--") || !(name.slice(2) in LIGHT) || name.startsWith("--office-") || name === "--show", `${at} gives ${name} another value`);
+    if (!RESCOPED.has(at)) for (const [name] of declarations(body)) assert.ok(!name.startsWith("--") || !COLOURS.has(name.slice(2)) || name === "--show", `${at} gives ${name} another value`);
   }
   assert.deepEqual([...used].sort(), Object.keys(MIXES).sort(), "every exception is still needed");
 });

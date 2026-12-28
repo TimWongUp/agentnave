@@ -1281,7 +1281,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
    dispatching task lists its tree under its prompt. */
 .msg.delegated { margin-left: 14px; }
 .msg.delegated.depth-3 { margin-left: 28px; }
-.dlg-tree { display: flex; flex-direction: column; margin: 6px 0 0 28px; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--fill); }
+.dlg-tree { display: flex; flex-direction: column; margin: 6px 0 0 28px; padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--im-member); }
 .note .dlg-tree { flex-basis: 100%; margin: 6px 0 0; text-align: left; }
 .dlg-tree[hidden] { display: none; }
 .dlg-head { align-self: flex-start; padding: 2px 6px; font-size: var(--text-xs); font-weight: var(--fw-semibold); color: var(--muted); cursor: pointer; }
@@ -1685,7 +1685,7 @@ button.pill { border: 0; font-family: inherit; cursor: pointer; }
 .gp-pr-time { margin-left: auto; color: var(--muted); }
 .gp-pr-foot { display: flex; align-items: center; gap: 6px; margin-top: 2px; }
 .gp-pr-chips { display: flex; flex-wrap: wrap; gap: 5px; flex: 1; min-width: 0; }
-.gp-chip { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 99px; font-size: var(--text-xs); font-weight: var(--fw-semibold); line-height: 16px; text-decoration: none; background: var(--fill); color: var(--muted); }
+.gp-chip { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 99px; font-size: var(--text-xs); font-weight: var(--fw-semibold); line-height: 16px; text-decoration: none; background: var(--fill-strong); color: var(--muted); }
 a.gp-chip { cursor: pointer; }
 a.gp-chip:hover { text-decoration: underline; }
 .gp-tone-bad { color: var(--bad); }
