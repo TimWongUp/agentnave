@@ -228,15 +228,17 @@ function wordStarts(text) {
   if (first != null) starts.delete(first);
   return starts;
 }
+// A number is read as one: "#768" is never broken, and is parted from the "PR" before it only if nothing better will do.
+const inNumber = (before, next) => /[#＃]\d*$/.test(before) && /^\d/.test(next);
 function nameBreaks(text, measure) {
   const starts = wordStarts(text), all = [];
   let i = 0;
   for (const char of letters(text).slice(0, -1)) {
     i += char.length;
     const a = text.slice(0, i).trim(), b = text.slice(i).trim(), next = text[i];
-    if (!a || !b || char === " " || /[·、，,.)）\]】/\-]/.test(next)) continue;
+    if (!a || !b || char === " " || /[·、，,.)）\]】/\-]/.test(next) || inNumber(text.slice(0, i), next)) continue;
     const latin = /[A-Za-z0-9]/.test(char) && /[A-Za-z0-9]/.test(next);
-    const rank = char === "·" ? 0 : next === " " ? 1 : latin ? 4 : !starts.size || starts.has(i) || /[/\-]/.test(char) ? 2 : 3;
+    const rank = char === "·" ? 0 : /\b(?:PR|MR|issue)$/i.test(a) && /^[#＃]\d/.test(b) ? 3 : next === " " ? 1 : latin ? 4 : !starts.size || starts.has(i) || /[/\-]/.test(char) ? 2 : 3;
     const wa = measure(a), wb = measure(b);
     all.push({ lines: [a, b], widths: [wa, wb], rank: rank + (Math.min(letters(a).length, letters(b).length) < 2 ? 5 : 0), off: Math.abs(wa - wb) + (wa < wb ? 0.5 : 0) });
   }
@@ -1669,7 +1671,12 @@ function standing({ row, from, to, corner, clear, pad, share, give, air }, u, { 
   const room = Math.min(wide(0, 0), Math.max(2 * legs, wide(0, Infinity))); // between the legs of the desk, or under them
   const cut = (text, ways, measure) => {
     const first = ways.filter(({ lines, rank, widths }) => lines[1] && rank < 3 && widths[0] <= room).sort((a, b) => b.widths[0] - a.widths[0])[0]?.lines[0];
-    const fill = (part, most) => { let cut = letters(part); while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop(); return `${cut.join("").trimEnd()}…`; };
+    const fill = (part, most) => {
+      const cut = letters(part);
+      while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop();
+      const kept = cut.join(""), whole = inNumber(kept, part.slice(kept.length)) ? kept.replace(/[#＃]\d*$/, "") : kept; // part of a number would be another's
+      return `${(whole.trim() ? whole : kept).trimEnd()}…`;
+    };
     const rest = first && fill(text.slice(first.length).trim(), wide(1, measure(first)));
     const lines = first && letters(rest).length > 2 && measure(rest) <= wide(1, measure(first)) ? [first, rest] : [fill(text, room)];
     return stand({ lines, widths: lines.map(measure) }, most);
@@ -1689,7 +1696,7 @@ const COMPACT_PLATES = {
 
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
 // when it sets off, and the blocks, which push and pull one another and are worked out frame by frame.
-const CAMERA = { pull: 160, drag: 21.7, time: 0.68 };
+const CAMERA = { pull: 160, drag: 21.7, time: 0.68, late: 0.04 }; // late: how long after the picture the text is seen in WebKit (flightFrame)
 const HANG = { pull: 170, drag: 18, push: 85, tie: 20, line: 60, near: 34, mass: 5 }; // tie: to the neighbours; line: to the supervisor, who weighs `mass`
 // A spring let go `a` from its rest with speed `v`: where it is after t seconds, and how fast.
 function swing(a, v, t, { pull, drag }) {
@@ -1851,8 +1858,12 @@ const Orbit = (() => {
     flight?.run.cancel();
     flight = null;
   }
-  const flightFrame = (p) => {
-    const safeK = Math.max(0.1, p.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK), au = arcUnit(safeK);
+  // One frame of the way: the camera at `p`, and the text for a camera at `words`. In WebKit the compositor moves the camera, but the
+  // page sizes the text, and what it has sized is seen some two frames later: so there it is sized for where the camera is by then.
+  // Sized for where it is now, it was up to a third too large on the way in and too small on the way back, and jumped into step
+  // after that. Chromium leaves both to the page as soon as one is not the compositor's: there they are in step as they are.
+  const flightFrame = (p, words) => {
+    const safeK = Math.max(0.1, words.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK), au = arcUnit(safeK);
     return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px`, "--au": `${au.toFixed(3)}px` };
   };
   // WAAPI plays transform, @property --k, and --tu together on every keyframe (zero rAF frames and no mid-flight
@@ -1879,7 +1890,9 @@ const Orbit = (() => {
       return;
     }
     flight = { from, speed, to: next, run: { currentTime: 0 } };
-    const count = Math.round(CAMERA.time * 60), frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(pose((i / count) * CAMERA.time).at));
+    const count = Math.round(CAMERA.time * 60), late = typeof GestureEvent === "function" ? CAMERA.late : 0; // only WebKit has it
+    const at = (t) => pose(Math.min(t, CAMERA.time)).at;
+    const frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(at((i / count) * CAMERA.time), at((i / count) * CAMERA.time + late)));
     flight.run = world.animate(frames, { duration: CAMERA.time * 1000, easing: "linear" });
     gliding = setTimeout(() => {
       land();

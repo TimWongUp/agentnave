@@ -792,8 +792,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* ---- layers. The world itself paints nothing. WebKit cuts a layer of more than some 2000px into tiles and paints only
    those in sight, and while the camera moves on its own and the page is busy nobody paints the rest: all but the
    figures was gone. So each block is a layer of its own, never larger than a team, painted once and only moved; so is each
-   line. In a block nothing makes a layer but its scene, a video and the front over it: what does so in passing
-   (clip-path, filter, isolation, a running animation) flickers. ---- */
+   line. In a block nothing makes a layer but its scene, a video, its wheels and table, and the front over
+   them: what does so in passing (clip-path, filter, isolation, a running animation) flickers. ---- */
 .stage > .floor :is(.boss-zone, .pod, .room, .zone-empty, #direct .desk, .strand) { will-change: transform; }
 .stage > .floor :is(.pod, .room, #direct .desk) { z-index: 2; transition: none; }
 .stage > .floor .held { z-index: 3 !important; }
@@ -801,6 +801,11 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage > .floor .pod .desk { isolation: auto; transform: none; transition: none; }
 .stage > .floor .desk-tags { z-index: auto; }
 .stage > .floor :is(.scene, .mscene) { z-index: 6; isolation: isolate; }
+/* What lies over a wheel or a table, which are layers for good, has to be one for good as well (the marks are, below). Left to notice
+   that it overlaps them, WebKit stops noticing while the camera moves on its own, and paints it under the wheel's solid ground.
+   Whoever stands out of the mesh (finished, asking) has a transform and so a stack of their own: they lost their face for as long as
+   the camera moved, and everyone at a meeting their name. */
+.stage > .floor :is(.worker > :is(.finished-face, .label), .seat > :is(.card, .say), .room-more) { will-change: transform; }
 
 /* ---- the ring is the state, by its colour; who has to be looked after, by a question or a failure, has a mark on it as
    well, and whoever is at work a brighter piece that goes round (office-look.css) ---- */
