@@ -44,11 +44,11 @@ function tpScopeOf(m, ctx) {
 
 // Everyone has a list of their own: whom it is about tells one from another.
 const scopeKeyOf = (group, d) => group + JSON.stringify(d.kind === "channel" ? { kind: d.kind, lead: d.lead || null, key: d.key || d.lead || null } : d);
-// Takes the reader to what a member waits for, else to their latest words; a lead's list just opens at its end.
-function locateMember(key, jump = false) {
+// Takes the reader to what a member waits for, else to the message asked for or their latest words; a lead's list just opens at its end.
+function locateMember(key, jump = false, at = null) {
   // In the chat's order: a member's typing bubble is an old node with their newest words.
   const messages = state.chat.messages.filter(m => m.desk === key && state.nodes.has(m.id)).map(m => state.nodes.get(m.id));
-  const target = messages.find(rec => rec.message.approval?.status === "pending") || (key === state.drawer.lead ? null : messages.at(-1));
+  const target = [...state.nodes.values()].find(rec => rec.message?.desk === key && isAsking(rec.message)) || (key === state.drawer.lead ? null : state.nodes.get(at) || messages.at(-1));
   if (target) flash(target.el, jump);
 }
 function channelName(ctx, lead) {
@@ -56,10 +56,8 @@ function channelName(ctx, lead) {
   return desk?.role || (desk && deskName(desk)) || lead;
 }
 function channelTitle(ctx, d) {
-  const key = d.key || d.lead, title = channelName(ctx, key);
-  if (!ChatSwarm.isLead(ctx, d)) return title;
-  const short = AN.stripRolePrefix ? AN.stripRolePrefix(title, ["组长", "Lead"]) : title;
-  return L(`${short} · 小组群`, `${short} · Team`);
+  const key = d.key || d.lead, title = d.name && !ctx.desks.has(key) ? d.name : channelName(ctx, key); // `name`: of a member only a report tells of
+  return ChatSwarm.isLead(ctx, d) && AN.stripRolePrefix ? AN.stripRolePrefix(title, ["组长", "Lead"]) : title;
 }
 // The same list for the ear. Its host is whoever hands out the work in it.
 function voiceChannel(ctx, d) {
@@ -77,50 +75,55 @@ function channelHead(ctx, d) {
   const leadFull = d.lead ? channelName(ctx, d.lead) : "";
   const leadShort = leadFull && AN.stripRolePrefix ? AN.stripRolePrefix(leadFull, ["组长", "Lead"]) : leadFull;
   const team = [...ctx.desks.values()].filter(m => m.swarm?.lead === key).length;
-  const about = isLead ? team ? L(`与主管、${team} 位组员`, `With the supervisor and ${team} members`) : L("与主管 · 还没派组员", "With the supervisor · no members yet")
+  const about = isLead ? team ? L(`与主管 · ${team} 位组员`, `With the supervisor · ${team} members`) : L("与主管 · 还没派组员", "With the supervisor · no members yet")
     : d.lead ? L(`与组长「${leadShort}」`, `With their lead, ${leadShort}`) : L("与主管", "With the supervisor");
   const fullAbout = !isLead && d.lead ? L(`与组长「${leadFull}」`, `With their lead, ${leadFull}`) : about;
   const title = channelTitle(ctx, d);
-  const fullTitle = isLead ? L(`${fullName} · 小组群`, `${fullName} · Team`) : fullName;
+  const fullTitle = who ? fullName : title;
   const sub = [who && deskName(who), accountOf(who), about].filter(Boolean).join(" · ");
   const fullSub = [who && deskName(who), accountOf(who), fullAbout].filter(Boolean).join(" · ");
   return {
     key: `channel|${!!ctx.logo}|${key}|${ctx.logo ? modelLogoKey(icon) : who ? deskChar(who) : ctx.c.host}`,
     ico: () => ctx.logo?.(icon)
       || (who ? ART.head(deskChar(who)) : hostTile(ctx.c.app || ctx.c.host, ctx.c.label)),
-    title, fullTitle, sub, fullSub,
+    title, fullTitle, sub, fullSub, back: !isLead && d.lead ? L(`回到${leadFull}`, `Back to ${leadFull}`) : "",
   };
 }
 
-// ---------------------------------------------------------------- a lead's list
-// It is between the supervisor and the lead. What the lead and the members say to each other hangs indented under the task
-// of the supervisor's it was for, a row for each member, which opens on all that passed between the two.
+// ---------------------------------------------------------------- a lead's list, and a member's
+// Every list is between two: the supervisor and a lead, or a lead and one of their members. What goes on below a lead is told in
+// theirs by a row of faces under the lead's last bubble of each task of the supervisor's (updateCrew); a face leads to the list
+// of that member and the lead.
 //
-// Members hand in by a turn of the lead's own (reportOf): what they wrote is there already as their own words, so only what is
-// said nowhere else is kept from it. The plan: `entries` in the order they are read, each { m } or { topic }; `asides`, what a
-// report adds to an answer listed; `stand`, which message to go to for a report that is drawn nowhere itself.
-function teamPlan(shown, ctx) {
-  const { owner, byId } = ctx.channels, topics = [], entries = [], asides = new Map(), stand = new Map();
+// Members hand in by a turn of the lead's own (reportOf): what they wrote is in their list already as their own words, so only what
+// is said nowhere else is kept from it. The plan: `entries`, the lead's list in the order it is read, each { m } or { topic };
+// `said`, each member's list; `asides`, what a report adds to an answer listed; `stand`, the row to go to for a report, which is
+// drawn nowhere itself.
+function teamPlan(ctx, lead) {
+  const shown = ChatSwarm.channelMessages(ctx, { lead, key: lead }, true);
+  const { owner, byId } = ctx.channels, topics = [], list = [], said = new Map(), asides = new Map(), stand = new Map();
   const callOf = (m) => m.delegation || byId.get(m.reply_to)?.delegation || ctx.delegations.get(m.approval?.invocation_id) || null;
   // A lead who is only told to go on has a turn without a record of its own: what then comes is for the task last given.
   const known = (inv) => topics.findLast((t) => t.inv === inv), earlier = (inv) => ctx.delegations.get(inv)?.message;
   const topicAt = (inv) => (inv && (known(inv) || ((earlier(inv) || topics.at(-1)?.inv) && open(null, inv)))) || topics.at(-1) || open(null);
   function open(m, inv = m && callOf(m)?.invocation_id) { // null: its task is further back than the list goes, and so comes first
-    const topic = { id: m?.id || `earlier:${inv || `${ctx.c.group}|${state.drawer?.lead}`}`, task: m, inv, members: new Map(), conflicts: new Set(), waiting: [], rest: [] };
+    // `under`: the entry its row hangs from, the lead's last bubble or else the task itself.
+    const topic = { id: m?.id || `earlier:${inv || `${ctx.c.group}|${lead}`}`, task: m, inv, members: new Map(), conflicts: new Set(), waiting: [], rest: [], unread: [], lost: [], under: m && { m } };
     if (m) {
       topics.push(topic);
-      entries.push({ m }, { topic });
-    } else {
-      const at = topics.filter((t) => !t.task).length;
-      topics.splice(at, 0, topic);
-      entries.splice(at, 0, { topic });
-    }
+      list.push(topic.under);
+    } else topics.splice(topics.filter((t) => !t.task).length, 0, topic);
     return topic;
   }
   const memberOf = (topic, key, name) => {
     key = ctx.aliases?.get(key) || key;
     if (!topic.members.has(key)) topic.members.set(key, { key, name, messages: [] });
     return topic.members.get(key);
+  };
+  const tell = (who, m) => {
+    who.messages.push(m);
+    if (!said.has(who.key)) said.set(who.key, []);
+    said.get(who.key).push(m);
   };
   // A nested dispatch is under whoever dispatched it, and with them under the same task.
   const parentOf = (m) => {
@@ -135,20 +138,28 @@ function teamPlan(shown, ctx) {
   const answered = new Set(shown.filter((m) => m.kind === "reply" || m.kind === "notice").map((m) => m.reply_to));
   for (const m of shown) {
     const report = wholeReport(m), inv = callOf(m)?.invocation_id;
-    if (owner.get(m.id)) memberOf(topicAt(parentOf(m)), m.desk).messages.push(m);
+    if (owner.get(m.id)) tell(memberOf(topicAt(parentOf(m)), m.desk), m);
     else if (report) {
-      const topic = topicAt(inv), said = report.guidance.filter((text) => !shown.some((one) => one.kind === "steer" && callOf(one)?.invocation_id === inv && one.text?.trim() === text.trim()));
-      report.events.forEach((e, i) => {
-        const id = handIn(topic, m, e, `${m.id}#${i}`, !answered.has(m.id));
-        if (!stand.has(m.id)) stand.set(m.id, id);
-      });
+      const topic = topicAt(inv), words = report.guidance.filter((text) => !shown.some((one) => one.kind === "steer" && callOf(one)?.invocation_id === inv && one.text?.trim() === text.trim()));
+      stand.set(m.id, `crew:${topic.id}`);
+      report.events.forEach((e, i) => handIn(topic, m, e, `${m.id}#${i}`, !answered.has(m.id)));
       report.conflicts.forEach((path) => topic.conflicts.add(path));
       if (!report.partial) topic.waiting = report.waiting;
       if (report.rest) topic.rest.push(report.rest);
-      if (said.length) entries.push({ m: { ...m, text: said.join("\n\n"), guidance: true, truncated: false, body_locator: null } });
-      else if (!report.events.length) stand.set(m.id, topic.id);
+      if (report.lost) topic.lost.push(m.id);
+      if (report.raw) topic.unread.push(report.raw);
+      if (words.length) list.push({ m: { ...m, text: words.join("\n\n"), guidance: true, truncated: false, body_locator: null } });
+    } else if (m.kind === "prompt" && isBoss(m) && AN.messageBody.isUpdate(m.text)) {
+      // The service sent it for members, in a form unknown here: no words of the supervisor's, so it waits folded in the row.
+      const topic = topicAt(inv);
+      stand.set(m.id, `crew:${topic.id}`);
+      topic.unread.push(m.text);
     } else if (m.kind === "prompt" && !(inv && (known(inv) || (earlier(inv) && earlier(inv) !== m.id)))) open(m);
-    else entries.push({ m }); // also a turn that wakes the lead for a task given before, when what it says cannot be read
+    else {
+      const entry = { m };
+      list.push(entry);
+      if (!isSender(m) && ["reply", "notice", "typing"].includes(m.kind)) topicAt(inv).under = entry;
+    }
   }
   function handIn(topic, m, e, id, fresh) {
     const mine = (one) => callOf(one)?.invocation_id === e.invocation_id;
@@ -156,14 +167,16 @@ function teamPlan(shown, ctx) {
     const who = memberOf(topic, desk || `call:${e.invocation_id}`, e.title), there = who.messages.filter(mine);
     const add = (more) => {
       const from = there.at(-1), d = ctx.desks.get(who.key);
-      who.messages.push({ id, relayed: true, kind: "reply", conversation: from?.conversation || m.conversation, desk: who.key, thread: { kind: "desk", key: who.key }, time: m.time, visibility: "private", to: [],
+      tell(who, { id, relayed: true, kind: "reply", conversation: from?.conversation || m.conversation, desk: who.key, thread: { kind: "desk", key: who.key }, time: m.time, visibility: "private", to: [],
         speaker: from && !isSender(from) ? from.speaker : { role: "member", provider: d?.provider, model: d?.model, identity: d?.identity, effort: d?.effort, account: d?.account, ...(!d && { identity: { role: e.title || L("组员", "Member"), model_source: "unknown" } }) },
         delegation: { invocation_id: e.invocation_id }, ...more });
-      return id;
     };
     // Until the lead's turn on it is over the question stands; then it is something the member once said.
     const ask = (approval) => add(fresh ? { kind: "approval", text: "", approval: { ...approval, status: "pending", invocation_id: e.invocation_id } } : { asked: true, text: reportText(e) });
-    if (e.event === "child_prompt") return there.find((one) => one.kind === "approval" && (!one.approval?.prompt_id || !e.prompt_id || one.approval.prompt_id === e.prompt_id))?.id || ask({ kind: e.kind, tool_name: e.tool_name, tool_input: e.tool_input, questions: e.questions });
+    if (e.event === "child_prompt") {
+      if (!there.some((one) => one.kind === "approval" && (!one.approval?.prompt_id || !e.prompt_id || one.approval.prompt_id === e.prompt_id))) ask({ kind: e.kind, tool_name: e.tool_name, tool_input: e.tool_input, questions: e.questions });
+      return;
+    }
     if (e.event === "child_ask") return ask({ kind: "question", questions: [e.question, e.context].filter(Boolean).map((question) => ({ question: typeof question === "string" ? question : JSON.stringify(question) })) });
     if (e.event === "child_blocked") return add({ kind: "notice", status: "blocked", text: AN.MEMBER.blocked[0], detail: reportText(e) });
     const results = there.filter((one) => one.kind === "reply" || one.kind === "notice").filter((one) => !one.relayed);
@@ -171,20 +184,30 @@ function teamPlan(shown, ctx) {
     const more = reportParts(e).filter((part) => !results.some((one) => tells(one, part)));
     const last = results.at(-1).id;
     if (more.length) asides.set(last, [asides.get(last), ...more].filter(Boolean).join("\n\n"));
-    return last;
   }
-  return { entries: entries.filter(({ topic }) => !topic || topic.members.size || topic.conflicts.size || topic.rest.length), asides, stand };
+  for (const topic of topics) {
+    topic.live = ["running", "pending"].includes(ctx.delegations.get(topic.inv)?.status);
+    // Whom the last report still waited for, and who has no message in the list to tell how it went.
+    const listed = new Set([...topic.members.values()].flatMap((one) => one.messages.map((m) => callOf(m)?.invocation_id)));
+    for (const inv of topic.waiting) {
+      const call = ctx.delegations.get(inv), status = call?.status || (topic.live ? "running" : "unknown");
+      if (!listed.has(inv) && ["running", "pending"].includes(status)) memberOf(topic, call?.desk || `call:${inv}`).status = status;
+    }
+  }
+  const rows = topics.filter((t) => t.members.size || t.conflicts.size || t.rest.length || t.unread.length || t.lost.length);
+  const entries = [...rows.filter((t) => !t.under).map((topic) => ({ topic })), ...list.flatMap((entry) => [entry, ...rows.filter((t) => t.under === entry).map((topic) => ({ topic }))])];
+  return { entries, said, asides, stand };
 }
 // A long report is listed cut short, and what it alone says stands at its end: the rest is fetched, and until it is here
-// what there is of it is used. null: it stays a message of its own, which opens in full by hand.
+// what there is of it is used. `lost`: it could not be fetched. `raw`: it was, and does not read as a report.
 function wholeReport(m) {
   const part = reportOf(m);
   if (!part || m.truncated !== true) return part;
   const cache = (state.reports ||= new Map()), url = AN.messageBody.path(m);
-  if (!url) return null;
+  if (!url) return { ...part, partial: true, lost: true };
   if (!cache.has(m.id)) {
     cache.set(m.id, { ...part, partial: true });
-    AN.messageBody.fetchText(url).then((text) => AN.messageBody.report(text), () => null).then((report) => {
+    AN.messageBody.fetchText(url).then((text) => AN.messageBody.report(text) || { ...part, partial: true, raw: text }, () => ({ ...part, partial: true, lost: true })).then((report) => {
       cache.set(m.id, report);
       if (state.reports === cache && state.chat) renderConv(state.chat, state.ctx);
     });
@@ -196,100 +219,144 @@ function tells(m, part) {
   const flat = (text) => String(text || "").replace(/\s+/g, " ").trim(), said = flat(m.text), want = flat(part);
   return !want || flat(m.detail).includes(want) || said.startsWith(want) || (m.truncated === true && want.startsWith(said.slice(0, 160)));
 }
-// The record on screen for a message; what a report said is read in its members' own words.
+// The record on screen for a message; for a report, the row of those who handed in.
 const nodeOf = (id) => state.nodes.get(id) || state.nodes.get(state.stand?.get(id));
 const isAsking = (m) => m.approval?.status === "pending";
-// Where a member stands, by the last that was said.
-function memberState({ messages }, ctx) {
+// Where a member stands with a task, by the last that was said.
+function memberState({ key, messages, status: told }, ctx) {
   const last = messages.findLast((m) => m.kind !== "steer" && m.kind !== "approval" && !m.asked);
-  const over = last && (last.kind === "reply" || last.kind === "notice");
-  if (!over && messages.some(isAsking)) return { word: L("待答复", "Needs answer"), tone: "review", active: true, asks: true };
-  const status = !last ? ctx.delegations.get(messages.at(-1)?.delegation?.invocation_id)?.status || "unknown" : last.kind === "typing" ? "running" : over ? last.status || "succeeded" : ctx.delegations.get(last.delegation?.invocation_id)?.status || "pending";
-  const [word, tone] = pick(AN.MEMBER, status);
-  return { word, tone, active: ["running", "pending"].includes(status), failed: last?.kind === "notice" ? humanNoticeDetail(last.detail) : "" };
+  const over = last && (last.kind === "reply" || last.kind === "notice"), call = (m) => ctx.delegations.get(m?.delegation?.invocation_id)?.status;
+  const status = !last ? told || call(messages.at(-1)) || "unknown" : last.kind === "typing" ? "running" : over ? last.status || "succeeded" : call(last) || "pending";
+  const active = ["running", "pending"].includes(status);
+  if (!over && (messages.some(isAsking) || (active && ctx.desks.get(key)?.swarm?.asking))) return { word: L("待答复", "Needs answer"), tone: "ask", active: true };
+  return { word: pick(AN.MEMBER, status)[0], tone: active ? "run" : status === "succeeded" || status === "review" ? "done" : ["failed", "blocked"].includes(status) ? "bad" : "off", active, why: last?.kind === "notice" ? tpFirst(humanNoticeDetail(last.detail)) : "" };
 }
-// What the reader opened or closed stays so. Left alone, someone at work or waiting shows the last of it, and whoever is through a row.
-const teamChoice = (topic, key, ctx) => [key, ...(ctx.desks.get(key)?.aliases || [])].map((k) => state.teamOpen?.get(`${topic.id}|${k}`)).find((v) => v !== undefined);
-function setTeamOpen(one, open) {
-  (state.teamOpen ||= new Map()).set(`${one.topic.id}|${one.key}`, open);
-  showMember(one);
-}
-function showMember(one) {
-  const choice = teamChoice(one.topic, one.key, state.ctx), mode = choice === true ? "open" : choice === false || !one.active ? "shut" : "peek";
-  const opens = one.mode !== mode && mode !== "shut";
-  one.mode = mode;
-  setAttr(one.el, "data-mode", mode);
-  setAttr(one.row, "aria-expanded", mode === "open" ? "true" : "false");
-  setHidden(one.body, mode === "shut");
-  if (opens) applyFolds(one.records || []);
-}
-function createMember(topic, key) {
-  const one = { topic, key, face: h("span.tm-face"), rank: h("span.tm-rank"), name: h("b.tm-name"), model: h("span.tm-model"), times: h("span.tm-times"), word: h("span.tp-badge"), line: h("span.tm-line"), why: h("span.tm-why"), body: h("div.tm-body") };
-  one.row = h("button.tm-row", { type: "button" }, h("span.tm-ava", {}, one.face, one.rank), h("span.tm-who", {}, one.name, one.model), h("span.tm-end", {}, one.times, one.word), one.line, one.why);
-  one.el = h("div.tm-one", {}, one.row, one.body);
-  one.row.addEventListener("click", () => { setTeamOpen(one, one.mode !== "open"); one.block.head(); });
-  one.el.reveal = () => { if (one.mode !== "open") { setTeamOpen(one, true); one.block.head(); } };
-  return one;
-}
-function createTeam() {
-  const rec = { sep: true, ones: new Map(), title: h("span.tm-title"), all: h("button.tm-all", { type: "button" }), list: h("div.tm-list"), notes: h("div.tm-notes") };
-  rec.el = h("section.tm", {}, h("div.tm-head", {}, rec.title, rec.all), rec.list, rec.notes);
-  const allOpen = () => [...rec.ones.values()].every((one) => one.mode === "open");
-  rec.head = () => setText(rec.all, allOpen() ? L("全部收起", "Close all") : L("全部展开", "Open all"));
-  rec.all.addEventListener("click", () => {
-    const open = !allOpen();
-    for (const one of rec.ones.values()) setTeamOpen(one, open);
-    rec.head();
+// ---- the row of faces: whom the office would show of so many comes first (ChatSwarm.shown), the others wait behind "+N" with
+// their names. While there is room for all, everyone is here, however their work ended.
+function createCrew() {
+  const rec = { sep: true, ones: new Map(), faces: h("div.crew-faces", { role: "group" }), more: h("button.crew-more", { type: "button" }), rest: h("div.crew-rest"), notes: h("div.crew-notes") };
+  rec.moreText = h("span");
+  rec.moreMark = h("i", { "aria-hidden": "true" });
+  rec.more.append(rec.moreText, rec.moreMark);
+  rec.el = h("div.crew", {}, rec.faces, rec.rest, rec.notes);
+  rec.more.addEventListener("click", () => {
+    const end = nearBottom();
+    rec.open = !rec.open;
+    setAttr(rec.more, "aria-expanded", String(rec.open));
+    setHidden(rec.rest, !rec.open);
+    if (end) el.tl.scrollTop = el.tl.scrollHeight;
   });
   return rec;
 }
-// `stream` draws a run of messages and returns their records (chat.js).
-function updateTeam(rec, topic, ctx, stream) {
-  const was = rec.ones;
-  rec.ones = new Map();
-  let waiting = 0;
-  for (const member of topic.members.values()) {
-    const { key, messages } = member, desk = ctx.desks.get(key), one = was.get(key) || createMember(topic, key);
-    rec.ones.set(key, one);
-    Object.assign(one, { topic, block: rec });
-    const tasks = messages.filter((m) => m.kind === "prompt"), now = memberState(member, ctx), who = messages.findLast((m) => !isSender(m)) || messages.at(-1);
-    const speaker = who && !isSender(who) ? who.speaker : targetWho(targets(messages[0] || {}, ctx)[0] || {}), role = desk?.role || speaker?.identity?.role;
-    const model = desk || speaker?.identity ? deskName(speaker?.identity ? speaker : desk) : "";
-    one.active = now.active;
-    if (now.active) waiting++;
-    const faceKey = `${!!ctx.logo}|${desk ? deskChar(desk) : speaker?.provider}|${ART.version()}`;
-    if (one.faceKey !== faceKey) {
-      one.faceKey = faceKey;
-      one.face.replaceChildren(ctx.logo?.(desk || speaker || {}) || ART.head(desk ? deskChar(desk) : ART.character(speaker?.provider, speaker?.model), "idle"));
-    }
-    setText(one.name, role || model || member.name || L("组员", "Member"));
-    setText(one.model, role ? model : "");
-    setText(one.times, tasks.length > 1 ? L(`来回 ${tasks.length} 轮`, `${tasks.length} rounds`) : "");
-    setText(one.word, now.word);
-    setClass(one.word, `tp-badge tone-${now.tone}`);
-    setText(one.line, tasks.length ? tpFirst(tasks[0].text) : member.name || "");
-    setText(one.rank, messageRank(who && !isSender(who) ? who : { desk: key, speaker: { role: "member" }, delegation: who?.delegation }, ctx));
-    setAttr(one.el, "data-asks", now.asks ? "" : null);
-    setText(one.why, now.failed ? tpFirst(now.failed) : "");
-    setAttr(one.row, "title", [role, model, accountOf(speaker || {})].filter(Boolean).join(" · ") || null);
-    one.records = stream(messages);
-    for (const { el, message } of one.records) setAttr(el, "data-live", message && (message.kind === "typing" || isAsking(message)) ? "" : null);
-    reconcile(one.body, one.records.map((r) => r.el));
-    showMember(one);
-  }
-  reconcile(rec.list, [...rec.ones.values()].map((one) => one.el));
-  // Whom the last report still waited for, and who has no message in the list to tell how it went.
-  const listed = new Set([...topic.members.values()].flatMap((one) => one.messages.map((m) => m.delegation?.invocation_id)));
-  waiting += topic.waiting.filter((inv) => !listed.has(inv) && ["running", "pending", undefined].includes(ctx.delegations.get(inv)?.status)).length;
-  setText(rec.title, (topic.task ? "" : L("更早的交代 · ", "An earlier task · ")) + L(`组长与 ${topic.members.size} 位组员`, `Lead and ${topic.members.size} members`) + (waiting ? L(` · 还有 ${waiting} 位没有回报`, ` · ${waiting} more to report`) : ""));
-  setHidden(rec.all, !topic.members.size);
-  rec.head();
+function createFace(key) {
+  const one = { key, face: h("span.crew-face"), sign: h("i"), name: h("span.crew-name"), word: h("span.crew-word") };
+  one.el = h("button.crew-one", { type: "button" }, h("span.crew-ava", {}, one.face, one.sign), one.name, one.word);
+  one.el.addEventListener("click", () => openMember(one));
+  return one;
+}
+function updateCrew(rec, topic, ctx) {
+  const focus = document.activeElement, was = rec.ones, members = [...topic.members.values()].map((member) => ({ ...member, now: memberState(member, ctx) }));
+  const over = !topic.live && !members.some(({ now }) => now.active), full = members.length > ChatSwarm.SHOWN;
+  const time = (list) => list.at(-1)?.time;
+  const { places, others } = ChatSwarm.shown(members.map(({ key, messages, now }) => ({
+    key, status: now.tone === "ask" ? "review" : now.active ? "running" : full && now.tone !== "done" ? "failed" : "idle",
+    last_prompted: time(messages.filter((m) => m.kind === "prompt")), last_active: time(messages),
+  })), rec.places);
+  rec.places = places;
+  rec.ones = new Map(members.map((member) => {
+    const one = was.get(member.key) || createFace(member.key);
+    updateFace(one, member, topic, ctx, over);
+    return [member.key, one];
+  }));
+  const rest = others.map(({ key }) => rec.ones.get(key)), count = (tone, list = members) => list.filter((one) => one.now.tone === tone).length, asks = count("ask", rest);
+  setHidden(rec.more, !rest.length);
+  setText(rec.moreText, `+${rest.length}`);
+  setText(rec.moreMark, asks ? "?" : "");
+  setAttr(rec.more, "data-tone", asks ? "ask" : null);
+  setAttr(rec.more, "aria-expanded", String(Boolean(rec.open)));
+  const more = [L(`另有 ${rest.length} 位组员`, `${rest.length} more members`), asks && L(`${asks} 位待答复`, `${asks} waiting for an answer`)].filter(Boolean).join(L("，", ", "));
+  setAttr(rec.more, "aria-label", more);
+  setAttr(rec.more, "title", more);
+  reconcile(rec.faces, [...places.map((key) => rec.ones.get(key).el), rec.more]);
+  reconcile(rec.rest, rest.map((one) => one.el));
+  setHidden(rec.rest, !rec.open || !rest.length);
+  setHidden(rec.faces, !members.length);
+  if (rec.el.contains?.(focus) && document.activeElement !== focus) (focus.closest("[hidden]") ? rec.more : focus).focus({ preventScroll: true });
+  rec.asks = count("ask");
+  setAttr(rec.el, "data-over", over ? "" : null);
+  setAttr(rec.faces, "aria-label", [topic.task ? "" : L("更早的任务", "An earlier task"), L(`${members.length} 位组员`, `${members.length} members`), count("run") && L(`${count("run")} 位进行中`, `${count("run")} at work`), rec.asks && L(`${rec.asks} 位待答复`, `${rec.asks} waiting for an answer`)].filter(Boolean).join(L("，", ", ")));
   const notes = [topic.conflicts.size && L("多人改了同一文件：", "Changed by several members: ") + [...topic.conflicts].join(L("、", ", ")), ...topic.rest].filter(Boolean);
-  if (rec.notesKey !== notes.join("\n")) {
-    rec.notesKey = notes.join("\n");
-    rec.notes.replaceChildren(...notes.map((text) => h("p", {}, text)));
+  const key = JSON.stringify([document.documentElement.lang, notes, topic.unread, topic.lost]);
+  if (rec.notesKey !== key) {
+    rec.notesKey = key;
+    const retry = topic.lost.length && h("button.crew-retry", { type: "button" }, L("有回报没读全，重试", "A report is incomplete. Retry"));
+    if (retry) retry.addEventListener("click", () => {
+      for (const id of topic.lost) state.reports?.delete(id);
+      renderConv(state.chat, state.ctx);
+    });
+    rec.notes.replaceChildren(...[...notes.map((text) => h("p", {}, text)), retry,
+      ...topic.unread.map((text) => h("details", {}, h("summary", {}, L("有一条回报无法识别", "A report could not be read")), h("pre", {}, text)))].filter(Boolean));
   }
-  setHidden(rec.notes, !notes.length);
+  setHidden(rec.notes, !rec.notes.children.length);
+}
+function updateFace(one, member, topic, ctx, over) {
+  const { key, messages, now } = member, desk = ctx.desks.get(key), spoke = messages.findLast((m) => !isSender(m));
+  const speaker = spoke ? spoke.speaker : targetWho(targets(messages[0] || {}, ctx)[0] || {}), role = desk?.role || speaker?.identity?.role;
+  const model = desk || speaker?.identity ? deskName(speaker?.identity ? speaker : desk) : "", name = role || model || member.name || L("组员", "Member");
+  const rank = messageRank(spoke || { desk: key, speaker: { role: "member" }, delegation: messages[0]?.delegation }, ctx), tasks = messages.filter((m) => m.kind === "prompt");
+  one.now = now;
+  one.title = desk ? null : name;
+  one.at = (spoke || messages.at(-1))?.id;
+  const faceKey = `${!!ctx.logo}|${desk ? (ctx.logo ? modelLogoKey(desk) : deskChar(desk)) : `${speaker?.provider}|${speaker?.model}`}|${ART.version()}`;
+  if (one.faceKey !== faceKey) {
+    one.faceKey = faceKey;
+    one.face.replaceChildren(ctx.logo?.(desk || speaker || {}) || ART.head(desk ? deskChar(desk) : ART.character(speaker?.provider, speaker?.model), "idle"));
+  }
+  setAttr(one.el, "data-tone", now.tone);
+  OfficeLook.sign(one.sign, now.tone, now.tone === "run");
+  setText(one.name, name);
+  setText(one.word, now.word);
+  const called = rank === L("评审", "Review") && name !== rank ? `${rank} · ${name}` : name;
+  setAttr(one.el, "aria-label", [called, now.word, now.why].filter(Boolean).join(L("，", ", ")));
+  setAttr(one.el, "title", [
+    [called, role && model, accountOf(speaker || {})].filter(Boolean).join(" · "),
+    [now.word, tasks.length > 1 && L(`来回 ${tasks.length} 轮`, `${tasks.length} rounds`)].filter(Boolean).join(" · "),
+    tasks.length ? tpFirst(tasks[0].text) : member.name !== name && member.name, now.why,
+  ].filter(Boolean).join("\n"));
+}
+// From a face to that member's list, at what they last said on that task, and from there back to the lead's as it was left.
+function openMember(one) {
+  const { drawer } = state;
+  openScope({ kind: "channel", lead: drawer.lead || drawer.key, key: one.key, ...(one.title && { name: one.title }) }, null, one.at);
+  if (state.left) state.left.from = one.el;
+  el.drBack.focus({ preventScroll: true });
+}
+function backToLead() {
+  const { lead, key } = state.drawer, from = state.left?.from;
+  showMessageScope({ kind: "channel", lead, key: lead });
+  const face = from?.isConnected ? from : [...state.nodes.values()].findLast((rec) => rec.ones?.has(key))?.ones.get(key).el;
+  (face?.closest("[hidden]") ? face.closest(".crew").querySelector(".crew-more") : face)?.focus({ preventScroll: Boolean(from) });
+}
+// A lead's list is put aside as it is while a member of theirs is read: what was opened in it, and where the reader stood.
+// Says whether the list to be shown now is one that was put aside.
+function swapLists(c, ctx) {
+  const d = state.drawer, idOf = (key) => ctx.aliases?.get(key) || key || null, own = d.kind === "channel" && ChatSwarm.isLead(ctx, d);
+  const lead = d.kind === "channel" ? idOf(own ? d.key || d.lead : d.lead) : null, same = (one) => Boolean(one && lead && one.group === c.group && idOf(one.lead) === lead);
+  // A list that went out of sight, or whose place another kind took, has nothing to put aside.
+  const on = state.scopeKey && state.nodes.size && state.list?.nodes === state.nodes ? state.list : null;
+  const back = own && same(state.left) ? state.left : null;
+  if (!own && same(on)) state.left = { ...on, seenIds: state.seenIds, expanded: state.expanded, messageBodies: state.messageBodies, unseen: state.unseen, children: [...el.inner.children], top: el.tl.scrollTop };
+  else if (own || !same(state.left)) state.left = null;
+  if (!same(state.reportsOf)) {
+    state.reports = new Map();
+    state.reportsOf = { group: c.group, lead };
+  }
+  const { nodes = new Map(), seenIds = new Set(), expanded = new Set(), messageBodies = new Map(), unseen = 0, children = [], top = 0 } = back || {};
+  Object.assign(state, { nodes, seenIds, expanded, messageBodies, unseen });
+  state.list = own ? { group: c.group, lead, nodes } : null;
+  el.inner.replaceChildren(...children);
+  el.tl.scrollTop = top;
+  return Boolean(back);
 }
 
 const ofReport = (t, m) => t.kind === "task" && t.prompt.desk === m.desk && t.prompt.delegation?.invocation_id === m.delegation?.invocation_id;

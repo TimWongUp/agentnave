@@ -55,7 +55,7 @@ In Settings → Review, enable reviews per app and choose reviewers separately f
 
 ### 🏢 An office you can see
 
-In group chat or any member’s conversation, each task bubble shows tool progress, interim output, the final result and delivery updates by turn. Details vary by CLI. The office is read-only. Send follow-ups and handle approvals in your original assistant.
+In any member’s conversation, each task bubble shows tool progress, interim output, the final result and delivery updates by turn. Details vary by CLI. The office is read-only. Send follow-ups and handle approvals in your original assistant.
 
 Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md) (guide in Chinese).
 

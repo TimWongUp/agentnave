@@ -628,7 +628,7 @@ test("every running member of a group has its own line and words, and each close
   assert.deepEqual(c.words(c.node(second)), ["另一位"]);
 });
 
-test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in lead group chat, worker chat, and all messages (running & finished)", async () => {
+test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in the row of the lead's list, their own list, and all messages (running & finished)", async () => {
   const pageObj = require("./helpers/dom.cjs").createPage({});
   const { context, add, document } = pageObj;
   const proto = Object.getPrototypeOf(document.body);
@@ -708,11 +708,17 @@ test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in le
     return { ctx, shown };
   };
 
-  // Entry 1 & 2: Lead group chat AND worker's own chat show running layer-3 bubble (even when prompt fell out of window!)
+  // Entry 1: the lead's list has no bubble of theirs, only their face, which says that they are at work.
+  for (const msgs of [[rev1Prompt, rev1Typing], [rev1Typing]]) {
+    const { ctx, shown } = renderScope({ kind: "channel", lead: "thread:lead", key: "thread:lead" }, msgs);
+    assert.deepEqual(shown, []);
+    const [{ topic }] = context.teamPlan(ctx, "thread:lead").entries;
+    assert.deepEqual([...topic.members.values()].map((one) => [one.key, context.memberState(one, ctx).tone]), [["thread:rev1", "run"]]);
+  }
+  // Entry 2: worker's own chat shows running layer-3 bubble (even when prompt fell out of window!)
   for (const [label, scope, msgs] of [
-    ["lead group chat", { kind: "channel", lead: "thread:lead", key: "thread:lead" }, [rev1Prompt, rev1Typing]],
     ["worker own chat", { kind: "channel", lead: "thread:lead", key: "thread:rev1" }, [rev1Prompt, rev1Typing]],
-    ["trimmed window (prompt absent)", { kind: "channel", lead: "thread:lead", key: "thread:lead" }, [rev1Typing]],
+    ["trimmed window (prompt absent)", { kind: "channel", lead: "thread:lead", key: "thread:rev1" }, [rev1Typing]],
   ]) {
     requests.length = 0;
     const { shown } = renderScope(scope, msgs);
@@ -743,11 +749,8 @@ test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in le
   assert.match(runCard.textContent, /进行中/);
   assert.match(runCard.textContent, /检查锁边界/);
 
-  // Finished layer-3 reviewer in both lead group chat and worker's own chat: intermediate text + divider + final result
-  for (const scope of [
-    { kind: "channel", lead: "thread:lead", key: "thread:lead" },
-    { kind: "channel", lead: "thread:lead", key: "thread:rev1" },
-  ]) {
+  // Finished layer-3 reviewer in worker's own chat: intermediate text + divider + final result
+  for (const scope of [{ kind: "channel", lead: "thread:lead", key: "thread:rev1" }]) {
     requests.length = 0;
     renderScope(scope, [rev1Prompt, rev1Reply]);
     assert.equal(requests.length, 1);

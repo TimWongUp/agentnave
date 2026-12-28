@@ -108,6 +108,7 @@ const el = {
   drHead: $("drawer")?.querySelector?.(".conv-head") || null,
   drUsage: null,
   drAll: $("dr-all"),
+  drBack: $("dr-back"),
   tl: $("timeline"),
   inner: $("tl-inner"),
   blank: $("blank"),

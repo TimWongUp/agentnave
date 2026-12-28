@@ -85,10 +85,12 @@ test("a message is in the lists of the two layers it passes between and no other
   const extra = ["steer", "typing", "approval", "reply"].map(kind => ({ kind, id: kind, desk: "x", reply_to: "task:x" }));
   ctx.desks.get("x").swarm.lead = "b";
   load([...tasks, ...extra, room("m1"), room("m2")]);
-  const ids = (lead, key = lead) => Array.from(swarm.channelMessages(ctx, { lead, key }), m => m.id);
+  const ids = (lead, key = lead, whole) => Array.from(swarm.channelMessages(ctx, { lead, key }, whole), m => m.id);
   assert.deepEqual(ids(null), ["task:a", "task:b", "task:solo", "task:bot"]);
-  assert.deepEqual(ids("a"), ["task:a", "task:x", "steer", "typing", "approval", "reply"]);
-  assert.deepEqual(ids("b"), ["task:b", "task:y"]);
+  assert.deepEqual(ids("a"), ["task:a"], "a lead's list is between the supervisor and them alone");
+  assert.deepEqual(ids("b"), ["task:b"]);
+  assert.deepEqual(ids("a", "a", true), ["task:a", "task:x", "steer", "typing", "approval", "reply"], "with all below them, for the row of faces");
+  assert.deepEqual(ids("b", "b", true), ["task:b", "task:y"]);
   assert.deepEqual(ids("a", "x"), ["task:x", "steer", "typing", "approval", "reply"], "what x did for a stays between those two");
   assert.deepEqual(ids("b", "x"), [], "and is not taken along to b");
   for (const id of ["m1", "m2"]) assert.equal(context.tpScopeOf(room(id), ctx).id, id);
@@ -99,7 +101,7 @@ test("a message is in the lists of the two layers it passes between and no other
   assert.equal(context.tpScopeOf(extra[0], ctx).lead, "a");
   assert.deepEqual({ ...context.tpScopeOf(tasks[0], ctx) }, { kind: "channel", lead: "a", key: "a" }, "a lead's own task leads to the lead's list");
   load(extra);
-  assert.deepEqual(ids("a"), ["steer", "typing", "approval", "reply"], "dispatch outside the 300-message window");
+  assert.deepEqual(ids("a", "x"), ["steer", "typing", "approval", "reply"], "dispatch outside the 300-message window");
 });
 
 test("a reused worker desk keeps its bot and nested swarm dispatches in the original channels", () => {
@@ -112,10 +114,10 @@ test("a reused worker desk keeps its bot and nested swarm dispatches in the orig
   load(["sub", "nested"].flatMap(id => [
     { ...prompt(id), desk: "x" }, { id: id + "-steer", kind: "steer", desk: "x", reply_to: "task:" + id },
   ]));
-  const ids = lead => Array.from(swarm.channelMessages(ctx, { lead }), m => m.id);
+  const ids = (lead, key) => Array.from(swarm.channelMessages(ctx, { lead, key }), m => m.id);
   assert.deepEqual(ids(null), ["task:sub", "sub-steer"]);
-  assert.deepEqual(ids("a"), ["task:nested", "nested-steer"]);
-  assert.deepEqual(ids("b"), []);
+  assert.deepEqual(ids("a", "x"), ["task:nested", "nested-steer"]);
+  assert.deepEqual([ids("a", "a"), ids("b", "b"), ids("b", "x")], [[], [], []]);
 });
 
 // The page around the conversation, with the real chat.js deciding what is in it. `shown()` is what the reader gets.
@@ -129,7 +131,7 @@ function conversation() {
   Object.assign(context, { overlay: { matches: false }, setCollapsed() {}, fullRoom: () => false, flash() {},
     applyConvHead: head => { state.head = head; }, renderConversationMessages: list => { shown = list; } });
   context.AN.voice = { controls() {}, decorate() {} };
-  Object.assign(el, { convToggle: add("button"), inner: add("div") });
+  Object.assign(el, { convToggle: add("button"), drBack: add("button"), inner: add("div") });
   Object.assign(state, { ctx, chat: ctx.c, seenIds: new Set() });
   Object.assign(ctx, { aliases: new Map([["old-x", "x"]]), fullRooms: new Set(["m1"]), drawn: new Set(["a", "b", "x", "y", "solo"]) });
   context.renderAll = () => context.renderConv(ctx.c, ctx);
@@ -159,10 +161,10 @@ function day() {
   return o;
 }
 const VIEWS = [
-  // a lead: the supervisor above and every member below, on one time line
-  ["a", ["task:a", "task:x", "task:z", "x-steer", "x-reply", "a-steer", "z-reply", "a-reply"], "a · 小组群", /与主管、2 位组员$/],
+  // a lead: the supervisor above and nobody else; how many are below is told in the header
+  ["a", ["task:a", "a-steer", "a-reply"], "a", /与主管 · 2 位组员$/],
   // a lead who has nobody yet: what came down from the supervisor, and the lead's own words as they come
-  ["b", ["task:b", "b-steer", "b-typing"], "b · 小组群", /与主管 · 还没派组员$/],
+  ["b", ["task:b", "b-steer", "b-typing"], "b", /与主管 · 还没派组员$/],
   // someone who answers to the supervisor directly: those two
   ["solo", ["task:solo", "solo-reply"], "solo", /与主管$/],
   ["bot", ["task:bot"], "bot", /与主管$/],
@@ -171,7 +173,7 @@ const VIEWS = [
   ["z", ["task:z", "z-reply"], "z", /与组长「a」$/],
 ];
 
-test("whoever is clicked, the list is them with the layer above and the layer below, in orbit and in linear", () => {
+test("whoever is clicked, the list is them with whoever gave them the work and nobody else, in orbit and in linear", () => {
   const o = day(), { context, ctx, state, orbit, linear } = o;
   o.el.office = {};
   context.layoutRooms = context.drawWires = () => {};
@@ -248,7 +250,7 @@ test("the supervisor is all messages: the latest on top, opened at its top, and 
 test("the column has one header row and nothing under it, the supervisor's block no buttons", () => {
   const read = name => readFileSync(`${__dirname}/../${name}`, "utf8");
   const html = read("chat.html"), conv = html.slice(html.indexOf('<header class="conv-head"'), html.indexOf("</aside>", html.indexOf('<header class="conv-head"')));
-  assert.deepEqual([...conv.matchAll(/ id="([^"]+)"/g)].map(m => m[1]), ["dr-ico", "dr-title", "dr-sub", "dr-listen", "dr-all", "dr-close", "timeline", "tl-inner", "jump"]);
+  assert.deepEqual([...conv.matchAll(/ id="([^"]+)"/g)].map(m => m[1]), ["dr-back", "dr-ico", "dr-title", "dr-sub", "dr-listen", "dr-all", "dr-close", "timeline", "tl-inner", "jump"]);
   assert.match(conv, /<\/header>\s*<div id="timeline"/, "the messages begin right under it");
   const o = day(), { context, el } = o;
   el.boss = o.add("section");
@@ -473,7 +475,7 @@ test("a figure always opens the same one list, however often it is clicked, and 
   };
   const list = () => [...state.nodes.keys()];
   const team = ["task:x", "x1", "x2"];
-  for (const [key, lead, messages, last] of [["a", "a", ["task:a", ...team], null], ["x", "a", team, "x2"], ["solo", null, ["task:solo", "solo1"], "solo1"], ["bot", null, ["task:bot"], "task:bot"], ["b", "b", ["task:b", "task:y"], null]]) {
+  for (const [key, lead, messages, last] of [["a", "a", ["task:a"], null], ["x", "a", team, "x2"], ["solo", null, ["task:solo", "solo1"], "solo1"], ["bot", null, ["task:bot"], "task:bot"], ["b", "b", ["task:b"], null]]) {
     const node = context.createDesk(ctx.desks.get(key)).el;
     for (let click = 0; click < 3; click++) {
       located.length = 0;
@@ -873,10 +875,10 @@ test("duplicate 组长· / Lead prefix is stripped via one shared AN.stripRolePr
   assert.match(pod.querySelector(".pod-toggle").getAttribute("title"), /^组长·失败组员收起/);
   assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /小组 组长·失败组员收起/);
 
-  // 3. Right header strips prefix in "· 小组群" and "与组长「…」", keeping fullTitle/fullSub for hover & aria-label.
+  // 3. Right header strips prefix in the title and "与组长「…」", keeping fullTitle/fullSub for hover & aria-label.
   const leadHead = context.channelHead(ctx, { kind: "channel", lead: "lead-x", key: "lead-x" });
-  assert.equal(leadHead.title, "失败组员收起 · 小组群");
-  assert.equal(leadHead.fullTitle, "组长·失败组员收起 · 小组群");
+  assert.equal(leadHead.title, "失败组员收起");
+  assert.equal(leadHead.fullTitle, "组长·失败组员收起");
   const workerHead = context.channelHead(ctx, { kind: "channel", lead: "lead-x", key: "w-1" });
   assert.match(workerHead.sub, /与组长「失败组员收起」/);
   assert.match(workerHead.fullSub, /与组长「组长·失败组员收起」/);
@@ -894,7 +896,7 @@ test("duplicate 组长· / Lead prefix is stripped via one shared AN.stripRolePr
   assert.equal(leadRec.role.getAttribute("title"), "运行卡片最小原型交付组长");
   assert.match(leadRec.el.getAttribute("aria-label"), /运行卡片最小原型交付组长/);
   assert.match(pod.querySelector(".pod-toggle").getAttribute("title"), /^运行卡片最小原型交付组长/);
-  assert.equal(context.channelHead(ctx, { kind: "channel", lead: "lead-x", key: "lead-x" }).title, "运行卡片最小原型交付组长 · 小组群");
+  assert.equal(context.channelHead(ctx, { kind: "channel", lead: "lead-x", key: "lead-x" }).title, "运行卡片最小原型交付组长");
   directDesk.role = "独立调研组长";
   context.updateDesk(soloRec, directDesk, ctx);
   assert.equal(soloRec.role.textContent, "独立调研组长", "who leads nobody keeps it");
