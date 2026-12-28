@@ -97,13 +97,14 @@ REPOSITORY_QUESTION = re.compile(r"^[ \t]*trust this repository\?[ \t]*$", re.I 
 def workspace_matches(text: str, cwd: str) -> bool:
     """Accept only one complete path displayed before the trust choices, besides the
     repository Claude names when the folder belongs to one: that must be cwd's own."""
+    text = ANSI.sub("", text)
     question = REPOSITORY_QUESTION.search(text)
     before_choices = (
         text
         if question
         else re.split(r"(?:yes, i trust this folder|no, exit)", text, flags=re.I)[0]
     )
-    lines = [line.strip() for line in ANSI.sub("", before_choices).splitlines()]
+    lines = [line.strip() for line in before_choices.splitlines()]
     # agy 1.5 prints "Accessing workspace: <path>"; Claude prints the path on its own line.
     paths = [line.removeprefix("Accessing workspace:").strip() for line in lines]
     paths = [path for path in map(os.path.expanduser, paths) if os.path.isabs(path)]
@@ -367,7 +368,7 @@ def classify_screen(text: str) -> str:
     if "allow external claude.md file imports?" in lowered:
         return "external_imports"
     if (
-        REPOSITORY_QUESTION.search(lowered)
+        (REPOSITORY_QUESTION.search(lowered) and bottom_choices(lowered))
         or "trust this folder" in lowered
         or "do you trust" in lowered
     ):

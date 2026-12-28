@@ -272,6 +272,19 @@ def test_startup_repository_trust_rejects_unverified_menu(
     assert not terminal.outgoing
 
 
+def test_repository_question_in_permission_preview_keeps_dialog_open() -> None:
+    screen = "Trust this repository?\nDo you want to run this command?\n❯ 1. Yes\n2. No"
+    assert tui.classify_screen(screen) == "permission"
+    assert tui.dialog_open(screen)
+
+
+def test_repository_trust_ignores_ansi_when_checking_path_position(tmp_path: Path) -> None:
+    question = "\x1b[1mTrust this repository?\x1b[0m"
+    path = f"\x1b[32m{tmp_path}\x1b[0m"
+    assert tui.workspace_matches(f"{question}\n{path}", str(tmp_path))
+    assert not tui.workspace_matches(f"{question}\nOther text\n{path}", str(tmp_path))
+
+
 def test_startup_trust_checks_displayed_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
