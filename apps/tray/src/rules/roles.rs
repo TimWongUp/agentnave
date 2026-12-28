@@ -31,6 +31,8 @@ const LEGACY_SHARED_INTRO_PRE_LEAF: &str = "- 仅供直接与用户对话的主�
 const LEGACY_WHO_DOES_IT_PRE_ROUTER: &str = "- 谁来做：看上下文在谁手里，不看任务大小。独立且不卡下一步的优先派出。boss 已读过或一两个文件就能读懂、且卡住下一步或只剩这一块的自己做，刚收敛的讨论也由 boss 定稿。只有子代理读过就续接，要读很多文件就先派调查，其余派出。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
 const LEGACY_BOSS_CORE_PRE_ROUTER: &str = "- 谁来做（主干保守）：核心设计和主干代码 boss 自己写，不看任务大小。只读调查与调研、不碰主干的独立改动、专业员工与生图的活派出；只有子代理读过就续接，要读很多文件就先派调查。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。";
 const LEGACY_DELIVERABLE_PRE_ROUTER: &str = "- 一次派发交一个能单独验收的结果（含证明它的测试和文档）；有依赖的串行，要看前一步结论的先只做到能决定的那一步，「开会」一条允许时可以开会；先回能推进的（耗时不一的执行）逐个收，先回只能等的（多路探索、对比）整批等齐，混跑或拿不准逐个收。";
+const LEGACY_BRIEF_TEMPLATE: &str =
+    "- 简报写清交付、范围与验收，不放密钥和敏感信息（模板、拆分与收法见 `agn-manager`）。";
 const LEGACY_BRIEF_PRE_ROUTER: &str = "- 简报写清交付什么、完成标准、可改范围和不能碰的地方，不放密钥和个人信息；调查写明在哪些来源里找、答到什么就停；独立核查只给问题和原始证据，不写被核查的推断。";
 const LEGACY_PARALLEL_WRITES_WHEN_ASKED_PRE_ROUTER: &str = "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，须用户本人对当前任务指明，同意 boss 的建议也算；还须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。";
 const LEGACY_PARALLEL_WRITES_BY_BOSS_PRE_ROUTER: &str = "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，由 boss 在计划确认后决定；须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。";
@@ -130,20 +132,11 @@ const LEGACY_AUTH_LOAD: &str = "- 本偏好不新增推送、合并 PR、发布�
 const CURRENT_AUTH: &str = "- 本偏好不新增推送、合并 PR、发布、发送的授权，也不追加权限参数。";
 
 const DISPATCH_LINE_START: &str = "- 谁来做：";
-const BRIEF_LINE_START: &str = "- 简报写清";
+const BRIEF_LINE_START: &str = "- 简报";
 
 /// The current "who does it" sentence of `shared`, without its list marker.
 fn current_dispatch() -> String {
-    shared_line(DISPATCH_LINE_START)
-}
-
-/// The current line of `shared` that starts with `start`, without its list marker.
-fn shared_line(start: &str) -> String {
-    let shared = super::catalog::section("shared");
-    shared
-        .lines()
-        .find(|line| line.starts_with(start))
-        .unwrap_or_else(|| panic!("shared line {start}"))
+    section_line("shared", DISPATCH_LINE_START)
         .trim_start_matches("- ")
         .to_owned()
 }
@@ -258,7 +251,6 @@ fn migrate_current_generation(mut text: String) -> String {
         .lines()
         .find(|line| line.starts_with("- 主管核对子任务"))
         .expect("shared verify instruction");
-    let brief_line = format!("- {}", shared_line(BRIEF_LINE_START));
     let shared_entry = section_line("shared", "- 派活前");
     let shared_intro = section_line("shared", "- 仅供主管");
     let intro_line = format!("{shared_entry}\n{shared_intro}");
@@ -312,12 +304,6 @@ fn migrate_current_generation(mut text: String) -> String {
         (LEGACY_DELIVERABLE_GROUPED_OLD, ""),
         (&format!("\n{LEGACY_SERIAL_PREV}"), ""),
         (LEGACY_SERIAL_PREV, ""),
-        (
-            &format!("{LEGACY_BRIEF_PREV}\n{LEGACY_INVESTIGATION_STOP_PREV}"),
-            &brief_line,
-        ),
-        (LEGACY_BRIEF_PREV, &brief_line),
-        (LEGACY_BRIEF_PRE_ROUTER, &brief_line),
         (&format!("\n{LEGACY_INVESTIGATION_STOP_PREV}"), ""),
         (LEGACY_INVESTIGATION_STOP_PREV, ""),
         (LEGACY_SUCCEEDED_VERIFY_PREV, wait_verify),
@@ -449,7 +435,6 @@ pub(super) fn migrate_legacy(text: &str) -> String {
             LEGACY_LEAD_ONLY_OFF_VERBOSE,
             lead_line("when_false").trim_start_matches("- "),
         )
-        .replace(LEGACY_BRIEF, &format!("- {}", shared_line(BRIEF_LINE_START)))
         .replace(
             LEGACY_PARALLEL,
             &format!(
@@ -490,8 +475,17 @@ pub(super) fn migrate_legacy(text: &str) -> String {
     let review = section_line("shared_checks", "- 用户或规则要求时");
     let shared_entry = section_line("shared", "- 派活前");
     let t3_entry = super::catalog::section("t3_entry").trim_start();
-    // Only complete generated lines participate in picker swaps and T3 suffix detection.
-    let pre_fleet = [
+    let brief = section_line("shared", BRIEF_LINE_START);
+    // Only whole generated lines qualify. Users may quote or extend them in Custom.
+    let legacy_lines = [
+        (LEGACY_BRIEF, brief),
+        (LEGACY_BRIEF_PREV, brief),
+        (LEGACY_BRIEF_PRE_ROUTER, brief),
+        (LEGACY_BRIEF_TEMPLATE, brief),
+        (
+            "- 简报写清交付、范围与验收，不放密钥和敏感信息（模板、拆分与收法见 `agentnave-manager`）。",
+            brief,
+        ),
         (
             "- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`，命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。",
             section_line("dispatch_decision", "- 决策模型一次匹配"),
@@ -515,8 +509,8 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         // Later lines start with this one, so only the whole line counts.
         (LEGACY_SHARED_ENTRY_CODEX_INLINE, shared_entry),
     ];
-    let entry_lines = [shared_entry, t3_entry];
-    let mut seen = [false; 2];
+    let unique_lines = [shared_entry, t3_entry, brief];
+    let mut seen = unique_lines.map(|_| false);
     let mut retired = Vec::new();
     for role in crate::orchestration_roles::presets()
         .iter()
@@ -551,14 +545,14 @@ pub(super) fn migrate_legacy(text: &str) -> String {
                 (current, Some(format!("{current}{ending}")))
             } else if body == LEGACY_T3_ENTRY_PREV || body == LEGACY_T3_ENTRY_TARGET_ONLY {
                 (t3_entry, Some(format!("{t3_entry}{ending}")))
-            } else if let Some(&(_, current)) = pre_fleet.iter().find(|(old, _)| *old == body) {
+            } else if let Some(&(_, current)) = legacy_lines.iter().find(|(old, _)| *old == body) {
                 (current, Some(format!("{current}{ending}")))
             } else if body == LEGACY_SHARED_ENTRY_PRE_ROUTER {
                 (shared_entry, Some(format!("{shared_entry}{ending}")))
             } else {
                 (body, None)
             };
-            if let Some(index) = entry_lines.iter().position(|entry| *entry == body)
+            if let Some(index) = unique_lines.iter().position(|entry| *entry == body)
                 && std::mem::replace(&mut seen[index], true)
             {
                 return None;
@@ -648,7 +642,7 @@ fn custom_migration_keeps_dispatch_and_cleans_generated_first_lines() {
     );
     assert_eq!(
         apply(&document, LEGACY_BRIEF.to_owned()),
-        format!("- {}", shared_line(BRIEF_LINE_START))
+        section_line("shared", BRIEF_LINE_START)
     );
     // Old copies of the switch lines gain the labels other lines refer to them by, once.
     let checks = super::catalog::section("shared_checks").trim_start();
