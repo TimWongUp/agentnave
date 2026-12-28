@@ -290,8 +290,8 @@ def _lsp_dialog_lines(text: str) -> tuple[list[str], int] | None:
     ]
     if len(lines) < 7:
         return None
-    footer = lines[-1].lower()
-    if not (footer.startswith("enter to confirm") and "esc to cancel" in footer):
+    # A redraw can erase old text beside the choices before it reaches the footer.
+    if " ".join(lines[-1].lower().split()) != "enter to confirm · esc to cancel":
         return None
     option_lines = lines[-5:-1]
     if not any("❯" in line for line in option_lines):
@@ -550,6 +550,11 @@ class Screen:
             end = self.row + 1 if values[0] == 1 else 50
             for row in range(start, end):
                 self.lines[row] = [" "] * 200
+        elif command == "X" and len(values) == 1:
+            # ECH blanks cells in place. Ignoring it leaves the previous diff beside a menu.
+            end = min(self.col + n, 200)
+            self._clear_split_chars(self.col, end)
+            self.lines[self.row][self.col : end] = [" "] * (end - self.col)
         elif command == "K":
             start = 0 if values[0] in (1, 2) else min(self.col, 200)
             end = min(self.col + 1, 200) if values[0] == 1 else 200
