@@ -927,10 +927,12 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .pod .worker.desk { position: absolute; display: block; width: var(--face); height: var(--face); margin: 0; padding: 0; border: 0; border-radius: 50%; background: none; }
 .stage .pod .worker .finished-face { position: absolute; inset: 0; width: auto; height: auto; }
 .stage .floor .worker .frame .line { visibility: hidden; }
-/* Up close a member with a name of their own has it across the chest, within the round (chat-office.js, acrossChest): on the team
-   the camera has gone to, from the moment it sets off. Like a name on a map it keeps clear by an outline. */
+/* Up close a member with a name of their own has it in one line under the chin, within the round (chat-office.js, underChin): on the
+   team the camera has gone to, from the moment it sets off. Like a name on a map it keeps clear by an outline. To leave it that
+   line the head is, near and far, a little smaller than its round and as much higher: still whole, and touching the round on top. */
+.stage .pod .worker .head img { scale: .9; translate: 0 calc(var(--face) * -.05); }
 .stage .worker .desk-tags { display: none; }
-.stage .worker .label { position: absolute; z-index: 1; left: 0; right: 0; bottom: calc(50% - var(--low, 30px) - 1px); max-width: none; margin: 0; }
+.stage .worker .label { position: absolute; z-index: 1; left: 0; right: 0; bottom: calc(50% - 31.5px); max-width: none; margin: 0; }
 .stage .pod:not([data-detail]) .worker .label { visibility: hidden; }
 .stage .worker .role:not(:empty) { display: block; min-height: 0; margin: 0; padding: 0; overflow: visible; text-align: center; white-space: pre; font-size: var(--text-xs); line-height: 13px; font-weight: var(--fw-medium); color: var(--ink); -webkit-text-stroke: 3.5px var(--bg); paint-order: stroke fill; }
 

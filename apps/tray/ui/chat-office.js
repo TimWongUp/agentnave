@@ -1609,16 +1609,12 @@ function cutShort(part, most, measure) {
   const kept = cut.join(""), whole = inNumber(kept, part.slice(kept.length)) ? kept.replace(/[#＃]\d*$/, "") : kept; // part of a number would be another's
   return `${(whole.trim() ? whole : kept).trimEnd()}…`;
 }
-// A member's name lies across the chest, all of it within their own round (r), whose teeth begin right outside. `low` is how far under the middle its
-// ink ends: as low as it is short enough for, but not over the mouth. What is too long for one line goes on in a second.
-const CHEST = { r: 43, low: 35.5, high: 30, row: 13 };
-function acrossChest(text, measure) {
-  const { r, low, high, row } = CHEST, chord = (y) => 2 * Math.sqrt(r * r - y * y), own = measure(text);
-  if (own <= chord(high)) return { lines: [text], low: Math.min(low, Math.sqrt(r * r - (own * own) / 4)) };
-  const ways = nameBreaks(text, measure).filter(({ widths }) => widths[0] <= chord(low - row)), whole = ways.find(({ widths }) => widths[1] <= chord(low));
-  const first = (whole || ways.filter(({ rank }) => rank < 3).sort((a, b) => b.widths[0] - a.widths[0])[0])?.lines[0];
-  if (!first) return { lines: [cutShort(text, chord(high), measure)], low: high };
-  return { lines: whole ? whole.lines : [first, cutShort(text.slice(first.length).trim(), chord(low), measure)], low };
+// A member's name is one line under the chin (chat.css, .worker .label), `low` below the middle of their round: what goes in there
+// within `r`, whose teeth begin right outside, and otherwise its beginning. The whole of it is in the card and the panel.
+const UNDER_CHIN = { r: 43, low: 30.5 };
+function underChin(text, measure) {
+  const most = 2 * Math.sqrt(UNDER_CHIN.r ** 2 - UNDER_CHIN.low ** 2);
+  return measure(text) <= most ? text : cutShort(text, most, measure);
 }
 // The name in a wheel has what is left between the soles and the rim to itself, and stands a little above the middle of it,
 // where the round is wider. In units of the text: one line under the other, where the ink of a line begins and ends in it, and
@@ -2270,9 +2266,8 @@ const Orbit = (() => {
     for (const node of wheels) {
       standName(node, models);
       for (const desk of node === leadOf(node) ? [] : crowd(node)) {
-        const label = desk.querySelector(".role"), { lines, low } = acrossChest(fullName(label), (s) => nameEms(s) * 12 * 1.001);
-        setText(label, (label.dataset.shown = lines.join("\n")));
-        if (desk.style.getPropertyValue("--low") !== `${low.toFixed(1)}px`) desk.style.setProperty("--low", `${low.toFixed(1)}px`);
+        const label = desk.querySelector(".role"), name = underChin(fullName(label), (s) => nameEms(s) * 12 * 1.001);
+        setText(label, (label.dataset.shown = name));
       }
     }
   }
@@ -2384,7 +2379,7 @@ const Orbit = (() => {
       roomed.delete(node); // its width and height go as well
       if (node.classList.contains("pod")) {
         dressed.delete(node);
-        for (const desk of node.querySelectorAll(".desk")) { desk.style.left = desk.style.top = ""; desk.style.setProperty("--low", ""); }
+        for (const desk of node.querySelectorAll(".desk")) { desk.style.left = desk.style.top = ""; }
       }
       for (const name of ["left", "top", "width", "height", "transform", "zoom", "scale", "translate"]) node.style[name] = "";
       layers.delete(node);

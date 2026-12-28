@@ -3,7 +3,7 @@
 // layout engine, so every block's size is given here; where it goes and what the camera does is the code's.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { readFileSync, readdirSync } = require("node:fs");
 const vm = require("node:vm");
 const { createPage } = require("./helpers/dom.cjs");
 
@@ -1457,8 +1457,8 @@ test("rings say state by colour alone, no word for it on either level; the model
   assert.ok(!rules.some(([selector, body]) => /\[data-compact-text\].*\.arc-meta/.test(selector) && /display: none/.test(body)), "compact mode keeps arc model labels visible per disc rather than blanket-hiding them");
   assert.ok(rules.some(([selector, body]) => /\.arc-meta\[data-empty\]/.test(selector) && /display: none/.test(body)), "individual disc hides its own arc only when empty");
   assert.equal(rule(".stage .worker .desk-tags").trim(), "display: none;");
-  // A member's own name lies across the chest, where acrossChest has it end, and in lines as high as it takes them to be.
-  assert.match(rule(".stage .worker .label"), /left: 0; right: 0; bottom: calc\(50% - var\(--low, 30px\) - 1px\);/);
+  // A member's own name is one line at one height, under the chin (underChin).
+  assert.match(rule(".stage .worker .label"), /left: 0; right: 0; bottom: calc\(50% - 31\.5px\);/);
   assert.match(rule(".stage .worker .role:not(:empty)"), /padding: 0;[^}]*white-space: pre; font-size: var\(--text-xs\); line-height: 13px;/);
   // In the corner's list a lead's mark stands beside the name.
   assert.match(rules.find(([selector]) => selector === ".corner .desk:not(.worker) .desk-tags")[1], /position: static/);
@@ -2716,7 +2716,7 @@ test("every wheel has its model on the rim and a title under the desk, whether i
 
 // Everything of the canvas that says how its words are set: how large, broken where, standing where, shown or not.
 const setting = (o) => [o.el.floor, ...o.el.floor.querySelectorAll("*")].map((node) => [node.hidden, node.children.length ? "" : node.textContent, node.getAttribute("d"),
-  ...["--u", "--k", "--tu", "--su", "--au", "--name", "--lift", "--row", "--low", "--line1", "--line2", "--title-y"].map((name) => node.style.getPropertyValue(name)),
+  ...["--u", "--k", "--tu", "--su", "--au", "--name", "--lift", "--row", "--line1", "--line2", "--title-y"].map((name) => node.style.getPropertyValue(name)),
   ...["data-hide-models", "data-compact-text", "data-lifted", "data-tight-say", "data-hide-plate"].map((name) => node.hasAttribute(name))].join("|"));
 
 test("the canvas is one picture: however the camera moves, no word is set in another size, broken elsewhere, moved, shown or hidden", () => {
@@ -2749,16 +2749,31 @@ test("the canvas is one picture: however the camera moves, no word is set in ano
   }
 });
 
-test("a member's name is all within their own round, in one line or two, and is only shown where the camera has gone", () => {
-  const o = office(), acrossChest = o.page.run("acrossChest"), R = o.page.run("OfficeGears").wheel(o.page.run("OfficeGears").TEETH.member).root - 2.5;
-  const wide = (text) => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 12 : 7), 0);
-  for (const name of ["甲", "评审", "独立评审", "长标题适配", "界面字号复核", "深浅色主题与状态配色方案", "Accessibility-first contrast palette", "Supercalifragilisticexpialidocious", "修复 Provider reload", "复核 PR #768 的修复"]) {
-    const { lines, low } = acrossChest(name, wide), whole = lines.join("").replace(/\s/g, ""), full = name.replace(/\s/g, "");
-    assert.ok(lines.length <= 2 && (whole === full || (whole.endsWith("…") && full.startsWith(whole.slice(0, -1)))), `${name}: ${lines.join("/")}`);
-    // Where the ink of each line ends below the middle: the corners of the lowest are what comes nearest to the teeth.
-    lines.forEach((line, i) => { const y = low - 13 * (lines.length - 1 - i); assert.ok(Math.hypot(wide(line) / 2, y) <= R, `${name}: ${line} reaches ${Math.hypot(wide(line) / 2, y).toFixed(1)} of ${R}`); });
-    assert.ok(low - 13 * lines.length > 5, `${name}: below the eyes`);
+// Where the chin of each character ends, in percent of art/m/<name>/idle.webp from the top, its outline included. Read off the pictures.
+const CHIN = { claude: 45.9, codex: 47.8, deepseek: 48.7, default: 48.8, doubao: 58.5, gemini: 48.6, glm: 48.5, grok: 49.4, hunyuan: 46.9, kimi: 43, minimax: 45, muse: 46.7, qwen: 48.3 };
+test("a member's name is one line under the chin of every character, all of it within their round, and is only shown where the camera has gone", () => {
+  const o = office(), underChin = o.page.run("underChin"), gears = o.page.run("OfficeGears"), R = gears.wheel(gears.TEETH.member).root - 2.5, face = gears.FACE;
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8"), one = (pattern) => Number(css.match(pattern)[1]);
+  // The ink ends 1px over the bottom of its line and is 11px high; the outline goes 1.75px further.
+  const low = one(/\.stage \.worker \.label \{[^}]*bottom: calc\(50% - ([\d.]+)px\)/) - 1, over = low - 11 - one(/\.stage \.worker \.role:not\(:empty\) \{[^}]*text-stroke: ([\d.]+)px/) / 2;
+  assert.equal(low, o.page.run("UNDER_CHIN").low, "it is cut for the height it stands at");
+  const [, scale, up] = css.match(/\.stage \.pod \.worker \.head img \{ scale: ([\d.]+); translate: 0 calc\(var\(--face\) \* -([\d.]+)\); \}/).map(Number);
+  assert.doesNotMatch(css, /\[data-detail\][^{]*(?:\.head|\.finished-face)/, "a head is the same near and far");
+  assert.deepEqual(readdirSync(`${__dirname}/../art/m`).filter((name) => !name.startsWith(".")).sort(), Object.keys(CHIN).sort(), "every character is measured");
+  for (const [name, chin] of Object.entries(CHIN)) {
+    const img = o.context.AN.art.roundHead(name).querySelector("img"), size = parseFloat(img.style.width) / 100, top = parseFloat(img.style.top) / 100, middle = parseFloat(img.style.transformOrigin.split(" ")[1]) / 100;
+    near(top + middle * size, 0.5, `${name}: it is made smaller about the middle of the round`, 1e-3);
+    const at = ((chin / 100 - middle) * size * scale - up) * face;
+    assert.ok(at <= over + 0.05, `${name}: the chin ends ${at.toFixed(1)} below the middle, the name begins at ${over}`);
   }
+  assert.ok(up <= (1 - scale) / 2 + 1e-9, "and nothing of a head that was in the round is moved out of it");
+  const wide = (text) => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 12 : 7), 0);
+  for (const name of ["甲", "评审", "独立评审", "长标题适配", "评审微信样式消息气泡", "复核托盘统一配色与字号", "Accessibility-first contrast palette", "Supercalifragilisticexpialidocious", "修复 Provider reload", "复核 PR #768 的修复"]) {
+    const line = underChin(name, wide);
+    assert.ok(line === name || (line.endsWith("…") && name.startsWith(line.slice(0, -1)) && [...line].length >= 5), `${name}: ${line}`);
+    assert.ok(Math.hypot(wide(line) / 2, low) <= R, `${name}: ${line} reaches ${Math.hypot(wide(line) / 2, low).toFixed(1)} of ${R}`);
+  }
+  assert.notEqual(underChin("评审微信样式消息气泡", wide), underChin("评审托盘统一配色", wide));
   // It is measured afresh when the name is another, and drawn again it is not cut a second time.
   const draw = (role) => { o.draw(chat([desk("a", { lead: null }), desk("w", { lead: "a", status: "running", asking: 0 }, { role, status: "running" })]), true); return o.node("w").querySelector(".role"); };
   const shown = [];
@@ -2843,8 +2858,8 @@ test("the list of a team's others lies right beside their number, however near t
   const more = o.pod("ui").querySelector(".pod-more"), pod = o.pod("ui"), px = (node, name) => parseFloat(node.style[name]);
   Object.defineProperties(more, { offsetWidth: { value: 72 }, offsetHeight: { value: 72 } });
   o.fire(more, "click");
-  const list = o.el.corner.querySelector(".rest");
-  Object.defineProperties(list, { offsetWidth: { value: 300 }, offsetHeight: { value: 80 } });
+  const opened = () => Object.defineProperties(o.el.corner.querySelector(".rest"), { offsetWidth: { value: 300 }, offsetHeight: { value: 80 } });
+  let list = opened();
   for (const by of [1.01, 1.6, 1.4]) {
     o.orbit.zoom(by, 510, 400, true);
     // Its place is where its middle is: it is put about that by a transform (chat.css).
