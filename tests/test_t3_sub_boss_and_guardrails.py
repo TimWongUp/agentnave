@@ -862,6 +862,7 @@ async def test_agn_sub_boss_dispatches_specialist_leaf_under_low_concurrency(
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "prompt": "boss-bot",
                                 "seat": "worker-easy",
                                 "access": "read",

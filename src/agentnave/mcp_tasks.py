@@ -374,7 +374,7 @@ async def _register_task_channel(
 
 def check_sub_boss_retry(
     conversations: Conversations, conversation_id: str, manager_session_id: str | None
-) -> None:
+) -> str | None:
     """Only a sessionless, ended lead can be retried as a new run in the same thread."""
     try:
         workspace = conversations.workspace_id(manager_session_id)
@@ -392,20 +392,20 @@ def check_sub_boss_retry(
         raise ToolError("Resume an existing session via session_id only; omit conversation_id.")
     if state.tasks[-1].status not in {"failed", "blocked", "cancelled"}:
         raise ToolError("Only failed, blocked or cancelled sub_boss starts can be retried.")
+    return state.tasks[-1].role
 
 
 @contextmanager
-def _retry_guard(conversations: Conversations, launch: TaskLaunch) -> Generator[None]:
+def _retry_guard(conversations: Conversations, launch: TaskLaunch) -> Generator[str | None]:
     if not launch.sub_boss or launch.conversation_id is None:
-        yield
+        yield None
         return
     # Selection and isolation can suspend. Recheck under the same lock start_task uses.
     if conversations.record(launch.conversation_id).lock is not None:
         raise ToolError("Cannot retry a sub_boss while the conversation is busy.")
     # Share the store's idle-release policy: a failed save still needs its lock at close.
     with conversations._writing(launch.conversation_id):  # pyright: ignore[reportPrivateUsage]
-        check_sub_boss_retry(conversations, launch.conversation_id, launch.manager_session_id)
-        yield
+        yield check_sub_boss_retry(conversations, launch.conversation_id, launch.manager_session_id)
 
 
 async def _acquire_and_start_task(
@@ -487,14 +487,14 @@ async def _acquire_and_start_task(
             hold.request,
             arguments.resumed_task,
         )
-        with _retry_guard(conversations, launch):
+        with _retry_guard(conversations, launch) as previous_role:
             started = conversations.start_task(
                 request,
                 launch.title,
                 launch.conversation_id,
                 manager_model=launch.manager_model,
                 manager_session_id=manager_session_id,
-                role=arguments.role,
+                role=arguments.role if arguments.role is not None else previous_role,
                 seat=arguments.seat,
                 forward=launch.forward,
                 forward_mode=launch.forward_mode,

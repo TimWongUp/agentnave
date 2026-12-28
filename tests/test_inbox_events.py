@@ -175,7 +175,7 @@ async def test_explicit_ids_blocking_wait_marks_workspace_waiting(
         started = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "slow"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "slow"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": chat,
             },
@@ -292,7 +292,7 @@ async def test_dispatch_and_wait_flush_inbox_snapshot_synchronously(
         first = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "ONE"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "ONE"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": chat,
             },
@@ -308,7 +308,7 @@ async def test_dispatch_and_wait_flush_inbox_snapshot_synchronously(
         second = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "TWO"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "TWO"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": chat,
             },

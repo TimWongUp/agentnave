@@ -75,8 +75,8 @@ if TYPE_CHECKING:
 
 
 _REVIEW_NEXT = (
-    "Dispatch one new reviewer per slot with dispatch --seat <slot> --access read, and put "
-    "`record` in the review record."
+    "Dispatch one new reviewer per slot with dispatch BRIEF --seat <slot> --role <title> "
+    "--access read, and put `record` in the review record."
 )
 
 
@@ -94,6 +94,7 @@ class SeatBrief(Brief):
 
 
 class Dispatch(Brief):
+    role: str | None = None
     # Models, or tasks of this group, that wrote the change a new review looks at.
     implementers: list[Annotated[str, Field(min_length=1, max_length=256)]] | None = Field(
         None, max_length=MAX_IMPLEMENTERS

@@ -392,7 +392,11 @@ async def test_custom_seats_follow_the_cli_pool_without_rebinding(
     assert "not allowed in CLI" in (listed["outside"].reason or "")
     async with Client(mcp) as client:
         result = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "test", "seat": "outside"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "prompt": "test", "seat": "outside"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert result.is_error and "not allowed in CLI" in str(result.content)
     assert json.loads((tmp_path / "seats.json").read_text()) == document

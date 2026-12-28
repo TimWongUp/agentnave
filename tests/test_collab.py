@@ -1507,7 +1507,10 @@ async def test_steer_unsupported_without_session_id_voids_and_reports_in_wait(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "turn1"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "turn1"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert not started.is_error, started.content
         assert started.structured_content is not None

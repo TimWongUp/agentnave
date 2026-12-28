@@ -19,7 +19,7 @@
 | 0015 | [App 定点编辑宿主配置，保留外部 Skill 所有权](0015-app-host-integration.md) | 部分取代 | 0029、0036、0040、0066、0067、0096 |
 | 0016 | [统一核心与 MCP 入口](0016-single-core-and-mcp-entrypoint.md) | 部分取代 | 0024、0031、0033、0045 |
 | 0017 | [按主控聊天归集 App 群聊](0017-manager-chat-session-identity.md) | 部分取代 | 0018、0033、0050、0099 |
-| 0018 | [主控工作区、工位与会议室](0018-office-workspace-desks-and-meeting-rooms.md) | 部分取代 | 0023、0024、0025、0038、0050、0173 |
+| 0018 | [主控工作区、工位与会议室](0018-office-workspace-desks-and-meeting-rooms.md) | 部分取代 | 0023、0024、0025、0038、0050、0173、0176 |
 | 0019 | [不提供运行中消息](0019-no-running-messages.md) | 部分取代 | 0024、0056、0057、0143 |
 | 0021 | [关闭自选时保留各 CLI 的默认模型](0021-keep-default-models-when-unrestricted.md) | 部分取代 | 0028、0035、0054 |
 | 0022 | [新会话自动消除宿主重新加载提醒](0022-auto-clear-host-reload.md) | 部分修订 | 0097、0118、0164 |
@@ -110,7 +110,7 @@
 | 0114 | [Claude 与 agy 保持交互 TUI，boss 以用户身份驱动，结果靠宿主自己唤醒收取](0114-tui-runtime-like-a-user.md) | 部分修订 | 0121、0131、0133、0134、0136、0139、0141、0117 |
 | 0115 | [托盘显示 Git 与 PR 状态，并提供基础 Git 操作](0115-tray-git-status-and-basic-ops.md) | 部分修订 | 0126、0139 |
 | 0116 | [运行中任务长时间无实质进展时提醒 boss 一次](0116-progress-stall-reminder.md) | 部分修订 | 0139 |
-| 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 0121、0122、0161 |
+| 0117 | [普通私聊派发不必先读 Skill，用法放进工具描述与回执](0117-private-dispatch-without-skill.md) | 部分修订 | 0121、0122、0161、0176 |
 | 0118 | [App 添加 Claude 账号可关联已有配置目录](0118-link-existing-claude-account-dirs.md) | 已接受 | — |
 | 0119 | [撤掉 Devin CLI 支持](0119-remove-devin.md) | 已接受 | — |
 | 0120 | [Provider 进程答完后保留一段时间，供续接复用](0120-idle-keep-for-resume.md) | 部分修订 | 0141、0146、0171 |
@@ -151,7 +151,7 @@
 | 0157 | [main 上的 macOS 检查改用维护者 Mac 上的自托管 runner](0157-self-hosted-macos-runner-for-main-checks.md) | 已接受 | — |
 | 0158 | [工位按方向与难度选，专业员工可关闭主动匹配](0158-direction-orthogonal-seat-picking-and-specialist-switch.md) | 部分修订 | 0159 |
 | 0159 | [专业员工只用自己的固定工位，与普通工位互不相通](0159-specialists-run-on-their-own-seat.md) | 已接受 | 0162 |
-| 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 部分修订 | 0161、0167 |
+| 0160 | [按任务授权的三级蜂群核心](0160-task-scoped-three-tier-swarm.md) | 部分修订 | 0161、0167、0176 |
 | 0161 | [T3 子 Boss 统一选位与专业员工叶子化，及路由 Skill 渐进披露](0161-t3-sub-boss-specialist-and-routing-skill.md) | 部分修订 | 0167 |
 | 0162 | [专业员工 Skill 与本地 MCP 共享库](0162-specialist-skill-and-mcp-library.md) | 已接受 | 0163、0175 |
 | 0163 | [Agent 按本机清单为专业员工挑选 CLI 已有的 Skill 与 MCP](0163-agents-pick-cli-skills-and-mcps-from-app-inventory.md) | 已接受 | — |
@@ -167,6 +167,7 @@
 | 0173 | [办公室有机芯与潮汐两套主题，只换画法](0173-office-themes.md) | 已接受 | — |
 | 0174 | [`list_members` 默认总览精简，按工位与平台按需展开](0174-list-members-slim-overview-and-on-demand-expansion.md) | 已接受 | 0175 |
 | 0175 | [主管问完后一次提议整位专业员工](0175-propose-a-whole-specialist.md) | 已接受 | — |
+| 0176 | [AGN 新派任务必填工作标题](0176-required-task-titles.md) | 已接受 | — |
 
 ## 已取代或撤销
 

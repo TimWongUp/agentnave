@@ -799,7 +799,9 @@ async def test_auto_seat_dispatch_does_not_call_mcp_list_members(
         started = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "inspect code", "seat": "auto", "access": "read"}],
+                "tasks": [
+                    {"role": "check", "prompt": "inspect code", "seat": "auto", "access": "read"}
+                ],
                 "cwd": str(tmp_path),
             },
         )

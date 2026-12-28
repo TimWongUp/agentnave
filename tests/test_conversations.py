@@ -470,7 +470,11 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
                 ],
                 "cwd": str(tmp_path),
             },
@@ -504,7 +508,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "hi"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "hi"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "b",
             },
@@ -526,7 +530,7 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "hi"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "hi"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "c",
                 "wait": True,
@@ -544,7 +548,11 @@ async def test_wait_returns_whichever_task_or_round_is_ready(tmp_path: Path) -> 
         still_pending = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "hi"}], "cwd": str(tmp_path), "wait": True},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "hi"}],
+                "cwd": str(tmp_path),
+                "wait": True,
+            },
         )
         assert (
             cast(dict[str, object], still_pending["wait"])["all_finished"] is True
@@ -583,7 +591,11 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
                 ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-stack",
@@ -593,7 +605,7 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "hi"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "hi"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-other",
             },
@@ -632,7 +644,7 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "hi"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "hi"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-stack",
             },
@@ -669,7 +681,7 @@ async def test_blocking_inbox_wait_does_not_stack_and_releases_on_cancel(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "done"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "done"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-stack",
             },
@@ -704,7 +716,11 @@ async def test_blocking_inbox_wait_receives_mid_wait_dispatch_on_slice(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
                 ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-slice",
@@ -728,7 +744,7 @@ async def test_blocking_inbox_wait_receives_mid_wait_dispatch_on_slice(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "quick"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "quick"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-slice",
             },
@@ -1092,6 +1108,7 @@ async def test_tasks_are_saved_and_grouped_without_starting_the_viewer(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "provider": "claude",
                         "prompt": "one",
                         "provider_options": {"model": "test-model", "effort": "high"},
@@ -1214,7 +1231,10 @@ async def test_tasks_are_saved_and_grouped_without_starting_the_viewer(
         failing = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "FAIL_TASK"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "FAIL_TASK"}],
+                "cwd": str(tmp_path),
+            },
         )
         # The error result may first wake wait as a blocker; wait again for the end.
         while (await _wait_task(client, failing["invocation_id"]))["status"] == "running":
@@ -2182,7 +2202,7 @@ async def test_native_model_is_saved_and_round_recipients_match_selected_seats(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "REPORT_MODEL"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "REPORT_MODEL"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "manager-chat",
             },
@@ -2464,6 +2484,7 @@ async def test_history_follows_manager_chat_not_shared_mcp_connection(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "provider": "claude",
                         "prompt": "check",
                         "conversation_id": first["conversation_id"],
@@ -2481,7 +2502,10 @@ async def test_history_follows_manager_chat_not_shared_mcp_connection(
         monkeypatch.delenv("AGENTNAVE_HOST_SESSION_ID")
         unknown = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "check"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "check"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert unknown.is_error and "needs manager_session_id" in str(unknown.content)
         # The desk's running new thread would reject the default continuation below.
@@ -2490,7 +2514,10 @@ async def test_history_follows_manager_chat_not_shared_mcp_connection(
         from_env = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "check"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "check"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert saved(from_env)["manager_session"] == session
         # A per-call identity must not become shared mutable state on the MCP connection.
@@ -2670,7 +2697,7 @@ async def test_handoff_opens_a_workspace_for_a_chat_that_never_dispatched(
         task = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path), "manager_session_id": "chat-b"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "x"}], "cwd": str(tmp_path), "manager_session_id": "chat-b"},
         )  # fmt: skip
         await _wait_task(client, task["invocation_id"])
         own_workspace = _state(data_root, task["conversation_id"])["manager_session"]
@@ -2743,13 +2770,13 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
         ok_task = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "ok-body"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "ok-body"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         ok_done = await _wait_task(client, ok_task["invocation_id"])
         bad_task = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "FAIL_TASK"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "FAIL_TASK"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, bad_task["invocation_id"])
         workspace = str(_state(data_root, group)["manager_session"])
@@ -2830,7 +2857,14 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
         bad_fwd = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "use failed", "forward": [bad_msg_id]}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "use failed",
+                        "forward": [bad_msg_id],
+                    }
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-b",
             },
@@ -2842,6 +2876,7 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "provider": "claude",
                         "prompt": "continue here",
                         "forward": [entry_id, ok_msg_id],
@@ -2862,7 +2897,14 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
         reverse_fwd = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "reverse", "forward": [b_msg_id]}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "reverse",
+                        "forward": [b_msg_id],
+                    }
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-a",
             },
@@ -2877,7 +2919,14 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
         transitive_fwd = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "transitive", "forward": [ok_msg_id]}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "transitive",
+                        "forward": [ok_msg_id],
+                    }
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "chat-c",
             },
@@ -2897,7 +2946,7 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
         second_dispatch = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "after"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "after"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         assert "warnings" not in second_dispatch
         await _wait_task(client, second_dispatch["invocation_id"])
@@ -2908,14 +2957,14 @@ async def test_handoff_links_workspaces_allows_direct_forward_and_warns_old_boss
         warned_task = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "again"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "again"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         assert "warnings" in warned_task and workspace in str(warned_task["warnings"])
         await _wait_task(client, warned_task["invocation_id"])
         unwarned_task = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "quiet"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "quiet"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         assert "warnings" not in unwarned_task
         await _wait_task(client, unwarned_task["invocation_id"])
@@ -2932,7 +2981,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         first = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "x"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, first["invocation_id"])
         legacy_ws = str(_state(data_root, first["conversation_id"])["manager_session"])
@@ -2961,7 +3010,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         b_task = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "b"}], "cwd": str(tmp_path), "manager_session_id": "chat-b"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "b"}], "cwd": str(tmp_path), "manager_session_id": "chat-b"},
         )  # fmt: skip
         await _wait_task(client, b_task["invocation_id"])
         assert _state(data_root, b_task["conversation_id"])["manager_session"] == legacy_ws
@@ -2969,7 +3018,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         a_fresh = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "a"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "a"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, a_fresh["invocation_id"])
         new_a_ws = str(_state(data_root, a_fresh["conversation_id"])["manager_session"])
@@ -2987,7 +3036,7 @@ async def test_legacy_transferred_workspace_stays_compatible_without_affecting_n
         a_continues = await _call(
             client,
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "stay"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "stay"}], "cwd": str(tmp_path), "manager_session_id": "chat-a"},
         )  # fmt: skip
         await _wait_task(client, a_continues["invocation_id"])
         assert _state(data_root, a_continues["conversation_id"])["manager_session"] == new_a_ws
@@ -3035,6 +3084,31 @@ async def test_new_workspace_registration_failure_leaves_no_conversation(
 
 
 @pytest.mark.asyncio
+async def test_new_tasks_require_titles_before_any_launch(tmp_path: Path, data_root: Path) -> None:
+    data_root.mkdir(exist_ok=True)
+    (data_root / "orchestration.json").write_text('{"version":1,"preset":"split"}')
+    async with Client(mcp) as client:
+        good = {"prompt": "test", "provider": "claude", "role": "check output"}
+        for bad in (
+            {"provider": "claude"},
+            {"provider": "claude", "role": "   "},
+            {"provider": "claude", "swarm_role": "sub_boss"},
+            {"seat": "review-main", "access": "read"},
+            {"provider": "claude", "conversation_id": "existing"},
+        ):
+            unnamed = {"prompt": "test", **bad}
+            for tasks in ([unnamed], [good, unnamed]):
+                result = await client.call_tool(
+                    "start_agent", {"tasks": tasks, "title": "shared", "cwd": str(tmp_path)}
+                )
+                error = str(result.content)
+                assert result.is_error and f"tasks[{len(tasks) - 1}]: role is required" in error
+                assert f"item {len(tasks)}" in error
+                assert "model name" in error and "Nothing was started" in error
+                assert not (await _call(client, "list_invocations", {}))["invocations"]
+
+
+@pytest.mark.asyncio
 async def test_desk_role_is_validated_and_saved_with_tasks_and_seats(
     tmp_path: Path, data_root: Path
 ) -> None:
@@ -3075,11 +3149,25 @@ async def test_desk_role_is_validated_and_saved_with_tasks_and_seats(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "one", "role": "   "}],
+                "tasks": [
+                    {"provider": "claude", "prompt": "one", "session_id": "legacy", "role": "   "}
+                ],
                 "cwd": str(tmp_path),
             },
         )
         assert _state(data_root, str(blank["conversation_id"]))["tasks"][0]["role"] is None
+        old = await _wait_task(client, blank["invocation_id"])
+        resumed = await _call(
+            client,
+            "start_agent",
+            {"tasks": [{"session_id": old["session_id"], "prompt": "continue"}]},
+        )
+        await _wait_task(client, resumed["invocation_id"])
+        assert resumed["conversation_id"] == blank["conversation_id"]
+        assert [t["role"] for t in _state(data_root, blank["conversation_id"])["tasks"]] == [
+            None,
+            None,
+        ]
         for role in ("x" * 41, "bad\nrole", "bad\trole"):
             result = await client.call_tool(
                 "start_agent",
@@ -3435,7 +3523,11 @@ async def test_studio_enforces_discussion_defaults_before_saving(
             == saved["manager_session"]
         )
         result = await client.call_tool(
-            "start_agent", {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "x"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert result.is_error and "excluded by this host" in str(result.content)
         assert mcp_runtime.provider_selection() in str(result.content)
@@ -3463,7 +3555,10 @@ async def test_studio_enforces_discussion_defaults_before_saving(
             ("run_round", {"title": "Broken", "isolated": True, "members": seats}),
             (
                 "start_agent",
-                {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path)},
+                {
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": "x"}],
+                    "cwd": str(tmp_path),
+                },
             ),
         ):
             result = await client.call_tool(tool, arguments)
@@ -3504,7 +3599,11 @@ async def test_studio_records_defaulted_tasks_and_live_manager(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
                 ],
                 "cwd": str(tmp_path),
             },
@@ -3809,7 +3908,14 @@ async def test_forward_rejects_pending_discarded_and_absent_entries(
         result = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "blocked", "forward": [message_id]}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "blocked",
+                        "forward": [message_id],
+                    }
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "test-chat",
             },
@@ -4034,7 +4140,7 @@ async def test_forward_ids_resolve_after_restart(tmp_path: Path, data_root: Path
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "one"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "one"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "test-chat",
             },
@@ -4273,7 +4379,11 @@ async def test_native_prompt_inbox_validation_ownership_and_audit(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "QUESTION_CASE" if question else "work"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "QUESTION_CASE" if question else "work",
+                    }
                 ],
                 "cwd": str(tmp_path),
                 "title": "Native prompts",
@@ -4390,7 +4500,7 @@ async def test_final_task_save_keeps_the_prompt_audit_when_intermediate_saves_fa
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "work"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "work"}],
                 "cwd": str(tmp_path),
                 "title": "Audit",
                 "manager_session_id": "owner",
@@ -4725,7 +4835,12 @@ async def test_private_identity_receipts_live_history_and_native_alias_agree(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "check", "forward": [ended["message_id"]]}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "check",
+                        "forward": [ended["message_id"]],
+                    }
                 ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "names",
@@ -4750,18 +4865,20 @@ async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "REPORT_MODEL"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "REPORT_MODEL"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "resume-model",
             },
         )
         assert _data(first["identity"]) == {
-            "handle": "@未记录模型·Claude Code",
+            "handle": "@未记录模型·Claude Code·check",
             "model_source": "unknown",
         }
         first_done = await _wait_task(client, first["invocation_id"])
         session_id = str(first_done["session_id"])
-        assert _data(first_done["identity"]) == {"handle": "@claude-reported-model·Claude Code"}
+        assert _data(first_done["identity"]) == {
+            "handle": "@claude-reported-model·Claude Code·check"
+        }
 
         # Resuming the same session without model inherits the verified native model immediately.
         sleeping = await _call(
@@ -4778,7 +4895,7 @@ async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
             },
         )
         assert _data(sleeping["identity"]) == {
-            "handle": "@claude-reported-model·Claude Code",
+            "handle": "@claude-reported-model·Claude Code·check",
             "model_source": "native",
         }
         polled = await _call(
@@ -4792,7 +4909,7 @@ async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
             },
         )
         assert _data(cast(list[dict[str, Any]], polled["updates"])[0]["identity"]) == {
-            "handle": "@claude-reported-model·Claude Code",
+            "handle": "@claude-reported-model·Claude Code·check",
             "model_source": "native",
         }
         await _cancel(client, sleeping["invocation_id"])
@@ -4808,11 +4925,11 @@ async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
             },
         )
         assert _data(updated["identity"]) == {
-            "handle": "@claude-reported-model·Claude Code",
+            "handle": "@claude-reported-model·Claude Code·check",
             "model_source": "native",
         }
         updated_done = await _wait_task(client, updated["invocation_id"])
-        assert _data(updated_done["identity"]) == {"handle": "@claude-next-model·Claude Code"}
+        assert _data(updated_done["identity"]) == {"handle": "@claude-next-model·Claude Code·check"}
         saved_tasks = _state(data_root, str(first["conversation_id"]))["tasks"]
         assert saved_tasks[-1]["reported_model"] == "claude-next-model"
 
@@ -4832,7 +4949,7 @@ async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
             },
         )
         assert _data(switched["identity"]) == {
-            "handle": "@sonnet·Claude Code",
+            "handle": "@sonnet·Claude Code·check",
             "model_source": "requested",
         }
         await _wait_task(client, switched["invocation_id"])
@@ -4842,7 +4959,7 @@ async def test_resumed_session_inherits_reported_model_without_flashing_unknown(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "no model here"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "no model here"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "resume-model",
             },
@@ -5685,7 +5802,9 @@ async def test_isolated_task_rollbacks_resume_summary_errors_and_warnings(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "first turn", "isolation": {}}],
+                "tasks": [
+                    {"role": "check", "provider": "claude", "prompt": "first turn", "isolation": {}}
+                ],
                 "cwd": str(sub),
                 "manager_session_id": "boss-1",
             },
@@ -5737,7 +5856,7 @@ async def test_isolated_task_rollbacks_resume_summary_errors_and_warnings(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "plain"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "plain"}],
                 "cwd": str(repo),
                 "manager_session_id": "boss-1",
             },
@@ -6020,7 +6139,11 @@ async def test_codex_receipt_and_inbox_event_lifecycle(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
                 ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "boss-session",
@@ -6108,7 +6231,11 @@ async def test_inbox_snapshot_tracks_blocking_wait(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
                 ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "waiting-chat",
@@ -6716,6 +6843,7 @@ async def test_worktree_attachment_is_excluded_and_removed_before_auto_release(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "provider": "claude",
                         "prompt": "test",
                         "access": "read",
@@ -6766,6 +6894,7 @@ async def test_decision_receives_frozen_forward_head_without_the_source_body(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "prompt": "task brief " + "x" * 6000,
                         "access": "read",
                         "seat": "auto",
@@ -6948,7 +7077,7 @@ async def test_resume_forward_read_and_list_load_only_their_targets(
 ) -> None:
     def start(session: str, **task: object) -> dict[str, object]:
         return {
-            "tasks": [{"prompt": "check", "access": "read", **task}],
+            "tasks": [{"role": "check", "prompt": "check", "access": "read", **task}],
             "cwd": str(tmp_path),
             "manager_session_id": session,
         }
@@ -7187,7 +7316,9 @@ async def test_invalid_single_auto_seat_task_is_refused_before_the_decision_mode
         result = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "check", "access": "read", "seat": "auto", **task}],
+                "tasks": [
+                    {"role": "check", "prompt": "check", "access": "read", "seat": "auto", **task}
+                ],
                 "cwd": cwd,
                 "manager_session_id": "owner",
             },
@@ -7221,8 +7352,9 @@ async def test_compact_inbox_wait_says_how_to_read_back_the_results_it_received(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "check", "access": "read"},
+                    {"role": "check", "provider": "claude", "prompt": "check", "access": "read"},
                     {
+                        "role": "check",
                         "provider": "claude",
                         "prompt": f"{PRIVATE_NOTE_HEADER}SLEEP",
                         "access": "read",
@@ -7272,7 +7404,9 @@ async def test_oversized_refs_page_whole_text_through_a_cursor(
             client,
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": prompt, "access": "read"}],
+                "tasks": [
+                    {"role": "check", "provider": "claude", "prompt": prompt, "access": "read"}
+                ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "owner",
             },
@@ -7321,7 +7455,9 @@ async def test_list_isolates_invalid_task_elapsed_ms_and_broken_lock_dir(
                 client,
                 "start_agent",
                 {
-                    "tasks": [{"provider": "claude", "prompt": label, "access": "read"}],
+                    "tasks": [
+                        {"role": "check", "provider": "claude", "prompt": label, "access": "read"}
+                    ],
                     "cwd": str(tmp_path),
                     "manager_session_id": "owner",
                 },

@@ -228,7 +228,9 @@ async def test_specialist_seats_dispatch_every_difficulty_and_reject_disabled_re
         rejected = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "ok", "provider": "claude", "seat": "worker-easy"}],
+                "tasks": [
+                    {"role": "check", "prompt": "ok", "provider": "claude", "seat": "worker-easy"}
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -289,7 +291,10 @@ async def test_role_switches_filter_complete_published_schemas_and_member_fields
             if "explorer" in expected:
                 unbound = await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"prompt": "ok", "seat": "explorer-medium"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "prompt": "ok", "seat": "explorer-medium"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
                 assert unbound.is_error and "seat='explorer-easy'" in str(unbound.content)
             assert '"image-generator"' not in schemas
@@ -382,6 +387,7 @@ async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "prompt": "ok",
                         "provider": "claude",
                         "provider_options": {"model": "sonnet", "fast": True},
@@ -463,7 +469,10 @@ async def test_a_fast_seat_shows_dispatches_and_gives_way_when_its_model_has_non
         assert off["fast"] is False
         refused = await client.call_tool(
             "start_agent",
-            {"tasks": [{"prompt": "ok", "seat": "review-quick"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "prompt": "ok", "seat": "review-quick"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert refused.is_error and "no fast mode" in str(refused.content)
 
@@ -517,7 +526,10 @@ async def test_a_native_seat_says_its_fast_setting_cannot_apply(
             (
                 await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"prompt": "ok", "seat": "review-main"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "prompt": "ok", "seat": "review-main"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
             ).structured_content
         )
@@ -604,6 +616,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
     async with Client(mcp) as client:
         inherited = await _start_and_wait(client, session_id="session-e2e")
         assert inherited["conversation_id"] == started["conversation_id"]
+        assert "实现参数推断" in str(_payload(inherited["identity"])["handle"])
         assert inherited["provider"] == "claude"
         assert inherited["model"] == "chosen" and inherited["access"] == "write"
         assert "defaults_applied" not in inherited
@@ -783,7 +796,11 @@ async def test_start_agent_resume_unknown_ambiguous_and_foreign_history(
         )
         assert retired.is_error and "no longer supported" in str(retired.content)
         refused = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "ok", "provider": "devin"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "prompt": "ok", "provider": "devin"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert refused.is_error
 
@@ -817,12 +834,15 @@ async def test_start_agent_provider_inference_reports_unusable_seats_and_require
             path.write_text(content)
             result = await client.call_tool(
                 "start_agent",
-                {"tasks": [{"prompt": "ok", "seat": "worker-easy"}], "cwd": str(tmp_path)},
+                {
+                    "tasks": [{"role": "check", "prompt": "ok", "seat": "worker-easy"}],
+                    "cwd": str(tmp_path),
+                },
             )
             assert result.is_error and expected in str(result.content)
         write_group_seats(path, {"version": 1, "preset": "split", "worker": {"easy": seat}})
         missing_cwd = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "ok", "seat": "worker-easy"}]}
+            "start_agent", {"tasks": [{"role": "check", "prompt": "ok", "seat": "worker-easy"}]}
         )
         assert missing_cwd.is_error and "cwd is required" in str(missing_cwd.content)
         monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
@@ -830,7 +850,10 @@ async def test_start_agent_provider_inference_reports_unusable_seats_and_require
             (
                 await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"prompt": "ok", "seat": "worker-easy"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "prompt": "ok", "seat": "worker-easy"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
             ).structured_content
         )
@@ -869,7 +892,10 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert "image-generator" not in catalog and "image_generation" not in catalog
         missing = await client.call_tool(
             "start_agent",
-            {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "prompt": "ok", "seat": "image-generator"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert missing.is_error and "does not exist in seats.json" in str(missing.content)
 
@@ -946,7 +972,10 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert "image-generator" not in str(await client.list_tools())
         disabled = await client.call_tool(
             "start_agent",
-            {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "prompt": "ok", "seat": "image-generator"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert disabled.is_error and "not enabled" in str(disabled.content)
         bypass = await _start_and_wait(
@@ -963,7 +992,10 @@ async def test_image_generator_seat_defaults_access_resume_and_native(
         assert "image-generator" not in str(await client.list_tools())
         native = await client.call_tool(
             "start_agent",
-            {"tasks": [{"prompt": "ok", "seat": "image-generator"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "prompt": "ok", "seat": "image-generator"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert native.is_error and "not configured" in str(native.content)
 
@@ -987,7 +1019,10 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "blocker"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "blocker"}],
+                "cwd": str(tmp_path),
+            },
         )
         receipt = _payload(started.structured_content)
         assert receipt["supports_steer"] is False
@@ -998,7 +1033,10 @@ async def test_mcp_blocker_interrupts_default_wait_with_bounded_public_output(
             while True:
                 other_result = await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"provider": "codebuddy", "prompt": "hi"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "provider": "codebuddy", "prompt": "hi"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
                 assert not other_result.is_error, other_result.content
                 other = _payload(other_result.structured_content)
@@ -1331,7 +1369,10 @@ async def test_mcp_starts_and_waits_for_provider_with_structured_result(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "finish"}],
+                "cwd": str(tmp_path),
+            },
         )
         started_payload = _payload(started.structured_content)
         running_payloads: list[dict[str, object]] = []
@@ -1568,7 +1609,10 @@ async def test_wait_window_and_sequences_preserve_inbox_delivery(
             (
                 await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"provider": "claude", "prompt": "sleep"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "provider": "claude", "prompt": "sleep"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
             ).structured_content
         )
@@ -1617,7 +1661,10 @@ async def test_wait_window_and_sequences_preserve_inbox_delivery(
             (
                 await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"provider": "claude", "prompt": "ok"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "provider": "claude", "prompt": "ok"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
             ).structured_content
         )
@@ -1651,7 +1698,7 @@ async def test_dispatch_wait_keeps_short_window_in_long_wait_session(
                     await client.call_tool(
                         "start_agent",
                         {
-                            "tasks": [{"provider": "claude", "prompt": "sleep"}],
+                            "tasks": [{"role": "check", "provider": "claude", "prompt": "sleep"}],
                             "cwd": str(tmp_path),
                             "wait": True,
                         },
@@ -1675,7 +1722,7 @@ async def test_mcp_wait_any_and_list_invocations_expose_handles_without_task_tex
             started = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"provider": "claude", "prompt": prompt}],
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": prompt}],
                     "cwd": str(tmp_path),
                     "manager_model": "test-manager",
                     "title": "Task receipt",
@@ -1752,7 +1799,11 @@ async def test_mcp_rejects_titles_wider_than_one_short_line(tmp_path: Path, titl
     async with Client(mcp) as client:
         task = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "codex", "prompt": "x"}], "cwd": str(tmp_path), "title": title},
+            {
+                "tasks": [{"role": "check", "provider": "codex", "prompt": "x"}],
+                "cwd": str(tmp_path),
+                "title": title,
+            },
         )
         show = await client.call_tool("run_round", {"prompt": "x", "title": title})
         one_seat = await client.call_tool(
@@ -1776,7 +1827,10 @@ async def test_mcp_schema_rejects_invalid_provider_with_actionable_error(tmp_pat
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "unknown", "prompt": "finish"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "unknown", "prompt": "finish"}],
+                "cwd": str(tmp_path),
+            },
         )
 
     assert result.is_error is True
@@ -1796,7 +1850,7 @@ async def test_mcp_rejects_non_absolute_cwd_with_retry_guidance(cwd: str) -> Non
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": cwd},
+            {"tasks": [{"role": "check", "provider": "claude", "prompt": "finish"}], "cwd": cwd},
         )
 
     assert result.is_error is True
@@ -1831,7 +1885,14 @@ async def test_mcp_rejects_invalid_options_before_starting(
         result = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": provider, "prompt": "finish", "provider_options": options}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "provider": provider,
+                        "prompt": "finish",
+                        "provider_options": options,
+                    }
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -1853,7 +1914,15 @@ async def test_mcp_rejects_arguments_outside_the_schema(
         result = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "pi", "prompt": "finish", "model": "m", "effort": "max"}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "provider": "pi",
+                        "prompt": "finish",
+                        "model": "m",
+                        "effort": "max",
+                    }
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -1866,7 +1935,7 @@ async def test_mcp_rejects_arguments_outside_the_schema(
         invalid = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "check", "effort": "max", "model": "m"}],
+                "tasks": [{"role": "check", "prompt": "check", "effort": "max", "model": "m"}],
                 "manager_session_id": "boss",
             },
         )
@@ -1887,7 +1956,10 @@ async def test_mcp_reports_preparation_io_failure(
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "grok", "prompt": "finish"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "grok", "prompt": "finish"}],
+                "cwd": str(tmp_path),
+            },
         )
 
     assert result.is_error is True
@@ -1905,7 +1977,10 @@ async def test_mcp_expired_invocation_returns_tool_error(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "complete"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "complete"}],
+                "cwd": str(tmp_path),
+            },
         )
         invocation_id = _payload(started.structured_content)["invocation_id"]
         finished = await client.call_tool("wait", {"ids": [invocation_id]})
@@ -1942,7 +2017,10 @@ async def test_mcp_provider_launch_failure_is_structured_and_hides_traceback(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "finish"}],
+                "cwd": str(tmp_path),
+            },
         )
         invocation_id = _payload(started.structured_content)["invocation_id"]
         finished = await client.call_tool("wait", {"ids": [invocation_id]})
@@ -2012,7 +2090,10 @@ async def test_stdio_enforces_host_exclusions_before_launch(
         assert details["permitted"] is False
         rejected = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "codex", "prompt": "finish"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "codex", "prompt": "finish"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert rejected.is_error is True
         assert "excluded by this host" in str(rejected.content)
@@ -2031,7 +2112,10 @@ async def test_stdio_enforces_host_exclusions_before_launch(
         else:
             started = await client.call_tool(
                 "start_agent",
-                {"tasks": [{"provider": "claude", "prompt": "finish"}], "cwd": str(tmp_path)},
+                {
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": "finish"}],
+                    "cwd": str(tmp_path),
+                },
             )
             assert started.is_error is False
             finished = await client.call_tool(
@@ -2352,7 +2436,10 @@ async def test_members_report_corrupt_files_without_overwriting_them(
             for tool, arguments in (
                 (
                     "start_agent",
-                    {"tasks": [{"provider": "claude", "prompt": "x"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "provider": "claude", "prompt": "x"}],
+                        "cwd": str(tmp_path),
+                    },
                 ),
                 (
                     "run_round",
@@ -2438,7 +2525,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
                             "prompt": "ok",
                             "provider_options": options,
                             "session_id": session_id,
-                            "role": role,
+                            "role": role if session_id else role or "check",
                             "seat": seat,
                             "access": access,
                         }
@@ -2581,7 +2668,9 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             rejected = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"prompt": "ok", "provider": "claude", "seat": name}],
+                    "tasks": [
+                        {"role": "check", "prompt": "ok", "provider": "claude", "seat": name}
+                    ],
                     "cwd": str(tmp_path),
                 },
             )
@@ -2608,18 +2697,33 @@ async def test_members_apply_defaults_and_enforce_each_mode(
             result = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"provider": "claude", "prompt": "ok", "provider_options": options}],
+                    "tasks": [
+                        {
+                            "role": "check",
+                            "provider": "claude",
+                            "prompt": "ok",
+                            "provider_options": options,
+                        }
+                    ],
                     "cwd": str(tmp_path),
                 },
             )
             assert result.is_error
         rejected = await client.call_tool(
-            "start_agent", {"tasks": [{"provider": "codex", "prompt": "ok"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "provider": "codex", "prompt": "ok"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert rejected.is_error and "claude/chosen" in str(rejected.content)
         monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
         rejected = await client.call_tool(
-            "start_agent", {"tasks": [{"provider": "claude", "prompt": "ok"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "ok"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert rejected.is_error and "excluded by this host" in str(rejected.content)
         assert mcp_runtime.provider_selection() in str(rejected.content)
@@ -2712,7 +2816,10 @@ async def test_cooldown_rejects_task_and_new_meeting_before_saving(
         for name, arguments in (
             (
                 "start_agent",
-                {"tasks": [{"provider": "claude", "prompt": "ok"}], "cwd": str(tmp_path)},
+                {
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": "ok"}],
+                    "cwd": str(tmp_path),
+                },
             ),
             (
                 "run_round",
@@ -2800,7 +2907,10 @@ async def test_quota_blocker_points_to_resuming_with_another_model(
     async with Client(mcp) as client:
         started = await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": "quota blocker"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "quota blocker"}],
+                "cwd": str(tmp_path),
+            },
         )
         invocation_id = _payload(started.structured_content)["invocation_id"]
         async with asyncio.timeout(10):
@@ -3246,6 +3356,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "provider": "claude",
                                 "prompt": "HOLD_OPEN",
                                 "isolation": {"ref": "main"},
@@ -3306,7 +3417,13 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "tasks": [{"provider": "claude", "prompt": "WRITE_FILES original body"}],
+                        "tasks": [
+                            {
+                                "role": "check",
+                                "provider": "claude",
+                                "prompt": "WRITE_FILES original body",
+                            }
+                        ],
                         "cwd": str(iso["cwd"]),
                         "manager_session_id": "chat-1",
                     },
@@ -3418,7 +3535,14 @@ async def test_mcp_isolated_dirs_lists_a_repo_and_releases_other_workspaces_with
                 await client.call_tool(
                     "start_agent",
                     {
-                        "tasks": [{"provider": "claude", "prompt": "sleep", "isolation": {}}],
+                        "tasks": [
+                            {
+                                "role": "check",
+                                "provider": "claude",
+                                "prompt": "sleep",
+                                "isolation": {},
+                            }
+                        ],
                         "cwd": str(repo),
                         "manager_session_id": "chat-old",
                     },
@@ -3536,6 +3660,7 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "provider": "claude",
                                 "prompt": "TURN_ONE_READ",
                                 "access": "read",
@@ -3720,6 +3845,7 @@ async def test_mcp_collapsed_isolated_dir_list_resume_and_release(
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "provider": "claude",
                                 "prompt": "TURN_ONE",
                                 "access": "write",
@@ -3862,7 +3988,7 @@ async def test_creating_an_isolated_directory_does_not_block_the_event_loop(
         result = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "ok", "isolation": {}}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "ok", "isolation": {}}],
                 "cwd": str(tmp_path / "repo"),
                 "manager_session_id": "chat-1",
             },
@@ -4277,7 +4403,8 @@ async def test_own_seats_publish_dispatch_and_recommend_end_to_end(
         # The user deleted a seat the boss was about to use: no other seat takes its place.
         _write_own_seats([s for s in seats if s["id"] != "write-b"])
         gone = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "ok", "seat": "write-b"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"role": "check", "prompt": "ok", "seat": "write-b"}], "cwd": str(tmp_path)},
         )
         assert gone.is_error and "does not exist" in str(gone.content)
         tools = await client.list_tools(cache_mode="refresh")
@@ -4719,7 +4846,7 @@ async def test_concurrent_writers_of_one_boss_in_one_checkout_isolate_all_but_on
 
     def write(prompt: str, cwd: Path) -> dict[str, object]:
         return {
-            "tasks": [{"provider": "claude", "access": "write", "prompt": prompt}],
+            "tasks": [{"role": "check", "provider": "claude", "access": "write", "prompt": prompt}],
             "cwd": str(cwd),
         }
 
@@ -4815,7 +4942,14 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "tasks": [{"prompt": "sleep", "seat": "write-a", "access": "write"}],
+                        "tasks": [
+                            {
+                                "role": "check",
+                                "prompt": "sleep",
+                                "seat": "write-a",
+                                "access": "write",
+                            }
+                        ],
                         "cwd": str(one),
                     },
                 )
@@ -4861,8 +4995,8 @@ async def test_start_agent_isolates_a_writer_where_another_of_the_boss_writes(
         good, broken = await run(
             [pick, pick],
             [
-                {"access": "write", "prompt": "甲", "cwd": str(plain)},
-                {"access": "write", "prompt": "乙", "cwd": str(plain)},
+                {"role": "check", "access": "write", "prompt": "甲", "cwd": str(plain)},
+                {"role": "check", "access": "write", "prompt": "乙", "cwd": str(plain)},
             ],
         )
         assert good["status"] == "running" and "isolation" not in good
@@ -5127,7 +5261,7 @@ async def test_a_broken_decision_target_blocks_automatic_selection_only(
             (
                 "start_agent",
                 {
-                    "tasks": [{"prompt": "ok", "seat": "auto", "access": "write"}],
+                    "tasks": [{"role": "check", "prompt": "ok", "seat": "auto", "access": "write"}],
                     "cwd": str(tmp_path),
                 },
             ),
@@ -5163,7 +5297,7 @@ def _batch_task(task: str, access: str, cwd: Path, **extra: object) -> dict[str,
     if access == "write" and not (cwd / ".git").exists():
         _light_repo(cwd)
     cwd.mkdir(exist_ok=True)
-    return {"access": access, "prompt": task, "cwd": str(cwd), **extra}
+    return {"role": "check", "access": access, "prompt": task, "cwd": str(cwd), **extra}
 
 
 async def _finish(client: Client, results: Sequence[Mapping[str, object]]) -> None:
@@ -5424,6 +5558,10 @@ async def test_start_agent_checks_everything_free_before_any_decision(
             {"tasks": [good, {**good, "cwd": str(tmp_path / "gone")}]},
             "tasks[1]: cwd is not a directory",
         )
+        await refused(
+            {"tasks": [good, {k: v for k, v in good.items() if k != "role"}]},
+            "tasks[1]: role is required",
+        )
         await refused({"tasks": [good, {**good, "role": "x" * 41}]}, "tasks[1]: role must contain")
         # What the tool does not take.
         await refused(
@@ -5457,7 +5595,8 @@ async def test_start_agent_refuses_the_whole_call_beyond_the_free_capacity(
     )
     async with Client(mcp) as client:
         busy = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "sleep", "seat": "a"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {"tasks": [{"role": "check", "prompt": "sleep", "seat": "a"}], "cwd": str(tmp_path)},
         )
         assert not busy.is_error, busy.content
         result = await client.call_tool(
@@ -5667,7 +5806,7 @@ async def test_start_agent_spreads_a_batch_over_accounts_as_they_fill(
         ]
     )
     decision.answers = [ChoiceAnswer("custom:role a", {"custom:role a": 0.9}, confidence=0.9)] * 3
-    one = {"access": "read", "prompt": "sleep"}
+    one = {"role": "check", "access": "read", "prompt": "sleep"}
     async with Client(mcp) as client:
         result = await client.call_tool(
             "start_agent",
@@ -5691,7 +5830,7 @@ async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
 ) -> None:
     _install_fake_claude(tmp_path, monkeypatch)
     _write_own_seats([_own_seat("a", "claude", "write")], picker="boss")
-    claude = {"provider": "claude", "prompt": "ok"}
+    claude = {"role": "check", "provider": "claude", "prompt": "ok"}
     async with Client(mcp) as client:
         tools = await client.list_tools(cache_mode="refresh")
         assert [tool.name for tool in tools.tools] == EXPECTED_TOOLS
@@ -5720,8 +5859,8 @@ async def test_start_agent_takes_batches_in_every_mode_with_per_item_seats(
             "start_agent",
             {
                 "tasks": [
-                    {"prompt": "ok", "seat": "b", "access": "read"},
-                    {"prompt": "ok", "access": "read"},
+                    {"role": "check", "prompt": "ok", "seat": "b", "access": "read"},
+                    {"role": "check", "prompt": "ok", "access": "read"},
                     {**claude, "access": "read"},
                 ],
                 "cwd": str(tmp_path),
@@ -5775,7 +5914,7 @@ async def test_batch_refreshes_the_inbox_once_whatever_follows(
         monkeypatch.setattr(mcp_dispatch, "wait_for_handles", gather)
         monkeypatch.setattr(mcp_dispatch, "point_at_wait", point)
         monkeypatch.setattr(mcp_runtime.Runtime, "refresh_inbox", refresh)
-        task = {"provider": "claude", "prompt": "ok"}
+        task = {"role": "check", "provider": "claude", "prompt": "ok"}
         result = await client.call_tool(
             "start_agent", {"tasks": [task, task], "cwd": str(tmp_path), "wait": wait}
         )
@@ -5793,7 +5932,9 @@ async def test_start_agent_wait_gathers_every_task_or_returns_when_one_needs_the
     plain.mkdir()
 
     def tasks(*prompts: str, **extra: object) -> list[dict[str, object]]:
-        return [{"provider": "claude", "prompt": prompt, **extra} for prompt in prompts]
+        return [
+            {"role": "check", "provider": "claude", "prompt": prompt, **extra} for prompt in prompts
+        ]
 
     async with Client(mcp) as client:
         # Every task ends before the call returns, all in one reply within the cap.
@@ -6006,8 +6147,8 @@ async def test_decision_candidate_and_batch_use_available_fallback(
             "start_agent",
             {
                 "tasks": [
-                    {"prompt": "one", "access": "read", "cwd": str(tmp_path)},
-                    {"prompt": "two", "access": "write", "cwd": str(tmp_path)},
+                    {"role": "check", "prompt": "one", "access": "read", "cwd": str(tmp_path)},
+                    {"role": "check", "prompt": "two", "access": "write", "cwd": str(tmp_path)},
                 ]
             },
         )
@@ -6071,6 +6212,7 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "seat": "image-generator",
                         "prompt": "draw",
                         "provider_options": {"model": "explicit-image"},
@@ -6095,13 +6237,23 @@ async def test_image_fallback_skips_host_cli_and_hides_all_native(
             )
             blocked = await client.call_tool(
                 "start_agent",
-                {"tasks": [{"seat": "image-generator", "prompt": "draw"}], "cwd": str(tmp_path)},
+                {
+                    "tasks": [{"role": "check", "seat": "image-generator", "prompt": "draw"}],
+                    "cwd": str(tmp_path),
+                },
             )
             assert blocked.is_error and "Image CLI is the host's own CLI" in str(blocked.content)
         explicit_host = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"seat": "image-generator", "provider": "codex", "prompt": "draw"}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "seat": "image-generator",
+                        "provider": "codex",
+                        "prompt": "draw",
+                    }
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -6263,13 +6415,19 @@ async def test_an_added_image_card_dispatches_by_its_own_id_and_never_borrows_an
         anime.pop("fallbacks")
         _write_own_seats(seats, picker="boss")
         refused = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "ok", "seat": "s-anime1"}], "cwd": str(tmp_path)}
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "prompt": "ok", "seat": "s-anime1"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert refused.is_error and "worker-medium" not in str(refused.content)
         explicit = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "ok", "seat": "s-anime1", "provider": "codex"}],
+                "tasks": [
+                    {"role": "check", "prompt": "ok", "seat": "s-anime1", "provider": "codex"}
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -6320,6 +6478,7 @@ async def test_decision_image_fallback_skips_host_cli(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "seat": "image-generator",
                         "prompt": "image-generator",
                         "provider_options": {"model": "explicit"},
@@ -6333,7 +6492,9 @@ async def test_decision_image_fallback_skips_host_cli(
         exhausted = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"seat": "image-generator", "prompt": "image-generator"}],
+                "tasks": [
+                    {"role": "check", "seat": "image-generator", "prompt": "image-generator"}
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -6779,8 +6940,8 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
                         "cwd": str(tmp_path),
                         "manager_session_id": "boss-1",
                         "tasks": [
-                            {"access": "read", "prompt": "a"},
-                            {"access": "write", "prompt": "b"},
+                            {"role": "check", "access": "read", "prompt": "a"},
+                            {"role": "check", "access": "write", "prompt": "b"},
                         ],
                     },
                 )
@@ -6816,7 +6977,14 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
                 await client.call_tool(
                     "start_agent",
                     {
-                        "tasks": [{"seat": "auto", "access": "write", "prompt": "native draw"}],
+                        "tasks": [
+                            {
+                                "role": "check",
+                                "seat": "auto",
+                                "access": "write",
+                                "prompt": "native draw",
+                            }
+                        ],
                         "cwd": str(tmp_path),
                         "manager_session_id": "boss-1",
                     },
@@ -6916,7 +7084,10 @@ async def test_decision_random_candidates_dispatch_resume_and_scope(
         provider_health.record(root, "claude", "auth")
         exhausted = await client.call_tool(
             "start_agent",
-            {"tasks": [{"seat": "write-mix", "prompt": "fail"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "seat": "write-mix", "prompt": "fail"}],
+                "cwd": str(tmp_path),
+            },
         )
         assert exhausted.is_error and "auth" in str(exhausted.content)
 
@@ -6969,7 +7140,7 @@ async def test_decision_random_candidates_draw_by_weight_each_time_and_keep_resu
                     {
                         "cwd": str(tmp_path),
                         "manager_session_id": "boss-1",
-                        "tasks": [{"access": "read", "prompt": "sleep"}] * 3,
+                        "tasks": [{"role": "check", "access": "read", "prompt": "sleep"}] * 3,
                     },
                 )
             ).structured_content
@@ -7329,7 +7500,10 @@ async def test_native_seat_receipt_uses_antigravity_host_guidance(
             (
                 await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"prompt": "ok", "seat": "worker-easy"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "prompt": "ok", "seat": "worker-easy"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
             ).structured_content
         )
@@ -7426,7 +7600,7 @@ async def test_t3_child_thread_refuses_orchestration_tools_and_keeps_readonly_an
         monkeypatch.setenv("T3CODE_THREAD_ID", "thread:delegated-task:child-1")
         t3.reset_t3_mode_cache()
         always_refused_calls: list[tuple[str, dict[str, Any]]] = [
-            ("start_agent", {"tasks": [{"prompt": "hi"}], "cwd": str(tmp_path)}),
+            ("start_agent", {"tasks": [{"role": "check", "prompt": "hi"}], "cwd": str(tmp_path)}),
             ("run_round", {"prompt": "hi"}),
             ("decide_answers", {"round_id": "r1", "decisions": {"a": "publish"}}),
             ("handoff", {}),
@@ -7950,7 +8124,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
 
         # 2. start_agent refused by name with guidance (including resume hint).
         dispatch_refusals: list[tuple[str, dict[str, Any]]] = [
-            ("start_agent", {"tasks": [{"prompt": "hi"}], "cwd": str(tmp_path)}),
+            ("start_agent", {"tasks": [{"role": "check", "prompt": "hi"}], "cwd": str(tmp_path)}),
             ("start_agent", {"tasks": [{"prompt": "hi", "session_id": "old-sess"}]}),
         ]
         for name, args in dispatch_refusals:
@@ -8234,7 +8408,7 @@ async def test_t3_main_orchestration_recommend_list_members_refusal_and_wait(
         )
         assert broken_rec.is_error is True and "config_error" in str(broken_rec.content)
         broken_start = await client.call_tool(
-            "start_agent", {"tasks": [{"prompt": "x"}], "cwd": str(tmp_path)}
+            "start_agent", {"tasks": [{"role": "check", "prompt": "x"}], "cwd": str(tmp_path)}
         )
         assert broken_start.is_error is True and "t3-seats.json" in str(broken_start.content)
         broken_members = await client.call_tool("list_members", {})
@@ -9120,7 +9294,7 @@ for line in sys.stdin:
              "turn": {"id": "turn", "status": "completed", "items": []}})
 """,
     )
-    task = {"provider": "codex", "prompt": "run"}
+    task = {"role": "check", "provider": "codex", "prompt": "run"}
     args = {**task, "cwd": str(tmp_path)}
     async with Client(mcp) as client:
         for provider in ("codex", "antigravity"):
@@ -9199,7 +9373,9 @@ async def test_dispatch_uses_prompt_title_and_collab_tools_use_native_chat_id(
         started = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": title + "查\ntake a nap"}],
+                "tasks": [
+                    {"role": "check", "provider": "claude", "prompt": title + "查\ntake a nap"}
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -9263,7 +9439,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         no_cross = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "mid", "seat": "s-9c47", "access": "write"}],
+                "tasks": [{"role": "check", "prompt": "mid", "seat": "s-9c47", "access": "write"}],
                 "cwd": str(tmp_path),
             },
         )
@@ -9277,7 +9453,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         disabled = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "doc", "seat": "s-45ab", "access": "write"}],
+                "tasks": [{"role": "check", "prompt": "doc", "seat": "s-45ab", "access": "write"}],
                 "cwd": str(tmp_path),
             },
         )
@@ -9309,7 +9485,10 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
             (
                 await client.call_tool(
                     "start_agent",
-                    {"tasks": [{"prompt": "hi", "seat": "worker-easy"}], "cwd": str(tmp_path)},
+                    {
+                        "tasks": [{"role": "check", "prompt": "hi", "seat": "worker-easy"}],
+                        "cwd": str(tmp_path),
+                    },
                 )
             ).structured_content
         )
@@ -9342,7 +9521,10 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
     async with Client(mcp) as client:
         review_err = await client.call_tool(
             "start_agent",
-            {"tasks": [{"prompt": "rev", "seat": "review-main"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "prompt": "rev", "seat": "review-main"}],
+                "cwd": str(tmp_path),
+            },
         )
     review_err_text = str(review_err.content)
     assert review_err.is_error
@@ -9356,6 +9538,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         start_schema = start_tool.input_schema
         Draft202012Validator.check_schema(start_schema)
         task_props = _task_schema(start_schema)["properties"]
+        assert "title" in task_props["role"]["description"]
         forward_description = task_props["forward"]["description"]
         assert len(forward_description.encode()) <= 150
         assert all(term in forward_description for term in ("wait", "message_id", "session_id"))
@@ -9382,6 +9565,7 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "prompt": "hi",
                         "provider": "claude",
                         "forward": [{"message_id": "c:t:1", "view": "bogus"}],
@@ -9394,7 +9578,14 @@ async def test_specialist_fallback_group_and_native_dispatch_offload(
         bad_iso = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "hi", "provider": "claude", "isolation": {"bogus": "1"}}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "prompt": "hi",
+                        "provider": "claude",
+                        "isolation": {"bogus": "1"},
+                    }
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -9573,6 +9764,7 @@ async def test_start_agent_isolated_ref_review_keeps_commit_auto_releases_and_pr
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "seat": "dev-medium",
                                 "access": "write",
                                 "isolation": {},
@@ -9597,6 +9789,7 @@ async def test_start_agent_isolated_ref_review_keeps_commit_auto_releases_and_pr
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "seat": "review-main",
                                 "access": "read",
                                 "isolation": {"ref": commit_v1},

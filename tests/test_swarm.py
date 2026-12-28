@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 from collections.abc import Callable
 from dataclasses import replace
@@ -52,6 +53,7 @@ def cli(*args):
     return json.loads(subprocess.check_output(
         [sys.executable,'-m','agentnave.collab.worker_cli',*args],timeout=10))
 def dispatch(prompt,access='read',**kwargs):
+    if 'seat' in kwargs: kwargs['role']='verify work'
     data=call('dispatch',prompt=prompt,access=access,**kwargs)
     assert data.get('status')=='queued_for_launch',data
     return data['invocation_id']
@@ -146,13 +148,13 @@ if '<swarm_updates>' in task:
         results={'status':call('status',invocation_id=handle)['child']['status']}
         if reply['reply']=='switched':
             results['review']=call('list-seats')['review']
-            results['new']=call('dispatch',seat='review-main',prompt='new',access='read')
+            results['new']=call('dispatch',role='check',seat='review-main',prompt='new',access='read')
         results['resume']=call('dispatch',session_id=event['session_id'],prompt='again',access='read')
         done(json.dumps(results))
     if event.get('output')=='wrote':
-        assert 'needs a review slot' in call('dispatch',seat='worker-easy',prompt='x',access='read',
+        assert 'needs a review slot' in call('dispatch',role='check',seat='worker-easy',prompt='x',access='read',
             implementers=['gpt-6'])['error']
-        reply=cli('dispatch','family-review','--seat','review-main','--access','read',
+        reply=cli('dispatch','family-review','--role','review','--seat','review-main','--access','read',
             '--implementer',handle,'--implementer','grok-5')
         assert reply['ok'],reply
         done('sent')
@@ -190,6 +192,15 @@ if task=="start-failed":
 if task in ('lead-only', 'lead-only named', 'lead-only art'):
     assert 'Team lead' in note or '组长' in note, note
     done("finished")
+if task=="check-names":
+    assert '--role' in note
+    for seat in ('worker-easy','review-main','auto'):
+        for extra in ({}, {'role':'   '}, {'role':'x'*41}, {'role':'bad\ntitle'}):
+            bad=call('dispatch',seat=seat,prompt='leaf',access='read',**extra)
+            assert not bad['ok'] and 'role' in bad['error'],bad
+    reply=cli('dispatch','leaf','--seat','worker-easy','--access','read','--role','  check docs  ')
+    assert reply['ok'],reply
+    done('sent')
 if task=="lead-auto":
     dispatch("leaf",seat="auto")
     done("delegated")
@@ -206,17 +217,17 @@ if task.startswith('depth '):
         '--access','read','--numstat','-',*extra],input=numstat.encode(),capture_output=True,timeout=10)
     done(out.stdout.decode())
 if task.startswith('misplaced '):
-    done(json.dumps(call('dispatch',prompt='x',access='read',seat='auto',implementers=['gpt-6'])))
+    done(json.dumps(call('dispatch',role='check',prompt='x',access='read',seat='auto',implementers=['gpt-6'])))
 if task.startswith('review-one '):
-    done(json.dumps(call('dispatch',seat=task.split()[1],prompt='reviewed',access='read')))
+    done(json.dumps(call('dispatch',role='check',seat=task.split()[1],prompt='reviewed',access='read')))
 if task.startswith('review-group '):
     slot=task.split()[1]
     seats=call('list-seats')
     assert set(seats['review'])=={'review-main','review-quick','review-verify'},seats
     assert all(s['access']=='read' for s in seats['review'].values())
-    refused=call('dispatch',seat=slot,prompt='write',access='write')
+    refused=call('dispatch',role='check',seat=slot,prompt='write',access='write')
     assert 'read-only' in refused['error'],refused
-    reply=call('dispatch',seat=slot,prompt='reviewed',access='read')
+    reply=call('dispatch',role='check',seat=slot,prompt='reviewed',access='read')
     if not reply['ok']:
         assert not seats['review'][slot]['available'],seats
         done(reply['error'])
@@ -226,12 +237,12 @@ if task.startswith("boss-"):
     assert 'Team lead' in note or '组长' in note, note
     seats=call('list-seats')
     assert seats['ok'] and [s['seat'] for s in seats['seats']]==['worker-easy'],seats
-    refused=call('dispatch',seat='security-reviewer',prompt='x',access='read')
+    refused=call('dispatch',role='check',seat='security-reviewer',prompt='x',access='read')
     assert 'review-verify' in refused['error'],refused
     for field in ('cwd','account','provider_options','provider','model','forward','swarm_role','parent_invocation_id'):
-        assert not call('dispatch',seat='worker-easy',prompt='x',access='read',**{field:'x'})['ok']
-    assert not call('dispatch',seat='worker-easy',prompt='x',access='write')['ok']
-    assert not call('dispatch',seat='worker-easy',prompt=os.environ['AGENTNAVE_WORKER_AUTH'],access='read')['ok']
+        assert not call('dispatch',role='check',seat='worker-easy',prompt='x',access='read',**{field:'x'})['ok']
+    assert not call('dispatch',role='check',seat='worker-easy',prompt='x',access='write')['ok']
+    assert not call('dispatch',role='check',seat='worker-easy',prompt=os.environ['AGENTNAVE_WORKER_AUTH'],access='read')['ok']
     assert not call('cancel',invocation_id='not-mine')['ok']
     if task=='boss-auto':
         assert call('recommend-seat',prompt='read',access='read')['seat']=='worker-easy'
@@ -247,7 +258,7 @@ if task.startswith('foreign '):
     response=call('dispatch',session_id=task.split()[1],prompt='x',access='read')
     assert response['code']=='session_not_in_group',response
     done('denied')
-assert not call('dispatch',seat='worker-easy',prompt='x',access='read')['ok']
+assert not call('dispatch',role='check',seat='worker-easy',prompt='x',access='read')['ok']
 assert not call('list-seats')['ok']
 if task=='reviewed':
     assert 'Read-only:' in note and 'No delegation' in note,note
@@ -356,6 +367,8 @@ async def _call(client: Client, tool: str, **kwargs: Any) -> dict[str, Any]:
 
 
 def _task(prompt: str, **kwargs: Any) -> dict[str, Any]:
+    if "session_id" not in kwargs and "conversation_id" not in kwargs:
+        kwargs.setdefault("role", "coordinate checks")
     return {
         "prompt": prompt,
         "seat": "worker-easy",
@@ -743,6 +756,22 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
         await _assert_all_released(client)
 
 
+async def test_group_dispatch_requires_role_and_projects_it_to_office(swarm: Path) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "check-names")
+        result = await _result(client, start["invocation_id"])
+        [child] = result["swarm"]["children"]
+        assert child["status"] == "succeeded"
+        assert _child_task(child).role == "check docs"
+        with sqlite3.connect(Path(os.environ["AGENTNAVE_DATA_DIR"]) / "agentnave.db") as db:
+            (body,) = db.execute(
+                "SELECT body FROM views WHERE conversation_id = ?", (child["conversation_id"],)
+            ).fetchone()
+        [desk] = json.loads(body)["director"]["tasks"]
+        assert desk["role"] == "check docs" and desk["seat"] == "worker-easy"
+        assert desk["swarm_role"] == "worker" and desk["access"] == "read"
+
+
 async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
     async with Client(mcp) as client:
         start = await _start(client, swarm, "boss-first")
@@ -750,13 +779,14 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         first, again = result["swarm"]["children"]
         assert first["session_id"] == again["session_id"]
         assert first["conversation_id"] == again["conversation_id"]
+        assert [t.role for t in _saved_turns(first["conversation_id"])] == ["verify work"] * 2
         assert "dispatched_by" not in first and "dispatched_by_invocation_id" not in first
         assert json.loads(result["output"])["events"][0]["output"] == "again"
         child_history = await _call(
             client, "read_conversation", conversation_id=first["conversation_id"]
         )
         assert all(
-            task["dispatched_by"] == "worker-easy"
+            task["dispatched_by"] == "coordinate checks"
             and task["dispatched_by_invocation_id"] == start["invocation_id"]
             for task in child_history["tasks"]
         )
@@ -1122,6 +1152,7 @@ async def test_swarm_reviews_stay_read_only_on_resume(swarm: Path, slot: str) ->
         result = await _result(client, start["invocation_id"])
         first, resumed = result["swarm"]["children"]
         assert first["session_id"] == resumed["session_id"]
+        assert [t.role for t in _saved_turns(first["conversation_id"])] == ["check"] * 2
         assert first["seat_fallback"]["position"] == 1
         # The writing lead had no workers, so it wrote the change itself.
         assert first["review_family"]["relation"] == "same"
@@ -1306,7 +1337,7 @@ async def test_review_slots_never_act_as_sub_boss(swarm: Path) -> None:
 async def test_sub_boss_retries_sessionless_start_in_place(swarm: Path, status: str) -> None:
     prompts = {"failed": "start-failed", "blocked": "lead-blocked", "cancelled": "lead-hold"}
     async with Client(mcp) as client:
-        start = await _start(client, swarm, prompts[status])
+        start = await _start(client, swarm, prompts[status], role="retry startup")
         assert "gather=false" in start["next"] and "wait(ids=" in start["next"]
         handle = start["invocation_id"]
         if status == "cancelled":
@@ -1325,6 +1356,7 @@ async def test_sub_boss_retries_sessionless_start_in_place(swarm: Path, status: 
         assert result["session_id"] and result["swarm"]["children"][0]["status"] == "succeeded"
         history = await _call(client, "read_conversation", conversation_id=thread)
         assert history["tasks"][0]["status"] == status
+        assert all(t.role == "retry startup" for t in _saved_turns(thread))
         assert history["tasks"][-1]["swarm_role"] == "sub_boss"
 
 
@@ -1711,7 +1743,7 @@ async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_rel
         "    body = html.unescape(prompt.split('<swarm_updates>', 1)[1].split('</swarm_updates>', 1)[0])\n"
         "    print(json.dumps({'type': 'result', 'result': body, 'session_id': 'sess-lead', 'num_turns': 1, 'is_error': False}))\n"
         "elif 'UNBORN_ISO' in prompt:\n"
-        "    proc = subprocess.run([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV', '--seat', 'review-main', '--access', 'read', '--isolation'], capture_output=True, text=True)\n"
+        "    proc = subprocess.run([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV', '--seat', 'review-main', '--role', 'review', '--access', 'read', '--isolation'], capture_output=True, text=True)\n"
         "    print(json.dumps({'type': 'result', 'result': proc.stdout, 'session_id': 'sess-unborn', 'num_turns': 1, 'is_error': False}))\n"
         "elif 'LEAD_PIN_REVIEW' in prompt:\n"
         "    (cwd / 'app.py').write_text('v = 1\\n', encoding='utf-8')\n"
@@ -1719,7 +1751,7 @@ async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_rel
         "    subprocess.run([*git, 'commit', '-q', '-m', 'v1'], check=True)\n"
         "    v1 = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
         "    (cwd / 'dirty.txt').write_text('wip\\n', encoding='utf-8')\n"
-        "    disp_raw = subprocess.check_output([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV_BODY', '--seat', 'review-main', '--access', 'read', '--isolation'], text=True)\n"
+        "    disp_raw = subprocess.check_output([py, '-m', 'agentnave.collab.worker_cli', 'dispatch', 'REV_BODY', '--seat', 'review-main', '--role', 'review', '--access', 'read', '--isolation'], text=True)\n"
         "    disp = json.loads(disp_raw)\n"
         "    assert disp['ok'] is True and disp['isolation_base_oid'] == v1, disp\n"
         "    assert any('dirty.txt' in w for w in disp.get('warnings', [])), disp\n"
@@ -1778,6 +1810,7 @@ async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_rel
             manager_session_id="boss-swarm-pin",
             tasks=[
                 {
+                    "role": "check",
                     "prompt": "LEAD_PIN_REVIEW",
                     "seat": "worker-easy",
                     "access": "write",
@@ -1884,6 +1917,7 @@ async def test_swarm_dispatch_isolation_refuses_if_parent_stops_during_head_snap
             "dispatch",
             {
                 "action": "dispatch",
+                "role": "review",
                 "prompt": "review",
                 "access": "read",
                 "seat": "review-main",

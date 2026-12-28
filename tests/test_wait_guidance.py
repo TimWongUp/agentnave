@@ -927,7 +927,11 @@ async def test_mcp_codex_blocking_wait_includes_exec_yield_and_seq_increment(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": "Private instruction for you only:\nSLEEP"}
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "Private instruction for you only:\nSLEEP",
+                    }
                 ],
                 "cwd": str(tmp_path),
             },
@@ -2002,6 +2006,7 @@ async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_life
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "provider": "claude",
                                 "prompt": "Private instruction for you only:\nSLEEP",
                             }
@@ -2048,6 +2053,7 @@ async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_life
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "provider": "claude",
                                 "prompt": "Private instruction for you only:\nSLEEP",
                             }
@@ -2077,6 +2083,7 @@ async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_life
                     {
                         "tasks": [
                             {
+                                "role": "check",
                                 "provider": "claude",
                                 "prompt": "Private instruction for you only:\nSLEEP",
                             }

@@ -267,7 +267,7 @@ async def _run(client: Client, cwd: Path | str, **task: Any) -> dict[str, Any]:
     result = await client.call_tool(
         "start_agent",
         {
-            "tasks": [{"prompt": "go", **task}],
+            "tasks": [{"role": "check", "prompt": "go", **task}],
             "cwd": str(cwd),
             "manager_session_id": "boss-1",
         },
@@ -387,7 +387,7 @@ async def test_implementers_are_checked_before_anything_starts(boss: Path, root:
             result = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"prompt": "go", **task}],
+                    "tasks": [{"role": "check", "prompt": "go", **task}],
                     "cwd": str(boss),
                     "manager_session_id": "boss-1",
                 },
@@ -400,9 +400,15 @@ async def test_auto_seat_with_implementers_asks_no_decision_model(
     boss: Path, root: Path, decider: _Decider
 ) -> None:
     (root / "seats.json").write_text('{"version": 1, "picker": "decision"}')
-    item = {"prompt": "go", "seat": "auto", "access": "read", "implementers": ["gpt-6"]}
+    item = {
+        "role": "check",
+        "prompt": "go",
+        "seat": "auto",
+        "access": "read",
+        "implementers": ["gpt-6"],
+    }
     async with Client(mcp) as client:
-        for tasks in ([item], [item, {"prompt": "go", "access": "read"}]):
+        for tasks in ([item], [item, {"role": "check", "prompt": "go", "access": "read"}]):
             result = await client.call_tool(
                 "start_agent",
                 {"tasks": tasks, "cwd": str(boss), "manager_session_id": "boss-1"},
@@ -443,6 +449,7 @@ async def test_shared_checkout_counts_its_own_undeclared_and_failed_writers(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "prompt": "go",
                         "provider": "claude",
                         "provider_options": {"model": "sonnet"},
@@ -459,7 +466,7 @@ async def test_shared_checkout_counts_its_own_undeclared_and_failed_writers(
         started = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "go", "seat": "review-main"}],
+                "tasks": [{"role": "check", "prompt": "go", "seat": "review-main"}],
                 "cwd": str(boss),
                 "manager_session_id": "boss-1",
             },
@@ -489,6 +496,10 @@ def test_only_a_task_that_certainly_never_ran_is_left_out() -> None:
     assert not wrote(_saved(access="write", status="failed", never_started=True))
     assert not wrote(_saved(access="write", status="failed", error="start_failed"))
     assert not wrote(_saved(access="read")) and not wrote(_saved(seat="review-main"))
+    assert wrote(_saved(role="review-main"))
+    assert wrote(_saved(seat="worker-easy", role="security-reviewer"))
+    assert not wrote(_saved(seat="review-main", role="check permissions"))
+    assert not wrote(_saved(role="security-reviewer"))
     assert "never_started" not in _saved().model_dump()
 
 
@@ -829,7 +840,10 @@ async def test_boss_judges_depth_by_its_own_switch(
             assert ordinary.is_error and "not_enabled" in str(ordinary.content)
             auto = await client.call_tool(
                 "start_agent",
-                {"tasks": [{"prompt": "x", "seat": "auto", "access": "read"}], "cwd": str(boss)},
+                {
+                    "tasks": [{"role": "check", "prompt": "x", "seat": "auto", "access": "read"}],
+                    "cwd": str(boss),
+                },
             )
             assert auto.is_error and "picker=boss" in str(auto.content)
             assert len(decider.requests) == int(auto_depth)
@@ -913,7 +927,7 @@ async def test_broken_settings_stop_reviews_only(boss: Path, root: Path, decider
         assert listed["orchestration"]["picker"] == "decision" and "review-main" in listed["review"]
         review = await client.call_tool(
             "start_agent",
-            {"tasks": [{"prompt": "r", "seat": "review-main"}], "cwd": str(boss)},
+            {"tasks": [{"role": "check", "prompt": "r", "seat": "review-main"}], "cwd": str(boss)},
         )
         assert review.is_error and "review-settings.json" in str(review.content)
         depth = await client.call_tool(

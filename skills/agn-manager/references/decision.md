@@ -8,9 +8,9 @@
 
 | 情况 | 调用 |
 | --- | --- |
-| 一项任务 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`，`access` 按是否改文件填；`role` 写具体职责，不传 `provider` 和模型；命中专业员工时直接启动 |
+| 一项任务 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`，`access` 按是否改文件填；`role` 按[简报](briefs.md)填写，不传 `provider` 和模型；命中专业员工时直接启动 |
 | 点名专业员工 | 直接调 `start_bot`，或在 `start_agent` 项内传 `bot`（不传 `seat`，员工只用自己的固定工位）；点名不增权，找不到或重名报告 |
-| 几项互不依赖的任务（如一项调查拆成几份） | `start_agent` 的 `tasks` 传多项，每项各写 `access` 和 `prompt`，省略 `seat`；服务用一次决策请求为这些项选工位或专业员工并同时启动，点名工位、员工或 CLI 的项照单项规则启动 |
+| 几项互不依赖的任务（如一项调查拆成几份） | `start_agent` 的 `tasks` 传多项，每项各写 `role`、`access` 和 `prompt`，省略 `seat`；服务用一次决策请求为这些项选工位或专业员工并同时启动，点名工位、员工或 CLI 的项照单项规则启动 |
 | 先调查、之后可能在同一线程转入实现 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`、`access="read"`、带 `isolation`；简报只写调查这一步。服务按任务方向与难度从非生图工位中选位，任务仍按只读记录，回执 `recommendation.note` 说明原因；后续按主文件「先计划／调查后实现」 |
 | 接着同一线程干活 | 传 `session_id`，不传 `seat`，沿用原工位 |
 | 想先看选谁再定 | `recommend_seat`，`task` 直接传打算派发的 prompt，只返回选择、不启动；普通项按返回的 `seat` 派发，命中员工时把返回的 `bot` 交给 `start_bot`（开启同档候选随机选时，`native`、`model`、`effort` 只是按首个可用顺位的预测，以启动回执为准） |

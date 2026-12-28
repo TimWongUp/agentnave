@@ -494,7 +494,14 @@ async def test_non_t3_discovery_recommend_and_start_agent_direct_specialist_flow
         start_res = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"prompt": "给这个版本做一条宣传片", "access": "write", "seat": "auto"}],
+                "tasks": [
+                    {
+                        "role": "check",
+                        "prompt": "给这个版本做一条宣传片",
+                        "access": "write",
+                        "seat": "auto",
+                    }
+                ],
                 "cwd": str(work_dir),
                 "wait": True,
                 "manager_session_id": "boss-phase3-1",
@@ -806,7 +813,7 @@ async def test_non_t3_blocked_specialist_decision_failure_and_mixed_batch_isolat
             "start_agent",
             {
                 "tasks": [
-                    {"prompt": "改代码", "access": "write", "seat": "writer-easy"},
+                    {"role": "check", "prompt": "改代码", "access": "write", "seat": "writer-easy"},
                     {
                         "prompt": "写脚本",
                         "access": "write",
@@ -1444,7 +1451,7 @@ async def test_batch_names_a_specialist_like_a_single_start_and_same_host_skip_a
             "start_agent",
             {
                 "tasks": [
-                    {"prompt": "任务A", "seat": "w-seat", "access": "read"},
+                    {"role": "check", "prompt": "任务A", "seat": "w-seat", "access": "read"},
                     {"prompt": "任务B", "bot": "legacy"},  # omits access!
                 ],
                 "cwd": str(work_dir),
@@ -1457,6 +1464,7 @@ async def test_batch_names_a_specialist_like_a_single_start_and_same_host_skip_a
         assert len(results) == 2
         assert results[1]["bot"] == "legacy"
         assert results[1]["account"] == "claude-clean"
+        assert "旧版专员" in results[1]["identity"]["handle"]
         assert len(_read_traces(trace_file)) == 2
 
     # 2) Non-T3 host_cli_mode == "skip" blocks a bot whose seat is the host's own CLI.
@@ -1791,6 +1799,7 @@ async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
                 {
                     "tasks": [
                         {
+                            "role": "check",
                             "prompt": "剪辑视频",
                             "seat": "auto",
                             "access": "write",
@@ -1811,11 +1820,13 @@ async def test_auto_matched_specialist_rejects_unhonorable_explicit_fields(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "prompt": "剪辑视频 A",
                         "access": "write",
                         "provider_options": {"model": "opus"},
                     },
                     {
+                        "role": "check",
                         "prompt": "剪辑视频 B",
                         "access": "write",
                         "account": "claude-clean",
@@ -1918,8 +1929,8 @@ async def test_batch_auto_matched_specialist_falls_back_on_same_seat_without_rer
             "start_agent",
             {
                 "tasks": [
-                    {"prompt": "剪辑片段 1 SLEEP:0.6", "access": "read"},
-                    {"prompt": "剪辑片段 2 SLEEP:0.6", "access": "read"},
+                    {"role": "check", "prompt": "剪辑片段 1 SLEEP:0.6", "access": "read"},
+                    {"role": "check", "prompt": "剪辑片段 2 SLEEP:0.6", "access": "read"},
                 ],
                 "cwd": str(work_dir),
                 "manager_session_id": "boss-d2-batch",
@@ -2082,7 +2093,9 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
             res1 = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"prompt": "剪辑视频 1", "seat": "auto", "access": "read"}],
+                    "tasks": [
+                        {"role": "check", "prompt": "剪辑视频 1", "seat": "auto", "access": "read"}
+                    ],
                     "cwd": str(work_dir),
                     "manager_session_id": "boss-d2-single-1",
                 },
@@ -2142,7 +2155,9 @@ async def test_single_task_auto_specialist_falls_back_when_candidate_fills_or_co
             res3 = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"prompt": "剪辑视频 3", "seat": "auto", "access": "read"}],
+                    "tasks": [
+                        {"role": "check", "prompt": "剪辑视频 3", "seat": "auto", "access": "read"}
+                    ],
                     "cwd": str(work_dir),
                     "manager_session_id": "boss-d2-single-3",
                 },
@@ -2228,7 +2243,9 @@ async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselect
             res1 = await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"prompt": "剪辑竞态 1", "seat": "auto", "access": "write"}],
+                    "tasks": [
+                        {"role": "check", "prompt": "剪辑竞态 1", "seat": "auto", "access": "write"}
+                    ],
                     "cwd": str(work_dir),
                     "manager_session_id": "boss-d2-race-1",
                 },
@@ -2258,11 +2275,13 @@ async def test_specialist_capacity_race_between_verify_and_acquire_slot_reselect
                 {
                     "tasks": [
                         {
+                            "role": "check",
                             "prompt": "剪辑隔离竞态 2",
                             "access": "write",
                             "isolation": {},
                         },
                         {
+                            "role": "check",
                             "prompt": "剪辑隔离竞态 3",
                             "access": "write",
                         },

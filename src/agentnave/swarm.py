@@ -21,6 +21,7 @@ from agentnave.bot_roots import BotAssetsBlocked
 from agentnave.bots import build_bot_context, memory_root
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON, AllowedRef, SidecarError, SwarmSpec, WorkerBinding
+from agentnave.conversations_store import normalize_role
 from agentnave.core import TurnContinuation
 from agentnave.isolated.repo import (
     IsolationError,
@@ -248,6 +249,7 @@ class SwarmCoordinator:
     ) -> dict[str, object]:
         ensure_new_work_allowed(self.conversations.root, action="派发蜂群模式任务")
         check_implementers(req)
+        req.role = normalize_role(req.role, required=req.bot is None and req.session_id is None)
         if req.seat == "auto":
             if req.session_id or req.bot:
                 raise ValueError("Omit seat when resuming a session or naming a bot")
@@ -261,6 +263,10 @@ class SwarmCoordinator:
         if not binding.active or binding.revoked.is_set() or cancel is None or cancel.is_set():
             raise SidecarError(409, "parent_stopping", "Team lead turn ended")
         target = resolve_target(self.conversations, group.spec, req)
+        if target.bot is not None:
+            req.role = target.bot.name or target.bot.id
+        elif req.role is None and target.resumed is not None:
+            req.role = target.resumed.role
         isolation_ref: str | None = None
         warnings: tuple[str, ...] = ()
         if req.isolation:
@@ -645,7 +651,7 @@ class SwarmCoordinator:
                     req.prompt.splitlines()[0][:30],
                     None,
                     manager_workspace=workspace,
-                    role=(bot.name or bot.id) if bot is not None else None,
+                    role=req.role,
                     seat=target.seat,
                     access=req.access,
                     hold=hold,
