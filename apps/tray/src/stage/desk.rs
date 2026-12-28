@@ -24,6 +24,8 @@ pub(super) struct Desk {
     pub(super) fast: bool,
     // What the latest call is for; a private call without a role goes by its dispatch's title.
     pub(super) role: Option<String>,
+    // The opening line of the first brief it was given, for a desk without a role.
+    pub(super) brief: Option<(i64, String)>,
     // The specialist's stable id when the latest call was a specialist's; its name is `role`.
     pub(super) bot: Option<String>,
     pub(super) labelled: Option<i64>,
@@ -76,6 +78,33 @@ impl Desk {
             self.identified = Some(at);
             self.identity = identity.clone();
         }
+    }
+
+    /// The first call with a prompt says what the desk is for; later ones only carry on. One
+    /// without a time gives way to any with one, and what the service wakes a lead with is no brief.
+    pub(super) fn briefed(&mut self, at: Option<i64>, prompt: &str) {
+        const LIMIT: usize = 200;
+        let at = at.unwrap_or(i64::MAX);
+        let woken = prompt
+            .lines()
+            .nth(1)
+            .is_some_and(|line| line.starts_with("<swarm_updates>"));
+        if woken || self.brief.as_ref().is_some_and(|(old, _)| at >= *old) {
+            return;
+        }
+        let Some(line) = prompt
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.starts_with("```") && line.chars().any(char::is_alphanumeric))
+        else {
+            return;
+        };
+        let mut chars = line.chars();
+        let mut kept: String = chars.by_ref().take(LIMIT).collect();
+        if chars.next().is_some() {
+            kept.push('…');
+        }
+        self.brief = Some((at, kept));
     }
 
     pub(super) fn declare(&mut self, at: i64, access: Option<String>) {
@@ -188,6 +217,7 @@ impl Desk {
             "effort": self.effort,
             "fast": self.fast,
             "role": self.role,
+            "brief": self.brief.as_ref().map(|(_, line)| line),
             "bot": self.bot,
             "access": self.access.as_ref().map(|(_, access)| access),
             "identity": self.identity,

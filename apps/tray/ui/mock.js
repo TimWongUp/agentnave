@@ -1057,7 +1057,7 @@ All checks passed!
   // preview.html?mock&page=chat&scene=swarm&theme=dark&restart
   // Also &style=clockwork|tide · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
   // work, nobody ends) · &effort (every level at once, under a supervisor whose model names one) · &asks (several questions) ·
-  // &long (long names) · &meet=3,6 (a meeting for each number of seats) with &phase=run|review|idle, or all of them in turn.
+  // &long (long names) · &unnamed (leads and direct reports given no name, by what their briefs begin with) · &meet=3,6 (a meeting for each number of seats) with &phase=run|review|idle, or all of them in turn.
   // The first steer is already visible. A second one arrives, then gets a late ACK.
   // &demo plays an ordinary minute instead, over and over, &demo=30 from its 30th second on: work is handed out, a lead
   // hands on, someone asks and goes on, someone fails, all hand in, and they meet. The page only sees other answers to its
@@ -1266,6 +1266,19 @@ All checks passed!
       if (many || w.s >= 14) end("lint", "静态检查", 3, "跑一遍静态检查。", Infinity);
       if (many) for (const [i, [key, role]] of [["fonts", "字体核对"], ["zoom", "缩放回归"], ["focus", "键盘焦点"], ["motion", "动效核对"]].entries())
         task(key, role, i, i % 2 ? win : ui, role + "。", null, { question: q.has("asks") && i < 2 ? "先核对哪一屏？" : undefined });
+    }
+    if (q.has("unnamed")) for (const [i, [key, brief, alone]] of [
+      ["u-line", "核对设置页在窄窗口下的排版"],
+      ["u-opening", "# 你是设置页的组长，负责把账号列表改成两列并补回归测试"],
+      ["u-long", "把办公室环绕视图里所有圆盘的标题、连线、悬停卡片和读屏文字逐项核对一遍，列出和线性视图不一致的地方，再按影响大小排好先后"],
+      ["u-mixed", "> 修复 Codex app-server 在 Windows 11 上的 reconnect 超时"],
+      ["u-solo", "- You are a reviewer, check the release notes for v1.23.0", true],
+      ["u-none1", null], ["u-none2", null], ["u-none3", null, true],
+    ].entries()) {
+      const d = task(key, null, 2, null, brief || "", null, { leader: !alone });
+      if (!brief) messages.splice(messages.findIndex((m) => m.id === `task-${key}:task:1:prompt`), 1);
+      Object.assign(d, { brief, effort: "high" });
+      Object.assign(d.identity, { role: null, numbered: true, ordinal: 97 + i });
     }
     // Meetings in session: they speak in turn or all at once, then their answers wait for the supervisor, then it is over.
     const TALKS = [["theme-live", "配色评审"], ["ship", "发版前的风险清单"], ["perf", "性能取舍"]], DUTY = ["体验", "工程", "无障碍", "性能", "发布", "安全", "文档", "测试"];
