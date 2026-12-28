@@ -1119,6 +1119,10 @@ class Element extends Node {
     return this.shadowRoot;
   }
   focus() { doc.activeElement = this; }
+  contains(node) {
+    for (let cur = node; cur; cur = cur.parentNode) if (cur === this) return true;
+    return false;
+  }
   getBoundingClientRect() { return { width: 640, height: 180 }; }
   matches(sel) {
     if (sel === 'button[data-action]') return this.tagName === 'BUTTON' && this.hasAttribute('data-action');
@@ -1414,6 +1418,7 @@ confirmSteer.dispatchEvent({ type: 'click' });
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0].args)), {
     invocation_id: 'inv-1',
     mode: 'steer',
+    fallback: 'queue',
     message: '优先检查边界用例',
     manager_session_id: 'sess-1',
   });
@@ -1467,6 +1472,69 @@ confirmSteer.dispatchEvent({ type: 'click' });
   assert.equal(modalBackdrop.hidden, false, 'IME Esc must not close modal');
   doc.dispatchEvent({ type: 'keydown', key: 'Escape', isComposing: false, preventDefault() {} });
   assert.equal(modalBackdrop.hidden, true);
+
+  // 4c-2. An open dialog must raise the reported height above the short card, for every later
+  // report (errors, card refreshes), and closing it must restore the card height.
+  const reported = () => posted.filter(p => p.method === 'ui/notifications/size-changed').at(-1).params.height;
+  const pageRect = pageEl.getBoundingClientRect;
+  pageEl.getBoundingClientRect = () => ({ width: 640, height: 140 });
+  api.applyCardSnapshot(sampleCard, false);
+  assert.equal(reported(), 140);
+  for (const [action, id] of [['steer', 'inv-1'], ['answer', undefined], ['cancel', undefined]]) {
+    api.handleCardAction(action, id);
+    const opened = reported();
+    // Mock DOM: head 180 + body scrollHeight 120 + foot 180, plus dialog margins.
+    assert.ok(opened >= 480, `${action} dialog must report its own height, got ${opened}`);
+    api.applyCardSnapshot(sampleCard, false);
+    assert.equal(reported(), opened, 'card refresh must not shrink an open dialog');
+    modalBackdrop.querySelector('.modal-body').scrollHeight = 160;
+    api.applyCardSnapshot(sampleCard, false);
+    assert.equal(reported(), opened + 40, 'taller dialog content must raise the height');
+    api.closeModal();
+    assert.equal(reported(), 140, 'closing must restore the card height');
+  }
+  pageEl.getBoundingClientRect = pageRect;
+
+  // 4c-3. Queued receipts are reported as such and survive the follow-up refresh; failures
+  // are explained without the tool prefix, unknown ones keep their diagnosable text.
+  let steerReply = null;
+  api.setCallToolOverride(async (name) => {
+    if (name !== 'send_to_agent') return { structuredContent: sampleCard };
+    if (steerReply instanceof Error) throw steerReply;
+    return steerReply;
+  });
+  const steerOnce = async (reply) => {
+    steerReply = reply;
+    api.handleCardAction('steer', 'inv-1');
+    modalBackdrop.querySelector('textarea').value = '使用 computer use';
+    modalBackdrop.querySelector('.btn-primary').dispatchEvent({ type: 'click' });
+    await new Promise(r => setTimeout(r, 20));
+  };
+  const queued = (effect) => ({ structuredContent: { delivery_status: 'queued', takes_effect: effect } });
+  await steerOnce(queued('next_wake'));
+  assert.equal(modalBackdrop.hidden, true);
+  assert.ok(shadow.innerHTML.includes('插话已送达，组长会马上处理'));
+  await steerOnce(queued('next_turn'));
+  assert.ok(shadow.innerHTML.includes('插话已排队，本轮结束后处理'));
+  assert.ok(!shadow.innerHTML.includes('已送达'), 'queued must not claim live delivery');
+  await steerOnce({ structuredContent: { delivery_status: 'delivered', takes_effect: 'current_turn' } });
+  assert.ok(!shadow.innerHTML.includes('插话已排队'), 'a later live steer must clear the old notice');
+
+  const failure = (text) => ({ isError: true, content: [{ type: 'text', text }] });
+  const prefix = 'Error executing tool send_to_agent: send_to_agent failed: ';
+  for (const [reply, expected] of [
+    [failure(prefix + 'invocation has ended or is stopping'), '任务已结束或正在停止'],
+    [failure(prefix + 'Invocation inv-1 is no longer running'), '任务已结束或正在停止'],
+    [failure(prefix + 'Task inv-1 already has 8 queued messages'), '排队的消息已满'],
+    [new Error(prefix + "'Unknown or non-task invocation_id inv-1'"), '服务可能已重启'],
+    [failure(prefix + 'boom 42'), 'send_to_agent failed: boom 42'],
+  ]) {
+    await steerOnce(reply);
+    const shown = modalBackdrop.querySelector('.modal-error').textContent;
+    assert.ok(shown.includes(expected), shown);
+    assert.ok(!shown.includes('Error executing tool'), shown);
+    api.closeModal();
+  }
 
   // 4d. M5/V1: Truncated native_permission must NOT offer allow option!
   api.applyCardSnapshot({
