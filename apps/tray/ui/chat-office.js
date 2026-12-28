@@ -813,6 +813,15 @@ function renderSides(rec, c, ctx) {
 }
 
 // ---------------------------------------------------------------- desks
+// What stands under a figure in a wheel: the name of the work, never the model, which has the rim. Without a name it is the
+// opening of the first brief, less its list or heading marks and the clause that tells them who they are; without that, a number.
+const BRIEF_MARKS = /^(?:(?:#{1,6}|>|[-*+]|\d+[.)])\s+)+/;
+const BRIEF_ROLE = /^(?:你是(?!否)|You are (?:an?|the) ).*?(?:[，。；：！]|[,.;:!](?=\s|$))\s*/i;
+function deskTitle(d) {
+  if (d.role) return d.role;
+  const line = plain(d.brief).replace(BRIEF_MARKS, "").trim();
+  return line.replace(BRIEF_ROLE, "") || line || `${L("未命名", "Untitled")}${d.identity?.numbered ? ` #${d.identity.ordinal}` : ""}`;
+}
 function createDesk(d) {
   const rec = {
     key: d.key,
@@ -918,21 +927,21 @@ function updateDesk(rec, d, ctx, folded = false) {
   // Only what needs someone stands over a figure, as a small mark, and where they are when they have left their desk, or that
   // they sleep at it; the ring says the rest.
   setSay(rec.say, { ask: "?", bad: "!" }[tone] || (compact ? "" : s.away ? L("去开会了", "In meeting") : s.mood === "sleep" ? "z z" : ""));
-  const { name: bare, effort } = deskParts(d);
+  const { name: bare, effort } = deskParts(d), title = compact ? d.role : deskTitle(d);
   setText(rec.model, bare);
   setText(rec.word, effort);
   setHidden(rec.effort, !effort);
   if (rec.arc && !compact) {
-    rec.arc.model = d.role ? bare : "";
+    rec.arc.model = d.identity ? deskParts({ ...d, identity: { ...d.identity, numbered: false } }).name : bare; // the number is on the hover card
     rec.arc.effort = effort || "";
     rec.arc.markKind = deskKind || "";
     syncArc(rec.arc);
   }
   setText(rec.cliText, cliOf(d));
   const isLead = !rec.lead.hidden;
-  const shownRole = d.role && isLead && AN.stripRolePrefix ? AN.stripRolePrefix(d.role, ["组长", "Lead"]) : d.role || "";
+  const shownRole = d.role && isLead && AN.stripRolePrefix ? AN.stripRolePrefix(d.role, ["组长", "Lead"]) : title || "";
   setText(rec.role, shownRole);
-  setAttr(rec.role, "title", d.role || null);
+  setAttr(rec.role, "title", title || null);
   setAttr(rec.el, "data-named", d.role ? "" : null);
   setText(
     rec.access,
@@ -946,7 +955,7 @@ function updateDesk(rec, d, ctx, folded = false) {
   setAttr(
     rec.el,
     "aria-label",
-    [deskName(d), cliOf(d), accountOf(d), d.role, ...tags.filter((n) => !n.hidden).map((n) => n.textContent), s.word, led, L("查看对话", "view conversation")].filter(Boolean).join(L("，", ", ")),
+    [deskName(d), cliOf(d), accountOf(d), title, ...tags.filter((n) => !n.hidden).map((n) => n.textContent), s.word, led, L("查看对话", "view conversation")].filter(Boolean).join(L("，", ", ")),
   );
 }
 
@@ -2271,13 +2280,14 @@ const Orbit = (() => {
     for (const node of wheels) standName(node, models ? k : 0);
   }
   function standName(node, k) {
-    const desk = leadOf(node), nm = desk?.querySelector(".nm");
-    if (!nm) return;
-    // Without a name of its own the model is what stands there, and .nm keeps its [model, effort] children intact.
-    const named = node === desk ? desk.querySelector(".role") : node.querySelector(".pod-name"), label = named?.textContent ? named : nm.children[0];
-    if (!label) return;
+    const desk = leadOf(node), label = node === desk ? desk?.querySelector(".role") : node.querySelector(".pod-name");
+    if (!desk || !label?.textContent) return;
     if (label.textContent !== label.dataset.shown) label.dataset.fullName = label.textContent;
-    const u = textUnit || text, kind = desk.dataset.kind || "", { lines, top, lift, row } = underSoles(label.dataset.fullName, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
+    const u = textUnit || text, kind = desk.dataset.kind || "", full = label.dataset.fullName;
+    const stood = (name) => underSoles(name, u, plate, kind, (s) => nameEms(s) * 13 * u * 1.001, k ? underModel(plate, kind, k) : undefined);
+    // The number of someone without a name is there in one piece or not at all: part of it would be another's.
+    const [, bare, number] = /^(未命名|Untitled) (#\d+)$/.exec(full) || [], whole = stood(full);
+    const { lines, top, lift, row } = bare && !whole.lines.at(-1).endsWith(number) ? stood(bare) : whole;
     label.dataset.shown = lines.join("\n");
     setText(label, label.dataset.shown);
     for (const [name, value] of [["--name", `${top.toFixed(2)}px`], ["--lift", `${lift.toFixed(2)}px`], ["--row", row.toFixed(2)]]) if (node.style.getPropertyValue(name) !== value) node.style.setProperty(name, value);
@@ -2533,9 +2543,10 @@ const Orbit = (() => {
     const word = node.dataset.desk ? state.seatRecs.get(node.dataset.key)?.word : state.deskRecs.get(d.key)?.mood?.word;
     const last = state.ctx.c.messages.findLast((m) => m.desk === d.key && m.kind !== "typing" && m.text);
     const linear = linearOffice(), rec = state.deskRecs.get(d.key), access = linear && { read: L("只读", "Read-only"), write: L("可写", "Writable") }[d.access];
+    const title = node.matches(".desk:not(.compact)") ? deskTitle(d) : d.role;
     peek.replaceChildren(...[
-      h("b", {}, d.role || deskName(d)),
-      h("small", {}, [d.role && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word].filter(Boolean).join(" · ")),
+      h("b", {}, title || deskName(d)),
+      h("small", {}, [title && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word].filter(Boolean).join(" · ")),
       linear && h("small", {}, [rec?.led, L(`首次出现 ${fullTime(d.first_seen)}`, `First seen ${fullTime(d.first_seen)}`), L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)].filter(Boolean).join(" · ")),
       linear && d.identity?.model_source === "unknown" && h("small", {}, UNKNOWN_MODEL_NOTE.trim()),
       last && h("p", {}, (isReport(last) ? gistOf(last, state.ctx) : plain(last.text)).slice(0, 160)),

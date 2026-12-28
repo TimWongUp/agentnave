@@ -844,6 +844,31 @@ fn a_desk_without_a_role_goes_by_the_title_its_boss_wrote() {
 }
 
 #[test]
+fn a_desk_keeps_the_opening_line_of_its_first_brief() {
+    let desk = |calls: &[(i64, &str)]| {
+        let mut desk = Desk::default();
+        for (at, prompt) in calls {
+            desk.briefed(*at, prompt);
+        }
+        desk.value()["brief"].clone()
+    };
+    assert_eq!(
+        desk(&[
+            (2, "再核对一遍"),
+            (1, "\n---\n# 修复登录页  \n正文"),
+            (3, "继续")
+        ]),
+        "# 修复登录页"
+    );
+    // A run's closing record has no prompt, and one without words says nothing.
+    assert_eq!(desk(&[(1, ""), (2, "。"), (3, "核对文案")]), "核对文案");
+    assert_eq!(desk(&[(1, "")]), serde_json::Value::Null);
+    assert_eq!(desk(&[]), serde_json::Value::Null);
+    let long = desk(&[(1, &"长".repeat(500))]);
+    assert_eq!(long, format!("{}…", "长".repeat(200)));
+}
+
+#[test]
 fn retired_bot_room_has_no_user_facing_label() {
     assert_ne!(super::label(Some("bot-room")), "Bot 房间");
 }

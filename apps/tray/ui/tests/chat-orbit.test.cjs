@@ -1436,9 +1436,9 @@ test("rings say state by colour alone, no word for it on either level; the model
   for (const key of ["ui", "ask", "pro", "bad", "soloBad"]) assert.equal(o.node(key).querySelector(".row-state").hidden, true, key);
   assert.deepEqual(["ask", "pro", "bad", "soloBad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "done", "bad"]);
   assert.match(o.node("pro").getAttribute("aria-label"), /已完成/, "it is read out all the same");
-  // Without a name of its own a team has its model there, once; a member shows nothing.
+  // Without a name of its own a team says so there, and has its model on the rim like everyone; a member shows nothing.
   o.draw(chat(team("ui"), [desk("a", { lead: "ui", status: "succeeded", asking: 0 }, { role: null })], [desk("anon", { lead: null, status: "succeeded", asking: 0 }, { role: null }), desk("w", { lead: "anon", status: "succeeded", asking: 0 })]), true);
-  assert.deepEqual([o.pod("ui").querySelector(".pod-name").textContent, o.pod("anon").querySelector(".pod-name").textContent, o.node("a").querySelector(".role").textContent], ["职责 ui", "", ""]);
+  assert.deepEqual([o.pod("ui").querySelector(".pod-name").textContent, o.pod("anon").querySelector(".pod-name").textContent, o.node("a").querySelector(".role").textContent], ["职责 ui", "未命名", ""]);
   assert.deepEqual([o.node("ui").dataset.named, o.node("anon").dataset.named], ["", undefined]);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
@@ -1447,6 +1447,7 @@ test("rings say state by colour alone, no word for it on either level; the model
   const rule = (one) => rules.find(([selector]) => selector === one)?.[1];
   assert.ok(!rules.some(([selector]) => /finished-face\S*::(after|before)/.test(selector)), "and nothing shades it");
   assert.equal(rule(".stage > .floor .worker .nm").trim(), "display: none;");
+  assert.equal(rule(".stage > .floor .desk:not(.compact) .nm").trim(), "display: none;", "nor does a wheel say its model under the desk, named or not");
   assert.equal(o.node("a").querySelector(".arc-meta"), null, "a member never mounts an upper arc label");
   assert.ok(o.node("ui").querySelector(".arc-meta"), "a lead mounts its model+effort on the upper arc");
   assert.ok(!rules.some(([selector, body]) => /\[data-compact-text\].*\.arc-meta/.test(selector) && /display: none/.test(body)), "compact mode keeps arc model labels visible per disc rather than blanket-hiding them");
@@ -1460,7 +1461,7 @@ test("rings say state by colour alone, no word for it on either level; the model
   // In a ring every line has its own place, worked out with the ring (inPlate).
   const at = (selector, name) => rules.filter(([one]) => one === selector).some(([, body]) => body.includes(`top: ${name};`) || body.includes(`top: calc(${name.replace(/^calc\((.*)\)$/, "$1")} + var(--lift, 0px));`));
   for (const [selector, name] of [[".stage :is(.desk:not(.compact), .boss-zone) .scene", "var(--top)"],
-    [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .desk:not(.compact, [data-named]) .nm", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .label", "var(--name)"]]) assert.ok(at(selector, name), selector);
+    [".stage .desk:not(.compact) .role:not(:empty)", "var(--name)"], [".stage .pod-toggle", "var(--name)"], [".stage .boss-zone .label", "var(--name)"]]) assert.ok(at(selector, name), selector);
   assert.deepEqual([o.el.floor, o.el.boss].map((node) => ["--top", "--foot", "--name"].every((name) => node.style.getPropertyValue(name) !== "")), [true, true]);
   // Over a figure stands nothing but a small mark, and only where someone is needed: a question, or a lead/direct failure (not a member failure).
   assert.deepEqual(["ui", "ask", "pro", "bad", "soloBad"].map((key) => { o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }), desk("pro", { lead: "ui", status: "succeeded", asking: 0 }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" }), desk("soloBad", null, { status: "failed" }))); return o.node(key).querySelector(".say").textContent; }), ["", "?", "", "", "!"]);
@@ -2059,7 +2060,7 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
   assert.equal(NAME.row, 14.2);
   assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
   assert.match(chatCssSrc, /\.stage \.pod-name \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
-  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact, \[data-named\]\) \.nm \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
+  assert.match(chatCssSrc, /\.stage > \.floor :is\(\.pod-name, \.desk:not\(\.compact\) \.role:not\(:empty\)\) \{ line-height: calc\(var\(--row, 14\.2\) \* var\(--tu, var\(--u\)\)\)/, "a wheel's title has one line height, given a name or not");
   const podHRule = /\.stage \.pod-h \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
   const podToggleRule = /\.stage \.pod-toggle \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
   const podAskRule = /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
@@ -2566,12 +2567,12 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.equal(stands(crowded, "nearer still"), 0);
   crowded.orbit.zoom(1 / 3, 200, 200, true);
   assert.ok(stands(crowded, "and back") > 0, "and further away they do again");
-  // A team whose lead has no name of its own has the model there, which is broken and stands like any name.
+  // A team whose lead was given no name has the opening of its brief there, which is broken and stands like any name.
   const anon = office({ width: 1100, height: 700, theme: "clockwork", motion: true });
-  anon.draw(chat(...Array.from({ length: 10 }, (_, i) => [desk(`t${i}`, { lead: null, model: "claude-sonnet-4-6" }, { role: null }), desk(`t${i}w`, { lead: `t${i}` })])), true);
-  const [of] = anon.el.desks.querySelectorAll(".pod"), shown = of.querySelector(".desk:not(.worker) .nm").children[0];
-  assert.equal(of.querySelector(".pod-name").textContent, "");
-  assert.ok(shown.textContent && shown.dataset.shown === shown.textContent && parseFloat(of.style.getPropertyValue("--name")) > 0, "the model is what is measured");
+  anon.draw(chat(...Array.from({ length: 10 }, (_, i) => [desk(`t${i}`, { lead: null }, { role: null, brief: "核对设置页在窄窗口下的排版" }), desk(`t${i}w`, { lead: `t${i}` })])), true);
+  const [of] = anon.el.desks.querySelectorAll(".pod"), shown = of.querySelector(".pod-name");
+  assert.equal(shown.dataset.fullName, "核对设置页在窄窗口下的排版");
+  assert.ok(shown.textContent && shown.dataset.shown === shown.textContent && parseFloat(of.style.getPropertyValue("--name")) > 0, "the title is what is measured");
   stands(anon, "teams without a name");
   // Whether a model is shown is up to the floor, never to one wheel that makes room for its name.
   assert.match(chatCss, /\.stage > \.floor\[data-hide-models\] \.desk \.arc-meta \{ opacity: 0; \}/);
@@ -2674,6 +2675,57 @@ test("a team's wheel leaves out that it is a lead's, and nothing else does", () 
   assert.equal(o.node("w").querySelector(".role").textContent, "截图组长", "nor a member");
   assert.match(o.node("lead").getAttribute("aria-label"), /界面核对组长/);
   assert.match(pod("lead").querySelector(".pod-toggle").getAttribute("title"), /^界面核对组长/);
+});
+
+test("every wheel has its model on the rim and a title under the desk, whether it was given a name or not", () => {
+  const o = office({ width: 1232, height: 956 }), neon = (ordinal, numbered = true) => ({ handle: `@Neon #${ordinal}`, handle_short: `@Neon #${ordinal}`, cli: "Antigravity", provider: "antigravity", model: "gemini-4-neon", model_short: "gemini-4-neon", model_source: "native", ordinal, numbered });
+  const lead = (key, more) => [desk(key, { lead: null }, { identity: neon(99), effort: "high", ...more }), desk(`${key}-w`, { lead: key }, { role: null, identity: neon(3), brief: "组员的简报" })];
+  const cases = {
+    named: [{ role: "消息列表组长" }, "消息列表"],
+    line: [{ role: null, brief: "核对设置页排版" }, "核对设置页排版"],
+    opening: [{ role: null, brief: "## 你是设置页的组长，负责改成两列" }, "负责改成两列"],
+    quoted: [{ role: null, brief: "> - **修复** Codex 在 Windows 11 上的 `reconnect`" }, "修复 Codex 在 Windows 11 上的 reconnect"],
+    english: [{ role: null, brief: "You are the lead for v1.2 work. Fix the release notes" }, "Fix the release notes"],
+    bare: [{ role: null, brief: "# 你是组长。" }, "你是组长。"],
+    asks: [{ role: null, brief: "你是否能打开日志，看一眼" }, "你是否能打开日志，看一眼"],
+    none: [{ role: null, brief: null }, "未命名 #99"],
+    old: [{ role: null }, "未命名 #99"],
+    only: [{ role: null, identity: neon(1, false) }, "未命名"],
+  };
+  const title = (key) => o.node(key).closest(".pod")?.querySelector(".pod-name") || o.node(key).querySelector(".role");
+  const { setTimeout: later } = o.context;
+  for (const alone of [false, true]) for (const [key, [more, expected]] of Object.entries(cases)) {
+    o.draw(chat(alone ? desk(key, null, { identity: neon(99), effort: "high", ...more }) : lead(key, more)), true);
+    const node = o.node(key), said = more.role && alone ? more.role : expected, full = more.role || expected;
+    assert.equal(title(key).dataset.fullName, said, `${key}: under the desk`);
+    assert.equal(node.querySelector(".arc-meta textPath").textContent, "Gemini 4 Neon · high", `${key}: along the rim, without its number`);
+    // The whole of it is there for a resting pointer and for a screen reader, the number as well.
+    o.context.setTimeout = (fn) => { fn(); return 1; };
+    o.fire(node, "pointerover", { pointerType: "mouse", buttons: 0 });
+    o.context.setTimeout = later;
+    assert.equal(o.peek.querySelector("b").textContent, full, key);
+    const model = key === "only" ? "Gemini 4 Neon · high" : "Gemini 4 Neon #99 · high";
+    assert.ok(o.peek.querySelector("small").textContent.startsWith(model), key);
+    for (const part of [model, full]) assert.ok(node.getAttribute("aria-label").includes(part), `${key}: ${part}`);
+    if (!alone) assert.ok(node.closest(".pod").querySelector(".pod-toggle").getAttribute("aria-label").includes(full), key);
+    o.fire(o.el.office, "pointerleave", {});
+  }
+  // On a full floor in a small window the number is in one piece or left out; nearer it is there again.
+  const full = office({ width: 660, height: 560 }), crowd = Array.from({ length: 10 }, (_, i) => lead(`n${i}`, { role: null, identity: neon(100 + i) }));
+  full.draw(chat(...crowd), true);
+  const shown = () => crowd.map(([{ key }]) => full.node(key).closest(".pod").querySelector(".pod-name").textContent);
+  assert.ok(shown().includes("未命名"), "there is not always room for it");
+  for (const [i, one] of shown().entries()) assert.ok(one === "未命名" || one.endsWith(`#${100 + i}`), one);
+  full.orbit.zoom(3, 200, 200, true);
+  for (const [i, one] of shown().entries()) assert.ok(one.endsWith(`#${100 + i}`), one);
+  // A member's face and the rows of linear say what they said before.
+  o.draw(chat(lead("line", cases.line[0])), true);
+  assert.equal(o.node("line-w").querySelector(".role").textContent, "");
+  assert.doesNotMatch(o.node("line-w").getAttribute("aria-label"), /简报/);
+  o.page.document.getElementById("floor-layout").children[1].onclick();
+  o.draw(chat(lead("line", cases.line[0])), true);
+  assert.equal(o.node("line").querySelector(".role").textContent, "");
+  assert.match(o.node("line").querySelector(".nm").textContent, /^Gemini 4 Neon #99/);
 });
 
 test("a camera caught on its way has the names and models of where it stopped, not of where it was going", () => {
