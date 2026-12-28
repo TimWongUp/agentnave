@@ -20,6 +20,7 @@ import pytest
 from fake_gemini_files import KEY as FILES_KEY
 from fake_gemini_files import FakeGeminiFiles
 from mcp import Client
+from mcp_startup import client_after_startup
 
 from agentnave import decision_engine, mcp_runtime, retention, score_paths, score_tasks, t3
 from agentnave.decision_engine import DecisionModelConfig
@@ -756,7 +757,7 @@ async def test_score_inline_small_text_batch_and_jsonl_format(
 
     monkeypatch.setattr(decision_engine, "client_for_config", make_client)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         res = await client.call_tool(
             "score",
             {

@@ -18,6 +18,7 @@ import pytest
 from dispatch_args import dispatch_args
 from fake_cli import CLAUDE_OVER_PRINT
 from mcp import Client
+from mcp_startup import client_after_startup
 from mcp_types import TextContent
 
 import agentnave.conversations_store as conversations_module
@@ -5797,7 +5798,7 @@ async def test_isolated_task_rollbacks_resume_summary_errors_and_warnings(
         await studio.manager.shutdown()
         await studio.close()
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         started = await _call(
             client,
             "start_agent",

@@ -21,6 +21,7 @@ from mcp import Client
 from mcp.client.extension import ClaimContext, ClientExtension, ResultClaim
 from mcp.server import MCPServer
 from mcp.shared.exceptions import MCPError
+from mcp_startup import client_after_startup
 from mcp_types import CallToolResult, Request, RequestParams, Result, TextContent
 from pydantic import ConfigDict, TypeAdapter
 
@@ -285,7 +286,7 @@ async def test_report_cursor_restarts_and_preserves_text(
             await client.call_tool("wait", {"cursor": first["cursor"], "manager_session_id": "   "})
         ).is_error
         assert not _data(await client.call_tool("list_invocations", {}))["restart_safe"]
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         cursor = first["cursor"]
         prefix, ref = cursor.rsplit("@", 1)
         changed = prefix + "@" + ("1" if ref[0] == "0" else "0") + ref[1:]
