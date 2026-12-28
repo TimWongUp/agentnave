@@ -52,7 +52,7 @@ description: AgentNave（AGN）开会、多写并行、流水线/择优/反证�
 3. **验收**：`succeeded` 不代表完成，须核对产物、命令结果与未完成项；`warnings` 报工具被拒按未完成处理；处理完 `follow_up`。
 
 <!-- shared:closing -->
-服务已在派发指令里要求回报未满足项、未验证范围、阻塞与待决定事项，无需在 prompt 手抄模板；仅特定结构化格式另行约定。
+服务按任务身份和权限自动附加执行说明。
 <!-- /shared:closing -->
 
 <!-- shared:prompts -->

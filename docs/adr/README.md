@@ -124,11 +124,11 @@
 | 0129 | [用量统计扩至 90 天预聚合小时桶、本机全项目归因与常用本机 Agent 自动发现](0129-usage-90d-all-agents-and-projects.md) | 已接受 | — |
 | 0131 | [支持 MCP Tasks 的连接上，`wait` 以懒收取的等待任务运行](0131-wait-as-mcp-task.md) | 已接受 | 0149 |
 | 0132 | [托盘只保留「结束终端」一个操作，不再区分结束与关闭](0132-single-end-terminal-action.md) | 部分修订 | 0139 |
-| 0133 | [按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果](0133-dispatch-by-context-and-deliverable-granularity.md) | 部分修订 | 0137、0139、0117 |
+| 0133 | [按上下文在谁手里决定谁做，一次派发交一个能单独验收的结果](0133-dispatch-by-context-and-deliverable-granularity.md) | 部分修订 | 0137、0139、0117、0176 |
 | 0134 | [Windows Antigravity CLI 使用交互模式](0134-windows-antigravity-interactive.md) | 部分修订 | 0136、0141 |
 | 0135 | [开会席位支持按顺位配置备选，新建会议自动切换并在 `list_members` 同步报告](0135-meeting-seat-fallbacks.md) | 部分修订 | 0137、0166 |
 | 0136 | [Antigravity 只用交互模式、额度查询走 TUI，取消受限工具，隔离改由 prompt 约束](0136-agy-interactive-only-and-prompt-isolation.md) | 部分修订 | 0141 |
-| 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 0138、0149、0151、0155、0161、0174 |
+| 0137 | [规则块设字节上限，开会席位与成员目录改为按需取得](0137-rule-block-budget-and-on-demand-members.md) | 部分修订 | 0138、0149、0151、0155、0161、0174、0176 |
 | 0138 | [T3 工位只对本机有效，派到其他机器时按那台的模型列表选](0138-t3-seats-are-per-machine.md) | 部分修订 | 0117、0153 |
 | 0139 | [去掉派生会话，内嵌终端只当终端，对话界面交给宿主](0139-remove-derived-sessions-plain-terminal.md) | 部分修订 | 0144、0149、0153、0168 |
 | 0140 | [评审工位收敛为三槽位并解耦审查视角，统一落入 `review-slots.json`](0140-review-slots-and-lens-decoupling.md) | 部分修订 | 0117、0172 |

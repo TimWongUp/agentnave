@@ -1,5 +1,6 @@
 # ADR-0137：规则块设字节上限，开会席位与成员目录改为按需取得
 
+- 普通派发的简报写法由 [ADR-0176](0176-required-task-titles.md) 修订，正文要点只作参考。
 - 状态：部分修订；规则块上限由 4.0 KB 放宽到 4.2 KB，见 [ADR-0138](0138-t3-seats-are-per-machine.md)；`score` 工具的用法说明留在工具描述与回执中、不进入规则块，见 [ADR-0149](0149-generic-decision-scorer.md)；第 2 节开会空位改由服务按会议默认组员自动补齐且规则块按目标文件的读取宿主过滤宿主专属句，见 [ADR-0151](0151-offload-deterministic-orchestration-rules-to-backend.md)
 - 由 [ADR-0155](0155-decision-model-in-front-and-one-seat-catalog.md) 修订：规则块写成「模式正文 + 选位句」，选位句只有两种。
 - 由 [ADR-0161](0161-t3-sub-boss-specialist-and-routing-skill.md) 修订：随着 `agentnave-manager` 瘦身为渐进披露路由入口，「谁来做」展开例举、单次派发拆分与收法、简报细则、开会参数说明与 T3 远端候选细则下沉至路由 Skill 参考文档，规则块补充三类 Skill 路由指针与专业员工叶子声明，固定文本最坏组合上限由 4.2 KB 收紧至 3,600 B。
