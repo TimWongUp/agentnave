@@ -35,7 +35,7 @@ button.sum-chip:hover:enabled { text-decoration: underline; }
 .app-quick-connect { height: 28px; padding: 0 10px; font-size: var(--text-xs); }
 .app-chat-only { font-size: var(--text-xs); color: var(--muted); white-space: nowrap; min-width: 38px; text-align: center; }
 .app-row-chev { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
-.app-row-chev:hover:enabled { background: var(--fill); border-color: transparent; color: var(--ink); }
+.app-row-chev:hover:enabled { background: var(--fill-strong); border-color: transparent; color: var(--ink); }
 .app-row-chev .cli-chevron { margin: 0; }
 .app-item.is-open > .app-row .app-row-chev .cli-chevron { transform: rotate(45deg); }
 

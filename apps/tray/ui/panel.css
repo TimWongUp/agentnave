@@ -66,6 +66,7 @@ b, strong { font-weight: var(--fw-semibold); }
 /* ---- body ---- */
 .voice-now { display: grid; gap: 10px; margin: 2px 0 12px; padding: 10px; border-radius: 12px; background: var(--fill); }
 .voice-now[hidden] { display: none; }
+.voice-now :is(.voice-queue-row:hover, .voice-controls > button:hover:enabled) { background: var(--fill-strong); }
 .voice-listen { flex: none; display: grid; place-items: center; width: 76px; height: 26px; padding: 0; border: 0; border-radius: 7px; background: var(--fill-strong); color: var(--muted); font-size: var(--text-xs); line-height: 1; cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out), color var(--dur-hover) var(--ease-out), opacity var(--dur-press) var(--ease-out); }
 .voice-listen[hidden] { display: none; }
 .voice-listen:hover { color: var(--ink); }
