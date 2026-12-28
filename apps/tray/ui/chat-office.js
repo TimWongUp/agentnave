@@ -2593,8 +2593,8 @@ const Orbit = (() => {
       halt();
       cam = { k: cam.k, x: cam.x + (size[0] - was[0]) / 2, y: cam.y + (size[1] - was[1]) / 2 };
       world.style.transform = shown = written(cam);
-      anchor();
     }
+    if (drawn) anchor(); // the corner its list hangs on has moved, whatever the camera does
     sizing = setTimeout(rest, 140);
   }).observe(stage);
   window.addEventListener("agentnave:resized", rest);

@@ -2782,6 +2782,24 @@ test("a member's name is one line under the chin of every character, all of it w
   assert.deepEqual(shown.slice(1), [shown[0], "评审"]);
 });
 
+test("a floor laid out anew while a hand moves it goes on from where it is", () => {
+  const o = office({ motion: true }), rest = [team("win", "c"), team("docs", "d")];
+  o.draw(chat(team("ui", "a", "b"), ...rest), true);
+  o.arrive(); o.rest();
+  o.button("in"); o.arrive(); o.rest();
+  o.take(o.el.office, 40, 30);
+  const c = o.orbit.camera(), middle = (node) => { const r = o.seen(node); return [r.x + r.w / 2, r.y + r.h / 2]; }, off = (node) => Math.hypot(middle(node)[0] - 510, middle(node)[1] - 540);
+  const held = [o.el.boss, ...["ui", "win", "docs"].map(o.pod)].sort((a, b) => off(a) - off(b))[0], before = middle(held), others = ["ui", "win", "docs"].map((key) => o.pod(key).style.left + o.pod(key).style.top).join();
+  o.draw(chat(team("ui", "a", "b"), ...rest, team("ops", "e"), team("qa", "f")));
+  assert.notEqual(["ui", "win", "docs"].map((key) => o.pod(key).style.left + o.pod(key).style.top).join(), others, "the floor is another");
+  const now = middle(held);
+  near(now[0], before[0], "across", 0.6); near(now[1], before[1], "down", 0.6);
+  o.fire(o.el.office, "pointermove", { clientX: 550, clientY: 535 });
+  const then = middle(held);
+  near(then[0] - now[0], 10, "the next move is only as far as the hand went", 0.01); near(then[1] - now[1], 5, "and down", 0.01);
+  assert.equal(o.orbit.camera().k, c.k);
+});
+
 test("a block in sight of a near camera is painted as large as it is seen, in the same place, and nothing else is", () => {
   const o = office({ motion: true });
   o.draw(chat(team("ui", "a", "b"), team("win", "c"), team("docs", "d"), team("ops", "e")), true);
@@ -2866,6 +2884,16 @@ test("the list of a team's others lies right beside their number, however near t
     const { x, y, k } = o.orbit.camera(), at = [(pod.offsetLeft + more.offsetLeft) * k + x, (pod.offsetTop + more.offsetTop) * k + y], half = 36 * k;
     const gap = (from, size, to) => Math.max(0, from - to - half, to - half - from - size), dx = gap(px(list, "left") + o.el.corner.offsetLeft, 300, at[0]), dy = gap(px(list, "top") + o.el.corner.offsetTop, 80, at[1]);
     near(Math.hypot(dx, dy), 8, `at ${k.toFixed(2)}`, 1.5);
+  }
+  // The corner it hangs on goes with the lower border of the window: step by step the list stays where the number is.
+  Object.defineProperty(o.el.corner, "offsetTop", { get: () => o.room.height - 46 });
+  o.el.app = o.page.add("div", { class: "app resizing" });
+  for (const view of ["free", "all"]) {
+    if (view === "all") { o.button("fit"); o.fire(more, "click"); list = opened(); }
+    o.resize(1020, 1080);
+    const apart = () => { const { x, y, k } = o.orbit.camera(); return [px(list, "left") + o.el.corner.offsetLeft - (pod.offsetLeft + more.offsetLeft) * k - x, px(list, "top") + o.el.corner.offsetTop - (pod.offsetTop + more.offsetTop) * k - y]; }, was = apart();
+    assert.equal(o.orbit.camera().view, view);
+    for (const high of [1070, 1050, 1020]) { o.resize(1020, high); const [x, y] = apart(), low = px(list, "top") + o.el.corner.offsetTop + 80; near(x, was[0], `${view}: ${high}, across`, 1.1); assert.ok(Math.abs(y - was[1]) <= 1.1 || Math.abs(low - (high - 10)) <= 1, `${view}: ${high}, down, or held by the border`); }
   }
 });
 
