@@ -2784,37 +2784,41 @@ test("a model too long for the rim is cut short there, never left out or run off
 });
 
 test("animated focus and return-to-overview flights size the text for where the camera is when it is seen, so screen font sizes never flash or exceed 20px", () => {
-  const o = office({ width: 760, height: 764, theme: "clockwork", motion: true });
-  const units = Array.from({ length: 8 }, (_, i) => team(`lead${i}`, `m${i}a`, `m${i}b`));
-  o.draw(chat(...units), true);
-  o.arrive();
-  o.runs.length = 0;
-  const checkFlight = (what) => {
-    const run = o.runs.findLast((r) => r.node === o.el.floor);
-    assert.ok(run && run.frames.length >= 20, `${what}: flight frames emitted`);
-    // The compositor moves the camera, the page sizes the text: what it sizes is seen some 40ms later, by when the camera has gone on.
-    const way = run.frames.map((f) => Number(/scale\(([^)]+)\)/.exec(f.transform)[1])), last = way.length - 1, step = run.timing.duration / last;
-    const seenAt = (i) => { const x = Math.min(i + 40 / step, last), n = Math.floor(x); return way[n] + (way[Math.min(n + 1, last)] - way[n]) * (x - n); };
-    for (let i = 0; i < run.frames.length; i++) {
-      const f = run.frames[i], k = seenAt(i);
-      const fk = parseFloat(f["--k"]), ftu = parseFloat(f["--tu"]);
-      assert.ok(Math.abs(fk - k) < 0.004, `${what} frame ${i}: --k (${fk}) is the scale (${k}) at the time it is seen`);
-      const atOnce = 13 * ftu * way[i];
-      assert.ok(atOnce >= 10.5 && atOnce <= 22, `${what} frame ${i}: seen without any delay it is ${atOnce.toFixed(1)}px, still no flash`);
-      const leadPx = 13 * ftu * k, bossPx = Math.min(15 * ftu, 19.5 / fk) * k;
-      assert.ok(leadPx >= 12.8 && leadPx <= 20.01, `${what} frame ${i}: lead ${leadPx.toFixed(1)}px out of [12.8, 20]`);
-      assert.ok(bossPx >= 14.8 && bossPx <= 20.01, `${what} frame ${i}: boss ${bossPx.toFixed(1)}px out of [14.8, 20]`);
-    }
-  };
-  o.orbit.follow({ kind: "channel", lead: "lead0", key: "lead0" });
-  checkFlight("focus");
-  o.arrive();
-  o.orbit.wide();
-  checkFlight("return");
-  assert.equal(o.runs.findLast((run) => run.node === o.el.floor).frames.at(-1)["--k"], o.orbit.camera().k.toFixed(4), "it ends as it stays");
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(css, /@property --k \{[^}]*syntax:\s*"<number>"/);
   assert.match(css, /@property --tu \{[^}]*syntax:\s*"<length>"/);
+  for (const late of [0, 40]) {
+    const o = office({ width: 760, height: 764, theme: "clockwork", motion: true });
+    if (late) o.context.GestureEvent = class {}; // WebKit
+    const units = Array.from({ length: 8 }, (_, i) => team(`lead${i}`, `m${i}a`, `m${i}b`));
+    o.draw(chat(...units), true);
+    o.arrive();
+    o.runs.length = 0;
+    const checkFlight = (what) => {
+      const run = o.runs.findLast((r) => r.node === o.el.floor);
+      assert.ok(run && run.frames.length >= 20, `${what}: flight frames emitted`);
+      // In WebKit the compositor moves the camera and the page sizes the text: what it sizes is seen some 40ms later, by when the camera
+      // has gone on. In Chromium the page does both, and they are seen together.
+      const way = run.frames.map((f) => Number(/scale\(([^)]+)\)/.exec(f.transform)[1])), last = way.length - 1, step = run.timing.duration / last;
+      const seenAt = (i) => { const x = Math.min(i + late / step, last), n = Math.floor(x); return way[n] + (way[Math.min(n + 1, last)] - way[n]) * (x - n); };
+      for (let i = 0; i < run.frames.length; i++) {
+        const f = run.frames[i], k = seenAt(i);
+        const fk = parseFloat(f["--k"]), ftu = parseFloat(f["--tu"]);
+        assert.ok(Math.abs(fk - k) < (late ? 0.004 : 0.002), `${what} frame ${i}: --k (${fk}) is the scale (${k}) at the time it is seen`);
+        const atOnce = 13 * ftu * way[i];
+        assert.ok(atOnce >= 10.5 && atOnce <= 22, `${what} frame ${i}: seen without any delay it is ${atOnce.toFixed(1)}px, still no flash`);
+        const leadPx = 13 * ftu * k, bossPx = Math.min(15 * ftu, 19.5 / fk) * k;
+        assert.ok(leadPx >= 12.8 && leadPx <= 20.01, `${what} frame ${i}: lead ${leadPx.toFixed(1)}px out of [12.8, 20]`);
+        assert.ok(bossPx >= 14.8 && bossPx <= 20.01, `${what} frame ${i}: boss ${bossPx.toFixed(1)}px out of [14.8, 20]`);
+      }
+    };
+    o.orbit.follow({ kind: "channel", lead: "lead0", key: "lead0" });
+    checkFlight("focus");
+    o.arrive();
+    o.orbit.wide();
+    checkFlight("return");
+    assert.equal(o.runs.findLast((run) => run.node === o.el.floor).frames.at(-1)["--k"], o.orbit.camera().k.toFixed(4), "it ends as it stays");
+  }
 });
 
 test("zoomed-in text stays capped <= 20px on focus and max manual zoom, while +N (with outline gear) and canvas labels stay >= 12px in overview", () => {

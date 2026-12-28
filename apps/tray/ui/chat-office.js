@@ -1696,7 +1696,7 @@ const COMPACT_PLATES = {
 
 // ---- springs. What moves on the canvas moves like a weight on a damped spring: the camera, whose whole way is known
 // when it sets off, and the blocks, which push and pull one another and are worked out frame by frame.
-const CAMERA = { pull: 160, drag: 21.7, time: 0.68, ahead: 0.04 }; // ahead: how much earlier the text is sized (flightFrame)
+const CAMERA = { pull: 160, drag: 21.7, time: 0.68, late: 0.04 }; // late: how long after the picture the text is seen in WebKit (flightFrame)
 const HANG = { pull: 170, drag: 18, push: 85, tie: 20, line: 60, near: 34, mass: 5 }; // tie: to the neighbours; line: to the supervisor, who weighs `mass`
 // A spring let go `a` from its rest with speed `v`: where it is after t seconds, and how fast.
 function swing(a, v, t, { pull, drag }) {
@@ -1858,9 +1858,10 @@ const Orbit = (() => {
     flight?.run.cancel();
     flight = null;
   }
-  // One frame of the way: the camera at `p`, and the text for a camera at `words`. The compositor moves the camera, but the page sizes
-  // the text, and what it has sized is seen some two frames later: so it is sized for where the camera is by then. Sized for
-  // where it is now, it was up to a third too large on the way in and too small on the way back, and jumped into step after that.
+  // One frame of the way: the camera at `p`, and the text for a camera at `words`. In WebKit the compositor moves the camera, but the
+  // page sizes the text, and what it has sized is seen some two frames later: so there it is sized for where the camera is by then.
+  // Sized for where it is now, it was up to a third too large on the way in and too small on the way back, and jumped into step
+  // after that. Chromium leaves both to the page as soon as one is not the compositor's: there they are in step as they are.
   const flightFrame = (p, words) => {
     const safeK = Math.max(0.1, words.k || 1), tu = Math.min(text || TEXT[0], MAX_READ / safeK), su = sayUnit(safeK), au = arcUnit(safeK);
     return { transform: written(p), "--k": safeK.toFixed(4), "--tu": `${tu.toFixed(3)}px`, "--su": `${su.toFixed(3)}px`, "--au": `${au.toFixed(3)}px` };
@@ -1889,8 +1890,9 @@ const Orbit = (() => {
       return;
     }
     flight = { from, speed, to: next, run: { currentTime: 0 } };
-    const count = Math.round(CAMERA.time * 60), at = (t) => pose(Math.min(t, CAMERA.time)).at;
-    const frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(at((i / count) * CAMERA.time), at((i / count) * CAMERA.time + CAMERA.ahead)));
+    const count = Math.round(CAMERA.time * 60), late = typeof GestureEvent === "function" ? CAMERA.late : 0; // only WebKit has it
+    const at = (t) => pose(Math.min(t, CAMERA.time)).at;
+    const frames = Array.from({ length: count + 1 }, (_, i) => flightFrame(at((i / count) * CAMERA.time), at((i / count) * CAMERA.time + late)));
     flight.run = world.animate(frames, { duration: CAMERA.time * 1000, easing: "linear" });
     gliding = setTimeout(() => {
       land();
