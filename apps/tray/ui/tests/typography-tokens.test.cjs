@@ -43,19 +43,13 @@ const EXPECTED_LH_TOKENS = [
   "--lh-relaxed",
 ];
 
-// What stands on the office canvas is set in the world under its camera, whose text units (--u, --tu, --su, --au) grow as the
-// camera goes out. There a size is one of the tokens' numbers times such a unit, at most capped for a close camera (--k).
+// What stands on the office canvas is part of one picture that the camera shows larger or smaller. A size there is one of the
+// tokens' numbers in the floor's text unit (--u; --su for what is said at a meeting), or a token itself, and never depends on the camera.
 const CANVAS_FILES = new Set(["chat.css", "office-look.css"]);
-const CANVAS_UNIT = String.raw`var\(--(?:[tsa]u, (?:var\(--tu, )?var\(--u\)\)?|u)\)`;
-const CANVAS_SIZE = new RegExp(String.raw`^(?:calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\)|min\(calc\((\d+(?:\.\d+)?) \* ${CANVAS_UNIT}\), calc\((\d+(?:\.\d+)?)px / var\(--k, 1\)\)\))$`);
-const CANVAS_CAPPED = /^min\(var\((--text-[a-z]+)\), calc\(var\((--text-[a-z]+)\) \/ var\(--k, 1\)\)\)$/;
+const CANVAS_SIZE = /^calc\((\d+(?:\.\d+)?) \* var\(--(?:u|su(?:, 1px)?)\)\)$/;
 function onCanvas(file, val, themeTokens) {
-  if (!CANVAS_FILES.has(file)) return false;
-  const capped = CANVAS_CAPPED.exec(val);
-  if (capped) return capped.slice(1).every((name) => name !== "--text-micro" && themeTokens.has(name));
-  const size = CANVAS_SIZE.exec(val);
-  if (size?.[3] && Number(size[3]) < Number(size[2])) return false; // a cap below the size itself would set it smaller than any token
-  return Boolean(size) && EXPECTED_SIZE_TOKENS.some((name) => name !== "--text-micro" && parseFloat(themeTokens.get(name)) === Number(size[1] ?? size[2]));
+  const size = CANVAS_FILES.has(file) && CANVAS_SIZE.exec(val);
+  return Boolean(size) && EXPECTED_SIZE_TOKENS.some((name) => name !== "--text-micro" && parseFloat(themeTokens.get(name)) === Number(size[1]));
 }
 
 function stripCssComments(css) {
@@ -386,11 +380,11 @@ test("scanners catch multi-line CSS, non-hundred/keyword font shorthands, JS set
     assert.ok(scanCssSource("test.css", sample, themeTokens).length > 0, `CSS scanner must catch: ${name}`);
   }
   const canvas = (size, file = "chat.css") => scanCssSource(file, `.a { font-size: ${size}; }`, themeTokens).length;
-  for (const size of ["calc(12 * var(--u))", "calc(13 * var(--tu, var(--u)))", "calc(12 * var(--su, var(--tu, var(--u))))", "min(calc(15 * var(--tu, var(--u))), calc(19.5px / var(--k, 1)))", "min(var(--text-xs), calc(var(--text-md) / var(--k, 1)))"]) {
+  for (const size of ["calc(12 * var(--u))", "calc(12 * var(--su))"]) {
     assert.equal(canvas(size), 0, `the canvas may use: ${size}`);
     assert.ok(canvas(size, "panel.css") > 0, `and nothing else may: ${size}`);
   }
-  for (const size of ["calc(11 * var(--u))", "calc(11.5 * var(--u))", "calc(14 * var(--tu, var(--u)))", "calc(.72 * var(--size))", "calc(12px * 1)", "min(12px, calc(15px / var(--k, 1)))", "min(calc(10.5 * var(--tu, var(--u))), calc(15px / var(--k, 1)))", "min(calc(12 * var(--tu, var(--u))), calc(9px / var(--k, 1)))", "min(var(--text-micro), calc(var(--text-md) / var(--k, 1)))"])
+  for (const size of ["calc(11 * var(--u))", "calc(11.5 * var(--u))", "calc(.72 * var(--size))", "calc(12px * 1)", "calc(12 * var(--tu, var(--u)))", "min(calc(15 * var(--u)), calc(19.5px / var(--k, 1)))", "min(var(--text-xs), calc(var(--text-md) / var(--k, 1)))"])
     assert.ok(canvas(size) > 0, `CSS scanner must catch on the canvas as well: ${size}`);
 
   const jsCases = [
