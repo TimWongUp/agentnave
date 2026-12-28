@@ -550,6 +550,66 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
     assert!(text_of(&document, "custom").unwrap().contains(IMAGE_LINE));
 }
 
+const BRIEF: &str =
+    "- 简报要自包含、说清边界，不放密钥和敏感信息（写法、拆分与收法见 `agn-manager`）。";
+const PREVIOUS_BRIEF: &str =
+    "- 简报写清交付、范围与验收，不放密钥和敏感信息（模板、拆分与收法见 `agn-manager`）。";
+const PRE_ROUTER_BRIEF: &str = "- 简报写清交付什么、完成标准、可改范围和不能碰的地方，不放密钥和个人信息；调查写明在哪些来源里找、答到什么就停；独立核查只给问题和原始证据，不写被核查的推断。";
+
+#[test]
+fn sync_replaces_the_installed_brief_once_and_preserves_surrounding_rules() {
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path().canonicalize().unwrap();
+    let apps = [App {
+        key: "claude",
+        id: "claude",
+        label: "Claude Code",
+        root: h.join(".claude"),
+    }];
+    std::fs::create_dir_all(&apps[0].root).unwrap();
+    let path = apps[0].root.join("CLAUDE.md");
+    let file = |text: &str| format!("我的开头\r\n{}\r\n我的结尾", block(text));
+    for picker in ["boss", "decision"] {
+        let doc = json!({"preset": "split", "picker": picker});
+        let current = text_of(&doc, "split").unwrap();
+        for generated in [&current, &catalog::t3_only_text(&doc, &T3_BOSSES)] {
+            assert_eq!(generated.matches(BRIEF).count(), 1);
+            assert!(!generated.contains("- 简报写清"));
+        }
+        for old in [PREVIOUS_BRIEF, PRE_ROUTER_BRIEF] {
+            std::fs::write(&path, file(&current.replace(BRIEF, old))).unwrap();
+            for _ in 0..2 {
+                assert!(sync(&apps, &apps, &h, &doc, None, &[], &|_, _| Ok(()), false).is_empty());
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), file(&current));
+            }
+        }
+    }
+}
+
+#[test]
+fn custom_briefs_migrate_only_whole_generated_lines_and_collapse_copies() {
+    let former_name = PREVIOUS_BRIEF.replace("agn-manager", "agentnave-manager");
+    for old in [PREVIOUS_BRIEF, PRE_ROUTER_BRIEF, &former_name] {
+        let own = format!("引用：{old}\n{old} 用户补充\n- 简报写清我的要求。");
+        let expected = format!("{own}\r\n{BRIEF}\r\n用户结尾");
+        for lines in [
+            old.to_owned(),
+            format!("{old}\r\n{PREVIOUS_BRIEF}\n{BRIEF}"),
+        ] {
+            let mut doc = json!({
+                "preset": "custom", "enabled_roles": [],
+                "custom": format!("{own}\r\n{lines}\r\n用户结尾"),
+            });
+            assert_eq!(text_of(&doc, "custom").unwrap(), expected);
+            for _ in 0..2 {
+                migrate_custom(&mut doc, "boss");
+                assert_eq!(doc["custom"], expected);
+            }
+        }
+        assert_eq!(roles::migrate_legacy(&own), own);
+    }
+}
+
 #[test]
 fn custom_rules_upgrade_the_v117_review_line_once() {
     let old = "- 本偏好不决定何时评审，用户要求或其规则要求时才评审。评审时有 agentnave-review Skill 就按它定级、选工位；没有时选择当前可见的只读工位，不可用时由 boss 自行评审。不交给实现者，尽量换模型。";
@@ -1849,7 +1909,7 @@ fn legacy_deliverable_lines_are_removed_idempotently_after_moving_to_router_skil
         "- 仅供直接与用户对话的主会话。子代理和会议席位只做自己的任务，不再派发或开会。冲突时以本文件其他规则为准。",
         "- 谁来做：看上下文在谁手里，不看任务大小。独立且不卡下一步的优先派出。boss 已读过或一两个文件就能读懂、且卡住下一步或只剩这一块的自己做，刚收敛的讨论也由 boss 定稿。只有子代理读过就续接，要读很多文件就先派调查，其余派出。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。",
         "- 谁来做（主干保守）：核心设计和主干代码 boss 自己写，不看任务大小。只读调查与调研、不碰主干的独立改动、专业员工与生图的活派出；只有子代理读过就续接，要读很多文件就先派调查。长时间构建、全量测试、界面实测、批量机械修改这类输出大的工作派出，定向验收除外。并发写入按「并行写入」一条。",
-        "- 简报写清交付什么、完成标准、可改范围和不能碰的地方，不放密钥和个人信息；调查写明在哪些来源里找、答到什么就停；独立核查只给问题和原始证据，不写被核查的推断。",
+        PRE_ROUTER_BRIEF,
         "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，须用户本人对当前任务指明，同意 boss 的建议也算；还须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。",
         "- 并行写入：两个及以上可写任务（含 boss 自己改文件）同时进行，由 boss 在计划确认后决定；须互不依赖、不改同一组文件、各用独立隔离目录，做不到或项目不许建 worktree 就串行。只读任务可自行并行。",
         "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名员工不增权、冲突报。远程按点名、收藏、合用填 `providerInstanceId` 和 `model`，报候选或阻塞。",
@@ -1873,10 +1933,7 @@ fn legacy_deliverable_lines_are_removed_idempotently_after_moving_to_router_skil
             catalog::catalog()["switches"]["boss_core"]["when_true"]
                 .as_str()
                 .unwrap(),
-            catalog::section("shared")
-                .lines()
-                .find(|line| line.starts_with("- 简报写清"))
-                .unwrap(),
+            BRIEF,
             catalog::section("parallel_writes_when_asked").trim_start(),
             catalog::section("parallel_writes_by_boss").trim_start(),
             catalog::section("t3_tail")
