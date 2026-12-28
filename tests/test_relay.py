@@ -1143,7 +1143,10 @@ mcp_server.main()
         failure = tmp_path / "busy.write_failed"
         failure.touch()
         started = call(
-            "start_agent", tasks=[{"provider": "claude", "prompt": "answer", "cwd": str(tmp_path)}]
+            "start_agent",
+            tasks=[
+                {"role": "check", "provider": "claude", "prompt": "answer", "cwd": str(tmp_path)}
+            ],
         )
         assert call("wait", ids=[started["invocation_id"]])["updates"][0]["status"] == "succeeded"
         assert call("list_invocations")["restart_safe"] is False
@@ -1156,6 +1159,7 @@ mcp_server.main()
             "start_agent",
             tasks=[
                 {
+                    "role": "check",
                     "provider": "claude",
                     "prompt": "again",
                     "cwd": str(tmp_path),
@@ -1446,7 +1450,7 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
             {
                 "name": "start_agent",
                 "arguments": {
-                    "tasks": [{"provider": "claude", "prompt": "answer"}],
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": "answer"}],
                     "cwd": str(tmp_path),
                 },
             },

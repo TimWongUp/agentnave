@@ -100,7 +100,7 @@ async def test_a_result_cut_inside_an_emoji_is_saved_and_delivered(
         return cast(dict[str, Any], result.structured_content)
 
     async with Client(mcp) as client:
-        task = {"provider": "claude", "prompt": "hi"}
+        task = {"role": "check", "provider": "claude", "prompt": "hi"}
         started = data(
             await client.call_tool("start_agent", {"tasks": [task], "cwd": str(tmp_path)})
         )

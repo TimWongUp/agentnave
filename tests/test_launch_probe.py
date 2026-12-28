@@ -102,7 +102,7 @@ def runtimes(monkeypatch: pytest.MonkeyPatch) -> list[mcp_runtime.Runtime]:
 def _dispatch(
     client: Client, cwd: Path, prompt: str, **options: Any
 ) -> asyncio.Task[CallToolResult]:
-    task = {"provider": "deepseek", "prompt": prompt, "provider_options": options}
+    task = {"role": "check", "provider": "deepseek", "prompt": prompt, "provider_options": options}
     arguments = {"tasks": [task], "cwd": str(cwd)}
     return asyncio.create_task(client.call_tool("start_agent", arguments))
 
@@ -174,7 +174,7 @@ async def test_a_queued_message_can_be_withdrawn_while_its_launch_probes(
         collab = rt.conversations.collab
         probe.release.set()
         arguments = {
-            "tasks": [{"provider": "deepseek", "prompt": "hold"}],
+            "tasks": [{"role": "check", "provider": "deepseek", "prompt": "hold"}],
             "cwd": str(tmp_path),
             "manager_session_id": "boss",
         }
@@ -267,7 +267,7 @@ prompt = sys.stdin.read()
 if "dispatch_child" in prompt and "<swarm_updates>" not in prompt:
     from agentnave.collab import worker_cli
     res = worker_cli.call_channel(
-        {"action": "dispatch", "seat": "worker-easy", "prompt": "child_work", "access": "read"},
+        {"action": "dispatch", "role": "probe", "seat": "worker-easy", "prompt": "child_work", "access": "read"},
         timeout=12,
     )
     assert res.get("status") == "queued_for_launch", res
@@ -434,6 +434,7 @@ async def test_swarm_continuation_with_slow_dsh_keeps_event_loop_responsive(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "provider": "deepseek",
                         "prompt": "dispatch_child",
                         "access": "read",
@@ -487,6 +488,7 @@ async def test_swarm_continuation_cancel_during_probe_releases_immediately(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "provider": "deepseek",
                         "prompt": "dispatch_child",
                         "access": "read",
@@ -525,7 +527,7 @@ prompt = sys.stdin.read()
 if "dispatch_hold" in prompt and "<swarm_updates>" not in prompt:
     from agentnave.collab import worker_cli
     res = worker_cli.call_channel(
-        {"action": "dispatch", "seat": "worker-easy", "prompt": "hold_child", "access": "read"},
+        {"action": "dispatch", "role": "probe", "seat": "worker-easy", "prompt": "hold_child", "access": "read"},
         timeout=12,
     )
     assert res.get("status") == "queued_for_launch", res
@@ -584,6 +586,7 @@ async def test_swarm_continuation_withdrawn_guidance_during_probe_does_not_wake(
             {
                 "tasks": [
                     {
+                        "role": "check",
                         "provider": "deepseek",
                         "prompt": "dispatch_hold",
                         "access": "read",

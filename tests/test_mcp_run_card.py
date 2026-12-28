@@ -940,7 +940,7 @@ async def test_mixed_batch_isolation_redaction_cancel_and_restart_handling(
         sync_res = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "QUICK_SYNC"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "QUICK_SYNC"}],
                 "cwd": str(work),
                 "manager_session_id": "boss-A",
                 "wait": True,
@@ -962,7 +962,7 @@ async def test_mixed_batch_isolation_redaction_cancel_and_restart_handling(
         degraded = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": "STILL_SUCCEEDS"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "STILL_SUCCEEDS"}],
                 "cwd": str(work),
                 "manager_session_id": "boss-A",
                 "wait": False,

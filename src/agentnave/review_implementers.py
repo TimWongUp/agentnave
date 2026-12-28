@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING
 from agentnave.conversations_store import task_message_id
 from agentnave.isolated.repo import isolated_worktree_root
 from agentnave.review_family import Implementer
-from agentnave.review_slots import resolve_review_slot_name
+from agentnave.review_slots import is_review_slot
 from agentnave.task_isolation import in_same_checkout
+from agentnave.task_start import resolve_requested_seat
 
 if TYPE_CHECKING:
     from agentnave.conversations import Conversations
@@ -73,7 +74,8 @@ def _wrote(task: TaskRecord) -> bool:
     unless its seat only reviews; a failure counts unless its CLI certainly never ran."""
     if task.never_started or task.error == "start_failed" or task.access == "read":
         return False
-    return task.access == "write" or resolve_review_slot_name(task.seat or task.role) is None
+    seat, _ = resolve_requested_seat(task.seat, task.role)
+    return task.access == "write" or not is_review_slot(seat)
 
 
 def _writers(tasks: Iterable[TaskRecord], saved: Sequence[_SavedTask]) -> list[TaskRecord]:

@@ -172,7 +172,10 @@ async def _start(client: Client, tmp_path: Path, flag: Path) -> str:
     started = _data(
         await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{flag}"}],
+                "cwd": str(tmp_path),
+            },
         )
     )
     return cast(str, started["invocation_id"])
@@ -482,7 +485,10 @@ async def test_wait_becomes_a_task_and_collects_like_a_blocking_wait(
         started = _data(
             await client.call_tool(
                 "start_agent",
-                {"tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"}], "cwd": str(tmp_path)},
+                {
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{flag}"}],
+                    "cwd": str(tmp_path),
+                },
             )
         )
         assert started["next"] == TASK_WAIT_NEXT
@@ -980,7 +986,10 @@ async def test_waits_stay_synchronous_without_the_extension_or_when_ready(
         quick = _data(
             await client.call_tool(
                 "start_agent",
-                {"tasks": [{"provider": "claude", "prompt": "OK"}], "cwd": str(tmp_path)},
+                {
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": "OK"}],
+                    "cwd": str(tmp_path),
+                },
             )
         )
         ids = [quick["invocation_id"]]
@@ -1020,7 +1029,9 @@ def _t3_main(_host: object) -> str:
 
 def _wait_args(tmp_path: Path, *flags: Path) -> dict[str, Any]:
     return {
-        "tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"} for flag in flags],
+        "tasks": [
+            {"role": "check", "provider": "claude", "prompt": f"WAIT:{flag}"} for flag in flags
+        ],
         "cwd": str(tmp_path),
         "wait": True,
     }
@@ -1127,7 +1138,10 @@ async def test_dispatch_wait_does_not_ask_for_a_wait_another_task_covers(
         await client.call_tool("start_agent", _wait_args(tmp_path, third))
         await client.call_tool(
             "start_agent",
-            {"tasks": [{"provider": "claude", "prompt": f"WAIT:{fourth}"}], "cwd": str(tmp_path)},
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{fourth}"}],
+                "cwd": str(tmp_path),
+            },
         )
         third.touch()
         alone = (await _completed(client, tasks.created[-1]["taskId"]))["result"]
@@ -1146,8 +1160,8 @@ async def test_dispatch_wait_keeps_gather_only_when_pending_is_batch_only(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": f"WAIT:{first}"},
-                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{second}"},
                 ],
                 "cwd": str(tmp_path),
                 "wait": True,
@@ -1164,7 +1178,7 @@ async def test_dispatch_wait_keeps_gather_only_when_pending_is_batch_only(
         await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{unrelated}"}],
                 "cwd": str(tmp_path),
             },
         )
@@ -1172,8 +1186,8 @@ async def test_dispatch_wait_keeps_gather_only_when_pending_is_batch_only(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": f"WAIT:{third}"},
-                    {"provider": "claude", "prompt": f"WAIT:{fourth}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{third}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{fourth}"},
                 ],
                 "cwd": str(tmp_path),
                 "wait": True,
@@ -1202,8 +1216,8 @@ async def test_watch_host_start_agent_wait_true_returns_gather_watch_without_blo
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": f"WAIT:{first}"},
-                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{second}"},
                 ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "boss-watch",
@@ -1221,7 +1235,7 @@ async def test_watch_host_start_agent_wait_true_returns_gather_watch_without_blo
         mixed = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{unrelated}"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "boss-watch",
                 "wait": True,
@@ -1260,8 +1274,8 @@ async def test_agy_background_start_agent_wait_true_returns_without_blocking(
             "start_agent",
             {
                 "tasks": [
-                    {"provider": "claude", "prompt": f"WAIT:{first}"},
-                    {"provider": "claude", "prompt": f"WAIT:{second}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{first}"},
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{second}"},
                 ],
                 "cwd": str(tmp_path),
                 "manager_session_id": "boss-agy",
@@ -1276,7 +1290,7 @@ async def test_agy_background_start_agent_wait_true_returns_without_blocking(
         mixed = await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": f"WAIT:{unrelated}"}],
+                "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{unrelated}"}],
                 "cwd": str(tmp_path),
                 "manager_session_id": "boss-agy",
                 "wait": True,
@@ -1566,8 +1580,8 @@ async def test_claude_disable_mcp_task_background_keeps_task_contract_with_foreg
                 "start_agent",
                 {
                     "tasks": [
-                        {"provider": "claude", "prompt": f"WAIT:{first}"},
-                        {"provider": "claude", "prompt": f"WAIT:{second}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{first}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{second}"},
                     ],
                     "cwd": str(tmp_path),
                 },
@@ -1597,7 +1611,10 @@ async def _start_batch(client: Client, tmp_path: Path, *flags: Path) -> list[str
         await client.call_tool(
             "start_agent",
             {
-                "tasks": [{"provider": "claude", "prompt": f"WAIT:{flag}"} for flag in flags],
+                "tasks": [
+                    {"role": "check", "provider": "claude", "prompt": f"WAIT:{flag}"}
+                    for flag in flags
+                ],
                 "cwd": str(tmp_path),
             },
         )
@@ -1714,8 +1731,8 @@ async def test_gather_wait_window_ends_without_consuming_normal_ends(
                 "start_agent",
                 {
                     "tasks": [
-                        {"provider": "claude", "prompt": f"WAIT:{batch_a}"},
-                        {"provider": "claude", "prompt": f"WAIT:{batch_b}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{batch_a}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{batch_b}"},
                     ],
                     "cwd": str(tmp_path),
                     "wait": True,
@@ -2087,6 +2104,7 @@ async def test_wait_file_conflicts_deduplicated_and_retriggered_on_new_overlap(
                 {
                     "tasks": [
                         {
+                            "role": "check",
                             "provider": "claude",
                             "prompt": f"WAIT:{gate_a}",
                             "access": "write",
@@ -2104,6 +2122,7 @@ async def test_wait_file_conflicts_deduplicated_and_retriggered_on_new_overlap(
                 {
                     "tasks": [
                         {
+                            "role": "check",
                             "provider": "claude",
                             "prompt": f"WAIT:{gate_b}",
                             "access": "write",
@@ -2191,8 +2210,8 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
                     "start_agent",
                     {
                         "tasks": [
-                            {"provider": "claude", "prompt": f"WAIT:{first}"},
-                            {"provider": "claude", "prompt": f"WAIT:{second}"},
+                            {"role": "check", "provider": "claude", "prompt": f"WAIT:{first}"},
+                            {"role": "check", "provider": "claude", "prompt": f"WAIT:{second}"},
                         ],
                         "cwd": str(tmp_path),
                         "manager_session_id": "codex-tasks-a",
@@ -2230,7 +2249,7 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
             await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"provider": "claude", "prompt": f"WAIT:{third}"}],
+                    "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{third}"}],
                     "cwd": str(tmp_path),
                     "manager_session_id": "codex-tasks-a",
                 },
@@ -2253,8 +2272,8 @@ async def test_codex_mcp_tasks_receipts_carry_exec_hint_gather_batch_pagination_
                 "start_agent",
                 {
                     "tasks": [
-                        {"provider": "claude", "prompt": f"WAIT:{fourth}"},
-                        {"provider": "claude", "prompt": f"WAIT:{fifth}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{fourth}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{fifth}"},
                     ],
                     "cwd": str(tmp_path),
                     "wait": True,
@@ -2305,8 +2324,8 @@ async def test_mcp_tasks_probe_wait_discarded_does_not_mark_full_guidance_sent(
                 "start_agent",
                 {
                     "tasks": [
-                        {"provider": "claude", "prompt": f"WAIT:{first}"},
-                        {"provider": "claude", "prompt": f"WAIT:{second}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{first}"},
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{second}"},
                     ],
                     "cwd": str(tmp_path),
                     "wait": True,
@@ -2366,8 +2385,8 @@ async def test_expired_wait_task_guidance_preserves_scope_and_gather_across_path
                     "start_agent",
                     {
                         "tasks": [
-                            {"provider": "claude", "prompt": f"WAIT:{w1a}"},
-                            {"provider": "claude", "prompt": f"WAIT:{w1b}"},
+                            {"role": "check", "provider": "claude", "prompt": f"WAIT:{w1a}"},
+                            {"role": "check", "provider": "claude", "prompt": f"WAIT:{w1b}"},
                         ],
                         "cwd": str(tmp_path),
                         "manager_session_id": "exp-explicit",
@@ -2379,7 +2398,7 @@ async def test_expired_wait_task_guidance_preserves_scope_and_gather_across_path
                 await client.call_tool(
                     "start_agent",
                     {
-                        "tasks": [{"provider": "claude", "prompt": f"WAIT:{w2}"}],
+                        "tasks": [{"role": "check", "provider": "claude", "prompt": f"WAIT:{w2}"}],
                         "cwd": str(tmp_path),
                         "manager_session_id": "exp-explicit",
                     },
@@ -2436,7 +2455,9 @@ async def test_expired_wait_task_guidance_preserves_scope_and_gather_across_path
                 await client.call_tool(
                     "start_agent",
                     {
-                        "tasks": [{"provider": "claude", "prompt": f"WAIT:{inbox_flag}"}],
+                        "tasks": [
+                            {"role": "check", "provider": "claude", "prompt": f"WAIT:{inbox_flag}"}
+                        ],
                         "cwd": str(tmp_path),
                         "manager_session_id": "exp-inbox",
                     },
@@ -2465,7 +2486,9 @@ async def test_expired_wait_task_guidance_preserves_scope_and_gather_across_path
             await client.call_tool(
                 "start_agent",
                 {
-                    "tasks": [{"provider": "claude", "prompt": f"WAIT:{dispatch_flag}"}],
+                    "tasks": [
+                        {"role": "check", "provider": "claude", "prompt": f"WAIT:{dispatch_flag}"}
+                    ],
                     "cwd": str(tmp_path),
                     "wait": True,
                     "manager_session_id": "exp-dispatch",
@@ -2513,6 +2536,7 @@ async def test_worker_ask_pending_first_full_wait_again_includes_worker_ask_pend
                 {
                     "tasks": [
                         {
+                            "role": "check",
                             "provider": "claude",
                             "prompt": f"WAIT:{flag}",
                             "enable_worker_channel": True,

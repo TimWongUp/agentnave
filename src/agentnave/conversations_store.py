@@ -147,12 +147,14 @@ def settle_bot_memory(
 _ROLE_MAX_LENGTH = 40
 
 
-def normalize_role(role: str | None) -> str | None:
-    """Trim an optional desk role; blank means a role-less desk."""
-    if role is None:
-        return None
-    cleaned = role.strip()
+def normalize_role(role: str | None, *, required: bool = False) -> str | None:
+    """Only new non-specialist dispatches require a named desk."""
+    cleaned = (role or "").strip()
     if not cleaned:
+        if required:
+            raise ValueError(
+                "role is required: give this task a short work description, not a model name"
+            )
         return None
     if len(cleaned) > _ROLE_MAX_LENGTH or not cleaned.isprintable():
         raise ValueError(

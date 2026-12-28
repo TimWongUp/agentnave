@@ -29,7 +29,7 @@ from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import ForwardSpecs, parse_reference
 
 _REVIEW_NEXT = (
-    "Start one new read-only task per slot with start_agent(seat=<slot>, implementers=[...]), "
+    "Start one new read-only task per slot with start_agent (seat, role, prompt, implementers), "
     "and put `record` in the review record."
 )
 

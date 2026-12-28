@@ -22,7 +22,7 @@ description: AgentNave（AGN）开会、多写并行、流水线/择优/反证�
 | 场景 | 参考 |
 | --- | --- |
 | `start_agent` 参数、续接、`forward`、`isolation` | [派发参数](references/dispatch.md) |
-| 交接、续接、评审、整改简报或插话 | [简报与插话](references/briefs.md) |
+| 首派、交接、续接、评审、整改简报或插话 | [简报与插话](references/briefs.md) |
 | 多写并行、隔离目录、流水线、择优、反证与收尾 | [多任务编排](references/workflows.md) |
 | `recommend_seat`、T3 组长、worktree | [T3 混合编排](references/t3.md) |
 | `send_to_agent`、`workspace_board` | [协作](references/collab.md) |
@@ -47,12 +47,12 @@ description: AgentNave（AGN）开会、多写并行、流水线/择优/反证�
 - `manager_model` 通常不传；回执 `warnings` 报读不到时先核对 `manager_session_id`，仅凭可信宿主上下文补传。已启动任务按回执 `next` 收结果，不重复派发。
 - 跨工作区的 `session_id`、`conversation_id`、`group_id` 均被拒绝；需来源工作区结果时先认领再 `forward` 或 `read_conversation`。
 <!-- /shared:boss-session -->
-- 工作区沿用首场会议或首项私聊标题；私聊省略 `title` 取首行截到 48 列。新任务传绝对 `cwd`，发送前去密钥与敏感信息。
+- 工作区沿用首场会议或首项私聊标题；私聊省略 `title` 取首行截到 48 列。新任务按[简报](references/briefs.md)填每项的 `role`，传绝对 `cwd`，发送前去密钥与敏感信息。
 2. **收件与阻塞**：默认直接收全文。有 `cursor` 时按 `next` 续收，沿用原 `manager_session_id`。`remaining` 包含尚未收完的当前报告，`part` / `parts` 标明原文段序。收齐至无 `cursor` 且 `all_finished=true`（独立组用 `wait(gather=false)`，多批各自等齐用 `wait(ids=[该批句柄], gather=true)`，见[多波次收件](references/workflows.md#多波次收件)）。`execution_blocked`、`background_tasks_pending`、`progress_stalled` 不等于失败，先查 `wait(wait_seconds=0)` 或 `background_reply` 再定继续等或 `cancel`；`worker_ask_pending` 用 `send_to_agent(mode="reply")` 答复后续等。
 3. **验收**：`succeeded` 不代表完成，须核对产物、命令结果与未完成项；`warnings` 报工具被拒按未完成处理；处理完 `follow_up`。
 
 <!-- shared:closing -->
-服务已在派发指令里要求回报未满足项、未验证范围、阻塞与待决定事项，无需在 prompt 手抄模板；仅特定结构化格式另行约定。
+服务按任务身份和权限自动附加执行说明。
 <!-- /shared:closing -->
 
 <!-- shared:prompts -->

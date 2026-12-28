@@ -92,7 +92,7 @@ def _own_seat(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 class StartTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    prompt: Annotated[str, Field(min_length=1, description="Self-contained task brief.")]
+    prompt: Annotated[str, Field(min_length=1, description="Self-contained brief.")]
     access: Literal["read", "write"] | None = None
     seat: Annotated[OrchestrationRole | ReviewSlot | None, WrapValidator(_own_seat)] = None
     bot: Annotated[
@@ -118,7 +118,7 @@ class StartTask(BaseModel):
     ] = None
     account: Annotated[str | None, Field(pattern=ACCOUNT_ID)] = None
     conversation_id: str | None = None
-    role: str | None = None
+    role: Annotated[str | None, Field(description="New non-bot tasks need a title")] = None
     isolation: IsolationInput | None = None
     forward: Annotated[
         ForwardSpecs | None,
@@ -190,10 +190,10 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """1-8 tasks (`prompt`, abs `cwd`), `access`+`seat`/`bot`. No secrets.
-    `seat="auto"` (picker=decision) uses external model.
-    `session_id` resumes non-bots; `forward`=data; `sub_boss`=swarm.
-    `isolation:{}`/parallel writes isolate. `wait=true` gathers. See `agn-manager`.
+    """1-8 tasks: prompt, abs cwd, access + seat/bot. No secrets.
+    seat="auto" (picker=decision): external model.
+    session_id resumes non-bots; `forward`=data; sub_boss=swarm.
+    isolation:{}/parallel writes isolate. wait=true gathers. See agn-manager.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
@@ -201,7 +201,14 @@ async def start_agent(
         ensure_new_work_allowed(_conversations(ctx).root, action="启动或续接派发任务")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
-    for task in tasks:
+    for index, task in enumerate(tasks):
+        retry = task.swarm_role == "sub_boss" and task.conversation_id is not None
+        try:
+            normalize_role(
+                task.role, required=task.bot is None and task.session_id is None and not retry
+            )
+        except ValueError as exc:
+            raise _unusable(index, f"{exc} (item {index + 1})") from exc
         if task.swarm_role == "sub_boss":
             if runtime.current_t3_mode(runtime.HOST) != "none" or not orchestration_enabled(
                 runtime.HOST
@@ -400,10 +407,9 @@ def _auto(task: StartTask, decision: bool) -> bool:
 
 
 def _new_task_problem(task: StartTask, cwd: str) -> str | None:
-    """What a new task's cwd or role gets wrong, checked before any decision or start."""
+    """Check cwd and implementers before any decision or start."""
     try:
         InvocationRequest(provider="codex", prompt="-", cwd=Path(cwd))
-        normalize_role(task.role)
         check_implementers(task.implementers, cast(str | None, task.seat), task.role, None)
     except ValueError as exc:
         return str(exc)
@@ -411,7 +417,7 @@ def _new_task_problem(task: StartTask, cwd: str) -> str | None:
 
 
 def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool) -> None:
-    """Reject the whole batch on invalid fields, cwd or role before making a decision."""
+    """Reject the whole batch on invalid fields or cwd before making a decision."""
     for index, one in enumerate(tasks):
         if conflict := _bot_task_conflict(one):
             raise _unusable(index, conflict)

@@ -223,6 +223,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Dispatch a depth-2 worker, reviewer or specialist in this team lead's group",
     )
     disp.add_argument("prompt", help="Self-contained worker brief")
+    disp.add_argument("--role", help="Short work title, not a model name. Required with --seat")
     disp.add_argument("--access", choices=("read", "write"), required=True, help="Worker access")
     disp.add_argument(
         "--seat",
@@ -331,6 +332,7 @@ def _payload_for_args(args: argparse.Namespace) -> tuple[dict[str, object], floa
         for key, value in (
             ("access", args.access),
             ("seat", args.seat),
+            ("role", args.role),
             ("bot", args.bot),
             ("session_id", args.session_id),
         ):
