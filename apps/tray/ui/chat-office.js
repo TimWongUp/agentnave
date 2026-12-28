@@ -1774,6 +1774,7 @@ const Orbit = (() => {
       r.x += n.offsetLeft + (n === node ? 0 : n.clientLeft);
       r.y += n.offsetTop + (n === node ? 0 : n.clientTop);
     }
+    if (node.matches(".pod-more")) { r.x -= r.w / 2; r.y -= r.h / 2; } // it is put about its place by its own transform
     return r;
   };
   // The conversation is a column of its own on a wide window; on a narrow one, or peeking, it lies over the stage.
@@ -2519,7 +2520,7 @@ const Orbit = (() => {
   }
   function drawPeek(node) {
     if (!node.isConnected || node.closest("[hidden]") || pan?.moved) return;
-    if (flight) return void (peekTimer = setTimeout(() => drawPeek(node), CAMERA.time * 1000)); // beside where they will be
+    if (flight) return void (peekTimer = setTimeout(() => drawPeek(node), CAMERA.time * 1000 + 60 - (flight.run.currentTime || 0))); // beside where they will be
     if (node.matches(".room-more")) {
       const rec = state.roomRecs.get(node.dataset.room);
       if (!rec?.crowdAll?.length) return;

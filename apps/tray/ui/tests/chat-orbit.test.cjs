@@ -2837,11 +2837,28 @@ test("a hand that takes hold on the way keeps the camera, and the end of its ran
   assert.ok(o.pod("ui").offsetWidth !== wide || o.pod("ui").querySelectorAll(".worker").every((node) => node.style.left), "and is there when it rests");
 });
 
+test("the list of a team's others lies right beside their number, however near the camera is", () => {
+  const o = office();
+  o.draw(chat(team("ui", ..."123456789"), team("win", "c")), true);
+  const more = o.pod("ui").querySelector(".pod-more"), pod = o.pod("ui"), px = (node, name) => parseFloat(node.style[name]);
+  Object.defineProperties(more, { offsetWidth: { value: 72 }, offsetHeight: { value: 72 } });
+  o.fire(more, "click");
+  const list = o.el.corner.querySelector(".rest");
+  Object.defineProperties(list, { offsetWidth: { value: 300 }, offsetHeight: { value: 80 } });
+  for (const by of [1.01, 1.6, 1.4]) {
+    o.orbit.zoom(by, 510, 400, true);
+    // Its place is where its middle is: it is put about that by a transform (chat.css).
+    const { x, y, k } = o.orbit.camera(), at = [(pod.offsetLeft + more.offsetLeft) * k + x, (pod.offsetTop + more.offsetTop) * k + y], half = 36 * k;
+    const gap = (from, size, to) => Math.max(0, from - to - half, to - half - from - size), dx = gap(px(list, "left") + o.el.corner.offsetLeft, 300, at[0]), dy = gap(px(list, "top") + o.el.corner.offsetTop, 80, at[1]);
+    near(Math.hypot(dx, dy), 8, `at ${k.toFixed(2)}`, 1.5);
+  }
+});
+
 test("a card that is due while the camera moves waits until it has arrived", () => {
   const o = office({ motion: true }), due = [], { setTimeout: later } = o.context;
   o.draw(chat(team("ui", "a"), team("win", "c")), true);
   o.arrive();
-  o.context.setTimeout = (fn, ms) => (ms === 420 || ms === 120 || ms === 680 ? due.push(fn) : later(fn, ms));
+  o.context.setTimeout = (fn, ms) => (ms === 420 || ms === 120 || ms === 740 ? due.push(fn) : later(fn, ms));
   o.fire(o.node("win"), "pointerover", { pointerType: "mouse", buttons: 0 });
   o.orbit.zoom(1.25);
   // Moving hid it; the pointer comes to rest on another while it is still on its way.
