@@ -100,10 +100,10 @@ test("no other file writes a colour of its own, but for the ones listed with the
     const dark = (name === "box-shadow" || /::backdrop$/.test(selector)) && /^#000[0-9a-f]$|^#0{6}[0-9a-f]{2}$|^rgb\(0 0 0 \/ [^)]*\)$/i; // shadows and what dims the page
     for (const [literal] of value.matchAll(COLOUR)) if (!(dark && dark.test(literal))) found(file, literal);
   }
-  const inScript = new RegExp(`(?<![\\w&/])${HEX}|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\(\\s*(?:from\\b|[a-z-]*\\s*[\\d.])[^()]*\\)`, "gi");
+  const inScript = new RegExp(`(?<![\\w&/])${HEX}|(?<![\\w-])(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\\(\\s*(?:from\\b|calc\\(|[a-z-]*\\s*[\\d.])(?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)`, "gi");
   const script = (file, text) => { for (const line of text.split("\n")) if (!/^\s*(\/\/|\*)/.test(line)) for (const [literal] of line.matchAll(inScript)) found(file, literal); };
   for (const file of JS) script(file, read(file));
-  for (const file of files(".", ".html").filter((name) => name !== "preview.html")) for (const [, attribute, block] of read(file).matchAll(/\sstyle="([^"]*)"|<style[^>]*>([\s\S]*?)<\/style>/g)) for (const [literal] of (attribute ?? block).matchAll(COLOUR)) found(file, literal);
+  for (const file of files(".", ".html").filter((name) => name !== "preview.html")) for (const [, attribute, block] of read(file).matchAll(/\sstyle=("[^"]*"|'[^']*')|<style[^>]*>([\s\S]*?)<\/style>/g)) for (const [literal] of (attribute ?? block).matchAll(COLOUR)) found(file, literal);
   for (const [file, literals] of Object.entries(seen)) for (const literal of literals) assert.ok(LITERALS[file]?.[literal], `${file}: ${literal} is no token of theme.css`);
   for (const [file, literals] of Object.entries(LITERALS)) for (const literal of Object.keys(literals)) assert.ok(seen[file]?.has(literal), `${file}: ${literal} is listed and no longer there`);
 });
