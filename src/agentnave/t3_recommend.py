@@ -98,18 +98,21 @@ T3_CHILD_ZH = (
 
 T3_SUB_BOSS_SUFFIX = (
     TASK_SEPARATOR + "T3 Code team lead\n"
-    "Deliver within the supervisor's brief, settings and access cap. Implement if allowed or use recommend_seat "
-    "for workers, fresh read-only reviewers (delegate_task) or local specialists (start_bot). "
-    "Return the commit as 'pending confirmation, unreviewed' and end the turn. Dispatch reviewers only after "
-    "the supervisor confirms the commit and requests review (agn-manager/references/collab.md). "
+    "Own team delivery under the supervisor's brief, settings and access cap. Implement if allowed or "
+    "use recommend_seat for workers, fresh read-only reviewers (delegate_task) or local specialists (start_bot). "
+    "Check your work, return results (for changes, add the candidate SHA and 'pending confirmation, "
+    "unreviewed') and end the turn. Dispatch reviewers only after the supervisor "
+    "confirms the candidate and requests review. Fix issues, recheck and deliver the review record "
+    "(agn-manager/references/collab.md). "
     "Escalate disputes, blockers and permission needs. No sub_boss, image, remote, meetings, handoff, "
     "scoring, access escalation or shared memory writes. Settle all specialists via "
     "wait/answer_prompt/cancel before ending your turn."
 )
 T3_SUB_BOSS_ZH = (
-    TASK_SEPARATOR + "T3 组长\n在主管简报范围和权限内，按编排设置自行实现或经 recommend_seat "
-    "派直属员工、只读新会话评审者（delegate_task）或本机专业员工（start_bot）。交回候选提交，注明「待确认，未评审」"
-    "并结束本轮。主管确认该提交并要求开始评审后，才派评审（见 agn-manager/references/collab.md）。"
+    TASK_SEPARATOR + "T3 组长\n按主管简报和权限负责整组交付。按编排设置自行实现或经 recommend_seat "
+    "派直属员工、只读新会话评审者（delegate_task）或本机专业员工（start_bot）。"
+    "自查后交回成果（有改动时附候选提交号并注明「待确认，未评审」），结束本轮。主管确认候选并要求评审后，"
+    "才派评审，负责整改、复核并交付评审记录（见 agn-manager/references/collab.md）。"
     "重大分歧、阻塞或需授权时上报。禁嵌套 sub_boss、生图、跨机、开会、交接、打分、增权或写用户共享记忆。"
     "结束本轮前经 wait/answer_prompt/cancel 收齐全部专业员工。"
 )

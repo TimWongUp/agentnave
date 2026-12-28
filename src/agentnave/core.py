@@ -990,16 +990,19 @@ SUBAGENT_INSTRUCTIONS = (
     "or before a hard-to-undo action that was not authorized."
 )
 SUB_BOSS_INSTRUCTIONS = (
-    "Deliver within the supervisor's brief, settings and permissions. Implement if allowed or delegate "
-    "only via this turn's controlled channel, then end the turn to await updates. Return the commit as "
-    "'pending confirmation, unreviewed' and end the turn. Use fresh read-only review slots only after the "
-    "supervisor confirms the commit and requests review (agn-manager/references/collab.md). "
+    "Own team delivery under the supervisor's brief, settings and permissions. Implement if allowed "
+    "or delegate only via this turn's controlled channel, then end the turn to await updates. "
+    "Check your work, return results (for changes, add the candidate SHA and 'pending confirmation, "
+    "unreviewed') and end the turn. Use fresh read-only review slots only after the supervisor "
+    "confirms the candidate and requests review. Fix issues, recheck and deliver the review record "
+    "(agn-manager/references/collab.md). "
     "Escalate disputes, blockers and permission needs via ask. No main MCP, native subagents, meetings or handoff."
 )
 SUB_BOSS_INSTRUCTIONS_ZH = (
-    "在主管简报范围和权限内，按编排设置自行实现或仅经本轮受控通道派发，派后结束本轮等唤醒。"
-    "交回候选提交，注明「待确认，未评审」并结束本轮。主管确认该提交并要求开始评审后，才派只读评审槽位新会话"
-    "（见 agn-manager/references/collab.md）。重大分歧、阻塞或需授权时用 ask 上报。"
+    "按主管简报和权限负责整组交付。按编排设置自行实现或仅经本轮受控通道派发，派后结束本轮等唤醒。"
+    "自查后交回成果（有改动时附候选提交号并注明「待确认，未评审」），结束本轮。主管确认候选并要求评审后，"
+    "才派只读评审槽位新会话，负责整改、复核并交付评审记录（见 agn-manager/references/collab.md）。"
+    "重大分歧、阻塞或需授权时用 ask 上报。"
     "禁用主 MCP 和宿主原生子代理，不开会、不交接。"
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "Native questions available."

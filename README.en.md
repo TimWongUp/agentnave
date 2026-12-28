@@ -45,7 +45,7 @@ Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from d
 
 ### 🐝 Swarm mode
 
-For big, messy tasks. The supervisor splits the work among team leads and signs off at the end. When [independent review](skills/agn-manager/references/collab.md) is required, the supervisor checks the result first, then asks the lead to arrange the review.
+Once a team lead finishes, the supervisor confirms the result before the lead arranges any required review.
 
 ### 🧭 Easy work and hard work go to different AIs
 
