@@ -45,7 +45,7 @@ Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from d
 
 ### 🐝 Swarm mode
 
-For big, messy tasks. The supervisor splits the work among team leads. Each lead gets their part done and checked with their own workers, and the supervisor signs off at the end.
+Once a team lead finishes, the supervisor confirms the result before the lead arranges any required review.
 
 ### 🧭 Easy work and hard work go to different AIs
 

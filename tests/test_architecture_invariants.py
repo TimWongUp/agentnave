@@ -891,6 +891,33 @@ def test_swarm_shortcut_is_user_invoked_and_routes_to_manager() -> None:
     assert "agn-manager" in body and "只对当前任务有效，不改设置" in body
 
 
+def test_swarm_leads_return_the_candidate_before_supervisor_requests_review() -> None:
+    from agentnave import core, t3_recommend
+
+    for note in (core.SUB_BOSS_INSTRUCTIONS_ZH, t3_recommend.T3_SUB_BOSS_ZH):
+        handback, review = note.split("待确认，未评审")
+        assert "负责整组交付" in handback
+        assert re.search(r"自查.*交回成果.*有改动.*候选提交号", handback)
+        assert re.search(r"结束本轮.*主管确认候选.*要求评审后.*才派", review)
+        assert re.search(r"才派.*整改.*复核.*交付评审记录", review)
+    for note in (core.SUB_BOSS_INSTRUCTIONS, t3_recommend.T3_SUB_BOSS_SUFFIX):
+        handback, review = note.split("pending confirmation, unreviewed")
+        assert "Own team delivery" in handback
+        assert re.search(r"Check your work.*return results.*for changes.*candidate SHA", handback)
+        assert re.search(
+            r"end the turn.*only after the supervisor confirms the candidate.*requests review",
+            review,
+        )
+        assert re.search(r"requests review.*Fix issues.*recheck.*deliver the review record", review)
+
+
+def test_swarm_handback_only_requires_a_commit_for_changes() -> None:
+    text = (ROOT / "skills/agn-manager/references/collab.md").read_text(encoding="utf-8")
+    handback = next(line for line in text.splitlines() if "待确认，未评审" in line)
+    assert handback.index("自查") < handback.index("有改动") < handback.index("提交")
+    assert handback.index("提交号") < handback.index("待确认，未评审")
+
+
 def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
     """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
     text = (ROOT / "skills" / "agn-meeting" / "SKILL.md").read_text(encoding="utf-8")
