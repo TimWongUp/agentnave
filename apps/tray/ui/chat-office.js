@@ -2199,6 +2199,7 @@ const Orbit = (() => {
     ({ bounds, oval } = found);
     const before = new Map(bodies), lively = drawn && !quiet && canAnimate(), enteringRooms = new Set();
     bodies.clear();
+    for (const node of placed.keys()) if (!spots.has(node)) vacate(node); // first: one of them may be given a place in a team below
     for (const [node, spot] of spots) {
       if (spot.cells) dress(node, spot);
       else if (spot.plan) furnish(node, spot, lively);
@@ -2220,7 +2221,6 @@ const Orbit = (() => {
       if (lively && was && pull?.node === node) { pull.dx += mx; pull.dy += my; }
       bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, hook: spot.hook, reach: spot.reach }, node === el.boss && { mass: HANG.mass, reach: RING.boss + RING.case }));
     }
-    for (const node of placed.keys()) if (!spots.has(node)) vacate(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
     turnGears(spots, quiet);

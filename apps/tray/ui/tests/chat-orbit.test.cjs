@@ -2877,6 +2877,26 @@ test("someone placed by themselves who becomes a lead leaves nothing of that pla
   near(Number(node.style.zoom || 1), k > 1 && r.x < 1020 && r.x + r.w > 0 && r.y < 1080 && r.y + r.h > 0 ? k : 1, "its size", 1e-3);
 });
 
+test("someone placed by themselves who joins a team stands where the team has them, near and far", () => {
+  for (const near of [false, true]) {
+    const o = office({ motion: true }), others = [team("win", "c"), team("docs", "d")];
+    o.draw(chat(desk("solo"), team("ui", "a"), ...others), true);
+    o.arrive(); o.rest();
+    if (near) { o.fire(o.node("solo"), "click"); o.button("in"); o.arrive(); o.rest(); }
+    const node = o.node("solo");
+    o.draw(chat(team("ui", "a", "solo"), ...others));
+    o.arrive(); o.rest();
+    assert.ok(o.node("solo") === node && node.closest(".pod") === o.pod("ui"));
+    for (const { host, th } of o.pod("ui").mesh) {
+      const far = Math.hypot(parseFloat(host.style.left) + 40 - parseFloat(o.pod("ui").style.getPropertyValue("--lx")), parseFloat(host.style.top) + 40 - parseFloat(o.pod("ui").style.getPropertyValue("--ly")));
+      assert.ok(Number.isFinite(far) && far > 100, `${host.dataset.key} at ${th}: ${host.style.left}, ${host.style.top}`);
+    }
+    // A small wheel is moved a little by the one it runs on (office-gears.js), and by nothing else.
+    assert.deepEqual(["zoom", "scale", "translate", "width", "height"].map((name) => node.style[name] || ""), Array(5).fill(""));
+    assert.doesNotMatch(node.style.transform || "", /translate3d/);
+  }
+});
+
 test("a hand that takes hold on the way keeps the camera, and the end of its range changes nothing", () => {
   const o = office({ motion: true }), units = [team("ui", "a", "b"), team("win", "c"), team("docs", "d")];
   o.draw(chat(...units), true);
