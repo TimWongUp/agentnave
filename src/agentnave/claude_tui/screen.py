@@ -91,14 +91,26 @@ RULE = re.compile(r"─{20,}")
 PASTE_BADGE = re.compile(r"\[Pasted text(?:[ #:][^\]\n]*)?\]", re.IGNORECASE)
 
 
+REPOSITORY_QUESTION = re.compile(r"^[ \t]*trust this repository\?[ \t]*$", re.I | re.M)
+
+
 def workspace_matches(text: str, cwd: str) -> bool:
     """Accept only one complete path displayed before the trust choices, besides the
     repository Claude names when the folder belongs to one: that must be cwd's own."""
-    before_choices = re.split(r"(?:yes, i trust this folder|no, exit)", text, flags=re.I)[0]
+    question = REPOSITORY_QUESTION.search(text)
+    before_choices = (
+        text
+        if question
+        else re.split(r"(?:yes, i trust this folder|no, exit)", text, flags=re.I)[0]
+    )
     lines = [line.strip() for line in ANSI.sub("", before_choices).splitlines()]
     # agy 1.5 prints "Accessing workspace: <path>"; Claude prints the path on its own line.
     paths = [line.removeprefix("Accessing workspace:").strip() for line in lines]
     paths = [path for path in map(os.path.expanduser, paths) if os.path.isabs(path)]
+    if question:
+        # Repository-only trust names one directory directly below the question.
+        directory = text[question.end() :].lstrip().partition("\n")[0].strip()
+        return paths == [os.path.expanduser(directory)] and _same(paths[0], cwd)
     # Claude 2.1.33x adds "This folder is part of the repository at:" and that repository's
     # root on the next line; trusting the folder then trusts the whole repository.
     named = next(
@@ -354,7 +366,11 @@ def classify_screen(text: str) -> str:
     lowered = dialog_region(text).lower()
     if "allow external claude.md file imports?" in lowered:
         return "external_imports"
-    if "trust this folder" in lowered or "do you trust" in lowered:
+    if (
+        REPOSITORY_QUESTION.search(lowered)
+        or "trust this folder" in lowered
+        or "do you trust" in lowered
+    ):
         return "trust"
     if (
         "resume from summary" in lowered
@@ -411,7 +427,8 @@ def selected(text: str, label: str) -> bool:
 
 
 # Claude 2.1.33x's trust answer for a folder inside a repository, which trusts the repository too.
-TRUST_REPOSITORY = "yes, i trust this folder and its repository"
+TRUST_FOLDER_AND_REPOSITORY = "yes, i trust this folder and its repository"
+TRUST_REPOSITORY = "yes, i trust this repository"
 
 # Menus whose default is to refuse: the answer, the key that moves to it, and the warning.
 CHOICES = {

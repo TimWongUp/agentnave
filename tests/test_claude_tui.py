@@ -214,6 +214,64 @@ def test_menu_selection_matches_the_whole_choice() -> None:
     assert not tui.selected("  Yes\n❯ No (recommended)", "yes")
 
 
+def _repository_prompt(path: Path, choices: str) -> str:
+    return (
+        f"Trust this repository?\n{path}\nFiles here can run code without asking.\n"
+        "Learn more: https://code.claude.com/docs/en/permissions\n"
+        f"{choices}\nenter to confirm · esc to cancel"
+    )
+
+
+@pytest.mark.parametrize("yes_first", [False, True])
+def test_startup_repository_trust_waits_for_selected_yes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_first: bool
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    terminal = _fake_terminal()
+    turn = tui.Turn("sid")
+    yes = "Yes, I trust this repository"
+    choices = f"  {yes}\n❯ No, exit" if yes_first else f"❯ No, exit\n  {yes}"
+    screen = _repository_prompt(tmp_path, choices)
+    assert tui.classify_screen(screen) == "trust"
+    startup = tui.Startup(terminal, turn, previous=screen, stable_since=0)
+    assert startup.step(screen) is None
+    assert bytes(terminal.outgoing) == (b"\x1b[A" if yes_first else b"\x1b[B")
+    assert not turn.warnings
+    terminal.outgoing.clear()
+    chosen = screen.replace("❯ No", "  No").replace("  Yes", "❯ Yes")
+    assert startup.step(chosen) is None
+    assert not terminal.outgoing
+    startup.stable_since = 0
+    assert startup.step(chosen) is None
+    assert bytes(terminal.outgoing) == b"\r"
+    assert any("its repository trust prompt" in warning for warning in turn.warnings)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("{cwd}", "{other}"),
+        ("{cwd}", "{other}\n{cwd}"),
+        ("Trust this repository?", "Do you trust this folder?"),
+        ("Yes, I trust this repository", "Yes, I trust this repository and all others"),
+        ("No, exit", "否，退出"),
+        ("  Yes", "❯ Yes"),
+    ],
+)
+def test_startup_repository_trust_rejects_unverified_menu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    terminal = _fake_terminal()
+    screen = _repository_prompt(tmp_path, "❯ No, exit\n  Yes, I trust this repository")
+    screen = screen.replace(
+        old.format(cwd=tmp_path), new.format(other=tmp_path.parent, cwd=tmp_path)
+    )
+    startup = tui.Startup(terminal, tui.Turn("sid"), previous=screen, stable_since=0)
+    assert startup.step(screen) is False
+    assert not terminal.outgoing
+
+
 def test_startup_trust_checks_displayed_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
