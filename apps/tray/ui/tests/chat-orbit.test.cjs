@@ -1265,6 +1265,11 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   assert.deepEqual(turns(), { solo: false, ui: false, lost: false }, "whoever waits, is through or failed stands still");
   o.draw(chat(team("ui"), desk("solo")));
   assert.deepEqual([worn(o.el.boss), o.el.boss.children.includes(dial)], [1, true], "the dial stays as it is");
+  for (const name of ["tide", "clockwork"]) {
+    const before = o.el.boss.children.find((n) => n.classList.contains("trim"));
+    o.look(name);
+    assert.deepEqual([worn(o.el.boss), o.el.boss.children.includes(before)], [1, false], `${name} puts its own dial in the place of the other's`);
+  }
 });
 
 test("brass is for the dial alone, and clockwork comes in one strength", () => {

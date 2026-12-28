@@ -1,6 +1,7 @@
 "use strict";
 // Bubbles are WeChat's: whole, plain, in two fills, and the same whatever the office's theme (ADR-0173).
 const assert = require("node:assert/strict"), { readFileSync } = require("node:fs"), test = require("node:test");
+const { createPage } = require("./helpers/dom.cjs");
 const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8").replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "");
 const rules = (name) => [...read(name).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
 const theme = read("theme.css"), light = theme.indexOf(':root[data-theme="light"]'), system = theme.indexOf("@media (prefers-color-scheme: light)");
@@ -32,11 +33,47 @@ test("no theme and no state colours or draws a line around a bubble", () => {
   for (const file of ["chat.css", "chat-timeline.css"]) for (const [selector, body] of rules(file)) {
     assert.doesNotMatch(body, /--im-(member|boss|bg)(-ink)?:/, `${selector} has a colour of its own`);
     for (const [, fill] of body.matchAll(/--im-bub: ([^;]+);/g)) fills.add(fill);
-    for (const one of selector.split(/,\s*(?![^()]*\))/)) if (/\.bub(\.[\w-]+|\[[^\]]*\]|:has\([^)]*(\([^)]*\))?[^)]*\))*$/.test(one)) {
-      assert.doesNotMatch(body, /(?:^|[\s;])(?:border|border-(?:top|right|bottom|left|style|color|width)|box-shadow|outline):/, one);
+    const LINE = /(?:^|[\s;])(?:border(?!-radius)[\w-]*|box-shadow|outline[\w-]*):/;
+    for (const one of selector.split(/,\s*(?![^()]*\))/)) if (/\.m-h::after$|\.msg\S*::before$/.test(one)) assert.doesNotMatch(body, LINE, `the tail: ${one}`);
+    else if (/\.bub(\.[\w-]+|\[[^\]]*\]|:has\([^)]*(\([^)]*\))?[^)]*\))*$/.test(one)) {
+      assert.doesNotMatch(body, LINE, one);
       if (one.includes(".tp-im")) assert.doesNotMatch(body.replace("background: var(--im-bub)", ""), /background/, one);
     }
   }
   assert.deepEqual([...fills].sort(), ["var(--im-boss)", "var(--im-member)"], "two fills there are");
   for (const [selector, body] of rules("chat.css")) if (/data-tone="ask"/.test(selector) && /\.crew/.test(selector)) assert.doesNotMatch(body, /background|box-shadow|border/, selector);
+});
+
+test("what only some may read, what waits and what came to nothing is told in the bubble, by a sign and in words", () => {
+  const page = createPage({}), { context, add } = page;
+  const state = { drawer: { kind: "room", id: "r" }, nodes: new Map(), expanded: new Set() };
+  add("div", { id: "floor-layout" });
+  const el = Object.fromEntries(["floor", "wires", "hive", "drawer", "tl"].map((key) => [key, add("div")]));
+  Object.assign(context, context.AN, { el, state, addEventListener() {}, ResizeObserver: class { observe() {} }, stored: () => null, store() {}, measureAll() {}, deskChar: () => "codex",
+    ART: { ...context.AN.art, character: () => "codex", head: () => add("span"), version: () => 1 } });
+  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "message-body", "chat-messages"]) page.load(`${name}.js`);
+  const room = { id: "r", title: "r", seats: [] }, one = { key: "a", role: "a", status: "running", provider: "codex", model: "m" };
+  const ctx = { c: { group: "g", host: "claude", rooms: [room], messages: [] }, rooms: new Map([["r", room]]), desks: new Map([["a", one]]), delegations: new Map(), aliases: new Map() };
+  const draw = (m) => {
+    const full = { id: `${m.kind}:${m.status}:${m.visibility}`, conversation: "r", desk: "a", thread: { kind: "room", id: "r" }, time: "2026-12-28T00:00:00Z", text: "x", visibility: "private", speaker: { role: "member", provider: "codex", model: "m" }, ...m };
+    const rec = context.createMessage(full);
+    context.updateMessage(rec, full, ctx, full.id);
+    return rec;
+  };
+  const boss = { role: "boss" };
+  for (const [m, tone, words] of [
+    [{ kind: "typing", status: "running" }, "lock", "未公开"],
+    [{ kind: "reply", status: "succeeded" }, "lock", "本轮结束后公开"],
+    [{ kind: "reply", status: "succeeded", kept_private: true }, "lock", "未公开 · 仅主管可见"],
+    [{ kind: "instruction", speaker: boss, to: ["a"] }, "lock", "仅 TA 可见"],
+    [{ kind: "reply", status: "review" }, "ask", "待主管审核"],
+  ]) {
+    const rec = draw(m);
+    assert.deepEqual([rec.mark.hidden, rec.markSign.dataset.tone, rec.lock.textContent, rec.mark.closest(".bub") === rec.bub], [false, tone, words, true]);
+  }
+  for (const m of [{ kind: "typing", visibility: "public" }, { kind: "typing", thread: { kind: "desk", key: "a" } }, { kind: "reply", status: "succeeded", visibility: "public" }]) assert.equal(draw(m).mark.hidden, true, "what is open to all, or in a talk of two, has none");
+  for (const [status, tone] of [["failed", "bad"], ["blocked", "bad"], ["interrupted", "bad"], ["cancelled", "off"]]) {
+    const rec = draw({ kind: "notice", status, text: status });
+    assert.deepEqual([rec.sign.dataset.tone, rec.text_.closest(".bub") === rec.bub, rec.el.classList.contains("said")], [tone, true, true], status);
+  }
 });

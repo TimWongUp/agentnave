@@ -344,7 +344,8 @@ function verbOf(m, ctx) {
   const t = m.thread;
   const room = t?.kind === "room" ? ctx.rooms.get(t.id) : null;
   if (m.kind === "handoff") return ["", []];
-  if (m.kind === "typing") return ["", []]; // its bubble says what it is at
+  // Its bubble says what it is at. When the others in a meeting get to read it depends on the round, so no more than this is said.
+  if (m.kind === "typing") return ["", [], "", t?.kind === "room" && m.visibility !== "public" ? L("未公开", "Unpublished") : ""];
   if (isUser(m)) return ["", []];
   if (m.kind === "instruction") return ["", targets(m, ctx), "", L("仅 TA 可见", "Private")];
   // A private task has one recipient, so only a meeting names who a message is for inside the bubble.
@@ -562,7 +563,7 @@ function createMessage(m) {
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
     {},
     // Read aloud, every step would be an announcement.
-    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, (rec.sign = h("i.run-dot")), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.mark, rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
+    m.kind === "typing" ? [rec.mark, h("div.run-strip", { "aria-live": "off" }, (rec.sign = h("i.run-dot")), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.mark, rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
   );
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
@@ -982,7 +983,7 @@ function updateMessage(rec, m, ctx, id) {
     showQuestion(rec, m.approval);
     const hasProgress = !approval && rec.el.classList?.contains?.("has-progress") ? " has-progress" : "";
     setClass(rec.el, `note tone-${tone}${!approval || !rec.pending.hidden ? " said" : ""}${!rec.pending.hidden ? " ask-card" : ""}${hasProgress}${flashing}`);
-    globalThis.OfficeLook?.sign(rec.sign, approval || m.status === "review" ? "ask" : ["failed", "blocked"].includes(m.status) ? "bad" : "off");
+    globalThis.OfficeLook?.sign(rec.sign, approval || tone === "review" ? "ask" : tone === "bad" ? "bad" : "off");
     setText(rec.text_, approval ? approvalText(m, ctx) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
     if (!approval) globalThis.ChatTimeline?.sync(rec, m);

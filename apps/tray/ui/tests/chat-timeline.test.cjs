@@ -908,8 +908,8 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
 
   // F3: the tail is of the bubble's own fill, and neither has a line around it.
   const chatCss = fs.readFileSync(path.join(__dirname, "../chat.css"), "utf8");
-  assert.match(chatCss, /\.tp-im \.m-h::after, \.tp-im \.msg\[data-cont\]::before \{(?![^}]*(?:border|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
-  assert.match(chatCss, /\.tp-im :is\(\.msg, \.note\.said\) > \.bub \{(?![^}]*(?:border|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
+  assert.match(chatCss, /\.tp-im \.m-h::after, \.tp-im \.msg\[data-cont\]::before \{(?![^}]*(?:border(?!-radius)[\w-]*|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
+  assert.match(chatCss, /\.tp-im :is\(\.msg, \.note\.said\) > \.bub \{(?![^}]*(?:border(?!-radius)[\w-]*|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
 
   // F4/Item 5: ART.head renders smooth <img> layers from art/m (320px) with explicit full-head framing.
   const headEl = c.context.AN.art.head("codex", "idle");
