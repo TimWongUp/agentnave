@@ -1049,6 +1049,13 @@ test("a desk always covers its figure, and the world is made of small layers: it
   for (const one of table) assert.ok(level(one) > 20 && /will-change: transform/.test(body(one)), `${one} lies over every figure: --near is 20 at most`);
   const mark = ".stage .desk > .say, .stage .pod .pod-ask", moving = [".trim b", ".gear b", ".table b"], bubble = '.trim[data-kind="bub"] b', wave = ':root:not([data-still]) :is([data-tone="run"] > .gear, .room[data-busy] .table) .wave';
   for (const one of [mark, ...moving]) assert.match(body(one), /will-change: transform/, one);
+  // The ground of a small wheel and the wood of a table are solid, and layers. A face, a name or a number over them that is a layer only
+  // while WebKit notices the overlap is painted under them for as long as the camera moves on its own.
+  const over = ".stage > .floor :is(.worker > :is(.finished-face, .label), .seat > :is(.card, .say), .room-more)";
+  assert.match(body(over), /^ will-change: transform; $/);
+  assert.match(body(".gear-outline path, .pinion path"), /fill: var\(--bg\)/, "solid: whatever is under it is gone");
+  const member = o.el.floor.querySelector(".worker");
+  for (const name of ["finished-face", "label"]) assert.ok([...member.children].some((node) => node.classList.contains(name)), `the rule reaches a member's ${name}`);
   assert.match(body(".trim"), /will-change: opacity/, "it fades without becoming a layer first");
   assert.match(body(bubble), /will-change: auto/, "a bubble's edge never moves");
   assert.ok(level(mark) > level(".trim") && level(".trim") > level(".stage > .floor :is(.scene, .mscene)"));
@@ -1072,7 +1079,7 @@ test("a desk always covers its figure, and the world is made of small layers: it
     if (!/\.stage|\.cam\b|\.corner|\.strand|\.frame|\.trim|\.gear|\.wave|\.stream|\.chain|\.ride|\.pod-more/.test(selector)) continue;
     assert.doesNotMatch(text, /backdrop-filter|clip-path/, selector);
     if (!selector.includes(".corner")) assert.doesNotMatch(text, /(?<![-\w])filter:/, selector);
-    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ".trim", bubble, wave, ...table, ...moving].includes(selector), selector);
+    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, over, ".trim", bubble, wave, ...table, ...moving].includes(selector), selector);
   }
 });
 
@@ -2469,8 +2476,17 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     assert.equal(lines.map(pieces).join(""), "", `u=${u}: ${lines.join("/")}`);
   }
   // First after a dot, else between two words, 组员 and 办公室 among them, and within one only if nothing else will do.
-  for (const [raw, wide, want] of [["调查·启动耗时", [6, 6], "调查·\n启动耗时"], ["调查·启动耗时", [6, 3], "调查·启动\n耗时"], ["失败组员收起", [5, 5], "失败组员\n收起"], ["评审·办公室标题间距", [7, 5], "评审·办公室\n标题间距"], ["MCP 协议核对员", [9, 9], "MCP\n协议核对员"], ["Provider", [5, 5], "Prov\nider"]])
+  for (const [raw, wide, want] of [["调查·启动耗时", [6, 6], "调查·\n启动耗时"], ["调查·启动耗时", [6, 3], "调查·启动\n耗时"], ["失败组员收起", [5, 5], "失败组员\n收起"], ["评审·办公室标题间距", [7, 5], "评审·办公室\n标题间距"], ["MCP 协议核对员", [9, 9], "MCP\n协议核对员"], ["Provider", [5, 5], "Prov\nider"],
+    ["PR #768", [4, 4], "PR\n#768"], ["复核 PR #768 的修复", [7, 7], "复核 PR #768\n的修复"], ["复核PR #768的缩放修复", [8, 7], "复核PR #768\n的缩放修复"], ["收尾 PR #768", [6, 6], "收尾\nPR #768"]])
     assert.equal(broken(raw, ...wide.map((n) => winMeasure("字".repeat(n)))), want, `${raw} in ${wide}`);
+  // A number stays in one piece: neither parted from its # or within, nor cut short to what would be another's.
+  for (const raw of ["PR #768", "评审#768", "复核 PR #768 与 #1024 的缩放", "合并 PR #830 前核对 issue #12"]) {
+    for (const { lines } of nameBreaks(raw, winMeasure)) assert.deepEqual(lines.join(" ").match(/#\d+/g), raw.match(/#\d+/g), lines.join("|"));
+    for (const u of [1, 1.3, 1.9]) for (let n = 0; n < 24; n++) {
+      const { lines } = stood(`${"字".repeat(n)}${raw}`, u, within(ring.lead, u, spec.lead), "", (s) => [...s].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 13 : 7.5) * u, 0));
+      for (const number of lines.join("\n").match(/#\d*/g) || []) assert.ok(raw.match(/#\d+/g).includes(number), `u=${u} n=${n} ${lines.join("|")}`);
+    }
+  }
   assert.doesNotMatch(lookCss, /\[data-compact-text\] \.desk:not\(\.compact\) \.role/, "compact text mode never widens layer-2 names beyond --line1 chord");
   assert.match(lookCss, /\.stage > \.floor \.worker \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle (inside .finished-face) so only the outer gear contour shows");
   assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
@@ -2767,7 +2783,7 @@ test("a model too long for the rim is cut short there, never left out or run off
   for (const room of [40, 60, 80, 110]) assert.ok(width(cut("Gemini 3.1 Pro Preview", room, 12), 12) <= room);
 });
 
-test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI keyframe so screen font sizes never flash or exceed 20px", () => {
+test("animated focus and return-to-overview flights size the text for where the camera is when it is seen, so screen font sizes never flash or exceed 20px", () => {
   const o = office({ width: 760, height: 764, theme: "clockwork", motion: true });
   const units = Array.from({ length: 8 }, (_, i) => team(`lead${i}`, `m${i}a`, `m${i}b`));
   o.draw(chat(...units), true);
@@ -2776,11 +2792,15 @@ test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI
   const checkFlight = (what) => {
     const run = o.runs.findLast((r) => r.node === o.el.floor);
     assert.ok(run && run.frames.length >= 20, `${what}: flight frames emitted`);
+    // The compositor moves the camera, the page sizes the text: what it sizes is seen some 40ms later, by when the camera has gone on.
+    const way = run.frames.map((f) => Number(/scale\(([^)]+)\)/.exec(f.transform)[1])), last = way.length - 1, step = run.timing.duration / last;
+    const seenAt = (i) => { const x = Math.min(i + 40 / step, last), n = Math.floor(x); return way[n] + (way[Math.min(n + 1, last)] - way[n]) * (x - n); };
     for (let i = 0; i < run.frames.length; i++) {
-      const f = run.frames[i];
-      const k = Number(/scale\(([^)]+)\)/.exec(f.transform)[1]);
+      const f = run.frames[i], k = seenAt(i);
       const fk = parseFloat(f["--k"]), ftu = parseFloat(f["--tu"]);
-      assert.ok(Math.abs(fk - k) < 0.002, `${what} frame ${i}: --k (${fk}) matches scale (${k})`);
+      assert.ok(Math.abs(fk - k) < 0.004, `${what} frame ${i}: --k (${fk}) is the scale (${k}) at the time it is seen`);
+      const atOnce = 13 * ftu * way[i];
+      assert.ok(atOnce >= 10.5 && atOnce <= 22, `${what} frame ${i}: seen without any delay it is ${atOnce.toFixed(1)}px, still no flash`);
       const leadPx = 13 * ftu * k, bossPx = Math.min(15 * ftu, 19.5 / fk) * k;
       assert.ok(leadPx >= 12.8 && leadPx <= 20.01, `${what} frame ${i}: lead ${leadPx.toFixed(1)}px out of [12.8, 20]`);
       assert.ok(bossPx >= 14.8 && bossPx <= 20.01, `${what} frame ${i}: boss ${bossPx.toFixed(1)}px out of [14.8, 20]`);
@@ -2791,6 +2811,7 @@ test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI
   o.arrive();
   o.orbit.wide();
   checkFlight("return");
+  assert.equal(o.runs.findLast((run) => run.node === o.el.floor).frames.at(-1)["--k"], o.orbit.camera().k.toFixed(4), "it ends as it stays");
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(css, /@property --k \{[^}]*syntax:\s*"<number>"/);
   assert.match(css, /@property --tu \{[^}]*syntax:\s*"<length>"/);
