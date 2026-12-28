@@ -891,6 +891,17 @@ def test_swarm_shortcut_is_user_invoked_and_routes_to_manager() -> None:
     assert "agn-manager" in body and "只对当前任务有效，不改设置" in body
 
 
+def test_swarm_leads_return_the_candidate_before_supervisor_requests_review() -> None:
+    from agentnave import core, t3_recommend
+
+    for note in (core.SUB_BOSS_INSTRUCTIONS_ZH, t3_recommend.T3_SUB_BOSS_ZH):
+        assert note.index("待确认，未评审") < note.index("主管确认该提交并要求开始评审后，才")
+    for note in (core.SUB_BOSS_INSTRUCTIONS, t3_recommend.T3_SUB_BOSS_SUFFIX):
+        assert note.index("pending confirmation, unreviewed") < note.index(
+            "only after the supervisor confirms the commit and requests review"
+        )
+
+
 def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
     """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
     text = (ROOT / "skills" / "agn-meeting" / "SKILL.md").read_text(encoding="utf-8")
