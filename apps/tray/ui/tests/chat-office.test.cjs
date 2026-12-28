@@ -1363,9 +1363,17 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
   context.state.projects = [{ key: "/w/deep", label: "deep", path: "/w/deep", added_at: Date.parse("2026-10-01T00:00:00Z") }];
   context.state.folded.set("project:/w/deep", true);
   context.renderList();
+  const ends = [];
+  Object.assign(context, { setTimeout: (fn) => ends.push(fn), clearTimeout: (id) => { if (id) ends[id - 1] = null; } });
   context.revealProject("/w/deep");
   assert.equal(storage.has("agentnave.office.fold.project:/w/deep"), false);
-  assert.equal(context.state.heads.get("project:/w/deep").el.classList.contains("flash"), true);
+  const { classList } = context.state.heads.get("project:/w/deep").el;
+  assert.equal(classList.contains("flash"), true);
+  // Shown again before that is over, it is seen for its whole time and not only for what was left of the first.
+  context.revealProject("/w/deep");
+  assert.equal(ends.filter(Boolean).length, 1);
+  ends.find(Boolean)();
+  assert.equal(classList.contains("flash"), false);
 });
 
 test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and empty manual project removal", async () => {

@@ -2704,6 +2704,12 @@ test("every wheel has its model on the rim and a title under the desk, whether i
   for (const [i, one] of first.entries()) assert.ok(one === "未命名" || one.endsWith(`#${100 + i}`), one);
   full.orbit.zoom(3, 200, 200, true);
   assert.deepEqual(shown(), first);
+  // Someone whose number is gone while it was left out does not get it back when there is room for it again.
+  const gone = first.indexOf("未命名");
+  crowd[gone][0] = { ...crowd[gone][0], identity: neon(1, false) };
+  full.draw(chat(...crowd), true);
+  full.resize(1600, 1300); full.rest(); full.arrive();
+  for (const [i, one] of shown().entries()) assert.ok(i === gone ? one === "未命名" : one.endsWith(`#${100 + i}`), `${i}: ${one}`);
   // A member's face and the rows of linear say what they said before.
   o.draw(chat(lead("line", cases.line[0])), true);
   assert.equal(o.node("line-w").querySelector(".role").textContent, "");
@@ -2851,6 +2857,26 @@ test("near by, a block that gets another place is seen there at once", () => {
   }
 });
 
+test("someone placed by themselves who becomes a lead leaves nothing of that place, or of its size up close, on the desk in their team", () => {
+  const o = office({ motion: true }), others = [team("win", "c"), team("docs", "d")];
+  o.draw(chat(desk("solo"), ...others), true);
+  o.arrive(); o.rest();
+  o.fire(o.node("solo"), "click"); o.button("in"); o.arrive(); o.rest();
+  const node = o.node("solo"), NAMES = ["left", "top", "width", "height", "transform", "zoom", "scale", "translate", "--lx", "--ly", "--mx", "--my"], left = () => NAMES.map((name) => (name.startsWith("--") ? node.style.getPropertyValue(name) : node.style[name]) || "");
+  assert.ok(!node.closest(".pod") && Number(node.style.zoom) > 1, "it was painted large");
+  o.draw(chat(team("solo", "m"), ...others));
+  o.arrive(); o.rest();
+  assert.equal(o.node("solo"), node);
+  assert.ok(node.closest(".pod"));
+  assert.deepEqual(left(), NAMES.map(() => ""));
+  // And back: they are on their own again, painted for where they stand now.
+  o.draw(chat(desk("solo"), ...others));
+  o.arrive(); o.rest();
+  const { k } = o.orbit.camera(), r = o.seen(node);
+  assert.ok(!node.closest(".pod") && ["left", "top", "width", "height"].every((name) => node.style[name]) && node.style.getPropertyValue("--lx"));
+  near(Number(node.style.zoom || 1), k > 1 && r.x < 1020 && r.x + r.w > 0 && r.y < 1080 && r.y + r.h > 0 ? k : 1, "its size", 1e-3);
+});
+
 test("a hand that takes hold on the way keeps the camera, and the end of its range changes nothing", () => {
   const o = office({ motion: true }), units = [team("ui", "a", "b"), team("win", "c"), team("docs", "d")];
   o.draw(chat(...units), true);
@@ -2917,7 +2943,8 @@ test("a card that is due while the camera moves waits until it has arrived", () 
   const o = office({ motion: true }), due = [], { setTimeout: later } = o.context;
   o.draw(chat(team("ui", "a"), team("win", "c")), true);
   o.arrive();
-  o.context.setTimeout = (fn, ms) => (ms === 420 || ms === 120 || ms === 740 ? due.push(fn) : later(fn, ms));
+  // By what it does, not by its delay: the dial tells the time as well, after what is left of the second.
+  o.context.setTimeout = (fn, ms) => (/drawPeek/.test(fn) ? (due.push(fn), 0) : later(fn, ms));
   o.fire(o.node("win"), "pointerover", { pointerType: "mouse", buttons: 0 });
   o.orbit.zoom(1.25);
   // Moving hid it; the pointer comes to rest on another while it is still on its way.

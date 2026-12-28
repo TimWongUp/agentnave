@@ -2158,6 +2158,17 @@ const Orbit = (() => {
     }
     return found;
   }
+  // A block that has no place of its own any more keeps nothing of it: a desk by itself that becomes a lead stands on in its team.
+  function vacate(node) {
+    sizes.unobserve(node);
+    roomed.delete(node); // its width and height go as well
+    dressed.delete(node);
+    if (node.classList.contains("pod")) for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
+    for (const name of ["left", "top", "width", "height", "transform", "zoom", "scale", "translate"]) node.style[name] = "";
+    layers.delete(node);
+    for (const name of ["--name", "--lift", "--row", "--lx", "--ly", "--mx", "--my"]) node.style.setProperty(name, "");
+    setAttr(node, "data-lifted", null);
+  }
   function place(quiet = false) {
     if (!visible() || !state.bossRec) return;
     mark();
@@ -2209,7 +2220,7 @@ const Orbit = (() => {
       if (lively && was && pull?.node === node) { pull.dx += mx; pull.dy += my; }
       bodies.set(node, Object.assign(body, { node, x: spot.fx, y: spot.fy, hook: spot.hook, reach: spot.reach }, node === el.boss && { mass: HANG.mass, reach: RING.boss + RING.case }));
     }
-    for (const node of placed.keys()) if (!spots.has(node)) sizes.unobserve(node);
+    for (const node of placed.keys()) if (!spots.has(node)) vacate(node);
     placed.clear();
     for (const entry of spots) placed.set(...entry);
     turnGears(spots, quiet);
@@ -2375,18 +2386,7 @@ const Orbit = (() => {
     beat = last = 0;
     pull?.node.classList.remove("held");
     pull = null;
-    for (const node of placed.keys()) {
-      sizes.unobserve(node);
-      roomed.delete(node); // its width and height go as well
-      if (node.classList.contains("pod")) {
-        dressed.delete(node);
-        for (const desk of node.querySelectorAll(".desk")) { desk.style.left = desk.style.top = ""; }
-      }
-      for (const name of ["left", "top", "width", "height", "transform", "zoom", "scale", "translate"]) node.style[name] = "";
-      layers.delete(node);
-      for (const name of ["--name", "--lift", "--row"]) node.style.setProperty(name, "");
-      setAttr(node, "data-lifted", null);
-    }
+    for (const node of placed.keys()) vacate(node);
     OfficeGears.prune();
     world.removeAttribute("data-hide-models");
     order = [];

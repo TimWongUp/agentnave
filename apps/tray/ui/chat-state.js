@@ -615,6 +615,7 @@ function sectionNodes(groups, { prefs, query }) {
   state.order = order;
   return nodes;
 }
+const flashing = new WeakMap(); // a head -> what ends its flash
 function revealProject(key) {
   if (!key) return;
   const id = `project:${key}`;
@@ -639,7 +640,8 @@ function revealProject(key) {
   head.classList?.remove("flash");
   void head.offsetWidth;
   head.classList?.add("flash");
-  setTimeout(() => head.classList?.remove("flash"), 1700);
+  clearTimeout(flashing.get(head));
+  flashing.set(head, setTimeout(() => head.classList?.remove("flash"), 1700));
 }
 
 // ---------------------------------------------------------------- what everyone is doing
