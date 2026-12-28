@@ -152,6 +152,18 @@ textarea:focus-visible {
   overflow-y: auto;
 }
 
+/* Keep natural heights so the body scrolls instead of squeezing its fields. */
+.modal-head,
+.modal-foot,
+.modal-body > * {
+  flex: none;
+}
+
+.modal-card button,
+.modal-input {
+  scroll-margin: 6px;
+}
+
 .modal-text {
   margin: 0;
   font-size: 13px;
@@ -347,6 +359,51 @@ textarea:focus-visible {
   border-color: var(--danger-hover);
 }
 
+/* The host kept the iframe too short for the dialog: tighten it so two input lines still fit. */
+.modal-backdrop.is-compact {
+  padding: 4px;
+}
+
+.is-compact .modal-card {
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+}
+
+.is-compact .modal-head {
+  padding: 4px 12px;
+}
+
+.is-compact .modal-title,
+.is-compact .modal-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.is-compact .modal-body {
+  min-height: 64px;
+  padding: 6px 12px;
+  gap: 6px;
+}
+
+.is-compact .modal-input {
+  min-height: 50px;
+  padding: 5px 10px;
+}
+
+.is-compact .choice-item {
+  padding: 6px 10px;
+}
+
+.is-compact .modal-foot {
+  padding: 5px 12px;
+}
+
+.is-compact .modal-foot .btn {
+  height: 26px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -387,6 +444,8 @@ textarea:focus-visible {
   var POLL_MS = 2000;
   var TICK_MS = 1000;
   var MAX_POLL_ERRORS = 2;
+  var NOTICE_MS = 10000;
+  var COMPACT_MODAL_BELOW = 260;
 
   var ICONS = {
     agn: '<svg class="ico ico-agn" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
@@ -871,6 +930,7 @@ textarea:focus-visible {
     theme: prefersDark() ? 'dark' : 'light',
     sessionId: null,
     banner: null,         // { error: bool, text: string, retryable: bool }
+    notice: null,         // { text, until }: receipt notice kept across snapshot refreshes
     modal: null,
     busy: false,
     pollInFlight: false,
@@ -924,7 +984,7 @@ textarea:focus-visible {
     if (!root || typeof root.getBoundingClientRect !== 'function') return;
     var rect = root.getBoundingClientRect();
     var width = Math.ceil(rect.width || 0);
-    var height = Math.ceil(rect.height || 0);
+    var height = Math.max(Math.ceil(rect.height || 0), layoutModal());
     if (height <= 0) return;
     if (app.bridgeReady) {
       rpcNotify('ui/notifications/size-changed', { width: width, height: height });
@@ -970,18 +1030,46 @@ textarea:focus-visible {
     return null;
   }
 
+  /* Common tool failures reachable from the card, explained with the next step. */
+  var TOOL_ERROR_HINTS = [
+    [/has ended or is stopping|is no longer running|only supports active invocations/i,
+      '任务已结束或正在停止，操作未生效。请关闭弹窗，在主对话查看结果。'],
+    [/\bask \S+ is already |unknown ask_id|unknown prompt_id|can only be answered once|native prompt channel/i,
+      '这个问题已答复或已失效。请关闭弹窗，在主对话核对最新状态。'],
+    [/unknown (or non-task )?invocation_id|for invocation \S+ is unavailable|server restarted|invalid run card token/i,
+      '找不到这个任务，服务可能已重启。请在主对话核对任务状态。'],
+    [/belongs to a different manager session|belongs to workspace|does not belong to this (workspace|run card)/i,
+      '任务不归当前会话管理。请到派发或接手它的对话中操作。'],
+    [/requires (a valid )?manager_session_id|manager_session_id is required/i,
+      '缺少主管会话标识，请在主对话中操作。'],
+    [/already has \d+ queued messages/i,
+      '排队的消息已满，这条没有送出。请等本轮结束后再发。'],
+    [/disabled in meetings-only mode/i,
+      '当前只开会议，不能插话。请在 AgentNave App 切换编排模式后再试。']
+  ];
+
+  function explainToolError(raw) {
+    var text = raw.trim().replace(/^Error executing tool [\w.-]+:\s*/, '');
+    for (var i = 0; i < TOOL_ERROR_HINTS.length; i++) {
+      if (TOOL_ERROR_HINTS[i][0].test(text)) return TOOL_ERROR_HINTS[i][1];
+    }
+    return text || '操作失败';
+  }
+
+  /* Accepts an isError tool result or the Error a host rejects the call with. */
   function extractToolError(result) {
     if (!result || typeof result !== 'object') return '操作失败';
     if (Array.isArray(result.content)) {
       for (var i = 0; i < result.content.length; i++) {
         var block = result.content[i];
         if (block && block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
-          return block.text.trim();
+          return explainToolError(block.text);
         }
       }
     }
-    if (typeof result.error === 'string' && result.error) return result.error;
-    if (result.error && typeof result.error.message === 'string') return result.error.message;
+    if (typeof result.error === 'string' && result.error) return explainToolError(result.error);
+    if (result.error && typeof result.error.message === 'string') return explainToolError(result.error.message);
+    if (typeof result.message === 'string' && result.message) return explainToolError(result.message);
     return '操作未完成，请在对话中核对任务状态';
   }
 
@@ -1110,7 +1198,9 @@ textarea:focus-visible {
       app.banner = card.message ? { error: card.status === 'failed', text: card.message, retryable: false } : null;
       stopTimers();
     } else {
-      app.banner = null;
+      app.banner = app.notice && Date.now() < app.notice.until
+        ? { error: false, text: app.notice.text, retryable: false }
+        : null;
       if (isInitial) startTimers();
     }
 
@@ -1835,6 +1925,47 @@ textarea:focus-visible {
   /* Light-DOM Modal (accessible, IME-safe, real confirmed mutations) */
   var modalBackdrop = null;
   var modalReturnTarget = null;
+  var modalObserver = null;
+
+  /* Returns the iframe height the open dialog needs at its normal size (0 when closed). It is
+     measured without the compact style and never from the iframe height, so a host resizing
+     the iframe cannot change the reported value. */
+  function layoutModal() {
+    if (!app.modal || !modalBackdrop) return 0;
+    var head = modalBackdrop.querySelector('.modal-head');
+    var body = modalBackdrop.querySelector('.modal-body');
+    var foot = modalBackdrop.querySelector('.modal-foot');
+    if (!head || !body || !foot) return 0;
+    var scrollTop = body.scrollTop;
+    modalBackdrop.classList.toggle('is-compact', false);
+    // 28px backdrop padding + 2px card border + 1px for scrollHeight rounding.
+    var needed = Math.ceil(head.getBoundingClientRect().height + body.scrollHeight +
+      foot.getBoundingClientRect().height) + 31;
+    modalBackdrop.classList.toggle(
+      'is-compact', window.innerHeight < Math.min(needed, COMPACT_MODAL_BELOW)
+    );
+    body.scrollTop = scrollTop;
+    return needed;
+  }
+
+  function revealInModal(el) {
+    if (el && modalBackdrop && modalBackdrop.contains(el) && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function openModal(config) {
+    buildModal(config);
+    notifySize();
+    revealInModal(document.activeElement);
+    if (typeof ResizeObserver !== 'function' || !modalBackdrop) return;
+    if (modalObserver) modalObserver.disconnect();
+    // Next frame: layoutModal may switch the compact style, which must not resize observed
+    // parts inside their own observer callback.
+    modalObserver = new ResizeObserver(function () { requestAnimationFrame(notifySize); });
+    var parts = modalBackdrop.querySelectorAll('.modal-head, .modal-foot, .modal-body > *');
+    for (var i = 0; i < parts.length; i++) modalObserver.observe(parts[i]);
+  }
 
   function captureReturnTarget() {
     var active = document.activeElement;
@@ -1848,10 +1979,12 @@ textarea:focus-visible {
   function closeModal() {
     if (app.busy) return;
     app.modal = null;
+    if (modalObserver) { modalObserver.disconnect(); modalObserver = null; }
     if (modalBackdrop) {
       modalBackdrop.hidden = true;
       modalBackdrop.textContent = '';
     }
+    notifySize();
     var ret = modalReturnTarget;
     modalReturnTarget = null;
     if (ret && ret.inShadow && cardMount) {
@@ -1984,7 +2117,7 @@ textarea:focus-visible {
     return { el: list, firstBtn: btns[0] || null };
   }
 
-  function openModal(config) {
+  function buildModal(config) {
     modalReturnTarget = captureReturnTarget();
     app.modal = config;
     if (!modalBackdrop) modalBackdrop = document.getElementById('modal-backdrop');
@@ -2025,6 +2158,8 @@ textarea:focus-visible {
     function showError(msg) {
       errEl.textContent = msg;
       errEl.hidden = false;
+      notifySize();
+      revealInModal(errEl);
     }
 
     if (config.type === 'steer') {
@@ -2061,7 +2196,7 @@ textarea:focus-visible {
         sendBtn.disabled = true;
         cancelBtn.disabled = true;
         sendBtn.textContent = '送达中…';
-        var args = { invocation_id: w.invocation_id, mode: 'steer', message: text };
+        var args = { invocation_id: w.invocation_id, mode: 'steer', fallback: 'queue', message: text };
         if (app.sessionId) args.manager_session_id = app.sessionId;
         callServerTool('send_to_agent', args).then(function (res) {
           app.busy = false;
@@ -2091,6 +2226,17 @@ textarea:focus-visible {
             return;
           }
           app.selected = w.id;
+          app.notice = null;
+          if (delivery === 'queued') {
+            app.notice = {
+              text: payload.takes_effect === 'next_wake'
+                ? '插话已送达，组长会马上处理。'
+                : '插话已排队，本轮结束后处理。',
+              until: Date.now() + NOTICE_MS
+            };
+            app.banner = { error: false, text: app.notice.text, retryable: false };
+            renderCard(false);
+          }
           closeModal();
           if (delivery === 'restarted') {
             app.banner = { error: false, text: '已停止原回合并以新消息重启，正在同步新回合状态…', retryable: false };
@@ -2101,7 +2247,7 @@ textarea:focus-visible {
           sendBtn.disabled = false;
           cancelBtn.disabled = false;
           sendBtn.textContent = '确认送达';
-          showError(err && err.message ? err.message : '插话发送失败');
+          showError(extractToolError(err));
         });
       }
 
@@ -2187,7 +2333,7 @@ textarea:focus-visible {
             okBtn.disabled = false;
             closeBtn.disabled = false;
             okBtn.textContent = '确认答复';
-            showError(err && err.message ? err.message : '答复发送失败');
+            showError(extractToolError(err));
           });
         }
         okBtn.addEventListener('click', doReplyAsk);
@@ -2267,7 +2413,7 @@ textarea:focus-visible {
             okBtn.disabled = false;
             closeBtn.disabled = false;
             okBtn.textContent = '确认答复';
-            showError(err && err.message ? err.message : '权限答复失败');
+            showError(extractToolError(err));
           });
         });
         foot.appendChild(closeBtn);
@@ -2362,7 +2508,7 @@ textarea:focus-visible {
             okBtn.disabled = false;
             closeBtn.disabled = false;
             okBtn.textContent = '确认答复';
-            showError(err && err.message ? err.message : '答复提交失败');
+            showError(extractToolError(err));
           });
         });
         foot.appendChild(closeBtn);
@@ -2406,7 +2552,7 @@ textarea:focus-visible {
           return callServerTool('cancel', cArgs).then(function (res) {
             return res && res.isError ? extractToolError(res) : null;
           }).catch(function (err) {
-            return err && err.message ? err.message : '取消失败';
+            return extractToolError(err);
           });
         })).then(function (errors) {
           app.busy = false;
@@ -2485,6 +2631,8 @@ textarea:focus-visible {
         renderCard(false);
       }
     });
+
+    window.addEventListener('resize', layoutModal);
 
     window.addEventListener('openai:set_globals', function () {
       hydrateFromOpenAi();
