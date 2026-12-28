@@ -922,6 +922,28 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
   assert.match(headImg.style.top, /-?\d+(\.\d+)?%/);
 });
 
+test("only what somebody has to answer turns a bubble to asking: waiting for reports and working through them look like work", async () => {
+  const c = createTimelineEnv(), { prompt, typing } = c.message;
+  c.load("office-look.js");
+  for (const theme of ["clockwork", "tide"]) {
+    c.document.documentElement.dataset.officeTheme = theme;
+    for (const [data, look, text] of [
+      [{ phase: "waiting_children" }, "run", "等待下级回报"],
+      [{ phase: "waiting_children", pending_asks: 0 }, "run", "等待下级回报"],
+      [{ phase: "processing_updates" }, "run", "处理下级回报"],
+      [{ phase: "waiting_children", pending_asks: 1 }, "ask", "等待下级回报 · 1 项待答复"],
+      [{ phase: "waiting_answer" }, "ask", "等待答复"],
+    ]) {
+      c.api.clear();
+      c.draw(prompt(), typing(undefined, ""));
+      await c.answer(page([at(1, "phase", "point", "waiting", "p1", data)]));
+      const { el, bub, sign, roll } = c.node(typing()), state = look === "ask" ? "waiting" : "running";
+      assert.deepEqual([roll.textContent, sign.getAttribute("data-tone"), sign.hasAttribute("data-live"), el.getAttribute("data-state"), bub.getAttribute("data-state")],
+        [text, look, look === "run", state, state], `${theme}: ${JSON.stringify(data)}`);
+    }
+  }
+});
+
 test("F6: segment timestamps keep first-seen at across streaming appends, support same-minute & non-today stamps, and avoid redundant markdown renders", async () => {
   const c = createTimelineEnv();
   const { prompt, typing } = c.message;

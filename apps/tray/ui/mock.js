@@ -1909,7 +1909,7 @@ All checks passed!
     const second = tid === "2";
     const finished = task.find(m => m.kind === "reply" || m.kind === "notice");
     const end = finished?.kind === "reply" ? finished.text : (key === "ui" && !second ? "已收到员工回报。" : "已核对" + prompt.text.replace(/。$/, "") + "。");
-    const done = !!finished || now >= (second ? 18 : key === "ui" ? 10 : 15);
+    const done = !!finished || !(SCENE === "thread" && key === "lead") && now >= (second ? 18 : key === "ui" ? 10 : 15);
     const time = s => SCENE === "thread" ? new Date(Date.parse(prompt.time) + s * 1000).toISOString() : stamp(w, s + (second ? 10 : 0));
     const events = [], about = prompt.text.includes("<swarm_updates>") ? "回报内容。" : prompt.text;
     function step(t, kind, item_id, op, state, data = {}) {
@@ -1928,10 +1928,13 @@ All checks passed!
     if (q.has("long")) for (let i = 0; i < 48; i++) step(4, "assistant", "log" + i, "finish", "succeeded", { text: "第 " + (i + 1) + " 项 · 两套主题下的文本和图标均已核对。" });
     step(4, "tool", "c", "start", "running", { name: "Grep" });
     step(5, "tool", "c", "finish", "succeeded", { duration_ms: 640 });
-    step(5, "tool", "d", "start", "running", { name: "Bash" });
-    step(7, "tool", "d", "finish", "succeeded", { duration_ms: 1870, exit_code: 0 });
-    step(7, "thinking", "thought2", "start", "running");
-    if (SCENE === "thread" && key === "lead" && !finished) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children" });
+    // A lead rests at waiting for the members, with as many questions as they have for the lead.
+    if (SCENE === "thread" && key === "lead" && !finished) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: q.has("asks") ? 2 : 0 });
+    else {
+      step(5, "tool", "d", "start", "running", { name: "Bash" });
+      step(7, "tool", "d", "finish", "succeeded", { duration_ms: 1870, exit_code: 0 });
+      step(7, "thinking", "thought2", "start", "running");
+    }
     if (key === "ui" && !second) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: 1 });
     if (key === "palette") step(6, "tool", "err", "finish", "failed", { name: "Test", exit_code: 1 });
     const steers = task.filter(m => m.kind === "steer").map(m => ({ steer_id: "s", sent_at: m.time, message: m.text, delivery_status: m.status }));
