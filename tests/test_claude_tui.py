@@ -2063,6 +2063,10 @@ def test_waking_task_id_fallback_and_single_task_completion_clears_wait() -> Non
         ("A中B\x1b[3GX", "A XB"),
         ("A中B\x1b[3G\x1b[K", "A"),
         ("A中B\x1b[2G\x1b[1K\rX", "X  B"),
+        ("abcdef\x1b[2G\x1b[3XZ", "aZ  ef"),  # ECH neither moves the cursor nor shifts text.
+        ("abcdef\x1b[2G\x1b[X\x1b[4G\x1b[0X", "a c ef"),
+        ("A中文B\x1b[3G\x1b[2X", "A    B"),
+        ("ab\r\nnext\x1b[1;2H\x1b[999X", "a\nnext"),
         ("x" * 199 + "中B", "x" * 199 + "\n中B"),
         ("x" * 198 + "中\ufe0fB", "x" * 198 + "中\ufe0f\nB"),
         ("e\u0301中\ufe0f\u200dAB\x1b[5GX", "e\u0301中\ufe0f\u200dAX"),
@@ -4080,6 +4084,44 @@ _LSP_DIALOG_BODY = (
 )
 
 
+def _lsp_over_diff() -> tuple[bytes, bytes]:
+    """Synthetic PTY replay. Only the flattened 600-character warning survived the incident."""
+    tails = (
+        "b.widths[0] - a.widths[0])[0]?.lines[0];",
+        "1672 - const fill = (part, most) => { let cut = letters(part); while (cut.length > 1",
+        '- && measure(`${cut.join("")}…`) > most) cut.pop(); return `${cut.join("").trimEnd',
+        "-()}…`; };",
+        "1674 + const fill = (part, most) => {",
+        "1675 + const cut = letters(part);",
+        '1676 + while (cut.length > 1 && measure(`${cut.join("")}…`) > most) cut.pop();',
+        '1677 + const kept = cut.join(""), whole = inNumber(kept, part.slice(kept.length))',
+    )
+    # First draw a diff, then overwrite the left cells and erase the old right cells.
+    # Omitting ECH reproduces the mixed rows, including the diff after the footer.
+    body = _LSP_DIALOG_BODY.splitlines()
+    first_row = len(body) + 2 - len(tails)  # One-based rows, below the rule.
+    diff = "".join(f"\x1b[{i};81H{tail}" for i, tail in enumerate(tails, first_row))
+    dialog = "\x1b[H" + "─" * 60 + "\r\n" + "\r\n".join(body)
+    erase = "".join(f"\x1b[{i};81H\x1b[{len(tail)}X" for i, tail in enumerate(tails, first_row))
+    return (diff + dialog).encode(), erase.encode()
+
+
+def test_lsp_diff_tails_erased_across_pty_reads() -> None:
+    screen = tui.Screen()
+    mixed, erase = _lsp_over_diff()
+    screen.feed(mixed)
+    assert tui.dialog_open(screen.text())
+    assert not tui.is_lsp_recommendation(screen.text())
+    assert "❯ 1. Not now - && measure" in " ".join(screen.text().split())
+    screen.feed(erase[:-1])
+    assert screen.incomplete()
+    assert not tui.is_lsp_recommendation(screen.text())  # Diff still follows the footer.
+    screen.feed(erase[-1:])
+    assert not screen.incomplete()
+    assert screen.text() == "─" * 60 + "\n" + _LSP_DIALOG_BODY
+    assert tui.is_lsp_recommendation(screen.text())
+
+
 def test_lsp_recommendation_detection_requires_bottom_dialog_and_options() -> None:
     rule = "─" * 60
     real_dialog = f"⏺ Write(hello.py)\n{rule}\n{_LSP_DIALOG_BODY}"
@@ -4303,15 +4345,43 @@ def test_await_turn_blocks_when_lsp_dialog_refuses_to_close(
     )
 
 
+@pytest.mark.parametrize(
+    ("dialog", "excerpt"),
+    [
+        (
+            "  Enable experimental remote control?\n  ❯ 1. Keep off\n    2. Turn on",
+            "Enable experimental remote control?",
+        ),
+        (
+            f"  Write(test.py)\n{_LSP_DIALOG_BODY}\n"
+            "  Do you want to create test.py?\n  ❯ 1. Yes\n    2. No",
+            "Do you want to create test.py?",
+        ),
+        (
+            f"{_LSP_DIALOG_BODY}\n  Would you like to proceed?\n  ❯ 1. Yes\n    2. No",
+            "Would you like to proceed?",
+        ),
+        (
+            f"{_LSP_DIALOG_BODY}\n  Claude requests your input\n  ❯ 1. One\n    2. Two",
+            "Claude requests your input",
+        ),
+        ("", "1677 + const kept"),
+    ],
+    ids=["unknown", "write", "plan", "question", "still-mixed"],
+)
 def test_await_turn_unknown_dialog_blocks_with_screen_excerpt_and_neutral_wording(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dialog: str, excerpt: str
 ) -> None:
     clock = 0.0
     monkeypatch.setattr(tui.time, "monotonic", lambda: clock)
     monkeypatch.setattr(tui.Answers, "poll", _ignore_answers)
 
     rule = "─" * 60
-    unknown = f"{rule}\n  Enable experimental remote control?\n  ❯ 1. Keep off\n    2. Turn on\n  enter to confirm · esc to cancel"
+    unknown = f"{rule}\n{dialog}\n  enter to confirm · esc to cancel"
+    screen = tui.Screen()
+    mixed, _ = _lsp_over_diff()
+    repaint = unknown.replace("\n", "\r\n").encode() if dialog else mixed
+    frames = iter((mixed, b"", b"", b"", b"\x1b[2J\x1b[H" + repaint))
     outgoing = bytearray()
     sent_after_dialog: list[bytes] = []
 
@@ -4320,7 +4390,10 @@ def test_await_turn_unknown_dialog_blocks_with_screen_excerpt_and_neutral_wordin
         clock += 0.2
         if outgoing.startswith(b"\x1b[200~"):
             outgoing.clear()
-        return unknown
+        # Even after the application repaints, a quoted LSP menu must not receive a key.
+        screen.feed(next(frames, b""))
+        assert clock < 7
+        return screen.text()
 
     def flush_outgoing() -> None:
         if outgoing:
@@ -4331,7 +4404,7 @@ def test_await_turn_unknown_dialog_blocks_with_screen_excerpt_and_neutral_wordin
     turn.user_seen = True
     transcript = tui.Transcript("sid-unknown")
     monkeypatch.setattr(transcript, "read", _empty_rows)
-    terminal = _fake_terminal(outgoing=outgoing, poll=poll)
+    terminal = _fake_terminal(screen, outgoing=outgoing, poll=poll)
     terminal.flush_outgoing = flush_outgoing  # type: ignore[method-assign]
 
     tui.await_turn(terminal, turn, transcript, tmp_path, "work")
@@ -4339,10 +4412,9 @@ def test_await_turn_unknown_dialog_blocks_with_screen_excerpt_and_neutral_wordin
     assert "without a corresponding hook" in turn.error
     assert "permission dialog" not in turn.error
     assert not sent_after_dialog
+    assert not outgoing
     assert any(
-        w.startswith("Claude interactive runtime screen:")
-        and "Enable experimental remote control?" in w
-        for w in turn.warnings
+        w.startswith("Claude interactive runtime screen:") and excerpt in w for w in turn.warnings
     )
 
 
@@ -4414,11 +4486,18 @@ def test_await_turn_real_permission_dialog_waits_for_slow_hook_over_one_second(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX PTY runtime")
+@pytest.mark.parametrize("over_diff", [False, True], ids=["clean", "erase-diff"])
 def test_fake_claude_slow_permission_hook_and_lsp_dialog_end_to_end(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, over_diff: bool
 ) -> None:
     """Real subprocess fake CLI: slow PermissionRequest hook (1.5s) is not killed,
     and subsequent LSP recommendation dialog is dismissed with Esc so the turn succeeds."""
+    frame = (
+        b"".join(_lsp_over_diff())
+        if over_diff
+        else ("─" * 60 + "\r\n" + _LSP_DIALOG_BODY.replace("\n", "\r\n")).encode()
+    )
+    (tmp_path / "lsp.frame").write_bytes(frame)
     fake = tmp_path / "fake-claude"
     fake.write_text(
         f"#!{sys.executable}\n"
@@ -4485,24 +4564,9 @@ assert hook_result.get("rc") == 0
 assert json.loads(hook_result["out"])["hookSpecificOutput"]["decision"]["behavior"] == "allow"
 
 # 2. Show real LSP plugin recommendation dialog; expect Esc (never Enter).
-out(
-    f"\x1b[2J\x1b[H{rule}\r\n"
-    "  LSP plugin recommendation\r\n\r\n"
-    "  LSP provides code intelligence like go-to-definition and error checking\r\n\r\n"
-    "  Plugin: pyright-lsp\r\n"
-    "  Marketplace: claude-plugins-official\r\n"
-    "  Triggered by: .py files\r\n"
-    "  Description: Python language server (Pyright) for type checking and code intelligence\r\n\r\n"
-    "  Plugins can run code on your computer, with access to your files and shell.\r\n"
-    "  Install this LSP plugin?\r\n"
-    "  ❯ 1. Not now\r\n"
-    "    2. Yes, install\r\n"
-    "    3. Never for this plugin\r\n"
-    "    4. Disable all LSP recommendations\r\n\r\n"
-    "  enter to confirm · esc to cancel"
-)
+os.write(1, b"\x1b[2J\x1b[H" + Path("lsp.frame").read_bytes())
 dismiss = read_until(b"\x1b", timeout=10)
-assert b"\r" not in dismiss
+assert dismiss == b"\x1b"
 out(f"\x1b[2J\x1b[H{rule}\r\n❯ \r\n{rule}\r\n  ? for shortcuts")
 
 with transcript.open("a", encoding="utf-8") as f:
