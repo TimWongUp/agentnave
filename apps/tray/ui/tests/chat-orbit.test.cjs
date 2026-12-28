@@ -2786,12 +2786,13 @@ test("a floor laid out anew while a hand moves it goes on from where it is", () 
   const o = office({ motion: true }), rest = [team("win", "c"), team("docs", "d")];
   o.draw(chat(team("ui", "a", "b"), ...rest), true);
   o.arrive(); o.rest();
-  o.button("in"); o.arrive(); o.rest();
+  o.fire(o.node("ui"), "click"); o.arrive(); o.rest(); // the supervisor never moves, a team does
   o.take(o.el.office, 40, 30);
-  const c = o.orbit.camera(), middle = (node) => { const r = o.seen(node); return [r.x + r.w / 2, r.y + r.h / 2]; }, off = (node) => Math.hypot(middle(node)[0] - 510, middle(node)[1] - 540);
-  const held = [o.el.boss, ...["ui", "win", "docs"].map(o.pod)].sort((a, b) => off(a) - off(b))[0], before = middle(held), others = ["ui", "win", "docs"].map((key) => o.pod(key).style.left + o.pod(key).style.top).join();
+  // The middle of the wheel, not of the block round it, which is as large as its members need.
+  const c = o.orbit.camera(), middle = (node) => { const r = o.seen(node), [x, y] = ["--lx", "--ly"].map((name) => parseFloat(node.style.getPropertyValue(name)) * c.k); return node === o.el.boss ? [r.x + r.w / 2, r.y + r.h / 2] : [r.x + x, r.y + y]; }, off = (node) => Math.hypot(middle(node)[0] - 510, middle(node)[1] - 540);
+  const held = [o.el.boss, ...["ui", "win", "docs"].map(o.pod)].sort((a, b) => off(a) - off(b))[0], before = middle(held), stood = held.style.left + held.style.top;
   o.draw(chat(team("ui", "a", "b"), ...rest, team("ops", "e"), team("qa", "f")));
-  assert.notEqual(["ui", "win", "docs"].map((key) => o.pod(key).style.left + o.pod(key).style.top).join(), others, "the floor is another");
+  assert.notEqual(held.style.left + held.style.top, stood, "it has another place on the floor");
   const now = middle(held);
   near(now[0], before[0], "across", 0.6); near(now[1], before[1], "down", 0.6);
   o.fire(o.el.office, "pointermove", { clientX: 550, clientY: 535 });
@@ -2833,6 +2834,21 @@ test("a block in sight of a near camera is painted as large as it is seen, in th
   o.fire(o.node("ui"), "click"); o.arrive();
   o.orbit.reset();
   for (const node of blocks) for (const name of ["zoom", "scale", "translate"]) assert.equal(node.style[name] || "", "", name);
+});
+
+test("near by, a block that gets another place is seen there at once", () => {
+  const o = office({ motion: true }), units = [team("ui", "a", "b"), team("win", "c"), team("docs", "d"), team("ops", "e")];
+  o.draw(chat(...units), true);
+  o.arrive(); o.rest();
+  o.button("in"); o.button("in"); o.button("in"); o.arrive(); o.rest();
+  const blocks = ["ui", "win", "docs", "ops"].map(o.pod), was = blocks.map((node) => node.style.left), { k } = o.orbit.camera();
+  o.draw(chat(...units, team("qa", "f"), team("law", "g")));
+  const near1 = blocks.filter((node, i) => Number(node.style.zoom || 1) > 1 && node.style.left !== was[i]);
+  assert.ok(near1.length && o.orbit.camera().k === k, "some are painted large and have moved, and the camera is as near as it was");
+  for (const node of near1) {
+    const by = Number(node.style.zoom), [x, y] = node.style.translate.split(" ").map(parseFloat);
+    near(x, ((node.offsetLeft + node.offsetWidth / 2) * (1 - by)) / by, "across", 0.1); near(y, (node.offsetTop * (1 - by)) / by, "down", 0.1);
+  }
 });
 
 test("a hand that takes hold on the way keeps the camera, and the end of its range changes nothing", () => {

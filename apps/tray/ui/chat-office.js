@@ -1827,10 +1827,10 @@ const Orbit = (() => {
     const w = stage.clientWidth, h = stage.clientHeight, near = (r) => r.x * k + x < w && (r.x + r.w) * k + x > 0 && r.y * k + y < h && (r.y + r.h) * k + y > 0;
     const paint = (node, r, own) => {
       const now = own.dense || 1, want = Number((k > 1 && near(r) ? k : 1).toFixed(4)), dense = growing ? Math.max(now, want) : want;
-      if (dense === now) return;
-      own.dense = dense;
-      const back = (v) => (dense === 1 ? "" : `${((v * (1 - dense)) / dense).toFixed(3)}px`);
-      Object.assign(node.style, dense === 1 ? { zoom: "", scale: "", translate: "" } : { zoom: String(dense), scale: String(1 / dense), translate: node === own.node ? "" : `${back(r.x + r.w / 2)} ${back(r.y)}` });
+      const back = (v) => `${((v * (1 - dense)) / dense).toFixed(3)}px`, put = dense === 1 || node === own.node ? "" : `${back(r.x + r.w / 2)} ${back(r.y)}`;
+      if (dense === now && put === (own.put || "")) return;
+      Object.assign(own, { dense, put });
+      Object.assign(node.style, dense === 1 ? { zoom: "", scale: "", translate: "" } : { zoom: String(dense), scale: String(1 / dense), translate: put });
     };
     for (const [node, r] of placed) {
       paint(node, r, (layers.get(node) || layers.set(node, {}).get(node)));
@@ -2222,6 +2222,7 @@ const Orbit = (() => {
     standNames(blocks);
     fitSeatCards();
     anchor();
+    sharpen(cam, true); // whoever has another place is painted there at once
     if (!flight) soon();
     drawn = true;
   }
