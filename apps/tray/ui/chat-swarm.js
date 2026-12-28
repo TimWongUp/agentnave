@@ -213,17 +213,18 @@ const ChatSwarm = (() => {
     return { kind: "channel", lead, key };
   }
 
-  // A conversation is where two layers meet. A lead's is both with the supervisor and with each member; anyone
-  // else's is theirs alone with whoever gave them the work. The supervisor has the list of everything instead.
+  // A conversation is where two layers meet, and between two alone: everyone's is with whoever gave them the work, a lead's with
+  // the supervisor. The supervisor has the list of everything instead. `whole`: a lead's with all that is below them.
   const idIn = (ctx, key) => (key && (ctx.aliases.get(key) || key)) || null;
   const isLead = (ctx, { lead, key }) => ctx.channels.leadKeys.has(idIn(ctx, key || lead));
-  function channelMessages(ctx, scope) {
+  function channelMessages(ctx, scope, whole = false) {
     const id = (key) => idIn(ctx, key), who = id(scope.key || scope.lead), lead = isLead(ctx, scope) ? who : id(scope.lead);
     const theirs = (m) => id(m.desk) === who || (Array.isArray(m.to) && m.to.some((t) => id(t?.key) === who));
     return ctx.c.messages.filter((m) => {
       if (!ctx.channels.owner.has(m.id)) return false; // a meeting's
       const over = ctx.channels.owner.get(m.id); // the lead it was said under, or null for the supervisor
-      return who === lead ? over === lead || (over === null && theirs(m)) : over === lead && theirs(m);
+      if (who === null) return over === null;
+      return who === lead ? (over === null && theirs(m)) || (whole && over === lead) : over === lead && theirs(m);
     });
   }
 
@@ -265,7 +266,7 @@ const ChatSwarm = (() => {
       name: h("span.pod-name"),
       tally: h("span.pod-tally"),
       ask: h("button.tag.pod-ask", { type: "button" }),
-      talk: h("button.pod-talk", { type: "button", title: L("群聊", "Group chat") }, talkIcon()),
+      talk: h("button.pod-talk", { type: "button", title: L("对话", "Conversation") }, talkIcon()),
       grid: h("div.pod-grid"),
       done: h("button.pod-done", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), h("span")),
       rest: h("div.pod-rest"),
@@ -321,7 +322,7 @@ const ChatSwarm = (() => {
     const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
     setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
     setText(rec.name, canvas() ? onWheel : (shortName || name));
-    setAttr(rec.talk, "aria-label", L(`打开${name}小组群聊`, `Open ${name} team chat`));
+    setAttr(rec.talk, "aria-label", L(`打开${name}的对话`, `Open the conversation with ${name}`));
     const who = L(`组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
     setAttr(rec.toggle, "title", [name, who, linearOffice() && tally.map(([, , text]) => text).join(" · ")].filter(Boolean).join("\n"));
     setAttr(rec.toggle, "aria-expanded", linearOffice() ? String(!shut) : null);
@@ -438,7 +439,7 @@ const ChatSwarm = (() => {
         continue;
       }
       const all = progress(team.workers), tally = linearOffice() ? briefly(team.workers) : tallied(all);
-      const talk = h("button.pod-talk", { type: "button", title: L("群聊", "Group chat"), "aria-label": L(`打开${d.role || deskName(d)}小组群聊`, `Open ${d.role || deskName(d)} team chat`) }, talkIcon());
+      const talk = h("button.pod-talk", { type: "button", title: L("对话", "Conversation"), "aria-label": L(`打开${d.role || deskName(d)}的对话`, `Open the conversation with ${d.role || deskName(d)}`) }, talkIcon());
       talk.onclick = () => openScope({ kind: "channel", lead: d.key, key: d.key }, talk);
       const children = team.workers.map(w => {
         const row = createDesk(w);
@@ -638,5 +639,5 @@ const ChatSwarm = (() => {
     const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
     (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
   }
-  return { clock, hours, ring, shown, others, teams, ownTone, tone, stateOf, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { SHOWN, clock, hours, ring, shown, others, teams, ownTone, tone, stateOf, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

@@ -748,9 +748,10 @@ function rollSteps(rec, steps) {
   rec.step = now;
   rec.steps = steps.length;
   const ended = Boolean(rec.source?.finished || (rec.source?.snapshot && !["running", "pending"].includes(rec.source.snapshot.status)));
-  setAttr(rec.bub, "data-state", now.state);
-  setAttr(rec.el, "data-state", now.state);
-  const tone = now.state === "waiting" ? "ask" : ended ? (now.state === "failed" ? "bad" : "done") : "run";
+  const shown = now.state === "waiting" && !now.asks ? "running" : now.state;
+  setAttr(rec.bub, "data-state", shown);
+  setAttr(rec.el, "data-state", shown);
+  const tone = now.asks ? "ask" : ended ? (now.state === "failed" ? "bad" : "done") : "run";
   const look = globalThis.OfficeLook;
   look?.sign(rec.sign, tone, tone === "run" && !ended);
   look?.wear(rec.bub, { kind: "bub", tone });

@@ -1331,9 +1331,54 @@ All checks passed!
     return office();
   }
 
+  // scene=thread&crew=12: the lead's second task with that many members instead, some at work, some back, one failed, one called
+  // off. &asks: two of them wait for an answer. &over: all of it is done. An "agentnave:mock-step" event moves it on: 1 the first
+  // hands in, 2 one more asks, 3 it is over.
+  function crewTask({ B, minute, person, turn, wake, result, messages, said, lead, time }) {
+    const size = Math.max(1, Number(q.get("crew")) || 3), over = q.has("over") || mockStep >= 3;
+    const WHO = [["界面实现", "claude", "claude-opus-5-6", "把消息列表收成两层：组长的列表只留主管与组长，组员改成气泡下的一排头像。", "**已改成两层。**\n\n- 组长的列表只剩主管与组长的往来\n- 组员收成气泡下的一排头像，点开就是组长与该组员的列表\n\n改动集中在 `chat-topics.js`、`chat.js` 和 `chat.css`，界面测试全部通过。"],
+      ["回归测试", "codex", "gpt-6.1-sol", "补用例：头像顺序不跳、返回后停在原处、失败原因仍能看到。", "补了 9 条用例，全部通过。返回后阅读位置与离开前一致。"],
+      ["浅色主题", "deepseek", "deepseek-v4", "核对浅色主题下头像、徽标和气泡的对比度。", "三处偏淡，已逐一加深，深浅两色都达到 3:1。"],
+      ["截图比对", "antigravity", "gemini-4-neon-medium", "两套主题各拍深浅两张，和改动前逐张比对。", "两套主题逐张比对完毕，没有发现差异。"],
+      ["窄窗排版与换行", "claude", "claude-opus-5-6", "核对 390 到 1280 宽度下的换行与截断。", "窄窗下换行正常，长标题可以悬停看全文。"],
+      ["说明文字", "codex", "gpt-6.1-sol", "核对悬停和读屏文字，去掉多余的话。", "读屏文字已逐条核对，中英文一致。"],
+      ["键盘与读屏", "grok", "grok-5-fast", "只用键盘走一遍进入与返回。", "Tab 与回车可以完整走通，返回后焦点回到原来的头像。"],
+      ["英文界面", "claude", "claude-opus-5-6", "核对英文界面的长度与用词。", "英文用词已统一，没有溢出。"],
+      ["动效核对", "deepseek", "deepseek-v4", "核对运行标志、光标与工具滚动行。", "动效与改动前一致。"],
+      ["性能取证", "codex", "gpt-6.1-sol", "测一次刷新的排版耗时。", "单次刷新 3.1 ms，与改动前持平。"],
+      ["独立评审", "antigravity", "gemini-4-neon-high", "只读评审这次改动，给出结论。", "**结论：通过。** 没有阻断问题，另有两条建议。"],
+      ["Windows 实机补跑", "claude", "claude-opus-5-6", "列出需要在 Windows 上补跑的项目。", "清单已列出，共两项。"]];
+    turn(lead, B, -16 * minute, "把办公室右侧的消息列表收成两层：组长的列表只留主管与组长，组员挂在“等待下级回报”的气泡下面，点开再看各自的往来。", size === 1 && !over && mockStep < 1 ? { status: "running", record: true, answer: "已交给界面实现，先等回报。" } : { end: -15 * minute, answer: "已按环节分给各位组员，先等第一批回报。" });
+    const crew = Array.from({ length: size }, (_, i) => {
+      const [role, provider, model, task, answer] = WHO[i % WHO.length], n = Math.floor(i / WHO.length), key = "crew-" + i;
+      const d = person(key, role + (n ? ` ${n + 1}` : ""), provider, model, { effort: ["xhigh", "high", null][i % 3] });
+      d.swarm = { lead: "lead", status: "succeeded", asking: 0 };
+      if (role === "独立评审") d.swarm.review = true;
+      const asks = !over && ((q.has("asks") && [2, 6].includes(i % 12)) || (mockStep >= 2 && i === Math.min(2, size - 1)));
+      const back = over || (!asks && (i ? [1, 5, 7, 8, 10].includes(i % 12) : mockStep >= 1));
+      const lost = i % 12 === 4 && size > 4 ? "failed" : i % 12 === 9 ? "cancelled" : null, at = -15 * minute + i * 9;
+      if (lost) turn(d, key, at, task, { by: B, end: -10 * minute + i * 11, status: lost, detail: lost === "failed" ? "网络中断，连续 3 次重试后仍未连上模型服务。" : "组长已取消：并入窄窗排版一起做。" });
+      else if (back) turn(d, key, at, task, { by: B, end: -9 * minute + i * 11, answer, record: true });
+      else {
+        const run = turn(d, key, at, task, { by: B, status: "running", answer: asks ? "已量完一轮，等一处取舍。" : "第一轮已核对完，正在看第二处。", tools: ["Read", "Grep"], doing: "tool:Grep" });
+        if (asks) {
+          messages.push({ ...run.base, id: run.id + ":approval:ask", kind: "approval", speaker: said(d), text: "", reply_to: run.reply_to, time: time(-4 * minute),
+            approval: { kind: "question", status: "pending", invocation_id: key, prompt_id: "ask-" + i, questions: [{ question: "浅色下头像边缘只有 1.4:1，要加深，还是保持现在的轻线？", options: [{ label: "加深到 3:1" }, { label: "保持轻线" }] }] } });
+          d.swarm.asking = 1;
+        }
+      }
+      return { d, key, task, answer, state: lost || (back ? "succeeded" : "running") };
+    });
+    const ended = crew.filter((one) => one.state !== "running"), events = (over ? crew : ended).map(({ key, task, answer, state: status }, i) => status === "succeeded"
+      ? result(key, task, answer, i === 0 && { warnings: ["有 2 个文件没有提交。"] }) : result(key, task, "", { status, error: status === "failed" ? "网络中断，连续 3 次重试后仍未连上模型服务。" : "组长已取消：并入窄窗排版一起做。" }));
+    const conflicts = size > 2 ? ["apps/tray/ui/chat-topics.js", "apps/tray/ui/chat.css"] : undefined;
+    if (over) wake(B, -3 * minute, events, { conflicts, end: -2 * minute, record: true, answer: "**消息列表已收成两层，独立评审通过。**\n\n- 组长的列表只留主管与组长的往来。\n- 组员挂在气泡下面，点开是组长与该组员的往来。\n- 待答复的组员会直接标出来。\n\n没验证的部分：Windows 实机。" });
+    else if (events.length) wake(B, -5 * minute, events, { conflicts, pending: crew.filter((one) => one.state === "running").map((one) => one.key), status: "running", record: true, answer: "先收到一部分回报，其余组员还在核对。" });
+  }
+
   // preview.html?mock&page=chat&scene=thread, for reading the messages column: what the supervisor asks of a lead twice, what the lead
   // hands on and gets back (a review that fails, then passes; a failure; a question; one called off), direct reports and a meeting.
-  // Everything is said at fixed times before now. &finish: a member hands in while the page is open.
+  // Everything is said at fixed times before now. &finish: a member hands in while the page is open. &crew=12: see crewTask.
   function threadOffice(w) {
     const group = "thread-office", minute = 60, time = (s) => stamp(w, s);
     const manager = { role: "manager", provider: "claude", model: "claude-opus-5-6", effort: "high", label: "Claude Code" };
@@ -1412,6 +1457,8 @@ All checks passed!
       answer: "**消息列表已重做完成，独立评审通过。**\n\n- 主线只有主管和组长，组员往来缩进收起。\n- 组员结果只显示一次，失败原因和冲突文件仍能看到。\n- 界面测试 822 项通过。\n\n没验证的部分：Windows 实机。" });
 
     // The second one is going on.
+    if (q.has("crew")) crewTask({ B, minute, person, turn, wake, result, messages, said, lead, time });
+    else {
     const second = turn(lead, B, -16 * minute, "再核对一遍窄窗和浅色主题，有问题直接改。", { end: -15 * minute, answer: "三个人分头核对：截图、浅色主题、说明文字。" });
     const finished = q.has("finish") && w.s >= 12;
     turn(shots, "shots-1", -15 * minute, "两套主题各拍深浅两张，和改动前逐张比对。", finished ? { by: B, end: 12, answer: "两套主题逐张比对完毕，没有发现差异。" }
@@ -1428,6 +1475,7 @@ All checks passed!
       { event: "child_prompt", invocation_id: "theme-1", prompt_id: "ask", kind: "question", questions: [QUESTION] },
       { event: "child_ask", invocation_id: "shots-1", ask_id: "a1", question: "潮汐主题要不要也拍 1280 宽？", context: "简报里只写了 1440。" },
     ], { pending: ["shots-1", "theme-1"], guidance: "先把浅色收尾，再拍图。", status: "running", answer: "正在回答浅色主题的提问。", tools: ["Read"], doing: "thinking" });
+    }
 
     // Direct reports, with nobody between them and the supervisor.
     turn(notes, "notes-1", -66 * minute, "汇总这次消息列表的调整，写成发布说明。", { end: -58 * minute, answer: "**发布说明初稿**\n\n- 小组对话分成两级，先看主管和组长，再按需展开组员。\n- 同一条结果不再重复出现。\n- 失败原因和待答复会直接留在列表里。\n\n要不要附上改动前后的对比图？" });
@@ -1861,7 +1909,7 @@ All checks passed!
     const second = tid === "2";
     const finished = task.find(m => m.kind === "reply" || m.kind === "notice");
     const end = finished?.kind === "reply" ? finished.text : (key === "ui" && !second ? "已收到员工回报。" : "已核对" + prompt.text.replace(/。$/, "") + "。");
-    const done = !!finished || now >= (second ? 18 : key === "ui" ? 10 : 15);
+    const done = !!finished || !(SCENE === "thread" && key === "lead") && now >= (second ? 18 : key === "ui" ? 10 : 15);
     const time = s => SCENE === "thread" ? new Date(Date.parse(prompt.time) + s * 1000).toISOString() : stamp(w, s + (second ? 10 : 0));
     const events = [], about = prompt.text.includes("<swarm_updates>") ? "回报内容。" : prompt.text;
     function step(t, kind, item_id, op, state, data = {}) {
@@ -1880,9 +1928,13 @@ All checks passed!
     if (q.has("long")) for (let i = 0; i < 48; i++) step(4, "assistant", "log" + i, "finish", "succeeded", { text: "第 " + (i + 1) + " 项 · 两套主题下的文本和图标均已核对。" });
     step(4, "tool", "c", "start", "running", { name: "Grep" });
     step(5, "tool", "c", "finish", "succeeded", { duration_ms: 640 });
-    step(5, "tool", "d", "start", "running", { name: "Bash" });
-    step(7, "tool", "d", "finish", "succeeded", { duration_ms: 1870, exit_code: 0 });
-    step(7, "thinking", "thought2", "start", "running");
+    // A lead rests at waiting for the members, with as many questions as they have for the lead.
+    if (SCENE === "thread" && key === "lead" && !finished) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: q.has("asks") ? 2 : 0 });
+    else {
+      step(5, "tool", "d", "start", "running", { name: "Bash" });
+      step(7, "tool", "d", "finish", "succeeded", { duration_ms: 1870, exit_code: 0 });
+      step(7, "thinking", "thought2", "start", "running");
+    }
     if (key === "ui" && !second) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: 1 });
     if (key === "palette") step(6, "tool", "err", "finish", "failed", { name: "Test", exit_code: 1 });
     const steers = task.filter(m => m.kind === "steer").map(m => ({ steer_id: "s", sent_at: m.time, message: m.text, delivery_status: m.status }));

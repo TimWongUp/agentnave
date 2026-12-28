@@ -1500,7 +1500,7 @@ test("display_title unifies names across sidebar/office/right column, directory 
   ui.context.document = { documentElement: { lang: "zh" } };
   AN.reconcile = ui.AN.reconcile = (parent, nodes) => parent.replaceChildren(...nodes);
   ui.context.state.nodes = new Map();
-  ui.context.el = { drIco: ui.context.h("span"), drTitle: ui.context.h("span"), drSub: ui.context.h("span"), drAll: ui.context.h("button"), jump: ui.context.h("button"), drawer: ui.context.h("aside"), inner: ui.context.h("div"), tl: { scrollTop: 0 } };
+  ui.context.el = { drIco: ui.context.h("span"), drTitle: ui.context.h("span"), drSub: ui.context.h("span"), drAll: ui.context.h("button"), drBack: ui.context.h("button"), jump: ui.context.h("button"), drawer: ui.context.h("aside"), inner: ui.context.h("div"), tl: { scrollTop: 0 } };
   ui.context.hostTile = () => ui.context.h("span");
   ui.context.clock = () => "10:00";
   ui.context.shownName = AN.shownName;
@@ -1728,7 +1728,8 @@ test("long/peer/brief bubbles default folded while short bubbles clean up", asyn
   const tl = makeNode("div.tl");
   const inner = makeNode("div.tl-inner");
   const drAll = makeNode("button.dr-all");
-  drawer.append(drAll, tl);
+  const drBack = makeNode("button.dr-back");
+  drawer.append(drBack, drAll, tl);
   tl.append(inner);
   const sideHandle = makeNode("div");
   const convHandle = makeNode("div");
@@ -1763,6 +1764,7 @@ test("long/peer/brief bubbles default folded while short bubbles clean up", asyn
     drTitle: makeNode("span"),
     drSub: makeNode("span"),
     drAll,
+    drBack,
     tl,
     inner,
     blank: makeNode("div"),

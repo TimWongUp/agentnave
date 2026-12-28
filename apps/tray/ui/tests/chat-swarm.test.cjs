@@ -543,7 +543,7 @@ test("in linear every row ends with its state: a small wheel goes round for whoe
   assert.equal(o.page.run('OfficeLook.sign(document.createElement("i"), "run")').hasAttribute("data-live"), false);
   assert.match(o.desk("run").getAttribute("aria-label"), /进行中|处理中/);
   const pod = o.pods()[0], talk = pod.querySelector(".pod-talk");
-  assert.deepEqual([pod.querySelector(".pod-tally").textContent, talk.textContent, talk.getAttribute("title"), talk.children.length], ["3/5", "", "群聊", 1]);
+  assert.deepEqual([pod.querySelector(".pod-tally").textContent, talk.textContent, talk.getAttribute("title"), talk.children.length], ["3/5", "", "对话", 1]);
   assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /1 进行中，3 已结束/);
   pod.querySelector(".pod-toggle").click();
   assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "3/5", "with the members folded away a team shows ended/total without alarming on member failures");
