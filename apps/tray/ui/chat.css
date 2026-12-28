@@ -637,8 +637,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 :root:has(body.chat-page) {
   --bg: var(--office-bg);
   --surface: var(--office-panel);
-  --im-member: var(--office-message);
-  --im-bg: var(--office-bg);
   --muted: var(--office-muted);
   --faint: color-mix(in srgb, var(--office-muted) 87%, var(--ink));
   --line: var(--office-line);
@@ -1265,8 +1263,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* Like WeChat, who a message calls opens its bubble. */
 .m-to { display: flex; flex-wrap: wrap; gap: 2px 8px; min-width: 0; margin-bottom: 3px; }
 .m-to:empty { display: none; }
-.m-lock { font-size: var(--text-xs); color: var(--show); }
-.m-lock:empty { display: none; }
 .m-h time { margin-left: auto; padding-left: 6px; font-size: var(--text-xs); font-variant-numeric: tabular-nums; color: var(--faint); flex: none; }
 .at { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 1px 8px 1px 3px; border-radius: 99px; background: var(--card-hover); border: 1px solid var(--line); font-size: var(--text-xs); font-weight: var(--fw-medium); color: var(--soft); white-space: nowrap; cursor: default; }
 .at.who { padding-left: 7px; }
@@ -1276,17 +1272,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .at .avatar, .at .head { width: 15px; height: 15px; border-radius: 4px; font-size: var(--text-xs); flex: none; }
 .at .head { border-radius: 27%; }
 .bub .at, .bub .at.who, .bub .at.boss, .bub .at.all { padding: 0; background: none; border: 0; border-radius: 0; font-size: inherit; color: var(--accent); }
-.bub .at.all { color: var(--run); }
-/* in the boss's bubble a mention reads in the bubble's own text colour */
-.tp-im .msg.boss .bub :is(.at, .at.all, .at.boss) { color: inherit; font-weight: var(--fw-semibold); }
+.tp-im .msg.boss .bub .at { font-weight: var(--fw-semibold); }
 .at.boss { padding-left: 8px; background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: color-mix(in srgb, var(--accent) 34%, transparent); color: var(--accent); }
 .at.all { padding-left: 8px; background: color-mix(in srgb, var(--run) 12%, transparent); border-color: color-mix(in srgb, var(--run) 30%, transparent); color: var(--run); }
 .bub { position: relative; min-width: 0; margin: 5px 0 0 28px; padding: 8px 11px; border-radius: 10px; background: var(--card-hover); font-size: var(--text-sm); line-height: var(--lh-relaxed); color: var(--soft); overflow-wrap: anywhere; }
-.msg.boss .bub { background: color-mix(in srgb, var(--accent) 9%, var(--card)); }
-.msg.private .bub { background: transparent; border: 1px dashed var(--line-strong); }
-.msg.pending .bub { background: transparent; border: 1px dashed color-mix(in srgb, var(--review) 55%, transparent); color: var(--muted); }
-.msg.reply { margin-left: 12px; padding-left: 10px; border-left: 2px solid var(--line); }
-.msg.forward .bub { box-shadow: inset 3px 0 0 var(--accent); }
 .m-meta { display: flex; align-items: center; gap: 5px; margin: 4px 0 0 28px; font-size: var(--text-xs); color: var(--faint); }
 .m-meta[hidden] { display: none; }
 .m-usage { margin: 4px 0 0 28px; font-size: var(--text-xs); font-variant-numeric: tabular-nums; color: var(--faint); line-height: var(--lh-snug); cursor: default; }
@@ -1297,7 +1286,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .bub.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 56px; border-radius: inherit; background: linear-gradient(to bottom, transparent, var(--solid) 92%); pointer-events: none; }
 .bub.fold:has(~ .more[hidden])::after { display: none; }
 .fwd { display: flex; align-items: center; gap: 6px; width: 100%; margin: 0 0 8px; padding: 4px 8px; border-radius: 7px; text-align: left; white-space: normal; word-break: keep-all; font-size: var(--text-xs); color: var(--soft); background: color-mix(in srgb, var(--accent) 12%, transparent); cursor: pointer; }
-.fwd.dead { cursor: default; opacity: 0.75; }
+.fwd.dead { cursor: default; color: var(--muted); }
 /* Bot dispatch trees (ADR-0144 §8): a task a bot dispatched sits one step in per level, and the
    dispatching task lists its tree under its prompt. */
 .msg.delegated { margin-left: 14px; }
@@ -1324,11 +1313,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .fwd[hidden] { display: none; }
 .more { margin: 3px 0 0 28px; padding: 1px 6px; border-radius: 6px; font-size: var(--text-xs); font-weight: var(--fw-semibold); color: var(--accent); cursor: pointer; }
 .more[hidden] { display: none; }
-.typing-msg .bub { position: relative; background: transparent; }
 .tail { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 /* Jump highlight ring animates pure opacity on a pseudo-element instead of per-frame box-shadow repaint. */
 .note { position: relative; }
-.gl-grp.flash::before, .msg.flash .bub::before, .note.flash::before, .crew.flash::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); pointer-events: none; animation: flash-ring 1.5s var(--ease-out) forwards; }
+.gl-grp.flash::before, :is(.msg, .said).flash .bub::before, .note.flash:not(.said)::before, .crew.flash::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); pointer-events: none; animation: flash-ring 1.5s var(--ease-out) forwards; }
 @keyframes flash-ring { from { opacity: 1; } to { opacity: 0; } }
 .handoff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg[data-brief] .bub.fold { max-height: none; }
@@ -1405,7 +1393,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .md code { font: var(--text-xs)/var(--lh-normal) var(--mono); padding: 1px 5px; border-radius: 5px; background: var(--card-hover); }
 .md a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .chat-page .md a:hover { color: var(--accent); opacity: 0.85; }
-.tp-im .msg.boss .bub .md a, .chat-page .tp-im .msg.boss .bub .md a:hover { color: inherit; }
 .md .md-file { color: var(--ink); text-decoration: underline dotted var(--line-strong); text-underline-offset: 2px; }
 .md { min-width: 0; max-width: 100%; }
 .md pre { max-width: 100%; margin: 0 0 8px; padding: 9px 12px; border-radius: 9px; background: color-mix(in srgb, var(--solid) 70%, var(--card)); box-shadow: inset 0 0 0 1px var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1418,7 +1405,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .md-table [data-side="center"] { text-align: center; }
 .md-table [data-side="right"] { text-align: right; }
 .md-table code { overflow-wrap: anywhere; }
-.tp-im .msg.boss .md-table { --rule: color-mix(in srgb, currentColor 30%, transparent); }
 .md pre code { padding: 0; background: none; font-size: var(--text-xs); line-height: var(--lh-relaxed); white-space: inherit; overflow-wrap: anywhere; }
 
 
@@ -1486,30 +1472,29 @@ dialog.act::backdrop { background: #0006; }
 .tp-card-note > summary:hover { color: var(--ink); }
 .tp-card-note[open] > summary { margin-bottom: 4px; }
 /* the stream reads like a messenger: every message a bubble beside its avatar, boss on the right */
-.tp-im .tl { background: var(--im-bg); }
+/* Each bubble is whole and plain: one fill, a small tail towards the face, no line around it. There are two fills, the green of
+   whoever gives the work, on the right, and that of whoever does it; how a message stands is told by a sign and words inside. */
+.tp-im.tp-chat .tl { background: var(--im-bg); }
 .tp-im .sep { justify-content: center; margin: 14px 0 0; font-weight: var(--fw-medium); }
 .tp-im .sep::before, .tp-im .sep::after { display: none; }
-.tp-im .msg { --im-bub: var(--im-member); --im-ink: var(--im-member-ink); --im-edge: transparent; --im-edge-style: solid; --im-edge-w: 0px; position: relative; display: flex; flex-direction: column; min-height: 52px; margin: 16px 0 0; padding: 0 44px 0 44px; border: 0; }
+.tp-im :is(.msg, .note.said) { --im-bub: var(--im-member); --im-ink: var(--im-member-ink); position: relative; display: flex; flex-flow: column; align-items: stretch; gap: 0; min-height: 52px; margin: 16px 0 0; padding: 0 44px; }
 .tp-im .msg[data-cont] { min-height: 0; margin-top: 6px; }
-.tp-im .msg.boss { --im-bub: var(--im-boss); --im-ink: var(--im-boss-ink); --im-edge: var(--im-boss-edge); --im-edge-w: 1px; align-items: flex-end; }
-/* The supervisor's green is theirs alone: a lead giving out work is on the same side, in no colour. */
-.tp-im .msg.boss.lead { --im-bub: var(--card-hover); --im-ink: var(--ink); --im-edge: var(--line); }
-.tp-im .msg.user { --im-bub: var(--im-aside); --im-ink: var(--ink); align-items: flex-end; }
-.tp-im .msg.private:not(.boss) { --im-edge: var(--line-strong); --im-edge-style: dashed; --im-edge-w: 1px; }
-.tp-im .msg.pending { --im-edge: color-mix(in srgb, var(--review) 55%, transparent); --im-edge-style: dashed; --im-edge-w: 1px; }
+.tp-im .msg.boss { --im-bub: var(--im-boss); --im-ink: var(--im-boss-ink); align-items: flex-end; }
+/* the green is a light ground in either appearance, so all that is written on it is dark */
+.tp-im .msg.boss > :is(.bub, .more) { --ink: var(--im-ink); --accent: var(--im-ink); --soft: var(--im-ink); --muted: color-mix(in srgb, var(--im-ink) 82%, transparent); --faint: var(--muted); --run: var(--im-ink); --show: var(--im-ink); --bad: var(--im-ink); --line: color-mix(in srgb, var(--im-ink) 16%, transparent); --line-strong: color-mix(in srgb, var(--im-ink) 34%, transparent); }
 /* avatar column holds avatar + 2-char role label centered below it; never widens the column or shifts bubbles */
 .tp-im .m-h { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 18px; font-size: var(--text-xs); line-height: var(--lh-snug); }
 .tp-im .msg[data-cont] .m-h { display: none; }
 .tp-im .m-row1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; width: 100%; }
-.tp-im .msg:is(.boss, .user) .m-row1 { flex-direction: row-reverse; }
+.tp-im .msg.boss .m-row1 { flex-direction: row-reverse; }
 .tp-im .m-row2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; width: 100%; font-size: var(--text-xs); line-height: var(--lh-snug); color: var(--muted); }
 .tp-im .m-row2:empty, .tp-im .m-row2:not(:has(:not(:empty))) { display: none; }
-.tp-im .msg:is(.boss, .user) .m-row2 { justify-content: flex-end; }
+.tp-im .msg.boss .m-row2 { justify-content: flex-end; }
 .tp-im .m-row1 > time { flex: none; margin-left: auto; padding-left: 4px; font-size: var(--text-xs); font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
-.tp-im .msg:is(.boss, .user) .m-row1 > time { margin-left: 0; margin-right: auto; padding-left: 0; padding-right: 4px; }
+.tp-im .msg.boss .m-row1 > time { margin-left: 0; margin-right: auto; padding-left: 0; padding-right: 4px; }
 .tp-im .m-row1 > time:empty { display: none; }
 .tp-im .m-h > .m-ava { position: absolute; top: 0; left: -44px; display: flex; flex-direction: column; align-items: center; gap: 3px; width: 34px; }
-.tp-im .msg:is(.boss, .user) .m-h > .m-ava { right: -44px; left: auto; }
+.tp-im .msg.boss .m-h > .m-ava { right: -44px; left: auto; }
 .tp-im .m-face { display: inline-flex; flex: none; }
 .tp-im .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; font-size: var(--text-sm); }
 .tp-im .m-ava .head { background-color: var(--im-member); }
@@ -1519,33 +1504,39 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .m-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--muted); }
 .tp-im .m-model:empty { display: none; }
 .tp-im .m-verb { font-size: var(--text-xs); color: var(--soft); white-space: nowrap; }
-.tp-im .m-lock { font-size: var(--text-xs); color: var(--show); white-space: nowrap; }
-/* the tail hangs from the header above the bubble so its outer edges join the bubble's border seamlessly */
-.tp-im .m-h::after { content: ""; position: absolute; z-index: 2; top: calc(100% + 14px); left: -4px; box-sizing: border-box; width: 8px; height: 8px; background: var(--im-bub); border-left: var(--im-edge-w) var(--im-edge-style) var(--im-edge); border-bottom: var(--im-edge-w) var(--im-edge-style) var(--im-edge); transform: rotate(45deg); pointer-events: none; }
-.tp-im .msg:is(.boss, .user) .m-h::after { right: -4px; left: auto; border-left: 0; border-bottom: 0; border-top: var(--im-edge-w) var(--im-edge-style) var(--im-edge); border-right: var(--im-edge-w) var(--im-edge-style) var(--im-edge); }
-.tp-im .msg .bub { position: relative; z-index: 1; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border: var(--im-edge-w) var(--im-edge-style) var(--im-edge); border-radius: 6px; background: var(--im-bub); color: var(--im-ink); font-size: var(--text-sm); }
-.tp-im .msg .bub.fold::after { height: 76px; background: linear-gradient(to bottom, transparent, var(--im-bub) 58%); }
-.tp-im .msg .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
-.tp-im .more { position: relative; z-index: 2; order: 1; display: block; width: fit-content; margin: -27px 0 7px 5px; }
+/* the tail hangs from the header, as a folded bubble cuts off what stands out of it; a bubble without a header has it from the message */
+.tp-im .m-h::after, .tp-im .msg[data-cont]::before { content: ""; position: absolute; top: calc(100% + 14px); left: -4px; width: 8px; height: 8px; border-radius: 1px; background: var(--im-bub); transform: rotate(45deg); pointer-events: none; }
+.tp-im .msg.boss .m-h::after { right: -4px; left: auto; }
+.tp-im .msg[data-cont]::before { top: 14px; left: 40px; }
+.tp-im .msg[data-cont].boss::before { right: 40px; left: auto; }
+.tp-im :is(.msg, .note.said) > .bub { z-index: 1; display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; border-radius: 6px; background: var(--im-bub); color: var(--im-ink); }
+.tp-im .bub.fold::after { height: 76px; background: linear-gradient(to bottom, transparent, var(--im-bub) 58%); }
+.tp-im .bub .md :is(code, pre) { background: color-mix(in srgb, currentColor 8%, transparent); }
+.tp-im .bub .md pre { box-shadow: none; }
+.tp-im .bub .md pre code { background: none; }
+/* how a message stands, in its bubble before the words: only some may read it, it waits for a word, it came to nothing */
+.m-mark { display: flex; align-items: center; gap: 6px; font-weight: var(--fw-semibold); }
+.m-mark[hidden] { display: none; }
+.m-mark .sign { flex: none; }
+.msg .m-mark { margin-bottom: 3px; font-size: var(--text-xs); color: var(--show); }
+.msg.pending .m-mark, .ask-card .m-mark b { color: var(--office-amber); }
+.tp-im :is(.msg, .note.said) > .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
+.tp-im .more { position: relative; z-index: 2; order: 1; display: block; width: fit-content; margin: -27px 0 7px 5px; color: var(--im-ink); }
 .tp-im .more[hidden] { display: none; }
-.tp-im .msg:is(.boss, .user) .more { margin: -27px 5px 7px 0; }
+.tp-im .msg.boss .more { margin: -27px 5px 7px 0; }
 .tp-im .m-meta { order: 2; flex: none; margin: 6px 0 0; }
 .tp-im .m-usage { order: 2; flex: none; margin: 6px 0 0; }
-.tp-im .note { width: fit-content; max-width: 88%; margin: 12px auto 0; padding: 3px 10px; border-radius: 6px; background: color-mix(in srgb, var(--faint) 18%, transparent); justify-content: center; text-align: center; }
-.tp-im .m-meta.m-round { align-self: center; max-width: 88%; margin-top: 12px; padding: 3px 10px; border-radius: 6px; background: color-mix(in srgb, var(--faint) 18%, transparent); font-size: var(--text-xs); color: var(--muted); }
+.tp-im .note:not(.said) { width: fit-content; max-width: 88%; margin: 12px auto 0; justify-content: center; text-align: center; }
+.tp-im .note:not(.said) :is(.note-head, .m-row1, .bub, .m-mark) { display: contents; }
+.tp-im .note:not(.said) :is(.m-ava, .m-row2, .sign, time), .tp-im .note:not(.said) .m-h::after { display: none; }
+.tp-im .m-meta.m-round { align-self: center; max-width: 88%; margin-top: 12px; font-size: var(--text-xs); color: var(--muted); }
 .tp-im .m-round .head { width: 16px; height: 16px; }
-/* How someone's work ended is theirs to say: it stands where their words would. */
-.tp-im .note[data-kind="notice"]:not(.has-progress) { display: block; position: relative; width: auto; max-width: none; min-height: 52px; margin: 16px 0 0; padding: 0 44px; border: 0; border-radius: 0; background: none; text-align: left; }
-.tp-im .note[data-kind="notice"]:not(.has-progress) > .note-head { display: block; font-size: var(--text-xs); line-height: var(--lh-snug); }
-.tp-im .note[data-kind="notice"]:not(.has-progress) > .bub { display: block; width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border-radius: 6px; background: var(--im-member); font-size: var(--text-sm); line-height: var(--lh-relaxed); }
-.tp-im .note[data-kind="notice"] .m-ava { display: flex; flex-direction: column; align-items: center; gap: 3px; position: absolute; top: 0; left: 0; width: 34px; }
-.tp-im .note[data-kind="notice"] .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; }
-.tp-im .note[data-kind="notice"] .m-ava .m-rank { display: block; font-size: var(--text-xs); line-height: var(--lh-tight); color: var(--muted); white-space: nowrap; }
-.tp-im .note[data-kind="notice"] .note-text { display: block; font-weight: var(--fw-semibold); }
-.tp-im .note[data-kind="notice"] .note-detail { display: block; font-size: var(--text-sm); color: var(--im-member-ink); }
-.tp-im .note[data-kind="notice"] .note-detail:empty { display: none; }
-.tp-im .note time { display: none; }
-.tp-im .note[data-kind="notice"] .m-row1 > time { display: inline; font-size: var(--text-xs); color: var(--muted); }
+/* How someone's work ended, and what they ask, is theirs to say: it stands where their words would. */
+.tp-im .said .note-text { font-size: var(--text-sm); }
+.tp-im .said .note-detail { display: block; font-size: var(--text-sm); color: inherit; }
+.tp-im .said .note-detail:empty { display: none; }
+.tp-im .note.tone-idle { --tone: var(--muted); }
+.tp-im .ask-card .note-text { display: block; }
 .tp-im .m-aside { order: 2; margin: 5px 0 0; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
 .tp-im .m-aside[hidden] { display: none; }
 
@@ -1569,12 +1560,11 @@ dialog.act::backdrop { background: #0006; }
 .crew-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--soft); }
 .crew-faces :is(.crew-name, .crew-one:not([data-tone="ask"]) .crew-word) { display: none; }
 .crew-rest .crew-one { padding-right: 8px; }
-.crew .crew-one[data-tone="ask"] { gap: 5px; padding-right: 6px; background: color-mix(in srgb, var(--office-ask) 16%, var(--im-bg)); box-shadow: inset 0 0 0 1px var(--office-amber); color: var(--office-amber); font-weight: var(--fw-semibold); }
-.crew .crew-one[data-tone="ask"]:hover { background: color-mix(in srgb, var(--office-ask) 26%, var(--im-bg)); }
+.crew .crew-one[data-tone="ask"] { gap: 7px; padding-right: 6px; color: var(--office-amber); font-weight: var(--fw-semibold); }
 .crew .crew-more { min-width: 28px; height: 30px; gap: 2px; justify-content: center; padding: 0 5px; font-variant-numeric: tabular-nums; font-weight: var(--fw-medium); }
 .crew .crew-more[hidden] { display: none; }
 .crew .crew-more[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
-.crew .crew-more[data-tone="ask"] { color: var(--office-amber); box-shadow: inset 0 0 0 1px var(--office-amber); }
+.crew .crew-more[data-tone="ask"] { color: var(--office-amber); }
 .crew-more i { font-style: normal; font-weight: var(--fw-semibold); }
 .crew-more i:empty { display: none; }
 .crew-notes { margin-top: 4px; overflow-wrap: anywhere; }
@@ -1582,14 +1572,11 @@ dialog.act::backdrop { background: #0006; }
 .crew-retry { text-decoration: underline; text-underline-offset: 2px; }
 .crew-notes :is(.crew-retry, summary):hover { color: var(--ink); }
 .crew-notes pre { max-height: 240px; margin: 4px 0 0; overflow: auto; white-space: pre-wrap; font: var(--text-xs)/var(--lh-normal) var(--mono); }
-.tp-im .note .m-ava { display: none; }
 .tp-im .msg[data-peer] .bub.fold { max-height: none; font-size: var(--text-xs); cursor: pointer; }
 .tp-im .msg[data-peer] .bub.fold::after { display: none; }
 .msg[data-peer] .bub.fold .md { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .msg[data-peer] .tail { -webkit-line-clamp: 1; }
 
-.tp-im .voice-read { color: inherit; opacity: .7; }
-.tp-im .voice-read:not(:disabled):hover, .tp-im .voice-read[aria-pressed="true"] { opacity: 1; }
 
 
 :is(.office-settings, .office-usage, .office-score) { position: fixed; z-index: 150; top: 48px; left: 0; width: 100%; height: calc(100vh - 48px); border: 0; background: var(--bg); }
@@ -1635,20 +1622,12 @@ button.pill { border: 0; font-family: inherit; cursor: pointer; }
 .dr-listen[aria-pressed="true"] { color: var(--run); background: color-mix(in srgb, var(--run) 14%, transparent); }
 .dr-listen:disabled { opacity: .45; cursor: default; }
 .tp-im .msg.delegated { margin-left: 0; }
-.tp-im .msg.boss.private { --im-bub: var(--im-boss); }
-.tp-im .msg.boss .bub { box-shadow: none; }
-.tp-im .msg.boss .reply-quote { background: color-mix(in srgb, var(--im-ink) 7%, transparent); border-left-color: color-mix(in srgb, var(--im-ink) 28%, transparent); }
-.tp-im .msg.boss .at-role { color: inherit; }
 .tp-im .msg.boss[data-kind="prompt"] .m-verb { white-space: normal; overflow-wrap: anywhere; }
 .m-rank:empty { display: none; }
-.tp-im .msg[data-kind="steer"] .m-verb { color: var(--show); }
+.tp-im .msg[data-kind="steer"] .m-verb { color: color-mix(in srgb, var(--show) 85%, var(--ink)); }
 .reply-quote { display: block; width: 100%; text-align: left; margin-top: 7px; border: 0; border-left: 2px solid color-mix(in srgb, currentColor 32%, transparent); border-radius: 3px; padding: 5px 9px; background: color-mix(in srgb, currentColor 6%, transparent); color: inherit; font-size: var(--text-xs); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; cursor: pointer; }
 .reply-quote[hidden] { display: none; }
-.tp-im .sep { align-self: center; max-width: 94%; padding: 3px 9px; border-radius: 6px; color: var(--muted); background: var(--card-hover); white-space: normal; overflow-wrap: anywhere; text-align: center; }
-.tp-im .note.ask-card { width: 92%; max-width: 92%; padding: 12px 14px; background: color-mix(in srgb,#ffab32 10%,var(--bg)); border: 1px solid var(--office-amber); text-align: left; justify-content: flex-start; }
-.tp-im .note.ask-card :is(.note-text,.note-detail,.ask-status) { color: var(--office-amber); }
-.tp-im .note.ask-card .m-ava { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; width: 34px; }
-.tp-im .note.ask-card .m-rank { display: block; font-size: var(--text-xs); line-height: var(--lh-tight); color: var(--muted); }
+.tp-im .sep { align-self: center; max-width: 94%; color: var(--muted); white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .ask-question { flex: 0 0 100%; color: var(--ink); overflow-wrap: anywhere; }
 .ask-question p { margin: 5px 0; }
 .ask-question span { display: inline-block; margin: 4px 4px 2px 0; padding: 3px 7px; border: 1px solid var(--line-strong); border-radius: 6px; }

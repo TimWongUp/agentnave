@@ -482,6 +482,7 @@ function renderConv(c, ctx) {
   )
     state.drawer = { kind: "all" };
   el.drawer.classList.toggle("tp-room", state.drawer.kind === "room");
+  el.drawer.classList.toggle("tp-chat", !["all", "isolated"].includes(state.drawer.kind));
   const desk = state.drawer.kind === "desk" ? state.drawer.key : null;
   // A group's listening queue follows the same channel even after the reader navigates away.
   if (state.drawer.kind === "channel") {

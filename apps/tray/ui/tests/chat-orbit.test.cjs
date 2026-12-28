@@ -1047,7 +1047,7 @@ test("a desk always covers its figure, and the world is made of small layers: it
   const table = [".stage .bench"];
   assert.match(body(".seat > .fig"), /z-index: var\(--near, 1\)/);
   for (const one of table) assert.ok(level(one) > 20 && /will-change: transform/.test(body(one)), `${one} lies over every figure: --near is 20 at most`);
-  const mark = ".stage .desk > .say, .stage .pod .pod-ask", moving = [".trim b", ".gear b", ".table b"], bubble = '.trim[data-kind="bub"] b', wave = ':root:not([data-still]) :is([data-tone="run"] > .gear, .room[data-busy] .table) .wave';
+  const mark = ".stage .desk > .say, .stage .pod .pod-ask", moving = [".trim b", ".gear b", ".table b"], wave = ':root:not([data-still]) :is([data-tone="run"] > .gear, .room[data-busy] .table) .wave';
   for (const one of [mark, ...moving]) assert.match(body(one), /will-change: transform/, one);
   // The ground of a small wheel and the wood of a table are solid, and layers. A face, a name or a number over them that is a layer only
   // while WebKit notices the overlap is painted under them for as long as the camera moves on its own.
@@ -1057,7 +1057,6 @@ test("a desk always covers its figure, and the world is made of small layers: it
   const member = o.el.floor.querySelector(".worker");
   for (const name of ["finished-face", "label"]) assert.ok([...member.children].some((node) => node.classList.contains(name)), `the rule reaches a member's ${name}`);
   assert.match(body(".trim"), /will-change: opacity/, "it fades without becoming a layer first");
-  assert.match(body(bubble), /will-change: auto/, "a bubble's edge never moves");
   assert.ok(level(mark) > level(".trim") && level(".trim") > level(".stage > .floor :is(.scene, .mscene)"));
   assert.match(body(".scene"), /isolation: isolate/);
   assert.match(body(".stage > .floor :is(.scene, .mscene)"), /z-index: 6; isolation: isolate/);
@@ -1079,7 +1078,7 @@ test("a desk always covers its figure, and the world is made of small layers: it
     if (!/\.stage|\.cam\b|\.corner|\.strand|\.frame|\.trim|\.gear|\.wave|\.stream|\.chain|\.ride|\.pod-more/.test(selector)) continue;
     assert.doesNotMatch(text, /backdrop-filter|clip-path/, selector);
     if (!selector.includes(".corner")) assert.doesNotMatch(text, /(?<![-\w])filter:/, selector);
-    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, over, ".trim", bubble, wave, ...table, ...moving].includes(selector), selector);
+    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, over, ".trim", wave, ...table, ...moving].includes(selector), selector);
   }
 });
 
@@ -1252,9 +1251,10 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   const sat = desk("sat", null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: "s", status: "running" }] });
   const said = desk("said", null, { room: "r", activities: [{ kind: "meeting", room: "r", seat: "t", status: "succeeded" }] });
   o.draw({ ...chat(team("ui"), running, desk("solo", null, busy), sat, said), rooms: [room] }, true);
-  const worn = (node) => { const trim = node.children.find((n) => n.classList.contains("trim")); return trim ? [trim.dataset.kind, trim.dataset.tone].filter(Boolean).join(" ") : null; };
+  const worn = (node) => node.children.filter((n) => n.classList.contains("trim")).length;
   const seats = o.el.rooms.querySelectorAll(".seat"), all = () => [o.node("solo"), o.node("ui"), o.el.boss, o.node("a"), o.el.rooms.children[0], ...seats].map(worn);
-  assert.deepEqual(all(), [null, null, "boss run", null, null, null, null], "everyone else in clockwork is a wheel, and a meeting has no walls");
+  assert.deepEqual(all(), [0, 0, 1, 0, 0, 0, 0], "the dial is the supervisor's alone: everyone else in clockwork is a wheel, and a meeting has no walls");
+  const dial = o.el.boss.children.find((n) => n.classList.contains("trim"));
   const turns = () => Object.fromEntries([...o.el.floor.querySelectorAll(".gear")].map((el) => [el.parentNode.dataset.key, el.parentNode.gear.on])), rocks = () => o.el.rooms.querySelector(".table").bench.on;
   assert.deepEqual(turns(), { solo: true, ui: true, a: true }, "whoever is at work turns, and what they are in the mesh of");
   assert.equal(rocks(), true);
@@ -1264,7 +1264,7 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   o.draw(chat(team("ui"), desk("solo", { lead: null, status: "running", asking: 1 }, busy), desk("lost", { lead: null, status: "failed", asking: 0 }, { status: "failed" })));
   assert.deepEqual(turns(), { solo: false, ui: false, lost: false }, "whoever waits, is through or failed stands still");
   o.draw(chat(team("ui"), desk("solo")));
-  assert.equal(worn(o.el.boss), "boss rest", "the dial stays as it is");
+  assert.deepEqual([worn(o.el.boss), o.el.boss.children.includes(dial)], [1, true], "the dial stays as it is");
 });
 
 test("brass is for the dial alone, and clockwork comes in one strength", () => {
@@ -1403,14 +1403,6 @@ test("a state gives way to the next by one short fade", () => {
   assert.ok(fill <= 250 && stroke <= 250);
   const [, water, rings] = /\.gear :is\(\.edge, \.held\) \{[^}]*transition: stroke (\d+)ms ease-out, opacity (\d+)ms/.exec(css).map(Number);
   assert.ok(water <= 250 && rings <= 400);
-  // In tide the edge of a bubble goes as the next one comes.
-  const o = office({ motion: true, theme: "tide" }), look = o.page.run("OfficeLook"), bubble = o.page.document.createElement("div");
-  o.el.floor.append(bubble);
-  const say = (tone) => { look.wear(bubble, { kind: "bub", tone }); return o.runs.splice(0).filter((r) => r.node.dataset.kind === "bub").map((r) => [r.node.dataset.tone, Array.from(r.frames.opacity), r.timing.duration <= 250]); };
-  assert.deepEqual(say("run"), [], "nothing plays when it is first drawn");
-  assert.deepEqual(say("ask"), [["run", [1, 0], true], ["ask", [0, 1], true]]);
-  assert.deepEqual(say("ask"), [], "a question calls once");
-  assert.deepEqual(say("done"), [["ask", [1, 0], true]], "whoever is through wears nothing");
 });
 
 test("envelopes and lines share the world's coordinates, and linear keeps nothing of the canvas", () => {

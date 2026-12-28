@@ -906,11 +906,10 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
   assert.match(tlCss, /:root\[data-still\][\s\S]*animation:\s*none;\s*visibility:\s*visible;/);
   assert.match(tlCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation:\s*none;\s*visibility:\s*visible;/);
 
-  // F3: bubble tail uses the same border token & thickness as .bub; borderless bubbles keep --im-edge-w: 0px.
+  // F3: the tail is of the bubble's own fill, and neither has a line around it.
   const chatCss = fs.readFileSync(path.join(__dirname, "../chat.css"), "utf8");
-  assert.match(chatCss, /\.tp-im \.msg \{[^}]*--im-edge-w:\s*0px;/);
-  assert.match(chatCss, /\.tp-im \.m-h::after \{[^}]*border-left:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
-  assert.match(chatCss, /\.tp-im \.msg \.bub \{[^}]*border:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
+  assert.match(chatCss, /\.tp-im \.m-h::after, \.tp-im \.msg\[data-cont\]::before \{(?![^}]*(?:border|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
+  assert.match(chatCss, /\.tp-im :is\(\.msg, \.note\.said\) > \.bub \{(?![^}]*(?:border|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
 
   // F4/Item 5: ART.head renders smooth <img> layers from art/m (320px) with explicit full-head framing.
   const headEl = c.context.AN.art.head("codex", "idle");

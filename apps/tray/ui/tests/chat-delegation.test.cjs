@@ -88,7 +88,7 @@ test("a dispatched task names the bot that sent it and sits one level in", () =>
   assert.equal(rec.name.textContent, "video-bot");
   assert.equal(rec.verb.textContent, "派活");
   assert.match(rec.el.className, /\bdelegated depth-2\b/);
-  assert.doesNotMatch(rec.el.className, /\bboss\b/);
+  assert.match(rec.el.className, /\bboss\b/, "whoever gives the work is on the right, in the one green");
   const plain = office.show("c:task:plain:prompt");
   assert.equal(plain.tree.hidden, true);
   assert.equal(plain.name.textContent, "Claude Code");

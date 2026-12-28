@@ -29,7 +29,7 @@
 .bub-progress { position: relative; color: var(--muted); font-size: var(--text-xs); line-height: var(--lh-relaxed); }
 .bub-progress[hidden] { display: none; }
 .bub-progress.fold { max-height: 82px; overflow: hidden; }
-.bub-progress.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px; background: linear-gradient(to bottom, transparent, var(--im-bub, var(--im-member)) 88%); pointer-events: none; }
+.bub-progress.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 28px; background: linear-gradient(to bottom, transparent, var(--im-bub) 88%); pointer-events: none; }
 .bub-progress > .md + .md { margin-top: 6px; }
 .bub-progress .md p { margin: 0; }
 .bub-progress .md p + p { margin-top: 4px; }
@@ -39,22 +39,10 @@
 .bub.has-progress.fold::after { display: none; }
 .bub.has-progress > .md { position: relative; }
 .bub.has-progress > .md.fold { max-height: 320px; overflow: hidden; }
-.bub.has-progress > .md.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-bub, var(--im-member)) 78%); pointer-events: none; }
+.bub.has-progress > .md.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-bub) 78%); pointer-events: none; }
 
 /* Failed or cancelled task with recorded intermediate text keeps it in a member bubble above the reason. */
-.note:not(.has-progress) > .note-head,
-.note:not(.has-progress) > .bub { display: contents; }
-.tp-im .note.has-progress { display: flex; flex-direction: column; align-items: flex-start; width: auto; max-width: calc(100% - 42px); margin: 12px 0 0 42px; padding: 0; background: none; border-radius: 0; justify-content: flex-start; text-align: left; }
-.tp-im .note.has-progress > .note-head { position: relative; display: flex; flex-direction: column; gap: 2px; width: 100%; min-height: 18px; font-size: var(--text-xs); line-height: var(--lh-snug); color: var(--muted); }
-.tp-im .note.has-progress > .note-head > .m-ava { display: flex; flex-direction: column; align-items: center; gap: 3px; position: absolute; top: 0; left: -42px; width: 34px; }
-.tp-im .note.has-progress > .note-head > .m-ava :is(.avatar, .head) { width: 34px; height: 34px; border-radius: 27%; font-size: var(--text-sm); }
-.tp-im .note.has-progress > .note-head > .m-ava .head { background-color: var(--im-member); }
-.tp-im .note.has-progress > .bub { width: fit-content; max-width: 100%; box-sizing: border-box; margin: 5px 0 0; padding: 8px 11px; border-radius: 6px; background: var(--im-member); color: var(--im-member-ink); font-size: var(--text-sm); line-height: var(--lh-relaxed); text-align: left; }
-.tp-im .note.has-progress > .bub:has(~ .more:not([hidden])) { padding-bottom: 30px; }
-.tp-im .note.has-progress > .bub > .note-text { display: block; font-size: var(--text-sm); font-weight: var(--fw-semibold); color: var(--tone, var(--bad)); }
-.tp-im .note.has-progress > .bub > .note-detail { display: block; margin-top: 2px; font-size: var(--text-xs); color: var(--soft); }
+.tp-im .note.has-progress > .bub > .note-detail { margin-top: 2px; font-size: var(--text-xs); color: var(--soft); }
 .tp-im .note.has-progress > .bub > .note-detail.fold { position: relative; max-height: 320px; overflow: hidden; }
-.tp-im .note.has-progress > .bub > .note-detail.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-member) 78%); pointer-events: none; }
+.tp-im .note.has-progress > .bub > .note-detail.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-bub) 78%); pointer-events: none; }
 .tp-im .note.has-progress > .dlg-tree { order: 3; }
-.tp-im .note.has-progress.flash::before { display: none; }
-.tp-im .note.has-progress.flash > .bub::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); pointer-events: none; animation: flash-ring 1.5s var(--ease-out) forwards; }

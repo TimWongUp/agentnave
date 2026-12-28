@@ -270,8 +270,7 @@ function messageSpeakerKey(m, ctx) {
   const s = m.speaker || {};
   const rank = messageRank(m, ctx);
   const { name, model } = speakerDisplay(m, ctx, rank);
-  const superior = (isBoss(m) && !isReport(m)) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
-  return JSON.stringify([Boolean(superior), isUser(m), isReport(m), s.role || "", s.desk || m.desk || "", rank, name, model]);
+  return JSON.stringify([isReport(m), s.role || "", s.desk || m.desk || "", rank, name, model]);
 }
 function speakerFace(m, ctx) {
   const s = m.speaker || {};
@@ -512,55 +511,33 @@ function createMessage(m) {
   rec.who = h("span.m-who");
   rec.way = h("span.m-way");
   if (m.kind === "notice" || m.kind === "approval") {
+    const approval = m.kind === "approval";
+    rec.sign = h("i");
     rec.pending = h("b.ask-status", { hidden: true }, L("待答复", "Needs answer"));
     rec.question = h("div.ask-question", { hidden: true });
     rec.text_ = h("span.note-text");
     rec.detail = h("small.note-detail");
-    rec.tree = m.kind === "notice" ? h("div.dlg-tree", { hidden: true }) : null;
-    if (m.kind === "notice") {
+    rec.head = h("div.m-h.note-head", {}, rec.ava, h("div.m-row1", {}, rec.name, rec.time), h("div.m-row2", {}, rec.model));
+    if (approval) rec.bub = h("div.bub", {}, h("div.m-mark", {}, rec.sign, rec.pending), rec.text_, rec.question, rec.detail);
+    else {
+      rec.tree = h("div.dlg-tree", { hidden: true });
       rec.progress = h("div.bub-progress", { hidden: true });
       rec.divider = h("hr.bub-divider", { hidden: true });
-      rec.bub = h("div.bub", {}, rec.progress, rec.divider, rec.text_, rec.detail);
+      rec.bub = h("div.bub", {}, rec.progress, rec.divider, h("div.m-mark", {}, rec.sign, rec.text_), rec.detail);
       rec.usage = h("div.m-usage", { hidden: true });
       rec.more = h("button.more", { type: "button", hidden: true }, L("展开全文", "Show more"));
       rec.more.addEventListener("click", () => toggleMessage(rec));
-      rec.head = h(
-        "div.note-head",
-        {},
-        rec.ava,
-        h("div.m-row1", {}, rec.name, rec.time),
-        h("div.m-row2", {}, rec.model),
-      );
-      rec.el = h(
-        "div.note",
-        {},
-        rec.head,
-        rec.bub,
-        rec.usage,
-        rec.more,
-        rec.tree,
-      );
-      return rec;
     }
-    rec.el = h(
-      "div.note",
-      {},
-      rec.ava,
-      rec.name,
-      rec.pending,
-      rec.text_,
-      rec.question,
-      rec.time,
-      rec.detail,
-      rec.tree,
-    );
+    rec.el = h("div.note", {}, rec.head, rec.bub, rec.usage, rec.more, rec.tree);
     return rec;
   }
   rec.whom = h("span.m-verb");
   rec.verb = h("span.m-verb");
   rec.to = h("div.m-to");
   rec.verb2 = h("span.m-verb");
-  rec.lock = h("span.m-lock");
+  rec.lock = h("span");
+  rec.markSign = h("i");
+  rec.mark = h("div.m-mark", { hidden: true }, rec.markSign, rec.lock);
   rec.fwd = h("div.fwds", { hidden: true });
   rec.fwdBtns = [];
   rec.quote = h("button.reply-quote", { type: "button", hidden: true });
@@ -585,7 +562,7 @@ function createMessage(m) {
     m.kind === "typing" || expanded ? "div.bub" : "div.bub.fold",
     {},
     // Read aloud, every step would be an announcement.
-    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, (rec.sign = h("i.run-dot")), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
+    m.kind === "typing" ? [h("div.run-strip", { "aria-live": "off" }, (rec.sign = h("i.run-dot")), h("div.run-window", {}, rec.roll), rec.since), rec.stream] : [rec.mark, rec.fwd, rec.to, rec.progress, rec.divider, rec.md, rec.quote],
   );
   rec.metaFaces = h("span.tp-faces");
   rec.metaText = h("span");
@@ -600,7 +577,7 @@ function createMessage(m) {
     {},
     rec.ava,
     h("div.m-row1", {}, rec.name, rec.time),
-    h("div.m-row2", {}, rec.model, rec.whom, rec.verb, rec.verb2, rec.lock),
+    h("div.m-row2", {}, rec.model, rec.whom, rec.verb, rec.verb2),
   );
   rec.el = h(
     "article.msg",
@@ -752,9 +729,7 @@ function rollSteps(rec, steps) {
   setAttr(rec.bub, "data-state", shown);
   setAttr(rec.el, "data-state", shown);
   const tone = now.asks ? "ask" : ended ? (now.state === "failed" ? "bad" : "done") : "run";
-  const look = globalThis.OfficeLook;
-  look?.sign(rec.sign, tone, tone === "run" && !ended);
-  look?.wear(rec.bub, { kind: "bub", tone });
+  globalThis.OfficeLook?.sign(rec.sign, tone, tone === "run" && !ended);
 }
 // The only part that moves with the clock.
 function tickTyping(rec) {
@@ -1006,7 +981,8 @@ function updateMessage(rec, m, ctx, id) {
     const tone = approval ? "idle" : pick(AN.MEMBER, m.status)[1];
     showQuestion(rec, m.approval);
     const hasProgress = !approval && rec.el.classList?.contains?.("has-progress") ? " has-progress" : "";
-    setClass(rec.el, `note tone-${tone}${!rec.pending.hidden ? " ask-card" : ""}${hasProgress}${flashing}`);
+    setClass(rec.el, `note tone-${tone}${!approval || !rec.pending.hidden ? " said" : ""}${!rec.pending.hidden ? " ask-card" : ""}${hasProgress}${flashing}`);
+    globalThis.OfficeLook?.sign(rec.sign, approval || m.status === "review" ? "ask" : ["failed", "blocked"].includes(m.status) ? "bad" : "off");
     setText(rec.text_, approval ? approvalText(m, ctx) : m.text);
     setText(rec.detail, approval ? approvalInput(m) : humanNoticeDetail(m.detail));
     if (!approval) globalThis.ChatTimeline?.sync(rec, m);
@@ -1027,14 +1003,16 @@ function updateMessage(rec, m, ctx, id) {
   rec.quote.hidden = !original || m.kind === "typing" || !original.text;
   if (!rec.quote.hidden) setText(rec.quote, `${speakerName(original, ctx)} · ${gistOf(original, ctx).slice(0, 140)}`);
   const depth = Number(m.delegation?.depth) || 0;
-  const superior = (isBoss(m) && !isReport(m)) || (isDelegator(m) && state.drawer?.kind === "channel" && state.drawer.lead);
+  const superior = isSender(m) && !isReport(m); // whoever gives the work: on the right, in the one green
   setClass(
     rec.el,
-    `msg${superior ? " boss" : ""}${superior && isDelegator(m) ? " lead" : ""}${isUser(m) ? " user" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
+    `msg${superior ? " boss" : ""}${depth > 1 ? ` delegated depth-${Math.min(depth, 3)}` : ""}${priv ? " private" : ""}${m.status === "review" ? " pending" : ""}${m.reply_to ? " reply" : ""}${m.kind === "typing" ? " typing-msg" : ""}${m.kind === "forward" ? " forward" : ""}${flashing}`,
   );
   setText(rec.verb, verb);
   setText(rec.verb2, verb2);
   setText(rec.lock, lock);
+  rec.mark.hidden = !lock;
+  if (lock) globalThis.OfficeLook?.sign(rec.markSign, m.status === "review" && !m.kept_private ? "ask" : "lock");
   const toKey = JSON.stringify([!!ctx.logo, ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
   if (rec.toKey !== toKey) {
     rec.toKey = toKey;

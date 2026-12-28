@@ -12,7 +12,6 @@
   --office-selection: rgb(255 255 255 / 6.5%);
   --office-edge: #3c3c41;
   --office-hover: #17171a;
-  --office-message: #222226;
   --office-muted: #aaaab2;
   --office-amber: #ffae35;
   --office-ask: #ffae35; /* the same amber where no text has to be read in it */
@@ -68,15 +67,13 @@
   --m7: #42c7e6;
   --floor-dot: #ffffff12;
   --wall: #ffffff07;
-  /* the reading ground: terminal keeps its contrast slab; messages share the office base */
+  /* the reading grounds: the terminal's slab, and WeChat's chat: BG-0, BG-5, LIGHTGREEN-100 and FG-0 of Tencent/weui; -boss is whoever gives the work */
   --term-bg: #141414;
-  --im-bg: var(--bg);
-  --im-member: #26262a;
-  --im-member-ink: #e8e8ea;
-  --im-boss: #2a6235;
-  --im-boss-ink: #eef7ef;
-  --im-boss-edge: #ffffff10;
-  --im-aside: #204928;
+  --im-bg: #111111;
+  --im-member: #2c2c2c;
+  --im-member-ink: #ffffffcc;
+  --im-boss: #3eb575;
+  --im-boss-ink: #000000e6;
   /* terminal skin: text on a few steps of grey like Grok's, hues from the status colours */
   --term-fg: #e1e1e1;
   --term-cursor: #c8c8c8;
@@ -153,7 +150,6 @@
   --office-selection: rgb(0 0 0 / 4.5%);
   --office-edge: #cfcfd5;
   --office-hover: #f2f2f5;
-  --office-message: #efeff2;
   --office-muted: #60606b;
   --office-amber: #904600;
   --office-ask: #ff9a1f;
@@ -209,14 +205,13 @@
   --m7: #1d89a8;
   --floor-dot: #00000010;
   --wall: #0000000a;
-  /* the reading ground: terminal keeps its contrast slab; messages share the office base */
+  /* the reading grounds: the terminal's slab, and WeChat's chat: BG-0, BG-5, LIGHTGREEN-100 and FG-0 of Tencent/weui; -boss is whoever gives the work */
   --term-bg: #eeeeee;
-  --im-member: var(--surface);
-  --im-member-ink: #1d1d1f;
-  --im-boss: #d4f5df;
-  --im-boss-ink: #111827;
-  --im-boss-edge: #b7eacd;
-  --im-aside: #e1f8e9;
+  --im-bg: #ededed;
+  --im-member: #ffffff;
+  --im-member-ink: #000000e6;
+  --im-boss: #95ec69;
+  --im-boss-ink: #000000e6;
   /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
   --term-fg: #1f1f1f;
   --term-cursor: #3a3a3a;
@@ -254,7 +249,6 @@
     --office-selection: rgb(0 0 0 / 4.5%);
     --office-edge: #cfcfd5;
     --office-hover: #f2f2f5;
-    --office-message: #efeff2;
     --office-muted: #60606b;
     --office-amber: #904600;
     --office-ask: #ff9a1f;
@@ -310,14 +304,13 @@
     --m7: #1d89a8;
     --floor-dot: #00000010;
     --wall: #0000000a;
-    /* the reading ground: terminal keeps its contrast slab; messages share the office base */
+    /* the reading grounds: the terminal's slab, and WeChat's chat: BG-0, BG-5, LIGHTGREEN-100 and FG-0 of Tencent/weui; -boss is whoever gives the work */
     --term-bg: #eeeeee;
-    --im-member: var(--surface);
-    --im-member-ink: #1d1d1f;
-    --im-boss: #d4f5df;
-    --im-boss-ink: #111827;
-    --im-boss-edge: #b7eacd;
-    --im-aside: #e1f8e9;
+    --im-bg: #ededed;
+    --im-member: #ffffff;
+    --im-member-ink: #000000e6;
+    --im-boss: #95ec69;
+    --im-boss-ink: #000000e6;
     /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
     --term-fg: #1f1f1f;
     --term-cursor: #3a3a3a;

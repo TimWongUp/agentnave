@@ -16,12 +16,10 @@
 :root:root[data-office-theme="tide"] { /* tide: night water, the shore, and the moon over it; thin lines, so none is dulled */
   --shore: #8ba3ae; --moonlight: #dfe7ea; --night: #0b1215; --hand: var(--moonlight); --metal: #b9cdd6; --office-pro: #b9cdd6;
   --dial: color-mix(in srgb, #8fb0bd 15%, var(--bg)); --bezel: color-mix(in srgb, #a9c4ce 55%, var(--bg));
-  --im-boss: #1b4d52; --im-boss-ink: #ecf8f7; --im-aside: #173b40;
 }
 :root:root[data-office-theme="tide"][data-theme="light"] {
   --shore: #738c97; --moonlight: #fffef8; --night: #7d98a4; --hand: #3f5b67; --metal: #3f5b67; --office-pro: #3f5b67;
   --dial: #e8f0f3; --bezel: #a9bfc8;
-  --im-boss: #d5efec; --im-boss-ink: #0f2527; --im-boss-edge: #b5dfda; --im-aside: #e3f4f2;
 }
 :root:root[data-office-theme="tide"] .stage { --hue: 100%; --cut-near: 100%; }
 /* a role is no state */
@@ -32,6 +30,10 @@
 .sign[data-tone="run"] { --tone: var(--office-run-line); }
 .sign[data-tone="ask"] { --tone: var(--office-ask); }
 .sign[data-tone="bad"] { --tone: var(--office-bad-line); }
+.sign[data-tone="lock"] { --tone: currentColor; }
+/* on the light chat, white or grey, they are deep enough to be seen at 3:1 */
+:root[data-theme="light"] .tp-im .sign[data-tone="run"] { --tone: var(--office-run); }
+:root[data-theme="light"] .tp-im .sign[data-tone="ask"] { --tone: #d26b00; } /* ORANGE-BG-90 of Tencent/weui */
 .sign svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; overflow: visible; }
 .sign .solid { fill: var(--tone); stroke: none; }
 .sign .ink { stroke: #1b1204; stroke-width: 1.7; }
@@ -40,18 +42,12 @@
 .strand { --h: calc(12 * var(--u)); position: absolute; left: 0; top: calc(var(--h) / -2); height: var(--h); transform-origin: 0 50%; }
 .strand > i { position: absolute; display: block; }
 
-/* ---- what the supervisor's dial has on it, and in tide the edge of a bubble (office-look.js) ---- */
-.trim { position: absolute; z-index: 7; display: block; pointer-events: none; --tone: var(--office-run-line); will-change: opacity; }
-.trim[data-tone="ask"] { --tone: var(--office-ask); }
+/* ---- what the supervisor's dial has on it (office-look.js) ---- */
+.trim { position: absolute; z-index: 7; left: 0; right: 0; top: 0; display: block; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; pointer-events: none; will-change: opacity; }
 .trim b { position: absolute; inset: 0; display: block; will-change: transform; }
-.trim svg { display: block; width: 100%; height: 100%; fill: none; stroke: var(--tone); overflow: visible; }
-.trim[data-kind="boss"] { left: 0; right: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; }
+.trim svg { display: block; width: 100%; height: 100%; fill: none; overflow: visible; }
 .trim > svg { position: absolute; inset: 0; }
 @keyframes turn { to { transform: rotate(360deg); } }
-.tp-im .msg.typing-msg { --im-edge: color-mix(in srgb, var(--office-run-line) 45%, var(--line)); --im-edge-w: 1px; }
-.tp-im .msg.typing-msg[data-state="waiting"], .tp-im .msg.typing-msg:has(> .bub[data-state="waiting"]) { --im-edge: color-mix(in srgb, var(--office-ask) 65%, var(--line)); --im-edge-w: 1px; }
-.typing-msg .bub { border: 1px solid var(--im-edge, color-mix(in srgb, var(--office-run-line) 45%, var(--line))); }
-.typing-msg .bub[data-state="waiting"] { border-color: var(--im-edge, color-mix(in srgb, var(--office-ask) 65%, var(--line))); }
 
 /* ---- the rims: everyone on the canvas but the supervisor stands in one (office-gears.js), a hollow one that lies over the edge
    of whoever stands in it. Its colour is the state. In clockwork it is a wheel. ---- */
@@ -249,13 +245,3 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 .moon:not(.today) { opacity: .62; }
 .today .limb { stroke: var(--hand); stroke-width: .8; }
 .today-hand { fill: var(--hand); stroke: var(--bg); stroke-width: 1.3; paint-order: stroke; stroke-linejoin: round; }
-
-/* the lower edge of the bubble someone is writing in */
-.trim[data-kind="bub"] { left: 10px; right: 10px; bottom: -4px; height: 8px; overflow: hidden; }
-.trim[data-kind="bub"] b { top: 50%; height: 0; will-change: auto; }
-.trim[data-kind="bub"] svg { width: 1px; height: 1px; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-[data-office-theme="tide"] .tp-im .msg.typing-msg { --im-edge: color-mix(in srgb, var(--office-run-line) 42%, var(--line)); --im-edge-w: 1px; }
-[data-office-theme="tide"] .tp-im .msg.typing-msg[data-state="waiting"],
-[data-office-theme="tide"] .tp-im .msg.typing-msg:has(> .bub[data-state="waiting"]) { --im-edge: color-mix(in srgb, var(--office-ask) 60%, var(--line)); --im-edge-w: 1px; }
-[data-office-theme="tide"] .typing-msg .bub { border-color: var(--im-edge); border-bottom-color: transparent; padding-bottom: 12px !important; }
-[data-office-theme="tide"] .typing-msg .bub[data-state="waiting"] { border-color: var(--im-edge); border-bottom-color: transparent; }

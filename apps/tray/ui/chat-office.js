@@ -622,7 +622,7 @@ function updateBoss(rec, c, n) {
   setAttr(el.boss, "data-mood", mood);
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
-  if (!linearOffice()) OfficeLook.wear(el.boss, { kind: "boss", tone: mood === "working" ? "run" : "rest" });
+  if (!linearOffice()) OfficeLook.wear(el.boss);
   const effort = holder.effort || (holder.current && holder.host === c.host ? c.boss_effort : "") || "";
   const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model }, effort }) : { name: "", effort: "" };
   renderBossState(rec, named.name, named.effort);
