@@ -174,7 +174,7 @@
   }
 
   // ---- vocabulary ---------------------------------------------------------------------
-  // [label, tone]; tone selects one of --run --review --bad --done --idle.
+  // [label, tone]; tone names a .tone-* class, which takes a state's colour from theme.css.
   const MEMBER = {
     running: [L("进行中", "Running"), "run"], review: [L("待审核", "Review"), "review"], succeeded: [L("已回复", "Replied"), "done"],
     failed: [L("失败", "Failed"), "bad"], blocked: [L("受阻", "Blocked"), "bad"], cancelled: [L("已取消", "Cancelled"), "idle"],

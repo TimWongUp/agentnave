@@ -42,7 +42,7 @@
 .bub.has-progress > .md.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-bub) 78%); pointer-events: none; }
 
 /* Failed or cancelled task with recorded intermediate text keeps it in a member bubble above the reason. */
-.tp-im .note.has-progress > .bub > .note-detail { margin-top: 2px; font-size: var(--text-xs); color: var(--soft); }
+.tp-im .note.has-progress > .bub > .note-detail { margin-top: 2px; font-size: var(--text-xs); color: var(--ink); }
 .tp-im .note.has-progress > .bub > .note-detail.fold { position: relative; max-height: 320px; overflow: hidden; }
 .tp-im .note.has-progress > .bub > .note-detail.fold::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 64px; background: linear-gradient(to bottom, transparent, var(--im-bub) 78%); pointer-events: none; }
 .tp-im .note.said > .dlg-tree { order: 3; }

@@ -457,8 +457,8 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8"), css = read("chat.css");
   assert.equal(o.el.office.textContent.includes("✓"), false);
   for (const name of ["chat.css", "chat-office.js", "chat-swarm.js", "chat.html"]) assert.equal(read(name).includes("✓"), false, name);
-  for (const [tone, token] of [["run", "--office-run-line"], ["ask", "--office-ask"], ["bad", "--office-bad-line"]]) assert.ok(css.includes(`.stage [data-tone="${tone}"] { --state: var(${token}); }`), tone);
-  assert.match(css, /\.frame circle \{ fill: none; stroke: var\(--state, var\(--office-cell\)\);/, "a quiet grey for everyone else");
+  for (const [tone, token] of [["run", "--run"], ["ask", "--ask"], ["bad", "--bad"]]) assert.ok(css.includes(`.stage [data-tone="${tone}"] { --state: var(${token}); }`), tone);
+  assert.match(css, /\.frame circle \{ fill: none; stroke: var\(--state, var\(--line-strong\)\);/, "a quiet grey for everyone else");
   // In tide a failure breaks the rim, in clockwork's folded list the ring; being stopped dashes that.
   assert.match(read("office-look.css"), /\[data-tone="bad"\] > \.gear :is\(\.edge, \.h0\) \{ stroke-dasharray/);
   assert.match(css, /\[data-tone="bad"\] > \.frame \.line \{ stroke-dasharray/);
@@ -468,7 +468,7 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   assert.match(read("office-look.css"), /^:root:root \.stage \.boss-ring \{ box-shadow:[^}]*var\(--halo\)[^}]*var\(--dial\)[^}]*var\(--bezel\)/m, "in either theme");
   const look = read("office-look.css");
   // Being done is told apart from never having begun, by each theme's own quiet metal and no state's colour.
-  assert.ok(css.includes('.stage [data-tone="done"] { --state: var(--office-done); }'));
+  assert.ok(css.includes('.stage [data-tone="done"] { --state: var(--faint); }'));
   assert.doesNotMatch(css, /\[data-tone="off"\] \{ --state/);
   // Who someone is never takes the colour of a state: a form of the inner ring, and one violet.
   o.draw(chat(team("ui"), as("run", "running"), { ...as("pro", "running"), bot: "x" }, desk("rev", { lead: "ui", status: "succeeded", asking: 0, review: true }), desk("plain"), { ...desk("artist"), bot: "y" }));
@@ -643,8 +643,8 @@ test("every line is one piece in one colour, its state's, in either theme", () =
     assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.tagName)], [1, "chain", ["goes", "comes"]]);
     assert.equal(strand.belt.on, /run/.test(strand.className), strand.className);
   }
-  assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, color-mix\(in srgb, var\(--part\) var\(--hue\), var\(--office-rest\)\) var\(--links\), var\(--bg\)\)/);
-  const parts = [["", "wire"], [".run", "run-line"], [".bad", "bad-line"], [".ask", "ask"]].map(([state, tone]) => { const line = `.strand${state} { --part: var(--office-${tone}); }`; assert.ok(css.includes(line), line); return css.indexOf(line); });
+  assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, var\(--part\) var\(--links\), var\(--bg\)\)/);
+  const parts = [["", "faint"], [".run", "run"], [".bad", "bad"], [".ask", "ask"]].map(([state, tone]) => { const line = `.strand${state} { --part: var(--${tone}); }`; assert.ok(css.includes(line), line); return css.indexOf(line); });
   assert.deepEqual(parts, [...parts].sort((x, y) => x - y), "a question comes first");
   // Tide's is one thin stream of the same colours, with drops in it that run exactly while there is work.
   const before = o.el.wires.children.map((n) => [n.className, n.belt.on, n.belt.long]);
@@ -661,7 +661,7 @@ test("every line is one piece in one colour, its state's, in either theme", () =
   assert.match(rule(".stream .links, .stream .pins"), /opacity: 0;/);
   assert.match(rule(".strand.run .stream .goes .links"), /opacity: 1/);
   assert.match(rule(".stream .comes > b:not(.ride)"), /display: none/, "it runs one way");
-  assert.match(rule('[data-office-theme="tide"] .strand.run'), /--part: var\(--office-run-line\)/, "the supervisor's green");
+  assert.match(rule('[data-office-theme="tide"] .strand.run'), /--part: var\(--run\)/, "the supervisor's green");
 });
 
 test("dragging bare floor past 5px pans it and swallows the click it ends with; less is a click", () => {
@@ -1372,7 +1372,7 @@ test("the moon on tide's dial is the one in the sky, and the dial has tonight's"
 
 test("clockwork stands on the office's own canvas, and a small wheel is open to it", () => {
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/^:root:root(?!\S*tide)/.test(selector.trim())) assert.doesNotMatch(body, /--(bg|office-ground|muted|office-rest|office-wire|office-run-line|office-bad-line|office-ask):/, selector);
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/^:root:root(?!\S*tide)/.test(selector.trim())) assert.doesNotMatch(body, /--(bg|fill|fill-strong|line|line-strong|ink|muted|faint|run|bad|ask|ask-text):/, selector);
   assert.match(css, /\.floor \.worker \.finished-face \.head \{ background-color: var\(--bg\); \}/);
 });
 
@@ -1391,7 +1391,7 @@ test("what colours a wheel's teeth by state or under the pointer leaves the wate
   // The bed under it is as wide as the water: with a line's colour it is a solid band.
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const teeth = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /stroke:/.test(body)).flatMap(([, selector]) => selector.trim().split(/,\n/)).filter((one) => /\.table\b.* path/.test(one) && !/^\.table \.shore/.test(one));
-  assert.equal(teeth.length, 3);
+  assert.equal(teeth.length, 2);
   for (const one of teeth) assert.match(one, / path:not\(\.shore \*, \.glint\)$/, one);
 });
 

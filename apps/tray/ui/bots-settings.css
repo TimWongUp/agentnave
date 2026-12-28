@@ -13,31 +13,31 @@
 .bot-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px var(--row-pad); }
 .bot-row { display: flex; align-items: center; gap: 14px; min-width: 0; padding: 14px var(--row-pad); border-top: 1px solid var(--line); transition: background-color var(--dur-hover) var(--ease-out); }
 .bot-row:first-child { border-top: 0; }
-.bot-row:hover { background: var(--hover); }
+.bot-row:hover { background: var(--fill); }
 
-.bot-avatar { position: relative; display: block; flex: none; width: 40px; height: 40px; overflow: hidden; border-radius: 10px; background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+.bot-avatar { position: relative; display: block; flex: none; width: 40px; height: 40px; overflow: hidden; border-radius: 10px; background: var(--fill); box-shadow: inset 0 0 0 1px var(--line); }
 .bot-avatar .head { display: block; width: 100%; height: 100%; }
-.bot-avatar.is-letter { display: grid; place-items: center; background: color-mix(in srgb, var(--tint) 16%, var(--surface)); color: var(--tint); font-size: var(--text-md); font-weight: var(--fw-semibold); }
+.bot-avatar.is-letter { display: grid; place-items: center; background: color-mix(in srgb, var(--tint) 16%, var(--bg)); color: var(--tint); font-size: var(--text-md); font-weight: var(--fw-semibold); }
 
 .bot-row-main { display: flex; flex-direction: column; flex: 1; gap: 2px; min-width: 0; }
 .bot-name-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .bot-name { min-width: 0; font-size: var(--text-md); font-weight: var(--fw-semibold); line-height: var(--lh-snug); color: var(--ink); overflow-wrap: anywhere; }
-.bot-id-tag { font-family: var(--mono); font-size: var(--text-xs); line-height: 18px; color: var(--faint); }
-.bot-desc { margin: 0; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-normal); color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-id-tag { font-family: var(--mono); font-size: var(--text-xs); line-height: 18px; color: var(--muted); }
+.bot-desc { margin: 0; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-normal); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: 2px 0 0; min-width: 0; font-size: var(--text-xs); line-height: 18px; color: var(--muted); }
 .bot-meta .is-bad { color: var(--bad); }
-.bot-meta .is-warn { color: var(--warn); }
-.bot-sep { color: var(--faint); user-select: none; }
+.bot-meta .is-warn { color: var(--ask-text); }
+.bot-sep { color: var(--muted); user-select: none; }
 
 .bot-skill-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.bot-skill-summary.is-ok { color: var(--soft); }
-.bot-skill-summary.is-warn { color: var(--warn); font-weight: var(--fw-medium); }
+.bot-skill-summary.is-ok { color: var(--ink); }
+.bot-skill-summary.is-warn { color: var(--ask-text); font-weight: var(--fw-medium); }
 .bot-skill-summary.is-empty { color: var(--muted); }
 
 .bot-row-actions { display: flex; flex: none; align-items: center; gap: 4px; margin-left: auto; }
 .bot-row-actions button:not(.icon-btn) { height: 28px; padding: 0 10px; font-size: var(--text-sm); }
-.bot-row-actions .bot-relink-open { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 38%, transparent); }
-.bot-row-actions .bot-relink-open:hover:enabled { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.bot-row-actions .bot-relink-open { color: var(--ask-text); border-color: color-mix(in srgb, var(--ask) 40%, var(--bg)); }
+.bot-row-actions .bot-relink-open:hover:enabled { background: color-mix(in srgb, var(--ask) 14%, var(--bg)); }
 
 /* Subordinate read-only archive */
 .bot-archive { margin-top: 8px; }
@@ -62,7 +62,7 @@
 .bot-card-bar:not(:has(> :not([hidden]))) { display: none; }
 .bot-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .bot-tools button { border-color: transparent; background: transparent; color: var(--muted); }
-.bot-tools button:hover:enabled { background: var(--hover); color: var(--ink); }
+.bot-tools button:hover:enabled { background: var(--fill); color: var(--ink); }
 .bot-profile-foot { justify-content: flex-end; border-top: 1px solid var(--line); }
 .bot-profile-foot .bot-usage { margin-right: auto; margin-left: 0; }
 .bot-usage { margin-left: auto; font-size: var(--text-sm); font-variant-numeric: tabular-nums; color: var(--muted); }
@@ -79,11 +79,11 @@
 .bot-l0 > p { padding: 12px var(--row-pad); }
 .bot-l0 pre { max-height: 420px; margin: 0; padding: 12px var(--row-pad); overflow: auto; border-top: 1px solid var(--line); font-family: var(--mono); font-size: var(--text-xs); line-height: var(--lh-relaxed); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 
-.bot-toast { position: sticky; bottom: 12px; z-index: 110; width: fit-content; max-width: 100%; margin: 0 auto; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface); box-shadow: 0 8px 24px #0004; font-size: var(--text-sm); overflow-wrap: anywhere;
+.bot-toast { position: sticky; bottom: 12px; z-index: 110; width: fit-content; max-width: 100%; margin: 0 auto; padding: 8px 14px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--bg); box-shadow: 0 8px 24px #0004; font-size: var(--text-sm); overflow-wrap: anywhere;
   transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out); }
 /* It appears the way the Office's toast does; it does not hold space once dismissed, so it leaves at once. */
 @starting-style { .bot-toast { opacity: 0; transform: translate3d(0, var(--shift-md), 0) scale(var(--scale-pop)); } }
-.bot-toast.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.bot-toast.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 40%, var(--bg)); }
 
 /* Dialog & skill reference editor */
 dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
@@ -111,32 +111,32 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 
 .bot-skill-list { display: flex; flex-direction: column; gap: 6px; max-height: 200px; overflow-y: auto; }
 .bot-skill-empty { margin: 2px 0; font-size: var(--text-xs); }
-.bot-skill-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.bot-skill-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .bot-skill-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .bot-skill-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .bot-skill-path { font-family: var(--mono); font-size: var(--text-xs); line-height: 18px; font-weight: var(--fw-semibold); color: var(--ink); overflow-wrap: anywhere; }
 .bot-skill-root { font-family: var(--mono); font-size: var(--text-xs); line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
-.bot-skill-reason { margin: 2px 0 0; font-size: var(--text-xs); line-height: 18px; color: var(--warn); }
+.bot-skill-reason { margin: 2px 0 0; font-size: var(--text-xs); line-height: 18px; color: var(--ask-text); }
 .bot-skill-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 .bot-skill-actions button { height: 26px; padding: 0 8px; font-size: var(--text-xs); }
 
 .bot-skill-badge { display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 99px; font-size: var(--text-xs); font-weight: var(--fw-medium); line-height: 1; }
-.bot-skill-badge.is-ok { color: var(--run); background: color-mix(in srgb, var(--run) 14%, transparent); }
-.bot-skill-badge.is-warn { color: var(--warn); background: color-mix(in srgb, var(--warn) 15%, transparent); }
-.bot-skill-badge.is-bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+.bot-skill-badge.is-ok { color: var(--run); background: color-mix(in srgb, var(--run) 14%, var(--bg)); }
+.bot-skill-badge.is-warn { color: var(--ask-text); background: color-mix(in srgb, var(--ask) 14%, var(--bg)); }
+.bot-skill-badge.is-bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--bg)); }
 
 /* Folded technical & legacy details in specialist form */
 .bot-form-advanced { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .bot-form-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: var(--text-sm); font-weight: var(--fw-medium); color: var(--muted); cursor: pointer; user-select: none; }
 .bot-form-advanced-summary:hover { color: var(--ink); }
-.bot-advanced-aside { font-family: var(--mono); font-size: var(--text-xs); color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bot-advanced-aside { font-family: var(--mono); font-size: var(--text-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-form-advanced-body { display: flex; flex-direction: column; gap: 10px; padding: 0 12px 12px; border-top: 1px solid var(--line); padding-top: 10px; }
 .bot-id-error, .bot-name-error { margin: -4px 0 0; font-size: var(--text-xs); color: var(--bad); }
 
 /* Skill & MCP library tabs, proposals banner, and checkboxes */
 .bot-library-tabs { display: inline-flex; margin: 0 0 14px; }
 .bot-proposals { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; }
-.bot-proposal-card { padding: 12px var(--row-pad); border-color: color-mix(in srgb, var(--task) 38%, var(--line)); }
+.bot-proposal-card { padding: 12px var(--row-pad); border-color: color-mix(in srgb, var(--task) 40%, var(--bg)); }
 .bot-proposal-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .bot-proposal-actions { display: flex; align-items: center; gap: 6px; }
 .bot-proposal-actions button { height: 28px; padding: 0 12px; font-size: var(--text-sm); }
@@ -156,13 +156,13 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-proposal-item + .bot-proposal-item { border-top: 1px solid var(--line); }
 .bot-proposal-item b { font-weight: var(--fw-semibold); color: var(--ink); }
 .bot-proposal-item code { flex-basis: 100%; }
-.bot-proposal-removed { margin: 8px 0 0; color: var(--warn); }
+.bot-proposal-removed { margin: 8px 0 0; color: var(--ask-text); }
 .bot-proposal-secrets { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .bot-proposal-secret-row { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; font-size: var(--text-xs); }
 .bot-lib-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
 .bot-lib-bar button { height: 30px; padding: 0 12px; font-size: var(--text-sm); }
-.bot-lib-check-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); font-size: var(--text-sm); cursor: pointer; }
-.bot-lib-check-row:hover { background: var(--hover); }
+.bot-lib-check-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--bg); font-size: var(--text-sm); cursor: pointer; }
+.bot-lib-check-row:hover { background: var(--fill); }
 .bot-lib-check-main { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; flex: 1; }
 .bot-lib-pick-list { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow-y: auto; }
 .bot-lib-pick-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: var(--text-sm); }
@@ -174,7 +174,7 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-row button:focus-visible,
 .bot-skills-section button:focus-visible,
 .bot-form-advanced-summary:focus-visible,
-.bot-archive-summary:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 2px; }
+.bot-archive-summary:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 2px; }
 
 @media (max-width: 640px) {
   .bot-row { flex-wrap: wrap; align-items: flex-start; gap: 10px 12px; }

@@ -250,7 +250,7 @@ const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#e
 const FAMILY_DISC = { gpt: "codex" };
 function paintDisc(node, char) {
   const family = /^@([^@]+)@/.exec(char)?.[1] || char;
-  node.style?.setProperty?.("--disc", DISC[FAMILY_DISC[family] || family] || "#d5d5da");
+  node.style?.setProperty?.("--disc", DISC[FAMILY_DISC[family] || family] || "var(--line-strong)");
 }
 function dressLid(rec, provider) {
   const key = `${provider}|${!!window.Avatars?.custom("host", provider, "")}`;

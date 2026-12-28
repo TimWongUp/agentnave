@@ -5,22 +5,24 @@ const { createPage } = require("./helpers/dom.cjs");
 const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8").replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "");
 const rules = (name) => [...read(name).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
 const theme = read("theme.css"), light = theme.indexOf(':root[data-theme="light"]'), system = theme.indexOf("@media (prefers-color-scheme: light)");
-const tokens = (css) => Object.fromEntries([...css.matchAll(/--(im-[\w-]+): ([^;]+);/g)].map(([, name, value]) => [name, value]));
-const DARK = tokens(theme.slice(0, light)), LIGHT = tokens(theme.slice(light, system));
+const all = (css) => Object.fromEntries([...css.matchAll(/--([\w-]+): ([^;]+);/g)].map(([, name, value]) => [name, value]));
+// What a bubble has: its own tokens, and the page's text and ink on it. One that points at a grey tier has that tier's value.
+const tokens = (css) => { const t = all(css), at = (name) => t[name].replace(/^var\(--([\w-]+)\)$/, (_, other) => t[other]); return Object.fromEntries(["im-bg", "im-member", "ink", "im-boss", "on-bright"].map((name) => [name, at(name)])); };
+const DARK = tokens(theme.slice(0, light)), LIGHT = tokens(theme.slice(0, light) + theme.slice(light, system));
 const rgba = (hex) => hex.slice(1).match(/../g).map((pair) => parseInt(pair, 16) / 255);
 const over = (top, ground, share = 1) => { const [r, g, b, a = 1] = rgba(top), on = rgba(ground); return [r, g, b].map((c, i) => c * a * share + on[i] * (1 - a * share)); };
 const light_ = (rgb) => rgb.map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
 const contrast = (a, b) => { const [low, high] = [light_(a), light_(b)].sort((x, y) => x - y); return (high + 0.05) / (low + 0.05); };
 
 test("the chat has WeChat's colours in either appearance, and what is written in a bubble can be read", () => {
-  // Tencent/weui, src/style/base/theme/less-vars: BG-0, BG-5, FG-0, LIGHTGREEN-100.
-  assert.deepEqual(DARK, { "im-bg": "#111111", "im-member": "#2c2c2c", "im-member-ink": "#ffffffcc", "im-boss": "#3eb575", "im-boss-ink": "#000000e6" });
-  assert.deepEqual(LIGHT, { "im-bg": "#ededed", "im-member": "#ffffff", "im-member-ink": "#000000e6", "im-boss": "#95ec69", "im-boss-ink": "#000000e6" });
-  assert.deepEqual(tokens(theme.slice(system)), LIGHT, "the system's light is the same light");
+  // Tencent/weui, src/style/base/theme/less-vars: BG-0, BG-5, FG-0, LIGHTGREEN-100; --ink is FG-0 as it comes out on BG-5.
+  assert.deepEqual(DARK, { "im-bg": "#111111", "im-member": "#2c2c2c", "ink": "#d5d5d5", "im-boss": "#3eb575", "on-bright": "#000000e6" });
+  assert.deepEqual(LIGHT, { "im-bg": "#ededed", "im-member": "#ffffff", "ink": "#191919", "im-boss": "#95ec69", "on-bright": "#000000e6" });
+  assert.deepEqual(tokens(theme.slice(0, light) + theme.slice(system)), LIGHT, "the system's light is the same light");
   const share = Number(/\.tp-im \.msg\.boss > :is\(\.bub, \.more\) \{[^}]*--muted: color-mix\(in srgb, var\(--im-ink\) (\d+)%, transparent\)/.exec(read("chat.css"))[1]) / 100;
   for (const [name, t] of [["dark", DARK], ["light", LIGHT]]) {
-    for (const who of ["member", "boss"]) assert.ok(contrast(over(t[`im-${who}-ink`], t[`im-${who}`]), over(t[`im-${who}`], t[`im-${who}`])) >= 4.5, `${name} ${who}`);
-    assert.ok(contrast(over(t["im-boss-ink"], t["im-boss"], share), over(t["im-boss"], t["im-boss"])) >= 4.5, `${name}: what is less important on the green`);
+    for (const [who, ink] of [["member", "ink"], ["boss", "on-bright"]]) assert.ok(contrast(over(t[ink], t[`im-${who}`]), over(t[`im-${who}`], t[`im-${who}`])) >= 4.5, `${name} ${who}`);
+    assert.ok(contrast(over(t["on-bright"], t["im-boss"], share), over(t["im-boss"], t["im-boss"])) >= 4.5, `${name}: what is less important on the green`);
   }
 });
 
@@ -31,7 +33,7 @@ test("no theme and no state colours or draws a line around a bubble", () => {
   }
   const fills = new Set();
   for (const file of ["chat.css", "chat-timeline.css"]) for (const [selector, body] of rules(file)) {
-    assert.doesNotMatch(body, /--im-(member|boss|bg)(-ink)?:/, `${selector} has a colour of its own`);
+    assert.doesNotMatch(body, /--im-(member|boss|bg|raised|inner):/, `${selector} has a colour of its own`);
     for (const [, fill] of body.matchAll(/--im-bub: ([^;]+);/g)) fills.add(fill);
     const LINE = /(?:^|[\s;])(?:border(?!-radius)[\w-]*|box-shadow|outline[\w-]*):/;
     for (const one of selector.split(/,\s*(?![^()]*\))/)) if (/\.m-h::after$|\.msg\S*::before$/.test(one)) assert.doesNotMatch(body, LINE, `the tail: ${one}`);

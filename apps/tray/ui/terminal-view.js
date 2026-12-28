@@ -3,23 +3,22 @@
 // polling /app/terminal/output and sends keys, binary mouse reports and size changes back.
 window.TerminalView = (() => {
   const FONT = '"SF Mono", Menlo, Monaco, Consolas, "Noto Sans Mono CJK SC", monospace';
-  // The skin is the --term-* tokens in theme.css (text on a few steps of grey like Grok's, hues
-  // from the office's status colours), read as resolved so it follows the App's theme with the
-  // frame around it.
+  // The skin is theme.css's greys and its 16 --term-* colours, read as resolved so it follows the
+  // App's theme with the frame around it.
   const SKIN = {
-    background: "bg", foreground: "fg", cursor: "cursor", cursorAccent: "cursor-accent",
-    selectionBackground: "selection", scrollbarSliderBackground: "scroll",
-    scrollbarSliderHoverBackground: "scroll-hover", scrollbarSliderActiveBackground: "scroll-active",
+    background: "bg", foreground: "ink", cursor: "ink", cursorAccent: "bg",
+    selectionBackground: "fill-strong", scrollbarSliderBackground: "line",
+    scrollbarSliderHoverBackground: "line-strong", scrollbarSliderActiveBackground: "faint",
   };
   for (const name of ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]) {
-    SKIN[name] = name;
-    SKIN[`bright${name[0].toUpperCase()}${name.slice(1)}`] = `bright-${name}`;
+    SKIN[name] = `term-${name}`;
+    SKIN[`bright${name[0].toUpperCase()}${name.slice(1)}`] = `term-bright-${name}`;
   }
   const root = document.documentElement;
   const light = () => root.dataset.theme === "light";
   const theme = () => {
     const style = getComputedStyle(root);
-    return Object.fromEntries(Object.entries(SKIN).map(([name, token]) => [name, style.getPropertyValue(`--term-${token}`).trim()]));
+    return Object.fromEntries(Object.entries(SKIN).map(([name, token]) => [name, style.getPropertyValue(`--${token}`).trim()]));
   };
   const typography = () => {
     const style = getComputedStyle(root);
