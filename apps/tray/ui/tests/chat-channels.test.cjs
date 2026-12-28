@@ -449,12 +449,14 @@ test("lead dispatches and steers are right-aligned, replies quote their source a
   assert.equal(jumped, dispatch.el);
   const ask = render(approval);
   assert.ok(ask.el.classList.contains("ask-card"));
+  assert.ok(ask.el.classList.contains("said") && ask.pending.closest(".bub") === ask.bub && ask.question.closest(".bub") === ask.bub, "a question is a bubble of whoever asks");
   assert.match(ask.question.textContent, /Which.*<script>choice/);
   assert.equal(ask.el.querySelector("input,textarea,script,[contenteditable]"), null);
   approval.approval.status = "closed";
   context.updateMessage(ask, approval, ctx, approval.id);
   assert.equal(ask.pending.hidden, true);
   assert.equal(ask.el.classList.contains("ask-card"), false);
+  assert.equal(ask.el.classList.contains("said"), false, "once answered it is a line in the middle");
 });
 
 test("a figure always opens the same one list, however often it is clicked, and takes the reader to its latest message", () => {

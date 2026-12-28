@@ -538,7 +538,7 @@ function renderSummary() {
   kids.push(
     svc.installed
       ? chip("var(--run)", L("本机服务：已安装 ✓", "Local service: Installed ✓"))
-      : chip("var(--accent)", L("本机服务：未安装", "Local service: Not installed")),
+      : chip("var(--ink)", L("本机服务：未安装", "Local service: Not installed")),
   );
   $("hosts-summary")?.replaceChildren(...kids);
   const refresh = $("refresh-hosts");

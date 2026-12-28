@@ -352,7 +352,7 @@ test("whatever became of someone their wheel has all its teeth, and the state is
   assert.equal(G.FACE, 80);
   G.set(lead, { ...spec(G, hosts, 2, []), calm: true });
   assert.deepEqual([drawn(hosts[0]), drawn(lead)], [G.outerOutline(G.TEETH.member), G.outline(G.TEETH.lead)]);
-  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: color-mix\(in srgb, var\(--state, var\(--office-rest\)\) var\(--hue\), var\(--office-rest\)\);/);
+  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:is\(\.gear, \.rack, \.pinion\) path \{ --part: var\(--state, var\(--faint\)\);/);
 });
 
 test("from four on three are seen: whoever is at their answer, who waits for a reply, who answered last, and nobody moves for less", () => {

@@ -5,7 +5,7 @@ dialog.ob {
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 16px;
-  background: var(--surface);
+  background: var(--bg);
   color: var(--ink);
   box-shadow: 0 22px 60px #0009;
 }
@@ -34,7 +34,7 @@ dialog.ob::backdrop {
   background: var(--line-strong);
 }
 .ob-progress i.is-on {
-  background: var(--accent);
+  background: var(--ink);
 }
 .ob-frame h2:focus {
   outline: none;
@@ -122,15 +122,15 @@ dialog.ob::backdrop {
 }
 .ob-pill.is-ok {
   color: var(--run);
-  border-color: color-mix(in srgb, var(--run) 40%, transparent);
+  border-color: color-mix(in srgb, var(--run) 40%, var(--bg));
 }
 .ob-pill.is-warn {
-  color: var(--warn);
-  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  color: var(--ask-text);
+  border-color: color-mix(in srgb, var(--ask) 40%, var(--bg));
 }
 .ob-pill.is-bad {
   color: var(--bad);
-  border-color: color-mix(in srgb, var(--bad) 40%, transparent);
+  border-color: color-mix(in srgb, var(--bad) 40%, var(--bg));
 }
 .ob-link {
   flex: none;
@@ -169,11 +169,11 @@ dialog.ob::backdrop {
   transition: border-color var(--dur-hover) var(--ease-out), background-color var(--dur-hover) var(--ease-out);
 }
 .ob-card:hover {
-  background: var(--hover);
+  background: var(--fill);
 }
 .ob-card:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--hover);
+  border-color: var(--ink);
+  background: var(--fill);
 }
 .ob-card:has(input:disabled) {
   opacity: 0.5;
@@ -182,7 +182,7 @@ dialog.ob::backdrop {
 .ob-card input {
   flex: none;
   margin: 0;
-  accent-color: var(--accent);
+  accent-color: var(--ink);
 }
 .ob-card-text {
   display: flex;
@@ -206,7 +206,7 @@ dialog.ob::backdrop {
 .ob-tag {
   padding: 1px 8px;
   border-radius: 99px;
-  background: color-mix(in srgb, var(--run) 18%, transparent);
+  background: color-mix(in srgb, var(--run) 14%, var(--bg));
   color: var(--run);
   font-size: var(--text-xs);
   font-weight: var(--fw-semibold);
@@ -240,9 +240,9 @@ dialog.ob::backdrop {
   justify-content: center;
   gap: 8px;
   min-width: 128px;
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-ink);
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--bg);
   font-weight: var(--fw-semibold);
 }
 .ob-foot button.ob-primary.is-busy:disabled {

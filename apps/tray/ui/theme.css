@@ -1,62 +1,36 @@
 /* The one place for colours that follow the appearance: every page loads this first, and no
    other stylesheet sets a token per theme. Dark is the default; light values are repeated for
-   system-light. A switch that is on fills with --accent and its knob turns --knob-on, the same
-   inversion as a picked segment. */
+   system-light. A switch that is on fills with --ink and its knob is --bg. */
 :root {
   color-scheme: dark;
-  --office-bg: #000000;
-  --office-panel: #09090b;
-  --office-line: #1e1e24;
-  --office-shadow: none;
-  --office-active: #202024;
-  --office-selection: rgb(255 255 255 / 6.5%);
-  --office-edge: #3c3c41;
-  --office-hover: #17171a;
-  --office-message: #222226;
-  --office-muted: #aaaab2;
-  --office-amber: #ffae35;
-  --office-ask: #ffae35; /* the same amber where no text has to be read in it */
-  --office-wire: #6f6f78;
-  --office-run: #3bb868; /* running, as a filled shape */
-  --office-rest: #8d8d95;
-  --office-disc: 25%; /* how much of a character's colour the disc behind it takes */
-  --office-run-line: #2fd07c; /* the line around a cell, by state; amber is --office-ask */
-  --office-bad-line: #ff6b61;
-  --office-cell: #34343a; /* and at rest */
-  --office-ground: #070708;
-  --office-aura: 34%; /* and the glow in the supervisor's ring */
-  --office-pro: #9d8cff; /* a specialist's inner ring */
-  --office-pop: #0a0a0c;
-  --bg: #171719;
-  --solid: #171719;
-  --surface: #212124;
-  --card: #ffffff09;
-  --card-hover: #ffffff12;
-  --hover: #ffffff0a;
-  --line: #ffffff14;
-  --line-strong: #ffffff29;
-  --ink: #f5f5f7;
-  --soft: #d1d1d6;
-  --muted: #98989d;
-  --faint: #62676f;
-  --accent: #f5f5f7;
-  --accent-ink: #1d1d1f;
-  --seg-track: #ffffff12;
-  --seg-pill: #3a3a3f;
-  --seg-shadow: 0 1px 2px #0006;
-  --switch-off: #ffffff26;
-  --knob: #c7c7cc;
-  --knob-on: #1e1e1e;
-  --boss-crown: #e3b341;
-  --scrollbar: #ffffff4d;
-  --run: #4cc878;
-  --review: #f0b45a;
-  --done: #4cc878;
-  --idle: #7a808a;
-  --warn: #e8975a;
+  /* Greys: one hue-less grey, three fills, two lines, three texts, from the chat's WeUI values. What each is for: docs/context/ui-typography.md. */
+  --bg: #111111;
+  --fill: #2c2c2c;
+  --fill-strong: #383838;
+  --line: #383838;
+  --line-strong: #5a5a5a;
+  --ink: #d5d5d5;
+  --muted: #a8a8a8;
+  --faint: #777777;
+  /* One colour a state. -text only where words need it deeper than the shape. */
+  --run: #3eb575;
+  --ask: #ffae35;
+  --ask-text: #ffae35;
   --bad: #ff7d6e;
+  --on-bright: #000000e6; /* words on --im-boss and --ask */
+  /* A kind, not a state. */
   --show: #b9a4f5;
   --task: #6cc3f0;
+  --boss-crown: #e3b341;
+  /* The chat: BG-0, BG-5 and LIGHTGREEN-100 of Tencent/weui; -boss is whoever gives the work. */
+  --im-bg: var(--bg);
+  --im-member: var(--fill);
+  --im-raised: var(--fill); /* what lies on the chat's ground: one step off it */
+  --im-inner: var(--fill-strong); /* a quote, code or a table's head in the bubble */
+  --im-boss: #3eb575;
+  /* How much of a character's colour is in the disc behind it, and in the glow of the supervisor's ring. */
+  --office-disc: 25%;
+  --office-aura: 34%;
   /* eight manager colours (identity only; status is always a dot plus a word) */
   --m0: #6ea8ff;
   --m1: #a88bff;
@@ -66,25 +40,7 @@
   --m5: #b5d94e;
   --m6: #3fd08a;
   --m7: #42c7e6;
-  --floor-dot: #ffffff12;
-  --wall: #ffffff07;
-  /* the reading ground: terminal keeps its contrast slab; messages share the office base */
-  --term-bg: #141414;
-  --im-bg: var(--bg);
-  --im-member: #26262a;
-  --im-member-ink: #e8e8ea;
-  --im-boss: #2a6235;
-  --im-boss-ink: #eef7ef;
-  --im-boss-edge: #ffffff10;
-  --im-aside: #204928;
-  /* terminal skin: text on a few steps of grey like Grok's, hues from the status colours */
-  --term-fg: #e1e1e1;
-  --term-cursor: #c8c8c8;
-  --term-cursor-accent: #141414;
-  --term-selection: #ffffff2e;
-  --term-scroll: #ffffff1f;
-  --term-scroll-hover: #ffffff33;
-  --term-scroll-active: #ffffff47;
+  /* terminal: the 16 colours a CLI may ask for; its ground, text, cursor and scrollbar are the greys above */
   --term-black: #262626;
   --term-red: #ff7d6e;
   --term-green: #7fca90;
@@ -145,59 +101,28 @@
 }
 :root[data-theme="light"] {
   color-scheme: light;
-  --office-bg: #ffffff;
-  --office-panel: #ffffff;
-  --office-line: #e6e6eb;
-  --office-shadow: 0 1px 3px rgb(0 0 0 / 4%);
-  --office-active: #ededf0;
-  --office-selection: rgb(0 0 0 / 4.5%);
-  --office-edge: #cfcfd5;
-  --office-hover: #f2f2f5;
-  --office-message: #efeff2;
-  --office-muted: #60606b;
-  --office-amber: #904600;
-  --office-ask: #ff9a1f;
-  --office-wire: #9a9aa4;
-  --office-run: #1b8045; /* running, as a filled shape */
-  --office-rest: #85858c;
-  --office-disc: 62%;
-  --office-run-line: #12a35c;
-  --office-bad-line: #e5484d;
-  --office-cell: #d3d3d9;
-  --office-ground: #ffffff;
-  --office-aura: 78%;
-  --office-pro: #7a5cf0;
-  --office-pop: #ffffff;
-  --bg: #f7f7f8;
-  --solid: #f7f7f8;
-  --surface: #fff;
-  --card: #00000008;
-  --card-hover: #0000000f;
-  --hover: #00000008;
-  --line: #00000014;
-  --line-strong: #00000026;
-  --ink: #1d1d1f;
-  --soft: #3a3a3c;
-  --muted: #6e6e73;
-  --faint: #9a9ea6;
-  --accent: #1d1d1f;
-  --accent-ink: #fff;
-  --seg-track: #0000000b;
-  --seg-pill: #fff;
-  --seg-shadow: 0 1px 2px #0000002e, 0 0 0 .5px #00000012;
-  --switch-off: #00000029;
-  --knob: #fff;
-  --knob-on: #fff;
+  --bg: #ffffff;
+  --fill: #ededed;
+  --fill-strong: #dcdcdc;
+  --line: #dcdcdc;
+  --line-strong: #b5b5b5;
+  --ink: #191919;
+  --muted: #5e5e5e;
+  --faint: #868686;
+  --run: #166e3d;
+  --ask: #c26200;
+  --ask-text: #994b00;
+  --bad: #b03329;
+  --show: #684db8;
+  --task: #1f678d;
   --boss-crown: #c99a1e;
-  --scrollbar: #c7c7cc;
-  --run: #1b7f44;
-  --review: #90621f;
-  --done: #1b7f44;
-  --idle: #8a8f98;
-  --warn: #b24d00;
-  --bad: #b83d31;
-  --show: #7356cd;
-  --task: #22729d;
+  --im-bg: var(--fill);
+  --im-member: var(--bg);
+  --im-raised: var(--fill-strong);
+  --im-inner: var(--fill);
+  --im-boss: #95ec69;
+  --office-disc: 62%;
+  --office-aura: 78%;
   /* eight manager colours (identity only; status is always a dot plus a word) */
   --m0: #2f6fe0;
   --m1: #7a54e0;
@@ -207,24 +132,7 @@
   --m5: #6c9a14;
   --m6: #1f9d62;
   --m7: #1d89a8;
-  --floor-dot: #00000010;
-  --wall: #0000000a;
-  /* the reading ground: terminal keeps its contrast slab; messages share the office base */
-  --term-bg: #eeeeee;
-  --im-member: var(--surface);
-  --im-member-ink: #1d1d1f;
-  --im-boss: #d4f5df;
-  --im-boss-ink: #111827;
-  --im-boss-edge: #b7eacd;
-  --im-aside: #e1f8e9;
-  /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
-  --term-fg: #1f1f1f;
-  --term-cursor: #3a3a3a;
-  --term-cursor-accent: #eeeeee;
-  --term-selection: #0000001f;
-  --term-scroll: #00000017;
-  --term-scroll-hover: #00000029;
-  --term-scroll-active: #0000003d;
+  /* terminal: the 16 colours read at 4.5:1 or more on --bg without the renderer's help */
   --term-black: #1f1f1f;
   --term-red: #9e342a;
   --term-green: #286539;
@@ -246,59 +154,28 @@
 @media (prefers-color-scheme: light) {
   :root[data-theme="system"] {
     color-scheme: light;
-    --office-bg: #ffffff;
-    --office-panel: #ffffff;
-    --office-line: #e6e6eb;
-    --office-shadow: 0 1px 3px rgb(0 0 0 / 4%);
-    --office-active: #ededf0;
-    --office-selection: rgb(0 0 0 / 4.5%);
-    --office-edge: #cfcfd5;
-    --office-hover: #f2f2f5;
-    --office-message: #efeff2;
-    --office-muted: #60606b;
-    --office-amber: #904600;
-    --office-ask: #ff9a1f;
-    --office-wire: #9a9aa4;
-    --office-run: #1b8045; /* running, as a filled shape */
-    --office-rest: #85858c;
-    --office-disc: 62%;
-    --office-run-line: #12a35c;
-    --office-bad-line: #e5484d;
-    --office-cell: #d3d3d9;
-    --office-ground: #ffffff;
-    --office-aura: 78%;
-    --office-pro: #7a5cf0;
-    --office-pop: #ffffff;
-    --bg: #f7f7f8;
-    --solid: #f7f7f8;
-    --surface: #fff;
-    --card: #00000008;
-    --card-hover: #0000000f;
-    --hover: #00000008;
-    --line: #00000014;
-    --line-strong: #00000026;
-    --ink: #1d1d1f;
-    --soft: #3a3a3c;
-    --muted: #6e6e73;
-    --faint: #9a9ea6;
-    --accent: #1d1d1f;
-    --accent-ink: #fff;
-    --seg-track: #0000000b;
-    --seg-pill: #fff;
-    --seg-shadow: 0 1px 2px #0000002e, 0 0 0 .5px #00000012;
-    --switch-off: #00000029;
-    --knob: #fff;
-    --knob-on: #fff;
+    --bg: #ffffff;
+    --fill: #ededed;
+    --fill-strong: #dcdcdc;
+    --line: #dcdcdc;
+    --line-strong: #b5b5b5;
+    --ink: #191919;
+    --muted: #5e5e5e;
+    --faint: #868686;
+    --run: #166e3d;
+    --ask: #c26200;
+    --ask-text: #994b00;
+    --bad: #b03329;
+    --show: #684db8;
+    --task: #1f678d;
     --boss-crown: #c99a1e;
-    --scrollbar: #c7c7cc;
-    --run: #1b7f44;
-    --review: #90621f;
-    --done: #1b7f44;
-    --idle: #8a8f98;
-    --warn: #b24d00;
-    --bad: #b83d31;
-    --show: #7356cd;
-    --task: #22729d;
+    --im-bg: var(--fill);
+    --im-member: var(--bg);
+    --im-raised: var(--fill-strong);
+    --im-inner: var(--fill);
+    --im-boss: #95ec69;
+    --office-disc: 62%;
+    --office-aura: 78%;
     /* eight manager colours (identity only; status is always a dot plus a word) */
     --m0: #2f6fe0;
     --m1: #7a54e0;
@@ -308,24 +185,7 @@
     --m5: #6c9a14;
     --m6: #1f9d62;
     --m7: #1d89a8;
-    --floor-dot: #00000010;
-    --wall: #0000000a;
-    /* the reading ground: terminal keeps its contrast slab; messages share the office base */
-    --term-bg: #eeeeee;
-    --im-member: var(--surface);
-    --im-member-ink: #1d1d1f;
-    --im-boss: #d4f5df;
-    --im-boss-ink: #111827;
-    --im-boss-edge: #b7eacd;
-    --im-aside: #e1f8e9;
-    /* terminal skin: the 16 colours read at 4.5:1 or more on --term-bg without the renderer's help */
-    --term-fg: #1f1f1f;
-    --term-cursor: #3a3a3a;
-    --term-cursor-accent: #eeeeee;
-    --term-selection: #0000001f;
-    --term-scroll: #00000017;
-    --term-scroll-hover: #00000029;
-    --term-scroll-active: #0000003d;
+    /* terminal: the 16 colours read at 4.5:1 or more on --bg without the renderer's help */
     --term-black: #1f1f1f;
     --term-red: #9e342a;
     --term-green: #286539;
@@ -347,9 +207,9 @@
 
 /* Scrollbars everywhere: a light grey thumb on no track (scrollbar-color for Chromium, the
    pseudo-elements for WebKit). */
-* { scrollbar-color: var(--scrollbar) transparent; }
+* { scrollbar-color: var(--line-strong) transparent; }
 ::-webkit-scrollbar { width: 8px; height: 8px; background: transparent; }
-::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--scrollbar) padding-box; }
+::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 8px; background: var(--line-strong) padding-box; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 
 /* Shared keyframes: one definition across all tray pages. */

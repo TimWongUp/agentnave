@@ -2,7 +2,7 @@
 // The office's two looks. They are one office: who stands where, how large, and what is written is the same in both, and only
 // what the rims, the lines, the supervisor's dial and the sign of whoever is at work are made of differs. Clockwork has gears
 // and chains (office-gears.js) and a dial that is a clock; tide has water, and a dial with the moon as it is today.
-// What is here is the dial, the signs beside text and the edge of a bubble; their colours are in office-look.css.
+// What is here is the dial and the signs beside text; their colours are in office-look.css.
 globalThis.OfficeLook = (() => {
   const root = document.documentElement, listen = globalThis.window?.addEventListener?.bind(window) || (() => {});
   const svg = (tag, attrs, ...kids) => {
@@ -41,10 +41,8 @@ globalThis.OfficeLook = (() => {
   }), svg("path", { class: "today-hand", d: "M0-103.2L2.7-93.4L0-90.6L-2.7-93.4Z", transform: `rotate(${now * (360 / MOONS)})` }));
 
   // ---- a look: `plate` is what the supervisor's dial has on it and `hand` what goes round on that; `tell` sets the dial to the
-  // time and says in how many ms it has to be told again; `mini` is the sign of whoever is at work beside text, `live` what is
-  // added to it where it moves, and `bub` the edge of the bubble someone is writing in.
-  const PITCH = 30; // from one swell on that edge to the next; they lean the way they run
-  const swells = (n) => `M0 0${Array.from({ length: n }, (_, i) => { const x = (v) => i * PITCH + v; return `C${x(9)} 0 ${x(13)}-4.4 ${x(17)}-4.4S${x(20)} 3.2 ${x(24)} 3.2S${x(27)} 0 ${x(30)} 0`; }).join("")}`;
+  // time and says in how many ms it has to be told again; `mini` is the sign of whoever is at work beside text, and `live` what
+  // is added to it where it moves.
   const LOOKS = {
     clockwork: {
       hand: () => disc(svg("path", { class: "second", d: "M0-104.6V-117.4" })),
@@ -69,13 +67,12 @@ globalThis.OfficeLook = (() => {
       },
       mini: () => [ring(1.7, "dot"), ring(4.4, "held h0"), ring(7.1, "held h1")],
       live: () => [0, 1 / 2].map((i) => { const node = layer("wave"); node.style.setProperty("--i", String(i)); return node; }),
-      bub: () => svg("svg", {}, svg("path", { d: swells(Math.ceil(900 / PITCH)) })),
     },
   };
   const theme = () => (Object.hasOwn(LOOKS, root.dataset.officeTheme || "") ? root.dataset.officeTheme : "clockwork");
 
   // ---- the signs' clock. It stands still while the page does, so one that is drawn anew goes on where it was.
-  const FADE = 220, ROUND = 60000; // ms: as in office-look.css; whole laps of either sign
+  const ROUND = 60000; // ms: whole laps of either sign
   let lost = 0, since = 0;
   const time = () => globalThis.performance?.now?.() || 0;
   const resting = () => root.classList.contains("paused") || root.classList.contains("blurred");
@@ -113,7 +110,7 @@ globalThis.OfficeLook = (() => {
     }
   }, { rootMargin: "60px" }) : null;
 
-  // ---- what the supervisor wears, and in tide a bubble. `look` on the element: { kind, tone }.
+  // ---- what the supervisor wears: the dial of the theme, the same in every state.
   const layer = (cls, ...kids) => {
     const node = document.createElement("i");
     node.className = cls;
@@ -121,42 +118,20 @@ globalThis.OfficeLook = (() => {
     node.append(...kids);
     return node;
   };
-  function mark(kind, tone) {
-    const art = LOOKS[theme()], b = document.createElement("b"), dial = kind === "boss";
-    b.append(...[dial ? art.hand?.() : art.bub()].filter(Boolean));
-    const node = layer("trim", ...(dial ? [art.plate()] : []), b);
-    setAttr(node, "data-kind", kind);
-    setAttr(node, "data-tone", tone);
-    node.theme = theme();
-    return node;
+  function wear(host) {
+    if (host.lookTrim?.theme === theme()) return;
+    const art = LOOKS[theme()], b = document.createElement("b");
+    b.append(...[art.hand?.()].filter(Boolean));
+    host.lookTrim?.remove();
+    clock = host.lookTrim = layer("trim", art.plate(), b);
+    clock.theme = theme();
+    host.append(clock);
+    tell();
   }
-  // Puts on what belongs to the state and takes off the rest; asked again and again, it only touches what has changed.
-  function wear(host, look) {
-    const { kind, tone } = Object.assign((host.look ||= {}), look), dial = kind === "boss";
-    const turned = host.lookTone !== undefined && host.lookTone !== tone, old = host.lookTrim;
-    const shape = dial ? theme() : LOOKS[theme()].bub && ["run", "ask"].includes(tone) ? `${theme()}|${tone}` : null; // the dial is the same in every state
-    host.lookTone = tone;
-    if ((old?.shape ?? null) === shape) { if (old) old.dataset.tone = tone; return; }
-    const next = shape && mark(kind, tone);
-    if (next) { next.shape = shape; host.append(next); }
-    host.lookTrim = next;
-    // From one state to the next the one mark goes as the other comes, once.
-    if (old && !(turned && fade(old, [1, 0]))) old.remove();
-    if (next && turned) fade(next, [0, 1]);
-    if (dial) { clock = next; tell(); }
-  }
-  // Takes everything off again.
+  // Takes it off again.
   function strip(host) {
     host.lookTrim?.remove();
     host.lookTrim = null;
-    host.lookTone = undefined;
-  }
-  // Says whether it plays; what has gone is taken off by the clock, so also when the page came to rest meanwhile.
-  function fade(node, opacity) {
-    if (typeof node.animate !== "function" || root.hasAttribute("data-still") || resting() || document.hidden) return false;
-    node.animate({ opacity }, { duration: FADE, easing: "ease-out", fill: "both" });
-    if (!opacity[1]) setTimeout(() => node.remove(), FADE);
-    return true;
   }
 
   // ---- the small sign of a state, the same everywhere beside text: each has a form of its own, not only a colour.
@@ -165,6 +140,7 @@ globalThis.OfficeLook = (() => {
     bad: () => [svg("path", { class: "solid", d: "M0-7.5L7.5 0L0 7.5L-7.5 0Z" }), svg("path", { class: "ink", d: "M0-3.5V.7M0 3.2v.1" })],
     done: () => [svg("circle", { r: 5.8 }), svg("path", { d: "M-2.5.2L-.7 2L2.6-1.7" })],
     off: () => [svg("circle", { r: 5.8, "stroke-dasharray": "2.3 2.26" })],
+    lock: () => [svg("rect", { x: -5, y: -1.2, width: 10, height: 7.4, rx: 1.6 }), svg("path", { d: "M-2.9-1.2V-3.4a2.9 2.9 0 0 1 5.8 0V-1.2" })], // only some may read it
   };
   // `turns`: that of whoever is at work animates (the gear turns in clockwork, water goes out in tide); it stands still wherever it only explains.
   function sign(node, tone, turns = node.signTurns) {
@@ -191,7 +167,7 @@ globalThis.OfficeLook = (() => {
     if (worn === theme()) return;
     worn = theme();
     OfficeGears.recut();
-    for (const node of document.querySelectorAll("#boss, .msg .bub")) if (node.look) wear(node);
+    if (clock?.isConnected) wear(clock.parentNode);
     for (const node of document.querySelectorAll(".sign")) if (node.signKey) sign(node, node.getAttribute("data-tone"));
     if (state.chat) renderAll(state.chat);
   });

@@ -250,7 +250,7 @@ const DISC = { claude: "#ffd0bb", codex: "#ded7ff", gemini: "#c9e0ff", grok: "#e
 const FAMILY_DISC = { gpt: "codex" };
 function paintDisc(node, char) {
   const family = /^@([^@]+)@/.exec(char)?.[1] || char;
-  node.style?.setProperty?.("--disc", DISC[FAMILY_DISC[family] || family] || "#d5d5da");
+  node.style?.setProperty?.("--disc", DISC[FAMILY_DISC[family] || family] || "var(--line-strong)");
 }
 function dressLid(rec, provider) {
   const key = `${provider}|${!!window.Avatars?.custom("host", provider, "")}`;
@@ -622,7 +622,7 @@ function updateBoss(rec, c, n) {
   setAttr(el.boss, "data-mood", mood);
   setText(rec.cli, c.label);
   setText(rec.st, statusText);
-  if (!linearOffice()) OfficeLook.wear(el.boss, { kind: "boss", tone: mood === "working" ? "run" : "rest" });
+  if (!linearOffice()) OfficeLook.wear(el.boss);
   const effort = holder.effort || (holder.current && holder.host === c.host ? c.boss_effort : "") || "";
   const named = model ? deskParts({ identity: { provider: holder.host, model, model_short: model }, effort }) : { name: "", effort: "" };
   renderBossState(rec, named.name, named.effort);

@@ -254,8 +254,8 @@ function createHarness({ theme = "dark", lang = "zh", useRealXterm = false, open
     },
     getComputedStyle: () => ({
       getPropertyValue: name => {
-        if (name === "--term-fg") return root.dataset.theme === "light" ? "#1f1f1f" : "#e4e4e4";
-        if (name === "--term-bg") return root.dataset.theme === "light" ? "#eeeeee" : "#141414";
+        if (name === "--ink") return root.dataset.theme === "light" ? "#1f1f1f" : "#e4e4e4";
+        if (name === "--bg") return root.dataset.theme === "light" ? "#eeeeee" : "#141414";
         return "#888888";
       },
     }),
