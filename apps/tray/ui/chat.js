@@ -681,7 +681,8 @@ function askAway() {
   const view = state.asking?.length && el.tl.getBoundingClientRect();
   if (!view?.height) return null;
   const way = ({ bottom, top }) => (bottom <= view.top ? "↑" : top >= view.bottom ? "↓" : "");
-  return state.asking.map((row) => ({ row, way: way(row.faces.getBoundingClientRect()) })).findLast((one) => one.way);
+  // Another list may be on screen by now, and these rows not.
+  return state.asking.filter((row) => row.el.isConnected).map((row) => ({ row, way: way(row.faces.getBoundingClientRect()) })).findLast((one) => one.way);
 }
 function updateJump() {
   const away = askAway(), show = Boolean(away) || (state.unseen > 0 && !nearBottom());

@@ -295,6 +295,11 @@ test("a reader further up is left where they are; a member's words count in thei
   faces.getBoundingClientRect = () => ({ top: 900, bottom: 930, height: 30 });
   o.draw([...work, steer, report("r9", 32, [{ event: "child_ask", invocation_id: "t1", ask_id: "1", question: "用哪个？" }])]);
   assert.deepEqual([el.jump.textContent, el.jump.getAttribute("data-tone")], ["1 位待答复 ↓", "ask"]);
+  const rows = [...el.inner.children];
+  el.inner.replaceChildren(); // all messages are on screen now
+  context.updateJump();
+  assert.equal(el.jump.getAttribute("data-tone"), null, "nobody asks in a list that is not there");
+  el.inner.replaceChildren(...rows);
   el.tl.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
   context.updateJump();
   assert.equal(el.jump.getAttribute("data-tone"), null, "a list out of the page has no above and below");
