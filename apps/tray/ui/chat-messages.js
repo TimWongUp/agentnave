@@ -939,7 +939,7 @@ function updateMessage(rec, m, ctx, id) {
     rec.bodyError = false;
     rec.dirty = true;
   }
-  const flashing = state.flashId === id ? " flash" : "";
+  const flashing = state.litId === id ? " flash" : "";
   setAttr(rec.el, "data-id", id);
   setAttr(rec.el, "data-conv", m.conversation);
   setAttr(rec.el, "data-mid", m.message_id);

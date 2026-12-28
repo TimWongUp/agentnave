@@ -45,11 +45,12 @@ function tpScopeOf(m, ctx) {
 // Everyone has a list of their own: whom it is about tells one from another.
 const scopeKeyOf = (group, d) => group + JSON.stringify(d.kind === "channel" ? { kind: d.kind, lead: d.lead || null, key: d.key || d.lead || null } : d);
 // Takes the reader to what a member waits for, else to the message asked for or their latest words; a lead's list just opens at its end.
-function locateMember(key, jump = false, at = null) {
+// `lit`: whether that message blinks. Not from a face in the lead's own list, where a list is opened and nobody asked for a message.
+function locateMember(key, jump = false, at = null, lit = true) {
   // In the chat's order: a member's typing bubble is an old node with their newest words.
   const messages = state.chat.messages.filter(m => m.desk === key && state.nodes.has(m.id)).map(m => state.nodes.get(m.id));
   const target = [...state.nodes.values()].find(rec => rec.message?.desk === key && isAsking(rec.message)) || (key === state.drawer.lead ? null : state.nodes.get(at) || messages.at(-1));
-  if (target) flash(target.el, jump);
+  if (target) flash(target.el, jump, lit);
 }
 function channelName(ctx, lead) {
   const desk = ctx.desks.get(lead);
@@ -336,7 +337,7 @@ function updateFace(one, member, topic, ctx, over) {
 // From a face to that member's list, at what they last said on that task, and from there back to the lead's as it was left.
 function openMember(one) {
   const { drawer } = state;
-  openScope({ kind: "channel", lead: drawer.lead || drawer.key, key: one.key, ...(one.title && { name: one.title }) }, null, one.at);
+  openScope({ kind: "channel", lead: drawer.lead || drawer.key, key: one.key, ...(one.title && { name: one.title }) }, null, one.at, false);
   if (state.left) state.left.from = one.el;
   el.drBack.focus({ preventScroll: true });
 }

@@ -118,6 +118,29 @@ test("a member's list is the lead and that member alone, with what only the repo
   assert.deepEqual([solo.state.nodes.get("s1:output").rank.textContent, solo.state.nodes.get("s1:output").name.textContent], ["员工", "发布说明"]);
 });
 
+test("a message asked for blinks until a clock ends it, whether or not anything is drawn again", () => {
+  const o = list(work), { state, context } = o, due = [], open = (key) => context.openScope({ kind: "channel", lead: "lead", key }), lit = () => o.all(".flash").map((node) => node.dataset.id);
+  context.setTimeout = (fn, ms) => due.push([fn, ms]);
+  open("impl");
+  assert.deepEqual(lit(), ["i1:output"], "from the canvas");
+  o.draw();
+  assert.deepEqual(lit(), ["i1:output"], "a poll leaves it");
+  const [end, ms] = due.at(-1);
+  assert.ok(ms <= 2000);
+  end();
+  assert.deepEqual([lit(), state.litId, state.flashId], [[], null, null]);
+  // Another one takes its place at once, and someone's list opened from a face ends it.
+  open("impl");
+  open("test");
+  assert.equal(lit().length, 1);
+  open("lead");
+  o.face("界面实现").click();
+  assert.deepEqual(lit(), []);
+  context.backToLead();
+  assert.deepEqual(lit(), []);
+  assert.equal(state.flashId, "i1:output", "the list is still held where it was taken to");
+});
+
 test("a face leads to its member, and back is the lead's list as it was left", () => {
   const o = list(work), { state, el, context } = o;
   context.bottom = false;
@@ -128,6 +151,7 @@ test("a face leads to its member, and back is the lead's list as it was left", (
   assert.deepEqual({ ...state.drawer }, { kind: "channel", lead: "lead", key: "impl" });
   assert.equal(o.document.activeElement, el.drBack, "the keyboard is at the way back");
   assert.equal(o.jumps.at(-1), state.nodes.get("i1:output").el);
+  assert.equal(o.el.inner.querySelector(".flash"), null, "it opens a list, so no message is pointed out");
   assert.equal(state.expanded.size, 0);
   el.tl.scrollTop = 7;
   // Something came in meanwhile: it is counted, and nothing moves.

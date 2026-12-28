@@ -160,7 +160,8 @@ const state = {
   messageBodies: new Map(),
   seenIds: new Set(),
   unseen: 0,
-  flashId: null,
+  flashId: null, // the message the list was taken to
+  litId: null, // and the one that blinks
   locate: null,
   locating: false,
   flashTimer: 0,
@@ -638,6 +639,7 @@ function revealProject(key) {
   head.classList?.remove("flash");
   void head.offsetWidth;
   head.classList?.add("flash");
+  setTimeout(() => head.classList?.remove("flash"), 1700);
 }
 
 // ---------------------------------------------------------------- what everyone is doing
