@@ -181,7 +181,9 @@ if task in ('no-wait','timeout'):
     answer=cli('ask-status',ask['ask_id'])
     assert answer==cli('ask-status',ask['ask_id'])
     done(answer['reply'])
-if task=="lead-hold":
+if task in ('lead-hold','lead-resumable'):
+    if task=='lead-resumable':  # its session is known even when it is stopped
+        emit(type='system',subtype='init',session_id=session)
     Path('lead-ready').touch()
     until('lead-finish')
     done('finished')
@@ -513,6 +515,71 @@ async def test_sleeping_lead_receives_steer_on_wake(
         assert previous.swarm_phase is current.swarm_phase is None
         assert previous.session_id == current.session_id == result["session_id"]
         assert (await _call(client, "list_invocations"))["restart_safe"]
+
+
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+async def test_continued_lead_can_still_dispatch(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    def supports_steer(self: InvocationManager, handle: str) -> bool:
+        return False
+
+    monkeypatch.setattr(InvocationManager, "supports_steer", supports_steer)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-resumable", manager_session_id="owner")
+        handle, cid = start["invocation_id"], start["conversation_id"]
+        await _until((swarm / "lead-ready").exists)
+        # The fake lead checks its team lead note, then dispatches through its new channel.
+        receipt = await _call(
+            client,
+            "send_to_agent",
+            invocation_id=handle,
+            manager_session_id="owner",
+            mode=mode,
+            message="boss-leaf",
+        )
+        if mode == "queue":
+            assert receipt["delivery_status"] == "queued"
+            (swarm / "lead-finish").touch()
+        else:
+            assert receipt["delivery_status"] == "restarted", receipt
+        [update] = (await _call(client, "wait", ids=[handle], detail="full"))["updates"]
+        assert update["status"] == ("succeeded" if mode == "queue" else "cancelled")
+        following = update["queued_continuation"]["next_invocation_id"]
+        result = await _result(client, following)
+        assert json.loads(result["output"])["events"][0]["output"] == "leaf"
+        [child] = result["swarm"]["children"]
+        assert child["status"] == "succeeded"
+        first, *turns = _saved_turns(cid)
+        assert first.invocation_id == handle and len(turns) == 2
+        for turn in turns:
+            assert turn.swarm_role == "sub_boss" and turn.delegation_depth == 1
+            assert turn.invocation_id == turn.root_invocation_id == following
+            assert turn.access == "read"
+        await _assert_all_released(client)
+
+
+async def test_queued_lead_turn_is_voided_after_swarm_is_switched_off(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-resumable", manager_session_id="owner")
+        await _until((swarm / "lead-ready").exists)
+        await _call(
+            client,
+            "send_to_agent",
+            invocation_id=start["invocation_id"],
+            manager_session_id="owner",
+            mode="queue",
+            message="boss-leaf",
+        )
+        (root / "orchestration.json").write_text('{"version":1,"preset":"off"}')
+        (swarm / "lead-finish").touch()
+        result = await _result(client, start["invocation_id"])
+        assert "queued_continuation" not in result
+        [voided] = result["voided_queue"]
+        assert "sub_boss" in voided["reason"]
+        assert len(_saved_turns(start["conversation_id"])) == 1
+        await _assert_all_released(client)
 
 
 async def test_low_capacity_question_and_resume(swarm: Path) -> None:

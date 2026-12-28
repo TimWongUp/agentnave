@@ -41,7 +41,9 @@ from agentnave.core import (
     SteerUnsupportedError,
     WorkerAskNotice,
 )
+from agentnave.members import orchestration_enabled
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.store import TaskLineage
 from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import check_version, extract, parse_reference
 
@@ -789,6 +791,7 @@ class CollabHub:
         await self.wait_for_steers(invocation_id)
         spec = self.sidecar.take_channel_spec(invocation_id)
         self.revoke_worker_channel(invocation_id)
+        lead = spec.swarm if spec is not None else None
         try:
             if self.queue.pending_count(invocation_id) == 0:
                 return
@@ -830,6 +833,8 @@ class CollabHub:
                         provider_health.model_option(next_request.provider_options),
                         resume=True,
                     )
+                    if lead is not None and not orchestration_enabled(lead.host):
+                        raise ValueError("sub_boss is unavailable when off or meetings-only")
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
                 bot_config = None
@@ -883,6 +888,15 @@ class CollabHub:
                             scoped=task.bot_memory_layout == 3,
                             project=task.bot_project.key if task.bot_project is not None else None,
                         )
+                    if lead is not None:
+                        # Same authority, own group: a continued lead still dispatches (ADR-0160).
+                        lead = replace(
+                            lead,
+                            root_invocation_id=reserved_id,
+                            group_conversation_id=record.state.id,
+                        )
+                        self.swarm.track(lead, iso_root, spec.allowed_refs)
+                        self.swarm.bind(reserved_id, record.state.id, ws_id)
                     worker_env = await self.register_worker_channel(
                         invocation_id=reserved_id,
                         workspace_id=ws_id,
@@ -892,6 +906,7 @@ class CollabHub:
                         bot_memory=next_bot_memory,
                         allow_ask=spec.allow_ask,
                         resume_session=(next_request.provider, session_id),
+                        swarm=lead,
                     )
                 if bot_config is not None:
                     from agentnave.adapters import get_adapter
@@ -936,6 +951,10 @@ class CollabHub:
                     bot_general_memory=next_general_memory,
                     bot_memory_layout=task.bot_memory_layout,
                     bot_project=task.bot_project,
+                    lineage=TaskLineage(reserved_id, reserved_id, 1, swarm_role="sub_boss")
+                    if lead is not None and reserved_id is not None
+                    else None,
+                    on_turn_complete=self.swarm.turn_complete if lead is not None else None,
                 )
                 if reserved_id is not None:
                     self.sidecar.bind_conversation(
@@ -957,6 +976,7 @@ class CollabHub:
                 self._continuation_links[invocation_id] = started.invocation_id
             except Exception as exc:
                 if reserved_id is not None:
+                    self.swarm.forget(reserved_id)
                     self.revoke_worker_channel(reserved_id)
                 _LOG.warning(
                     "Auto-continuation of queued turn failed for %s: %s", invocation_id, exc
@@ -992,7 +1012,6 @@ class CollabHub:
                 prompt=message,
                 session_id=session_id,
                 worker_channel=None,
-                swarm_role=None,
                 context_data="",
             )
         return InvocationRequest(
@@ -1007,4 +1026,5 @@ class CollabHub:
             session_id=session_id,
             account=task.account,
             read_only=(task.access == "read"),
+            swarm_role=task.swarm_role,
         )
