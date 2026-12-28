@@ -191,7 +191,10 @@ function teamPlan(ctx, lead) {
     const listed = new Set([...topic.members.values()].flatMap((one) => one.messages.map((m) => callOf(m)?.invocation_id)));
     for (const inv of topic.waiting) {
       const call = ctx.delegations.get(inv), status = call?.status || (topic.live ? "running" : "unknown");
-      if (!listed.has(inv) && ["running", "pending"].includes(status)) memberOf(topic, call?.desk || `call:${inv}`).status = status;
+      if (listed.has(inv) || !["running", "pending"].includes(status)) continue;
+      const who = memberOf(topic, call?.desk || `call:${inv}`);
+      who.status = status;
+      if (!said.has(who.key)) said.set(who.key, []); // a list there is, with nothing in it yet
     }
   }
   const rows = topics.filter((t) => t.members.size || t.conflicts.size || t.rest.length || t.unread.length || t.lost.length);
@@ -222,13 +225,19 @@ function tells(m, part) {
 // The record on screen for a message; for a report, the row of those who handed in.
 const nodeOf = (id) => state.nodes.get(id) || state.nodes.get(state.stand?.get(id));
 const isAsking = (m) => m.approval?.status === "pending";
+// Whether a question still stands: neither has its call ended nor was an answer handed in for it. What came of an earlier call says nothing of it.
+function stillAsks(m, messages, ctx) {
+  const callOf = (one) => one.delegation?.invocation_id || one.approval?.invocation_id || ctx.channels.byId.get(one.reply_to)?.delegation?.invocation_id, inv = callOf(m);
+  return isAsking(m) && !["succeeded", "failed", "blocked", "cancelled", "interrupted"].includes(ctx.delegations.get(inv)?.status)
+    && !messages.some((one) => (one.kind === "reply" || one.kind === "notice") && !one.asked && callOf(one) === inv);
+}
 // Where a member stands with a task, by the last that was said.
 function memberState({ key, messages, status: told }, ctx) {
   const last = messages.findLast((m) => m.kind !== "steer" && m.kind !== "approval" && !m.asked);
   const over = last && (last.kind === "reply" || last.kind === "notice"), call = (m) => ctx.delegations.get(m?.delegation?.invocation_id)?.status;
   const status = !last ? told || call(messages.at(-1)) || "unknown" : last.kind === "typing" ? "running" : over ? last.status || "succeeded" : call(last) || "pending";
   const active = ["running", "pending"].includes(status);
-  if (!over && (messages.some(isAsking) || (active && ctx.desks.get(key)?.swarm?.asking))) return { word: L("待答复", "Needs answer"), tone: "ask", active: true };
+  if (messages.some((m) => stillAsks(m, messages, ctx)) || (!over && active && ctx.desks.get(key)?.swarm?.asking)) return { word: L("待答复", "Needs answer"), tone: "ask", active: true };
   return { word: pick(AN.MEMBER, status)[0], tone: active ? "run" : status === "succeeded" || status === "review" ? "done" : ["failed", "blocked"].includes(status) ? "bad" : "off", active, why: last?.kind === "notice" ? tpFirst(humanNoticeDetail(last.detail)) : "" };
 }
 // ---- the row of faces: whom the office would show of so many comes first (ChatSwarm.shown), the others wait behind "+N" with
@@ -587,6 +596,7 @@ function renderDirectory(c, ctx) {
   setText(el.drSub, c.label);
   for (const node of [el.drTitle, el.drSub]) setAttr(node, "title", null);
   el.drAll.hidden = true;
+  el.drBack.hidden = true;
   el.jump.hidden = true;
   setAttr(el.drawer, "aria-label", AN.L("全部消息", "All messages"));
   const key = JSON.stringify([
@@ -682,6 +692,7 @@ function renderIsolatedDrawer(c, ctx) {
   setText(el.drSub, shownName(c));
   setAttr(el.drSub, "title", null);
   el.drAll.hidden = false;
+  el.drBack.hidden = true;
   el.jump.hidden = true;
   setAttr(el.drawer, "aria-label", L("隔离目录", "Isolated directories"));
   const gitVer = typeof ChatGit !== "undefined" ? (ChatGit.version?.() || 0) : 0;

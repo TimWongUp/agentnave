@@ -570,7 +570,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
     return rec;
   };
   state.stand = own ? plan.stand : new Map();
-  state.asking = null; // the row in which someone waits for an answer
+  state.asking = []; // the rows in which someone waits for an answer
   const recs = [], drawn = new Set();
   let day = null, round = null, before = null, prevSpeaker = "", asked = null, spoke = 0;
   const separator = (id, text) => {
@@ -585,7 +585,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
       updateCrew(rec, topic, ctx);
       setAttr(rec.el, "data-id", id);
       setClass(rec.el, `crew${state.flashId === id ? " flash" : ""}`);
-      if (rec.asks) state.asking = rec;
+      if (rec.asks) state.asking.push(rec);
       recs.push(rec);
       prevSpeaker = "";
       continue;
@@ -676,18 +676,19 @@ function holdPlace() {
   };
 }
 
-// Which way a row is in which someone waits for an answer, while it is out of sight.
+// The last row out of sight in which someone waits for an answer, and which way it is.
 function askAway() {
-  if (!state.asking) return "";
-  const box = state.asking.faces.getBoundingClientRect(), view = el.tl.getBoundingClientRect();
-  return box.bottom <= view.top ? "↑" : box.top >= view.bottom ? "↓" : "";
+  const view = state.asking?.length && el.tl.getBoundingClientRect();
+  if (!view?.height) return null;
+  const way = ({ bottom, top }) => (bottom <= view.top ? "↑" : top >= view.bottom ? "↓" : "");
+  return state.asking.map((row) => ({ row, way: way(row.faces.getBoundingClientRect()) })).findLast((one) => one.way);
 }
 function updateJump() {
   const away = askAway(), show = Boolean(away) || (state.unseen > 0 && !nearBottom());
   setHidden(el.jump, !show); // called with every frame of a scroll
   setAttr(el.jump, "data-tone", away ? "ask" : null);
   if (!show) return;
-  setText(el.jump, away ? L(`${state.asking.asks} 位待答复 ${away}`, `${state.asking.asks} waiting for an answer ${away}`) : L(`${state.unseen} 条新消息 ↓`, `${state.unseen} new messages ↓`));
+  setText(el.jump, away ? L(`${away.row.asks} 位待答复 ${away.way}`, `${away.row.asks} waiting for an answer ${away.way}`) : L(`${state.unseen} 条新消息 ↓`, `${state.unseen} new messages ↓`));
 }
 el.tl.addEventListener(
   "scroll",
@@ -698,7 +699,8 @@ el.tl.addEventListener(
   { passive: true },
 );
 el.jump.addEventListener("click", () => {
-  if (askAway()) return flash(state.asking.el);
+  const away = askAway();
+  if (away) return flash(away.row.el);
   el.tl.scrollTo({ top: el.tl.scrollHeight, behavior: globalThis.ANMotion?.scrollBehavior?.() || "smooth" });
 });
 el.tl.addEventListener("wheel", () => { state.flashId = null; }, { passive: true }); // the reader takes over

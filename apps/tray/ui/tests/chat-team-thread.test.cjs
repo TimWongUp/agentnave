@@ -295,6 +295,10 @@ test("a reader further up is left where they are; a member's words count in thei
   faces.getBoundingClientRect = () => ({ top: 900, bottom: 930, height: 30 });
   o.draw([...work, steer, report("r9", 32, [{ event: "child_ask", invocation_id: "t1", ask_id: "1", question: "用哪个？" }])]);
   assert.deepEqual([el.jump.textContent, el.jump.getAttribute("data-tone")], ["1 位待答复 ↓", "ask"]);
+  el.tl.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
+  context.updateJump();
+  assert.equal(el.jump.getAttribute("data-tone"), null, "a list out of the page has no above and below");
+  el.tl.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600 });
   faces.getBoundingClientRect = () => ({ top: 300, bottom: 330, height: 30 });
   context.updateJump();
   assert.deepEqual([el.jump.textContent, el.jump.getAttribute("data-tone")], ["1 条新消息 ↓", null]);
@@ -362,6 +366,20 @@ test("a member known only by a question is still at work once it is answered, an
   assert.deepEqual(o.says(), ["界面实现，进行中"]);
   const waited = list([work[0], work[2], report("r1", 5, [reported("t1")], { pending: ["i1"] })], { calls });
   assert.ok(waited.says().includes("界面实现，进行中"));
+  // One only waited for who has no desk either: their list is there, and empty.
+  const nowhere = list([work[0], work[2], report("r1", 5, [reported("t1")], { pending: ["later"] })]);
+  nowhere.face("组员").click();
+  assert.deepEqual([nowhere.state.drawer.key, nowhere.main(), nowhere.el.drBack.hidden], ["call:later", ["这里还没有消息。"], false]);
+});
+
+test("a question stands until its own call is over, whatever came of an earlier one", () => {
+  const asks = (inv, status = "pending") => ({ id: `${inv}:ok`, kind: "approval", desk: "impl", conversation: "c-impl", thread: { kind: "desk", key: "impl" }, time: at(40), text: "", speaker: says("impl"), delegation: { invocation_id: inv, parent_invocation_id: "job" }, approval: { status, kind: "command", tool_name: "Bash", tool_input: "{}", invocation_id: inv } });
+  const next = { i2: { desk: "impl", message: "i2:prompt", parent_invocation_id: "job", swarm_role: "worker", status: "running" } };
+  const state = (more, calls) => list([...work, ...more], { calls }).says()[0];
+  assert.equal(state([asks("i2")], next), "界面实现，待答复", "the first round is answered, the second asks");
+  assert.equal(state([asks("i1")]), "界面实现，已回复", "left pending by a call that has handed in");
+  assert.equal(state([ask("i2", "impl", 39, "再改"), asks("i2")], { i2: { ...next.i2, status: "cancelled" } }), "界面实现，已取消");
+  assert.equal(state([ask("i2", "impl", 39, "再改"), asks("i2", "closed")], next), "界面实现，进行中");
 });
 
 test("the message being read out is found in the member's list, at once", () => {
@@ -372,6 +390,19 @@ test("the message being read out is found in the member's list, at once", () => 
   o.context.locatePlaying();
   assert.equal(o.state.drawer.key, "impl");
   assert.deepEqual(seen.at(-1), [o.state.nodes.get("i1:output").el, "auto"]);
+});
+
+test("when what the reader looks at goes by itself, the list stays by what comes next", () => {
+  const typing = { ...answer("r2", "lead", 23, "在等"), id: "lead:typing", kind: "typing", status: "running", delegation: { invocation_id: "job" }, reply_to: "job:prompt" };
+  const o = list([...work, typing]), { context, el, state } = o, gone = state.nodes.get("lead:typing").el, next = o.crews()[0];
+  context.bottom = false;
+  el.tl.scrollTop = 300;
+  el.tl.getBoundingClientRect = () => ({ top: 0, bottom: 600, height: 600 });
+  for (const node of o.all(".sep, [data-id]")) node.getBoundingClientRect = () => ({ top: -100, bottom: -50, height: 50 });
+  gone.getBoundingClientRect = () => (gone.isConnected ? { top: 10, bottom: 90, height: 80 } : { top: 0, bottom: 0, height: 0 });
+  next.getBoundingClientRect = () => ({ top: gone.isConnected ? 100 : 20, bottom: 200, height: 80 });
+  o.draw(work);
+  assert.deepEqual([gone.isConnected, el.tl.scrollTop], [false, 220]);
 });
 
 test("a lead who has nobody has no row, and the lists have nothing left of the old block", () => {

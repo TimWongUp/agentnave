@@ -205,6 +205,7 @@ test("the supervisor is all messages: the latest on top, opened at its top, and 
     el.office = {};
     context.layoutRooms = context.drawWires = () => {};
     layout.onclick();
+    el.drBack.hidden = false; // as a member's list has left it
     context.openScope({ kind: "channel", lead: "a", key: "x" });
     el.tl.scrollTop = 900;
     const boss = el.boss = o.add("section");
@@ -212,7 +213,7 @@ test("the supervisor is all messages: the latest on top, opened at its top, and 
     boss.onclick();
     assert.deepEqual({ ...state.drawer }, { kind: "all" });
     assert.deepEqual([o.titles(), el.tl.scrollTop], [ALL, 0]);
-    assert.deepEqual([el.drTitle.textContent, el.drAll.hidden, el.jump.hidden], ["全部消息", true, true]);
+    assert.deepEqual([el.drTitle.textContent, el.drAll.hidden, el.drBack.hidden, el.jump.hidden], ["全部消息", true, true, true]);
   }
   // Someone's answer comes in: its card goes to the top of those that are done, and the list stays where it opened.
   const say = (id, desk, extra) => ctx.c.messages.push({ id, desk, kind: "reply", time: new Date(Date.UTC(2026, 11, 24, 9, ctx.c.messages.length)).toISOString(), text: id, reply_to: "task:" + desk, speaker: { role: "member" }, ...extra });
