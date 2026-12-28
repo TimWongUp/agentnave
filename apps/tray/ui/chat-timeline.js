@@ -123,6 +123,9 @@ globalThis.ChatTimeline = (() => {
     }
   }
 
+  // A lead who waits for reports or works through them is at work: only what somebody has to answer asks for attention.
+  const asks = ({ state, data }) => state === "waiting" && !(["waiting_children", "processing_updates"].includes(data?.phase) && !data.pending_asks);
+
   // For a running member's bubble: its steps in order, and intermediate text written between them.
   function live(rec) {
     const flow = rec.source;
@@ -135,7 +138,7 @@ globalThis.ChatTimeline = (() => {
         if (e.data.text?.trim()) said.push({ id: e.item_id, text: e.data.text, at: e.at || "" });
       } else if (e.kind !== "usage") {
         const text = stepLabel(e);
-        if (text) steps.push({ id: e.item_id, text, state: e.state, at: e.at, ms: e.data.duration_ms });
+        if (text) steps.push({ id: e.item_id, text, state: e.state, asks: asks(e), at: e.at, ms: e.data.duration_ms });
       }
     }
     return { steps, said };

@@ -1556,10 +1556,10 @@ test("the account is told on the card a resting pointer brings up, and nowhere i
 test("a scroll writes nothing to the page while nothing about it changes", () => {
   const take = (file, name) => readFileSync(`${__dirname}/../${file}`, "utf8").match(new RegExp(`^ *function ${name}\\(\\) \\{[\\s\\S]*?^ *\\}`, "m"))[0];
   const writes = [], node = (values) => new Proxy(values, { set: (on, key, value) => { writes.push(key); on[key] = value; return true; } });
-  const { setText, setHidden } = createPage().context.AN, state = { unseen: 0 };
-  const el = { jump: node({ hidden: true, textContent: "0 条新消息 ↓" }) }, menu = node({ hidden: true });
-  const page = vm.createContext({ el, menu, state, setText, setHidden, L: (zh) => zh, nearBottom: () => false });
-  vm.runInContext(`${take("chat.js", "updateJump")}\n${take("actions.js", "closeMenu")}`, page);
+  const { setText, setHidden, setAttr } = createPage().context.AN, state = { unseen: 0 };
+  const el = { jump: node({ hidden: true, textContent: "0 条新消息 ↓", hasAttribute: () => false }) }, menu = node({ hidden: true });
+  const page = vm.createContext({ el, menu, state, setText, setHidden, setAttr, L: (zh) => zh, nearBottom: () => false });
+  vm.runInContext(`${take("chat.js", "askAway")}\n${take("chat.js", "updateJump")}\n${take("actions.js", "closeMenu")}`, page);
   for (let frame = 0; frame < 5; frame++) vm.runInContext("updateJump(); closeMenu();", page);
   assert.deepEqual(writes, []);
   state.unseen = 2; menu.hidden = false; writes.length = 0;

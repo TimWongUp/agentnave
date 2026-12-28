@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 from mcp import Client
+from mcp_startup import client_after_startup
 
 from agentnave import mcp_runtime, wait_guidance
 from agentnave.host import Host
@@ -1990,8 +1991,8 @@ async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_life
     monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
     monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
 
-    async with Client(mcp) as client:
-        # 1. Fresh server is restart_safe.
+    async with client_after_startup() as client:
+        # 1. The idle server is restart_safe after startup cleanup.
         listed0 = cast(
             dict[str, Any], (await client.call_tool("list_invocations", {})).structured_content
         )

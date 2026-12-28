@@ -15,9 +15,7 @@ _TASKS = re.compile(r"(\d+) task\(s\)")
 
 
 class AgyScreen(Screen):
-    """Adds the edits agy 1.5 sends that Claude's Ink does not: erase and delete characters
-    (`CSI X`, `CSI P`) and reverse index (`ESC M`). Without them old text stays beside the
-    new, and the footer reads as glued to a rule."""
+    """Adds agy's delete characters (`CSI P`), reverse index (`ESC M`) and state events."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -42,18 +40,15 @@ class AgyScreen(Screen):
             return
         if (
             code.startswith("\x1b[")
-            and code[-1] in "XP"
-            and (code[2:-1].isdigit() or code == code[:2] + code[-1])
+            and code.endswith("P")
+            and (code[2:-1].isdigit() or code == "\x1b[P")
         ):
             count = int(code[2:-1] or 1) or 1
             line = self.lines[self.row]
             end = min(self.col + count, 200)
             self._clear_split_chars(self.col, end)
-            if code[-1] == "X":
-                line[self.col : end] = [" "] * (end - self.col)
-            else:
-                del line[self.col : end]
-                line.extend([" "] * (200 - len(line)))
+            del line[self.col : end]
+            line.extend([" "] * (200 - len(line)))
             return
         super().escape(code)
 

@@ -1220,6 +1220,10 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* ---- conversation column ---- */
 .conv { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--bg); }
 .conv-head { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 54px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+.dr-back { flex: none; display: grid; place-items: center; width: 24px; height: 32px; margin: 0 -4px 0 -8px; border-radius: 8px; color: var(--muted); cursor: pointer; }
+.dr-back[hidden] { display: none; }
+.dr-back:hover { background: var(--card-hover); color: var(--ink); }
+.dr-back svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .dr-ico { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: var(--card-hover); color: var(--muted); overflow: hidden; }
 .dr-ico .avatar { width: 32px; height: 32px; border-radius: 10px; }
 .dr-ico .head { width: 32px; height: 32px; border-radius: 27%; }
@@ -1324,7 +1328,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .tail { white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 /* Jump highlight ring animates pure opacity on a pseudo-element instead of per-frame box-shadow repaint. */
 .note { position: relative; }
-.gl-grp.flash::before, .msg.flash .bub::before, .note.flash::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); pointer-events: none; animation: flash-ring 1.5s var(--ease-out) forwards; }
+.gl-grp.flash::before, .msg.flash .bub::before, .note.flash::before, .crew.flash::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid color-mix(in srgb, var(--accent) 70%, transparent); pointer-events: none; animation: flash-ring 1.5s var(--ease-out) forwards; }
 @keyframes flash-ring { from { opacity: 1; } to { opacity: 0; } }
 .handoff-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg[data-brief] .bub.fold { max-height: none; }
@@ -1340,6 +1344,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .note[data-kind="approval"] .note-detail { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .jump { position: absolute; right: 18px; bottom: 16px; z-index: 4; padding: 7px 14px; border-radius: 99px; background: var(--accent); color: var(--accent-ink); font-size: var(--text-xs); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; box-shadow: 0 6px 18px #0005; cursor: pointer; opacity: 1; transform: translate3d(0, 0, 0) scale(1); visibility: inherit; transition: opacity var(--dur-pop) var(--ease-out), transform var(--dur-pop) var(--ease-out), visibility 0s; }
+.jump[data-tone="ask"] { background: var(--office-ask); color: #1b1204; }
 .jump[hidden] { display: inline-block !important; opacity: 0; transform: translate3d(0, var(--shift-md), 0) scale(var(--scale-pop)); visibility: hidden; pointer-events: none; transition: opacity var(--dur-pop-out) var(--ease-out), transform var(--dur-pop-out) var(--ease-out), visibility 0s var(--dur-pop-out); }
 .blank { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 40px; color: var(--muted); font-size: var(--text-sm); }
 .blank[hidden] { display: none; }
@@ -1544,48 +1549,39 @@ dialog.act::backdrop { background: #0006; }
 .tp-im .m-aside { order: 2; margin: 5px 0 0; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--muted); white-space: pre-line; overflow-wrap: anywhere; }
 .tp-im .m-aside[hidden] { display: none; }
 
-/* ---- a team under the task it works on: one step in, a row for each member, and in it what passed between them and the lead ---- */
-.tm { margin: 14px 0 2px 44px; padding-left: 12px; border-left: 1px solid var(--line-strong); min-width: 0; }
-.tm-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: var(--text-xs); line-height: var(--lh-snug); color: var(--muted); }
-.tm-title { min-width: 0; }
-.tm-all { flex: none; padding: 2px 6px; margin-right: -6px; border-radius: 6px; font-size: var(--text-xs); color: var(--muted); cursor: pointer; }
-.tm-all:hover { background: var(--hover); color: var(--ink); }
-.tm-list { margin-top: 4px; }
-.tm-row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; column-gap: 10px; align-items: baseline; width: calc(100% + 12px); margin: 0 -6px; padding: 7px 6px; border-radius: 8px; text-align: left; cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out); }
-.tm-row:hover { background: var(--hover); }
-.tm-ava { grid-row: 1 / span 3; align-self: start; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 28px; }
-.tm-face { display: flex; }
-.tm-rank { font-size: var(--text-xs); line-height: var(--lh-tight); color: var(--muted); white-space: nowrap; }
-.tm-face :is(.avatar, .head, .model-logo, .model-logo > *) { width: 28px; height: 28px; border-radius: 27%; }
-.tm-face .head { background-color: var(--im-member); }
-.tm-who { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.tm-name { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); font-weight: var(--fw-semibold); line-height: var(--lh-snug); color: var(--ink); }
-.tm-model { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); color: var(--muted); }
-.tm-end { display: flex; align-items: baseline; gap: 10px; font-size: var(--text-xs); color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.tm-line, .tm-why { grid-column: 2 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--soft); }
-.tm-why { color: var(--muted); }
-.tm-why:empty, .tm-line:empty { display: none; }
-.tm-body { padding: 0 0 12px 38px; }
-.tm-body[hidden] { display: none; }
-.tm-one[data-mode="peek"] .tm-body > :not([data-live]) { display: none; }
-.tm-notes { margin-top: 6px; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--muted); overflow-wrap: anywhere; }
-.tm-notes[hidden] { display: none; }
-/* Between the two everyone is on one side, and the words need no more room than they take. */
-.tp-im .tm-body .msg, .tp-im .tm-body .note[data-kind="notice"]:not(.has-progress) { align-items: flex-start; min-height: 0; margin-top: 12px; padding: 0; }
-.tp-im .tm-body > :first-child { margin-top: 4px; }
-.tp-im .tm-body .m-h::after { display: none; }
-.tp-im .tm-body :is(.msg, .note, .note[data-kind="notice"]) .m-ava, .tp-im .tm-body .m-model { display: none; }
-.tp-im .tm-body .msg .m-h, .tp-im .tm-body .note[data-kind="notice"]:not(.has-progress) > .note-head { display: flex; flex-flow: row wrap; align-items: baseline; gap: 2px 8px; width: 100%; }
-.tp-im .tm-body :is(.m-row1, .m-row2) { display: contents; }
-.tp-im .tm-body :is(.msg, .msg.boss, .note[data-kind="notice"]) .m-row1 > time { order: 9; margin: 0 0 0 auto; padding: 0 0 0 4px; }
-.tp-im .tm-body .msg .more { margin: -27px 0 7px 5px; }
-.tp-im .tm-body .msg.boss .bub { --im-bub: transparent; --im-ink: var(--soft); --im-edge: var(--line-strong); }
-.tp-im .tm-body .note.has-progress { width: 100%; max-width: 100%; margin: 12px 0 0; }
-.tp-im .tm-body .note.ask-card { width: 100%; max-width: 100%; margin: 12px 0 0; padding: 10px 12px; box-sizing: border-box; }
-.tp-im .tm-one[data-mode="peek"] :is(.m-h, .ask-card > .m-name, .ask-card > .ask-status) { display: none; }
-.tm-one[data-mode="peek"][data-asks] .typing-msg { display: none; }
-.tp-im .tm-one[data-mode="peek"] .tm-body > [data-live] { margin-top: 2px; }
-.tm-one[data-mode="peek"] .run-text { max-height: 3.2em; }
+/* ---- a lead's members, a row of faces under the lead's last bubble of a task: who is at work or back is told by the sign on each ---- */
+.crew { position: relative; margin: 8px 0 0 44px; min-width: 0; font-size: var(--text-xs); line-height: var(--lh-normal); color: var(--muted); }
+.crew-faces, .crew-rest { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 3px; }
+.crew-rest { margin-top: 4px; }
+.crew :is(.crew-faces, .crew-rest, .crew-notes)[hidden] { display: none; }
+.crew :is(.crew-one, .crew-more) { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; padding: 3px; border-radius: 9px; font-size: var(--text-xs); color: var(--muted); white-space: nowrap; cursor: pointer; transition: background-color var(--dur-hover) var(--ease-out); }
+.crew :is(.crew-one, .crew-more):hover { background: var(--hover); color: var(--ink); }
+.crew-ava { position: relative; flex: none; display: flex; }
+.crew-face { display: flex; transition: opacity var(--dur-hover) var(--ease-out); }
+.conv .crew-face :is(.avatar, .head, .model-logo, .model-logo > *) { width: 24px; height: 24px; border-radius: 27%; }
+.crew-face .head { background-color: var(--im-member); }
+.crew-ava .sign { position: absolute; right: -4px; bottom: -4px; width: 13px; height: 13px; border-radius: 50%; background: var(--im-bg); }
+.crew-one:not([data-tone="run"], [data-tone="ask"]) .crew-face { opacity: .55; }
+.crew-one:not([data-tone="run"], [data-tone="ask"]) .sign { --tone: var(--muted); }
+.crew[data-over] .crew-face { opacity: .4; }
+.crew[data-over] .crew-one:not([data-tone="bad"]) .sign { display: none; }
+.crew-one:is(:hover, :focus-visible) .crew-face { opacity: 1; }
+.crew-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--soft); }
+.crew-faces :is(.crew-name, .crew-one:not([data-tone="ask"]) .crew-word) { display: none; }
+.crew-rest .crew-one { padding-right: 8px; }
+.crew .crew-one[data-tone="ask"] { gap: 5px; padding-right: 6px; background: color-mix(in srgb, var(--office-ask) 16%, var(--im-bg)); box-shadow: inset 0 0 0 1px var(--office-amber); color: var(--office-amber); font-weight: var(--fw-semibold); }
+.crew .crew-one[data-tone="ask"]:hover { background: color-mix(in srgb, var(--office-ask) 26%, var(--im-bg)); }
+.crew .crew-more { min-width: 28px; height: 30px; gap: 2px; justify-content: center; padding: 0 5px; font-variant-numeric: tabular-nums; font-weight: var(--fw-medium); }
+.crew .crew-more[hidden] { display: none; }
+.crew .crew-more[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.crew .crew-more[data-tone="ask"] { color: var(--office-amber); box-shadow: inset 0 0 0 1px var(--office-amber); }
+.crew-more i { font-style: normal; font-weight: var(--fw-semibold); }
+.crew-more i:empty { display: none; }
+.crew-notes { margin-top: 4px; overflow-wrap: anywhere; }
+.crew-retry, .crew-notes summary { width: max-content; max-width: 100%; font-size: var(--text-xs); color: var(--muted); cursor: pointer; }
+.crew-retry { text-decoration: underline; text-underline-offset: 2px; }
+.crew-notes :is(.crew-retry, summary):hover { color: var(--ink); }
+.crew-notes pre { max-height: 240px; margin: 4px 0 0; overflow: auto; white-space: pre-wrap; font: var(--text-xs)/var(--lh-normal) var(--mono); }
 .tp-im .note .m-ava { display: none; }
 .tp-im .msg[data-peer] .bub.fold { max-height: none; font-size: var(--text-xs); cursor: pointer; }
 .tp-im .msg[data-peer] .bub.fold::after { display: none; }
