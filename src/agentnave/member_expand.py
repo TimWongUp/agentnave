@@ -9,6 +9,7 @@ from typing import Literal, cast, get_args
 from pydantic import Field
 
 from agentnave import provider_health, quota_snapshot
+from agentnave.bot_seats import specialist_accounts
 from agentnave.host import Host
 from agentnave.member_summary import (
     DEFAULT_ACCOUNT,
@@ -248,6 +249,9 @@ class ProviderEntry(StrictModel):
     permitted: bool
     show_permitted: bool
     available_modes: list[Mode] = Field(default_factory=list[Mode])
+    specialist_accounts: dict[str, list[str]] = Field(
+        default_factory=dict[str, list[str]], exclude_if=lambda v: not v
+    )
     installed: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     permission: PermissionTier | None = Field(default=None, exclude_if=lambda v: v is None)
     any_model: AnyModelFlag | None = Field(default=None, exclude_if=lambda v: v is None)
@@ -465,13 +469,14 @@ def project_all_providers(
     supported_options_by_provider: Mapping[ProviderName, str],
 ) -> dict[ProviderName, ProviderEntry]:
     """Build all providers merged by provider key for `list_members(provider='all')`."""
-    return {
-        provider: build_provider_entry(
-            provider,
-            snapshot,
-            excluded,
-            host,
-            supported_options_by_provider[provider],
+    entries: dict[ProviderName, ProviderEntry] = {}
+    for provider in _ALL_PROVIDERS:
+        entry = build_provider_entry(
+            provider, snapshot, excluded, host, supported_options_by_provider[provider]
         )
-        for provider in _ALL_PROVIDERS
-    }
+        models = dict.fromkeys([*(row.model for row in entry.models), *entry.selectable_models])
+        entry.specialist_accounts = specialist_accounts(
+            provider, [m for m in models if m.strip() and m != "*"], snapshot, excluded, host
+        )
+        entries[provider] = entry
+    return entries

@@ -10,14 +10,12 @@
 
 ## 新建员工
 
-用户要建员工时逐题问，问完用一份提议交给用户确认，不先甩整份草稿：
+用户明确要建员工时，从一句话拟名称、未占用的英文 `id` 和职责，直接提交提议。仅职责不清时问一句。按用户指定的账号、模型、档位和习惯填写，指定项不可用就说明阻塞，不擅自替换。
 
-1. 依次问职责与名称、账号、模型、推理档、工作习惯，一次只问一题，每题给推荐项和理由。
-2. 账号题用 `list_members(provider="all")`（T3 下用 `list_members()`）列出全部可用的 CLI 与账号（含默认账号和干净账号），推荐项排在最前。选项框放不下时，先在正文列全，再让用户选。
-3. 模型题用 `list_members(provider=...)` 的 `provider_details.selectable_models`（或 `provider="all"` 对应平台的 `selectable_models`）列全，不只看 `members`/`models` 行。备选优先推荐同模型的另一个账号。
-4. 技能与 MCP 不逐项问。读 `specialist_library(action="list")` 的清单后直接推荐，说明用途。
-5. 调一次 `specialist_library(action="propose")`：员工写进 `new_bots`，技能与 MCP 写进同 `id` 的 `bot_assignments`，每项 `description` 用用户的语言写清用途。`id` 用能看出职责的英文，建后不可改。
-6. 请用户在 App「设置 → 专业员工」核对并点「同意并应用」。不代点，确认前不派活。
+1. 用 `list_members()` 核对宿主和已有员工。普通宿主查 `list_members(provider="all")` 的 `providers`，优先当前 CLI，否则取首个能派活的。按 `specialist_accounts` 查每个模型能派专业员工的账号，缺省表示没有已核实的组合。普通任务的 `available_modes`、账号和模型行可能排除宿主自身，不能据此过滤专业员工。默认账号（`default`，提交时省略 `account`）能派活就优先，否则按返回顺序取首个能派活的账号。没有可用组合就报告。
+2. 模型按用户点名、任务默认（`default` 为 true 或含 `task`）、同 CLI 其他模式默认、`selectable_models` 首个键的顺序选，核对可用性，不按模型行顺序猜默认。T3 按 CLI 查 `list_members(provider=...)`，不传 `all`，同序看 `members` 的 `default` 和 `provider_details.selectable_models`。会议名单无法核实任务账号和任务默认，说明未核实项。发生替换时说明原因。
+3. 需要技能或 MCP 时查 `specialist_library(action="list")`，直接推荐并用用户的语言写清用途。调一次 `specialist_library(action="propose")`，将员工和固定工位写进 `new_bots`，技能与 MCP 写进同 `id` 的 `bot_assignments`。
+4. 告知所选工位和替换原因，请用户在 App「设置 → 专业员工」核对并点「同意并应用」。标识建后不可改。不代点，确认前不派活。
 
 ## 选位与启动入口
 

@@ -260,6 +260,9 @@
   };
 
 
+  if (q.has("noseat")) {
+    for (const cli of Object.values(mockMembersData.detected)) cli.installed = false;
+  }
   const mockOrchestration = {
     document: { version: 1, preset: "split", apps: { codex: "off" }, meeting: { count: 4, seats: [{ provider: "codex" }] } },
     error: null,
@@ -2325,7 +2328,11 @@ All checks passed!
     }
     if (path === "/app/provider-health") return { providers: structuredClone(mockHealth), accounts: Object.fromEntries(mockAccounts.map((a) => [a.id, a.label])) };
     if (path.split("?")[0] === "/settings/members") return structuredClone(mockMembersData);
-    if (path === "/app/orchestration") return structuredClone(mockOrchestration);
+    if (path === "/app/orchestration") {
+      // Serve the repository root to preview the same bundled templates as the tray.
+      const presets = await realFetch("../../../src/agentnave/seat_presets.json");
+      return { ...structuredClone(mockOrchestration), seat_presets: presets.ok ? await presets.json() : [] };
+    }
     if (path === "/app/seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.model?.decision_provider || "gemini"] === true };
     if (path === "/app/t3-seats") return structuredClone(mockT3Seats);
     if (path === "/app/review-slots") return structuredClone(mockReviewSlots);
