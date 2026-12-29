@@ -788,6 +788,9 @@ def _pin_t3_child_arguments(name: str, arguments: dict[str, Any], tool: Any) -> 
 class _Server(MCPServer[Runtime]):
     @scoped
     async def list_tools(self) -> list[Any]:
+        # mcp_run_card imports this module.
+        from agentnave.mcp_run_card import RUN_CARD_RESOURCE_URI
+
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
         bots = configured_bots()
         mode = orchestration_mode(HOST)
@@ -896,12 +899,12 @@ class _Server(MCPServer[Runtime]):
                 update["description"] = inspect.cleandoc(description)
             meta = dict(tool.meta or {})
             if name == "start_agent":
-                meta["ui"] = {"resourceUri": "ui://agn/run-card.html"}
+                meta["ui"] = {"resourceUri": RUN_CARD_RESOURCE_URI}
                 if HOST.name == "codex":
-                    meta["openai/outputTemplate"] = "ui://agn/run-card.html"
+                    meta["openai/outputTemplate"] = RUN_CARD_RESOURCE_URI
             elif name == "run_card_state":
                 meta["ui"] = {
-                    "resourceUri": "ui://agn/run-card.html",
+                    "resourceUri": RUN_CARD_RESOURCE_URI,
                     "visibility": ["app"],
                 }
                 if HOST.name == "codex":
