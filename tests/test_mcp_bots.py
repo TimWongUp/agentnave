@@ -915,6 +915,43 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
 
 
 @pytest.mark.asyncio
+async def test_queued_bot_turn_uses_the_mcps_assigned_when_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, _, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+
+    def assign(mcp_ids: list[str]) -> None:
+        demo = {"id": "demo", "name": "Demo", "command": sys.executable, "args": ["-c", "pass"]}
+        demo |= {"env": {}, "secret_env_keys": []}
+        (data_dir / "library.json").write_text(
+            json.dumps(
+                {"version": 1, "skills": [], "mcps": [demo], "bot_mcps": {"alpha": mcp_ids}}
+            ),
+            encoding="utf-8",
+        )
+
+    assign(["demo"])
+    async with Client(mcp) as client:
+
+        async def call(tool: str, **arguments: Any) -> dict[str, Any]:
+            result = await client.call_tool(tool, {**arguments, "manager_session_id": "boss-mcp"})
+            assert not result.is_error, result.content
+            return _payload(result.structured_content)
+
+        started = await call(
+            "start_bot", bot="alpha", prompt="SLOW_WRITE first", cwd=str(work_dir), wait=False
+        )
+        first_id = started["invocation_id"]
+        await call("send_to_agent", invocation_id=first_id, mode="queue", message="second")
+        assign([])  # the user takes the MCP away while the turn is queued
+        [ended] = (await call("wait", ids=[first_id]))["updates"]
+        await call("wait", ids=[ended["queued_continuation"]["next_invocation_id"]])
+    turns = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+    assert [("--mcp-config" in turn["argv"]) for turn in turns] == [True, False]
+
+
+@pytest.mark.asyncio
 async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

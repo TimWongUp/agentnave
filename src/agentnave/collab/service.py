@@ -938,6 +938,7 @@ class CollabHub:
                     next_request,
                     None,
                     record.state.id,
+                    manager_model=task.manager_model,
                     manager_session_id=queued.manager_session_id,
                     manager_workspace=record.state.manager_session,
                     role=task.role,
@@ -955,6 +956,7 @@ class CollabHub:
                     if lead is not None and reserved_id is not None
                     else None,
                     on_turn_complete=self.swarm.turn_complete if lead is not None else None,
+                    explicit_model=task.explicit_model,
                 )
                 if reserved_id is not None:
                     self.sidecar.bind_conversation(
@@ -1013,6 +1015,7 @@ class CollabHub:
                 session_id=session_id,
                 worker_channel=None,
                 context_data="",
+                mcp_bridge=None,  # start_task reads what the user assigns now
             )
         return InvocationRequest(
             provider=cast(

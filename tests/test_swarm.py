@@ -559,6 +559,56 @@ async def test_continued_lead_can_still_dispatch(
         await _assert_all_released(client)
 
 
+async def test_queued_turn_saves_the_same_choices_as_the_first(swarm: Path) -> None:
+    """Whatever the first dispatch chose must survive on the queued turn's record: a later resume
+    reads it from there. Add a field below only when it belongs to one turn."""
+    of_one_turn = {"id", "prompt", "time", "elapsed_ms", "output"}
+    of_one_turn |= {"invocation_id", "root_invocation_id", "session_id"}
+    named = {"model": "opus", "effort": "high"}  # the seat itself runs sonnet
+    async with Client(mcp) as client:
+        start = await _call(
+            client,
+            "start_agent",
+            cwd=str(swarm),
+            manager_session_id="owner",
+            manager_model="supervisor-model",
+            tasks=[_task("lead-resumable", role="lead", provider_options=named)],
+        )
+        await _until((swarm / "lead-ready").exists)
+        await _call(
+            client,
+            "send_to_agent",
+            invocation_id=start["invocation_id"],
+            manager_session_id="owner",
+            mode="queue",
+            message="lead-only",
+        )
+        (swarm / "lead-finish").touch()
+        ended = await _result(client, start["invocation_id"])
+        queued = await _result(client, ended["queued_continuation"]["next_invocation_id"])
+        first, second = (
+            turn.model_dump(exclude=of_one_turn) for turn in _saved_turns(start["conversation_id"])
+        )
+        assert first["explicit_model"] and first["manager_model"] == "supervisor-model"
+        assert second == first
+
+        resumed = await _call(
+            client,
+            "start_agent",
+            manager_session_id="owner",
+            tasks=[
+                {
+                    "prompt": "lead-only",
+                    "session_id": queued["session_id"],
+                    "swarm_role": "sub_boss",
+                }
+            ],
+        )
+        await _result(client, resumed["invocation_id"])
+        last = _saved_turns(start["conversation_id"])[-1]
+        assert (last.model, last.effort) == ("opus", "high")
+
+
 async def test_queued_lead_turn_is_voided_after_swarm_is_switched_off(swarm: Path) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
     async with Client(mcp) as client:
