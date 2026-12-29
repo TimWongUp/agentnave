@@ -26,7 +26,7 @@ from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.collab.sidecar import SwarmSpec, WorkerSidecar
 from agentnave.core import TASK_SEPARATOR, InvocationManager
 from agentnave.db import Database
-from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
+from agentnave.decision_model import Answers, Choice, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
 from agentnave.models import Host, InvocationRequest
 from agentnave.seat_recommendation import RecommendationError
@@ -1112,14 +1112,133 @@ async def test_auto_leader_skips_blocked_hard_tier_and_records_only_eligible_dir
     assert [c["status"] for c in seats["worker-easy"]] == ["backup"]
 
 
+@pytest.mark.parametrize("access", ["read", "write"])
+async def test_leader_general_group_follows_enablement(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text())
+    base = {**doc["seats"][0], "difficulty": "medium"}
+    worker = {**base, "id": "worker-medium"}
+    explorer = {
+        **base,
+        "id": "explorer-medium",
+        "kind": "explorer",
+        "role": "探索",
+        "access": "read",
+    }
+    doc.update(picker="decision", enabled_roles=["worker", "explorer"], seats=[worker, explorer])
+    file.write_text(json.dumps(doc))
+    monkeypatch.setattr(
+        decision_engine,
+        "client_for_config",
+        Mock(side_effect=AssertionError("unexpected decision")),
+    )
+    args = dict(task="investigate", access=access, swarm_role="sub_boss")
+    async with Client(mcp) as client:
+        result = await _call(client, "recommend_seat", **args)
+        assert result["seat"] == "worker-medium"
+        started = await _start(client, swarm, "lead-only", seat="auto", access=access)
+        assert started["recommendation"]["seat"] == "worker-medium"
+        await _result(client, started["invocation_id"])
+        assert _saved_turns(started["conversation_id"])[-1].access == access
+        worker.update(model="blocked")
+        provider_health.record(file.parent, "claude", "auth", "blocked")
+        file.write_text(json.dumps(doc))
+        blocked = await client.call_tool("recommend_seat", args)
+        assert blocked.is_error and "no_candidates" in str(blocked.content)
+        doc["seats"] = [explorer]
+        file.write_text(json.dumps(doc))
+        empty = await client.call_tool("recommend_seat", args)
+        assert empty.is_error and "no_candidates" in str(empty.content)
+        doc["enabled_roles"] = ["explorer"]
+        file.write_text(json.dumps(doc))
+        fallback = await _call(client, "recommend_seat", **args)
+        assert fallback["seat"] == "explorer-medium" and "disabled" in fallback["note"]
+
+
+async def test_leader_custom_requires_match_when_worker_unavailable(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text())
+    base = {**doc["seats"][0], "difficulty": "medium"}
+    doc.update(
+        picker="decision",
+        enabled_roles=["worker", "explorer"],
+        seats=[
+            {**base, "kind": "custom", "role": "art", "id": "art"},
+            {**base, "kind": "explorer", "role": "探索", "id": "explorer-medium", "access": "read"},
+            {**base, "id": "worker-medium", "model": "blocked"},
+        ],
+    )
+    file.write_text(json.dumps(doc))
+    provider_health.record(file.parent, "claude", "auth", "blocked")
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            assert isinstance(request.input, str)
+            choice = request.questions["role"]
+            assert isinstance(choice, Choice) and set(choice.options) == {
+                "custom:art",
+                "none:no_match",
+            }
+            return {
+                "role": ChoiceAnswer("custom:art" if "draw" in request.input else "none:no_match")
+            }
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    async with Client(mcp) as client:
+        args = dict(access="read", swarm_role="sub_boss")
+        assert (await _call(client, "recommend_seat", task="draw", **args))["seat"] == "art"
+        blocked = await client.call_tool("recommend_seat", dict(task="inspect", **args))
+        assert blocked.is_error and "no_candidates" in str(blocked.content)
+
+
+async def test_leader_custom_fallback_keeps_general_direction(swarm: Path) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text())
+    base = {**doc["seats"][0], "difficulty": "medium"}
+    doc.update(
+        enabled_roles=["worker", "explorer"],
+        seats=[
+            {**base, "kind": "custom", "role": "art", "id": "art", "model": "blocked"},
+            {**base, "kind": "explorer", "role": "探索", "id": "explorer-medium", "access": "read"},
+            {**base, "id": "worker-medium"},
+        ],
+    )
+    file.write_text(json.dumps(doc))
+    provider_health.record(file.parent, "claude", "auth", "blocked")
+    async with Client(mcp) as client:
+        for disabled in (False, True):
+            if disabled:
+                doc["enabled_roles"] = ["explorer"]
+                file.write_text(json.dumps(doc))
+            start = await _start(client, swarm, "lead-only", seat="art", access="read")
+            fallback = start["seat_fallback"]
+            assert fallback["fallback_seat"] == ("explorer-medium" if disabled else "worker-medium")
+            if disabled:
+                assert "disabled" in fallback["note"]
+            await _result(client, start["invocation_id"])
+
+
 async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
     doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
+    doc["enabled_roles"].append("explorer")
     doc["seats"].extend(
         [
+            {
+                **easy,
+                "id": "explorer-medium",
+                "kind": "explorer",
+                "role": "探索",
+                "access": "read",
+                "difficulty": "medium",
+            },
             {**easy, "id": "worker-hard", "difficulty": "hard", "model": "opus"},
             {**easy, "id": "art", "kind": "custom", "role": "art", "difficulty": "medium"},
         ]
@@ -1129,6 +1248,10 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
     class Decider:
         def evaluate(self, request: DecisionRequest) -> Answers:
             assert set(request.questions) == {"role2", "role3", "difficulty3"}
+            lead, worker = request.questions["role2"], request.questions["role3"]
+            assert isinstance(lead, Choice) and isinstance(worker, Choice)
+            assert "general:explorer" not in lead.options and "team lead" in lead.instructions
+            assert "general:explorer" in worker.options
             return {
                 "role2": ChoiceAnswer("custom:art"),
                 "role3": ChoiceAnswer("general:worker"),

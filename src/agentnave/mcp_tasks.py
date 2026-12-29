@@ -278,7 +278,7 @@ def _select_fallback(
             raise ValueError(problem)
     if (
         not configured.fallbacks
-        and specialist_fallback_seat(seat_name, runtime.HOST, access) is None
+        and specialist_fallback_seat(seat_name, runtime.HOST, access, sub_boss=sub_boss) is None
     ):
         return None, None
     randomize = uses_random_candidates(seat_name, runtime.HOST)
@@ -288,6 +288,7 @@ def _select_fallback(
         runtime.HOST,
         runtime.task_excluded_providers(),
         access=access,
+        sub_boss=sub_boss,
         image=is_image_seat(seat_name),
         randomize=randomize,
         allow_native_subagent=not sub_boss,
@@ -540,6 +541,7 @@ async def launch_task(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPay
         seat_key or "",
         runtime.HOST,
         access=launch.access,
+        sub_boss=launch.sub_boss,
         explicit=launch.session_id is not None
         or launch.provider is not None
         or launch.account is not None

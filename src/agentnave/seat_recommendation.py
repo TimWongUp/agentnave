@@ -43,6 +43,7 @@ from agentnave.orchestration_roles import (
     SeatMetadata,
 )
 from agentnave.read_snapshot import scoped
+from agentnave.seat_fallbacks import LEAD_EXPLORER_NOTE, lead_general_group
 from agentnave.seats import read_decision_model, read_seats, safe_seats
 from agentnave.transport.sections import opening
 
@@ -183,7 +184,13 @@ INSTRUCTIONS = (
     "only for a clear match, even if blocked. For ordinary code prefer general exploration "
     "for investigation and general execution for implementation."
 )
+_LEAD_INSTRUCTIONS = (
+    "Choose a team lead for the whole assignment, regardless of this turn's access. "
+    "Choose a custom specialty only for a clear match. Otherwise choose the general role "
+    "or no match if there is no general role."
+)
 NO_SPECIALIST_MATCH_KEY = "none:no_match"
+NO_LEAD_MATCH = "No usable general seat or matching custom seat for sub_boss."
 _LEVELS = tuple(_DIFFICULTY_MEANING)
 
 
@@ -201,9 +208,16 @@ def direction(seat: CustomSeatStatus | SeatMetadata) -> Direction:
     return Direction(key, describe(seat), seat.difficulty)
 
 
-def sub_boss_seats(seats: Mapping[str, CustomSeatStatus | SeatMetadata]) -> set[str]:
-    """Keep medium, hard, and ungraded seats for sub_boss; exclude easy seats."""
-    return {name for name, seat in seats.items() if seat.difficulty != "easy"}
+def sub_boss_seats(
+    seats: Mapping[str, CustomSeatStatus | SeatMetadata], *, worker_enabled: bool
+) -> set[str]:
+    """Choose the general group before accounting for temporarily unavailable seats."""
+    general = lead_general_group(worker_enabled)
+    return {
+        name
+        for name, seat in seats.items()
+        if seat.kind in (general, "custom") and seat.difficulty != "easy"
+    }
 
 
 def sub_boss_note(
@@ -272,12 +286,15 @@ def seat_request(questions: Sequence[SeatQuestion]) -> DecisionRequest:
         texts.append(f"{tag}\n{item.text}" if tag else item.text)
         scope = f" Decide only for {tag}." if tag else ""
         roles = item.roles
+        if item.sub_boss and NO_SPECIALIST_MATCH_KEY in roles:
+            roles[NO_SPECIALIST_MATCH_KEY] = "No custom specialty matches this task."
         if len(roles) > MAX_OPTIONS:
             raise RecommendationError(
                 "config_error", f"Too many directions ({len(roles)} > {MAX_OPTIONS})."
             )
         if len(roles) > 1:
-            prompts["role" + item.suffix] = Choice(INSTRUCTIONS + scope, roles)
+            instructions = _LEAD_INSTRUCTIONS if item.sub_boss else INSTRUCTIONS
+            prompts["role" + item.suffix] = Choice(instructions + scope, roles)
         if item.graded:
             prompts["difficulty" + item.suffix] = Score(
                 "Rate what remains undecided, independent of role, task length or file count."
@@ -356,6 +373,7 @@ class _Catalog:
 
     config: DecisionModelConfig
     seats: Mapping[str, CustomSeatStatus]
+    worker_enabled: bool = False
     bots: tuple[BotConfig, ...] = ()
     host: Host | None = None
     excluded: frozenset[str] = frozenset()
@@ -439,7 +457,15 @@ def _catalog(
         config = decision_config(document)
     except DecisionError as exc:
         raise RecommendationError(exc.code, exc.message) from exc
-    return _Catalog(config, seats, bots=bots, host=host, excluded=excluded, queued=queued)
+    return _Catalog(
+        config,
+        seats,
+        worker_enabled="worker" in status.scopes,
+        bots=bots,
+        host=host,
+        excluded=excluded,
+        queued=queued,
+    )
 
 
 def _matching(
@@ -488,7 +514,7 @@ def _options_for_task(
 
     options: dict[str, _DecisionOption] = {}
     if sub_boss:
-        eligible = sub_boss_seats(usable_normal)
+        eligible = sub_boss_seats(usable_normal, worker_enabled=catalog.worker_enabled)
         usable_normal = {key: seat for key, seat in usable_normal.items() if key in eligible}
         if not usable_normal:
             reason = (
@@ -497,6 +523,10 @@ def _options_for_task(
             )
             return RecommendationError(
                 "no_candidates", f"{reason} {STAGED_NOTE}" if staged else reason
+            )
+        if all(seat.kind == "custom" for seat in usable_normal.values()):
+            options[NO_SPECIALIST_MATCH_KEY] = _NoMatchOption(
+                f"{NO_LEAD_MATCH} {STAGED_NOTE}" if staged else NO_LEAD_MATCH
             )
     for seat_id, seat in usable_normal.items():
         options[seat_id] = _NormalOption(seat_id, seat)
@@ -533,6 +563,9 @@ def _noted(
 ) -> Recommendation:
     notes = [found.note, STAGED_NOTE if staged else None]
     if sub_boss:
+        chosen = options.get(found.seat) if options else None
+        if isinstance(chosen, _NormalOption) and chosen.seat.kind == "explorer":
+            notes.append(LEAD_EXPLORER_NOTE)
         notes.append(sub_boss_note(found.difficulty, _direction_difficulties(found.seat, options)))
     return replace(found, note=" ".join(filter(None, notes)) or None)
 
@@ -1032,6 +1065,7 @@ __all__ = [
     "INSTRUCTIONS",
     "MAX_DECISION_TEXT",
     "NO_SPECIALIST_MATCH_KEY",
+    "NO_LEAD_MATCH",
     "Direction",
     "SeatQuestion",
     "direction",

@@ -66,7 +66,7 @@ from agentnave.review_slots import (
     resolve_t3_slots,
     review_slot_definition,
 )
-from agentnave.seat_fallbacks import weighted_order
+from agentnave.seat_fallbacks import LEAD_EXPLORER_NOTE, weighted_order
 from agentnave.seat_recommendation import SpecialistOption, specialist_options, specialist_pick
 from agentnave.seats import DecisionModelFileError, read_decision_model, read_seats
 from agentnave.t3_cache import (
@@ -1226,6 +1226,8 @@ def _build_item_payload(
         )
     ):
         notes.append(note)
+    if item.swarm_role == "sub_boss" and item.seat is None and resolved.kind == "explorer":
+        notes.append(LEAD_EXPLORER_NOTE)
     if resolved.filtered.excluded:
         notes.append(
             f"Skipped {len(resolved.filtered.excluded)} unavailable candidate(s): "
@@ -1376,13 +1378,9 @@ async def recommend_t3_seats(
             if item.swarm_role != "sub_boss" and discoverable_bots
             else {}
         )
-        if not usable_t3 and not spec_opts:
-            assert unavailable_t3 is not None
-            resolved[index] = unavailable_t3
-            continue
         if item.swarm_role == "sub_boss":
             eligible = seat_recommendation.sub_boss_seats(
-                {name: seat for name, (seat, _) in usable_t3.items()}
+                seats_by_name, worker_enabled=any(seat.kind == "worker" for seat in doc.seats)
             )
             usable_t3 = {name: pair for name, pair in usable_t3.items() if name in eligible}
             if not usable_t3:
@@ -1391,8 +1389,7 @@ async def recommend_t3_seats(
                     for name, _, _, filtered in considered[index]
                     if not filtered.usable
                     and filtered.earliest_reset is not None
-                    and (seat_def := seats_by_name.get(name)) is not None
-                    and seat_def.difficulty != "easy"
+                    and name in eligible
                 ]
                 reason = (
                     "No usable medium or hard T3 seat can be dispatched for sub_boss "
@@ -1404,10 +1401,21 @@ async def recommend_t3_seats(
                     seats=considered[index],
                 )
                 continue
+        elif not usable_t3 and not spec_opts:
+            assert unavailable_t3 is not None
+            resolved[index] = unavailable_t3
+            continue
         joint: dict[str, _JointOption] = {
             seat_name: _T3OptionEntry(seat_def, filtered)
             for seat_name, (seat_def, filtered) in usable_t3.items()
         }
+        if item.swarm_role == "sub_boss" and all(
+            seat.kind == "custom" for seat, _ in usable_t3.values()
+        ):
+            reason = seat_recommendation.NO_LEAD_MATCH
+            joint[seat_recommendation.NO_SPECIALIST_MATCH_KEY] = _T3NoMatchEntry(
+                reason=f"{reason} {T3_STAGED_NOTE}" if staged else reason
+            )
         joint.update(spec_opts)
         if spec_opts and not usable_t3:
             assert unavailable_t3 is not None

@@ -83,14 +83,17 @@ async def recommend_seat(
             )
         ),
     ] = None,
+    swarm_role: Literal["worker", "sub_boss"] | None = None,
 ) -> SeatRecommendationPayload:
     """Recommend an available task seat or specialist for the task without starting
     anything. Returns the selected seat/specialist and alternatives. With `review`, returns only
     the review depth and the review slots to dispatch.
     """
     if review is not None:
+        if swarm_role == "sub_boss":
+            raise ToolError("Review slots cannot act as sub_boss.")
         return await _review_depth(task, access, review)
-    found = await recommend_or_raise(task, access)
+    found = await recommend_or_raise(task, access, sub_boss=swarm_role == "sub_boss")
     return recommendation_payload(found)
 
 
