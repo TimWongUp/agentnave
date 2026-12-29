@@ -253,7 +253,7 @@ test("coming and going, starting and stopping, no tooth ever jumps or stands in 
   // One comes after another until there are seven; some are through, ask or fail, go on, and in the end nobody is at work.
   const steps = [[1, [0]], [2, [0, 1]], [3, [0, 1, 2]], [4, [0, 1, 2, 3]], [5, [1, 2, 3, 4]], [6, [1, 3, 4, 5], [2]], [7, [1, 3, 4, 5, 6], [2]], [7, [0, 1, 3, 5], [2]], [7, [5], [2]], [7, [], [2]], [7, [2, 6]], [7, []], [7, [0, 1, 2, 3, 4, 5, 6]], [5, [0, 4]]];
   // Slowly, so each has settled, and then so fast that every change comes in the middle of the one before.
-  for (const wait of [1500, 400, 130]) for (const [n, on, bad] of steps) {
+  for (const wait of [2400, 400, 130]) for (const [n, on, bad] of steps) {
     at(t);
     G.set(lead, spec(G, hosts, n, on, { bad }));
     for (const one of hosts.slice(n)) G.bare(one);
@@ -270,12 +270,69 @@ test("coming and going, starting and stopping, no tooth ever jumps or stands in 
       }
       last = now;
     }
-    if (wait === 1500) {
+    if (wait === 2400) {
       assert.deepEqual(check(G, lead, hosts.slice(0, n), t, what), Array.from({ length: n }, (_, i) => on.includes(i)), `${what}: whoever is at work is in the mesh`);
       const still = (h) => h.gear.at(t).a === h.gear.at(t + 500).a;
       assert.deepEqual([lead, ...hosts.slice(0, n)].map(still), [!on.length, ...Array.from({ length: n }, (_, i) => !on.includes(i))], `${what}: and nobody else turns`);
       for (const [i, h] of hosts.slice(0, n).entries()) assert.equal(h.gear.at(t).out, on.includes(i) ? 0 : G.OUT);
     }
+  }
+});
+
+// The speed of `at` from t on, a share of what it is when it has settled.
+const speeds = (at, t, span = 2600) => { const usual = (at(t + 9000) - at(t + 8000)) / 1000; return Array.from({ length: span / 10 }, (_, i) => (at(t + 10 * i + 10) - at(t + 10 * i)) / 10 / usual); };
+const evenly = (at, t, what) => { const all = speeds(at, t), low = Math.min(...all), high = Math.max(...all); assert.ok(low > -0.01 && high < 1.35, `${what}: from ${low.toFixed(2)} to ${high.toFixed(2)} of its speed`); };
+test("whoever starts gathers speed evenly, wherever their teeth are: nothing jerks back or races ahead before it is in step", () => {
+  let longest = 0;
+  for (let k = 0; k < 24; k++) {
+    const { G, host, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b"), host("c")], strand = host("strand"), t = 3000 + 91 * k; // over two teeth
+    const chain = (on, calm) => G.belt(strand, { long: 600, from: 254, to: 148.5, u: 1.6, on, calm });
+    // At work, through a while ago or only just, and at work again.
+    at(1000);
+    G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
+    chain(true, true);
+    at(1500);
+    G.set(lead, spec(G, hosts, 2, []));
+    chain(false);
+    at(t);
+    G.set(lead, spec(G, hosts, 2, [0]));
+    chain(true);
+    evenly((time) => lead.gear.at(time).a, t, `${k}: the large wheel`);
+    evenly((time) => hosts[0].gear.at(time).a, t, `${k}: a small one from rest`);
+    evenly((time) => strand.belt.at(time).a, t, `${k}: the chain`);
+    for (let ms = 0; ms < 3000; ms += 20) if (hosts[0].gear.at(t + ms).out === 0) { longest = Math.max(longest, ms); break; } else assert.ok(ms < 2900, `${k}: never in the mesh`);
+    // Someone new, for whom the others make room, and one of those goes to work in the same moment.
+    at(t + 3000);
+    G.set(lead, spec(G, hosts, 3, [0, 1, 2]));
+    for (const i of [0, 1, 2]) evenly((time) => hosts[i].gear.at(time).a, t + 3000, `${k}: ${i}, in the mesh, at rest or new, as the others make room`);
+    if (k % 6 === 0) for (let ms = 0; ms < 2400; ms += 60) check(G, lead, hosts, t + 3000 + ms, `${k}`);
+  }
+  assert.ok(longest <= 2100, `in the mesh after ${longest} ms at most`);
+});
+
+test("who is on the way to a place and gets another goes on from the speed they have", () => {
+  const { G, host, at } = gears(), lead = host("lead"), hosts = Array.from({ length: 5 }, (_, i) => host(`m${i}`)), one = hosts[0];
+  at(1000);
+  G.set(lead, { ...spec(G, hosts, 2, [0, 1]), calm: true });
+  for (const [t, n] of [[2000, 3], [2300, 4], [2550, 5]]) {
+    const pace = (time) => one.gear.at(time + 1).th - one.gear.at(time).th, before = t > 2000 ? pace(t) : 0;
+    at(t);
+    G.set(lead, spec(G, hosts, n, [0, 1]));
+    near(pace(t), before, 1e-5, `${n}: its pace`);
+  }
+});
+
+test("another theme while someone goes into the mesh or comes out of it: they are there, and not left halfway", () => {
+  for (const ms of [100, 600, 1100, 1700]) {
+    const { G, host, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")];
+    at(1000);
+    G.set(lead, { ...spec(G, hosts, 2, [0]), calm: true });
+    at(2000);
+    G.set(lead, spec(G, hosts, 2, [1]));
+    at(2000 + ms);
+    G.recut();
+    assert.deepEqual([hosts.map((h) => h.gear.at(2000 + ms).out), hosts.map((h) => Boolean(h.style.transform))], [[G.OUT, 0], [true, false]], `after ${ms}`);
+    check(G, lead, hosts, 5000, `after ${ms}`);
   }
 });
 
