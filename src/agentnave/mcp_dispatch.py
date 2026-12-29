@@ -122,7 +122,7 @@ class StartTask(BaseModel):
     isolation: IsolationInput | None = None
     forward: Annotated[
         ForwardSpecs | None,
-        Field(description=("Finished wait message_id as data; works with session_id.")),
+        Field(description=("Finished wait message_id as data; session_id ok.")),
     ] = None
     forward_mode: ForwardMode = "auto"
     board_keys: Annotated[list[str] | None, Field(max_length=64)] = None

@@ -797,7 +797,7 @@ button {
     var staticMsg = active > 0 ? '当前为静态快照（未启用实时刷新），请在主对话查看最新进展。' : '';
     return {
       token: '',
-      title: workers.length === 1 ? '单人任务' : ('并行任务（' + workers.length + ' 路）'),
+      title: workers.length === 1 ? '单人任务' : (workers.length + ' 个任务'),
       status: cardStatus,
       terminal: true,
       message: staticMsg,

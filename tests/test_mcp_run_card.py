@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -162,6 +163,9 @@ async def test_stdio_discovers_reads_run_card_resource_and_codex_metadata(tmp_pa
         content = read.contents[0]
         assert content.mime_type == RUN_CARD_MIME_TYPE
         html = getattr(content, "text", "")
+        # Hosts cache by address: it must name the content actually served, and be the only one.
+        digest = hashlib.sha256(html.encode("utf-8")).hexdigest()[:8]
+        assert [uri for uri in by_uri if "run-card" in uri] == [f"ui://agn/run-card-{digest}.html"]
         assert "<!DOCTYPE html>" in html
         assert "ui/initialize" in html
         assert "ui/notifications/tool-result" in html
@@ -817,7 +821,7 @@ async def test_mixed_batch_isolation_redaction_cancel_and_restart_handling(
         assert "SUPER_SECRET_PROMPT_BODY_XYZ" not in serialized_init
         assert "ANOTHER_RAW_PROMPT_BODY" not in serialized_init
         assert str(acct_dir) not in serialized_init
-        assert card["title"] == "修复代码 · 单测检查 · 异常成员"
+        assert card["title"] == "3 个任务"
 
         # Platform and account never reach the card, not even the user's own label for it.
         w_hold = card["workers"][0]

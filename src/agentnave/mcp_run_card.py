@@ -37,7 +37,11 @@ from agentnave.naming import UNKNOWN_MODEL
 from agentnave.native_prompts import NativePrompt
 from agentnave.timeline import public_text
 
-RUN_CARD_RESOURCE_URI = "ui://agn/run-card.html"
+# Hosts cache the card by its address, so the address names the very content it serves.
+_RUN_CARD_HTML = Path(__file__).with_name("run_card.html").read_text(encoding="utf-8")
+RUN_CARD_RESOURCE_URI = (
+    f"ui://agn/run-card-{hashlib.sha256(_RUN_CARD_HTML.encode('utf-8')).hexdigest()[:8]}.html"
+)
 RUN_CARD_MIME_TYPE = "text/html;profile=mcp-app"
 RUN_CARD_RESOURCE_META: dict[str, Any] = {
     "ui": {
@@ -80,7 +84,7 @@ _HOME_PATH_RE = re.compile(
 
 def run_card_html() -> str:
     """Return the self-contained MCP Apps HTML document for the AGN run card."""
-    return Path(__file__).with_name("run_card.html").read_text(encoding="utf-8")
+    return _RUN_CARD_HTML
 
 
 def _b64_encode(raw: bytes) -> str:
@@ -197,13 +201,9 @@ def _safe_title(explicit_title: str | None, roles: Sequence[str], count: int) ->
         cleaned = _clip(public_text(explicit_title.strip(), ()), 64)
         if cleaned:
             return cleaned
-    named = [role for role in roles if role]
-    if named:
-        summary = " · ".join(named[:3])
-        if len(named) > 3:
-            summary += f" 等 {len(named)} 项"
-        return _clip(summary, 64)
-    return "单人任务" if count == 1 else f"并行任务（{count} 路）"
+    if count > 1:
+        return f"{count} 个任务"  # the bubbles below already name every member
+    return _clip(next((role for role in roles if role), ""), 64) or "单人任务"
 
 
 def _model_fields(
