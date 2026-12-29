@@ -372,6 +372,36 @@ test("no element ever has a loop and a move at once: the loop goes on as the mov
   assert.equal(loops().length, 0);
 });
 
+test("whoever stops while making room and goes to work again at once comes out of the mesh first all the same", () => {
+  for (const [first, then] of [[2, 3], [3, 2]]) for (const ms of [20, 50, 150, 290]) {
+    const { G, host, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b"), host("c")], one = hosts[0];
+    const set = (t, n, on) => { at(t); G.set(lead, spec(G, hosts, n, on)); for (const gone of hosts.slice(n)) G.bare(gone); };
+    at(1000);
+    G.set(lead, { ...spec(G, hosts, first, [0, 1]), calm: true });
+    set(4000, then, [1]);
+    for (let t = 4000; t < 4000 + ms; t += 10) check(G, lead, hosts.slice(0, then), t, `${then}, before ${ms}`);
+    set(4000 + ms, then, [0, 1]);
+    evenly((time) => one.gear.at(time).a, 4000 + ms, `${first} to ${then}, again after ${ms}`);
+    for (let t = 4000 + ms; t < 7500; t += 10) check(G, lead, hosts.slice(0, then), t, `${then}, after ${ms}`);
+    assert.equal(one.gear.at(7500).out, 0);
+  }
+});
+
+test("whoever stops on the way to a place still gets there, whoever else comes and goes meanwhile", () => {
+  const { G, runs, host, at } = gears(), lead = host("lead"), [a, b, c, d] = ["a", "b", "c", "d"].map(host), three = G.team(3).cells;
+  at(1000);
+  G.set(lead, { ...spec(G, [a, b], 2, [1]), calm: true });
+  at(4000);
+  G.set(lead, spec(G, [a, b, c], 3, [0, 1]));
+  at(4050);
+  G.bare(b);
+  G.set(lead, spec(G, [a, d, c], 3, [])); // someone else has the place of the one everybody waited for
+  const far = G.apart(G.TEETH.lead), rests = `translate(${(G.OUT * Math.cos(three[0])).toFixed(2)}px, ${(G.OUT * Math.sin(three[0])).toFixed(2)}px)`;
+  near(a.gear.at(9000).th, three[0], 1e-9, "its place");
+  assert.equal(a.style.transform, rests, `where it is left, ${far} from the middle`);
+  assert.equal(runs.find(({ node }) => node === a).frames.at(-1).transform, rests, "and where its move ends");
+});
+
 test("a wheel is turned by one even loop each, moves are played frame by frame before it, and asking again plays nothing", () => {
   const { G, host, runs, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")];
   at(5000);

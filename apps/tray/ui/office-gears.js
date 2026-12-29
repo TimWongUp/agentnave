@@ -299,7 +299,7 @@ globalThis.OfficeGears = (() => {
     el.append(b);
     host.append(el);
     hosts.add(host);
-    return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
+    return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [], sure: 0, there: 0, free: 0 });
   }
   // What the "+N" overflow count stands in: a wheel in clockwork, a circle in tide (office-look.css shows the one or the other).
   function moreGear(host) {
@@ -387,23 +387,27 @@ globalThis.OfficeGears = (() => {
       // Whoever is on the way to the same place goes on, in step with the others; to another, from the speed they have.
       const stays = was && gear.th === th && !swung, rolls = !quick && !stays && glide(th - way, v, th, 0, FIND + SLIP);
       const place = quick ? () => th : stays ? gear.place : (time) => rolls(time - t - wait);
-      let span = quick ? 0 : wait + FIND + SLIP;
-      Object.assign(gear, { on: runs, th, Z, place, far: apart(Z), there: quick ? t : stays ? gear.there : way ? t + wait + FIND + SLIP : t });
+      // When it is out of the mesh: whoever is on their way out already stays with that, for they set off for their place then.
+      const free = !was?.mesh ? t : gear.free > t ? gear.free : t + SLIP;
+      let span = quick ? 0 : Math.max(wait + FIND + SLIP, stays ? gear.there - t : 0);
+      Object.assign(gear, { on: runs, th, Z, place, far: apart(Z), there: quick ? t : stays ? gear.there : way ? t + wait + FIND + SLIP : t, free });
       if (quick) {
         const a = runs ? beat : was && !still() ? () => was.a : () => beat(0);
         gear.at = (time) => ({ a: a(time), out: runs ? 0 : OUT, th, mesh: runs });
-      } else if (runs && was?.mesh && (stays || !far(way))) gear.at = (time) => ({ a: beat(time, place(time)), out: was.out * (1 - smooth((time - t) / SLIP)), th: place(time), mesh: true });
-      else if (runs) {
+      } else if (runs && was?.mesh && !far(way)) {
+        gear.free = 0;
+        gear.at = (time) => ({ a: beat(time, place(time)), out: was.out * (1 - smooth((time - t) / SLIP)), th: place(time), mesh: true });
+      } else if (runs) {
         // Not in it yet, or not where they are to be. It gets there first, or it would have to race after the teeth it passes; and the
         // large wheel is in step before it goes in. Somebody new starts out turned so that they only gather speed.
-        const from = t + (was?.mesh ? SLIP : 0), least = Math.max(FIND, gear.there - from), start = was?.mesh ? (time) => ({ a: beat(time, was.th) }) : before || (() => ({ a: beat(t + least / 2) }));
-        const own = find(start, beat, from, wheel(TEETH.member).step, least), sure = Math.max(from + own.span, big.sure), out = was ? was.out : OUT;
-        gear.at = (time) => ({ a: time < from ? start(time).a : own.at(time), out: (out + (OUT - out) * smooth((time - t) / SLIP)) * (1 - smooth((time - sure) / SLIP)), th: place(time), mesh: Boolean(was?.mesh && time < from) || time >= sure });
+        const least = Math.max(FIND, gear.there - free), start = was?.mesh ? (time) => ({ a: beat(time, was.th) }) : before || (() => ({ a: beat(t + least / 2) }));
+        const own = find(start, beat, free, wheel(TEETH.member).step, least), sure = Math.max(free + own.span, big.sure), out = was ? was.out : OUT;
+        gear.at = (time) => ({ a: time < free ? start(time).a : own.at(time), out: (out + (OUT - out) * smooth((time - t) / (free - t || SLIP))) * (1 - smooth((time - sure) / SLIP)), th: place(time), mesh: Boolean(was?.mesh && time < free) || time >= sure });
         span = sure - t + SLIP;
       } else if (!was) gear.at = (time) => ({ a: beat(0), out: OUT, th: place(time), mesh: false });
       else {
-        const free = t + (was.mesh ? SLIP : 0), turns = (time) => (was.mesh ? { a: beat(time, place(time)) } : before(time)), a = lose(turns(free).a, speed(turns, free), free);
-        gear.at = (time) => ({ a: time < free ? turns(time).a : a(time), out: was.out + (OUT - was.out) * smooth((time - t) / SLIP), th: place(time), mesh: was.mesh && time < free });
+        const turns = (time) => (was.mesh ? { a: beat(time, place(time)) } : before(time)), a = lose(turns(free).a, speed(turns, free), free);
+        gear.at = (time) => ({ a: time < free ? turns(time).a : a(time), out: was.out + (OUT - was.out) * smooth((time - t) / (free - t || SLIP)), th: place(time), mesh: was.mesh && time < free });
       }
       run(one, gear, t, span, beat);
     });
@@ -655,6 +659,7 @@ globalThis.OfficeGears = (() => {
       // Whoever was on the way is there.
       const { th } = gear, beat = gear.small ? (time) => mesh(gear.z, gear.Z, th, time) : drive, end = gear.on ? null : gear.at(Infinity);
       gear.at = gear.on ? (time) => ({ a: beat(time), out: 0, th, mesh: true }) : () => end;
+      Object.assign(gear, { place: () => th, sure: 0, there: 0, free: 0 });
       run(host, gear, now(), 0, beat);
     }
   }
