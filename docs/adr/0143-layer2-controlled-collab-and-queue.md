@@ -35,6 +35,7 @@
 - `mode="queue"` 校验 `manager_session_id` 工作区所有权（交接后旧 boss 被拒），记录可追溯的 boss 授权元信息，队列仅存服务端进程内存并设条数与单条长度上限。
 - 存在待执行队列或自动续接过渡态时，`list_invocations` / 中继必须返回 `restart_safe: false`，防止热重启丢队。
 - 当前轮次以 `succeeded` 终态结束且拥有可续接 `session_id` 时，服务自动复用 `WarmPool`（若可用）或按 `session_id` 发起下一轮，并将排队消息记入会话历史链。若前序轮次为 `failed`、`cancelled`、`timed_out`、无可续接 `session_id` 或遇到未解阻断，自动作废剩余队列项并在 `wait` 回执中显式返回作废清单与原因，绝不静默续烧额度。
+- 自动续接的下一轮沿用任务记录里保存的选择（模型及其是否由用户点名、工位、权限、组长身份等），环境配置（专业员工的 Skill、MCP 与通用记忆授权）在启动时重新读取，不沿用排队时的快照。
 - `cancel` 或 `send_to_agent(mode="cancel_queue")` 同步清空队列并回报作废项。
 
 ### 2. 独立 `mail.db` 与受控 Worker 窄信箱（Phase 2B）
