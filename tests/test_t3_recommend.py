@@ -163,6 +163,67 @@ async def test_t3_auto_leader_uses_highest_available_and_respects_named_seat(
 
 
 @pytest.mark.asyncio
+async def test_t3_leader_checks_worker_group_before_availability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
+    doc = _t3_doc()
+    explorer = doc.seats[0].model_copy(
+        update={
+            "id": "e",
+            "kind": "explorer",
+            "difficulty": "medium",
+            "role": "探索",
+            "access": "read",
+        }
+    )
+    doc.seats.append(explorer)
+    task = T3RecommendTask(task="inspect", access="read", swarm_role="sub_boss")
+    named = task.model_copy(update={"seat": "explorer-medium"})
+    monkeypatch.setattr(
+        decision_engine,
+        "client_for_config",
+        Mock(side_effect=AssertionError("unexpected decision")),
+    )
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    result = await recommend_t3_seats([task, named], doc, probe_instance=probe)
+    lead, explicit = result.get("results", [])
+    assert lead.get("seat") == "worker-hard"
+    assert explicit.get("seat") == "explorer-medium" and "disabled" not in explicit.get("note", "")
+    doc.seats[1].candidates.clear()
+    result = await recommend_t3_seats([task], doc, probe_instance=probe)
+    assert result.get("results", [])[0].get("status") == "unavailable"
+    doc.seats = [explorer]
+    result = await recommend_t3_seats([task], doc, probe_instance=probe)
+    [fallback] = result.get("results", [])
+    assert fallback.get("seat") == "explorer-medium" and "disabled" in fallback.get("note", "")
+
+    # Even a single specialty must match when no general candidate is usable.
+    empty_worker = explorer.model_copy(
+        update={"id": "w", "kind": "worker", "access": "write", "candidates": []}
+    )
+    art = explorer.model_copy(update={"id": "art", "kind": "custom", "role": "art"})
+    doc.seats = [explorer, empty_worker, art]
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            assert set(request.questions) == {"role1", "role2"}
+            return {"role1": ChoiceAnswer("none:no_match"), "role2": ChoiceAnswer("custom:art")}
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    result = await recommend_t3_seats(
+        [task, task.model_copy(update={"task": "draw"})], doc, probe_instance=probe
+    )
+    blocked, matched = result.get("results", [])
+    assert blocked.get("status") == "unavailable"
+    assert matched.get("seat") == "art"
+
+
+@pytest.mark.asyncio
 async def test_t3_mixed_leader_direction_only_and_worker_grading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

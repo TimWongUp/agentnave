@@ -19,7 +19,12 @@ from agentnave.seat_fallbacks import specialist_fallback_seat
 
 
 def selectable_choices(
-    seat_name: str, host: Host, *, explicit: bool, access: Literal["read", "write"] | None = None
+    seat_name: str,
+    host: Host,
+    *,
+    explicit: bool,
+    access: Literal["read", "write"] | None = None,
+    sub_boss: bool = False,
 ) -> int:
     """How many configured choices a start may go through; 1 when nothing may be switched."""
     if explicit or not seat_name:
@@ -28,7 +33,7 @@ def selectable_choices(
     if not configured:
         return 1
     total = 1 + len(configured.fallbacks)
-    if group_fb := specialist_fallback_seat(seat_name, host, access):
+    if group_fb := specialist_fallback_seat(seat_name, host, access, sub_boss=sub_boss):
         total += 1 + len(group_fb[1].fallbacks)
     return total
 

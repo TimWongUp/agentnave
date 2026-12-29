@@ -43,6 +43,7 @@ REVIEW_FAMILY_NOTE = (
     "Reviewers of another model family than the implementers' go first, each group in the "
     "configured order; see review_family (do not redispatch)."
 )
+LEAD_EXPLORER_NOTE = "General execution is disabled. Using general exploration for the team lead."
 SPECIALIST_FALLBACK_NOTE = (
     "Specialist seat candidates were unavailable; fell back to same-difficulty general seat "
     "(user setting; do not redispatch)."
@@ -123,8 +124,16 @@ def weighted_order[T](
     return ordered + [item for item, _weight in pool]
 
 
+def lead_general_group(worker_enabled: bool) -> str:
+    return "worker" if worker_enabled else "explorer"
+
+
 def specialist_fallback_seat(
-    seat_name: str | None, host: Host, access: Literal["read", "write"] | None = None
+    seat_name: str | None,
+    host: Host,
+    access: Literal["read", "write"] | None = None,
+    *,
+    sub_boss: bool = False,
 ) -> tuple[str, ReviewSeat] | None:
     """A custom seat can fall back only to an enabled general seat of the same difficulty."""
     from agentnave.review_slots import resolve_review_slot_name
@@ -132,11 +141,18 @@ def specialist_fallback_seat(
 
     if not seat_name or resolve_review_slot_name(seat_name):
         return None
-    cards = read_seats().visible(host)
+    catalog = read_seats()
+    cards = catalog.visible(host)
     card = cards.get(seat_name.strip())
     if card is None or card.kind != CUSTOM_KIND or card.difficulty is None:
         return None
-    groups = ("explorer", "worker") if (access or card.access) == "read" else ("worker", "explorer")
+    groups: tuple[str, ...]
+    if sub_boss:
+        groups = (lead_general_group("worker" in catalog.enabled_roles),)
+    else:
+        groups = (
+            ("explorer", "worker") if (access or card.access) == "read" else ("worker", "explorer")
+        )
     for group in groups:
         for seat in cards.values():
             if seat.kind == group and seat.difficulty == card.difficulty:
@@ -349,6 +365,7 @@ def select_with_group_fallback(
     excluded: frozenset[str],
     *,
     access: Literal["read", "write"] | None = None,
+    sub_boss: bool = False,
     image: bool = False,
     randomize: bool = False,
     randrange: Callable[[int], int] | None = None,
@@ -370,7 +387,7 @@ def select_with_group_fallback(
     )
     if chosen is not None:
         return chosen, receipt
-    group_fb = specialist_fallback_seat(seat_name, host, access)
+    group_fb = specialist_fallback_seat(seat_name, host, access, sub_boss=sub_boss)
     if group_fb is None:
         return None, None
     fallback_name, fallback_seat = group_fb
@@ -386,7 +403,10 @@ def select_with_group_fallback(
     )
     if fb_chosen is None:
         return None, None
-    return fb_chosen, group_fallback_receipt(fallback_name, skipped, fb_skipped, _fb_receipt)
+    receipt = group_fallback_receipt(fallback_name, skipped, fb_skipped, _fb_receipt)
+    if sub_boss and fallback_name.startswith("explorer-"):
+        receipt["note"] += " " + LEAD_EXPLORER_NOTE
+    return fb_chosen, receipt
 
 
 def group_fallback_receipt(
