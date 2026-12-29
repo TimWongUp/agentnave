@@ -757,10 +757,11 @@
 
   // The first CLI, account (and model for task seats) no pick of the seat has taken, a CLI other
   // than the seat's own first; a meeting pins a model only once every account is already in the seat.
-  function freshPick(scene, taken, own) {
+  function freshPick(scene, taken, own, installedOnly = false) {
     const usable = cliUsable(scene);
     let pinned = null;
     for (const provider of PROVIDERS.filter(usable).sort((a, b) => (a === own) - (b === own))) {
+      if (installedOnly && !S.detected[provider]?.installed) continue;
       const models = seatModels(provider);
       if (!models.length) continue;
       for (const account of accountsOf(provider)) {
@@ -1034,6 +1035,7 @@
     orchestrationWanted, orchestrationChanged, loadOrchestration, orchestrationPresetText,
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
     setMode, setBossMode, setShare, setOption, saveCustom, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRules, renderRuleFiles, takeRules, redrawOrchestration,
+    freshBotPick: () => freshPick("task", new Set(), null, true),
     seatsShown, seatConflicts, seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatRow, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots, membersReady, readingRow, accountLabel, withFallbacks, orchestrationUnsaved, renderBadge, advancedEdited, discardAdvanced, bindAdvanced, openDecision, revealDecision,
     orchestrationShown, bossMode, roleCatalog, seatPresets, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue,

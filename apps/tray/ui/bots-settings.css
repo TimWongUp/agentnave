@@ -97,6 +97,15 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-export { flex: none; max-height: 150px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-family: var(--mono); font-size: var(--text-xs); line-height: var(--lh-relaxed); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 
 /* The seat rows, stacked to fit the dialog: CLI | model, then effort | action. */
+.bot-form textarea.bot-duty { min-height: 0; padding: 7px 10px; font-family: inherit; font-size: var(--text-sm); line-height: var(--lh-normal); }
+.bot-templates { display: flex; flex-wrap: wrap; gap: 5px; }
+.bot-templates button { padding: 5px 8px; border-radius: 8px; font-size: var(--text-sm); }
+.bot-templates button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+.bot-seat-empty, .bot-seat-choice { display: flex; width: 100%; align-items: center; justify-content: space-between; gap: 10px; }
+.bot-seat-empty { padding: 6px 0; color: var(--ask-text); }
+.bot-seat-choice span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink); }
+.bot-seat-choice span + span { margin-left: auto; color: var(--muted); }
+.bot-seat-choice[aria-expanded="true"] { margin-bottom: 6px; }
 .bot-seat { padding: 2px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .bot-seat .s-row { display: block; min-height: 0; padding: 8px 0; }
 .bot-seat .s-row:first-child { border-top: 0; }
@@ -126,7 +135,7 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-skill-badge.is-bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, var(--bg)); }
 
 /* Folded technical & legacy details in specialist form */
-.bot-form-advanced { border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.bot-form-advanced { margin-top: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
 .bot-form-advanced-summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; font-size: var(--text-sm); font-weight: var(--fw-medium); color: var(--muted); cursor: pointer; user-select: none; }
 .bot-form-advanced-summary:hover { color: var(--ink); }
 .bot-advanced-aside { font-family: var(--mono); font-size: var(--text-xs); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

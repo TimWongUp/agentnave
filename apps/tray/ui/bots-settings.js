@@ -23,6 +23,7 @@
   let jobPollTimer = 0;
   let loadSeq = 0, memorySeq = 0;
   let open = null; // open dialog: { dialog, dirty, ok }
+  let pausedForm = null;
   let view = null; // persistent DOM nodes
   let busy = false;
 
@@ -149,6 +150,7 @@
           "Each specialist runs only on its own seat, apart from ordinary seats. The default account brings your global rules and memory; to keep them apart, choose an isolated environment.",
         )),
         button(L("应用 ›", "Apps ›"), openClientEnv, {}, ".bot-env-manage")),
+      resume: button(L("返回员工表单", "Back to specialist"), () => pausedForm?.resume(), { hidden: true }, ".bot-resume"),
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
       bots: h("div.s-card.bot-list"),
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
@@ -206,7 +208,7 @@
     root.replaceChildren(
       h("header.s-head", {},
         h("h1.s-head-title", {}, L("专业员工", "Specialists")),
-        h("div.s-head-actions", {}, v.newBot)),
+        h("div.s-head-actions", {}, v.resume, v.newBot)),
       v.libraryTabs,
       v.alerts,
       v.proposals,
@@ -225,6 +227,7 @@
     const seq = ++loadSeq;
     let next;
     try {
+      if (!S.orchestration) await S.loadOrchestration();
       next = await AN.load("/app/bots");
       try { library = await AN.load("/app/bots/library"); } catch { library = null; }
     } catch (error) {
@@ -267,7 +270,11 @@
       const count = id === "specialists" && proposalsCount ? ` (${proposalsCount})` : "";
       return button(
         `${label}${count}`,
-        () => { activeLibraryTab = id; render(); },
+        () => {
+          if (id === "specialists" && pausedForm) return pausedForm.resume();
+          activeLibraryTab = id;
+          render();
+        },
         { role: "tab", "aria-selected": String(activeLibraryTab === id), "data-library-tab": id },
         activeLibraryTab === id ? ".segment-btn.active" : ".segment-btn",
       );
@@ -286,6 +293,7 @@
     view.envNote.hidden = isLibrary;
     view.botsGroup.hidden = isLibrary;
     view.memoryGroup.hidden = isLibrary;
+    view.resume.hidden = !pausedForm;
     view.newBot.hidden = isLibrary;
     view.libraryPanel.hidden = !isLibrary;
     if (!isLibrary) {
@@ -496,16 +504,29 @@
     node.value = options.some(([id]) => id === value) ? value : options[0]?.[0] ?? "";
   }
 
+  // The shared catalog currently supplies only Chinese scopes.
+  const englishScope = (preset) => preset.scope_en || ({
+    worker_frontend: "Build and refine web and app interfaces from requirements, screenshots or designs.",
+    worker_writing: "Write, edit and translate articles, copy and reports.",
+    explorer_web: "Research facts, documentation and news online and cite sources.",
+    explorer_social: "Research discussions and feedback on X, Reddit and other social platforms and cite sources.",
+    worker_documents: "Create and format Word, Excel, PowerPoint and PDF files.",
+  })[preset.group] || "Test workflows on a real device and report issues with steps to reproduce.";
+
   function botForm(bot, options = {}) {
     const seed = bot || null;
-    const taken = new Set(data.bots.map((item) => item.id).filter((id) => id !== bot?.id));
+    const taken = new Set(data.bots.map((item) => item.id));
     const name = input(seed?.name, bot
       ? { name: "name", placeholder: L("例如：视频剪辑师", "e.g. Video Editor") }
       : { name: "name", required: "", placeholder: L("必填，例如：视频剪辑师", "Required, e.g. Video Editor") });
     const nameError = h("p.bot-name-error", { role: "alert", hidden: true });
     const id = input(seed?.id, bot ? { name: "id", readonly: "" }
       : { name: "id", placeholder: L("英文，如 video-maker，保存后不能改", "e.g. video-maker; permanent once saved") });
-    const description = input(seed?.description, { name: "description", maxlength: "200", placeholder: L("一句话说明负责什么工作", "One line describing this specialist's responsibility") });
+    const description = h("textarea.bot-duty", {
+      name: "description", rows: "2", maxlength: "200",
+      placeholder: L("一句话说明负责什么工作", "Describe this specialist’s responsibility"),
+    });
+    description.value = seed?.description || "";
     const homeOf = (value) => (value ? `${data.bots_root}/${value}` : "");
     const dir = input(bot?.dir || homeOf(seed?.id), { name: "dir", readonly: "" });
     const persona = h("textarea", {
@@ -520,10 +541,6 @@
     let draftSkills = skillEntriesOf(bot);
     let skillsTouched = false;
     let pickingSkill = false;
-    const libSkills = library?.library?.skills || [];
-    const libMcps = library?.library?.mcps || [];
-    const nativeMcpNames = library?.native_mcp_names || [];
-    const configuredKeys = library?.configured_secret_keys || {};
     const initialMcpIds = [...(library?.library?.bot_mcps?.[bot?.id] || data?.bot_mcps?.[bot?.id] || [])];
     let draftMcps = [...initialMcpIds];
     let mcpsTouched = false;
@@ -615,6 +632,7 @@
     }
 
     function renderSkillsEditor() {
+      const libSkills = library?.library?.skills || [];
       const libKeys = new Set(libSkills.map(matchKey));
       const nodes = [];
       for (const libSkill of libSkills) {
@@ -652,6 +670,9 @@
     }
 
     function renderMcpsEditor() {
+      const libMcps = library?.library?.mcps || [];
+      const nativeMcpNames = library?.native_mcp_names || [];
+      const configuredKeys = library?.configured_secret_keys || {};
       const seatUsesZcode = seat?.provider === "zcode" || (seat?.fallbacks || []).some((f) => f.provider === "zcode");
       zcodeWarn.hidden = !(seatUsesZcode && draftMcps.length > 0);
       if (!libMcps.length) {
@@ -675,16 +696,34 @@
       }));
     }
 
-    const goSkillsLib = button(L("管理技能库 ›", "Manage skills ›"), () => {
-      closeDialog();
-      activeLibraryTab = "skills";
+    function manageLibrary(tab) {
+      if (busy || pickingSkill) return;
+      const form = open;
+      open = null;
+      form.dialog.close();
+      form.dialog.remove();
+      pausedForm = {
+        form,
+        resume() {
+          pausedForm = null;
+          activeLibraryTab = "specialists";
+          render();
+          open = form;
+          document.body.append(form.dialog);
+          renderSkillsEditor();
+          renderMcpsEditor();
+          taken.clear();
+          for (const item of data.bots) taken.add(item.id);
+          followName();
+          ready();
+          form.dialog.showModal();
+        },
+      };
+      activeLibraryTab = tab;
       render();
-    }, {}, ".ghost.bot-open-skills-lib");
-    const goMcpsLib = button(L("管理 MCP 库 ›", "Manage MCPs ›"), () => {
-      closeDialog();
-      activeLibraryTab = "mcps";
-      render();
-    }, {}, ".ghost.bot-open-mcps-lib");
+    }
+    const goSkillsLib = button(L("管理技能库 ›", "Manage skills ›"), () => manageLibrary("skills"), {}, ".ghost.bot-open-skills-lib");
+    const goMcpsLib = button(L("管理 MCP 库 ›", "Manage MCPs ›"), () => manageLibrary("mcps"), {}, ".ghost.bot-open-mcps-lib");
 
     const skillsSection = h("div.bot-skills-section", {},
       h("div.bot-skills-bar", {},
@@ -699,11 +738,17 @@
       mcpsList,
       zcodeWarn);
 
-    // The seat only this specialist runs on, edited with the same rows as ordinary seats. Left
-    // untouched, it is not sent, so a seat with a removed account survives other edits.
-    let seat = seatOf(bot);
-    let seatTouched = false;
+    // New employees save a snapshot. Omit untouched existing seats, even for removed accounts.
+    let seat = bot ? seatOf(bot) : S.freshBotPick();
+    let seatTouched = !bot;
     const seatBox = h("div.bot-seat");
+    const extras = h("div.bot-seat");
+    const controls = h("div.s-seat");
+    const summary = button("", () => {
+      controls.hidden = !controls.hidden;
+      summary.setAttribute("aria-expanded", String(!controls.hidden));
+    }, { "aria-expanded": "false" }, ".ghost.bot-seat-choice");
+    controls.hidden = !bot;
     function renderSeat() {
       const focusKey = document.activeElement?.dataset?.focusKey;
       const label = L("固定工位", "Seat");
@@ -713,31 +758,39 @@
         if (open) open.dirty = true;
         renderSeat();
         renderMcpsEditor();
+        ready();
       };
-      seatBox.replaceChildren(S.seatBlock(
-        h("div.s-row", {},
-          h("span.s-label", {}, label),
-          h("div.s-seat", {}, ...S.seatSelects("bot-seat", label, seat, set, L("选择客户端", "Choose a client")))),
-        "bot-seat", label, seat, set,
-      ));
-      if (focusKey) seatBox.querySelector(`[data-focus-key="${focusKey}"]`)?.focus?.();
+      if (!bot && !seat) {
+        seatBox.replaceChildren(h("div.bot-seat-empty", {},
+          L("暂无可用工位，请先安装并启用客户端。", "No seat available. Install and enable a client first."),
+          button(L("前往应用 ›", "Go to Apps ›"), () => { closeDialog(); location.hash = "apps"; }, {}, ".ghost")));
+        extras.hidden = true;
+        return;
+      }
+      const selects = S.seatSelects("bot-seat", label, seat, set, bot ? L("选择客户端", "Choose a client") : null);
+      const row = h("div.s-row", {}, bot ? h("span.s-label", {}, label) : summary, controls);
+      if (bot) {
+        controls.replaceChildren(...selects.filter(Boolean));
+        seatBox.replaceChildren(S.seatBlock(row, "bot-seat", label, seat, set));
+      } else {
+        const [cli, model, effort, fast] = selects;
+        const account = S.accountLabel(seat.account) || S.defaultLabels?.[seat.provider] || L("默认账号", "Default account");
+        const text = pickText({ ...seat, account: null, fast: false });
+        summary.replaceChildren(h("span", { title: text }, text), h("span", {}, account), L("修改", "Change"));
+        controls.replaceChildren(cli, model, effort);
+        seatBox.replaceChildren(row);
+        extras.replaceChildren(S.seatBlock(h("div.s-row", {}, h("div.s-seat", {}, fast)), "bot-seat", label, seat, set));
+      }
+      if (focusKey) (seatBox.querySelector(`[data-focus-key="${focusKey}"]`) || extras.querySelector(`[data-focus-key="${focusKey}"]`))?.focus?.();
     }
 
     let idTyped = Boolean(bot);
     const idError = h("p.bot-id-error", { role: "alert", hidden: true });
-    const advancedAside = h("span.bot-advanced-aside");
-    const syncAdvancedAside = () => {
-      const bits = [];
-      if (bot) bits.push(id.value);
-      advancedAside.textContent = bits.join(" · ");
-    };
     const followDir = () => { if (!bot?.legacy_dir) dir.value = homeOf(id.value); };
     const followName = () => {
-      // A name without Latin letters gives no ID: it is permanent, so the user picks it.
-      const base = slug(name.value);
+      const base = slug(name.value) || (name.value.trim() ? "specialist" : "");
       if (!idTyped) id.value = base ? freeId(base, taken) : "";
       followDir();
-      syncAdvancedAside();
     };
     const idValidationMessage = () => {
       if (bot) return "";
@@ -751,45 +804,69 @@
     const ready = () => {
       const idErr = idValidationMessage();
       const idValid = Boolean(bot) || (Boolean(id.value) && !idErr);
-      const missingId = !bot && !id.value && Boolean(name.value.trim() && description.value.trim());
-      const showIdErr = missingId || (!bot && idTyped && Boolean(idErr));
-      idError.textContent = missingId ? L("请填写英文标识", "Enter an ID") : showIdErr ? idErr : "";
-      idError.hidden = !showIdErr;
-      const missingName = !bot && !name.value.trim() && !id.value && Boolean(description.value.trim());
+      idError.textContent = idErr;
+      idError.hidden = !idErr;
+      const missingName = !bot && !name.value.trim() && Boolean(description.value.trim());
       nameError.textContent = missingName ? L("请先填写员工名称", "Enter a specialist name first") : "";
       nameError.hidden = !missingName;
-      const valid = idValid && Boolean(description.value.trim());
+      const valid = idValid && description.value.trim() && (bot || (seat && name.value.trim()));
       if (open) open.ok.disabled = !valid;
     };
     name.addEventListener("input", () => { followName(); ready(); });
-    if (!bot) id.addEventListener("input", () => { idTyped = true; followDir(); syncAdvancedAside(); ready(); });
+    if (!bot) id.addEventListener("input", () => {
+      idTyped = Boolean(id.value);
+      followDir();
+      ready();
+    });
+    if (!bot) id.addEventListener("blur", () => { followName(); ready(); });
     description.addEventListener("input", ready);
+
+    const templates = h("div.bot-templates");
+    if (!bot) {
+      const edited = new Set();
+      for (const field of [name, description]) field.addEventListener("input", () => edited.add(field));
+      const buttons = [null, ...S.seatPresets()].map((preset, index) => {
+        const title = preset ? S.roleName(preset) : L("空白", "Blank");
+        return button(title, () => {
+          if (!edited.has(name)) name.value = preset ? title : "";
+          if (!edited.has(description)) description.value = preset ? L(preset.scope_zh, englishScope(preset)) : "";
+          buttons.forEach((item, i) => item.setAttribute("aria-pressed", String(i === index)));
+          open.dirty = true;
+          followName();
+          ready();
+        }, { "aria-pressed": String(!preset) });
+      });
+      templates.append(...buttons);
+    }
 
     renderSkillsEditor();
     renderMcpsEditor();
     renderSeat();
-    syncAdvancedAside();
 
+    const optional = [
+      skillsSection, mcpsSection,
+      h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona")), persona),
+    ];
     const advancedSection = h("details.bot-form-advanced", {},
       h("summary.bot-form-advanced-summary", {},
-        L("高级信息", "Advanced"),
-        advancedAside),
+        bot ? L("高级信息", "Advanced") : L("更多", "More"),
+        h("span.bot-advanced-aside", {}, bot ? bot.id : "⌄")),
       h("div.bot-form-advanced-body", {},
-        bot && field(L("标识（ID）", "ID"), id),
+        !bot && extras,
+        !bot && optional,
+        field(bot ? L("标识（ID）", "ID") : L("标识（保存后不可改）", "ID (permanent once saved)"), id),
+        idError,
         field(L("工作目录", "Folder"), dir)));
 
     openDialog({
       title: bot ? L("编辑员工", "Edit specialist") : L("新建员工", "New specialist"),
       body: [
+        !bot && templates,
         field(L("名称", "Name"), name),
         nameError,
-        !bot && field(L("标识（ID）", "ID"), id),
-        !bot && idError,
         field(L("职责", "Responsibility"), description),
         seatBox,
-        skillsSection,
-        mcpsSection,
-        h("label.bot-field.is-block", {}, h("span", {}, L("人设", "Persona")), persona),
+        bot && optional,
         advancedSection,
       ],
       confirm: L("保存", "Save"),
@@ -1071,11 +1148,12 @@
 
   window.AgentNaveBotsSettings = {
     load,
-    hasDrafts: () => drafts.size > 0 || Boolean(open?.dirty),
+    hasDrafts: () => drafts.size > 0 || Boolean(open?.dirty || pausedForm?.form.dirty),
     discardDrafts() {
       clearTimeout(jobPollTimer);
       jobPollTimer = 0;
       drafts.clear();
+      pausedForm = null;
       closeDialog();
       if (view && memory?.target === target) renderMemory();
     },
