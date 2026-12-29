@@ -68,7 +68,7 @@ globalThis.OfficeGears = (() => {
     return { step, apart: APART * u, way, out: from - step, back: long - to + step };
   }
   const lap = () => (wet() ? DRIFT : LAP);
-  const pace = (step) => (t) => (step * t) / lap();
+  const pace = (step, since = 0) => (t) => (step * (t - since)) / lap();
 
   // ---- who stands where, a team pointing along +x, away from the supervisor: `cells` the angles of the small wheels, `parts` the
   // round parts neighbours keep clear of, `more` where the others are counted, `edge` the large wheel's own.
@@ -162,14 +162,14 @@ globalThis.OfficeGears = (() => {
 
   // ---- what turns them. A wheel is in one of two states, on the clock or at rest, and `at(t)` says where it is at any time:
   // its angle, how far it stands back, its place around the large one, and whether its teeth are between the other's.
-  const root = document.documentElement, FIND = 420, SLIP = 300; // ms: to find the clock or lose its speed; to go in or out of the mesh
+  const root = document.documentElement, FIND = 420, SLIP = 300; // ms: to find the clock, at least, or lose its speed; to go in or out of the mesh
   const smooth = (x) => { const v = clamp(x, 0, 1); return v * v * (3 - 2 * v); };
   // From one angle and speed to another in `span`.
   const glide = (a, va, b, vb, span) => (t) => {
     const x = clamp(t / span, 0, 1), y = x * x, w = y * x;
     return (2 * w - 3 * y + 1) * a + (w - 2 * y + x) * span * va + (3 * y - 2 * w) * b + (w - y) * span * vb;
   };
-  const speed = (at, t) => (at(t + 1).a - at(t - 1).a) / 2;
+  const speed = (at, t, of = "a") => (at(t + 1)[of] - at(t - 1)[of]) / 2;
   // The table's angle, from level. It rolls on the small wheel without slipping: where they touch both go as far, so the small
   // one turns by as much more as it has fewer teeth, the other way, a gap of its own at each tooth.
   const rock = (t) => SWING * Math.sin((TAU * t) / ROCK);
@@ -180,11 +180,23 @@ globalThis.OfficeGears = (() => {
     const h = time.getHours() % 12, m = time.getMinutes(), s = time.getSeconds();
     return { hour: 30 * h + m / 2, minute: 6 * m, second: 6 * s };
   };
-  // From wherever it is into step with `beat` at `from` + FIND: there is always a tooth within half a tooth's way.
-  function find(at, beat, from, step) {
-    const { a } = at(from), v = speed(at, from), end = beat(from + FIND), w = (beat(from + FIND + 1) - beat(from + FIND - 1)) / 2;
-    const target = end - step * Math.round((end - a - ((v + w) / 2) * FIND) / step), run = glide(a, v, target, w, FIND);
-    return (t) => (t < from + FIND ? run(t - from) : target + beat(t) - end);
+  // Whether a glide from speed `v` to 1, at `mean` on the whole, only ever gathers speed as an eye expects: it never turns back or
+  // all but stops on the way, and is never more than a third too fast.
+  function even(v, mean) {
+    const b = 6 * mean - 4 * v - 2, c = 3 * v + 3 - 6 * mean, x = -b / (2 * c), most = x > 0 && x < 1 ? v + (b * x) / 2 : v;
+    return most >= Math.min(v, 0.5) - 1e-6 && most <= Math.max(v, 1) + 1 / 3 + 1e-6;
+  }
+  // From wherever it is into step with `beat`. The nearest tooth may be half a tooth off either way, and to be there in no time
+  // it would have to jerk back or ahead; so it takes as long as it needs to get there evenly, `least` or more. `span`: how long.
+  function find(at, beat, from, step, least = FIND) {
+    const { a } = at(from), v = speed(at, from);
+    for (let span = least; ; span += 20) {
+      const end = beat(from + span), w = (beat(from + span + 1) - beat(from + span - 1)) / 2;
+      const far = (end - a - ((v + w) / 2) * span) / step, target = [Math.floor(far), Math.ceil(far)].map((n) => end - step * n).find((to) => even(v / w, (to - a) / span / w));
+      if (target === undefined) continue;
+      const run = glide(a, v, target, w, span);
+      return { span, at: (t) => (t < from + span ? run(t - from) : target + beat(t) - end) };
+    }
   }
   // Loses its speed from `from` on, and stays.
   function lose(a, v, from) {
@@ -201,9 +213,11 @@ globalThis.OfficeGears = (() => {
     if (held === null && !one.unseen) one.run.startTime = origin + one.from;
     else { one.run.pause?.(); one.run.currentTime = now() - one.from; }
   };
-  function play(node, frames, timing, from) {
+  // `then`: what goes on from where it ends. WebKit shows a loop late by as long as a move over it took, from when that is
+  // dropped on; so of the two only one is ever on an element, and the loop is made as the move goes.
+  function play(node, frames, timing, from, then) {
     // WebKit shows the first frame again within the last moments of a run that ends, so each stays at its end until it is dropped.
-    const one = { run: node.animate(frames, timing.iterations ? timing : { fill: "forwards", ...timing }), from, unseen: false }, over = () => drop(one);
+    const one = { run: node.animate(frames, timing.iterations ? timing : { fill: "forwards", ...timing }), from, unseen: false }, over = () => { if (!runs.has(one)) return; drop(one); then?.(); };
     runs.add(one);
     one.run.finished?.then(over, over);
     tie(one);
@@ -215,13 +229,14 @@ globalThis.OfficeGears = (() => {
     else { origin = timeline() - held; held = null; }
     for (const one of runs) tie(one);
   }
+  const unseen = (one, not = true) => { one.unseen = not; tie(one); };
   const drop = (one) => { if (one) { runs.delete(one); one.run.cancel(); } };
   const sightOf = (target) => target.bench?.host.closest(".room") || target.bench?.host || target; // what is said at a table goes on in its room
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
       sightOf(target).toggleAttribute("data-unseen", !isIntersecting);
       if (target.bench) target.bench.unseen = !isIntersecting;
-      for (const loop of target.belt?.loops || target.bench?.parts.map((part) => part.loop) || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
+      for (const loop of target.belt?.loops || target.bench?.parts.map((part) => part.loop) || [target.gear?.loop]) if (loop) unseen(loop, !isIntersecting);
     }
   }, { rootMargin: "60px" }) : null;
 
@@ -284,7 +299,7 @@ globalThis.OfficeGears = (() => {
     el.append(b);
     host.append(el);
     hosts.add(host);
-    return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [] });
+    return (host.gear = { el, b, z, small, on: null, th: null, at: null, loop: null, way: [], sure: 0, there: 0, free: 0 });
   }
   // What the "+N" overflow count stands in: a wheel in clockwork, a circle in tide (office-look.css shows the one or the other).
   function moreGear(host) {
@@ -323,15 +338,19 @@ globalThis.OfficeGears = (() => {
     gear.b.style.transform = wet() ? "" : turned(rest); // water does not turn
     if (gear.small) host.style.transform = lasts.out ? off(gear, lasts) : "";
     if (still() || typeof gear.b.animate !== "function") return;
-    if (gear.on) {
+    const goes = () => {
+      if (!gear.on || wet()) return;
       const lap = gear.small ? (-TURN * gear.z) / gear.Z : TURN;
-      if (!wet()) gear.loop = play(gear.b, [{ transform: turned(rest) }, { transform: turned(rest + Math.sign(lap) * TAU) }], { duration: Math.abs(lap), iterations: Infinity }, 0);
+      gear.loop = play(gear.b, [{ transform: turned(rest) }, { transform: turned(rest + Math.sign(lap) * TAU) }], { duration: Math.abs(lap), iterations: Infinity }, 0);
+      if (host.hasAttribute("data-unseen")) unseen(gear.loop);
+    };
+    if (gear.on) {
       sight?.observe(host);
       gear.seen = true;
     }
-    if (!span) return;
+    if (!span) return goes();
     const n = Math.ceil(span / 24), all = Array.from({ length: n + 1 }, (_, i) => gear.at(from + (i / n) * span)), timing = { duration: span };
-    if (!wet()) gear.way = [play(gear.b, all.map(({ a }) => ({ transform: turned(a) })), timing, from)];
+    if (!wet()) gear.way = [play(gear.b, all.map(({ a }) => ({ transform: turned(a) })), timing, from, goes)];
     if (gear.small) gear.way.push(play(host, all.map((at) => ({ transform: off(gear, at) })), timing, from));
   }
 
@@ -346,37 +365,51 @@ globalThis.OfficeGears = (() => {
     big.el.style.setProperty("--turn", `${turn.toFixed(3)}rad`); // a broken ring is whole where its line comes in
     if (big.on !== on) {
       const before = big.at, beat = drive, quick = first || !before;
+      let span = quick ? 0 : FIND + SLIP;
       big.on = on;
-      if (on) { const a = quick ? beat : find(before, beat, t, wheel(Z).step); big.at = (time) => ({ a: a(time) }); }
+      if (on) { const own = quick ? { at: beat, span } : find(before, beat, t, wheel(Z).step); big.at = (time) => ({ a: own.at(time) }); big.sure = t + (span = own.span); }
       else if (quick) { const a = before && !still() ? before(t).a : 0; big.at = () => ({ a }); }
       else { const from = t + (leaving ? SLIP : 0), a = lose(before(from).a, speed(before, from), from); big.at = (time) => (time < from ? before(time) : { a: a(time) }); }
-      run(host, big, t, quick ? 0 : FIND + SLIP, beat);
+      run(host, big, t, span, beat);
     }
-    // How far each has to roll. Somebody new comes in beside whoever stands next to them, so the two never touch.
-    const roll = small.map(({ host: one, th }) => { const was = !first && one.gear?.small && one.gear.Z === Z && one.gear.at?.(t); return was ? swung + near(th - swung - was.th) : null; });
-    const beside = (i) => { for (let by = 1; by < roll.length; by++) for (const j of [i - by, i + by]) if (roll[j] != null) return roll[j]; return 0; };
+    // How far each has to roll, and how fast they do by now. Somebody new comes in beside whoever stands next to them, so the two never touch.
+    const roll = small.map(({ host: one, th }) => { const was = !first && one.gear?.small && one.gear.Z === Z && one.gear.at?.(t); return was ? { way: swung + near(th - swung - was.th), v: speed(one.gear.at, t, "th") } : null; });
+    const beside = (i) => { for (let by = 1; by < roll.length; by++) for (const j of [i - by, i + by]) if (roll[j]) return roll[j]; return { way: 0, v: 0 }; };
+    // Rolling along the teeth turns a wheel several times as fast as it runs, or back. So whoever is in the mesh rolls there only as
+    // little as nobody sees; for more they come out first, and everyone waits for that.
+    const far = (way) => Math.abs(way) * (1 + TEETH.member / Z) * 1.5 > ((TAU / TURN) * (FIND + SLIP)) / 3;
+    const wait = small.some(({ host: one }, i) => roll[i] && far(roll[i].way) && one.gear.at(t).mesh) ? SLIP : 0;
     small.forEach(({ host: one, th, on: runs }, i) => {
       const gear = put(one, TEETH.member, true);
       if (gear.on === runs && gear.th === th && gear.Z === Z) return;
-      const before = gear.Z === Z ? gear.at : null, was = before?.(t), way = roll[i] ?? beside(i), quick = first || (!was && !runs && !way);
+      const before = gear.Z === Z ? gear.at : null, was = before?.(t), { way, v } = roll[i] ?? beside(i), quick = first || (!was && !runs && !way);
       const beat = (time, at = th) => mesh(TEETH.member, Z, at, time);
-      // Whoever is on the way to the same place goes on, in step with the others.
-      const place = quick ? () => th : was && gear.th === th && !swung ? gear.place : (time) => th - way * (1 - smooth((time - t) / (FIND + SLIP)));
-      Object.assign(gear, { on: runs, th, Z, place, far: apart(Z) });
+      // Whoever is on the way to the same place goes on, in step with the others; to another, from the speed they have.
+      const stays = was && gear.th === th && !swung, rolls = !quick && !stays && glide(th - way, v, th, 0, FIND + SLIP);
+      const place = quick ? () => th : stays ? gear.place : (time) => rolls(time - t - wait);
+      // When it is out of the mesh: whoever is on their way out already stays with that, for they set off for their place then.
+      const free = !was?.mesh ? t : gear.free > t ? gear.free : t + SLIP;
+      let span = quick ? 0 : Math.max(wait + FIND + SLIP, stays ? gear.there - t : 0);
+      Object.assign(gear, { on: runs, th, Z, place, far: apart(Z), there: quick ? t : stays ? gear.there : way ? t + wait + FIND + SLIP : t, free: quick ? 0 : free });
       if (quick) {
         const a = runs ? beat : was && !still() ? () => was.a : () => beat(0);
         gear.at = (time) => ({ a: a(time), out: runs ? 0 : OUT, th, mesh: runs });
-      } else if (runs && was?.mesh) gear.at = (time) => ({ a: beat(time, place(time)), out: was.out * (1 - smooth((time - t) / SLIP)), th: place(time), mesh: true });
-      else if (runs) {
-        // Not yet in it: somebody new starts out turned as they will be.
-        const start = before || (() => ({ a: beat(t), out: OUT })), out = start(t).out, a = find(start, (time) => beat(time, place(time)), t, wheel(TEETH.member).step);
-        gear.at = (time) => ({ a: a(time), out: (out + (OUT - out) * smooth((time - t) / FIND)) * (1 - smooth((time - t - FIND) / SLIP)), th: place(time), mesh: time >= t + FIND });
+      } else if (runs && was?.mesh && !far(way)) {
+        gear.free = 0;
+        gear.at = (time) => ({ a: beat(time, place(time)), out: was.out * (1 - smooth((time - t) / SLIP)), th: place(time), mesh: true });
+      } else if (runs) {
+        // Not in it yet, or not where they are to be. It gets there first, or it would have to race after the teeth it passes; and the
+        // large wheel is in step before it goes in. Somebody new starts out turned so that they only gather speed.
+        const least = Math.max(FIND, gear.there - free), start = was?.mesh ? (time) => ({ a: beat(time, was.th) }) : before || (() => ({ a: beat(t + least / 2) }));
+        const own = find(start, beat, free, wheel(TEETH.member).step, least), sure = Math.max(free + own.span, big.sure), out = was ? was.out : OUT;
+        gear.at = (time) => ({ a: time < free ? start(time).a : own.at(time), out: (out + (OUT - out) * smooth((time - t) / (free - t || SLIP))) * (1 - smooth((time - sure) / SLIP)), th: place(time), mesh: Boolean(was?.mesh && time < free) || time >= sure });
+        span = sure - t + SLIP;
       } else if (!was) gear.at = (time) => ({ a: beat(0), out: OUT, th: place(time), mesh: false });
       else {
-        const free = t + (was.mesh ? SLIP : 0), rolls = (time) => (was.mesh ? { a: beat(time, place(time)) } : before(time)), a = lose(rolls(free).a, speed(rolls, free), free);
-        gear.at = (time) => ({ a: time < free ? rolls(time).a : a(time), out: was.out + (OUT - was.out) * smooth((time - t) / SLIP), th: place(time), mesh: was.mesh && time < free });
+        const turns = (time) => (was.mesh ? { a: beat(time, place(time)) } : before(time)), a = lose(turns(free).a, speed(turns, free), free);
+        gear.at = (time) => ({ a: time < free ? turns(time).a : a(time), out: was.out + (OUT - was.out) * smooth((time - t) / (free - t || SLIP)), th: place(time), mesh: was.mesh && time < free });
       }
-      run(one, gear, t, quick ? 0 : FIND + SLIP, beat);
+      run(one, gear, t, span, beat);
     });
   }
   const near = (a) => a - TAU * Math.round(a / TAU);
@@ -450,9 +483,13 @@ globalThis.OfficeGears = (() => {
     const { from, span, on, since } = own, { b, turn } = part, frames = (n, at) => Array.from({ length: n + 1 }, (_, i) => ({ transform: turned(turn(at(i / n))) }));
     b.style.transform = turned(turn(0));
     if (still() || typeof b.animate !== "function") return;
-    if (on) part.loop = play(b, frames(48, (x) => rock(x * ROCK)), { duration: ROCK, iterations: Infinity }, since);
-    if (on && own.unseen) { part.loop.unseen = true; tie(part.loop); }
-    if (span && now() < from + span) part.way = play(b, frames(Math.ceil(span / 24), (x) => own.at(from + x * span).a), { duration: span }, from);
+    const goes = () => {
+      if (!on) return;
+      part.loop = play(b, frames(48, (x) => rock(x * ROCK)), { duration: ROCK, iterations: Infinity }, since);
+      if (own.unseen) unseen(part.loop);
+    };
+    if (span && now() < from + span) part.way = play(b, frames(Math.ceil(span / 24), (x) => own.at(from + x * span).a), { duration: span }, from, goes);
+    else goes();
   }
   const halfway = (part) => { drop(part.loop); drop(part.way); part.loop = part.way = null; };
   // Whoever comes to the table or leaves it has what they say kept level from the first moment on.
@@ -494,7 +531,7 @@ globalThis.OfficeGears = (() => {
     if (own && (own.u !== u || own.wet !== wet())) { slack(node); own = null; }
     if (!own) {
       const lines = () => ["pins", "links"].map((name) => sv("path", { class: name }));
-      own = node.belt = { u, wet: wet(), on: null, base: 0, at: null, loops: [], way: [], rides: new Set(), free: 0, runs: [strip(lines()), strip(lines())] };
+      own = node.belt = { u, wet: wet(), on: null, base: 0, since: 0, at: null, loops: [], way: [], rides: new Set(), free: 0, runs: [strip(lines()), strip(lines())] };
       own.runs.forEach((run, i) => { run.className = i ? "comes" : "goes"; });
       const box = document.createElement("i");
       box.className = own.wet ? "chain stream" : "chain";
@@ -515,9 +552,15 @@ globalThis.OfficeGears = (() => {
       lay(own);
     }
     if (own.on === on) return;
-    const beat = pace(step), before = own.at, quick = first || (!before && !(enter && on));
+    const before = own.at, quick = first || (!before && !(enter && on));
     own.on = on;
-    if (on) { const start = before || (() => ({ a: 0 })), a = quick ? beat : find(start, beat, t, step); own.at = (time) => ({ a: a(time) }); }
+    if (on) {
+      // No tooth waits for a link, so it keeps a clock of its own, which is right for where it is once it has gathered speed.
+      const w = step / lap(), a = quick || !before ? 0 : before(t).a, v = quick || !before ? 0 : speed(before, t), end = a + ((v + w) / 2) * FIND, run = glide(a, v, end, w, FIND);
+      own.since = quick ? 0 : t + FIND - end / w;
+      const beat = pace(step, own.since);
+      own.at = (time) => ({ a: quick || time >= t + FIND ? beat(time) : run(time - t) });
+    }
     else if (quick) { const a = before && !still() ? before(t).a : 0; own.at = () => ({ a }); }
     else { const a = lose(before(t).a, speed(before, t), t); own.at = (time) => ({ a: a(time) }); }
     walk(node, t, quick ? 0 : FIND);
@@ -538,7 +581,7 @@ globalThis.OfficeGears = (() => {
     });
   }
   const along = (x) => `translateX(${x.toFixed(2)}px)`;
-  const halt = (own, node) => { for (const one of [...own.loops, ...own.way]) drop(one); if (own.loops.length) { sight?.unobserve(node); node.removeAttribute("data-unseen"); } own.loops = []; own.way = []; };
+  const halt = (own, node) => { for (const one of [...own.loops, ...own.way]) drop(one); sight?.unobserve(node); node.removeAttribute("data-unseen"); own.loops = []; own.way = []; };
   function walk(node, from, span) {
     const own = node.belt, { step } = own.plan, part = (a) => a - step * Math.floor(a / step);
     halt(own, node);
@@ -546,15 +589,18 @@ globalThis.OfficeGears = (() => {
       const b = run.children[0], way = i ? -1 : 1, rest = own.on ? 0 : part(own.at(from + span + 1).a);
       b.style.transform = along(way * rest);
       if (still() || typeof b.animate !== "function" || (own.wet && i)) return; // a stream runs one way; only what is said comes back in it
-      if (own.on) own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: lap(), iterations: Infinity }, 0));
-      if (!span) return;
+      const goes = () => {
+        if (!own.on) return;
+        own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: lap(), iterations: Infinity }, own.since));
+        if (node.hasAttribute("data-unseen")) unseen(own.loops.at(-1));
+      };
+      if (!span) return goes();
       const n = Math.ceil(span / 24), a = own.at(from).a, whole = a - part(a);
-      const find = play(b, Array.from({ length: n + 1 }, (_, k) => ({ transform: along(way * (own.at(from + (k / n) * span).a - whole)) })), { duration: span }, from), over = () => { if (!own.way.includes(find)) return; own.way = own.way.filter((one) => one !== find); if (!own.way.length) lay(own); };
+      const find = play(b, Array.from({ length: n + 1 }, (_, k) => ({ transform: along(way * (own.at(from + (k / n) * span).a - whole)) })), { duration: span }, from, () => { own.way = own.way.filter((one) => one !== find); goes(); if (!own.way.length) lay(own); });
       own.way.push(find);
-      find.run.finished?.then(over, over);
     });
     lay(own);
-    if (own.loops.length) sight?.observe(node);
+    if (own.on && own.loops.length + own.way.length) sight?.observe(node);
     for (const ride of own.rides) { drop(ride.run); carry(own, ride); }
   }
   // A link that carries something goes on with the chain's own slow walk, never back by a link as the loop does.
@@ -598,7 +644,7 @@ globalThis.OfficeGears = (() => {
     for (const node of belts) {
       const own = node.belt;
       if (still()) for (const ride of [...own.rides]) ride.over();
-      if (own.on) own.at = ((beat) => (t) => ({ a: beat(t) }))(pace(own.plan.step));
+      if (own.on) own.at = ((beat) => (t) => ({ a: beat(t) }))(pace(own.plan.step, own.since));
       walk(node, now(), 0);
     }
     for (const el of document.querySelectorAll(".rack")) {
@@ -609,7 +655,12 @@ globalThis.OfficeGears = (() => {
     }
     for (const el of document.querySelectorAll(".gear")) {
       const host = el.parentNode, gear = host.gear;
-      if (gear) run(host, gear, now(), 0, gear.small ? (time) => mesh(gear.z, gear.Z, gear.th, time) : drive);
+      if (!gear) continue;
+      // Whoever was on the way is there.
+      const { th } = gear, beat = gear.small ? (time) => mesh(gear.z, gear.Z, th, time) : drive, end = gear.on ? null : gear.at(Infinity);
+      gear.at = gear.on ? (time) => ({ a: beat(time), out: 0, th, mesh: true }) : () => end;
+      Object.assign(gear, { place: () => th, sure: 0, there: 0, free: 0 });
+      run(host, gear, now(), 0, beat);
     }
   }
   // Another theme: everyone's rim, table and line is made anew where it is, and nobody moves.
