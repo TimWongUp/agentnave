@@ -1683,6 +1683,8 @@ confirmSteer.dispatchEvent({ type: 'click' });
     assert.equal(find('.sign').length, 1);
     assert.equal(find('.sign')[0].getAttribute('data-tone'), tone);
     assert.equal(find('.strip-text')[0].textContent, status === 'running' ? 'read_file' : word);
+    // Only a running lone card needs the word beside its gear; the other states already say theirs.
+    assert.deepEqual(textOf('.state'), status === 'running' ? ['进行中'] : []);
     assert.equal(find('.said').length, 0, 'the word must not be repeated below');
     assert.deepEqual(textOf('.since'), ['not_started', 'disconnected'].includes(status) ? [] : ['1m05s']);
     // A lone member already says its title, time and end: no header beside it.
@@ -1691,6 +1693,12 @@ confirmSteer.dispatchEvent({ type: 'click' });
   api.applyCardSnapshot({ ...sampleCard, title: '修复登录', terminal: true, waiting: [], active_count: 0, workers: [sampleCard.workers[1]] }, false);
   assert.deepEqual(textOf('.title'), ['修复登录']);
   assert.equal(find('.sum').length, 0);
+  // Nothing reported yet: the word stands once, not twice.
+  api.applyCardSnapshot({ ...sampleCard, title: '修复登录', waiting: [], workers: [{ ...sampleCard.workers[0], status: 'running', action: '' }] }, false);
+  assert.deepEqual([textOf('.state'), textOf('.strip-text')], [['进行中'], ['']]);
+  assert.equal(find('.since').length, 1);
+  api.applyCardSnapshot(sampleCard, false);
+  assert.equal(find('.state').length, 0, 'the summary line of a shared card already says it');
 
   // 4f. M4: start_agent(wait=true) fallback merges wait.updates and isError shows failure card!
   api.ingestToolResult({

@@ -516,6 +516,7 @@ button {
     '.msg.is-active .bub { width: 100%; }',
 
     '.strip { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 20px; text-align: left; }',
+    '.state { flex: none; font-size: var(--text-xs); color: var(--muted); }',
     '.strip-text { flex: 1; min-width: 0; font-weight: var(--fw-semibold); }',
     '.msg.st-running .strip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-xs); font-weight: var(--fw-medium); }',
     '.msg.st-running.is-open .strip { align-items: flex-start; }',
@@ -986,7 +987,7 @@ button {
     return html + '</div>';
   }
 
-  function renderMember(w, waiting, live) {
+  function renderMember(w, waiting, live, only) {
     var st = safeStatus(w.status);
     var label = STATUS_LABEL[st];
     var active = st === 'running' || st === 'waiting';
@@ -1013,8 +1014,12 @@ button {
     if (note) html += '<span class="m-verb">已插话</span>';
     html += '</div></div>';
 
+    // A lone member has no summary line above, so its own line puts the word beside the running gear.
+    var word = only && st === 'running';
+    var line = st === 'running' ? said || label : label;
     var strip = sign(STATUS_TONE[st], live && st === 'running') +
-      '<span class="strip-text">' + esc(st === 'running' ? said || label : label) + '</span>' +
+      (word ? '<span class="state">' + esc(label) + '</span>' : '') +
+      '<span class="strip-text">' + esc(word && line === label ? '' : line) + '</span>' +
       (hasTime ? '<span class="since">' + esc(fmtMs(liveElapsedMs(w.elapsed_ms, active))) + '</span>' : '');
     html += '<div class="bub">';
     html += openable
@@ -1071,7 +1076,7 @@ button {
       }
       html += '</div>';
     }
-    workers.forEach(function (w) { html += renderMember(w, waiting, live); });
+    workers.forEach(function (w) { html += renderMember(w, waiting, live, workers.length === 1); });
     if (card.actions && card.actions.can_cancel && Number(card.active_count) > 0) {
       html += '<footer class="ft" data-id="card-ft"><button type="button" class="act danger" data-action="cancel">取消任务</button></footer>';
     }
