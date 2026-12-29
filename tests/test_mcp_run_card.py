@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -327,7 +328,6 @@ async def test_antigravity_direct_dispatch_syncs_session_model_to_card_office_an
         assert _as_dict(meta["ui"])["resourceUri"] == RUN_CARD_RESOURCE_URI
         init_card = _as_dict(meta["agnRunCard"])
         token = str(init_card["token"])
-        assert init_card["workers"][0]["model_source"] == "unknown"
         assert init_card["workers"][0]["model_name"] == "正在确认模型"
         assert "SECRET_PROMPT_NEVER_SHOW" not in json.dumps(init_card, ensure_ascii=False)
 
@@ -371,17 +371,15 @@ async def test_antigravity_direct_dispatch_syncs_session_model_to_card_office_an
             )
             assert not res.is_error
             live_card = _as_dict(res.structured_content)
-            if live_card["workers"][0]["model_source"] == "native":
+            if live_card["workers"][0]["model_name"] != "正在确认模型":
                 break
             await asyncio.sleep(0.05)
 
         w0 = live_card["workers"][0]
         assert w0["status"] == "running"
-        assert w0["model_source"] == "native"
         assert w0["model_name"] == "Gemini 4 Neon"
-        assert w0["model_id"] == "gemini-4-neon"
         assert w0["effort"] == "high"
-        assert w0["timeline_meta"]["platform"] == "Antigravity"
+        assert "Antigravity" not in json.dumps(live_card, ensure_ascii=False)
 
         # Existing read_conversation timeline and persisted office SQLite state must ALREADY
         # reflect gemini-4-neon-high BEFORE the task reaches terminal state!
@@ -504,7 +502,6 @@ async def test_terminal_unconfirmed_model_shows_unrecorded_instead_of_confirming
         )
         assert not started.is_error
         card = _as_dict(_as_dict(started.meta)["agnRunCard"])
-        assert card["workers"][0]["model_source"] == "unknown"
         assert card["workers"][0]["model_name"] == "正在确认模型"
 
         token = str(card["token"])
@@ -523,7 +520,6 @@ async def test_terminal_unconfirmed_model_shows_unrecorded_instead_of_confirming
                 break
             await asyncio.sleep(0.05)
         assert done_card["terminal"] is True
-        assert done_card["workers"][0]["model_source"] == "unknown"
         assert done_card["workers"][0]["model_name"] == "未记录模型"
 
 
@@ -823,15 +819,17 @@ async def test_mixed_batch_isolation_redaction_cancel_and_restart_handling(
         assert str(acct_dir) not in serialized_init
         assert card["title"] == "修复代码 · 单测检查 · 异常成员"
 
-        # Timeline meta carries safe user-configured display label, never directory path.
+        # Platform and account never reach the card, not even the user's own label for it.
         w_hold = card["workers"][0]
         assert w_hold["model_name"] == "Opus 4.6"
         assert w_hold["effort"] == "high"
-        assert w_hold["timeline_meta"] == {"platform": "Claude Code", "account": "工作账号"}
+        assert "timeline_meta" not in w_hold
+        for private in ("Claude Code", "工作账号", "主号", "nonexistent-acct"):
+            assert private not in serialized_init
         assert card["workers"][2]["status"] == "not_started"
         assert card["workers"][2]["can_steer"] is False
         assert card["workers"][2]["can_cancel"] is False
-        # V6: Default A1 must NOT leak raw account handle or provider slug in not_started action/steps.
+        # V6: The card must NOT leak raw account handle or provider slug in not_started action/steps.
         assert "nonexistent-acct" not in card["workers"][2]["action"]
         assert "claude" not in card["workers"][2]["action"].lower()
         assert all("nonexistent-acct" not in s for s in card["workers"][2]["steps"])
@@ -1293,23 +1291,20 @@ const calls = [];
 api.setCallToolOverride(async (name, args) => {
   calls.push({ name, args });
   if (name === 'run_card_state') {
-    return { structuredContent: { ...sampleCard, terminal: true, status: 'done', active_count: 0, done_count: 2, waiting: [], actions: { can_cancel: false, session_bound: true, can_answer_prompt: true } } };
+    return { structuredContent: { ...sampleCard, terminal: true, status: 'done', active_count: 0, done_count: 2, waiting: [], actions: { can_cancel: false } } };
   }
   return { structuredContent: { ok: true } };
 });
 
 const sampleCard = {
-  version: 1,
   token: 'agnc1.demo.sig',
   title: '安全任务 <script>evil()</script>',
   status: 'waiting',
   terminal: false,
-  started_ms: Date.now() - 15000,
   elapsed_ms: 15000,
-  batch_size: 2,
   done_count: 0,
   active_count: 2,
-  actions: { can_cancel: true, session_bound: true, can_answer_prompt: true },
+  actions: { can_cancel: true },
   waiting: [{
     kind: 'worker_ask',
     invocation_id: 'inv-1',
@@ -1325,14 +1320,10 @@ const sampleCard = {
       id: 'inv-1',
       invocation_id: 'inv-1',
       status: 'waiting',
-      raw_status: 'running',
       model_name: 'Gemini 4 Neon',
-      model_id: 'gemini-4-neon',
-      model_source: 'native',
       effort: 'high',
       fast: false,
       role: '复现问题',
-      start_offset_ms: 0,
       elapsed_ms: 15000,
       action: '等待答复',
       steps: ['读取日志', '定位回归'],
@@ -1345,14 +1336,10 @@ const sampleCard = {
       id: 'inv-2',
       invocation_id: 'inv-2',
       status: 'running',
-      raw_status: 'running',
       model_name: 'Opus 4.6',
-      model_id: 'claude-opus-4-6',
-      model_source: 'requested',
       effort: 'medium',
       fast: true,
       role: '修复代码',
-      start_offset_ms: 4000,
       elapsed_ms: 11000,
       action: '编写修复补丁',
       steps: [],
@@ -1367,35 +1354,41 @@ const sampleCard = {
 api.ingestToolResult({ _meta: { agnRunCard: sampleCard, agnRunCardSessionId: 'sess-1' } });
 const shadow = api.getMount().shadow;
 
-// 1. Default A1 view: shows model+effort+role+status, MUST NOT leak platform/account/handle or XSS!
-const a1Html = shadow.innerHTML;
-assert.ok(a1Html.includes('Gemini 4 Neon'));
-assert.ok(a1Html.includes('high'));
-assert.ok(a1Html.includes('复现问题'));
-assert.ok(!a1Html.includes('Antigravity'), 'A1 default view must not leak platform');
-assert.ok(!a1Html.includes('Claude Code'), 'A1 default view must not leak platform');
-assert.ok(!a1Html.includes('秘密测试账号别名'), 'A1 default view must not leak account');
-assert.ok(!a1Html.includes('工作号'), 'A1 default view must not leak account');
+// 1. Every member is one bubble: role above model, no XSS. Whatever a payload still says about
+// platform or account (the sample does on purpose) never reaches the page, folded or open.
+const cardHtml = shadow.innerHTML;
+const find = (sel, root = shadow) => root.querySelectorAll(sel);
+const textOf = (sel, root = shadow) => find(sel, root).map(n => n.textContent.trim());
+const noPrivate = (when) => {
+  for (const word of ['Antigravity', 'Claude Code', '秘密测试账号别名', '工作号']) {
+    assert.ok(!shadow.innerHTML.includes(word), `${when} must not leak ${word}`);
+  }
+};
+assert.equal(find('.msg').length, 2);
+assert.deepEqual(textOf('.m-name'), ['复现问题', '修复代码']);
+assert.deepEqual(textOf('.m-model'), ['Gemini 4 Neon · high', 'Opus 4.6 · medium · fast']);
+assert.deepEqual(textOf('.m-ava'), ['复', '修']);
+assert.deepEqual(textOf('.since'), ['15s', '11s']);
+noPrivate('folded card');
 assert.equal(shadow.querySelectorAll('script').length, 0, 'XSS script tag must not exist');
 assert.equal(shadow.querySelectorAll('img').length, 0, 'XSS img tag must not exist');
 // Worker 2 has can_steer=false -> must not show fake steer button!
 const steerBtns = shadow.querySelectorAll('button[data-action="steer"]');
 assert.equal(steerBtns.length, 1);
 assert.equal(steerBtns[0].getAttribute('data-id'), 'inv-1');
-// No simulation reset/rerun button.
+// No simulation reset/rerun button, and no second view to switch to.
 assert.equal(shadow.querySelectorAll('button[data-action="reset"]').length, 0);
+assert.equal(shadow.querySelectorAll('button[data-action="toggle-mode"]').length, 0);
+assert.ok(!cardHtml.includes('时轨'));
 
-// 2. Toggle to A2 timeline -> platform and account now appear, and real offset bar renders!
-api.handleCardAction('toggle-mode');
-const a2Html = shadow.innerHTML;
-assert.ok(a2Html.includes('收起时轨'));
-assert.ok(a2Html.includes('Antigravity · 秘密测试账号别名'));
-assert.ok(a2Html.includes('Claude Code · 工作号'));
-
-// Toggle back to A1 -> platform/account disappear again!
-api.handleCardAction('toggle-mode');
-assert.ok(!shadow.innerHTML.includes('秘密测试账号别名'));
-assert.ok(!shadow.innerHTML.includes('Antigravity'));
+// 2. Opening a member adds its steps, unnumbered, and repeats nothing already on show.
+api.handleCardAction('select', 'inv-1');
+assert.deepEqual(textOf('li'), ['读取日志', '定位回归']);
+assert.equal(find('.strip')[0].getAttribute('aria-expanded'), 'true');
+noPrivate('open member');
+api.handleCardAction('select', 'inv-1');
+assert.equal(find('li').length, 0);
+assert.equal(find('.strip')[0].getAttribute('aria-expanded'), 'false');
 
 // 3. Theme switch via host-context-changed
 api.applyHostContext({ theme: 'dark' });
@@ -1429,7 +1422,7 @@ confirmSteer.dispatchEvent({ type: 'click' });
 
   // 4b. Answer modal (worker_ask) & Cancel modal confirmation
   api.applyCardSnapshot(sampleCard, false);
-  api.handleCardAction('answer', 'inv-1');
+  api.handleCardAction('answer', 'ask-42');
   assert.equal(modalBackdrop.hidden, false);
   modalBackdrop.querySelector('textarea').value = '同意按方案 B';
   modalBackdrop.querySelector('.btn-primary').dispatchEvent({ type: 'click' });
@@ -1480,7 +1473,7 @@ confirmSteer.dispatchEvent({ type: 'click' });
   pageEl.getBoundingClientRect = () => ({ width: 640, height: 140 });
   api.applyCardSnapshot(sampleCard, false);
   assert.equal(reported(), 140);
-  for (const [action, id] of [['steer', 'inv-1'], ['answer', undefined], ['cancel', undefined]]) {
+  for (const [action, id] of [['steer', 'inv-1'], ['answer', 'ask-42'], ['cancel', undefined]]) {
     api.handleCardAction(action, id);
     const opened = reported();
     // Mock DOM: head 180 + body scrollHeight 120 + foot 180, plus dialog margins.
@@ -1545,14 +1538,13 @@ confirmSteer.dispatchEvent({ type: 'click' });
       worker_label: 'Gemini 4 Neon',
       role: '执行命令',
       prompt_id: 'p1234567890abcdef1234567890abcde',
-      tool_name: 'Bash',
       question: '请求权限：Bash',
       detail: 'echo hi\nrm -rf /tmp/x',
       detail_truncated: true,
       can_reply: true,
     }],
   }, false);
-  api.handleCardAction('answer');
+  api.handleCardAction('answer', 'p1234567890abcdef1234567890abcde');
   assert.equal(modalBackdrop.hidden, false);
   assert.ok(!modalBackdrop.innerHTML.includes('允许（仅本次）'), 'truncated permission must disable allow');
   assert.ok(modalBackdrop.innerHTML.includes('已被截断'));
@@ -1585,7 +1577,7 @@ confirmSteer.dispatchEvent({ type: 'click' });
       can_reply: true,
     }],
   }, false);
-  api.handleCardAction('answer');
+  api.handleCardAction('answer', 'p1234567890abcdef1234567890abcdf');
   const checks = modalBackdrop.querySelectorAll('.choice-item');
   assert.equal(checks.length, 2);
   // First option is pre-selected; click second option to select BOTH!
@@ -1596,6 +1588,105 @@ confirmSteer.dispatchEvent({ type: 'click' });
   assert.deepEqual(JSON.parse(JSON.stringify(answerCalls[0].args.answers)), {
     '第一行\n第二行问题？': '方案A, 方案B',
   });
+
+  // 4e-2. Each waiting item stands in its own member's bubble and is answered by itself; one that
+  // the card may not answer says why instead of offering a button.
+  const permission = {
+    kind: 'native_permission', invocation_id: 'inv-2', worker_label: 'Opus 4.6', role: '修复代码',
+    prompt_id: 'perm-1', question: '请求权限：Bash', detail: 'ls', detail_truncated: false, can_reply: true,
+  };
+  const several = {
+    ...sampleCard,
+    waiting: [sampleCard.waiting[0], permission,
+      { ...permission, prompt_id: 'perm-2', question: '请求权限：Edit', can_reply: false, reply_blocked_reason: '请到主对话答复这一项' }],
+    workers: [sampleCard.workers[0], { ...sampleCard.workers[1], status: 'waiting', action: '待答复' }],
+  };
+  api.applyCardSnapshot(several, false);
+  const [firstMember, secondMember] = find('.msg');
+  assert.deepEqual(textOf('.ask-q', firstMember), ['确认继续？<img src=x onerror=alert(1)>']);
+  assert.deepEqual(textOf('.ask-q', secondMember), ['请求权限：Bash', '请求权限：Edit']);
+  assert.deepEqual(textOf('.ask-why'), ['请到主对话答复这一项']);
+  assert.deepEqual(find('button[data-action="answer"]').map(b => b.getAttribute('data-id')), ['ask-42', 'perm-1']);
+  api.handleCardAction('answer', 'perm-2');
+  assert.equal(modalBackdrop.hidden, true, 'a blocked item must not open a dialog');
+
+  // 4e-3. Permission: denying is chosen and focused beforehand, and is what gets sent.
+  answerCalls.length = 0;
+  api.handleCardAction('answer', 'perm-1');
+  const decisions = () => modalBackdrop.querySelectorAll('.choice-item');
+  assert.deepEqual(decisions().map(b => [b.getAttribute('data-value'), b.getAttribute('aria-checked')]), [['allow', 'false'], ['deny', 'true']]);
+  assert.equal(doc.activeElement, decisions()[1]);
+  modalBackdrop.querySelector('.btn-primary').dispatchEvent({ type: 'click' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(JSON.parse(JSON.stringify(answerCalls[0].args)), {
+    invocation_id: 'inv-2', prompt_id: 'perm-1', manager_session_id: 'sess-1', decision: 'deny',
+  });
+
+  // 4e-4. Options that allow a custom answer get one: single choice sends it alone, several join
+  // it, and the comma, empty and length rules hold before anything is sent.
+  const options = ['方案A', '方案B'].map(label => ({ label, value: label, description: '' }));
+  const askCustom = (multi, allow = true) => {
+    answerCalls.length = 0;
+    api.applyCardSnapshot({ ...sampleCard, waiting: [{
+      kind: 'native_question', invocation_id: 'inv-1', worker_label: 'Gemini 4 Neon', role: '复现问题',
+      prompt_id: 'q-1', question: '选哪个？', can_reply: true,
+      questions: [{ question: '选哪个？', answer_key: '选哪个？', multi_select: multi, allow_custom: allow, options }],
+    }] }, false);
+    api.handleCardAction('answer', 'q-1');
+    return modalBackdrop.querySelectorAll('.choice-item');
+  };
+  const submitAnswer = async () => {
+    modalBackdrop.querySelector('.btn-primary').dispatchEvent({ type: 'click' });
+    await new Promise(r => setTimeout(r, 20));
+    return answerCalls[0]?.args.answers?.['选哪个？'];
+  };
+  const shownError = () => modalBackdrop.querySelector('.modal-error').textContent;
+  assert.equal(askCustom(false, false).length, 2, 'no custom answer where the CLI takes none');
+  api.closeModal();
+
+  let picks = askCustom(false);
+  assert.equal(picks.length, 3);
+  const own = () => modalBackdrop.querySelector('textarea');
+  assert.equal(own().hidden, true);
+  assert.equal(own().maxLength, 4000);
+  picks[2].dispatchEvent({ type: 'click' });
+  assert.equal(own().hidden, false);
+  assert.equal(await submitAnswer(), undefined);
+  assert.ok(shownError().includes('请完整填写'));
+  own().value = '  先灰度, 再全量  ';
+  assert.equal(await submitAnswer(), '先灰度, 再全量');
+
+  picks = askCustom(true);
+  picks[2].dispatchEvent({ type: 'click' });
+  own().value = '甲,乙';
+  assert.equal(await submitAnswer(), undefined);
+  assert.ok(shownError().includes('逗号'));
+  own().value = '长'.repeat(3999);
+  assert.equal(await submitAnswer(), undefined, 'joined answers share the 4000 limit');
+  assert.ok(shownError().includes('过长'));
+  own().value = '方案C';
+  assert.equal(await submitAnswer(), '方案A, 方案C');
+
+  // 4e-5. Every status has its own words and a sign of the office; how it ended is said once.
+  const words = {
+    running: ['进行中', 'run'], waiting: ['待答复', 'ask'], done: ['已完成', 'done'], failed: ['失败', 'bad'], blocked: ['受阻', 'bad'],
+    cancelled: ['已取消', 'off'], not_started: ['未启动', 'off'], disconnected: ['已断开', 'off'],
+  };
+  for (const [status, [word, tone]] of Object.entries(words)) {
+    const base = { ...sampleCard.workers[1], status, action: status === 'running' ? 'read_file' : word, elapsed_ms: 65000 };
+    api.applyCardSnapshot({ ...sampleCard, title: '修复代码', terminal: true, waiting: [], active_count: 0, workers: [base] }, false);
+    assert.equal(find('.msg')[0].getAttribute('aria-label'), `修复代码，Opus 4.6 · medium · fast，${word}`);
+    assert.equal(find('.sign').length, 1);
+    assert.equal(find('.sign')[0].getAttribute('data-tone'), tone);
+    assert.equal(find('.strip-text')[0].textContent, status === 'running' ? 'read_file' : word);
+    assert.equal(find('.said').length, 0, 'the word must not be repeated below');
+    assert.deepEqual(textOf('.since'), ['not_started', 'disconnected'].includes(status) ? [] : ['1m05s']);
+    // A lone member already says its title, time and end: no header beside it.
+    assert.equal(find('.hd').length, 0);
+  }
+  api.applyCardSnapshot({ ...sampleCard, title: '修复登录', terminal: true, waiting: [], active_count: 0, workers: [sampleCard.workers[1]] }, false);
+  assert.deepEqual(textOf('.title'), ['修复登录']);
+  assert.equal(find('.sum').length, 0);
 
   // 4f. M4: start_agent(wait=true) fallback merges wait.updates and isError shows failure card!
   api.ingestToolResult({
@@ -1680,7 +1771,7 @@ confirmSteer.dispatchEvent({ type: 'click' });
     message: 'AgentNave 服务已重启',
     workers: [],
     waiting: [],
-    actions: { can_cancel: false, session_bound: false, can_answer_prompt: false },
+    actions: { can_cancel: false },
   }, false);
   assert.ok(shadow.innerHTML.includes('AgentNave 服务已重启'));
   assert.equal(api.getApp().pollTimer, null);
@@ -1698,6 +1789,31 @@ confirmSteer.dispatchEvent({ type: 'click' });
     )
     assert completed.returncode == 0, completed.stdout + "\n" + completed.stderr
     assert "UI_TESTS_PASSED" in completed.stdout
+
+
+def test_run_card_html_keeps_the_office_tokens_and_loads_nothing() -> None:
+    """The card cannot load the tray's stylesheet, so its copy of the tokens must not drift."""
+    root = Path(__file__).resolve().parents[1]
+    html = (root / "src" / "agentnave" / "run_card.html").read_text(encoding="utf-8")
+    theme = (root / "apps" / "tray" / "ui" / "theme.css").read_text(encoding="utf-8")
+
+    def tokens(css: str, selector: str) -> dict[str, str]:
+        block = css.split(f"\n{selector} {{", 1)[1].split("\n}", 1)[0]
+        return dict(re.findall(r"^ +(--[\w-]+): ([^;]+);", block, re.M))
+
+    card_light = tokens(html, ":root")
+    card_dark = tokens(html, ':root[data-theme="dark"]')
+    tray_dark = tokens(theme, ":root")
+    tray_light = tray_dark | tokens(theme, ':root[data-theme="light"]')
+    assert card_light == {name: tray_light[name] for name in card_light}
+    assert card_dark == {name: tray_dark[name] for name in card_dark}
+
+    # Sizes, weights and colours come from those tokens only.
+    styles = html.replace(html.split("<style>", 1)[1].split("*,\n", 1)[0], "")
+    assert not re.search(r"font-size: *\d|font-weight: *\d", styles)
+    assert "disconnected: 'off'" in html
+    # Nothing is fetched: the resource's CSP allows no origin at all.
+    assert not re.search(r"https?://|url\(|@import|<link|<img|src=", html)
 
 
 # 6. Targeted regressions for review findings (M1, M3, M5, V1, V2, V6, S1, S2, U1)
@@ -1815,6 +1931,17 @@ def test_path_redaction_tool_sanitization_token_budget_and_partial_disconnect() 
         mgr, "no-inv", None, "tool", "shell:sk-leak12345678901234567890"
     )
     assert "sk-leak12345678901234567890" not in doing
+    for state, words in (
+        ("waiting for shared launch gate", "等待启动"),
+        ("thinking", "思考中"),
+        ("writing", "正在输出"),
+        ("retrying", "重试中"),
+        ("tool:read_file", "read_file"),
+        ("tool:", "使用工具中"),
+        (None, "正在处理"),
+    ):
+        said = mcp_run_card._describe_doing(mgr, "no-inv", state, None, None)  # pyright: ignore[reportPrivateUsage]
+        assert said == words
 
     # S2/U2: 8-item not_started batch with long Chinese errors stays well under 8192-char token limit.
     long_zh = "账号配置错误或运行环境异常导致的超长中文提示信息" * 20
@@ -1853,14 +1980,15 @@ def test_path_redaction_tool_sanitization_token_budget_and_partial_disconnect() 
         title="混批",
         started_ms=1700000000000,
         workers=[
-            {"status": "done", "start_offset_ms": 0, "elapsed_ms": 1000, "can_cancel": False},
+            {"status": "done", "elapsed_ms": 1000, "can_cancel": False},
             mcp_run_card._build_disconnected_worker(1, "失效成员"),  # pyright: ignore[reportPrivateUsage]
         ],
         waiting=[],
-        session_bound=True,
-        has_explicit_session=True,
+        last_end_ms=4000,
     )
-    assert summary["batch_size"] == 2
+    assert len(summary["workers"]) == 2
+    # A turn that began late still counts to its end in the batch's time.
+    assert summary["elapsed_ms"] == 4000
     assert summary["status"] == "disconnected"
     assert summary["terminal"] is True
 

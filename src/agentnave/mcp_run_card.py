@@ -17,7 +17,6 @@ from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from agentnave import accounts
 from agentnave import mcp_runtime as runtime
 from agentnave.bots import read_bots_safe
 from agentnave.conversations import Conversations
@@ -34,7 +33,7 @@ from agentnave.mcp_runtime import (
 from agentnave.members import read_members
 from agentnave.model_display import readable_model_name, split_model_and_effort
 from agentnave.models import InvocationListing
-from agentnave.naming import UNKNOWN_MODEL, cli_label
+from agentnave.naming import UNKNOWN_MODEL
 from agentnave.native_prompts import NativePrompt
 from agentnave.timeline import public_text
 
@@ -56,16 +55,11 @@ _BOOT_ID = secrets.token_hex(6)
 _TOKEN_SECRET = secrets.token_bytes(32)
 _MAX_STEPS = 8
 _MAX_TEXT = 220
-_MAX_CONTEXT = 320
 _MAX_NOTE = 200
-_MAX_TOKEN_ERR = 120
 _MAX_PERMISSION_DETAIL = 4000
 _MAX_QUESTION_LEN = 1000
 _MAX_OPTION_LEN = 200
 _CONFIRMING_MODEL = "正在确认模型"
-_TERMINAL_CARD_STATUSES = frozenset(
-    {"done", "failed", "blocked", "cancelled", "not_started", "disconnected"}
-)
 
 type CardWorkerStatus = Literal[
     "running", "waiting", "done", "failed", "blocked", "cancelled", "not_started", "disconnected"
@@ -160,7 +154,7 @@ def _clean_text(
 
 
 def _summarize_not_started_error(code: str, raw_msg: str) -> str:
-    """Summarize a not_started reason for A1 without leaking provider slugs, account handles, or paths."""
+    """Summarize a not_started reason without leaking provider slugs, account handles, or paths."""
     lowered = f"{code} {raw_msg}".lower()
     if code == "native_seat":
         return "由当前宿主自带子代理执行"
@@ -184,14 +178,6 @@ def _known_provider_models(provider: str) -> tuple[str, ...]:
         if key == provider:
             return tuple(cli.models.keys())
     return ()
-
-
-def _safe_account_display(provider: str, account: str | None, account_label: str | None) -> str:
-    """User-configured display name or safe alias for expanded timeline view only; never secrets."""
-    if account is None:
-        return accounts.default_label_of(provider) or "默认账号"
-    label = account_label or accounts.label_of(account) or account
-    return _clip(public_text(label, ()), 48)
 
 
 def _bot_display_name(bot_id: str | None) -> str | None:
@@ -230,23 +216,16 @@ def _model_fields(
     running: bool = False,
 ) -> dict[str, Any]:
     raw_model = (reported_model or requested_model or "").strip()
-    source: Literal["native", "requested", "unknown"] = (
-        "native" if reported_model else "requested" if requested_model else "unknown"
-    )
     raw_effort = reported_effort or requested_effort
     if not raw_model:
         return {
             "model_name": _CONFIRMING_MODEL if running else UNKNOWN_MODEL,
-            "model_id": "",
-            "model_source": "unknown",
             "effort": raw_effort,
         }
     known = _known_provider_models(provider) if provider == "antigravity" else ()
     base_model, effort = split_model_and_effort(provider, raw_model, raw_effort, known_models=known)
     return {
         "model_name": readable_model_name(base_model),
-        "model_id": base_model,
-        "model_source": source,
         "effort": effort,
     }
 
@@ -258,26 +237,20 @@ def _describe_doing(
     activity_kind: str | None,
     tool_name: str | None,
 ) -> str:
-    if tool_name:
-        safe_tool = _clean_text(manager, invocation_id, tool_name, 80)
-        return f"正在调用 {safe_tool}" if safe_tool else "正在执行工具"
-    if doing:
-        if doing.startswith("tool:"):
-            safe_tool = _clean_text(manager, invocation_id, doing.removeprefix("tool:"), 80)
-            return f"正在调用 {safe_tool}" if safe_tool else "正在执行工具"
-        labels = {
-            "thinking": "正在思考",
-            "writing": "正在输出进展",
-            "retrying": "正在重试",
-            "waiting_prompt": "等待原生确认",
-        }
-        if doing in labels:
-            return labels[doing]
-    if activity_kind == "tool":
-        return "正在执行工具"
-    if activity_kind == "message":
-        return "正在输出进展"
-    return "正在运行…"
+    """What the member is at, in the words of the office bubble: tool names stay as reported."""
+    labels = {
+        "thinking": "思考中",
+        "writing": "正在输出",
+        "retrying": "重试中",
+        "waiting for shared launch gate": "等待启动",
+    }
+    if doing in labels:
+        return labels[doing]
+    if doing and doing.startswith("tool:"):
+        activity_kind, tool_name = "tool", doing.removeprefix("tool:")
+    if tool_name or activity_kind == "tool":
+        return _clean_text(manager, invocation_id, tool_name or "", 80) or "使用工具中"
+    return "正在输出" if activity_kind == "message" else "正在处理"
 
 
 def _format_prompt_summary(
@@ -361,9 +334,6 @@ def _format_prompt_summary(
                 {
                     "question": display_q,
                     "answer_key": raw_q_str if safe_q == raw_q_str else "",
-                    "header": _clean_text(
-                        manager, invocation_id, str(raw_q.get("header") or ""), 60
-                    ),
                     "multi_select": bool(raw_q.get("multiSelect") or raw_q.get("multi_select")),
                     "allow_custom": bool(raw_q.get("allowCustomAnswer", True)),
                     "options": options,
@@ -388,7 +358,6 @@ def _format_prompt_summary(
     return {
         "kind": "native_permission",
         "prompt_id": prompt.prompt_id,
-        "tool_name": tool_name,
         "question": f"请求权限：{tool_name}",
         "detail": safe_detail,
         "detail_truncated": detail_truncated,
@@ -403,9 +372,6 @@ def _collect_steps(
     heads: Sequence[str],
     recent_tools: Sequence[str],
     milestone: Mapping[str, object] | None,
-    *,
-    error_message: str | None = None,
-    cancelled: bool = False,
 ) -> list[str]:
     steps: list[str] = []
 
@@ -420,18 +386,14 @@ def _collect_steps(
         add(summary)
     if len(steps) < 3:
         for tool in recent_tools[-4:]:
-            add(f"调用工具：{tool}")
-    if cancelled:
-        add("任务已取消")
-    elif error_message:
-        add(error_message)
+            add(tool)
     return steps[-_MAX_STEPS:]
 
 
 def _latest_delivered_steer(manager: InvocationManager, invocation_id: str) -> str:
     for entry in reversed(manager.steer_audit(invocation_id)):
         if entry.get("delivery_status") == "delivered_to_runtime":
-            raw = entry.get("message_preview") or entry.get("message")
+            raw = entry.get("message")
             if isinstance(raw, str) and raw.strip():
                 return _clean_text(manager, invocation_id, raw, _MAX_NOTE)
     return ""
@@ -485,24 +447,16 @@ def _build_disconnected_worker(index: int, role: str) -> dict[str, Any]:
         "id": f"disconnected-{index}",
         "invocation_id": None,
         "status": "disconnected",
-        "raw_status": "disconnected",
         "model_name": UNKNOWN_MODEL,
-        "model_id": "",
-        "model_source": "unknown",
         "effort": None,
         "fast": False,
         "role": role or f"成员 {index + 1}",
-        "start_offset_ms": 0,
         "elapsed_ms": 0,
         "action": "该成员运行态已失效",
-        "steps": ["该成员运行态已失效或被清理，无法继续刷新"],
+        "steps": [],
         "note": "",
         "can_steer": False,
         "can_cancel": False,
-        "timeline_meta": {
-            "platform": "未知",
-            "account": "",
-        },
     }
 
 
@@ -511,15 +465,12 @@ def _build_not_started_worker(index: int, entry: Mapping[str, Any]) -> dict[str,
     model = str(entry.get("mo") or "") or None
     effort = str(entry.get("ef") or "") or None
     role = str(entry.get("r") or f"成员 {index + 1}")
-    code = str(entry.get("c") or "not_started")
     msg = _clip(public_text(str(entry.get("m") or "未启动"), ()), _MAX_TEXT)
     mf = (
         _model_fields(provider, model, None, effort, None)
         if provider
         else {
             "model_name": UNKNOWN_MODEL,
-            "model_id": "",
-            "model_source": "unknown",
             "effort": effort,
         }
     )
@@ -527,25 +478,16 @@ def _build_not_started_worker(index: int, entry: Mapping[str, Any]) -> dict[str,
         "id": f"not-started-{index}",
         "invocation_id": None,
         "status": "not_started",
-        "raw_status": "not_started",
         "model_name": mf["model_name"],
-        "model_id": mf["model_id"],
-        "model_source": mf["model_source"],
         "effort": mf["effort"],
         "fast": False,
         "role": role,
-        "start_offset_ms": 0,
         "elapsed_ms": 0,
         "action": msg,
-        "steps": [msg] if msg else [],
+        "steps": [],
         "note": "",
-        "error_code": code,
         "can_steer": False,
         "can_cancel": False,
-        "timeline_meta": {
-            "platform": cli_label(provider) if provider else "未分配",
-            "account": str(entry.get("ac") or ""),
-        },
     }
 
 
@@ -641,11 +583,11 @@ def _resolve_worker_action(
     error_message: str | None,
 ) -> str:
     if waiting_items:
-        return f"等待答复：{waiting_items[0]['question']}"
+        return "待答复"
     if status == "cancelled":
         return error_message or "已取消"
     if status in ("failed", "blocked"):
-        return error_message or ("执行受阻" if status == "blocked" else "执行失败")
+        return error_message or ("受阻" if status == "blocked" else "失败")
     if milestone and isinstance(summary := milestone.get("summary"), str) and summary.strip():
         return _clean_text(manager, invocation_id, summary, _MAX_TEXT)
     if heads:
@@ -666,7 +608,8 @@ def _build_live_worker(
     batch_started_ms: int,
     session_bound: bool,
     has_explicit_session: bool,
-) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
+    """The member, what it waits for, and when it ended or was last seen, in ms from the batch's start."""
     snapshot = manager.snapshot(invocation_id)
     task = conversations._invoked_task(invocation_id)  # pyright: ignore[reportPrivateUsage]
     provider = task.provider if task is not None else listing.provider
@@ -688,11 +631,6 @@ def _build_live_worker(
         or f"成员 {index + 1}"
     )
     role = _clean_text(manager, invocation_id, role_raw, 48)
-    account_text = _safe_account_display(
-        provider,
-        task.account if task is not None else None,
-        task.account_label if task is not None else None,
-    )
     started_ms = manager.started_wall_ms(invocation_id)
     start_offset_ms = max(0, (started_ms - batch_started_ms) if started_ms is not None else 0)
     elapsed_ms = max(0, int(listing.elapsed_ms))
@@ -704,7 +642,8 @@ def _build_live_worker(
         if listing.status is None
         else []
     )
-    worker_label = mf["model_name"] if mf["model_source"] != "unknown" else role
+    unnamed = mf["model_name"] in (_CONFIRMING_MODEL, UNKNOWN_MODEL)
+    worker_label = role if unnamed else mf["model_name"]
     waiting_items = _collect_waiting_items(
         manager,
         conversations,
@@ -756,8 +695,6 @@ def _build_live_worker(
         heads,
         recent_tools,
         milestone,
-        error_message=error_message,
-        cancelled=status == "cancelled",
     )
     can_steer = status in ("running", "waiting") and _can_steer_invocation(
         conversations,
@@ -769,28 +706,18 @@ def _build_live_worker(
         "id": invocation_id,
         "invocation_id": invocation_id,
         "status": status,
-        "raw_status": raw_status,
         "model_name": mf["model_name"],
-        "model_id": mf["model_id"],
-        "model_source": mf["model_source"],
         "effort": mf["effort"],
         "fast": bool(task.fast) if task is not None and task.fast else False,
         "role": role,
-        "start_offset_ms": start_offset_ms,
         "elapsed_ms": elapsed_ms,
         "action": _clip(action, _MAX_TEXT),
         "steps": steps,
         "note": _latest_delivered_steer(manager, invocation_id),
         "can_steer": can_steer,
         "can_cancel": status in ("running", "waiting"),
-        "timeline_meta": {
-            "platform": cli_label(provider),
-            "account": account_text,
-        },
     }
-    if listing.error is not None:
-        worker["error_code"] = listing.error.code
-    return worker, waiting_items
+    return worker, waiting_items, start_offset_ms + elapsed_ms
 
 
 def _summarize_card(
@@ -800,8 +727,7 @@ def _summarize_card(
     started_ms: int,
     workers: list[dict[str, Any]],
     waiting: list[dict[str, Any]],
-    session_bound: bool,
-    has_explicit_session: bool,
+    last_end_ms: int,
 ) -> dict[str, Any]:
     done_count = sum(1 for w in workers if w["status"] == "done")
     active_count = sum(1 for w in workers if w["status"] in ("running", "waiting"))
@@ -822,27 +748,16 @@ def _summarize_card(
         card_status = "cancelled"
 
     now_ms = int(time.time() * 1000)
-    max_worker_end = max(
-        (int(w["start_offset_ms"]) + int(w["elapsed_ms"]) for w in workers),
-        default=0,
-    )
-    elapsed_ms = max_worker_end if terminal else max(0, now_ms - started_ms, max_worker_end)
+    elapsed_ms = last_end_ms if terminal else max(0, now_ms - started_ms, last_end_ms)
     return {
-        "version": _TOKEN_VERSION,
         "token": token,
         "title": title,
         "status": card_status,
         "terminal": terminal,
-        "started_ms": started_ms,
         "elapsed_ms": elapsed_ms,
-        "batch_size": len(workers),
         "done_count": done_count,
         "active_count": active_count,
-        "actions": {
-            "can_cancel": any(bool(w["can_cancel"]) for w in workers),
-            "session_bound": session_bound,
-            "can_answer_prompt": has_explicit_session,
-        },
+        "actions": {"can_cancel": any(bool(w["can_cancel"]) for w in workers)},
         "waiting": waiting,
         "workers": workers,
     }
@@ -862,13 +777,10 @@ def _token_entry_from_item(
     entry: dict[str, Any] = {
         "ns": True,
         "r": role or f"成员 {index + 1}",
-        "c": _clip(code, 48),
         "m": _summarize_not_started_error(code, raw_msg),
     }
     if provider := item.get("provider"):
         entry["p"] = str(provider)
-        account = item.get("account")
-        entry["ac"] = _safe_account_display(str(provider), str(account) if account else None, None)
     if model := item.get("model"):
         entry["mo"] = str(model)
     if effort := item.get("effort"):
@@ -944,6 +856,7 @@ def _render_card_from_token_data(
     waiting: list[dict[str, Any]] = []
     missing_live = 0
     expected_live = 0
+    last_end_ms = 0
 
     for idx, raw_entry in enumerate(cast(list[Any], data.get("i") or [])):
         if not isinstance(raw_entry, dict):
@@ -971,7 +884,7 @@ def _render_card_from_token_data(
             workers.append(_build_disconnected_worker(idx, str(entry.get("r") or "")))
             continue
         try:
-            worker, w_items = _build_live_worker(
+            worker, w_items, end_ms = _build_live_worker(
                 manager,
                 conversations,
                 followed_id,
@@ -988,28 +901,25 @@ def _render_card_from_token_data(
             continue
         if restarting and worker["status"] in ("done", "cancelled"):
             worker["status"] = "running"
-            worker["raw_status"] = "transitioning"
             worker["action"] = "正在启动下一回合…"
             worker["can_steer"] = False
             worker["can_cancel"] = False
+        last_end_ms = max(last_end_ms, end_ms)
         workers.append(worker)
         waiting.extend(w_items)
 
     if expected_live > 0 and missing_live == expected_live:
         return {
-            "version": _TOKEN_VERSION,
             "token": token,
             "title": title,
             "status": "disconnected",
             "reason": "invocations_expired",
             "message": "该批次运行态已失效或服务已重启，无法继续刷新。",
             "terminal": True,
-            "started_ms": started_ms,
             "elapsed_ms": 0,
-            "batch_size": expected_live,
             "done_count": 0,
             "active_count": 0,
-            "actions": {"can_cancel": False, "session_bound": False, "can_answer_prompt": False},
+            "actions": {"can_cancel": False},
             "waiting": [],
             "workers": [],
         }
@@ -1020,8 +930,7 @@ def _render_card_from_token_data(
         started_ms=started_ms,
         workers=workers,
         waiting=waiting,
-        session_bound=session_bound,
-        has_explicit_session=has_explicit_session,
+        last_end_ms=last_end_ms,
     )
 
 
@@ -1042,19 +951,16 @@ async def run_card_state(
         raise ToolError("Invalid run card token.")
     if verdict == "restarted" or data is None:
         return {
-            "version": _TOKEN_VERSION,
             "token": token,
             "title": "AGN 运行卡片",
             "status": "disconnected",
             "reason": "server_restarted",
             "message": "AgentNave 服务已重启，无法继续刷新该批次的实时状态。",
             "terminal": True,
-            "started_ms": 0,
             "elapsed_ms": 0,
-            "batch_size": 0,
             "done_count": 0,
             "active_count": 0,
-            "actions": {"can_cancel": False, "session_bound": False, "can_answer_prompt": False},
+            "actions": {"can_cancel": False},
             "waiting": [],
             "workers": [],
         }
