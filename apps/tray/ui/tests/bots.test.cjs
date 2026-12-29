@@ -38,7 +38,7 @@ const pick = async (page, key, value) => {
 };
 
 // ---------------------------------------------------------------- settings
-async function settings(routes = {}) {
+async function settings(routes = {}, overrides = {}) {
   const page = createPage({
     "/app/bots": botsView(), "/app/members": { ok: true },
     "/app/bots/library": {
@@ -66,6 +66,7 @@ async function settings(routes = {}) {
     accounts: [{ id: "work", provider: "claude", label: "工作" }],
     clean: [{ id: "c1", provider: "claude", label: "干净 Claude", kind: "clean" }],
     refreshDirty() {},
+    ...overrides,
   });
   page.load("bots-library.js");
   page.load("bots-settings.js");
@@ -79,6 +80,29 @@ async function settings(routes = {}) {
     await settle();
   };
   return { ...page, api, root, $, click };
+}
+
+for (const [failure, loadOrchestration] of [
+  ["rejects", async () => { throw new Error("Incomplete orchestration settings"); }],
+  ["never resolves", () => new Promise(() => {})],
+]) {
+  test(`specialists, pending proposals and creation work when orchestration ${failure}`, async () => {
+    const page = await Promise.race([
+      settings({
+        "/app/bots/library": { proposals: [{ id: "pending", source_host: "claude", summary: "新建员工" }] },
+      }, { orchestration: null, loadOrchestration }),
+      settle().then(settle),
+    ]);
+    assert.ok(page, "Specialist page waited for orchestration");
+    assert.ok(page.$('.bot-card[data-bot="reviewer"]'));
+    assert.ok(page.$('.bot-proposal-card[data-proposal-id="pending"] .bot-proposal-confirm'));
+    await page.click(".bot-new");
+    assert.equal(page.$(".bot-templates").textContent, "空白");
+    assert.equal(shown(page, "cli"), "codex");
+    page.$("dialog [name=name]").type("写作");
+    page.$("dialog [name=description]").type("写报告");
+    assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  });
 }
 
 test("bots are listed, and a new one is saved with the ID that follows its name", async () => {

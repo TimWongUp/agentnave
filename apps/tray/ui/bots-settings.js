@@ -225,9 +225,10 @@
   async function load() {
     view ||= build();
     const seq = ++loadSeq;
+    // Templates are optional. A slow or failed orchestration refresh must not block specialists.
+    if (!S.orchestration) void S.loadOrchestration().catch(() => {});
     let next;
     try {
-      if (!S.orchestration) await S.loadOrchestration();
       next = await AN.load("/app/bots");
       try { library = await AN.load("/app/bots/library"); } catch { library = null; }
     } catch (error) {
