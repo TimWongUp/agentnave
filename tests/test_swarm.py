@@ -23,7 +23,7 @@ from mcp_startup import client_after_startup
 from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
-from agentnave.collab.sidecar import SwarmSpec
+from agentnave.collab.sidecar import SwarmSpec, WorkerSidecar
 from agentnave.core import TASK_SEPARATOR, InvocationManager
 from agentnave.db import Database
 from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
@@ -556,6 +556,41 @@ async def test_continued_lead_can_still_dispatch(
             assert turn.swarm_role == "sub_boss" and turn.delegation_depth == 1
             assert turn.invocation_id == turn.root_invocation_id == following
             assert turn.access == "read"
+        await _assert_all_released(client)
+
+
+@pytest.mark.parametrize("failure", [OSError("no channel"), asyncio.CancelledError()])
+async def test_queued_lead_leaves_no_group_when_its_channel_fails(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    coordinators: list[SwarmCoordinator] = []
+    init = SwarmCoordinator.__init__
+
+    def remember(self: SwarmCoordinator, conversations: Any) -> None:
+        init(self, conversations)
+        coordinators.append(self)
+
+    async def fail(*args: Any, **kwargs: Any) -> dict[str, str]:
+        raise failure
+
+    monkeypatch.setattr(SwarmCoordinator, "__init__", remember)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-hold", manager_session_id="owner")
+        await _until((swarm / "lead-ready").exists)
+        await _call(
+            client,
+            "send_to_agent",
+            invocation_id=start["invocation_id"],
+            manager_session_id="owner",
+            mode="queue",
+            message="lead-only",
+        )
+        monkeypatch.setattr(WorkerSidecar, "register", fail)
+        (swarm / "lead-finish").touch()
+        result = await _result(client, start["invocation_id"])
+        assert "queued_continuation" not in result
+        [coordinator] = coordinators
+        assert coordinator.restart_safe() and not coordinator.groups
         await _assert_all_released(client)
 
 

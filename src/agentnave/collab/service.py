@@ -895,8 +895,6 @@ class CollabHub:
                             root_invocation_id=reserved_id,
                             group_conversation_id=record.state.id,
                         )
-                        self.swarm.track(lead, iso_root, spec.allowed_refs)
-                        self.swarm.bind(reserved_id, record.state.id, ws_id)
                     worker_env = await self.register_worker_channel(
                         invocation_id=reserved_id,
                         workspace_id=ws_id,
@@ -908,6 +906,9 @@ class CollabHub:
                         resume_session=(next_request.provider, session_id),
                         swarm=lead,
                     )
+                    if lead is not None:  # nothing awaits from here to the start
+                        self.swarm.track(lead, iso_root, spec.allowed_refs)
+                        self.swarm.bind(reserved_id, record.state.id, ws_id)
                 if bot_config is not None:
                     from agentnave.adapters import get_adapter
                     from agentnave.bots import build_bot_context, memory_root
