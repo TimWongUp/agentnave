@@ -60,15 +60,17 @@ async def specialist_library(
     into that CLI and account's own skills folder or MCP config yourself.
 
     When asked to create a specialist, infer name, unused English id and duty. Ask once only
-    if the duty is unclear. Honor requested account, model, effort and habits; report unavailable
-    requests. Check list_members() for host and bots, then list_members(provider="all") for task
-    availability by CLI/account/model. Prefer your current CLI and known account (login isn't
-    identified; omit account for default), then the task default model or first usable model.
-    If unavailable or unknown, take the first usable combination and explain substitutions.
-    Check selectable_models. On T3 query each provider instead of "all": meeting rows cannot
-    verify task availability or defaults. Prefer known settings or first selectable combination,
-    disclosing uncertainty. Report if none. Propose directly in new_bots with a fixed seat,
-    recommending skills and MCPs in bot_assignments under the same id in the user's language.
+    if the duty is unclear. Honor requested settings and habits; report unavailable requests.
+    Check list_members() for host and bots. In list_members(provider="all").providers prefer
+    your CLI, then first usable combination. Check task in available_modes and account/model
+    modes. Missing modes/accounts on model rows mean both modes/all accounts. Skip accounts
+    with available=false. Prefer default (omit account) if
+    task-capable, else first task-capable account. Model order: user pick, task default
+    (default true or includes task), other mode default on that CLI, first selectable_models
+    key. On T3 query each provider instead of "all"; same order via members.default and
+    provider_details.selectable_models. Disclose unverified task accounts/defaults (meeting
+    data only). Explain substitutions. Report if none. Propose directly via new_bots with a
+    fixed seat and recommended skills/MCPs in bot_assignments by same id in the user's language.
     Wait for the user to click Approve & apply in the App before dispatch.
     """
     del ctx

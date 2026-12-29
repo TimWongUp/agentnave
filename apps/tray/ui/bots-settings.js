@@ -260,14 +260,15 @@
   });
 
   function renderLibraryTabs() {
-    const proposalsCount = library?.proposals?.length || data?.pending_proposals_count || 0;
+    const proposalsCount = library?.proposals?.length ?? data?.pending_proposals_count ?? 0;
     const labels = [
       ["specialists", L("员工", "Specialists")],
       ["skills", L("技能库", "Skills")],
       ["mcps", L("MCP 库", "MCPs")],
     ];
     view.libraryTabs.replaceChildren(...labels.map(([id, label]) => {
-      const count = id === "specialists" && proposalsCount ? ` (${proposalsCount})` : "";
+      const count = id === "specialists" && proposalsCount
+        ? L(` · ${proposalsCount} 条待确认`, ` · ${proposalsCount} pending`) : "";
       return button(
         `${label}${count}`,
         () => {
@@ -634,6 +635,7 @@
     function renderSkillsEditor() {
       const libSkills = library?.library?.skills || [];
       const libKeys = new Set(libSkills.map(matchKey));
+      const statuses = new Map((library?.skill_statuses || []).map((item) => [item.id, item]));
       const nodes = [];
       for (const libSkill of libSkills) {
         const key = matchKey(libSkill);
@@ -641,21 +643,22 @@
         const cb = h("input", { type: "checkbox", "data-pick-skill": libSkill.id });
         cb.checked = checked;
         cb.addEventListener("change", () => toggleLibrarySkill(libSkill, cb.checked));
+        const status = statuses.get(libSkill.id);
         nodes.push(h("label.bot-lib-check-row", {},
           cb,
-          h("span.bot-lib-check-main", {},
+          h("span.bot-lib-check-main", AN.botsLibrary.skillPath(libSkill),
             h("b", {}, libSkill.name),
-            libSkill.description && h("span.s-muted", {}, libSkill.description))));
+            libSkill.description && h("span.s-muted", {}, libSkill.description),
+            status && !status.ok && h("span.bot-skill-reason", {}, status.reason || L("缺失", "Missing")))));
       }
       // Keep any legacy/unlisted or missing skill refs visible so users can relink or remove them.
       draftSkills.forEach((item, idx) => {
         if (libKeys.has(matchKey(item)) && item.ok) return;
         nodes.push(h("div.bot-skill-item", { "data-skill-index": String(idx), "data-skill-status": item.status },
-          h("div.bot-skill-info", {},
+          h("div.bot-skill-info", { tabindex: "0", ...AN.botsLibrary.skillPath(item) },
             h("div.bot-skill-head", {},
-              h("code.bot-skill-path", {}, item.path),
+              h("b", {}, skillShortName(item.path).split(/[\\/]/).pop()),
               skillStatusBadge(item)),
-            h("code.bot-skill-root", { title: item.root }, item.root),
             !item.ok && item.reason && h("p.bot-skill-reason", {}, item.reason)),
           h("div.bot-skill-actions", {},
             !item.ok && button(L("重联", "Relink"), () => relinkSkill(idx), {}, ".bot-skill-relink"),
@@ -829,7 +832,10 @@
         const title = preset ? S.roleName(preset) : L("空白", "Blank");
         return button(title, () => {
           if (!edited.has(name)) name.value = preset ? title : "";
-          if (!edited.has(description)) description.value = preset ? L(preset.scope_zh, englishScope(preset)) : "";
+          if (!edited.has(description)) {
+            const scope = preset?.group === "worker_writing" ? "写、改、翻译给人看的文章、文案和报告。" : preset?.scope_zh;
+            description.value = preset ? L(scope, englishScope(preset)) : "";
+          }
           buttons.forEach((item, i) => item.setAttribute("aria-pressed", String(i === index)));
           open.dirty = true;
           followName();

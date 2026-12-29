@@ -12,8 +12,8 @@
 
 用户明确要建员工时，从一句话拟名称、未占用的英文 `id` 和职责，直接提交提议。仅职责不清时问一句。按用户指定的账号、模型、档位和习惯填写，指定项不可用就说明阻塞，不擅自替换。
 
-1. 用 `list_members()` 核对 `host` 与已有员工。普通宿主再查 `list_members(provider="all")`，按 `available_modes` 和账号、模型行的 `modes` 核对 `task` 可用性。优先当前客户端和已知的当前账号，列表不标记当前登录账号，未知时用默认账号（省略 `account`）。当前组合不可用或无法识别时选第一个可用组合并说明。优先该账号的任务默认模型（`default` 为 true 或含 task），否则取首个可用模型；用 `selectable_models` 核对可选范围。没有可用组合就报告并引导去 App 配置。
-2. T3 用 `list_members()` 查账号，按客户端查 `list_members(provider=...)` 的 `provider_details.selectable_models`，不传 `all`。会议名单不能证明任务可用或任务默认值，优先已知当前配置，否则选首个有可选模型的客户端及其首个可选模型，说明哪些未核实。
+1. 用 `list_members()` 核对宿主和已有员工。普通宿主查 `list_members(provider="all")` 的 `providers`，优先当前 CLI，否则取首个能派活的。先看 `available_modes` 是否含 `task`，再核对 `accounts` 和 `models` 行的 `accounts`、`modes`，排除 `available=false`。模型行省略 `modes` 表示两种模式都可用，省略 `accounts` 表示适用所有账号。默认账号（`default`，提交时省略 `account`）能派活就优先，否则按返回顺序取首个能派活的账号。没有可用组合就报告。
+2. 模型按用户点名、任务默认（`default` 为 true 或含 `task`）、同 CLI 其他模式默认、`selectable_models` 首个键的顺序选，核对可用性，不按模型行顺序猜默认。T3 按 CLI 查 `list_members(provider=...)`，不传 `all`，同序看 `members` 的 `default` 和 `provider_details.selectable_models`。会议名单无法核实任务账号和任务默认，说明未核实项。发生替换时说明原因。
 3. 需要技能或 MCP 时查 `specialist_library(action="list")`，直接推荐并用用户的语言写清用途。调一次 `specialist_library(action="propose")`，将员工和固定工位写进 `new_bots`，技能与 MCP 写进同 `id` 的 `bot_assignments`。
 4. 告知所选工位和替换原因，请用户在 App「设置 → 专业员工」核对并点「同意并应用」。标识建后不可改。不代点，确认前不派活。
 

@@ -243,6 +243,10 @@ async def test_specialist_library_mcp_list_and_propose(
         guidance = " ".join((tool.description or "").split())
         assert "Ask once only if the duty is unclear" in guidance
         assert "first usable combination" in guidance
+        assert "first task-capable account" in guidance
+        assert "user pick, task default" in guidance
+        assert "other mode default on that CLI, first selectable_models key" in guidance
+        assert "members.default and provider_details.selectable_models" in guidance
         assert "Approve & apply" in guidance
         listed = await client.call_tool("specialist_library", {"action": "list"})
         assert listed.structured_content.get("skills", []) == []

@@ -7,7 +7,6 @@
 .bot-env-manage { padding: 0; border: 0; background: transparent; color: var(--task); font-size: var(--text-sm); line-height: inherit; cursor: pointer; }
 .bot-env-manage:hover { text-decoration: underline; }
 
-.bot-library-tabs { margin: 0 0 12px; }
 .bot-library-panel { margin: 0 0 12px; }
 .bot-list { overflow: hidden; }
 .bot-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px var(--row-pad); }
@@ -123,9 +122,19 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-skill-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .bot-skill-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .bot-skill-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.bot-skill-path { font-family: var(--mono); font-size: var(--text-xs); line-height: 18px; font-weight: var(--fw-semibold); color: var(--ink); overflow-wrap: anywhere; }
-.bot-skill-root { font-family: var(--mono); font-size: var(--text-xs); line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
-.bot-skill-reason { margin: 2px 0 0; font-size: var(--text-xs); line-height: 18px; color: var(--ask-text); }
+.bot-lib-check-row:has([data-skill-path]) { align-items: flex-start; }
+.bot-lib-skill-row .bot-row-actions { align-self: flex-start; }
+[data-skill-path] { overflow-wrap: anywhere; }
+[data-skill-path]:is(:hover, :focus-visible)::after,
+.bot-lib-check-row:is(:hover, :focus-within) [data-skill-path]::after {
+  content: attr(data-skill-path);
+  width: 100%;
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  line-height: var(--lh-normal);
+  color: var(--muted);
+}
+.bot-skill-reason { overflow-wrap: anywhere; margin: 2px 0 0; font-size: var(--text-xs); line-height: 18px; color: var(--ask-text); }
 .bot-skill-actions { display: flex; flex: none; align-items: center; gap: 4px; }
 .bot-skill-actions button { height: 26px; padding: 0 8px; font-size: var(--text-xs); }
 
@@ -143,7 +152,8 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-id-error, .bot-name-error { margin: -4px 0 0; font-size: var(--text-xs); color: var(--bad); }
 
 /* Skill & MCP library tabs, proposals banner, and checkboxes */
-.bot-library-tabs { display: inline-flex; margin: 0 0 14px; }
+.bot-library-tabs { display: inline-flex; flex-wrap: wrap; max-width: 100%; margin: 0 0 14px; }
+.bot-library-tabs .segment-btn { white-space: nowrap; padding-inline: clamp(6px, 2vw, 16px); }
 .bot-proposals { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; }
 .bot-proposal-card { padding: 12px var(--row-pad); border-color: color-mix(in srgb, var(--task) 40%, var(--bg)); }
 .bot-proposal-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }

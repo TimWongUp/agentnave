@@ -110,7 +110,8 @@ test("templates fill untouched fields only, keep drafts across both libraries an
   assert.equal(buttons.length, 7);
   buttons[2].click();
   assert.equal(page.$("dialog [name=name]").value, "写作");
-  assert.match(page.$("dialog [name=description]").value, /翻译/);
+  assert.equal(page.$("dialog [name=description]").value, "写、改、翻译给人看的文章、文案和报告。");
+  assert.match(page.context.AN.settings.seatPresets()[1].scope_zh, /归通用执行/);
   buttons[0].click();
   assert.equal(page.$("dialog [name=name]").value, "");
   assert.equal(page.$("dialog [name=description]").value, "");
@@ -154,6 +155,24 @@ test("new specialists require a usable seat, and manual IDs stay locked to the u
   await page.click(".bot-seat-empty button");
   assert.equal(page.context.location.hash, "apps");
   assert.equal(page.posts("/app/bots/save").length, 0);
+});
+
+test("library and specialist skills hide paths but keep names, descriptions and errors visible", async () => {
+  const skill = { id: "cut", name: "剪辑", description: "剪掉停顿", root: "/lib", path: "cut/SKILL.md" };
+  const page = await settings({ "/app/bots/library": {
+    library: { skills: [skill] },
+    skill_statuses: [{ id: "cut", ok: false, reason: "文件不存在" }],
+  } });
+  await page.click('[data-library-tab="skills"]');
+  const row = page.$(".bot-lib-skill-row .bot-row-main");
+  assert.equal(row.getAttribute("tabindex"), "0");
+  await page.click('[data-library-tab="specialists"]');
+  await page.click(".bot-new");
+  for (const item of [row, page.$("dialog .bot-lib-check-main")]) {
+    assert.equal(item.getAttribute("data-skill-path"), "/lib/cut/SKILL.md");
+    assert.match(item.textContent, /剪辑.*剪掉停顿.*文件不存在/);
+    assert.doesNotMatch(item.textContent, /\/lib|SKILL.md/);
+  }
 });
 
 test("editing a bot locks its stable ID, allows renaming display name, and keeps hidden settings", async () => {
@@ -529,6 +548,11 @@ test("skills can be added from multiple libraries, relinked when missing, omitte
   // Editing without touching skills omits `skills` from POST /app/bots/save.
   await page.click('.bot-card[data-bot="editor"] .bot-edit');
   assert.equal(page.document.body.querySelectorAll("dialog .bot-skill-item").length, 2);
+  const legacy = page.$("dialog .bot-skill-info");
+  assert.equal(legacy.getAttribute("tabindex"), "0");
+  assert.equal(legacy.getAttribute("data-skill-path"), "/old-mac/skills/video/edit/SKILL.md");
+  assert.match(legacy.textContent, /edit.*技能库目录不存在/);
+  assert.doesNotMatch(legacy.textContent, /old-mac|SKILL.md/);
   page.$("dialog [name=name]").type("资深视频制作师");
   await page.click(".bot-dialog-ok");
   assert.equal("skills" in bodies(page, "/app/bots/save")[0], false);
@@ -635,6 +659,8 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
     "/app/bots/library/mcps/test": () => ({ ok: true, tool_count: 12, tools: ["cut"], warning: null, error: null }),
   });
 
+  const tab = () => page.$('[data-library-tab="specialists"]').textContent;
+  assert.equal(tab(), "员工 · 1 条待确认");
   // Proposal card is visible at top and can be approved in one click.
   assert.ok(page.$('.bot-proposal-card[data-proposal-id="prop-1"]'));
   assert.match(page.$('.bot-card[data-bot="reviewer"] .bot-meta').textContent, /1 个 MCP · ChatCut/);
@@ -642,6 +668,7 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
   assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-1", proposal_sha256: "sha-prop-1" }]);
   assert.equal(page.$(".bot-proposal-card"), null);
 
+  assert.equal(tab(), "员工");
   // Edit specialist: toggle MCP checkbox and save -> posts /app/bots/library/bot-mcps.
   await page.click('.bot-card[data-bot="coder"] .bot-edit');
   page.$('dialog input[data-pick-mcp="chatcut"]').check();
