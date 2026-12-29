@@ -402,6 +402,23 @@ test("whoever stops on the way to a place still gets there, whoever else comes a
   assert.equal(runs.find(({ node }) => node === a).frames.at(-1).transform, rests, "and where its move ends");
 });
 
+test("whoever was put in their place at once, at rest or calmly, comes out of the mesh as slowly as anyone", () => {
+  for (const calm of [true, false]) {
+    const { G, host, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b"), host("c")], [one] = hosts;
+    at(1000);
+    G.set(lead, { ...spec(G, hosts, 2, [0, 1]), calm: true });
+    at(4000);
+    if (!calm) G.hold(true);
+    G.set(lead, { ...spec(G, hosts, 3, [0, 1]), calm });
+    if (!calm) G.hold(false);
+    assert.equal(one.gear.at(4000).out, 0);
+    at(4290);
+    G.set(lead, spec(G, hosts, 3, [1]));
+    for (let t = 4290; t < 4600; t += 10) assert.ok(one.gear.at(t + 10).out - one.gear.at(t).out < 0.6, `${calm ? "calm" : "at rest"}, ${t}`);
+    assert.equal(one.gear.at(4590).out, G.OUT);
+  }
+});
+
 test("a wheel is turned by one even loop each, moves are played frame by frame before it, and asking again plays nothing", () => {
   const { G, host, runs, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")];
   at(5000);

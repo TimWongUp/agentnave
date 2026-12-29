@@ -390,7 +390,7 @@ globalThis.OfficeGears = (() => {
       // When it is out of the mesh: whoever is on their way out already stays with that, for they set off for their place then.
       const free = !was?.mesh ? t : gear.free > t ? gear.free : t + SLIP;
       let span = quick ? 0 : Math.max(wait + FIND + SLIP, stays ? gear.there - t : 0);
-      Object.assign(gear, { on: runs, th, Z, place, far: apart(Z), there: quick ? t : stays ? gear.there : way ? t + wait + FIND + SLIP : t, free });
+      Object.assign(gear, { on: runs, th, Z, place, far: apart(Z), there: quick ? t : stays ? gear.there : way ? t + wait + FIND + SLIP : t, free: quick ? 0 : free });
       if (quick) {
         const a = runs ? beat : was && !still() ? () => was.a : () => beat(0);
         gear.at = (time) => ({ a: a(time), out: runs ? 0 : OUT, th, mesh: runs });
