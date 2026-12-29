@@ -22,6 +22,7 @@ from agentnave.host_choice import host_cli_mode
 from agentnave.members import (
     MemberFile,
     MemberFileError,
+    MemberSnapshot,
     ModeStatus,
     _member_modes,  # pyright: ignore[reportPrivateUsage]
     check_cli_model,
@@ -193,6 +194,46 @@ def _unavailable_reason(
     return (
         fast_refusal(choice.provider, account.id, choice.model, Path.cwd()) if choice.fast else None
     )
+
+
+def specialist_accounts(
+    provider: ProviderName,
+    models: Sequence[str],
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+) -> dict[str, list[str]]:
+    """Eligible accounts for each concrete model, using specialist dispatch rules."""
+    result: dict[str, list[str]] = {}
+    if not models or not snapshot.installed(provider):
+        return result
+    registered = snapshot.registered_accounts.get(provider, ())
+    try:
+        document = accounts.read_accounts() if registered else None
+    except ValueError:
+        document = None
+    root = data_root()
+    for account_id in (None, *registered):
+        choice = SeatChoice(provider=provider, model=models[0], account=account_id)
+        account, _ = _seat_account(choice, document, host, skip_exempt=False)
+        if account is None:
+            continue
+        for model in models:
+            reason = _unavailable_reason(
+                choice.model_copy(update={"model": model}),
+                account,
+                document=snapshot.document,
+                mode=snapshot.task_mode,
+                excluded=excluded,
+                host=host,
+                installed=snapshot.installed,
+                health=snapshot.active_health,
+                root=root,
+                full=snapshot.full,
+            )
+            if reason is None:
+                result.setdefault(model, []).append(account.id or accounts.RESERVED_ACCOUNT_ID)
+    return result
 
 
 def _skipped(choice: SeatChoice, reason: str) -> SkippedChoice:

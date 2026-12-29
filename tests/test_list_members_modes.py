@@ -524,6 +524,56 @@ async def test_seat_expansion_all_kinds_resets_determinism_and_errors(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["subagent", "skip"])
+async def test_specialist_accounts_follow_host_policy_even_without_model_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+) -> None:
+    root = tmp_path / "data"
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset({"claude"}))
+    _patch_installed(monkeypatch, {"claude"})
+    _write_json(
+        root / "cli-defaults.json",
+        {"clis": {"claude": {"models": [{"id": "sonnet", "label": "Sonnet"}]}}},
+    )
+    _write_json(root / "orchestration.json", {"version": 1, "host_cli": {"claude": policy}})
+    async with Client(mcp_server.mcp) as client:
+
+        async def claude() -> dict[str, Any]:
+            result = await client.call_tool("list_members", {"provider": "all"})
+            return _data(_data(result.structured_content)["providers"]["claude"])
+
+        entry = await claude()
+        assert "task" not in entry["available_modes"]
+        if policy == "subagent":
+            assert entry["specialist_accounts"] == {"sonnet": ["default"]}
+        else:
+            assert "specialist_accounts" not in entry
+        _write_json(
+            root / "accounts.json",
+            {
+                "version": 1,
+                "accounts": [
+                    {
+                        "id": "work",
+                        "provider": "claude",
+                        "label": "Work",
+                        "dir": str(tmp_path / "work"),
+                        "managed": True,
+                    }
+                ],
+            },
+        )
+        entry = await claude()
+        assert entry["specialist_accounts"]["sonnet"] == (
+            ["default", "work"] if policy == "subagent" else ["work"]
+        )
+        provider_health.record(root, "claude", "quota", "sonnet")
+        assert (await claude())["specialist_accounts"] == {"sonnet": ["work"]}
+
+
+@pytest.mark.asyncio
 async def test_provider_single_and_all_merged_without_sensitive_leaks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -591,6 +641,7 @@ async def test_provider_single_and_all_merged_without_sensitive_leaks(
         providers_map = _data(all_res["providers"])
         assert set(providers_map) == set(get_args(ProviderName.__value__))
         assert providers_map["claude"]["permission"] == "auto"
+        assert providers_map["claude"]["specialist_accounts"]["c1"] == ["default", "work"]
         assert providers_map["claude"]["accounts"] == [
             {"id": "work", "label": "工作账号", "modes": ["task", "discussion"]}
         ]

@@ -1062,6 +1062,7 @@
           S.renderErrorBanner();
         }
       }
+      window.AgentNaveBotsSettings?.refreshSeat();
       if (!quiet) showNotice(L("检测结果已刷新", "Detection refreshed"));
       else if (changed && S.currentTab === "apps") showNotice(L("检测到应用或模型列表有变化，已自动刷新", "Detected changes in apps or models; refreshed automatically"));
       if (!quiet || changed || reloaded || tiersChanged) S.renderCards();
@@ -1109,6 +1110,7 @@
       }
 
       S.renderCards();
+      window.AgentNaveBotsSettings?.refreshSeat();
       S.renderOrchestration?.(); // Its seats wait for the models read here.
       void loadCliUpdates();
     } catch (err) {

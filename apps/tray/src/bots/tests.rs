@@ -208,6 +208,32 @@ fn a_specialist_keeps_its_own_seat_on_any_cli_and_account() {
 }
 
 #[test]
+fn automatic_specialist_id_skips_retained_homes_and_registered_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_v3(
+        &root,
+        &home,
+        json!([{"id":"specialist-2","description":"other"}]),
+    );
+    let old = home.join(".agentnave-bots/specialist");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("PERSONA.md"), "old").unwrap();
+    fs::write(old.join("PROFILE.md"), "private").unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let body =
+        json!({"id":"specialist", "auto_id":true, "description":"新员工", "persona_text":"new"});
+    let response = parse_body(&post(&ctx, "/app/bots/save", &body));
+    assert_eq!(response["bot"]["id"], "specialist-3", "{response}");
+    assert_eq!(fs::read_to_string(old.join("PERSONA.md")).unwrap(), "old");
+    let new = home.join(".agentnave-bots/specialist-3");
+    assert_eq!(fs::read_to_string(new.join("PERSONA.md")).unwrap(), "new");
+    assert!(!new.join("PROFILE.md").exists());
+}
+
+#[test]
 fn bot_crud_validates_clean_accounts_writes_persona_and_safely_deletes_dirs() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("data");

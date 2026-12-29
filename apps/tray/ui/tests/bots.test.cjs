@@ -105,6 +105,20 @@ for (const [failure, loadOrchestration] of [
   });
 }
 
+test("a late member snapshot fills an empty seat without replacing the draft", async () => {
+  const page = await settings({}, { detected: {} });
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("CON");
+  page.$("dialog [name=description]").type("写报告");
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+  page.context.AN.settings.detected = { codex: { installed: true } };
+  page.api.refreshSeat();
+  assert.equal(shown(page, "cli"), "codex");
+  assert.equal(page.$("dialog [name=id]").value, "con-2");
+  assert.equal(page.$("dialog [name=description]").value, "写报告");
+  assert.equal(page.$(".bot-dialog-ok").disabled, false);
+});
+
 test("bots are listed, and a new one is saved with the ID that follows its name", async () => {
   const page = await settings();
   assert.equal(page.root.querySelectorAll(".bot-card").length, 2); // no steward setup card any more
@@ -119,7 +133,7 @@ test("bots are listed, and a new one is saved with the ID that follows its name"
   assert.equal(page.$(".bot-dialog-ok").disabled, false);
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
-    id: "doc-writer", description: "写文档", persona_text: "", name: "Doc Writer",
+    id: "doc-writer", auto_id: true, description: "写文档", persona_text: "", name: "Doc Writer",
     provider: "codex", account: null, model: "o3", effort: null, fast: null, fallbacks: [],
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
@@ -157,7 +171,7 @@ test("templates fill untouched fields only, keep drafts across both libraries an
   }
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
-    id: "specialist-2", name: "文案", description: "写文案", persona_text: "简洁",
+    id: "specialist-2", auto_id: true, name: "文案", description: "写文案", persona_text: "简洁",
     provider: "claude", account: null, model: "opus", effort: null, fast: null, fallbacks: [],
   }]);
   assert.equal(page.posts("/app/bots/library/bot-mcps").length, 0);
@@ -811,6 +825,7 @@ test("switching tab during async MCP test does not overwrite active tab, and fai
       skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [], proposals: [],
     },
     "/app/bots/library/mcps/test": () => new Promise((resolve) => { resolveTest = resolve; }),
+    "/app/bots/save": { ok: true, bot: { id: "new-bot-2" } },
     "/app/bots/library/bot-mcps": () => { throw { status: 409, error: "MCP 已删除" }; },
   });
 
@@ -832,6 +847,7 @@ test("switching tab during async MCP test does not overwrite active tab, and fai
   await settle();
   await page.click(".bot-dialog-ok");
   assert.equal(page.$("dialog"), null);
+  assert.equal(bodies(page, "/app/bots/library/bot-mcps")[0].bot_id, "new-bot-2");
   assert.match(page.$(".bot-toast").textContent, /MCP 绑定失败/);
 });
 

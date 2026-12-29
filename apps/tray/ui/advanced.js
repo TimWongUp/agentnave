@@ -117,6 +117,7 @@
       // Only a page that never loaded has no baseline; otherwise the last good one keeps tracking the draft.
       showNotice(AN.L(`无法读取编排设置：${error.message}`, `Failed to load orchestration settings: ${error.message}`), true);
     }
+    window.AgentNaveBotsSettings?.refreshSeat();
     // The seat table draws inside this page, so it is read once the page has its role catalog.
     await seatsModule()?.load();
     renderOrchestration();

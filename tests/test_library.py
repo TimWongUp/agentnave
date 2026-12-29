@@ -243,6 +243,7 @@ async def test_specialist_library_mcp_list_and_propose(
         guidance = " ".join((tool.description or "").split())
         assert "Ask once only if the duty is unclear" in guidance
         assert "first usable combination" in guidance
+        assert "specialist_accounts" in guidance
         assert "first task-capable account" in guidance
         assert "user pick, task default" in guidance
         assert "other mode default on that CLI, first selectable_models key" in guidance

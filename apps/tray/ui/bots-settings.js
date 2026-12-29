@@ -431,7 +431,7 @@
   const freeId = (wanted, taken) => {
     const base = wanted.slice(0, 60);
     let id = base;
-    for (let n = 2; taken.has(id) || RESERVED.has(id); n += 1) id = `${base}-${n}`;
+    for (let n = 2; taken.has(id) || RESERVED.has(id) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/.test(id); n += 1) id = `${base}-${n}`;
     return id;
   };
   const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^[-_]+|[-_]+$/g, "").slice(0, 60);
@@ -715,7 +715,7 @@
           open = form;
           document.body.append(form.dialog);
           renderSkillsEditor();
-          renderMcpsEditor();
+          refreshSeat();
           taken.clear();
           for (const item of data.bots) taken.add(item.id);
           followName();
@@ -744,7 +744,7 @@
 
     // New employees save a snapshot. Omit untouched existing seats, even for removed accounts.
     let seat = bot ? seatOf(bot) : S.freshBotPick();
-    let seatTouched = !bot;
+    let seatTouched = false;
     const seatBox = h("div.bot-seat");
     const extras = h("div.bot-seat");
     const controls = h("div.s-seat");
@@ -753,6 +753,12 @@
       summary.setAttribute("aria-expanded", String(!controls.hidden));
     }, { "aria-expanded": "false" }, ".ghost.bot-seat-choice");
     controls.hidden = !bot;
+    function refreshSeat() {
+      if (!bot && !seatTouched) seat = S.freshBotPick();
+      renderSeat();
+      renderMcpsEditor();
+      ready();
+    }
     function renderSeat() {
       const focusKey = document.activeElement?.dataset?.focusKey;
       const label = L("固定工位", "Seat");
@@ -771,6 +777,7 @@
         extras.hidden = true;
         return;
       }
+      extras.hidden = false;
       const selects = S.seatSelects("bot-seat", label, seat, set, bot ? L("选择客户端", "Choose a client") : null);
       const row = h("div.s-row", {}, bot ? h("span.s-label", {}, label) : summary, controls);
       if (bot) {
@@ -890,6 +897,7 @@
           persona_text: persona.value,
         };
         if (bot) body.original_id = bot.id;
+        else if (!idTyped) body.auto_id = true;
         if (name.value.trim()) body.name = name.value.trim();
         // Omit `skills` when untouched so the server preserves existing skills; send `[]` only when
         // explicitly cleared.
@@ -900,7 +908,7 @@
         for (const key of ["profile_limit_bytes", "log_window_bytes", "references"]) {
           if (bot?.[key] != null) body[key] = bot[key];
         }
-        if (seatTouched) {
+        if (!bot || seatTouched) {
           if (seat) await S.listSeatModel(seat);
           for (const key of ["provider", "account", "model", "effort", "fast"]) body[key] = seat?.[key] ?? null;
           body.fallbacks = seat?.fallbacks ?? [];
@@ -909,7 +917,7 @@
         let mcpError = null;
         if (mcpsTouched) {
           try {
-            await AN.post("/app/bots/library/bot-mcps", { bot_id: botId, mcp_ids: draftMcps });
+            await AN.post("/app/bots/library/bot-mcps", { bot_id: res.bot?.id ?? botId, mcp_ids: draftMcps });
           } catch (err) {
             mcpError = err;
           }
@@ -928,6 +936,9 @@
         }
       },
     });
+    if (!bot) open.refreshSeat = () => {
+      if (!seat && !seatTouched) refreshSeat();
+    };
     ready();
     if (options.focusSkills) {
       skillsSection.scrollIntoView?.({ block: "nearest" });
@@ -1155,6 +1166,7 @@
 
   window.AgentNaveBotsSettings = {
     load,
+    refreshSeat: () => open?.refreshSeat?.(),
     hasDrafts: () => drafts.size > 0 || Boolean(open?.dirty || pausedForm?.form.dirty),
     discardDrafts() {
       clearTimeout(jobPollTimer);

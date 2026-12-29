@@ -1217,6 +1217,51 @@ pub(crate) fn save_bot_with(
     save_bot_locked(root, home, payload, quiescence, &guard, None)
 }
 
+// Only App-generated IDs may change. Reserve a fresh leaf under the asset lock so a
+// deleted employee's retained persona and memories never become the new one's.
+fn reserve_bot_home(
+    file: &BotsFile,
+    home: &Path,
+    root: &Path,
+    base: &str,
+) -> Result<String, StoreError> {
+    check_no_escaping_symlinks(root, home, root).map_err(StoreError::bad_request)?;
+    prepare_home(root)?;
+    #[cfg(unix)]
+    use std::os::unix::fs::DirBuilderExt;
+    for n in 1..=u32::MAX {
+        let id = if n == 1 {
+            base.to_owned()
+        } else {
+            let suffix = format!("-{n}");
+            format!("{}{suffix}", &base[..base.len().min(64 - suffix.len())])
+        };
+        if file.bots.iter().any(|other| other.id == id) {
+            continue;
+        }
+        let dir = bot_home(root, &id);
+        if fs::symlink_metadata(&dir).is_ok() {
+            continue;
+        }
+        if file
+            .bots
+            .iter()
+            .any(|other| dirs_overlap(&dir, &other.home(root)))
+        {
+            return Err(StoreError::conflict("新员工目录与已有员工目录重叠"));
+        }
+        let builder = &mut fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        match builder.create(&dir) {
+            Ok(()) => return Ok(id),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(StoreError::internal(format!("无法创建 Bot 目录：{err}"))),
+        }
+    }
+    Err(StoreError::conflict("无法分配新员工标识"))
+}
+
 pub(crate) fn save_bot_locked(
     root: &Path,
     home: &Path,
@@ -1389,12 +1434,15 @@ pub(crate) fn save_bot_locked(
     let existing = existing_pos.map(|pos| &file.bots[pos]);
 
     let bots_root = file.bots_root(home);
+    if existing.is_none() && payload["auto_id"] == true {
+        bot.id = reserve_bot_home(&file, home, &bots_root, &id)?;
+    }
     let legacy_dir = existing
         .and_then(|b| b.legacy_dir.clone())
         .filter(|dir| Path::new(dir).is_absolute());
     let dir_buf = legacy_dir
         .as_deref()
-        .map_or_else(|| bot_home(&bots_root, &id), PathBuf::from);
+        .map_or_else(|| bot_home(&bots_root, &bot.id), PathBuf::from);
     let dir_path = dir_buf.as_path();
     check_no_escaping_symlinks(dir_path, home, &bots_root).map_err(StoreError::bad_request)?;
     if let Some(other) = file.bots.iter().enumerate().find_map(|(idx, other)| {
