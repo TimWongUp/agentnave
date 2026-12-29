@@ -1855,7 +1855,8 @@ test("a meeting that comes while the camera moves has its bubbles right away, as
   assert.ok(o.runs.some(({ node }) => node === o.el.floor), "the camera is on its way");
   const rooms = [...o.el.rooms.querySelectorAll(".room")];
   assert.equal(rooms.length, 2);
-  const level = o.runs.filter(({ timing }) => timing.iterations === Infinity).map(({ node }) => node);
+  // By the move the table sets out with; its loop follows when that ends.
+  const level = o.runs.filter(({ frames }) => String(frames[0]?.transform).startsWith("rotate(")).map(({ node }) => node);
   for (const say of rooms[1].querySelectorAll(".seat .say")) assert.ok(level.includes(say), rooms[1].dataset.room);
 });
 

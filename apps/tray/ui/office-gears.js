@@ -213,9 +213,11 @@ globalThis.OfficeGears = (() => {
     if (held === null && !one.unseen) one.run.startTime = origin + one.from;
     else { one.run.pause?.(); one.run.currentTime = now() - one.from; }
   };
-  function play(node, frames, timing, from) {
+  // `then`: what goes on from where it ends. WebKit shows a loop late by as long as a move over it took, from when that is
+  // dropped on; so of the two only one is ever on an element, and the loop is made as the move goes.
+  function play(node, frames, timing, from, then) {
     // WebKit shows the first frame again within the last moments of a run that ends, so each stays at its end until it is dropped.
-    const one = { run: node.animate(frames, timing.iterations ? timing : { fill: "forwards", ...timing }), from, unseen: false }, over = () => drop(one);
+    const one = { run: node.animate(frames, timing.iterations ? timing : { fill: "forwards", ...timing }), from, unseen: false }, over = () => { if (!runs.has(one)) return; drop(one); then?.(); };
     runs.add(one);
     one.run.finished?.then(over, over);
     tie(one);
@@ -227,13 +229,14 @@ globalThis.OfficeGears = (() => {
     else { origin = timeline() - held; held = null; }
     for (const one of runs) tie(one);
   }
+  const unseen = (one, not = true) => { one.unseen = not; tie(one); };
   const drop = (one) => { if (one) { runs.delete(one); one.run.cancel(); } };
   const sightOf = (target) => target.bench?.host.closest(".room") || target.bench?.host || target; // what is said at a table goes on in its room
   const sight = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => {
     for (const { target, isIntersecting } of entries) {
       sightOf(target).toggleAttribute("data-unseen", !isIntersecting);
       if (target.bench) target.bench.unseen = !isIntersecting;
-      for (const loop of target.belt?.loops || target.bench?.parts.map((part) => part.loop) || [target.gear?.loop]) if (loop) { loop.unseen = !isIntersecting; tie(loop); }
+      for (const loop of target.belt?.loops || target.bench?.parts.map((part) => part.loop) || [target.gear?.loop]) if (loop) unseen(loop, !isIntersecting);
     }
   }, { rootMargin: "60px" }) : null;
 
@@ -335,15 +338,19 @@ globalThis.OfficeGears = (() => {
     gear.b.style.transform = wet() ? "" : turned(rest); // water does not turn
     if (gear.small) host.style.transform = lasts.out ? off(gear, lasts) : "";
     if (still() || typeof gear.b.animate !== "function") return;
-    if (gear.on) {
+    const goes = () => {
+      if (!gear.on || wet()) return;
       const lap = gear.small ? (-TURN * gear.z) / gear.Z : TURN;
-      if (!wet()) gear.loop = play(gear.b, [{ transform: turned(rest) }, { transform: turned(rest + Math.sign(lap) * TAU) }], { duration: Math.abs(lap), iterations: Infinity }, 0);
+      gear.loop = play(gear.b, [{ transform: turned(rest) }, { transform: turned(rest + Math.sign(lap) * TAU) }], { duration: Math.abs(lap), iterations: Infinity }, 0);
+      if (host.hasAttribute("data-unseen")) unseen(gear.loop);
+    };
+    if (gear.on) {
       sight?.observe(host);
       gear.seen = true;
     }
-    if (!span) return;
+    if (!span) return goes();
     const n = Math.ceil(span / 24), all = Array.from({ length: n + 1 }, (_, i) => gear.at(from + (i / n) * span)), timing = { duration: span };
-    if (!wet()) gear.way = [play(gear.b, all.map(({ a }) => ({ transform: turned(a) })), timing, from)];
+    if (!wet()) gear.way = [play(gear.b, all.map(({ a }) => ({ transform: turned(a) })), timing, from, goes)];
     if (gear.small) gear.way.push(play(host, all.map((at) => ({ transform: off(gear, at) })), timing, from));
   }
 
@@ -472,9 +479,13 @@ globalThis.OfficeGears = (() => {
     const { from, span, on, since } = own, { b, turn } = part, frames = (n, at) => Array.from({ length: n + 1 }, (_, i) => ({ transform: turned(turn(at(i / n))) }));
     b.style.transform = turned(turn(0));
     if (still() || typeof b.animate !== "function") return;
-    if (on) part.loop = play(b, frames(48, (x) => rock(x * ROCK)), { duration: ROCK, iterations: Infinity }, since);
-    if (on && own.unseen) { part.loop.unseen = true; tie(part.loop); }
-    if (span && now() < from + span) part.way = play(b, frames(Math.ceil(span / 24), (x) => own.at(from + x * span).a), { duration: span }, from);
+    const goes = () => {
+      if (!on) return;
+      part.loop = play(b, frames(48, (x) => rock(x * ROCK)), { duration: ROCK, iterations: Infinity }, since);
+      if (own.unseen) unseen(part.loop);
+    };
+    if (span && now() < from + span) part.way = play(b, frames(Math.ceil(span / 24), (x) => own.at(from + x * span).a), { duration: span }, from, goes);
+    else goes();
   }
   const halfway = (part) => { drop(part.loop); drop(part.way); part.loop = part.way = null; };
   // Whoever comes to the table or leaves it has what they say kept level from the first moment on.
@@ -566,7 +577,7 @@ globalThis.OfficeGears = (() => {
     });
   }
   const along = (x) => `translateX(${x.toFixed(2)}px)`;
-  const halt = (own, node) => { for (const one of [...own.loops, ...own.way]) drop(one); if (own.loops.length) { sight?.unobserve(node); node.removeAttribute("data-unseen"); } own.loops = []; own.way = []; };
+  const halt = (own, node) => { for (const one of [...own.loops, ...own.way]) drop(one); sight?.unobserve(node); node.removeAttribute("data-unseen"); own.loops = []; own.way = []; };
   function walk(node, from, span) {
     const own = node.belt, { step } = own.plan, part = (a) => a - step * Math.floor(a / step);
     halt(own, node);
@@ -574,15 +585,18 @@ globalThis.OfficeGears = (() => {
       const b = run.children[0], way = i ? -1 : 1, rest = own.on ? 0 : part(own.at(from + span + 1).a);
       b.style.transform = along(way * rest);
       if (still() || typeof b.animate !== "function" || (own.wet && i)) return; // a stream runs one way; only what is said comes back in it
-      if (own.on) own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: lap(), iterations: Infinity }, own.since));
-      if (!span) return;
+      const goes = () => {
+        if (!own.on) return;
+        own.loops.push(play(b, [{ transform: along(0) }, { transform: along(way * step) }], { duration: lap(), iterations: Infinity }, own.since));
+        if (node.hasAttribute("data-unseen")) unseen(own.loops.at(-1));
+      };
+      if (!span) return goes();
       const n = Math.ceil(span / 24), a = own.at(from).a, whole = a - part(a);
-      const find = play(b, Array.from({ length: n + 1 }, (_, k) => ({ transform: along(way * (own.at(from + (k / n) * span).a - whole)) })), { duration: span }, from), over = () => { if (!own.way.includes(find)) return; own.way = own.way.filter((one) => one !== find); if (!own.way.length) lay(own); };
+      const find = play(b, Array.from({ length: n + 1 }, (_, k) => ({ transform: along(way * (own.at(from + (k / n) * span).a - whole)) })), { duration: span }, from, () => { own.way = own.way.filter((one) => one !== find); goes(); if (!own.way.length) lay(own); });
       own.way.push(find);
-      find.run.finished?.then(over, over);
     });
     lay(own);
-    if (own.loops.length) sight?.observe(node);
+    if (own.on && own.loops.length + own.way.length) sight?.observe(node);
     for (const ride of own.rides) { drop(ride.run); carry(own, ride); }
   }
   // A link that carries something goes on with the chain's own slow walk, never back by a link as the loop does.

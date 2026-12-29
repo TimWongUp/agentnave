@@ -336,6 +336,42 @@ test("another theme while someone goes into the mesh or comes out of it: they ar
   }
 });
 
+// WebKit shows a loop late, by as long as the move took, once a move over it is dropped. Nothing the page can read tells, so it must not come to that.
+test("no element ever has a loop and a move at once: the loop goes on as the move ends, on its clock, and held if nobody sees it", () => {
+  const { G, runs, host, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")], strand = host("strand"), table = host("table"), scene = host("mscene");
+  const all = (on) => {
+    G.set(lead, spec(G, hosts, 2, on ? [0, 1] : []));
+    G.belt(strand, { long: 600, from: 254, to: 148.5, u: 1.6, on, calm: false });
+    G.bench(table, G.meeting(3), { on, scene });
+  };
+  const alone = (what) => assert.equal(new Set(runs.map(({ node }) => node)).size, runs.length, what);
+  const loops = () => runs.filter(({ timing }) => timing.iterations === Infinity);
+  at(1000);
+  all(false);
+  at(5000);
+  all(true);
+  alone("on their way");
+  assert.equal(loops().length, 0);
+  strand.toggleAttribute("data-unseen", true);
+  at(9000);
+  for (const run of [...runs]) run.finish();
+  alone("there");
+  assert.deepEqual([loops().length, runs.length], [8, 8], "three wheels, two runs of the chain, and the table's three parts");
+  assert.ok([lead, ...hosts].every(({ gear }) => gear.loop.from === 0 && gear.loop.run.from === 0), "by the clock");
+  assert.ok(strand.belt.loops.length === 2 && strand.belt.loops.every(({ run }) => !run.playing), "out of sight");
+  all(false);
+  alone("stopping");
+  // Stopped before they got there: what would have followed does not.
+  for (const run of [...runs]) run.finish();
+  at(20000);
+  all(true);
+  const old = [...runs];
+  at(20100);
+  all(false);
+  for (const run of old) run.finish();
+  assert.equal(loops().length, 0);
+});
+
 test("a wheel is turned by one even loop each, moves are played frame by frame before it, and asking again plays nothing", () => {
   const { G, host, runs, at } = gears(), lead = host("lead"), hosts = [host("a"), host("b")];
   at(5000);
