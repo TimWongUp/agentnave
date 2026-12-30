@@ -234,6 +234,11 @@ def test_adapters_do_not_inject_silent_defaults_or_prompt_additions(
             path.unlink(missing_ok=True)
 
 
+def test_tray_tauri_capabilities_watch_directory_exists() -> None:
+    """A missing tauri-build rerun-if-changed directory invalidates every Cargo build."""
+    assert (TRAY_SRC.parent / "capabilities").is_dir()
+
+
 def test_python_and_tray_package_versions_match() -> None:
     py_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
         "version"

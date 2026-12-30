@@ -1,0 +1,1 @@
+Keep this directory in Git. tauri-build watches it even when no capabilities are defined.
