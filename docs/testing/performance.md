@@ -417,3 +417,18 @@ macOS 27.2.1 arm64，本地候选，未建 PR。用各提交的独立源码副�
   - 缓存目录键按真实 `agy 1.6.4 acp` 行为仅依赖用户主目录（POSIX 按 `HOME`、macOS 经 `F_GETPATH` 取磁盘规范大小写、Windows 按 `USERPROFILE` 并统一扩展盘符与扩展 UNC 路径，取 `<home>/.gemini/antigravity-cli/mcp`），不按 `GEMINI_HOME` 分组。若未来 `agy` 版本新增或改用新的 MCP 缓存目录环境变量，需同步更新键解析逻辑。
   - 门控由父端 `InvocationManager` 在真实冷启动入口持有：启动前开始保护（按成功入队取票顺序严格 FIFO），收到 `agy_acp` 既有 `init` 事件（`session/new` 或 `session/resume` 打开成功）即放行，不等待模型推理回合；失败、取消（含异步任务取消）或未达 `init` 提前退出时，由既有平台 supervisor（POSIX 进程组 / Windows kill-on-close Job Object）彻底回收进程树后再释放锁，不新增无依据主路径超时；排队等待纳入既有无进展提醒（`progress_stalled`，状态标示为等待共享冷启动门控，若另一主管持锁挂死可及时感知并手动取消）。已知不可控崩溃边界：若持锁的 AgentNave 服务进程自身在 `init` 前被 `SIGKILL` 强杀，OS 会立即释放父进程文件锁，而 POSIX `supervisor.py` 需最多约 1–3 秒完成父进程死亡探测与进程组清理（Windows 经 Job Object 立即回收），该罕见崩溃窗口内可能出现一次可恢复的短暂重叠。`WarmPool` 热复用不重新排队；其他 Provider 保持原 1–3 秒随机错峰不变。
   - 离线对比表为假 CLI 固定休眠模拟，不含真实 `agy` 进程启动、真实 MCP 服务器拉起与模型推理耗时，不可直接等同于真机端到端耗时；Windows 实机验证交由主管在 Tim-MiniPc 统一执行。
+
+## 2026-12-30 · 托盘无改动构建（macOS 实测）
+
+基线 `eea095d9`，修复 `ba80d56f`。Apple M5（10 核、32 GiB），macOS 27.2.1，Rust/Cargo 1.99.0，内置 SSD。在同一工作树的 `apps/tray` 下关闭 sccache（`RUSTC_WRAPPER=""`），每种模式使用独立的 `CARGO_TARGET_DIR`，修复前后沿用同一默认目录。预热后串行运行 `/usr/bin/time -l cargo test --locked --offline --no-run -v`，取连续三次中位数。未执行测试用例计时。
+
+| 场景 | 耗时（秒） | CPU（用户态 + 内核态，秒） | 最大 RSS（MiB） | 更新文件（MiB） |
+| --- | ---: | ---: | ---: | ---: |
+| 修复前，无改动 | 3.52 | 4.19 | 1472.1 | 429.9 |
+| 修复后，无改动 | 0.23 | 0.22 | 127.6 | 0 |
+| 修复后，无改动，packed | 0.23 | 0.22 | 128.0 | 0 |
+| 修复后，触发重编 | 3.54 | 4.21 | 1472.1 | 429.9 |
+| 修复后，触发重编，packed | 7.12 | 8.08 | 1482.1 | 672.8 |
+
+- 无改动时，Cargo 从报告缺失 `capabilities` 变为 `Fresh agentnave-tray`。每轮更新 `capabilities/.gitkeep` 的修改时间，两种模式都重编，随后无改动再运行均为 Fresh。packed 对照仅在实验进程中将 dev 和 test 的 `split-debuginfo` 设为 `packed`。
+- RSS 取 time 报告的最大常驻集，不代表所有进程同时占用之和。更新文件按命令启动前打点，统计 debug 下修改时间更新的常规文件逻辑大小，按 inode 去重。该指标包含覆盖写入的文件，不能据此推算 SSD 物理写入量或空间净增长。
