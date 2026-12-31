@@ -51,7 +51,7 @@ class IsolationHold:
         return self.claimed.lease if self.claimed is not None else None
 
 
-def _work_tree_root(cwd: Path) -> Path | None:
+def work_tree_root(cwd: Path) -> Path | None:
     try:
         found = run_git(["rev-parse", "--path-format=absolute", "--show-toplevel"], cwd=cwd)
     except IsolationError:
@@ -66,9 +66,9 @@ def shares_work_tree(cwd: Path, others: Sequence[Path]) -> bool:
     checkout still share its files and index, while an isolated directory is a tree of its own;
     outside Git, the same directory or one nested in the other.
     """
-    root = _work_tree_root(cwd)
+    root = work_tree_root(cwd)
     for other in others:
-        other_root = _work_tree_root(other)
+        other_root = work_tree_root(other)
         if root is not None and other_root is not None:
             if same_dir(root, other_root):
                 return True
@@ -80,10 +80,10 @@ def shares_work_tree(cwd: Path, others: Sequence[Path]) -> bool:
 def in_same_checkout(cwd: Path, others: Iterable[Path]) -> set[Path]:
     """Those of others whose files belong to cwd's checkout (blocking). Stricter than
     shares_work_tree: a plain directory and a repository inside it are not one checkout."""
-    root = _work_tree_root(cwd)
+    root = work_tree_root(cwd)
     found: set[Path] = set()
     for other in others:
-        other_root = _work_tree_root(other)
+        other_root = work_tree_root(other)
         if root is None or other_root is None:
             same = root is other_root and shares_cwd_tree(cwd, other)
         else:

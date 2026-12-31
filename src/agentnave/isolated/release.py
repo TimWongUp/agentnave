@@ -151,7 +151,7 @@ def porcelain_v2_paths(status_z: bytes) -> tuple[list[str], list[str]]:
     return all_paths, untracked
 
 
-def _stat_fingerprint(worktree_path: Path, paths: list[str]) -> bytes:
+def stat_fingerprint(worktree_path: Path, paths: list[str]) -> bytes:
     """Metadata-only fingerprint of dirty/untracked entries without reading file contents."""
     lines: list[bytes] = []
     for rel in sorted(set(paths)):
@@ -348,7 +348,7 @@ def inspect_ready_locked(
         nested = tuple(nested_repositories(wt_path, status_raw))
         unique_commits = has_unique_commits(wt_path, head_oid)
     paths, _ = porcelain_v2_paths(status_raw)
-    stat_bytes = _stat_fingerprint(wt_path, paths)
+    stat_bytes = stat_fingerprint(wt_path, paths)
     # The token is bound to the workspace asking, so one workspace's token never confirms
     # another's release.
     digest = compute_digest(
