@@ -25,6 +25,8 @@ pub struct Overview {
     pub missing: bool,
     pub running: usize,
     pub review: usize,
+    /// How many people the menu bar shows at work, in its icon and its panel alike.
+    pub at_work: usize,
 }
 
 impl Overview {
@@ -69,6 +71,31 @@ pub(crate) fn call_counts(snapshot: &Snapshot) -> (usize, usize) {
         }
     }
     (running, review)
+}
+
+/// How many people of an office are at work: each running task (one waiting on a question is
+/// still running), and everyone at a meeting that is on, whether or not they have answered.
+/// What has no office in the panel counts nobody.
+pub(crate) fn at_work(snapshot: &Snapshot) -> usize {
+    if is_hidden_from_office(snapshot) || crate::stage::chat_group(&snapshot.item).is_none() {
+        return 0;
+    }
+    if snapshot.item.mode == "task" {
+        return call_counts(snapshot).0;
+    }
+    if crate::stage::conversation_status(snapshot) != "running" {
+        return 0;
+    }
+    snapshot.view["director"]["seats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|seat| {
+            seat["provider"]
+                .as_str()
+                .is_some_and(|name| !name.is_empty())
+        })
+        .count()
 }
 
 /// Deterministic `boss_key(host, "tray-dream")` matching Python's `native_sessions.boss_key`:

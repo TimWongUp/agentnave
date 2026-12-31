@@ -1,4 +1,4 @@
-/* The voice player's top bar control (voice-menu.js), shared by the office and the menu bar panel. */
+/* The voice player's top bar control (voice-menu.js). */
 @keyframes voice-wave { 0%, 100% { transform: scaleY(.45); } 50% { transform: scaleY(1); } }
 .bar-voice-wrap { position: relative; }
 .bar-voice-wrap[hidden] { display: none; }

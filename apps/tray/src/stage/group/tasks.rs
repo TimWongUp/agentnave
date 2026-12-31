@@ -12,6 +12,19 @@ struct TaskMessage<'a> {
     delegation: Option<&'a Value>,
     // What the dispatch is for: its role, else the title its boss wrote.
     name: Option<String>,
+    // What it is about: that title, else its prompt's first line.
+    title: Option<String>,
+}
+
+/// One line of a title, short enough for a list.
+fn clipped(title: &str) -> String {
+    const LIMIT: usize = 80;
+    let mut chars = title.trim().chars();
+    let mut kept: String = chars.by_ref().take(LIMIT).collect();
+    if chars.next().is_some() {
+        kept.push('…');
+    }
+    kept
 }
 
 impl Group {
@@ -81,6 +94,7 @@ impl Group {
                 message_id: message_id.as_deref(),
                 delegation: delegation.as_ref(),
                 name: desk_role(task).or_else(|| title.map(str::to_owned)),
+                title: title.map(str::to_owned).or_else(|| prompt_line(task)),
             };
             self.observe_task_desk(item, task, &task_id, raw_start, &message);
             self.record_delegation(
@@ -231,6 +245,7 @@ impl Group {
                 message.name.clone(),
             );
             if entry.labelled == Some(started_at) {
+                entry.task = message.title.as_deref().map(clipped);
                 entry.bot = opt_text(task, "bot");
                 entry.invocation = opt_text(task, "invocation_id");
                 entry.account = account_of(task);

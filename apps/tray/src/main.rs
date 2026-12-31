@@ -307,7 +307,7 @@ fn headline(overview: &Overview) -> String {
     if overview.missing {
         return format!("{APP_NAME} · 尚未找到工作室数据");
     }
-    format!("{APP_NAME} · 运行中 {}", overview.count("running"))
+    format!("{APP_NAME} · 运行中 {}", overview.at_work)
 }
 
 pub(crate) fn browse_address(address: &str) {
@@ -616,6 +616,20 @@ impl ProtocolRequest {
                     _ => response::Response::error(404, "找不到窗口"),
                 }
             }),
+            ("POST", "/app/window/panel") if label == window::PANEL => {
+                response::action(method, action, || {
+                    match serde_json::from_slice::<serde_json::Value>(self.request.body())
+                        .ok()
+                        .and_then(|body| body["height"].as_f64())
+                    {
+                        Some(height) => {
+                            window::fit_panel(app, height);
+                            response::Response::json(&serde_json::json!({"ok": true}))
+                        }
+                        None => response::Response::error(400, "高度格式不对"),
+                    }
+                })
+            }
             // Native appearance (the panel's glass, window buttons) follows the page's theme.
             (_, "/app/theme/system" | "/app/theme/light" | "/app/theme/dark") => {
                 response::action(method, action, || {

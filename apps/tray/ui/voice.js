@@ -11,7 +11,7 @@
   let recent = null, recentTimer = null, published = null, follow = null, leaving = false, posting = false;
   // Numbers start from the clock, so a reloaded page never counts below what the last one sent.
   let sequence = Date.now();
-  // The office owns playback; the menu bar panel sends its clicks here too.
+  // The office owns playback; the menu bar panel can only stop it.
   const menu = AN.voiceMenu(document.querySelector?.("header.bar .bar-end"), command);
   const sameListen = target => Boolean(target && follow && follow.group === target.group
     && follow.room === (target.room || null)
@@ -587,8 +587,8 @@
   }
   const contextOf = chat => ({ c: chat, desks: new Map([...(chat.desks || []), ...(chat.optimized?.desks || [])].map(d => [d.key, d])),
     rooms: new Map((chat.rooms || []).map(r => [r.id, r])) });
-  // Listening to a workspace, a meeting or a private chat, picked in the office or the menu bar
-  // panel, even while that view or the office is hidden.
+  // Listening to a workspace, a meeting or a private chat, picked in the office, even while that
+  // view or the office is hidden.
   function followedIn(chat, session) {
     const shown = session.shown && new Set(session.shown(chat).map(m => m.id));
     return m => chat.group === session.group && (shown ? shown.has(m.id) : session.desk ? privateMessage(m, session.desk) : !session.room || m.conversation === session.room);
@@ -759,8 +759,7 @@
     channelContext = ctx;
     publish();
   }
-  // What the top bar control draws, here and in the menu bar panel: the clip playing first, then
-  // what is queued.
+  // What the top bar control draws: the clip playing first, then what is queued.
   function snapshot() {
     const jobs = [...(current ? [current] : []), ...queue];
     if (recent && (jobs.length || follow)) { clearTimeout(recentTimer); recent = null; }
@@ -788,9 +787,9 @@
     drawListen();
     const snap = snapshot();
     menu.render(snap);
-    // The panel needs only the album playing; queue changes alone are not sent.
+    // The panel asks only whether something plays or is listened to; queue changes alone are not sent.
     const text = JSON.stringify({ ...snap, jobs: snap.jobs.slice(0, 1) });
-    // Before its settings load the office has nothing to tell; a waiting click needs them.
+    // Before its settings load the office has nothing to tell.
     if (leaving || !config && !shownError || text === published) return;
     published = text;
     // Once per turn, numbered, so a clip ending and the next starting arrive as one, in order.
@@ -823,12 +822,7 @@
     } catch (failure) { error(failure.message, "save"); }
     finally { changed(); }
   }
-  // The panel's click brings the window up as it arrives; a list rebuilt before that stays unpainted.
-  function whenShown(run) {
-    if (document.hidden) document.addEventListener("visibilitychange", () => whenShown(run), { once: true });
-    else run();
-  }
-  // A click on the top bar control, here or in the menu bar panel.
+  // A click on the top bar control; the menu bar panel's only one is to stop everything.
   function command(kind, value) {
     if (kind === "toggle") void (paused ? resume() : pause());
     else if (kind === "next") next();
@@ -840,8 +834,8 @@
       if (AN.navigate) AN.navigate("/settings/#voice-settings");
       else location.href = AN.href ? AN.href("/settings/#voice-settings") : "/settings/#voice-settings";
     }
-    else if (kind === "open") whenShown(() => openAlbum(value));
-    else if (kind === "locate") whenShown(() => { AN.officeSettings?.close(); window.dispatchEvent(new CustomEvent("agentnave:voice-locate", { detail: value })); });
+    else if (kind === "open") openAlbum(value);
+    else if (kind === "locate") { AN.officeSettings?.close(); window.dispatchEvent(new CustomEvent("agentnave:voice-locate", { detail: value })); }
     else if (kind === "listen") void listen(value);
     else if (kind === "unlisten") keepAfterStop(() => unlisten());
     else if (kind === "play") {

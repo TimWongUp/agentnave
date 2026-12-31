@@ -38,15 +38,7 @@ pub(crate) fn request(reader: &Reader, method: &str, path: &str) -> Response {
     if path != "/app/seat-picks" {
         return Response::not_found();
     }
-    let mut value = cached(reader.root());
-    value["decision_mode"] = json!(decision_mode(reader.root()));
-    Response::json(&value)
-}
-
-/// Whether the decision model picks the seats (seats.json `picker`): the menu bar panel shows the
-/// decision model's strip only then (ADR-0150 §5, ADR-0155 §7).
-fn decision_mode(root: &Path) -> bool {
-    crate::seats::decision_picks(root)
+    Response::json(&cached(reader.root()))
 }
 
 /// What the day files look like: their names, sizes and change times. Lines are only appended,

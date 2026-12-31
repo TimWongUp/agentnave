@@ -16,10 +16,11 @@ const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "whi
 
 // Colours written outside theme.css: "file" -> literal -> why it is no token.
 const WOOD = "the wood of a desk or a table", BRASS = "clockwork's brass", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
+const CHARACTERS = Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"]));
 const LITERALS = {
   "chat.css": { "#fff": "the white a brand's logo is drawn on" },
   "hosts.css": { "#fff": "the white a brand's logo is drawn on" },
-  "panel.css": { "#fff": "the white a brand's logo is drawn on", "#111": BRAND, "#d97757": BRAND },
+  "panel.css": { "#fff": "the white a brand's logo is drawn on", ...CHARACTERS },
   "manage.css": { "#111": BRAND, "#d97757": BRAND },
   "settings.css": { "#fff": "the white a brand's logo is drawn on" },
   "usage.css": { "#fff": "the white a brand's logo is drawn on" },
@@ -30,7 +31,7 @@ const LITERALS = {
     "#dcab74": WOOD, "#b98550": WOOD, "#8f6136": WOOD, "#2f1c0d": WOOD, "#4f3319": WOOD,
   },
   "laptop.js": { "#2a2b30": "the drawn laptop" },
-  "chat-office.js": Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"])),
+  "chat-office.js": CHARACTERS,
   "avatars/avatars.js": { "#111": BRAND, "hsl(210 18% 38%)": "the tile of a brand without a logo" },
 };
 // Greys that have to be mixed: "file::selector" -> why.

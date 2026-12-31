@@ -495,40 +495,16 @@ fn panel_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/quota-format.js").to_vec(),
         ),
+        "panel-model.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/panel-model.js").to_vec(),
+        ),
         "panel-quota.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/panel-quota.js").to_vec(),
         ),
-        "panel-decision.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/panel-decision.js").to_vec(),
-        ),
-        "seat-picks-logic.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/seat-picks-logic.js").to_vec(),
-        ),
-        "voice-menu.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/voice-menu.js").to_vec(),
-        ),
-        "voice-menu.css" => Response::ok(
-            "text/css; charset=utf-8",
-            include_bytes!("../../ui/voice-menu.css").to_vec(),
-        ),
         "appearance.js" => Response::ok("text/javascript; charset=utf-8", APPEARANCE_JS.to_vec()),
         "common.js" => Response::ok("text/javascript; charset=utf-8", COMMON_JS.to_vec()),
-        "common-select.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/common-select.js").to_vec(),
-        ),
-        "update-dialog.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/update-dialog.js").to_vec(),
-        ),
-        "common-status.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/common-status.js").to_vec(),
-        ),
 
         _ => Response::not_found(),
     }

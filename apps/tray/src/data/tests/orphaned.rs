@@ -37,7 +37,7 @@ fn orphaned_task_stops_running_across_api_caches_without_writing() {
     let reader = Reader::new(root.to_path_buf());
     let path = format!("/app/chats/{MANAGER}");
     assert_eq!(reader.overview().running, 1);
-    assert_eq!(state(&reader, "/app/stage")["counts"]["running"], 1);
+    assert_eq!(state(&reader, "/app/stage")["at_work"], 1);
     assert_eq!(
         state(&reader, "/app/chats")["groups"][0]["status"],
         "running"
@@ -57,7 +57,7 @@ fn orphaned_task_stops_running_across_api_caches_without_writing() {
     assert_eq!(overview.items[0].status, "interrupted");
     let projected = reader.scan().1[0].view.clone();
     assert!(Arc::ptr_eq(&projected, &reader.scan().1[0].view));
-    assert_eq!(state(&reader, "/app/stage")["counts"]["running"], 0);
+    assert_eq!(state(&reader, "/app/stage")["at_work"], 0);
     assert_eq!(
         state(&reader, "/app/chats")["groups"][0]["status"],
         "failed"
@@ -213,10 +213,7 @@ fn orphaned_meeting_preserves_completed_failed_and_review_answers() {
     assert_eq!(seats[5]["review"], "pending");
     assert_eq!(director["speaking"], json!([]));
     assert_eq!(director["round"]["status"], "review");
-    assert_eq!(
-        state(&reader, "/app/stage")["counts"],
-        json!({"running": 0, "review": 2})
-    );
+    assert_eq!(state(&reader, "/app/stage")["at_work"], 0);
     let chat = state(&reader, &format!("/app/chats/{MANAGER}"));
     assert_eq!(chat["status"], "review");
     let messages = chat["messages"].as_array().unwrap();

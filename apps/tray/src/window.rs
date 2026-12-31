@@ -18,7 +18,11 @@ use crate::{PREVIEW, SCHEME, TRAY, navigation, preferences, update, voice};
 pub(crate) const PANEL: &str = "panel";
 pub(crate) const UPDATE_PAGE: &str = "/chat/?check-update";
 
+/// The panel at its tallest; it is only as tall as what it shows (`fit_panel`).
 const PANEL_SIZE: (f64, f64) = (480.0, 640.0);
+const PANEL_MIN_HEIGHT: f64 = 120.0;
+/// How tall it opens the first time, before its page has said: one office at work and the latest others.
+const PANEL_FIRST_HEIGHT: f64 = 282.0;
 /// Matches `--panel-radius` in panel.css, close to the system's menu bar popovers.
 #[cfg(target_os = "macos")]
 const PANEL_RADIUS: f64 = 16.0;
@@ -32,6 +36,8 @@ const SETTLE: Duration = Duration::from_millis(500);
 #[derive(Default)]
 pub(crate) struct WindowState {
     panel_hidden: Mutex<Option<Instant>>,
+    /// The panel's height once its page has said one, and the icon it last opened under.
+    panel_fit: Mutex<(Option<f64>, Option<Rect>)>,
     placements: Mutex<Placements>,
 }
 
@@ -113,7 +119,7 @@ pub(crate) fn build_panel(app: &AppHandle) -> tauri::Result<()> {
         WebviewUrl::CustomProtocol(url(if glass { "/panel/?glass" } else { "/panel/" })),
     )
     .title(crate::APP_NAME)
-    .inner_size(PANEL_SIZE.0, PANEL_SIZE.1)
+    .inner_size(PANEL_SIZE.0, PANEL_FIRST_HEIGHT)
     .resizable(false)
     .decorations(false)
     .always_on_top(true)
@@ -257,18 +263,58 @@ pub(crate) fn toggle_panel(app: &AppHandle, icon: Rect) {
     if hidden.is_some_and(|at| at.elapsed() < REOPEN_GUARD) {
         return;
     }
-    place(&panel, icon);
+    let height = {
+        let state = app.state::<crate::Tray>();
+        let mut fit = state.windows.panel_fit.lock().unwrap();
+        fit.1 = Some(icon);
+        fit.0.unwrap_or(PANEL_FIRST_HEIGHT)
+    };
+    place(&panel, icon, height);
     let _ = panel.show();
     set_window_hidden(&panel, false);
     let _ = panel.set_focus();
 }
 
+/// The height the panel takes for content of `wanted` points.
+fn panel_height(wanted: f64) -> f64 {
+    if wanted.is_finite() {
+        wanted.ceil().clamp(PANEL_MIN_HEIGHT, PANEL_SIZE.1)
+    } else {
+        PANEL_SIZE.1
+    }
+}
+
+/// The panel's page says how tall its content is. The edge beside the icon stays where it is:
+/// the top one under a menu bar, the bottom one above a taskbar.
+pub(crate) fn fit_panel(app: &AppHandle, wanted: f64) {
+    let Some(panel) = app.get_webview_window(PANEL) else {
+        return;
+    };
+    let height = panel_height(wanted);
+    let icon = {
+        let state = app.state::<crate::Tray>();
+        let mut fit = state.windows.panel_fit.lock().unwrap();
+        if fit.0 == Some(height) {
+            return;
+        }
+        fit.0 = Some(height);
+        fit.1
+    };
+    let _ = panel.set_size(tauri::LogicalSize::new(PANEL_SIZE.0, height));
+    if let Some(icon) = icon
+        && panel.is_visible().unwrap_or(false)
+    {
+        place(&panel, icon, height);
+    }
+}
+
 fn clamp_panel_position(
     at: (f64, f64),
     icon_size: (f64, f64),
+    height: f64,
     screen: Option<((f64, f64), (f64, f64))>,
 ) -> (f64, f64) {
-    let (width, height) = PANEL_SIZE;
+    let width = PANEL_SIZE.0;
     let gap = 6.0;
     let mut x = at.0 + icon_size.0 / 2.0 - width / 2.0;
     let mut y = at.1 + icon_size.1 + gap;
@@ -287,7 +333,7 @@ fn clamp_panel_position(
 }
 
 /// Center the panel under the icon (above it when the taskbar is at the bottom), on screen.
-fn place(panel: &WebviewWindow, icon: Rect) {
+fn place(panel: &WebviewWindow, icon: Rect, height: f64) {
     // Work in logical points: the icon rect is physical at its own screen's scale, and
     // monitors with different scales cannot share one physical coordinate space.
     let screen = panel
@@ -309,7 +355,7 @@ fn place(panel: &WebviewWindow, icon: Rect) {
     let at = icon.position.to_logical::<f64>(scale);
     let size = icon.size.to_logical::<f64>(scale);
     let bounds = screen.map(|(_, origin, area)| ((origin.x, origin.y), (area.width, area.height)));
-    let (x, y) = clamp_panel_position((at.x, at.y), (size.width, size.height), bounds);
+    let (x, y) = clamp_panel_position((at.x, at.y), (size.width, size.height), height, bounds);
     let position = LogicalPosition::new(x, y);
     // macOS positions windows in global points; elsewhere convert at the icon's scale.
     #[cfg(target_os = "macos")]
@@ -529,34 +575,10 @@ pub(crate) fn open(app: &AppHandle, label: &str, path: &str) {
         let _ = window.set_focus();
         return;
     }
-    build_main(app, label, target, true);
+    build_main(app, label, target);
 }
 
-/// Opens the office for listening without bringing it forward: a hidden window on another page
-/// goes back to the office, and without a window one is created hidden. Standalone settings and
-/// management pages stay, even hidden, to preserve unsaved edits. Returns whether it is opening.
-pub(crate) fn open_office_hidden(app: &AppHandle) -> bool {
-    let target = url("/chat/");
-    let Some(window) = app.get_webview_window(TRAY) else {
-        build_main(app, TRAY, target, false);
-        return true;
-    };
-    if let Ok(current) = window.url() {
-        if current.path().starts_with("/chat/") {
-            return true;
-        }
-        if current.path().starts_with("/settings/") || current.path().starts_with("/manage/") {
-            return false;
-        }
-    }
-    if window.is_visible().unwrap_or(false) {
-        return false;
-    }
-    let _ = window.navigate(target);
-    true
-}
-
-fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
+fn build_main(app: &AppHandle, label: &str, target: Url) {
     // As it was last left, within the screen; else large enough to show the boss office
     // and a first row of desks, with a margin to the screen's edges.
     let saved = saved_placement(app);
@@ -586,8 +608,7 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
         .title(crate::APP_NAME)
         .inner_size(width, height)
         .min_inner_size(MAIN_MIN.0, MAIN_MIN.1)
-        .maximized(maximized)
-        .visible(show);
+        .maximized(maximized);
     // On macOS, Tauri moves a centred window once more after it is maximized: macOS then no longer
     // counts it as maximized and forgets its ordinary size. Without a position it is created centred.
     let builder = if cfg!(target_os = "macos") && maximized {
@@ -656,9 +677,7 @@ fn build_main(app: &AppHandle, label: &str, target: Url, show: bool) {
             }
             _ => {}
         });
-        if show {
-            let _ = window.set_focus();
-        }
+        let _ = window.set_focus();
     }
 }
 
@@ -876,6 +895,7 @@ mod tests {
         let (x, y) = clamp_panel_position(
             (20.0, 540.0),
             (24.0, 24.0),
+            PANEL_SIZE.1,
             Some(((0.0, 0.0), (1024.0, 576.0))),
         );
         assert_eq!(x, 6.0);
@@ -885,10 +905,34 @@ mod tests {
         let (x, y) = clamp_panel_position(
             (1800.0, -1070.0),
             (24.0, 22.0),
+            PANEL_SIZE.1,
             Some(((0.0, -1080.0), (1920.0, 1080.0))),
         );
         assert_eq!(x, 1920.0 - PANEL_SIZE.0 - 6.0);
         assert_eq!(y, -1042.0);
+    }
+
+    #[test]
+    fn a_shorter_panel_keeps_the_edge_beside_its_icon() {
+        let screen = Some(((0.0, 0.0), (1920.0, 1080.0)));
+        // Under a menu bar the top edge holds, whatever the height.
+        for height in [240.0, PANEL_SIZE.1] {
+            let (_, y) = clamp_panel_position((900.0, 0.0), (24.0, 24.0), height, screen);
+            assert_eq!(y, 30.0);
+        }
+        // Above a taskbar the bottom edge holds.
+        for height in [240.0, PANEL_SIZE.1] {
+            let (_, y) = clamp_panel_position((900.0, 1040.0), (24.0, 24.0), height, screen);
+            assert_eq!(y + height, 1034.0);
+        }
+    }
+
+    #[test]
+    fn the_panel_is_as_tall_as_its_content_within_bounds() {
+        assert_eq!(panel_height(281.4), 282.0);
+        assert_eq!(panel_height(10.0), PANEL_MIN_HEIGHT);
+        assert_eq!(panel_height(2000.0), PANEL_SIZE.1);
+        assert_eq!(panel_height(f64::NAN), PANEL_SIZE.1);
     }
 
     #[cfg(target_os = "macos")]

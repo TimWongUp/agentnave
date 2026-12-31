@@ -1,5 +1,5 @@
 "use strict";
-// Subscription quota as the usage page cards and the menu bar strip both read it (ADR-0145): one
+// Subscription quota as the usage page cards and the menu bar panel both read it (ADR-0145): one
 // pool per CLI, the share left, the pace against the window's time, window names and reset times.
 // The reading and the pooling follow T3 Code's (MIT); no code is copied.
 {
