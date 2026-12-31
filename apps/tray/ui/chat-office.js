@@ -218,6 +218,18 @@ function seatLines(model, font, middle, upper, lower) {
   const last = cutArcModel(rest, first ? lower : middle, font, /[ -]/g, seatWidth);
   return first ? [first, last] : [last];
 }
+// WebKit ignores textLength on a textPath. For a tight line, condense along each tangent only:
+// the baseline, cap height and clearance above the head stay exactly where the ordinary line has them.
+function condensedArc(text, font, r, available) {
+  const chars = letters(text), widths = chars.map((ch) => measureArcPx(ch, font) + 0.01 * font);
+  const total = widths.reduce((a, b) => a + b, 0), scale = Math.min(1, available / total);
+  let x = -total / 2;
+  return chars.map((ch, i) => {
+    const angle = (x + widths[i] / 2) * scale / r * 180 / Math.PI;
+    x += widths[i];
+    return svg("text", { "text-anchor": "middle", transform: `rotate(${angle}) translate(0 ${-r}) scale(${scale} 1)` }, ch);
+  });
+}
 function syncArc(arc, u = Orbit?.unit() || 1) {
   if (!arc) return;
   const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * u;
@@ -225,16 +237,26 @@ function syncArc(arc, u = Orbit?.unit() || 1) {
   // Left to itself a browser spaces the letters of an SVG for the size they have on the screen, so they would drift apart as the
   // camera goes out: geometricPrecision (chat.css) keeps them as they are in the world, which is how they are measured.
   const usable = 2 * r * (span - 0.06), maxUsable = 2 * r * ((maxSpan || span) - 0.06);
-  const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable) || (arc.kind === "lead" && arc.model ? cutArcModel(arc.model, maxUsable, fontPx) : "");
-  const needSpan = shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
+  const fitted = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
+  const effort = arc.effort.replace(/(?:^| · )fast$/, "");
+  // Reserve exactly the same space for the model as when it has no effort.
+  const tight = effort && arc.model && (!fitted || fitted === arc.model);
+  const line = fitted || (arc.model && (tight || arc.kind === "lead") ? cutArcModel(arc.model, maxUsable, fontPx) : "");
+  const shown = tight ? `${line} · ${effort}` : line;
+  const needSpan = !tight && shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
   if (Math.abs(arc.r - r) > 0.2 || arc.span !== needSpan) {
     arc.r = r;
     arc.span = needSpan;
     setAttr(arc.path, "d", arcPathD(r, needSpan));
   }
-  if (arc.text !== shown) {
+  if (arc.text !== shown || arc.tightRadius !== (tight ? r : 0)) {
     arc.text = shown;
-    setText(arc.tp, shown);
+    arc.tightRadius = tight ? r : 0;
+    setText(arc.tp, tight ? "" : shown);
+    if (tight) {
+      if (!arc.tight) arc.node.append((arc.tight = svg("g", {})));
+      arc.tight.replaceChildren(...condensedArc(shown, fontPx, r, usable));
+    } else arc.tight?.replaceChildren();
   }
   setAttr(arc.node, "data-empty", shown ? null : "");
 }
@@ -1724,8 +1746,7 @@ function standing({ row, from, to, corner, clear, pad, share, give, air }, u, { 
   };
   return { fit, cut };
 }
-// Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
-// independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
+// Inside a wheel or dial, model and effort share the upper inner arc. Only the name (and boss status) sit below the desk.
 const PLATES = {
   lead: { lines: 24.0, most: 0.92, end: 0.946, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
