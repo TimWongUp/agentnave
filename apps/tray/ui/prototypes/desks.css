@@ -1,15 +1,14 @@
-/* A prototype's colours (desks.js): what each make is, in clockwork and tide, dark and light. --pd-t the plane, --pd-f the front the
-   names are on, --pd-d what lies back, --pd-l the outline, --pd-m the metal, --pd-w the names. None is near a state's green, orange or red,
-   and none is a plain grey, which is a state as well. */
-:root[data-proto-desk="walnut"] { --pd-t: #8a5d42; --pd-t2: #7a5038; --pd-f: #5b3b28; --pd-leg: #714b34; --pd-d: #3c2619; --pd-l: #2a1a11; --pd-m: #bda277; --pd-w: #f3e6cf; --pd-g: #3c2619; }
-:root[data-proto-desk="walnut"][data-theme="light"] { --pd-t: #a87754; --pd-t2: #97684a; --pd-f: #74492f; --pd-leg: #74492f; --pd-d: #523321; --pd-l: #3d2517; --pd-m: #d0b483; --pd-w: #fff4e0; --pd-g: #523321; }
-:root[data-proto-desk="walnut"][data-office-theme="tide"] { --pd-t: #a89c89; --pd-t2: #978b79; --pd-f: #645b4f; --pd-leg: #7a7062; --pd-d: #4a4339; --pd-l: #2b2721; --pd-m: #b9cdd6; --pd-w: #f4f0e8; --pd-g: #5a5145; }
-:root[data-proto-desk="walnut"][data-office-theme="tide"][data-theme="light"] { --pd-t: #f1eadd; --pd-t2: #e7dece; --pd-f: #ddd1bd; --pd-leg: #ddd1bd; --pd-d: #b9ab94; --pd-l: #94866f; --pd-m: #738c97; --pd-w: #2c2821; --pd-g: #a8997f; }
+/* A prototype's colours (desks.js): what each make is, dark and light. --pd-t the plane (--pd-t2 at its far side), --pd-f the front the names
+   are on, --pd-w the names, --pd-leg what it stands on, --pd-d what lies in shadow, --pd-l the outline, --pd-m its light: the moon, foam or a
+   thin edge. None is near a state's green, orange or red, and none is a plain grey, which is a state as well. */
+:root[data-proto-desk="glade"] { --pd-t: #20618a; --pd-t2: #3587b3; --pd-f: #19496b; --pd-w: #eef6f9; --pd-leg: #15405e; --pd-d: #0d2a40; --pd-l: #06151f; --pd-m: #f1f3df; --pd-rim: #5fa3c4; --pd-dim: #4b90b3; --pd-metal: #b9cdd6; }
+:root[data-proto-desk="glade"][data-theme="light"] { --pd-t: #3f86ab; --pd-t2: #74b3d0; --pd-f: #245f80; --pd-w: #f5fbfd; --pd-leg: #1f5676; --pd-d: #1b4a66; --pd-l: #143b53; --pd-m: #fffdf0; --pd-rim: #1b4a66; --pd-dim: #74b3d0; --pd-metal: #dbe7ec; }
 
-:root[data-proto-desk="steel"] { --pd-t: #48628a; --pd-t2: #3b5274; --pd-f: #2b3b56; --pd-leg: #35496a; --pd-d: #1d293d; --pd-l: #141c2a; --pd-m: #bda277; --pd-w: #f1e9d8; --pd-z: #9fc0f01c; --pd-h: #8ba6cd; }
-:root[data-proto-desk="steel"][data-theme="light"] { --pd-t: #6d89af; --pd-t2: #5b779d; --pd-f: #3f587a; --pd-leg: #3f587a; --pd-d: #2d415d; --pd-l: #26374f; --pd-m: #cdb27f; --pd-w: #fbf5e8; --pd-z: #cfe2ff1f; --pd-h: #b3c8e6; }
-:root[data-proto-desk="steel"][data-office-theme="tide"] { --pd-t: #44707f; --pd-t2: #355b69; --pd-f: #20414f; --pd-leg: #2b5363; --pd-d: #163039; --pd-l: #0e2028; --pd-m: #b9cdd6; --pd-w: #e6f2f6; --pd-z: #b4e2f41c; --pd-h: #9cc3d1; }
-:root[data-proto-desk="steel"][data-office-theme="tide"][data-theme="light"] { --pd-t: #edf6f9; --pd-t2: #dfedf2; --pd-f: #cbe0e8; --pd-leg: #cbe0e8; --pd-d: #a5c2cd; --pd-l: #7d9dab; --pd-m: #7d98a4; --pd-w: #1f3c48; --pd-z: #ffffff66; --pd-h: #ffffff; }
+:root[data-proto-desk="shore"] { --pd-t: #cdbd9a; --pd-t2: #b3a27f; --pd-f: #1f5c74; --pd-w: #f2f8f8; --pd-sea: #3b8aa6; --pd-leg: #a8977a; --pd-d: #2f6277; --pd-l: #14262d; --pd-m: #f4f8f5; --pd-rim: #7fb8cb; --pd-metal: #b9cdd6; --pd-g: #7d6e54; }
+:root[data-proto-desk="shore"][data-theme="light"] { --pd-t: #f3e5c5; --pd-t2: #e2cfa6; --pd-f: #a8d4e2; --pd-w: #0f3543; --pd-sea: #66b2ca; --pd-leg: #d6c197; --pd-d: #6fb0c4; --pd-l: #42697a; --pd-m: #ffffff; --pd-rim: #4b8296; --pd-metal: #dbe7ec; --pd-g: #a88f60; }
+
+:root[data-proto-desk="ripple"] { --pd-t: #b2bfdc; --pd-t2: #8192ba; --pd-f: #2e3a5e; --pd-w: #f0f3fb; --pd-leg: #a9b8d8; --pd-d: #55648c; --pd-l: #141a2c; --pd-m: #f7f8ff; --pd-rim: #a9b8d8; --pd-ring: #5d70a0; --pd-metal: #c6d0e6; }
+:root[data-proto-desk="ripple"][data-theme="light"] { --pd-t: #e9eefa; --pd-t2: #bccae8; --pd-f: #b4c2e2; --pd-w: #1d2849; --pd-leg: #8c9dca; --pd-d: #6a7bab; --pd-l: #4d5c88; --pd-m: #ffffff; --pd-rim: #6474a4; --pd-ring: #7f91c2; --pd-metal: #dbe2f3; }
 
 .pd-desk { position: absolute; left: 0; top: 35%; display: block; width: 100%; aspect-ratio: 399 / 200; overflow: visible; pointer-events: none; }
 .pd-make { stroke-linejoin: round; stroke-linecap: round; }
@@ -17,45 +16,54 @@
 .pd-make .pd-top { fill: var(--pd-t); }
 .pd-desk .pd-top { fill: url(#proto-top); }
 .pd-make .pd-front { fill: var(--pd-f); }
-.pd-desk .pd-front { fill: var(--pd-leg, var(--pd-f)); } /* a leg is thin, so on the dark ground it is a step lighter than the table's front */
-.pd-make .pd-edge { fill: color-mix(in srgb, var(--pd-leg) 65%, var(--pd-f)); }
+.pd-make .pd-fall { fill: var(--pd-t); }
+.pd-desk .pd-fall { fill: url(#proto-fall); }
+.pd-make .pd-far { fill: var(--pd-t2); opacity: .5; }
+.pd-make :is(.pd-leg, .pd-pile) { fill: var(--pd-leg); }
+.pd-make .pd-back { fill: color-mix(in srgb, var(--pd-leg) 62%, var(--pd-l)); }
 .pd-make .pd-dark { fill: var(--pd-d); }
-.pd-make .pd-shade { fill: var(--pd-d); opacity: .55; }
-.pd-make .pd-trim { fill: var(--pd-m); }
+.pd-make .pd-wet { fill: var(--pd-d); }
+.pd-make .pd-sea { fill: var(--pd-sea); }
+.pd-make .pd-moon { fill: var(--pd-m); }
+.pd-make .pd-metal { fill: var(--pd-metal); }
+.pd-make .pd-light { fill: var(--pd-m); opacity: .86; }
+.pd-make .pd-light.pd-soft { opacity: .34; }
+.pd-make .pd-gleam { fill: url(#proto-gleam); }
+.pd-make .pd-lit { fill: var(--pd-m); }
 .pd-make .pd-line { stroke: var(--pd-l); stroke-width: 1.6; }
-.pd-make .pd-grain { stroke: var(--pd-g); stroke-width: 1.3; opacity: .32; }
-.pd-make .pd-inlay { stroke: var(--pd-m); stroke-width: 1.7; opacity: .8; }
-.pd-make .pd-stripes { fill: url(#proto-stripes); }
-.pd-make .pd-lit { fill: var(--pd-h); opacity: .7; }
-.pd-make .pd-bevel { stroke: var(--pd-m); stroke-width: 2.6; }
-.pd-make .pd-bevel.pd-thin { stroke-width: 1.7; }
-.pd-make .pd-slot { stroke: var(--pd-l); stroke-width: 1.3; }
+.pd-make .pd-foam { stroke: var(--pd-m); stroke-width: 2.4; }
+.bench .pd-make.pd-shore :is(.pd-foam, .pd-mark) { stroke-linecap: butt; } /* none of it past the table's ends */
+.pd-make .pd-mark { stroke: var(--pd-g); stroke-width: 1.4; opacity: .6; }
+.pd-make .pd-grain { stroke: var(--pd-g); stroke-width: 1.4; opacity: .7; }
+.pd-make .pd-rings { stroke: var(--pd-ring); stroke-width: 1.7; }
+.pd-make .pd-rings.pd-faint { opacity: .5; }
+.pd-make .pd-curl { stroke: var(--pd-leg); stroke-width: 2.2; }
+.pd-make .pd-rim { stroke: var(--pd-rim); stroke-width: 1.2; }
+.pd-desk .pd-arm { stroke: var(--pd-metal); stroke-width: 3.6; }
+.pd-desk .pd-arm.pd-rim { stroke: var(--pd-l); stroke-width: 6.6; }
+.pd-desk .pd-maria { fill: var(--pd-metal); opacity: .6; }
 #proto-defs { position: absolute; }
 #proto-defs .pd-back { stop-color: var(--pd-t2); }
 #proto-defs .pd-fore { stop-color: var(--pd-t); }
-#proto-defs .pd-from { stop-color: #ffffff00; }
-#proto-defs .pd-to { stop-color: var(--pd-z, #ffffff00); }
+#proto-defs .pd-deep { stop-color: var(--pd-leg); }
+#proto-defs .pd-moonlit { stop-color: var(--pd-m); }
+#proto-defs .pd-dim { stop-color: var(--pd-dim); }
 
 /* the dial's own: no colour that the office has not */
-:root[data-proto-desk="dial"] { --pd-case: var(--bezel); --pd-mark: var(--brass); }
-:root[data-proto-desk="dial"][data-office-theme="tide"] { --pd-mark: var(--shore); }
 .pd-make.pd-dial :is(.pd-top, .pd-front) { fill: var(--dial); }
-.pd-desk.pd-dial .pd-line { stroke: var(--pd-case); stroke-width: 4; }
-.pd-desk.pd-dial .pd-wire { stroke: var(--pd-case); stroke-width: 5.5; }
-.pd-desk.pd-dial .pd-far { stroke-width: 4; opacity: .7; }
-.pd-desk.pd-dial .pd-marks { stroke: var(--pd-mark); stroke-width: 1.4; stroke-linecap: butt; }
+.pd-desk.pd-dial .pd-line { stroke: var(--bezel); stroke-width: 4; }
+.pd-desk.pd-dial .pd-wire { stroke: var(--bezel); stroke-width: 5.5; }
+.pd-desk.pd-dial .pd-wire.pd-far { stroke-width: 4; opacity: .7; }
+.pd-desk.pd-dial .pd-marks { stroke: var(--brass); stroke-width: 1.4; stroke-linecap: butt; }
 .pd-desk.pd-dial .pd-strong { stroke-width: 3; }
-.bench .pd-make.pd-dial .pd-line { stroke: var(--pd-case); stroke-width: 1.6; }
+.bench .pd-make.pd-dial .pd-line { stroke: var(--bezel); stroke-width: 1.6; }
 .bench .pd-make.pd-dial .pd-hair { stroke-width: 1.2; }
-.bench .pd-make.pd-dial .pd-marks { stroke: var(--pd-mark); stroke-width: .8; stroke-linecap: butt; }
+.bench .pd-make.pd-dial .pd-marks { stroke: var(--brass); stroke-width: .8; stroke-linecap: butt; }
 .bench .pd-make.pd-dial .pd-strong { stroke-width: 1.6; }
-.pd-make .pd-night { fill: var(--night); }
-.pd-make .pd-moon { fill: var(--moonlight); }
 
-:root:not([data-office-theme="tide"]) .pd-make .pd-in-tide, [data-office-theme="tide"] .pd-make .pd-in-clockwork { display: none; }
-:root:is([data-proto-desk="walnut"], [data-proto-desk="steel"]) .stage .seat .card text { fill: var(--pd-w); }
+:root:is([data-proto-desk="glade"], [data-proto-desk="shore"], [data-proto-desk="ripple"]) .stage .seat .card text { fill: var(--pd-w); }
 :root[data-proto-desk="dial"] .stage .seat .card text { fill: var(--ink); }
 
-/* how far down a figure the table's edge is (desks.js, LOWS), and its names with about as much over the ink as under it */
+/* how far down a figure the table's edge is (desks.js, CUT), and its names with about as much over the ink as under it */
 .mscene { --head: calc(var(--pd-head, .75) * var(--S)); }
 .stage .seat .card text { translate: 0 calc(var(--pd-rise, 0) * -1 * var(--u)); }
