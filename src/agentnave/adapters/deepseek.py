@@ -23,6 +23,7 @@ from agentnave.adapters.base import (
     parse_json_lines,
     parse_json_object,
     resolve_executable,
+    session_field,
 )
 from agentnave.models import (
     InvocationRequest,
@@ -372,6 +373,9 @@ class DeepSeekAdapter(AdapterHooks):
                 blocking_error="provider_failed",
             )
         return None
+
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "sessionId") if event.get("type") == "session" else None
 
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         events = parse_json_lines(stdout.decode(errors="replace"))

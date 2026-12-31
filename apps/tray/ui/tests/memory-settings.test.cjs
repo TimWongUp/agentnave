@@ -2678,3 +2678,85 @@ test("memory-settings shows boss off-switch note and cloud sync conflict banner 
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(JSON.parse(JSON.stringify(posts.at(-1))), { path: "/app/memory/open", body: {} });
 });
+
+test("with general memory off the block moves to the specialists page and keeps only their methods", async () => {
+  const root = h("div"), notice = h("div"), general = h("section"), bots = h("section"), slot = h("div");
+  general.hidden = true;
+  const posts = [], listeners = {};
+  let on = { memory_dream: false, specialists: true }, reads = 0;
+  const at = new Date().toISOString();
+  const state = {
+    schedule: { version: 1, enabled: true, provider: "codex", model: "gpt-5.4", repo_lessons: true }, seats: [], running: false,
+    last: { day: "2026-12-14", state: "finished", items: [{ bot: null, status: "failed", summary: "通用失败" }, { bot: "video", status: "completed", summary: "ok" }] },
+    names: { video: "剪辑" }, recent_external_stated: [{ page: "work.md", line: "- 外部", at }],
+    runs: [
+      { run_id: "g", bot: null, at, applied: [{ action: "add", page: "work.md", new_text: "通用条目" }], unapplied: [{ action: "add", page: "profile.md", new_text: "待采纳", adoptable: true }] },
+      { run_id: "s", bot: "video", at, applied: [{ action: "promote", page: "methods.md", new_text: "先出样片" }], unapplied: [] },
+    ],
+  };
+  const context = vm.createContext({
+    AN: {
+      h, L: (zh) => zh, modelName: (id) => id, isHidden: () => false, onVisibility() {}, extensions: () => on,
+      $: (id) => ({ "memory-dream": root, notice, "pane-memory": general, "pane-bots": bots, "bot-methods": slot })[id] || null,
+      settings: {
+        PROVIDERS: ["codex"], PROVIDER_NAMES: { codex: "Codex" }, SCENE_IDS: ["task", "discussion"], incDocVersion() {},
+        detected: { codex: { installed: true, models: [{ id: "gpt-5.4", efforts: ["medium"] }] } },
+        currentDoc: { version: 1, clis: {}, modes: {} }, accounts: [], clean: [], defaultLabels: {}, accountsError: null, share() {},
+        memoryBosses: [{ enabled: false, keys: ["grok"], labels: ["Grok"] }],
+      },
+      load: async (path) => { if (path === "/app/memory/dream") reads += 1; return structuredClone(state); },
+      post: async (path, body) => { posts.push([path, structuredClone(body)]); return structuredClone(state); },
+    },
+    document: { hidden: false, activeElement: null, addEventListener() {} },
+    addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    setTimeout: () => 1, clearTimeout() {}, window: {},
+  });
+  vm.runInContext(readFileSync(`${__dirname}/../member-models.js`, "utf8"), context);
+  vm.runInContext(readFileSync(`${__dirname}/../memory-dream.js`, "utf8"), context);
+  const flush = () => new Promise(setImmediate);
+  await context.window.AgentNaveMemoryDream.load();
+  const byClass = (cls) => root.findAll((n) => typeof n.className === "string" && n.className.split(" ").includes(cls));
+  const textOf = (node) => [node.textContent || "", ...(node.children || []).map(textOf)].join(" ");
+
+  assert.ok(slot.children.includes(root));
+  assert.match(textOf(root), /方法自动整理/);
+  assert.match(textOf(root), /先出样片/);
+  assert.doesNotMatch(textOf(root), /通用|待采纳|外部|踩坑|采集例外/);
+  for (const cls of ["dream-lessons", "dream-view-switch", "dream-filter", "dream-pending-box", "dream-collect-fold"]) assert.equal(byClass(cls).length, 0, cls);
+  assert.equal(byClass("dream-model-picks").length, 1);
+
+  byClass("dream-run-btn")[0].listeners.click[0]();
+  await flush();
+  byClass("dream-undo-btn")[0].listeners.click[0]();
+  await flush();
+  // The switch leaves the general settings it does not show as they are.
+  const auto = byClass("switch-input")[0];
+  auto.checked = false;
+  auto.listeners.change[0]();
+  await flush();
+  assert.deepEqual(posts.map(([path]) => path), ["/app/memory/dream/run", "/app/memory/dream/undo", "/app/memory/dream/settings"]);
+  assert.equal(posts[1][1].run_id, "s");
+  assert.equal(posts[2][1].repo_lessons, true);
+
+  on = { memory_dream: true, specialists: true };
+  general.hidden = false; bots.hidden = true;
+  for (const fn of listeners["agentnave:extensions"]) fn({});
+  await flush();
+  assert.ok(general.children.includes(root));
+  assert.match(textOf(root), /待采纳/);
+  assert.equal(byClass("dream-lessons").length, 1);
+
+  on = { memory_dream: true, specialists: false };
+  for (const fn of listeners["agentnave:extensions"]) fn({});
+  await flush();
+  byClass("dream-records-btn")[0].listeners.click[0]();
+  assert.doesNotMatch(textOf(root), /先出样片|专业员工|剪辑/);
+
+  // Neither: nothing is shown and nothing is read.
+  on = { memory_dream: false, specialists: false };
+  general.hidden = bots.hidden = true;
+  const before = reads;
+  for (const fn of listeners["agentnave:extensions"]) fn({});
+  await context.window.AgentNaveMemoryDream.load();
+  assert.equal(reads, before);
+});

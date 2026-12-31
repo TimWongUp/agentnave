@@ -307,34 +307,53 @@ fn read_checks(dir: &Path, id: &str) -> Option<Value> {
     Some(Value::Object(out))
 }
 
-pub(crate) fn has_history(root: &Path) -> bool {
-    let Some(dir) = scores_dir(root) else {
-        return false;
-    };
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .any(|entry| {
-            let path = entry.path();
-            let Some(id) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".json"))
-                .filter(|id| valid_id(id))
-            else {
-                return false;
-            };
-            open_plain(&path)
-                .and_then(|file| read_limited(file, MAX_STATUS_BYTES))
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|doc| {
-                    doc["score_id"] == id
-                        && doc["status"]
-                            .as_str()
-                            .is_some_and(|s| STATUSES.contains(&s))
-                })
-        })
+/// Whether a real scoring record is there; None when the folder or a record cannot be read.
+/// A damaged or oversized record is read and tells nothing.
+pub(crate) fn has_history(root: &Path) -> Option<bool> {
+    if matches!(fs::symlink_metadata(root.join(DIR)), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Some(false);
+    }
+    let mut unread = false;
+    let dir = scores_dir(root).filter(|dir| crate::bots::store::plain_dir(dir))?;
+    for entry in fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else {
+            unread = true;
+            continue;
+        };
+        let path = entry.path();
+        let Some(id) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".json"))
+            .filter(|id| valid_id(id))
+        else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let read = open_plain(&path)
+            .filter(|_| crate::bots::store::plain_file(&path))
+            .is_some_and(|file| {
+                file.take(MAX_STATUS_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .is_ok()
+            });
+        if !read {
+            unread = true;
+            continue;
+        }
+        if bytes.len() as u64 <= MAX_STATUS_BYTES
+            && serde_json::from_slice::<Value>(&bytes).is_ok_and(|doc| {
+                doc["score_id"] == id
+                    && doc["status"]
+                        .as_str()
+                        .is_some_and(|s| STATUSES.contains(&s))
+            })
+        {
+            return Some(true);
+        }
+    }
+    (!unread).then_some(false)
 }
 
 fn list(root: &Path) -> Value {

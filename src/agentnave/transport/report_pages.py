@@ -6,10 +6,10 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from agentnave.mcp_payloads import InvocationPayload, WaitPayload
+from agentnave.mcp_payloads import InvocationPayload, TokenUsagePayload, WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.transport.read_api import reading_scope
-from agentnave.transport.reports import REPORT_NOTICE, resume_fields
+from agentnave.transport.reports import REPORT_NOTICE, observed_facts, resume_fields
 from agentnave.transport.sections import fingerprint
 
 if TYPE_CHECKING:
@@ -123,6 +123,14 @@ def _prepare(
     base = row.copy()
     base.pop("output", None)
     limit = cap - PAGE_RESERVE - size(_empty(False)) - max(512, size(base)) - 64
+    if limit < 6 and ("facts" in base or "usage" in base):
+        trimmed = row.copy()
+        trimmed.pop("facts", None)
+        trimmed.pop("usage", None)
+        base = trimmed.copy()
+        base.pop("output", None)
+        limit = cap - PAGE_RESERVE - size(_empty(False)) - max(512, size(base)) - 64
+        row = trimmed
     if limit < 6:
         raise ValueError("Report metadata exceeds the page budget")
     # Tiny explicit character limits need no allocation per character.
@@ -272,6 +280,14 @@ def _restore(runtime: Runtime, session: str | None, refs: str) -> list[Invocatio
             row["session_id"] = task.session_id
         if task.capture_incomplete:
             row["capture_incomplete"] = True
+        if task.usage:
+            row["usage"] = cast(TokenUsagePayload, dict(task.usage))
+        if task.isolation_facts or task.usage:
+            probe: dict[str, Any] = dict(row)
+            if task.isolation_facts:
+                probe["isolation"] = task.isolation_facts
+            if facts := observed_facts(probe):
+                row["facts"] = cast(Any, facts)
         reports.append(row)
     return reports
 

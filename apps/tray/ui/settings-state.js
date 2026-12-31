@@ -850,44 +850,61 @@
     menu.disabled = busy || !limitDoc || Boolean(limitError);
   };
 
+  // Built-in extensions (ADR-0181), and the section each one owns.
+  const EXTENSIONS = ["score", "specialists", "memory_dream", "voice"];
+  const EXTENSION_TABS = { bots: "specialists", memory: "memory_dream", voice: "voice" };
+  const extensionOff = tab => Object.hasOwn(EXTENSION_TABS, tab) && AN.extensions?.()?.[EXTENSION_TABS[tab]] === false;
   let extensionsBusy = false;
   async function loadExtensions() {
     if (extensionsBusy) return;
     extensionsBusy = true;
     const status = $("extensions-status");
-    const art = $("extension-score-art");
-    if (!art.src) art.src = AN.art.url("extensions/score.webp");
-    const input = $("extension-score");
+    const inputs = EXTENSIONS.map(key => [key, $("extension-" + key)]);
     const report = message => { status.textContent = message; status.hidden = !message; };
-    input.disabled = true;
+    const lock = on => { extensionsBusy = on; for (const [, input] of inputs) input.disabled = on; };
+    for (const key of EXTENSIONS) {
+      const art = $(`extension-${key}-art`);
+      if (!art.src) art.src = AN.art.url(`extensions/${key}.webp`);
+    }
+    lock(true);
     report("");
     try {
       const data = await AN.fetchJson("/app/settings");
       if (data.error) throw new Error(data.error);
-      input.checked = data.settings.extensions?.score === true;
-      input.onchange = async () => {
-        const enabled = input.checked;
-        extensionsBusy = input.disabled = true;
-        report("");
-        try {
-          const result = await AN.post("/app/settings", { version: 1, extensions: { score: enabled } });
-          AN.setScoreNavigation(enabled);
-          window.AgentNaveSettingsFrame?.scoreNavigation(enabled);
-          if (result.failures?.length) report(L("已保存，部分应用未同步。", "Saved. Some apps could not sync."));
-        } catch (error) {
-          input.checked = !enabled;
-          report(error.message);
-        } finally {
-          extensionsBusy = input.disabled = false;
-        }
-      };
-      input.disabled = false;
+      AN.setExtensions(data.settings.extensions || {});
+      for (const [key, input] of inputs) {
+        input.checked = data.settings.extensions?.[key] === true;
+        input.onchange = async () => {
+          const enabled = input.checked;
+          lock(true);
+          report("");
+          try {
+            const result = await AN.post("/app/settings", { version: 1, extensions: { [key]: enabled } });
+            AN.setExtensions({ [key]: enabled });
+            window.AgentNaveSettingsFrame?.extensions({ [key]: enabled });
+            if (result.failures?.length) report(L("已保存，部分应用未同步。", "Saved. Some apps could not sync."));
+          } catch (error) {
+            input.checked = !enabled;
+            report(error.message);
+          } finally {
+            lock(false);
+          }
+        };
+      }
+      lock(false);
     } catch (error) {
       report(error.message);
     } finally {
       extensionsBusy = false;
     }
   }
+
+  // An extension that is off has no section; one open at that moment gives way to the extensions page.
+  function syncExtensionTabs() {
+    for (const [tab, key] of Object.entries(EXTENSION_TABS)) $("nav-" + tab).hidden = AN.extensions()[key] !== true;
+    if (extensionOff(currentTab)) setTab(currentTab);
+  }
+  window.addEventListener("agentnave:extensions", syncExtensionTabs);
 
   async function loadLimit() {
     const revision = limitRevision;
@@ -1004,6 +1021,10 @@
   function setTab(tab) {
     let part = null;
     if (Object.hasOwn(MOVED_TABS, tab)) [tab, part = null] = MOVED_TABS[tab];
+    if (extensionOff(tab)) {
+      tab = "extensions";
+      globalThis.history?.replaceState(null, "", "#extensions");
+    }
     const changed = currentTab !== tab;
     // Status lines belong to the tab that produced them.
     if (changed) {
@@ -1031,13 +1052,11 @@
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
     if (tab === "extensions") loadExtensions();
-    if (tab === "memory") {
-      window.AgentNaveMemorySettings?.load();
-      window.AgentNaveMemoryDream?.load();
-    } else {
-      window.AgentNaveMemoryDream?.sync?.();
-    }
+    if (tab === "memory") window.AgentNaveMemorySettings?.load();
     if (tab === "bots") window.AgentNaveBotsSettings?.load();
+    // Shown on the memory page, or on the specialists page while that is all it organizes.
+    if (tab === "memory" || tab === "bots") window.AgentNaveMemoryDream?.load();
+    else window.AgentNaveMemoryDream?.sync?.();
     if (tab === "about") S.loadStatus().then(S.checkIfStale);
     if (tab === "apps") {
       S.loadOrchestration();

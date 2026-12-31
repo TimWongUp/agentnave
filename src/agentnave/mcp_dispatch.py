@@ -21,6 +21,7 @@ from pydantic import (
 from agentnave import mcp_runtime as runtime
 from agentnave.bots import general_memory_authorized
 from agentnave.conversations_store import normalize_role
+from agentnave.extensions import disabled_message, extension_enabled
 from agentnave.mcp_bots import (
     _launch_bot_with_reselection,  # pyright: ignore[reportPrivateUsage]
     _resolve_specialist,  # pyright: ignore[reportPrivateUsage]
@@ -240,6 +241,8 @@ def _bot_task_conflict(task: StartTask, *, matched_bot: str | None = None) -> st
     if task.bot is None and matched_bot is None:
         return None
     subject = f"auto-matched specialist {matched_bot!r}" if task.bot is None else "bot"
+    if not extension_enabled("specialists"):
+        return disabled_message("specialists", "Specialist dispatch")
     if (refusal := runtime.meetings_only_refusal("start_agent")) is not None:
         return refusal
     if not orchestration_enabled(runtime.HOST):

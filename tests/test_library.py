@@ -237,6 +237,7 @@ async def test_specialist_library_mcp_list_and_propose(
 ) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(mcp_runtime, "HOST", Host())
+    (tmp_path / "settings.json").write_text('{"version":1,"extensions":{"specialists":true}}')
     async with Client(mcp) as client:
         tools = await client.list_tools()
         tool = next(t for t in tools.tools if t.name == "specialist_library")

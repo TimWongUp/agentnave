@@ -1194,6 +1194,7 @@ class Conversations(ConversationStore):
                 extra_env=startup.worker_channel_env,
                 on_turn_complete=startup.on_turn_complete,
                 keep_warm=startup.keep_warm,
+                on_session_id=self._save_session_id,
             )
         except Exception:
             if startup.hold is not None and startup.hold.rebuilt:
@@ -1536,6 +1537,7 @@ class Conversations(ConversationStore):
         task.session_id = result.session_id or task.session_id
         task.elapsed_ms = self._turn_elapsed_ms(invocation_id, result)
         task.reported_model = result.reported_model or task.reported_model
+        task.usage = (result.usage.to_dict() or None) if result.usage is not None else None
         task.error = f"{error.code}: {error.message}" if error else None
         task.prompts = self._prompt_audit(task.prompts, invocation_id)
         try:
@@ -1604,6 +1606,7 @@ class Conversations(ConversationStore):
                 "time": now(),
                 "turn_index": (previous.turn_index or 1) + 1,
                 "isolation_facts": None,
+                "usage": None,
                 "forward": [],
                 "swarm_phase": "processing_updates" if previous.swarm_role == "sub_boss" else None,
                 "swarm_pending_asks": 0,
@@ -1640,9 +1643,17 @@ class Conversations(ConversationStore):
                 task.output = "" if closing else result.output
                 task.capture_incomplete = result.capture_incomplete and not closing
                 task.never_started = True if result.never_started else None
-                task.session_id = result.session_id or task.session_id
+                # Not the task's own value: a failed save may have rolled back a session taken back.
+                task.session_id = result.session_id or (
+                    task.session_id if closing else self.manager.captured_session_id(invocation_id)
+                )
                 task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
+                task.usage = (
+                    (result.usage.to_dict() or None)
+                    if result.usage is not None and not closing
+                    else None
+                )
                 task.error = error
                 if task.swarm_role is not None:
                     task.swarm_phase = None

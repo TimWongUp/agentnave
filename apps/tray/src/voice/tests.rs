@@ -494,3 +494,47 @@ fn cache_evicts_to_the_selected_limit() {
     assert!(storage::cache_bytes(root).unwrap() <= 100 * 1024 * 1024);
     assert_eq!(storage::cached(root, "new", "txt").unwrap(), b"new");
 }
+
+/// Off refuses everything that would reach a voice service or change what was set up, and keeps it
+/// all for later (ADR-0181).
+#[test]
+fn the_extension_switch_closes_the_voice_routes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut settings = storage::read_settings(root).unwrap();
+    settings["enabled"] = json!(true);
+    storage::save_settings(root, &settings).unwrap();
+    let files = || std::fs::read(root.join("voice.json")).unwrap();
+    let before = files();
+    let state = || -> Value {
+        serde_json::from_slice(&request(root, "/app/voice", "GET", None, b"").body).unwrap()
+    };
+    crate::settings::switch(root, json!({"voice": false}));
+    assert_eq!(
+        (&state()["enabled"], &state()["extension"]),
+        (&json!(false), &json!(false))
+    );
+    let body = settings.to_string();
+    for path in [
+        "/app/voice",
+        "/app/voice/key",
+        "/app/voice/speak",
+        "/app/voice/summary/models",
+        "/app/voice/chatgpt/start",
+    ] {
+        let reply = request(root, path, "POST", Some("1"), body.as_bytes());
+        assert_eq!(reply.status, 409, "{path}");
+        assert!(String::from_utf8_lossy(&reply.body).contains("语音播报扩展未开启"));
+    }
+    let voices = request(root, "/app/voice/voices/elevenlabs", "GET", None, b"");
+    assert_eq!(voices.status, 409);
+    assert!(extension_refusal(root, "/app/voice/player/command").is_some());
+    assert_eq!(files(), before);
+    crate::settings::switch(root, json!({"voice": true}));
+    if !crate::PREVIEW {
+        assert_eq!(
+            (&state()["enabled"], &state()["extension"]),
+            (&json!(true), &json!(true))
+        );
+    }
+}

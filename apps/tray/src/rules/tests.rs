@@ -909,6 +909,7 @@ fn custom_copies_learn_that_no_worktree_means_serial_writes() {
             "meeting_defaults",
             "order",
             "sections",
+            "specialists_off",
             "switches",
             "t3_only",
             "t3_order"
@@ -1664,6 +1665,51 @@ fn specialist_matching_requires_both_the_switch_and_a_roster() {
     }
 }
 
+/// Every text the rules can carry leaves specialists out while the extension is off, and a custom
+/// copy of such a text comes back whole once it is on (ADR-0181).
+#[test]
+fn the_rules_leave_specialists_out_while_the_extension_is_off() {
+    for picker in ["boss", "decision"] {
+        for core in [false, true] {
+            let on = json!({"preset": "split", "picker": picker, "boss_core": core,
+                "enabled_roles": [], "has_configured_bots": false});
+            let mut off = on.clone();
+            off["extensions"] = json!({"specialists": false});
+            let suffix = catalog::t3_additions(&on, "split", true).unwrap();
+            for text in [
+                catalog::preset_text_for_t3(&on, "split", &suffix).unwrap(),
+                catalog::t3_only_text(&on, &T3_BOSSES),
+            ] {
+                let known = catalog::apply_specialists(&on, text.clone());
+                let without = catalog::apply_specialists(&off, text);
+                for word in ["start_bot", "`bot`", "匹配专业", "专业员工仅", "专业员工同"]
+                {
+                    assert!(!without.contains(word), "{word}: {without}");
+                }
+                // Only the line that binds whoever reads it to their own task still names them.
+                assert_eq!(without.matches("专业员工").count(), 1, "{without}");
+                assert_eq!(catalog::apply_specialists(&off, without.clone()), without);
+                assert_eq!(catalog::apply_specialists(&on, without), known);
+            }
+        }
+    }
+}
+
+/// The page previews custom rules by the same steps, so it needs the clauses in either state.
+#[test]
+fn the_page_gets_the_specialist_clauses_whether_the_extension_is_on_or_off() {
+    for on in [true, false] {
+        let payload = catalog::presets_payload(
+            &json!({"preset": "split", "extensions": {"specialists": on}}),
+        );
+        assert_eq!(payload["specialists"], on);
+        assert_eq!(
+            payload["specialists_off"],
+            catalog::catalog()["specialists_off"]
+        );
+    }
+}
+
 #[test]
 fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
     let meetings = [
@@ -2129,8 +2175,7 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
         &[],
         &backup,
         false,
-        &saved,
-        MemoryL0::Ready(l0),
+        Some((&saved, MemoryL0::Ready(l0))),
     );
     assert!(failures.is_empty(), "{failures:?}");
 
@@ -2176,8 +2221,7 @@ fn memory_block_syncs_independently_from_orchestration_and_guards_markers() {
             &[],
             &backup,
             false,
-            &saved,
-            MemoryL0::Ready(l0),
+            Some((&saved, MemoryL0::Ready(l0))),
         )
         .is_empty()
     );

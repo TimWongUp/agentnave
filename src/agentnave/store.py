@@ -10,18 +10,36 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, ClassVar, Literal
+from typing import IO, TYPE_CHECKING, ClassVar, Literal, NamedTuple
 
 from pydantic import BaseModel, Field
 
 from agentnave.host import HostName, HostSource, RetiredHostName
 from agentnave.locks import lock_file
-from agentnave.models import ProviderOption, RoundOrder
+from agentnave.models import HOST_CLOSED, ProviderOption, RoundOrder
 from agentnave.transport.artifacts import IsolationFacts
 from agentnave.transport.references import ForwardMode
 
 if TYPE_CHECKING:
     from agentnave.db import Database
+
+
+def interrupted_reason(status: str, error: str | None) -> Literal["host_closed"] | None:
+    """Why saved work was cut short when its host closed; None for every other end, a cancel
+    included. Errors are saved as "code: message"."""
+    cut = status == "cancelled" and (error or "").startswith(f"{HOST_CLOSED}:")
+    return "host_closed" if cut else None
+
+
+class InterruptedTask(NamedTuple):
+    """What a new chat needs to pick up a task its host's closing cut short."""
+
+    session_id: str | None
+    isolation_id: str | None
+    isolation_path: str | None
+    isolation_branch: str | None
+    workspace: str | None = None  # the one the task ran for, which alone may resume it
+
 
 type Review = Literal["pending", "publish", "private"]
 BOT_ROOM_HOST = "bot-room"
@@ -227,6 +245,7 @@ class TaskRecord(BaseModel):
     isolation_source_root: str | None = None
     isolation_auto_released: bool = False
     isolation_facts: IsolationFacts | None = None
+    usage: dict[str, int | float] | None = Field(default=None, exclude_if=lambda v: v is None)
     # Set when this thread created or rebuilt the directory; inherited on resume, never from
     # merely running inside it (ADR-0092).
     isolation_owned: bool = False

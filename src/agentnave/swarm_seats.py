@@ -16,11 +16,11 @@ from agentnave.bots import (
     BotConfig,
     ResolvedBotSkill,
     general_memory_authorized,
-    read_bots_safe,
     resolve_bot_identifier,
     verify_bot_skills,
 )
 from agentnave.collab.sidecar import SidecarError, SwarmSpec
+from agentnave.extensions import disabled_message, extension_enabled, offered_bots
 from agentnave.members import (
     ProviderName,
     apply_permission,
@@ -138,7 +138,7 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         for key, card in catalog.candidates().items()
         if card.kind != IMAGE_KIND
     ]
-    bots_doc, _bots_err = read_bots_safe()
+    bots_doc, _bots_err = offered_bots()
     bots = [
         {"bot": b.id, "name": b.name or b.id, "description": b.description}
         for b in (bots_doc.bots if bots_doc is not None else ())
@@ -181,9 +181,15 @@ def check_implementers(req: Dispatch) -> None:
         raise ValueError("implementers needs a review slot as seat, for a new review")
 
 
+def check_specialists_enabled(bot_id: str) -> None:
+    if not extension_enabled("specialists"):
+        raise ValueError(disabled_message("specialists", f"Specialist {bot_id!r}"))
+
+
 async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
     check_access(spec, brief)
     if brief.bot is not None:
+        check_specialists_enabled(brief.bot)
         bot = resolve_bot_identifier(brief.bot)
         options = specialist_options([bot], spec.host, spec.excluded_providers, queued=True)
         [(_key, opt)] = options.items()
@@ -298,6 +304,7 @@ def _resolve_bot_swarm_target(
     cwd: Path,
     resumed: TaskRecord | None,
 ) -> Target:
+    check_specialists_enabled(bot_id)
     bot = resolve_bot_identifier(bot_id, root=conversations.root)
     check_bot_start(bot, conversations.root, action="启动或续接专业员工")
     resolved_skills = tuple(verify_bot_skills(bot))

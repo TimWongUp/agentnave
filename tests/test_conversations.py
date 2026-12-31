@@ -1885,7 +1885,8 @@ async def test_close_retries_a_task_after_its_terminal_save_fails(
         self: Database, old: Conversation | None, new: Conversation, view: bytes | None
     ) -> int:
         nonlocal failed
-        if not failed:
+        # The session named while running is saved first; only the final save fails.
+        if not failed and new.tasks[0].status != "running":
             failed = True
             raise OSError("disk full")
         return save(self, old, new, view)
@@ -2102,7 +2103,6 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
             "read_conversation",
             "isolated_dirs",
             "send_to_agent",
-            "specialist_library",
         }
 
 

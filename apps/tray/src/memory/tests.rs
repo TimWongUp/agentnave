@@ -296,6 +296,7 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
     write_file(&root.join(".obsidian/cache.md"), "ignored\n");
 
     write_file(&data.join(l0::LEGACY_L0_FILE), "left by an earlier version");
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
     assert!(!data.join(l0::LEGACY_L0_FILE).exists());
@@ -411,6 +412,7 @@ fn watcher_keeps_the_baseline_until_the_history_append_succeeds() {
     let home = base.join("home");
     let root = home.join(".agentnave-memory");
     write_file(&root.join("profile.md"), "- [stated] 一\n");
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
     let baseline_before = history::load_baseline(&data).unwrap();
@@ -449,6 +451,7 @@ fn watcher_distinguishes_offline_root_unreadable_page_and_real_deletion() {
     let root = default_root(home);
     let offline = home.join("offline");
     write_file(&root.join("profile.md"), "original");
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     let baseline = || history::load_baseline(&data).unwrap();
@@ -494,6 +497,7 @@ fn pages_over_the_size_cap_stay_out_of_baseline_and_history() {
     write_file(&root.join("profile.md"), "- [stated] 一\n");
     let big = "- 行\n".repeat(usize::try_from(history::MAX_TRACKED_BYTES).unwrap() / 4);
     write_file(&root.join("big.md"), &big);
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
     assert!(
@@ -667,6 +671,7 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     let (_temp, mut hosts) = fixture_hosts();
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mem_root = home.join(".agentnave-memory");
     write_file(&mem_root.join("profile.md"), "- [stated] 测试用户\n");
 
@@ -1066,6 +1071,7 @@ fn landed_manifests_attribute_dream_adopt_undo_precisely_without_deleting_manife
     );
     write_file(&root.join("profile.md"), "# Profile\n");
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
 
@@ -1186,6 +1192,7 @@ fn multi_file_manifest_partial_poll_claims_only_observed_file() {
         }))
         .unwrap(),
     );
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     sync_history_now(&data, &home);
 
     let manifests_dir = data.join("dreams").join("landed-manifests");
@@ -1241,6 +1248,7 @@ fn unreadable_subpage_does_not_block_top_level_l0_refresh_and_unreadable_ondeman
     fs::create_dir_all(root.join("projects")).unwrap();
     fs::write(root.join("projects/broken.md"), [0xff]).unwrap();
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     assert!(l0::try_generate(&root).is_some());
@@ -1282,6 +1290,7 @@ fn oversized_unreadable_top_level_page_retries_l0_after_permissions_restore() {
     );
     write_file(&huge, &body);
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     assert!(l0::try_generate(&root).is_some());
@@ -1325,6 +1334,7 @@ fn legacy_uppercase_md_baseline_entry_is_dropped_without_logging_deletion() {
     )
     .unwrap();
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     assert!(
@@ -1624,6 +1634,7 @@ fn delete_line_endpoint_enforces_action_header_and_syncs_history() {
         "- [stated] 保留\n- [stated] 待删除\n",
     );
     // Seed baseline so sync_history_now records the deletion diff
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     sync_history_now(&data, &home);
 
     let host_state = Mutex::new(None);
@@ -1711,4 +1722,44 @@ fn conflict_copies_detects_cloud_patterns_without_false_positives() {
             "work/note (冲突副本).md",
         ]
     );
+}
+
+/// With the extension off a start, a poll and a save create and write nothing; turning it on does
+/// what a start with it on does (ADR-0181).
+#[test]
+fn the_extension_switch_starts_and_stops_general_memory() {
+    let (_temp, hosts) = fixture_hosts();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    let reader = Reader::new(data.clone());
+    reader.use_hosts(hosts);
+    let save = |body: Value| {
+        let body = body.to_string();
+        reader.request("POST", "/app/settings", Some("1"), body.as_bytes())
+    };
+    let root = home.join(".agentnave-memory");
+    let mut watcher = Watcher::new(&data, &home);
+    watcher.startup_sync();
+    assert!(!watcher.poll_if_changed());
+    assert_eq!(save(json!({"version": 1, "max_running": 3})).status, 200);
+    let page = json!({"name": "reading", "description": "x"}).to_string();
+    let refused = reader.request(
+        "POST",
+        "/app/memory/pages/create",
+        Some("1"),
+        page.as_bytes(),
+    );
+    assert_eq!(refused.status, 409);
+    assert!(!root.exists() && !data.join(history::HISTORY_DIR).exists());
+
+    let on = json!({"version": 1, "extensions": {"memory_dream": true}});
+    assert_eq!(save(on).status, 200);
+    assert!(root.join("projects.md").is_file());
+    assert!(watcher.poll_if_changed());
+
+    let off = json!({"version": 1, "extensions": {"memory_dream": false}});
+    assert_eq!(save(off).status, 200);
+    write_file(&root.join("projects.md"), "- 关闭后写的\n");
+    assert!(!watcher.poll_if_changed());
+    assert!(root.join("projects.md").is_file());
 }

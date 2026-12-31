@@ -27,6 +27,8 @@
   let view = null; // persistent DOM nodes
   let busy = false;
 
+  // General memory shows here only while its extension is on (ADR-0181).
+  const generalOn = () => AN.extensions?.()?.memory_dream !== false;
   const botOf = (id) => data?.bots.find((bot) => bot.id === id);
   const isSteward = (id) => id === STEWARD;
   const isMigrationBlocked = () => Boolean(typeof data?.bots_migration === "string" && data.bots_migration);
@@ -153,6 +155,7 @@
       resume: button(L("返回员工表单", "Back to specialist"), () => pausedForm?.resume(), { hidden: true }, ".bot-resume"),
       newBot: button(L("新建员工", "New specialist"), () => botForm(), {}, ".primary.bot-new"),
       bots: h("div.s-card.bot-list"),
+      methods: h("div.bot-methods", { id: "bot-methods" }), // memory-dream.js, while it organizes specialists alone
       archiveSummary: h("summary.s-title.is-fold.bot-archive-summary"),
       archiveList: h("div.s-card.bot-archive-list"),
       libraryTabs: h("div.bot-library-tabs.segment-control", { role: "tablist" }),
@@ -214,11 +217,18 @@
       v.proposals,
       v.envNote,
       v.botsGroup,
+      v.methods,
       v.libraryPanel,
       v.memoryGroup,
       v.archiveGroup,
       v.toast);
     window.addEventListener("agentnave:accounts-changed", () => { if (data) void load(); });
+    window.addEventListener("agentnave:extensions", () => {
+      if (!data) return;
+      const shown = target;
+      render();
+      if (target !== shown) void loadMemory();
+    });
     return v;
   }
 
@@ -239,7 +249,6 @@
     }
     if (seq !== loadSeq) return;
     data = next;
-    if (target !== GENERAL && !botOf(target)) target = GENERAL;
     render();
     await loadMemory();
   }
@@ -294,7 +303,8 @@
     const isLibrary = activeLibraryTab !== "specialists";
     view.envNote.hidden = isLibrary;
     view.botsGroup.hidden = isLibrary;
-    view.memoryGroup.hidden = isLibrary;
+    view.methods.hidden = isLibrary;
+    view.memoryGroup.hidden = isLibrary || !memoryTargets().length;
     view.resume.hidden = !pausedForm;
     view.newBot.hidden = isLibrary;
     view.libraryPanel.hidden = !isLibrary;
@@ -311,7 +321,11 @@
     }
   }
 
+  const memoryTargets = () => [...(generalOn() ? [GENERAL] : []), ...importableBots().map((bot) => bot.id), ...(botOf(STEWARD) ? [STEWARD] : [])];
+
   function render() {
+    const targets = memoryTargets();
+    if (!targets.includes(target)) target = targets[0] || GENERAL;
     renderLibrary();
     const errors = [data.bots_error].filter(Boolean)
       .map((message) => h("div.s-alert.is-bad", {}, h("div.s-alert-body", {}, message)));
@@ -981,7 +995,7 @@
     const active = data.bots.filter((bot) => !isSteward(bot.id));
     const steward = botOf(STEWARD);
     view.tabs.replaceChildren(
-      tab(GENERAL, L("通用记忆", "General")),
+      ...(generalOn() ? [tab(GENERAL, L("通用记忆", "General"))] : []),
       ...active.map((bot) => tab(bot.id, bot.name || bot.id)),
       ...(steward ? [tab(steward.id, archiveLabel(steward))] : []));
   }
@@ -999,6 +1013,7 @@
 
   async function loadMemory() {
     const key = target, seq = ++memorySeq;
+    if (!memoryTargets().length) return;
     if (memory?.target !== key) view.body.hidden = view.general.hidden = true;
     let next;
     try {

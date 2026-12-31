@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from agentnave.member_names import seat_identity, task_identity
 from agentnave.naming import MemberName
 from agentnave.naming import thread as _thread
-from agentnave.store import Conversation, EntryRecord, RoundRecord
+from agentnave.store import Conversation, EntryRecord, RoundRecord, interrupted_reason
 from agentnave.transport.preview import slim_director
 from agentnave.transport.round_bodies import published_positions
 
@@ -309,6 +309,7 @@ def timeline(
                     "output": task.output or None,
                     **({"capture_incomplete": True} if task.capture_incomplete else {}),
                     "error": task.error,
+                    "interrupted_reason": interrupted_reason(task.status, task.error),
                     "session_id": task.session_id,
                     **(
                         {
@@ -364,6 +365,8 @@ def timeline(
             "order": latest.order,
             "status": "review" if latest.pending_review() else latest.status,
         }
+        if any(interrupted_reason(seat.status, seat.error) for seat in latest.seats):
+            data["latest_round"] |= {"interrupted_reason": "host_closed"}
     messages = _timeline_messages(state, since_round, include_private, include_pending)
 
     data["messages"] = _latest(data, messages, limit)

@@ -4,6 +4,8 @@
 //! before each cleanup pass, and `memory` (ADR-0152) for the memory root and per-host switches. The App also caps how many desks an office draws. Only the App writes
 //! the file.
 
+pub(crate) mod extensions;
+
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -24,48 +26,48 @@ static WRITE: Mutex<()> = Mutex::new(());
 #[cfg_attr(not(test), allow(dead_code))]
 pub const DEFAULT_ACCOUNT_CONCURRENCY: u64 = 6;
 
+/// Turn extensions on or off for a test that needs them so.
+#[cfg(test)]
+pub(crate) fn switch(root: &Path, extensions: Value) {
+    save(root, &json!({"version": 1, "extensions": extensions})).unwrap();
+}
+
 fn default_memory() -> Value {
     json!({"root": null, "apps": {}})
 }
 
-fn normalized_extensions(value: Option<&Value>) -> Value {
-    let mut map = value
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let score = map.get("score").and_then(Value::as_bool).unwrap_or(false);
-    map.insert("score".into(), Value::Bool(score));
-    Value::Object(map)
-}
-
-fn legacy_score(root: &Path) -> Option<bool> {
-    if crate::scores::has_history(root) {
+/// An indeterminate migration or unreadable settings must not authorize Skill removal.
+pub(crate) fn score_skill_ready(root: &Path) -> Option<bool> {
+    if extension(root, "score")? {
         crate::decision_model::ready(root)
     } else {
         Some(false)
     }
 }
 
-fn legacy_extensions(root: &Path) -> Value {
-    json!({"score": legacy_score(root).unwrap_or(false)})
+fn resolved_extensions(root: &Path) -> Result<extensions::Resolved, String> {
+    Ok(match read_parts(root)? {
+        Some((_, errors)) => errors.extensions,
+        None => extensions::resolve(root, &json!({})),
+    })
 }
 
-/// An indeterminate migration or unreadable settings must not authorize Skill removal.
-pub(crate) fn score_skill_ready(root: &Path) -> Option<bool> {
-    match read_parts(root).ok()? {
-        None => legacy_score(root),
-        Some((_, errors)) if errors.pending_score => None,
-        Some((doc, _)) if doc["extensions"]["score"] == true => crate::decision_model::ready(root),
-        Some(_) => Some(false),
-    }
-}
-
+/// Every extension as it takes effect now; all are off while the settings cannot be read.
 pub(crate) fn extensions(root: &Path) -> Value {
-    match read(root) {
-        Ok(Some(doc)) => doc["extensions"].clone(),
-        Ok(None) => legacy_extensions(root),
-        Err(_) => normalized_extensions(None),
-    }
+    resolved_extensions(root).map_or_else(
+        |_| extensions::normalized(None),
+        |found| Value::Object(found.values),
+    )
+}
+
+/// One extension's switch; None while the settings or its earlier use cannot be read, when nothing
+/// may start, and nothing the user has may be taken away either.
+pub(crate) fn extension(root: &Path, key: &str) -> Option<bool> {
+    resolved_extensions(root).ok()?.state(key)
+}
+
+pub(crate) fn extension_on(root: &Path, key: &str) -> bool {
+    extension(root, key) == Some(true)
 }
 
 pub fn defaults() -> Value {
@@ -76,7 +78,7 @@ pub fn defaults() -> Value {
         "history_retention_days": null,
         "account_concurrency": {},
         "memory": default_memory(),
-        "extensions": normalized_extensions(None),
+        "extensions": extensions::normalized(None),
     })
 }
 
@@ -293,7 +295,7 @@ fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     let mut normalized = Map::new();
     normalized.insert(
         "extensions".into(),
-        normalized_extensions(object.get("extensions")),
+        extensions::normalized(object.get("extensions")),
     );
     normalized.insert("version".into(), json!(1));
     normalized.insert("max_running".into(), json!(max_running));
@@ -319,10 +321,14 @@ pub fn validate(document: &Value) -> Result<Value, String> {
 
 /// Errors of the sections that are checked apart, so one broken section never invalidates the
 /// rest of the file.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct SectionErrors {
     pub memory: Option<String>,
-    pending_score: bool,
+}
+
+struct Parts {
+    memory: Option<String>,
+    extensions: extensions::Resolved,
 }
 
 /// Validates core settings strictly while isolating a broken `memory` block: an invalid one
@@ -337,18 +343,12 @@ pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionError
     normalized.insert("memory".into(), memory);
     let errors = SectionErrors {
         memory: memory_error,
-        pending_score: false,
     };
     Ok((Value::Object(normalized), errors))
 }
 
 fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
-    if let Some(patch) = document.get("extensions") {
-        let values = patch.as_object().ok_or("extensions 必须为对象")?;
-        if values.get("score").is_some_and(|v| !v.is_boolean()) {
-            return Err("extensions.score 必须为布尔值".into());
-        }
-    }
+    extensions::check_patch(document)?;
     let validated = validate(document)?;
     if let Some(root) = validated["memory"]["root"].as_str()
         && document.get("memory").is_some()
@@ -361,7 +361,7 @@ fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<
     Ok(validated)
 }
 
-fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
+fn read_parts(root: &Path) -> Result<Option<(Value, Parts)>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -370,13 +370,14 @@ fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     validate_isolated(&document)
-        .map(|(mut validated, mut errors)| {
-            if document.get("extensions").is_none() {
-                let score = legacy_score(root);
-                errors.pending_score = score.is_none();
-                validated["extensions"]["score"] = json!(score.unwrap_or(false));
-            }
-            Some((validated, errors))
+        .map(|(mut validated, errors)| {
+            let extensions = extensions::resolve(root, &document);
+            validated["extensions"] = Value::Object(extensions.values.clone());
+            let parts = Parts {
+                memory: errors.memory,
+                extensions,
+            };
+            Some((validated, parts))
         })
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
 }
@@ -457,7 +458,7 @@ fn limits_meta() -> Value {
 
 fn defaults_for_root(root: &Path) -> Value {
     let mut doc = defaults();
-    doc["extensions"] = legacy_extensions(root);
+    doc["extensions"] = Value::Object(extensions::resolve(root, &json!({})).values);
     doc
 }
 
@@ -530,6 +531,8 @@ pub(crate) fn save_with_home(
         .and_then(|content| serde_json::from_slice::<Value>(&content).ok())
         .and_then(|saved| saved.as_object().cloned())
         .unwrap_or_default();
+    // Derived from the file as it was: what this save adds is no sign of earlier use.
+    let mut extensions = extensions::resolve(root, &Value::Object(merged.clone())).into_saved();
     // A broken saved limit must not block saving other keys; it falls back to the default.
     let saved_limit = merged.get("max_running").and_then(Value::as_u64);
     if !saved_limit.is_some_and(|limit| MAX_RUNNING.contains(&limit)) {
@@ -555,31 +558,15 @@ pub(crate) fn save_with_home(
         merged.remove("history_retention_days");
     }
     let mut changes = given.clone();
-    let extension_patch = changes.remove("extensions");
-    let patch = extension_patch.as_ref().and_then(Value::as_object);
-    if !merged.contains_key("extensions") && !patch.is_some_and(|p| p.contains_key("score")) {
-        if let Some(score) = legacy_score(root) {
-            merged.insert("extensions".into(), json!({"score":score}));
-        } else if patch.is_some_and(|p| !p.is_empty()) {
-            return Err("暂时无法确定打分扩展状态".into());
-        }
+    if let Some(Value::Object(patch)) = changes.remove("extensions") {
+        extensions.extend(patch);
     }
-    if let Some(values) = patch.filter(|p| !p.is_empty()) {
-        let mut extensions = normalized_extensions(merged.get("extensions"));
-        for (key, value) in values {
-            extensions[key] = value.clone();
-        }
-        merged.insert("extensions".into(), extensions);
-    }
-    let pending = !merged.contains_key("extensions");
     merged.extend(changes);
     // The retired scorer section (ADR-0149) goes with the next save.
     merged.remove("scorer");
     let known = validate(&Value::Object(merged.clone()))?;
     merged.extend(known.as_object().cloned().unwrap_or_default());
-    if pending {
-        merged.remove("extensions");
-    }
+    merged.insert("extensions".into(), Value::Object(extensions));
     crate::data_files::write_atomic(root, FILE, &Value::Object(merged))
 }
 

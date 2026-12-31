@@ -477,6 +477,22 @@ pub(crate) fn has_completed_general(record: &Value) -> bool {
     })
 }
 
+/// Whether a finished run left every specialist item done, whatever became of the general one;
+/// with general memory off this gates the automatic cadence instead (ADR-0181).
+fn has_completed_specialists(record: &Value) -> bool {
+    let done = |item: &Value| matches!(item["status"].as_str(), Some("completed" | "skipped"));
+    let mut items = specialist_items(record).peekable();
+    record["state"] == "finished"
+        && record["error"].is_null()
+        && items.peek().is_some()
+        && items.all(done)
+}
+
+fn specialist_items(record: &Value) -> impl Iterator<Item = &Value> {
+    let items = record["items"].as_array().into_iter().flatten();
+    items.filter(|item| !item["bot"].is_null())
+}
+
 /// Last RFC3339 timestamp when a general-memory dream run completed cleanly.
 #[cfg(test)]
 pub(crate) fn last_completed_at(root: &Path) -> Option<String> {
@@ -486,8 +502,18 @@ pub(crate) fn last_completed_at(root: &Path) -> Option<String> {
 
 /// Timestamp used to gate automatic polling: returns `None` (bypassing the 6h shortcut) when
 /// the latest recorded run ended with a problem/conflict or left `not_run` items needing recovery.
-pub(crate) fn auto_gate_timestamp(root: &Path) -> Option<String> {
+/// Without `general` only what became of the specialists counts.
+pub(crate) fn auto_gate_timestamp(root: &Path, general: bool) -> Option<String> {
     let runs = read_runs(root).ok()?;
+    if !general {
+        let last = &runs["last"];
+        if specialist_items(last).next().is_some() && !has_completed_specialists(last) {
+            return None;
+        }
+        return runs["specialists_completed_at"]
+            .as_str()
+            .map(ToOwned::to_owned);
+    }
     if has_problem(&runs["last"]) || has_not_run(&runs["last"]) {
         return None;
     }
@@ -525,6 +551,11 @@ pub(crate) fn write_settled(root: &Path, settled: &Value) -> Result<(), String> 
         && let Some(finished_at) = settled["finished_at"].as_str()
     {
         runs["last_completed_at"] = json!(finished_at);
+    }
+    if has_completed_specialists(settled)
+        && let Some(finished_at) = settled["finished_at"].as_str()
+    {
+        runs["specialists_completed_at"] = json!(finished_at);
     }
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }
@@ -588,11 +619,12 @@ fn has_recent_adopted(doc: &Value, now_us: i64) -> bool {
 /// plus any older run that still has an unadopted, undismissed resident-page proposal or an
 /// adopted proposal still within the 24-hour regret window.
 /// Only allowlisted audit fields are projected so no local absolute path ever leaks.
-pub(crate) fn read_audit_runs(root: &Path) -> Vec<Value> {
-    read_audit_runs_at(root, crate::memory::history::now_us())
+/// Only the runs of the extensions that are on are listed (ADR-0181).
+pub(crate) fn read_audit_runs(root: &Path, kinds: super::Kinds) -> Vec<Value> {
+    read_audit_runs_at(root, crate::memory::history::now_us(), kinds)
 }
 
-pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64) -> Vec<Value> {
+pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64, kinds: super::Kinds) -> Vec<Value> {
     let dir = root.join(DREAMS_DIR).join(AUDIT_RUNS_DIR);
     if !crate::bots::store::plain_dir(&dir) {
         return Vec::new();
@@ -637,6 +669,14 @@ pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64) -> Vec<Value> {
         else {
             continue;
         };
+        let general = raw.get("bot").is_none_or(Value::is_null);
+        if !(if general {
+            kinds.general
+        } else {
+            kinds.specialists
+        }) {
+            continue;
+        }
         let mut projected = serde_json::Map::new();
         for key in AUDIT_RUN_KEYS {
             if let Some(val) = raw.get(key) {
