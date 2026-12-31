@@ -689,6 +689,17 @@ test("the activity line calls people by name and says who is really waited for",
   assert.match(context.eventText(ctx.c.messages[2], ctx).text, /GPT-5\.4：等主管回答提问/i); // without any, the model
 });
 
+test("a relayed permission request says when its input was cut", () => {
+  const shown = (more) => {
+    const { ctx, context } = reporting([{ event: "child_prompt", invocation_id: "x", prompt_id: "p", kind: "permission", tool_name: "Bash", tool_input: "make", ...more }]);
+    const rec = context.createMessage(ctx.c.messages[0]);
+    context.updateMessage(rec, ctx.c.messages[0], ctx, ctx.c.messages[0].id);
+    return rec.md.textContent;
+  };
+  assert.match(shown({ tool_input_truncated: { shown_chars: 4000, total_chars: 13025 } }), /内容不完整：仅显示前 4000 字，原文共 13025 字。/);
+  assert.doesNotMatch(shown({}), /内容不完整/);
+});
+
 test("members handing in is theirs, not a task of the supervisor's, and shows who, how it went and what they wrote", () => {
   const { ctx, context, state, document } = reporting([
     { event: "child_result", invocation_id: "x", title: "题目", status: "succeeded", output: "**好了** <img src=x onerror=alert(1)>" },

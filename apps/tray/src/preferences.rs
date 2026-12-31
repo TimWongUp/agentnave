@@ -26,9 +26,11 @@ pub fn dir() -> PathBuf {
     } else {
         "io.github.timwongup.agentnave"
     };
-    dirs::config_dir()
-        .unwrap_or_else(crate::temp_dir::usable)
-        .join(id)
+    #[cfg(test)]
+    let base = crate::data_files::test_home().join("config");
+    #[cfg(not(test))]
+    let base = dirs::config_dir().unwrap_or_else(crate::temp_dir::usable);
+    base.join(id)
 }
 
 /// The saved document, or an empty one when there is none yet.

@@ -4,11 +4,26 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Same rule as the Studio MCP server: `AGENTNAVE_DATA_DIR`, else `~/.agentnave`.
+#[cfg(not(test))]
 pub fn data_root() -> PathBuf {
     match std::env::var_os("AGENTNAVE_DATA_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => dirs::home_dir().unwrap_or_default().join(".agentnave"),
     }
+}
+
+/// Tests share the machine with the user's running App: whatever they or a background thread
+/// they started save by these paths goes to a folder of this test run.
+#[cfg(test)]
+pub fn data_root() -> PathBuf {
+    test_home().join(".agentnave")
+}
+
+#[cfg(test)]
+pub(crate) fn test_home() -> &'static Path {
+    static HOME: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().unwrap());
+    HOME.path()
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {
@@ -72,5 +87,23 @@ pub(crate) fn read_to_migrate(root: &Path, name: &str) -> Result<Option<Value>, 
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("无法读取 {name}：{error}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn test_builds_keep_away_from_the_users_own_folders() {
+        let home = dirs::home_dir().unwrap();
+        let config = dirs::config_dir().unwrap();
+        let named = std::env::var_os("AGENTNAVE_DATA_DIR").filter(|dir| !dir.is_empty());
+        for path in [super::data_root(), crate::preferences::dir()] {
+            assert!(path.starts_with(std::env::temp_dir()), "{path:?}");
+            // Windows keeps its temporary folder inside the profile.
+            assert!(cfg!(windows) || !path.starts_with(&home), "{path:?}");
+            assert!(!path.starts_with(home.join(".agentnave")), "{path:?}");
+            assert!(!path.starts_with(&config), "{path:?}");
+            assert_ne!(Some(path.as_os_str()), named.as_deref());
+        }
     }
 }
