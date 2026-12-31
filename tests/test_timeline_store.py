@@ -241,3 +241,25 @@ async def test_disk_error_and_untrusted_path(tmp_path: Path) -> None:
     store.bind("two", Task("../outside", "t", "pi"))
     await store.close()
     assert not (tmp_path / "timelines").exists()
+
+
+async def test_deepseek_standalone_finish_over_line_limit_is_masked_and_chunked(
+    tmp_path: Path,
+) -> None:
+    store = Timelines(tmp_path)
+    writer = store.bind("ds", Task("c", "t", "deepseek"))
+    adapter = get_adapter("deepseek")
+    secret_tail = "supersecretvalue987654321"
+    # Over 16 KiB UTF-8 (> LINE_LIMIT) with a credential crossing the 1000-char tail cut.
+    raw = "中文" * 3500 + f"\nAPI_KEY={secret_tail}\n" + "x" * 990
+    event: dict[str, object] = {"type": "text", "text": raw}
+    for update in adapter.timeline(event, adapter.activity(event)):
+        writer.emit(update)
+    await store.close()
+    rows = read(tmp_path)
+    assert not any(e["kind"] == "gap" for e in rows)
+    body = "".join(str(e["data"].get("text", "")) for e in rows if e["kind"] == "assistant")
+    assert secret_tail not in body
+    assert body.startswith("中文" * 100) and body.endswith("x" * 990)
+    assert "****" in body
+    assert rows[-1]["data"] == {"phase": "finished"}

@@ -154,6 +154,17 @@ class TimelineStream:
                 return self._text(final=True) and (
                     same or self._append(Update("gap", data={"reason": "truncated"}))
                 )
+            if (
+                update.op == "finish"
+                and isinstance(snapshot, str)
+                and snapshot
+                and len(self._encode(update)) > LINE_LIMIT
+            ):
+                if not self._text(final=True):
+                    return False
+                self.item = update.item_id or f"message-{self.seq + 1}"
+                self.text = snapshot
+                return self._text(final=True)
         return self._text(final=True) and self._append(update)
 
     def flush(self, root: Path, batch: list[Update], secrets: tuple[str, ...]) -> bool:
@@ -173,6 +184,7 @@ class Writer:
         self._bytes = 0
         self._ready = asyncio.Event()
         self._closing = False
+        self._open_stream = False
         self._secrets: tuple[str, ...] = ()
         self._phase: tuple[str, int] | None = None
         self._job = asyncio.create_task(self._run())
@@ -194,7 +206,8 @@ class Writer:
             for v in update.data.values()
         )
         if (
-            update.kind == "assistant"
+            self._open_stream
+            and update.kind == "assistant"
             and update.op == "finish"
             and size > LINE_LIMIT
             and isinstance(snapshot := update.data.get("text"), str)
@@ -204,6 +217,7 @@ class Writer:
             digest = hashlib.sha256(snapshot.encode(errors="replace")).digest()
             update = replace(update, data={"completion_digest": digest})
             size = len(digest)
+        self._open_stream = update.kind == "assistant" and update.op == "append"
         previous = self._pending[-1] if self._pending else None
         # Coalesce before applying the item bound. A fast stdout read can contain thousands
         # of tiny deltas without yielding to the flushing task even once.
