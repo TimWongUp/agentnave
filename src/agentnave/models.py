@@ -64,6 +64,11 @@ type ProviderOption = bool | int | float | str
 type RoundOrder = Literal["parallel", "serial"]
 
 
+# Error code of a run the service stopped because its host closed or the service itself was
+# shutting down, unlike "cancelled", which someone asked for. The status is CANCELLED for both.
+HOST_CLOSED = "host_closed"
+
+
 class InvocationStatus(StrEnum):
     SUCCEEDED = "succeeded"
     FAILED = "failed"

@@ -24,11 +24,11 @@ from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
 from agentnave.collab.sidecar import SwarmSpec, WorkerSidecar
-from agentnave.core import TASK_SEPARATOR, InvocationManager
+from agentnave.core import TASK_SEPARATOR, InvocationManager, TurnContinuation
 from agentnave.db import Database
 from agentnave.decision_model import Answers, Choice, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
-from agentnave.models import Host, InvocationRequest
+from agentnave.models import Host, InvocationRequest, InvocationResult
 from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import Conversation, TaskRecord
 from agentnave.swarm import SwarmCoordinator
@@ -472,6 +472,48 @@ async def test_guidance_can_wake_lead_before_child_finishes(swarm: Path) -> None
         assert guided.output == "guided" and "release the child" in guided.prompt
         assert "release the child" not in final.prompt
         assert first.session_id == guided.session_id == final.session_id
+
+
+async def test_host_closing_marks_a_sleeping_lead_and_its_child(swarm: Path) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
+        await _until((swarm / "ready").exists)
+    first, ending = _saved_turns(start["conversation_id"])
+    assert first.status == "succeeded"
+    assert ending.status == "cancelled" and (ending.error or "").startswith("host_closed: ")
+    assert ending.session_id == first.session_id is not None
+    db = Database(Path(os.environ["AGENTNAVE_DATA_DIR"]))
+    try:
+        states = [db.load(row.id)[0] for row in db.summaries()]
+    finally:
+        db.close()
+    [child] = [s.tasks[-1] for s in states if s.tasks[-1].swarm_role == "worker"]
+    assert child.status == "cancelled" and (child.error or "").startswith("host_closed: ")
+
+
+async def test_host_closing_before_a_lead_sleeps_does_not_report_it_done(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn_complete = SwarmCoordinator.turn_complete
+    closing: list[asyncio.Task[None]] = []
+
+    async def host_closes_first(
+        self: SwarmCoordinator, handle: str, result: InvocationResult
+    ) -> TurnContinuation | None:
+        cancel = self.manager.cancel_event_of(handle)
+        assert cancel is not None
+        closing.append(asyncio.create_task(self.manager.shutdown()))
+        await cancel.wait()
+        return await turn_complete(self, handle, result)
+
+    monkeypatch.setattr(SwarmCoordinator, "turn_complete", host_closes_first)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
+        await _until(lambda: bool(closing))
+        await closing[0]
+    [lead] = _saved_turns(start["conversation_id"])
+    assert lead.status == "cancelled" and (lead.error or "").startswith("host_closed: ")
+    assert lead.session_id and lead.output == "not final"
 
 
 @pytest.mark.parametrize("live", [False, True])

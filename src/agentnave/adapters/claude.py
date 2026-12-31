@@ -32,6 +32,7 @@ from agentnave.adapters.base import (
     parse_json_object,
     parse_steer_ack_event,
     resolve_executable,
+    session_field,
 )
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import claude_reset
@@ -524,6 +525,9 @@ class ClaudeAdapter(AdapterHooks):
             "so Claude Code may use it instead of this account's stored login and bill that "
             "channel; unset it for the account's own subscription"
         ]
+
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "session_id")
 
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         stdout_text = stdout.decode(errors="replace").strip()

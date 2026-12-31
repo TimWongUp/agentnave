@@ -25,6 +25,7 @@ from agentnave.adapters.base import (
     parse_json_lines,
     parse_json_object,
     parse_steer_ack_event,
+    session_field,
 )
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
 from agentnave.native_sessions import message_model
@@ -243,6 +244,9 @@ class PiAdapter(AdapterHooks):
             ):
                 return False
         return super().is_progress(event, activity)
+
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "id") if event.get("type") == "session" else None
 
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         events = parse_json_lines(stdout.decode(errors="replace"))
