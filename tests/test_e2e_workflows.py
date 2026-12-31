@@ -76,15 +76,19 @@ def server(tmp_path: Path) -> StdioServerParameters:
     )
     # Pin the executable even if a developer has a real CLI installed.
     code = (
-        CLAUDE_OVER_PRINT
+        """\
+# Match conftest before schemas bind the detected host. Explicit AGENTNAVE_HOST still wins.
+from agentnave import host
+def no_process(pid):
+    raise OSError("ignore parent host")
+host.read_process_parent = host.read_process_argv = no_process
+"""
+        + CLAUDE_OVER_PRINT
         + f"""\
 ClaudeAdapter.executable_path = lambda self: {str(fake_cli_launcher(script))!r}
-from agentnave import mcp_runtime, mcp_server
-import os
-from agentnave.host import Host
-if 'AGENTNAVE_HOST' not in os.environ:
-    mcp_runtime.HOST = Host()
-mcp_runtime.EXCLUDED_PROVIDERS = frozenset()
+from agentnave.core import InvocationManager
+InvocationManager.spawn_interval = (0.0, 0.0)
+from agentnave import mcp_server
 mcp_server.main()
 """
     )
@@ -97,7 +101,7 @@ mcp_server.main()
             "AGENTNAVE_DATA_DIR": str(root),
             "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
             "PYTHONUTF8": "1",
-            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_GLOBAL": os.environ["GIT_CONFIG_GLOBAL"],
             "GIT_CONFIG_NOSYSTEM": "1",
         },
     )
