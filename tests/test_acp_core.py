@@ -32,6 +32,11 @@ from agentnave.agy_acp.protocol import (
     current_model_effort as agy_current_model_effort,
 )
 from agentnave.agy_acp.protocol import open_session as agy_open_session
+from agentnave.native_prompts import (
+    PROMPT_INPUT_CHARS,
+    PROMPT_PREVIEW_CHARS,
+    prompt_from_event,
+)
 
 _FAKE_STANDARD_ACP = r"""
 import json, os, sys
@@ -518,6 +523,92 @@ def test_prompts_deny_all_policy() -> None:
     )
     assert emitted == []
     assert sent == [{"id": 7, "result": {"outcome": {"outcome": "selected", "optionId": "deny-1"}}}]
+
+
+def test_prompts_long_permission_input_masks_and_marks_truncation() -> None:
+    sent: list[dict[str, Any]] = []
+
+    class _FakeConn:
+        def send(self, **msg: Any) -> None:
+            sent.append(msg)
+
+        def reject(self, msg: dict[str, Any]) -> None:
+            sent.append({"rejected": msg})
+
+    emitted: list[dict[str, Any]] = []
+    prompts = Prompts(
+        connection=_FakeConn(),  # type: ignore[arg-type]
+        emit=emitted.append,
+        permission_policy="ask",
+    )
+    long_raw = {"token": "safe-fake-secret", "command": "x" * 300_000}
+    prompts.ask(
+        {
+            "id": 8,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "c1", "kind": "execute", "rawInput": long_raw},
+                "options": [
+                    {"optionId": "allow-1", "kind": "allow_once"},
+                    {"optionId": "deny-1", "kind": "reject_once"},
+                ],
+            },
+        },
+        "s1",
+        "shell",
+        None,
+    )
+    prompts.ask(
+        {
+            "id": 9,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "c2", "kind": "execute", "rawInput": {"cmd": "ls"}},
+                "options": [{"optionId": "allow-1", "kind": "allow_once"}],
+            },
+        },
+        "s1",
+        "shell",
+        None,
+    )
+    prompts.ask(
+        {
+            "id": 10,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "interaction_1", "title": "Pick one"},
+                "options": [{"optionId": "o1", "name": "Yes", "kind": "allow_once"}],
+            },
+        },
+        "s1",
+        "shell",
+        None,
+    )
+
+    assert len(emitted) == 3
+    long_event, short_event, question_event = emitted
+    expected_whole = len('{"token": "****", "command": ""}') + 300_000
+    assert len(str(long_event["tool_input"])) == PROMPT_INPUT_CHARS
+    assert long_event["tool_input_chars"] == expected_whole
+    assert "safe-fake-secret" not in str(long_event["tool_input"])
+
+    parsed = prompt_from_event(long_event)
+    assert parsed is not None
+    assert parsed.truncated == {
+        "shown_chars": PROMPT_PREVIEW_CHARS,
+        "total_chars": expected_whole,
+    }
+    assert len(parsed.full_input) == PROMPT_INPUT_CHARS
+    assert "safe-fake-secret" not in parsed.full_input
+
+    assert "tool_input_chars" not in short_event
+    assert short_event["tool_input"] == '{"cmd": "ls"}'
+    assert question_event["kind"] == "question"
+    assert question_event["tool_input"] == ""
+    assert "tool_input_chars" not in question_event
 
 
 def test_session_cancel_returns_cancelled_status(

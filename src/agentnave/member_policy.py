@@ -51,6 +51,16 @@ def check_cli_model(cli: CLIConfig | None, provider: ProviderName, model: object
         )
 
 
+def default_model(document: MemberFile, mode: Mode, provider: ProviderName) -> str | None:
+    """The model the App's scenario runs a CLI on when nobody names one, if it sets any."""
+    selection = document.modes.get(mode, {}).get(provider)
+    if selection is not None and "default" in selection.model_fields_set:
+        return selection.default
+    if document.modes.get(mode) is None:
+        return document.defaults.get(mode, {}).get(provider)
+    return None
+
+
 def select_model(
     document: MemberFile,
     mode: Mode,
@@ -81,11 +91,7 @@ def select_model(
     result = dict(options)
     applied: list[str] = []
     if scenario and not seat_selected:
-        default = None
-        if selection is not None and "default" in selection.model_fields_set:
-            default = selection.default
-        elif allowed is None:
-            default = document.defaults.get(mode, {}).get(provider)
+        default = default_model(document, mode, provider)
         if "model" not in result and default is not None:
             result["model"] = default
             applied.append("model")
