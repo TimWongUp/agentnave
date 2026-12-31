@@ -239,6 +239,14 @@ test("the command to paste appears only after a retry ends in the same error", a
   // A retry that fails at once leaves the status exactly as it was.
   await app.tick(2100);
   assert.deepEqual(ways(app), ["复制命令", "重试"], "and its outcome is read at the next turn, not the next slow one");
+  const word = app.$("open-word");
+  assert.equal(word.getAttribute("class"), null);
+  app.voice({ follow: { group: "login" }, jobs: [] });
+  assert.deepEqual(ways(app), ["停止收听", "复制命令", "重试"]);
+  assert.equal(word.getAttribute("class"), "sr-only", "with three buttons the way in is only its mark, and keeps its name");
+  assert.equal(word.textContent, "打开 AgentNave");
+  app.voice({ follow: null, jobs: [] });
+  assert.equal(word.getAttribute("class"), null);
   await app.feed(failedService("disk full"));
   assert.deepEqual(ways(app), ["重试"]);
   retry(app);

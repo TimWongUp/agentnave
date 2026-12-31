@@ -289,6 +289,8 @@ function drawSystem() {
   } else if (kind === "upgrading") say(L("正在升级服务", "Upgrading the service"));
   else if (kind === "offline") say(L("没读到最新情况", "Not up to date"));
   $("system").replaceChildren(...out);
+  // Three buttons and a sentence need the width: the way in is then its mark, still named for a screen reader.
+  setAttr($("open-word"), "class", stop && command ? "sr-only" : null);
 }
 addEventListener("agentnave:voice-player", ({ detail }) => { state.voice = detail; drawSystem(); });
 load("/app/voice/player").then((voice) => { state.voice ??= voice; drawSystem(); }, () => {});
