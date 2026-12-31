@@ -642,20 +642,22 @@ def test_short_private_secrets_masked_in_live_progress_and_timeline() -> None:
             "DB_PASS": "a1b2c3",
             "SESSION_COOKIE": "s4t5u6",
             "BEARER": "abcdefg",
+            "PRIVATE": "abcdefgh",
             "DEBUG": "true",
             "LOG_LEVEL": "info",
             "FAKE_ACP_TAG": "from-profile",
         }
     )
-    assert set(secrets) == {"a1b2c3", "s4t5u6", "abcdefg"}
-    sample = "db=a1b2c3 cookie=s4t5u6 auth=abcdefg debug=true level=info tag=from-profile"
+    assert set(secrets) == {"a1b2c3", "s4t5u6", "abcdefg", "abcdefgh"}
+    sample = (
+        "db=a1b2c3 cookie=s4t5u6 auth=abcdefg priv=abcdefgh debug=true level=info tag=from-profile"
+    )
     masked = mask_values(sample, secrets)
-    assert "a1b2c3" not in masked
-    assert "s4t5u6" not in masked
-    assert "abcdefg" not in masked
-    assert "debug=true level=info tag=from-profile" in masked
+    assert (
+        masked == "db=**** cookie=**** auth=**** priv=**** debug=true level=info tag=from-profile"
+    )
     forms = set(secret_forms(secrets))
-    assert {"a1b2c3", "s4t5u6", "abcdefg"}.issubset(forms)
+    assert {"a1b2c3", "s4t5u6", "abcdefg", "abcdefgh"}.issubset(forms)
 
 
 def test_swarm_non_random_acp_resume_keeps_profile_and_model(
@@ -747,3 +749,24 @@ def test_swarm_non_random_acp_resume_keeps_profile_and_model(
     assert target.provider == "acp"
     assert target.options.get("profile") == "beta"
     assert target.options.get("model") == "model-b"
+
+    # Implicit default ACP profile in a review slot must also resume after default resolution.
+    from agentnave.orchestration_roles import ReviewSeat
+
+    review_seat = ReviewSeat(provider="acp", model="model-a", acp_profile=None)
+    review_task = TaskRecord(
+        id="t-review-acp",
+        provider="acp",
+        model="model-a",
+        acp_profile="alpha",
+        seat="review-verify",
+        role="Reviewer",
+        cwd=str(tmp_path),
+        prompt="review",
+        session_id="sess-rev-1",
+        time="2027-01-01T00:00:00Z",
+    )
+    resumed_seat, fb = swarm_seats._resumed_reviewer(review_seat, review_task)  # pyright: ignore[reportPrivateUsage]
+    assert resumed_seat.provider == "acp"
+    assert resumed_seat.model == "model-a"
+    assert fb is None

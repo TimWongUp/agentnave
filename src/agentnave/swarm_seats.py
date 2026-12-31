@@ -410,8 +410,22 @@ def _resumed_reviewer(
     configured: ReviewSeat, resumed: TaskRecord
 ) -> tuple[ReviewSeat, SeatFallback | None]:
     """A recheck keeps its actual reviewer, including an ordered fallback on the same CLI."""
+    default_acp: str | None = None
+    if resumed.provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        try:
+            resolved = resolve_acp_profile(None)
+            default_acp = resolved.id if resolved is not None else None
+        except ValueError:
+            default_acp = None
     for index, choice in enumerate([configured, *configured.fallbacks]):
-        if (choice.provider, choice.account, choice.model, choice.acp_profile) == (
+        choice_profile = (
+            (choice.acp_profile if choice.acp_profile is not None else default_acp)
+            if choice.provider == "acp"
+            else choice.acp_profile
+        )
+        if (choice.provider, choice.account, choice.model, choice_profile) == (
             resumed.provider,
             resumed.account,
             resumed.model,

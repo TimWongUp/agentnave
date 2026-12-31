@@ -58,10 +58,9 @@ def unregister_ephemeral_secret(value: str) -> None:
 
 def mask_values(text: str, values: Iterable[str]) -> str:
     """Replace exact and JSON-escaped forms of explicit secret values with MASK."""
-    for value in values:
-        if len(value) >= 6:
-            for form in _encoded_forms(value):
-                text = text.replace(form, MASK)
+    for value in sorted({v for v in values if len(v) >= 6}, key=len, reverse=True):
+        for form in _encoded_forms(value):
+            text = text.replace(form, MASK)
     return text
 
 
