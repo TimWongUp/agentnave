@@ -1846,6 +1846,14 @@ def test_short_prompt_input_is_not_marked_as_cut() -> None:
     assert "tool_input_truncated" not in whole.history()
 
 
+def test_prompt_input_cut_by_the_helper_stays_marked_when_masking_shortens_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVICE_TOKEN", "s" * 5000)
+    prompt = NativePrompt("e" * 32, "permission", "Bash", "s" * 5000, input_chars=300_000)
+    assert prompt.truncated == {"shown_chars": 4, "total_chars": 300_000}
+
+
 def test_readable_prompt_input_only_adds_line_breaks() -> None:
     text = json.dumps({"command": "one\ntwo\\n" + "x" * 5000 + "\nend"})
     lines = readable_input(text).split("\n")

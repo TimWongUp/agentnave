@@ -184,12 +184,10 @@ class NativePrompt:
         # Mask before cutting: a cut can split a secret the mask would no longer recognize.
         text = mask_secrets(self.tool_input)
         self.tool_input = text[:PROMPT_PREVIEW_CHARS]
-        if len(text) > PROMPT_PREVIEW_CHARS:
+        total = max(self.input_chars, len(text))
+        if total > len(self.tool_input):
             self.full_input = text
-            self.truncated = {
-                "shown_chars": PROMPT_PREVIEW_CHARS,
-                "total_chars": max(self.input_chars, len(text)),
-            }
+            self.truncated = {"shown_chars": len(self.tool_input), "total_chars": total}
 
     def input_saved(self, path: str) -> None:
         assert self.truncated is not None
