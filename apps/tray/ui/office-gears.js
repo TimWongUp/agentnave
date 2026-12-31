@@ -97,16 +97,21 @@ globalThis.OfficeGears = (() => {
   // middle. The table is a piece of a very large wheel whose own middle is above it, so it goes round that, and whoever sits
   // at it goes with it. In px from that middle: `seats` where each figure meets the table and at which angle from straight
   // down, `title` where what it is about stands within the curve, and `pin` the small wheel, which has the number of whoever is
-  // not seen at the table on it. `parts` is all of it wherever it swings, so nothing on the canvas ever makes way for it.
+  // not seen at the table on it. `parts` is all of it wherever it swings and however deep it gets, so nothing on the canvas ever
+  // makes way for it; `spare` is by how much it could still get deeper, and its small wheel lower.
   // How a meeting is cut, all in one place, from two sizes: that of a figure, which is the one the second level has (chat-office.js),
   // and the text's (--u). So it gets larger and smaller with them, and what stands on it always has its room. In px: `seat` from one
   // to the next along the curve, as wide as a figure or as what is said over it; `near` from the middle of the curve to where people
-  // sit; `head` from there up to the top of a figure, `say` where the words over it end; `lip` the board seen from above and `deep`
-  // all of the table, with two lines of a name on its front; `aloud` the largest text there is room for over a head: on the fullest
-  // floors that room goes to everyone's size, and what is said shows up close only; `title` half the width of what stands over them all, and `lines` its height.
-  const cut = (size, text) => {
-    const seat = Math.max(1.125 * size, 52.5 * text), aloud = text > 3 ? 1.2 : text, lip = 0.12 * size, deep = Math.max(0.6 * size, 26 * text + lip + 14), head = 0.75 * size;
-    return { size, text, seat, near: 3.9 * seat, head, aloud, say: head + 26.5 * aloud, lip, deep, title: Math.max(1.5 * seat - 10, 78 * text), lines: 32 * text, pad: 4 + 2 * text };
+  // sit; `head` from there up to the top of a figure, with everyone's knees under the edge, `say` where the words over it end; `lip`
+  // the board seen from above and `deep` all of the table, with `lines` of text on its front (12 units each) and at least as much as
+  // hides whatever of a figure is under it; `room` how deep any may be, and it is less than that by whole teeth of its wheel, so all of one
+  // size bend alike and whoever sits there stays where they are; `aloud` the largest text there is room for over a head: on the fullest
+  // floors that room goes to everyone's size, and what is said shows up close only; `title` half the width of what stands over them all, and `tall` its height.
+  const cut = (size, text, most) => {
+    const seat = Math.max(1.125 * size, 52.5 * text), aloud = text > 3 ? 1.2 : text, lip = 0.12 * size, head = 0.65 * size;
+    const room = 0.1 * size + Math.max(0.6 * size, 26 * text + lip + 14), lines = Math.min(most, Math.floor((room - lip - 6) / (12 * text)));
+    const least = Math.max(0.37 * size, lip + (lines > 1 ? 12 * lines * text + 6 : 14 * text + 5)), deep = room - (M / 2) * Math.floor((2 / M) * (room - least));
+    return { size, text, lines, seat, near: 3.9 * seat, head, aloud, say: head + 26.5 * aloud, lip, deep, room, title: Math.max(1.5 * seat - 10, 78 * text), tall: 32 * text, pad: 3 + 2 * text };
   };
   // `lean`: how much of the way a head leans what is said over it goes along, so that two neighbours' words stand further apart
   // than their heads. `over`: how much of a place there is past the last one. `swing`: degrees it goes either way; ms: `rock` to and
@@ -117,28 +122,32 @@ globalThis.OfficeGears = (() => {
   // Every table of one cut is a piece of the same round, so the small wheel stands where it does whoever comes, and one for more
   // `places` only goes on at both ends.
   function table(places, cut) {
-    const { size, text, seat, near, head, aloud, say, deep } = cut, Z = Math.round((2 / M) * (near + deep + RIM + DOWN - 2)), z = TEETH.pinion;
+    const { size, text, lines, seat, near, head, aloud, say, deep, room } = cut, spare = room - deep, Z = Math.round((2 / M) * (near + deep + RIM + DOWN - 2)), z = TEETH.pinion;
     const { pitch, tip, root, step } = wheel(Z), R = root - RIM - deep + 2, each = seat / R, last = ((places - 1) / 2) * each, end = last + TABLE.over * each, half = end + step / 4;
     const on = (r, a) => ({ a, x: r * Math.sin(a), y: r * Math.cos(a) });
     const seats = Array.from({ length: places }, (_, i) => on(R, i * each - last));
     // Over whatever is said, however far that swings up.
-    const title = { w: 2 * cut.title, y: (R - head - 17 * aloud) * Math.cos(last + SWING) - 9.5 * aloud - cut.pad, h: cut.lines };
-    const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], [...pin, 0, 0, wheel(z).tip + 2.5]];
+    const title = { w: 2 * cut.title, y: (R - head - 17 * aloud) * Math.cos(last + SWING) - 9.5 * aloud - cut.pad, h: cut.tall };
+    const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], ...[0, spare].map((by) => [0, pin[1] + by, 0, 0, wheel(z).tip + 2.5])];
+    // Round shapes reach past either end by as much as they are wide. So they begin a little under the edge and end no further out than that does.
+    const foot = tip + spare, brow = R + 0.1 * size, side = end + (Math.PI * M) / (4 * R) + SWING, wide = (side * R) / brow; // `side`: with a quarter of a tooth past the end, as `half` has
     const swept = (r, to, wide) => { const n = Math.ceil((2 * to * r) / (0.8 * wide)); for (let i = 0; i <= n; i++) { const { x, y } = on(r, to * ((2 * i) / n - 1)); parts.push([x, y, 0, 0, wide]); } };
-    swept((tip + R) / 2, half + SWING, (tip - R) / 2);
-    for (const to of [-1, 1]) for (const r of [tip - 10, R + 10]) { const { x, y } = on(r, to * (half + SWING - 10 / r)); parts.push([x, y, 0, 0, 10]); } // round shapes leave its corners out
-    for (const up of [0.25, 0.75]) swept(R - up * say, last + SWING, 0.485 * size);
+    swept((foot + brow) / 2, wide, (foot - brow) / 2);
+    for (const to of [-1, 1]) for (const [r, end] of [[foot - 10, wide - 10 / foot], [R + 10, side - 10 / R], [R + 10, side - 30 / R]]) { const { x, y } = on(r, to * end); parts.push([x, y, 0, 0, 10]); } // and leave its corners out
+    for (const up of [0.25, 0.75]) swept(brow - up * (say + brow - R), last + SWING, 0.485 * size);
     // How far apart what two neighbours say is, at the end where the table is steepest and with it swung there.
     const pitchOf = (R - TABLE.lean * (head + 17 * aloud)) * (Math.sin(each + SWING) - Math.sin(SWING));
-    return { Z, z, R, end, half, pin, seats, title, parts, cut, say: pitchOf, key: `${places}|${size.toFixed(2)}|${text}` };
+    return { Z, z, R, end, half, pin, spare, seats, title, parts, cut, say: pitchOf, key: `${places}|${size.toFixed(2)}|${text}|${lines}` };
   }
   // More than CROWD_SEATS sit at the table of as many. Fewer keep the room of that one, so whoever joins moves nobody and makes
-  // nothing on the canvas smaller. Made once for each size the canvas takes.
+  // nothing on the canvas smaller. Made once for each size the canvas takes. Of `lines` it has as many as there is room for.
   const cuts = new Map();
-  function meeting(n, size = 171, text = 1.3) {
-    const key = `${size.toFixed(2)}|${text}`;
-    if (!cuts.has(key)) cuts.set(key, { cut: cut(size, text), plans: [] });
-    const { cut: own, plans } = cuts.get(key), at = Math.min(n, CROWD_SEATS), full = (plans[CROWD_SEATS] ||= table(CROWD_SEATS, own));
+  function meeting(n, size = 171, text = 1.3, lines = 2) {
+    const key = `${size.toFixed(2)}|${text}|${lines}`;
+    if (!cuts.has(key)) cuts.set(key, { cut: cut(size, text, lines), plans: [] });
+    const { cut: own, plans } = cuts.get(key);
+    if (own.lines < lines) return meeting(n, size, text, own.lines);
+    const at = Math.min(n, CROWD_SEATS), full = (plans[CROWD_SEATS] ||= table(CROWD_SEATS, own));
     if (plans[at]) return plans[at];
     const plan = table(Math.max(1, at), own);
     return (plans[at] = at ? { ...plan, own: plan.parts, parts: [plan.parts[0], ...full.parts] } : { ...plan, key: `0|${key}` }); // nobody to keep it for
@@ -269,7 +278,7 @@ globalThis.OfficeGears = (() => {
     const ring = (i) => { const node = document.createElement("i"); node.className = "wave"; Object.assign(node.style, { width: `${2 * edge}px`, height: `${2 * edge}px`, margin: `${-edge}px 0 0 ${-edge}px` }); return wave(node, i, tip / edge); };
     return [box(line("edge", 0), ...(small ? [0.72] : [0.42, 0.84]).map((at, i) => line(`held h${i}`, at))), waves(...(small ? [0, 1 / 2] : [0, 1 / 3, 2 / 3]).map(ring))];
   }
-  // A table's edge and the wheel under it. In tide the two are lines that touch, with water between the wood and the line, and a
+  // A table's edge and the wheel under it. In tide the two are lines that touch, with water between the board and the line, and a
   // glint in the drop, so that it is seen to roll.
   const bow = (r, half) => `M${(-r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 0 ${(r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}`;
   function edge({ Z, half }) {
@@ -415,7 +424,7 @@ globalThis.OfficeGears = (() => {
   const near = (a) => a - TAU * Math.round(a / TAU);
 
   // ---- a meeting's table: its edge and the wheel under it on `host`, whose middle is where the curve's is. The edge, and with it
-  // `scene`, where the wood is and everyone sits, goes round that middle; the small wheel turns against it; and what has to be
+  // `scene`, where the board is and everyone sits, goes round that middle; the small wheel turns against it; and what has to be
   // read stays level (`leveled`). `plan`: as from meeting(). It rocks while someone is answering; when nobody is any more it
   // comes back to level, and it sets out from there, or from wherever it has got to.
   const STRETCH = 260; // ms: as long as anyone takes to come or go (chat-office.js)

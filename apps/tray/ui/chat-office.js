@@ -400,12 +400,15 @@ function deskHash(s) {
   for (let i = 0; i < s.length; i++) v = Math.imul(v ^ s.charCodeAt(i), 16777619);
   return v >>> 0;
 }
+// The furniture of the host the supervisor works in. One without a desk of its own has the theme's (office-look.js).
 function dressBossSet(rec, host) {
   const set = BOSS_SET[host] || "";
+  if (!set) OfficeLook.desk(rec.plain, true);
   if (rec.bossSet === set) return;
   rec.bossSet = set;
   rec.chair.src = ART.url(`office/${set ? `boss-chair-${set}` : "chair"}.webp`);
-  rec.desk.src = ART.url(`office/${set ? `boss-desk-${set}` : "boss-desk"}.webp`);
+  if (set) rec.desk.src = ART.url(`office/boss-desk-${set}.webp`);
+  rec.front?.replaceChildren(set ? rec.desk : rec.plain, rec.laptop, rec.arc.note);
   rec.laptop.laptop.dress(set);
 }
 function linearOffice() {
@@ -437,6 +440,9 @@ function setState(cell, tone, word) {
 const icon = (...paths) => svg("svg", { class: "ico", viewBox: "0 0 20 20", "aria-hidden": "true" }, ...paths.map((d) => svg("path", { d })));
 const talkIcon = () => icon("M2.8 8.6c0-2.5 2.4-4.5 5.3-4.5s5.3 2 5.3 4.5-2.4 4.5-5.3 4.5c-.7 0-1.3-.1-1.9-.3l-2.5 1.3.4-2.5a4.2 4.2 0 0 1-1.3-3Z", "M15.5 8.3c1.1.8 1.7 1.9 1.7 3.2a3.9 3.9 0 0 1-1.2 2.7l.4 2.2-2.2-1.1c-1.6.4-3.2.1-4.4-.8");
 
+// Drawn by the theme, in the box of the pictures (OfficeLook.desk).
+const drawnDesk = () => svg("svg", { class: "l-desk", viewBox: "0 0 399 200", "aria-hidden": "true" });
+
 function createBoss() {
   const rec = {
     lid: h("span.lid"),
@@ -450,10 +456,11 @@ function createBoss() {
     rec.scene = h("span.boss-logo");
   } else {
     rec.chair = img("l-chair", "chair");
-    rec.desk = img("l-desk", "boss-desk");
+    rec.desk = h("img.l-desk", { alt: "", draggable: "false" });
+    rec.plain = drawnDesk();
     rec.laptop = Laptop.create(rec.lid);
     rec.arc = arcFrame("boss");
-    rec.front = h("div.front", {}, rec.desk, rec.laptop, rec.arc.note);
+    rec.front = h("div.front");
     rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.front);
   }
   OfficeLook.strip(el.boss);
@@ -907,7 +914,7 @@ function deskArt(rec, d, compact) {
   if (!rec.scene) {
     const idx = deskHash(d.key || "");
     rec.arc = arcFrame("lead");
-    rec.front = h("div.front", {}, img("l-desk", "desk"),
+    rec.front = h("div.front", {}, (rec.desk = drawnDesk()),
       img("l-desk", MUGS[idx % MUGS.length]),
       img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid), rec.arc.note);
     rec.scene = h("div.scene", {}, img("l-chair", "chair"), rec.front);
@@ -916,6 +923,7 @@ function deskArt(rec, d, compact) {
     rec.el.insertBefore(rec.scene, rec.label);
     rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), rec.arc.node);
   }
+  OfficeLook.desk(rec.desk);
   dress(rec, deskChar(d), rec.scene, rec.front);
   paintDisc(rec.el, rec.char);
   dressLid(rec, d.provider);
@@ -1026,7 +1034,7 @@ function createRoom(r) {
     state: h("span.r"),
     count: h("b.room-n"), // answers that wait for the supervisor
     table: h("i.table", { "aria-hidden": "true" }),
-    bench: svg("svg", { class: "bench", "aria-hidden": "true" }, ...["top", "front", "edge"].map((part) => svg("path", { class: part }))),
+    bench: svg("svg", { class: "bench", "aria-hidden": "true" }),
     moreText,
     more: h("button.room-more", { type: "button", hidden: true }, moreText), // how many are not at the table, on the small wheel: that turns under it, the number never does
     scene: h("div.mscene"),
@@ -1135,8 +1143,9 @@ function updateRoom(rec, r, ctx) {
       : (SEAT[own] || SEAT.done)();
     const name = d ? deskParts(d).name : seat.identity ? handleOf(seat).replace(/^@/, "") : seat.seat;
     const lastAt = Math.max(repliedAt.get(seat.desk) || 0, repliedAt.get(seat.seat) || 0);
-    return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, lastAt };
+    return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, role: absent ? info.word : d?.role || "", lastAt };
   });
+  rec.el.cards = seatMeta; // what the table has to have room for, whoever is seen at it
   const roundNum = r.round?.number || 1;
   const stateLabel = crowded && r.status === "running"
     ? L(`第 ${roundNum} 轮 · 已作答 ${answered}/${r.seats.length}`, `Round ${roundNum} · ${answered}/${r.seats.length} replied`)
@@ -1171,7 +1180,7 @@ function updateRoom(rec, r, ctx) {
     }
     el.style.left = ""; // no place any more
   }
-  for (const { seat, d, absent, tone: sTone, info, name } of visible) {
+  for (const { seat, d, absent, tone: sTone, info, name, role } of visible) {
     const s = seatRec(`${r.id}|${seat.seat}`);
     const { mood, word, busy, quiet } = info;
     s.word = word;
@@ -1188,7 +1197,7 @@ function updateRoom(rec, r, ctx) {
     setSay(s.say, quiet || over || quietRoom ? "" : word, !quietRoom && busy);
     // the model's name and their part only; the card on hover has the rest
     s.model = name;
-    s.role = absent ? word : d?.role || "";
+    s.role = role;
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
   }
@@ -1982,9 +1991,22 @@ const Orbit = (() => {
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and the line reaches it from below or the side.
   function roomUnit(node) {
-    const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
+    const size = plate.scene * FIGURE, lines = linesOf(node, size), [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, size, text, lines)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
-    return { plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
+    return { plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], spare: plan.spare, curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
+  }
+  // Where a name stands on the front of a table, in how many lines: `middle` is the radius of the only one, or between them, and
+  // `available` how wide a line may be at another. Letters reach under their line, so they are a little over the middle.
+  function frontOf({ R, cut }) {
+    const { text: u, seat, lip, deep } = cut, font = SEAT_FONT * u, span = seat / (2 * R), middle = R + (lip + deep) / 2 + 0.3 * font;
+    const available = (r) => 2 * r * span - 2.5 * u, line = font + u;
+    return { font, line, span, middle, available, linesOf: (name) => seatLines(name, font, available(middle), available(middle - line / 2), available(middle + line / 2)) };
+  }
+  // How many lines a meeting's table has to have room for: what the name and the part of anyone in it take, seen at it or not. It is
+  // never fewer than it had at this size, so the table does not change to and fro as people come and go.
+  function linesOf(node, size) {
+    const front = frontOf(OfficeGears.meeting(1, size, text, 1)), was = roomed.get(node)?.plan.cut;
+    return Math.max(was?.size === size && was.text === text ? was.lines : 1, ...node.cards.map(({ name, role }) => front.linesOf(name).length + (role && !compactText ? 1 : 0)));
   }
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
@@ -2024,11 +2046,11 @@ const Orbit = (() => {
   const roomed = new WeakMap(); // a room -> how it was furnished last: { key, at, plan, angles }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }, lively = false) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node), { cut } = plan;
-    const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
-    const last = roomed.get(node), angles = new Map(), late = lively && last?.plan.cut === cut ? last : null; // another size is there at once, as everyone else's is
+    const key = JSON.stringify([OfficeLook.theme(), plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
+    const last = roomed.get(node), angles = new Map(), late = lively && last?.plan.cut.size === cut.size && last.plan.cut.text === cut.text ? last : null; // another size is there at once, as everyone else's is
     if (last?.key === key) return;
     roomed.set(node, { key, at, plan, angles });
-    const { TABLE } = OfficeGears, { R, end, title } = plan, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
+    const { TABLE } = OfficeGears, { R, end, title } = plan, bench = node.querySelector(".bench:not(.bench-ghost)");
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
     for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)], ["seat", cut.seat], ["deep", cut.deep]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     node.style.setProperty("--su", `${cut.aloud}px`); // what is said is no larger than the room over their heads
@@ -2036,10 +2058,10 @@ const Orbit = (() => {
     const area = node.querySelector(".hit");
     fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
     setAttr(area.children[0], "d", OfficeGears.zone(plan));
-    // the table: its top, seen a little from above, and the front the names are on
-    const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + cut.lip;
-    if (late && late.plan.end !== plan.end) extend(node.querySelector(".bench:not(.bench-ghost)"), plan.end > late.plan.end);
-    for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + cut.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench:not(.bench-ghost) .${name}`), "d", d);
+    // It gets longer or shorter, and deeper but never less deep.
+    const deeper = late && cut.deep > late.plan.cut.deep;
+    if (deeper || (late && late.plan.end !== end)) extend(bench, deeper || end > late.plan.end);
+    OfficeLook.table(bench, plan);
     const spots = seats.map((seat, i) => [seat, plan.seats[i] || plan.seats.at(-1), 20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2))]);
     let slid = 0; // how far they all go along the curve, as the table gets longer or shorter
     const came = [];
@@ -2285,17 +2307,14 @@ const Orbit = (() => {
     for (const room of el.rooms.children) {
       const plan = roomed.get(room)?.plan;
       if (!plan) continue;
-      const { R, cut } = plan, { text: u, lip, deep } = cut;
-      const font = SEAT_FONT * u, line = font + u, span = cut.seat / (2 * R);
-      const middle = R + (lip + deep) / 2 + 0.35 * font;
-      const available = (r) => 2 * r * span - 2.5 * u;
+      const { R, cut: { lip, deep } } = plan, { font, line, span, middle, available, linesOf } = frontOf(plan);
       const compact = world.hasAttribute("data-compact-text");
       for (const el of seatsOf(room)) {
         const seat = state.seatRecs.get(el.dataset.key);
         const fits = JSON.stringify([plan.key, compact, seat.model, seat.role]);
         if (!anew && seat.fits === fits) continue;
         seat.fits = fits;
-        const names = seatLines(seat.model, font, available(middle), available(middle - line / 2), available(middle + line / 2));
+        const names = linesOf(seat.model);
         const withRole = middle - names.length * line / 2;
         const hide = deep - lip - 4 < (names.length + 1) * line ||
           names.some((s, i) => seatWidth(s, font) > available(withRole + i * line));

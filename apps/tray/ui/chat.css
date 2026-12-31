@@ -996,7 +996,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 /* The scene goes round the middle of the curve with the table (OfficeGears.bench). Everyone sits upright on it: figure, chair and
    card lean by --tilt about the point where they meet it, --head down the seat, and only what is said stands level over the head. */
 /* A figure here is as large as one in its wheel: two thirds of the scene there, as .scene > .fig is. */
-.mscene { --S: calc(var(--scene) * 2 / 3); --head: calc(.75 * var(--S)); transform-origin: var(--lx) var(--ly); }
+.mscene { --S: calc(var(--scene) * 2 / 3); --head: calc(.65 * var(--S)); transform-origin: var(--lx) var(--ly); }
 .stage > .floor .mscene { position: absolute; inset: 0; pointer-events: none; }
 .seat { position: absolute; width: var(--S); height: var(--S); }
 .seat > :is(.fig, .l-chair) { rotate: var(--tilt); transform-origin: 50% var(--head); }

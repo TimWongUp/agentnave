@@ -51,23 +51,6 @@
       bar.append(play);
     }
     document.body.append(bar);
-    // Prototypes of the desks, each theme with its own: `&desk=` picks one from the start, here they are one press apart.
-    const desks = document.createElement("script"), choices = document.createElement("div");
-    Object.assign(choices.style, { display: "flex", gap: "4px" });
-    desks.src = "prototypes/desks.js";
-    desks.onload = () => {
-      const list = () => choices.replaceChildren(...Object.entries({ "": "现在", ...ProtoDesks.THEMES[ProtoDesks.theme()] }).map(([kind, name]) => {
-        const button = document.createElement("button");
-        Object.assign(button, { type: "button", className: "pod-talk", textContent: name, onclick: () => ProtoDesks.pick(kind) });
-        if (kind === ProtoDesks.now()) button.style.boxShadow = "inset 0 0 0 1px var(--muted)";
-        return button;
-      }));
-      bar.prepend(choices);
-      list();
-      addEventListener("proto-desks", list);
-      new MutationObserver(list).observe(document.documentElement, { attributes: true, attributeFilter: ["data-office-theme"] });
-    };
-    document.body.append(desks);
     const beside = () => { const cam = document.querySelector(".cam")?.getBoundingClientRect(); if (cam?.width) bar.style.right = `${innerWidth - cam.left + 6}px`; };
     beside();
     addEventListener("resize", beside);

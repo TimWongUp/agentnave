@@ -81,7 +81,7 @@ const ChatSwarm = (() => {
   // Stands units on those hours around the middle at 0,0, on the smallest orbit that keeps them all apart and every
   // line to the middle clear; of the ovals tried it is the one that shows everything largest in `room`. A unit is
   // a desk followed by its members, turning with the way it stands, or a stationary meeting (meetings last, left to right). Its line ends at `hook`, or in its
-  // middle, behind whatever of its own is in the way. `core`: the middle's own parts.
+  // middle, behind whatever of its own is in the way; `spare` is how much lower a meeting's hook could be. `core`: the middle's own parts.
   // An `oval` once chosen stays unless another shows them `loyal` times as large.
   function ring(units, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
     const tables = units.filter((u) => u.hook), m = tables.length, n = units.length - m;
@@ -90,6 +90,7 @@ const ChatSwarm = (() => {
     const bottom = (u) => Math.max(...u.parts.map(([, y, , h, r]) => y + h + r));
     const rise = m === 3 ? bottom(tables[1]) * 4 / 3 : 0;
     let step = m > 1 ? Math.ceil(gap + 2 * Math.max(...tables.flatMap((u) => u.parts.map(([x, , w, , r]) => Math.abs(x) + w + r)))) : 0;
+    if (m === 2) step += step % 2; // each stands half of it from the middle, in whole units, so both equally far
     if (rise) {
       let lo = Math.ceil(step / 2);
       while (lo < step) {
@@ -118,9 +119,10 @@ const ChatSwarm = (() => {
       });
       for (const [i, table] of tables.entries()) {
         const x = (i - (m - 1) / 2) * step;
-        // A single meeting can come closer than the other desks. Its pinion, not
-        // the centre of its footprint, determines how far it stays from the boss.
-        const y = m === 1 ? -Math.max(north, by - table.hook[1]) : -Math.max(by, table.hook[1] + clear) - (i === 1 ? rise : 0);
+        // A single meeting can come closer than the other desks. Where its pinion is at the
+        // lowest, not the centre of its footprint, determines how far it stays from the boss.
+        const low = table.hook[1] + (table.spare || 0);
+        const y = m === 1 ? -Math.max(north, by - low) : -Math.max(by, low + clear) - (i === 1 ? rise : 0);
         all.push({ at: [x, y], parts: table.parts });
       }
       return all;
