@@ -548,25 +548,31 @@ async def test_turning_specialists_off_only_settles_running_ones(
                 )
             ).structured_content
         )
-        switch(specialists=False, memory_dream=False)
-        refused = await client.call_tool("start_bot", {**base, "bot": "alpha", "prompt": "new"})
-        assert refused.is_error and "Extensions" in str(refused.content)
         target = {
             "invocation_id": running["invocation_id"],
             "manager_session_id": "boss-1",
         }
+        queued = await client.call_tool(
+            "send_to_agent", {**target, "mode": "queue", "message": "queued while on"}
+        )
+        assert not queued.is_error, queued.content
+        switch(specialists=False, memory_dream=False)
+        refused = await client.call_tool("start_bot", {**base, "bot": "alpha", "prompt": "new"})
+        assert refused.is_error and "Extensions" in str(refused.content)
         for mode in ("queue", "steer"):
             result = await client.call_tool(
                 "send_to_agent", {**target, "mode": mode, "message": "more"}
             )
             assert result.is_error and "Extensions" in str(result.content)
-        settled = await client.call_tool("send_to_agent", {**target, "mode": "cancel_queue"})
-        assert not settled.is_error, settled.content
         received = await client.call_tool(
             "wait", {"ids": [running["invocation_id"]], "manager_session_id": "boss-1"}
         )
         [update] = _payload(received.structured_content)["updates"]
         assert update["status"] == "succeeded"
+        # What was queued before the switch does not start another turn after it.
+        assert "Specialists" in json.dumps(update) and "continued" not in update
+        settled = await client.call_tool("send_to_agent", {**target, "mode": "cancel_queue"})
+        assert not settled.is_error, settled.content
     assert len(trace_file.read_text(encoding="utf-8").splitlines()) == 2
     assert (data_dir / "bots.json").is_file()
 

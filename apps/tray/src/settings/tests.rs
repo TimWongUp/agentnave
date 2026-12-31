@@ -110,6 +110,48 @@ fn extension_cases_match_the_service() {
     }
 }
 
+/// History that cannot be read yet is no reason to save a switch as off.
+#[cfg(unix)]
+#[test]
+fn history_that_cannot_be_read_stays_undecided_until_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    for (key, folder, file, text) in [
+        ("memory_dream", "memory-history", "general.jsonl", "{}\n"),
+        ("memory_dream", "dreams", "general-state.json", "{}"),
+        (
+            "score",
+            "scores",
+            "score-000000000001.json",
+            r#"{"score_id":"score-000000000001","status":"finished"}"#,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join(folder);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(file), text).unwrap();
+        fs::write(
+            root.join("decision-keys.json"),
+            r#"{"version":1,"keys":{"gemini":"fake"}}"#,
+        )
+        .unwrap();
+        let allow = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        if fs::read_dir(&dir).is_ok() {
+            allow(0o700); // root reads everything
+            return;
+        }
+        let locked = extension(root, key);
+        let saved = save(root, &json!({"version": 1, "max_running": 3}));
+        allow(0o700);
+        assert_eq!(locked, None, "{folder}");
+        saved.unwrap();
+        let file: Value = serde_json::from_slice(&fs::read(root.join(FILE)).unwrap()).unwrap();
+        assert!(file["extensions"].get(key).is_none(), "{folder}");
+        assert_eq!(extension(root, key), Some(true), "{folder}");
+    }
+}
+
 /// What a save itself adds to the file is no sign that a feature was in use.
 #[test]
 fn a_save_is_no_earlier_use() {

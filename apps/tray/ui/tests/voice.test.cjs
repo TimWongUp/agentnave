@@ -993,6 +993,27 @@ test("voice falls back to the preview after a failed full-body GET", async () =>
   assert.equal(app.requests.at(-1).text, "saved preview");
 });
 
+test("voice settings asked for before the extension was turned off do not bring voice back", async () => {
+  let hold = false, answer, reads = 0;
+  const app = await office(true, undefined, undefined, "all", (path, options) => {
+    if (path !== "/app/voice" || options?.method === "POST") return null;
+    reads++;
+    if (!hold) return null;
+    hold = false;
+    return new Promise(resolve => { answer = resolve; });
+  });
+  hold = true;
+  void app.voice.refresh();
+  await flush();
+  const asked = reads;
+  app.setConfig({ extension: false, enabled: false });
+  app.extensions({ voice: false });
+  answer({ ok: true, json: async () => ({ enabled: true, engine: "elevenlabs", keys: { elevenlabs: true }, read_scope: "all" }) });
+  await flush(); await flush();
+  assert.equal(reads, asked + 1);
+  assert.equal(app.published.at(-1).enabled, false);
+});
+
 test("turning the voice extension off stops playback at once, empties the queue and hides every control", async () => {
   const app = await office(true);
   await app.feed([1, 2, 3].map(n => message(`m${n}`, `2026-11-01T00:00:0${n}Z`)));

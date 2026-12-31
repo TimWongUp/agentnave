@@ -1695,6 +1695,21 @@ fn the_rules_leave_specialists_out_while_the_extension_is_off() {
     }
 }
 
+/// The page previews custom rules by the same steps, so it needs the clauses in either state.
+#[test]
+fn the_page_gets_the_specialist_clauses_whether_the_extension_is_on_or_off() {
+    for on in [true, false] {
+        let payload = catalog::presets_payload(
+            &json!({"preset": "split", "extensions": {"specialists": on}}),
+        );
+        assert_eq!(payload["specialists"], on);
+        assert_eq!(
+            payload["specialists_off"],
+            catalog::catalog()["specialists_off"]
+        );
+    }
+}
+
 #[test]
 fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
     let meetings = [

@@ -91,6 +91,23 @@ test("every comic starts folded, holds all three panels, and switches language o
   assert.deepEqual(shown(), spans.map(node => node.zh));
 });
 
+test("a switch turned before the page has read the settings keeps the others as saved", async () => {
+  const answers = [];
+  const link = { hidden: true };
+  const window = { ANAppearance: { applyTheme() {}, reducedMotion: { matches: true } }, addEventListener() {}, dispatchEvent() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../common.js"), "utf8"), {
+    window, navigator: {}, getSelection: () => "", setInterval() {}, setTimeout() {}, CustomEvent: class {},
+    localStorage: { getItem: () => null, setItem() {} }, fetch: path => new Promise(resolve => { if (path === "/app/settings") answers.push(resolve); }),
+    document: { documentElement: { lang: "zh-CN", dataset: {}, classList: { toggle() {} } }, querySelector: selector => (selector === "#nav-scoring" ? link : null), querySelectorAll: () => [], addEventListener() {} },
+  });
+  window.AN.setExtensions({ voice: false });
+  assert.equal(answers.length, 1);
+  answers[0]({ ok: true, json: async () => ({ settings: { extensions: all(true) } }) });
+  await new Promise(setImmediate);
+  assert.equal(link.hidden, false);
+  assert.deepEqual({ ...window.AN.extensions() }, { ...all(true), voice: false });
+});
+
 test("each extension saves its own switch, tells the office and rolls back a refused write", async () => {
   for (const key of KEYS) {
     const page = settingsPage(all(false));

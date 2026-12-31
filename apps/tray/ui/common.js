@@ -383,8 +383,9 @@
     if (scoringLink) scoringLink.hidden = extensionValues.score !== true;
     window.dispatchEvent(new CustomEvent("agentnave:extensions", { detail: { ...extensionValues } }));
   }
+  // A switch turned while this was on its way is newer than the answer, which still fills in the others.
   if (scoringLink) fetchJson("/app/settings").then(data => {
-    if (!extensionValues && data.settings?.extensions) setExtensions(data.settings.extensions);
+    if (data.settings?.extensions) setExtensions({ ...data.settings.extensions, ...extensionValues });
   }).catch(() => {});
 
   const bar = document.querySelector("header.bar");

@@ -170,7 +170,11 @@
   // in catalog order, then the image line, with T3 sectioning when T3 orchestration is on.
   function specialistLines(text, picker = pickerOf()) {
     const presets = orchestration?.presets || {};
-    const active = presets.has_configured_bots !== false && orchestrationShown()?.auto_specialists !== false;
+    // Same order as apply_specialists in rules/catalog.rs: a text copied while the extension was off
+    // first gets the wording the lines below look for.
+    const clauses = presets.specialists_off || [];
+    for (const { on, off } of clauses) text = text.replaceAll(off, on);
+    const active = presets.specialists !== false && presets.has_configured_bots !== false && orchestrationShown()?.auto_specialists !== false;
     const target = (active ? presets.picker_lines : presets.named_picker_lines)?.[picker];
     if (!target) return text;
     for (const variants of [presets.picker_lines, presets.named_picker_lines]) {
@@ -178,8 +182,7 @@
         lines.forEach((line, i) => { if (target[i]) text = text.replaceAll(line, target[i]); });
       }
     }
-    // Set only while the specialists extension is off: the rules then leave them out.
-    for (const { on, off } of presets.specialists_off || []) text = text.replaceAll(on, off);
+    if (presets.specialists === false) for (const { on, off } of clauses) text = text.replaceAll(on, off);
     return text;
   }
 

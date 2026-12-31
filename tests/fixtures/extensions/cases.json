@@ -541,6 +541,9 @@
    "elsewhere/general-state.json": {}
   },
   "enabled": [],
+  "pending": [
+   "memory_dream"
+  ],
   "links": {
    "dreams": "elsewhere"
   }
@@ -552,6 +555,9 @@
    "memory-history/keep": "x"
   },
   "enabled": [],
+  "pending": [
+   "memory_dream"
+  ],
   "links": {
    "memory-history/general.jsonl": "other.jsonl"
   }
@@ -726,5 +732,40 @@
   "links": {
    "voice-keys.json": "other.json"
   }
+ },
+ {
+  "name": "linked scores folder",
+  "files": {
+   "elsewhere/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   }
+  },
+  "enabled": [],
+  "pending": [
+   "score"
+  ],
+  "links": {
+   "scores": "elsewhere"
+  }
+ },
+ {
+  "name": "damaged score record",
+  "files": {
+   "scores/score-000000000001.json": "{",
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   }
+  },
+  "enabled": []
  }
 ]

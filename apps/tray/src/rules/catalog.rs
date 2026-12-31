@@ -459,11 +459,8 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "picker_lines": picker_lines(picker_pairs()),
         "named_picker_lines": picker_lines(named_picker_pairs()),
         "has_configured_bots": document["has_configured_bots"],
-        "specialists_off": if flag(document, "extensions.specialists", true) {
-            Value::Null
-        } else {
-            rules["specialists_off"].clone()
-        },
+        "specialists": flag(document, "extensions.specialists", true),
+        "specialists_off": rules["specialists_off"],
         "meeting": meeting_line(document),
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),

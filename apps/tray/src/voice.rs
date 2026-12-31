@@ -280,7 +280,7 @@ pub fn request(
         }
         "/app/voice/summary/models" => summary_models(&root),
         "/app/voice/chatgpt/start" => {
-            summary::chatgpt::start(&root).map(|()| get(shared, "/app/voice"))
+            summary::chatgpt::start(&root, shared).map(|()| get(shared, "/app/voice"))
         }
         "/app/voice/chatgpt/sign-out" => {
             summary::chatgpt::sign_out(&root).map(|()| get(shared, "/app/voice"))

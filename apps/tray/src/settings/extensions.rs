@@ -83,7 +83,10 @@ pub(super) fn check_patch(document: &Value) -> Result<(), String> {
 /// None when the files that would tell are there but cannot be read.
 fn was_used(root: &Path, settings: &Value, key: &str) -> Option<bool> {
     match key {
-        "score" if crate::scores::has_history(root) => crate::decision_model::ready(root),
+        "score" => match crate::scores::has_history(root) {
+            Some(true) => crate::decision_model::ready(root),
+            found => found,
+        },
         "specialists" => used_specialists(root),
         "memory_dream" => used_memory(root, &settings["memory"]),
         "voice" => used_voice(root),
@@ -137,30 +140,54 @@ fn used_memory(root: &Path, memory: &Value) -> Option<bool> {
             || text(&doc["seat"])
             || (text(&doc["provider"]) && text(&doc["model"]))
     });
-    if scheduled || has_memory_log(root) || has_general_dream(root) {
+    let (log, dream) = (has_memory_log(root), has_general_dream(root));
+    if scheduled || log == Some(true) || dream == Some(true) {
         return Some(true);
     }
-    schedule.map(|_| false)
+    schedule.and(log).and(dream).map(|_| false)
 }
 
-fn has_memory_log(root: &Path) -> bool {
+/// A folder that is no link: `Some(false)` when missing, None when it is anything else.
+fn folder(path: &Path) -> Option<bool> {
+    if !present(path) {
+        return Some(false);
+    }
+    plain_dir(path).then_some(true)
+}
+
+fn has_memory_log(root: &Path) -> Option<bool> {
     let dir = root.join("memory-history");
     let log = dir.join("general.jsonl");
-    plain_dir(&dir) && plain_file(&log) && fs::metadata(&log).is_ok_and(|meta| meta.len() > 0)
+    if !folder(&dir)? || !present(&log) {
+        return Some(false);
+    }
+    if !plain_file(&log) {
+        return None;
+    }
+    fs::metadata(&log).ok().map(|meta| meta.len() > 0)
 }
 
-fn has_general_dream(root: &Path) -> bool {
+fn has_general_dream(root: &Path) -> Option<bool> {
     let dir = root.join("dreams");
-    plain_dir(&dir)
-        && fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                name.starts_with("general-") && name.ends_with(".json") && plain_file(&entry.path())
-            })
+    if !folder(&dir)? {
+        return Some(false);
+    }
+    let mut unread = false;
+    for entry in fs::read_dir(&dir).ok()? {
+        let Ok(entry) = entry else {
+            unread = true;
+            continue;
+        };
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("general-") && name.ends_with(".json") {
+            if plain_file(&entry.path()) {
+                return Some(true);
+            }
+            unread = true;
+        }
+    }
+    (!unread).then_some(false)
 }
 
 fn used_voice(root: &Path) -> Option<bool> {

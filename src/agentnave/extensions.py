@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast, get_args
@@ -39,12 +40,22 @@ def disabled_message(name: Extension, subject: str) -> str:
     )
 
 
+def _plain_mode(path: Path) -> int:
+    """The entry's own mode; 0 when missing, unreadable, or any Windows reparse point (junctions
+    and cloud placeholders too), which the tray's `plain_entry` refuses alike."""
+    try:
+        found = path.lstat()
+    except OSError:
+        return 0
+    return 0 if getattr(found, "st_file_attributes", 0) & 0x400 else found.st_mode
+
+
 def _plain_file(path: Path) -> bool:
-    return not path.is_symlink() and path.is_file()
+    return stat.S_ISREG(_plain_mode(path))
 
 
 def _plain_dir(path: Path) -> bool:
-    return not path.is_symlink() and not path.is_junction() and path.is_dir()
+    return stat.S_ISDIR(_plain_mode(path))
 
 
 def _plain_object(path: Path) -> dict[str, object]:
@@ -64,12 +75,12 @@ def _has_score_history(root: Path) -> bool:
     from agentnave.score_tasks import SCORES_DIR, ScoreJobStatus, is_score_status_file
 
     directory = root / SCORES_DIR
-    if directory.is_symlink() or not directory.is_dir():
+    if not _plain_dir(directory):
         return False
     for path in directory.glob("score-*.json"):
-        if not is_score_status_file(path):
-            continue
         try:
+            if not is_score_status_file(path):
+                continue
             with path.open("rb") as stream:
                 raw = stream.read(MAX_STATUS_BYTES + 1)
             if len(raw) > MAX_STATUS_BYTES:
@@ -134,7 +145,14 @@ def _used_memory(root: Path, settings: dict[str, object]) -> bool:
     log = history / "general.jsonl"
     try:
         return (_plain_dir(history) and _plain_file(log) and log.stat().st_size > 0) or (
-            _plain_dir(dreams) and any(_plain_file(path) for path in dreams.glob("general-*.json"))
+            _plain_dir(dreams)
+            and any(
+                # `glob` ignores case on Windows; the tray does not.
+                path.name.startswith("general-")
+                and path.name.endswith(".json")
+                and _plain_file(path)
+                for path in dreams.iterdir()
+            )
         )
     except OSError:
         return False

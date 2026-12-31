@@ -740,6 +740,11 @@ class CollabHub:
                     )
                     if lead is not None and not orchestration_enabled(lead.host):
                         raise ValueError("sub_boss is unavailable when off or meetings-only")
+                    if task.bot is not None:
+                        from agentnave.extensions import disabled_message, extension_enabled
+
+                        if not extension_enabled("specialists", self._conversations.root):
+                            raise ValueError(disabled_message("specialists", "a queued turn"))
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
                 bot_config = None
