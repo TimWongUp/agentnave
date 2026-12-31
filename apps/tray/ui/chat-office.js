@@ -181,8 +181,8 @@ function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
   return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
 }
 // A model too long for the rim of a wheel is cut short, at a word if it can be: the wheels all say theirs, or none does.
-function cutArcModel(model, maxPx, fontPx, breaks = / /g) {
-  const fits = (part) => measureArcPx(`${part}…`, fontPx) <= maxPx;
+function cutArcModel(model, maxPx, fontPx, breaks = / /g, measure = measureArcPx) {
+  const fits = (part) => measure(`${part}…`, fontPx) <= maxPx;
   for (const { index } of [...model.matchAll(breaks)].reverse()) {
     const part = model.slice(0, index).trimEnd();
     if (part && fits(part)) return `${part}…`;
@@ -190,6 +190,32 @@ function cutArcModel(model, maxPx, fontPx, breaks = / /g) {
   const cut = letters(model);
   while (cut.length > 1 && !fits(cut.join("").trimEnd())) cut.pop();
   return cut.length > 1 ? `${cut.join("").trimEnd()}…` : "";
+}
+// The upper line is the shorter arc. Keep the hyphen with the preceding word and
+// balance by measured width. If no pair fits, leave the longest whole prefix above.
+const seatWidth = (s, font) => measureArcPx(s, font) + s.length * 0.01 * font;
+function seatLines(model, font, middle, upper, lower) {
+  const width = (s) => seatWidth(s, font);
+  if (width(model) <= middle) return [model];
+  let best, gap = Infinity, prefix;
+  for (const { index } of model.matchAll(/[ -]/g)) {
+    const first = model.slice(0, index + 1).trimEnd(), rest = model.slice(index + 1).trimStart();
+    if (!first || !rest) continue;
+    const a = width(first);
+    if (a > upper) break;
+    prefix = [first, rest];
+    // At equal visual balance keep the version with its family (GPT-6.3- / Astra).
+    const b = width(rest), difference = Math.round(Math.abs(a - b) * 12 / font);
+    if (b <= lower && difference <= gap) {
+      best = prefix;
+      gap = difference;
+    }
+  }
+  if (best) return best;
+  // A single unbreakable word can only be elided on its own line.
+  const [first, rest] = prefix || ["", model];
+  const last = cutArcModel(rest, first ? lower : middle, font, /[ -]/g, seatWidth);
+  return first ? [first, last] : [last];
 }
 function syncArc(arc, u = Orbit?.unit() || 1) {
   if (!arc) return;
@@ -1034,9 +1060,9 @@ function createRoom(r) {
 function seatRec(id) {
   let seat = state.seatRecs.get(id);
   if (!seat) {
-    const nm = arcLine({ class: "seat-nm" }), plate = arcLine({ class: "plate" });
-    const card = svg("svg", { class: "card", "aria-hidden": "true" }, ...nm.nodes, ...plate.nodes);
-    seat = { say: h("span.say", { "aria-hidden": "true" }), card, nm, plate };
+    const nm = arcLine({ class: "seat-nm" }), next = arcLine({ class: "seat-next" }), plate = arcLine({ class: "plate" });
+    const card = svg("svg", { class: "card", "aria-hidden": "true" }, ...nm.nodes, ...next.nodes, ...plate.nodes);
+    seat = { say: h("span.say", { "aria-hidden": "true" }), card, nm, next, plate };
     seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), card);
     state.seatRecs.set(id, seat);
   }
@@ -1110,17 +1136,6 @@ function updateRoom(rec, r, ctx) {
     const lastAt = Math.max(repliedAt.get(seat.desk) || 0, repliedAt.get(seat.seat) || 0);
     return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, lastAt };
   });
-  // Measure at twice the base size; half-em bands keep the cached table cuts finite. Include
-  // everyone behind +N and reserve the last band (over 6.5em) for suffixes
-  // reported only after a model starts answering, and never shrink when a name changes back.
-  const names = JSON.stringify(seatMeta.map(({ name }) => name));
-  if (rec.models !== names) {
-    rec.models = names;
-    for (const { name } of seatMeta) {
-      const width = measureArcPx(name, 24) / 2 + 4;
-      rec.el.labelWidth = Math.max(rec.el.labelWidth || 0, width > 78 ? OfficeGears.TABLE.maxLabel : Math.ceil(width / 6) * 6);
-    }
-  }
   const roundNum = r.round?.number || 1;
   const stateLabel = crowded && r.status === "running"
     ? L(`第 ${roundNum} 轮 · 已作答 ${answered}/${r.seats.length}`, `Round ${roundNum} · ${answered}/${r.seats.length} replied`)
@@ -1171,8 +1186,8 @@ function updateRoom(rec, r, ctx) {
     dress(s, d ? deskChar(d) : "default", s.el, s.card);
     setSay(s.say, quiet || over || quietRoom ? "" : word, !quietRoom && busy);
     // the model's name and their part only; the card on hover has the rest
-    s.nm.model = name;
-    s.plate.model = absent ? word : d?.role || "";
+    s.model = name;
+    s.role = absent ? word : d?.role || "";
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
   }
@@ -1967,7 +1982,7 @@ const Orbit = (() => {
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and the line reaches it from below or the side.
   function roomUnit(node) {
-    const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text, node.labelWidth)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
+    const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
     return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
@@ -2259,32 +2274,36 @@ const Orbit = (() => {
     if (!flight) soon();
     drawn = true;
   }
-  // Each seat owns one sector. Reserve the second baseline for the whole table, even when
-  // only one person has a role. The camera and the swing move the finished lettering with it.
+  // Each name is centred on its own sector. Its role takes a spare line, never
+  // changing the cut of the table or the wrapping of the name.
   function fitSeatCards(anew = false) {
     for (const room of el.rooms.children) {
       const plan = roomed.get(room)?.plan;
       if (!plan) continue;
       const { R, cut } = plan, { text: u, lip, deep } = cut;
-      const seats = seatsOf(room).map((el) => state.seatRecs.get(el.dataset.key));
       const line = 13 * u, font = 12 * u, span = cut.seat / (2 * R);
-      const compact = world.hasAttribute("data-compact-text");
-      const fits = JSON.stringify([plan.key, compact, seats.map((s) => [s.el.dataset.key, s.nm.model, s.plate.model])]);
-      if (!anew && room.fits === fits) continue;
-      room.fits = fits;
       const middle = R + (lip + deep) / 2 + 0.35 * font;
-      const available = (r) => 2 * r * span - 4 * u;
-      const hide = deep - lip - 4 < 2 * line || seats.some((s) => measureArcPx(s.nm.model, font) > available(middle - line / 2));
-      const roles = !hide && !compact && seats.some((s) => s.plate.model);
-      const baseline = middle - (roles ? line / 2 : 0);
-      for (const seat of seats) {
-        setAttr(seat.el, "data-hide-plate", hide ? "" : null);
-        for (const arc of [seat.nm, seat.plate]) {
-          const r = baseline + (arc === seat.plate ? line : 0);
-          const usable = available(r);
+      const available = (r) => 2 * r * span - 2.5 * u;
+      const compact = world.hasAttribute("data-compact-text");
+      for (const el of seatsOf(room)) {
+        const seat = state.seatRecs.get(el.dataset.key);
+        const fits = JSON.stringify([plan.key, compact, seat.model, seat.role]);
+        if (!anew && seat.fits === fits) continue;
+        seat.fits = fits;
+        const names = seatLines(seat.model, font, available(middle), available(middle - line / 2), available(middle + line / 2));
+        const withRole = middle - names.length * line / 2;
+        const hide = deep - lip - 4 < (names.length + 1) * line ||
+          names.some((s, i) => seatWidth(s, font) > available(withRole + i * line));
+        const baseline = seat.role && !compact && !hide ? withRole : middle - (names.length - 1) * line / 2;
+        setAttr(el, "data-hide-plate", hide ? "" : null);
+        const writeLine = (arc, r, value) => {
           setAttr(arc.path, "d", arcPathD(r, span, R));
-          setText(arc.tp, fitArcMeta(arc.model, "", usable, font) || cutArcModel(arc.model, usable, font, /[ -]/g));
-        }
+          setText(arc.tp, value);
+        };
+        writeLine(seat.nm, baseline, names[0]);
+        writeLine(seat.next, baseline + line, names[1] || "");
+        const r = baseline + names.length * line;
+        writeLine(seat.plate, r, seatWidth(seat.role, font) <= available(r) ? seat.role : cutArcModel(seat.role, available(r), font, / /g, seatWidth));
       }
     }
   }

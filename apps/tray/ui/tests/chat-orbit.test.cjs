@@ -1194,46 +1194,15 @@ test("whoever is at a meeting is as large as a lead in their wheel, in any windo
   assert.ok(sizes.size >= 8, `seen at ${sizes.size} sizes`);
 });
 
-test("meeting seats fit common models, keeping the same floor when a configured name gains its suffix", () => {
-  const common = ["GLM-5.3-Flash-Free", "Gemini 4 Hydrogen", "GPT-6.3-Astra"];
-  for (const [width, height, count] of [[821, 754, 4], [992, 864, 8], [662, 564, 6]]) for (const n of [2, 3, 6]) {
-    const o = office({ width, height }), room = talk("r", n, { last_prompted: when(60) });
-    const others = [team("a", "b", "c"), ...Array.from({ length: count - 1 }, (_, i) => desk("d" + i))];
-    const draw = (models, first = false) => {
-      const seats = room.seats.map(({ desk: key }, i) => desk(key, null, { room: "r", role: "工程", identity: { model_short: models[i % models.length] } }));
-      o.draw({ ...chat(...others, ...seats), rooms: [room] }, first);
-      return o.el.rooms.querySelector(".table").bench.plan;
-    };
-    const small = draw(["GPT"], true);
-    assert.equal(small.cut.seat, Math.max(1.125 * small.cut.size, 52.5 * small.cut.text));
-    const plan = draw(["GLM-5.3-Flash"]);
-    const before = lineUp(o);
-    assert.equal(draw(common), plan, "the full suffix already has room");
-    assert.deepEqual(lineUp(o), before);
-    const names = o.el.rooms.querySelectorAll(".seat-nm");
-    assert.equal(names.length, Math.min(3, n));
-    for (const t of names) assert.ok(common.includes(t.textContent), `${width} / ${n}: ${t.textContent}`);
-    const what = `long models, ${width} / ${n}`, all = checkFloor(o, what);
-    assert.ok(plan.cut.text * o.orbit.camera().k >= 1, `${what}: models at least 12px, got ${plan.cut.text} × ${o.orbit.camera().k} × 12`);
-    for (const { shapes } of all) for (const [x, y] of shapes.flat()) {
-      const cam = o.orbit.camera(), left = cam.x + x * cam.k, top = cam.y + y * cam.k;
-      assert.ok(left >= 21 && left <= width - 21 && top >= 11 && top <= height - 53, `${what}: within the stage`);
-    }
-    assert.equal(draw(["GPT"]), plan, "shorter reported names do not shrink this meeting");
-    assert.equal(draw(["W".repeat(80)]), plan, "a very long model cannot grow the table further");
-    assert.ok(o.el.rooms.querySelector(".seat").hasAttribute("data-hide-plate"));
-    assert.match(o.el.rooms.querySelector(".seat-nm").textContent, /…$/);
-  }
-});
-
-test("meeting names share one upright arc, cutting at words and eliding unbroken names", () => {
+test("meeting names balance on concentric arcs, keeping words intact and eliding only the last line", () => {
   const o = office();
   const seats = ["DeepSeek V4", "Gemini 4 Hydrogen " + "Extended ".repeat(8), "W".repeat(60)].map((model, i) => desk(`s${i}`, null, { room: "r", role: i ? "" : "工程", identity: { handle: `@s${i}`, handle_short: `@s${i}`, model_short: model, cli: "Codex" }, model, status: "running" }));
   o.draw({ ...chat(...seats), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
   const names = [...o.el.rooms.querySelectorAll(".seat .seat-nm")];
   assert.equal(names.length, 3);
   const paths = names.map((t) => t.closest(".seat").querySelector(".card path"));
-  assert.equal(new Set(paths.map((p) => p.getAttribute("d"))).size, 1, "one baseline even with mixed roles");
+  const lines = [...o.el.rooms.querySelectorAll(".seat .seat-next")];
+  assert.equal(lines.length, 3);
   const { R, cut } = o.el.rooms.querySelector(".table").bench.plan;
   names.forEach((t, i) => {
     assert.equal(t.getAttribute("href"), "#" + paths[i].getAttribute("id"));
@@ -1243,9 +1212,50 @@ test("meeting names share one upright arc, cutting at words and eliding unbroken
     assert.ok(o.page.run("measureArcPx")(t.textContent, 12 * cut.text) <= r * cut.seat / R);
   });
   assert.equal(names[0].textContent, "DeepSeek V4");
-  assert.match(names[1].textContent, /^Gemini( 4( Hydrogen( Extended)*)?)?…$/);
+  assert.match(names[1].textContent, /^Gemini( 4( Hydrogen( Extended)*)?)?$/);
+  assert.match(lines[1].textContent, /…$/);
+  assert.equal(lines[0].textContent, "");
+  assert.equal(lines[2].textContent, "");
+  for (const seat of o.el.rooms.querySelectorAll(".seat")) {
+    const arcs = seat.querySelectorAll(".card path");
+    const radii = [];
+    seat.querySelectorAll(".card textPath").forEach((tp, i) => {
+      assert.equal(tp.getAttribute("href"), "#" + arcs[i].getAttribute("id"));
+      assert.equal(tp.getAttribute("startOffset"), "50%");
+      assert.equal(tp.getAttribute("text-anchor"), "middle");
+      if (!tp.textContent || (i === 2 && seat.hasAttribute("data-hide-plate"))) return;
+      const r = Number(arcs[i].getAttribute("d").split("A")[1].split(" ")[0]);
+      assert.ok(o.page.run("seatWidth")(tp.textContent, 12 * cut.text) <= r * cut.seat / R);
+      radii.push(r);
+    });
+    near((radii.at(-1) + radii[0]) / 2, R + (cut.lip + cut.deep) / 2 + 4.2 * cut.text, "centred on the wood", 0.01);
+    for (let i = 1; i < radii.length; i++) near(radii[i] - radii[i - 1], 13 * cut.text, "one line apart", 0.011);
+  }
   assert.match(names[2].textContent, /^W+…$/);
   assert.equal(o.page.run("cutArcModel")("GLM-5.3-Flash-Free", 90, 12, /[ -]/g), "GLM-5.3…");
+});
+
+test("meeting line breaks keep hyphens, respect both arc lengths and never change the layout", () => {
+  const o = office({ width: 821, height: 754 }), split = o.page.run("seatLines");
+  const lines = (model, width, lower = width) => [...split(model, 12, width, width, lower)];
+  assert.deepEqual(lines("Gemini 4 Hydrogen", 80), ["Gemini 4", "Hydrogen"]);
+  assert.deepEqual(lines("GLM-5.3-Flash-Free", 80), ["GLM-5.3-", "Flash-Free"]);
+  assert.deepEqual(lines("GPT-6.3-Astra", 60), ["GPT-6.3-", "Astra"]);
+  assert.deepEqual(lines("GPT-6-Luna", 80), ["GPT-6-Luna"]);
+  assert.deepEqual(lines("Alpha Beta Gamma", 50, 75), ["Alpha", "Beta Gamma"]);
+  const r = talk("r", 3);
+  const draw = (model) => {
+    const seats = r.seats.map(({ desk: key }) => desk(key, null, { room: "r", role: "工程", identity: { model_short: model } }));
+    o.draw({ ...chat(team("a", "b"), desk("c"), desk("d"), desk("e"), ...seats), rooms: [r] });
+    return o.el.rooms.querySelector(".table").bench.plan;
+  };
+  const base = draw("GPT"), wires = lineUp(o), camera = o.orbit.camera();
+  for (const model of ["GLM-5.3-Flash", "GLM-5.3-Flash-Free", "W".repeat(80), "GPT"]) {
+    assert.equal(draw(model), base);
+    assert.deepEqual(lineUp(o), wires);
+    assert.deepEqual(o.orbit.camera(), camera);
+  }
+  assert.equal(o.el.rooms.querySelector(".seat-next").textContent, "", "no old second line");
 });
 
 test("back from linear a meeting has its size again, and can be brought to the middle", () => {

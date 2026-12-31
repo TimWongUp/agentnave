@@ -56,10 +56,7 @@ const ChatSwarm = (() => {
   // middle, behind whatever of its own is in the way. `core`: the middle's own parts.
   // An `oval` once chosen stays unless another shows them `loyal` times as large.
   function ring(units, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
-    // A widened table at twelve needs space on both sides. Leave one hour free on each
-    // side once there are enough neighbours to share the rest of the dial.
-    const n = units.length, spread = n >= 6 && units[0].plan?.cut.extra;
-    const dial = spread ? hours(n + 2).filter((_, i) => i !== 1 && i !== n + 1) : hours(n);
+    const n = units.length, dial = hours(n);
     // Leave a straight approach to each pinion. On either side of twelve, spread the
     // hours up to the last low meeting over a quarter turn, keeping clockwise order.
     for (const side of [1, -1]) {
@@ -75,14 +72,7 @@ const ChatSwarm = (() => {
     const low = Math.max(0, Math.max(...core.map((p) => p[1] + p[3] + p[4])) + Math.min(...core.map((p) => p[1] - p[3] - p[4]))); // it reaches further down than up
     const wide = units.map(({ parts }) => Math.max(...parts.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r)));
     const middle = Math.max(...core.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r));
-    // A side table extends towards the dial. Move it out by the added half-length
-    // and closer to the horizontal, leaving the upper neighbour room for its wheel.
-    const stand = (way, by) => way.map(([x, y], i) => {
-      const { hook, still, parts, plan } = units[i], extra = x && plan?.cut.extra;
-      const at = [x * by + (extra ? Math.sign(x) * 1.5 * extra : 0),
-        hook ? Math.min(y * by * (extra ? 2 / 3 : 1), -hook[1]) : y * by + Math.max(0, y) * low];
-      return { at, parts: still ? parts : turned(parts, ...at) };
-    });
+    const stand = (way, by) => way.map(([x, y], i) => { const at = [x * by, units[i].hook ? Math.min(y * by, -units[i].hook[1]) : y * by + Math.max(0, y) * low]; return { at, parts: units[i].still ? units[i].parts : turned(units[i].parts, ...at) }; });
     // Does the line to number i, at x,y, pass through the parts of someone at X,Y?
     const meets = (i, x, y, X, Y, others, wide) => {
       const [ex, ey] = units[i].hook ? [x + units[i].hook[0], y + units[i].hook[1]] : [x, y], far = Math.hypot(ex, ey) || 1, along = (X * ex + Y * ey) / far;
