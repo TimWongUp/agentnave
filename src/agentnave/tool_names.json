@@ -14,6 +14,5 @@
   "set_provider_cooldown",
   "specialist_library",
   "start_agent",
-  "wait",
-  "workspace_board"
+  "wait"
 ]

@@ -151,7 +151,7 @@ class InvocationRequest:
         None  # Task-scoped swarm authority (ADR-0160).
     )
     worker_channel: str | None = None  # Current turn only, never inherited by a queued turn.
-    context_data: str = ""  # Labelled forwarding and board data, separate from the brief.
+    context_data: str = ""  # Labelled forwarding data, separate from the brief.
     mcp_bridge: BotMcpBridgeSpec | None = None  # Per-task local stdio MCP bridge (ADR-0162).
     # What the adapter's launch_probe() returned for this one launch; None: prepare asks itself.
     launch_probe: object = None

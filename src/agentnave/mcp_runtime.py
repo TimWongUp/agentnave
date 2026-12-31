@@ -566,7 +566,6 @@ _CHAT_TOOLS = frozenset(
         "run_round",
         "isolated_dirs",
         "send_to_agent",
-        "workspace_board",
     }
 )
 
@@ -900,10 +899,7 @@ class _Server(MCPServer[Runtime]):
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
         is_t3_child = current_t3_mode(HOST) == "child"
-        if is_t3_child and (
-            name in T3_CHILD_REFUSED_TOOLS
-            or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
-        ):
+        if is_t3_child and name in T3_CHILD_REFUSED_TOOLS:
             raise ToolError(t3_child_refusal(name))
         if name in _TRAY_PRIVATE_TOOLS and not tray_private_client():
             raise ToolError(

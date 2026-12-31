@@ -142,7 +142,6 @@ class TaskLaunch:
     forward_mode: ForwardMode = "auto"
     isolation_auto: bool = False  # isolation the service added itself, not the boss's request
     account: str | None = None  # explicit; the seat's or the resumed thread's otherwise
-    board_keys: list[str] | None = None
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
     sub_boss: bool = False
@@ -503,7 +502,6 @@ async def _acquire_and_start_task(
                 isolation_ref=isolation.ref if isolation is not None else None,
                 hold=hold,
                 manager_workspace=manager_workspace,
-                board_keys=launch.board_keys,
                 reserved_id=reserved_id,
                 worker_channel_env=worker_env,
                 lineage=TaskLineage(reserved_id, reserved_id, 1, swarm_role="sub_boss")

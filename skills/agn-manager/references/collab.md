@@ -1,4 +1,4 @@
-# 蜂群模式、运行中引导与事实板
+# 蜂群模式与运行中引导
 
 ## 蜂群分工（主管 → 组长 → 员工）
 
@@ -39,8 +39,3 @@
 - **`mode="reply"`**：回复子代理经受控通道发出的非权限澄清提问（`worker_ask_pending`，传 `ask_id` 与 `message`）；与 `answer_prompt` 物理隔离，绝不可互代。`worker_ask_pending` 不代表任务结束，回复后继续 `wait`。
 - **`mode="cancel_queue"`**：清空排队中的后续指令。
 - **数据通道白名单**：`start_agent` 单项可按需传 `enable_worker_channel=true` 与 `authorized_refs`（允许子代理 `fetch-ref` 的消息/章节引用）。
-
-## 工作区事实板（`workspace_board`）
-
-- 用 `workspace_board` 维护 `proposed`／`confirmed`／`invalidated` 分层事实；`propose` 必带 `evidence_ref`，同 key 冲突并列保留待主管裁决。
-- 派发时传 `board_keys`（具体 key 或 `["*"]`）将已确认事实作为数据边界挂载；交接 `claim` 回执自动附带源工作区事实概览。T3 子线程仅允许 `list`/`get`，禁止写入。
