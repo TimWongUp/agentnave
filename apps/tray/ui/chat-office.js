@@ -193,6 +193,7 @@ function cutArcModel(model, maxPx, fontPx, breaks = / /g, measure = measureArcPx
 }
 // The upper line is the shorter arc. Keep the hyphen with the preceding word and
 // balance by measured width. If no pair fits, leave the longest whole prefix above.
+const SEAT_FONT = 11; // .stage .seat .card text in chat.css
 const seatWidth = (s, font) => measureArcPx(s, font) + s.length * 0.01 * font;
 function seatLines(model, font, middle, upper, lower) {
   const width = (s) => seatWidth(s, font);
@@ -2281,7 +2282,7 @@ const Orbit = (() => {
       const plan = roomed.get(room)?.plan;
       if (!plan) continue;
       const { R, cut } = plan, { text: u, lip, deep } = cut;
-      const line = 13 * u, font = 12 * u, span = cut.seat / (2 * R);
+      const font = SEAT_FONT * u, line = font + u, span = cut.seat / (2 * R);
       const middle = R + (lip + deep) / 2 + 0.35 * font;
       const available = (r) => 2 * r * span - 2.5 * u;
       const compact = world.hasAttribute("data-compact-text");

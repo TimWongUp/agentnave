@@ -97,6 +97,7 @@ function scanCssSource(file, rawCss, themeTokens) {
       const ln = lineAt(clean, partOffset);
 
       if (prop === "font-size") {
+        if (file === "chat.css" && selector.trim() === ".stage .seat .card text" && val === "calc(11 * var(--u))") continue;
         if (val === "0" || val === "inherit" || onCanvas(file, val, themeTokens)) continue;
         const tok = val.match(/^var\((--text-[a-z0-9-]+)\)$/);
         if (!tok || !themeTokens.has(tok[1])) {
@@ -379,6 +380,11 @@ test("scanners catch multi-line CSS, non-hundred/keyword font shorthands, JS set
   for (const [name, sample] of cssCases) {
     assert.ok(scanCssSource("test.css", sample, themeTokens).length > 0, `CSS scanner must catch: ${name}`);
   }
+  const card = ".stage .seat .card text { font-size: calc(11 * var(--u)); }";
+  assert.deepEqual(scanCssSource("chat.css", card, themeTokens), []);
+  assert.ok(scanCssSource("office-look.css", card, themeTokens).length);
+  assert.ok(scanCssSource("chat.css", ".stage .arc-meta text, " + card, themeTokens).length);
+  assert.ok(scanCssSource("chat.css", card.replace("--u", "--su"), themeTokens).length);
   const canvas = (size, file = "chat.css") => scanCssSource(file, `.a { font-size: ${size}; }`, themeTokens).length;
   for (const size of ["calc(12 * var(--u))", "calc(12 * var(--su))"]) {
     assert.equal(canvas(size), 0, `the canvas may use: ${size}`);

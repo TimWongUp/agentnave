@@ -851,7 +851,9 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone .zone-h .r { display: none; }
 .stage .arc-meta { position: absolute; z-index: 2; left: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); overflow: visible; pointer-events: none; }
 .stage .boss-zone .arc-meta { left: 0; right: 0; margin: 0 auto; }
-.stage .arc-meta text, .stage .seat .card text { fill: var(--muted); font-size: calc(12 * var(--u)); font-weight: var(--fw-regular); letter-spacing: .01em; text-rendering: geometricPrecision; } /* or its letters stand closer or wider as the camera moves */
+.stage .arc-meta text { fill: var(--muted); font-size: calc(12 * var(--u)); }
+.stage .seat .card text { font-size: calc(11 * var(--u)); }
+.stage .arc-meta text, .stage .seat .card text { font-weight: var(--fw-regular); letter-spacing: .01em; text-rendering: geometricPrecision; } /* or its letters stand closer or wider as the camera moves */
 .stage .arc-meta[data-empty] { display: none; }
 .stage > .floor .desk:not(.compact) .nm { display: none; } /* the model is on the rim (.arc-meta) */
 .stage > .floor :is(.desk:not(.compact) .role:not(:empty), .pod-name) { overflow: visible; white-space: pre; text-align: center; } /* its lines are made to fit (chat-office.js, underSoles) */
