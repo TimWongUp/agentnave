@@ -35,7 +35,7 @@ from agentnave.agy_acp.outcome import reset_at
 from agentnave.agy_acp.protocol import TURN_OPTIONS
 from agentnave.background_tasks import BackgroundTasksState, parse_background_tasks_event
 from agentnave.dispatch_prompt import chinese_task
-from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
+from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity, token_usage
 from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.t3_env import t3_injected_env
 from agentnave.timeline import Update
@@ -537,13 +537,30 @@ class AntigravityAdapter(AdapterHooks):
             and last_step.get("step_type") == "agent_response"
             and last_step.get("state") == "DONE"
         )
+        raw_usage = object_dict(payload.get("usage"))
+        usage = (
+            token_usage(
+                input_tokens=raw_usage.get("input_tokens", raw_usage.get("inputTokens")),
+                output_tokens=raw_usage.get("output_tokens", raw_usage.get("outputTokens")),
+                cached_input_tokens=raw_usage.get(
+                    "cached_input_tokens", raw_usage.get("cachedInputTokens")
+                ),
+                reasoning_output_tokens=raw_usage.get(
+                    "reasoning_output_tokens", raw_usage.get("reasoningOutputTokens")
+                ),
+                total_tokens=raw_usage.get("total_tokens", raw_usage.get("totalTokens")),
+                cost_usd=raw_usage.get("cost_usd", raw_usage.get("costUSD")),
+            )
+            if raw_usage
+            else None
+        )
         if (
             returncode == 0
             and ((normalized_status == "SUCCESS" and not explicit_error) or turn_answered)
             and not blocked_by_stderr
         ):
             return ParsedProviderResult(
-                InvocationStatus.SUCCEEDED, output, session_id, warnings=warnings
+                InvocationStatus.SUCCEEDED, output, session_id, warnings=warnings, usage=usage
             )
 
         if normalized_status is None:
@@ -566,7 +583,7 @@ class AntigravityAdapter(AdapterHooks):
             status = InvocationStatus.BLOCKED
         else:
             status = failure_status(message)
-        return ParsedProviderResult(status, output, session_id, message, warnings)
+        return ParsedProviderResult(status, output, session_id, message, warnings, usage=usage)
 
     def option_args(self, request: InvocationRequest) -> tuple[str, ...]:
         options = request.provider_options

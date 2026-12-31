@@ -1537,6 +1537,7 @@ class Conversations(ConversationStore):
         task.session_id = result.session_id or task.session_id
         task.elapsed_ms = self._turn_elapsed_ms(invocation_id, result)
         task.reported_model = result.reported_model or task.reported_model
+        task.usage = (result.usage.to_dict() or None) if result.usage is not None else None
         task.error = f"{error.code}: {error.message}" if error else None
         task.prompts = self._prompt_audit(task.prompts, invocation_id)
         try:
@@ -1605,6 +1606,7 @@ class Conversations(ConversationStore):
                 "time": now(),
                 "turn_index": (previous.turn_index or 1) + 1,
                 "isolation_facts": None,
+                "usage": None,
                 "forward": [],
                 "swarm_phase": "processing_updates" if previous.swarm_role == "sub_boss" else None,
                 "swarm_pending_asks": 0,
@@ -1647,6 +1649,11 @@ class Conversations(ConversationStore):
                 )
                 task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
+                task.usage = (
+                    (result.usage.to_dict() or None)
+                    if result.usage is not None and not closing
+                    else None
+                )
                 task.error = error
                 if task.swarm_role is not None:
                     task.swarm_phase = None

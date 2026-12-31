@@ -245,6 +245,7 @@ class TaskRecord(BaseModel):
     isolation_source_root: str | None = None
     isolation_auto_released: bool = False
     isolation_facts: IsolationFacts | None = None
+    usage: dict[str, int | float] | None = Field(default=None, exclude_if=lambda v: v is None)
     # Set when this thread created or rebuilt the directory; inherited on resume, never from
     # merely running inside it (ADR-0092).
     isolation_owned: bool = False

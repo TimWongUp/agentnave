@@ -477,22 +477,31 @@ class Database:
 
     def artifact_context(
         self, conversation: str, message_id: str
-    ) -> tuple[str | None, IsolationFacts | None]:
+    ) -> tuple[str | None, IsolationFacts | None, dict[str, int | float] | None]:
         try:
             connection = self._read()
             if connection is None:
-                return None, None
+                return None, None, None
             if ":t:" in message_id:
                 row = connection.execute(
-                    "SELECT json_extract(body, '$.cwd'), json_extract(body, '$.isolation_facts') "
+                    "SELECT json_extract(body, '$.cwd'), json_extract(body, '$.isolation_facts'), "
+                    "json_extract(body, '$.usage') "
                     "FROM tasks WHERE conversation_id = ? AND id = ?",
                     (conversation, message_id.split(":", 2)[2]),
                 ).fetchone()
             else:
                 row = connection.execute(
-                    "SELECT cwd, NULL FROM conversations WHERE id = ?", (conversation,)
+                    "SELECT cwd, NULL, NULL FROM conversations WHERE id = ?", (conversation,)
                 ).fetchone()
-            return (row[0], json.loads(row[1]) if row[1] else None) if row else (None, None)
+            return (
+                (
+                    row[0],
+                    json.loads(row[1]) if row[1] else None,
+                    json.loads(row[2]) if row[2] else None,
+                )
+                if row
+                else (None, None, None)
+            )
         except sqlite3.Error as exc:
             raise OSError(str(exc)) from exc
 
