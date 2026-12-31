@@ -365,6 +365,13 @@
     );
   }
 
+  function textareaControl(rows, value, placeholder, onInput) {
+    const text = value == null ? "" : String(value);
+    const node = el("textarea", { rows, disabled: saving, placeholder, onInput }, text);
+    node.value = text;
+    return node;
+  }
+
   function renderForm() {
     return el("form", { className: "acp-form", onSubmit: submitForm },
       el("div", { className: "acp-form-head" },
@@ -404,34 +411,16 @@
       ),
       el("label", { className: "acp-field" },
         el("span", { className: "acp-field-label" }, L("命令参数数组（每行一项，或输入 JSON 字符串数组）", "Command arguments (one per line, or JSON string array)")),
-        el("textarea", {
-          rows: 3,
-          value: formState.commandText,
-          disabled: saving,
-          placeholder: "goose\nacp",
-          onInput: (e) => { formState.commandText = e.target.value; },
-        }),
+        textareaControl(3, formState.commandText, "goose\nacp", (e) => { formState.commandText = e.target.value; }),
       ),
       el("div", { className: "acp-grid" },
         el("label", { className: "acp-field" },
           el("span", { className: "acp-field-label" }, L("环境变量（可选，每行 KEY=VALUE）", "Environment (optional, KEY=VALUE per line)")),
-          el("textarea", {
-            rows: 2,
-            value: formState.envText,
-            disabled: saving,
-            placeholder: "GOOSE_MODE=auto",
-            onInput: (e) => { formState.envText = e.target.value; },
-          }),
+          textareaControl(2, formState.envText, "GOOSE_MODE=auto", (e) => { formState.envText = e.target.value; }),
         ),
         el("label", { className: "acp-field" },
           el("span", { className: "acp-field-label" }, L("模型列表（可选，每行一个）", "Models (optional, one per line)")),
-          el("textarea", {
-            rows: 2,
-            value: formState.modelsText,
-            disabled: saving,
-            placeholder: "claude-sonnet-4-5",
-            onInput: (e) => { formState.modelsText = e.target.value; },
-          }),
+          textareaControl(2, formState.modelsText, "claude-sonnet-4-5", (e) => { formState.modelsText = e.target.value; }),
         ),
       ),
       el("label", { className: "acp-field" },

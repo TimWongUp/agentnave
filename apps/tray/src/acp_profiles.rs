@@ -356,7 +356,12 @@ fn request_with_preview(
             }
         }
         ("DELETE", rest) if rest.starts_with("/api/acp-profiles/") => {
-            let id = rest.trim_start_matches("/api/acp-profiles/");
+            let Some(id) = rest
+                .strip_prefix("/api/acp-profiles/")
+                .filter(|s| !s.is_empty() && !s.contains('/'))
+            else {
+                return Response::error(400, "无效的 ACP 配置 ID");
+            };
             match delete_profile(root, id) {
                 Ok(saved) => {
                     let detected = detected_map(&saved);
@@ -481,5 +486,15 @@ mod tests {
         let after: Value = serde_json::from_slice(&del.body).unwrap();
         assert!(after["document"]["default_profile"].is_null());
         assert_eq!(after["document"]["profiles"], json!({}));
+
+        // Nested or repeated prefix paths must be rejected cleanly with 400.
+        for bad_path in [
+            "/api/acp-profiles/",
+            "/api/acp-profiles/a/b",
+            "/api/acp-profiles//api/acp-profiles/my-acp",
+        ] {
+            let bad = request_with_preview(dir.path(), "DELETE", bad_path, Some("1"), b"", false);
+            assert_eq!(bad.status, 400, "expected 400 for {bad_path}");
+        }
     }
 }
