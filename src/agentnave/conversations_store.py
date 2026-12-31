@@ -44,6 +44,7 @@ from agentnave.locks import lock_file
 from agentnave.member_names import meeting_members, seat_identity, task_identity
 from agentnave.models import InvocationResult
 from agentnave.naming import MemberIdentity, MemberName
+from agentnave.native_prompts import readable_input
 from agentnave.native_sessions import (
     boss_key,
     session_file,
@@ -66,6 +67,7 @@ from agentnave.store import (
 )
 from agentnave.timeline import Task as TimelineTask
 from agentnave.timeline_store import Timelines
+from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.forward import Forwarded
 from agentnave.transport.sections import extract_memory_proposals
 
@@ -876,6 +878,16 @@ class ConversationStore(Groups):
                 "Native prompt of invocation %s has no saved task or seat", invocation_id
             )
             return
+        for prompt in self.manager.pending_prompts(invocation_id):
+            if not prompt.full_input:
+                continue
+            path = result_path(self.root, record.state.id, f"prompt-{prompt.prompt_id}")
+            try:
+                write_result_attachment(path, readable_input(prompt.full_input))
+            except (OSError, ValueError):
+                logging.getLogger(__name__).exception("Could not save a long native prompt input")
+            else:
+                prompt.input_saved(str(path))
         item.prompts = self._prompt_audit(item.prompts, invocation_id)
         self._persist(record)
 

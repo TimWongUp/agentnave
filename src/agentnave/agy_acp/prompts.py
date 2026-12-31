@@ -14,7 +14,7 @@ from typing import cast
 from uuid import uuid4
 
 from agentnave.agy_acp.connection import Connection, Message, obj, objects
-from agentnave.native_prompts import mask_secrets
+from agentnave.native_prompts import prompt_input
 
 _QUESTION_ID = re.compile(r"q\d{1,8}")
 type Emit = Callable[[Message], None]
@@ -220,7 +220,7 @@ class Prompts:
             decide,
             "permission",
             name,
-            tool_input=mask_secrets(json.dumps(raw, ensure_ascii=False))[:8000],
+            tool_input=prompt_input(raw),
         )
 
     def _ask(
@@ -231,7 +231,7 @@ class Prompts:
         name: str,
         questions: list[Message] | None = None,
         *,
-        tool_input: str = "",
+        tool_input: Message | None = None,
     ) -> None:
         prompt_id = uuid4().hex
         self.pending[prompt_id] = (request_id, reply)
@@ -241,7 +241,7 @@ class Prompts:
                 "prompt_id": prompt_id,
                 "kind": kind,
                 "tool_name": name,
-                "tool_input": tool_input,
+                **(tool_input or {"tool_input": ""}),
                 "questions": questions or [],
             }
         )

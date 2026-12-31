@@ -134,6 +134,7 @@ function gistOf(m, ctx) {
   if (!report) return tpFirst(m.text);
   return report.events.length ? `${reporterNames(m, ctx)}${L("：", ": ")}${tpFirst(reportText(report.events[0]))}` : tpFirst(report.guidance[0]);
 }
+const cutNote = (cut) => (cut ? L(`内容不完整：仅显示前 ${cut.shown_chars} 字，原文共 ${cut.total_chars} 字。`, `Incomplete: first ${cut.shown_chars} of ${cut.total_chars} characters.`) : "");
 function reportText(e) {
   const words = (v) => (v == null || v === "" ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 2));
   const list = (v) => (Array.isArray(v) ? v : v ? [v] : []);
@@ -142,7 +143,7 @@ function reportText(e) {
   if (e.event === "child_prompt")
     return e.kind === "question"
       ? list(e.questions).map((q) => [q?.question || q?.header || words(q), ...list(q?.options).map((o) => `- ${o?.label || words(o)}`)].join("\n")).join("\n\n")
-      : [L(`请求使用 ${e.tool_name || "工具"}`, `Asks to use ${e.tool_name || "a tool"}`), words(e.tool_input)].filter(Boolean).join("\n\n");
+      : [L(`请求使用 ${e.tool_name || "工具"}`, `Asks to use ${e.tool_name || "a tool"}`), words(e.tool_input), cutNote(e.tool_input_truncated)].filter(Boolean).join("\n\n");
   return reportParts(e).join("\n\n");
 }
 function reportParts(e) {

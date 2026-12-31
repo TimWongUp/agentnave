@@ -4347,9 +4347,10 @@ def native_prompt_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 import json, sys, time
 initial = json.loads(sys.stdin.readline())['prompt']
 question = 'QUESTION_CASE' in initial
+tool_input = json.dumps({'command':'x'*3980+'API_KEY=supersecret123\\n'+'y'*9000+' && rm -rf build'}) if 'LONG_CASE' in initial else '{}'
 print(json.dumps({'type':'agentnave_prompt','prompt_id':'c'*32,
                   'kind':'question' if question else 'permission','tool_name':'AskUserQuestion' if question else 'Bash',
-                  'tool_input':'{}','questions':[{'question':'Which?', 'options':[{'label':'A'},{'label':'B'}]}] if question else []}), flush=True)
+                  'tool_input':tool_input,'questions':[{'question':'Which?', 'options':[{'label':'A'},{'label':'B'}]}] if question else []}), flush=True)
 answer = json.loads(sys.stdin.readline())
 time.sleep(0.2)
 print(json.dumps({'type':'result','is_error':False,'session_id':'native-prompt-session',
@@ -4363,6 +4364,63 @@ print(json.dumps({'type':'result','is_error':False,'session_id':'native-prompt-s
         )
 
     monkeypatch.setattr(ClaudeAdapter, "prepare", prepare)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writable", [True, False])
+async def test_long_native_prompt_is_marked_and_readable_in_full(
+    tmp_path: Path,
+    data_root: Path,
+    native_prompt_provider: None,
+    monkeypatch: pytest.MonkeyPatch,
+    writable: bool,
+) -> None:
+    if not writable:
+
+        def fail(_path: Path, _text: str) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr("agentnave.conversations_store.write_result_attachment", fail)
+    async with Client(mcp) as client:
+        start = await _call(
+            client,
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "LONG_CASE"}],
+                "cwd": str(tmp_path),
+                "title": "Long prompt",
+                "manager_session_id": "owner",
+            },
+        )
+        reply = await _call(client, "wait", {"manager_session_id": "owner"})
+        assert len(json.dumps(reply).encode()) < 12_000
+        update = _data(cast(list[object], reply["updates"])[0])
+        prompt = _data(cast(list[object], update["prompts"])[0])
+        cut = _data(prompt["tool_input_truncated"])
+        assert "rm -rf" not in str(prompt["tool_input"])
+        assert cut["shown_chars"] == len(str(prompt["tool_input"])) == 4000
+        assert cast(int, cut["total_chars"]) > 13_000
+        saved = _state(data_root, start["conversation_id"])["tasks"][0]["prompts"][0]
+        assert "supersecret" not in json.dumps(saved) + json.dumps(prompt)
+        assert "note" not in saved["tool_input_truncated"]
+        if writable:
+            text = Path(str(cut["attachment_path"])).read_text(encoding="utf-8")
+            whole = text.replace("\n", "")
+            assert "supersecret" not in whole and "API_KEY=****" in whole
+            assert len(whole) == cut["total_chars"] and whole.endswith(' && rm -rf build"}')
+            assert "Read all of attachment_path" in str(cut["note"])
+        else:
+            assert "attachment_path" not in cut and "unavailable" in str(cut["note"])
+        await _call(
+            client,
+            "answer_prompt",
+            {
+                "invocation_id": start["invocation_id"],
+                "prompt_id": prompt["prompt_id"],
+                "manager_session_id": "owner",
+                "decision": "deny",
+            },
+        )
 
 
 @pytest.mark.asyncio
