@@ -23,6 +23,8 @@ REFERENCES = (
     "pi.md",
     "deepseek.md",
     "zcode.md",
+    "opencode.md",
+    "acp.md",
 )
 # The blocks the meeting Skill takes from the manager; a lost marker would otherwise go unchecked.
 SHARED = ("boss-session", "boundaries", "cli-refs", "closing", "meeting-patterns", "prompts")
