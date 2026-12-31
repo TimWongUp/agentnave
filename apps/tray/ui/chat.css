@@ -855,8 +855,6 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .seat .card text { font-size: calc(11 * var(--u)); }
 .stage .arc-meta text, .stage .seat .card text { font-weight: var(--fw-regular); letter-spacing: .01em; text-rendering: geometricPrecision; } /* or its letters stand closer or wider as the camera moves */
 .stage .arc-meta[data-empty] { display: none; }
-.desk-effort:empty, .stage .floor[data-hide-models] .desk .desk-effort { display: none; }
-.stage .desk-effort { position: absolute; left: 50%; top: calc(.55 * var(--scene)); transform: translate(-50%, -50%); padding: 0 calc(3 * var(--u)); border-radius: calc(3 * var(--u)); background: var(--bg); color: var(--muted); font-size: calc(12 * var(--u)); font-weight: var(--fw-regular); line-height: calc(14 * var(--u)); white-space: nowrap; }
 .stage > .floor .desk:not(.compact) .nm { display: none; } /* the model is on the rim (.arc-meta) */
 .stage > .floor :is(.desk:not(.compact) .role:not(:empty), .pod-name) { overflow: visible; white-space: pre; text-align: center; } /* its lines are made to fit (chat-office.js, underSoles) */
 .stage > .floor .boss-zone .cli {

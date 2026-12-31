@@ -1477,52 +1477,54 @@ test("in a wheel model+effort sit on the top inner arc a name of its own stands 
       if (who === "boss") assert.ok(wide >= [7.5, 4.5][i] * 10 * u, `${what}: and has room: ${wide}`);
     });
   }
-  // Top arc fits model · effort · fast when room allows, drops fast first, then drops effort, and hides bare model rather than clipping SVG textPath.
+  // The rim says model · effort · fast. Where that is too long fast goes first, then the end of the model, and never the effort.
+  const width = page.run("seatWidth");
   assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 400, 12), "Opus 5.6 · xhigh · fast");
   assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 125, 12), "Opus 5.6 · xhigh");
-  assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 105, 12), "Gemini 4 Neon");
-  assert.equal(fitArcMeta("Gemini 3.1 Pro Preview", "high", 105, 12, 110), "", "overlong bare model hides cleanly instead of clipping ends on SVG textPath");
-  for (const [m, e, lim] of [["Opus 5.6", "xhigh · fast", 125], ["Gemini 4 Neon", "medium", 105], ["Gemini 3.1 Pro Preview", "high", 105]]) {
-    const shown = fitArcMeta(m, e, lim, 12, lim);
-    assert.ok(page.run("measureArcPx")(shown, 12) <= lim + 0.01, `arc output "${shown}" never overflows path width ${lim}`);
+  assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 155, 12), "Gemini 4 Ne… · medium");
+  assert.equal(fitArcMeta("Gemini 4 Neon", "medium · fast", 155, 12), "Gemini 4 Ne… · medium");
+  assert.equal(fitArcMeta("Gemini 3.1 Pro Preview", "", 130, 12), "Gemini 3.1 Pro Pr…");
+  assert.equal(fitArcMeta("Opus 5.6", "fast", 60, 12), "Opus 5.6");
+  assert.equal(fitArcMeta("Opus 5.6", "medium", 1, 12), "", "not even the effort");
+  for (const [model, effort] of [["Opus 5.6", "xhigh · fast"], ["GPT-6.3-Astra", "medium"], ["Gemini 3.1 Pro Preview", "high"], ["W".repeat(60), "low"]]) for (let most = 90; most < 260; most += 3) {
+    const shown = fitArcMeta(model, effort, most, 12), [said, level] = shown.split(" · ");
+    assert.ok(width(shown, 12) <= most, `"${shown}" is not cut off at its ends on ${most}`);
+    assert.equal(level, effort.split(" · ")[0], `"${shown}" has all of the effort`);
+    assert.ok(said === model || (said.endsWith("…") && model.startsWith(said.slice(0, -1))), shown);
+    assert.ok(!/\d\.?…$/.test(said) || /[ -]/.test(model[said.length - 1]), `"${shown}" is not another version's name`);
   }
-  // A narrow upper arc must not make a recorded effort look unset.
   for (const [kind, u] of [["lead", 2.4], ["boss", 3.5]]) {
     const arc = page.run("arcFrame")(kind), sync = page.run("syncArc");
-    arc.model = kind === "lead" ? "GPT-6.3-Astra" : "Gemini 4 Hydrogen";
-    arc.effort = "medium · fast";
-    sync([arc], u);
-    assert.equal(arc.tp.textContent, arc.model, kind + " keeps the normal textPath");
-    assert.equal(arc.note.textContent, "medium", kind + " shows effort without hover");
+    const says = (model, effort, size) => { Object.assign(arc, { model, effort }); sync([arc], size); return arc.tp.textContent; };
+    assert.equal(says("Opus 5.6", "high · fast", 1), "Opus 5.6 · high · fast");
+    assert.match(says("Gemini 4 Hydrogen Extended", "medium · fast", u), /^Gemini.*… · medium$/, kind);
+    assert.match(says("W".repeat(50), "low", u), /^W+… · low$/, kind);
+    assert.match(says("W".repeat(50), "", u), /^W+…$/, kind);
+    assert.equal(says("Opus 5.6", "", u), "Opus 5.6");
+    assert.equal(says("", "", u), "");
+    assert.equal(arc.node.hasAttribute("data-empty"), true);
     assert.equal(arc.node.querySelectorAll("text").length, 1);
-    assert.equal(arc.tp.hasAttribute("textLength"), false);
-    arc.effort = "";
-    sync([arc], u);
-    assert.equal(arc.node.textContent, arc.model);
-    arc.effort = "high";
-    sync([arc], 1);
-    assert.equal(arc.node.textContent, arc.model + " · high");
-    assert.equal(arc.tp.textContent, arc.node.textContent);
-    assert.equal(arc.note.textContent, "");
-    arc.effort = "fast";
-    sync([arc], u);
-    assert.equal(arc.node.textContent, arc.model);
-    arc.model = "W".repeat(50);
-    arc.effort = "low";
-    sync([arc], u);
-    assert.match(arc.tp.textContent, /^W+…$/);
-    assert.equal(arc.note.textContent, "low");
+    assert.equal(arc.tp.hasAttribute("textLength"), false, "in its own letters");
   }
-  // One long name moves all efforts on this layer, including the short ones.
+  // On an ordinary floor these are there in full at any size of the text: as wide as Chromium and WebKit have them at the largest.
+  const [ARC_SPEC, arcRadius, arcReach] = ["ARC_SPEC", "arcRadius", "arcReach"].map((name) => page.run(name));
+  for (const [name, wide] of [["Opus 5.6 · low", 177.7], ["GPT-6.3-Astra · medium", 304.8], ["Gemini 4 Neon · medium", 304.4]]) for (const kind of ["", "lead", "review", "pro"])
+    assert.ok(wide <= 2 * arcRadius("lead", 2.35, kind) * arcReach("lead", 2.35), `${name} on the rim of ${kind || "a direct report"}`);
+  // And whatever is there ends before the mark at three or nine o'clock and the ground around it (chat.css: 16 units and 2).
+  assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{ --size: calc\(16 \* var\(--u\)\);[^}]*box-shadow: 0 0 0 calc\(2 \* var\(--u\)\) var\(--bg\)/);
+  for (let u = 1; u <= 3.5; u += 0.05) for (const kind of ["", "lead", "review", "pro"]) {
+    const reach = arcReach("lead", u), base = arcRadius("lead", u, kind), at = Math.PI / 2 + 0.06, { R } = ARC_SPEC.lead;
+    for (const r of [base, base + 9.24 * u]) assert.ok(Math.hypot(R * Math.sin(at) - r * Math.sin(reach), -R * Math.cos(at) + r * Math.cos(reach)) >= 10 * u, `${kind} at ${u.toFixed(2)}`);
+  }
+  // Each wheel says its own, however long another's is.
   const mixed = office(), wheel = (key, model, effort) => desk(key, null, { role: "工作区交付验收", identity: { provider: "claude", model, model_short: model }, effort });
-  const short = wheel("opus", "Opus 5.6", "high");
-  mixed.draw(chat(short, wheel("long", "W".repeat(60), "medium"), wheel("bare", "Opus 5.6", "")), true);
-  assert.equal(mixed.node("opus").querySelector(".arc-meta textPath").textContent, "Opus 5.6");
-  assert.equal(mixed.node("opus").querySelector(".desk-effort").textContent, "high");
-  assert.equal(mixed.node("bare").querySelector(".desk-effort").textContent, "");
-  mixed.draw(chat(short));
-  assert.equal(mixed.node("opus").querySelector(".arc-meta textPath").textContent, "Opus 5.6 · high");
-  assert.equal(mixed.node("opus").querySelector(".desk-effort").textContent, "");
+  const says = (key) => mixed.node(key).querySelector(".arc-meta textPath").textContent;
+  mixed.draw(chat(wheel("opus", "Opus 5.6", "high"), wheel("long", "W".repeat(60), "medium"), wheel("bare", "Opus 5.6", "")), true);
+  assert.equal(says("opus"), "Opus 5.6 · high");
+  assert.match(says("long"), /^W+… · medium$/);
+  assert.equal(says("bare"), "Opus 5.6");
+  assert.equal(mixed.el.floor.querySelector(".desk-effort"), null, "the effort is on the rim and nowhere else");
+  assert.doesNotMatch(readFileSync(`${__dirname}/../chat.css`, "utf8"), /desk-effort/);
   // Static .arc-meta mounts on boss and full layer-2 desks (never inside rotating .gear b), while linear/aria keep full info.
   const o = office(), some = (effort) => desk(`d${effort}`, null, { role: "编排卡点", identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort });
   o.draw(chat(some("xhigh"), some("")), true);
@@ -2825,7 +2827,7 @@ test("the wheels of a floor all show their model or none does, and no name meets
       const said = lines.join("").replace(/\s/g, ""), full = label.dataset.fullName.replace(/\s/g, "");
       assert.ok(said === full || (said.endsWith("…") && full.startsWith(said.slice(0, -1)) && said.length > 3), at);
       const model = arc.querySelector("textPath").textContent;
-      if (!off) assert.match(lead.querySelector(".desk-effort").textContent || model, /(?:^| · )(xhigh|high)$/, at);
+      if (!off) assert.match(model, /[^ ] · (xhigh|high)$/, at);
       if (off || !model) return false;
       const r = Number(/A([\d.]+) /.exec(arc.querySelector("path").getAttribute("d"))[1]) - 0.08 * 12 * u;
       for (const [x, h] of [[0.08, 0.028], [0.16, 0.056]]) assert.ok((r - Math.hypot(x * scene, top + h * scene - lift)) * k >= 1.6, `${at}: hair, ears and horns keep clear of ${model}`);
@@ -3202,12 +3204,12 @@ test("a card that is due while the camera moves waits until it has arrived", () 
   assert.equal(o.peek.hidden, false);
 });
 
-test("a model too long for the rim is cut short there, never left out or run off its end", () => {
-  const run = office().page.run, [cut, width] = ["cutArcModel", "measureArcPx"].map(run);
-  assert.equal(cut("Gemini 3.1 Pro Preview", 110, 12), "Gemini 3.1 Pro…");
-  assert.equal(cut("Supercalifragilistic", 60, 12), "Superca…");
-  assert.equal(cut("Opus 5.6", 1, 12), "", "not even one letter");
-  for (const room of [40, 60, 80, 110]) assert.ok(width(cut("Gemini 3.1 Pro Preview", room, 12), 12) <= room);
+test("a model too long for its place at a table is cut short there, at a word if it can be, and never run off its end", () => {
+  const run = office().page.run, [cut, width] = ["cutArcModel", "seatWidth"].map(run);
+  assert.equal(cut("Gemini 3.1 Pro Preview", 114, 12, / /g), "Gemini 3.1 Pro…");
+  assert.equal(cut("Supercalifragilistic", 61, 12, / /g), "Superca…");
+  assert.equal(cut("Opus 5.6", 1, 12, / /g), "", "not even one letter");
+  for (const room of [40, 60, 80, 110]) assert.ok(width(cut("Gemini 3.1 Pro Preview", room, 12, / /g), 12) <= room);
 });
 
 test("the numbers and labels of the canvas are set in the floor's one unit, large enough to read in the overview", () => {

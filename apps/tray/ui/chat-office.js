@@ -114,10 +114,15 @@ const ARC_SPEC = {
   lead: {
     R: 144, rim: 137.0,
     markRim: { lead: 135.1, review: 135.1, pro: 134.4 },
-    outer: 134, span: (74 * Math.PI) / 180, maxSpan: (80 * Math.PI) / 180,
+    outer: 134, maxSpan: (83 * Math.PI) / 180, less: (4.6 * Math.PI) / 180,
   },
-  boss: { R: 232, rim: 229.2, outer: 224, span: (66 * Math.PI) / 180, maxSpan: (77 * Math.PI) / 180 },
+  boss: { R: 232, rim: 229.2, outer: 224, maxSpan: (69 * Math.PI) / 180, less: 0 },
 };
+// How far to either side of noon the words may go (0173-office-themes.md has what was measured). In a wheel they end before the
+// mark at three or nine o'clock, which grows with the text: from the largest of an ordinary floor on by `less` for each unit. On
+// the dial they end before what stands on the desks of the hosts.
+const arcReach = (kind, u) => ARC_SPEC[kind].maxSpan - ARC_SPEC[kind].less * Math.max(0, u - 2.35);
+const ARC_SPARE = 0.06; // the line goes on a little past them: a letter whose middle is off its end is not drawn
 function arcRim(kind, markKind = "") {
   const spec = ARC_SPEC[kind];
   return spec.markRim?.[markKind] || spec.rim;
@@ -140,12 +145,11 @@ function arcLine(attrs = {}) {
   return { path, tp, nodes: [svg("defs", {}, path), svg("text", {}, tp)] };
 }
 function arcFrame(kind) {
-  const { R, outer, span } = ARC_SPEC[kind], { path, tp, nodes } = arcLine();
-  path.setAttribute("d", arcPathD(outer - 16, span));
+  const { R, outer, maxSpan } = ARC_SPEC[kind], { path, tp, nodes } = arcLine();
+  path.setAttribute("d", arcPathD(outer - 16, maxSpan));
   const node = svg("svg", { class: "arc-meta", viewBox: `${-R} ${-R} ${2 * R} ${2 * R}`, "aria-hidden": "true" }, ...nodes);
   node.dataset.arcKind = kind;
-  const note = h("span.desk-effort", { "aria-hidden": "true" });
-  return { node, path, tp, note, kind, model: "", effort: "" };
+  return { node, path, tp, kind, model: "", effort: "" };
 }
 let arcMeasureCtx = null;
 function arcMeasureFont(fontPx, weightToken = "--fw-regular") {
@@ -169,21 +173,23 @@ function measureArcPx(text, fontPx, weightToken = "--fw-regular") {
   for (const ch of text) w += ch.charCodeAt(0) > 127 ? fontPx * 0.98 : fontPx * 0.56;
   return w;
 }
-function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
-  if (!model && !effort) return "";
-  if (!model) return measureArcPx(effort, fontPx) <= maxPx ? effort : "";
-  const full = effort ? `${model} · ${effort}` : model;
-  if (measureArcPx(full, fontPx) <= maxPx) return full;
-  if (effort && / · fast$/.test(effort)) {
-    const noFast = `${model} · ${effort.replace(/ · fast$/, "")}`;
-    if (measureArcPx(noFast, fontPx) <= maxPx) return noFast;
+const seatWidth = (s, font) => measureArcPx(s, font) + s.length * 0.01 * font; // on a rim and at a table letters stand .01em further apart (chat.css)
+// What the rim says: the model and, right after it, the effort. Where that is too long fast goes first, then the end of the model
+// as far as it has to, and never the effort. Part of a version would be another's, so a number is there in one piece or not at all.
+function fitArcMeta(model, effort, maxPx, fontPx) {
+  const level = effort.replace(/(?:^| · )fast$/, ""), fits = (text) => seatWidth(text, fontPx) <= maxPx;
+  const whole = [effort, level].map((tail) => [model, tail].filter(Boolean).join(" · ")).find(fits);
+  if (whole != null) return whole;
+  const all = letters(model), tail = level && ` · ${level}`;
+  for (let n = all.length - 1; n > 0; n--) {
+    const part = all.slice(0, n).join(""), kept = (/[\d.]/.test(all[n]) ? part.replace(/\d[\d.]*$/, "") : part).replace(/[\s.-]+$/, "");
+    if (kept && fits(`${kept}…${tail}`)) return `${kept}…${tail}`;
   }
-  // Never clip the model name on SVG textPath: show it whole if it fits the arc, otherwise hide (hover still shows it).
-  return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
+  return fits(level) ? level : "";
 }
-// A model too long for the rim of a wheel is cut short, at a word if it can be: the wheels all say theirs, or none does.
-function cutArcModel(model, maxPx, fontPx, breaks = / /g, measure = measureArcPx) {
-  const fits = (part) => measure(`${part}…`, fontPx) <= maxPx;
+// At a table a model too long for its place is cut short at a word, if it can be.
+function cutArcModel(model, maxPx, fontPx, breaks) {
+  const fits = (part) => seatWidth(`${part}…`, fontPx) <= maxPx;
   for (const { index } of [...model.matchAll(breaks)].reverse()) {
     const part = model.slice(0, index).trimEnd();
     if (part && fits(part)) return `${part}…`;
@@ -195,7 +201,6 @@ function cutArcModel(model, maxPx, fontPx, breaks = / /g, measure = measureArcPx
 // The upper line is the shorter arc. Keep the hyphen with the preceding word and
 // balance by measured width. If no pair fits, leave the longest whole prefix above.
 const SEAT_FONT = 11; // .stage .seat .card text in chat.css
-const seatWidth = (s, font) => measureArcPx(s, font) + s.length * 0.01 * font;
 function seatLines(model, font, middle, upper, lower) {
   const width = (s) => seatWidth(s, font);
   if (width(model) <= middle) return [model];
@@ -216,26 +221,15 @@ function seatLines(model, font, middle, upper, lower) {
   if (best) return best;
   // A single unbreakable word can only be elided on its own line.
   const [first, rest] = prefix || ["", model];
-  const last = cutArcModel(rest, first ? lower : middle, font, /[ -]/g, seatWidth);
+  const last = cutArcModel(rest, first ? lower : middle, font, /[ -]/g);
   return first ? [first, last] : [last];
 }
-// Measure the whole layer before writing it. A missing fast flag alone never moves the efforts.
+// Each wheel for itself, however long what another says.
 function syncArc(arcs, u) {
-  const font = 12 * u;
-  const lines = arcs.map((arc) => {
-    const { span, maxSpan } = ARC_SPEC[arc.kind], r = arcRadius(arc.kind, u, arc.markKind);
-    const usable = 2 * r * (span - 0.06), limit = 2 * r * (maxSpan - 0.06);
-    const line = fitArcMeta(arc.model, arc.effort, usable, font, limit);
-    const effort = arc.effort.replace(/(?:^| · )fast$/, "");
-    return { arc, line, effort, r, usable, limit, span, maxSpan };
-  });
-  const separate = lines.some(({ arc, effort, line }) => effort && (!line || line === arc.model));
-  for (const { arc, line, effort, r, usable, limit, span, maxSpan } of lines) {
-    let shown = separate && effort && line ? arc.model : line;
-    if (!shown && arc.model && (effort || arc.kind === "lead")) shown = cutArcModel(arc.model, limit, font);
-    setAttr(arc.path, "d", arcPathD(r, measureArcPx(shown, font) > usable ? maxSpan : span));
+  for (const arc of arcs) {
+    const r = arcRadius(arc.kind, u, arc.markKind), reach = arcReach(arc.kind, u), shown = fitArcMeta(arc.model, arc.effort, 2 * r * reach, 12 * u);
+    setAttr(arc.path, "d", arcPathD(r, reach + ARC_SPARE));
     setText(arc.tp, shown);
-    setText(arc.note, separate ? effort : "");
     setAttr(arc.node, "data-empty", shown ? null : "");
   }
 }
@@ -408,7 +402,7 @@ function dressBossSet(rec, host) {
   rec.bossSet = set;
   rec.chair.src = ART.url(`office/${set ? `boss-chair-${set}` : "chair"}.webp`);
   if (set) rec.desk.src = ART.url(`office/boss-desk-${set}.webp`);
-  rec.front?.replaceChildren(set ? rec.desk : rec.plain, rec.laptop, rec.arc.note);
+  rec.front?.replaceChildren(set ? rec.desk : rec.plain, rec.laptop);
   rec.laptop.laptop.dress(set);
 }
 function linearOffice() {
@@ -916,7 +910,7 @@ function deskArt(rec, d, compact) {
     rec.arc = arcFrame("lead");
     rec.front = h("div.front", {}, (rec.desk = drawnDesk()),
       img("l-desk", MUGS[idx % MUGS.length]),
-      img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid), rec.arc.note);
+      img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid));
     rec.scene = h("div.scene", {}, img("l-chair", "chair"), rec.front);
   }
   if (rec.scene.parentNode !== rec.el) {
@@ -2327,7 +2321,7 @@ const Orbit = (() => {
         writeLine(seat.nm, baseline, names[0]);
         writeLine(seat.next, baseline + line, names[1] || "");
         const r = baseline + names.length * line;
-        writeLine(seat.plate, r, seatWidth(seat.role, font) <= available(r) ? seat.role : cutArcModel(seat.role, available(r), font, / /g, seatWidth));
+        writeLine(seat.plate, r, seatWidth(seat.role, font) <= available(r) ? seat.role : cutArcModel(seat.role, available(r), font, / /g));
       }
     }
   }
@@ -2348,8 +2342,7 @@ const Orbit = (() => {
     const wheels = [...nodes].filter((node) => node !== el.boss && !isRoom(node));
     const models = modelsFit(text, plate, [...new Set(wheels.map((node) => leadOf(node)?.dataset.kind || ""))]);
     world.toggleAttribute("data-hide-models", !models);
-    syncArc([state.bossRec.arc], text);
-    syncArc(wheels.map((node) => state.deskRecs.get(leadOf(node)?.dataset.key)?.arc).filter(Boolean), text);
+    syncArc([state.bossRec, ...wheels.map((node) => state.deskRecs.get(leadOf(node)?.dataset.key))].map((rec) => rec?.arc).filter(Boolean), text);
     for (const node of wheels) {
       standName(node, models);
       for (const desk of node === leadOf(node) ? [] : crowd(node)) {

@@ -42,8 +42,7 @@ globalThis.OfficeLook = (() => {
 
   // ---- what people sit at. A desk is drawn in the box of the pictures a supervisor's own furniture is (art/office/boss-desk-*.webp,
   // 399 by 200) and in the same view: TOP is the plane seen from above, `lip` where its front ends, `foot` and `far` where the legs
-  // stand. What the host has nothing for (`boss`) is a little thicker and has a few things on it. The middle of a desk ends at its
-  // front, for an effort may hang there (.desk-effort). `d`s that look alike are one path: there is a desk for everyone.
+  // stand. What the host has nothing for (`boss`) is a little thicker and has a few things on it. `d`s that look alike are one path: there is a desk for everyone.
   const line = (cls, ...d) => svg("path", { class: cls, d: d.join("") });
   const both = (side) => side((x) => x) + side((x) => 398 - x); // a desk is the same on either side
   const oval = (x, y, rx, ry = rx) => `M${x - rx} ${y}A${rx} ${ry} 0 1 0 ${x + rx} ${y}A${rx} ${ry} 0 1 0 ${x - rx} ${y}Z`;
