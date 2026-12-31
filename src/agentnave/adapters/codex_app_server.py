@@ -329,6 +329,8 @@ class Thread:
     # exec sends the cwd on a started thread's turn; a resumed thread keeps the one it saved.
     send_cwd: bool = True
     warnings: list[str] = field(default_factory=list[str])
+    resumed: bool = False
+    last_total_usage: dict[str, int] | None = None
 
 
 def _resume_overrides(mode: str, sandbox: str | None) -> dict[str, Any]:
@@ -346,7 +348,7 @@ def _resume_overrides(mode: str, sandbox: str | None) -> dict[str, Any]:
     return {} if sandbox is None else {"sandbox": sandbox}
 
 
-def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool) -> Thread:
+def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool, resumed: bool = False) -> Thread:
     thread_id = _object(result.get("thread")).get("id")
     if not isinstance(thread_id, str) or not thread_id:
         raise RuntimeError("codex app-server returned no thread id")
@@ -354,7 +356,13 @@ def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool) -> Thread:
     resolved = result.get("approvalPolicy")
     auto_review = result.get("approvalsReviewer") in _AUTO_REVIEWERS
     approval = resolved if mode == "bypass" or auto_review else "never"
-    return Thread(thread_id, approval, clean_model(result.get("model")), send_cwd=send_cwd)
+    return Thread(
+        thread_id,
+        approval,
+        clean_model(result.get("model")),
+        send_cwd=send_cwd,
+        resumed=resumed,
+    )
 
 
 def resume_thread(
@@ -369,7 +377,7 @@ def resume_thread(
     if turn.get("model") is not None:
         params["model"] = turn["model"]
     result = connection.request("thread/resume", params)
-    return _thread(result, mode, send_cwd=False)
+    return _thread(result, mode, send_cwd=False, resumed=True)
 
 
 def open_thread(
@@ -448,14 +456,58 @@ def item_event(kind: str, item: dict[str, Any], cwd: str = "") -> dict[str, Any]
     return {"type": kind, "item": mapped}
 
 
-def _usage(token_usage: dict[str, Any]) -> dict[str, Any]:
-    last = _object(token_usage.get("last"))
-    return {
-        "input_tokens": last.get("inputTokens"),
-        "cached_input_tokens": last.get("cachedInputTokens"),
-        "output_tokens": last.get("outputTokens"),
-        "reasoning_output_tokens": last.get("reasoningOutputTokens"),
-    }
+_USAGE_KEYS = (
+    ("input_tokens", "inputTokens"),
+    ("cached_input_tokens", "cachedInputTokens"),
+    ("output_tokens", "outputTokens"),
+    ("reasoning_output_tokens", "reasoningOutputTokens"),
+)
+
+
+def _extract_usage_counts(mapping: dict[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for dst, src in _USAGE_KEYS:
+        val = mapping.get(src)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            counts[dst] = val
+    return counts
+
+
+def _turn_usage(
+    latest_total: dict[str, int] | None,
+    base_total: dict[str, int] | None,
+    last_only: dict[str, int] | None = None,
+    *,
+    resumed: bool = False,
+) -> dict[str, Any] | None:
+    """Compute per-turn usage from idempotent cumulative `total` snapshots.
+
+    - Cold-resumed first turn (`resumed and base_total is None`): `thread/resume` with
+      `excludeTurns=true` provides no reliable pre-turn baseline, so return None rather than
+      guessing from `last` snapshots (which can be re-emitted on rate limits).
+    - Fresh thread (`not resumed`): baseline is 0, so `latest_total` is the exact turn usage;
+      if the stream emitted only `last` without `total`, fall back to `last_only`.
+    - Warm subsequent turn (`base_total` known): `latest_total - base_total` is exact and
+      idempotent against repeated rate-limit snapshots; all-zero deltas omit usage.
+    """
+    if resumed and base_total is None:
+        return None
+    if latest_total:
+        if base_total is None:
+            return dict(latest_total)
+        delta: dict[str, Any] = {}
+        for dst, _ in _USAGE_KEYS:
+            if dst in latest_total:
+                diff = latest_total[dst] - base_total.get(dst, 0)
+                if diff < 0:
+                    return None
+                delta[dst] = diff
+        if not delta or all(v == 0 for v in delta.values()):
+            return None
+        return delta
+    if not resumed and last_only:
+        return dict(last_only)
+    return None
 
 
 def turn_end(turn: dict[str, Any], usage: dict[str, Any] | None) -> dict[str, Any]:
@@ -463,7 +515,13 @@ def turn_end(turn: dict[str, Any], usage: dict[str, Any] | None) -> dict[str, An
     if status == "completed":
         return {"type": "turn.completed", "usage": usage}
     message = _object(turn.get("error")).get("message")
-    return {"type": "turn.failed", "error": {"message": message or f"codex turn {status}"}}
+    event: dict[str, Any] = {
+        "type": "turn.failed",
+        "error": {"message": message or f"codex turn {status}"},
+    }
+    if usage:
+        event["usage"] = usage
+    return event
 
 
 def fail_on_rules_error(connection: Connection) -> None:
@@ -505,7 +563,9 @@ def run_turn(
     if not isinstance(turn_id, str) or not turn_id:
         raise RuntimeError("codex app-server returned no turn id")
     inputs.set_target(connection, thread.id, turn_id)
-    usage: dict[str, Any] | None = None
+    base_total = thread.last_total_usage
+    latest_total: dict[str, int] | None = None
+    last_only: dict[str, int] | None = None
     while True:
         message = connection.notification()
         if (text := warning(message, thread.id)) is not None:
@@ -537,8 +597,15 @@ def run_turn(
         elif method == "error":
             emit({"type": "error", "message": _object(params.get("error")).get("message")})
         elif method == "thread/tokenUsage/updated":
-            usage = _usage(_object(params.get("tokenUsage")))
+            token_usage = _object(params.get("tokenUsage"))
+            if total := _extract_usage_counts(_object(token_usage.get("total"))):
+                latest_total = total
+            elif last := _extract_usage_counts(_object(token_usage.get("last"))):
+                last_only = last
         elif method == "turn/completed":
+            usage = _turn_usage(latest_total, base_total, last_only, resumed=thread.resumed)
+            if latest_total:
+                thread.last_total_usage = latest_total
             return turn_end(turn_payload, usage)
 
 

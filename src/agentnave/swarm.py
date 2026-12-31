@@ -31,7 +31,13 @@ from agentnave.isolated.repo import (
     resolve_target_commit,
 )
 from agentnave.members import CapacityError
-from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.models import (
+    HOST_CLOSED,
+    InvocationError,
+    InvocationRequest,
+    InvocationResult,
+    InvocationStatus,
+)
 from agentnave.native_prompts import mask_secrets, validate_answer
 from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import BotProjectRecord, TaskLineage
@@ -793,6 +799,12 @@ class SwarmCoordinator:
         assert cancel
         if result.status != InvocationStatus.SUCCEEDED or cancel.is_set():
             await self.settle(handle)
+            error = self.manager.cancel_error_of(handle)
+            if result.status == InvocationStatus.SUCCEEDED and error.code == HOST_CLOSED:
+                # Its workers were cut short, so this turn was not the lead's last word.
+                return TurnContinuation(
+                    terminal_result=replace(result, status=InvocationStatus.CANCELLED, error=error)
+                )
             return None
         if not result.session_id:
             await self.settle(handle)
@@ -859,7 +871,9 @@ class SwarmCoordinator:
                 terminal_result=replace(
                     result,
                     status=InvocationStatus.CANCELLED,
-                    error=InvocationError("cancelled", "Cancelled while waiting for workers"),
+                    error=error
+                    if (error := self.manager.cancel_error_of(handle)).code == HOST_CLOSED
+                    else InvocationError("cancelled", "Cancelled while waiting for workers"),
                 )
             )
         group.sleeping = False

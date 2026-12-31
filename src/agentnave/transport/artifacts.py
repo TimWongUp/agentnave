@@ -27,6 +27,7 @@ class IsolationFacts(TypedDict):
     changed_files_from_base: list[str]
     task_changed_files: NotRequired[list[str]]
     diff_base_oid: NotRequired[str | None]
+    diff_shortstat: NotRequired[str]
     task_changed_files_truncated: NotRequired[bool]
     head_oid: str | None
     branch: str
@@ -46,6 +47,8 @@ def isolation_facts(summary: ChangeSummary) -> IsolationFacts:
     }
     if summary.diff_base_oid is not None:
         facts["diff_base_oid"] = summary.diff_base_oid
+    if summary.diff_shortstat:
+        facts["diff_shortstat"] = summary.diff_shortstat
     if summary.task_changed_files_truncated:
         facts["task_changed_files_truncated"] = True
     return facts
@@ -99,6 +102,7 @@ def artifact_row(
     index: MessageIndex,
     cwd: str | None,
     facts: IsolationFacts | None,
+    usage: dict[str, int | float] | None = None,
 ) -> dict[str, object] | None:
     declared = index.card.get("artifacts", "")
     paths = dict.fromkeys(
@@ -107,7 +111,7 @@ def artifact_row(
         for match in groups
         if match
     )
-    if not declared and facts is None:
+    if not declared and facts is None and not usage:
         return None
     artifacts: list[dict[str, object]] = []
     for value in list(paths)[:_MAX_DECLARED_PATHS]:
@@ -123,6 +127,7 @@ def artifact_row(
         "content_sha": index.content_sha,
         **({"declared": declared, "artifacts": artifacts} if declared else {}),
         **({"isolation": facts} if facts is not None else {}),
+        **({"usage": usage} if usage else {}),
     }
 
 

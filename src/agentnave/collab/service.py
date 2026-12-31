@@ -34,7 +34,7 @@ from agentnave.core import (
     WorkerAskNotice,
 )
 from agentnave.members import orchestration_enabled
-from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.models import HOST_CLOSED, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.store import TaskLineage
 from agentnave.transport.references import check_version, extract, parse_reference
 
@@ -699,6 +699,9 @@ class CollabHub:
         lead = spec.swarm if spec is not None else None
         try:
             if self.queue.pending_count(invocation_id) == 0:
+                return
+            if self._conversations.manager.closing:
+                self.queue.cancel_all(invocation_id, HOST_CLOSED)
                 return
             head = self.queue.peek_next(invocation_id)
             can_continue = result.status == InvocationStatus.SUCCEEDED or (

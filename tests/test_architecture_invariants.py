@@ -526,6 +526,7 @@ _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
         "_pool",  # kept idle processes: retained only for reuse, safe to cold start
         "_seq",  # per-process event ordering counter
         "_closed",  # shutdown flag
+        "_closing",  # shutdown flag: attributes later stops to the host closing
         "on_forget",  # wiring callback set by the runtime
         "on_prompt_change",  # wiring callback set by the runtime
         "on_model_change",  # wiring callback set by the runtime

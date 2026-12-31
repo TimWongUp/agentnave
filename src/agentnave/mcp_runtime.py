@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -60,6 +61,7 @@ from agentnave.mcp_payloads import (
     SeatRunPayload,
     TaskIsolationSummaryPayload,
     TaskStartPayload,
+    TokenUsagePayload,
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
@@ -545,6 +547,7 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
         stack.push_async_callback(runtime.scores.shutdown)
         stack.callback(runtime.close_inbox)
         stack.callback(runtime.wait_tasks.close)
+        stack.callback(runtime.manager.begin_shutdown)  # runs first
         try:
             await asyncio.to_thread(runtime.conversations.isolated.recover)
         except (OSError, ValueError):
@@ -1131,6 +1134,26 @@ def invocation_request_error(provider: ProviderName, exc: ValueError) -> ToolErr
     )
 
 
+_COMPACT_PROGRESS_HEADS = 2
+_COMPACT_PROGRESS_CHARS = 200
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _compact_progress_heads(
+    heads: list[str],
+    *,
+    max_items: int = _COMPACT_PROGRESS_HEADS,
+    max_chars: int = _COMPACT_PROGRESS_CHARS,
+) -> list[str]:
+    """Keep the most recent running progress heads compact by collapsing extra whitespace."""
+    compact: list[str] = []
+    for head in heads:
+        cleaned = _WHITESPACE_RE.sub(" ", head).strip()
+        if cleaned:
+            compact.append(cleaned[:max_chars])
+    return compact[-max_items:]
+
+
 def finished_payload(invocation_id: str, result: InvocationResult) -> InvocationPayload:
     payload: InvocationPayload = {
         "invocation_id": invocation_id,
@@ -1148,6 +1171,8 @@ def finished_payload(invocation_id: str, result: InvocationResult) -> Invocation
         payload["session_id"] = result.session_id
     if result.reported_model:
         payload["model"] = result.reported_model
+    if result.usage is not None and (usage := result.usage.to_dict()):
+        payload["usage"] = cast(TokenUsagePayload, usage)
     if result.error:
         payload["error"] = {"code": result.error.code, "message": result.error.message}
     if result.warnings:
@@ -1167,6 +1192,8 @@ def _isolation_summary_payload(summary: ChangeSummary) -> TaskIsolationSummaryPa
             payload["task_changed_files"] = list(summary.task_changed_files)
             if summary.diff_base_oid is not None:
                 payload["diff_base_oid"] = summary.diff_base_oid
+            if summary.diff_shortstat:
+                payload["diff_shortstat"] = summary.diff_shortstat
         if summary.head_oid is not None:
             payload["head_oid"] = summary.head_oid
         if summary.actual_branch is not None:
@@ -1302,8 +1329,9 @@ def update_payload(
         response["activity"] = summary
     if include_progress and (include_running_output or isinstance(update, InvocationError)):
         heads, age = manager.public_progress(invocation_id)
-        if heads:
-            response["progress_heads"] = heads
+        compact_heads = _compact_progress_heads(heads) if heads else []
+        if compact_heads:
+            response["progress_heads"] = compact_heads
         if age is not None:
             response["progress_age_ms"] = age
         latest, _ = manager.recent_output(invocation_id)
@@ -1497,6 +1525,8 @@ def round_payload(
                 seat["progress_heads"] = list(result.progress_heads)
             if result.session_id:
                 seat["session_id"] = result.session_id
+            if result.usage is not None and (usage := result.usage.to_dict()):
+                seat["usage"] = cast(TokenUsagePayload, usage)
             if result.error:
                 seat["error"] = {"code": result.error.code, "message": result.error.message}
             if result.warnings:
@@ -1519,8 +1549,9 @@ def round_payload(
                 seat["activity"] = summary
             if include_output and (include_running_output or run.blockers):
                 heads, age = manager.public_progress(run.invocation_id)
-                if heads:
-                    seat["progress_heads"] = heads
+                compact_heads = _compact_progress_heads(heads) if heads else []
+                if compact_heads:
+                    seat["progress_heads"] = compact_heads
                 if age is not None:
                     seat["progress_age_ms"] = age
                 latest, _ = manager.recent_output(run.invocation_id)

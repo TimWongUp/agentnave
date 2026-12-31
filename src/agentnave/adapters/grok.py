@@ -21,7 +21,13 @@ from agentnave.adapters.base import (
     parse_json_lines,
     parse_json_object,
 )
-from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
+from agentnave.models import (
+    InvocationRequest,
+    InvocationStatus,
+    ProviderActivity,
+    TokenUsage,
+    token_usage,
+)
 from agentnave.temp_dir import usable_temp_dir
 
 
@@ -33,6 +39,72 @@ def _capture_line(line: bytes) -> bytes:
         return line + b"\n"
     # Keep the response boundary used by _last_text_block, not tool/image payloads.
     return b'{"type":"boundary"}\n'
+
+
+def _first_present(mapping: dict[str, object], *keys: str) -> object:
+    for key in keys:
+        if key in mapping and mapping[key] is not None:
+            return mapping[key]
+    return None
+
+
+def _grok_usage(payload: dict[str, object]) -> TokenUsage | None:
+    top_cost = _first_present(payload, "total_cost_usd", "costUSD", "cost_usd")
+    raw = object_dict(payload.get("usage"))
+    if raw:
+        parsed = token_usage(
+            input_tokens=_first_present(raw, "input_tokens", "inputTokens", "prompt_tokens"),
+            output_tokens=_first_present(raw, "output_tokens", "outputTokens", "completion_tokens"),
+            cached_input_tokens=_first_present(
+                raw, "cached_input_tokens", "cachedInputTokens", "cacheReadInputTokens"
+            ),
+            reasoning_output_tokens=_first_present(
+                raw, "reasoning_output_tokens", "reasoningOutputTokens", "reasoningTokens"
+            ),
+            total_tokens=_first_present(raw, "total_tokens", "totalTokens"),
+            cost_usd=_first_present(raw, "cost_usd", "costUSD")
+            if _first_present(raw, "cost_usd", "costUSD") is not None
+            else top_cost,
+        )
+        if parsed is not None:
+            return parsed
+    model_usage = object_dict(payload.get("modelUsage"))
+    if not model_usage:
+        return token_usage(cost_usd=top_cost)
+    sums: dict[str, int] = {}
+    cost_total: float | None = None
+    int_fields = (
+        ("input_tokens", ("input_tokens", "inputTokens", "prompt_tokens")),
+        ("output_tokens", ("output_tokens", "outputTokens", "completion_tokens")),
+        (
+            "cached_input_tokens",
+            ("cached_input_tokens", "cachedInputTokens", "cacheReadInputTokens"),
+        ),
+        (
+            "reasoning_output_tokens",
+            ("reasoning_output_tokens", "reasoningOutputTokens", "reasoningTokens"),
+        ),
+        ("total_tokens", ("total_tokens", "totalTokens")),
+    )
+    for entry in model_usage.values():
+        item = object_dict(entry)
+        if not item:
+            continue
+        for target, keys in int_fields:
+            val = _first_present(item, *keys)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                sums[target] = sums.get(target, 0) + val
+        cost_val = _first_present(item, "costUSD", "cost_usd")
+        if isinstance(cost_val, (int, float)) and not isinstance(cost_val, bool) and cost_val >= 0:
+            cost_total = (cost_total or 0.0) + float(cost_val)
+    return token_usage(
+        input_tokens=sums.get("input_tokens"),
+        output_tokens=sums.get("output_tokens"),
+        cached_input_tokens=sums.get("cached_input_tokens"),
+        reasoning_output_tokens=sums.get("reasoning_output_tokens"),
+        total_tokens=sums.get("total_tokens"),
+        cost_usd=cost_total if cost_total is not None else top_cost,
+    )
 
 
 def _last_text_block(events: list[dict[str, object]]) -> str:
@@ -206,8 +278,9 @@ class GrokAdapter(AdapterHooks):
         normal_stop = stop_reason is None or (
             isinstance(stop_reason, str) and stop_reason.replace("_", "").lower() == "endturn"
         )
+        usage = _grok_usage(payload)
         if returncode == 0 and not explicit_error and normal_stop:
-            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id)
+            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id, usage=usage)
 
         raw_message = str(
             explicit_error
@@ -221,4 +294,4 @@ class GrokAdapter(AdapterHooks):
             if isinstance(stop_reason, str) and stop_reason.lower() == "refusal"
             else failure_status(message)
         )
-        return ParsedProviderResult(status, output, session_id, message)
+        return ParsedProviderResult(status, output, session_id, message, usage=usage)
