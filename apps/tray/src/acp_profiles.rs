@@ -7,6 +7,7 @@
 use crate::data_files::write_atomic;
 use crate::response::Response;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -196,40 +197,104 @@ pub(crate) fn validate(document: &Value) -> Result<Value, String> {
     }))
 }
 
-pub(crate) fn read(root: &Path) -> Result<Value, String> {
+fn reject_symlink(path: &Path) -> Result<(), String> {
+    if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(format!("{FILE} 不能为符号链接"));
+    }
+    Ok(())
+}
+
+fn revision_of_bytes(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn read_with_revision(root: &Path) -> Result<(Value, String), String> {
     let path = root.join(FILE);
+    reject_symlink(&path)?;
     let raw = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(default_document()),
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok((default_document(), "missing".into()));
+        }
         Err(_) => return Err(format!("无法读取 {FILE}")),
     };
+    let rev = revision_of_bytes(raw.as_bytes());
     let parsed: Value =
         serde_json::from_str(&raw).map_err(|_| format!("{FILE} 不是有效的 JSON 文件"))?;
-    validate(&parsed)
+    let validated = validate(&parsed)?;
+    Ok((validated, rev))
 }
 
+pub(crate) fn read(root: &Path) -> Result<Value, String> {
+    read_with_revision(root).map(|(doc, _)| doc)
+}
+
+#[cfg(test)]
 pub(crate) fn save(root: &Path, document: &Value) -> Result<Value, String> {
-    let normalized = validate(document)?;
-    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    write_atomic(root, FILE, &normalized)?;
-    Ok(normalized)
+    save_checked(root, document, None)
+        .map(|(doc, _)| doc)
+        .map_err(|(_, e)| e)
 }
 
-pub(crate) fn delete_profile(root: &Path, id: &str) -> Result<Value, String> {
+fn save_checked(
+    root: &Path,
+    document: &Value,
+    expected_revision: Option<&str>,
+) -> Result<(Value, String), (u16, String)> {
+    let normalized = validate(document).map_err(|e| (400, e))?;
+    let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (_, current_rev) = read_with_revision(root).map_err(|e| {
+        (
+            409,
+            format!("当前 {FILE} 已损坏或不可安全读取（{e}），已拒绝覆盖以防数据丢失；请先修复或移除该文件"),
+        )
+    })?;
+    if let Some(expected) = expected_revision
+        && expected != current_rev
+    {
+        return Err((409, format!("{FILE} 已被其他操作修改，请刷新后再保存")));
+    }
+    write_atomic(root, FILE, &normalized).map_err(|e| (500, e))?;
+    let (_, new_rev) = read_with_revision(root).map_err(|e| (500, e))?;
+    Ok((normalized, new_rev))
+}
+
+fn delete_profile_checked(
+    root: &Path,
+    id: &str,
+    expected_revision: Option<&str>,
+) -> Result<(Value, String), (u16, String)> {
     if !valid_id(id) {
-        return Err(format!("无效的 ACP 配置 ID {id:?}"));
+        return Err((400, format!("无效的 ACP 配置 ID {id:?}")));
     }
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut doc = read(root)?;
+    let (mut doc, current_rev) = read_with_revision(root).map_err(|e| {
+        (
+            409,
+            format!("当前 {FILE} 已损坏或不可安全读取（{e}），已拒绝覆盖；请先修复或移除该文件"),
+        )
+    })?;
+    if let Some(expected) = expected_revision
+        && expected != current_rev
+    {
+        return Err((409, format!("{FILE} 已被其他操作修改，请刷新后再删除")));
+    }
     if let Some(profiles) = doc["profiles"].as_object_mut() {
         profiles.remove(id);
     }
     if doc["default_profile"].as_str() == Some(id) {
         doc["default_profile"] = Value::Null;
     }
-    let normalized = validate(&doc)?;
-    write_atomic(root, FILE, &normalized)?;
-    Ok(normalized)
+    let normalized = validate(&doc).map_err(|e| (400, e))?;
+    write_atomic(root, FILE, &normalized).map_err(|e| (500, e))?;
+    let (_, new_rev) = read_with_revision(root).map_err(|e| (500, e))?;
+    Ok((normalized, new_rev))
 }
 
 /// Check whether a profile's executable exists on disk or in PATH without executing it.
@@ -272,18 +337,20 @@ fn detected_map(document: &Value) -> Value {
 }
 
 pub(crate) fn state(root: &Path) -> Value {
-    match read(root) {
-        Ok(doc) => {
+    match read_with_revision(root) {
+        Ok((doc, revision)) => {
             let detected = detected_map(&doc);
             json!({
                 "document": doc,
                 "detected": detected,
+                "revision": revision,
                 "error": null
             })
         }
         Err(error) => json!({
             "document": default_document(),
             "detected": {},
+            "revision": null,
             "error": error
         }),
     }
@@ -323,16 +390,18 @@ fn request_with_preview(
                 Err(_) => return Response::error(400, "请求体不是有效的 JSON"),
             };
             let doc = payload.get("document").unwrap_or(&payload);
-            match save(root, doc) {
-                Ok(saved) => {
+            let expected_revision = payload.get("expected_revision").and_then(Value::as_str);
+            match save_checked(root, doc, expected_revision) {
+                Ok((saved, revision)) => {
                     let detected = detected_map(&saved);
                     Response::json(&json!({
                         "document": saved,
                         "detected": detected,
+                        "revision": revision,
                         "error": null
                     }))
                 }
-                Err(error) => Response::error(400, &error),
+                Err((status, error)) => Response::error(status, &error),
             }
         }
         ("POST", "/api/acp-profiles/delete") => {
@@ -343,16 +412,18 @@ fn request_with_preview(
             let Some(id) = payload.get("id").and_then(Value::as_str) else {
                 return Response::error(400, "缺少要删除的 id");
             };
-            match delete_profile(root, id) {
-                Ok(saved) => {
+            let expected_revision = payload.get("expected_revision").and_then(Value::as_str);
+            match delete_profile_checked(root, id, expected_revision) {
+                Ok((saved, revision)) => {
                     let detected = detected_map(&saved);
                     Response::json(&json!({
                         "document": saved,
                         "detected": detected,
+                        "revision": revision,
                         "error": null
                     }))
                 }
-                Err(error) => Response::error(400, &error),
+                Err((status, error)) => Response::error(status, &error),
             }
         }
         ("DELETE", rest) if rest.starts_with("/api/acp-profiles/") => {
@@ -362,16 +433,17 @@ fn request_with_preview(
             else {
                 return Response::error(400, "无效的 ACP 配置 ID");
             };
-            match delete_profile(root, id) {
-                Ok(saved) => {
+            match delete_profile_checked(root, id, None) {
+                Ok((saved, revision)) => {
                     let detected = detected_map(&saved);
                     Response::json(&json!({
                         "document": saved,
                         "detected": detected,
+                        "revision": revision,
                         "error": null
                     }))
                 }
-                Err(error) => Response::error(400, &error),
+                Err((status, error)) => Response::error(status, &error),
             }
         }
         _ => Response::not_found(),
@@ -496,5 +568,76 @@ mod tests {
             let bad = request_with_preview(dir.path(), "DELETE", bad_path, Some("1"), b"", false);
             assert_eq!(bad.status, 400, "expected 400 for {bad_path}");
         }
+    }
+
+    #[test]
+    fn corrupt_file_and_stale_revision_refuse_overwrite_with_409() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1) Corrupt acp.json must NOT be overwritten by PUT.
+        let corrupt_bytes = b"{ broken json,,,";
+        fs::write(dir.path().join(FILE), corrupt_bytes).unwrap();
+        let put = request_with_preview(
+            dir.path(),
+            "PUT",
+            "/api/acp-profiles",
+            Some("1"),
+            br#"{"version":1,"default_profile":null,"profiles":{}}"#,
+            false,
+        );
+        assert_eq!(put.status, 409);
+        assert_eq!(fs::read(dir.path().join(FILE)).unwrap(), corrupt_bytes);
+
+        // 2) Stale expected_revision must be rejected with 409 (prevents resurrecting deleted profile).
+        fs::remove_file(dir.path().join(FILE)).unwrap();
+        let initial_body = serde_json::to_vec(&json!({
+            "document": {
+                "version": 1,
+                "default_profile": "a",
+                "profiles": {"a": {"label": "A", "command": ["a-cli"]}}
+            },
+            "expected_revision": "missing"
+        }))
+        .unwrap();
+        let created = request_with_preview(
+            dir.path(),
+            "PUT",
+            "/api/acp-profiles",
+            Some("1"),
+            &initial_body,
+            false,
+        );
+        assert_eq!(created.status, 200);
+        let created_json: Value = serde_json::from_slice(&created.body).unwrap();
+        let rev1 = created_json["revision"].as_str().unwrap().to_owned();
+
+        let del = request_with_preview(
+            dir.path(),
+            "DELETE",
+            "/api/acp-profiles/a",
+            Some("1"),
+            b"",
+            false,
+        );
+        assert_eq!(del.status, 200);
+
+        let stale_body = serde_json::to_vec(&json!({
+            "document": {
+                "version": 1,
+                "default_profile": "a",
+                "profiles": {"a": {"label": "A", "command": ["a-cli"]}}
+            },
+            "expected_revision": rev1
+        }))
+        .unwrap();
+        let conflict = request_with_preview(
+            dir.path(),
+            "PUT",
+            "/api/acp-profiles",
+            Some("1"),
+            &stale_body,
+            false,
+        );
+        assert_eq!(conflict.status, 409);
+        assert_eq!(read(dir.path()).unwrap()["profiles"], json!({}));
     }
 }

@@ -3045,4 +3045,20 @@ fn opencode_connect_writes_official_local_schema_preserves_jsonc_and_uninstalls(
     let after_doc = row.read().unwrap();
     assert!(after_doc.entry.is_none());
     assert_eq!(after_doc.rest["mcp"]["servers"]["other"]["type"], "local");
+
+    // Takeover of a legacy entry strips forbidden keys (`enabled`, `args`, `env`) and migrates custom env vars.
+    save(
+        &jsonc,
+        "{\n  \"mcp\": {\n    \"servers\": {\n      \"agentnave\": {\n        \"command\": [\"/old/agentnave-mcp\", \"--stale\"],\n        \"args\": [\"--bad\"],\n        \"enabled\": true,\n        \"env\": { \"USER_KEEP\": \"1\" }\n      }\n    }\n  }\n}\n",
+    );
+    let takeover = hosts.action("connect", &json!({"id": "opencode"})).unwrap();
+    assert_eq!(takeover["ok"], true, "{takeover}");
+    let taken = row.read().unwrap().entry.expect("entry after takeover");
+    assert_eq!(taken["type"], "local");
+    assert_eq!(taken["command"].as_array().unwrap().len(), 1);
+    assert_eq!(taken["environment"]["USER_KEEP"], "1");
+    assert_eq!(taken["environment"]["AGENTNAVE_HOST"], "opencode");
+    assert!(taken.get("enabled").is_none());
+    assert!(taken.get("args").is_none());
+    assert!(taken.get("env").is_none());
 }

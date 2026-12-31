@@ -243,6 +243,7 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
             description: "剪辑视频".into(),
             provider: None,
             account: None,
+            acp_profile: None,
             model: None,
             effort: None,
             fast: false,

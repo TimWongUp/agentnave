@@ -180,3 +180,44 @@ test("edit refills textarea values, validates errors, and delete removes profile
   assert.ok(calls.some((c) => c.method === "DELETE" && c.url === "/api/acp-profiles/goose"));
   assert.equal(AN.acpProfiles.getProfiles().length, 0);
 });
+
+test("duplicate id rejected in add mode and multiline env preserved cleanly", async () => {
+  const { AN, mount, calls } = createHarness({
+    lang: "zh",
+    initialDoc: {
+      version: 1,
+      default_profile: "goose",
+      profiles: {
+        goose: {
+          label: "My Goose",
+          command: ["goose", "acp"],
+          env: { CERT: "LINE1\nLINE2" },
+        },
+      },
+    },
+  });
+  await AN.acpProfiles.refresh();
+
+  // Adding a profile with an existing ID must be rejected instead of overwriting.
+  const addBtn = walk(mount, (n) => n.tagName === "BUTTON" && n.textContent === "添加 ACP CLI")[0];
+  addBtn.listeners.click[0]();
+  const gooseTpl = walk(mount, (n) => n.tagName === "BUTTON" && n.textContent === "Goose ACP")[0];
+  gooseTpl.listeners.click[0]();
+  const form = walk(mount, (n) => n.tagName === "FORM")[0];
+  form.listeners.submit[0]({ preventDefault() {} });
+  const alert = walk(mount, (n) => n.attrs?.role === "alert")[0];
+  assert.ok(alert && alert.textContent.includes("已存在"));
+  assert.equal(calls.filter((c) => c.method === "PUT").length, 0);
+
+  // Editing a profile with multiline env serializes as JSON and roundtrips cleanly.
+  const editBtn = walk(mount, (n) => n.tagName === "BUTTON" && n.textContent === "编辑")[0];
+  editBtn.listeners.click[0]();
+  const textareas = walk(mount, (n) => n.tagName === "TEXTAREA");
+  assert.ok(textareas[1].value.trim().startsWith("{"));
+  const editForm = walk(mount, (n) => n.tagName === "FORM")[0];
+  editForm.listeners.submit[0]({ preventDefault() {} });
+  await new Promise((r) => setImmediate(r));
+  const put = calls.find((c) => c.method === "PUT");
+  assert.ok(put);
+  assert.equal(put.body.document.profiles.goose.env.CERT, "LINE1\nLINE2");
+});

@@ -288,12 +288,22 @@ impl Host {
     fn set_command(&self, entry: &mut Value, path: &Path) {
         if self.boss == "opencode" {
             entry["type"] = json!("local");
-            if let Some(items) = entry["command"].as_array_mut()
-                && !items.is_empty()
-            {
-                items[0] = json!(path);
-            } else {
-                entry["command"] = json!([path]);
+            entry["command"] = json!([path]);
+            // Strict Mcp.LocalConfigEncoded (additionalProperties: false): migrate any legacy
+            // `env` entries into `environment` and strip forbidden keys (`enabled`, `args`, `env`).
+            if let Some(obj) = entry.as_object_mut() {
+                obj.remove("enabled");
+                obj.remove("args");
+                if let Some(Value::Object(legacy_env)) = obj.remove("env") {
+                    let target = obj
+                        .entry("environment")
+                        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                    if let Some(env_map) = target.as_object_mut() {
+                        for (k, v) in legacy_env {
+                            env_map.entry(k).or_insert(v);
+                        }
+                    }
+                }
             }
         } else {
             entry["command"] = json!(path);

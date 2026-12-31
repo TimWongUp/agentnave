@@ -1544,6 +1544,17 @@ def single_review_status[Role: str](
             reason = "CLI is disabled in the App"
         elif not installed(seat.provider):
             reason = "CLI is not installed"
+        elif seat.provider == "acp" and seat.acp_profile is not None:
+            from agentnave.adapters.acp import acp_profile_unavailable_reason
+
+            reason = acp_profile_unavailable_reason(seat.acp_profile)
+            if reason is None and member is not None and member.error is not None:
+                reason = member.error
+            elif reason is None and (limit := full.get((seat.provider, seat.account))) is not None:
+                reason = full_reason(seat.provider, seat.account, limit)
+                blocked_by = "limit"
+            elif reason is None and seat.fast:
+                reason = fast_refusal(seat.provider, seat.account, seat.model, Path.cwd())
         elif member is not None and member.error is not None:
             reason = member.error
         elif (limit := full.get((seat.provider, seat.account))) is not None:

@@ -356,6 +356,8 @@ class StartArguments:
         same_seat = explicit_seat_name is None or explicit_seat_name == (task.seat or "").strip()
         if self.seat is not None or role in ("", task.role):
             self.seat = self._inherited(self.seat, task.seat, "seat")
+        if task.acp_profile:
+            self.history["profile"] = task.acp_profile
         if task.model:
             self.history["model"] = task.model
             if task.effort:
@@ -366,14 +368,18 @@ class StartArguments:
             self.explicit_model = True
 
     def apply_history(self, options: dict[str, ProviderOption]) -> dict[str, ProviderOption]:
-        """Keep a resumed thread on its last model unless the caller or a seat chose one.
+        """Keep a resumed thread on its last model and ACP profile unless overridden.
 
-        Otherwise a resume without options falls back to the App or CLI default model, which
-        may be a different and costlier one than the thread was started with.
+        Otherwise a resume without options falls back to the App or CLI default model/profile,
+        which may target a different CLI or costlier model than the thread was started with.
         """
-        if "model" in options or "model" not in self.history:
-            return options
-        result = {**options, "model": self.history["model"]}
+        result = dict(options)
+        if "profile" in self.history and "profile" not in result:
+            result["profile"] = self.history["profile"]
+            self.defaults.append("profile (session_id history)")
+        if "model" in result or "model" not in self.history:
+            return result
+        result["model"] = self.history["model"]
         self.defaults.append("model (session_id history)")
         for key in ("effort", "fast"):
             if key in self.history and key not in result:
@@ -599,7 +605,13 @@ def effective_seat(
             (
                 c.alone()
                 for c in [configured, *configured.fallbacks]
-                if c.key() == (arguments.provider, arguments.account, arguments.history["model"])
+                if (c.provider, c.account, c.model, c.acp_profile)
+                == (
+                    arguments.provider,
+                    arguments.account,
+                    arguments.history["model"],
+                    arguments.history.get("profile"),
+                )
             ),
             configured,
         )

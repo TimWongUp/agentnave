@@ -322,6 +322,7 @@ def _resolve_bot_swarm_target(
         model = resumed.model or choice.model
         effort = (resumed.effort or "").strip() or None
         fast = resumed.fast
+        acp_profile = resumed.acp_profile or choice.acp_profile
         fallback: SeatFallback | None = None
     else:
         picked = None
@@ -344,12 +345,15 @@ def _resolve_bot_swarm_target(
         model = picked.model
         effort = picked.effort
         fast = picked.fast
+        acp_profile = picked.acp_profile
         fallback = picked.seat_fallback
     options: dict[str, ProviderOption] = {"model": model}
     if effort:
         options["effort"] = effort
     if fast is not None:
         options["fast"] = fast
+    if acp_profile is not None:
+        options["profile"] = acp_profile
     applied: list[str] = []
     if (members := read_members()) is not None:
         members.add_model_options("task", provider, model, options, applied)
@@ -401,7 +405,12 @@ def _resumed_reviewer(
 ) -> tuple[ReviewSeat, SeatFallback | None]:
     """A recheck keeps its actual reviewer, including an ordered fallback on the same CLI."""
     for index, choice in enumerate([configured, *configured.fallbacks]):
-        if choice.key() == (resumed.provider, resumed.account, resumed.model):
+        if (choice.provider, choice.account, choice.model, choice.acp_profile) == (
+            resumed.provider,
+            resumed.account,
+            resumed.model,
+            resumed.acp_profile,
+        ):
             fallback = (
                 SeatFallback(position=index, skipped=[], note="Resumed reviewer") if index else None
             )

@@ -36,8 +36,12 @@ class AcpProfilesDocument:
     profiles: Mapping[str, AcpProfile]
 
 
+def _has_surrogates(value: str) -> bool:
+    return any(0xD800 <= ord(ch) <= 0xDFFF for ch in value)
+
+
 def _has_control_chars(value: str) -> bool:
-    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+    return any(ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF for ch in value)
 
 
 def validate_profile_id(profile_id: str) -> str:
@@ -103,6 +107,7 @@ def _parse_profile(profile_id: str, raw: object) -> AcpProfile:
             or _has_control_chars(key)
             or not isinstance(val, str)
             or "\0" in val
+            or _has_surrogates(val)
         ):
             raise ValueError(
                 f"acp.json profile {profile_id!r} env must map valid variable names to string values"
@@ -170,6 +175,8 @@ def parse_acp_profiles(raw: object) -> AcpProfilesDocument:
 
 def load_acp_profiles(data_dir: Path | None = None) -> AcpProfilesDocument | None:
     path = acp_profiles_path(data_dir)
+    if path.is_symlink():
+        raise ValueError("acp.json must not be a symbolic link")
     if not path.is_file():
         return None
     try:

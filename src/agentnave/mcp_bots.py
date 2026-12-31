@@ -154,6 +154,7 @@ def _resolve_resumed_target(
         model=resumed.model or choice.model,
         effort=(resumed.effort or "").strip() or None,
         fast=resumed.fast,
+        acp_profile=resumed.acp_profile or choice.acp_profile,
         account_kind=account.kind if account is not None else None,
     )
 

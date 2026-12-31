@@ -176,6 +176,11 @@ def _unavailable_reason(
         return "CLI is disabled in the App"
     if not installed(choice.provider):
         return "CLI is not installed"
+    if choice.provider == "acp" and choice.acp_profile is not None:
+        from agentnave.adapters.acp import acp_profile_unavailable_reason
+
+        if acp_reason := acp_profile_unavailable_reason(choice.acp_profile):
+            return acp_reason
     member = next(
         (
             m

@@ -225,6 +225,7 @@ class BotConfig(_BotDocument):
     # This specialist's own seat (ADR-0159): no account is the CLI's default one.
     provider: ProviderName | None = None
     account: Nonblank | None = None
+    acp_profile: str | None = Field(default=None, exclude_if=lambda v: v is None)
     model: Nonblank | None = None
     effort: str | None = None
     fast: bool = Field(default=False, exclude_if=lambda v: not v)
@@ -323,6 +324,7 @@ class BotConfig(_BotDocument):
         return ReviewSeat(
             provider=self.provider,
             account=self.account,
+            acp_profile=self.acp_profile,
             model=self.model,
             effort=self.effort or "",
             fast=self.fast,

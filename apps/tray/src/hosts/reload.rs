@@ -392,9 +392,9 @@ impl Hosts {
     }
     pub(super) fn connection_root_from(&self, entry: Option<&Value>) -> Option<PathBuf> {
         let entry = entry?;
-        let explicit = entry["env"]["AGENTNAVE_DATA_DIR"]
+        let explicit = entry["environment"]["AGENTNAVE_DATA_DIR"]
             .as_str()
-            .or_else(|| entry["environment"]["AGENTNAVE_DATA_DIR"].as_str())
+            .or_else(|| entry["env"]["AGENTNAVE_DATA_DIR"].as_str())
             .map(str::to_owned)
             .or_else(|| self.context.env.get("AGENTNAVE_DATA_DIR").cloned());
         let root = explicit

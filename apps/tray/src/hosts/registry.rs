@@ -137,7 +137,7 @@ impl Hosts {
                 "OpenCode",
                 "opencode",
                 Some("OPENCODE_CONFIG_DIR"),
-                opencode_default(h, &self.context.env),
+                opencode_default(h, &self.context.env, self.shell.as_ref()),
                 "opencode.json",
                 Format::Zcode,
                 "servers",
@@ -171,6 +171,8 @@ impl Hosts {
                 let jsonc_path = root.path.join("opencode.jsonc");
                 if !json_path.exists() && jsonc_path.exists() {
                     paths = vec![jsonc_path];
+                } else if jsonc_path.exists() {
+                    paths = vec![jsonc_path, json_path];
                 }
             }
             if matches!(id, "claude" | "claude-desktop") && root.source == "default" {
@@ -224,12 +226,17 @@ impl Hosts {
     }
 }
 
-fn opencode_default(home: &Path, env: &BTreeMap<String, String>) -> PathBuf {
-    if let Some(xdg) = env
+fn opencode_default(home: &Path, env: &BTreeMap<String, String>, shell: Option<&Shell>) -> PathBuf {
+    let xdg = env
         .get("XDG_CONFIG_HOME")
+        .or_else(|| {
+            shell
+                .and_then(|res| res.as_ref().ok())
+                .and_then(|map| map.get("XDG_CONFIG_HOME"))
+        })
         .map(|v| v.trim())
-        .filter(|v| !v.is_empty())
-    {
+        .filter(|v| !v.is_empty());
+    if let Some(xdg) = xdg {
         let base = if let Some(rest) = xdg.strip_prefix("~/") {
             home.join(rest)
         } else {

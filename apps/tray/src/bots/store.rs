@@ -721,6 +721,7 @@ pub(crate) fn bot_view(bot: &BotConfig, bots_root: &Path) -> Value {
         "description": bot.description,
         "provider": bot.provider.map(Provider::as_str),
         "account": bot.account,
+        "acp_profile": bot.acp_profile,
         "model": bot.model,
         "effort": bot.effort,
         "fast": bot.fast,
@@ -1310,6 +1311,7 @@ pub(crate) fn save_bot_locked(
         .to_owned();
     let provider_patch = opt_provider_patch(payload)?;
     let account_patch = opt_string_patch(payload, "account")?;
+    let acp_profile_patch = opt_string_patch(payload, "acp_profile")?;
     let model_patch = opt_string_patch(payload, "model")?;
     let effort_patch = opt_string_patch(payload, "effort")?;
     let fast_patch = opt_bool_patch(payload, "fast")?;
@@ -1372,6 +1374,10 @@ pub(crate) fn save_bot_locked(
     let existing = existing_pos.map(|pos| &file.bots[pos]);
     let provider = resolve_patch(provider_patch, existing.and_then(|b| b.provider.as_ref()));
     let account = resolve_patch(account_patch, existing.and_then(|b| b.account.as_ref()));
+    let acp_profile = resolve_patch(
+        acp_profile_patch,
+        existing.and_then(|b| b.acp_profile.as_ref()),
+    );
     let model = resolve_patch(model_patch, existing.and_then(|b| b.model.as_ref()));
     let effort = resolve_patch(effort_patch, existing.and_then(|b| b.effort.as_ref()));
     let fast = resolve_patch(fast_patch, existing.map(|b| &b.fast)).unwrap_or_default();
@@ -1385,6 +1391,7 @@ pub(crate) fn save_bot_locked(
         description,
         provider,
         account,
+        acp_profile,
         model,
         effort,
         fast,
@@ -1402,7 +1409,7 @@ pub(crate) fn save_bot_locked(
     // Compared by field, since half a seat reads as none.
     if existing.map(seat_fields) != Some(seat_fields(&bot)) {
         let seat = bot.seat();
-        if seat.is_none() && seat_fields(&bot) != (None, None, None, None, false, &[][..]) {
+        if seat.is_none() && seat_fields(&bot) != (None, None, None, None, None, false, &[][..]) {
             return Err(StoreError::bad_request("固定工位需要同时选好 CLI 和模型"));
         }
         check_seat(root, seat.as_ref())?;
@@ -1511,6 +1518,7 @@ type SeatFields<'a> = (
     Option<&'a str>,
     Option<&'a str>,
     Option<&'a str>,
+    Option<&'a str>,
     bool,
     &'a [Value],
 );
@@ -1519,6 +1527,7 @@ fn seat_fields(bot: &BotConfig) -> SeatFields<'_> {
     (
         bot.provider,
         bot.account.as_deref(),
+        bot.acp_profile.as_deref(),
         bot.model.as_deref(),
         bot.effort.as_deref(),
         bot.fast,

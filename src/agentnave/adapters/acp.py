@@ -333,12 +333,59 @@ class AcpBaseAdapter(AdapterHooks):
             status = failure_status(message)
         return ParsedProviderResult(status, output, session_id, message, warnings, usage=usage)
 
+    def parse_prepared(
+        self, prepared: PreparedCommand, returncode: int, stdout: bytes, stderr: bytes
+    ) -> ParsedProviderResult:
+        result = self.parse(returncode, stdout, stderr)
+        secrets = sorted(
+            {val for val in prepared.extra_env.values() if len(val) >= 4},
+            key=len,
+            reverse=True,
+        )
+        if not secrets:
+            return result
+
+        def _scrub(text: str) -> str:
+            for secret in secrets:
+                if secret in text:
+                    text = text.replace(secret, "[REDACTED]")
+            return text
+
+        return ParsedProviderResult(
+            result.status,
+            _scrub(result.output),
+            result.session_id,
+            _scrub(result.error_message) if result.error_message is not None else None,
+            tuple(_scrub(w) for w in result.warnings),
+            usage=result.usage,
+        )
+
+
+def _expand_command_exe(exe: str) -> str:
+    expanded = os.path.expanduser(exe)
+    if os.path.sep in expanded or (os.path.altsep and os.path.altsep in expanded):
+        return os.path.abspath(expanded)
+    return resolve_executable(expanded)
+
 
 def _executable_exists(exe: str) -> bool:
     expanded = os.path.expanduser(exe)
     if os.path.sep in expanded or (os.path.altsep and os.path.altsep in expanded):
-        return Path(expanded).is_file()
+        return Path(os.path.abspath(expanded)).is_file()
     return shutil.which(expanded) is not None or resolve_executable(expanded) != expanded
+
+
+def acp_profile_unavailable_reason(profile_id: str | None) -> str | None:
+    """Return an unavailability reason for a specific ACP profile candidate, or None when usable."""
+    try:
+        profile = resolve_acp_profile(profile_id)
+    except ValueError as exc:
+        return str(exc)
+    if profile is None:
+        return None if GenericAcpAdapter().is_installed() else "CLI is not installed"
+    if not _executable_exists(profile.command[0]):
+        return f"ACP profile {profile.id!r} executable is not installed"
+    return None
 
 
 class GenericAcpAdapter(AcpBaseAdapter):
@@ -364,7 +411,7 @@ class GenericAcpAdapter(AcpBaseAdapter):
         profile = resolve_acp_profile(profile_id)
         if profile is None:
             return (self.executable_path(),), {}, DEFAULT_RESUME_METHOD
-        exe = resolve_executable(profile.command[0])
+        exe = _expand_command_exe(profile.command[0])
         return (exe, *profile.command[1:]), dict(profile.env), profile.resume_method
 
     def is_installed(self) -> bool:

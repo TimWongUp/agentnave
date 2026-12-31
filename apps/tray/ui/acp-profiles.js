@@ -40,6 +40,7 @@
 
   let doc = { version: 1, default_profile: null, profiles: {} };
   let detected = {};
+  let revision = null;
   let loadError = null;
   let formOpen = false;
   let editingId = null; // null when adding a new profile
@@ -99,17 +100,37 @@
   }
 
   function parseEnvInput(raw) {
-    const env = {};
-    const lines = String(raw || "").split(/\r?\n/);
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const eq = trimmed.indexOf("=");
-      if (eq <= 0) {
-        return { error: L(`环境变量格式错误：${trimmed}（需为 KEY=VALUE）`, `Invalid env entry: ${trimmed} (expected KEY=VALUE)`) };
+    const text = String(raw || "");
+    const trimmedAll = text.trim();
+    if (!trimmedAll) return { env: {} };
+    if (trimmedAll.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(trimmedAll);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { error: L("JSON 环境变量必须为字符串键值对象", "JSON environment must be an object of string pairs") };
+        }
+        const env = {};
+        for (const [k, v] of Object.entries(parsed)) {
+          if (!k || k.includes("=") || hasControlChars(k) || typeof v !== "string" || v.includes("\0")) {
+            return { error: L(`环境变量无效：${k}`, `Invalid environment variable: ${k}`) };
+          }
+          env[k] = v;
+        }
+        return { env };
+      } catch {
+        return { error: L("JSON 环境变量对象格式无效", "Invalid JSON environment object") };
       }
-      const key = trimmed.slice(0, eq).trim();
-      const val = trimmed.slice(eq + 1);
+    }
+    const env = {};
+    const lines = text.split(/\r?\n/);
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const eq = line.indexOf("=");
+      if (eq <= 0) {
+        return { error: L(`环境变量格式错误：${line.trim()}（需为 KEY=VALUE）`, `Invalid env entry: ${line.trim()} (expected KEY=VALUE)`) };
+      }
+      const key = line.slice(0, eq).trim();
+      const val = line.slice(eq + 1);
       if (!key || key.includes("=") || hasControlChars(key) || val.includes("\0")) {
         return { error: L(`环境变量名无效：${key}`, `Invalid environment variable name: ${key}`) };
       }
@@ -132,9 +153,11 @@
   }
 
   function formatEnv(env) {
-    return Object.entries(env || {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join("\n");
+    const entries = Object.entries(env || {});
+    if (!entries.length) return "";
+    const needsJson = entries.some(([, v]) => typeof v === "string" && (v.includes("\n") || v.includes("\r")));
+    if (needsJson) return JSON.stringify(env, null, 2);
+    return entries.map(([k, v]) => `${k}=${v}`).join("\n");
   }
 
   async function apiRequest(method, path, body) {
@@ -166,6 +189,7 @@
     if (!payload) return;
     if (payload.document) doc = payload.document;
     if (payload.detected) detected = payload.detected;
+    if (Object.hasOwn(payload, "revision")) revision = payload.revision;
     loadError = payload.error || null;
   }
 
@@ -182,11 +206,17 @@
   }
 
   async function persistDocument(nextDoc) {
+    if (loadError) {
+      formError = loadError;
+      render();
+      return;
+    }
     saving = true;
     formError = null;
     render();
     try {
-      const payload = await apiRequest("PUT", "/api/acp-profiles", { document: nextDoc });
+      const body = revision ? { document: nextDoc, expected_revision: revision } : { document: nextDoc };
+      const payload = await apiRequest("PUT", "/api/acp-profiles", body);
       applyState(payload);
       formOpen = false;
       editingId = null;
@@ -262,11 +292,24 @@
 
   function submitForm(event) {
     event?.preventDefault?.();
+    if (loadError) {
+      formError = loadError;
+      render();
+      return;
+    }
     const id = (editingId || formState.id || "").trim();
     if (!PROFILE_ID_RE.test(id) || RESERVED_IDS.has(id)) {
       formError = L(
         "ID 需为 1-32 位小写字母、数字或连字符，且不能为 default 或 opencode",
         "ID must be 1–32 lowercase letters, digits, or hyphens, and cannot be default or opencode",
+      );
+      render();
+      return;
+    }
+    if (!editingId && Object.hasOwn(doc.profiles || {}, id)) {
+      formError = L(
+        `配置 ID “${id}” 已存在，请改用编辑或更换其他 ID`,
+        `Profile ID "${id}" already exists; edit it instead or choose another ID`,
       );
       render();
       return;
@@ -452,11 +495,12 @@
   function render() {
     const mount = $("acp-profiles-section");
     if (!mount) return;
+    const locked = Boolean(loadError);
     const entries = Object.entries(doc.profiles || {}).sort(([a], [b]) => (a < b ? -1 : 1));
     mount.replaceChildren(
       el("div", { className: "acp-section-head" },
         el("h2", { className: "s-title" }, L("自定义 ACP CLI", "Custom ACP CLIs")),
-        !formOpen ? el("button", {
+        !formOpen && !locked ? el("button", {
           type: "button",
           disabled: saving,
           onClick: () => openNew(),
@@ -472,7 +516,7 @@
           ? el("div", { className: "acp-list" }, ...entries.map(([id, profile]) => renderProfileRow(id, profile)))
           : el("div", { className: "acp-empty" },
             el("span", { className: "s-muted" }, L("尚未添加自定义 ACP CLI。", "No custom ACP CLIs configured yet.")),
-            !formOpen ? el("div", { className: "acp-templates" },
+            !formOpen && !locked ? el("div", { className: "acp-templates" },
               ...TEMPLATES.map((tpl) => el("button", {
                 type: "button",
                 className: "acp-tpl-btn",
@@ -480,7 +524,7 @@
               }, tpl.title())),
             ) : null,
           ),
-        formOpen ? renderForm() : null,
+        formOpen && !locked ? renderForm() : null,
       ),
     );
   }

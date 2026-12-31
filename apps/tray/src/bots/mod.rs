@@ -124,6 +124,8 @@ pub struct BotConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -167,7 +169,11 @@ impl BotConfig {
     pub(crate) fn seat(&self) -> Option<Value> {
         let mut seat =
             serde_json::json!({"provider": self.provider?, "model": self.model.as_ref()?});
-        for (key, value) in [("account", &self.account), ("effort", &self.effort)] {
+        for (key, value) in [
+            ("account", &self.account),
+            ("acp_profile", &self.acp_profile),
+            ("effort", &self.effort),
+        ] {
             if let Some(value) = value {
                 seat[key] = Value::from(value.as_str());
             }

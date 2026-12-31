@@ -204,6 +204,14 @@ class Prompts:
     ) -> None:
         call = obj(params.get("toolCall"))
         options = objects(params.get("options"))
+        if self.cancelled:
+            self.connection.send(id=request_id, result=_selected())
+            return
+        if self.permission_policy == "deny_all":
+            # ADR-0057: deny_all must always reject session/request_permission, even interaction_ ids.
+            option = _pick_option(options, ("reject_once",))
+            self.connection.send(id=request_id, result=_selected(option))
+            return
         if str(call.get("toolCallId", "")).startswith("interaction_"):
             text = str(call.get("title") or "Choose an option.")[:4000]
             # ADR-0057 / ADR-0141: never forward or select persistent permission rules.
@@ -224,17 +232,9 @@ class Prompts:
             )
             return
 
-        if self.cancelled:
-            self.connection.send(id=request_id, result=_selected())
-            return
         if self.permission_policy == "allow_all":
             # ADR-0057: never auto-select persistent allow_always rules.
             option = _pick_option(options, ("allow_once",))
-            self.connection.send(id=request_id, result=_selected(option))
-            return
-        if self.permission_policy == "deny_all":
-            # ADR-0057: never auto-select persistent reject_always rules.
-            option = _pick_option(options, ("reject_once",))
             self.connection.send(id=request_id, result=_selected(option))
             return
         if self._cannot_ask():

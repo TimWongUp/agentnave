@@ -419,7 +419,7 @@ async def test_generic_acp_e2e_profile_env_and_secret_masking(
         res = await manager.wait(inv_id, 10)
         assert res is not None
         assert res.status is InvocationStatus.SUCCEEDED
-        assert res.output == "ok:acp-model-1:resumed=no:tag=from-profile"
+        assert res.output == "ok:acp-model-1:resumed=no:tag=[REDACTED]"
 
         # Secret masking on error path
         inv_err = manager.start(
@@ -437,3 +437,147 @@ async def test_generic_acp_e2e_profile_env_and_secret_masking(
         assert "sk-ant-secret1234567890abcdef" not in res_err.error.message
     finally:
         await manager.shutdown()
+
+
+def test_tilde_executable_expands_and_surrogate_and_symlink_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    home = tmp_path / "fake-home"
+    home_bin = home / "bin"
+    home_bin.mkdir(parents=True)
+    exe = write_fake_cli(home_bin, "tilde-acp", _FAKE_ACP_SERVER)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    rel_home = f"~/bin/{exe.name}"
+    (tmp_path / "acp.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "default_profile": "tilde",
+                "profiles": {"tilde": {"label": "Tilde", "command": [rel_home, "acp"]}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    cmd = GenericAcpAdapter().prepare(InvocationRequest("acp", "hi", tmp_path))
+    assert not any(arg.startswith("~/") for arg in cmd.argv)
+    assert str(exe.resolve()) in cmd.argv or str(exe) in cmd.argv
+
+    # Isolated UTF-16 surrogate rejected (parity with Rust UTF-8 JSON parser).
+    with pytest.raises(ValueError):
+        parse_acp_profiles(
+            {
+                "version": 1,
+                "default_profile": None,
+                "profiles": {
+                    "bad": {"label": "Bad", "command": ["x"], "env": {"K": "\ud800"}},
+                },
+            }
+        )
+
+    # Symlink acp.json rejected on POSIX.
+    if sys.platform != "win32":
+        sym_dir = tmp_path / "sym-data"
+        sym_dir.mkdir()
+        (sym_dir / "acp.json").symlink_to(tmp_path / "acp.json")
+        with pytest.raises(ValueError, match="symbolic link"):
+            load_acp_profiles(sym_dir)
+
+
+def test_parse_prepared_scrubs_custom_profile_env_secrets(tmp_path: Path) -> None:
+    from agentnave.adapters.base import PreparedCommand
+
+    adapter = GenericAcpAdapter()
+    prepared = PreparedCommand(
+        argv=("acp",),
+        cwd=tmp_path,
+        extra_env={"CUSTOM_PASS": "super-secret-value-999"},
+    )
+    stdout = (
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "s1",
+                    "status": "SUCCESS",
+                    "response": "leaked super-secret-value-999 here",
+                },
+            }
+        )
+        + "\n"
+    ).encode()
+    parsed = adapter.parse_prepared(prepared, 0, stdout, b"")
+    assert "super-secret-value-999" not in parsed.output
+    assert "[REDACTED]" in parsed.output
+
+
+def test_deny_all_rejects_interaction_permission_request() -> None:
+    from agentnave.acp_core.prompts import Prompts
+
+    sent: list[dict[str, object]] = []
+
+    class _FakeConn:
+        def send(self, **msg: object) -> None:
+            sent.append(dict(msg))
+
+        def reject(self, _msg: object) -> None:
+            pass
+
+    prompts = Prompts(_FakeConn(), lambda _e: None, permission_policy="deny_all")  # type: ignore[arg-type]
+    prompts.ask(
+        {
+            "id": 77,
+            "method": "session/request_permission",
+            "params": {
+                "toolCall": {"toolCallId": "interaction_1", "title": "Approve?"},
+                "options": [
+                    {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                ],
+            },
+        },
+        "s1",
+        "shell",
+        None,
+    )
+    assert not prompts.pending
+    assert sent and sent[0]["id"] == 77
+    result = cast(dict[str, object], sent[0]["result"])
+    outcome = cast(dict[str, object], result["outcome"])
+    assert outcome.get("optionId") == "reject_once"
+
+
+def test_resume_history_and_retired_promotion_preserve_acp_profile(tmp_path: Path) -> None:
+    from agentnave.retired_providers import _seat  # pyright: ignore[reportPrivateUsage]
+    from agentnave.store import TaskRecord
+    from agentnave.task_start import StartArguments
+
+    task = TaskRecord(
+        id="t1",
+        provider="acp",
+        model="m1",
+        acp_profile="private",
+        cwd=str(tmp_path),
+        prompt="hi",
+        time="2027-01-01T00:00:00Z",
+    )
+    args = StartArguments(provider=None, cwd=None, role=None, seat=None, access="read")
+    args.inherit(task)
+    opts = args.apply_history({"model": "m2"})
+    assert opts["profile"] == "private"
+
+    promoted = cast(
+        dict[str, object],
+        _seat(
+            {
+                "provider": "devin",
+                "model": "old",
+                "fallbacks": [{"provider": "acp", "model": "m1", "acp_profile": "private"}],
+            }
+        ),
+    )
+    assert promoted["provider"] == "acp"
+    assert promoted["acp_profile"] == "private"
