@@ -2805,6 +2805,14 @@ All checks passed!
     if (url.pathname === "/api/acp-profiles" || url.pathname.startsWith("/api/acp-profiles/")) {
       const method = (options.method || "GET").toUpperCase();
       if (method === "GET") return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      if (method === "POST" && url.pathname === "/api/acp-profiles/delete") {
+        const body = JSON.parse(options.body || "{}");
+        if (body.id) {
+          delete mockAcpProfiles.profiles[body.id];
+          if (mockAcpProfiles.default_profile === body.id) mockAcpProfiles.default_profile = null;
+        }
+        return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      }
       if (method === "PUT" || method === "POST") {
         const body = JSON.parse(options.body || "{}");
         mockAcpProfiles = body.document || body;

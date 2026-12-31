@@ -41,6 +41,7 @@
   let doc = { version: 1, default_profile: null, profiles: {} };
   let detected = {};
   let revision = null;
+  let editingBaseRevision = null;
   let loadError = null;
   let formOpen = false;
   let editingId = null; // null when adding a new profile
@@ -197,6 +198,16 @@
     try {
       const payload = await apiRequest("GET", "/api/acp-profiles");
       applyState(payload);
+      if (formOpen && editingId && !Object.hasOwn(doc.profiles || {}, editingId)) {
+        formOpen = false;
+        editingId = null;
+        editingBaseRevision = null;
+        formState = emptyForm();
+        formError = L(
+          "正在编辑的配置已被其他操作删除，已关闭表单",
+          "The profile you were editing was deleted elsewhere; form closed",
+        );
+      }
     } catch (err) {
       loadError = err?.message || L("无法读取自定义 ACP 配置", "Could not load custom ACP profiles");
     }
@@ -205,7 +216,7 @@
     S.renderReviewSeats?.();
   }
 
-  async function persistDocument(nextDoc) {
+  async function persistDocument(nextDoc, expectedRevision = null) {
     if (loadError) {
       formError = loadError;
       render();
@@ -215,11 +226,13 @@
     formError = null;
     render();
     try {
-      const body = revision ? { document: nextDoc, expected_revision: revision } : { document: nextDoc };
+      const rev = expectedRevision ?? revision;
+      const body = rev ? { document: nextDoc, expected_revision: rev } : { document: nextDoc };
       const payload = await apiRequest("PUT", "/api/acp-profiles", body);
       applyState(payload);
       formOpen = false;
       editingId = null;
+      editingBaseRevision = null;
       formState = emptyForm();
       formError = null;
     } catch (err) {
@@ -237,11 +250,13 @@
     formError = null;
     render();
     try {
-      const payload = await apiRequest("DELETE", `/api/acp-profiles/${encodeURIComponent(id)}`);
+      const body = revision ? { id, expected_revision: revision } : { id };
+      const payload = await apiRequest("POST", "/api/acp-profiles/delete", body);
       applyState(payload);
       if (editingId === id) {
         formOpen = false;
         editingId = null;
+        editingBaseRevision = null;
         formState = emptyForm();
       }
     } catch (err) {
@@ -256,6 +271,7 @@
 
   function openNew(template = null) {
     editingId = null;
+    editingBaseRevision = null;
     formError = null;
     if (template) {
       formState = {
@@ -277,6 +293,7 @@
     const profile = doc.profiles?.[id];
     if (!profile) return;
     editingId = id;
+    editingBaseRevision = revision;
     formError = null;
     formState = {
       id,
@@ -357,7 +374,7 @@
       default_profile: doc.default_profile || (Object.keys(nextProfiles).length === 1 ? id : null),
       profiles: nextProfiles,
     };
-    persistDocument(nextDoc);
+    persistDocument(nextDoc, editingId ? editingBaseRevision : revision);
   }
 
   function setDefaultProfile(id) {
@@ -366,7 +383,7 @@
       default_profile: doc.default_profile === id ? null : id,
       profiles: { ...(doc.profiles || {}) },
     };
-    persistDocument(nextDoc);
+    persistDocument(nextDoc, editingId ? editingBaseRevision : revision);
   }
 
   function renderProfileRow(id, profile) {

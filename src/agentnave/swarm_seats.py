@@ -312,7 +312,7 @@ def _resolve_bot_swarm_target(
     if resumed is not None:
         if resumed.bot != bot.id:
             raise ValueError(f"session_id belongs to another worker, not bot {bot.id!r}")
-        choice = check_session_seat(bot, resumed.provider, resumed.account)
+        choice = check_session_seat(bot, resumed.provider, resumed.account, resumed.acp_profile)
         if not include_general and resumed.bot_general_memory is not False:
             raise ValueError(
                 "session_id may contain general memory that is no longer authorized for this host"
@@ -322,7 +322,7 @@ def _resolve_bot_swarm_target(
         model = resumed.model or choice.model
         effort = (resumed.effort or "").strip() or None
         fast = resumed.fast
-        acp_profile = resumed.acp_profile or choice.acp_profile
+        acp_profile = choice.acp_profile
         fallback: SeatFallback | None = None
     else:
         picked = None

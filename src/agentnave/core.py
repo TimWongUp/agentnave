@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Container, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Container, Coroutine, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -207,13 +207,17 @@ class TurnContinuation:
 type TurnCompleteCallback = Callable[[str, InvocationResult], Awaitable[TurnContinuation | None]]
 
 
-def _extract_private_secrets(extra_env: dict[str, str] | None) -> tuple[str, ...]:
-    return tuple(
-        value
-        for key, value in (extra_env or {}).items()
-        if len(value) >= 8
-        and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", key, re.I)
-    )
+def _extract_private_secrets(extra_env: Mapping[str, str] | None) -> tuple[str, ...]:
+    secrets: list[str] = []
+    for key, value in (extra_env or {}).items():
+        if len(value) >= 8 and re.search(
+            r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH", key, re.I
+        ):
+            secrets.append(value)
+            collapsed = " ".join(value.split())
+            if collapsed and collapsed != value and len(collapsed) >= 8:
+                secrets.append(collapsed)
+    return tuple(dict.fromkeys(secrets))
 
 
 def _apply_extra_env(
@@ -1323,7 +1327,7 @@ class InvocationManager:
             if supports_steer:
                 prepared = _keep_steer_stdin_open(prepared)
             invocation_id = reserved_id or str(uuid.uuid4())
-            private_secrets = _extract_private_secrets(extra_env)
+            private_secrets = _extract_private_secrets(prepared.extra_env)
             record = _InvocationRecord(
                 request,
                 health_root=self.health_root,

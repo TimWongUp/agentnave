@@ -1544,7 +1544,7 @@ def single_review_status[Role: str](
             reason = "CLI is disabled in the App"
         elif not installed(seat.provider):
             reason = "CLI is not installed"
-        elif seat.provider == "acp" and seat.acp_profile is not None:
+        elif seat.provider == "acp":
             from agentnave.adapters.acp import acp_profile_unavailable_reason
 
             reason = acp_profile_unavailable_reason(seat.acp_profile)

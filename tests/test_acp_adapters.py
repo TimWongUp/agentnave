@@ -419,7 +419,7 @@ async def test_generic_acp_e2e_profile_env_and_secret_masking(
         res = await manager.wait(inv_id, 10)
         assert res is not None
         assert res.status is InvocationStatus.SUCCEEDED
-        assert res.output == "ok:acp-model-1:resumed=no:tag=[REDACTED]"
+        assert res.output == "ok:acp-model-1:resumed=no:tag=from-profile"
 
         # Secret masking on error path
         inv_err = manager.start(
@@ -581,3 +581,53 @@ def test_resume_history_and_retired_promotion_preserve_acp_profile(tmp_path: Pat
     )
     assert promoted["provider"] == "acp"
     assert promoted["acp_profile"] == "private"
+
+
+def test_parse_prepared_preserves_normal_env_and_scrubs_multiline_secret(tmp_path: Path) -> None:
+    from agentnave.adapters.base import PreparedCommand
+
+    adapter = GenericAcpAdapter()
+    prepared = PreparedCommand(
+        argv=("acp",),
+        cwd=tmp_path,
+        extra_env={
+            "DEBUG": "true",
+            "LOG_LEVEL": "info",
+            "CUSTOM_SECRET": "abc-12345\ndef-67890",
+        },
+    )
+    stdout = (
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "s1",
+                    "status": "FAILED",
+                    "response": "Set enabled=true; log info level",
+                    "error": "failed with abc-12345 def-67890",
+                },
+            }
+        )
+        + "\n"
+    ).encode()
+    parsed = adapter.parse_prepared(prepared, 1, stdout, b"")
+    assert parsed.output == "Set enabled=true; log info level"
+    assert parsed.error_message is not None
+    assert "abc-12345" not in parsed.error_message
+    assert "[REDACTED]" in parsed.error_message
+
+
+def test_specialist_resume_rejects_removed_acp_profile() -> None:
+    from agentnave.bot_seats import check_session_seat
+    from agentnave.bots import BotConfig
+
+    bot = BotConfig(
+        id="acp-bot",
+        description="desc",
+        provider="acp",
+        acp_profile="new",
+        model="m1",
+    )
+    assert check_session_seat(bot, "acp", None, "new").acp_profile == "new"
+    with pytest.raises(ValueError, match="not in the seat"):
+        check_session_seat(bot, "acp", None, "old")

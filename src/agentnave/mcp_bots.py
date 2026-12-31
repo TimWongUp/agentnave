@@ -146,7 +146,7 @@ def _resolve_resumed_target(
     resumed = conversations.resume_task(session_id, None, manager_session_id)
     if resumed is None or resumed.bot != bot.id:
         return None
-    choice = check_session_seat(bot, resumed.provider, resumed.account)
+    choice = check_session_seat(bot, resumed.provider, resumed.account, resumed.acp_profile)
     account = registered_account(resumed.provider, resumed.account, root=conversations.root)
     return SpecialistTarget(
         provider=choice.provider,
@@ -154,7 +154,7 @@ def _resolve_resumed_target(
         model=resumed.model or choice.model,
         effort=(resumed.effort or "").strip() or None,
         fast=resumed.fast,
-        acp_profile=resumed.acp_profile or choice.acp_profile,
+        acp_profile=choice.acp_profile,
         account_kind=account.kind if account is not None else None,
     )
 

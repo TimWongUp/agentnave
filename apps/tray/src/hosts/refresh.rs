@@ -140,6 +140,7 @@ impl Hosts {
                     let Some(desired) = latest.as_mut() else {
                         return Ok(());
                     };
+                    layer.normalize_entry(desired);
                     set_host_env(desired, host, "takeover_failed")?;
                     timeouts::ensure(desired, host)
                         .map_err(|error| format!("takeover_failed:{error}"))?;

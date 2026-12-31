@@ -176,7 +176,7 @@ def _unavailable_reason(
         return "CLI is disabled in the App"
     if not installed(choice.provider):
         return "CLI is not installed"
-    if choice.provider == "acp" and choice.acp_profile is not None:
+    if choice.provider == "acp":
         from agentnave.adapters.acp import acp_profile_unavailable_reason
 
         if acp_reason := acp_profile_unavailable_reason(choice.acp_profile):
@@ -249,16 +249,21 @@ def _skipped(choice: SeatChoice, reason: str) -> SkippedChoice:
     return entry
 
 
-def check_session_seat(bot: BotConfig, provider: str, account: str | None) -> SeatChoice:
+def check_session_seat(
+    bot: BotConfig, provider: str, account: str | None, acp_profile: str | None = None
+) -> SeatChoice:
     """The candidate of the specialist's current seat a session that ran on this CLI and account
     may continue on. Every continuation, typed or queued, passes here (ADR-0159 §6)."""
     seat = bot.seat()
     for choice in [seat, *seat.fallbacks] if seat is not None else []:
-        if (choice.provider, choice.account) == (provider, account):
+        if (choice.provider, choice.account) == (provider, account) and (
+            provider != "acp" or choice.acp_profile == acp_profile
+        ):
             return choice
     where = f"account={account}" if account is not None else "default account"
+    profile_note = f", profile={acp_profile}" if provider == "acp" and acp_profile else ""
     raise ValueError(
-        f"this session ran on {provider} ({where}), which is not in the seat of specialist "
+        f"this session ran on {provider} ({where}{profile_note}), which is not in the seat of specialist "
         f"{bot.id!r} now; omit session_id to start a new thread"
     )
 

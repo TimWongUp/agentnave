@@ -638,11 +638,17 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         seat = effective_seat(arguments, seat_name, runtime.HOST)
         accounts.resolve(provider, arguments.account)
         caller_options = dict(provider_options or {})
+        arguments.explicit_profile = "profile" in caller_options
         if session_id is not None and arguments.explicit_model and "model" not in caller_options:
             caller_options = arguments.apply_history(caller_options)
         caller_options = arguments.keep_fast_off(caller_options, seat)
         options, seat_applied = apply_seat(seat, provider, caller_options)
         options = arguments.apply_history(options)
+        if provider == "acp" and "profile" not in options:
+            from agentnave.acp_profiles import resolve_acp_profile
+
+            if (resolved_profile := resolve_acp_profile(None)) is not None:
+                options["profile"] = resolved_profile.id
         options, _defaults_applied = apply_task_defaults(
             provider,
             seat_name,

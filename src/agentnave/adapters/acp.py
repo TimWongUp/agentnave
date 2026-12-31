@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -337,11 +338,16 @@ class AcpBaseAdapter(AdapterHooks):
         self, prepared: PreparedCommand, returncode: int, stdout: bytes, stderr: bytes
     ) -> ParsedProviderResult:
         result = self.parse(returncode, stdout, stderr)
-        secrets = sorted(
-            {val for val in prepared.extra_env.values() if len(val) >= 4},
-            key=len,
-            reverse=True,
-        )
+        secret_items: list[str] = []
+        for key, val in prepared.extra_env.items():
+            if len(val) >= 8 and re.search(
+                r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH", key, re.I
+            ):
+                secret_items.append(val)
+                collapsed = " ".join(val.split())
+                if collapsed and collapsed != val and len(collapsed) >= 8:
+                    secret_items.append(collapsed)
+        secrets = sorted(set(secret_items), key=len, reverse=True)
         if not secrets:
             return result
 

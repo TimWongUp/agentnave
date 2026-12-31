@@ -339,6 +339,7 @@ class StartArguments:
     resumed_task: TaskRecord | None = None
     account: str | None = None  # a registered account of the provider; None: the default one
     explicit_model: bool = False
+    explicit_profile: bool = False
 
     def inherit(self, task: TaskRecord) -> None:
         if task.provider in RETIRED_PROVIDERS:
@@ -374,7 +375,11 @@ class StartArguments:
         which may target a different CLI or costlier model than the thread was started with.
         """
         result = dict(options)
-        if "profile" in self.history and "profile" not in result:
+        if (
+            "profile" in self.history
+            and not self.explicit_profile
+            and result.get("profile") != self.history["profile"]
+        ):
             result["profile"] = self.history["profile"]
             self.defaults.append("profile (session_id history)")
         if "model" in result or "model" not in self.history:
@@ -599,7 +604,6 @@ def effective_seat(
         and resumed_seat is not None
         and seat_name.strip() == resumed_seat.strip()
         and "model" in arguments.history
-        and uses_random_candidates(seat_name, host)
     ):
         return next(
             (

@@ -81,6 +81,10 @@ function createHarness({ lang = "zh", initialDoc = null } = {}) {
     if (method === "PUT") {
       const payload = JSON.parse(options.body);
       stateDoc = payload.document || payload;
+    } else if (method === "POST" && url === "/api/acp-profiles/delete") {
+      const payload = JSON.parse(options.body);
+      delete stateDoc.profiles[payload.id];
+      if (stateDoc.default_profile === payload.id) stateDoc.default_profile = null;
     } else if (method === "DELETE") {
       const id = decodeURIComponent(url.slice("/api/acp-profiles/".length));
       delete stateDoc.profiles[id];
@@ -177,7 +181,7 @@ test("edit refills textarea values, validates errors, and delete removes profile
   const delBtn = walk(mount, (n) => n.tagName === "BUTTON" && n.textContent === "Delete")[0];
   delBtn.listeners.click[0]();
   await new Promise((r) => setImmediate(r));
-  assert.ok(calls.some((c) => c.method === "DELETE" && c.url === "/api/acp-profiles/goose"));
+  assert.ok(calls.some((c) => c.method === "POST" && c.url === "/api/acp-profiles/delete" && c.body.id === "goose"));
   assert.equal(AN.acpProfiles.getProfiles().length, 0);
 });
 
