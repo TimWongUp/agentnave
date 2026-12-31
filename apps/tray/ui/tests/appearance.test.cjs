@@ -74,7 +74,7 @@ test("on battery characters stand still only when the switch is turned on", () =
   assert.equal(app.api.reducedMotion.matches, false);
 });
 
-test("the panel and header switches persist preferences and keep the choice on failure", async () => {
+test("the header switches persist preferences and keep the choice on failure", async () => {
   const app = appearance();
   app.api.themeSwitch(app.h, (zh, en) => en);
   await app.buttons[1].listeners.click();

@@ -83,8 +83,6 @@ fn routes_serve_views_and_reject_everything_else() {
         "/score/score.css",
         "/score/seat-picks.js",
         "/score/seat-picks-logic.js",
-        "/panel/seat-picks-logic.js",
-        "/panel/panel-decision.js",
         "/score/seat-picks.css",
         "/settings/",
         "/settings/settings.js",
@@ -127,6 +125,11 @@ fn routes_serve_views_and_reject_everything_else() {
         "/chat/appearance.js",
         "/panel/common.js",
         "/panel/appearance.js",
+        "/panel/quota-format.js",
+        "/panel/panel-quota.js",
+        "/panel/panel-model.js",
+        "/panel/panel.js",
+        "/panel/panel.css",
     ] {
         let response = reader.respond(path);
         assert_eq!(response.status, 200, "{path}");
@@ -162,6 +165,7 @@ fn routes_serve_views_and_reject_everything_else() {
         "/c/zz/state",
         "/x/a1/state",
         "/panel/state",
+        "/panel/voice-menu.js",
         "/manage/unknown",
         "/manage/manage.js",
         "/chat/not-a-file.js",
@@ -1186,7 +1190,7 @@ fn stage_and_chats_sort_filter_and_enforce_limits() {
         value["summary"]["manager_session"] = json!(format!("s-{i:032x}"));
         save(dir.path(), &value);
     }
-    // Active groups remain first even when old; the stage keeps the five most relevant.
+    // Active groups remain first even when old; the latest others fill the stage up to five.
     let running = task_snapshot("running", "running", "2020-01-01T00:00:00Z");
     save(dir.path(), &running);
     let mut review = task_snapshot("review", "review", "2020-01-02T00:00:00Z");
@@ -1202,7 +1206,10 @@ fn stage_and_chats_sort_filter_and_enforce_limits() {
     assert_eq!(managers[0]["group"], "s-dddddddddddddddddddddddddddddddd");
     assert_eq!(managers[1]["group"], MANAGER);
     assert_eq!(managers[2]["group"], format!("s-{:032x}", 204));
-    assert_eq!(stage["counts"], json!({"running": 1, "review": 1}));
+    // Someone whose result waits for review has finished; only the other one is at work.
+    assert_eq!(stage["at_work"], 1);
+    assert_eq!(reader.overview().at_work, 1);
+    assert_eq!(reader.overview().count("review"), 1);
     let groups = state(&reader, "/app/chats");
     assert_eq!(groups["groups"].as_array().unwrap().len(), 200);
     assert_eq!(
@@ -1385,10 +1392,6 @@ fn regression_member_activity_uses_seat_time_across_seats_and_conversations() {
     show["director"]["messages"].as_array_mut().unwrap().push(json!({"kind": "host", "speaker": "@host", "text": "再说一句", "time": "2099-01-01T13:00:00Z"}));
     save(dir.path(), &show);
     assert_eq!(state(&reader, &path)["members"][0]["conversation"], "task");
-    assert_eq!(
-        state(&reader, "/app/stage")["managers"][0]["members"][0]["conversation"],
-        "task"
-    );
     // A live running seat has current activity even when its conversation's last entry is old.
     save(
         dir.path(),
@@ -1566,7 +1569,8 @@ fn revision_one_counts_members_and_assigns_consistent_collision_free_colors() {
     save(dir.path(), &other);
     let reader = Reader::new(dir.path().to_path_buf());
     let stage = state(&reader, "/app/stage");
-    assert_eq!(stage["counts"], json!({"running": 3, "review": 1}));
+    assert_eq!(stage["at_work"], 3);
+    assert_eq!(reader.overview().count("review"), 1);
     assert_eq!(stage["empty"], Value::Null);
     let managers = stage["managers"].as_array().unwrap();
     assert_eq!(managers.len(), 2);
@@ -1588,22 +1592,126 @@ fn revision_one_counts_members_and_assigns_consistent_collision_free_colors() {
             manager["color"]
         );
     }
-    // The limit applies before counts, even if more active groups exist.
+    // Every office at work is listed and counted, however many; the latest others follow them.
     for i in 1..=7 {
         let mut extra = task_snapshot(&format!("extra{i}"), "running", "2099-01-01T00:00:02Z");
         extra["summary"]["manager_session"] = json!(format!("s-{:032x}", i));
         save(dir.path(), &extra);
     }
     let stage = state(&reader, "/app/stage");
-    assert_eq!(stage["managers"].as_array().unwrap().len(), 5);
-    assert_eq!(stage["counts"], json!({"running": 5, "review": 0}));
-    let colors: std::collections::HashSet<_> = stage["managers"]
-        .as_array()
-        .unwrap()
+    let managers = stage["managers"].as_array().unwrap();
+    assert_eq!(managers.len(), 9);
+    assert!(managers[..8].iter().all(|m| m["status"] == "running"));
+    assert_eq!(managers[8]["group"], format!("s-{:032x}", 8));
+    assert_eq!(stage["at_work"], 10);
+    assert_eq!(reader.overview().at_work, 10);
+    // The first five never share a colour; a panel of more offices than colours still answers.
+    let colors: std::collections::HashSet<_> = managers[..5]
         .iter()
         .map(|m| m["color"].as_u64().unwrap())
         .collect();
     assert_eq!(colors.len(), 5);
+}
+
+#[test]
+fn the_panel_lists_the_latest_two_offices_beside_any_number_at_work() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..12 {
+        let status = if i < 6 { "running" } else { "succeeded" };
+        let mut task = task_snapshot(
+            &format!("c{i}"),
+            status,
+            &format!("2099-01-01T00:00:{i:02}Z"),
+        );
+        task["summary"]["manager_session"] = json!(format!("s-{i:032x}"));
+        save(dir.path(), &task);
+    }
+    let reader = Reader::new(dir.path().to_path_buf());
+    let stage = state(&reader, "/app/stage");
+    let groups: Vec<_> = stage["managers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["group"].as_str().unwrap().to_owned())
+        .collect();
+    let expected: Vec<_> = [5, 4, 3, 2, 1, 0, 11, 10]
+        .iter()
+        .map(|i| format!("s-{i:032x}"))
+        .collect();
+    assert_eq!(groups, expected);
+}
+
+#[test]
+fn the_icon_and_the_panel_count_the_same_people() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    // Everyone at a meeting that is on, though only one of the two is still answering.
+    save(
+        root,
+        &office_show("on", "2099-01-01T00:00:00Z", "2099-01-01T00:00:00Z"),
+    );
+    // Nobody at one that is over.
+    let mut over = office_show("over", "2099-01-01T00:00:00Z", "2099-01-01T00:00:00Z");
+    over["summary"]["status"] = json!("finished");
+    over["director"]["round"]["seats"][0]["status"] = json!("succeeded");
+    save(root, &over);
+    // Someone waiting for an answer is at work like anyone else.
+    let mut asking = task_snapshot("asking", "running", "2099-01-01T00:00:00Z");
+    asking["director"]["tasks"][0]["prompts"] = json!([{"prompt_id": "q", "status": "pending"}]);
+    save(root, &asking);
+    // A task without an office has no place in the panel, so the icon leaves it out as well.
+    let mut loose = task_snapshot("loose", "running", "2099-01-01T00:00:00Z");
+    loose["summary"]["manager_session"] = Value::Null;
+    save(root, &loose);
+    let reader = Reader::new(root.to_path_buf());
+    let overview = reader.overview();
+    assert_eq!(overview.at_work, 3);
+    assert_eq!(state(&reader, "/app/stage")["at_work"], 3);
+    // Staying awake and updates still go by the calls that run, wherever they are.
+    assert_eq!(overview.count("running"), 3);
+}
+
+#[test]
+fn a_panel_desk_says_what_its_latest_task_is_and_how_it_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut first = task_snapshot("first", "succeeded", "2099-01-01T00:00:00Z");
+    first["summary"]["title"] = json!("修登录超时");
+    first["director"]["tasks"][0]["thread"] = json!("native");
+    save(root, &first);
+    let desk = |reader: &Reader| state(reader, "/app/stage")["managers"][0]["desks"][0].clone();
+    let reader = Reader::new(root.to_path_buf());
+    assert_eq!(
+        desk(&reader)["task"],
+        json!({"title": "修登录超时", "result": "succeeded"})
+    );
+    // The same person's next task replaces it, and has no result while it goes on.
+    let mut next = task_snapshot("next", "running", "2099-01-01T01:00:00Z");
+    next["summary"]["title"] = json!(format!(" {} ", "长".repeat(90)));
+    next["director"]["tasks"][0]["thread"] = json!("native");
+    save(root, &next);
+    let working = desk(&reader);
+    assert_eq!(
+        working["task"],
+        json!({"title": format!("{}…", "长".repeat(80)), "result": null})
+    );
+    assert_eq!(working["last_prompted"], "2099-01-01T01:00:00.000000Z");
+    // A cancelled task is told apart from a finished one, and an untitled one goes by its prompt.
+    let mut last = task_snapshot("last", "cancelled", "2099-01-01T02:00:00Z");
+    last["summary"]["title"] = json!("");
+    last["director"]["tasks"][0]["thread"] = json!("native");
+    last["director"]["tasks"][0]["prompt"] = json!("补上回归测试\n再跑一遍");
+    save(root, &last);
+    next["director"]["tasks"][0]["status"] = json!("succeeded");
+    next["summary"]["status"] = json!("succeeded");
+    save(root, &next);
+    assert_eq!(
+        desk(&reader)["task"],
+        json!({"title": "补上回归测试", "result": "cancelled"})
+    );
+    // The office's own payload does not carry it.
+    let chat = state(&reader, &format!("/app/chats/{MANAGER}"));
+    assert!(chat["desks"][0].get("task").is_none());
 }
 
 #[test]
@@ -2279,9 +2387,10 @@ fn office_messages_keep_identity_routes_and_review_id_when_published() {
         chat["rooms"][0]["round"],
         json!({"number": 1, "order": "serial", "status": "review"})
     );
-    let stage = state(&reader, "/app/stage");
-    assert_eq!(stage["counts"], json!({"running": 0, "review": 1}));
-    assert_eq!(stage["managers"][0]["threads"], chat["threads"]);
+    // The meeting is still on, so all three at it count: the one who answered and the one yet to start too.
+    assert_eq!(state(&reader, "/app/stage")["at_work"], 3);
+    assert_eq!(reader.overview().count("running"), 0);
+    assert_eq!(reader.overview().count("review"), 1);
     show["director"]["round"]["seats"][0]["review"] = json!("publish");
     show["director"]["messages"].as_array_mut().unwrap().push(json!({"kind": "answer", "speaker": "a", "round": 1, "text": "answer", "reported_model": "claude-opus-5-5", "time": "2099-01-01T00:00:01Z"}));
     // A host remark after the round shares its number but is not what the answer replies to.
@@ -2370,10 +2479,8 @@ fn office_counts_activities_and_threads_preserve_concurrent_calls() {
         4
     );
     assert_eq!(chat["threads"].as_array().unwrap().len(), 3);
-    assert_eq!(
-        state(&reader, "/app/stage")["counts"],
-        json!({"running": 3, "review": 0})
-    );
+    // Two at each meeting and the one with a task of their own.
+    assert_eq!(state(&reader, "/app/stage")["at_work"], 5);
 }
 
 #[test]

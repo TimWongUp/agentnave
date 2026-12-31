@@ -14,6 +14,7 @@ from agentnave.host import Host
 from agentnave.host_choice import host_cli_mode
 from agentnave.isolated import other_active_leases, shares_cwd_tree
 from agentnave.isolated.prompts import TaskIsolationInfo
+from agentnave.member_policy import default_model
 from agentnave.members import (
     MemberFileError,
     ProviderName,
@@ -333,6 +334,8 @@ class StartArguments:
     defaults: list[str] = field(default_factory=lambda: [])
     warnings: list[str] = field(default_factory=lambda: [])
     review_notes: list[str] = field(default_factory=lambda: [])
+    # Effort and speed kept from the thread's last run, which the start receipt names.
+    kept_notes: list[str] = field(default_factory=lambda: [])
     # Model, effort and speed the resumed thread last ran with; see apply_history.
     history: dict[str, ProviderOption] = field(default_factory=lambda: {})
     selected: ReviewSeat | None = None
@@ -361,18 +364,23 @@ class StartArguments:
             self.history["profile"] = task.acp_profile
         if task.model:
             self.history["model"] = task.model
-            if task.effort:
-                self.history["effort"] = task.effort
-            if task.fast is not None:
-                self.history["fast"] = task.fast
+        if task.effort:
+            self.history["effort"] = task.effort
+        if task.fast is not None:
+            self.history["fast"] = task.fast
         if task.explicit_model and same_seat:
             self.explicit_model = True
 
-    def apply_history(self, options: dict[str, ProviderOption]) -> dict[str, ProviderOption]:
-        """Keep a resumed thread on its last model and ACP profile unless overridden.
+    def apply_history(
+        self, options: dict[str, ProviderOption], seat: ReviewSeat | None, host: Host
+    ) -> dict[str, ProviderOption]:
+        """Keep a resumed thread on its last model, ACP profile, effort and speed unless the caller
+        or a seat chose others.
 
         Otherwise a resume without options falls back to the App or CLI default model/profile,
-        which may target a different CLI or costlier model than the thread was started with.
+        which may target a different CLI or costlier model than the thread was started with. The
+        effort and speed belong to the model they ran with, so a thread moved to another one drops
+        them; one that never named a model keeps them until something names one.
         """
         result = dict(options)
         if (
@@ -382,15 +390,40 @@ class StartArguments:
         ):
             result["profile"] = self.history["profile"]
             self.defaults.append("profile (session_id history)")
-        if "model" in result or "model" not in self.history:
+        last = self.history.get("model")
+        named = "model" in result
+        if named:
+            if result["model"] != last:
+                return result
+        elif last is not None:
+            result["model"] = last
+            self.defaults.append("model (session_id history)")
+        elif self._app_names_model(host):
             return result
-        result["model"] = self.history["model"]
-        self.defaults.append("model (session_id history)")
         for key in ("effort", "fast"):
-            if key in self.history and key not in result:
-                result[key] = self.history[key]
-                self.defaults.append(f"{key} (session_id history)")
+            if key not in self.history or key in result:
+                continue
+            # A seat's own switch decides the speed of its threads; see keep_fast_off.
+            if key == "fast" and named and seat is not None and seat.provider == self.provider:
+                continue
+            result[key] = self.history[key]
+            self._note_kept(key)
         return result
+
+    def _note_kept(self, key: str) -> None:
+        note = f"{key} (session_id history)"
+        self.defaults.append(note)
+        self.kept_notes.append(note)
+
+    def _app_names_model(self, host: Host) -> bool:
+        """Whether apply_task_defaults will name a model for a thread that has none."""
+        document = read_members()
+        return (
+            document is not None
+            and self.provider is not None
+            and not orchestration_enabled(host)
+            and default_model(document, "task", self.provider) is not None
+        )
 
     def keep_fast_off(
         self, options: Mapping[str, ProviderOption] | None, seat: ReviewSeat | None
@@ -402,10 +435,10 @@ class StartArguments:
             seat is not None
             and self.history.get("fast") is False
             and "fast" not in result
-            and result.get("model", seat.model) == self.history["model"]
+            and result.get("model", seat.model) == self.history.get("model")
         ):
             result["fast"] = False
-            self.defaults.append("fast (session_id history)")
+            self._note_kept("fast")
         return result
 
     def _inherited[T](self, explicit: T | None, saved: T | None, key: str) -> T | None:

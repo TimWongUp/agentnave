@@ -1,4 +1,4 @@
-"""Built-in OpenCode CLI adapter over standard ACP (`opencode acp`, ADR-0182)."""
+"""Built-in OpenCode CLI adapter over standard ACP (`opencode acp`, ADR-0183)."""
 
 from __future__ import annotations
 

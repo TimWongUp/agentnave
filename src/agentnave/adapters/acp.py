@@ -397,7 +397,7 @@ def acp_profile_unavailable_reason(profile_id: str | None) -> str | None:
 
 
 class GenericAcpAdapter(AcpBaseAdapter):
-    """Generic custom ACP CLI worker adapter backed by ``<data_root>/acp.json`` (ADR-0182)."""
+    """Generic custom ACP CLI worker adapter backed by ``<data_root>/acp.json`` (ADR-0183)."""
 
     name = "acp"
     executable_name = "acp"

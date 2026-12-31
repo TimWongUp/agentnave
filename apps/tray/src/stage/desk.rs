@@ -26,6 +26,8 @@ pub(super) struct Desk {
     pub(super) role: Option<String>,
     // The opening line of the first brief it was given, for a desk without a role.
     pub(super) brief: Option<(i64, String)>,
+    // What the latest call is about: the title its boss gave the dispatch, else its prompt's first line.
+    pub(super) task: Option<String>,
     // The specialist's stable id when the latest call was a specialist's; its name is `role`.
     pub(super) bot: Option<String>,
     pub(super) labelled: Option<i64>,
@@ -190,6 +192,12 @@ impl Desk {
                 _ => "idle",
             }
         }
+    }
+
+    /// What the panel says about the desk's latest task; it started at `last_prompted`.
+    pub(super) fn task(&self) -> Value {
+        let result = self.latest.as_ref().filter(|_| !self.active);
+        json!({"title": self.task, "result": result.map(|(_, status)| status)})
     }
 
     /// A failure nobody needs to act on stops standing out once the office has moved on from it.

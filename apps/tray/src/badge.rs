@@ -48,11 +48,11 @@ static DRIPPING: AtomicBool = AtomicBool::new(false);
 /// The count drawn in the icon (0 draws none) and the font it is drawn in.
 static SHOWN: Mutex<(usize, &str)> = Mutex::new((0, FONTS[0].0));
 
-/// How many subagents to show: those running, unless the count is switched off or the system
-/// is not macOS, whose menu bar alone shows it.
+/// How many people to show: those the panel shows at work, unless the count is switched off or
+/// the system is not macOS, whose menu bar alone shows it.
 pub fn count(overview: &Overview, current: impl FnOnce() -> Value) -> usize {
     if cfg!(target_os = "macos") && current()["tray_count"] == true {
-        overview.count("running")
+        overview.at_work
     } else {
         0
     }

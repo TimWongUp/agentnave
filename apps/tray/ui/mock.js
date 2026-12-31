@@ -762,23 +762,21 @@ All checks passed!
   // ---- the three endpoints --------------------------------------------------------------
   function stage() {
     const w = world();
-    // Same order as the service: work going on, then failures, then the most recent; at most five.
+    // Same order as the service: work going on, then failures, then the most recent; five, or all at work and two more.
     const TIER = { running: 0, review: 0, failed: 1 };
     const managers = w.groups
       .map((g) => ({ g, ...summaryOf(g, w) }))
       .filter(({ members }) => members.length)
       .sort((a, b) => (TIER[a.status] ?? 2) - (TIER[b.status] ?? 2) || Date.parse(b.updated) - Date.parse(a.updated))
-      .slice(0, 5)
+      .filter((one, i, all) => i < Math.max(5, all.filter(({ status }) => status === "running").length + 2))
       .map(({ g, members, status, updated }) => ({
         group: g.group, host: g.host, app: g.app || null, label: label(g), color: g.color, live: g.live, status, updated, members,
         ...limited(desksOf(g, w), true), rooms: roomsOf(g, w),
       }));
     return {
       version: 1,
-      counts: {
-        running: managers.reduce((n, m) => n + m.members.filter((x) => x.status === "running").length, 0),
-        review: managers.reduce((n, m) => n + m.members.filter((x) => x.status === "review").length, 0),
-      },
+      at_work: managers.reduce((n, m) => n + m.desks.filter((d) => d.kind !== "seat" && d.status === "running").length
+        + m.rooms.filter((r) => r.status === "running").reduce((all, r) => all + r.seats.length, 0), 0),
       managers,
       empty: managers.length ? null : SCENE === "empty" ? "no_data" : "quiet",
     };
@@ -961,6 +959,7 @@ All checks passed!
         map.set(sp.desk, d);
         d.first = Math.min(d.first, sp.start);
         d.last = Math.max(d.last, e.at);
+        if (conv.mode === "task" && sp.start >= d.prompted) d.title = conv.title;
         d.prompted = Math.max(d.prompted, sp.start);
         if (isActive(e.status)) d.active = true;
         else if (!d.latest || e.at >= d.latest.at) d.latest = { at: e.at, status: e.status };
@@ -976,7 +975,7 @@ All checks passed!
         first_seen: stamp(w, d.first), last_active: d.active ? nowIso() : stamp(w, d.last), last_prompted: stamp(w, d.prompted),
         status: d.active ? "running" : FAILED.includes(d.latest?.status) ? "failed" : "idle",
         kind: d.threads ? "task" : "seat", room: d.threads ? null : d.meeting?.room || null,
-        private: { tasks: d.threads, running: d.running },
+        private: { tasks: d.threads, running: d.running }, task: { title: d.title || null, result: d.active ? null : d.latest?.status || null },
         meeting: d.meeting ? { room: d.meeting.room, seat: d.meeting.seat, status: d.meeting.status } : { room: null, seat: null, status: null },
       }));
   }
@@ -1897,7 +1896,7 @@ All checks passed!
     records.unshift({ ...base, id: `live-${cycle}`, at: cycle * 14e3 + (done ? 5e3 : 0), mode: "t3", task: "Add a retry banner to the settings page",
       outcome: !done ? "running" : fails ? "failed" : "picked", picked: done && !fails ? "worker-medium" : null, rerouted: done && !fails,
       error: done && fails ? { code: "network", message: "Gemini did not answer in 20 s" } : null, seats: liveSeats(done && !fails) });
-    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false, decision_mode: true };
+    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false };
   }
 
   function taskTimeline(cid, tid, cursor) {
@@ -2485,7 +2484,7 @@ All checks passed!
     }
     if (path.startsWith("/app/accounts/")) return accountPost(path, body);
     if (path === "/app/voice/player") { mockPlayer = structuredClone(body); window.dispatchEvent(new CustomEvent("agentnave:voice-player", { detail: mockPlayer })); return { ok: true }; }
-    if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true, opening: false }; }
+    if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true }; }
     if (path.split("?")[0] === "/settings/members") return p3Fetch(path);
     if (path === "/app/provider-health/clear") { const entry = mockHealth[body.provider]; if (entry) { if (body.frozen) delete entry.frozen?.[body.account || "*"]?.[body.model || "*"]; else if (body.model) delete entry.models?.[body.model]; else if (body.group) delete entry.groups?.[body.group]; else delete entry.default; } return { cleared: true }; }
     if (path === "/app/members/toggle") {

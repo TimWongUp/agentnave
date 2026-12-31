@@ -1021,7 +1021,7 @@ fn validate_pick(fields: &Map<String, Value>, what: &str, weighted: bool) -> Res
     validate_account(fields, what)
 }
 
-/// The optional `acp_profile` of a pick: allowed only when `provider == "acp"` (ADR-0182).
+/// The optional `acp_profile` of a pick: allowed only when `provider == "acp"` (ADR-0183).
 pub(crate) fn validate_acp_profile(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
     let Some(profile) = fields.get("acp_profile").filter(|value| !value.is_null()) else {
         return Ok(());

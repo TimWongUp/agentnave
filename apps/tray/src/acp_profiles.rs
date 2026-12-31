@@ -1,4 +1,4 @@
-//! User-defined generic ACP CLI profiles (`<data_root>/acp.json`, ADR-0182).
+//! User-defined generic ACP CLI profiles (`<data_root>/acp.json`, ADR-0183).
 //!
 //! Validation rules mirror `src/agentnave/acp_profiles.py` so files written by the tray are
 //! always accepted by the Python service. Executable detection checks PATH/filesystem presence

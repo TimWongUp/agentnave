@@ -3,18 +3,16 @@
 // The window header's update button: always there as an icon, so nothing beside it moves. It
 // marks an update that is ready, spins while one runs and ticks after one finished. A click with
 // something to show (an update, an upgrade, one running or one that failed) opens the update flow;
-// with nothing known it checks in the background and only the icon answers. The menu bar panel is
-// too narrow for the flow's dialog and opens the main window's instead.
+// with nothing known it checks in the background and only the icon answers.
 (function () {
   const { h, L, load, post } = AN;
-  const end = document.querySelector("header.bar .bar-end, header.top .top-end");
+  const end = document.querySelector("header.bar .bar-end");
   if (!end) return;
   // Glyphs, like the theme switch beside it.
   const GLYPHS = { check: "↻", busy: "↻", available: "↑", updated: "✓", failed: "!" };
   const glyph = h("span", { "aria-hidden": "true" });
   const button = h("button.bar-update", { type: "button" }, glyph);
   end.prepend(button);
-  const short = end.matches(".top-end");
   let status = null;
   // Every status that lands takes the next number; a read that started before it and ends after is stale and dropped.
   let statusSeq = 0;
@@ -94,7 +92,6 @@
   button.addEventListener("click", () => {
     if (status?.dogfood) return;
     if (!actionable()) checkQuietly();
-    else if (short) location.href = "/app/update";
     else AN.updateFlow();
   });
   // The settings page and the update flow read the status themselves; reuse what they got.

@@ -1,4 +1,4 @@
-# ADR-0182: 正式接入内置 OpenCode 与通用自定义 ACP CLI
+# ADR-0183: 正式接入内置 OpenCode 与通用自定义 ACP CLI
 
 - 状态：已接受（合并前须完成真实 `opencode` CLI 配额授权实测验收）
 - 日期：2027-01-01

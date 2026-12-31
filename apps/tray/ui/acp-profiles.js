@@ -1,6 +1,6 @@
 "use strict";
 {
-  // Settings -> Apps (#pane-apps): Custom ACP CLI profiles stored in <data_root>/acp.json (ADR-0182).
+  // Settings -> Apps (#pane-apps): Custom ACP CLI profiles stored in <data_root>/acp.json (ADR-0183).
   // Manages user-defined third-party ACP agents; OpenCode is built-in and managed in Apps above.
 
   const S = AN.settings ||= {};

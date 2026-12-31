@@ -1,4 +1,4 @@
-"""User-defined generic ACP CLI profiles stored in ``<data_root>/acp.json`` (ADR-0182)."""
+"""User-defined generic ACP CLI profiles stored in ``<data_root>/acp.json`` (ADR-0183)."""
 
 from __future__ import annotations
 

@@ -263,9 +263,7 @@
   scroll-behavior: auto;
 }
 :root[data-motion="reduce"] .mark.drip .drop,
-:root[data-motion="reduce"] .state.tone-run > .dot::after,
-:root[data-motion="reduce"] .blk.run .bs.run::after,
-:root[data-motion="reduce"] .cell.working .face::after,
+:root[data-motion="reduce"] .busy i,
 :root[data-motion="reduce"] .fig,
 :root[data-motion="reduce"] .fig *,
 :root[data-motion="reduce"] .fig *::before,
@@ -305,9 +303,7 @@
     scroll-behavior: auto;
   }
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .mark.drip .drop,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .state.tone-run > .dot::after,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .blk.run .bs.run::after,
-  :root:not([data-motion="reduce"]):not([data-motion="full"]) .cell.working .face::after,
+  :root:not([data-motion="reduce"]):not([data-motion="full"]) .busy i,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *,
   :root:not([data-motion="reduce"]):not([data-motion="full"]) .fig *::before,

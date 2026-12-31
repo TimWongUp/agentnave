@@ -512,7 +512,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     options, seat_applied = apply_seat(
         seat_for_apply, args.provider, args.keep_fast_off(None, chosen)
     )
-    options = args.apply_history(options)
+    options = args.apply_history(options, seat_for_apply, spec.host)
     if args.provider == "acp" and "profile" not in options:
         from agentnave.acp_profiles import resolve_acp_profile
 

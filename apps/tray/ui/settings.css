@@ -457,7 +457,7 @@ dialog.account-login > h2 { margin: 0 0 4px; font-size: var(--text-lg); font-wei
 .memory-page-add > .s-label > .memory-page-input { width: 100%; min-width: 0; }
 .memory-legacy-perm { margin: 0 0 6px; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 
-/* 自定义 ACP CLI (ADR-0182) */
+/* 自定义 ACP CLI (ADR-0183) */
 .acp-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
 .acp-section-head > .s-title { margin: 0; }
 .acp-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }

@@ -222,6 +222,31 @@ async def test_host_close_is_told_from_cancel_and_recoverable_in_a_new_server(
 
 
 @pytest.mark.asyncio
+async def test_a_task_cut_short_by_the_host_closing_resumes_at_its_effort(
+    data_root: Path, tmp_path: Path
+) -> None:
+    def write_defaults(effort: str | None) -> None:
+        entry: dict[str, object] = {"model": effort and "opus", "effort": effort, "efforts": {}}
+        document = {"version": 1, "clis": {"claude": entry}}
+        (data_root / "cli-defaults.json").write_text(json.dumps(document), encoding="utf-8")
+
+    data_root.mkdir()
+    write_defaults("xhigh")
+    async with Client(mcp) as client:
+        started = await _start(client, tmp_path, "HOLD effort")
+        assert started["effort"] == "xhigh" and "model" not in started
+        await _until(lambda: _rows(data_root)["effort"][1] is not None)
+
+    # A new server, once the App no longer knows the level the CLI runs at.
+    write_defaults(None)
+    async with Client(mcp) as client:
+        resumed = await _start(client, tmp_path, "go on", session_id="native-effort")
+        assert resumed["effort"] == "xhigh" and "model" not in resumed
+        assert resumed["defaults_applied"] == ["effort (session_id history)"]
+        await _call(client, "wait", {"ids": [resumed["invocation_id"]]})
+
+
+@pytest.mark.asyncio
 async def test_session_saved_while_running_survives_a_crash(
     data_root: Path, tmp_path: Path
 ) -> None:

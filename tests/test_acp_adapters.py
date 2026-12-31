@@ -551,6 +551,7 @@ def test_deny_all_rejects_interaction_permission_request() -> None:
 
 
 def test_resume_history_and_retired_promotion_preserve_acp_profile(tmp_path: Path) -> None:
+    from agentnave.host import Host
     from agentnave.retired_providers import _seat  # pyright: ignore[reportPrivateUsage]
     from agentnave.store import TaskRecord
     from agentnave.task_start import StartArguments
@@ -566,7 +567,7 @@ def test_resume_history_and_retired_promotion_preserve_acp_profile(tmp_path: Pat
     )
     args = StartArguments(provider=None, cwd=None, role=None, seat=None, access="read")
     args.inherit(task)
-    opts = args.apply_history({"model": "m2"})
+    opts = args.apply_history({"model": "m2"}, None, Host(name="claude"))
     assert opts["profile"] == "private"
 
     promoted = cast(

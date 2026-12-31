@@ -514,7 +514,7 @@ test("the top bar lists what plays and what comes next, and a row plays at a cli
   assert.deepEqual(app.playbacks.map(s => s.text), ["first", "third", "first", "second"]);
 });
 
-test("the menu bar panel sees what the top bar shows and its clicks drive the office", async () => {
+test("the menu bar panel is told what plays, and stops it all", async () => {
   const app = await office(false);
   const messages = [1, 2].map(n => message(`m${n}`, `2026-11-01T00:00:0${n}Z`, {
     conversation: "room", thread: { kind: "room", id: "room" },
@@ -529,9 +529,11 @@ test("the menu bar panel sees what the top bar shows and its clicks drive the of
   assert.equal(app.published.at(-1).state, "paused");
   await app.command("toggle");
   assert.equal(app.published.at(-1).state, "speaking");
+  await app.command("stop_all");
+  assert.deepEqual([app.sounds[0].paused, app.published.at(-1).state, app.published.at(-1).jobs.length, app.published.at(-1).follow], [true, "idle", 0, null]);
 });
 
-test("listening to a meeting from the panel starts at the beginning, then follows new messages", async () => {
+test("listening to a meeting starts at the beginning, then follows new messages", async () => {
   const app = await office(false);
   const say = n => message(`m${n}`, `2026-11-01T00:00:0${n}Z`, { conversation: "room", thread: { kind: "room", id: "room" } });
   const other = message("x1", "2026-11-01T00:00:05Z", { conversation: "elsewhere" });
@@ -627,21 +629,6 @@ test("a private album is titled by the role and its model line goes to the messa
   app.nodes.find(n => n.tag === "button.voice-album-who").listeners.click();
   assert.equal(app.located[0].id, "said");
   assert.equal(app.navigations.length, 0, "the office decides how to reach it, so the conversation's end does not win");
-});
-
-test("a click from the panel waits for the office to be shown before it touches the list", async () => {
-  const app = await office(false);
-  const shown = () => { app.document.hidden = false; app.document.listeners.visibilitychange(); };
-  app.document.hidden = true;
-  await app.command("locate", { id: "said" });
-  assert.equal(app.located.length, 0);
-  shown();
-  assert.equal(app.located[0]?.id, "said");
-  app.document.hidden = true;
-  await app.command("open", { group: "workspace", album: { link: "conv:room" } });
-  assert.equal(app.navigations.length, 0);
-  shown();
-  assert.deepEqual([...app.navigations], ["/chat/workspace#conv%3Aroom"]);
 });
 
 test("an old spoken message without identity stays unnamed beside a desk's current identity", async () => {
