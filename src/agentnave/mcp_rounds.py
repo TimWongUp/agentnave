@@ -71,11 +71,7 @@ from agentnave.task_start import (
 )
 from agentnave.transport.references import ForwardMode, ForwardSpecs
 
-ROUND_WAIT = (
-    "false (default) returns round_id at once; wait on it separately. true is kept for "
-    f"compatibility: it runs one wait on this round_id now (up to {runtime.WAIT_SECONDS}s) and returns it in wait, "
-    "which may report prompts, blockers or elapsed time before the round ends."
-)
+ROUND_WAIT = f"false (default): return round_id; true: wait now (<={runtime.WAIT_SECONDS}s)."
 
 
 def _add_started(
@@ -493,55 +489,42 @@ async def run_round(
         Field(
             min_length=1,
             max_length=12000,
-            description=(
-                "Shared task; no seats posts a public remark without starting a round; omit only to create."
-            ),
+            description="Shared task; no seats posts remark; omit only to create.",
         ),
     ] = None,
     group_id: Annotated[
         str | None,
-        Field(
-            description="Meeting to continue; omit to open a new meeting from title and members."
-        ),
+        Field(description="Meeting id; omit to create."),
     ] = None,
     seats: Annotated[
         list[str] | None,
         Field(
             description=(
-                "Ordered seat ids to answer once; omitted or [] posts a remark, except that on "
-                "creation with a prompt and no members every App seat answers."
+                "Ordered seat ids; omitted/[] posts remark (new+prompt without members: omit "
+                "seats for all App seats; [] requires members)."
             )
         ),
     ] = None,
     order: Annotated[
         Literal["parallel", "serial"],
-        Field(
-            description=(
-                "parallel: answers hidden from peers this round; serial: later seats see earlier answers."
-            )
-        ),
+        Field(description="parallel (default): isolated peers; serial: sequential visibility."),
     ] = "parallel",
     instructions: Annotated[
         dict[str, str] | None,
-        Field(description="Optional private instruction per seat id; never sent to other seats."),
+        Field(description="Private per-seat instructions."),
     ] = None,
     forward: Annotated[
         ForwardSpecs | None,
         Field(
             description=(
-                "Up to 20 unique message_ids of succeeded tasks or committed entries in this "
-                "workspace or a linked handoff workspace, committed as data before this round; "
-                "requires seats."
+                "<=20 message_ids or {message_id,view?,sections?,line_range?,max_chars?} slices "
+                "(this/handoff workspace); requires seats."
             )
         ),
     ] = None,
     title: Annotated[
         str | None,
-        Field(
-            description=(
-                "New meeting title: at most 48 columns (CJK=2); the first also names this workspace."
-            )
-        ),
+        Field(description="New: title (<=48 cols, CJK=2); first names workspace."),
         AfterValidator(_short_title),
     ] = None,
     members: Annotated[
@@ -549,36 +532,30 @@ async def run_round(
         Field(
             min_length=2,
             max_length=7,
-            description="New meeting only: its 2–7 seats; omit to use the App's meeting seats.",
+            description="New: 2-7 seats; omit for App seats.",
         ),
     ] = None,
     cwd: Annotated[
         str | None,
-        Field(
-            description="New meeting only: absolute directory seats run in; ignored when isolated."
-        ),
+        Field(description="New: absolute dir; ignored if isolated."),
     ] = None,
     review: Annotated[
         bool,
-        Field(description="New meeting only: hold each answer until decide_answers decides it."),
+        Field(description="New: hold answers for decide_answers."),
     ] = False,
     isolated: Annotated[
         bool,
         Field(
             description=(
-                "New meeting only: each seat runs in its own empty directory, cwd is ignored, and "
-                "seat options may only set model, effort and fast (and Pi's or DeepSeek's provider); "
-                "the App's permission tier and defaults apply as usual and no tool is "
-                "disabled, so the prompt must say what seats may not do."
+                "New: empty dir/seat (no cwd; model/effort/fast/provider only); "
+                "restrict tools in prompt."
             )
         ),
     ] = False,
     retry_seats: Annotated[
         list[str] | None,
         Field(
-            description=(
-                "Failed/blocked seats to restart with the same input in a still-running parallel round; pass only with group_id. After it ends, use a new round."
-            )
+            description="Restart failed/blocked seats in running parallel round (group_id only)."
         ),
     ] = None,
     manager_model: ManagerModel = None,
@@ -589,18 +566,12 @@ async def run_round(
     *,
     ctx: Context[Runtime],
 ) -> ShowRunPayload:
-    """Create/continue a saved meeting; group_id equals conversation_id. Seats keep native
-    sessions across rounds/restarts and automatically share committed entries.
-    New: title required. Omit members to use the App's meeting seats and fallbacks; seat ids come
-    from each seat's configured primary CLI in order (codex, claude, claude-2…), even when a
-    fallback runs it. Unset App seats auto-fill from usable discussion members (refused only when
-    the App has no meeting configured or no usable discussion member exists). On creation
-    with a prompt, omitting both members and seats starts round 1 with every App seat; with
-    explicit members or on an existing meeting, omitted seats posts a remark; explicit [] posts a
-    remark; omit prompt to only create.
-    Existing: omit creation-only arguments. One active round per meeting; wait on round_id.
-    entries contains committed message_ids; unreceived flags ends/blockers/reviews for wait.
-    At meeting close, post the summary you give the user as a prompt with no seats.
+    """Create/continue a saved meeting (group_id=conversation_id); seats keep native sessions
+    and share committed entries.
+    New: title required; omit members for App seats/fallbacks (ids: primary CLI order; unset
+    auto-fill). Prompt with members & seats omitted runs all App seats; else omitted/[] seats
+    posts a public remark (new meeting with [] requires members).
+    Existing: omit new-only args; 1 active round; wait on round_id. Close with a no-seat summary.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 

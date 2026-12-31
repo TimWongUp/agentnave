@@ -63,7 +63,11 @@ from agentnave.mcp_payloads import (
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
-from agentnave.mcp_tool_schema import compact_input_schema, compact_start_agent_schema
+from agentnave.mcp_tool_schema import (
+    compact_input_schema,
+    compact_run_round_schema,
+    compact_start_agent_schema,
+)
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -879,6 +883,8 @@ class _Server(MCPServer[Runtime]):
             compacted = compact_input_schema(schema)
             if name == "start_agent":
                 compacted = compact_start_agent_schema(compacted)
+            elif name == "run_round":
+                compacted = compact_run_round_schema(compacted)
             elif name == "list_members":
                 seat_prop = compacted.get("properties", {}).get("seat")
                 if isinstance(seat_prop, dict):
