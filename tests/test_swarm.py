@@ -236,6 +236,10 @@ if task.startswith('review-group '):
         done(reply['error'])
     assert reply['seat']==slot and reply['access']=='read' and reply['model']=='opus',reply
     done('sent')
+if task == 'dirty-lead':
+    Path('first-turn').touch()
+    dispatch('ok',seat='worker-easy')
+    done('waiting')
 if task.startswith("boss-"):
     assert 'Team lead' in note or '组长' in note, note
     seats=call('list-seats')
@@ -719,6 +723,15 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
         listed = await _call(client, "list_invocations")
         assert all(t["result_read"] for t in listed["invocations"])
         assert listed["restart_safe"], listed
+
+
+async def test_read_lead_keeps_git_warning_across_child_wait(swarm: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=swarm, check=True)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "dirty-lead")
+        result = await _result(client, start["invocation_id"])
+        assert result["swarm"]["children"][0]["status"] == "succeeded"
+        assert "'first-turn'" in str(result.get("warnings"))
 
 
 async def test_group_end_drops_worker_lineage(swarm: Path, monkeypatch: pytest.MonkeyPatch) -> None:

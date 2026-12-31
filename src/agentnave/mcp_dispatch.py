@@ -90,17 +90,10 @@ def _own_seat(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 class StartTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    prompt: Annotated[str, Field(min_length=1, description="Self-contained brief.")]
-    access: Literal["read", "write"] | None = None
+    prompt: Annotated[str, Field(min_length=1)]
+    access: Literal["read", "write"] | None = Field(default=None, description=runtime.ACCESS)
     seat: Annotated[OrchestrationRole | ReviewSlot | None, WrapValidator(_own_seat)] = None
-    bot: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            max_length=128,
-            description="Specialist id or name; omit seat.",
-        ),
-    ] = None
+    bot: Annotated[str | None, Field(min_length=1, max_length=128)] = None
     cwd: Annotated[str | None, Field(min_length=1)] = None
     session_id: Annotated[str | None, Field(min_length=1)] = None
     provider: ProviderName | None = None
@@ -116,7 +109,7 @@ class StartTask(BaseModel):
     ] = None
     account: Annotated[str | None, Field(pattern=ACCOUNT_ID)] = None
     conversation_id: str | None = None
-    role: Annotated[str | None, Field(description="New non-bot tasks need a title")] = None
+    role: Annotated[str | None, Field(description="New non-bot task title")] = None
     isolation: IsolationInput | None = None
     forward: Annotated[
         ForwardSpecs | None,
@@ -179,7 +172,7 @@ async def start_agent(
     cwd: Annotated[str | None, Field(min_length=1)] = None,
     title: Annotated[
         str | None,
-        Field(description="Short name, <=48 cols (CJK=2)."),
+        Field(description="<=48 cols (CJK=2)."),
         AfterValidator(_short_title),
     ] = None,
     manager_session_id: ManagerSessionId = None,
@@ -188,7 +181,7 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """1-8 tasks: prompt, abs cwd, access + seat/bot. No secrets.
+    """1-8 tasks: self-contained prompt, abs cwd, access, seat or bot (id/name). No secrets.
     seat="auto" (picker=decision): external model.
     session_id resumes non-bots; `forward`=data; sub_boss=swarm.
     isolation:{}/parallel writes isolate. wait=true gathers. See agn-manager.

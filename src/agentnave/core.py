@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any
 
-from agentnave import accounts, provider_health
+from agentnave import accounts, dirty_check, provider_health
 from agentnave.adapters import ProviderAdapter, get_adapter
 from agentnave.adapters.base import AdapterHooks, PreparedCommand, SteerAck, parse_json_object
 from agentnave.background_tasks import (
@@ -256,6 +256,7 @@ class _InvocationRecord:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[InvocationResult] | None = None
     cleanup_handle: asyncio.TimerHandle | None = None
+    overlapping_writers: set[Path] | None = None
     process: asyncio.subprocess.Process | None = None
     last_event_at: float | None = None
     last_activity: ProviderActivity | None = None
@@ -1963,6 +1964,19 @@ class InvocationManager:
             record.session_id = session_id or record.request.session_id
         return result
 
+    def _track_writers(self, record: _InvocationRecord) -> None:
+        # Register before the first await. A writer can start and finish between snapshots.
+        if record.request.read_only:
+            record.overlapping_writers = {
+                self._records[key].request.cwd
+                for key in self.running_cli_ids()
+                if not self._records[key].request.read_only
+            }
+        else:
+            for reader in self._records.values():
+                if reader.overlapping_writers is not None:
+                    reader.overlapping_writers.add(record.request.cwd)
+
     async def _execute(
         self,
         record: _InvocationRecord,
@@ -1977,10 +1991,17 @@ class InvocationManager:
         outcome = InvocationStatus.FAILED
         current_prepared = prepared
         turn_wall_at = record.started_wall_at
+        changes = dirty_check.Changes()
         held_claim = initial_claim
         locked_session = record.request.session_id if held_claim is not None else None
         try:
             while True:
+                self._track_writers(record)
+                before = (
+                    await asyncio.to_thread(dirty_check.snapshot, record.request.cwd)
+                    if record.request.read_only
+                    else None
+                )
                 result = await self._run(record, adapter, current_prepared, invocation_id)
                 # Close the worker channel immediately when the turn finishes — before async
                 # WarmPool memory sampling or session_model I/O — so an idle process never keeps
@@ -2002,6 +2023,16 @@ class InvocationManager:
                     dispatch_state=current_prepared.dispatch_state,
                 )
                 await self._keep_or_end(record, result)
+                after = (
+                    await asyncio.to_thread(dirty_check.snapshot, before.root)
+                    if before is not None and not result.never_started
+                    else None
+                )
+                writers, record.overlapping_writers = record.overlapping_writers, None
+                if before is not None and after is not None:
+                    await asyncio.to_thread(changes.observe, before, after, writers or set())
+                if warning := changes.warning():
+                    result = replace(result, warnings=(*result.warnings, warning))
                 reported = record.reported_model
                 if (
                     not reported
@@ -2094,6 +2125,7 @@ class InvocationManager:
         finally:
             if self.on_turn_channel_pause is not None:
                 self.on_turn_channel_pause(invocation_id)
+            record.overlapping_writers = None
             record.awaiting_delegates = False
             await self._keep_or_end(record, None)
             if (

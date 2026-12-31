@@ -336,10 +336,7 @@ def provider_selection() -> str:
     )
 
 
-ACCESS = (
-    "Declared read/write access shown in App (read adds a prompt note, not native permissions); "
-    "seats supply defaults, explicit wins, never inherited on resume."
-)
+ACCESS = "read: prompt + post-run Git warnings, no OS sandbox."
 PROVIDER_OPTIONS: dict[ProviderName, str] = {
     provider: get_adapter(provider).options_description
     for provider in get_args(ProviderName.__value__)

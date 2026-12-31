@@ -138,7 +138,7 @@ class InvocationRequest:
     cwd: Path
     session_id: str | None = None
     provider_options: Mapping[str, ProviderOption] = field(default_factory=lambda: {})
-    read_only: bool = False  # Adds the read-only instruction; native permissions stay as they are.
+    read_only: bool = False  # Instruction + Git warnings. No native permission change.
     extra_instructions: str | None = None  # Appended after the shared instructions.
     # A registered named account of the provider; None runs the default account (ADR-0108).
     account: str | None = None
