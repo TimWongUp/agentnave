@@ -373,6 +373,32 @@ test("without meetings the first dispatch order sets the hours, then assignments
   assert.deepEqual(order(o), ["a", "b", "c", "d"]);
 });
 
+test("a few empty places wait for whoever comes next, but once most have gone those who are left close up", () => {
+  const crews = (keys) => chat(...keys.map((key) => later(100 - Number(key.slice(1)), crew(key, 2))));
+  const names = (n) => Array.from({ length: n }, (_, i) => `m${i}`), places = (o) => Array.from(o.state.ctx.positions.desks);
+  const o = office();
+  o.draw(crews(names(12)), true);
+  const before = new Map(standing(o).map(({ id, at }) => [id, at]));
+  // Four of twelve go: everyone else stays where they are, and the next one takes the first empty place.
+  const left = names(12).filter((_, i) => i % 3 !== 1);
+  o.draw(crews(left), true);
+  assert.deepEqual(places(o), names(12).map((key) => (left.includes(key) ? key : null)));
+  for (const { id, at } of standing(o)) assert.deepEqual(at, before.get(id), `${id} stays`);
+  o.draw(crews([...left, "m12"]), true);
+  assert.equal(places(o)[1], "m12");
+  // Down to three no place is empty, and they are as large as if there had never been more, but for the 8% an oval once chosen is kept for.
+  for (const [n, meetings] of [[3, 0], [1, 0], [6, 0], [4, 1]]) {
+    const some = names(12).filter((_, i) => i % Math.floor(12 / n) === 0).slice(0, n), room = { rooms: meetings ? [talk("r", 3)] : [] };
+    const [was, fresh] = [office(), office()];
+    was.draw({ ...crews(names(12)), ...room }, true);
+    was.draw({ ...crews(some), ...room }, true);
+    fresh.draw({ ...crews(some), ...room }, true);
+    assert.deepEqual(places(was), some, `${n} left of twelve`);
+    assert.ok(1.08 * was.orbit.camera().k >= fresh.orbit.camera().k, `${n} left of twelve: ${was.orbit.camera().k} for ${fresh.orbit.camera().k}`);
+    checkFloor(was, `${n} left of twelve`);
+  }
+});
+
 test("a team is one figure of circles: the members stand around the lead's far side at even steps, seven at most", () => {
   const { page } = office(), G = page.run("OfficeGears"), small = G.wheel(G.TEETH.member).tip;
   for (const [n, more] of [[0], [1], [2], [3], [4], [5], [6], [7], [7, true], [0, true]]) {

@@ -40,8 +40,8 @@ const ChatSwarm = (() => {
     for (const id of ctx.fullRooms || []) if (!units.has(`room:${id}`)) units.set(`room:${id}`, at(ctx.rooms?.get(id)?.last_active)); // nobody has sat down yet, or seats are direct desks
     return [...units].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([id]) => id);
   }
-  // Positions belong to this open workspace. Keep empty places for later arrivals, but
-  // start a fresh circle when the row of meetings changes or there is nobody left.
+  // Positions belong to this open workspace. Keep empty places for later arrivals, but start a fresh circle when the row of
+  // meetings changes, or once there are more than half as many empty places as people: they would stand small and to one side.
   let floor;
   function positions(ctx) {
     if (ctx.positions) return ctx.positions;
@@ -64,7 +64,7 @@ const ChatSwarm = (() => {
     const live = (id) => ctx.liveRooms?.has(id.slice(5)), mid = Math.floor(rooms.length / 2);
     const first = rooms.findIndex(live);
     if (rooms.length % 2 && first >= 0 && !live(rooms[mid])) [rooms[first], rooms[mid]] = [rooms[mid], rooms[first]];
-    const reset = !desks.length || rooms.length !== before.rooms.length;
+    const reset = rooms.length !== before.rooms.length || 2 * (slots.length - desks.length) > desks.length;
     floor = { group, rooms, desks: reset ? slots.filter(Boolean) : slots };
     ctx.positions = floor;
     return floor;
