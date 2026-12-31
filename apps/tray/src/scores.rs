@@ -315,7 +315,8 @@ pub(crate) fn has_history(root: &Path) -> Option<bool> {
         return Some(false);
     }
     let mut unread = false;
-    for entry in fs::read_dir(scores_dir(root)?).ok()? {
+    let dir = scores_dir(root).filter(|dir| crate::bots::store::plain_dir(dir))?;
+    for entry in fs::read_dir(dir).ok()? {
         let Ok(entry) = entry else {
             unread = true;
             continue;
@@ -329,13 +330,20 @@ pub(crate) fn has_history(root: &Path) -> Option<bool> {
         else {
             continue;
         };
-        let Some(file) = open_plain(&path) else {
-            unread |= crate::bots::store::plain_file(&path);
+        let mut bytes = Vec::new();
+        let read = open_plain(&path)
+            .filter(|_| crate::bots::store::plain_file(&path))
+            .is_some_and(|file| {
+                file.take(MAX_STATUS_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .is_ok()
+            });
+        if !read {
+            unread = true;
             continue;
-        };
-        if read_limited(file, MAX_STATUS_BYTES)
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|doc| {
+        }
+        if bytes.len() as u64 <= MAX_STATUS_BYTES
+            && serde_json::from_slice::<Value>(&bytes).is_ok_and(|doc| {
                 doc["score_id"] == id
                     && doc["status"]
                         .as_str()

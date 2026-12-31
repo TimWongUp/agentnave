@@ -79,7 +79,7 @@ def _has_score_history(root: Path) -> bool:
         return False
     for path in directory.glob("score-*.json"):
         try:
-            if not is_score_status_file(path):
+            if not _plain_file(path) or not is_score_status_file(path):
                 continue
             with path.open("rb") as stream:
                 raw = stream.read(MAX_STATUS_BYTES + 1)

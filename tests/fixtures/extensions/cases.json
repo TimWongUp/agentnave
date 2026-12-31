@@ -767,5 +767,28 @@
    }
   },
   "enabled": []
+ },
+ {
+  "name": "linked score record",
+  "files": {
+   "other.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "scores/keep": "x",
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   }
+  },
+  "enabled": [],
+  "pending": [
+   "score"
+  ],
+  "links": {
+   "scores/score-000000000001.json": "other.json"
+  }
  }
 ]
