@@ -183,8 +183,11 @@ T3_REMOTE_PEER_BOSS_NEXT = (
     "orchestrator_capabilities(environmentId) model list (user-named model first, then "
     "favorite: true, then a model suited to the task), and call delegate_task with explicit "
     "environmentId, providerInstanceId, model, and the returned clientRequestId verbatim. "
-    "Append item or top-level brief_suffix verbatim after the brief, keeping the separator. Do not pass "
-    'isolation="worktree" (unsupported for cross-machine delegate_task). Remote tasks run '
+    "Append item or top-level brief_suffix verbatim after the brief, keeping the separator. For "
+    'remote writes or tasks needing isolation, pass isolation="worktree" as needed. The remote '
+    "worktree starts from the target environment's default branch and cannot see unpushed local "
+    "commits. If an older peer rejects cross-machine worktree isolation, stop and report the "
+    "blockage; never fall back to writing in the shared directory. Remote tasks run "
     "as the target environment's supervisor with no local seat fallback; report the model used "
     "or the blockage."
 )

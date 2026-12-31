@@ -749,7 +749,19 @@ async def test_t3_remote_peer_boss_skips_local_seats_decision_and_validates_fiel
         assert en_write.get("brief_suffix") == T3_REMOTE_PEER_BOSS_SUFFIX
         assert zh_staged.get("brief_suffix") == f"{T3_REMOTE_PEER_BOSS_ZH} {T3_STAGED_ZH}"
         assert "orchestrator_capabilities(environmentId)" in res["next"]
-        assert 'isolation="worktree"' in res["next"]
+        assert (
+            'For remote writes or tasks needing isolation, pass isolation="worktree" as needed.'
+        ) in res["next"]
+        assert "Do not pass" not in res["next"]
+        assert "unsupported" not in res["next"]
+        assert (
+            "starts from the target environment's default branch and "
+            "cannot see unpushed local commits"
+        ) in res["next"]
+        assert (
+            "If an older peer rejects cross-machine worktree isolation, stop and report the "
+            "blockage; never fall back to writing in the shared directory."
+        ) in res["next"]
         assert res["next"] == T3_REMOTE_PEER_BOSS_NEXT
         assert T3_RECOMMEND_NEXT not in res["next"]
         assert T3_STAGED_NEXT not in res["next"]
