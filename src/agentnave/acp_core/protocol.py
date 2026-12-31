@@ -1,0 +1,245 @@
+"""Generic ACP initialization, session opening, and configuration.
+
+ACP handshake and option selection adapted from T3 Code (MIT, LICENSE-t3code.txt).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+
+from agentnave import __version__
+from agentnave.acp_core.connection import (
+    Connection,
+    Message,
+    RpcError,
+    obj,
+    objects,
+)
+
+TURN_OPTIONS = ("model", "effort", "mode")
+_DEFAULT_CAPABILITIES: Message = {
+    "fs": {"readTextFile": False, "writeTextFile": False},
+    "terminal": False,
+    "elicitation": {"form": {}},
+}
+
+
+def initialize(
+    connection: Connection,
+    *,
+    client_name: str = "agentnave",
+    client_version: str = __version__,
+    capabilities: Message | None = None,
+    validate_agent_info: Callable[[Message], None] | None = None,
+    on_stdin: Callable[[Message], bool] | None = None,
+    label: str = "ACP",
+) -> Message:
+    initialized = connection.call(
+        "initialize",
+        {
+            "protocolVersion": 1,
+            "clientInfo": {"name": client_name, "version": client_version},
+            "clientCapabilities": dict(
+                _DEFAULT_CAPABILITIES if capabilities is None else capabilities
+            ),
+        },
+        connection.reject,
+        on_stdin=on_stdin,
+    )
+    negotiated = initialized.get("protocolVersion")
+    if type(negotiated) is not int or negotiated != 1:
+        raise ValueError(f"{label} did not negotiate ACP protocol version 1")
+    if validate_agent_info is not None:
+        validate_agent_info(initialized)
+    return initialized
+
+
+def open_session(
+    connection: Connection,
+    cwd: str,
+    session_id: str | None = None,
+    *,
+    mcp_servers: list[Message] | None = None,
+    resume_method: str = "session/load",
+    validate_agent_info: Callable[[Message], None] | None = None,
+    map_rpc_error: Callable[[RpcError], Exception | None] | None = None,
+    capabilities: Message | None = None,
+    on_stdin: Callable[[Message], bool] | None = None,
+    label: str = "ACP",
+) -> tuple[str, Message]:
+    initialize(
+        connection,
+        capabilities=capabilities,
+        validate_agent_info=validate_agent_info,
+        on_stdin=on_stdin,
+        label=label,
+    )
+    params: Message = {"cwd": cwd, "mcpServers": list(mcp_servers) if mcp_servers else []}
+    try:
+        if session_id is None:
+            session = connection.call("session/new", params, connection.reject, on_stdin=on_stdin)
+            session_id = session.get("sessionId")
+        else:
+            session = connection.call(
+                resume_method,
+                {**params, "sessionId": session_id},
+                connection.reject,
+                on_stdin=on_stdin,
+            )
+            returned_sid = session.get("sessionId")
+            if isinstance(returned_sid, str) and returned_sid:
+                session_id = returned_sid
+    except RpcError as exc:
+        if map_rpc_error is not None:
+            mapped = map_rpc_error(exc)
+            if mapped is not None:
+                raise mapped from exc
+        raise
+    if not isinstance(session_id, str) or not re.fullmatch(r"[\w-]{1,128}", session_id, re.ASCII):
+        raise ValueError(f"{label} returned no valid native session ID")
+    return session_id, session
+
+
+def _config(session: Message, key: str) -> Message:
+    entries = objects(session.get("configOptions"))
+    empty: Message = {}
+    return next(
+        (entry for entry in entries if entry.get("category") == key),
+        next((entry for entry in entries if entry.get("id") == key), empty),
+    )
+
+
+def _value(session: Message, key: str) -> str:
+    value = _config(session, key).get("currentValue")
+    return value if isinstance(value, str) else ""
+
+
+def current_model_effort(session: Message) -> tuple[str | None, str | None]:
+    """Return the confirmed (model_id, thought_level) from an ACP session payload."""
+    family, effort = _value(session, "model"), _value(session, "thought_level")
+    models = obj(session.get("models"))
+    native = models.get("currentModelId")
+    if not family:
+        return (native if isinstance(native, str) else None), None
+    if effort:
+        if family.endswith("-" + effort):
+            return family, effort
+        full = f"{family}-{effort}"
+        available = {
+            item["modelId"]
+            for item in objects(models.get("availableModels"))
+            if isinstance(item.get("modelId"), str)
+        }
+        if available:
+            if full in available:
+                return full, effort
+            if family in available:
+                return family, None
+        if not isinstance(native, str) or native != family:
+            return full, effort
+    return family, None
+
+
+def current_model(session: Message) -> str | None:
+    return current_model_effort(session)[0]
+
+
+def _available(session: Message, key: str) -> str:
+    if key == "model":
+        options = objects(obj(session.get("models")).get("availableModels"))
+        slugs = [item["modelId"] for item in options if isinstance(item.get("modelId"), str)]
+        if slugs:
+            return ", ".join(slugs)
+    if key == "mode" and not _config(session, key):
+        return ", ".join(
+            str(item["id"])
+            for item in objects(obj(session.get("modes")).get("availableModes"))
+            if "id" in item
+        )
+    return ", ".join(
+        str(item["value"])
+        for item in objects(_config(session, key).get("options"))
+        if "value" in item
+    )
+
+
+def _selected(session: Message, key: str, wanted: str) -> bool:
+    if key == "model":
+        return wanted in (current_model(session), _value(session, "model"))
+    return _value(session, key) == wanted
+
+
+def _set_config(
+    connection: Connection,
+    sid: str,
+    session: Message,
+    key: str,
+    wanted: str,
+    *,
+    on_stdin: Callable[[Message], bool] | None = None,
+    label: str = "ACP",
+    unavailable_hint: str = "not reported",
+) -> None:
+    entry = _config(session, key)
+    if key != "model" and _selected(session, key, wanted):
+        return
+    available = _available(session, key) or unavailable_hint
+    invalid = f"{label} {key} {wanted!r} is unavailable. Available: {available}"
+    try:
+        if key == "mode" and not entry:
+            available_modes = {
+                str(item["id"])
+                for item in objects(obj(session.get("modes")).get("availableModes"))
+                if "id" in item
+            }
+            if available_modes and wanted not in available_modes:
+                raise ValueError(invalid)
+            parameters = {"sessionId": sid, "modeId": wanted}
+            result = connection.call(
+                "session/set_mode", parameters, connection.reject, on_stdin=on_stdin
+            )
+            current = obj(result.get("modes")).get("currentModeId", result.get("currentModeId"))
+            if current is not None and current != wanted:
+                raise ValueError(invalid)
+            session["modes"] = {**obj(session.get("modes")), "currentModeId": wanted}
+            return
+        changed = connection.call(
+            "session/set_config_option",
+            {"sessionId": sid, "configId": entry.get("id", key), "value": wanted},
+            connection.reject,
+            on_stdin=on_stdin,
+        )
+    except RpcError as exc:
+        if exc.code != -32602:
+            raise
+        raise ValueError(invalid) from exc
+    if not _selected(changed, key, wanted):
+        raise ValueError(invalid)
+    for field in ("configOptions", "models", "modes"):
+        if field in changed:
+            session[field] = changed[field]
+
+
+def configure(
+    connection: Connection,
+    sid: str,
+    session: Message,
+    turn: Message,
+    *,
+    on_stdin: Callable[[Message], bool] | None = None,
+    label: str = "ACP",
+    unavailable_hint: str = "not reported",
+) -> None:
+    for key, field in (("model", "model"), ("effort", "thought_level"), ("mode", "mode")):
+        if isinstance(value := turn.get(key), str):
+            _set_config(
+                connection,
+                sid,
+                session,
+                field,
+                value,
+                on_stdin=on_stdin,
+                label=label,
+                unavailable_hint=unavailable_hint,
+            )
