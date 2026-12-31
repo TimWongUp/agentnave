@@ -400,6 +400,48 @@ test("opened again, nothing looks pointed at until the pointer has moved, whatev
   assert.equal(card.hidden, false, "also for what the pointer is already on");
 });
 
+test("an answer that comes once the panel is hidden leaves nothing behind for the next opening", async () => {
+  const three = ["a", "b", "c"].map((id) => office(id, `办公室${id}`, [desk(`${id}1`, "grok-5", { on: true })], { status: "running" }));
+  const app = await panel({ stage: { managers: three } }), heights = () => app.posts.filter(([path]) => path === "/app/window/panel").length;
+  const full = app.height();
+  let answer;
+  app.live.held = new Promise((resolve) => { answer = resolve; });
+  await app.tick(2100); // asked, not yet answered
+  await app.show(false);
+  const said = heights();
+  app.live.held = null;
+  answer();
+  await flush();
+  app.context.dispatchEvent({ type: "agentnave:model-names" });
+  await flush();
+  assert.equal(heights(), said, "hidden, it asks for no height");
+  app.live.stage = { managers: [three[2]] };
+  await app.show(true);
+  await app.tick(20);
+  assert.equal(app.height(), full - 2 * 102, "and opens as tall as what it then shows");
+});
+
+test("opening shows the first answer, not what was there before, and waits no longer than a moment for it", async () => {
+  const app = await panel({ stage: { managers: [office("login", "登录流程重构", [desk("a", "grok-5", { on: true })])] } }), armed = () => app.root.hasAttribute("data-panel-arm");
+  await app.show(false);
+  assert.equal(armed(), true);
+  let answer;
+  app.live.held = new Promise((resolve) => { answer = resolve; });
+  app.live.stage = { managers: [office("site", "官网改版", [desk("b", "glm-5.1", { on: true })])] };
+  await app.show(true);
+  await app.tick(100);
+  assert.equal(armed(), true, "the old content does not show");
+  app.live.held = null;
+  answer();
+  await flush();
+  assert.deepEqual([armed(), texts(app, ".title")], [false, ["官网改版"]]);
+  await app.show(false);
+  app.live.held = new Promise(() => {});
+  await app.show(true);
+  await app.tick(260);
+  assert.equal(armed(), false, "an answer that does not come does not keep it empty");
+});
+
 test("every hover style waits for the pointer to move", () => {
   const css = readFileSync(`${__dirname}/../panel.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const hovers = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap(([, selector]) => selector.split(/,(?![^(]*\))/)).filter((one) => one.includes(":hover"));

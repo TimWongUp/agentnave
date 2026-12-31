@@ -205,6 +205,7 @@ function look() {
   setAttr(list, "data-more", end < list.scrollHeight - 4 ? "" : null);
 }
 $("list").addEventListener("scroll", () => { hideTip(); look(); }, { passive: true });
+addEventListener("resize", look); // the window follows fit() a moment later
 
 // The window is as tall as what it shows. While it stays open it only grows, so nothing under the pointer moves away.
 let tallest = 0, told = 0;
@@ -355,6 +356,9 @@ function announce(managers) {
   if (said.length) $("announce").textContent = said.join(L("；", "; "));
 }
 function draw() {
+  // An answer that comes once the panel is hidden belongs to an opening that is over: drawn, its height and order
+  // would be the next one's.
+  if (AN.isHidden()) return;
   if (state.data) {
     const next = (state.before = view(state.data, state.before));
     none(next.offices.length ? "" : "empty");
@@ -385,16 +389,23 @@ async function refresh() {
     read(quota, "/app/usage/quota", (answer) => { state.quota = answer; }),
   ]);
   draw();
+  if (!AN.isHidden()) reveal();
 }
 
 // Each opening starts afresh: the latest work first, every crowd folded, the window as tall as that takes. The inner
-// shell is armed while hidden, so that it glides in without a flash of what was there before.
-let wasHidden = AN.isHidden(), arm = 0;
+// shell is armed while hidden and glides in with the first answer, without a flash of what was there before; an
+// answer that is long in coming does not keep the panel empty.
+const PATIENCE = 250;
+let wasHidden = AN.isHidden(), waiting = 0;
+function reveal() {
+  clearTimeout(waiting);
+  delete root.dataset.panelArm;
+}
 addEventListener("agentnave:visibility", () => {
   const hidden = AN.isHidden();
   if (hidden === wasHidden) return;
   wasHidden = hidden;
-  cancelAnimationFrame(arm);
+  clearTimeout(waiting);
   if (hidden) {
     root.dataset.panelArm = "true";
     delete root.dataset.pointer;
@@ -404,7 +415,7 @@ addEventListener("agentnave:visibility", () => {
     tallest = 0;
     hideTip();
     $("list").scrollTop = 0;
-  } else arm = requestAnimationFrame(() => delete root.dataset.panelArm);
+  } else waiting = setTimeout(reveal, PATIENCE);
 });
 // A model-name choice changes the names shown; draw them again now.
 addEventListener("agentnave:model-names", draw);

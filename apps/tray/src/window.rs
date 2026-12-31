@@ -268,11 +268,12 @@ fn hide_panel_on_outside_click(app: &AppHandle) {
     ));
 }
 
-/// Where the menu bar icon is, in the screen coordinates of mouse events.
+/// Where the menu bar icon is, up to the top of its screen, in the screen coordinates of mouse events.
 #[cfg(target_os = "macos")]
 fn icon_frame(app: &AppHandle) -> Option<objc2_core_foundation::CGRect> {
     use objc2::msg_send;
     use objc2::runtime::AnyObject;
+    use objc2_core_foundation::CGRect;
     app.tray_by_id(TRAY)?
         .with_inner_tray_icon(|tray| {
             let item = tray.ns_status_item()?;
@@ -281,18 +282,27 @@ fn icon_frame(app: &AppHandle) -> Option<objc2_core_foundation::CGRect> {
             unsafe {
                 let button: *mut AnyObject = msg_send![&*item, button];
                 let window: *mut AnyObject = msg_send![button.as_ref()?, window];
-                Some(msg_send![window.as_ref()?, frame])
+                let window = window.as_ref()?;
+                let mut icon: CGRect = msg_send![window, frame];
+                let screen: *mut AnyObject = msg_send![window, screen];
+                if let Some(screen) = screen.as_ref() {
+                    let screen: CGRect = msg_send![screen, frame];
+                    let top = screen.origin.y + screen.size.height;
+                    icon.size.height = icon.size.height.max(top - icon.origin.y);
+                }
+                Some(icon)
             }
         })
         .ok()
         .flatten()
 }
 
-/// Whether a point lies on the icon. Nothing is above a menu bar icon, so neither is a limit:
-/// at the very top of the screen the pointer is on the icon's edge.
+/// Whether a point lies on the icon. Its upper edge counts: that is where the pointer is at the
+/// very top of the screen. Another screen may be above it.
 #[cfg(target_os = "macos")]
 fn on_icon(at: objc2_core_foundation::CGPoint, icon: objc2_core_foundation::CGRect) -> bool {
-    at.x >= icon.origin.x && at.x < icon.origin.x + icon.size.width && at.y >= icon.origin.y
+    (icon.origin.x..icon.origin.x + icon.size.width).contains(&at.x)
+        && (icon.origin.y..=icon.origin.y + icon.size.height).contains(&at.y)
 }
 
 /// A click on the tray icon begins. On macOS the reopen guard counts from here, so that holding
@@ -994,6 +1004,7 @@ mod tests {
             "the icons beside it"
         );
         assert!(!on(1219.0, 922.0), "below it, where the panel opens");
+        assert!(!on(1219.0, 1200.0), "on a screen above this one");
     }
 
     #[test]
