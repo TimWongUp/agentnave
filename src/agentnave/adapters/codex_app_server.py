@@ -476,26 +476,38 @@ def _extract_usage_counts(mapping: dict[str, Any]) -> dict[str, int]:
 def _turn_usage(
     latest_total: dict[str, int] | None,
     base_total: dict[str, int] | None,
-    summed_last: dict[str, int],
+    last_only: dict[str, int] | None = None,
     *,
     resumed: bool = False,
 ) -> dict[str, Any] | None:
-    # Cold resume with excludeTurns=true restores prior thread totals without replaying prior
-    # turn notifications; without a known baseline, prefer per-step `last` sums for this turn.
-    if latest_total and not (resumed and base_total is None):
-        if base_total:
-            delta: dict[str, Any] = {}
-            for dst, _ in _USAGE_KEYS:
-                if dst in latest_total:
-                    prev = base_total.get(dst, 0)
-                    diff = latest_total[dst] - prev
-                    if diff >= 0:
-                        delta[dst] = diff
-            if delta:
-                return delta
-        else:
+    """Compute per-turn usage from idempotent cumulative `total` snapshots.
+
+    - Cold-resumed first turn (`resumed and base_total is None`): `thread/resume` with
+      `excludeTurns=true` provides no reliable pre-turn baseline, so return None rather than
+      guessing from `last` snapshots (which can be re-emitted on rate limits).
+    - Fresh thread (`not resumed`): baseline is 0, so `latest_total` is the exact turn usage;
+      if the stream emitted only `last` without `total`, fall back to `last_only`.
+    - Warm subsequent turn (`base_total` known): `latest_total - base_total` is exact and
+      idempotent against repeated rate-limit snapshots; all-zero deltas omit usage.
+    """
+    if resumed and base_total is None:
+        return None
+    if latest_total:
+        if base_total is None:
             return dict(latest_total)
-    return dict(summed_last) if summed_last else None
+        delta: dict[str, Any] = {}
+        for dst, _ in _USAGE_KEYS:
+            if dst in latest_total:
+                diff = latest_total[dst] - base_total.get(dst, 0)
+                if diff < 0:
+                    return None
+                delta[dst] = diff
+        if not delta or all(v == 0 for v in delta.values()):
+            return None
+        return delta
+    if not resumed and last_only:
+        return dict(last_only)
+    return None
 
 
 def turn_end(turn: dict[str, Any], usage: dict[str, Any] | None) -> dict[str, Any]:
@@ -553,7 +565,7 @@ def run_turn(
     inputs.set_target(connection, thread.id, turn_id)
     base_total = thread.last_total_usage
     latest_total: dict[str, int] | None = None
-    summed_last: dict[str, int] = {}
+    last_only: dict[str, int] | None = None
     while True:
         message = connection.notification()
         if (text := warning(message, thread.id)) is not None:
@@ -588,11 +600,10 @@ def run_turn(
             token_usage = _object(params.get("tokenUsage"))
             if total := _extract_usage_counts(_object(token_usage.get("total"))):
                 latest_total = total
-            if last := _extract_usage_counts(_object(token_usage.get("last"))):
-                for key, val in last.items():
-                    summed_last[key] = summed_last.get(key, 0) + val
+            elif last := _extract_usage_counts(_object(token_usage.get("last"))):
+                last_only = last
         elif method == "turn/completed":
-            usage = _turn_usage(latest_total, base_total, summed_last, resumed=thread.resumed)
+            usage = _turn_usage(latest_total, base_total, last_only, resumed=thread.resumed)
             if latest_total:
                 thread.last_total_usage = latest_total
             return turn_end(turn_payload, usage)

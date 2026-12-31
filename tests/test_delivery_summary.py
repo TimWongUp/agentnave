@@ -580,24 +580,32 @@ def test_codex_app_server_turn_usage_accumulates_and_tracks_warm_delta_and_faile
     turn1 = codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
         latest_total={"input_tokens": 3000, "output_tokens": 120, "cached_input_tokens": 500},
         base_total=None,
-        summed_last={"input_tokens": 3000, "output_tokens": 120, "cached_input_tokens": 500},
     )
     assert turn1 == {"input_tokens": 3000, "output_tokens": 120, "cached_input_tokens": 500}
 
     turn2 = codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
         latest_total={"input_tokens": 5200, "output_tokens": 200, "cached_input_tokens": 900},
         base_total=turn1,
-        summed_last={"input_tokens": 2200, "output_tokens": 80, "cached_input_tokens": 400},
     )
     assert turn2 == {"input_tokens": 2200, "output_tokens": 80, "cached_input_tokens": 400}
 
-    # Without `total`, falls back to summed `last` across steps.
-    fallback = codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
-        latest_total=None,
-        base_total=None,
-        summed_last={"input_tokens": 1500, "output_tokens": 60},
+    # Repeated identical snapshot (e.g. rate-limit re-emission) yields zero delta -> omitted (None).
+    assert (
+        codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
+            latest_total=turn1,
+            base_total=turn1,
+        )
+        is None
     )
-    assert fallback == {"input_tokens": 1500, "output_tokens": 60}
+
+    # Without `total`, do not guess -> None.
+    assert (
+        codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
+            latest_total=None,
+            base_total=None,
+        )
+        is None
+    )
 
     # Failed turn keeps observed usage and survives codex _capture_line + parse.
     failed_event = codex_app_server.turn_end(
@@ -750,8 +758,10 @@ def test_codex_cold_resume_does_not_recount_prior_thread_usage_and_establishes_w
             pass
 
     # Prior thread had 3000 input tokens before cold resume.
-    # Turn 1 after cold resume: two model steps (800 + 1400 = 2200), thread total becomes 5200.
-    # Turn 2 in the same warm process: one step (600), thread total becomes 5800.
+    # Turn 1 after cold resume: has no reliable pre-turn baseline (even if rate-limit re-emits
+    # the snapshot), so usage is omitted (None) while latest_total (5200) is saved as baseline.
+    # Turn 2 in the same warm process: one step (600) + duplicate rate-limit snapshot (still 5800)
+    # -> idempotent delta is 600, never double-counted.
     conn = FakeConnection(
         [
             {"method": "turn/started", "params": {"threadId": "thr-resumed", "turnId": "turn-1"}},
@@ -805,6 +815,17 @@ def test_codex_cold_resume_does_not_recount_prior_thread_usage_and_establishes_w
                 },
             },
             {
+                "method": "thread/tokenUsage/updated",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turnId": "turn-2",
+                    "tokenUsage": {
+                        "total": {"inputTokens": 5800, "outputTokens": 130},
+                        "last": {"inputTokens": 600, "outputTokens": 30},
+                    },
+                },
+            },
+            {
                 "method": "item/completed",
                 "params": {
                     "threadId": "thr-resumed",
@@ -836,7 +857,7 @@ def test_codex_cold_resume_does_not_recount_prior_thread_usage_and_establishes_w
     )
     parsed1 = CodexAdapter().parse(0, captured1, b"")
     assert parsed1.status is InvocationStatus.SUCCEEDED
-    assert parsed1.usage == TokenUsage(input_tokens=2200, output_tokens=100)
+    assert parsed1.usage is None
 
     emitted.clear()
     end2 = codex_app_server.run_turn(
