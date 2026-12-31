@@ -57,6 +57,40 @@ test("the page has one card per extension, in order, with its art, both language
   for (const tab of ["bots", "memory", "voice"]) assert.match(html, new RegExp(`id="nav-${tab}" href="#${tab}" hidden`));
 });
 
+test("every comic starts folded, holds all three panels, and switches language open or closed", () => {
+  const html = fs.readFileSync(path.join(__dirname, "../settings.html"), "utf8");
+  const pane = html.slice(html.indexOf('id="pane-extensions"'), html.indexOf('id="pane-memory"'));
+  const folds = [...pane.matchAll(/<details([^>]*)>([\s\S]*?)<\/details>/g)];
+  assert.equal(folds.length, KEYS.length);
+  folds.forEach(([, attributes, body], i) => {
+    // No `open`: a card shows its title, what it does and its switch, and the comic on request.
+    assert.equal(attributes, ' class="comic-fold"');
+    assert.match(body, /^\s*<summary class="comic-toggle" aria-label="[^"]+：图解原理" data-en-label="[^"]+: how it works"><span data-en="How it works">图解原理<\/span><\/summary>\s*<div class="comic-viewport"/);
+    assert.ok(body.includes(`id="extension-${KEYS[i]}-art"`));
+    assert.deepEqual([...body.matchAll(/comic-bubble (b\d)/g)].map(m => m[1]), ["b1", "b2", "b3"]);
+    assert.doesNotMatch(body, /switch-input/, "the switch stays outside the fold");
+  });
+  assert.doesNotMatch(pane.replace(/<details[\s\S]*?<\/details>/g, ""), /comic-/);
+
+  // The page's own language switch over these nodes, there and back.
+  const decode = text => text.replaceAll("&#10;", "\n").replaceAll("&amp;", "&");
+  const spans = folds.flatMap(([, , body]) => [...body.matchAll(/<span data-en="([^"]+)">([^<]+)<\/span>/g)])
+    .map(([, en, zh]) => ({ zh, dataset: { en: decode(en) }, childNodes: [{ nodeType: 3, nodeValue: zh }], children: [] }));
+  assert.equal(spans.length, KEYS.length * 4);
+  const root = { lang: "zh-CN", dataset: {}, classList: { toggle() {} } };
+  const window = { ANAppearance: { applyTheme() {}, reducedMotion: { matches: true } }, addEventListener() {}, dispatchEvent() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../common.js"), "utf8"), {
+    window, navigator: {}, getSelection: () => "", setInterval() {}, setTimeout() {}, CustomEvent: class {},
+    localStorage: { getItem: () => null, setItem() {} }, fetch: async () => ({ ok: false, json: async () => ({}) }),
+    document: { documentElement: root, querySelector: () => null, querySelectorAll: selector => (selector === "[data-en]" ? spans : []), addEventListener() {} },
+  });
+  const shown = () => spans.map(node => node.childNodes[0].nodeValue);
+  window.AN.setLanguage("en");
+  assert.deepEqual(shown(), spans.map(node => node.dataset.en));
+  window.AN.setLanguage("zh-CN");
+  assert.deepEqual(shown(), spans.map(node => node.zh));
+});
+
 test("each extension saves its own switch, tells the office and rolls back a refused write", async () => {
   for (const key of KEYS) {
     const page = settingsPage(all(false));
