@@ -31,6 +31,8 @@ _CLI = {
     "grok": "Grok",
     "pi": "Pi",
     "deepseek": "DeepSeek Harness",
+    "opencode": "OpenCode",
+    "acp": "ACP",
     "zcode": "ZCode",
 }
 UNKNOWN_MODEL = "未记录模型"

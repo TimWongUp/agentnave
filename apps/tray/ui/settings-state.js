@@ -57,7 +57,7 @@
   }
 
   // Supported CLI providers
-  const PROVIDERS = ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "zcode"];
+  const PROVIDERS = ["codex", "claude", "codebuddy", "grok", "antigravity", "pi", "deepseek", "opencode", "acp", "zcode"];
   const PROVIDER_NAMES = AN.providerHealth.names;
 
   // Application state

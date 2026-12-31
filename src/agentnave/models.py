@@ -28,6 +28,7 @@ type HostName = Literal[
     "pi",
     "deepseek",
     "hermes",
+    "opencode",
     "zcode",
 ]
 # Hosts no longer connected or detected; saved history may still name them.
@@ -42,7 +43,7 @@ def retired_provider_error(provider: str) -> ValueError:
     )
 
 
-type RetiredHostName = Literal["gemini", "opencode", "devin"]
+type RetiredHostName = Literal["gemini", "devin"]
 type HostSource = Literal["env", "parent", "unknown"]
 
 

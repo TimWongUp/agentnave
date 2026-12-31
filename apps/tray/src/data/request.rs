@@ -230,6 +230,9 @@ impl Reader {
             return Response::error(409, "卸载已开始，请完成卸载或重新打开 App");
         }
         // Live protocol requests pass `Some(app)` for the native picker; headless callers reach here.
+        if path == "/api/acp-profiles" || path.starts_with("/api/acp-profiles/") {
+            return crate::acp_profiles::request(&self.root, method, path, action, body);
+        }
         if path == "/app/video-packs" || path.starts_with("/app/video-packs/") {
             return self.video_packs_request(None, method, path, action, body);
         }

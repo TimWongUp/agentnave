@@ -32,11 +32,13 @@ pub(crate) const RETIRED: &str =
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
+    Acp,
     Claude,
     Codex,
     Antigravity,
     Codebuddy,
     Grok,
+    Opencode,
     Pi,
     Deepseek,
     Zcode,
@@ -45,11 +47,13 @@ pub enum Provider {
 impl Provider {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Acp => "acp",
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
             Self::Codebuddy => "codebuddy",
             Self::Grok => "grok",
+            Self::Opencode => "opencode",
             Self::Pi => "pi",
             Self::Deepseek => "deepseek",
             Self::Zcode => "zcode",

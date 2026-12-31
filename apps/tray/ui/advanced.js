@@ -902,10 +902,33 @@
     };
     const pickModel = (model) => onSet(seatModel(provider, model, seat?.account));
     const pickEffort = (effort) => onSet({ ...seat, effort });
+    const acpProfiles = provider === "acp" ? (AN.acpProfiles?.getProfiles?.() || []) : [];
+    const pickAcpProfile = (profileId) => {
+      const next = { ...seat };
+      if (profileId) next.acp_profile = profileId;
+      else delete next.acp_profile;
+      onSet(next);
+    };
+    const acpSelect = provider === "acp" && (acpProfiles.length > 0 || seat?.acp_profile)
+      ? [reviewSelect(
+        `${key}/acp-profile`,
+        AN.L(`${name}的 ACP 配置`, `ACP profile for ${name}`),
+        seat?.acp_profile || "",
+        [
+          ["", AN.L("默认配置", "Default profile")],
+          ...acpProfiles.map((p) => [p.id, `${p.label || p.id} (${p.id})`]),
+          ...(seat?.acp_profile && !acpProfiles.some((p) => p.id === seat.acp_profile)
+            ? [[seat.acp_profile, AN.L(`${seat.acp_profile}（未在 acp.json 中）`, `${seat.acp_profile} (missing in acp.json)`), true]]
+            : []),
+        ],
+        pickAcpProfile,
+      )]
+      : [];
     const efforts = !seat || !levels.length ? [["", "—"]]
       : [...(seat.effort ? [] : [["", AN.L("选一个档位", "Choose effort"), true]]), ...levels.map((l) => [l, l])];
     return [
       reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickCli),
+      ...acpSelect,
       reviewSelect(`${key}/model`, modelLabel, shownModel,
         seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),

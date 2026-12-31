@@ -394,6 +394,7 @@ impl Hosts {
         let entry = entry?;
         let explicit = entry["env"]["AGENTNAVE_DATA_DIR"]
             .as_str()
+            .or_else(|| entry["environment"]["AGENTNAVE_DATA_DIR"].as_str())
             .map(str::to_owned)
             .or_else(|| self.context.env.get("AGENTNAVE_DATA_DIR").cloned());
         let root = explicit

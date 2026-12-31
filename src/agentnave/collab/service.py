@@ -933,7 +933,16 @@ class CollabHub:
         return InvocationRequest(
             provider=cast(
                 Literal[
-                    "claude", "codex", "deepseek", "grok", "pi", "zcode", "codebuddy", "antigravity"
+                    "acp",
+                    "claude",
+                    "codex",
+                    "deepseek",
+                    "grok",
+                    "opencode",
+                    "pi",
+                    "zcode",
+                    "codebuddy",
+                    "antigravity",
                 ],
                 task.provider,
             ),

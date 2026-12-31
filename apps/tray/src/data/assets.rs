@@ -320,6 +320,10 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/member-cards.js").to_vec(),
         ),
+        "acp-profiles.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/acp-profiles.js").to_vec(),
+        ),
         "update-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/update-settings.js").to_vec(),

@@ -53,12 +53,13 @@ pub(super) fn host_env(host: &Host) -> Value {
 }
 /// Add the connection's variables to an entry, keeping its other ones.
 pub(super) fn set_host_env(entry: &mut Value, host: &Host, code: &str) -> Result<(), String> {
-    if entry.get("env").is_none() {
-        entry["env"] = json!({});
+    let key = host.env_key();
+    if entry.get(key).is_none() {
+        entry[key] = json!({});
     }
-    let env = entry["env"]
+    let env = entry[key]
         .as_object_mut()
-        .ok_or(format!("{code}:env 必须为对象"))?;
+        .ok_or(format!("{code}:{key} 必须为对象"))?;
     if let Value::Object(wanted) = host_env(host) {
         env.extend(wanted);
     }
@@ -225,7 +226,9 @@ impl Hosts {
                         if let Some(entry) =
                             latest.as_mut().filter(|entry| managed_entry(&host, entry))
                         {
-                            let row = entry["env"]["AGENTNAVE_HOST_APP"].as_str().map(str::trim);
+                            let row = entry[host.env_key()]["AGENTNAVE_HOST_APP"]
+                                .as_str()
+                                .map(str::trim);
                             match row {
                                 Some(row) if row == host.id => {
                                     expose_dispatch(entry, key, field, &marker, dispatch);

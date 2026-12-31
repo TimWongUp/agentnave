@@ -172,6 +172,7 @@
 | 0178 | [自动选组长按带队职责确定通用工位](0178-team-lead-seat-direction.md) | 已接受 | — |
 | 0180 | [去掉对话内 MCP 运行卡片](0180-remove-mcp-run-card.md) | 已接受 | — |
 | 0181 | [用设置开关控制内置扩展](0181-optional-built-in-extensions.md) | 已接受 | — |
+| 0182 | [正式接入内置 OpenCode 与通用自定义 ACP CLI](0182-generic-acp-and-opencode.md) | 已接受 | — |
 
 ## 已取代或撤销
 

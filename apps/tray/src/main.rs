@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod acp_profiles;
 mod alerts;
 mod avatars;
 mod badge;

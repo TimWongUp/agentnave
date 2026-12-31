@@ -113,8 +113,8 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 | 角色 | 支持 |
 | --- | --- |
-| **主管**（跟你聊天的） | Claude 桌面端、Claude Code、Codex CLI、CodeBuddy Code、WorkBuddy 桌面端、Grok CLI、Antigravity、Pi、DeepSeek Harness、ZCode、Hermes、Grok Bot（仅 Linux） |
-| **员工**（帮忙干活的） | Claude Code、Codex CLI、CodeBuddy Code、Grok CLI、Antigravity CLI、Pi Coding Agent、DeepSeek Harness、ZCode |
+| **主管**（跟你聊天的） | Claude 桌面端、Claude Code、Codex CLI、CodeBuddy Code、WorkBuddy 桌面端、Grok CLI、Antigravity、Pi、DeepSeek Harness、ZCode、OpenCode、Hermes、Grok Bot（仅 Linux） |
+| **员工**（帮忙干活的） | Claude Code、Codex CLI、CodeBuddy Code、Grok CLI、Antigravity CLI、Pi Coding Agent、DeepSeek Harness、ZCode、OpenCode、自定义 ACP CLI（`acp.json`） |
 
 ## ❓ 你可能想问
 

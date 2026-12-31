@@ -947,6 +947,7 @@ pub(crate) fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
         &[
             "provider",
             "account",
+            "acp_profile",
             "model",
             "effort",
             "fast",
@@ -1016,7 +1017,22 @@ fn validate_pick(fields: &Map<String, Value>, what: &str, weighted: bool) -> Res
         return Err(format!("{what} 的 effort 必须为字符串"));
     }
     validate_fast(fields, what)?;
+    validate_acp_profile(fields, what)?;
     validate_account(fields, what)
+}
+
+/// The optional `acp_profile` of a pick: allowed only when `provider == "acp"` (ADR-0182).
+pub(crate) fn validate_acp_profile(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
+    let Some(profile) = fields.get("acp_profile").filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    if fields.get("provider").and_then(Value::as_str) != Some("acp") {
+        return Err(format!("{what} 的 acp_profile 仅允许用于 acp"));
+    }
+    if !profile.as_str().is_some_and(crate::acp_profiles::valid_id) {
+        return Err(format!("{what} 的 acp_profile 无效"));
+    }
+    Ok(())
 }
 
 /// The optional `fast` of a pick: the CLI's fast mode, off when it is missing. Whether the model
@@ -1078,7 +1094,12 @@ pub(crate) fn validate_fallbacks(
                 .trim()
                 .to_owned()
         };
-        (text("provider"), text("account"), text("model"))
+        (
+            text("provider"),
+            text("account"),
+            text("model"),
+            text("acp_profile"),
+        )
     };
     let mut taken = vec![pair(fields)];
     for (index, item) in list.iter().enumerate() {
@@ -1086,7 +1107,15 @@ pub(crate) fn validate_fallbacks(
         let item = object(item, &what)?;
         only(
             item,
-            &["provider", "account", "model", "effort", "fast", "weight"],
+            &[
+                "provider",
+                "account",
+                "acp_profile",
+                "model",
+                "effort",
+                "fast",
+                "weight",
+            ],
             &what,
         )?;
         validate_pick(item, &what, weighted)?;
@@ -1746,6 +1775,8 @@ fn permission_keys() -> Value {
         "antigravity": ["mode", "sandbox", "dangerously_skip_permissions"],
         "codex": ["approve_for_me", "dangerously_bypass_approvals_and_sandbox", "sandbox"],
         "deepseek": ["permission_mode"],
+        "opencode": ["permission_mode"],
+        "acp": ["permission_mode"],
         "pi": [],
     })
 }

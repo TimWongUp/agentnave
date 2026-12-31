@@ -115,8 +115,8 @@ Click Update in the app, then reconnect your AI assistants when prompted.
 
 | Role | Supported |
 | --- | --- |
-| **Supervisor** (the one you chat with) | Claude desktop app, Claude Code, Codex CLI, CodeBuddy Code, WorkBuddy desktop app, Grok CLI, Antigravity, Pi, DeepSeek Harness, ZCode, Hermes, Grok Bot (Linux only) |
-| **Worker** (the ones who help) | Claude Code, Codex CLI, CodeBuddy Code, Grok CLI, Antigravity CLI, Pi Coding Agent, DeepSeek Harness, ZCode |
+| **Supervisor** (the one you chat with) | Claude desktop app, Claude Code, Codex CLI, CodeBuddy Code, WorkBuddy desktop app, Grok CLI, Antigravity, Pi, DeepSeek Harness, ZCode, OpenCode, Hermes, Grok Bot (Linux only) |
+| **Worker** (the ones who help) | Claude Code, Codex CLI, CodeBuddy Code, Grok CLI, Antigravity CLI, Pi Coding Agent, DeepSeek Harness, ZCode, OpenCode, Custom ACP CLIs (`acp.json`) |
 
 ## ❓ Questions you may have
 

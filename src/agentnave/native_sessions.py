@@ -417,6 +417,37 @@ def _zcode_model(session_id: str, since: datetime | None) -> str | None:
     return None
 
 
+def opencode_database() -> Path:
+    override = os.environ.get("OPENCODE_DB", "").strip()
+    if override:
+        return Path(override).expanduser()
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(xdg).expanduser() / "opencode" if xdg else Path.home() / ".local/share/opencode"
+    return base / "opencode.db"
+
+
+def _opencode_model(session_id: str, since: datetime | None) -> str | None:
+    if not re.fullmatch(r"[\w-]{1,128}", session_id, re.ASCII):
+        return None
+    path = opencode_database()
+    if not path.is_file():
+        return None
+    try:
+        with closing(_read_only(path)) as db:
+            rows = db.execute(
+                "SELECT data FROM message WHERE session_id = ? AND time_created >= ? "
+                "ORDER BY time_created DESC",
+                (session_id, int(since.timestamp() * 1000) if since else 0),
+            )
+            for (raw,) in rows:
+                message = parse_json_object(raw) or {}
+                if message.get("role") == "assistant":
+                    return clean_model(message.get("modelID") or message.get("modelId"))
+    except (OSError, sqlite3.Error):
+        return None
+    return None
+
+
 def zcode_database() -> Path:
     config_path = Path.home() / ".zcode/cli/config.json"
     if config_path.is_file():
@@ -658,6 +689,12 @@ _HOSTS = {
         lambda session_id, _since: _hermes_model(session_id),
         _hermes_database,
         _HERMES_SESSIONS,
+    ),
+    "opencode": _HostSessions(
+        lambda session_id: _shared_file(opencode_database(), _ZCODE_SESSIONS, session_id),
+        _opencode_model,
+        opencode_database,
+        _ZCODE_SESSIONS,
     ),
     "zcode": _HostSessions(
         lambda session_id: _shared_file(zcode_database(), _ZCODE_SESSIONS, session_id),

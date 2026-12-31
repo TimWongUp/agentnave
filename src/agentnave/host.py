@@ -52,6 +52,7 @@ def _match(executable: str) -> HostName | None:
         "workbuddy.app": "workbuddy",
         "antigravity.app": "antigravity",
         "deepseek harness.app": "deepseek",
+        "opencode.app": "opencode",
         "zcode.app": "zcode",
     }
     for part in path.parts:

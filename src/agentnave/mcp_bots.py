@@ -123,6 +123,8 @@ def _bot_provider_options(target: SpecialistTarget) -> tuple[dict[str, ProviderO
         options["effort"] = target.effort.strip()
     if target.fast is not None:
         options["fast"] = target.fast
+    if target.acp_profile is not None:
+        options["profile"] = target.acp_profile
     applied: list[str] = [CLEAN_ACCOUNT_APPLIED] if target.account_kind == "clean" else []
     try:
         if (members := read_members()) is not None:

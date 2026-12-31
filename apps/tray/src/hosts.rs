@@ -268,11 +268,36 @@ impl Host {
         };
         Document::parse(&raw, self.format, self.key)
     }
+    pub(super) fn env_key(&self) -> &'static str {
+        if self.boss == "opencode" {
+            "environment"
+        } else {
+            "env"
+        }
+    }
     fn command<'a>(&self, entry: &'a Value) -> Option<&'a str> {
-        entry["command"].as_str()
+        if self.boss == "opencode" {
+            entry["command"]
+                .as_array()
+                .and_then(|items| items.first())
+                .and_then(Value::as_str)
+        } else {
+            entry["command"].as_str()
+        }
     }
     fn set_command(&self, entry: &mut Value, path: &Path) {
-        entry["command"] = json!(path);
+        if self.boss == "opencode" {
+            entry["type"] = json!("local");
+            if let Some(items) = entry["command"].as_array_mut()
+                && !items.is_empty()
+            {
+                items[0] = json!(path);
+            } else {
+                entry["command"] = json!([path]);
+            }
+        } else {
+            entry["command"] = json!(path);
+        }
     }
 }
 type Spec = (
@@ -285,7 +310,7 @@ type Spec = (
     Format,
     &'static str,
 );
-const IDS: [&str; 10] = [
+const IDS: [&str; 11] = [
     "codex",
     "claude",
     "codebuddy",
@@ -295,6 +320,7 @@ const IDS: [&str; 10] = [
     "pi",
     "deepseek",
     "hermes",
+    "opencode",
     "zcode",
 ];
 
@@ -645,6 +671,7 @@ fn reload_hint(id: &str) -> &'static str {
         "pi" => "重启 Pi",
         "deepseek" => "重启 DeepSeek Harness（桌面版需完整退出）",
         "hermes" => "重启 Hermes 网关",
+        "opencode" => "重启 OpenCode",
         "zcode" => "在 ZCode 新建会话或重启 ZCode",
         _ => "重启宿主应用",
     }

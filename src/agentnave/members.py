@@ -181,6 +181,14 @@ PERMISSION_TIERS: dict[str, dict[PermissionTier, dict[str, ProviderOption]]] = {
         "auto": {"permission_mode": "danger-full-access"},
         "full": {"permission_mode": "danger-full-access"},
     },
+    "opencode": {
+        "auto": {"permission_mode": "ask"},
+        "full": {"permission_mode": "allow_all"},
+    },
+    "acp": {
+        "auto": {"permission_mode": "ask"},
+        "full": {"permission_mode": "allow_all"},
+    },
 }
 # Options that decide what a CLI may run unasked. A caller passing any of them keeps the
 # CLI's tier out; a tier replaces saved model options among them.
@@ -192,6 +200,8 @@ PERMISSION_KEYS: dict[str, frozenset[str]] = {
     "antigravity": frozenset({"mode", "sandbox", "dangerously_skip_permissions"}),
     "codex": frozenset({"approve_for_me", "dangerously_bypass_approvals_and_sandbox", "sandbox"}),
     "deepseek": frozenset({"permission_mode"}),
+    "opencode": frozenset({"permission_mode"}),
+    "acp": frozenset({"permission_mode"}),
 }
 
 
@@ -887,6 +897,9 @@ def apply_seat(
     if seat.fast and "fast" not in result and result["model"] == seat.model:
         result["fast"] = True
         applied.append("fast")
+    if seat.acp_profile and "profile" not in result:
+        result["profile"] = seat.acp_profile
+        applied.append("profile")
     return result, applied
 
 
@@ -1566,6 +1579,7 @@ def single_review_status[Role: str](
             effort=seat.effort or None,
             fast=True if seat.fast else None,
             account=seat.account,
+            acp_profile=seat.acp_profile,
             available=False if reason is not None else None,
             reason=reason,
             blocked_by=blocked_by,

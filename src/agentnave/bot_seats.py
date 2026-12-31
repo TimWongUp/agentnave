@@ -52,6 +52,7 @@ class SpecialistTarget:
     model: str
     effort: str | None = None
     fast: bool | None = None
+    acp_profile: str | None = None
     seat_fallback: SeatFallback | None = None
     account_kind: Literal["clean"] | None = None
 
@@ -324,6 +325,7 @@ def resolve_bot_target(
                     model=choice.model,
                     effort=choice.effort.strip() or None,
                     fast=True if choice.fast else None,
+                    acp_profile=choice.acp_profile,
                     seat_fallback=SeatFallback(
                         position=position, skipped=skipped, note=ORDERED_FALLBACK_NOTE
                     )
