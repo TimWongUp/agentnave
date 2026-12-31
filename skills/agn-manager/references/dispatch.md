@@ -5,5 +5,5 @@
 - **指定组员**：`seat` 取 `list_members` 的工位或评审槽位。任务标题 `role` 按[简报](briefs.md)填写，顶层会话名 `title` 不能代替它。传 `bot` 时固定专业员工身份（不可与 `seat`、`session_id`、`conversation_id`、`provider`、`account`、`provider_options` 同传），细则见[专业员工](bots.md)。点名 `provider`、`provider_options` 或具名 `account` 见[点名与冷却](models.md)。
 - **续接与归档**：单项用原生 `session_id` 续接，同工作区旧线程继承目录与组员。重传本轮 `access`，未知会话补传 `provider` 和 `cwd`。只改 `role` 不传 `seat` 视为换职责，不继承旧工位。要改名并保留工位，显式传原 `seat`。评审续接保持原槽位和只读。`conversation_id` 将新线程归入本工作区已有任务会话。
 - **组长原地重派**：仅限同工作区内上次组长任务以 `failed`、`blocked` 或 `cancelled` 结束，整条线程无在途任务、专业员工和可续接的 `session_id`。单项传原 `conversation_id`、`swarm_role="sub_boss"`，按新任务传简报、工位、`cwd`、`access` 和所需隔离参数。已有会话就单用 `session_id` 续接并再次指定组长角色。
-- **转发、隔离与事实板**：`forward` 传已完成消息引用（来源见[会话与审核](studio.md)），`forward_mode` 取 `auto`/`inline`/`attach`；`isolation` 建受管 worktree（续接时省略，并发写自动隔离），验收与释放见[多任务编排](workflows.md)；`board_keys`、`authorized_refs` 与 `enable_worker_channel` 见[蜂群分工与协作](collab.md)。
+- **转发、隔离与受控通道**：`forward` 传已完成消息引用（来源见[会话与审核](studio.md)），`forward_mode` 取 `auto`/`inline`/`attach`；`isolation` 建受管 worktree（续接时省略，并发写自动隔离），验收与释放见[多任务编排](workflows.md)；`authorized_refs` 与 `enable_worker_channel` 见[蜂群分工与协作](collab.md)。
 - **任务级蜂群模式与专业员工**：普通任务省略 `swarm_role`；显式 `swarm_role="sub_boss"` 启用非 T3 蜂群模式，见[蜂群分工与协作](collab.md)。点名专业员工直接用 `start_bot`，细则见[专业员工](bots.md)。

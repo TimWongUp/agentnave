@@ -313,7 +313,6 @@ class Conversations(ConversationStore):
         manager_reported_effort: str | None = None,
         forward: ForwardSpecs | None = None,
         forward_mode: ForwardMode = "auto",
-        board_context: str | None = None,
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
@@ -375,7 +374,6 @@ class Conversations(ConversationStore):
                     manager_model=manager_model,
                     manager_reported_model=manager_reported,
                     manager_reported_effort=manager_effort,
-                    board_context=board_context,
                     allow_pass=allow_pass,
                     is_winding_down=is_winding_down,
                     speaker_label=speaker_label,
@@ -846,7 +844,6 @@ class Conversations(ConversationStore):
         isolation_ref: str | None = None,
         hold: IsolationHold | None = None,
         manager_workspace: str | None = None,
-        board_keys: list[str] | None = None,
         reserved_id: str | None = None,
         worker_channel_env: dict[str, str] | None = None,
         bot: str | None = None,
@@ -927,17 +924,6 @@ class Conversations(ConversationStore):
                     manager_session,
                     title,
                 )
-            if board_keys:
-                board_block, board_warnings = self.collab.mount_board(
-                    manager_session, board_keys, zh=chinese_task(request.prompt)
-                )
-                if board_warnings:
-                    startup.transport_warnings = (*startup.transport_warnings, *board_warnings)
-                if board_block is not None:
-                    request = replace(
-                        request,
-                        context_data="\n\n".join(filter(None, (board_block, request.context_data))),
-                    )
             if worker_channel_env and not request.bot_context:
                 # A bot's context already carries the channel usage (build_bot_context).
                 instruction = worker_channel_instruction(

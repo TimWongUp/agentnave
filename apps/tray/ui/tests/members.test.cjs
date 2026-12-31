@@ -3390,7 +3390,7 @@ test("phase 6 client environment helpers: direct jump selects clean-capable CLI,
 const FIXTURES = `${__dirname}/../../../../tests/fixtures/app-files`;
 const byId = (seats) => [...seats].sort((a, b) => (a.id < b.id ? -1 : 1));
 
-function tableEditor(table, { preset = "split", custom, model = null, keys = {}, preferences = {} } = {}) {
+function tableEditor(table, { preset = "split", custom, model = null, keys = {}, preferences = {}, presets = {} } = {}) {
   const roles = ROLE_TABLE;
   const state = { saved: { version: 1, preset, ...(custom ? { custom } : {}) }, posts: [] };
   const seats = { loaded: { document: table, error: null, model, model_error: null, key_set: Boolean(keys.gemini), keys: { ...KEYS_OFF, ...keys }, key_error: null, providers: PLATFORMS }, preferences };
@@ -3404,6 +3404,7 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
         picker_lines: { boss: ["- BOSS-PICKS", "- T3-BOSS"], decision: ["- MODEL-PICKS", "- T3-MODEL"] },
         role_sections: Object.fromEntries(roles.map((role) => [role.group, `\n${role.group}`])),
         role_sections_medium: Object.fromEntries(roles.map((role) => [role.group, `\n${role.group}+medium`])),
+        ...presets,
       } }) };
     }
     if (url === "/app/orchestration") {
@@ -3423,6 +3424,28 @@ function tableEditor(table, { preset = "split", custom, model = null, keys = {},
   };
   return { app, state, seats, at, decisionAt, S, front };
 }
+
+test("custom rules follow the picker and the specialists extension from either wording", async () => {
+  const rules = JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/orchestration_rules.json`, "utf8"));
+  const section = (name) => rules.sections[name].trim();
+  const lines = (suffix) => ({
+    boss: [section("dispatch_split" + suffix), section("t3_pick_boss" + suffix)],
+    decision: [section("dispatch_decision" + suffix), section("t3_pick_decision" + suffix)],
+  });
+  const clauses = rules.specialists_off, named = lines("_named");
+  const without = (text) => clauses.reduce((out, { on, off }) => out.replaceAll(on, off), text);
+  for (const specialists of [true, false]) {
+    const { app } = tableEditor({ version: 1 }, { presets: { picker_lines: lines(""), named_picker_lines: named, has_configured_bots: false, specialists, specialists_off: clauses } });
+    await app.run("loadOrchestration()");
+    for (const from of ["boss", "decision"]) for (const to of ["boss", "decision"]) named[from].forEach((line, i) => {
+      assert.notEqual(without(line), line);
+      const wanted = specialists ? named[to][i] : without(named[to][i]);
+      for (const typed of [line, without(line)]) {
+        assert.equal(app.run(`AN.settings.customRoleText(${JSON.stringify(typed)}, { enabled_roles: [] }, ${JSON.stringify(to)})`), wanted, `${specialists} ${from} ${to} ${i}`);
+      }
+    });
+  }
+});
 
 test("both shared samples of seats.json read as saved, and a valid one goes back as it was", async () => {
   const full = JSON.parse(readFileSync(`${FIXTURES}/seats/valid-full.json`, "utf8"));

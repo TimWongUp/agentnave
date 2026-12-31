@@ -32,6 +32,13 @@ from agentnave.conversations import (
     ForwardError,
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
+from agentnave.extensions import (
+    EXTENSION_TOOLS,
+    Extension,
+    disabled_message,
+    enabled_extensions,
+    extension_enabled,
+)
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id, tray_private_client
 from agentnave.host_choice import (
@@ -56,7 +63,11 @@ from agentnave.mcp_payloads import (
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
-from agentnave.mcp_tool_schema import compact_input_schema, compact_start_agent_schema
+from agentnave.mcp_tool_schema import (
+    compact_input_schema,
+    compact_run_round_schema,
+    compact_start_agent_schema,
+)
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -523,6 +534,8 @@ def remove_spawn_requests(root: Path) -> None:
 
 @asynccontextmanager
 async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
+    if isinstance(_server, _Server):
+        _server.published_extensions = enabled_extensions()
     runtime = Runtime()
     async with AsyncExitStack() as stack:
         stack.push_async_callback(runtime.conversations.close)
@@ -566,7 +579,6 @@ _CHAT_TOOLS = frozenset(
         "run_round",
         "isolated_dirs",
         "send_to_agent",
-        "workspace_board",
     }
 )
 
@@ -783,10 +795,12 @@ def _pin_t3_child_arguments(name: str, arguments: dict[str, Any], tool: Any) -> 
 
 
 class _Server(MCPServer[Runtime]):
+    published_extensions: frozenset[Extension] = frozenset()
+
     @scoped
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
-        bots = configured_bots()
+        bots = configured_bots() if "specialists" in self.published_extensions else []
         mode = orchestration_mode(HOST)
         enabled = dispatch_enabled(mode)
         catalog = safe_seats()
@@ -809,6 +823,10 @@ class _Server(MCPServer[Runtime]):
         published: list[Any] = []
         for tool in await super().list_tools():
             name = tool.name
+            if (
+                extension := EXTENSION_TOOLS.get(name)
+            ) and extension not in self.published_extensions:
+                continue
             if name in _HIDDEN_TOOLS:
                 continue
             if meetings_only and name == "start_bot":
@@ -865,6 +883,8 @@ class _Server(MCPServer[Runtime]):
             compacted = compact_input_schema(schema)
             if name == "start_agent":
                 compacted = compact_start_agent_schema(compacted)
+            elif name == "run_round":
+                compacted = compact_run_round_schema(compacted)
             elif name == "list_members":
                 seat_prop = compacted.get("properties", {}).get("seat")
                 if isinstance(seat_prop, dict):
@@ -900,10 +920,7 @@ class _Server(MCPServer[Runtime]):
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
         is_t3_child = current_t3_mode(HOST) == "child"
-        if is_t3_child and (
-            name in T3_CHILD_REFUSED_TOOLS
-            or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
-        ):
+        if is_t3_child and name in T3_CHILD_REFUSED_TOOLS:
             raise ToolError(t3_child_refusal(name))
         if name in _TRAY_PRIVATE_TOOLS and not tray_private_client():
             raise ToolError(
@@ -920,6 +937,10 @@ class _Server(MCPServer[Runtime]):
             or (name == "send_to_agent" and arguments.get("mode") not in ("reply", "cancel_queue"))
         ):
             raise ToolError(t3_child_refusal(name))
+        if (extension := EXTENSION_TOOLS.get(name)) and not extension_enabled(extension):
+            if is_t3_child:
+                _pin_t3_child_arguments(name, arguments, None)  # Its hard refusal comes first.
+            raise ToolError(disabled_message(extension, name))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
         if t3_doc is not None and name in ("recommend_seat", "list_members"):

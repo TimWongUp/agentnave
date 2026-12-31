@@ -4,7 +4,7 @@
 - 日期：2026-10-23
 - 由 [ADR-0149](0149-generic-decision-scorer.md) 修订：新增 `score` 工具，`wait` 与 `cancel` 同步接受打分任务 `score_id`。
 - 由 [ADR-0144](0144-bots-on-clean-accounts.md) 补充：新增 `start_bot`（含可选 `access`），专门点名派 bot，用户建了 bot 才公布并动态列出可用 bot；`list_members` 同步返回 `bots` 清单。
-- 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：新增 `send_to_agent` 与 `workspace_board` 两个工具。
+- 由 [ADR-0143](0143-layer2-controlled-collab-and-queue.md) 修订：新增 `send_to_agent` 与 `workspace_board` 两个工具（2026-12-31 修订撤除 `workspace_board`，仅保留 `send_to_agent`）。
 - 由 [ADR-0142](0142-structured-context-transport-base.md) 修订：扩展历史读取、主持检查点和切片转发；原有私有时间线保留。
 - 修订 [ADR-0007](0007-wait-any-ready-subset.md) 的等待工具名、[ADR-0016](0016-single-core-and-mcp-entrypoint.md) 的工具数、[ADR-0018](0018-office-workspace-desks-and-meeting-rooms.md) 的访问等级修订与被丢弃回答的说法、[ADR-0023](0023-explicit-desk-continuation.md) 中按访问等级筛选续接线程的条款；扩展 [ADR-0012](0012-tray-conversation-cleanup.md) 的托盘写入范围。不改变 Manager 拥有编排决策、Provider 原生权限是安全边界的约定。
 - 八个工具的集合由 [ADR-0033](0033-boss-workspace-handover.md) 修订：新增 `handover`，现为 9 个公开工具；标题保留历史数量。

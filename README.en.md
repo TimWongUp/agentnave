@@ -72,6 +72,8 @@ The office comes in two looks, which you can switch in Settings → General. Clo
 - **Batch scoring**: score a batch of text or images to pick out the ones you want. With Gemini, audio, video and PDFs work too.
 - **Voice**: hear the AIs' conversations read aloud. This needs your own ElevenLabs or MiniMax key.
 
+Specialists, general memory (the shared memory above), batch scoring and voice playback are optional built-in extensions. They are off on a new install; turn on the ones you want in Settings → Extensions. Any you already use stay on, with their records intact.
+
 ## 🚀 Install
 
 ### macOS and Windows

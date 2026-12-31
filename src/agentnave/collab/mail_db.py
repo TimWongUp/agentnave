@@ -1,4 +1,4 @@
-"""Dedicated SQLite store (mail.db) for worker mailbox messages and workspace facts (ADR-0143)."""
+"""Dedicated SQLite store (mail.db) for worker mailbox messages (ADR-0143)."""
 
 from __future__ import annotations
 
@@ -20,7 +20,6 @@ MAIL_SCHEMA_VERSION = 1
 
 type MailKind = Literal["ask", "milestone", "note"]
 type MailStatus = Literal["pending", "replied", "closed", "recorded"]
-type FactStatus = Literal["proposed", "confirmed", "superseded", "invalidated", "rejected"]
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS mail_messages (
@@ -45,6 +44,9 @@ CREATE INDEX IF NOT EXISTS idx_mail_messages_conversation
 CREATE INDEX IF NOT EXISTS idx_mail_messages_invocation
     ON mail_messages (invocation_id, kind);
 
+-- Legacy v1 compatibility placeholder: keep the empty table/indexes so older
+-- releases (which skip migration when user_version == 1) can still open,
+-- handoff, and clean up a mail.db created by newer versions without error.
 CREATE TABLE IF NOT EXISTS workspace_facts (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -115,39 +117,6 @@ class MailRecord:
         return data
 
 
-@dataclass(frozen=True, slots=True)
-class FactRecord:
-    id: str
-    workspace_id: str
-    fact_key: str
-    value: str
-    evidence_ref: str
-    status: FactStatus
-    proposed_by: str
-    confirmed_by: str | None
-    notes: str | None
-    created_at: str
-    updated_at: str
-
-    def to_dict(self) -> dict[str, object]:
-        data: dict[str, object] = {
-            "id": self.id,
-            "workspace_id": self.workspace_id,
-            "fact_key": self.fact_key,
-            "value": self.value,
-            "evidence_ref": self.evidence_ref,
-            "status": self.status,
-            "proposed_by": self.proposed_by,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-        }
-        if self.confirmed_by is not None:
-            data["confirmed_by"] = self.confirmed_by
-        if self.notes is not None:
-            data["notes"] = self.notes
-        return data
-
-
 def _row_to_mail(row: tuple[object, ...]) -> MailRecord:
     return MailRecord(
         id=str(row[0]),
@@ -166,19 +135,13 @@ def _row_to_mail(row: tuple[object, ...]) -> MailRecord:
     )
 
 
-def _row_to_fact(row: tuple[object, ...]) -> FactRecord:
-    return FactRecord(
-        id=str(row[0]),
-        workspace_id=str(row[1]),
-        fact_key=str(row[2]),
-        value=str(row[3]),
-        evidence_ref=str(row[4]),
-        status=cast(FactStatus, row[5]),
-        proposed_by=str(row[6]),
-        confirmed_by=str(row[7]) if row[7] is not None else None,
-        notes=str(row[8]) if row[8] is not None else None,
-        created_at=str(row[9]),
-        updated_at=str(row[10]),
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (name,),
+        ).fetchone()
+        is not None
     )
 
 
@@ -426,140 +389,6 @@ class MailDB:
             ).fetchone()
             return _row_to_mail(row) if row is not None else None
 
-    def insert_fact(
-        self,
-        *,
-        workspace_id: str,
-        fact_key: str,
-        value: str,
-        evidence_ref: str,
-        proposed_by: str,
-        notes: str | None = None,
-    ) -> FactRecord:
-        fact_id = uuid.uuid4().hex
-        now = _now()
-        masked_val = mask_secrets(value)
-        masked_notes = mask_secrets(notes) if notes is not None else None
-        with self._write_tx() as conn:
-            conn.execute(
-                "INSERT INTO workspace_facts "
-                "(id, workspace_id, fact_key, value, evidence_ref, status, proposed_by, "
-                "confirmed_by, notes, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, 'proposed', ?, NULL, ?, ?, ?)",
-                (
-                    fact_id,
-                    workspace_id,
-                    fact_key,
-                    masked_val,
-                    evidence_ref,
-                    proposed_by,
-                    masked_notes,
-                    now,
-                    now,
-                ),
-            )
-        return FactRecord(
-            id=fact_id,
-            workspace_id=workspace_id,
-            fact_key=fact_key,
-            value=masked_val,
-            evidence_ref=evidence_ref,
-            status="proposed",
-            proposed_by=proposed_by,
-            confirmed_by=None,
-            notes=masked_notes,
-            created_at=now,
-            updated_at=now,
-        )
-
-    def get_fact(self, fact_id: str) -> FactRecord | None:
-        with self._read_conn() as conn:
-            if conn is None:
-                return None
-            row = conn.execute(
-                "SELECT id, workspace_id, fact_key, value, evidence_ref, status, proposed_by, "
-                "confirmed_by, notes, created_at, updated_at FROM workspace_facts WHERE id = ?",
-                (fact_id,),
-            ).fetchone()
-            return _row_to_fact(row) if row is not None else None
-
-    def list_facts(
-        self,
-        workspace_id: str,
-        *,
-        status: FactStatus | None = None,
-    ) -> list[FactRecord]:
-        with self._read_conn() as conn:
-            if conn is None:
-                return []
-            clauses = ["workspace_id = ?"]
-            params: list[object] = [workspace_id]
-            if status is not None:
-                clauses.append("status = ?")
-                params.append(status)
-            sql = (
-                "SELECT id, workspace_id, fact_key, value, evidence_ref, status, proposed_by, "
-                "confirmed_by, notes, created_at, updated_at FROM workspace_facts WHERE "
-                + " AND ".join(clauses)
-                + " ORDER BY created_at ASC, id ASC"
-            )
-            rows = conn.execute(sql, tuple(params)).fetchall()
-            return [_row_to_fact(row) for row in rows]
-
-    def update_fact_status(
-        self,
-        fact_id: str,
-        *,
-        status: FactStatus,
-        confirmed_by: str | None = None,
-        supersede_same_key: bool = False,
-        notes: str | None = None,
-    ) -> FactRecord:
-        now = _now()
-        masked_notes = mask_secrets(notes) if notes is not None else None
-        with self._write_tx() as conn:
-            row = conn.execute(
-                "SELECT id, workspace_id, fact_key, value, evidence_ref, status, proposed_by, "
-                "confirmed_by, notes, created_at, updated_at FROM workspace_facts WHERE id = ?",
-                (fact_id,),
-            ).fetchone()
-            if row is None:
-                raise KeyError(f"Unknown fact_id {fact_id}")
-            current = _row_to_fact(row)
-            if supersede_same_key:
-                conn.execute(
-                    "UPDATE workspace_facts SET status = 'superseded', updated_at = ? "
-                    "WHERE workspace_id = ? AND fact_key = ? AND status = 'confirmed' AND id != ?",
-                    (now, current.workspace_id, current.fact_key, fact_id),
-                )
-            next_confirmed_by = confirmed_by if confirmed_by is not None else current.confirmed_by
-            next_notes = masked_notes if masked_notes is not None else current.notes
-            conn.execute(
-                "UPDATE workspace_facts SET status = ?, confirmed_by = ?, notes = ?, updated_at = ? "
-                "WHERE id = ?",
-                (status, next_confirmed_by, next_notes, now, fact_id),
-            )
-            return FactRecord(
-                id=current.id,
-                workspace_id=current.workspace_id,
-                fact_key=current.fact_key,
-                value=current.value,
-                evidence_ref=current.evidence_ref,
-                status=status,
-                proposed_by=current.proposed_by,
-                confirmed_by=next_confirmed_by,
-                notes=next_notes,
-                created_at=current.created_at,
-                updated_at=now,
-            )
-
-    def delete_fact(self, fact_id: str) -> bool:
-        if not self.exists():
-            return False
-        with self._write_tx() as conn:
-            cur = conn.execute("DELETE FROM workspace_facts WHERE id = ?", (fact_id,))
-            return cur.rowcount > 0
-
     def delete_conversations(self, conversation_ids: Iterable[str]) -> int:
         ids = [item for item in conversation_ids if item]
         if not ids or not self.exists():
@@ -579,18 +408,27 @@ class MailDB:
         if not ids or not self.exists():
             return 0
         with self._write_tx() as conn:
+            # Older mail.db files may still contain the legacy workspace_facts table.
+            # Never drop it destructively; clean rows only when the table is present.
+            has_legacy_facts = _has_table(conn, "workspace_facts")
             target_ids = ids
             if older_than is not None:
                 cutoff_ts = older_than.timestamp()
                 placeholders = ",".join("?" for _ in ids)
-                rows = conn.execute(
-                    "SELECT workspace_id, updated_at FROM ("
-                    f"  SELECT workspace_id, updated_at FROM mail_messages WHERE workspace_id IN ({placeholders}) "
-                    "  UNION ALL "
-                    f"  SELECT workspace_id, updated_at FROM workspace_facts WHERE workspace_id IN ({placeholders})"
-                    ")",
-                    tuple(ids) + tuple(ids),
-                ).fetchall()
+                if has_legacy_facts:
+                    rows = conn.execute(
+                        "SELECT workspace_id, updated_at FROM ("
+                        f"  SELECT workspace_id, updated_at FROM mail_messages WHERE workspace_id IN ({placeholders}) "
+                        "  UNION ALL "
+                        f"  SELECT workspace_id, updated_at FROM workspace_facts WHERE workspace_id IN ({placeholders})"
+                        ")",
+                        tuple(ids) + tuple(ids),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        f"SELECT workspace_id, updated_at FROM mail_messages WHERE workspace_id IN ({placeholders})",
+                        tuple(ids),
+                    ).fetchall()
                 protected: set[str] = set()
                 for ws_id, raw_ts in rows:
                     ws = str(ws_id)
@@ -612,8 +450,11 @@ class MailDB:
                 f"DELETE FROM mail_messages WHERE workspace_id IN ({placeholders})",
                 tuple(target_ids),
             )
-            cur2 = conn.execute(
-                f"DELETE FROM workspace_facts WHERE workspace_id IN ({placeholders})",
-                tuple(target_ids),
-            )
-            return cur1.rowcount + cur2.rowcount
+            deleted = cur1.rowcount
+            if has_legacy_facts:
+                cur2 = conn.execute(
+                    f"DELETE FROM workspace_facts WHERE workspace_id IN ({placeholders})",
+                    tuple(target_ids),
+                )
+                deleted += cur2.rowcount
+            return deleted

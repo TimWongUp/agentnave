@@ -321,6 +321,7 @@ fn summary_model_route_returns_complete_ordered_metadata() {
         "voices":{},
         "summary":summary_settings(&server.root, "custom", "opencode-go/deepseek-v4.1-flash")
     });
+    crate::settings::switch(directory.path(), json!({"voice": true}));
     storage::save_settings(directory.path(), &settings).unwrap();
     let path = "/app/voice/summary/models";
     assert_eq!(get(directory.path(), path).status, 405);

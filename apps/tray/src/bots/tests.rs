@@ -4076,3 +4076,13 @@ fn save_new_mcp_clears_stale_keys_and_preserves_existing_mcp_keys() {
         stale_b
     );
 }
+
+#[test]
+fn writes_wait_for_the_specialists_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let refusal = |method| super::request::extension_refusal(temp.path(), method);
+    assert_eq!(refusal("POST").unwrap().status, 409);
+    assert!(refusal("GET").is_none());
+    crate::settings::switch(temp.path(), serde_json::json!({"specialists": true}));
+    assert!(refusal("POST").is_none());
+}
