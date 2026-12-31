@@ -144,7 +144,8 @@ function arcFrame(kind) {
   path.setAttribute("d", arcPathD(outer - 16, span));
   const node = svg("svg", { class: "arc-meta", viewBox: `${-R} ${-R} ${2 * R} ${2 * R}`, "aria-hidden": "true" }, ...nodes);
   node.dataset.arcKind = kind;
-  return { node, path, tp, kind, r: 0, text: "", model: "", effort: "" };
+  const note = h("span.desk-effort", { "aria-hidden": "true" });
+  return { node, path, tp, note, kind, model: "", effort: "" };
 }
 let arcMeasureCtx = null;
 function arcMeasureFont(fontPx, weightToken = "--fw-regular") {
@@ -218,47 +219,25 @@ function seatLines(model, font, middle, upper, lower) {
   const last = cutArcModel(rest, first ? lower : middle, font, /[ -]/g, seatWidth);
   return first ? [first, last] : [last];
 }
-// WebKit ignores textLength on a textPath. For a tight line, condense along each tangent only:
-// the baseline, cap height and clearance above the head stay exactly where the ordinary line has them.
-function condensedArc(text, font, r, available) {
-  const chars = letters(text), widths = chars.map((ch) => measureArcPx(ch, font) + 0.01 * font);
-  const total = widths.reduce((a, b) => a + b, 0), scale = Math.min(1, available / total);
-  let x = -total / 2;
-  return chars.map((ch, i) => {
-    const angle = (x + widths[i] / 2) * scale / r * 180 / Math.PI;
-    x += widths[i];
-    return svg("text", { "text-anchor": "middle", transform: `rotate(${angle}) translate(0 ${-r}) scale(${scale} 1)` }, ch);
+// Measure the whole layer before writing it. A missing fast flag alone never moves the efforts.
+function syncArc(arcs, u) {
+  const font = 12 * u;
+  const lines = arcs.map((arc) => {
+    const { span, maxSpan } = ARC_SPEC[arc.kind], r = arcRadius(arc.kind, u, arc.markKind);
+    const usable = 2 * r * (span - 0.06), limit = 2 * r * (maxSpan - 0.06);
+    const line = fitArcMeta(arc.model, arc.effort, usable, font, limit);
+    const effort = arc.effort.replace(/(?:^| · )fast$/, "");
+    return { arc, line, effort, r, usable, limit, span, maxSpan };
   });
-}
-function syncArc(arc, u = Orbit?.unit() || 1) {
-  if (!arc) return;
-  const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * u;
-  const r = arcRadius(arc.kind, u, arc.markKind || "");
-  // Left to itself a browser spaces the letters of an SVG for the size they have on the screen, so they would drift apart as the
-  // camera goes out: geometricPrecision (chat.css) keeps them as they are in the world, which is how they are measured.
-  const usable = 2 * r * (span - 0.06), maxUsable = 2 * r * ((maxSpan || span) - 0.06);
-  const fitted = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable);
-  const effort = arc.effort.replace(/(?:^| · )fast$/, "");
-  // Reserve exactly the same space for the model as when it has no effort.
-  const tight = effort && arc.model && (!fitted || fitted === arc.model);
-  const line = fitted || (arc.model && (tight || arc.kind === "lead") ? cutArcModel(arc.model, maxUsable, fontPx) : "");
-  const shown = tight ? `${line} · ${effort}` : line;
-  const needSpan = !tight && shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
-  if (Math.abs(arc.r - r) > 0.2 || arc.span !== needSpan) {
-    arc.r = r;
-    arc.span = needSpan;
-    setAttr(arc.path, "d", arcPathD(r, needSpan));
+  const separate = lines.some(({ arc, effort, line }) => effort && (!line || line === arc.model));
+  for (const { arc, line, effort, r, usable, limit, span, maxSpan } of lines) {
+    let shown = separate && effort && line ? arc.model : line;
+    if (!shown && arc.model && (effort || arc.kind === "lead")) shown = cutArcModel(arc.model, limit, font);
+    setAttr(arc.path, "d", arcPathD(r, measureArcPx(shown, font) > usable ? maxSpan : span));
+    setText(arc.tp, shown);
+    setText(arc.note, separate ? effort : "");
+    setAttr(arc.node, "data-empty", shown ? null : "");
   }
-  if (arc.text !== shown || arc.tightRadius !== (tight ? r : 0)) {
-    arc.text = shown;
-    arc.tightRadius = tight ? r : 0;
-    setText(arc.tp, tight ? "" : shown);
-    if (tight) {
-      if (!arc.tight) arc.node.append((arc.tight = svg("g", {})));
-      arc.tight.replaceChildren(...condensedArc(shown, fontPx, r, usable));
-    } else arc.tight?.replaceChildren();
-  }
-  setAttr(arc.node, "data-empty", shown ? null : "");
 }
 // Where a name may go on in a second line, best first: after a dot, then at a space, then between two words, and only if
 // nothing else will do within one; never so that a single character stands alone. Of those alike, the evenest.
@@ -473,11 +452,11 @@ function createBoss() {
     rec.chair = img("l-chair", "chair");
     rec.desk = img("l-desk", "boss-desk");
     rec.laptop = Laptop.create(rec.lid);
-    rec.front = h("div.front", {}, rec.desk, rec.laptop);
+    rec.arc = arcFrame("boss");
+    rec.front = h("div.front", {}, rec.desk, rec.laptop, rec.arc.note);
     rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.front);
   }
   OfficeLook.strip(el.boss);
-  rec.arc = linearOffice() ? null : arcFrame("boss");
   const ring = linearOffice() ? [] : [h("i.boss-ring"), rec.arc.node];
   // linear lists the meetings under the supervisor; the canvas has them in its corner
   rec.meetsSec = h("div.side-sec", { hidden: true });
@@ -685,7 +664,6 @@ function updateBoss(rec, c, n) {
   if (rec.arc) {
     rec.arc.model = named.name || "";
     rec.arc.effort = named.name ? named.effort || "" : "";
-    syncArc(rec.arc);
   }
   const notes = handoffNotes(c).map((p) => p.text);
   const meta = [named.name, named.effort].filter(Boolean).join(" · ");
@@ -928,14 +906,15 @@ function deskArt(rec, d, compact) {
   }
   if (!rec.scene) {
     const idx = deskHash(d.key || "");
+    rec.arc = arcFrame("lead");
     rec.front = h("div.front", {}, img("l-desk", "desk"),
       img("l-desk", MUGS[idx % MUGS.length]),
-      img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid));
+      img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid), rec.arc.note);
     rec.scene = h("div.scene", {}, img("l-chair", "chair"), rec.front);
   }
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
-    rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
+    rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), rec.arc.node);
   }
   dress(rec, deskChar(d), rec.scene, rec.front);
   paintDisc(rec.el, rec.char);
@@ -993,7 +972,6 @@ function updateDesk(rec, d, ctx, folded = false) {
     rec.arc.model = d.identity ? deskParts({ ...d, identity: { ...d.identity, numbered: false } }).name : bare; // the number is on the hover card
     rec.arc.effort = effort || "";
     rec.arc.markKind = deskKind || "";
-    syncArc(rec.arc);
   }
   setText(rec.cliText, cliOf(d));
   const isLead = !rec.lead.hidden;
@@ -2294,7 +2272,6 @@ const Orbit = (() => {
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn || quiet);
-    for (const { arc } of [state.bossRec, ...state.deskRecs.values()]) syncArc(arc);
     standNames(blocks);
     fitSeatCards();
     anchor();
@@ -2352,6 +2329,8 @@ const Orbit = (() => {
     const wheels = [...nodes].filter((node) => node !== el.boss && !isRoom(node));
     const models = modelsFit(text, plate, [...new Set(wheels.map((node) => leadOf(node)?.dataset.kind || ""))]);
     world.toggleAttribute("data-hide-models", !models);
+    syncArc([state.bossRec.arc], text);
+    syncArc(wheels.map((node) => state.deskRecs.get(leadOf(node)?.dataset.key)?.arc).filter(Boolean), text);
     for (const node of wheels) {
       standName(node, models);
       for (const desk of node === leadOf(node) ? [] : crowd(node)) {

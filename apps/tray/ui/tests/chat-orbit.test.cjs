@@ -1411,32 +1411,38 @@ test("in a wheel model+effort sit on the top inner arc a name of its own stands 
     const arc = page.run("arcFrame")(kind), sync = page.run("syncArc");
     arc.model = kind === "lead" ? "GPT-6.3-Astra" : "Gemini 4 Hydrogen";
     arc.effort = "medium · fast";
-    sync(arc, u);
-    assert.ok(arc.node.textContent.includes(arc.model), kind);
-    assert.equal(arc.node.textContent, arc.model + " · medium", kind + " shows effort without hover");
-    const glyphs = arc.node.querySelectorAll("g text");
-    assert.equal(glyphs.length, arc.node.textContent.length);
-    for (const glyph of glyphs) {
-      const [, angle, radius, scale] = glyph.getAttribute("transform").match(/^rotate\(([^)]+)\) translate\(0 -([^)]+)\) scale\(([^ ]+) 1\)$/);
-      assert.ok(Math.abs(Number(angle)) < (kind === "lead" ? 74 : 66));
-      near(Number(radius), page.run("arcRadius")(kind, u), "unchanged baseline", 0.01);
-      assert.ok(Number(scale) > 0 && Number(scale) <= 1);
-    }
+    sync([arc], u);
+    assert.equal(arc.tp.textContent, arc.model, kind + " keeps the normal textPath");
+    assert.equal(arc.note.textContent, "medium", kind + " shows effort without hover");
+    assert.equal(arc.node.querySelectorAll("text").length, 1);
+    assert.equal(arc.tp.hasAttribute("textLength"), false);
     arc.effort = "";
-    sync(arc, u);
+    sync([arc], u);
     assert.equal(arc.node.textContent, arc.model);
     arc.effort = "high";
-    sync(arc, 1);
+    sync([arc], 1);
     assert.equal(arc.node.textContent, arc.model + " · high");
     assert.equal(arc.tp.textContent, arc.node.textContent);
+    assert.equal(arc.note.textContent, "");
     arc.effort = "fast";
-    sync(arc, u);
+    sync([arc], u);
     assert.equal(arc.node.textContent, arc.model);
     arc.model = "W".repeat(50);
     arc.effort = "low";
-    sync(arc, u);
-    assert.match(arc.node.textContent, /^W+… · low$/);
+    sync([arc], u);
+    assert.match(arc.tp.textContent, /^W+…$/);
+    assert.equal(arc.note.textContent, "low");
   }
+  // One long name moves all efforts on this layer, including the short ones.
+  const mixed = office(), wheel = (key, model, effort) => desk(key, null, { role: "工作区交付验收", identity: { provider: "claude", model, model_short: model }, effort });
+  const short = wheel("opus", "Opus 5.6", "high");
+  mixed.draw(chat(short, wheel("long", "W".repeat(60), "medium"), wheel("bare", "Opus 5.6", "")), true);
+  assert.equal(mixed.node("opus").querySelector(".arc-meta textPath").textContent, "Opus 5.6");
+  assert.equal(mixed.node("opus").querySelector(".desk-effort").textContent, "high");
+  assert.equal(mixed.node("bare").querySelector(".desk-effort").textContent, "");
+  mixed.draw(chat(short));
+  assert.equal(mixed.node("opus").querySelector(".arc-meta textPath").textContent, "Opus 5.6 · high");
+  assert.equal(mixed.node("opus").querySelector(".desk-effort").textContent, "");
   // Static .arc-meta mounts on boss and full layer-2 desks (never inside rotating .gear b), while linear/aria keep full info.
   const o = office(), some = (effort) => desk(`d${effort}`, null, { role: "编排卡点", identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort });
   o.draw(chat(some("xhigh"), some("")), true);
@@ -2549,7 +2555,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   // Compact floor still displays boss and layer-2 arc model labels independently (per disc arc length), never blanket-hiding them.
   assert.equal(crowded.el.floor.hasAttribute("data-compact-text"), true, "12-unit + 12-seat floor enters compact mode");
   assert.ok(crowded.el.boss.querySelector(".arc-meta textPath").textContent.length > 0, "boss keeps arc label visible in compact mode");
-  const compactLeadArcs = [...crowded.el.direct.querySelectorAll(".desk .arc-meta")].map((arc) => arc.textContent.trim()).filter(Boolean);
+  const compactLeadArcs = [...crowded.el.direct.querySelectorAll(".desk .arc-meta textPath")].map((tp) => tp.textContent.trim()).filter(Boolean);
   assert.ok(compactLeadArcs.length >= 6, `compact layer-2 discs keep arc labels visible per disc (got ${compactLeadArcs.length})`);
   // Bubbles keep >= 4px screen spacing even with +8% wider Windows CJK fonts, in any window and however full it is.
   let said = 0;
@@ -2738,8 +2744,8 @@ test("the wheels of a floor all show their model or none does, and no name meets
       // A name is whole, or cut short at its end; and what is cut short is whole where one hovers.
       const said = lines.join("").replace(/\s/g, ""), full = label.dataset.fullName.replace(/\s/g, "");
       assert.ok(said === full || (said.endsWith("…") && full.startsWith(said.slice(0, -1)) && said.length > 3), at);
-      const model = arc.textContent;
-      if (!off) assert.match(model, /.+ · (xhigh|high)$/, at);
+      const model = arc.querySelector("textPath").textContent;
+      if (!off) assert.match(lead.querySelector(".desk-effort").textContent || model, /(?:^| · )(xhigh|high)$/, at);
       if (off || !model) return false;
       const r = Number(/A([\d.]+) /.exec(arc.querySelector("path").getAttribute("d"))[1]) - 0.08 * 12 * u;
       for (const [x, h] of [[0.08, 0.028], [0.16, 0.056]]) assert.ok((r - Math.hypot(x * scene, top + h * scene - lift)) * k >= 1.6, `${at}: hair, ears and horns keep clear of ${model}`);
