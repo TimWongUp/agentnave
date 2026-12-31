@@ -526,6 +526,7 @@ _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
         "_pool",  # kept idle processes: retained only for reuse, safe to cold start
         "_seq",  # per-process event ordering counter
         "_closed",  # shutdown flag
+        "_closing",  # shutdown flag: attributes later stops to the host closing
         "on_forget",  # wiring callback set by the runtime
         "on_prompt_change",  # wiring callback set by the runtime
         "on_model_change",  # wiring callback set by the runtime
@@ -931,11 +932,19 @@ def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None
     assert "review=true" in text and "agn-review" in text
 
 
-def test_score_tool_description_points_to_score_skill() -> None:
+def test_score_tool_description_points_to_score_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     """Published `score` MCP tool description points callers to the independent agn-score Skill."""
+    from agentnave.extensions import EXTENSION_TOOLS, EXTENSIONS
     from agentnave.mcp_server import mcp
 
+    monkeypatch.setattr(mcp, "published_extensions", frozenset[str]())
+    core = {tool.name for tool in asyncio.run(mcp.list_tools())}
+    assert not core.intersection(EXTENSION_TOOLS)
+    assert {"start_agent", "run_round", "decide_answers", "handoff"} <= core
+    monkeypatch.setattr(mcp, "published_extensions", EXTENSIONS)
     tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    # start_bot also needs a configured specialist.
+    assert set(tools) == core | (set(EXTENSION_TOOLS) - {"start_bot"})
     desc = tools["score"].description or ""
     assert "agn-score" in desc, f"score tool description missing Skill pointer: {desc!r}"
 

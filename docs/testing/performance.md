@@ -454,3 +454,20 @@ macOS 27.2.1 arm64，本地候选，未建 PR。用各提交的独立源码副�
   - 缓存目录键按真实 `agy 1.6.4 acp` 行为仅依赖用户主目录（POSIX 按 `HOME`、macOS 经 `F_GETPATH` 取磁盘规范大小写、Windows 按 `USERPROFILE` 并统一扩展盘符与扩展 UNC 路径，取 `<home>/.gemini/antigravity-cli/mcp`），不按 `GEMINI_HOME` 分组。若未来 `agy` 版本新增或改用新的 MCP 缓存目录环境变量，需同步更新键解析逻辑。
   - 门控由父端 `InvocationManager` 在真实冷启动入口持有：启动前开始保护（按成功入队取票顺序严格 FIFO），收到 `agy_acp` 既有 `init` 事件（`session/new` 或 `session/resume` 打开成功）即放行，不等待模型推理回合；失败、取消（含异步任务取消）或未达 `init` 提前退出时，由既有平台 supervisor（POSIX 进程组 / Windows kill-on-close Job Object）彻底回收进程树后再释放锁，不新增无依据主路径超时；排队等待纳入既有无进展提醒（`progress_stalled`，状态标示为等待共享冷启动门控，若另一主管持锁挂死可及时感知并手动取消）。已知不可控崩溃边界：若持锁的 AgentNave 服务进程自身在 `init` 前被 `SIGKILL` 强杀，OS 会立即释放父进程文件锁，而 POSIX `supervisor.py` 需最多约 1–3 秒完成父进程死亡探测与进程组清理（Windows 经 Job Object 立即回收），该罕见崩溃窗口内可能出现一次可恢复的短暂重叠。`WarmPool` 热复用不重新排队；其他 Provider 保持原 1–3 秒随机错峰不变。
   - 离线对比表为假 CLI 固定休眠模拟，不含真实 `agy` 进程启动、真实 MCP 服务器拉起与模型推理耗时，不可直接等同于真机端到端耗时；Windows 实机验证交由主管在 Tim-MiniPc 统一执行。
+
+### `run_round` 发布工具定义与 Schema 精简（2026-12-31）
+
+- **性质**：离线确定性测量（通过进程内 `mcp.list_tools()` 序列化实际发布的工具定义，无外部模型调用）
+- **平台与环境**：macOS ARM64、Python 3.14.5
+- **受测版本**：基线 `origin/main`（`1909c496`）对比实现代码提交 `f4f7c0f3`（`f4f7c0f318801fbe1447bb3d95df09da8df31589`）
+- **测法**：同环境下（宿主 `antigravity`、无宿主会话 ID）调用 `mcp.list_tools()`，分别对 `run_round` 的 `description`、`inputSchema` 及整体 `{"description": ..., "inputSchema": ...}` 按 `json.dumps(..., ensure_ascii=False, separators=(",", ":")).encode("utf-8")` 统计精确 UTF-8 字节数，并用 `Draft202012Validator.check_schema` 验证合法性（其他宿主如 `codex`/`grok` 为 `5,998 B → 2,945 B`，未指定 `AGENTNAVE_HOST` 为 `6,005 B → 2,952 B`，均减少 `3,053 B` 且低于 `3,200 B`）。
+
+| 测量项 | 改前 `1909c496`（字节） | 改后 `f4f7c0f3`（字节） | 变化 |
+| --- | ---: | ---: | ---: |
+| `description` | 1,011 | 457 | -554 B（-54.8%） |
+| `inputSchema` | 4,968 | 2,469 | -2,499 B（-50.3%） |
+| **总计（`{"description":...,"inputSchema":...}`）** | **6,010** | **2,957** | **-3,053 B（-50.8%）** |
+
+- **说明与局限**：
+  - 仅压缩对外发布的 `description` 与 `inputSchema`（精简 `forward` 嵌套切片、合并 `members` 重复的 8-provider 枚举与正则/冗余 facets），保留 `forward` 切片键名提示、`access` 非沙箱安全边界说明、`order` 默认值、`seats` 省略/`[]` 与 App 会议席位语义、顶层 `additionalProperties: false` 与全部 8 个 `GroupSeatSpec` 字段，且服务端运行期 Pydantic 严格校验未放松。
+  - 仅度量 MCP 工具发现阶段的静态序列化字节数，未包含真实宿主模型调用或端到端会话 token 计费对比。

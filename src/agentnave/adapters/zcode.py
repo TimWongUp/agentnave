@@ -18,6 +18,7 @@ from agentnave.adapters.base import (
     option_args,
     parse_json_lines,
     parse_json_object,
+    session_field,
 )
 from agentnave.adapters.zcode_protocol import command
 from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
@@ -100,6 +101,9 @@ class ZcodeAdapter(AdapterHooks):
                 "lifecycle", str(kind), "reasoning" if kind == "turn.started" else str(kind)
             )
         return None
+
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "session_id")
 
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         events = parse_json_lines(stdout.decode(errors="replace"))

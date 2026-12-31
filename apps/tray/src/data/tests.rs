@@ -2257,6 +2257,16 @@ fn office_resources_are_embedded_cached_and_reject_traversal() {
     let reader = Reader::new(dir.path().to_path_buf());
     assert_eq!(reader.request("GET", "/art/../x", None, &[]).status, 404);
     assert_eq!(reader.respond("/art/missing.webp").status, 404);
+    for name in crate::settings::extensions::KEYS {
+        let path = format!("extensions/{name}.webp");
+        let comic = reader.respond(&format!("/art/{path}"));
+        assert_eq!(comic.status, 200, "{name}");
+        assert_eq!(comic.content_type, "image/webp");
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("ui/art")
+            .join(path);
+        assert_eq!(comic.body, fs::read(source).unwrap());
+    }
     if let Some((name, bytes)) = ART.first() {
         let response = reader.request("GET", &format!("/art/{name}"), None, &[]);
         assert_eq!(response.status, 200);

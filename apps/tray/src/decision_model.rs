@@ -194,7 +194,9 @@ pub(crate) fn ready(root: &Path) -> Option<bool> {
         return None;
     }
     let document = read_file(root).ok()?;
-    keys::check_plain_readable(root).ok()?;
+    if document.is_none() && legacy_names_one(root) {
+        return Some(false);
+    }
     let field = |name: &str| {
         document
             .as_ref()
@@ -202,7 +204,9 @@ pub(crate) fn ready(root: &Path) -> Option<bool> {
             .map(str::trim)
             .filter(|value| !value.is_empty())
     };
-    let Some(source) = source(field("decision_provider").unwrap_or(models::DEFAULT_SOURCE)) else {
+    let provider = field("decision_provider").unwrap_or(models::DEFAULT_SOURCE);
+    let has_key = keys::has_key_plain(root, provider).ok()?;
+    let Some(source) = source(provider) else {
         // A removed source reads with its name only; every call refuses it.
         return Some(false);
     };
@@ -211,10 +215,7 @@ pub(crate) fn ready(root: &Path) -> Option<bool> {
     {
         return Some(false);
     }
-    match source.key {
-        Key::Required => keys::has_key_plain(root, source.id).ok(),
-        Key::Optional => Some(true),
-    }
+    Some(matches!(source.key, Key::Optional) || has_key)
 }
 
 pub fn save(root: &Path, document: &Value) -> Result<(), String> {

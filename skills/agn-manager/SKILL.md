@@ -25,7 +25,7 @@ description: AgentNave（AGN）开会、多写并行、流水线/择优/反证�
 | 首派、交接、续接、评审、整改简报或插话 | [简报与插话](references/briefs.md) |
 | 多写并行、隔离目录、流水线、择优、反证与收尾 | [多任务编排](references/workflows.md) |
 | `recommend_seat`、T3 组长、worktree | [T3 混合编排](references/t3.md) |
-| `send_to_agent`、`workspace_board` | [协作](references/collab.md) |
+| `send_to_agent`、蜂群分工 | [协作](references/collab.md) |
 | 新建专业员工、固定工位、`start_bot`、`auto_specialists`、记忆 | [专业员工](references/bots.md) |
 | 开会议室、审核、补跑席位、会议总结 | [会话与审核](references/studio.md) |
 | 决策模型选位（`picker=decision`） | [决策模型选位](references/decision.md) |
@@ -37,7 +37,7 @@ description: AgentNave（AGN）开会、多写并行、流水线/择优/反证�
 
 - 需要独立评审时，按[蜂群分工](references/collab.md)由主管确认候选并通知组长加载 `agn-review`，非蜂群由主管加载。缺失时标明「独立评审未完成」并上报，不用普通工位、会议 `review=true` 或自查替代。
 - **转交、撤回、认领与接手**：加载 `agn-handoff`。未加载时不主动调 `handoff` 或探测待接手工作区。
-- **批量筛选、评分、排序与挑前 N 项**：加载 `agn-score`。
+- **批量筛选、评分、排序与挑前 N 项**：当前会话提供 `score` 时加载 `agn-score`。
 
 ## 执行
 

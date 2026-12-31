@@ -313,7 +313,6 @@ class Conversations(ConversationStore):
         manager_reported_effort: str | None = None,
         forward: ForwardSpecs | None = None,
         forward_mode: ForwardMode = "auto",
-        board_context: str | None = None,
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
@@ -375,7 +374,6 @@ class Conversations(ConversationStore):
                     manager_model=manager_model,
                     manager_reported_model=manager_reported,
                     manager_reported_effort=manager_effort,
-                    board_context=board_context,
                     allow_pass=allow_pass,
                     is_winding_down=is_winding_down,
                     speaker_label=speaker_label,
@@ -846,7 +844,6 @@ class Conversations(ConversationStore):
         isolation_ref: str | None = None,
         hold: IsolationHold | None = None,
         manager_workspace: str | None = None,
-        board_keys: list[str] | None = None,
         reserved_id: str | None = None,
         worker_channel_env: dict[str, str] | None = None,
         bot: str | None = None,
@@ -927,17 +924,6 @@ class Conversations(ConversationStore):
                     manager_session,
                     title,
                 )
-            if board_keys:
-                board_block, board_warnings = self.collab.mount_board(
-                    manager_session, board_keys, zh=chinese_task(request.prompt)
-                )
-                if board_warnings:
-                    startup.transport_warnings = (*startup.transport_warnings, *board_warnings)
-                if board_block is not None:
-                    request = replace(
-                        request,
-                        context_data="\n\n".join(filter(None, (board_block, request.context_data))),
-                    )
             if worker_channel_env and not request.bot_context:
                 # A bot's context already carries the channel usage (build_bot_context).
                 instruction = worker_channel_instruction(
@@ -1208,6 +1194,7 @@ class Conversations(ConversationStore):
                 extra_env=startup.worker_channel_env,
                 on_turn_complete=startup.on_turn_complete,
                 keep_warm=startup.keep_warm,
+                on_session_id=self._save_session_id,
             )
         except Exception:
             if startup.hold is not None and startup.hold.rebuilt:
@@ -1550,6 +1537,7 @@ class Conversations(ConversationStore):
         task.session_id = result.session_id or task.session_id
         task.elapsed_ms = self._turn_elapsed_ms(invocation_id, result)
         task.reported_model = result.reported_model or task.reported_model
+        task.usage = (result.usage.to_dict() or None) if result.usage is not None else None
         task.error = f"{error.code}: {error.message}" if error else None
         task.prompts = self._prompt_audit(task.prompts, invocation_id)
         try:
@@ -1618,6 +1606,7 @@ class Conversations(ConversationStore):
                 "time": now(),
                 "turn_index": (previous.turn_index or 1) + 1,
                 "isolation_facts": None,
+                "usage": None,
                 "forward": [],
                 "swarm_phase": "processing_updates" if previous.swarm_role == "sub_boss" else None,
                 "swarm_pending_asks": 0,
@@ -1654,9 +1643,17 @@ class Conversations(ConversationStore):
                 task.output = "" if closing else result.output
                 task.capture_incomplete = result.capture_incomplete and not closing
                 task.never_started = True if result.never_started else None
-                task.session_id = result.session_id or task.session_id
+                # Not the task's own value: a failed save may have rolled back a session taken back.
+                task.session_id = result.session_id or (
+                    task.session_id if closing else self.manager.captured_session_id(invocation_id)
+                )
                 task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
+                task.usage = (
+                    (result.usage.to_dict() or None)
+                    if result.usage is not None and not closing
+                    else None
+                )
                 task.error = error
                 if task.swarm_role is not None:
                     task.swarm_phase = None

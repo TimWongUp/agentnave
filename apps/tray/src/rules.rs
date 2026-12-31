@@ -50,11 +50,14 @@ fn mode_of<'a>(document: &'a Value, group: &[&App]) -> &'a str {
 /// settings page shows and edits it, so what it shows is what the rules files get: the dispatch
 /// sentence is the one of `picker`, whoever picks the seats.
 pub fn migrate_custom(document: &mut Value, picker: &str) {
-    let migrated = document["custom"]
-        .as_str()
-        .map(|text| catalog::swap_picker(&roles::migrate_legacy(text), picker));
+    let migrated = document["custom"].as_str().map(|text| {
+        catalog::swap_picker(
+            &roles::migrate_legacy(&catalog::restore_specialists(text)),
+            picker,
+        )
+    });
     if let Some(text) = migrated {
-        document["custom"] = text.into();
+        document["custom"] = catalog::score_clause(document, &text).into();
     }
 }
 
@@ -73,12 +76,15 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
     let image = catalog::section("image_generation");
     let image_line = image.trim_start_matches('\n');
     // Strip our generated line (including migrated legacy wording) if copied into custom before clearing.
-    let migrated = catalog::swap_picker(&roles::migrate_legacy(&text), catalog::picker(document));
+    let migrated = catalog::swap_picker(
+        &roles::migrate_legacy(&catalog::restore_specialists(&text)),
+        catalog::picker(document),
+    );
     let without_image: String = migrated
         .split_inclusive('\n')
         .filter(|line| line.trim_end_matches(['\r', '\n']) != image_line)
         .collect();
-    let mut text = roles::apply(document, without_image);
+    let mut text = catalog::score_clause(document, &roles::apply(document, without_image));
     if catalog::has_image(document) {
         if text.is_empty() {
             text.push_str(image_line);
@@ -349,7 +355,10 @@ pub(super) fn selects_t3(boss: &str, document: &Value, t3: &Value) -> bool {
 pub(crate) fn rules_document(document: &Value, data: &Path) -> Value {
     let mut result =
         with_registered_meeting_accounts(&crate::seats::with_seats(document, data), data);
-    result["has_configured_bots"] = Value::Bool(crate::bots::store::has_specialists(data));
+    result["extensions"] = crate::settings::extensions(data);
+    result["has_configured_bots"] = Value::Bool(
+        result["extensions"]["specialists"] == true && crate::bots::store::has_specialists(data),
+    );
     result
 }
 
@@ -825,15 +834,14 @@ pub fn sync_with_memory(
     also: &[PathBuf],
     backup: &Backup<'_>,
     hold: bool,
-    saved_memory_apps: &Value,
-    l0: MemoryL0<'_>,
+    memory: Option<(&Value, MemoryL0<'_>)>,
 ) -> Vec<Value> {
     sync_blocks(
         installed,
         connected,
         home,
         Some((document, t3, hold)),
-        Some((saved_memory_apps, l0)),
+        memory,
         also,
         backup,
     )

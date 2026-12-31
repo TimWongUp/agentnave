@@ -833,6 +833,31 @@ class ConversationStore(Groups):
                 "Could not save live model for %s: %s", invocation_id, exc
             )
 
+    def _save_session_id(self, invocation_id: str, session_id: str | None) -> None:
+        """Save a running task's native session at once, so a crash cannot lose it."""
+        located = self.task_invocations.get(invocation_id)
+        if located is None or (record := self.records.get(located[0])) is None:
+            return
+        task = next((item for item in record.state.tasks if item.id == located[1]), None)
+        if (
+            record.lock is None
+            or task is None
+            or task.status != "running"
+            or task.session_id == session_id
+        ):
+            return
+        task.session_id = session_id
+        try:
+            self._persist(record)
+        except OSError as exc:
+            # The failed save rolled the state back: set it again for the next save to write.
+            for item in record.state.tasks:
+                if item.id == task.id:
+                    item.session_id = session_id
+            logging.getLogger(__name__).warning(
+                "Could not save the native session of %s: %s", invocation_id, exc
+            )
+
     def sync_live_models(self, record: Record) -> bool:
         """Persist newly reported models for running work on `record` without duplicate writes."""
         if record.lock is None:

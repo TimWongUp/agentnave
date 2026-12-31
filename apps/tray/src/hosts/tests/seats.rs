@@ -178,6 +178,7 @@ fn nothing_is_written_when_either_file_would_be_refused() {
 #[test]
 fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     let ((reader, _directory, root), home) = connected_reader_at();
+    crate::settings::switch(&root, json!({"specialists": true}));
     let split = json!({"version": 1, "preset": "split"});
     assert_eq!(post(&reader, "/app/orchestration", &split), 200);
     let block = || {
@@ -212,6 +213,17 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     );
     assert!(block().contains(&boss_line));
     assert_eq!(post(&reader, "/app/orchestration", &split), 200);
+    assert!(block().contains(&active));
+    // With the extension off the rules leave specialists out, roster or not (ADR-0181).
+    let extension = |on: bool| json!({"version": 1, "extensions": {"specialists": on}});
+    assert_eq!(post(&reader, "/app/settings", &extension(false)), 200);
+    let off = block();
+    assert!(
+        !off.contains("start_bot") && !off.contains("不主动匹配"),
+        "{off}"
+    );
+    assert!(root.join("bots.json").is_file());
+    assert_eq!(post(&reader, "/app/settings", &extension(true)), 200);
     assert!(block().contains(&active));
     fs::remove_file(root.join("bots.json")).unwrap();
     reader.sync_specialist_rules();

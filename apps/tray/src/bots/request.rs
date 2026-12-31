@@ -55,6 +55,9 @@ pub(crate) fn request(
     action: Option<&str>,
     body: &[u8],
 ) -> Response {
+    if let Some(refused) = extension_refusal(reader.root(), method) {
+        return refused;
+    }
     let runtime = app.state::<BotRuntime>();
     let home = store::default_bots_root()
         .parent()
@@ -76,6 +79,12 @@ pub(crate) fn request(
     // asked for after a save has landed.
     crate::library::inventory::nudge();
     response
+}
+
+/// With the extension off everything specialists have stays as it is (ADR-0181).
+pub(crate) fn extension_refusal(root: &Path, method: &str) -> Option<Response> {
+    (method != "GET" && !crate::settings::extension_on(root, "specialists"))
+        .then(|| Response::error(409, "专业员工扩展未开启，请先在「设置 → 扩展」开启"))
 }
 
 fn update_roster(ctx: &RequestContext<'_>, change: impl FnOnce() -> Response) -> Response {

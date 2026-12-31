@@ -12,6 +12,9 @@ pub(crate) fn request(
     action: Option<&str>,
     body: &[u8],
 ) -> Response {
+    if method == "POST" && !super::enabled(data_root) {
+        return Response::error(409, "通用记忆扩展未开启，请先在「设置 → 扩展」开启");
+    }
     match (method, path) {
         ("GET", "/app/memory") => get_state(data_root, host_state),
         ("GET", "/app/memory/l0") => get_l0(data_root, host_state),

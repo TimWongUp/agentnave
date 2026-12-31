@@ -979,3 +979,51 @@ test("voice falls back to the preview after a failed full-body GET", async () =>
   })]);
   assert.equal(app.requests.at(-1).text, "saved preview");
 });
+
+test("voice settings asked for before the extension was turned off do not bring voice back", async () => {
+  let hold = false, answer, reads = 0;
+  const app = await office(true, undefined, undefined, "all", (path, options) => {
+    if (path !== "/app/voice" || options?.method === "POST") return null;
+    reads++;
+    if (!hold) return null;
+    hold = false;
+    return new Promise(resolve => { answer = resolve; });
+  });
+  hold = true;
+  void app.voice.refresh();
+  await flush();
+  const asked = reads;
+  app.setConfig({ extension: false, enabled: false });
+  app.extensions({ voice: false });
+  answer({ ok: true, json: async () => ({ enabled: true, engine: "elevenlabs", keys: { elevenlabs: true }, read_scope: "all" }) });
+  await flush(); await flush();
+  assert.equal(reads, asked + 1);
+  assert.equal(app.published.at(-1).enabled, false);
+});
+
+test("turning the voice extension off stops playback at once, empties the queue and hides every control", async () => {
+  const app = await office(true);
+  await app.feed([1, 2, 3].map(n => message(`m${n}`, `2026-11-01T00:00:0${n}Z`)));
+  const rows = () => app.nodes.find(n => n.tag === "ol.voice-queue").children.length;
+  app.nodes.find(n => n.tag === "button.bar-voice").listeners.click();
+  assert.equal(rows(), 3);
+  const playing = app.sounds.at(-1), spoken = app.requests.length;
+  assert.equal(playing.paused, false);
+  app.setConfig({ extension: false, enabled: false });
+  app.extensions({ voice: false });
+  // Before any answer from the tray.
+  assert.equal(playing.paused, true);
+  await flush();
+  const off = app.published.at(-1);
+  assert.deepEqual([off.enabled, off.jobs.length, off.follow, off.recent], [false, 0, null, null]);
+  await app.settings({ extension: false, enabled: false });
+  await app.feed([1, 2, 3, 4].map(n => message(`m${n}`, `2026-11-01T00:00:0${n}Z`)));
+  await app.command("listen", { group: "workspace" });
+  assert.equal(app.requests.length, spoken);
+  const rec = { bub: { prepend() {} } };
+  app.AN.voice.decorate(rec, message("m1", "2026-11-01T00:00:01Z"), app.ctx);
+  assert.equal(rec.read.hidden, true);
+  await app.settings({ extension: true, enabled: true });
+  app.AN.voice.decorate(rec, message("m1", "2026-11-01T00:00:01Z"), app.ctx);
+  assert.equal(rec.read.hidden, false);
+});

@@ -21,6 +21,7 @@ from pydantic import (
 from agentnave import mcp_runtime as runtime
 from agentnave.bots import general_memory_authorized
 from agentnave.conversations_store import normalize_role
+from agentnave.extensions import disabled_message, extension_enabled
 from agentnave.mcp_bots import (
     _launch_bot_with_reselection,  # pyright: ignore[reportPrivateUsage]
     _resolve_specialist,  # pyright: ignore[reportPrivateUsage]
@@ -116,7 +117,6 @@ class StartTask(BaseModel):
         Field(description=("Finished wait message_id as data; session_id ok.")),
     ] = None
     forward_mode: ForwardMode = "auto"
-    board_keys: Annotated[list[str] | None, Field(max_length=64)] = None
     authorized_refs: Annotated[list[str] | None, Field(max_length=32)] = None
     enable_worker_channel: bool = False
     swarm_role: Literal["worker", "sub_boss"] | None = None
@@ -158,7 +158,6 @@ class Dispatch:
             isolation=task.isolation,
             manager_model=self.manager_model,
             manager_session_id=self.manager_session_id,
-            board_keys=task.board_keys,
             authorized_refs=task.authorized_refs,
             enable_worker_channel=task.enable_worker_channel,
             sub_boss=task.swarm_role == "sub_boss",
@@ -242,6 +241,8 @@ def _bot_task_conflict(task: StartTask, *, matched_bot: str | None = None) -> st
     if task.bot is None and matched_bot is None:
         return None
     subject = f"auto-matched specialist {matched_bot!r}" if task.bot is None else "bot"
+    if not extension_enabled("specialists"):
+        return disabled_message("specialists", "Specialist dispatch")
     if (refusal := runtime.meetings_only_refusal("start_agent")) is not None:
         return refusal
     if not orchestration_enabled(runtime.HOST):
@@ -299,7 +300,6 @@ async def _launch_specialist_from_dispatch(
         earlier_writers=dispatch.earlier_writers,
         forward=task.forward,
         forward_mode=task.forward_mode,
-        board_keys=task.board_keys,
         authorized_refs=task.authorized_refs,
     )
 

@@ -320,7 +320,10 @@ impl Reader {
                 );
             }
             let old_root = crate::memory::effective_root(&self.root, &home);
+            let had_memory = crate::memory::enabled(&self.root);
+            let mut changes_extensions = false;
             let body_to_save = if let Ok(mut payload) = serde_json::from_slice::<Value>(body) {
+                changes_extensions = payload.get("extensions").is_some();
                 crate::memory::normalize_incoming_settings_payload(&mut payload, &self.hosts);
                 serde_json::to_vec(&payload).unwrap_or_else(|_| body.to_vec())
             } else {
@@ -334,12 +337,23 @@ impl Reader {
                 Some(&home),
             );
             if response.status == 200 && !crate::PREVIEW {
-                let failures = crate::memory::sync_after_settings_save(
+                let mut failures = crate::memory::sync_after_settings_save(
                     &self.root,
                     &home,
                     &old_root,
+                    had_memory,
                     &self.hosts,
                 );
+                if changes_extensions
+                    && let Some(hosts) = self
+                        .hosts
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_ref()
+                {
+                    failures.extend(crate::hosts::sync_orchestration(&self.root, hosts, &[]));
+                    crate::library::inventory::nudge();
+                }
                 if !failures.is_empty() {
                     return Response::json(&json!({"saved": true, "failures": failures}));
                 }

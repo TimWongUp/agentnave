@@ -191,11 +191,32 @@ class TaskIsolationSummaryPayload(TypedDict):
     head_oid: NotRequired[str]
     actual_branch: NotRequired[str]
     diff_base_oid: NotRequired[str]
+    diff_shortstat: NotRequired[str]
     task_changed_files: NotRequired[list[str]]
     truncated: NotRequired[bool]
     uncommitted: NotRequired[bool]
     auto_released: NotRequired[bool]
     error: NotRequired[str]
+
+
+class TokenUsagePayload(TypedDict):
+    input_tokens: NotRequired[int]
+    output_tokens: NotRequired[int]
+    cached_input_tokens: NotRequired[int]
+    reasoning_output_tokens: NotRequired[int]
+    total_tokens: NotRequired[int]
+    cost_usd: NotRequired[float]
+
+
+class ObservedFactsPayload(TypedDict):
+    """Server-measured delivery facts (bounded scalars), separated from self-reported output."""
+
+    status: NotRequired[Literal["succeeded", "failed", "blocked", "cancelled"]]
+    elapsed_ms: NotRequired[int]
+    usage: NotRequired[TokenUsagePayload]
+    diff_shortstat: NotRequired[str]
+    changed_file_count: NotRequired[int]
+    uncommitted_changes: NotRequired[bool]
 
 
 class DeliveryFields(TypedDict):
@@ -257,6 +278,8 @@ class InvocationFields(DeliveryFields):
     background_reply: NotRequired[str]  # masked, bounded preview; include_output only
     session_id: NotRequired[str]
     message_id: NotRequired[str]  # terminal saved task, referencable by forward
+    usage: NotRequired[TokenUsagePayload]
+    facts: NotRequired[ObservedFactsPayload]
     warnings: NotRequired[list[str]]
 
 
@@ -407,6 +430,7 @@ class SeatRunPayload(DeliveryFields, WaitAttachmentFields):
     skipped: NotRequired[bool]
     message_id: NotRequired[str]
     session_id: NotRequired[str]
+    usage: NotRequired[TokenUsagePayload]
 
 
 class CommittedEntryPayload(TypedDict):
@@ -514,7 +538,17 @@ class ShowRunPayload(TypedDict):
     wait: NotRequired[WaitPayload]
 
 
-class ConversationSummary(TypedDict):
+class InterruptedFields(TypedDict):
+    """Present only on work cut short by its host closing, never on a cancelled one."""
+
+    interrupted_reason: NotRequired[Literal["host_closed"]]
+    session_id: NotRequired[str]  # resumes the work from the supervisor chat that owns it
+
+
+class ConversationSummary(InterruptedFields):
+    isolation_id: NotRequired[str]  # the interrupted task's directory, while it still exists
+    isolation_path: NotRequired[str]
+    isolation_branch: NotRequired[str]
     conversation_id: str
     title: str
     kind: Literal["show", "task"]
@@ -543,7 +577,7 @@ class ListPayload(TypedDict):
     unavailable: list[Unavailable]
 
 
-class IsolatedDirItemPayload(TypedDict):
+class IsolatedDirItemPayload(InterruptedFields):
     id: str
     path: str
     cwd: str

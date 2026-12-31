@@ -57,10 +57,14 @@
     if (!response.ok) throw new Error(data.error || L("无法读取语音播报设置", "Failed to load voice settings"));
     return data;
   }
+  // The extension's switch as last announced: an answer asked for before it is out of date.
+  let announced = null;
   async function reload() {
     if (loading) return loading;
     loading = (async () => {
-      const next = await state();
+      let next = await state();
+      if (announced !== null && announced !== (next.extension !== false)) next = await state();
+      announced = null;
       loadedAt = Date.now();
       if (shownError?.source === "load") clearError();
       const previous = config;
@@ -909,6 +913,20 @@
     }
   }
   document.addEventListener("visibilitychange", expire);
+  // Turning the extension off silences the office at once; the settings read after it hides the controls.
+  window.addEventListener("agentnave:extensions", ({ detail }) => {
+    if (typeof detail?.voice !== "boolean") return;
+    if (loading) announced = detail.voice;
+    if (!config || detail.voice === (config.extension !== false)) return;
+    if (!detail.voice) {
+      config = { ...config, extension: false, enabled: false };
+      unlisten(false);
+      clearTimeout(recentTimer); recent = null;
+      halted = false; failures = 0; clearError();
+      stop();
+    }
+    void AN.voice.refresh();
+  });
   // Leaving the page publishes nothing more: the tray has already cleared what it showed.
   window.addEventListener("pagehide", () => { leaving = true; unlisten(false); stop(false); });
   AN.voice = { ingest, decorate, controls, stop, beforeAnswers,

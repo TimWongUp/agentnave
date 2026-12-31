@@ -66,8 +66,17 @@ pub(crate) fn cleanup_mail_db_with_preview(
     {
         tx.execute("DELETE FROM mail_messages WHERE workspace_id = ?1", [ws])
             .map_err(|e| format!("清理工作区 mail_messages 失败：{e}"))?;
-        tx.execute("DELETE FROM workspace_facts WHERE workspace_id = ?1", [ws])
-            .map_err(|e| format!("清理 workspace_facts 失败：{e}"))?;
+        let has_legacy_facts: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_facts')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("检查 workspace_facts 表失败：{e}"))?;
+        if has_legacy_facts {
+            tx.execute("DELETE FROM workspace_facts WHERE workspace_id = ?1", [ws])
+                .map_err(|e| format!("清理 workspace_facts 失败：{e}"))?;
+        }
     }
     tx.commit()
         .map_err(|e| format!("提交 mail.db 清理事务失败：{e}"))
@@ -178,6 +187,39 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM mail_messages", [], |r| r.get(0))
             .unwrap();
         assert_eq!(msg_count, 2);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_succeeds_when_legacy_workspace_facts_table_is_absent() {
+        let root = temp_root("no-legacy-facts");
+        let conn = Connection::open(root.join(MAIL_DB_NAME)).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+            CREATE TABLE mail_messages (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                invocation_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                content_source TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                reply_text TEXT,
+                replied_by TEXT,
+                notified INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO mail_messages VALUES ('m1','ws1','c1','i1','note','recorded','peer_data','{}',NULL,NULL,0,'t','t');",
+        )
+        .unwrap();
+
+        assert!(cleanup_mail_db_with_preview(&root, &["c1"], Some("ws1"), false, false).is_ok());
+        let msg_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM mail_messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(msg_count, 0);
         let _ = fs::remove_dir_all(&root);
     }
 

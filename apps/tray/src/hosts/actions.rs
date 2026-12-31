@@ -245,7 +245,7 @@ impl Hosts {
         skill::remove(&path, app, host.id, home, &[])?;
         Ok(true)
     }
-    /// agn-score follows the decision model: installed while it is ready, the App's own copy
+    /// agn-score follows the extension and model: installed while both are ready, the App's own copy
     /// removed once it is not (a copy the user wrote stays), and while that cannot be told only an
     /// App copy already there is kept up to date. A preview build never reads the keys.
     fn ensure_score(&self, host: &Host, path: &Path, active: bool) -> Result<bool, String> {
@@ -256,7 +256,7 @@ impl Hosts {
         let (app, home) = (&self.context.app, &self.context.home);
         // An unedited App copy, whichever build wrote it.
         let current = skill::state(path, home, &[]);
-        match crate::decision_model::ready(&self.context.data) {
+        match crate::settings::score_skill_ready(&self.context.data) {
             Some(true) => {
                 // Keep a copy the user wrote or edited instead of moving it to backups.
                 if current["state"] == "external" {
@@ -277,11 +277,22 @@ impl Hosts {
                 }
             }
             Some(false) => {
-                if current["state"] != "app" {
-                    return Ok(false);
+                // There is no replacement under the current name for remove_former to detect.
+                let mut changed = false;
+                for (former, name, _) in skill::RENAMED {
+                    if *name == skill::SCORE.0
+                        && let Some(old) = host.optional(former)
+                        && skill::state(&old, home, &[])["state"] == "app"
+                    {
+                        skill::remove_with(&old, app, host.id, home, &[], true)?;
+                        changed = true;
+                    }
                 }
-                skill::remove_with(path, app, host.id, home, &[], true)?;
-                Ok(true)
+                if current["state"] == "app" {
+                    skill::remove_with(path, app, host.id, home, &[], true)?;
+                    changed = true;
+                }
+                Ok(changed)
             }
             None => self.ensure_one(host, path, embedded, false),
         }

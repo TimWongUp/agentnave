@@ -120,6 +120,7 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     navigate: path => AN.navigate(path),
     setConfig: patch => Object.assign(config, patch),
     settingsMessage(data, source = nodes.find(n => n.tag === "iframe.office-settings")?.contentWindow) { windowListeners.message({ source, data: { type: "agentnave:settings", ...data } }); },
+    extensions(values) { windowListeners["agentnave:extensions"]({ detail: values }); },
     async settings(patch) { Object.assign(config, patch); await feed(ctx.c.messages); },
     async scope(value) { config.read_scope = value; await feed(ctx.c.messages); await flush(); },
     stop() { if (nodes.find(n => n.tag === "div.voice-menu").hidden) nodes.find(n => n.tag === "button.bar-voice").listeners.click(); nodes.find(n => n.tag === "button.voice-primary").listeners.click(); },

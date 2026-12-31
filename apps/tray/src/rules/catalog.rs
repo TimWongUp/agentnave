@@ -114,8 +114,8 @@ pub(super) fn meeting_line(document: &Value) -> Option<String> {
 }
 
 /// The switches that swap one line of a shared section instead of choosing a whole section:
-/// `lead_only` and `boss_core`, which the App keeps from being on together.
-const LINE_SWITCHES: [&str; 2] = ["lead_only", "boss_core"];
+/// `lead_only` and `boss_core` are mutually exclusive. `score` follows the extension.
+const LINE_SWITCHES: [&str; 3] = ["lead_only", "boss_core", "score"];
 
 /// Whether the line of `switch` is swapped in the section `name`.
 fn replaces_in(switch: &'static Value, name: &str) -> bool {
@@ -139,7 +139,8 @@ fn assemble_steps(
             let default = switch["default"]
                 .as_bool()
                 .expect("line switch default in orchestration_rules.json");
-            apply_line_switches && flag(document, str_at(switch, "field"), default)
+            (apply_line_switches || str_at(switch, "field") == "extensions.score")
+                && flag(document, str_at(switch, "field"), default)
         })
         .collect();
     let mut out = String::new();
@@ -276,7 +277,11 @@ fn named_picker_pairs() -> [(&'static str, &'static str); 2] {
 
 /// Only replace generated lines, including ones copied into custom rules.
 pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
-    let enabled = document["auto_specialists"] != false && document["has_configured_bots"] != false;
+    let extension = flag(document, "extensions.specialists", true);
+    let enabled = extension
+        && document["auto_specialists"] != false
+        && document["has_configured_bots"] != false;
+    text = restore_specialists(&text);
     let decision = picker(document) == "decision";
     for (active, named) in picker_pairs().into_iter().zip(named_picker_pairs()) {
         let (boss, model) = if enabled { active } else { named };
@@ -287,7 +292,27 @@ pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
             }
         }
     }
+    if !extension {
+        for (on, off) in specialist_clauses() {
+            text = text.replace(on, off);
+        }
+    }
     text
+}
+
+/// What the rules say of specialists beyond the picker lines, and the same without them, which is
+/// written while the extension is off (ADR-0181). The picker lines are the `_named` ones then.
+fn specialist_clauses() -> impl Iterator<Item = (&'static str, &'static str)> {
+    catalog()["specialists_off"]
+        .as_array()
+        .expect("specialists_off in orchestration_rules.json")
+        .iter()
+        .map(|clause| (str_at(clause, "on"), str_at(clause, "off")))
+}
+
+/// Custom rules copied while the extension was off, back in the wording everything here knows.
+pub(super) fn restore_specialists(text: &str) -> String {
+    specialist_clauses().fold(text.to_owned(), |text, (on, off)| text.replace(off, on))
 }
 
 /// The same pairs for the page, which swaps them in the custom text as it is typed.
@@ -391,9 +416,20 @@ fn split_role_base(document: &Value) -> String {
     assemble_steps(document, &steps[..end], false, false)
 }
 
-fn dispatch_parts(tail: &str) -> Value {
+pub(super) fn score_clause(document: &Value, text: &str) -> String {
+    let switch = &catalog()["switches"]["score"];
+    let off = str_at(switch, "when_false");
+    let on = str_at(switch, "when_true");
+    if flag(document, str_at(switch, "field"), false) {
+        text.replace(off, on)
+    } else {
+        text.replace(on, off)
+    }
+}
+
+fn dispatch_parts(document: &Value, tail: &str) -> Value {
     json!({
-        "base": section("shared"),
+        "base": score_clause(document, section("shared")),
         "parallel_writes_asked": section("parallel_writes_when_asked"),
         "parallel_writes_own": section("parallel_writes_by_boss"),
         "checks": section("shared_checks"),
@@ -423,6 +459,8 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "picker_lines": picker_lines(picker_pairs()),
         "named_picker_lines": picker_lines(named_picker_pairs()),
         "has_configured_bots": document["has_configured_bots"],
+        "specialists": flag(document, "extensions.specialists", true),
+        "specialists_off": rules["specialists_off"],
         "meeting": meeting_line(document),
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),
@@ -431,8 +469,8 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "role_sections": super::roles::sections(false),
         "role_sections_medium": super::roles::sections(true),
         "role_base": {"split": split_role_base(document)},
-        "decision_parts": dispatch_parts("dispatch_decision"),
-        "split_parts": dispatch_parts("dispatch_split"),
+        "decision_parts": dispatch_parts(document, "dispatch_decision"),
+        "split_parts": dispatch_parts(document, "dispatch_split"),
         "t3": Value::Object(t3),
         "non_t3_heading": section("t3_non_t3_heading"),
         "lead": {"asked": str_at(lead, "when_false"), "always": str_at(lead, "when_true")},

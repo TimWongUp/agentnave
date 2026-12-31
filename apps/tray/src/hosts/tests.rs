@@ -1841,7 +1841,12 @@ fn former_copies_of_the_same_version_are_still_the_apps() {
     // An earlier refresh may have installed the current one beside it.
     let (app, home) = (&hosts.context.app, &hosts.context.home);
     skill::install(&at("agn-score"), app, "pi", home, skill::SCORE.1).unwrap();
-    // The decision model decides nothing here, so agn-score stays as it is.
+    // With scoring enabled, an unreadable model key must preserve the current copy.
+    crate::settings::save(
+        &hosts.context.data,
+        &json!({"version":1,"extensions":{"score":true}}),
+    )
+    .unwrap();
     save(&hosts.context.data.join("decision-keys.json"), "{");
     hosts.ensure_skill(&h, true).unwrap();
     for (former, name, _) in skill::RENAMED {

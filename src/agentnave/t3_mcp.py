@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentnave import provider_health
 from agentnave.accounts import AccountListing
-from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
+from agentnave.bots import STEWARD_BOT_ID
+from agentnave.extensions import offered_bots
 from agentnave.host import HostName, HostSource
 from agentnave.mcp_payloads import BotSummary, ProviderDetails
 from agentnave.member_summary import (
@@ -209,7 +210,7 @@ async def t3_list_members(
             supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
             selectable_models=selectable_models(member_doc, provider),
         )
-    bots_doc, bots_error = read_bots_safe()
+    bots_doc, bots_error = offered_bots()
     listed_bots = [
         BotSummary.from_config(bot)
         for bot in (bots_doc.bots if bots_doc is not None else ())

@@ -50,6 +50,7 @@ from agentnave.bots import (
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON, build_allowed_refs
 from agentnave.conversations import Conversations, TaskStart
+from agentnave.extensions import disabled_message, extension_enabled
 from agentnave.host import tray_private_client
 from agentnave.mcp_gather import point_at_wait, wait_for_handles
 from agentnave.mcp_isolated import IsolationInput
@@ -362,7 +363,6 @@ async def _acquire_and_start_bot_task(
     boss_bot: bool = False,
     forward: ForwardSpecs | None = None,
     forward_mode: ForwardMode = "auto",
-    board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
 ) -> tuple[InvocationRequest, TaskStart]:
     manager_workspace = (
@@ -472,7 +472,6 @@ async def _acquire_and_start_bot_task(
             isolation_ref=isolation_ref,
             hold=hold,
             manager_workspace=manager_workspace,
-            board_keys=board_keys,
             reserved_id=reserved_id,
             worker_channel_env=worker_env,
             bot=bot.id,
@@ -520,7 +519,6 @@ async def _launch_bot_task(
     earlier_writers: list[Path] | None = None,
     forward: ForwardSpecs | None = None,
     forward_mode: ForwardMode = "auto",
-    board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
     propagate_capacity_error: bool = False,
 ) -> TaskStartPayload:
@@ -580,7 +578,6 @@ async def _launch_bot_task(
                 boss_bot=boss_bot,
                 forward=forward,
                 forward_mode=forward_mode,
-                board_keys=board_keys,
                 authorized_refs=authorized_refs,
             )
             if (
@@ -634,7 +631,6 @@ async def _launch_bot_with_reselection(
     earlier_writers: list[Path] | None = None,
     forward: ForwardSpecs | None = None,
     forward_mode: ForwardMode = "auto",
-    board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
 ) -> TaskStartPayload:
     """Resolve and launch a specialist, choosing again from its seat if a slot races full."""
@@ -668,7 +664,6 @@ async def _launch_bot_with_reselection(
             earlier_writers=earlier_writers,
             forward=forward,
             forward_mode=forward_mode,
-            board_keys=board_keys,
             authorized_refs=authorized_refs,
             propagate_capacity_error=True,
         )
@@ -898,7 +893,9 @@ async def bot_memory_action(
         try:
             # Resolved like the worker channel's recall, so a root reached through a system
             # link such as /tmp still matches the files found under it.
-            mem_scope = conversations.bot_memory_dirs(config, include_general=True)
+            mem_scope = conversations.bot_memory_dirs(
+                config, include_general=extension_enabled("memory_dream", root)
+            )
             verify_bot_home(config, root)
             matches = recall_memories(
                 mem_scope.private.resolve(),
@@ -910,6 +907,8 @@ async def bot_memory_action(
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         return {"matches": matches}
+    if not extension_enabled("specialists", root):
+        raise ToolError(disabled_message("specialists", action))
     if action == "save_profile":
         from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
