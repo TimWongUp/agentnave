@@ -374,13 +374,17 @@
   // Windows has no title bar to put them in, so the bar carries Windows' caption buttons at the
   // right. Either way the bar drags the window and zooms it on double-click.
   const scoringLink = document.querySelector("#nav-scoring");
-  let navigationRevision = 0;
-  function setScoreNavigation(enabled) {
-    navigationRevision++;
-    if (scoringLink) scoringLink.hidden = enabled !== true;
+  // The built-in extensions that are on (ADR-0181); null until the settings are read. A change is
+  // announced as "agentnave:extensions", so what belongs to one shows or leaves at once.
+  let extensionValues = null;
+  const extensions = () => extensionValues;
+  function setExtensions(values) {
+    extensionValues = { ...extensionValues, ...values };
+    if (scoringLink) scoringLink.hidden = extensionValues.score !== true;
+    window.dispatchEvent(new CustomEvent("agentnave:extensions", { detail: { ...extensionValues } }));
   }
   if (scoringLink) fetchJson("/app/settings").then(data => {
-    if (!navigationRevision) setScoreNavigation(data.settings?.extensions?.score);
+    if (!extensionValues && data.settings?.extensions) setExtensions(data.settings.extensions);
   }).catch(() => {});
 
   const bar = document.querySelector("header.bar");
@@ -1269,5 +1273,5 @@
     return raw;
   }
   const usageFormat = { num: usageNum, compact: usageCompact, money: usageMoney, unpricedAll: usageUnpricedAll, costText: usageCostText, pct: usagePct };
-  window.AN = { setScoreNavigation, h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
+  window.AN = { extensions, setExtensions, h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
 }

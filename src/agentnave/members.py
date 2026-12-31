@@ -583,14 +583,11 @@ def _retention_days(settings: dict[str, object]) -> int | None:
     return cast(int | None, value)
 
 
-def read_extension_settings() -> dict[str, object] | None:
-    """Only absence requests migration. Keep future values opaque."""
-    settings = _read_settings()
+def read_extension_settings(root: Path | None = None) -> dict[str, object]:
+    """The whole checked file: a missing extension key is derived from the other sections too."""
+    settings = _read_settings(root)
     _retention_days(settings)
-    if "extensions" not in settings:
-        return None
-    value = settings["extensions"]
-    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+    return settings
 
 
 def read_memory_settings(root: Path | None = None) -> MemorySettings:
@@ -704,7 +701,11 @@ def _catalog():
 
 def auto_specialists_enabled() -> bool:
     roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-    return roles is None or roles.auto_specialists
+    if roles is not None and not roles.auto_specialists:
+        return False
+    from agentnave.extensions import extension_enabled
+
+    return extension_enabled("specialists")
 
 
 def orchestration_mode(host: Host) -> OrchestrationPreset | None:

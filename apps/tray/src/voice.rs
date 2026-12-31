@@ -185,6 +185,7 @@ pub fn get(shared: &Path, path: &str) -> Response {
     if path == "/app/voice/summary/models" {
         return Response::error(405, "此操作只接受 POST");
     }
+    let extension = crate::settings::extension_on(shared, "voice");
     let root = root(shared);
     let result: Result<Value, String> = (|| {
         if path == "/app/voice/cache" {
@@ -193,7 +194,12 @@ pub fn get(shared: &Path, path: &str) -> Response {
         let settings = storage::read_settings(&root)?;
         let keys = storage::read_keys(&root)?;
         if path == "/app/voice" {
-            return Ok(storage::public_state(settings, &keys));
+            let mut state = storage::public_state(settings, &keys);
+            state["extension"] = json!(extension);
+            if !extension {
+                state["enabled"] = json!(false);
+            }
+            return Ok(state);
         }
         let (kind, engine) = path
             .strip_prefix("/app/voice/voices/")
@@ -219,6 +225,20 @@ pub fn get(shared: &Path, path: &str) -> Response {
     }
 }
 
+/// With the extension off nothing here reaches a voice service or changes what was set up; the
+/// state still reads (as off) and the audio cache can still be measured and cleared (ADR-0181).
+pub(crate) fn extension_refusal(shared: &Path, path: &str) -> Option<Response> {
+    let open = matches!(
+        path,
+        "/app/voice" | "/app/voice/cache" | "/app/voice/cache/clear"
+    );
+    (!open && !crate::settings::extension_on(shared, "voice")).then(extension_off)
+}
+
+fn extension_off() -> Response {
+    Response::error(409, "语音播报扩展未开启，请先在「设置 → 扩展」开启")
+}
+
 pub fn request(
     shared: &Path,
     path: &str,
@@ -226,6 +246,9 @@ pub fn request(
     action: Option<&str>,
     body: &[u8],
 ) -> Response {
+    if let Some(refused) = extension_refusal(shared, path) {
+        return refused;
+    }
     if method == "GET" {
         return get(shared, path);
     }
@@ -245,6 +268,7 @@ pub fn request(
     };
     let root = root(shared);
     let result = match path {
+        "/app/voice" if !crate::settings::extension_on(shared, "voice") => return extension_off(),
         "/app/voice" => storage::save_settings(&root, &payload).map(|()| get(shared, "/app/voice")),
         "/app/voice/key" => storage::save_key(&root, &payload).map(|()| {
             CATALOGS.lock().unwrap_or_else(|e| e.into_inner()).clear();

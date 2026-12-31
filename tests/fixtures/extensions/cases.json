@@ -1,0 +1,730 @@
+[
+ {
+  "name": "fresh install",
+  "files": {},
+  "enabled": []
+ },
+ {
+  "name": "fresh install with settings",
+  "files": {
+   "settings.json": {
+    "version": 1
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "every feature used",
+  "files": {
+   "scores/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   },
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   },
+   "voice.json": {
+    "enabled": true
+   },
+   "memory-history/general.jsonl": "{}\n"
+  },
+  "enabled": [
+   "memory_dream",
+   "score",
+   "specialists",
+   "voice"
+  ]
+ },
+ {
+  "name": "upgrade from score only",
+  "files": {
+   "scores/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   },
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   },
+   "voice.json": {
+    "enabled": true
+   },
+   "memory-history/general.jsonl": "{}\n",
+   "settings.json": {
+    "version": 1,
+    "extensions": {
+     "score": false
+    }
+   }
+  },
+  "enabled": [
+   "memory_dream",
+   "specialists",
+   "voice"
+  ]
+ },
+ {
+  "name": "saved values win over history",
+  "files": {
+   "scores/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   },
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   },
+   "voice.json": {
+    "enabled": true
+   },
+   "memory-history/general.jsonl": "{}\n",
+   "settings.json": {
+    "version": 1,
+    "extensions": {
+     "score": false,
+     "specialists": false,
+     "memory_dream": false,
+     "voice": false
+    }
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "broken key is off alone",
+  "files": {
+   "scores/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   },
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   },
+   "voice.json": {
+    "enabled": true
+   },
+   "memory-history/general.jsonl": "{}\n",
+   "settings.json": {
+    "version": 1,
+    "extensions": {
+     "score": 1,
+     "voice": null,
+     "specialists": true,
+     "future": {
+      "mode": "x"
+     }
+    }
+   }
+  },
+  "enabled": [
+   "memory_dream",
+   "specialists"
+  ]
+ },
+ {
+  "name": "broken section is off",
+  "files": {
+   "scores/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   },
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   },
+   "voice.json": {
+    "enabled": true
+   },
+   "memory-history/general.jsonl": "{}\n",
+   "settings.json": {
+    "version": 1,
+    "extensions": []
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "null section is off",
+  "files": {
+   "scores/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": {
+    "version": 1,
+    "keys": {
+     "gemini": "fake"
+    }
+   },
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   },
+   "voice.json": {
+    "enabled": true
+   },
+   "memory-history/general.jsonl": "{}\n",
+   "settings.json": {
+    "version": 1,
+    "extensions": null
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "score history without a readable key",
+  "files": {
+   "scores/score-000000000001.json": {
+    "score_id": "score-000000000001",
+    "status": "finished"
+   },
+   "decision-keys.json": "{"
+  },
+  "enabled": [],
+  "pending": [
+   "score"
+  ]
+ },
+ {
+  "name": "only the steward",
+  "files": {
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "steward",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "no specialists",
+  "files": {
+   "bots.json": {
+    "version": 1,
+    "bots": []
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "steward and a specialist",
+  "files": {
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "steward",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     },
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   }
+  },
+  "enabled": [
+   "specialists"
+  ]
+ },
+ {
+  "name": "broken bots",
+  "files": {
+   "bots.json": "{"
+  },
+  "enabled": [],
+  "pending": [
+   "specialists"
+  ]
+ },
+ {
+  "name": "unknown bots version",
+  "files": {
+   "bots.json": {
+    "version": 9,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   }
+  },
+  "enabled": [],
+  "pending": [
+   "specialists"
+  ]
+ },
+ {
+  "name": "linked bots",
+  "files": {
+   "other.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   }
+  },
+  "enabled": [],
+  "pending": [
+   "specialists"
+  ],
+  "links": {
+   "bots.json": "other.json"
+  }
+ },
+ {
+  "name": "specialists while the root moves",
+  "files": {
+   "bots.json": {
+    "version": 1,
+    "bots": [
+     {
+      "id": "alpha",
+      "description": "d",
+      "provider": "claude",
+      "account": "a",
+      "model": "m"
+     }
+    ]
+   },
+   "bots-migration.json": "{}"
+  },
+  "enabled": [
+   "specialists"
+  ]
+ },
+ {
+  "name": "no specialists while the root moves",
+  "files": {
+   "bots.json": {
+    "version": 1,
+    "bots": []
+   },
+   "bots-migration.json": "{}"
+  },
+  "enabled": [],
+  "pending": [
+   "specialists"
+  ]
+ },
+ {
+  "name": "memory root",
+  "files": {
+   "settings.json": {
+    "version": 1,
+    "memory": {
+     "root": "/notes",
+     "apps": {}
+    }
+   }
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "windows memory root",
+  "files": {
+   "settings.json": {
+    "version": 1,
+    "memory": {
+     "root": "C:\\notes"
+    }
+   }
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "relative memory root",
+  "files": {
+   "settings.json": {
+    "version": 1,
+    "memory": {
+     "root": "notes"
+    }
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "memory app on",
+  "files": {
+   "settings.json": {
+    "version": 1,
+    "memory": {
+     "root": null,
+     "apps": {
+      "claude": false,
+      "codex": true
+     }
+    }
+   }
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "memory apps off",
+  "files": {
+   "settings.json": {
+    "version": 1,
+    "memory": {
+     "root": null,
+     "apps": {
+      "claude": false
+     }
+    }
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "memory section broken",
+  "files": {
+   "settings.json": {
+    "version": 1,
+    "memory": "x"
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "empty memory history",
+  "files": {
+   "memory-history/general.jsonl": ""
+  },
+  "enabled": []
+ },
+ {
+  "name": "specialist memory history only",
+  "files": {
+   "memory-history/bot-alpha.jsonl": "{}\n"
+  },
+  "enabled": []
+ },
+ {
+  "name": "general dream state",
+  "files": {
+   "dreams/general-state.json": {
+    "version": 2
+   }
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "older general dream state",
+  "files": {
+   "dreams/general-2026-12-10.json": {}
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "general diary only",
+  "files": {
+   "dreams/general-2026-12-10.md": "x"
+  },
+  "enabled": []
+ },
+ {
+  "name": "linked dreams folder",
+  "files": {
+   "elsewhere/general-state.json": {}
+  },
+  "enabled": [],
+  "links": {
+   "dreams": "elsewhere"
+  }
+ },
+ {
+  "name": "linked memory history",
+  "files": {
+   "other.jsonl": "{}\n",
+   "memory-history/keep": "x"
+  },
+  "enabled": [],
+  "links": {
+   "memory-history/general.jsonl": "other.jsonl"
+  }
+ },
+ {
+  "name": "dream schedule on",
+  "files": {
+   "dream-schedule.json": {
+    "version": 1,
+    "enabled": true
+   }
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "dream target picked",
+  "files": {
+   "dream-schedule.json": {
+    "version": 1,
+    "enabled": false,
+    "provider": "claude",
+    "model": "m"
+   }
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "legacy dream seat",
+  "files": {
+   "dream-schedule.json": {
+    "version": 1,
+    "enabled": false,
+    "seat": "s1"
+   }
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "half a dream target",
+  "files": {
+   "dream-schedule.json": {
+    "version": 1,
+    "enabled": false,
+    "provider": "claude",
+    "model": null,
+    "seat": null
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "broken dream schedule",
+  "files": {
+   "dream-schedule.json": "{"
+  },
+  "enabled": [],
+  "pending": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "linked dream schedule",
+  "files": {
+   "other.json": {
+    "enabled": true
+   }
+  },
+  "enabled": [],
+  "pending": [
+   "memory_dream"
+  ],
+  "links": {
+   "dream-schedule.json": "other.json"
+  }
+ },
+ {
+  "name": "broken dream schedule beside other evidence",
+  "files": {
+   "dream-schedule.json": "{",
+   "dreams/general-state.json": {}
+  },
+  "enabled": [
+   "memory_dream"
+  ]
+ },
+ {
+  "name": "voice off without keys",
+  "files": {
+   "voice.json": {
+    "enabled": false
+   },
+   "voice-keys.json": {}
+  },
+  "enabled": []
+ },
+ {
+  "name": "voice off with a key",
+  "files": {
+   "voice.json": {
+    "enabled": false
+   },
+   "voice-keys.json": {
+    "minimax": "k"
+   }
+  },
+  "enabled": [
+   "voice"
+  ]
+ },
+ {
+  "name": "blank voice key",
+  "files": {
+   "voice-keys.json": {
+    "minimax": "  "
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "voice summary sign-in",
+  "files": {
+   "voice-keys.json": {
+    "chatgpt": {
+     "refresh": "r"
+    },
+    "chatgpt_host": "h"
+   }
+  },
+  "enabled": [
+   "voice"
+  ]
+ },
+ {
+  "name": "signed out with a host name",
+  "files": {
+   "voice-keys.json": {
+    "chatgpt": {
+     "refresh": ""
+    },
+    "chatgpt_host": "h"
+   }
+  },
+  "enabled": []
+ },
+ {
+  "name": "broken voice settings",
+  "files": {
+   "voice.json": "{"
+  },
+  "enabled": [],
+  "pending": [
+   "voice"
+  ]
+ },
+ {
+  "name": "linked voice keys",
+  "files": {
+   "other.json": {
+    "minimax": "k"
+   }
+  },
+  "enabled": [],
+  "pending": [
+   "voice"
+  ],
+  "links": {
+   "voice-keys.json": "other.json"
+  }
+ }
+]

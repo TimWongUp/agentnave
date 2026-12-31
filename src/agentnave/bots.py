@@ -629,11 +629,13 @@ def general_memory_authorized(host: Host, root: Path | None = None) -> bool:
     """
     if not host.app_id:
         return False
+    from agentnave.extensions import extension_enabled
+
     try:
         settings = read_memory_settings(root)
     except ValueError:
         return False
-    return settings.apps.get(host.app_id) is True
+    return settings.apps.get(host.app_id) is True and extension_enabled("memory_dream", root)
 
 
 def _is_link(path: Path) -> bool:

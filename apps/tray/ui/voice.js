@@ -915,6 +915,18 @@
     }
   }
   document.addEventListener("visibilitychange", expire);
+  // Turning the extension off silences the office at once; the settings read after it hides the controls.
+  window.addEventListener("agentnave:extensions", ({ detail }) => {
+    if (!config || typeof detail?.voice !== "boolean" || detail.voice === (config.extension !== false)) return;
+    if (!detail.voice) {
+      config = { ...config, extension: false, enabled: false };
+      unlisten(false);
+      clearTimeout(recentTimer); recent = null;
+      halted = false; failures = 0; clearError();
+      stop();
+    }
+    void AN.voice.refresh();
+  });
   // Leaving the page publishes nothing more: the tray has already cleared what it showed.
   window.addEventListener("pagehide", () => { leaving = true; unlisten(false); stop(false); });
   AN.voice = { ingest, decorate, controls, stop, beforeAnswers,

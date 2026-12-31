@@ -277,7 +277,11 @@ fn named_picker_pairs() -> [(&'static str, &'static str); 2] {
 
 /// Only replace generated lines, including ones copied into custom rules.
 pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
-    let enabled = document["auto_specialists"] != false && document["has_configured_bots"] != false;
+    let extension = flag(document, "extensions.specialists", true);
+    let enabled = extension
+        && document["auto_specialists"] != false
+        && document["has_configured_bots"] != false;
+    text = restore_specialists(&text);
     let decision = picker(document) == "decision";
     for (active, named) in picker_pairs().into_iter().zip(named_picker_pairs()) {
         let (boss, model) = if enabled { active } else { named };
@@ -288,7 +292,27 @@ pub(super) fn apply_specialists(document: &Value, mut text: String) -> String {
             }
         }
     }
+    if !extension {
+        for (on, off) in specialist_clauses() {
+            text = text.replace(on, off);
+        }
+    }
     text
+}
+
+/// What the rules say of specialists beyond the picker lines, and the same without them, which is
+/// written while the extension is off (ADR-0181). The picker lines are the `_named` ones then.
+fn specialist_clauses() -> impl Iterator<Item = (&'static str, &'static str)> {
+    catalog()["specialists_off"]
+        .as_array()
+        .expect("specialists_off in orchestration_rules.json")
+        .iter()
+        .map(|clause| (str_at(clause, "on"), str_at(clause, "off")))
+}
+
+/// Custom rules copied while the extension was off, back in the wording everything here knows.
+pub(super) fn restore_specialists(text: &str) -> String {
+    specialist_clauses().fold(text.to_owned(), |text, (on, off)| text.replace(off, on))
 }
 
 /// The same pairs for the page, which swaps them in the custom text as it is typed.
@@ -435,6 +459,11 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "picker_lines": picker_lines(picker_pairs()),
         "named_picker_lines": picker_lines(named_picker_pairs()),
         "has_configured_bots": document["has_configured_bots"],
+        "specialists_off": if flag(document, "extensions.specialists", true) {
+            Value::Null
+        } else {
+            rules["specialists_off"].clone()
+        },
         "meeting": meeting_line(document),
         "meetings_parts": {"head": section("meetings_only_head"), "tail": section("meetings_only_tail"), "meetings_asked": section("meetings_when_asked"), "meetings_own": section("meetings_on_tradeoffs")},
         "meeting_parts": {"default_count": default_count, "separator": str_at(md, "separator"),

@@ -399,7 +399,9 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     // Before any rules or seat reads: the first run of the seat table (ADR-0155).
     seats::prepare(reader.root());
     if !PREVIEW {
-        memory::ensure_initialized(reader.root(), &home);
+        if memory::enabled(reader.root()) {
+            memory::ensure_initialized(reader.root(), &home);
+        }
         bots::roots::run(reader.root());
         memory_watcher.startup_sync();
         for failure in memory::clean::sync(reader.root(), &home, &[]) {
@@ -628,6 +630,11 @@ impl ProtocolRequest {
                         Err(error) => response::Response::error(400, &error),
                     }
                 })
+            }
+            ("POST", "/app/voice/player/command")
+                if let Some(refused) = voice::extension_refusal(reader.root(), path) =>
+            {
+                refused
             }
             (_, "/app/voice/player" | "/app/voice/player/command") => {
                 voice::player::request(app, label, method, path, action, self.request.body())

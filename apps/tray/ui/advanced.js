@@ -178,6 +178,8 @@
         lines.forEach((line, i) => { if (target[i]) text = text.replaceAll(line, target[i]); });
       }
     }
+    // Set only while the specialists extension is off: the rules then leave them out.
+    for (const { on, off } of presets.specialists_off || []) text = text.replaceAll(on, off);
     return text;
   }
 
@@ -425,10 +427,10 @@
         AN.L("允许同时改多处代码", "Parallel code changes"),
         AN.L("打开后，计划确认后互不依赖的写入任务（含主管自己改文件）由主管决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the supervisor decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
       switchRow("split/meetings", splitOptionOn(shown, "meetings"), (on) => setSplitOption("meetings", on), meetingsLabel, meetingsTip),
-      switchRow("auto-specialists", shown.auto_specialists !== false,
+      ...(AN.extensions?.()?.specialists === false ? [] : [switchRow("auto-specialists", shown.auto_specialists !== false,
         (on) => setOption("auto_specialists", on ? undefined : false),
         AN.L("主动使用专业员工", "Auto-use specialists"),
-        AN.L("开启后，自动选位与主管会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the supervisor match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect.")));
+        AN.L("开启后，自动选位与主管会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the supervisor match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect."))]));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 

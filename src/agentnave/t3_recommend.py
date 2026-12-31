@@ -20,7 +20,6 @@ from agentnave.bots import (
     STEWARD_BOT_ID,
     BotConfig,
     list_discoverable_bots,
-    read_bots_safe,
     resolve_bot_identifier,
 )
 from agentnave.decision_model import DecisionError
@@ -30,6 +29,7 @@ from agentnave.dispatch_prompt import (
     TASK_SEPARATOR,
     chinese_task,
 )
+from agentnave.extensions import disabled_message, extension_enabled, offered_bots
 from agentnave.host import Host
 from agentnave.mcp_payloads import BotSummary
 from agentnave.members import (
@@ -945,6 +945,8 @@ def _resolve_explicit_specialist(
             f"bot cannot be combined with seat; specialist {item.bot!r} runs only on the seat the "
             "user saved with it."
         )
+    if not extension_enabled("specialists"):
+        raise ToolError(disabled_message("specialists", f"Specialist {item.bot!r}"))
     try:
         bot = resolve_bot_identifier(item.bot)
     except ValueError as exc:
@@ -1745,7 +1747,7 @@ def catalog_t3_seats(
                             resets_at=unavail.resets_at,
                         )
                     )
-    bots_doc, bots_error = read_bots_safe()
+    bots_doc, bots_error = offered_bots()
     listed_bots = [
         BotSummary.from_config(bot)
         for bot in (bots_doc.bots if bots_doc is not None else ())

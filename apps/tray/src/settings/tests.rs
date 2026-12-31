@@ -6,7 +6,7 @@ fn extensions_follow_history_until_saved_and_preserve_future_keys() {
     let root = tmp.path();
     let scores = root.join("scores");
     fs::create_dir(&scores).unwrap();
-    assert_eq!(extensions(root), normalized_extensions(None));
+    assert_eq!(extensions(root), extensions::normalized(None));
     let id = "score-000000000001";
     let record = json!({"score_id":id,"status":"finished"}).to_string();
     fs::write(scores.join(format!("{id}.checks.json")), &record).unwrap();
@@ -15,9 +15,12 @@ fn extensions_follow_history_until_saved_and_preserve_future_keys() {
         r#"{"version":1,"keys":{"gemini":"fake"}}"#,
     )
     .unwrap();
-    assert_eq!(extensions(root), json!({"score":false}));
+    assert_eq!(extensions(root), extensions::normalized(None));
     fs::write(scores.join(format!("{id}.json")), &record).unwrap();
-    assert_eq!(extensions(root), json!({"score":true}));
+    assert_eq!(
+        extensions(root),
+        extensions::normalized(Some(&json!({"score": true})))
+    );
     assert!(!root.join(FILE).exists());
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/app-files/settings");
@@ -26,7 +29,7 @@ fn extensions_follow_history_until_saved_and_preserve_future_keys() {
         root.join(FILE),
     )
     .unwrap();
-    assert_eq!(extensions(root), normalized_extensions(None));
+    assert_eq!(extensions(root), extensions::normalized(None));
     fs::copy(
         fixtures.join("valid-extensions-isolated.json"),
         root.join(FILE),
@@ -34,20 +37,86 @@ fn extensions_follow_history_until_saved_and_preserve_future_keys() {
     .unwrap();
     assert_eq!(
         extensions(root),
-        json!({"score":false,"future":{"mode":"x"}})
+        extensions::normalized(Some(&json!({"future":{"mode":"x"}})))
     );
     let body = br#"{"version":1,"extensions":{"score":true}}"#;
     assert_eq!(request(root, "POST", None, body).status, 403);
     assert_eq!(request(root, "POST", Some("1"), body).status, 200);
     assert_eq!(
         extensions(root),
-        json!({"score":true,"future":{"mode":"x"}})
+        extensions::normalized(Some(&json!({"score":true,"future":{"mode":"x"}})))
     );
     assert_eq!(max_running(root), 7);
     assert_eq!(
         fs::read_to_string(scores.join(format!("{id}.json"))).unwrap(),
         record
     );
+}
+
+/// `tests/test_extensions.py` reads the same cases.
+#[test]
+fn extension_cases_match_the_service() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/extensions/cases.json"
+    ))
+    .unwrap();
+    let names =
+        |list: &Value| -> Vec<String> { serde_json::from_value(list.clone()).unwrap_or_default() };
+    for case in &cases {
+        let name = &case["name"];
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for (file, content) in case["files"].as_object().unwrap() {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = content
+                .as_str()
+                .map_or_else(|| content.to_string(), str::to_owned);
+            fs::write(path, text).unwrap();
+        }
+        if let Some(links) = case.get("links") {
+            if cfg!(windows) {
+                continue;
+            }
+            #[cfg(unix)]
+            for (link, target) in links.as_object().unwrap() {
+                let target = root.join(target.as_str().unwrap());
+                std::os::unix::fs::symlink(target, root.join(link)).unwrap();
+            }
+            assert!(links.is_object());
+        }
+        let shown = extensions(root);
+        let mut on: Vec<&str> = extensions::KEYS
+            .into_iter()
+            .filter(|key| shown[key] == true)
+            .collect();
+        on.sort_unstable();
+        assert_eq!(on, names(&case["enabled"]), "{name}");
+        let mut pending: Vec<&str> = extensions::KEYS
+            .into_iter()
+            .filter(|key| extension(root, key).is_none())
+            .collect();
+        pending.sort_unstable();
+        assert_eq!(pending, names(&case["pending"]), "{name}");
+
+        // Saving another setting settles every key but the undecided ones, and nothing changes.
+        save(root, &json!({"version": 1, "max_running": 3})).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(root.join(FILE)).unwrap()).unwrap();
+        for key in extensions::KEYS {
+            let kept = saved["extensions"].get(key);
+            assert_eq!(kept.is_none(), pending.contains(&key), "{name}: {key}");
+        }
+        assert_eq!(extensions(root), shown, "{name}");
+    }
+}
+
+/// What a save itself adds to the file is no sign that a feature was in use.
+#[test]
+fn a_save_is_no_earlier_use() {
+    let tmp = tempfile::tempdir().unwrap();
+    let memory = json!({"version":1,"memory":{"root":null,"apps":{"claude":true}}});
+    save(tmp.path(), &memory).unwrap();
+    assert_eq!(extension(tmp.path(), "memory_dream"), Some(false));
 }
 
 #[test]
@@ -65,14 +134,20 @@ fn uncertain_score_migration_survives_unrelated_saves() {
     for limit in [2, 3] {
         save(root, &json!({"version":1,"max_running":limit})).unwrap();
         let saved: Value = serde_json::from_slice(&fs::read(root.join(FILE)).unwrap()).unwrap();
-        assert!(saved.get("extensions").is_none());
+        assert_eq!(
+            saved["extensions"],
+            json!({"specialists":false,"memory_dream":false,"voice":false})
+        );
         assert_eq!(score_skill_ready(root), None);
         assert_eq!(extensions(root)["score"], false);
     }
     fs::write(keys, r#"{"version":1,"keys":{"gemini":"fake"}}"#).unwrap();
     assert_eq!(extensions(root)["score"], true);
     save(root, &json!({"version":1,"extensions":{"future":42}})).unwrap();
-    assert_eq!(extensions(root), json!({"score":true,"future":42}));
+    assert_eq!(
+        extensions(root),
+        extensions::normalized(Some(&json!({"score":true,"future":42})))
+    );
 }
 
 #[test]
@@ -97,6 +172,9 @@ fn invalid_extension_patch_is_rejected_before_writing() {
         json!({"score":1}),
         json!({"score":"true"}),
         json!({"score":null}),
+        json!({"specialists":1}),
+        json!({"score":true,"memory_dream":"on"}),
+        json!({"voice":null}),
     ] {
         let body = json!({"version":1,"extensions":patch}).to_string();
         assert_eq!(
@@ -111,10 +189,12 @@ fn invalid_extension_patch_is_rejected_before_writing() {
 fn preview_rejects_extension_write() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let body = br#"{"version":1,"extensions":{"score":true}}"#;
-    let response = request(root, "POST", Some("1"), body);
-    assert_eq!(response.status, if crate::PREVIEW { 403 } else { 200 });
-    assert_eq!(root.join(FILE).exists(), !crate::PREVIEW);
+    for key in extensions::KEYS {
+        let body = json!({"version": 1, "extensions": {key: true}}).to_string();
+        let response = request(root, "POST", Some("1"), body.as_bytes());
+        assert_eq!(response.status, if crate::PREVIEW { 403 } else { 200 });
+        assert_eq!(root.join(FILE).exists(), !crate::PREVIEW);
+    }
 }
 
 #[test]
@@ -151,7 +231,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 2,
-            "extensions": normalized_extensions(None),
+            "extensions": extensions::normalized(None),
             "office_desk_limit": 6,
             "history_retention_days": null,
             "account_concurrency": {},
@@ -171,7 +251,7 @@ fn settings_default_validate_and_save_atomically() {
             "max_running": 5,
             "office_desk_limit": 6,
             "future": true,
-            "extensions": normalized_extensions(None),
+            "extensions": extensions::normalized(None),
             "x": 1,
             "history_retention_days": null,
             "account_concurrency": {},
