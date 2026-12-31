@@ -639,6 +639,35 @@ def effective_seat(
     return configured
 
 
+def seat_for_resume_apply(
+    seat: ReviewSeat | None,
+    provider: ProviderName,
+    arguments: StartArguments,
+    resumed: bool,
+) -> ReviewSeat | None:
+    """Skip applying a seat's current model/effort when resuming an ACP thread on another profile."""
+    if (
+        resumed
+        and provider == "acp"
+        and not arguments.explicit_profile
+        and "profile" in arguments.history
+        and seat is not None
+        and seat.provider == "acp"
+    ):
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        seat_profile = seat.acp_profile
+        if seat_profile is None:
+            try:
+                resolved_seat = resolve_acp_profile(None)
+                seat_profile = resolved_seat.id if resolved_seat is not None else None
+            except ValueError:
+                seat_profile = None
+        if seat_profile != arguments.history["profile"]:
+            return None
+    return seat
+
+
 def apply_task_defaults(
     provider: ProviderName,
     seat_name: str | None,

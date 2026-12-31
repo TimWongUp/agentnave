@@ -59,7 +59,7 @@ def unregister_ephemeral_secret(value: str) -> None:
 def mask_values(text: str, values: Iterable[str]) -> str:
     """Replace exact and JSON-escaped forms of explicit secret values with MASK."""
     for value in values:
-        if len(value) >= 8:
+        if len(value) >= 6:
             for form in _encoded_forms(value):
                 text = text.replace(form, MASK)
     return text
@@ -68,7 +68,7 @@ def mask_values(text: str, values: Iterable[str]) -> str:
 def secret_forms(values: Iterable[str] = ()) -> Iterable[str]:
     """Literal and escaped forms that a stream boundary must not split."""
     for value in values:
-        if len(value) >= 8:
+        if len(value) >= 6:
             yield from _encoded_forms(value)
     for value in tuple(_EPHEMERAL_SECRETS):
         yield from _encoded_forms(value)

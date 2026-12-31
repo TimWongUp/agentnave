@@ -631,3 +631,119 @@ def test_specialist_resume_rejects_removed_acp_profile() -> None:
     assert check_session_seat(bot, "acp", None, "new").acp_profile == "new"
     with pytest.raises(ValueError, match="not in the seat"):
         check_session_seat(bot, "acp", None, "old")
+
+
+def test_short_private_secrets_masked_in_live_progress_and_timeline() -> None:
+    from agentnave.core import _extract_private_secrets  # pyright: ignore[reportPrivateUsage]
+    from agentnave.native_prompts import mask_values, secret_forms
+
+    secrets = _extract_private_secrets(
+        {
+            "DB_PASS": "a1b2c3",
+            "SESSION_COOKIE": "s4t5u6",
+            "BEARER": "abcdefg",
+            "DEBUG": "true",
+            "LOG_LEVEL": "info",
+            "FAKE_ACP_TAG": "from-profile",
+        }
+    )
+    assert set(secrets) == {"a1b2c3", "s4t5u6", "abcdefg"}
+    sample = "db=a1b2c3 cookie=s4t5u6 auth=abcdefg debug=true level=info tag=from-profile"
+    masked = mask_values(sample, secrets)
+    assert "a1b2c3" not in masked
+    assert "s4t5u6" not in masked
+    assert "abcdefg" not in masked
+    assert "debug=true level=info tag=from-profile" in masked
+    forms = set(secret_forms(secrets))
+    assert {"a1b2c3", "s4t5u6", "abcdefg"}.issubset(forms)
+
+
+def test_swarm_non_random_acp_resume_keeps_profile_and_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from agentnave import swarm_seats
+    from agentnave.collab.sidecar import SwarmSpec
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+    from agentnave.host import Host
+    from agentnave.store import TaskRecord
+
+    (tmp_path / "acp.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "default_profile": "alpha",
+                "profiles": {
+                    "alpha": {"label": "Alpha", "command": [sys.executable, "-c", "print(1)"]},
+                    "beta": {"label": "Beta", "command": [sys.executable, "-c", "print(2)"]},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "seats.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "seats": [
+                    {
+                        "id": "code",
+                        "kind": "custom",
+                        "role": "Developer",
+                        "description": "Coding seat",
+                        "difficulty": "medium",
+                        "provider": "acp",
+                        "model": "model-a",
+                        "acp_profile": "alpha",
+                        "fallbacks": [
+                            {"provider": "acp", "model": "model-b", "acp_profile": "beta"}
+                        ],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "orchestration.json").write_text(
+        json.dumps({"version": 1, "preset": "split"}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+
+    convs = Conversations(InvocationManager(), tmp_path)
+    task = TaskRecord(
+        id="t-swarm-acp",
+        provider="acp",
+        model="model-b",
+        acp_profile="beta",
+        seat="code",
+        role="Developer",
+        cwd=str(tmp_path),
+        prompt="first",
+        session_id="sess-beta-1",
+        time="2027-01-01T00:00:00Z",
+    )
+
+    def _fake_group_session(_c: object, _s: object, _sid: object) -> TaskRecord:
+        return task
+
+    monkeypatch.setattr(swarm_seats, "group_session", _fake_group_session)
+
+    spec = SwarmSpec(
+        depth=1,
+        root_invocation_id="root-1",
+        group_conversation_id="grp-1",
+        allowed_access="write",
+        cwd_boundary=tmp_path,
+        isolated=False,
+        host=Host(name="claude"),
+    )
+    req = swarm_seats.Dispatch.model_validate(
+        {"prompt": "continue", "access": "read", "session_id": "sess-beta-1"}
+    )
+    target = swarm_seats.resolve_target(convs, spec, req)
+    assert target.provider == "acp"
+    assert target.options.get("profile") == "beta"
+    assert target.options.get("model") == "model-b"

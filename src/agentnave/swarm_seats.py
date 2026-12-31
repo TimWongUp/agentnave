@@ -67,6 +67,7 @@ from agentnave.task_start import (
     check_session_account,
     effective_seat,
     is_image_seat,
+    seat_for_resume_apply,
     uses_random_candidates,
 )
 
@@ -493,11 +494,20 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     assert args.provider and args.seat
     accounts.resolve(args.provider, args.account)
     chosen = effective_seat(args, args.seat, spec.host)
-    options, seat_applied = apply_seat(chosen, args.provider, args.keep_fast_off(None, chosen))
+    seat_for_apply = seat_for_resume_apply(chosen, args.provider, args, resumed is not None)
+    options, seat_applied = apply_seat(
+        seat_for_apply, args.provider, args.keep_fast_off(None, chosen)
+    )
+    options = args.apply_history(options)
+    if args.provider == "acp" and "profile" not in options:
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        if (resolved_profile := resolve_acp_profile(None)) is not None:
+            options["profile"] = resolved_profile.id
     options, _ = apply_task_defaults(
         args.provider,
         args.seat,
-        args.apply_history(options),
+        options,
         seat_applied,
         spec.excluded_providers,
         spec.host,
