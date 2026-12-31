@@ -3,8 +3,9 @@
    colour everywhere, that of theme.css, so whoever is at work is the same green as the supervisor's ring, a line or a sign;
    whatever is no state (the supervisor, a role) wears the theme's --metal. appearance.js has settled data-theme to light or
    dark before anything here is drawn. */
-:root:root { /* brass is for the dial and the marks on it, never for a state */
+:root:root { /* brass is for the dial and for what people sit at, never for a state */
   --brass: #bda277; --metal: var(--muted); --pro: var(--brass); --bezel: color-mix(in srgb, var(--brass) 62%, var(--bg)); --dial: color-mix(in srgb, var(--brass) 11%, var(--bg));
+  --board: var(--dial); --on-board: var(--ink); /* the front of a table, and the names on it */
 }
 :root[data-theme="light"] { --brass: #94794a; }
 /* The rims of whoever is at work are duller than the state's own colour in the dark, so the figures are the brightest there is;
@@ -17,10 +18,12 @@
 :root:root[data-office-theme="tide"] { /* tide: night water, the shore, and the moon over it; thin lines, so none is dulled */
   --shore: #8ba3ae; --moonlight: #dfe7ea; --night: #0b1215; --hand: var(--moonlight); --metal: #b9cdd6; --pro: #b9cdd6;
   --dial: color-mix(in srgb, #8fb0bd 15%, var(--bg)); --bezel: color-mix(in srgb, #a9c4ce 55%, var(--bg));
+  --board: #1f5c74; --on-board: var(--foam); --foam: #f4f8f5; --sea: #3b8aa6; --sand: #cdbd9a; --grain: #7d6e54; --pile: #a8977a; --soaked: #2f6277; --drawn: #14262d; --brink: #7fb8cb; --pale: var(--metal);
 }
 :root:root[data-office-theme="tide"][data-theme="light"] {
   --shore: #738c97; --moonlight: #fffef8; --night: #7d98a4; --hand: #3f5b67; --metal: #3f5b67; --pro: #3f5b67;
   --dial: #e8f0f3; --bezel: #a9bfc8;
+  --board: #a8d4e2; --on-board: #0f3543; --foam: #ffffff; --sea: #66b2ca; --sand: #f3e5c5; --grain: #a88f60; --pile: #d6c197; --soaked: #6fb0c4; --drawn: #42697a; --brink: #4b8296; --pale: var(--dial);
 }
 :root:root[data-office-theme="tide"] .stage { --cut-near: 100%; }
 /* a role is no state */
@@ -137,12 +140,42 @@
 .gear-more :is(path, circle) { fill: var(--bg); stroke: var(--faint); stroke-width: 2.2; }
 html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
-.bench .top { fill: #dcab74; }
-.bench .front { fill: #b98550; }
-.bench .edge { fill: none; stroke: #8f6136; stroke-width: 1.5; }
-.stage .seat .seat-nm { font-size: calc(12 * var(--u)); line-height: calc(13 * var(--u)); font-weight: var(--fw-regular); color: #2f1c0d; }
-.stage .seat .plate { font-size: calc(12 * var(--u)); line-height: calc(13 * var(--u)); font-weight: var(--fw-regular); color: #4f3319; }
+.stage .seat .card text { fill: var(--on-board); }
 .stage > .floor[data-compact-text] .seat .plate { display: none; }
+
+/* ---- what people sit at (office-look.js): a desk, in the box of the pictures there are of a supervisor's, and a meeting's table.
+   In clockwork they are what the dial is, in tide sand, water and piles. Nothing of them moves, and none has a state's colour. ---- */
+:is(.l-desk, .bench) path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+:is(.l-desk, .bench) .board { fill: var(--board); }
+.l-desk .board { stroke: var(--bezel); stroke-width: 4; }
+.l-desk .thin { stroke-width: 3; }
+.l-desk .wire { stroke: var(--bezel); stroke-width: 5.5; }
+.l-desk .wire.far { stroke-width: 4; opacity: .7; }
+.l-desk .wire.thin { stroke-width: 3; }
+.l-desk .ticks { stroke: var(--brass); stroke-width: 1.4; stroke-linecap: butt; }
+.l-desk .ticks.hour { stroke-width: 3; }
+.l-desk .brass { fill: var(--brass); }
+.bench .board { stroke: var(--bezel); stroke-width: 1.6; }
+.bench .fold { stroke: var(--bezel); stroke-width: 1.2; }
+.bench .ticks { stroke: var(--brass); stroke-width: .8; stroke-linecap: butt; }
+.bench .ticks.hour { stroke-width: 1.6; }
+[data-office-theme="tide"] .l-desk .board { stroke: var(--drawn); stroke-width: 1.6; }
+[data-office-theme="tide"] .bench .board { stroke: none; }
+:is(.l-desk, .bench) .sand { fill: var(--sand); }
+:is(.l-desk, .bench) .sea { fill: var(--sea); }
+:is(.l-desk, .bench) .foam { stroke: var(--foam); stroke-width: 2.4; }
+:is(.l-desk, .bench) .grain { stroke: var(--grain); stroke-width: 1.4; opacity: .65; }
+.bench :is(.foam, .grain) { stroke-linecap: butt; } /* none of it past the table's ends */
+.bench .brink { stroke: var(--brink); stroke-width: 1.2; }
+.l-desk :is(.sand, .pile, .stone, .shell, .metal) { stroke: var(--drawn); stroke-width: 1.6; }
+.l-desk .pile { fill: var(--pile); }
+.l-desk .pile.far { fill: color-mix(in srgb, var(--pile) 62%, var(--drawn)); }
+.l-desk .soaked { fill: var(--soaked); }
+.l-desk .shell { fill: var(--foam); }
+.l-desk .metal { fill: var(--pale); }
+.l-desk .maria { fill: var(--pale); opacity: .6; }
+.l-desk .arm { stroke: var(--drawn); stroke-width: 6.6; }
+.l-desk .arm.lit { stroke: var(--pale); stroke-width: 3.6; }
 
 /* ---- the supervisor's clock: a brass case around the plate, the hours and minutes on it, and hands that go round on the case
    instead of across the figure. The ring within says what the supervisor is at. ---- */
@@ -204,7 +237,7 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 .sign .wave { --far: 1.7; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-width: 1.2px; }
 :root:not([data-still]) .sign[data-live]:not([data-unseen]) .wave { animation: ripple 4s calc(var(--t, 0s) + var(--i) * -4s) infinite linear; }
 
-/* a meeting's table: two circles that touch, water between the wood and the line while someone is at their answer, and a glint
+/* a meeting's table: two circles that touch, water between the board and the line while someone is at their answer, and a glint
    in the drop that shows it roll */
 .table .shore path { fill: none; stroke: var(--wet); stroke-width: 2; }
 .table .shore.bed path { stroke: var(--bg); stroke-width: var(--wide); }

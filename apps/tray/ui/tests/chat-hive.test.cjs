@@ -31,7 +31,7 @@ function hive({ orbit = false } = {}) {
   const swarm = page.run("ChatSwarm");
   const draw = (desks, { rooms = [], group = "ws", asks = [] } = {}) => {
     const ctx = { c: { group, messages: asks.map((desk) => ({ desk, approval: { status: "pending" } })) }, desks: new Map(desks.map((d) => [d.key, d])),
-      rooms: new Map(rooms.map((r) => [r.id, r])), fullRooms: new Set(rooms.filter((r) => r.live).map((r) => r.id)), aliases: new Map() };
+      rooms: new Map(rooms.map((r) => [r.id, r])), fullRooms: new Set(rooms.filter((r) => r.live).map((r) => r.id)), aliases: new Map(desks.flatMap((d) => d.aliases.map((key) => [key, d.key]))) };
     // As renderOffice leaves it: the teams, and whom the canvas has drawn.
     Object.assign(ctx, { teams: swarm.teams(ctx), floor: desks.filter((d) => !d.past) });
     for (const d of desks) if (!d.past) state.deskRecs.set(d.key, { el: Object.assign(state.deskRecs.get(d.key)?.el || add("button"), { id_: d.key }) });
@@ -98,7 +98,7 @@ test("so many that the cells get small: whoever is done of the direct reports sh
 
 const minute = (n) => new Date(Date.UTC(2026, 11, 24, 8, n)).toISOString();
 const given = (n, desks) => [desks].flat().map((d) => ({ ...d, last_prompted: minute(n) }));
-test("whoever is on the canvas is here in the same order around the supervisor, the latest first after twelve", () => {
+test("whoever is on the canvas is here in the same order around the supervisor, with meetings above and dispatch order reserved for navigation", () => {
   const turn = ([x, y], [bx, by]) => (Math.atan2(x - bx, by - y) + 2 * Math.PI + 1e-6) % (2 * Math.PI);
   for (let n = 1; n <= 12; n++) {
     const o = hive({ orbit: true }), units = names("u", n);
@@ -108,17 +108,18 @@ test("whoever is on the canvas is here in the same order around the supervisor, 
     const ctx = o.draw([...desks, ...(rooms.length ? given(1, desk("seat", "running", null, { room: "r" })) : [])], { rooms });
     const order = Array.from(o.page.run("ChatSwarm").clock(ctx));
     assert.deepEqual(order, [...units, ...(rooms.length ? ["room:r"] : [])]);
-    const at = order.map((id) => turn(o.spot(id), o.spot("@boss")));
+    if (rooms.length) assert.ok(o.spot("room:r")[1] < o.spot("@boss")[1], "the meeting is above the supervisor");
+    const at = units.map((id) => turn(o.spot(id), o.spot("@boss")));
     at.forEach((angle, i) => { if (i) assert.ok(angle >= at[i - 1] - 1e-3, `${n}: ${order[i]} comes after ${order[i - 1]}, clockwise`); });
   }
-  // Given work again, someone comes to the top here as on the canvas; a new key for the same desk changes nothing.
+  // Neither follow-up work nor a new key for the same desk should change its place.
   const o = hive(), a = given(3, team("alpha", "a1")), b = given(2, desk("beta")), c = given(1, desk("gamma"));
   o.draw([...a, ...b, ...c]);
   const top = o.spot("alpha"), second = o.spot("beta"), third = o.spot("gamma");
   o.draw([...a, ...b.map((d) => ({ ...d, key: "thread:beta", aliases: ["beta"] })), ...c]);
   assert.deepEqual([o.spot("alpha"), o.spot("thread:beta")], [top, second]);
   o.draw([...a, ...b, ...given(9, desk("gamma"))]);
-  assert.deepEqual([o.spot("gamma"), o.spot("alpha"), o.spot("beta")], [top, second, third]);
+  assert.deepEqual([o.spot("alpha"), o.spot("beta"), o.spot("gamma")], [top, second, third]);
 });
 
 test("whoever the canvas does not show is not here either: no cell, no hour, no number", () => {
@@ -132,7 +133,7 @@ test("whoever the canvas does not show is not here either: no cell, no hour, no 
   assert.equal(o.cap(), "1 个组 3 人 · 直属 1 人");
   // The room for them grows or shrinks, or one of them gets to work: the hive goes along with the canvas.
   o.draw([...live, ...past.map((d) => ({ ...d, past: d.key !== "gone" }))]);
-  assert.deepEqual(o.el.hive.querySelectorAll(".u").map((n) => n.getAttribute("data-unit")), ["gone", "lead", "solo", "@boss"], "the latest given work is at twelve");
+  assert.deepEqual(o.el.hive.querySelectorAll(".u").map((n) => n.getAttribute("data-unit")), ["gone", "lead", "solo", "@boss"], "the latest given work is first in reading order");
 });
 
 test("a cell says what in it is most to be seen to: a question, a lead/direct failure, or how many are at work; member failures stay grey", () => {

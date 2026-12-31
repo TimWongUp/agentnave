@@ -114,30 +114,42 @@ const ARC_SPEC = {
   lead: {
     R: 144, rim: 137.0,
     markRim: { lead: 135.1, review: 135.1, pro: 134.4 },
-    outer: 134, span: (74 * Math.PI) / 180, maxSpan: (80 * Math.PI) / 180,
+    outer: 134, maxSpan: (83 * Math.PI) / 180, less: (4.6 * Math.PI) / 180,
   },
-  boss: { R: 232, rim: 229.2, outer: 224, span: (66 * Math.PI) / 180, maxSpan: (77 * Math.PI) / 180 },
+  boss: { R: 232, rim: 229.2, outer: 224, maxSpan: (69 * Math.PI) / 180, less: 0 },
 };
+// How far to either side of noon the words may go (0173-office-themes.md has what was measured). In a wheel they end before the
+// mark at three or nine o'clock, which grows with the text: from the largest of an ordinary floor on by `less` for each unit. On
+// the dial they end before what stands on the desks of the hosts.
+const arcReach = (kind, u) => ARC_SPEC[kind].maxSpan - ARC_SPEC[kind].less * Math.max(0, u - 2.35);
+const ARC_SPARE = 0.06; // the line goes on a little past them: a letter whose middle is off its end is not drawn
 function arcRim(kind, markKind = "") {
   const spec = ARC_SPEC[kind];
   return spec.markRim?.[markKind] || spec.rim;
 }
 const arcRadius = (kind, u, markKind = "") => arcRim(kind, markKind) - (ARC_RIM_GAP + ARC_ASCENDER * 12) * u;
-function arcPathD(r, span) {
-  const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
-  return `M${-x} ${y}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${x} ${y}`;
+function arcPathD(r, span, centerAbove = 0) {
+  const x = (r * Math.sin(span)).toFixed(2), y = ((centerAbove ? r : -r) * Math.cos(span) - centerAbove).toFixed(2);
+  return `M${-x} ${y}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 ${centerAbove ? 0 : 1} ${x} ${y}`;
+}
+function linkArc(path, tp) {
+  const id = `arc-m-${++arcSeq}`;
+  path.setAttribute("id", id);
+  tp.setAttribute("href", `#${id}`);
+  tp.setAttributeNS?.("http://www.w3.org/1999/xlink", "xlink:href", `#${id}`);
+}
+function arcLine(attrs = {}) {
+  const path = svg("path", {});
+  const tp = svg("textPath", { ...attrs, startOffset: "50%", "text-anchor": "middle" });
+  linkArc(path, tp);
+  return { path, tp, nodes: [svg("defs", {}, path), svg("text", {}, tp)] };
 }
 function arcFrame(kind) {
-  const { R, outer, span } = ARC_SPEC[kind], id = `arc-m-${++arcSeq}`;
-  const path = svg("path", { id, d: arcPathD(outer - 16, span) });
-  const tp = svg("textPath", { href: `#${id}`, startOffset: "50%", "text-anchor": "middle" });
-  tp.setAttributeNS?.("http://www.w3.org/1999/xlink", "xlink:href", `#${id}`);
-  const node = svg("svg", { class: "arc-meta", viewBox: `${-R} ${-R} ${2 * R} ${2 * R}`, "aria-hidden": "true" },
-    svg("defs", {}, path),
-    svg("text", {}, tp),
-  );
+  const { R, outer, maxSpan } = ARC_SPEC[kind], { path, tp, nodes } = arcLine();
+  path.setAttribute("d", arcPathD(outer - 16, maxSpan));
+  const node = svg("svg", { class: "arc-meta", viewBox: `${-R} ${-R} ${2 * R} ${2 * R}`, "aria-hidden": "true" }, ...nodes);
   node.dataset.arcKind = kind;
-  return { node, path, tp, kind, r: 0, text: "", model: "", effort: "" };
+  return { node, path, tp, kind, model: "", effort: "" };
 }
 let arcMeasureCtx = null;
 function arcMeasureFont(fontPx, weightToken = "--fw-regular") {
@@ -161,45 +173,65 @@ function measureArcPx(text, fontPx, weightToken = "--fw-regular") {
   for (const ch of text) w += ch.charCodeAt(0) > 127 ? fontPx * 0.98 : fontPx * 0.56;
   return w;
 }
-function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
-  if (!model && !effort) return "";
-  if (!model) return measureArcPx(effort, fontPx) <= maxPx ? effort : "";
-  const full = effort ? `${model} · ${effort}` : model;
-  if (measureArcPx(full, fontPx) <= maxPx) return full;
-  if (effort && / · fast$/.test(effort)) {
-    const noFast = `${model} · ${effort.replace(/ · fast$/, "")}`;
-    if (measureArcPx(noFast, fontPx) <= maxPx) return noFast;
+const seatWidth = (s, font) => measureArcPx(s, font) + s.length * 0.01 * font; // on a rim and at a table letters stand .01em further apart (chat.css)
+// What the rim says: the model and, right after it, the effort. Where that is too long fast goes first, then the end of the model
+// as far as it has to, and never the effort. Part of a version would be another's, so a number is there in one piece or not at all.
+function fitArcMeta(model, effort, maxPx, fontPx) {
+  const level = effort.replace(/(?:^| · )fast$/, ""), fits = (text) => seatWidth(text, fontPx) <= maxPx;
+  const whole = [effort, level].map((tail) => [model, tail].filter(Boolean).join(" · ")).find(fits);
+  if (whole != null) return whole;
+  const all = letters(model), tail = level && ` · ${level}`;
+  for (let n = all.length - 1; n > 0; n--) {
+    const part = all.slice(0, n).join(""), kept = (/[\d.]/.test(all[n]) ? part.replace(/\d[\d.]*$/, "") : part).replace(/[\s.-]+$/, "");
+    if (kept && fits(`${kept}…${tail}`)) return `${kept}…${tail}`;
   }
-  // Never clip the model name on SVG textPath: show it whole if it fits the arc, otherwise hide (hover still shows it).
-  return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
+  return fits(level) ? level : "";
 }
-// A model too long for the rim of a wheel is cut short, at a word if it can be: the wheels all say theirs, or none does.
-function cutArcModel(model, maxPx, fontPx) {
-  const fits = (part) => measureArcPx(`${part}…`, fontPx) <= maxPx, words = model.split(" ");
-  while (words.length > 1) { words.pop(); if (fits(words.join(" "))) return `${words.join(" ")}…`; }
+// At a table a model too long for its place is cut short at a word, if it can be.
+function cutArcModel(model, maxPx, fontPx, breaks) {
+  const fits = (part) => seatWidth(`${part}…`, fontPx) <= maxPx;
+  for (const { index } of [...model.matchAll(breaks)].reverse()) {
+    const part = model.slice(0, index).trimEnd();
+    if (part && fits(part)) return `${part}…`;
+  }
   const cut = letters(model);
   while (cut.length > 1 && !fits(cut.join("").trimEnd())) cut.pop();
   return cut.length > 1 ? `${cut.join("").trimEnd()}…` : "";
 }
-function syncArc(arc, u = Orbit?.unit() || 1) {
-  if (!arc) return;
-  const { span, maxSpan } = ARC_SPEC[arc.kind], fontPx = 12 * u;
-  const r = arcRadius(arc.kind, u, arc.markKind || "");
-  // Left to itself a browser spaces the letters of an SVG for the size they have on the screen, so they would drift apart as the
-  // camera goes out: geometricPrecision (chat.css) keeps them as they are in the world, which is how they are measured.
-  const usable = 2 * r * (span - 0.06), maxUsable = 2 * r * ((maxSpan || span) - 0.06);
-  const shown = fitArcMeta(arc.model, arc.effort, usable, fontPx, maxUsable) || (arc.kind === "lead" && arc.model ? cutArcModel(arc.model, maxUsable, fontPx) : "");
-  const needSpan = shown && measureArcPx(shown, fontPx) > usable ? (maxSpan || span) : span;
-  if (Math.abs(arc.r - r) > 0.2 || arc.span !== needSpan) {
-    arc.r = r;
-    arc.span = needSpan;
-    setAttr(arc.path, "d", arcPathD(r, needSpan));
+// The upper line is the shorter arc. Keep the hyphen with the preceding word and
+// balance by measured width. If no pair fits, leave the longest whole prefix above.
+const SEAT_FONT = 11; // .stage .seat .card text in chat.css
+function seatLines(model, font, middle, upper, lower) {
+  const width = (s) => seatWidth(s, font);
+  if (width(model) <= middle) return [model];
+  let best, gap = Infinity, prefix;
+  for (const { index } of model.matchAll(/[ -]/g)) {
+    const first = model.slice(0, index + 1).trimEnd(), rest = model.slice(index + 1).trimStart();
+    if (!first || !rest) continue;
+    const a = width(first);
+    if (a > upper) break;
+    prefix = [first, rest];
+    // At equal visual balance keep the version with its family (GPT-6.3- / Astra).
+    const b = width(rest), difference = Math.round(Math.abs(a - b) * 12 / font);
+    if (b <= lower && difference <= gap) {
+      best = prefix;
+      gap = difference;
+    }
   }
-  if (arc.text !== shown) {
-    arc.text = shown;
+  if (best) return best;
+  // A single unbreakable word can only be elided on its own line.
+  const [first, rest] = prefix || ["", model];
+  const last = cutArcModel(rest, first ? lower : middle, font, /[ -]/g);
+  return first ? [first, last] : [last];
+}
+// Each wheel for itself, however long what another says.
+function syncArc(arcs, u) {
+  for (const arc of arcs) {
+    const r = arcRadius(arc.kind, u, arc.markKind), reach = arcReach(arc.kind, u), shown = fitArcMeta(arc.model, arc.effort, 2 * r * reach, 12 * u);
+    setAttr(arc.path, "d", arcPathD(r, reach + ARC_SPARE));
     setText(arc.tp, shown);
+    setAttr(arc.node, "data-empty", shown ? null : "");
   }
-  setAttr(arc.node, "data-empty", shown ? null : "");
 }
 // Where a name may go on in a second line, best first: after a dot, then at a space, then between two words, and only if
 // nothing else will do within one; never so that a single character stands alone. Of those alike, the evenest.
@@ -362,12 +394,15 @@ function deskHash(s) {
   for (let i = 0; i < s.length; i++) v = Math.imul(v ^ s.charCodeAt(i), 16777619);
   return v >>> 0;
 }
+// The furniture of the host the supervisor works in. One without a desk of its own has the theme's (office-look.js).
 function dressBossSet(rec, host) {
   const set = BOSS_SET[host] || "";
+  if (!set) OfficeLook.desk(rec.plain, true);
   if (rec.bossSet === set) return;
   rec.bossSet = set;
   rec.chair.src = ART.url(`office/${set ? `boss-chair-${set}` : "chair"}.webp`);
-  rec.desk.src = ART.url(`office/${set ? `boss-desk-${set}` : "boss-desk"}.webp`);
+  if (set) rec.desk.src = ART.url(`office/boss-desk-${set}.webp`);
+  rec.front?.replaceChildren(set ? rec.desk : rec.plain, rec.laptop);
   rec.laptop.laptop.dress(set);
 }
 function linearOffice() {
@@ -399,6 +434,9 @@ function setState(cell, tone, word) {
 const icon = (...paths) => svg("svg", { class: "ico", viewBox: "0 0 20 20", "aria-hidden": "true" }, ...paths.map((d) => svg("path", { d })));
 const talkIcon = () => icon("M2.8 8.6c0-2.5 2.4-4.5 5.3-4.5s5.3 2 5.3 4.5-2.4 4.5-5.3 4.5c-.7 0-1.3-.1-1.9-.3l-2.5 1.3.4-2.5a4.2 4.2 0 0 1-1.3-3Z", "M15.5 8.3c1.1.8 1.7 1.9 1.7 3.2a3.9 3.9 0 0 1-1.2 2.7l.4 2.2-2.2-1.1c-1.6.4-3.2.1-4.4-.8");
 
+// Drawn by the theme, in the box of the pictures (OfficeLook.desk).
+const drawnDesk = () => svg("svg", { class: "l-desk", viewBox: "0 0 399 200", "aria-hidden": "true" });
+
 function createBoss() {
   const rec = {
     lid: h("span.lid"),
@@ -412,13 +450,14 @@ function createBoss() {
     rec.scene = h("span.boss-logo");
   } else {
     rec.chair = img("l-chair", "chair");
-    rec.desk = img("l-desk", "boss-desk");
+    rec.desk = h("img.l-desk", { alt: "", draggable: "false" });
+    rec.plain = drawnDesk();
     rec.laptop = Laptop.create(rec.lid);
-    rec.front = h("div.front", {}, rec.desk, rec.laptop);
+    rec.arc = arcFrame("boss");
+    rec.front = h("div.front");
     rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.front);
   }
   OfficeLook.strip(el.boss);
-  rec.arc = linearOffice() ? null : arcFrame("boss");
   const ring = linearOffice() ? [] : [h("i.boss-ring"), rec.arc.node];
   // linear lists the meetings under the supervisor; the canvas has them in its corner
   rec.meetsSec = h("div.side-sec", { hidden: true });
@@ -626,7 +665,6 @@ function updateBoss(rec, c, n) {
   if (rec.arc) {
     rec.arc.model = named.name || "";
     rec.arc.effort = named.name ? named.effort || "" : "";
-    syncArc(rec.arc);
   }
   const notes = handoffNotes(c).map((p) => p.text);
   const meta = [named.name, named.effort].filter(Boolean).join(" · ");
@@ -869,15 +907,17 @@ function deskArt(rec, d, compact) {
   }
   if (!rec.scene) {
     const idx = deskHash(d.key || "");
-    rec.front = h("div.front", {}, img("l-desk", "desk"),
+    rec.arc = arcFrame("lead");
+    rec.front = h("div.front", {}, (rec.desk = drawnDesk()),
       img("l-desk", MUGS[idx % MUGS.length]),
       img("l-desk", PLANTS[Math.floor(idx / MUGS.length) % PLANTS.length]), Laptop.create(rec.lid));
     rec.scene = h("div.scene", {}, img("l-chair", "chair"), rec.front);
   }
   if (rec.scene.parentNode !== rec.el) {
     rec.el.insertBefore(rec.scene, rec.label);
-    rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), (rec.arc ||= arcFrame("lead")).node);
+    rec.el.prepend((rec.hit ||= hitArea()), (rec.frame ||= ringFrame()), rec.arc.node);
   }
+  OfficeLook.desk(rec.desk);
   dress(rec, deskChar(d), rec.scene, rec.front);
   paintDisc(rec.el, rec.char);
   dressLid(rec, d.provider);
@@ -934,7 +974,6 @@ function updateDesk(rec, d, ctx, folded = false) {
     rec.arc.model = d.identity ? deskParts({ ...d, identity: { ...d.identity, numbered: false } }).name : bare; // the number is on the hover card
     rec.arc.effort = effort || "";
     rec.arc.markKind = deskKind || "";
-    syncArc(rec.arc);
   }
   setText(rec.cliText, cliOf(d));
   const isLead = !rec.lead.hidden;
@@ -989,7 +1028,7 @@ function createRoom(r) {
     state: h("span.r"),
     count: h("b.room-n"), // answers that wait for the supervisor
     table: h("i.table", { "aria-hidden": "true" }),
-    bench: svg("svg", { class: "bench", "aria-hidden": "true" }, ...["top", "front", "edge"].map((part) => svg("path", { class: part }))),
+    bench: svg("svg", { class: "bench", "aria-hidden": "true" }),
     moreText,
     more: h("button.room-more", { type: "button", hidden: true }, moreText), // how many are not at the table, on the small wheel: that turns under it, the number never does
     scene: h("div.mscene"),
@@ -1024,12 +1063,10 @@ function createRoom(r) {
 function seatRec(id) {
   let seat = state.seatRecs.get(id);
   if (!seat) {
-    seat = {
-      say: h("span.say", { "aria-hidden": "true" }),
-      plate: h("span.plate.tag"),
-      nm: h("span.seat-nm"),
-    };
-    seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), h("span.card", {}, seat.nm, seat.plate));
+    const nm = arcLine({ class: "seat-nm" }), next = arcLine({ class: "seat-next" }), plate = arcLine({ class: "plate" });
+    const card = svg("svg", { class: "card", "aria-hidden": "true" }, ...nm.nodes, ...next.nodes, ...plate.nodes);
+    seat = { say: h("span.say", { "aria-hidden": "true" }), card, nm, next, plate };
+    seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), card);
     state.seatRecs.set(id, seat);
   }
   return seat;
@@ -1100,8 +1137,9 @@ function updateRoom(rec, r, ctx) {
       : (SEAT[own] || SEAT.done)();
     const name = d ? deskParts(d).name : seat.identity ? handleOf(seat).replace(/^@/, "") : seat.seat;
     const lastAt = Math.max(repliedAt.get(seat.desk) || 0, repliedAt.get(seat.seat) || 0);
-    return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, lastAt };
+    return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, role: absent ? info.word : d?.role || "", lastAt };
   });
+  rec.el.cards = seatMeta; // what the table has to have room for, whoever is seen at it
   const roundNum = r.round?.number || 1;
   const stateLabel = crowded && r.status === "running"
     ? L(`第 ${roundNum} 轮 · 已作答 ${answered}/${r.seats.length}`, `Round ${roundNum} · ${answered}/${r.seats.length} replied`)
@@ -1127,13 +1165,16 @@ function updateRoom(rec, r, ctx) {
     one.ghost = null;
     if (canAnimate() && el.isConnected && typeof el.cloneNode === "function") {
       one.ghost = el.cloneNode(true);
+      // A seat may come back before its fading copy is gone.
+      const paths = one.ghost.querySelectorAll(".card path");
+      one.ghost.querySelectorAll(".card textPath").forEach((tp, i) => linkArc(paths[i], tp));
       one.ghost.classList.add("seat-ghost");
       one.ghost.setAttribute("aria-hidden", "true");
       one.ghost.removeAttribute("data-desk");
     }
     el.style.left = ""; // no place any more
   }
-  for (const { seat, d, absent, tone: sTone, info, name } of visible) {
+  for (const { seat, d, absent, tone: sTone, info, name, role } of visible) {
     const s = seatRec(`${r.id}|${seat.seat}`);
     const { mood, word, busy, quiet } = info;
     s.word = word;
@@ -1146,11 +1187,11 @@ function updateRoom(rec, r, ctx) {
     setAttr(s.el, "role", null);
     setAttr(s.el, "title", null);
     setAttr(s.el, "aria-label", null);
-    dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
+    dress(s, d ? deskChar(d) : "default", s.el, s.card);
     setSay(s.say, quiet || over || quietRoom ? "" : word, !quietRoom && busy);
     // the model's name and their part only; the card on hover has the rest
-    setText(s.nm, name.replace(/-/g, "-\u200b").replace(/([a-z])([A-Z])/g, "$1\u200b$2"));
-    setText(s.plate, absent ? word : d?.role || "");
+    s.model = name;
+    s.role = role;
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
   }
@@ -1554,8 +1595,8 @@ function ingest(c, ctx, newGroup) {
 
 // ---------------------------------------------------------------- orbit: the floor plan
 // Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor's ring has its
-// middle at 0,0; everyone who answers to them stands around like the hours on a clock, the latest at twelve
-// (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members stand around it as wheels in its mesh
+// middle at 0,0; meetings sit above it, with the remaining places shared by desks and leads
+// (ChatSwarm.positions and ring), each in a ring of their own, and a lead's members stand around it as wheels in its mesh
 // (OfficeGears.team). The theme has no part in any of this.
 const RING = { boss: 232, case: 44, lead: 144 }; // px in the world: radii, and the case of the supervisor's dial around theirs
 const GAP = {
@@ -1686,8 +1727,7 @@ function standing({ row, from, to, corner, clear, pad, share, give, air }, u, { 
   };
   return { fit, cut };
 }
-// Inside a wheel, or the dial, model+effort live on the upper inner arc (including in compact mode, where each disc
-// independently drops fast/effort/model if its own arc is too short); below the desk stands only the name (and boss status).
+// Inside a wheel or dial, model and effort share the upper inner arc. Only the name (and boss status) sit below the desk.
 const PLATES = {
   lead: { lines: 24.0, most: 0.92, end: 0.946, arc: true, arcTop: 5.2, arcGap: 5.5, arcSlope: 17.8, bias: 0.25 },
   boss: { lines: 34.5, most: 0.94, end: 0.955, off: -0.014, rows: [20, 16], free: 221, arc: true, arcTop: 14, arcGap: 12.0, arcSlope: 15.0, bias: 0.22 },
@@ -1757,7 +1797,7 @@ const Orbit = (() => {
   let oval = null; // the shape of the ring the blocks stand on, kept unless another shows them a good deal larger
   let bounds = null;
   let drawn = false;
-  let order = []; // the blocks as they stood last, from twelve on
+  let order = []; // desks clockwise, then meeting tables from left to right
   const placed = new Map(); // node -> its place
   const layers = new WeakMap(); // node -> { dense }: how much larger than in the world it is painted (sharpen)
   const on = () => world.dataset.layout === "orbit";
@@ -1945,13 +1985,27 @@ const Orbit = (() => {
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and the line reaches it from below or the side.
   function roomUnit(node) {
-    const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
+    const size = plate.scene * FIGURE, lines = linesOf(node, size), [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, size, text, lines)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
-    return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
+    return { plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], spare: plan.spare, curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
+  }
+  // Where a name stands on the front of a table, in how many lines: `middle` is the radius of the only one, or between them, and
+  // `available` how wide a line may be at another. Letters reach under their line, so they are a little over the middle.
+  function frontOf({ R, cut }) {
+    const { text: u, seat, lip, deep } = cut, font = SEAT_FONT * u, span = seat / (2 * R), middle = R + (lip + deep) / 2 + 0.3 * font;
+    const available = (r) => 2 * r * span - 2.5 * u, line = font + u;
+    return { font, line, span, middle, available, linesOf: (name) => seatLines(name, font, available(middle), available(middle - line / 2), available(middle + line / 2)) };
+  }
+  // How many lines a meeting's table has to have room for: what the name and the part of anyone in it take, seen at it or not. It is
+  // never fewer than it had at this size, so the table does not change to and fro as people come and go.
+  function linesOf(node, size) {
+    const front = frontOf(OfficeGears.meeting(1, size, text, 1)), was = roomed.get(node)?.plan.cut;
+    return Math.max(was?.size === size && was.text === text ? was.lines : 1, ...node.cards.map(({ name, role }) => front.linesOf(name).length + (role && !compactText ? 1 : 0)));
   }
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
-    const units = blocks.map((node) => (isRoom(node) ? roomUnit(node) : OfficeGears.team(crowd(node).length, Boolean(countOf(node)))));
+    // An empty place reserves just a wheel. It has no person, chain or keyboard stop.
+    const units = blocks.map((node) => !node ? OfficeGears.team(0) : isRoom(node) ? roomUnit(node) : OfficeGears.team(crowd(node).length, Boolean(countOf(node))));
     // The supervisor: the ring with its halo, and what lies under it.
     const w = el.boss.offsetWidth, h = el.boss.offsetHeight, under = Math.max(0, h - 2 * RING.boss), out = RING.boss + RING.case;
     const core = [[0, 0, 0, 0, out], ...(under ? [[0, RING.boss + under / 2, w / 2, under / 2, 0]] : [])];
@@ -1963,6 +2017,7 @@ const Orbit = (() => {
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
     blocks.forEach((node, i) => {
+      if (!node) return;
       const [fx, fy] = plan.spots[i].map(Math.round), side = (at, pick, sign) => pick(...(units[i].own || plan.parts[i]).map((p) => p[at] + sign * (p[at + 2] + p[4])));
       const alone = !isRoom(node) && !node.classList.contains("pod"); // a desk is as large as its ring, whatever teeth stand around that
       const [l, t, r, b] = alone ? [-1, -1, 1, 1].map((v) => v * RING.lead) : [Math.floor(side(0, Math.min, -1)), Math.floor(side(1, Math.min, -1)), Math.ceil(side(0, Math.max, 1)), Math.ceil(side(1, Math.max, 1))];
@@ -1985,22 +2040,22 @@ const Orbit = (() => {
   const roomed = new WeakMap(); // a room -> how it was furnished last: { key, at, plan, angles }
   function furnish(node, { x, y, w, h, fx, fy, curve, plan }, lively = false) {
     const at = [fx - x + curve[0], fy - y + curve[1]], seats = seatsOf(node), { cut } = plan;
-    const key = JSON.stringify([plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
-    const last = roomed.get(node), angles = new Map(), late = lively && last?.plan.cut === cut ? last : null; // another size is there at once, as everyone else's is
+    const key = JSON.stringify([OfficeLook.theme(), plan.key, w, h, at, seats.map((seat) => seat.dataset.key)]);
+    const last = roomed.get(node), angles = new Map(), late = lively && last?.plan.cut.size === cut.size && last.plan.cut.text === cut.text ? last : null; // another size is there at once, as everyone else's is
     if (last?.key === key) return;
     roomed.set(node, { key, at, plan, angles });
-    const { TABLE } = OfficeGears, { R, end, title } = plan, card = (cut.lip + cut.deep) / 2, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
+    const { TABLE } = OfficeGears, { R, end, title } = plan, bench = node.querySelector(".bench:not(.bench-ghost)");
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
-    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)], ["seat", cut.seat], ["deep", cut.deep], ["card", card], ["card-w", cut.seat * (1 + card / R) - 2.5 * cut.text]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
+    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)], ["seat", cut.seat], ["deep", cut.deep]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     node.style.setProperty("--su", `${cut.aloud}px`); // what is said is no larger than the room over their heads
     setAttr(node, "data-tight-say", 0.94 * plan.say < 64 * cut.aloud ? "" : null); // two neighbours' would touch, but for the dots
     const area = node.querySelector(".hit");
     fitArea(area, [-at[0] - 20, -at[1] - 20, w + 40, h + 40], "var(--lx)", "var(--ly)");
     setAttr(area.children[0], "d", OfficeGears.zone(plan));
-    // the table: its top, seen a little from above, and the front the names are on
-    const band = (from, to) => `M${on(from, -end)}A${from} ${from} 0 0 0 ${on(from, end)}L${on(to, end)}A${to} ${to} 0 0 1 ${on(to, -end)}Z`, lip = R + cut.lip;
-    if (late && late.plan.end !== plan.end) extend(node.querySelector(".bench:not(.bench-ghost)"), plan.end > late.plan.end);
-    for (const [name, d] of [["top", band(R, lip)], ["front", band(lip, R + cut.deep)], ["edge", `M${on(lip, -end)}A${lip} ${lip} 0 0 0 ${on(lip, end)}`]]) setAttr(node.querySelector(`.bench:not(.bench-ghost) .${name}`), "d", d);
+    // It gets longer or shorter, and deeper but never less deep.
+    const deeper = late && cut.deep > late.plan.cut.deep;
+    if (deeper || (late && late.plan.end !== end)) extend(bench, deeper || end > late.plan.end);
+    OfficeLook.table(bench, plan);
     const spots = seats.map((seat, i) => [seat, plan.seats[i] || plan.seats.at(-1), 20 - Math.round(2 * Math.abs(i - (seats.length - 1) / 2))]);
     let slid = 0; // how far they all go along the curve, as the table gets longer or shorter
     const came = [];
@@ -2173,10 +2228,14 @@ const Orbit = (() => {
     if (!visible() || !state.bossRec) return;
     mark();
     const nodeOf = (id) => { const desk = state.deskRecs.get(id)?.el; return id.startsWith("room:") ? state.roomRecs.get(id.slice(5))?.el : desk?.closest(".pod") || desk; };
-    const there = new Set([...el.desks.querySelectorAll(".pod"), ...(el.direct.hidden ? [] : el.direct.querySelector(".pod-grid").children), ...[...el.rooms.children].filter((node) => !node.classList.contains("closing"))]);
-    // A meeting that is over keeps its place until its room has faded, though the clock no longer counts it.
-    const over = [...el.rooms.children].filter((node) => node.classList.contains("closing")), blocks = [...new Set([...ChatSwarm.clock(state.ctx).map(nodeOf).filter((node) => there.has(node)), ...there])];
-    for (const node of over) blocks.splice(order.includes(node) ? order.indexOf(node) : blocks.length, 0, node);
+    const { desks, rooms } = ChatSwarm.positions(state.ctx);
+    const tables = rooms.map(nodeOf);
+    // A fading room keeps its place until it actually leaves the DOM.
+    order.filter(isRoom).forEach((node, i) => {
+      if (node.parentNode === el.rooms && node.classList.contains("closing")) tables.splice(i, 0, node);
+    });
+    const slots = [...desks.map((id) => id && nodeOf(id)), ...tables];
+    const blocks = slots.filter(Boolean);
     order = blocks;
     const rest = el.desks.querySelector(".zone-empty");
     const all = [el.boss, ...blocks, ...(rest ? [rest] : [])];
@@ -2187,7 +2246,7 @@ const Orbit = (() => {
       standNames(blocks);
       return settle(quiet);
     }
-    const { spots, ...found } = arrange({ blocks, rest });
+    const { spots, ...found } = arrange({ blocks: slots, rest });
     // Under a camera the reader has put somewhere, what is in the middle of the view stays there.
     if (drawn && view?.free) {
       const { x, y, k } = cam, off = (r) => Math.hypot(r.fx * k + x - stage.clientWidth / 2, r.fy * k + y - stage.clientHeight / 2);
@@ -2229,7 +2288,6 @@ const Orbit = (() => {
     for (const body of bodies.values()) hang(body);
     if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn || quiet);
-    for (const { arc } of [state.bossRec, ...state.deskRecs.values()]) syncArc(arc);
     standNames(blocks);
     fitSeatCards();
     anchor();
@@ -2237,27 +2295,33 @@ const Orbit = (() => {
     if (!flight) soon();
     drawn = true;
   }
-  // In 1-4 seat meetings, if a 2-line model name + role plate overflows the bench face, omit the role plate
-  // on that seat (hover tooltip still shows the role) so text never spills onto the gear teeth or room edge.
-  // Taking the attribute off to measure lays out and paints the seat again, so that is only done when its words or their size are
-  // others than the last time (or `anew`: with another font).
+  // Each name is centred on its own sector. Its role takes a spare line, never
+  // changing the cut of the table or the wrapping of the name.
   function fitSeatCards(anew = false) {
     for (const room of el.rooms.children) {
-      const cut = roomed.get(room)?.plan.cut;
-      if (!cut) continue;
-      const maxH = cut.deep - cut.lip - 4;
-      for (const seat of seatsOf(room)) {
-        const plate = seat.querySelector(".plate");
-        const card = seat.querySelector(".card"), name = seat.querySelector(".seat-nm");
-        const fits = `${cut.size}|${cut.text}|${world.hasAttribute("data-compact-text")}|${name?.textContent}|${plate?.textContent}`;
+      const plan = roomed.get(room)?.plan;
+      if (!plan) continue;
+      const { R, cut: { lip, deep } } = plan, { font, line, span, middle, available, linesOf } = frontOf(plan);
+      const compact = world.hasAttribute("data-compact-text");
+      for (const el of seatsOf(room)) {
+        const seat = state.seatRecs.get(el.dataset.key);
+        const fits = JSON.stringify([plan.key, compact, seat.model, seat.role]);
         if (!anew && seat.fits === fits) continue;
         seat.fits = fits;
-        // WebKit clips a single unbreakable word in a line-clamped box without an ellipsis.
-        setAttr(seat, "data-long-word", null);
-        if (name && name.scrollWidth > name.clientWidth) setAttr(seat, "data-long-word", "");
-        setAttr(seat, "data-hide-plate", null);
-        if (!plate || !plate.textContent || !card) continue;
-        if (card.offsetHeight > maxH) setAttr(seat, "data-hide-plate", "");
+        const names = linesOf(seat.model);
+        const withRole = middle - names.length * line / 2;
+        const hide = deep - lip - 4 < (names.length + 1) * line ||
+          names.some((s, i) => seatWidth(s, font) > available(withRole + i * line));
+        const baseline = seat.role && !compact && !hide ? withRole : middle - (names.length - 1) * line / 2;
+        setAttr(el, "data-hide-plate", hide ? "" : null);
+        const writeLine = (arc, r, value) => {
+          setAttr(arc.path, "d", arcPathD(r, span, R));
+          setText(arc.tp, value);
+        };
+        writeLine(seat.nm, baseline, names[0]);
+        writeLine(seat.next, baseline + line, names[1] || "");
+        const r = baseline + names.length * line;
+        writeLine(seat.plate, r, seatWidth(seat.role, font) <= available(r) ? seat.role : cutArcModel(seat.role, available(r), font, / /g));
       }
     }
   }
@@ -2278,6 +2342,7 @@ const Orbit = (() => {
     const wheels = [...nodes].filter((node) => node !== el.boss && !isRoom(node));
     const models = modelsFit(text, plate, [...new Set(wheels.map((node) => leadOf(node)?.dataset.kind || ""))]);
     world.toggleAttribute("data-hide-models", !models);
+    syncArc([state.bossRec, ...wheels.map((node) => state.deskRecs.get(leadOf(node)?.dataset.key))].map((rec) => rec?.arc).filter(Boolean), text);
     for (const node of wheels) {
       standName(node, models);
       for (const desk of node === leadOf(node) ? [] : crowd(node)) {

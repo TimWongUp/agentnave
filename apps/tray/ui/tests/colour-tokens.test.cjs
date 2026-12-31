@@ -15,7 +15,7 @@ const POINTS = ["im-bg", "im-member", "im-raised", "im-inner"];
 const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"].flatMap((name) => [`term-${name}`, `term-bright-${name}`]);
 
 // Colours written outside theme.css: "file" -> literal -> why it is no token.
-const WOOD = "the wood of a desk or a table", BRASS = "clockwork's brass", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
+const SHORE = "the sand, water and piles tide's desks and tables are made of", BRASS = "clockwork's brass", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
 const CHARACTERS = Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"]));
 const LITERALS = {
   "chat.css": { "#fff": "the white a brand's logo is drawn on" },
@@ -28,7 +28,7 @@ const LITERALS = {
   "office-look.css": {
     "#bda277": BRASS, "#94794a": BRASS,
     "#8ba3ae": TIDE, "#dfe7ea": TIDE, "#0b1215": TIDE, "#b9cdd6": TIDE, "#8fb0bd": TIDE, "#a9c4ce": TIDE, "#738c97": TIDE, "#fffef8": TIDE, "#7d98a4": TIDE, "#3f5b67": TIDE, "#e8f0f3": TIDE, "#a9bfc8": TIDE,
-    "#dcab74": WOOD, "#b98550": WOOD, "#8f6136": WOOD, "#2f1c0d": WOOD, "#4f3319": WOOD,
+    "#1f5c74": SHORE, "#f4f8f5": SHORE, "#3b8aa6": SHORE, "#cdbd9a": SHORE, "#7d6e54": SHORE, "#a8977a": SHORE, "#2f6277": SHORE, "#14262d": SHORE, "#7fb8cb": SHORE, "#a8d4e2": SHORE, "#0f3543": SHORE, "#ffffff": SHORE, "#66b2ca": SHORE, "#f3e5c5": SHORE, "#a88f60": SHORE, "#d6c197": SHORE, "#6fb0c4": SHORE, "#42697a": SHORE, "#4b8296": SHORE,
   },
   "laptop.js": { "#2a2b30": "the drawn laptop" },
   "chat-office.js": CHARACTERS,
@@ -91,6 +91,32 @@ test("text and signs can be read on the grounds they stand on", () => {
     for (const ground of FILLS) for (const token of ["ink", "muted", "run", "ask-text", "bad", "show", "task"]) assert.ok(contrast(t[token], t[ground]) >= 4.5, `${name} --${token} on --${ground}`);
     for (const [token, tint] of [["run", "run"], ["ask-text", "ask"], ["bad", "bad"], ["show", "show"], ["task", "task"]]) assert.ok(contrast(t[token], wash(t[tint], t.bg)) >= 4.5, `${name} --${token} on its wash`);
     for (const [token, grounds] of [["ask", FILLS], ["faint", ["bg", "fill"]]]) for (const ground of grounds) assert.ok(contrast(t[token], t[ground]) >= 3, `${name} --${token} on --${ground}`);
+  }
+});
+
+test("the names at a meeting can be read on its table, in either theme", () => {
+  const css = rules(read("office-look.css")), own = (selector) => Object.fromEntries(css.filter(([one]) => one === selector).flatMap(([, body]) => declarations(body)));
+  const root = ":root:root", light = ':root[data-theme="light"]', tide = `${root}[data-office-theme="tide"]`;
+  assert.equal(own(":is(.l-desk, .bench) .board").fill, "var(--board)");
+  assert.equal(own(".stage .seat .card text").fill, "var(--on-board)");
+  for (const [name, palette, blocks] of [["clockwork, dark", DARK, [root]], ["clockwork, light", LIGHT, [root, light]], ["tide, dark", DARK, [root, tide]], ["tide, light", LIGHT, [root, light, tide, `${tide}[data-theme="light"]`]]]) {
+    const all = Object.assign({}, ...blocks.map(own));
+    const hex = (value) => {
+      const [, token] = /^var\((--[\w-]+)\)$/.exec(value) || [];
+      if (token) return hex(all[token] ?? palette[token.slice(2)]);
+      const [, a, share, b] = /^color-mix\(in srgb, (.+) (\d+)%, (.+)\)$/.exec(value) || [];
+      return a ? `#${[1, 3, 5].map((i) => Math.round((parseInt(hex(a).slice(i, i + 2), 16) * share + parseInt(hex(b).slice(i, i + 2), 16) * (100 - share)) / 100).toString(16).padStart(2, "0")).join("")}` : value;
+    };
+    assert.ok(contrast(hex("var(--on-board)"), hex("var(--board)")) >= 4.5, `${name}: ${hex("var(--on-board)")} on ${hex("var(--board)")}`);
+  }
+});
+
+test("what a theme calls its materials is no other rule's variable", () => {
+  const named = new Set(rules(read("office-look.css")).filter(([selector]) => selector.startsWith(":root") && !/\s/.test(selector)).flatMap(([, body]) => declarations(body)).map(([name]) => name).filter((name) => name.startsWith("--")));
+  assert.ok(named.has("--board") && named.has("--sand"));
+  for (const file of CSS) if (file !== "office-look.css") for (const [selector, body] of rules(read(file))) for (const [name, value] of declarations(body)) {
+    assert.ok(!named.has(name), `${file}: ${selector} sets ${name} as well`);
+    for (const [, used] of value.matchAll(/var\((--[\w-]+),/g)) assert.ok(!named.has(used), `${file}: ${selector} has something else for ${used}`);
   }
 });
 
