@@ -206,9 +206,13 @@ class NativePrompt:
         if self.full_input:
             text = mask_values(self.full_input, values)
             self.tool_input = text[:PROMPT_PREVIEW_CHARS]
-            self.full_input = text
-            if self.truncated is not None:
-                self.truncated["shown_chars"] = len(self.tool_input)
+            total = max(self.input_chars, len(text))
+            if total > len(self.tool_input):
+                self.full_input = text
+                self.truncated = {"shown_chars": len(self.tool_input), "total_chars": total}
+            else:
+                self.full_input = ""
+                self.truncated = None
         else:
             self.tool_input = mask_values(self.tool_input, values)
         if self.questions:

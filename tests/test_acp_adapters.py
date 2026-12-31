@@ -680,6 +680,31 @@ def test_short_private_secrets_masked_in_live_progress_and_timeline() -> None:
     assert "abcdefg" not in prompt.full_input
     assert "abcdefgh" not in prompt.full_input
     assert "keep=info" in prompt.full_input
+    prompt.input_saved("/tmp/prompt-full.txt")
+    trunc = prompt.payload().get("tool_input_truncated")
+    assert trunc is not None
+    assert "attachment_chars" not in trunc
+    assert "Read all of attachment_path" in trunc.get("note", "")
+
+    # Pre-cut (>200k) prompt keeps unavailable truncation marker after scrubbing.
+    pre_cut = prompt_from_event(
+        {
+            "type": "agentnave_prompt",
+            "prompt_id": "1" * 32,
+            "kind": "permission",
+            "tool_name": "shell",
+            "tool_input": long_input,
+            "tool_input_chars": 250_000,
+        }
+    )
+    assert pre_cut is not None
+    pre_cut.scrub_secrets(secrets)
+    pre_cut.input_saved("/tmp/prompt-cut.txt")
+    pre_trunc = pre_cut.payload().get("tool_input_truncated")
+    assert pre_trunc is not None
+    assert pre_trunc.get("total_chars") == 250_000
+    assert "attachment_chars" in pre_trunc
+    assert "full text is unavailable" in pre_trunc.get("note", "")
 
 
 def test_swarm_non_random_acp_resume_keeps_profile_and_model(
