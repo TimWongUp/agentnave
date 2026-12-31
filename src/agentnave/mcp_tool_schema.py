@@ -48,6 +48,7 @@ def compact_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
 
 
 _REDUNDANT_FACETS = ("minLength", "maxLength", "maxItems", "pattern", "default")
+_RUN_ROUND_REDUNDANT_FACETS = (*_REDUNDANT_FACETS, "minItems", "minimum")
 
 
 def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -103,6 +104,64 @@ def compact_start_agent_schema(schema: dict[str, Any]) -> dict[str, Any]:
                         ):
                             for facet in _REDUNDANT_FACETS:
                                 cast(dict[str, Any], field).pop(facet, None)
+    return schema
+
+
+def compact_run_round_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Slim the published run_round schema while keeping server Pydantic validation intact.
+
+    Pydantic still enforces every strict constraint (ForwardSlice objects, GroupSeatSpec fields,
+    id/account patterns, provider enums on primary & fallbacks, provider_options value types,
+    lengths, item counts, extra='forbid') at call time; the published schema keeps clear shapes
+    and guardrails without verbose JSON Schema noise.
+    """
+    props = schema.get("properties")
+    if isinstance(props, dict):
+        props_dict = cast(dict[str, Any], props)
+        if isinstance(forward := props_dict.get("forward"), dict):
+            props_dict["forward"] = {
+                "type": "array",
+                "description": cast(dict[str, Any], forward)["description"],
+                "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
+            }
+        if isinstance(members := props_dict.get("members"), dict):
+            members_dict = cast(dict[str, Any], members)
+            provider_schema: dict[str, Any] = {"type": "string"}
+            items = members_dict.get("items")
+            if isinstance(items, dict):
+                item_props = cast(dict[str, Any], items).get("properties")
+                if isinstance(item_props, dict):
+                    raw_provider = cast(dict[str, Any], item_props).get("provider")
+                    if isinstance(raw_provider, dict) and isinstance(
+                        enum := cast(dict[str, Any], raw_provider).get("enum"), list
+                    ):
+                        provider_schema["enum"] = enum
+            props_dict["members"] = {
+                "type": "array",
+                "description": members_dict["description"],
+                "items": {
+                    "type": "object",
+                    "required": ["id", "provider"],
+                    "properties": {
+                        "id": {"type": "string"},
+                        "provider": provider_schema,
+                        "account": {"type": "string"},
+                        "fallbacks": {
+                            "type": "array",
+                            "description": "<=3 {provider,account?} on open; ignored if model set.",
+                            "items": {"type": "object"},
+                        },
+                        "provider_options": {"type": "object"},
+                        "cwd": {"type": "string"},
+                        "role": {"type": "string"},
+                        "access": {"type": "string", "enum": ["read", "write"]},
+                    },
+                },
+            }
+        for name, field in props_dict.items():
+            if name not in ("forward", "members") and isinstance(field, dict):
+                for facet in _RUN_ROUND_REDUNDANT_FACETS:
+                    cast(dict[str, Any], field).pop(facet, None)
     return schema
 
 
