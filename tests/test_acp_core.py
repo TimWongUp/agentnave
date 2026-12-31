@@ -170,14 +170,61 @@ for raw in sys.stdin:
         if case == "midstream-usage":
             update(sid, "agent_message_chunk", content={"type": "text", "text": "Hello "})
             update(sid, "usage_update", size=200000, used=12345)
+            update(
+                sid,
+                "usage_update",
+                usage={"inputTokens": 50, "outputTokens": 12, "costUSD": 0.25},
+            )
             update(sid, "agent_message_chunk", content={"type": "text", "text": "world"})
             send(
                 id=rid,
                 result={
                     "stopReason": "end_turn",
-                    "usage": {"inputTokens": 50, "outputTokens": 12},
+                    "usage": {"totalTokens": 62},
                 },
             )
+            continue
+
+        if case == "two-permissions":
+            send(
+                id=9011,
+                method="session/request_permission",
+                params={
+                    "sessionId": sid,
+                    "toolCall": {"toolCallId": "call-p1", "kind": "execute"},
+                    "options": [
+                        {"optionId": "allow-p1", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "deny-p1", "kind": "reject_once", "name": "Deny"},
+                    ],
+                },
+            )
+            send(
+                id=9012,
+                method="session/request_permission",
+                params={
+                    "sessionId": sid,
+                    "toolCall": {"toolCallId": "call-p2", "kind": "execute"},
+                    "options": [
+                        {"optionId": "allow-p2", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "deny-p2", "kind": "reject_once", "name": "Deny"},
+                    ],
+                },
+            )
+            outcomes = {}
+            while len(outcomes) < 2:
+                extra = sys.stdin.readline()
+                if not extra:
+                    break
+                em = json.loads(extra)
+                if em.get("id") in (9011, 9012):
+                    outcome = (em.get("result") or {}).get("outcome") or {}
+                    outcomes[em["id"]] = outcome.get("optionId") or outcome.get("outcome")
+            update(
+                sid,
+                "agent_message_chunk",
+                content={"type": "text", "text": json.dumps([outcomes.get(9011), outcomes.get(9012)])},
+            )
+            send(id=rid, result={"stopReason": "end_turn"})
             continue
 
         if case == "refusal":
@@ -618,7 +665,12 @@ def test_midstream_usage_update_does_not_truncate_and_prompt_response_usage_extr
     res = result["result"]
     assert res["status"] == "SUCCESS"
     assert res["response"] == "Hello world"
-    assert res["usage"] == {"input_tokens": 50, "output_tokens": 12}
+    assert res["usage"] == {
+        "input_tokens": 50,
+        "output_tokens": 12,
+        "cost_usd": 0.25,
+        "total_tokens": 62,
+    }
 
 
 def test_standard_refusal_not_misclassified_as_quota_while_agy_keeps_mapping(
@@ -651,6 +703,17 @@ def test_current_model_effort_does_not_invent_suffix_without_models() -> None:
     }
     assert current_model_effort(payload) == ("gpt-5", "high")
     assert agy_current_model_effort(payload) == ("gpt-5-high", "high")
+
+    # When currentModelId == family and availableModels is absent, agy keeps (family, None).
+    native_family_payload = {
+        "models": {"currentModelId": "m"},
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "m"},
+            {"id": "thought_level", "category": "thought_level", "currentValue": "high"},
+        ],
+    }
+    assert current_model_effort(native_family_payload) == ("m", "high")
+    assert agy_current_model_effort(native_family_payload) == ("m", None)
 
 
 def test_allow_all_never_selects_persistent_and_interaction_stays_isolated() -> None:
@@ -820,3 +883,58 @@ def test_cli_one_shot_stdin_eof_does_not_hang_on_permission_and_keep_alive_reuse
         if proc_ka.poll() is None:
             proc_ka.kill()
             proc_ka.wait()
+
+
+def test_cli_one_shot_delivers_queued_answers_before_stdin_eof(tmp_path: Path) -> None:
+    script = _write_fake_acp(tmp_path)
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "agentnave.acp_core",
+            "--",
+            sys.executable,
+            "-u",
+            str(script),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "FAKE_ACP_CASE": "two-permissions"},
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        proc.stdin.write(json.dumps({"prompt": "two perms", "cwd": str(tmp_path)}) + "\n")
+        proc.stdin.flush()
+        prompt_ids: list[str] = []
+        result_payload: dict[str, Any] | None = None
+        while line := proc.stdout.readline():
+            ev = json.loads(line)
+            if ev.get("type") == "agentnave_prompt":
+                prompt_ids.append(ev["prompt_id"])
+                if len(prompt_ids) == 2:
+                    for pid in prompt_ids:
+                        proc.stdin.write(
+                            json.dumps(
+                                {
+                                    "type": "agentnave_answer",
+                                    "prompt_id": pid,
+                                    "decision": "allow",
+                                }
+                            )
+                            + "\n"
+                        )
+                    proc.stdin.flush()
+                    proc.stdin.close()
+            elif ev.get("event") == "result":
+                result_payload = ev["result"]
+                break
+        assert proc.wait(timeout=10) == 0
+        assert result_payload is not None
+        assert result_payload["status"] == "SUCCESS"
+        assert json.loads(result_payload["response"]) == ["allow-p1", "allow-p2"]
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

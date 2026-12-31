@@ -136,8 +136,10 @@ def current_model_effort(
                 return full, effort
             if family in available:
                 return family, None
-        if combine_effort_suffix and (not isinstance(native, str) or native != family):
-            return full, effort
+        if combine_effort_suffix:
+            if not isinstance(native, str) or native != family:
+                return full, effort
+            return family, None
         return family, effort
     return family, None
 

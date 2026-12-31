@@ -411,6 +411,10 @@ def run_turn(turn: Turn, prompt: str, *, turn_seq: int = 1) -> Message:
         if frame is not None:
             source, message = frame
             if message is None:
+                if source == "stdin" and conn.ignore_stdin_eof:
+                    conn.mark_stdin_eof()
+                    turn.prompts.cancel_all()
+                    continue
                 raise RuntimeError(f"{conn.label} input closed during the turn")
             if source == "stdin":
                 kind = message.get("type")
@@ -434,7 +438,9 @@ def run_turn(turn: Turn, prompt: str, *, turn_seq: int = 1) -> Message:
                 if steer.on_response(message) == "latest":
                     prompt_result = response("session/prompt", message)
                     if parsed_usage := extract_usage(prompt_result):
-                        turn._usage = parsed_usage  # pyright: ignore[reportPrivateUsage]
+                        merged_usage = dict(turn._usage) if turn._usage else {}  # pyright: ignore[reportPrivateUsage]
+                        merged_usage.update(parsed_usage)
+                        turn._usage = merged_usage  # pyright: ignore[reportPrivateUsage]
                     stop = prompt_result.get("stopReason")
                     error = turn.hooks.last_error()
                     if outcome := turn.hooks.classify_failure(stop, error):
@@ -454,8 +460,6 @@ def run_turn(turn: Turn, prompt: str, *, turn_seq: int = 1) -> Message:
                     waking_reply = True
                     queued_reply = False
                     wake_grace_until = None
-        if turn.prompts.pending and conn.stdin_eof:
-            turn.prompts.cancel_all()
         if stopped is None and not turn.at_boundary and not turn.waiting:
             continue
         tasks, wake = turn.hooks.task_state(now, turn.tools)
