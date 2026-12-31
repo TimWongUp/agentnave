@@ -51,12 +51,12 @@
       bar.append(play);
     }
     document.body.append(bar);
-    // Prototypes of the desks: `&desk=` picks one from the start, and here they are one press apart.
+    // Prototypes of the desks: `&desk=` picks one from the start and `&low=` how low a meeting's table is; here they are one press apart.
     const desks = document.createElement("script");
     desks.src = "prototypes/desks.js";
-    desks.onload = () => bar.prepend(...["现在", "胡桃木", "蓝钢", "表盘"].map((name, i) => {
+    desks.onload = () => bar.prepend(...["现在", "胡桃木", "蓝钢", "表盘", "原高", "矮一", "矮二", "矮三"].map((name, i) => {
       const button = document.createElement("button");
-      Object.assign(button, { type: "button", className: "pod-talk", textContent: name, onclick: () => ProtoDesks.pick(["", ...ProtoDesks.KINDS][i]) });
+      Object.assign(button, { type: "button", className: "pod-talk", textContent: name, onclick: () => (i < 4 ? ProtoDesks.pick(["", ...ProtoDesks.KINDS][i]) : ProtoDesks.sink(i - 4)) });
       return button;
     }));
     document.body.append(desks);

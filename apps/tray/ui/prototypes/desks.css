@@ -54,3 +54,7 @@
 :root:not([data-office-theme="tide"]) .pd-make .pd-in-tide, [data-office-theme="tide"] .pd-make .pd-in-clockwork { display: none; }
 :root:is([data-proto-desk="walnut"], [data-proto-desk="steel"]) .stage .seat .card text { fill: var(--pd-w); }
 :root[data-proto-desk="dial"] .stage .seat .card text { fill: var(--ink); }
+
+/* how far down a figure the table's edge is (desks.js, LOWS), and the names of a low one with as much over the ink as under it */
+.mscene { --head: calc(var(--pd-head, .75) * var(--S)); }
+.stage .seat .card text { translate: 0 calc(var(--pd-rise, 0) * -1 * var(--u)); }

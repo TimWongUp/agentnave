@@ -1,9 +1,9 @@
 "use strict";
 // A prototype that never ships: three other makes of the seats' desks and the meetings' tables, drawn over the ones the office
-// has. preview.js loads it; `&desk=walnut|steel|dial` or a press in the preview's bar picks one, and without either it is the
+// has. preview.js loads it; `&desk=walnut|steel|dial` or a press in the preview's bar picks one, `&low=0|1|2|3` how low the tables are, and without either it is the
 // office as it is. Nothing of the App knows of it: it only watches what chat-office.js makes and dresses that.
-// Every desk has the outline of art/office/desk.webp (399 × 200) and every table the one OfficeGears gives it, so nobody and
-// nothing on them moves. What differs between clockwork and tide is in desks.css, by colour or by which of two marks is seen.
+// Every desk has the outline of art/office/desk.webp (399 × 200) and every table the length OfficeGears gives it, so
+// nobody else moves. What differs between clockwork and tide is in desks.css, by colour or by which of two marks is seen.
 (() => {
   const root = document.documentElement, KINDS = ["walnut", "steel", "dial"];
   const sv = (tag, attrs = {}, ...kids) => {
@@ -73,7 +73,7 @@
       const side = 1.6 / R, pins = [-1, 1].map((to) => { const [cx, cy] = on((R + lip) / 2, to * (end - 6 / R)).split(" "); return sv("circle", { class: "trim", cx, cy, r: 1.7 }); });
       return [p("top", band(R, lip, -end, end)), p("grain", [0.36, 0.68].map((v, i) => arc(R + v * (lip - R), -end * (0.86 - 0.3 * i), end * (0.56 + 0.3 * i))).join("")),
         p("front", band(lip, out, -end, end)), p("grain", arc(lip + 4.5, -end * 0.94, end * 0.4) + arc(out - 6.5, -end * 0.3, end * 0.94)),
-        p("trim", band(lip - 0.9, lip + 1.1, -end, end) + band(out - 3, out, -end, end) + band(lip, out, -end, -end + side) + band(lip, out, end - side, end)), ...pins];
+        p("trim", band(lip - 0.9, lip + 1.1, -end, end) + band(out - 2, out, -end, end) + band(lip, out, -end, -end + side) + band(lip, out, end - side, end)), ...pins];
     },
     steel({ R, lip, out, end }) {
       const hair = 0.8 / R, screws = [-1, 1].flatMap((to) => { const [x, y] = on((R + lip) / 2, to * (end - 8 / R)).split(" ").map(Number); return [sv("circle", { class: "trim", cx: x, cy: y, r: 2.6 }), p("slot", `M${(x - 1.7).toFixed(1)} ${(y + 1.1).toFixed(1)}L${(x + 1.7).toFixed(1)} ${(y - 1.1).toFixed(1)}`)]; });
@@ -89,6 +89,42 @@
         g("in-tide", ...moons.flatMap((a, i) => { const at = { transform: `translate(${on(mid, a)}) rotate(${((-a * 180) / Math.PI).toFixed(1)})` }; return [sv("circle", { class: "night", r, ...at }), p("moon", lit((i + 1) / (n + 1), r), at)]; }))];
     },
   };
+
+  // ---- how high a table is: in the place of OfficeGears.meeting, whose length, curve, places and teeth it keeps. `front`: what the names
+  // are on, in figures at least and always two lines of them (24 = 2 x 12 units, chat-office.js, fitSeatCards) with `air`; `lip`: the
+  // plane; `head`: how far down a figure the table's edge is (chat.css, .mscene). LOWS[0] is the office's own.
+  const LOWS = [null, { front: 0.42, air: 13, lip: 0.1, head: 0.75 }, { front: 0.36, air: 8, lip: 0.08, head: 0.79 }, { front: 0.32, air: 5, lip: 0.05, head: 0.84 }], BEST = 2;
+  const G = globalThis.OfficeGears, own = G.meeting, DOWN = 0.8 * G.M;
+  let low = 0;
+  const made = new Map();
+  function cutOf(was, { front, air, lip, head }) {
+    const { size, text, aloud } = was, board = lip * size;
+    return { ...was, lip: board, deep: Math.min(was.deep, board + Math.max(front * size, 24 * text + air)), head: head * size, say: head * size + 26.5 * aloud };
+  }
+  // As OfficeGears' `table`, of another cut. The small wheel stays where it was and the table comes down to it, so the room it keeps on
+  // the canvas is the one it had (`parts`) and nobody else moves. Neighbours' words are within a hundredth as far apart (`say`).
+  function lower(was, cut, at) {
+    const { size, text, seat, near, head, aloud, deep } = cut, Z = Math.round((2 / G.M) * (near + deep + G.RIM + DOWN - 2)), z = was.z;
+    const { pitch, root, step } = G.wheel(Z), R = root - G.RIM - deep + 2, each = seat / R, places = was.seats.length, last = ((places - 1) / 2) * each, end = last + G.TABLE.over * each;
+    const seats = Array.from({ length: places }, (_, i) => { const a = i * each - last; return { a, x: R * Math.sin(a), y: R * Math.cos(a) }; });
+    const title = { ...was.title, y: (R - head - 17 * aloud) * Math.cos(last + G.SWING) - 9.5 * aloud - cut.pad }, pin = [0, pitch + G.wheel(z).pitch], by = pin[1] - was.pin[1];
+    const down = (parts) => parts?.map(([x, y, ...rest]) => [x, y + by, ...rest]);
+    return { ...was, Z, R, end, half: end + step / 4, pin, seats, title, cut, parts: down(was.parts), own: down(was.own), key: `${was.key}|low${at}` };
+  }
+  G.meeting = (...of) => {
+    const was = own(...of);
+    if (!low) return was;
+    if (!made.has(was.cut)) made.set(was.cut, []);
+    const { cut, plans } = (made.get(was.cut)[low] ||= { cut: cutOf(was.cut, LOWS[low]), plans: new Map() });
+    if (!plans.has(was)) plans.set(was, lower(was, cut, low));
+    return plans.get(was);
+  };
+  function sink(next) {
+    low = LOWS[next] ? +next : 0;
+    root.style.setProperty("--pd-head", LOWS[low]?.head ?? 0.75);
+    root.style.setProperty("--pd-rise", low ? 1 : 0);
+    dispatchEvent(new Event("agentnave:resized"));
+  }
 
   // ---- what both draw with, once for the page: the stripes are one fill, however many there are.
   const defs = sv("svg", { id: "proto-defs", width: 0, height: 0, "aria-hidden": "true" }, sv("defs", {},
@@ -127,7 +163,9 @@
     for (const bench of document.querySelectorAll(".bench")) dressTable(bench);
   }
   function pick(next) {
+    const first = !kind;
     kind = KINDS.includes(next) ? next : "";
+    if (!kind) sink(0); else if (first) sink(BEST); // the office as it is, or a make at the height proposed
     if (kind) root.dataset.protoDesk = kind; else delete root.dataset.protoDesk;
     dressAll();
   }
@@ -137,6 +175,8 @@
   document.body.append(defs);
   new MutationObserver((records) => { if (kind && records.some(({ type, target, addedNodes }) => (type === "attributes" ? target.parentNode?.matches?.(".bench") : [...addedNodes].some((node) => node.nodeType === 1 && !node.closest(".pd-make"))))) dressAll(); })
     .observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["d"] });
-  globalThis.ProtoDesks = { KINDS, pick };
-  pick(new URLSearchParams(location.search).get("desk"));
+  globalThis.ProtoDesks = { KINDS, LOWS, BEST, pick, sink };
+  const asked = new URLSearchParams(location.search);
+  pick(asked.get("desk"));
+  if (asked.has("low")) sink(asked.get("low"));
 })();
