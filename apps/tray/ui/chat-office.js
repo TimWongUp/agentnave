@@ -1110,6 +1110,17 @@ function updateRoom(rec, r, ctx) {
     const lastAt = Math.max(repliedAt.get(seat.desk) || 0, repliedAt.get(seat.seat) || 0);
     return { seat, d, absent, own, ask: asking, run: !absent && own === "run", done: !absent && own === "done", tone: seatTone, info, name, lastAt };
   });
+  // Measure at twice the base size; half-em bands keep the cached table cuts finite. Include
+  // everyone behind +N and reserve the last band (over 6.5em) for suffixes
+  // reported only after a model starts answering, and never shrink when a name changes back.
+  const names = JSON.stringify(seatMeta.map(({ name }) => name));
+  if (rec.models !== names) {
+    rec.models = names;
+    for (const { name } of seatMeta) {
+      const width = measureArcPx(name, 24) / 2 + 4;
+      rec.el.labelWidth = Math.max(rec.el.labelWidth || 0, width > 78 ? OfficeGears.TABLE.maxLabel : Math.ceil(width / 6) * 6);
+    }
+  }
   const roundNum = r.round?.number || 1;
   const stateLabel = crowded && r.status === "running"
     ? L(`第 ${roundNum} 轮 · 已作答 ${answered}/${r.seats.length}`, `Round ${roundNum} · ${answered}/${r.seats.length} replied`)
@@ -1956,7 +1967,7 @@ const Orbit = (() => {
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
   // it from the supervisor, and the line reaches it from below or the side.
   function roomUnit(node) {
-    const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
+    const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text, node.labelWidth)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
     return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
@@ -2257,17 +2268,20 @@ const Orbit = (() => {
       const { R, cut } = plan, { text: u, lip, deep } = cut;
       const seats = seatsOf(room).map((el) => state.seatRecs.get(el.dataset.key));
       const line = 13 * u, font = 12 * u, span = cut.seat / (2 * R);
-      const hide = deep - lip - 4 < 2 * line;
-      const roles = !hide && !world.hasAttribute("data-compact-text") && seats.some((s) => s.plate.model);
-      const baseline = R + (lip + deep) / 2 + 0.35 * font - (roles ? line / 2 : 0);
+      const compact = world.hasAttribute("data-compact-text");
+      const fits = JSON.stringify([plan.key, compact, seats.map((s) => [s.el.dataset.key, s.nm.model, s.plate.model])]);
+      if (!anew && room.fits === fits) continue;
+      room.fits = fits;
+      const middle = R + (lip + deep) / 2 + 0.35 * font;
+      const available = (r) => 2 * r * span - 4 * u;
+      const hide = deep - lip - 4 < 2 * line || seats.some((s) => measureArcPx(s.nm.model, font) > available(middle - line / 2));
+      const roles = !hide && !compact && seats.some((s) => s.plate.model);
+      const baseline = middle - (roles ? line / 2 : 0);
       for (const seat of seats) {
-        const fits = JSON.stringify([plan.key, roles, seat.nm.model, seat.plate.model]);
-        if (!anew && seat.fits === fits) continue;
-        seat.fits = fits;
         setAttr(seat.el, "data-hide-plate", hide ? "" : null);
         for (const arc of [seat.nm, seat.plate]) {
           const r = baseline + (arc === seat.plate ? line : 0);
-          const usable = 2 * r * span - 4 * u;
+          const usable = available(r);
           setAttr(arc.path, "d", arcPathD(r, span, R));
           setText(arc.tp, fitArcMeta(arc.model, "", usable, font) || cutArcModel(arc.model, usable, font, /[ -]/g));
         }

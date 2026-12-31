@@ -102,16 +102,16 @@ globalThis.OfficeGears = (() => {
   // and the text's (--u). So it gets larger and smaller with them, and what stands on it always has its room. In px: `seat` from one
   // to the next along the curve, as wide as a figure or as what is said over it; `near` from the middle of the curve to where people
   // sit; `head` from there up to the top of a figure, `say` where the words over it end; `lip` the board seen from above and `deep`
-  // all of the table, with two lines of a name on its front; `aloud` the largest text there is room for over a head: on the fullest
+  // all of the table, with a model and a role on its front; `aloud` the largest text there is room for over a head: on the fullest
   // floors that room goes to everyone's size, and what is said shows up close only; `title` half the width of what stands over them all, and `lines` its height.
-  const cut = (size, text) => {
-    const seat = Math.max(1.125 * size, 52.5 * text), aloud = text > 3 ? 1.2 : text, lip = 0.12 * size, deep = Math.max(0.6 * size, 26 * text + lip + 14), head = 0.75 * size;
-    return { size, text, seat, near: 3.9 * seat, head, aloud, say: head + 26.5 * aloud, lip, deep, title: Math.max(1.5 * seat - 10, 78 * text), lines: 32 * text, pad: 4 + 2 * text };
+  const cut = (size, text, label) => {
+    const base = Math.max(1.125 * size, 52.5 * text), seat = Math.max(base, label * text), aloud = text > 3 ? 1.2 : text, lip = 0.12 * size, deep = Math.max(0.6 * size, 26 * text + lip + 14), head = 0.75 * size;
+    return { size, text, seat, extra: seat - base, near: 3.9 * base, head, aloud, say: head + 26.5 * aloud, lip, deep, title: Math.max(1.5 * base - 10, 78 * text), lines: 32 * text, pad: 4 + 2 * text };
   };
-  // `lean`: how much of the way a head leans what is said over it goes along, so that two neighbours' words stand further apart
+  // `maxLabel`: at most 9.5 ems of seat spacing for a name. `lean`: how much of the way a head leans what is said over it goes along, so that two neighbours' words stand further apart
   // than their heads. `over`: how much of a place there is past the last one. `swing`: degrees it goes either way; ms: `rock` to and
   // fro, `settle` back to level.
-  const TABLE = { over: 0.5, lean: 0.4, swing: 4, rock: 7000, settle: 1800 };
+  const TABLE = { maxLabel: 114, over: 0.5, lean: 0.4, swing: 4, rock: 7000, settle: 1800 };
   const CROWD_SEATS = 3, CROWD_AT = CROWD_SEATS + 1; // so many are seen at most; from one more on the rest are counted on the small wheel
   const SWING = (TABLE.swing * Math.PI) / 180, ROCK = TABLE.rock, SETTLE = TABLE.settle;
   // Every table of one cut is a piece of the same round, so the small wheel stands where it does whoever comes, and one for more
@@ -124,20 +124,21 @@ globalThis.OfficeGears = (() => {
     // Over whatever is said, however far that swings up.
     const title = { w: 2 * cut.title, y: (R - head - 17 * aloud) * Math.cos(last + SWING) - 9.5 * aloud - cut.pad, h: cut.lines };
     const pin = [0, pitch + wheel(z).pitch], parts = [[0, title.y - title.h / 2, title.w / 2 + 4, title.h / 2, 0], [...pin, 0, 0, wheel(z).tip + 2.5]];
-    const swept = (r, to, wide) => { const n = Math.ceil((2 * to * r) / (0.8 * wide)); for (let i = 0; i <= n; i++) { const { x, y } = on(r, to * ((2 * i) / n - 1)); parts.push([x, y, 0, 0, wide]); } };
+    // At the deepest cuts the gap between successive discs must still leave less than 5px at the edge.
+    const swept = (r, to, wide) => { const n = Math.ceil((2 * to * r) / Math.min(0.8 * wide, 6 * Math.sqrt(wide))); for (let i = 0; i <= n; i++) { const { x, y } = on(r, to * ((2 * i) / n - 1)); parts.push([x, y, 0, 0, wide]); } };
     swept((tip + R) / 2, half + SWING, (tip - R) / 2);
     for (const to of [-1, 1]) for (const r of [tip - 10, R + 10]) { const { x, y } = on(r, to * (half + SWING - 10 / r)); parts.push([x, y, 0, 0, 10]); } // round shapes leave its corners out
     for (const up of [0.25, 0.75]) swept(R - up * say, last + SWING, 0.485 * size);
     // How far apart what two neighbours say is, at the end where the table is steepest and with it swung there.
     const pitchOf = (R - TABLE.lean * (head + 17 * aloud)) * (Math.sin(each + SWING) - Math.sin(SWING));
-    return { Z, z, R, end, half, pin, seats, title, parts, cut, say: pitchOf, key: `${places}|${size.toFixed(2)}|${text}` };
+    return { Z, z, R, end, half, pin, seats, title, parts, cut, say: pitchOf, key: `${places}|${size.toFixed(2)}|${text}|${seat}` };
   }
   // More than CROWD_SEATS sit at the table of as many. Fewer keep the room of that one, so whoever joins moves nobody and makes
   // nothing on the canvas smaller. Made once for each size the canvas takes.
   const cuts = new Map();
-  function meeting(n, size = 171, text = 1.3) {
-    const key = `${size.toFixed(2)}|${text}`;
-    if (!cuts.has(key)) cuts.set(key, { cut: cut(size, text), plans: [] });
+  function meeting(n, size = 171, text = 1.3, label = 0) {
+    const key = `${size.toFixed(2)}|${text}|${label}`;
+    if (!cuts.has(key)) cuts.set(key, { cut: cut(size, text, label), plans: [] });
     const { cut: own, plans } = cuts.get(key), at = Math.min(n, CROWD_SEATS), full = (plans[CROWD_SEATS] ||= table(CROWD_SEATS, own));
     if (plans[at]) return plans[at];
     const plan = table(Math.max(1, at), own);
