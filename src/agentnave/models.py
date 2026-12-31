@@ -223,7 +223,11 @@ class InvocationListing:
 
 @dataclass(frozen=True, slots=True)
 class TokenUsage:
-    """Observed token usage and cost reported by a provider CLI; omitted when all fields are None."""
+    """Observed token usage and cost reported by a provider CLI; omitted when all fields are None.
+
+    Values follow each provider's native reporting semantics without cross-provider conversion
+    (e.g., Codex `input_tokens` includes cached tokens; Claude `input_tokens` excludes cache reads).
+    """
 
     input_tokens: int | None = None
     output_tokens: int | None = None

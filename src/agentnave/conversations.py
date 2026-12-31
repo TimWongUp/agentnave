@@ -1537,6 +1537,7 @@ class Conversations(ConversationStore):
         task.session_id = result.session_id or task.session_id
         task.elapsed_ms = self._turn_elapsed_ms(invocation_id, result)
         task.reported_model = result.reported_model or task.reported_model
+        task.usage = (result.usage.to_dict() or None) if result.usage is not None else None
         task.error = f"{error.code}: {error.message}" if error else None
         task.prompts = self._prompt_audit(task.prompts, invocation_id)
         try:

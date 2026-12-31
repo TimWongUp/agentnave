@@ -209,16 +209,14 @@ class TokenUsagePayload(TypedDict):
 
 
 class ObservedFactsPayload(TypedDict):
-    """Server-measured delivery facts, clearly separated from the worker's self-reported output."""
+    """Server-measured delivery facts (bounded scalars), separated from self-reported output."""
 
     status: NotRequired[Literal["succeeded", "failed", "blocked", "cancelled"]]
     elapsed_ms: NotRequired[int]
     usage: NotRequired[TokenUsagePayload]
     diff_shortstat: NotRequired[str]
-    task_changed_files: NotRequired[list[str]]
-    task_changed_files_truncated: NotRequired[bool]
+    changed_file_count: NotRequired[int]
     uncommitted_changes: NotRequired[bool]
-    warnings: NotRequired[list[str]]
 
 
 class DeliveryFields(TypedDict):

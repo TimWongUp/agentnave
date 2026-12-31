@@ -279,20 +279,42 @@ class PiAdapter(AdapterHooks):
         complete = last.get("type") == "agent_end" or (
             last.get("type") == "agent_settled" and last.get("aborted") is not True
         )
-        raw_usage = object_dict(message.get("usage"))
-        cost_obj = object_dict(raw_usage.get("cost"))
-        usage = (
-            token_usage(
-                input_tokens=raw_usage.get("input", raw_usage.get("input_tokens")),
-                output_tokens=raw_usage.get("output", raw_usage.get("output_tokens")),
-                cached_input_tokens=raw_usage.get(
-                    "cacheRead", raw_usage.get("cached_input_tokens")
-                ),
-                total_tokens=raw_usage.get("totalTokens", raw_usage.get("total_tokens")),
-                cost_usd=cost_obj.get("total") if cost_obj else raw_usage.get("cost_usd"),
-            )
-            if raw_usage
-            else None
+        sums: dict[str, int] = {}
+        cost_total: float | None = None
+        for event in events:
+            if event.get("type") != "message_end":
+                continue
+            msg = object_dict(event.get("message"))
+            if msg.get("role") != "assistant":
+                continue
+            raw_usage = object_dict(msg.get("usage"))
+            if not raw_usage:
+                continue
+            for dst, keys in (
+                ("input_tokens", ("input", "input_tokens")),
+                ("output_tokens", ("output", "output_tokens")),
+                ("cached_input_tokens", ("cacheRead", "cached_input_tokens")),
+                ("total_tokens", ("totalTokens", "total_tokens")),
+            ):
+                for key in keys:
+                    val = raw_usage.get(key)
+                    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                        sums[dst] = sums.get(dst, 0) + val
+                        break
+            cost_obj = object_dict(raw_usage.get("cost"))
+            cost_val = cost_obj.get("total") if cost_obj else raw_usage.get("cost_usd")
+            if (
+                isinstance(cost_val, (int, float))
+                and not isinstance(cost_val, bool)
+                and cost_val >= 0
+            ):
+                cost_total = (cost_total or 0.0) + float(cost_val)
+        usage = token_usage(
+            input_tokens=sums.get("input_tokens"),
+            output_tokens=sums.get("output_tokens"),
+            cached_input_tokens=sums.get("cached_input_tokens"),
+            total_tokens=sums.get("total_tokens"),
+            cost_usd=cost_total,
         )
         foreign = _FOREIGN_SESSION.search(stderr.decode(errors="replace"))
         if foreign is not None:

@@ -329,6 +329,7 @@ class Thread:
     # exec sends the cwd on a started thread's turn; a resumed thread keeps the one it saved.
     send_cwd: bool = True
     warnings: list[str] = field(default_factory=list[str])
+    last_total_usage: dict[str, int] | None = None
 
 
 def _resume_overrides(mode: str, sandbox: str | None) -> dict[str, Any]:
@@ -448,14 +449,42 @@ def item_event(kind: str, item: dict[str, Any], cwd: str = "") -> dict[str, Any]
     return {"type": kind, "item": mapped}
 
 
-def _usage(token_usage: dict[str, Any]) -> dict[str, Any]:
-    last = _object(token_usage.get("last"))
-    return {
-        "input_tokens": last.get("inputTokens"),
-        "cached_input_tokens": last.get("cachedInputTokens"),
-        "output_tokens": last.get("outputTokens"),
-        "reasoning_output_tokens": last.get("reasoningOutputTokens"),
-    }
+_USAGE_KEYS = (
+    ("input_tokens", "inputTokens"),
+    ("cached_input_tokens", "cachedInputTokens"),
+    ("output_tokens", "outputTokens"),
+    ("reasoning_output_tokens", "reasoningOutputTokens"),
+)
+
+
+def _extract_usage_counts(mapping: dict[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for dst, src in _USAGE_KEYS:
+        val = mapping.get(src)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            counts[dst] = val
+    return counts
+
+
+def _turn_usage(
+    latest_total: dict[str, int] | None,
+    base_total: dict[str, int] | None,
+    summed_last: dict[str, int],
+) -> dict[str, Any] | None:
+    if latest_total:
+        if base_total:
+            delta: dict[str, Any] = {}
+            for dst, _ in _USAGE_KEYS:
+                if dst in latest_total:
+                    prev = base_total.get(dst, 0)
+                    diff = latest_total[dst] - prev
+                    if diff >= 0:
+                        delta[dst] = diff
+            if delta:
+                return delta
+        else:
+            return dict(latest_total)
+    return dict(summed_last) if summed_last else None
 
 
 def turn_end(turn: dict[str, Any], usage: dict[str, Any] | None) -> dict[str, Any]:
@@ -463,7 +492,13 @@ def turn_end(turn: dict[str, Any], usage: dict[str, Any] | None) -> dict[str, An
     if status == "completed":
         return {"type": "turn.completed", "usage": usage}
     message = _object(turn.get("error")).get("message")
-    return {"type": "turn.failed", "error": {"message": message or f"codex turn {status}"}}
+    event: dict[str, Any] = {
+        "type": "turn.failed",
+        "error": {"message": message or f"codex turn {status}"},
+    }
+    if usage:
+        event["usage"] = usage
+    return event
 
 
 def fail_on_rules_error(connection: Connection) -> None:
@@ -505,7 +540,9 @@ def run_turn(
     if not isinstance(turn_id, str) or not turn_id:
         raise RuntimeError("codex app-server returned no turn id")
     inputs.set_target(connection, thread.id, turn_id)
-    usage: dict[str, Any] | None = None
+    base_total = thread.last_total_usage
+    latest_total: dict[str, int] | None = None
+    summed_last: dict[str, int] = {}
     while True:
         message = connection.notification()
         if (text := warning(message, thread.id)) is not None:
@@ -537,8 +574,16 @@ def run_turn(
         elif method == "error":
             emit({"type": "error", "message": _object(params.get("error")).get("message")})
         elif method == "thread/tokenUsage/updated":
-            usage = _usage(_object(params.get("tokenUsage")))
+            token_usage = _object(params.get("tokenUsage"))
+            if total := _extract_usage_counts(_object(token_usage.get("total"))):
+                latest_total = total
+            if last := _extract_usage_counts(_object(token_usage.get("last"))):
+                for key, val in last.items():
+                    summed_last[key] = summed_last.get(key, 0) + val
         elif method == "turn/completed":
+            usage = _turn_usage(latest_total, base_total, summed_last)
+            if latest_total:
+                thread.last_total_usage = latest_total
             return turn_end(turn_payload, usage)
 
 

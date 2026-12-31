@@ -403,7 +403,7 @@ async def test_wait_and_artifacts_expose_usage_diff_shortstat_and_observed_facts
         assert facts1["status"] == "succeeded"
         assert facts1["usage"] == update1["usage"]
         assert "1 file changed" in facts1["diff_shortstat"]
-        assert facts1["task_changed_files"] == ["app.py"]
+        assert facts1["changed_file_count"] == 1
         assert "uncommitted_changes" not in facts1
 
         # Re-read with detail="card" and detail="outline" to verify dual-column separation
@@ -469,7 +469,7 @@ async def test_wait_and_artifacts_expose_usage_diff_shortstat_and_observed_facts
         )
         update2 = waited2["updates"][0]
         assert "usage" not in update2
-        assert update2["facts"]["task_changed_files"] == []
+        assert update2["facts"]["changed_file_count"] == 0
         assert "diff_shortstat" not in update2["facts"]
 
 
@@ -531,3 +531,190 @@ async def test_wait_zero_returns_compact_progress_heads_and_activity(
         gate.touch()
         done = _data(await client.call_tool("wait", {"ids": [inv]}))
         assert done["updates"][0]["status"] == "succeeded"
+
+
+# ---------------------------------------------------------------------------
+# 4. Regression tests for review findings (P1-1 budget, P1-2 multi-step usage, P2-1/P2-4)
+# ---------------------------------------------------------------------------
+
+
+def test_pi_usage_sums_across_multiple_assistant_turns() -> None:
+    events = [
+        json.dumps({"type": "session", "id": "p-multi"}),
+        *[
+            json.dumps(
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": f"step {i}"}],
+                        "stopReason": "toolUse" if i < 3 else "stop",
+                        "usage": {
+                            "input": i * 1000,
+                            "output": 10,
+                            "cacheRead": 50,
+                            "totalTokens": i * 1000 + 10,
+                            "cost": {"total": 0.01},
+                        },
+                    },
+                }
+            )
+            for i in (1, 2, 3)
+        ],
+        json.dumps({"type": "agent_end"}),
+    ]
+    res = PiAdapter().parse(0, ("\n".join(events) + "\n").encode(), b"")
+    assert res.status is InvocationStatus.SUCCEEDED
+    assert res.usage is not None
+    assert res.usage.input_tokens == 6000
+    assert res.usage.output_tokens == 30
+    assert res.usage.cached_input_tokens == 150
+    assert res.usage.total_tokens == 6030
+    assert res.usage.cost_usd == pytest.approx(0.03)
+
+
+def test_codex_app_server_turn_usage_accumulates_and_tracks_warm_delta_and_failed_turn() -> None:
+    from agentnave.adapters import codex_app_server
+
+    # Multi-step turn with cumulative thread total -> warm turn 2 subtracts turn 1 baseline.
+    turn1 = codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
+        latest_total={"input_tokens": 3000, "output_tokens": 120, "cached_input_tokens": 500},
+        base_total=None,
+        summed_last={"input_tokens": 3000, "output_tokens": 120, "cached_input_tokens": 500},
+    )
+    assert turn1 == {"input_tokens": 3000, "output_tokens": 120, "cached_input_tokens": 500}
+
+    turn2 = codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
+        latest_total={"input_tokens": 5200, "output_tokens": 200, "cached_input_tokens": 900},
+        base_total=turn1,
+        summed_last={"input_tokens": 2200, "output_tokens": 80, "cached_input_tokens": 400},
+    )
+    assert turn2 == {"input_tokens": 2200, "output_tokens": 80, "cached_input_tokens": 400}
+
+    # Without `total`, falls back to summed `last` across steps.
+    fallback = codex_app_server._turn_usage(  # pyright: ignore[reportPrivateUsage]
+        latest_total=None,
+        base_total=None,
+        summed_last={"input_tokens": 1500, "output_tokens": 60},
+    )
+    assert fallback == {"input_tokens": 1500, "output_tokens": 60}
+
+    # Failed turn keeps observed usage and survives codex _capture_line + parse.
+    failed_event = codex_app_server.turn_end(
+        {"status": "failed", "error": {"message": "tool boom"}},
+        {"input_tokens": 420, "output_tokens": 15},
+    )
+    assert failed_event["type"] == "turn.failed"
+    assert failed_event["usage"] == {"input_tokens": 420, "output_tokens": 15}
+    parsed = CodexAdapter().parse(1, (json.dumps(failed_event) + "\n").encode(), b"")
+    assert parsed.status is InvocationStatus.FAILED
+    assert parsed.usage == TokenUsage(input_tokens=420, output_tokens=15)
+
+
+def test_diff_shortstat_returns_none_when_git_diff_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave.isolated import summary as iso_summary
+    from agentnave.isolated.repo import GitResult
+
+    def fake_run_git(*_args: object, **_kwargs: object) -> GitResult:
+        return GitResult(returncode=128, stdout=b"", stderr="fatal: bad object")
+
+    monkeypatch.setattr(iso_summary, "run_git", fake_run_git)
+    # Even when untracked files exist in status_raw, a failed git diff must not report "1 untracked".
+    res = iso_summary._diff_shortstat(  # pyright: ignore[reportPrivateUsage]
+        tmp_path, "0" * 40, b"? new_file.txt\x00"
+    )
+    assert res is None
+
+
+def test_budget_wait_keeps_all_rows_and_paginates_without_metadata_overflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from agentnave.conversations import Conversations
+    from agentnave.core import InvocationManager
+    from agentnave.mcp_payloads import WaitPayload
+    from agentnave.mcp_projection import compact_json, without_empty_fields
+    from agentnave.transport.packer import Snapshots
+    from agentnave.transport.wait_delivery import (
+        DEFAULT_WAIT_DELIVERY,
+        WaitDelivery,
+        budget_wait,
+    )
+
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    manager = InvocationManager()
+    conversations = Conversations(manager, tmp_path / "data", host=Host())
+    runtime = SimpleNamespace(
+        conversations=conversations,
+        transport_snapshots=Snapshots(),
+    )
+    ctx = cast(Any, SimpleNamespace(request_context=SimpleNamespace(lifespan_context=runtime)))
+
+    long_files = [f"src/deep/module_{i:02d}/" + ("x" * 70) + ".py" for i in range(20)]
+
+    # Case 1: card mode with 6 tasks and 20 long paths each -> all 6 rows stay on page 1.
+    card_payload = cast(
+        WaitPayload,
+        {
+            "reason": "ready",
+            "pending_ids": [],
+            "all_finished": True,
+            "updates": [
+                {
+                    "invocation_id": f"inv-{i}",
+                    "status": "succeeded",
+                    "elapsed_ms": 120,
+                    "output": f"reply-{i}",
+                    "usage": {"input_tokens": 100, "output_tokens": 20},
+                    "isolation": {
+                        "id": f"wt-{i}",
+                        "path": f"/tmp/wt-{i}",
+                        "branch": f"agentnave/wt-{i}",
+                        "summary_status": "complete",
+                        "diff_shortstat": "20 files changed, 40 insertions(+)",
+                        "task_changed_files": long_files,
+                    },
+                }
+                for i in range(6)
+            ],
+            "rounds": [],
+        },
+    )
+    budget_wait(card_payload, WaitDelivery(detail="card"), None, ctx)
+    assert len(card_payload["updates"]) == 6
+    assert len(compact_json(without_empty_fields(card_payload)).encode("utf-8")) <= 8000
+
+    # Case 2: auto mode with huge body + 20 very long paths + huge warning -> paginates without ValueError.
+    huge_files = [f"src/very/long/path_{i:02d}/" + ("a" * 300) + ".py" for i in range(20)]
+    auto_payload = cast(
+        WaitPayload,
+        {
+            "reason": "ready",
+            "pending_ids": [],
+            "all_finished": True,
+            "updates": [
+                {
+                    "invocation_id": "inv-big",
+                    "status": "succeeded",
+                    "elapsed_ms": 500,
+                    "output": "正文内容\n" * 1800,
+                    "warnings": ["W" * 6800],
+                    "usage": {"input_tokens": 500, "output_tokens": 90},
+                    "isolation": {
+                        "id": "wt-big",
+                        "path": "/tmp/wt-big",
+                        "branch": "agentnave/wt-big",
+                        "summary_status": "complete",
+                        "diff_shortstat": "20 files changed, 100 insertions(+)",
+                        "task_changed_files": huge_files,
+                    },
+                }
+            ],
+            "rounds": [],
+        },
+    )
+    budget_wait(auto_payload, DEFAULT_WAIT_DELIVERY, None, ctx)
+    assert len(compact_json(without_empty_fields(auto_payload)).encode("utf-8")) <= 8000

@@ -49,6 +49,7 @@ _ACTION_REQUIRED = (
 )
 # Layer 3: diagnostics, file lists, and progress, placed after bodies/attachments/conclusions.
 _DIAGNOSTICS = (
+    "facts",
     "file_conflicts_total",
     "file_conflicts",
     "task_changed_files",

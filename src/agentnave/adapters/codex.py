@@ -92,7 +92,7 @@ def _capture_line(line: bytes) -> bytes:
         kept = {"type": kind, "usage": event.get("usage")}
     elif kind in ("turn.failed", "error"):
         # parse() falls back from "error" to "message"; an absent key must stay absent.
-        kept = {key: event[key] for key in ("type", "error", "message") if key in event}
+        kept = {key: event[key] for key in ("type", "error", "message", "usage") if key in event}
     else:
         return b""
     return json.dumps(kept, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"

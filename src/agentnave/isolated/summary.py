@@ -254,7 +254,6 @@ def _diff_shortstat(wt_path: Path, base_oid: str, status_raw: bytes) -> str | No
     """Measured `git diff --shortstat` from base_oid to working tree, never raising."""
     if not _OID_RE.fullmatch(base_oid):
         return None
-    stat = ""
     try:
         res = run_git(
             [
@@ -269,10 +268,11 @@ def _diff_shortstat(wt_path: Path, base_oid: str, status_raw: bytes) -> str | No
             cwd=wt_path,
             allowed_exit_codes=(0, 1, 128),
         )
-        if res.returncode == 0:
-            stat = res.stdout.decode("utf-8", errors="replace").strip()
     except (IsolationError, OSError):
-        stat = ""
+        return None
+    if res.returncode != 0:
+        return None
+    stat = res.stdout.decode("utf-8", errors="replace").strip()
     untracked = _untracked_count(status_raw)
     if stat and untracked:
         return f"{stat}, {untracked} untracked"
