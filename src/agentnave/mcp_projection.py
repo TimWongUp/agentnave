@@ -66,8 +66,6 @@ _REQUIRED_CONTAINERS = frozenset(
         "voided",
         "voided_queue",
         "worker_asks",
-        "workers",
-        "steps",
         "questions",
         "counts",
         "object",

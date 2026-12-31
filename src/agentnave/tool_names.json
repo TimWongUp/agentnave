@@ -8,7 +8,6 @@
   "list",
   "list_members",
   "read_conversation",
-  "run_card_state",
   "run_round",
   "score",
   "send_to_agent",

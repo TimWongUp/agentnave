@@ -1670,17 +1670,6 @@ class InvocationManager:
         record = self._records.get(invocation_id)
         return record.reported_effort if record is not None else None
 
-    def started_wall_ms(self, invocation_id: str) -> int | None:
-        record = self._records.get(invocation_id)
-        return int(record.started_wall_at.timestamp() * 1000) if record is not None else None
-
-    def sanitize_text(self, invocation_id: str, text: str) -> str:
-        from agentnave.timeline import public_text
-
-        record = self._records.get(invocation_id)
-        secrets = record.private_secrets if record is not None else ()
-        return public_text(text, secrets)
-
     def _model_changed(self, invocation_id: str) -> None:
         if self.on_model_change is not None:
             self.on_model_change(invocation_id)
