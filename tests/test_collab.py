@@ -179,7 +179,8 @@ def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:
             ).fetchall()
         }
         assert "mail_messages" in tables
-        assert "workspace_facts" not in tables
+        assert "workspace_facts" in tables
+        assert conn.execute("SELECT COUNT(*) FROM workspace_facts").fetchone()[0] == 0
 
 
 def test_legacy_mail_db_with_workspace_facts_is_backward_compatible(tmp_path: Path) -> None:
@@ -254,6 +255,43 @@ def test_legacy_mail_db_with_workspace_facts_is_backward_compatible(tmp_path: Pa
             "SELECT id, workspace_id FROM workspace_facts ORDER BY id"
         ).fetchall()
         assert remaining == [("f2", "ws2")]
+
+    # Retention older_than protection still honors fresh legacy workspace_facts rows
+    # even when mail_messages rows are stale, while pruning fully stale workspaces.
+    from datetime import UTC, datetime, timedelta
+
+    with sqlite3.connect(db_path) as conn:
+        fresh_ts = datetime.now(UTC).isoformat()
+        stale_ts = "2020-01-01T00:00:00+00:00"
+        conn.execute(
+            "INSERT INTO mail_messages VALUES "
+            "('m-fresh','ws-fresh','cf','if','note','recorded','peer_data','{}',NULL,NULL,0,?,?),"
+            "('m-stale','ws-stale','cs','is','note','recorded','peer_data','{}',NULL,NULL,0,?,?)",
+            (stale_ts, stale_ts, stale_ts, stale_ts),
+        )
+        conn.execute(
+            "INSERT INTO workspace_facts VALUES "
+            "('f-fresh','ws-fresh','k','v','r','confirmed','boss','boss',NULL,?,?),"
+            "('f-stale','ws-stale','k','v','r','confirmed','boss','boss',NULL,?,?)",
+            (fresh_ts, fresh_ts, stale_ts, stale_ts),
+        )
+        conn.commit()
+
+    cutoff = datetime.now(UTC) - timedelta(days=30)
+    assert db.delete_workspaces(["ws-fresh", "ws-stale"], older_than=cutoff) == 2
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute(
+            "SELECT workspace_id FROM mail_messages WHERE workspace_id IN ('ws-fresh', 'ws-stale')"
+        ).fetchall() == [("ws-fresh",)]
+        assert conn.execute(
+            "SELECT workspace_id FROM workspace_facts WHERE workspace_id IN ('ws-fresh', 'ws-stale')"
+        ).fetchall() == [("ws-fresh",)]
+
+    # Even if workspace_facts table is absent in a manually trimmed DB, cleanup still succeeds.
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP TABLE workspace_facts")
+        conn.commit()
+    assert db.delete_workspaces(["ws-fresh"]) == 1
 
 
 def test_turn_queue_bounds_restart_safe_and_voiding() -> None:

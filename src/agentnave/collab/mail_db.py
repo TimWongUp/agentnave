@@ -43,6 +43,27 @@ CREATE INDEX IF NOT EXISTS idx_mail_messages_conversation
     ON mail_messages (conversation_id);
 CREATE INDEX IF NOT EXISTS idx_mail_messages_invocation
     ON mail_messages (invocation_id, kind);
+
+-- Legacy v1 compatibility placeholder: keep the empty table/indexes so older
+-- releases (which skip migration when user_version == 1) can still open,
+-- handoff, and clean up a mail.db created by newer versions without error.
+CREATE TABLE IF NOT EXISTS workspace_facts (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    fact_key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    evidence_ref TEXT NOT NULL,
+    status TEXT NOT NULL,
+    proposed_by TEXT NOT NULL,
+    confirmed_by TEXT,
+    notes TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspace_facts_ws_key_status
+    ON workspace_facts (workspace_id, fact_key, status);
+CREATE INDEX IF NOT EXISTS idx_workspace_facts_ws_status
+    ON workspace_facts (workspace_id, status);
 """
 
 
