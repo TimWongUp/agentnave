@@ -762,6 +762,11 @@ async def test_t3_remote_peer_boss_skips_local_seats_decision_and_validates_fiel
             "If an older peer rejects cross-machine worktree isolation, stop and report the "
             "blockage; never fall back to writing in the shared directory."
         ) in res["next"]
+        assert "For may_implement=true, pass it on the first delegate_task" in res["next"]
+        assert 'do not use interactionMode: "plan"' in res["next"]
+        assert (
+            "Local rules on switching candidates and shared mode do not apply to remote items."
+        ) in res["next"]
         assert res["next"] == T3_REMOTE_PEER_BOSS_NEXT
         assert T3_RECOMMEND_NEXT not in res["next"]
         assert T3_STAGED_NEXT not in res["next"]

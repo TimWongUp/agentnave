@@ -9,7 +9,7 @@
 - 2026-12-13 修订：第 3 条不再禁止或强制宿主调用 `orchestrator_capabilities`，该工具的调用时机由宿主自行管理；规则块仅规定本机未点名选位以 `recommend_seat` 回执 `target` 为准，用户点名与远端按目标机模型列表。
 - 由 [ADR-0153](0153-specialist-identity-and-execution.md) 第三期修订：本机 `recommend_seat` 混批逐项互斥输出 `target`/`start_bot`/阻塞（仅选位不启动），远端（`remote=true`）不外带本机专业员工与记忆并拒绝点名本机员工；第 3 条规则块同步更新（仍保持在 4.2 KB 上限内）。
 - 2026-12-21 修订（Issue #724）：跨机派发在目标机默认按目标环境对等主 Boss（Peer Boss）运作。`recommend_seat(remote=true)` 收口为仅签发 `clientRequestId`、中英文跨机主 Boss `brief_suffix` 与目标机 `orchestrator_capabilities(environmentId)` 选模指引（当时注明跨机 `delegate_task` 不支持 `isolation="worktree"`，该限制已由 2026-12-31 修订取消）；不查本机工位、不调本机决策模型、不返回本机 `candidates`，并拒绝本机 `seat`、`bot` 与 `swarm_role`（`sub_boss` 与 `worker` 一并拒绝，调用时省略）。第 2 条仍坚持目标机模型从 `orchestrator_capabilities(environmentId)` 选出、不借用本机工位。
-- 2026-12-31 修订：上游 T3 Code 已支持跨机 `delegate_task` 使用 worktree 隔离，取消第 2 条及 2026-12-21 修订中的禁令。跨机写任务或需要隔离时可按需传 `isolation="worktree"`。远端 worktree 从目标环境的默认分支创建，看不到本机未推送的提交；旧版对端拒绝跨机 worktree 时停止并如实上报阻塞，禁止退回原地共享目录写入。服务不探测对端版本，由 T3 自行拒绝并说明原因。
+- 2026-12-31 修订：上游 T3 Code 已支持跨机 `delegate_task` 使用 worktree 隔离，取消第 2 条及 2026-12-21 修订中的禁令。跨机写任务或需要隔离时可按需传 `isolation="worktree"`。远端 worktree 从目标环境的默认分支创建，看不到本机未推送的提交；旧版对端拒绝跨机 worktree 时停止并如实上报阻塞，禁止退回原地共享目录写入。远端先查后改（`may_implement=true`）从首次委派起就用 worktree；本机的换候选与 `shared` 例外不适用于远端任务。服务不探测对端版本，由 T3 自行拒绝并说明原因。
 
 ## 背景
 
