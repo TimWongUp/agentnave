@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import sys
@@ -10,8 +11,9 @@ import pytest
 from jsonschema import Draft202012Validator
 from mcp import Client
 
-from agentnave import mcp_runtime
+from agentnave import mcp_rounds, mcp_runtime
 from agentnave.host import Host
+from agentnave.mcp_runtime import GroupSeatSpec
 from agentnave.mcp_server import mcp
 
 
@@ -78,25 +80,9 @@ async def test_run_round_published_schema_is_compact_and_valid(
 
     props = _dict(schema["properties"])
     expected_fields = {
-        "prompt",
-        "group_id",
-        "seats",
-        "order",
-        "instructions",
-        "forward",
-        "title",
-        "members",
-        "cwd",
-        "review",
-        "isolated",
-        "retry_seats",
-        "manager_model",
-        "manager_session_id",
-        "wait",
-        "forward_mode",
-        "checkpoint",
+        name for name in inspect.signature(mcp_rounds.run_round).parameters if name != "ctx"
     }
-    assert expected_fields <= set(props)
+    assert set(props) == expected_fields
 
     # Core seats semantics stay visible in both tool description and seats parameter description.
     assert "remark" in desc and "App seats" in desc
@@ -119,16 +105,7 @@ async def test_run_round_published_schema_is_compact_and_valid(
     assert "additionalProperties" not in member_items
     assert member_items["required"] == ["id", "provider"]
     member_props = _dict(member_items["properties"])
-    assert {
-        "id",
-        "provider",
-        "account",
-        "fallbacks",
-        "provider_options",
-        "cwd",
-        "role",
-        "access",
-    } <= set(member_props)
+    assert set(member_props) == set(GroupSeatSpec.model_fields)
     assert "pattern" not in _dict(member_props["id"])
     assert "enum" in _dict(member_props["provider"])
     fallbacks = _dict(member_props["fallbacks"])
