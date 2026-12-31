@@ -116,7 +116,6 @@ class StartTask(BaseModel):
         Field(description=("Finished wait message_id as data; session_id ok.")),
     ] = None
     forward_mode: ForwardMode = "auto"
-    board_keys: Annotated[list[str] | None, Field(max_length=64)] = None
     authorized_refs: Annotated[list[str] | None, Field(max_length=32)] = None
     enable_worker_channel: bool = False
     swarm_role: Literal["worker", "sub_boss"] | None = None
@@ -158,7 +157,6 @@ class Dispatch:
             isolation=task.isolation,
             manager_model=self.manager_model,
             manager_session_id=self.manager_session_id,
-            board_keys=task.board_keys,
             authorized_refs=task.authorized_refs,
             enable_worker_channel=task.enable_worker_channel,
             sub_boss=task.swarm_role == "sub_boss",
@@ -299,7 +297,6 @@ async def _launch_specialist_from_dispatch(
         earlier_writers=dispatch.earlier_writers,
         forward=task.forward,
         forward_mode=task.forward_mode,
-        board_keys=task.board_keys,
         authorized_refs=task.authorized_refs,
     )
 

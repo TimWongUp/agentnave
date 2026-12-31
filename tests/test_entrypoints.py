@@ -65,7 +65,6 @@ EXPECTED_TOOLS = [
     "isolated_dirs",
     "specialist_library",
     "send_to_agent",
-    "workspace_board",
     "score",
 ]
 
@@ -9417,8 +9416,6 @@ async def test_dispatch_uses_prompt_title_and_collab_tools_use_native_chat_id(
         )
         assert not started.is_error, started.content
         invocation = _payload(started.structured_content)["invocation_id"]
-        board = await client.call_tool("workspace_board", {"action": "list"})
-        assert not board.is_error, board.content
         queued = await client.call_tool(
             "send_to_agent",
             {"invocation_id": invocation, "mode": "cancel_queue"},

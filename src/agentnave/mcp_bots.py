@@ -362,7 +362,6 @@ async def _acquire_and_start_bot_task(
     boss_bot: bool = False,
     forward: ForwardSpecs | None = None,
     forward_mode: ForwardMode = "auto",
-    board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
 ) -> tuple[InvocationRequest, TaskStart]:
     manager_workspace = (
@@ -472,7 +471,6 @@ async def _acquire_and_start_bot_task(
             isolation_ref=isolation_ref,
             hold=hold,
             manager_workspace=manager_workspace,
-            board_keys=board_keys,
             reserved_id=reserved_id,
             worker_channel_env=worker_env,
             bot=bot.id,
@@ -520,7 +518,6 @@ async def _launch_bot_task(
     earlier_writers: list[Path] | None = None,
     forward: ForwardSpecs | None = None,
     forward_mode: ForwardMode = "auto",
-    board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
     propagate_capacity_error: bool = False,
 ) -> TaskStartPayload:
@@ -580,7 +577,6 @@ async def _launch_bot_task(
                 boss_bot=boss_bot,
                 forward=forward,
                 forward_mode=forward_mode,
-                board_keys=board_keys,
                 authorized_refs=authorized_refs,
             )
             if (
@@ -634,7 +630,6 @@ async def _launch_bot_with_reselection(
     earlier_writers: list[Path] | None = None,
     forward: ForwardSpecs | None = None,
     forward_mode: ForwardMode = "auto",
-    board_keys: list[str] | None = None,
     authorized_refs: list[str] | None = None,
 ) -> TaskStartPayload:
     """Resolve and launch a specialist, choosing again from its seat if a slot races full."""
@@ -668,7 +663,6 @@ async def _launch_bot_with_reselection(
             earlier_writers=earlier_writers,
             forward=forward,
             forward_mode=forward_mode,
-            board_keys=board_keys,
             authorized_refs=authorized_refs,
             propagate_capacity_error=True,
         )

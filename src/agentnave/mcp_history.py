@@ -689,8 +689,6 @@ async def handoff(
     if status == "claimed" and (session := shared_session_id(from_host, before.owner)):
         result["previous_session_id"] = session
     if status != "withdrawn":
-        if overview := conversations.collab.handoff_overview(workspace_id):
-            result["board_overview"] = overview
         await attach_handoff_isolated_dirs(
             result, conversations, workspace_id, own_workspace=status == "yours"
         )

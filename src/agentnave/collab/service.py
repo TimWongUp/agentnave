@@ -1,4 +1,4 @@
-"""Collaboration hub coordinating MailDB, WorkerSidecar, TurnQueue, and board mounting (ADR-0143)."""
+"""Collaboration hub coordinating MailDB, WorkerSidecar, and TurnQueue (ADR-0143)."""
 
 from __future__ import annotations
 
@@ -8,22 +8,14 @@ import os
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 from agentnave import provider_health
-from agentnave.collab.board import (
-    confirm_fact,
-    handoff_board_overview,
-    list_board,
-    mount_confirmed_facts,
-    propose_fact,
-    transition_fact,
-)
-from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
+from agentnave.collab.mail_db import MailDB, MailRecord
 from agentnave.collab.queue import QueuedTurn, TurnQueue
 from agentnave.collab.sidecar import (
     ENV_AUTH,
@@ -44,7 +36,6 @@ from agentnave.core import (
 from agentnave.members import orchestration_enabled
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.store import TaskLineage
-from agentnave.transport.read_api import reading_scope
 from agentnave.transport.references import check_version, extract, parse_reference
 
 if TYPE_CHECKING:
@@ -308,18 +299,6 @@ class CollabHub:
 
     def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
         self.sidecar.revoke(invocation_id, retain_spec=retain_spec)
-
-    def mount_board(
-        self, workspace_id: str | None, board_keys: Sequence[str] | None, *, zh: bool = False
-    ) -> tuple[str | None, list[str]]:
-        if not workspace_id or not board_keys:
-            return None, []
-        return mount_confirmed_facts(
-            self.mail_db, workspace_id=workspace_id, board_keys=board_keys, zh=zh
-        )
-
-    def handoff_overview(self, source_workspace: str) -> dict[str, object] | None:
-        return handoff_board_overview(self.mail_db, source_workspace)
 
     def _require_task_owner(
         self, invocation_id: str, manager_session_id: str
@@ -697,64 +676,6 @@ class CollabHub:
     def _require_running(self, invocation_id: str) -> None:
         if invocation_id not in self._conversations.manager.active_ids():
             raise ValueError(f"Invocation {invocation_id} is no longer running")
-
-    def workspace_board(
-        self,
-        *,
-        action: Literal["list", "get", "propose", "confirm", "reject", "invalidate", "delete"],
-        manager_session_id: str,
-        fact_id: str | None = None,
-        fact_key: str | None = None,
-        value: str | None = None,
-        evidence_ref: str | None = None,
-        status: FactStatus | None = None,
-        notes: str | None = None,
-    ) -> dict[str, object]:
-        workspace_id = self._conversations.require_workspace(manager_session_id)
-        if workspace_id is None:
-            raise ValueError("workspace_board requires a valid manager_session_id")
-        boss_key = self._conversations.boss_key_of(manager_session_id) or workspace_id
-        if action == "list":
-            return list_board(
-                self.mail_db, workspace_id=workspace_id, fact_key=fact_key, status=status
-            )
-        if action == "get":
-            if not fact_id:
-                raise ValueError("workspace_board(action='get') requires fact_id")
-            fact = self.mail_db.get_fact(fact_id)
-            scope = reading_scope(self._conversations, manager_session_id)
-            if fact is None or (
-                fact.workspace_id != workspace_id and fact.workspace_id not in scope
-            ):
-                raise KeyError(f"Unknown fact_id {fact_id}")
-            return {"fact": fact.to_dict()}
-        if action == "propose":
-            if not fact_key or value is None or not evidence_ref:
-                raise ValueError(
-                    "workspace_board(action='propose') requires fact_key, value, and evidence_ref"
-                )
-            return propose_fact(
-                self.mail_db,
-                workspace_id=workspace_id,
-                fact_key=fact_key,
-                value=value,
-                evidence_ref=evidence_ref,
-                proposed_by=boss_key,
-                notes=notes,
-            )
-        if not fact_id:
-            raise ValueError(f"workspace_board(action={action!r}) requires fact_id")
-        if action == "confirm":
-            return confirm_fact(
-                self.mail_db,
-                workspace_id=workspace_id,
-                fact_id=fact_id,
-                confirmed_by=boss_key,
-                notes=notes,
-            )
-        return transition_fact(
-            self.mail_db, workspace_id=workspace_id, fact_id=fact_id, action=action, notes=notes
-        )
 
     async def on_task_settled(
         self,

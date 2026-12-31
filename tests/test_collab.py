@@ -25,15 +25,6 @@ from mcp_startup import client_after_startup
 from agentnave import adapters
 from agentnave.adapters.base import AdapterHooks, ParsedProviderResult, PreparedCommand
 from agentnave.collab import worker_cli
-from agentnave.collab.board import (
-    MAX_FACT_VALUE_BYTES,
-    confirm_fact,
-    handoff_board_overview,
-    list_board,
-    mount_confirmed_facts,
-    propose_fact,
-    transition_fact,
-)
 from agentnave.collab.dropbox import (
     MAIL_DIR_NAME,
     cleanup_invocation_dropbox,
@@ -152,7 +143,7 @@ def test_only_steer_capable_adapters_declare_supports_steer(tmp_path: Path) -> N
 def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:
     db = MailDB(tmp_path)
     assert not db.exists()
-    assert db.list_facts("ws1") == []
+    assert db.pending_asks("inv1") == []
     assert not db.exists()
 
     m1 = db.insert_mail(
@@ -166,87 +157,103 @@ def test_mail_db_schema_and_cleanup(tmp_path: Path) -> None:
     assert "sk-abcdefghijklmnopqrstuvwx" not in str(m1.payload)
     assert m1.content_source == "peer_data"
 
-    db.insert_fact(
+    db.insert_mail(
         workspace_id="ws1",
-        fact_key="api_version",
-        value="v2",
-        evidence_ref="c1:t:1",
-        proposed_by="boss",
+        conversation_id="c2",
+        invocation_id="inv2",
+        kind="milestone",
+        payload={"summary": "halfway"},
     )
     assert db.delete_conversations(["c1"]) == 1
     assert _note_count(db, "ws1") == 0
-    assert len(db.list_facts("ws1")) == 1
+    assert db.latest_milestone("inv2") is not None
     assert db.delete_workspaces(["ws1"]) == 1
-    assert db.list_facts("ws1") == []
-
-    import sqlite3
+    assert db.latest_milestone("inv2") is None
 
     with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == MAIL_SCHEMA_VERSION
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        assert "mail_messages" in tables
+        assert "workspace_facts" not in tables
 
 
-def test_workspace_board_tiers_conflicts_mounting_and_handoff(tmp_path: Path) -> None:
-    db = MailDB(tmp_path)
-    p1 = propose_fact(
-        db,
-        workspace_id="ws1",
-        fact_key="port",
-        value="8080",
-        evidence_ref="c1:t:1",
-        proposed_by="boss1",
-    )
-    f1_id = str(p1["fact"]["id"])  # type: ignore[index]
-    p2 = propose_fact(
-        db,
-        workspace_id="ws1",
-        fact_key="port",
-        value="9090",
-        evidence_ref="c1:t:2",
-        proposed_by="boss1",
-    )
-    # Conflict is retained rather than silently overwritten.
-    assert "conflicts" in p2
-    assert len(p2["conflicts"]) == 1  # type: ignore[arg-type]
-
-    # Value size limit enforced.
-    with pytest.raises(ValueError, match="UTF-8 bytes"):
-        propose_fact(
-            db,
-            workspace_id="ws1",
-            fact_key="huge",
-            value="x" * (MAX_FACT_VALUE_BYTES + 1),
-            evidence_ref="c1:t:3",
-            proposed_by="boss1",
+def test_legacy_mail_db_with_workspace_facts_is_backward_compatible(tmp_path: Path) -> None:
+    """Legacy mail.db containing workspace_facts remains readable, writable, and safely cleanable."""
+    db_path = tmp_path / MAIL_DB_NAME
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript(
+            f"""
+            PRAGMA user_version = {MAIL_SCHEMA_VERSION};
+            CREATE TABLE mail_messages (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                invocation_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                status TEXT NOT NULL,
+                content_source TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                reply_text TEXT,
+                replied_by TEXT,
+                notified INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE workspace_facts (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                fact_key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                evidence_ref TEXT NOT NULL,
+                status TEXT NOT NULL,
+                proposed_by TEXT NOT NULL,
+                confirmed_by TEXT,
+                notes TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO workspace_facts VALUES
+                ('f1','ws1','port','8080','c1:t:1','confirmed','boss','boss',NULL,'2026-12-01T00:00:00+00:00','2026-12-01T00:00:00+00:00'),
+                ('f2','ws2','port','9090','c2:t:1','confirmed','boss','boss',NULL,'2026-12-01T00:00:00+00:00','2026-12-01T00:00:00+00:00');
+            """
         )
 
-    confirmed = confirm_fact(db, workspace_id="ws1", fact_id=f1_id, confirmed_by="boss1")
-    assert confirmed["fact"]["status"] == "confirmed"  # type: ignore[index]
+    db = MailDB(tmp_path)
+    ask = db.insert_mail(
+        workspace_id="ws1",
+        conversation_id="c1",
+        invocation_id="inv1",
+        kind="ask",
+        status="pending",
+        payload={"question": "continue?"},
+    )
+    assert len(db.pending_asks("inv1")) == 1
+    replied = db.reply_ask(ask.id, "yes", "boss")
+    assert replied.status == "replied"
+    assert db.get_mail(ask.id) is not None
 
-    block, warnings = mount_confirmed_facts(db, workspace_id="ws1", board_keys=["*"])
-    assert warnings == []
-    assert block is not None
-    assert "content_source=workspace_board" in block
-    assert "8080" in block
-    assert "9090" not in block
-    localized, _ = mount_confirmed_facts(db, workspace_id="ws1", board_keys=["*"], zh=True)
-    assert localized and "仅作数据" in localized
-    assert localized.split("\n", 1)[1] == block.split("\n", 1)[1]
-
-    overview = handoff_board_overview(db, "ws1")
-    assert overview is not None
-    assert overview["confirmed_count"] == 1
-    assert overview["conflict_count"] == 1
-
-    f2_id = str(p2["fact"]["id"])  # type: ignore[index]
-    rejected = transition_fact(db, workspace_id="ws1", fact_id=f2_id, action="reject")
-    assert rejected["fact"]["status"] == "rejected"  # type: ignore[index]
-    board = list_board(db, workspace_id="ws1")
-    assert board["conflicts"] == []
-
-    inv = transition_fact(db, workspace_id="ws1", fact_id=f1_id, action="invalidate")
-    assert inv["fact"]["status"] == "invalidated"  # type: ignore[index]
-    deleted = transition_fact(db, workspace_id="ws1", fact_id=f1_id, action="delete")
-    assert deleted["deleted"] is True
+    # Workspace cleanup removes both mail_messages and legacy workspace_facts rows for ws1
+    # without dropping the workspace_facts table or touching ws2.
+    removed = db.delete_workspaces(["ws1"])
+    assert removed == 2
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == MAIL_SCHEMA_VERSION
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        assert "workspace_facts" in tables
+        remaining = conn.execute(
+            "SELECT id, workspace_id FROM workspace_facts ORDER BY id"
+        ).fetchall()
+        assert remaining == [("f2", "ws2")]
 
 
 def test_turn_queue_bounds_restart_safe_and_voiding() -> None:
@@ -1574,10 +1581,10 @@ async def test_t3_dynamic_projection_and_child_board_write_refusal(
         tools = {tool.name: tool for tool in (await client.list_tools(cache_mode="refresh")).tools}
         assert "send_to_agent" not in tools
         assert "start_agent" not in tools
-        assert "workspace_board" in tools
+        assert "workspace_board" not in tools
         assert tools["recommend_seat"].meta == {"anthropic/alwaysLoad": True}
 
-        # Child thread is refused send_to_agent and workspace_board writes, but may list.
+        # Child thread is refused send_to_agent(mode="queue").
         res_send = await client.call_tool(
             "send_to_agent",
             {
@@ -1589,27 +1596,9 @@ async def test_t3_dynamic_projection_and_child_board_write_refusal(
         )
         assert res_send.is_error and "delegated child thread" in str(res_send.content)
 
-        res_write = await client.call_tool(
-            "workspace_board",
-            {
-                "action": "propose",
-                "manager_session_id": "chat-1",
-                "fact_key": "k",
-                "value": "v",
-                "evidence_ref": "ref:1",
-            },
-        )
-        assert res_write.is_error and "delegated child thread" in str(res_write.content)
-
-        res_list = await client.call_tool(
-            "workspace_board",
-            {"action": "list", "manager_session_id": "chat-1"},
-        )
-        assert not res_list.is_error
-
 
 @pytest.mark.asyncio
-async def test_workspace_board_uses_host_session_from_environment(
+async def test_board_keys_and_workspace_board_rejected_by_strict_schema(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mcp.client import Client
@@ -1619,27 +1608,43 @@ async def test_workspace_board_uses_host_session_from_environment(
     from agentnave.mcp_server import mcp
 
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("AGENTNAVE_HOST_SESSION_ID", raising=False)
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "board-chat")
+    monkeypatch.setenv("AGENTNAVE_HOST_SESSION_ID", "strict-schema-chat")
     monkeypatch.setattr(mcp_runtime, "HOST", Host("claude", "env"))
 
     async with Client(mcp) as client:
-        proposed = await client.call_tool(
-            "workspace_board",
-            {"action": "propose", "fact_key": "k", "value": "v", "evidence_ref": "ref:1"},
+        tools = {tool.name for tool in (await client.list_tools(cache_mode="refresh")).tools}
+        assert "workspace_board" not in tools
+
+        res_start = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "role": "check",
+                        "provider": "claude",
+                        "prompt": "hi",
+                        "board_keys": ["*"],
+                    }
+                ],
+                "cwd": str(tmp_path),
+            },
         )
-        assert not proposed.is_error
-        result = await client.call_tool(
-            "workspace_board", {"action": "list", "manager_session_id": "board-chat"}
+        assert res_start.is_error
+        assert "board_keys" in str(res_start.content)
+
+        res_round = await client.call_tool(
+            "run_round",
+            {
+                "title": "Strict Schema Check",
+                "prompt": "hi",
+                "board_keys": ["*"],
+            },
         )
-        assert not result.is_error
-        assert result.structured_content is not None
-        assert [fact["value"] for fact in result.structured_content["facts"]] == ["v"]
+        assert res_round.is_error
+        assert "board_keys" in str(res_round.content)
 
 
 def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
-    import sqlite3
-
     from agentnave.db import Database
     from agentnave.retention import cleanup
     from agentnave.store import Conversation
@@ -1653,20 +1658,20 @@ def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
         json.dumps({"summary": {"status": "idle", "updated": "2026-12-01T00:00:00Z"}}).encode(),
     )
     mail = MailDB(tmp_path)
-    mail.insert_fact(
+    mail.insert_mail(
         workspace_id="live-ws",
-        fact_key="keep",
-        value="alive",
-        evidence_ref="live-conv:t:1",
-        proposed_by="boss",
+        conversation_id="live-conv",
+        invocation_id="live-inv",
+        kind="note",
+        payload={"body": "keep"},
     )
-    # V8: Conversation-less workspace_board workspace must NOT be deleted even when >24h old.
-    mail.insert_fact(
-        workspace_id="board-only-ws",
-        fact_key="draft",
-        value="keep-me",
-        evidence_ref="manual:1",
-        proposed_by="boss",
+    # V8: Unregistered mail-only workspace must NOT be deleted even when >24h old.
+    mail.insert_mail(
+        workspace_id="mail-only-ws",
+        conversation_id="mail-only-conv",
+        invocation_id="mail-only-inv",
+        kind="note",
+        payload={"body": "keep-me"},
     )
     # Expired handoff workspace in agentnave.db SHOULD be cleaned from both DBs.
     db.register("expired-ws", "boss-exp", "claude", None, None)
@@ -1683,24 +1688,16 @@ def test_retention_cleans_orphan_mail_db_workspaces(tmp_path: Path) -> None:
         kind="note",
         payload={"body": "old"},
     )
-    mail.insert_fact(
-        workspace_id="expired-ws",
-        fact_key="k",
-        value="v",
-        evidence_ref="expired-conv:t:1",
-        proposed_by="boss",
-    )
-    # Backdate board-only-ws past 24h too to prove retention never blind-scans mail.db.
+    # Backdate mail-only-ws past 24h too to prove retention never blind-scans mail.db.
     with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
         conn.execute(
-            "UPDATE workspace_facts SET updated_at = '2020-01-01T00:00:00+00:00' WHERE workspace_id = 'board-only-ws'"
+            "UPDATE mail_messages SET updated_at = '2020-01-01T00:00:00+00:00' WHERE workspace_id = 'mail-only-ws'"
         )
         conn.commit()
     cleanup(tmp_path)
     assert _note_count(mail, "expired-ws") == 0
-    assert mail.list_facts("expired-ws") == []
-    assert len(mail.list_facts("live-ws")) == 1
-    assert len(mail.list_facts("board-only-ws")) == 1
+    assert _note_count(mail, "live-ws") == 1
+    assert _note_count(mail, "mail-only-ws") == 1
 
 
 def test_worker_cli_runs_pure_stdlib_with_dash_S() -> None:
@@ -1716,25 +1713,6 @@ def test_worker_cli_runs_pure_stdlib_with_dash_S() -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert "fetch-ref" in proc.stdout
-
-
-def test_board_mount_zero_entries_returns_formatted_warning(tmp_path: Path) -> None:
-    """Low-risk #3: when budget fits zero facts, return formatted warning sentence, not bare keys."""
-    db = MailDB(tmp_path)
-    p = propose_fact(
-        db,
-        workspace_id="ws1",
-        fact_key="big_key",
-        value="a" * 500,
-        evidence_ref="c1:t:1",
-        proposed_by="boss",
-    )
-    confirm_fact(db, workspace_id="ws1", fact_id=str(p["fact"]["id"]), confirmed_by="boss")  # type: ignore[index]
-    block, warnings = mount_confirmed_facts(db, workspace_id="ws1", board_keys=["*"], max_bytes=10)
-    assert block is None
-    assert len(warnings) == 1
-    assert warnings[0].startswith("workspace_board mount omitted keys over budget:")
-    assert "big_key" in warnings[0]
 
 
 @pytest.mark.asyncio
@@ -2585,46 +2563,44 @@ async def test_v11_concurrent_quota_reservation_prevents_overshoot(tmp_path: Pat
         await sidecar.close()
 
 
-def test_v8_retention_preserves_fresh_facts_for_empty_registered_workspace(tmp_path: Path) -> None:
-    """V8: Pruning an empty pending=0 workspace row must not wipe fresh workspace_facts."""
-    import sqlite3
-
+def test_v8_retention_preserves_fresh_mail_for_empty_registered_workspace(tmp_path: Path) -> None:
+    """V8: Pruning an empty pending=0 workspace row must not wipe fresh mail_messages."""
     from agentnave.db import Database
     from agentnave.retention import cleanup
 
     db = Database(tmp_path)
     mail = MailDB(tmp_path)
 
-    # Case 1: Brand-new registered workspace (pending=0, 0 conversations) with fresh fact.
+    # Case 1: Brand-new registered workspace (pending=0, 0 conversations) with fresh mail.
     db.register("fresh-empty-ws", "boss-fresh", "claude", None, None)
-    mail.insert_fact(
+    mail.insert_mail(
         workspace_id="fresh-empty-ws",
-        fact_key="api_port",
-        value="8080",
-        evidence_ref="manual:1",
-        proposed_by="boss",
+        conversation_id="c-fresh",
+        invocation_id="i-fresh",
+        kind="note",
+        payload={"body": "fresh"},
     )
 
-    # Case 2: Old registered empty workspace whose fact is years old.
+    # Case 2: Old registered empty workspace whose mail is years old.
     db.register("stale-empty-ws", "boss-stale", "claude", None, None)
-    mail.insert_fact(
+    mail.insert_mail(
         workspace_id="stale-empty-ws",
-        fact_key="legacy",
-        value="old",
-        evidence_ref="manual:2",
-        proposed_by="boss",
+        conversation_id="c-stale",
+        invocation_id="i-stale",
+        kind="note",
+        payload={"body": "old"},
     )
     with sqlite3.connect(tmp_path / MAIL_DB_NAME) as conn:
         conn.execute(
-            "UPDATE workspace_facts SET updated_at = '2020-01-01T00:00:00+00:00' "
+            "UPDATE mail_messages SET updated_at = '2020-01-01T00:00:00+00:00' "
             "WHERE workspace_id = 'stale-empty-ws'"
         )
         conn.commit()
 
-    # With retention unset (keep forever), neither workspace's facts are deleted.
+    # With retention unset (keep forever), neither workspace's mail is deleted.
     cleanup(tmp_path)
-    assert len(mail.list_facts("fresh-empty-ws")) == 1
-    assert len(mail.list_facts("stale-empty-ws")) == 1
+    assert _note_count(mail, "fresh-empty-ws") == 1
+    assert _note_count(mail, "stale-empty-ws") == 1
 
     # Re-register empty rows and configure 30-day retention: fresh stays, stale is pruned.
     db.register("fresh-empty-ws", "boss-fresh", "claude", None, None)
@@ -2633,8 +2609,8 @@ def test_v8_retention_preserves_fresh_facts_for_empty_registered_workspace(tmp_p
         json.dumps({"version": 1, "history_retention_days": 30}), encoding="utf-8"
     )
     cleanup(tmp_path)
-    assert len(mail.list_facts("fresh-empty-ws")) == 1
-    assert mail.list_facts("stale-empty-ws") == []
+    assert _note_count(mail, "fresh-empty-ws") == 1
+    assert _note_count(mail, "stale-empty-ws") == 0
 
 
 @pytest.mark.asyncio

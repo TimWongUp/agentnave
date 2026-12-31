@@ -17,6 +17,7 @@
 - 2026-12-04 修订：私聊派发入口按 [ADR-0117](0117-private-dispatch-without-skill.md) 合并。
 - 2026-12-08 修订：第 4 节落地 Codex 原生实时投递、确认与历史写回，开放 T3 主线程和只开会档的 Bot 专用入口；同日二期接入 Claude Code 交互 TUI（[ADR-0056](0056-claude-interactive-runtime.md)）的原生实时引导、弹框互斥与子回合确认；同日三期接入 Antigravity ACP（[ADR-0141](0141-antigravity-runs-over-acp.md)）的并发 `session/prompt` 实时引导与轮间迟到帧过滤。
 - 2026-12-09 修订：第 4 节接入 Pi（[ADR-0148](0148-pi-runs-over-rpc-with-live-steer.md)）与 CodeBuddy 的原生实时引导；不支持实时引导的 CLI 收到 `steer` 时改由服务停轮并在同一会话带消息重开一轮，做法参考 T3 Code（MIT）`apps/server/src/orchestration-v2/CommandPolicy.ts`。
+- 2026-12-31 修订：撤除第 3 节工作区事实板（移除 `workspace_board` 工具、`start_agent`/`run_round` 的 `board_keys` 参数及 `handoff` 的 `board_overview` 回执，净增 boss MCP 工具收敛为 1 个 `send_to_agent`）；保留受控协作通道（`ask`/`milestone`/`note`/`fetch-ref`）、轮间队列与实时 `steer` 全部能力。`mail.db` 维持 `user_version = 1` 不做破坏性迁移：新库仅建 `mail_messages` 表，旧库遗留的 `workspace_facts` 表不强删，服务与托盘在清理工作区时按表是否存在安全清理对应旧行。
 
 ## 背景
 
