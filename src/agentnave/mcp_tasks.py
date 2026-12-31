@@ -642,7 +642,29 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         if session_id is not None and arguments.explicit_model and "model" not in caller_options:
             caller_options = arguments.apply_history(caller_options)
         caller_options = arguments.keep_fast_off(caller_options, seat)
-        options, seat_applied = apply_seat(seat, provider, caller_options)
+        # When resuming an ACP thread whose profile differs from the seat's current profile,
+        # skip applying the seat's model/effort so history restores profile+model together.
+        seat_for_apply = seat
+        if (
+            session_id is not None
+            and provider == "acp"
+            and not arguments.explicit_profile
+            and "profile" in arguments.history
+            and seat is not None
+            and seat.provider == "acp"
+        ):
+            from agentnave.acp_profiles import resolve_acp_profile
+
+            seat_profile = seat.acp_profile
+            if seat_profile is None:
+                try:
+                    resolved_seat = resolve_acp_profile(None)
+                    seat_profile = resolved_seat.id if resolved_seat is not None else None
+                except ValueError:
+                    seat_profile = None
+            if seat_profile != arguments.history["profile"]:
+                seat_for_apply = None
+        options, seat_applied = apply_seat(seat_for_apply, provider, caller_options)
         options = arguments.apply_history(options)
         if provider == "acp" and "profile" not in options:
             from agentnave.acp_profiles import resolve_acp_profile

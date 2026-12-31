@@ -210,12 +210,14 @@ type TurnCompleteCallback = Callable[[str, InvocationResult], Awaitable[TurnCont
 def _extract_private_secrets(extra_env: Mapping[str, str] | None) -> tuple[str, ...]:
     secrets: list[str] = []
     for key, value in (extra_env or {}).items():
-        if len(value) >= 8 and re.search(
-            r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH", key, re.I
+        if len(value) >= 6 and re.search(
+            r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH|COOKIE|SESSION|BEARER|PRIVATE|CERT",
+            key,
+            re.I,
         ):
             secrets.append(value)
             collapsed = " ".join(value.split())
-            if collapsed and collapsed != value and len(collapsed) >= 8:
+            if collapsed and collapsed != value and len(collapsed) >= 6:
                 secrets.append(collapsed)
     return tuple(dict.fromkeys(secrets))
 

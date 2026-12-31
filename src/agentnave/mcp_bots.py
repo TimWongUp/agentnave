@@ -125,6 +125,11 @@ def _bot_provider_options(target: SpecialistTarget) -> tuple[dict[str, ProviderO
         options["fast"] = target.fast
     if target.acp_profile is not None:
         options["profile"] = target.acp_profile
+    elif target.provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        if (resolved := resolve_acp_profile(None)) is not None:
+            options["profile"] = resolved.id
     applied: list[str] = [CLEAN_ACCOUNT_APPLIED] if target.account_kind == "clean" else []
     try:
         if (members := read_members()) is not None:

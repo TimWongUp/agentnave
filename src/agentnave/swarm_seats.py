@@ -354,6 +354,11 @@ def _resolve_bot_swarm_target(
         options["fast"] = fast
     if acp_profile is not None:
         options["profile"] = acp_profile
+    elif provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        if (resolved := resolve_acp_profile(None)) is not None:
+            options["profile"] = resolved.id
     applied: list[str] = []
     if (members := read_members()) is not None:
         members.add_model_options("task", provider, model, options, applied)

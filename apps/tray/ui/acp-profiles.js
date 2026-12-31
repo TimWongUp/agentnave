@@ -47,6 +47,7 @@
   let editingId = null; // null when adding a new profile
   let formState = emptyForm();
   let formError = null;
+  let noticeMessage = null;
   let saving = false;
 
   function emptyForm() {
@@ -203,7 +204,8 @@
         editingId = null;
         editingBaseRevision = null;
         formState = emptyForm();
-        formError = L(
+        formError = null;
+        noticeMessage = L(
           "正在编辑的配置已被其他操作删除，已关闭表单",
           "The profile you were editing was deleted elsewhere; form closed",
         );
@@ -273,6 +275,7 @@
     editingId = null;
     editingBaseRevision = null;
     formError = null;
+    noticeMessage = null;
     if (template) {
       formState = {
         id: template.id,
@@ -295,6 +298,7 @@
     editingId = id;
     editingBaseRevision = revision;
     formError = null;
+    noticeMessage = null;
     formState = {
       id,
       label: profile.label || id,
@@ -529,6 +533,7 @@
           "Connect third-party worker CLIs that speak standard Agent Client Protocol (ACP), stored in acp.json. OpenCode is built-in and managed directly in the Apps panel above.",
         )),
         loadError ? el("p", { className: "acp-error", role: "alert" }, loadError) : null,
+        !loadError && noticeMessage ? el("p", { className: "acp-error", role: "alert" }, noticeMessage) : null,
         entries.length
           ? el("div", { className: "acp-list" }, ...entries.map(([id, profile]) => renderProfileRow(id, profile)))
           : el("div", { className: "acp-empty" },

@@ -340,12 +340,14 @@ class AcpBaseAdapter(AdapterHooks):
         result = self.parse(returncode, stdout, stderr)
         secret_items: list[str] = []
         for key, val in prepared.extra_env.items():
-            if len(val) >= 8 and re.search(
-                r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH", key, re.I
+            if len(val) >= 6 and re.search(
+                r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH|COOKIE|SESSION|BEARER|PRIVATE|CERT",
+                key,
+                re.I,
             ):
                 secret_items.append(val)
                 collapsed = " ".join(val.split())
-                if collapsed and collapsed != val and len(collapsed) >= 8:
+                if collapsed and collapsed != val and len(collapsed) >= 6:
                     secret_items.append(collapsed)
         secrets = sorted(set(secret_items), key=len, reverse=True)
         if not secrets:

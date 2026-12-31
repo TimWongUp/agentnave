@@ -604,12 +604,29 @@ def effective_seat(
         and resumed_seat is not None
         and seat_name.strip() == resumed_seat.strip()
         and "model" in arguments.history
+        and uses_random_candidates(seat_name, host)
     ):
+        default_acp: str | None = None
+        if arguments.provider == "acp":
+            from agentnave.acp_profiles import resolve_acp_profile
+
+            try:
+                resolved = resolve_acp_profile(None)
+                default_acp = resolved.id if resolved is not None else None
+            except ValueError:
+                default_acp = None
         return next(
             (
                 c.alone()
                 for c in [configured, *configured.fallbacks]
-                if (c.provider, c.account, c.model, c.acp_profile)
+                if (
+                    c.provider,
+                    c.account,
+                    c.model,
+                    (c.acp_profile if c.acp_profile is not None else default_acp)
+                    if c.provider == "acp"
+                    else c.acp_profile,
+                )
                 == (
                     arguments.provider,
                     arguments.account,

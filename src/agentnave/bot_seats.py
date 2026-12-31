@@ -255,10 +255,22 @@ def check_session_seat(
     """The candidate of the specialist's current seat a session that ran on this CLI and account
     may continue on. Every continuation, typed or queued, passes here (ADR-0159 §6)."""
     seat = bot.seat()
+    default_acp: str | None = None
+    if provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        try:
+            resolved = resolve_acp_profile(None)
+            default_acp = resolved.id if resolved is not None else None
+        except ValueError:
+            default_acp = None
     for choice in [seat, *seat.fallbacks] if seat is not None else []:
-        if (choice.provider, choice.account) == (provider, account) and (
-            provider != "acp" or choice.acp_profile == acp_profile
-        ):
+        if (choice.provider, choice.account) != (provider, account):
+            continue
+        if provider != "acp":
+            return choice
+        effective_choice = choice.acp_profile if choice.acp_profile is not None else default_acp
+        if effective_choice == acp_profile:
             return choice
     where = f"account={account}" if account is not None else "default account"
     profile_note = f", profile={acp_profile}" if provider == "acp" and acp_profile else ""
