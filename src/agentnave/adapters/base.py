@@ -18,6 +18,7 @@ from agentnave.models import (
     InvocationStatus,
     ProviderActivity,
     ProviderOption,
+    TokenUsage,
 )
 from agentnave.native_prompts import NativePrompt
 from agentnave.native_sessions import clean_model as clean_model
@@ -184,6 +185,7 @@ class ParsedProviderResult:
     session_id: str | None = None
     error_message: str | None = None
     warnings: tuple[str, ...] = ()
+    usage: TokenUsage | None = None
 
 
 class ProviderAdapter(Protocol):

@@ -69,6 +69,7 @@ class Turn:
     _size: int = 0
     _reasoning: bool = False
     _waiting_state: tuple[bool, frozenset[str]] = (False, frozenset())
+    _usage: dict[str, int | float] | None = None
 
     def __post_init__(self) -> None:
         self.work = Work(self.native)
@@ -132,6 +133,27 @@ class Turn:
             return True
         if kind == "usage_update":
             self.work.at_boundary = True
+            raw_usage = obj(update.get("usage")) or update
+            parsed_usage: dict[str, int | float] = {}
+            for dst, keys in (
+                ("input_tokens", ("input_tokens", "inputTokens")),
+                ("output_tokens", ("output_tokens", "outputTokens")),
+                ("cached_input_tokens", ("cached_input_tokens", "cachedInputTokens")),
+                ("reasoning_output_tokens", ("reasoning_output_tokens", "reasoningOutputTokens")),
+                ("total_tokens", ("total_tokens", "totalTokens")),
+            ):
+                for key in keys:
+                    val = raw_usage.get(key)
+                    if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                        parsed_usage[dst] = val
+                        break
+            for key in ("cost_usd", "costUSD"):
+                val = raw_usage.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and val >= 0:
+                    parsed_usage["cost_usd"] = float(val)
+                    break
+            if parsed_usage:
+                self._usage = parsed_usage
             return True
         return False
 
@@ -172,6 +194,8 @@ class Turn:
         }
         if self.fallback_effort and (native_model is None or native_model == self.fallback_model):
             payload["effort"] = self.fallback_effort
+        if self._usage:
+            payload["usage"] = dict(self._usage)
         return {
             "event": "result",
             "result": payload,

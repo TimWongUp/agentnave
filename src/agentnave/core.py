@@ -2642,6 +2642,7 @@ class InvocationManager:
                 _duration_ms(started),
                 warnings=(*parsed.warnings, background_cancel_warning(bg_cancel_tasks)),
                 capture_incomplete=capture_incomplete,
+                usage=parsed.usage,
             )
             return _scrub(
                 await self._observe(record, adapter, result, None, stdout.data, stderr.data)
@@ -2662,6 +2663,7 @@ class InvocationManager:
                 progress_heads=tuple(record.progress_heads),
                 # Only the supervisor reports this code here: it could not start the provider.
                 never_started=error is not None and error.code == "launch_error",
+                usage=parsed.usage,
             )
             return _scrub(
                 await self._observe(
@@ -2688,6 +2690,7 @@ class InvocationManager:
             progress_heads=tuple(record.progress_heads)
             if parsed.status is not InvocationStatus.SUCCEEDED
             else (),
+            usage=parsed.usage,
         )
         return _scrub(
             await self._observe(

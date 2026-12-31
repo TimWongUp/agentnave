@@ -39,6 +39,7 @@ class ChangeSummary:
     changed_files_from_base: tuple[str, ...] = ()
     truncated: bool = False
     diff_base_oid: str | None = None
+    diff_shortstat: str | None = None
     task_changed_files: tuple[str, ...] = ()
     task_changed_files_truncated: bool = False
     uncommitted: bool | None = None
@@ -229,6 +230,59 @@ def _changed_paths(wt_path: Path, base_oid: str, status_raw: bytes) -> list[str]
     return sorted(found)
 
 
+def _untracked_count(status_raw: bytes) -> int:
+    """Count untracked file entries from `git status --porcelain=v2 -z` output."""
+    if not status_raw:
+        return 0
+    count = 0
+    tokens = status_raw.split(b"\x00")
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if not entry:
+            continue
+        if entry.startswith(b"? "):
+            count += 1
+        elif entry.startswith(b"2 "):
+            # Rename/copy entries consume a second NUL-terminated original path token.
+            i += 1
+    return count
+
+
+def _diff_shortstat(wt_path: Path, base_oid: str, status_raw: bytes) -> str | None:
+    """Measured `git diff --shortstat` from base_oid to working tree, never raising."""
+    if not _OID_RE.fullmatch(base_oid):
+        return None
+    stat = ""
+    try:
+        res = run_git(
+            [
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--ignore-submodules=all",
+                "--shortstat",
+                base_oid,
+                "--",
+            ],
+            cwd=wt_path,
+            allowed_exit_codes=(0, 1, 128),
+        )
+        if res.returncode == 0:
+            stat = res.stdout.decode("utf-8", errors="replace").strip()
+    except (IsolationError, OSError):
+        stat = ""
+    untracked = _untracked_count(status_raw)
+    if stat and untracked:
+        return f"{stat}, {untracked} untracked"
+    if stat:
+        return stat
+    if untracked:
+        return f"{untracked} untracked"
+    return None
+
+
 def _read_head_and_branch(wt_path: Path) -> tuple[str, str | None]:
     head_oid = (
         run_git(["rev-parse", "--verify", "HEAD^{commit}"], cwd=wt_path)
@@ -255,6 +309,7 @@ def summarize_record_changes(record: IsolatedRecord) -> ChangeSummary:
         status_raw = run_git(STATUS_ARGS, cwd=wt_path).stdout
         combined = _changed_paths(wt_path, record.base_oid, status_raw)
         diff_base_oid = _resolve_diff_base_oid(wt_path, record.base_oid, actual_branch)
+        diff_shortstat = _diff_shortstat(wt_path, diff_base_oid, status_raw)
         task_combined = (
             combined
             if diff_base_oid == record.base_oid
@@ -271,6 +326,7 @@ def summarize_record_changes(record: IsolatedRecord) -> ChangeSummary:
             changed_files_from_base=tuple(combined[:MAX_SUMMARY_FILES]),
             truncated=len(combined) > MAX_SUMMARY_FILES,
             diff_base_oid=diff_base_oid,
+            diff_shortstat=diff_shortstat,
             task_changed_files=tuple(task_combined[:MAX_SUMMARY_FILES]),
             task_changed_files_truncated=len(task_combined) > MAX_SUMMARY_FILES,
             uncommitted=bool(status_raw),

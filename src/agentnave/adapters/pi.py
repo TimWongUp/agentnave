@@ -27,7 +27,12 @@ from agentnave.adapters.base import (
     parse_steer_ack_event,
     session_field,
 )
-from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity
+from agentnave.models import (
+    InvocationRequest,
+    InvocationStatus,
+    ProviderActivity,
+    token_usage,
+)
 from agentnave.native_sessions import message_model
 from agentnave.temp_dir import usable_temp_dir
 from agentnave.timeline import Update
@@ -63,15 +68,15 @@ def _capture_line(line: bytes) -> bytes:
         kept = {"type": kind, "id": event.get("id")}
     elif kind == "message_end" and object_dict(event.get("message")).get("role") == "assistant":
         message = object_dict(event.get("message"))
-        kept = {
-            "type": kind,
-            "message": {
-                "role": "assistant",
-                "content": [{"type": "text", "text": _text(message)}],
-                "stopReason": message.get("stopReason"),
-                "errorMessage": message.get("errorMessage"),
-            },
+        msg_payload: dict[str, object] = {
+            "role": "assistant",
+            "content": [{"type": "text", "text": _text(message)}],
+            "stopReason": message.get("stopReason"),
+            "errorMessage": message.get("errorMessage"),
         }
+        if raw_usage := object_dict(message.get("usage")):
+            msg_payload["usage"] = raw_usage
+        kept = {"type": kind, "message": msg_payload}
     elif kind == "agent_end":
         kept = {"type": kind}
     elif kind == "agent_settled":
@@ -274,6 +279,21 @@ class PiAdapter(AdapterHooks):
         complete = last.get("type") == "agent_end" or (
             last.get("type") == "agent_settled" and last.get("aborted") is not True
         )
+        raw_usage = object_dict(message.get("usage"))
+        cost_obj = object_dict(raw_usage.get("cost"))
+        usage = (
+            token_usage(
+                input_tokens=raw_usage.get("input", raw_usage.get("input_tokens")),
+                output_tokens=raw_usage.get("output", raw_usage.get("output_tokens")),
+                cached_input_tokens=raw_usage.get(
+                    "cacheRead", raw_usage.get("cached_input_tokens")
+                ),
+                total_tokens=raw_usage.get("totalTokens", raw_usage.get("total_tokens")),
+                cost_usd=cost_obj.get("total") if cost_obj else raw_usage.get("cost_usd"),
+            )
+            if raw_usage
+            else None
+        )
         foreign = _FOREIGN_SESSION.search(stderr.decode(errors="replace"))
         if foreign is not None:
             error = error_summary(
@@ -281,9 +301,11 @@ class PiAdapter(AdapterHooks):
                 "continue it from that cwd",
                 "pi session belongs to another working directory",
             )
-            return ParsedProviderResult(InvocationStatus.FAILED, output, session_id, error)
+            return ParsedProviderResult(
+                InvocationStatus.FAILED, output, session_id, error, usage=usage
+            )
         if returncode == 0 and complete and stop_reason == "stop":
-            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id)
+            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id, usage=usage)
         raw_error = message.get("errorMessage")
         fallback = (
             f"pi exited with status {returncode}"
@@ -301,4 +323,4 @@ class PiAdapter(AdapterHooks):
             if "no api key" in lowered or "/login" in lowered
             else failure_status(error)
         )
-        return ParsedProviderResult(status, output, session_id, error)
+        return ParsedProviderResult(status, output, session_id, error, usage=usage)

@@ -191,11 +191,34 @@ class TaskIsolationSummaryPayload(TypedDict):
     head_oid: NotRequired[str]
     actual_branch: NotRequired[str]
     diff_base_oid: NotRequired[str]
+    diff_shortstat: NotRequired[str]
     task_changed_files: NotRequired[list[str]]
     truncated: NotRequired[bool]
     uncommitted: NotRequired[bool]
     auto_released: NotRequired[bool]
     error: NotRequired[str]
+
+
+class TokenUsagePayload(TypedDict):
+    input_tokens: NotRequired[int]
+    output_tokens: NotRequired[int]
+    cached_input_tokens: NotRequired[int]
+    reasoning_output_tokens: NotRequired[int]
+    total_tokens: NotRequired[int]
+    cost_usd: NotRequired[float]
+
+
+class ObservedFactsPayload(TypedDict):
+    """Server-measured delivery facts, clearly separated from the worker's self-reported output."""
+
+    status: NotRequired[Literal["succeeded", "failed", "blocked", "cancelled"]]
+    elapsed_ms: NotRequired[int]
+    usage: NotRequired[TokenUsagePayload]
+    diff_shortstat: NotRequired[str]
+    task_changed_files: NotRequired[list[str]]
+    task_changed_files_truncated: NotRequired[bool]
+    uncommitted_changes: NotRequired[bool]
+    warnings: NotRequired[list[str]]
 
 
 class DeliveryFields(TypedDict):
@@ -257,6 +280,8 @@ class InvocationFields(DeliveryFields):
     background_reply: NotRequired[str]  # masked, bounded preview; include_output only
     session_id: NotRequired[str]
     message_id: NotRequired[str]  # terminal saved task, referencable by forward
+    usage: NotRequired[TokenUsagePayload]
+    facts: NotRequired[ObservedFactsPayload]
     warnings: NotRequired[list[str]]
 
 
@@ -407,6 +432,7 @@ class SeatRunPayload(DeliveryFields, WaitAttachmentFields):
     skipped: NotRequired[bool]
     message_id: NotRequired[str]
     session_id: NotRequired[str]
+    usage: NotRequired[TokenUsagePayload]
 
 
 class CommittedEntryPayload(TypedDict):

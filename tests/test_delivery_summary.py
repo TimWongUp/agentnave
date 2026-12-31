@@ -1,0 +1,533 @@
+"""Tests for P1-1 dual-column delivery summary: TokenUsage, diff_shortstat, and compact wait(0) progress."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import subprocess
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from fake_cli import write_fake_cli
+from mcp import Client
+from mcp_types import TextContent
+
+from agentnave import mcp_runtime
+from agentnave.adapters.antigravity import AntigravityAdapter
+from agentnave.adapters.base import AdapterHooks
+from agentnave.adapters.claude import ClaudeAdapter
+from agentnave.adapters.codebuddy import CodeBuddyAdapter
+from agentnave.adapters.codex import CodexAdapter
+from agentnave.adapters.grok import GrokAdapter
+from agentnave.adapters.pi import PiAdapter
+from agentnave.core import TASK_SEPARATOR
+from agentnave.host import Host
+from agentnave.isolated.manager import IsolatedDirs
+from agentnave.mcp_server import mcp
+from agentnave.models import InvocationStatus, TokenUsage, token_usage
+
+
+def _installed(_adapter: AdapterHooks) -> bool:
+    return True
+
+
+def _data(reply: Any) -> dict[str, Any]:
+    if reply.structured_content is not None:
+        return cast(dict[str, Any], reply.structured_content)
+    return cast(dict[str, Any], json.loads(cast(TextContent, reply.content[0]).text))
+
+
+def _git(cwd: Path, *args: str) -> str:
+    res = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return res.stdout.strip()
+
+
+def _init_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    _git(path, "init", "-b", "main")
+    _git(path, "config", "user.email", "test@example.com")
+    _git(path, "config", "user.name", "Test")
+    (path / "app.py").write_text("line1\nline2\nline3\n", encoding="utf-8")
+    _git(path, "add", "app.py")
+    _git(path, "commit", "-m", "initial")
+    return path
+
+
+# ---------------------------------------------------------------------------
+# 1. TokenUsage extraction across mainstream adapters
+# ---------------------------------------------------------------------------
+
+
+def test_token_usage_omits_none_and_rejects_invalid_values() -> None:
+    assert token_usage() is None
+    assert token_usage(input_tokens=-1, output_tokens=True, cost_usd=float("nan")) is None
+    usage = token_usage(input_tokens=120, output_tokens=45, cached_input_tokens=30, cost_usd=0.0125)
+    assert usage is not None
+    assert usage == TokenUsage(
+        input_tokens=120,
+        output_tokens=45,
+        cached_input_tokens=30,
+        cost_usd=0.0125,
+    )
+    assert usage.to_dict() == {
+        "input_tokens": 120,
+        "output_tokens": 45,
+        "cached_input_tokens": 30,
+        "cost_usd": 0.0125,
+    }
+
+
+def test_adapter_usage_extraction_for_codex_claude_codebuddy_grok_pi_and_antigravity() -> None:
+    # Codex (turn.completed.usage, including codex_app_server fields)
+    codex_stdout = "\n".join(
+        [
+            json.dumps({"type": "thread.started", "thread_id": "t-1"}),
+            json.dumps(
+                {
+                    "type": "item.completed",
+                    "item": {"type": "agent_message", "text": "done", "phase": "final_answer"},
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "turn.completed",
+                    "usage": {
+                        "input_tokens": 1000,
+                        "cached_input_tokens": 400,
+                        "output_tokens": 250,
+                        "reasoning_output_tokens": 80,
+                    },
+                }
+            ),
+        ]
+    ).encode()
+    codex_res = CodexAdapter().parse(0, codex_stdout, b"")
+    assert codex_res.status is InvocationStatus.SUCCEEDED
+    assert codex_res.usage == TokenUsage(
+        input_tokens=1000,
+        output_tokens=250,
+        cached_input_tokens=400,
+        reasoning_output_tokens=80,
+    )
+
+    # Claude & CodeBuddy (result event with usage + total_cost_usd)
+    claude_stdout = (
+        json.dumps(
+            {
+                "type": "result",
+                "subtype": "success",
+                "result": "ok",
+                "session_id": "c-1",
+                "usage": {
+                    "input_tokens": 500,
+                    "cache_read_input_tokens": 200,
+                    "output_tokens": 120,
+                },
+                "total_cost_usd": 0.042,
+            }
+        ).encode()
+        + b"\n"
+    )
+    for adapter in (ClaudeAdapter(), CodeBuddyAdapter()):
+        res = adapter.parse(0, claude_stdout, b"")
+        assert res.status is InvocationStatus.SUCCEEDED
+        assert res.usage == TokenUsage(
+            input_tokens=500,
+            output_tokens=120,
+            cached_input_tokens=200,
+            cost_usd=0.042,
+        )
+
+    # Grok: aggregated modelUsage across models
+    grok_model_usage = "\n".join(
+        [
+            json.dumps({"type": "text", "data": "answer"}),
+            json.dumps(
+                {
+                    "type": "end",
+                    "sessionId": "g-1",
+                    "stopReason": "end_turn",
+                    "modelUsage": {
+                        "grok-4": {
+                            "inputTokens": 300,
+                            "outputTokens": 70,
+                            "cacheReadInputTokens": 100,
+                            "reasoningTokens": 20,
+                            "costUSD": 0.01,
+                        },
+                        "grok-4-fast": {
+                            "inputTokens": 150,
+                            "outputTokens": 30,
+                            "costUSD": 0.005,
+                        },
+                    },
+                }
+            ),
+        ]
+    ).encode()
+    grok_res = GrokAdapter().parse(0, grok_model_usage, b"")
+    assert grok_res.usage is not None
+    assert grok_res.usage.input_tokens == 450
+    assert grok_res.usage.output_tokens == 100
+    assert grok_res.usage.cached_input_tokens == 100
+    assert grok_res.usage.reasoning_output_tokens == 20
+    assert grok_res.usage.cost_usd == pytest.approx(0.015)
+
+    # Grok: top-level usage
+    grok_top = "\n".join(
+        [
+            json.dumps({"type": "text", "data": "answer"}),
+            json.dumps(
+                {
+                    "type": "end",
+                    "session_id": "g-2",
+                    "usage": {"input_tokens": 90, "output_tokens": 10, "total_tokens": 100},
+                }
+            ),
+        ]
+    ).encode()
+    grok_top_res = GrokAdapter().parse(0, grok_top, b"")
+    assert grok_top_res.usage == TokenUsage(input_tokens=90, output_tokens=10, total_tokens=100)
+
+    # Pi: assistant message_end usage
+    pi_stdout = "\n".join(
+        [
+            json.dumps({"type": "session", "id": "p-1"}),
+            json.dumps(
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "pi reply"}],
+                        "stopReason": "stop",
+                        "usage": {
+                            "input": 210,
+                            "output": 40,
+                            "cacheRead": 50,
+                            "totalTokens": 300,
+                            "cost": {"total": 0.002},
+                        },
+                    },
+                }
+            ),
+            json.dumps({"type": "agent_end"}),
+        ]
+    ).encode()
+    pi_res = PiAdapter().parse(0, pi_stdout, b"")
+    assert pi_res.usage == TokenUsage(
+        input_tokens=210,
+        output_tokens=40,
+        cached_input_tokens=50,
+        total_tokens=300,
+        cost_usd=0.002,
+    )
+
+    # Antigravity: real token usage extracted; missing/context-only usage stays None
+    agy_with_usage = (
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "a-1",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "usage": {"input_tokens": 120, "output_tokens": 30},
+                },
+            }
+        ).encode()
+        + b"\n"
+    )
+    agy_without_usage = (
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "conversation_id": "a-2",
+                    "status": "SUCCESS",
+                    "response": "ok",
+                    "usage": {"used": 4096, "size": 128000},
+                },
+            }
+        ).encode()
+        + b"\n"
+    )
+    assert AntigravityAdapter().parse(0, agy_with_usage, b"").usage == TokenUsage(
+        input_tokens=120, output_tokens=30
+    )
+    assert AntigravityAdapter().parse(0, agy_without_usage, b"").usage is None
+
+    # No usage reported -> stays None
+    no_usage_claude = (
+        json.dumps(
+            {"type": "result", "subtype": "success", "result": "ok", "session_id": "c-2"}
+        ).encode()
+        + b"\n"
+    )
+    assert ClaudeAdapter().parse(0, no_usage_claude, b"").usage is None
+
+
+# ---------------------------------------------------------------------------
+# 2. Isolated directory diff_shortstat (committed, uncommitted, untracked, 0 changes)
+# ---------------------------------------------------------------------------
+
+
+def test_isolated_summary_diff_shortstat_cases(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    isolated = IsolatedDirs(tmp_path / "data")
+
+    # Case A: 0 changes -> diff_shortstat omitted (None)
+    wt_clean = isolated.create(repo, workspace_id="ws-clean")
+    summary_clean = isolated.summarize_changes(wt_clean.id)
+    assert summary_clean.summary_status == "complete"
+    assert summary_clean.diff_shortstat is None
+    assert summary_clean.task_changed_files == ()
+
+    # Case B: committed change -> standard git diff --shortstat
+    wt_commit = isolated.create(repo, workspace_id="ws-commit")
+    wt_commit_path = Path(wt_commit.worktree_path)
+    (wt_commit_path / "app.py").write_text("line1\nchanged\nline3\nadded\n", encoding="utf-8")
+    _git(wt_commit_path, "add", "app.py")
+    _git(wt_commit_path, "commit", "-m", "update app")
+    summary_commit = isolated.summarize_changes(wt_commit.id)
+    assert summary_commit.diff_shortstat is not None
+    assert "1 file changed" in summary_commit.diff_shortstat
+    assert "2 insertions(+)" in summary_commit.diff_shortstat
+    assert "1 deletion(-)" in summary_commit.diff_shortstat
+    assert summary_commit.uncommitted is False
+
+    # Case C: uncommitted tracked edit + untracked file
+    (wt_commit_path / "app.py").write_text(
+        "line1\nchanged\nline3\nadded\nextra\n", encoding="utf-8"
+    )
+    (wt_commit_path / "new_file.txt").write_text("hello\n", encoding="utf-8")
+    summary_dirty = isolated.summarize_changes(wt_commit.id)
+    assert summary_dirty.diff_shortstat is not None
+    assert "1 file changed" in summary_dirty.diff_shortstat
+    assert "3 insertions(+)" in summary_dirty.diff_shortstat
+    assert "1 untracked" in summary_dirty.diff_shortstat
+    assert summary_dirty.uncommitted is True
+
+
+# ---------------------------------------------------------------------------
+# 3. End-to-end MCP delivery: usage, diff_shortstat, dual-column facts, and compact wait(0)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mcp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr(mcp_runtime, "HOST", Host())
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+    monkeypatch.setattr(AdapterHooks, "is_installed", _installed)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    yield bin_dir
+
+
+@pytest.mark.asyncio
+async def test_wait_and_artifacts_expose_usage_diff_shortstat_and_observed_facts(
+    tmp_path: Path, mcp_env: Path
+) -> None:
+    repo = _init_repo(tmp_path / "repo")
+    write_fake_cli(
+        mcp_env,
+        "claude",
+        "import json, pathlib, subprocess, sys\n"
+        f"prompt = sys.stdin.read().split({TASK_SEPARATOR!r}, 1)[0].strip()\n"
+        "cwd = pathlib.Path.cwd()\n"
+        "if prompt == 'EDIT_COMMIT':\n"
+        "    (cwd / 'app.py').write_text('line1\\nupdated\\nline3\\n', encoding='utf-8')\n"
+        "    subprocess.run(['git', 'add', 'app.py'], cwd=cwd, check=True)\n"
+        "    subprocess.run(['git', 'commit', '-m', 'edit'], cwd=cwd, check=True)\n"
+        "    reply = '## 交付头\\n- **结论**：Updated app.py\\n- **产物**：`app.py`\\n'\n"
+        "    usage = {'input_tokens': 320, 'cache_read_input_tokens': 100, 'output_tokens': 80}\n"
+        "    cost = 0.012\n"
+        "elif prompt == 'CLAIM_BUT_NO_EDIT':\n"
+        "    reply = '## 交付头\\n- **结论**：Claimed edit\\n- **产物**：`app.py`\\n'\n"
+        "    usage = None\n"
+        "    cost = None\n"
+        "else:\n"
+        "    reply = 'plain ok'\n"
+        "    usage = None\n"
+        "    cost = None\n"
+        "event = {'type': 'result', 'subtype': 'success', 'result': reply, 'session_id': 's-' + prompt}\n"
+        "if usage is not None:\n"
+        "    event['usage'] = usage\n"
+        "    event['total_cost_usd'] = cost\n"
+        "print(json.dumps(event))\n",
+    )
+
+    async with Client(mcp) as client:
+        # Task 1: isolated write task with real edit + usage
+        started = _data(
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "role": "edit",
+                            "provider": "claude",
+                            "prompt": "EDIT_COMMIT",
+                            "access": "write",
+                            "isolation": {},
+                        }
+                    ],
+                    "cwd": str(repo),
+                    "manager_session_id": "boss-1",
+                },
+            )
+        )
+        inv1 = started["invocation_id"]
+        conv1 = started["conversation_id"]
+        waited1 = _data(
+            await client.call_tool("wait", {"ids": [inv1], "manager_session_id": "boss-1"})
+        )
+        update1 = waited1["updates"][0]
+        assert update1["usage"] == {
+            "input_tokens": 320,
+            "output_tokens": 80,
+            "cached_input_tokens": 100,
+            "cost_usd": 0.012,
+        }
+        facts1 = update1["facts"]
+        assert facts1["status"] == "succeeded"
+        assert facts1["usage"] == update1["usage"]
+        assert "1 file changed" in facts1["diff_shortstat"]
+        assert facts1["task_changed_files"] == ["app.py"]
+        assert "uncommitted_changes" not in facts1
+
+        # Re-read with detail="card" and detail="outline" to verify dual-column separation
+        for detail in ("card", "outline"):
+            view = _data(
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": [inv1],
+                        "wait_seconds": 0,
+                        "detail": detail,
+                        "manager_session_id": "boss-1",
+                    },
+                )
+            )
+            row = view["updates"][0]
+            assert "output" not in row
+            assert row["facts"]["diff_shortstat"] == facts1["diff_shortstat"]
+            assert row["facts"]["usage"] == update1["usage"]
+            assert row["isolation"]["diff_shortstat"] == facts1["diff_shortstat"]
+            if detail == "card":
+                assert "Updated app.py" in row["conclusion"]
+
+        # read_conversation(mode="artifacts") exposes declared artifacts vs isolation diff_shortstat + usage
+        ledger = _data(
+            await client.call_tool(
+                "read_conversation",
+                {
+                    "conversation_id": conv1,
+                    "manager_session_id": "boss-1",
+                    "mode": "artifacts",
+                },
+            )
+        )
+        (artifact_item,) = ledger["items"]
+        assert "app.py" in artifact_item["declared"]
+        assert "1 file changed" in artifact_item["isolation"]["diff_shortstat"]
+        assert artifact_item["usage"] == update1["usage"]
+
+        # Task 2: worker claims edit in self-report, but server observes 0 changes & no usage
+        started2 = _data(
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "role": "noop",
+                            "provider": "claude",
+                            "prompt": "CLAIM_BUT_NO_EDIT",
+                            "access": "write",
+                            "isolation": {},
+                        }
+                    ],
+                    "cwd": str(repo),
+                    "manager_session_id": "boss-1",
+                },
+            )
+        )
+        waited2 = _data(
+            await client.call_tool(
+                "wait", {"ids": [started2["invocation_id"]], "manager_session_id": "boss-1"}
+            )
+        )
+        update2 = waited2["updates"][0]
+        assert "usage" not in update2
+        assert update2["facts"]["task_changed_files"] == []
+        assert "diff_shortstat" not in update2["facts"]
+
+
+@pytest.mark.asyncio
+async def test_wait_zero_returns_compact_progress_heads_and_activity(
+    tmp_path: Path, mcp_env: Path
+) -> None:
+    gate = tmp_path / "release"
+    write_fake_cli(
+        mcp_env,
+        "claude",
+        "import json, os, sys, time\n"
+        f"gate = {str(gate)!r}\n"
+        "msgs = [\n"
+        "    'step 1   with   spaces\\n\\nline2',\n"
+        "    'step 2\\n\\tindented',\n"
+        "    'step 3   noisy\\n\\n\\noutput',\n"
+        "    'step 4\\n  latest   progress   item',\n"
+        "]\n"
+        "for idx, text in enumerate(msgs):\n"
+        "    print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'text', 'text': text}]}}), flush=True)\n"
+        "    if idx == len(msgs) - 1:\n"
+        "        print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'id': 't1', 'name': 'Bash'}]}}), flush=True)\n"
+        "while not os.path.exists(gate):\n"
+        "    time.sleep(0.03)\n"
+        "print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'done', 'session_id': 's-prog'}), flush=True)\n",
+    )
+
+    async with Client(mcp) as client:
+        started = _data(
+            await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"role": "prog", "provider": "claude", "prompt": "run"}],
+                    "cwd": str(tmp_path),
+                },
+            )
+        )
+        inv = started["invocation_id"]
+        peek: dict[str, Any] = {}
+        async with asyncio.timeout(5):
+            while True:
+                res = _data(await client.call_tool("wait", {"ids": [inv], "wait_seconds": 0}))
+                peek = res["updates"][0]
+                if peek.get("activity", {}).get("tool_name") == "Bash" and peek.get(
+                    "progress_heads"
+                ):
+                    break
+                await asyncio.sleep(0.05)
+
+        heads = cast(list[str], peek["progress_heads"])
+        assert len(heads) == 2
+        assert heads == ["step 3 noisy output", "step 4 latest progress item"]
+        assert all("\n" not in h and "  " not in h and len(h) <= 200 for h in heads)
+        assert isinstance(peek["progress_age_ms"], int)
+        assert peek["activity"]["kind"] == "tool"
+        assert peek["activity"]["tool_name"] == "Bash"
+
+        gate.touch()
+        done = _data(await client.call_tool("wait", {"ids": [inv]}))
+        assert done["updates"][0]["status"] == "succeeded"

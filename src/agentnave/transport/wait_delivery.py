@@ -16,7 +16,7 @@ from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.packer import Detail
 from agentnave.transport.report_pages import PAGE_RESERVE, budget, cursor_next, deliver, report_page
 from agentnave.transport.report_pages import WAIT_BYTES as WAIT_BYTES
-from agentnave.transport.reports import REPORT_NOTICE, project_report
+from agentnave.transport.reports import REPORT_NOTICE, observed_facts, project_report
 from agentnave.transport.sections import SectionLocation, index_message, wait_summary
 
 if TYPE_CHECKING:
@@ -238,6 +238,8 @@ def _collect(
         locator: dict[str, object] = {"invocation_id": invocation}
         rows.append((row, locator))
         if update["status"] != "running":
+            if "facts" not in row and (facts := observed_facts(row)):
+                row["facts"] = facts
             _terminal(row)
             if output := update.pop("output", None):
                 ref = update.get("message_id")

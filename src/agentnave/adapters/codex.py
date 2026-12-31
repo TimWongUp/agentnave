@@ -42,7 +42,14 @@ from agentnave.adapters.base import (
 )
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import CODEX_REQUESTS, codex_answered, codex_output_reset
-from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity, ProviderOption
+from agentnave.models import (
+    InvocationRequest,
+    InvocationStatus,
+    ProviderActivity,
+    ProviderOption,
+    TokenUsage,
+    token_usage,
+)
 from agentnave.timeline import Update
 
 _DESKTOP_CODEX_PATHS = (
@@ -662,6 +669,18 @@ class CodexAdapter(AdapterHooks):
             ),
             None,
         )
+        raw_usage = object_dict(terminal.get("usage")) if terminal is not None else {}
+        usage: TokenUsage | None = (
+            token_usage(
+                input_tokens=raw_usage.get("input_tokens"),
+                output_tokens=raw_usage.get("output_tokens"),
+                cached_input_tokens=raw_usage.get("cached_input_tokens"),
+                reasoning_output_tokens=raw_usage.get("reasoning_output_tokens"),
+                total_tokens=raw_usage.get("total_tokens"),
+            )
+            if raw_usage
+            else None
+        )
 
         if returncode == 0 and terminal is not None and terminal.get("type") == "turn.completed":
             if not output.strip():
@@ -670,8 +689,9 @@ class CodexAdapter(AdapterHooks):
                     output,
                     session_id,
                     error_message="codex turn completed without a reply",
+                    usage=usage,
                 )
-            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id)
+            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id, usage=usage)
 
         error_event = next(
             (event for event in reversed(events) if event.get("type") in ("turn.failed", "error")),
@@ -698,4 +718,4 @@ class CodexAdapter(AdapterHooks):
             if "401 unauthorized" in message.lower()
             else failure_status(message)
         )
-        return ParsedProviderResult(status, output, session_id, error_message=message)
+        return ParsedProviderResult(status, output, session_id, error_message=message, usage=usage)
