@@ -151,20 +151,19 @@ def porcelain_v2_paths(status_z: bytes) -> tuple[list[str], list[str]]:
     return all_paths, untracked
 
 
+def stat_fingerprint(target: Path) -> str:
+    """Metadata only, without following the final link or reading file contents."""
+    try:
+        st = target.lstat()
+    except FileNotFoundError:
+        return "missing"
+    return f"{st.st_mode}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}"
+
+
 def _stat_fingerprint(worktree_path: Path, paths: list[str]) -> bytes:
-    """Metadata-only fingerprint of dirty/untracked entries without reading file contents."""
-    lines: list[bytes] = []
-    for rel in sorted(set(paths)):
-        target = worktree_path / rel
-        try:
-            st = target.lstat()
-        except FileNotFoundError:
-            lines.append(f"{rel}\tmissing\n".encode())
-        else:
-            lines.append(
-                f"{rel}\t{st.st_mode}:{st.st_size}:{st.st_mtime_ns}:{st.st_ctime_ns}\n".encode()
-            )
-    return b"".join(lines)
+    return b"".join(
+        f"{rel}\t{stat_fingerprint(worktree_path / rel)}\n".encode() for rel in sorted(set(paths))
+    )
 
 
 def compute_digest(
