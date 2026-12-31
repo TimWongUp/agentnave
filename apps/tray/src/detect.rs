@@ -146,6 +146,12 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// outside the lock; successful updates made during a probe keep their verified versions.
 /// A later probe can still observe external version changes.
 pub fn detected(refresh: bool, codex_source: impl Fn() -> Option<String> + Sync) -> Value {
+    // A test run would start this machine's own CLIs, with the account and settings of whichever
+    // session the developer runs it from.
+    if cfg!(test) {
+        let absent = PROVIDERS.map(|provider| (provider.to_owned(), failure(provider, None, "")));
+        return Value::Object(absent.into_iter().collect());
+    }
     detected_with(
         refresh,
         &CACHE,
