@@ -184,7 +184,8 @@ class Writer:
         self._bytes = 0
         self._ready = asyncio.Event()
         self._closing = False
-        self._open_stream = False
+        self._streamed_ids: set[str] = set()
+        self._saw_unnamed_append = False
         self._secrets: tuple[str, ...] = ()
         self._phase: tuple[str, int] | None = None
         self._job = asyncio.create_task(self._run())
@@ -205,19 +206,37 @@ class Writer:
             len(v.encode(errors="replace")) if isinstance(v, str) else 8
             for v in update.data.values()
         )
-        if (
-            self._open_stream
-            and update.kind == "assistant"
+        if update.kind == "assistant" and update.op == "append":
+            if update.item_id:
+                if len(self._streamed_ids) < 256:
+                    self._streamed_ids.add(update.item_id)
+            else:
+                self._saw_unnamed_append = True
+        elif (
+            update.kind == "assistant"
             and update.op == "finish"
             and size > LINE_LIMIT
             and isinstance(snapshot := update.data.get("text"), str)
         ):
-            # The final snapshot often repeats the entire stream. Keep only the comparison
-            # value in memory so a large duplicate cannot exhaust the pending queue.
-            digest = hashlib.sha256(snapshot.encode(errors="replace")).digest()
-            update = replace(update, data={"completion_digest": digest})
-            size = len(digest)
-        self._open_stream = update.kind == "assistant" and update.op == "append"
+            streamed = (
+                update.item_id in self._streamed_ids if update.item_id else self._saw_unnamed_append
+            )
+            if update.item_id:
+                self._streamed_ids.discard(update.item_id)
+            else:
+                self._saw_unnamed_append = False
+            # Convert to a digest when this finish repeats an earlier stream, or when a
+            # standalone finish would overflow the pending queue (emitting gap/truncated
+            # instead of closing the writer and losing subsequent events).
+            if streamed or self._bytes + size + len(update.item_id) > _BUFFER_LIMIT:
+                digest = hashlib.sha256(snapshot.encode(errors="replace")).digest()
+                update = replace(update, data={"completion_digest": digest})
+                size = len(digest)
+        elif update.kind == "assistant" and update.op == "finish":
+            if update.item_id:
+                self._streamed_ids.discard(update.item_id)
+            else:
+                self._saw_unnamed_append = False
         previous = self._pending[-1] if self._pending else None
         # Coalesce before applying the item bound. A fast stdout read can contain thousands
         # of tiny deltas without yielding to the flushing task even once.
