@@ -660,6 +660,27 @@ def test_short_private_secrets_masked_in_live_progress_and_timeline() -> None:
     forms = set(secret_forms(secrets))
     assert {"a1b2c3", "s4t5u6", "abcdefg", "abcdefgh"}.issubset(forms)
 
+    # Long permission prompt full attachment text (>9100 chars) must also scrub private_secrets.
+    from agentnave.native_prompts import prompt_from_event
+
+    long_input = ("x" * 9100) + " db=a1b2c3 cookie=s4t5u6 auth=abcdefg priv=abcdefgh keep=info"
+    prompt = prompt_from_event(
+        {
+            "type": "agentnave_prompt",
+            "prompt_id": "0" * 32,
+            "kind": "permission",
+            "tool_name": "shell",
+            "tool_input": long_input,
+        }
+    )
+    assert prompt is not None
+    prompt.scrub_secrets(secrets)
+    assert "a1b2c3" not in prompt.full_input
+    assert "s4t5u6" not in prompt.full_input
+    assert "abcdefg" not in prompt.full_input
+    assert "abcdefgh" not in prompt.full_input
+    assert "keep=info" in prompt.full_input
+
 
 def test_swarm_non_random_acp_resume_keeps_profile_and_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

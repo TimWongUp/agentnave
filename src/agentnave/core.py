@@ -529,14 +529,18 @@ class _InvocationRecord:
             self.observe_background_tasks(bg_state)
         if self.prompts.encode is not None:
             prompt = adapter.prompt_event(event)
-            if prompt is not None and self.prompts.receive(prompt):
-                if self.timeline_sink is not None:
-                    with suppress(Exception):
-                        self.timeline_sink(
-                            Update("phase", state="waiting", data={"phase": "waiting_answer"}), ()
-                        )
-                self.retry_since = self.retry_at = None
-                self.attention_event.set()
+            if prompt is not None:
+                if self.private_secrets:
+                    prompt.scrub_secrets(self.private_secrets)
+                if self.prompts.receive(prompt):
+                    if self.timeline_sink is not None:
+                        with suppress(Exception):
+                            self.timeline_sink(
+                                Update("phase", state="waiting", data={"phase": "waiting_answer"}),
+                                (),
+                            )
+                    self.retry_since = self.retry_at = None
+                    self.attention_event.set()
         activity = adapter.activity(event)
         self._observe_timeline(adapter, event, activity)
         if adapter.is_progress(event, activity):
