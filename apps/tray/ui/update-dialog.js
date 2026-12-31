@@ -302,7 +302,7 @@
   AN.updateFlow = () => {
     if (!window.AgentNaveSettingsFrame?.navigate("/chat/?check-update")) return run();
   };
-  // The menu's "检查更新" and the panel open the main window with ?check-update.
+  // The tray menu's "检查更新" and the panel's retry open the main window with ?check-update.
   addEventListener("DOMContentLoaded", () => {
     const url = new URL(location.href);
     if (!url.searchParams.has("check-update")) return;

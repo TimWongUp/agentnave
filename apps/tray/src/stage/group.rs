@@ -418,6 +418,7 @@ impl Group {
         let value = |d: &Desk| {
             let mut value = d.value();
             value["swarm"] = swarm.get(&d.key).cloned().unwrap_or_default();
+            value["task"] = d.task();
             value
         };
         let mut folded = Vec::new();
@@ -744,33 +745,6 @@ impl Group {
                 }
             }
         }
-    }
-    pub(super) fn omitted(&self, focus: Option<&str>, complete: bool) -> usize {
-        if complete {
-            return 0;
-        }
-        let total = self.messages.len() + self.typing.len();
-        let Some(focus) = focus else {
-            return total.saturating_sub(300);
-        };
-        if total <= 300 {
-            return 0;
-        }
-        let mut messages: Vec<_> = self.messages.iter().collect();
-        messages.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
-        let mut typing: Vec<_> = self.typing.values().map(|(_, message)| message).collect();
-        typing.sort_by_key(|m| {
-            (
-                timestamp(text(m, "time")).unwrap_or_default(),
-                text(m, "id"),
-            )
-        });
-        messages.extend(typing);
-        let skip = messages.len().saturating_sub(300);
-        messages[..skip]
-            .iter()
-            .filter(|message| text(message, "conversation") != focus)
-            .count()
     }
     pub(super) fn threads(&self) -> Vec<Value> {
         let mut threads = BTreeMap::<String, Value>::new();

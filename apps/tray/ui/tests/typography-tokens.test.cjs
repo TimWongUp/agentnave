@@ -13,7 +13,6 @@ const read = (name) => fs.readFileSync(path.join(UI, name), "utf8").replace(/\r\
 // --text-micro (11px) is strictly limited to chart axis ticks and pure-number badges/counters.
 const MICRO_ALLOWED = new Set([
   "chat.css::.hive-map .n",
-  "panel.css::.quota-pct small",
   "score.css::.s-hist .s-axis",
   "score.css::.s-hist .s-axis-desc",
   "settings.css::.account-wizard-num",

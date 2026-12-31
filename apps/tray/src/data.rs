@@ -640,6 +640,7 @@ impl Reader {
             let (running, review) = call_counts(snapshot);
             overview.running += running;
             overview.review += review;
+            overview.at_work += snapshot::at_work(snapshot);
         }
         (overview, snapshots, has_live, has_unfinished)
     }

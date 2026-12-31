@@ -307,7 +307,7 @@ fn headline(overview: &Overview) -> String {
     if overview.missing {
         return format!("{APP_NAME} · 尚未找到工作室数据");
     }
-    format!("{APP_NAME} · 运行中 {}", overview.count("running"))
+    format!("{APP_NAME} · 运行中 {}", overview.at_work)
 }
 
 pub(crate) fn browse_address(address: &str) {
@@ -439,14 +439,18 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
             "quit" => app.exit(0),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Down,
+                ..
+            } => window::press_icon(tray.app_handle()),
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
-            } = event
-            {
+            } => {
                 badge::drip(tray.app_handle(), &preferences::general::current());
                 if preferences::general::current()["tray_click"] == "office" {
                     window::hide_visible_panel(tray.app_handle());
@@ -455,6 +459,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
                     window::toggle_panel(tray.app_handle(), rect);
                 }
             }
+            _ => {}
         })
         .build(app)?;
     let handle = handle.clone();
@@ -618,6 +623,20 @@ impl ProtocolRequest {
                     _ => response::Response::error(404, "找不到窗口"),
                 }
             }),
+            ("POST", "/app/window/panel") if label == window::PANEL => {
+                response::action(method, action, || {
+                    match serde_json::from_slice::<serde_json::Value>(self.request.body())
+                        .ok()
+                        .and_then(|body| body["height"].as_f64())
+                    {
+                        Some(height) => {
+                            window::fit_panel(app, height);
+                            response::Response::json(&serde_json::json!({"ok": true}))
+                        }
+                        None => response::Response::error(400, "高度格式不对"),
+                    }
+                })
+            }
             // Native appearance (the panel's glass, window buttons) follows the page's theme.
             (_, "/app/theme/system" | "/app/theme/light" | "/app/theme/dark") => {
                 response::action(method, action, || {

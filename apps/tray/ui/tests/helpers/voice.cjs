@@ -115,7 +115,7 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     AN, document, avatars: context.Avatars, voice: AN.voice, listenHere: surface.elements.get("dr-listen"), requests, sounds, playbacks, ctx, feed, nodes, navigations, published, located, rooms, navLinks,
     clickLink(link) { document.listeners.click({ button: 0, target: { closest: () => link }, preventDefault() {} }); },
     tick, advance(ms) { now += ms; },
-    // A click in the menu bar panel's copy of the top bar control.
+    // A click on the top bar control, or on the menu bar panel's stop.
     command,
     navigate: path => AN.navigate(path),
     setConfig: patch => Object.assign(config, patch),
@@ -149,37 +149,6 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
 
 
 module.exports = { office, dom, flush, message };
-
-async function panel(managers = [], commandReply = async () => ({ ok: true, json: async () => ({ ok: true, opening: true }) })) {
-  const { h, nodes, document, elements } = dom(), events = {}, commands = [], timers = new Map();
-  let timer = 0, now = 0;
-  const data = { managers, counts: { running: 0 }, empty: null };
-  const config = { enabled: true, engine: "elevenlabs", keys: { elevenlabs: true } };
-  const AN = { ...common(), h, $: id => document.getElementById(id), L: zh => zh, href: path => path,
-    art: { character: (_provider, model) => model || "default", head: name => h("span.head", { name }), roundHead: name => h("span.head", { name }) },
-    themeSwitch: () => h("span.theme"), load: async path => path === "/app/voice" ? config : path === "/app/voice/player" ? null : path === "/app/stage" ? data : {},
-    setText: (el, text) => { el.textContent = text; }, setAttr: (el, key, value) => el.setAttribute(key, value), setClass: (el, value) => { el.className = value; },
-    reconcile: (el, children) => { el.children = children; }, stickyOrder: (_old, items) => items.sort((a, b) => a.rank - b.rank).map(item => item.id),
-    activities: d => d.activities || [], dozing: d => d.sleep === true, ongoing: value => value, urgent: value => ["running", "review"].includes(value),
-    pick: (_table, value) => [value, value === "running" ? "run" : "idle"], colorClass: () => "c0", relTime: () => "刚刚", fullTime: value => value,
-    MEMBER: {}, GROUP: {}, hostTile: () => h("span.host-tile"), cliName: value => value, chatName: m => m.group,
-    shownName: m => m.group, chatPlace: () => "project", clip: value => value, at: Date.parse, poll: fn => { queueMicrotask(fn); return fn; } };
-  const context = vm.createContext({ AN, document, URLSearchParams, location: { search: "" }, Date,
-    addEventListener: (name, fn) => { events[name] = fn; },
-    setTimeout: (fn, delay) => { const id = ++timer; timers.set(id, { fn, at: now + delay }); return id; }, clearTimeout: id => timers.delete(id),
-    fetch: async (_path, options) => { const command = JSON.parse(options.body); commands.push(command); return commandReply(command); } });
-  for (const file of ["voice-menu.js", "panel.js"]) vm.runInContext(readFileSync(`${__dirname}/../../${file}`, "utf8"), context);
-  await flush(); await flush();
-  return { nodes, elements, commands, config,
-    snapshot: raw => AN.voiceState({ enabled: true, ready: true, state: "idle", jobs: [], ...raw }),
-    show: raw => { events["agentnave:voice-player"]({ detail: raw }); },
-    render: managers => { data.managers = managers; context.render(data); },
-    async feed(managers) { data.managers = managers; await context.refresh(); },
-    async tick(ms) { now += ms; for (const [id, item] of timers) if (item.at <= now) { timers.delete(id); item.fn(); } await flush(); },
-    async settings() { document.listeners.visibilitychange(); await flush(); },
-  };
-}
-module.exports.panel = panel;
 
 function settingsFrame(embedded = true) {
   const { document } = dom(), listeners = {}, messages = [], emitted = [];

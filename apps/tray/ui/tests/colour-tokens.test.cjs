@@ -16,10 +16,11 @@ const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "whi
 
 // Colours written outside theme.css: "file" -> literal -> why it is no token.
 const SHORE = "the sand, water and piles tide's desks and tables are made of", BRASS = "clockwork's brass", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
+const CHARACTERS = Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"]));
 const LITERALS = {
   "chat.css": { "#fff": "the white a brand's logo is drawn on" },
   "hosts.css": { "#fff": "the white a brand's logo is drawn on" },
-  "panel.css": { "#fff": "the white a brand's logo is drawn on", "#111": BRAND, "#d97757": BRAND },
+  "panel.css": { "#fff": "the white a brand's logo is drawn on", ...CHARACTERS },
   "manage.css": { "#111": BRAND, "#d97757": BRAND },
   "settings.css": { "#fff": "the white a brand's logo is drawn on" },
   "usage.css": { "#fff": "the white a brand's logo is drawn on" },
@@ -30,7 +31,7 @@ const LITERALS = {
     "#1f5c74": SHORE, "#f4f8f5": SHORE, "#3b8aa6": SHORE, "#cdbd9a": SHORE, "#7d6e54": SHORE, "#a8977a": SHORE, "#2f6277": SHORE, "#14262d": SHORE, "#7fb8cb": SHORE, "#a8d4e2": SHORE, "#0f3543": SHORE, "#ffffff": SHORE, "#66b2ca": SHORE, "#f3e5c5": SHORE, "#a88f60": SHORE, "#d6c197": SHORE, "#6fb0c4": SHORE, "#42697a": SHORE, "#4b8296": SHORE,
   },
   "laptop.js": { "#2a2b30": "the drawn laptop" },
-  "chat-office.js": Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"])),
+  "chat-office.js": CHARACTERS,
   "avatars/avatars.js": { "#111": BRAND, "hsl(210 18% 38%)": "the tile of a brand without a logo" },
 };
 // Greys that have to be mixed: "file::selector" -> why.
