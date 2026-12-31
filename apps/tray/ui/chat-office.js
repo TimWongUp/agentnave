@@ -1614,8 +1614,8 @@ function ingest(c, ctx, newGroup) {
 
 // ---------------------------------------------------------------- orbit: the floor plan
 // Orbit is an open floor: #office is the stage and #floor the world under its camera. The supervisor's ring has its
-// middle at 0,0; everyone who answers to them stands around like the hours on a clock, the latest at twelve
-// (ChatSwarm.clock and ring), each in a ring of their own, and a lead's members stand around it as wheels in its mesh
+// middle at 0,0; meetings sit above it, with the remaining places shared by desks and leads
+// (ChatSwarm.positions and ring), each in a ring of their own, and a lead's members stand around it as wheels in its mesh
 // (OfficeGears.team). The theme has no part in any of this.
 const RING = { boss: 232, case: 44, lead: 144 }; // px in the world: radii, and the case of the supervisor's dial around theirs
 const GAP = {
@@ -1816,7 +1816,7 @@ const Orbit = (() => {
   let oval = null; // the shape of the ring the blocks stand on, kept unless another shows them a good deal larger
   let bounds = null;
   let drawn = false;
-  let order = []; // the blocks as they stood last, from twelve on
+  let order = []; // desks clockwise, then meeting tables from left to right
   const placed = new Map(); // node -> its place
   const layers = new WeakMap(); // node -> { dense }: how much larger than in the world it is painted (sharpen)
   const on = () => world.dataset.layout === "orbit";
@@ -2006,11 +2006,12 @@ const Orbit = (() => {
   function roomUnit(node) {
     const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
-    return { still: true, plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
+    return { plan, parts: from(plan.parts), own: from(plan.own || plan.parts), hook: [0, plan.pin[1] - up], curve: [0, -up], edge: OfficeGears.wheel(plan.z).tip };
   }
   // Everyone's place at the present size of the text. Nothing moves yet.
   function survey({ blocks, rest }) {
-    const units = blocks.map((node) => (isRoom(node) ? roomUnit(node) : OfficeGears.team(crowd(node).length, Boolean(countOf(node)))));
+    // An empty place reserves just a wheel. It has no person, chain or keyboard stop.
+    const units = blocks.map((node) => !node ? OfficeGears.team(0) : isRoom(node) ? roomUnit(node) : OfficeGears.team(crowd(node).length, Boolean(countOf(node))));
     // The supervisor: the ring with its halo, and what lies under it.
     const w = el.boss.offsetWidth, h = el.boss.offsetHeight, under = Math.max(0, h - 2 * RING.boss), out = RING.boss + RING.case;
     const core = [[0, 0, 0, 0, out], ...(under ? [[0, RING.boss + under / 2, w / 2, under / 2, 0]] : [])];
@@ -2022,6 +2023,7 @@ const Orbit = (() => {
     const { plan } = solved;
     const spots = new Map([[el.boss, { x: Math.round(-w / 2), y: -RING.boss, w, h, fx: 0, fy: 0 }]]);
     blocks.forEach((node, i) => {
+      if (!node) return;
       const [fx, fy] = plan.spots[i].map(Math.round), side = (at, pick, sign) => pick(...(units[i].own || plan.parts[i]).map((p) => p[at] + sign * (p[at + 2] + p[4])));
       const alone = !isRoom(node) && !node.classList.contains("pod"); // a desk is as large as its ring, whatever teeth stand around that
       const [l, t, r, b] = alone ? [-1, -1, 1, 1].map((v) => v * RING.lead) : [Math.floor(side(0, Math.min, -1)), Math.floor(side(1, Math.min, -1)), Math.ceil(side(0, Math.max, 1)), Math.ceil(side(1, Math.max, 1))];
@@ -2232,10 +2234,14 @@ const Orbit = (() => {
     if (!visible() || !state.bossRec) return;
     mark();
     const nodeOf = (id) => { const desk = state.deskRecs.get(id)?.el; return id.startsWith("room:") ? state.roomRecs.get(id.slice(5))?.el : desk?.closest(".pod") || desk; };
-    const there = new Set([...el.desks.querySelectorAll(".pod"), ...(el.direct.hidden ? [] : el.direct.querySelector(".pod-grid").children), ...[...el.rooms.children].filter((node) => !node.classList.contains("closing"))]);
-    // A meeting that is over keeps its place until its room has faded, though the clock no longer counts it.
-    const over = [...el.rooms.children].filter((node) => node.classList.contains("closing")), blocks = [...new Set([...ChatSwarm.clock(state.ctx).map(nodeOf).filter((node) => there.has(node)), ...there])];
-    for (const node of over) blocks.splice(order.includes(node) ? order.indexOf(node) : blocks.length, 0, node);
+    const { desks, rooms } = ChatSwarm.positions(state.ctx);
+    const tables = rooms.map(nodeOf);
+    // A fading room keeps its place until it actually leaves the DOM.
+    order.filter(isRoom).forEach((node, i) => {
+      if (node.parentNode === el.rooms && node.classList.contains("closing")) tables.splice(i, 0, node);
+    });
+    const slots = [...desks.map((id) => id && nodeOf(id)), ...tables];
+    const blocks = slots.filter(Boolean);
     order = blocks;
     const rest = el.desks.querySelector(".zone-empty");
     const all = [el.boss, ...blocks, ...(rest ? [rest] : [])];
@@ -2246,7 +2252,7 @@ const Orbit = (() => {
       standNames(blocks);
       return settle(quiet);
     }
-    const { spots, ...found } = arrange({ blocks, rest });
+    const { spots, ...found } = arrange({ blocks: slots, rest });
     // Under a camera the reader has put somewhere, what is in the middle of the view stays there.
     if (drawn && view?.free) {
       const { x, y, k } = cam, off = (r) => Math.hypot(r.fx * k + x - stage.clientWidth / 2, r.fy * k + y - stage.clientHeight / 2);

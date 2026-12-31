@@ -214,19 +214,25 @@ function standing(o) {
   });
 }
 const supervisor = (o) => [disc(RING.boss + RING.case, 0, 0), quad(-250, RING.boss, 500, 110)];
-// The latest at twelve, the others clockwise, nobody on anybody else, and one straight line to each that touches no one else.
+// Desks clockwise in their reserved places, tables above. Check every outline and straight line independently.
 function checkFloor(o, what) {
   const all = standing(o).map((one) => ({ ...one, sized: sized(one.shapes) })), boss = sized(supervisor(o)), turn = ([x, y]) => { const a = Math.atan2(x, -y); return a < -1e-6 ? a + 2 * Math.PI : a; };
   all.forEach((one, i) => {
     assert.ok(clear(one.sized, boss, 30), `${what}: ${one.id} keeps clear of the supervisor`);
     for (const other of all.slice(i + 1)) assert.ok(clear(one.sized, other.sized, 18), `${what}: ${one.id} and ${other.id}`);
-    // A room is as wide as its table, and its hour is somewhere from its middle to its pinion.
-    const hours = ({ at, middle = at }) => [0, 0.25, 0.5, 0.75, 1].map((by) => turn(at.map((v, k) => v + (middle[k] - v) * by)));
-    if (i) assert.ok(Math.max(...hours(one)) > (i > 1 ? Math.min(...hours(all[i - 1])) : 0), `${what}: ${one.id} comes after ${all[i - 1].id}, clockwise`);
     // Seven wheels need a little more than half of the way round a lead: the two at the ends stand up to 10 degrees past its middle.
     for (const face of one.faces) assert.ok(Math.hypot(...face) > Math.hypot(...one.at) - 36, `${what}: the lead of ${one.id} is nearer to the supervisor than any member`);
   });
-  if (all.length) assert.ok(Math.abs(all[0].at[0]) < 1 && all[0].at[1] < 0, `${what}: the latest is right above`);
+  const { desks, rooms } = o.state.ctx.positions;
+  const spot = (key) => all.find((one) => one.id === key).at;
+  const angles = desks.filter(Boolean).map((id) => turn(spot(id)));
+  angles.forEach((angle, i) => { if (i) assert.ok(angle > angles[i - 1], `${what}: desks clockwise`); });
+  if (!rooms.length && desks[0]) near(angles[0], 0, what, 0.01);
+  rooms.forEach((id, i) => {
+    const [x, y] = spot(id);
+    assert.ok(y < 0 && (!i || x > spot(rooms[i - 1])[0]), what);
+    near(x, -spot(rooms.at(-1 - i))[0], what, 1);
+  });
   const routes = o.page.run("routes"), drawn = o.el.wires.querySelectorAll(".strand").map(lineEnds);
   for (const one of all) {
     // It is drawn from behind the supervisor's dial to the middle of the wheel; what is seen of it lies between the two rims.
@@ -251,6 +257,34 @@ const later = (minute, desks) => desks.map((d) => ({ ...d, last_prompted: when(m
 const crew = (lead, n) => team(lead, ...Array.from({ length: n }, (_, i) => `${lead}-${i}`));
 
 const talk = (id, n, extra = {}) => ({ id, title: "评审", status: "running", seats: Array.from({ length: n }, (_, i) => ({ seat: `s${i}`, desk: `${id}-${i}` })), round: null, ...extra });
+
+test("meetings hold the north side and a fresh dispatch leaves occupied places alone", () => {
+  const o = office(), a = later(4, crew("a", 4)), b = later(3, [desk("b")]), c = later(2, [desk("c")]);
+  const ended = talk("done", 3, { shown: true, status: "idle" });
+  const draw = (people, rooms) => {
+    o.draw({ ...chat(...people), rooms });
+    return Object.fromEntries(standing(o).map(({ id, at }) => [id, at]));
+  };
+  const first = draw([a, b, c], [ended]);
+  assert.equal(first["room:done"][0], 0);
+  assert.ok(first["room:done"][1] < 0);
+  const again = later(20, c);
+  assert.deepEqual(draw([again, a, b], [ended]), first);
+  const vacant = draw([again, a], [ended]);
+  assert.deepEqual([vacant.a, vacant.c], [first.a, first.c]);
+  const next = draw([again, a, later(30, [desk("d")])], [ended]);
+  assert.deepEqual([next.a, next.d, next.c], [first.a, first.b, first.c]);
+  const active = talk("live", 3, { shown: true }), other = { ...ended, id: "other" };
+  const three = draw([a, b, c], [ended, active, other]);
+  assert.equal(three["room:live"][0], 0);
+  checkFloor(o, "three meetings and a team");
+  assert.ok(three["room:live"][1] < three["room:done"][1]);
+  assert.ok(three["room:done"][0] && three["room:done"][0] === -three["room:other"][0]);
+  assert.deepEqual(draw([a, b, c], [ended, { ...active, status: "idle" }, other]), three);
+  const two = draw([a, b, c], [ended, active]);
+  assert.ok(two["room:done"][0] && two["room:done"][0] === -two["room:live"][0]);
+  checkFloor(o, "two meetings and a team");
+});
 
 test("no one covers another and no line runs through anyone, however many teams, meetings and desks there are", () => {
   const random = dice(7);
@@ -297,8 +331,11 @@ test("the office opens on the whole floor, centred, and shows it larger when the
   assert.equal(o.el.wires.children.length, 3, "one line to each team and direct report");
 });
 
-test("the latest given work is at twelve, the others follow clockwise at even hours, and new work moves someone to the top", () => {
-  const order = (o) => Array.from(standing(o), (one) => one.id);
+test("without meetings the first dispatch order sets the hours, then assignments keep their places", () => {
+  const order = (o) => standing(o).sort((a, b) => {
+    const angle = ([x, y]) => (Math.atan2(x, -y) + 2 * Math.PI) % (2 * Math.PI);
+    return angle(a.at) - angle(b.at);
+  }).map((one) => one.id);
   // Twelve; twelve and six; twelve, four and eight; twelve, three, six and nine; ...
   for (const n of [1, 2, 3, 4, 5, 6, 8]) {
     const o = office(), names = Array.from({ length: n }, (_, i) => `m${i}`);
@@ -323,16 +360,17 @@ test("the latest given work is at twelve, the others follow clockwise at even ho
   o.draw(chat(...desks()), true);
   assert.deepEqual(order(o), ["a", "b", "c"]);
   o.draw(chat(...desks(), later(40, [desk("d")])));
-  assert.deepEqual(order(o), ["d", "a", "b", "c"], "a newcomer takes twelve");
+  assert.deepEqual(order(o), ["a", "b", "c", "d"], "a newcomer takes the next place");
   const again = desks();
   again[2][1].last_prompted = when(50); // one member of c's team
   o.draw(chat(...again, later(40, [desk("d")])));
-  assert.deepEqual(order(o), ["c", "d", "a", "b"], "work for a member brings the whole team up");
+  assert.deepEqual(order(o), ["a", "b", "c", "d"], "work for a member leaves the team in place");
+  assert.deepEqual(Array.from(o.page.run("ChatSwarm").clock(o.state.ctx)), ["c", "d", "a", "b"], "reading order remains recent first");
   checkFloor(o, "after new work");
   // Words that keep streaming in are not new work: nobody changes places for them.
   const busy = again.map((list) => list.map((one, i) => ({ ...one, last_active: when(60 + i + list.length) })));
   o.draw(chat(...busy, later(40, [desk("d")])));
-  assert.deepEqual(order(o), ["c", "d", "a", "b"]);
+  assert.deepEqual(order(o), ["a", "b", "c", "d"]);
 });
 
 test("a team is one figure of circles: the members stand around the lead's far side at even steps, seven at most", () => {
@@ -1084,7 +1122,6 @@ test("a desk always covers its figure, and the world is made of small layers: it
 
 test("a meeting's wheel is right under its table and has the supervisor's line, whatever the way to it, and every line runs under all else", () => {
   for (const theme of ["clockwork", "tide"]) {
-    const ways = new Set();
     for (const others of [1, 2, 3]) for (let before = 0; before <= others; before++) {
       const o = office({ theme }), seats = Array.from({ length: 3 }, (_, i) => desk(`s${i}`, null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: "running" }] }));
       const solo = Array.from({ length: others }, (_, i) => desk(`d${i}`, null, { last_active: `2026-12-24T00:0${i < before ? 9 - i : 3 - i}:00Z` }));
@@ -1092,14 +1129,14 @@ test("a meeting's wheel is right under its table and has the supervisor's line, 
       o.draw({ ...chat(...solo.slice(0, before), ...sat, ...solo.slice(before)), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: sat.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
       const node = o.el.rooms.querySelector(".room"), { bench } = node.querySelector(".table"), { plan } = bench, G = o.page.run("OfficeGears");
       const x = node.offsetLeft + parseFloat(node.style.getPropertyValue("--lx")), y = node.offsetTop + parseFloat(node.style.getPropertyValue("--ly")) + plan.pin[1];
-      ways.add(Math.round(Math.atan2(y, x) / (Math.PI / 2)));
+      assert.ok(x === 0 && y < 0, `${theme}: meeting stays due north regardless of dispatch order`);
       assert.equal(plan.pin[0], 0, `${theme}: right under the middle`);
       assert.ok(plan.pin[1] > plan.R + plan.cut.deep, `${theme}: below the table`);
       // One of the lines goes from behind the supervisor's dial to the middle of that wheel.
       const line = o.el.wires.querySelectorAll(".strand").map(lineEnds).find(({ to }) => off(to, [x, y]) < 1);
       assert.ok(line && off(line.from, [0, 0]) <= RING.boss, `${theme}: the line ends at the wheel`);
     }
-    assert.ok(ways.size >= 3, `${theme}: seen from ${ways.size} sides`);
+
   }
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(css, /#wires \{[^}]*z-index: -1/);
