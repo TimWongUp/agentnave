@@ -437,10 +437,10 @@ macOS 27.2.1 arm64，本地候选，未建 PR。用各提交的独立源码副�
 
 - **性质**：离线确定性测量（通过进程内 `mcp.list_tools()` 序列化实际发布的工具定义，无外部模型调用）
 - **平台与环境**：macOS ARM64、Python 3.14.5
-- **受测版本**：基线 `origin/main`（`1909c496`）对比本分支整改后候选实现
-- **测法**：同环境下调用 `mcp.list_tools()`，分别对 `run_round` 的 `description`、`inputSchema` 及整体 `{"description": ..., "inputSchema": ...}` 按 `json.dumps(..., ensure_ascii=False, separators=(",", ":")).encode("utf-8")` 统计精确 UTF-8 字节数，并用 `Draft202012Validator.check_schema` 验证合法性。
+- **受测版本**：基线 `origin/main`（`1909c496`）对比实现代码提交 `f4f7c0f3`（`f4f7c0f318801fbe1447bb3d95df09da8df31589`）
+- **测法**：同环境下（宿主 `antigravity`、无宿主会话 ID）调用 `mcp.list_tools()`，分别对 `run_round` 的 `description`、`inputSchema` 及整体 `{"description": ..., "inputSchema": ...}` 按 `json.dumps(..., ensure_ascii=False, separators=(",", ":")).encode("utf-8")` 统计精确 UTF-8 字节数，并用 `Draft202012Validator.check_schema` 验证合法性（其他宿主如 `codex`/`grok` 为 `5,998 B → 2,945 B`，未指定 `AGENTNAVE_HOST` 为 `6,005 B → 2,952 B`，均减少 `3,053 B` 且低于 `3,200 B`）。
 
-| 测量项 | 改前 `1909c496`（字节） | 改后（字节） | 变化 |
+| 测量项 | 改前 `1909c496`（字节） | 改后 `f4f7c0f3`（字节） | 变化 |
 | --- | ---: | ---: | ---: |
 | `description` | 1,011 | 457 | -554 B（-54.8%） |
 | `inputSchema` | 4,968 | 2,469 | -2,499 B（-50.3%） |
