@@ -111,10 +111,10 @@ def isolated_item_payload(item: IsolatedListItem) -> IsolatedDirItemPayload:
 
 
 def isolated_item_payloads(
-    conversations: Conversations, items: list[IsolatedListItem], *, linked: bool = False
+    conversations: Conversations, items: list[IsolatedListItem], workspace_id: str
 ) -> list[IsolatedDirItemPayload]:
     """List items, marking those whose latest task was cut short by its host closing. Its
-    session is shown for this workspace's directories, or a claimed one's (linked)."""
+    session is shown only when that task ran for workspace_id, whoever made the directory."""
     payloads = [isolated_item_payload(item) for item in items]
     try:
         cut = conversations.db.interrupted_isolations(item.id for item in items)
@@ -125,7 +125,7 @@ def isolated_item_payloads(
         if (task := cut.get(payload["id"])) is None:
             continue
         payload["interrupted_reason"] = "host_closed"
-        if task.session_id and (linked or payload["own_workspace"]):
+        if task.session_id and task.workspace == workspace_id:
             payload["session_id"] = task.session_id
     return payloads
 
@@ -147,7 +147,7 @@ async def attach_handoff_isolated_dirs(
     result["isolated_dirs"] = isolated_item_payloads(
         conversations,
         [replace(item, own_workspace=own_workspace) for item in items],
-        linked=True,
+        workspace_id,
     )
 
 
@@ -234,7 +234,7 @@ async def isolated_dirs(
                     conversations.isolated.list_for_repo, Path(cwd), workspace_id
                 )
             )
-            return {"items": isolated_item_payloads(conversations, items)}
+            return {"items": isolated_item_payloads(conversations, items, workspace_id)}
         assert id is not None
         released = await asyncio.to_thread(
             conversations.isolated.release,

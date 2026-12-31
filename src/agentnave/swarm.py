@@ -799,6 +799,12 @@ class SwarmCoordinator:
         assert cancel
         if result.status != InvocationStatus.SUCCEEDED or cancel.is_set():
             await self.settle(handle)
+            error = self.manager.cancel_error_of(handle)
+            if result.status == InvocationStatus.SUCCEEDED and error.code == HOST_CLOSED:
+                # Its workers were cut short, so this turn was not the lead's last word.
+                return TurnContinuation(
+                    terminal_result=replace(result, status=InvocationStatus.CANCELLED, error=error)
+                )
             return None
         if not result.session_id:
             await self.settle(handle)

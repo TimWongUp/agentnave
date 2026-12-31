@@ -432,34 +432,41 @@ class Database:
         ]
 
     def interrupted_isolations(self, isolation_ids: Iterable[str]) -> dict[str, InterruptedTask]:
-        """Of these isolated directories, those whose latest task was cut short by its host
-        closing: a later task in the directory has picked the work up."""
+        """Of these isolated directories, those whose latest task, whatever conversation it
+        belongs to, was cut short by its host closing."""
         wanted = set(isolation_ids)
         connection = self._read() if wanted else None
         if connection is None:
             return {}
-        found: dict[str, tuple[str, InterruptedTask]] = {}
+        cut_short: dict[str, InterruptedTask] = {}
+        latest: dict[str, tuple[str, int, str]] = {}
         try:
-            rows = connection.execute(
-                "SELECT conversation_id, position, status, session_id, CASE WHEN json_valid(body) "
-                f"THEN {_INTERRUPTION} END, CASE WHEN json_valid(body) "
-                "THEN json_extract(body, '$.time') END FROM tasks b WHERE status = 'cancelled'"
-            ).fetchall()
-            for conversation_id, position, status, session_id, cut, time_ in rows:
+            for id_, status, session_id, cut, workspace in connection.execute(
+                "SELECT b.id, b.status, b.session_id, CASE WHEN json_valid(b.body) "
+                f"THEN {_INTERRUPTION} END, c.manager_session FROM tasks b "
+                "JOIN conversations c ON c.id = b.conversation_id WHERE b.status = 'cancelled'"
+            ):
                 item = _interrupted(status, session_id, cut)
-                if item is None or item.isolation_id not in wanted:
+                if item is not None and item.isolation_id in wanted:
+                    cut_short[id_] = item._replace(workspace=workspace)
+            if not cut_short:
+                return {}
+            for id_, position, used in connection.execute(
+                "SELECT id, position, CASE WHEN json_valid(body) "
+                "THEN json_extract(body, '$.isolation_id', '$.time') END FROM tasks"
+            ):
+                isolation_id, time_ = json.loads(used) if used is not None else (None, None)
+                if not isinstance(isolation_id, str) or not isinstance(time_, str):
                     continue
-                later = connection.execute(
-                    "SELECT 1 FROM tasks WHERE conversation_id = ? AND position > ? AND "
-                    "CASE WHEN json_valid(body) THEN json_extract(body, '$.isolation_id') END = ?",
-                    (conversation_id, position, item.isolation_id),
-                ).fetchone()
-                known = found.get(item.isolation_id)
-                if later is None and (known is None or str(time_) > known[0]):
-                    found[item.isolation_id] = str(time_), item
+                if (order := (time_, position, id_)) > latest.get(isolation_id, ("", -1, "")):
+                    latest[isolation_id] = order
         except sqlite3.Error as exc:
             raise OSError(str(exc)) from exc
-        return {isolation_id: item for isolation_id, (_, item) in found.items()}
+        return {
+            isolation_id: cut_short[id_]
+            for isolation_id, (_, _, id_) in latest.items()
+            if id_ in cut_short
+        }
 
     def public_sources(self, conversation: str, message_id: str | None = None) -> Generator[Source]:
         try:
@@ -1132,7 +1139,9 @@ def _interrupted(status: str, session_id: str | None, cut: str | None) -> Interr
     error, isolation_id, path, branch = json.loads(cut)
     if not isinstance(error, str) or interrupted_reason(status, error) is None:
         return None
-    return InterruptedTask(session_id, isolation_id, path, branch)
+    # Saved text of any shape: a damaged field gives no clue rather than failing the list.
+    clues = [item if isinstance(item, str) else None for item in (isolation_id, path, branch)]
+    return InterruptedTask(session_id, *clues)
 
 
 _INT_ADAPTER = TypeAdapter(int)

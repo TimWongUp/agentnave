@@ -1641,7 +1641,10 @@ class Conversations(ConversationStore):
                 task.output = "" if closing else result.output
                 task.capture_incomplete = result.capture_incomplete and not closing
                 task.never_started = True if result.never_started else None
-                task.session_id = result.session_id or task.session_id
+                # Not the task's own value: a failed save may have rolled back a session taken back.
+                task.session_id = result.session_id or (
+                    task.session_id if closing else self.manager.captured_session_id(invocation_id)
+                )
                 task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
                 task.error = error

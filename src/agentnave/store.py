@@ -38,6 +38,7 @@ class InterruptedTask(NamedTuple):
     isolation_id: str | None
     isolation_path: str | None
     isolation_branch: str | None
+    workspace: str | None = None  # the one the task ran for, which alone may resume it
 
 
 type Review = Literal["pending", "publish", "private"]

@@ -850,6 +850,10 @@ class ConversationStore(Groups):
         try:
             self._persist(record)
         except OSError as exc:
+            # The failed save rolled the state back: set it again for the next save to write.
+            for item in record.state.tasks:
+                if item.id == task.id:
+                    item.session_id = session_id
             logging.getLogger(__name__).warning(
                 "Could not save the native session of %s: %s", invocation_id, exc
             )

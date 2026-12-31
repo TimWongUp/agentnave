@@ -1446,6 +1446,16 @@ class InvocationManager:
         record = self._records.get(invocation_id)
         return record.cancel_event if record is not None else None
 
+    @property
+    def closing(self) -> bool:
+        """The service is shutting down: nothing new should start."""
+        return self._closing
+
+    def captured_session_id(self, invocation_id: str) -> str | None:
+        """The native session this run is known by, as last given to on_session_id."""
+        record = self._records.get(invocation_id)
+        return record.captured_session_id if record is not None else None
+
     def cancel_error_of(self, invocation_id: str) -> InvocationError:
         """Why this run is being stopped: its host closed, or someone cancelled it."""
         record = self._records.get(invocation_id)
@@ -2023,7 +2033,7 @@ class InvocationManager:
                 error=_FOREIGN_SESSION_ERROR,
             )
         if result.status is not InvocationStatus.CANCELLED:
-            record.session_id = session_id or record.captured_session_id
+            record.session_id = session_id or record.request.session_id
         return result
 
     def _track_writers(self, record: _InvocationRecord) -> None:
@@ -2078,10 +2088,11 @@ class InvocationManager:
                     record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
                 if (
-                    record.session_id is None
+                    result.session_id is None
                     and record.captured_session_id != record.request.session_id
                 ):
-                    # Reported while running, then found foreign: take it back.
+                    # Reported while running, but the ended run has none to resume: another
+                    # run's, or an empty one its CLI dropped. Take it back.
                     record.captured_session_id = record.request.session_id
                     if on_session_id is not None:
                         on_session_id(invocation_id, record.request.session_id)
@@ -2613,7 +2624,11 @@ class InvocationManager:
 
         # Without a final answer, an interrupted run keeps the reply text seen so far.
         partial = parsed.output or record.output_tail
-        if terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
+        host_closed = error is not None and error.code == HOST_CLOSED
+        if host_closed:
+            # Nobody accepted the reply as final, so the run stays interrupted (ADR-0114 §4).
+            partial = parsed.output or bg_cancel_reply or record.output_tail
+        elif terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
             # Only background tasks remained: settle directly with the reply already written,
             # noting that the helper process group was terminated (ADR-0114 section 4).
             result = InvocationResult(
@@ -2724,13 +2739,16 @@ class InvocationManager:
 def _cancelled_before_spawn(
     record: _InvocationRecord, prepared: PreparedCommand
 ) -> InvocationResult:
+    error = record.cancel_error or _CANCELLED_ERROR
+    # A session only named for the launch does not exist: never offer it for picking work up.
+    named = None if error.code == HOST_CLOSED else prepared.session_id
     return InvocationResult(
         InvocationStatus.CANCELLED,
         record.request.provider,
         "",
-        prepared.session_id or record.request.session_id,
+        named or record.request.session_id,
         _duration_ms(record.started_at),
-        record.cancel_error or _CANCELLED_ERROR,
+        error,
         never_started=True,
     )
 

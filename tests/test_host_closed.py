@@ -10,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -22,9 +23,11 @@ from agentnave.conversations import Conversations
 from agentnave.core import InvocationManager
 from agentnave.db import Database
 from agentnave.host import Host
+from agentnave.isolated import IsolatedListItem
+from agentnave.mcp_isolated import isolated_item_payloads
 from agentnave.mcp_server import mcp
 from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
-from agentnave.store import interrupted_reason
+from agentnave.store import Conversation, Record, TaskRecord, interrupted_reason
 
 type Row = tuple[str, str | None, dict[str, Any]]
 
@@ -37,6 +40,9 @@ session = session or 'native-' + prompt.split()[1]
 print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': session}), flush=True)
 if 'HOLD' in prompt:
     time.sleep(60)
+if prompt.startswith('DROP'):
+    print(json.dumps({'type': 'result', 'is_error': True, 'errors': 'x', 'session_id': None}))
+    sys.exit(1)
 print(json.dumps({'type': 'result', 'result': 'done', 'session_id': session,
                   'num_turns': 1, 'is_error': False}))
 """
@@ -439,6 +445,202 @@ async def test_a_cancel_already_under_way_keeps_its_cause_when_the_host_closes(
     results = [await cancelling, await manager.wait(runs[1])]
     codes = [cast(InvocationResult, result).error for result in results]
     assert [error and error.code for error in codes] == ["cancelled", "host_closed"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("named", [True, False])
+async def test_host_closing_does_not_accept_a_reply_with_background_work_left(
+    tmp_path: Path, named: bool
+) -> None:
+    manager = InvocationManager()
+    reported: list[str | None] = []
+    state = {
+        "type": "agentnave_background_tasks",
+        "waiting": True,
+        "only_background": True,
+        "task_ids": ["bg"],
+        "reply": "written",
+        **({"session_id": "native"} if named else {}),
+    }
+    code = f"import time; print({json.dumps(state)!r}, flush=True); time.sleep(60)"
+    run = manager.start(
+        InvocationRequest("claude", "work", tmp_path),
+        prepared=PreparedCommand((sys.executable, "-c", code), tmp_path),
+        on_session_id=lambda _run, session_id: reported.append(session_id),
+    )
+    await _until(lambda: manager._records[run].background_only)  # pyright: ignore[reportPrivateUsage]
+    await manager.shutdown()
+    result = await manager.wait(run)
+    assert result is not None and result.error is not None
+    assert (result.status, result.error.code) == (InvocationStatus.CANCELLED, "host_closed")
+    assert (result.output, result.session_id) == ("written", "native" if named else None)
+
+
+@pytest.mark.asyncio
+async def test_a_session_only_named_for_the_launch_is_no_clue(tmp_path: Path) -> None:
+    manager = InvocationManager()
+    run = manager.start(
+        InvocationRequest("grok", "work", tmp_path),
+        prepared=PreparedCommand((sys.executable, "-c", ""), tmp_path, session_id="named"),
+    )
+    await manager.shutdown()
+    result = await manager.wait(run)
+    assert result is not None and result.never_started and result.session_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", [False, True])
+async def test_a_session_its_cli_dropped_is_taken_back_even_if_that_save_fails(
+    data_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: bool
+) -> None:
+    save = Database.save
+    seen: list[str | None] = []
+
+    def flaky(
+        self: Database, old: Conversation | None, new: Conversation, view: bytes | None
+    ) -> int:
+        if new.tasks:
+            seen.append(new.tasks[-1].session_id)
+            if failing and seen[-1] is None and "native-x" in seen and seen.count(None) == 2:
+                raise OSError("busy")
+        return save(self, old, new, view)
+
+    monkeypatch.setattr(Database, "save", flaky)
+    studio = Conversations(InvocationManager(), data_root)
+    try:
+        studio.start_task(InvocationRequest("claude", "DROP x", tmp_path), None, None)
+        await asyncio.gather(*studio.collectors)
+        assert "native-x" in seen and seen[-2:] == [None, None]
+        assert _rows(data_root)["x"][:2] == ("failed", None)
+    finally:
+        await studio.manager.shutdown()
+        await studio.close()
+
+
+@pytest.mark.asyncio
+async def test_a_session_whose_save_failed_goes_out_with_the_next_save(
+    data_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    save = Database.save
+    failed: list[bool] = []
+
+    def fail_once(
+        self: Database, old: Conversation | None, new: Conversation, view: bytes | None
+    ) -> int:
+        if not failed and new.tasks and new.tasks[-1].session_id:
+            failed.append(True)
+            raise OSError("busy")
+        return save(self, old, new, view)
+
+    monkeypatch.setattr(Database, "save", fail_once)
+    studio = Conversations(InvocationManager(), data_root)
+    try:
+        started = studio.start_task(InvocationRequest("claude", "HOLD x", tmp_path), None, None)
+        await _until(lambda: bool(failed))
+        assert _rows(data_root)["x"][1] is None and not studio.restart_safe()
+        studio._persist(studio.records[started.conversation_id])  # pyright: ignore[reportPrivateUsage]
+        assert _rows(data_root)["x"][:2] == ("running", "native-x")
+    finally:
+        await studio.manager.shutdown()
+        await studio.close()
+
+
+@pytest.mark.asyncio
+async def test_a_queued_turn_is_not_started_while_the_service_closes(
+    data_root: Path, tmp_path: Path
+) -> None:
+    studio = Conversations(InvocationManager(), data_root)
+    try:
+        started = studio.start_task(
+            InvocationRequest("claude", "quick x", tmp_path),
+            None,
+            None,
+            manager_session_id="chat-1",
+        )
+        await studio.collab.send_to_agent(
+            invocation_id=started.invocation_id,
+            mode="queue",
+            manager_session_id="chat-1",
+            message="next y",
+        )
+        studio.manager.begin_shutdown()
+        await asyncio.gather(*studio.collectors)
+        assert studio.collab.queue.pending_count(started.invocation_id) == 0
+        assert {key: row[0] for key, row in _rows(data_root).items()} == {"x": "succeeded"}
+    finally:
+        await studio.manager.shutdown()
+        await studio.close()
+
+
+def _save_task(db: Database, root: Path, name: str, workspace: str, **fields: object) -> None:
+    task = TaskRecord.model_validate(
+        {
+            "id": name,
+            "provider": "claude",
+            "model": "",
+            "cwd": str(root),
+            "prompt": name,
+            "session_id": f"native-{name}",
+            "isolation_id": "wt-1",
+            "isolation_path": str(root),
+            **fields,
+        }
+    )
+    state = Conversation(id=name, title=name, kind="task", manager_session=workspace, tasks=[task])
+    Record.create(db, root / "locks", state).release()
+
+
+def test_a_worktree_clue_follows_its_latest_task_and_that_tasks_workspace(tmp_path: Path) -> None:
+    item = IsolatedListItem("wt-1", "/w", "/w", "b", "0", "ready", False, "2026")
+    cut = {"status": "cancelled", "error": "host_closed: x"}
+    db = Database(tmp_path)
+
+    def clue(workspace: str) -> tuple[object, object]:
+        conversations = cast(Conversations, SimpleNamespace(db=db))
+        [payload] = isolated_item_payloads(conversations, [item], workspace)
+        return payload.get("interrupted_reason"), payload.get("session_id")
+
+    try:
+        _save_task(db, tmp_path, "one", "s-a", time="2026-01-01T00:00:00+00:00", **cut)
+        assert clue("s-a") == ("host_closed", "native-one")
+        # Another chat worked in the same directory and was cut short: its session stays its own.
+        _save_task(db, tmp_path, "two", "s-b", time="2026-01-02T00:00:00+00:00", **cut)
+        assert clue("s-a") == ("host_closed", None)
+        assert clue("s-b") == ("host_closed", "native-two")
+        # Whoever finishes work there last settles the clue for everyone.
+        _save_task(
+            db, tmp_path, "three", "s-c", time="2026-01-03T00:00:00+00:00", status="succeeded"
+        )
+        assert clue("s-a") == clue("s-b") == (None, None)
+    finally:
+        db.close()
+
+
+def test_damaged_isolation_fields_give_no_clue_instead_of_failing(tmp_path: Path) -> None:
+    db = Database(tmp_path)
+    try:
+        _save_task(
+            db,
+            tmp_path,
+            "one",
+            "s-a",
+            time="2026-01-01T00:00:00+00:00",
+            status="cancelled",
+            error="host_closed: x",
+        )
+        connection = sqlite3.connect(db.path)
+        connection.execute(
+            "UPDATE tasks SET body = json_set(body, '$.isolation_id', json('[1]'), "
+            "'$.isolation_path', 7)"
+        )
+        connection.commit()
+        connection.close()
+        [row] = db.summaries()
+        assert row.interrupted is not None
+        assert (row.interrupted.isolation_id, row.interrupted.isolation_path) == (None, None)
+        assert db.interrupted_isolations(["wt-1"]) == {}
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize(
