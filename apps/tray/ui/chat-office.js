@@ -123,19 +123,26 @@ function arcRim(kind, markKind = "") {
   return spec.markRim?.[markKind] || spec.rim;
 }
 const arcRadius = (kind, u, markKind = "") => arcRim(kind, markKind) - (ARC_RIM_GAP + ARC_ASCENDER * 12) * u;
-function arcPathD(r, span) {
-  const x = (r * Math.sin(span)).toFixed(2), y = (-r * Math.cos(span)).toFixed(2);
-  return `M${-x} ${y}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${x} ${y}`;
+function arcPathD(r, span, centerAbove = 0) {
+  const x = (r * Math.sin(span)).toFixed(2), y = ((centerAbove ? r : -r) * Math.cos(span) - centerAbove).toFixed(2);
+  return `M${-x} ${y}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 ${centerAbove ? 0 : 1} ${x} ${y}`;
+}
+function linkArc(path, tp) {
+  const id = `arc-m-${++arcSeq}`;
+  path.setAttribute("id", id);
+  tp.setAttribute("href", `#${id}`);
+  tp.setAttributeNS?.("http://www.w3.org/1999/xlink", "xlink:href", `#${id}`);
+}
+function arcLine(attrs = {}) {
+  const path = svg("path", {});
+  const tp = svg("textPath", { ...attrs, startOffset: "50%", "text-anchor": "middle" });
+  linkArc(path, tp);
+  return { path, tp, nodes: [svg("defs", {}, path), svg("text", {}, tp)] };
 }
 function arcFrame(kind) {
-  const { R, outer, span } = ARC_SPEC[kind], id = `arc-m-${++arcSeq}`;
-  const path = svg("path", { id, d: arcPathD(outer - 16, span) });
-  const tp = svg("textPath", { href: `#${id}`, startOffset: "50%", "text-anchor": "middle" });
-  tp.setAttributeNS?.("http://www.w3.org/1999/xlink", "xlink:href", `#${id}`);
-  const node = svg("svg", { class: "arc-meta", viewBox: `${-R} ${-R} ${2 * R} ${2 * R}`, "aria-hidden": "true" },
-    svg("defs", {}, path),
-    svg("text", {}, tp),
-  );
+  const { R, outer, span } = ARC_SPEC[kind], { path, tp, nodes } = arcLine();
+  path.setAttribute("d", arcPathD(outer - 16, span));
+  const node = svg("svg", { class: "arc-meta", viewBox: `${-R} ${-R} ${2 * R} ${2 * R}`, "aria-hidden": "true" }, ...nodes);
   node.dataset.arcKind = kind;
   return { node, path, tp, kind, r: 0, text: "", model: "", effort: "" };
 }
@@ -174,9 +181,12 @@ function fitArcMeta(model, effort, maxPx, fontPx, maxBarePx = maxPx) {
   return measureArcPx(model, fontPx) <= maxBarePx ? model : "";
 }
 // A model too long for the rim of a wheel is cut short, at a word if it can be: the wheels all say theirs, or none does.
-function cutArcModel(model, maxPx, fontPx) {
-  const fits = (part) => measureArcPx(`${part}…`, fontPx) <= maxPx, words = model.split(" ");
-  while (words.length > 1) { words.pop(); if (fits(words.join(" "))) return `${words.join(" ")}…`; }
+function cutArcModel(model, maxPx, fontPx, breaks = / /g) {
+  const fits = (part) => measureArcPx(`${part}…`, fontPx) <= maxPx;
+  for (const { index } of [...model.matchAll(breaks)].reverse()) {
+    const part = model.slice(0, index).trimEnd();
+    if (part && fits(part)) return `${part}…`;
+  }
   const cut = letters(model);
   while (cut.length > 1 && !fits(cut.join("").trimEnd())) cut.pop();
   return cut.length > 1 ? `${cut.join("").trimEnd()}…` : "";
@@ -1024,12 +1034,10 @@ function createRoom(r) {
 function seatRec(id) {
   let seat = state.seatRecs.get(id);
   if (!seat) {
-    seat = {
-      say: h("span.say", { "aria-hidden": "true" }),
-      plate: h("span.plate.tag"),
-      nm: h("span.seat-nm"),
-    };
-    seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), h("span.card", {}, seat.nm, seat.plate));
+    const nm = arcLine({ class: "seat-nm" }), plate = arcLine({ class: "plate" });
+    const card = svg("svg", { class: "card", "aria-hidden": "true" }, ...nm.nodes, ...plate.nodes);
+    seat = { say: h("span.say", { "aria-hidden": "true" }), card, nm, plate };
+    seat.el = h("div.seat", {}, seat.say, img("l-chair", "chair"), card);
     state.seatRecs.set(id, seat);
   }
   return seat;
@@ -1127,6 +1135,9 @@ function updateRoom(rec, r, ctx) {
     one.ghost = null;
     if (canAnimate() && el.isConnected && typeof el.cloneNode === "function") {
       one.ghost = el.cloneNode(true);
+      // A seat may come back before its fading copy is gone.
+      const paths = one.ghost.querySelectorAll(".card path");
+      one.ghost.querySelectorAll(".card textPath").forEach((tp, i) => linkArc(paths[i], tp));
       one.ghost.classList.add("seat-ghost");
       one.ghost.setAttribute("aria-hidden", "true");
       one.ghost.removeAttribute("data-desk");
@@ -1146,11 +1157,11 @@ function updateRoom(rec, r, ctx) {
     setAttr(s.el, "role", null);
     setAttr(s.el, "title", null);
     setAttr(s.el, "aria-label", null);
-    dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
+    dress(s, d ? deskChar(d) : "default", s.el, s.card);
     setSay(s.say, quiet || over || quietRoom ? "" : word, !quietRoom && busy);
     // the model's name and their part only; the card on hover has the rest
-    setText(s.nm, name.replace(/-/g, "-\u200b").replace(/([a-z])([A-Z])/g, "$1\u200b$2"));
-    setText(s.plate, absent ? word : d?.role || "");
+    s.nm.model = name;
+    s.plate.model = absent ? word : d?.role || "";
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
   }
@@ -1989,9 +2000,9 @@ const Orbit = (() => {
     const last = roomed.get(node), angles = new Map(), late = lively && last?.plan.cut === cut ? last : null; // another size is there at once, as everyone else's is
     if (last?.key === key) return;
     roomed.set(node, { key, at, plan, angles });
-    const { TABLE } = OfficeGears, { R, end, title } = plan, card = (cut.lip + cut.deep) / 2, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
+    const { TABLE } = OfficeGears, { R, end, title } = plan, on = (r, a) => `${(r * Math.sin(a)).toFixed(1)} ${(r * Math.cos(a)).toFixed(1)}`;
     Object.assign(node.style, { width: `${w}px`, height: `${h}px` });
-    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)], ["seat", cut.seat], ["deep", cut.deep], ["card", card], ["card-w", cut.seat * (1 + card / R) - 2.5 * cut.text]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
+    for (const [name, v] of [["lx", at[0]], ["ly", at[1]], ["title-w", title.w], ["title-y", at[1] + title.y], ["pin-y", at[1] + plan.pin[1]], ["pin-r", OfficeGears.pinned(plan.z)], ["seat", cut.seat], ["deep", cut.deep]]) node.style.setProperty(`--${name}`, `${v.toFixed(1)}px`);
     node.style.setProperty("--su", `${cut.aloud}px`); // what is said is no larger than the room over their heads
     setAttr(node, "data-tight-say", 0.94 * plan.say < 64 * cut.aloud ? "" : null); // two neighbours' would touch, but for the dots
     const area = node.querySelector(".hit");
@@ -2237,27 +2248,29 @@ const Orbit = (() => {
     if (!flight) soon();
     drawn = true;
   }
-  // In 1-4 seat meetings, if a 2-line model name + role plate overflows the bench face, omit the role plate
-  // on that seat (hover tooltip still shows the role) so text never spills onto the gear teeth or room edge.
-  // Taking the attribute off to measure lays out and paints the seat again, so that is only done when its words or their size are
-  // others than the last time (or `anew`: with another font).
+  // Each seat owns one sector. Reserve the second baseline for the whole table, even when
+  // only one person has a role. The camera and the swing move the finished lettering with it.
   function fitSeatCards(anew = false) {
     for (const room of el.rooms.children) {
-      const cut = roomed.get(room)?.plan.cut;
-      if (!cut) continue;
-      const maxH = cut.deep - cut.lip - 4;
-      for (const seat of seatsOf(room)) {
-        const plate = seat.querySelector(".plate");
-        const card = seat.querySelector(".card"), name = seat.querySelector(".seat-nm");
-        const fits = `${cut.size}|${cut.text}|${world.hasAttribute("data-compact-text")}|${name?.textContent}|${plate?.textContent}`;
+      const plan = roomed.get(room)?.plan;
+      if (!plan) continue;
+      const { R, cut } = plan, { text: u, lip, deep } = cut;
+      const seats = seatsOf(room).map((el) => state.seatRecs.get(el.dataset.key));
+      const line = 13 * u, font = 12 * u, span = cut.seat / (2 * R);
+      const hide = deep - lip - 4 < 2 * line;
+      const roles = !hide && !world.hasAttribute("data-compact-text") && seats.some((s) => s.plate.model);
+      const baseline = R + (lip + deep) / 2 + 0.35 * font - (roles ? line / 2 : 0);
+      for (const seat of seats) {
+        const fits = JSON.stringify([plan.key, roles, seat.nm.model, seat.plate.model]);
         if (!anew && seat.fits === fits) continue;
         seat.fits = fits;
-        // WebKit clips a single unbreakable word in a line-clamped box without an ellipsis.
-        setAttr(seat, "data-long-word", null);
-        if (name && name.scrollWidth > name.clientWidth) setAttr(seat, "data-long-word", "");
-        setAttr(seat, "data-hide-plate", null);
-        if (!plate || !plate.textContent || !card) continue;
-        if (card.offsetHeight > maxH) setAttr(seat, "data-hide-plate", "");
+        setAttr(seat.el, "data-hide-plate", hide ? "" : null);
+        for (const arc of [seat.nm, seat.plate]) {
+          const r = baseline + (arc === seat.plate ? line : 0);
+          const usable = 2 * r * span - 4 * u;
+          setAttr(arc.path, "d", arcPathD(r, span, R));
+          setText(arc.tp, fitArcMeta(arc.model, "", usable, font) || cutArcModel(arc.model, usable, font, /[ -]/g));
+        }
       }
     }
   }

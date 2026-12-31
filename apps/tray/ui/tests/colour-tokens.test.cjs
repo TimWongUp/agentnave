@@ -27,7 +27,7 @@ const LITERALS = {
   "office-look.css": {
     "#bda277": BRASS, "#94794a": BRASS,
     "#8ba3ae": TIDE, "#dfe7ea": TIDE, "#0b1215": TIDE, "#b9cdd6": TIDE, "#8fb0bd": TIDE, "#a9c4ce": TIDE, "#738c97": TIDE, "#fffef8": TIDE, "#7d98a4": TIDE, "#3f5b67": TIDE, "#e8f0f3": TIDE, "#a9bfc8": TIDE,
-    "#dcab74": WOOD, "#b98550": WOOD, "#8f6136": WOOD, "#2f1c0d": WOOD, "#4f3319": WOOD,
+    "#dcab74": WOOD, "#b98550": WOOD, "#8f6136": WOOD, "#2f1c0d": WOOD,
   },
   "laptop.js": { "#2a2b30": "the drawn laptop" },
   "chat-office.js": Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"])),
@@ -84,6 +84,9 @@ test("theme.css has no colour beyond the tiers, the states and what is listed", 
 });
 
 test("text and signs can be read on the grounds they stand on", () => {
+  const wood = read("office-look.css");
+  const fill = (selector) => /fill: (#[a-f0-9]+)/.exec(wood.split(selector + " {")[1].split("}")[0])[1];
+  assert.ok(contrast(fill(".stage .seat .card text"), fill(".bench .front")) >= 4.5, "meeting models and roles on wood");
   const wash = (state, ground) => `#${[1, 3, 5].map((i) => Math.round(parseInt(state.slice(i, i + 2), 16) * 0.14 + parseInt(ground.slice(i, i + 2), 16) * 0.86).toString(16).padStart(2, "0")).join("")}`;
   for (const [name, t] of [["dark", DARK], ["light", LIGHT]]) {
     // Any of them may be written on a chosen row, and a state's word on its own wash.

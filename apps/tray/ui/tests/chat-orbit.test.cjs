@@ -1194,11 +1194,26 @@ test("whoever is at a meeting is as large as a lead in their wheel, in any windo
   assert.ok(sizes.size >= 8, `seen at ${sizes.size} sizes`);
 });
 
-test("a long name at a meeting goes on in the next line between its words", () => {
+test("meeting names share one upright arc, cutting at words and eliding unbroken names", () => {
   const o = office();
-  const seats = ["DeepSeek V4", "Opus 5.6"].map((model, i) => desk(`s${i}`, null, { room: "r", identity: { handle: `@s${i}`, handle_short: `@s${i}`, model_short: model, cli: "Codex" }, model, status: "running" }));
+  const seats = ["DeepSeek V4", "Gemini 4 Hydrogen " + "Extended ".repeat(8), "W".repeat(60)].map((model, i) => desk(`s${i}`, null, { room: "r", role: i ? "" : "工程", identity: { handle: `@s${i}`, handle_short: `@s${i}`, model_short: model, cli: "Codex" }, model, status: "running" }));
   o.draw({ ...chat(...seats), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
-  for (const { textContent } of o.el.rooms.querySelectorAll(".seat .seat-nm")) assert.doesNotMatch(textContent, /[a-z][A-Z]/, textContent);
+  const names = [...o.el.rooms.querySelectorAll(".seat .seat-nm")];
+  assert.equal(names.length, 3);
+  const paths = names.map((t) => t.closest(".seat").querySelector(".card path"));
+  assert.equal(new Set(paths.map((p) => p.getAttribute("d"))).size, 1, "one baseline even with mixed roles");
+  const { R, cut } = o.el.rooms.querySelector(".table").bench.plan;
+  names.forEach((t, i) => {
+    assert.equal(t.getAttribute("href"), "#" + paths[i].getAttribute("id"));
+    assert.equal(t.getAttribute("startOffset"), "50%");
+    assert.match(paths[i].getAttribute("d"), /^M-.*A.* 0 0 0 /);
+    const r = Number(paths[i].getAttribute("d").split("A")[1].split(" ")[0]);
+    assert.ok(o.page.run("measureArcPx")(t.textContent, 12 * cut.text) <= r * cut.seat / R);
+  });
+  assert.equal(names[0].textContent, "DeepSeek V4");
+  assert.match(names[1].textContent, /^Gemini( 4( Hydrogen( Extended)*)?)?…$/);
+  assert.match(names[2].textContent, /^W+…$/);
+  assert.equal(o.page.run("cutArcModel")("GLM-5.3-Flash-Free", 90, 12, /[ -]/g), "GLM-5.3…");
 });
 
 test("back from linear a meeting has its size again, and can be brought to the middle", () => {
@@ -2396,18 +2411,23 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.match(chatCss, /\.mscene \{ --S: calc\(var\(--scene\) \* 2 \/ 3\); --head: calc\(\.75 \* var\(--S\)\); transform-origin: var\(--lx\) var\(--ly\); \}/);
   assert.doesNotMatch(chatCss, /\.mscene \{[^}]*(?:gap|flex|grid)/);
   assert.match(chatCss, /\.seat \{ position: absolute; width: var\(--S\); height: var\(--S\); \}/);
-  assert.match(chatCss, /\n\.seat \.card \{[^}]*top: calc\(var\(--head\) \+ var\(--card\)\);[^}]*transform-origin: 50% calc\(-1 \* var\(--card\)\); transform: translateY\(-50%\);/);
-  const cutOf = (o) => o.el.rooms.querySelector(".table").bench.plan.cut, lineOf = (rule) => Number(rule.exec(lookCss)[1]); // of the text, in its units
-  for (const o of [crowded, office_(1440), office_(1920)]) { const { lip, deep, text } = cutOf(o); assert.ok(2 * lineOf(/\.seat-nm \{[^}]*line-height: calc\((\d+) \*/) * text <= deep - lip - 4, "the front of the table has room for a name of two lines"); }
+  assert.match(chatCss, /\n\.seat \.card \{[^}]*top: var\(--head\);[^}]*rotate: var\(--tilt\); transform-origin: 0 0;/);
+  const cutOf = (o) => o.el.rooms.querySelector(".table").bench.plan.cut;
+  for (const o of [crowded, office_(1440), office_(1920)]) {
+    const { lip, deep, text } = cutOf(o), paths = o.el.rooms.querySelectorAll(".seat .card path");
+    assert.ok(paths.length >= 2);
+    const [model, role] = paths.map((p) => Number(p.getAttribute("d").split("A")[1].split(" ")[0]));
+    assert.ok(Math.abs(role - model - 13 * text) < 0.011 && 26 * text <= deep - lip - 4, "two concentric lines fit the wood");
+  }
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
   assert.doesNotMatch(chatCss, /data-hide-say|data-hide-arc|data-near|data-far/, "nothing on the canvas comes or goes with the distance");
   assert.doesNotMatch(chatCss, /crowd-face|crowd-strip|crowd-bob/, "old two-row avatar CSS and keyframes are completely removed");
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");
   assert.match(chatCss, /\.stage \.seat\[data-hide-plate\] \.plate \{ display: none; \}/, "overflowing role plate can hide cleanly while model stays inside bench");
-  assert.match(lookCss, /\.stage \.seat \.seat-nm \{[^}]*font-size: calc\(12 \* var\(--u\)\)/, "seat models use the same size as the arc models");
-  assert.match(chatCss, /\.seat \.seat-nm \{[^}]*overflow-wrap: normal;[^}]*text-overflow: ellipsis;/);
-  assert.match(chatCss, /\.seat\[data-long-word\] \.seat-nm \{ display: block; white-space: nowrap;/, "WebKit needs a single-line box to elide an unbreakable model");
+  assert.match(chatCss, /\.stage \.arc-meta text, \.stage \.seat \.card text \{[^}]*font-size: calc\(12 \* var\(--u\)\); font-weight: var\(--fw-regular\); letter-spacing: \.01em; text-rendering: geometricPrecision;/);
+  assert.doesNotMatch(chatCss, /data-long-word|\.seat \.seat-nm \{/);
+  assert.match(lookCss, /\[data-compact-text\] \.seat \.plate \{ display: none; \}/);
   assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su\)\)/, "meeting bubbles are set in their room's own unit --su");
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\)\);/, "it stands where its room was made, and is never moved from there onto a neighbour");
   assert.match(chatCss, /\.stage \.seat \.say \{ --out: calc\(var\(--head\) \+ 17 \* var\(--su\)\)[^}]*top: var\(--head\); translate: calc\(-50% \+ var\(--say-x, 0\) \* var\(--out\)\) calc\(-50% \+ var\(--sy, -1\) \* var\(--out\)\);[^}]*height:\s*calc\(19 \* var\(--su\)\)/, "17*su to its middle less half of 19*su: seat bubbles sit >= 7*su above the figure, so they never touch horns/hair");
@@ -2485,7 +2505,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   }
   assert.doesNotMatch(lookCss, /\[data-compact-text\] \.desk:not\(\.compact\) \.role/, "compact text mode never widens layer-2 names beyond --line1 chord");
   assert.match(lookCss, /\.stage > \.floor \.worker \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle (inside .finished-face) so only the outer gear contour shows");
-  assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--u\)\)/, "Clockwork seat plate keeps >= 12px floor");
+  assert.doesNotMatch(lookCss, /\.seat \.plate \{[^}]*font-size/, "roles inherit the shared 12px arc font");
   for (const o of [crowded, office_(1440), office_(1920, 1080, 6)]) { const { lip, deep, text } = cutOf(o); assert.ok(deep - lip >= 26 * text, `the front of the curved table, ${(deep - lip).toFixed(0)}, holds a name of two lines, or one line and the plate`); }
   // Verify 3-seat meeting bubbles are at least 12px on the screen in the overview and drop their dots when tight, and that the camera changes
   // nothing about a role plate, which is shown where it fits as the floor is arranged.

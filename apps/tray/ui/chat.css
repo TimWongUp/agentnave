@@ -851,7 +851,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone .zone-h .r { display: none; }
 .stage .arc-meta { position: absolute; z-index: 2; left: 0; top: 0; width: calc(2 * var(--R)); height: calc(2 * var(--R)); overflow: visible; pointer-events: none; }
 .stage .boss-zone .arc-meta { left: 0; right: 0; margin: 0 auto; }
-.stage .arc-meta text { fill: var(--muted); font-size: calc(12 * var(--u)); font-weight: var(--fw-regular); letter-spacing: .01em; text-rendering: geometricPrecision; } /* or its letters stand closer or wider as the camera moves */
+.stage .arc-meta text, .stage .seat .card text { fill: var(--muted); font-size: calc(12 * var(--u)); font-weight: var(--fw-regular); letter-spacing: .01em; text-rendering: geometricPrecision; } /* or its letters stand closer or wider as the camera moves */
 .stage .arc-meta[data-empty] { display: none; }
 .stage > .floor .desk:not(.compact) .nm { display: none; } /* the model is on the rim (.arc-meta) */
 .stage > .floor :is(.desk:not(.compact) .role:not(:empty), .pod-name) { overflow: visible; white-space: pre; text-align: center; } /* its lines are made to fit (chat-office.js, underSoles) */
@@ -999,12 +999,8 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .seat .l-chair { left: 0; width: 100%; z-index: 0; }
 .seat > .fig { position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; z-index: var(--near, 1); }
 .seat.empty > .fig { opacity: 0; }
-.seat.empty .card { opacity: .6; }
-.seat .card { position: absolute; z-index: 23; left: 50%; top: calc(var(--head) + var(--card)); width: var(--card-w); margin-left: calc(var(--card-w) / -2); rotate: var(--tilt); transform-origin: 50% calc(-1 * var(--card)); transform: translateY(-50%); text-align: center; }
-.seat .seat-nm { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; word-break: keep-all; overflow-wrap: normal; text-overflow: ellipsis; }
-.seat[data-long-word] .seat-nm { display: block; white-space: nowrap; }
-.seat .plate { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; background: none; }
-.seat .plate:empty, .stage .seat[data-hide-plate] .plate { display: none; }
+.seat .card { position: absolute; z-index: 23; left: 50%; top: var(--head); width: 1px; height: 1px; overflow: visible; rotate: var(--tilt); transform-origin: 0 0; }
+.stage .seat[data-hide-plate] .plate { display: none; }
 .stage .seat .say { --out: calc(var(--head) + 17 * var(--su)); position: absolute; z-index: 24; left: 50%; top: var(--head); translate: calc(-50% + var(--say-x, 0) * var(--out)) calc(-50% + var(--sy, -1) * var(--out)); display: block; height: calc(19 * var(--su)); padding: 0 calc(4.5 * var(--su)); border-radius: 99px; font-size: calc(12 * var(--su)); font-weight: var(--fw-regular); line-height: calc(19 * var(--su)); white-space: nowrap; color: var(--rim, var(--muted)); background: var(--fill); }
 .stage .seat:is([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) .say { background: color-mix(in srgb, var(--rim) 14%, var(--bg)); }
 .stage .room[data-tight-say] .seat .say { padding: 0 calc(2 * var(--su)); }
