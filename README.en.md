@@ -41,7 +41,7 @@ There are no commands to learn. Talk to the AI assistant you already use:
 
 ### 👯 Tasks and meetings
 
-Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from different companies think differently, so having them check each other is more reliable than asking just one. Claude Code and Antigravity also take their questions to the supervisor first, so you don't have to keep watch. In hosts that support MCP Apps card rendering, async dispatch receipts also attach an interactive run card to track progress, expand the timeline, and confirm steer, reply, or cancel actions; hosts without UI support keep receiving the normal plain-text and structured receipts.
+Send out up to 8 jobs at once, or bring 2–7 workers into a meeting. AIs from different companies think differently, so having them check each other is more reliable than asking just one. Claude Code and Antigravity also take their questions to the supervisor first, so you don't have to keep watch.
 
 ### 🐝 Swarm mode
 
@@ -119,6 +119,8 @@ Click Update in the app, then reconnect your AI assistants when prompted.
 ## ❓ Questions you may have
 
 **Does it cost anything?** AGN is free and open source. Workers use your own accounts, so they spend your quota with each provider: the more you send out, the faster it goes.
+
+**Can a read-only task change files?** `access="read"` instructs workers to avoid edits and allows checks and tests. It leaves native permissions unchanged and provides no OS sandbox. AGN makes a best-effort comparison of the Git working tree and HEAD before and after the task. It excludes ignored files and skips non-Git directories and checkouts with overlapping writers in this service. Changes appear in `warnings` without attributing them to the worker or changing the outcome.
 
 **Is it safe?** By default, workers can change files and run commands without asking you each time. If you'd rather be careful, set the permissions of Claude Code, Codex, Grok and Antigravity to Auto in the app, so clearly dangerous actions are blocked or go to the supervisor first (on some computers or accounts Claude Code can't use it and keeps full access); the others can't be changed for now. AGN doesn't isolate workers from the rest of your computer, so back up important files first.
 

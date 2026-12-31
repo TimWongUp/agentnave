@@ -19,7 +19,7 @@ from fake_cli import fake_cli_launcher, write_fake_cli
 from agentnave import provider_health
 from agentnave.adapters.antigravity import AntigravityAdapter
 from agentnave.agy_acp.native import NativeTurn, Steps
-from agentnave.agy_acp.protocol import current_model
+from agentnave.agy_acp.protocol import current_model, current_model_effort
 from agentnave.core import InvocationManager
 from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
 from agentnave.native_prompts import NativePrompt
@@ -1433,3 +1433,233 @@ async def test_meeting_seat_excludes_antigravity_progress_instruction(
             with pytest.raises(asyncio.CancelledError):
                 await round_.task
         await manager.shutdown()
+
+
+def test_agy_protocol_current_model_effort_distinguishes_leveled_and_unleveled_slugs() -> None:
+    leveled = {
+        "models": {
+            "currentModelId": "gemini-4-neon-high",
+            "availableModels": [{"modelId": "gemini-4-neon-high"}],
+        },
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gemini-4-neon"},
+            {"id": "thought_level", "category": "thought_level", "currentValue": "high"},
+        ],
+    }
+    assert current_model_effort(leveled) == ("gemini-4-neon-high", "high")
+    assert current_model(leveled) == "gemini-4-neon-high"
+
+    unleveled = {
+        "models": {
+            "currentModelId": "gemini-4-neon-high",
+            "availableModels": [
+                {"modelId": "gemini-pro-orchestrator-neon"},
+                {"modelId": "gemini-4-hydrogen-low"},
+            ],
+        },
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gemini-pro-orchestrator-neon"},
+            {"id": "thought_level", "category": "thought_level", "currentValue": "high"},
+        ],
+    }
+    assert current_model_effort(unleveled) == ("gemini-pro-orchestrator-neon", None)
+
+
+_LIVE_MODEL_AGY_SCRIPT = r"""
+import json, os, sys, time
+from pathlib import Path
+
+gate = Path(os.environ["AGY_TEST_GATE"])
+model_gate = Path(os.environ["AGY_MODEL_GATE"])
+
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    if not raw.strip():
+        continue
+    req = json.loads(raw)
+    method = req.get("method")
+    rid = req.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "agy", "version": "1.6.0"},
+        }})
+    elif method == "session/new":
+        deadline = time.monotonic() + 10
+        while not model_gate.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "sessionId": "agy-live-1",
+            "models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [{"modelId": "gemini-4-neon-high"}],
+            },
+            "configOptions": [
+                {"id": "model", "category": "model", "currentValue": "gemini-4-neon"},
+                {"id": "thought_level", "category": "thought_level", "currentValue": "high"},
+            ],
+        }})
+    elif method == "session/prompt":
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "agy-live-1",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "ok"}},
+        }})
+        deadline = time.monotonic() + 15
+        while not gate.exists() and time.monotonic() < deadline:
+            time.sleep(0.03)
+        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+"""
+
+
+@pytest.mark.asyncio
+async def test_antigravity_direct_dispatch_syncs_session_model_to_office_and_timeline_before_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+    from typing import Any, cast
+
+    from mcp import Client
+
+    from agentnave import mcp_runtime, mcp_server
+    from agentnave.adapters.base import AdapterHooks
+    from agentnave.conversations import Conversations
+    from agentnave.host import Host
+    from agentnave.store import Record
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    work = tmp_path / "repo"
+    work.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    gate = tmp_path / "finish.gate"
+    model_gate = tmp_path / "model.gate"
+
+    agy_exe = fake_cli_launcher(write_fake_cli(tmp_path, "agy", _LIVE_MODEL_AGY_SCRIPT))
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("AGY_TEST_GATE", str(gate))
+    monkeypatch.setenv("AGY_MODEL_GATE", str(model_gate))
+    monkeypatch.delenv("GEMINI_HOME", raising=False)
+    monkeypatch.setattr(mcp_runtime, "HOST", Host("codex", "env"))
+    monkeypatch.setattr(mcp_runtime, "EXCLUDED_PROVIDERS", frozenset[str]())
+
+    def _agy_exe(_self: AntigravityAdapter) -> str:
+        return str(agy_exe)
+
+    def _is_installed(_self: AdapterHooks) -> bool:
+        return True
+
+    monkeypatch.setattr(AntigravityAdapter, "executable_path", _agy_exe)
+    monkeypatch.setattr(AdapterHooks, "is_installed", _is_installed)
+
+    save_calls: list[str] = []
+    orig_save = Record.save
+
+    def spy_save(self: Record) -> None:
+        save_calls.append(self.state.tasks[-1].reported_model or "" if self.state.tasks else "")
+        orig_save(self)
+
+    monkeypatch.setattr(Record, "save", spy_save)
+
+    async with Client(mcp_server.mcp) as client:
+        started = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "provider": "antigravity",
+                        "prompt": "check live model sync",
+                        "role": "回归验证",
+                    }
+                ],
+                "cwd": str(work),
+                "title": "AGY 实测任务",
+                "manager_session_id": "boss-agy-1",
+                "wait": False,
+            },
+        )
+        assert not started.is_error
+        assert "ui" not in (started.meta or {})
+        payload = cast(dict[str, Any], started.structured_content)
+        inv_id = str(payload["invocation_id"])
+        conv_id = str(payload["conversation_id"])
+        assert payload["identity"]["model_source"] == "unknown"
+
+        # Unauthorized cross-workspace read_conversation must fail BEFORE sync_live_models runs.
+        sync_called = 0
+        orig_sync = Conversations.sync_live_models
+
+        def spy_sync(self: Conversations, record: Record) -> bool:
+            nonlocal sync_called
+            sync_called += 1
+            return orig_sync(self, record)
+
+        monkeypatch.setattr(Conversations, "sync_live_models", spy_sync)
+        denied_tl = await client.call_tool(
+            "read_conversation",
+            {"conversation_id": conv_id, "manager_session_id": "boss-OTHER"},
+        )
+        assert denied_tl.is_error
+        assert sync_called == 0
+        monkeypatch.setattr(Conversations, "sync_live_models", orig_sync)
+
+        tl_before = cast(
+            dict[str, Any],
+            (
+                await client.call_tool(
+                    "read_conversation",
+                    {"conversation_id": conv_id, "manager_session_id": "boss-agy-1"},
+                )
+            ).structured_content,
+        )
+        assert tl_before["tasks"][0]["identity"]["model_source"] == "unknown"
+
+        model_gate.write_text("go", encoding="utf-8")
+        deadline = time.monotonic() + 10
+        mid_task: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            tl_mid = cast(
+                dict[str, Any],
+                (
+                    await client.call_tool(
+                        "read_conversation",
+                        {"conversation_id": conv_id, "manager_session_id": "boss-agy-1"},
+                    )
+                ).structured_content,
+            )
+            mid_task = tl_mid["tasks"][0]
+            if mid_task.get("model") == "gemini-4-neon-high":
+                break
+            await asyncio.sleep(0.05)
+
+        assert mid_task["status"] == "running"
+        assert mid_task["model"] == "gemini-4-neon-high"
+        assert mid_task["identity"]["model_source"] == "native"
+        assert "未记录模型" not in mid_task["identity"]["handle"]
+
+        # Repeated reads must NOT trigger duplicate SQLite saves for the same model.
+        saves_after_confirm = len(save_calls)
+        await client.call_tool(
+            "read_conversation",
+            {"conversation_id": conv_id, "manager_session_id": "boss-agy-1"},
+        )
+        assert len(save_calls) == saves_after_confirm
+
+        gate.write_text("done", encoding="utf-8")
+        waited = cast(
+            dict[str, Any],
+            (
+                await client.call_tool(
+                    "wait",
+                    {"ids": [inv_id], "manager_session_id": "boss-agy-1"},
+                )
+            ).structured_content,
+        )
+        assert len(waited["updates"]) == 1
+        assert waited["updates"][0]["invocation_id"] == inv_id
+        assert waited["updates"][0]["status"] == "succeeded"

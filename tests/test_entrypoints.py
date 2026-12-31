@@ -67,7 +67,6 @@ EXPECTED_TOOLS = [
     "send_to_agent",
     "workspace_board",
     "score",
-    "run_card_state",
 ]
 
 
@@ -3245,6 +3244,41 @@ def _init_git_repo(repo: Path) -> str:
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
     ).stdout.strip()
+
+
+@pytest.mark.asyncio
+async def test_read_git_warning_reaches_wait_and_write_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    write_fake_cli(
+        tmp_path,
+        "claude",
+        "import json, pathlib, sys\n"
+        "sys.stdin.buffer.read()\n"
+        "with pathlib.Path('change').open('a') as f: f.write('x')\n"
+        "print(json.dumps({'type':'result','result':'ok','session_id':'read-write',"
+        "'num_turns':1,'is_error':False}))\n",
+    )
+    async with Client(mcp) as client:
+        for access in ("read", "write"):
+            args = dispatch_args(
+                {
+                    "cwd": str(repo),
+                    "provider": "claude",
+                    "prompt": "check",
+                    "access": access,
+                    **({"session_id": "read-write"} if access == "write" else {}),
+                }
+            )
+            started = _payload((await client.call_tool("start_agent", args)).structured_content)
+            result = _first(await client.call_tool("wait", {"ids": [started["invocation_id"]]}))
+            assert result["status"] == "succeeded"
+            assert ("'change'" in str(result.get("warnings"))) is (access == "read")
+    assert (repo / "change").read_text() == "xx"
 
 
 @pytest.mark.asyncio
@@ -7393,6 +7427,8 @@ async def test_discovery_stays_within_dispatch_budget(
             wire = start.model_dump(by_alias=True, exclude_none=True)
             schema = json.dumps(wire["inputSchema"], ensure_ascii=False, separators=(",", ":"))
             assert len(schema.encode()) < 5000
+            access = _task_schema(wire["inputSchema"])["properties"]["access"]
+            assert "Git" in access["description"] and "no OS sandbox" in access["description"]
             assert "outputSchema" not in wire
             assert all(tool.output_schema is None for tool in tools.values())
             assert ('"anthropic/alwaysLoad"' in json.dumps(wire.get("_meta"))) is (

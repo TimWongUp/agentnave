@@ -56,6 +56,7 @@ from agentnave.mcp_isolated import IsolationInput
 from agentnave.mcp_payloads import TaskStartPayload
 from agentnave.mcp_reselect import with_reselection
 from agentnave.mcp_runtime import (
+    ACCESS,
     ManagerModel,
     ManagerSessionId,
     Runtime,
@@ -714,7 +715,7 @@ async def start_bot(
     ] = "auto",
     access: Annotated[
         Literal["read", "write"],
-        Field(description="read (default) or write (auto-isolated on concurrent writes)."),
+        Field(description=ACCESS),
     ] = "read",
     wait: bool = False,
     manager_session_id: ManagerSessionId = None,
