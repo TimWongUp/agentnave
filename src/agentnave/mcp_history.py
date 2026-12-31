@@ -6,7 +6,7 @@ import re
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, Literal, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple, cast
 
 from mcp.server.mcpserver.context import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -64,7 +64,7 @@ from agentnave.members import (
 )
 from agentnave.models import ACCOUNT_ID
 from agentnave.native_sessions import shared_session_id
-from agentnave.store import Record, Unavailable
+from agentnave.store import InterruptedTask, Record, Unavailable, interrupted_reason
 from agentnave.transport.read_api import (
     HistoryMode,
     HistoryQuery,
@@ -171,7 +171,7 @@ async def list_all(
         mine = [item for item in listed if kind is None or item.row.kind == kind]
         page = mine[offset : offset + limit]
         writable = conversations.probe_writable(item.row.id for item in page)
-        result["conversations"] = [_summary(item, writable) for item in page]
+        result["conversations"] = [_summary(item, writable, workspace) for item in page]
         result["total"] = len(mine)
     else:
         groups = _workspaces(listed, kind)
@@ -201,8 +201,10 @@ def _updated(row: ConversationMeta) -> str:
     return views.updated_at(row.created, row.entry_times, row.task_spans)
 
 
-def _summary(item: _Listed, writable: dict[str, bool]) -> ConversationSummary:
-    return {
+def _summary(
+    item: _Listed, writable: dict[str, bool], workspace: str | None
+) -> ConversationSummary:
+    summary: ConversationSummary = {
         "conversation_id": item.row.id,
         "title": item.row.title,
         "kind": item.row.kind,
@@ -210,6 +212,35 @@ def _summary(item: _Listed, writable: dict[str, bool]) -> ConversationSummary:
         "created": item.row.created,
         "updated": item.updated,
     }
+    if (cut := item.row.interrupted) is not None:
+        summary["interrupted_reason"] = "host_closed"
+        if workspace is not None and item.row.manager_session == workspace:
+            _add_recovery(summary, cut)
+    return summary
+
+
+def _add_recovery(summary: ConversationSummary, cut: InterruptedTask) -> None:
+    """How to pick an interrupted task up: its session, and its directory if still there."""
+    if cut.session_id:
+        summary["session_id"] = cut.session_id
+    if cut.isolation_id and cut.isolation_path and Path(cut.isolation_path).is_dir():
+        summary["isolation_id"] = cut.isolation_id
+        summary["isolation_path"] = cut.isolation_path
+        if cut.isolation_branch:
+            summary["isolation_branch"] = cut.isolation_branch
+
+
+def _latest_interrupted(record: Record) -> InterruptedTask | None:
+    task = record.state.tasks[-1] if record.state.tasks else None
+    if task is None or interrupted_reason(task.status, task.error) is None:
+        return None
+    return InterruptedTask(
+        task.session_id, task.isolation_id, task.isolation_path, task.isolation_branch
+    )
+
+
+def _interrupted_count(records: list[Record]) -> int:
+    return sum(_latest_interrupted(record) is not None for record in records)
 
 
 def _workspaces(listed: list[_Listed], kind: Literal["show", "task"] | None) -> list[_Group]:
@@ -235,7 +266,7 @@ def _workspace_summary(
         "mine": group.key is not None and group.key == workspace,
         "updated": group.newest.updated,
         "conversation_count": group.shown_count,
-        "latest": _summary(group.latest, writable),
+        "latest": _summary(group.latest, writable, workspace),
     }
     if group.key is not None:
         item["workspace_id"] = group.key
@@ -531,6 +562,14 @@ def _handoff_conversations(
     conversations: Conversations, records: list[Record]
 ) -> list[dict[str, Any]]:
     writable = conversations.probe_writable(record.state.id for record in records)
+
+    def recovery(record: Record) -> dict[str, Any]:
+        if (cut := _latest_interrupted(record)) is None:
+            return {}
+        fields = cast(ConversationSummary, {"interrupted_reason": "host_closed"})
+        _add_recovery(fields, cut)
+        return dict(fields)
+
     return [
         {
             "conversation_id": record.state.id,
@@ -540,6 +579,7 @@ def _handoff_conversations(
             "running": any(task.status == "running" for task in record.state.tasks)
             or any(round_.status == "running" for round_ in record.state.rounds),
             "writable": writable.get(record.state.id, True),
+            **recovery(record),
         }
         for record in sorted(records, key=lambda record: views.updated(record.state), reverse=True)
     ]
@@ -650,6 +690,7 @@ async def handoff(
                     "released": item.released,
                     "conversations": len(records),
                     "note": _note_excerpt(item.note),
+                    **({"interrupted": cut} if (cut := _interrupted_count(records)) else {}),
                     **({"yours": True} if item.id == mine else {}),
                 }
                 for item, records in conversations.waiting()

@@ -514,7 +514,17 @@ class ShowRunPayload(TypedDict):
     wait: NotRequired[WaitPayload]
 
 
-class ConversationSummary(TypedDict):
+class InterruptedFields(TypedDict):
+    """Present only on work cut short by its host closing, never on a cancelled one."""
+
+    interrupted_reason: NotRequired[Literal["host_closed"]]
+    session_id: NotRequired[str]  # resumes the work from the supervisor chat that owns it
+
+
+class ConversationSummary(InterruptedFields):
+    isolation_id: NotRequired[str]  # the interrupted task's directory, while it still exists
+    isolation_path: NotRequired[str]
+    isolation_branch: NotRequired[str]
     conversation_id: str
     title: str
     kind: Literal["show", "task"]
@@ -543,7 +553,7 @@ class ListPayload(TypedDict):
     unavailable: list[Unavailable]
 
 
-class IsolatedDirItemPayload(TypedDict):
+class IsolatedDirItemPayload(InterruptedFields):
     id: str
     path: str
     cwd: str

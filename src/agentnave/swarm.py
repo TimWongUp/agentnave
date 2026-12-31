@@ -31,7 +31,13 @@ from agentnave.isolated.repo import (
     resolve_target_commit,
 )
 from agentnave.members import CapacityError
-from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.models import (
+    HOST_CLOSED,
+    InvocationError,
+    InvocationRequest,
+    InvocationResult,
+    InvocationStatus,
+)
 from agentnave.native_prompts import mask_secrets, validate_answer
 from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import BotProjectRecord, TaskLineage
@@ -859,7 +865,9 @@ class SwarmCoordinator:
                 terminal_result=replace(
                     result,
                     status=InvocationStatus.CANCELLED,
-                    error=InvocationError("cancelled", "Cancelled while waiting for workers"),
+                    error=error
+                    if (error := self.manager.cancel_error_of(handle)).code == HOST_CLOSED
+                    else InvocationError("cancelled", "Cancelled while waiting for workers"),
                 )
             )
         group.sleeping = False

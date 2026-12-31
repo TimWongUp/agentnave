@@ -1194,6 +1194,7 @@ class Conversations(ConversationStore):
                 extra_env=startup.worker_channel_env,
                 on_turn_complete=startup.on_turn_complete,
                 keep_warm=startup.keep_warm,
+                on_session_id=self._save_session_id,
             )
         except Exception:
             if startup.hold is not None and startup.hold.rebuilt:

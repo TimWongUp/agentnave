@@ -250,6 +250,8 @@ class ProviderAdapter(Protocol):
 
     def event_effort(self, event: dict[str, object]) -> str | None: ...
 
+    def event_session_id(self, event: dict[str, object]) -> str | None: ...
+
     def session_model(
         self, session_id: str | None, *, since: datetime, home: Path | None = None
     ) -> str | None: ...
@@ -366,6 +368,11 @@ class AdapterHooks:
         """The confirmed reasoning effort named by one native stream event."""
         return None
 
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        """The run's own native session named by one stream event, read as ``parse`` reads it,
+        so it can be saved before the run ends."""
+        return None
+
     def session_model(
         self, session_id: str | None, *, since: datetime, home: Path | None = None
     ) -> str | None:
@@ -418,6 +425,11 @@ def listed_spelling(adapter: ProviderAdapter, model: str, listed: Collection[str
     if not listed or model in listed:
         return model
     return next((name for name in adapter.model_spellings(model) if name in listed), model)
+
+
+def session_field(event: dict[str, object], key: str) -> str | None:
+    value = event.get(key)
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def brief(value: object, limit: int = 512) -> str | None:

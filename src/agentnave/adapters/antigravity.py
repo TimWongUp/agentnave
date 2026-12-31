@@ -27,6 +27,7 @@ from agentnave.adapters.base import (
     parse_json_lines,
     parse_json_object,
     parse_steer_ack_event,
+    session_field,
 )
 from agentnave.adapters.usage_reset import antigravity_reset
 from agentnave.agy_acp.native import profile_root
@@ -460,6 +461,9 @@ class AntigravityAdapter(AdapterHooks):
         ):
             return ProviderActivity("lifecycle", f"step_update.{step_type}", "reasoning")
         return None
+
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "conversation_id")
 
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         stdout_text = stdout.decode(errors="replace").strip()

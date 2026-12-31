@@ -474,6 +474,23 @@ async def test_guidance_can_wake_lead_before_child_finishes(swarm: Path) -> None
         assert first.session_id == guided.session_id == final.session_id
 
 
+async def test_host_closing_marks_a_sleeping_lead_and_its_child(swarm: Path) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
+        await _until((swarm / "ready").exists)
+    first, ending = _saved_turns(start["conversation_id"])
+    assert first.status == "succeeded"
+    assert ending.status == "cancelled" and (ending.error or "").startswith("host_closed: ")
+    assert ending.session_id == first.session_id is not None
+    db = Database(Path(os.environ["AGENTNAVE_DATA_DIR"]))
+    try:
+        states = [db.load(row.id)[0] for row in db.summaries()]
+    finally:
+        db.close()
+    [child] = [s.tasks[-1] for s in states if s.tasks[-1].swarm_role == "worker"]
+    assert child.status == "cancelled" and (child.error or "").startswith("host_closed: ")
+
+
 @pytest.mark.parametrize("live", [False, True])
 async def test_sleeping_lead_receives_steer_on_wake(
     swarm: Path, monkeypatch: pytest.MonkeyPatch, live: bool

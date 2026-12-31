@@ -38,6 +38,7 @@ from agentnave.adapters.base import (
     parse_steer_ack_event,
     provider_bin_dirs,
     resolve_executable,
+    session_field,
 )
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import CODEX_REQUESTS, codex_answered, codex_output_reset
@@ -625,6 +626,9 @@ class CodexAdapter(AdapterHooks):
             stdin=CODEX_REQUESTS,
             complete=codex_answered,
         )
+
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "thread_id") if event.get("type") == "thread.started" else None
 
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         events = parse_json_lines(stdout.decode(errors="replace").strip())

@@ -545,6 +545,7 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
         stack.push_async_callback(runtime.scores.shutdown)
         stack.callback(runtime.close_inbox)
         stack.callback(runtime.wait_tasks.close)
+        stack.callback(runtime.manager.begin_shutdown)  # runs first
         try:
             await asyncio.to_thread(runtime.conversations.isolated.recover)
         except (OSError, ValueError):
