@@ -1025,3 +1025,16 @@ test("old-format and permission notices never stand on the specialists page, and
   const broken = await settings({ "/app/bots": botsView({ bots_error: "bots.json 损坏", bots: [] }) });
   assert.match(broken.$(".s-alert.is-bad").textContent, /损坏/);
 });
+
+test("with general memory off the specialists page has no general memory tab", async () => {
+  const routes = { "/app/memory/l0": { root: "/m", text: "通用正文" }, "/app/bots/memory": { profile: "档案", profile_sha: "x", facts: [] } };
+  const page = await settings(routes);
+  assert.ok(page.$('[data-target="_general"]'));
+  page.context.AN.extensions = () => ({ memory_dream: false, specialists: true });
+  await page.api.load();
+  await settle();
+  assert.equal(page.$('[data-target="_general"]'), null);
+  assert.equal(page.$('[data-target="reviewer"]').getAttribute("aria-selected"), "true");
+  assert.equal(page.$(".bot-general").hidden, true);
+  assert.ok(page.$(".bot-methods"));
+});

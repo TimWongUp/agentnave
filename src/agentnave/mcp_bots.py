@@ -50,6 +50,7 @@ from agentnave.bots import (
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON, build_allowed_refs
 from agentnave.conversations import Conversations, TaskStart
+from agentnave.extensions import disabled_message, extension_enabled
 from agentnave.host import tray_private_client
 from agentnave.mcp_gather import point_at_wait, wait_for_handles
 from agentnave.mcp_isolated import IsolationInput
@@ -892,7 +893,9 @@ async def bot_memory_action(
         try:
             # Resolved like the worker channel's recall, so a root reached through a system
             # link such as /tmp still matches the files found under it.
-            mem_scope = conversations.bot_memory_dirs(config, include_general=True)
+            mem_scope = conversations.bot_memory_dirs(
+                config, include_general=extension_enabled("memory_dream", root)
+            )
             verify_bot_home(config, root)
             matches = recall_memories(
                 mem_scope.private.resolve(),
@@ -904,6 +907,8 @@ async def bot_memory_action(
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
         return {"matches": matches}
+    if not extension_enabled("specialists", root):
+        raise ToolError(disabled_message("specialists", action))
     if action == "save_profile":
         from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 

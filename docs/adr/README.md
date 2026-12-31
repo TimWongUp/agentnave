@@ -143,9 +143,9 @@
 | 0149 | [决策模型做成通用打分器，供 agent、选工位与记忆分类共用](0149-generic-decision-scorer.md) | 部分修订 | 0150、0161、0181 |
 | 0150 | [记录每次选位并在「打分」页可视化；候选按托盘查到的额度过滤](0150-seat-pick-records-and-quota-aware-candidates.md) | 部分修订 | 0081、0155 |
 | 0151 | [将确定性编排规则下沉至后端并精简规则块与 Skill](0151-offload-deterministic-orchestration-rules-to-backend.md) | 部分修订 | 0155 |
-| 0152 | [通用记忆由 AgentNave 管理，固定页面按大小渐进披露；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 部分修订 | 0153、0154 |
-| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160、0162、0168、0175 |
-| 0154 | [消息级真增量做梦、自然记忆写法、统一一层分层与托盘透明审计](0154-incremental-auditable-dreaming.md) | 已接受 | — |
+| 0152 | [通用记忆由 AgentNave 管理，固定页面按大小渐进披露；关于用户的事实只收用户本人的话，做梦只写通用记忆](0152-shared-memory-and-dreaming.md) | 部分修订 | 0153、0154、0181 |
+| 0153 | [专业员工跨模型保留经验，宿主负责对话](0153-specialist-identity-and-execution.md) | 部分修订 | 0154、0158、0159、0160、0162、0168、0175、0181 |
+| 0154 | [消息级真增量做梦、自然记忆写法、统一一层分层与托盘透明审计](0154-incremental-auditable-dreaming.md) | 已接受 | 0181 |
 | 0155 | [决策模型前置为全局「谁来挑工位」，两张工位表合成一张，升级时工位按新用户重来](0155-decision-model-in-front-and-one-seat-catalog.md) | 部分修订 | 0158、0160、0166 |
 | 0156 | [PR CI 只在 Linux 上跑，macOS 与 Windows 改为本机定向验证](0156-pr-ci-linux-only-local-platform-checks.md) | 已接受 | — |
 | 0157 | [main 上的 macOS 检查改用维护者 Mac 上的自托管 runner](0157-self-hosted-macos-runner-for-main-checks.md) | 已接受 | — |

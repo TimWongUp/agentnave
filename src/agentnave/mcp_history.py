@@ -14,12 +14,13 @@ from pydantic import Field
 
 from agentnave import accounts, provider_health, views
 from agentnave import mcp_runtime as runtime
-from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
+from agentnave.bots import STEWARD_BOT_ID
 from agentnave.conversations import (
     Conversations,
 )
 from agentnave.conversations_store import naming_peers
 from agentnave.db import ConversationMeta, Workspace
+from agentnave.extensions import offered_bots
 from agentnave.mcp_isolated import attach_handoff_isolated_dirs
 from agentnave.mcp_payloads import (
     BotSummary,
@@ -365,7 +366,7 @@ async def list_members(
         orchestration_error = (
             f"{orchestration_error} {t3_error}" if orchestration_error else str(t3_error)
         )
-    bots_doc, bots_error = read_bots_safe()
+    bots_doc, bots_error = offered_bots()
     listed_bots = [
         BotSummary.from_config(bot)
         for bot in (bots_doc.bots if bots_doc is not None else ())

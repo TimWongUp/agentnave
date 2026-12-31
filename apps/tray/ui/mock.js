@@ -2103,7 +2103,7 @@ All checks passed!
     autostart_available: !q.has("preview"),
     error: null,
   });
-  const mockExtensions = { score: false };
+  const mockExtensions = { score: false, specialists: true, memory_dream: true, voice: true };
   let mockRetentionDays = null;
   let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
   let mockBotsRoot = "/Users/preview/.agentnave-bots";
@@ -2367,6 +2367,14 @@ All checks passed!
         error: null,
         last,
         last_effective: last,
+        names: { video: "视频剪辑" },
+        // The tray lists only the runs of extensions that are on (ADR-0181).
+        runs: [
+          { run_id: "g-1", bot: null, at: "2026-12-13T02:10:00Z", day: "2026-12-13", status: "completed", undone: false,
+            applied: [{ action: "add", page: "work.md", new_text: "- 每周五下午整理检测报告模板 [2026-12-13]", refs: ["S1"], reason: "两次对话都提到" }], unapplied: [], digests: [] },
+          { run_id: "s-1", bot: "video", at: "2026-12-13T02:14:00Z", day: "2026-12-13", status: "completed", undone: false,
+            applied: [{ action: "promote", page: "methods.md", new_text: "- 先出 10 秒样片给用户确认节奏，再剪整条", refs: ["日志 12-11", "日志 12-12"], reason: "两个项目里都减少了返工" }], unapplied: [], digests: [] },
+        ].filter((run) => mockExtensions[run.bot == null ? "memory_dream" : "specialists"]),
       };
     }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
@@ -2382,7 +2390,7 @@ All checks passed!
       return { workspaces: days <= 30 ? 3 : days <= 90 ? 1 : 0 };
     }
     if (path === "/app/voice/player") return structuredClone(mockPlayer);
-    if (path === "/app/voice") return structuredClone(mockVoice);
+    if (path === "/app/voice") return { ...structuredClone(mockVoice), extension: mockExtensions.voice, ...(mockExtensions.voice ? {} : { enabled: false }) };
     if (path === "/app/voice/cache") return { bytes: mockVoiceCacheBytes };
     if (path.startsWith("/app/voice/models/")) return [{ id: mockVoice.model, name: mockVoice.model }];
     if (path.startsWith("/app/voice/voices/")) return [{ id: "voice-1", name: "默认音色" }];
@@ -2686,7 +2694,7 @@ All checks passed!
       if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
       for (const key of ["office_desk_limit", "max_running"])
         if (Object.hasOwn(body, key)) localStorage.setItem("mock." + key, String(body[key]));
-      return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
+      return { settings: { version: 1, extensions: { ...mockExtensions }, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
     }
     if (path === "/app/memory/pick") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });

@@ -15,7 +15,7 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import closing
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 import pytest_asyncio
@@ -632,7 +632,12 @@ async def test_sidecar_http_dropbox_and_worker_cli_primitives(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("file_drop", [False, True], ids=["http", "file-drop"])
-async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_drop: bool) -> None:
+async def test_worker_recall_memory_is_bound_to_its_token(
+    tmp_path: Path, file_drop: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"version":1,"extensions":{"memory_dream":true}}')
     (tmp_path / "private" / "logs").mkdir(parents=True)
     (tmp_path / "private" / "logs" / "2026-10.md").write_text(
         "- [2026-10-01] [f-00000001] Bot 记忆 private\n", encoding="utf-8"
@@ -694,6 +699,12 @@ async def test_worker_recall_memory_is_bound_to_its_token(tmp_path: Path, file_d
                 }
             ],
         }
+        # Turning the extension off closes the general range of a run already going.
+        settings.write_text('{"version":1,"extensions":{"memory_dream":false}}')
+        code, private_only = await cli(bot_env, "--query", "bOt 记忆")
+        assert code == 0
+        items = cast(list[dict[str, object]], private_only["items"])
+        assert [item["scope"] for item in items] == ["private"]
         code, invalid = await cli(bot_env, "--query", "bot", "--limit", "0")
         assert code == 1 and invalid["code"] == "invalid_argument"
         with pytest.raises(SidecarError, match="only accepts query and limit"):

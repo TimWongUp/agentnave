@@ -483,6 +483,14 @@ class CollabHub:
                 self._require_running(invocation_id)
         elif task is not None and task.bot_memory_mode == "import":
             raise ValueError("send_to_agent does not accept private memory import invocations")
+        if task is not None and task.bot is not None and mode in ("queue", "steer"):
+            from agentnave.extensions import disabled_message, extension_enabled
+
+            if not extension_enabled("specialists", self._conversations.root):
+                raise ValueError(
+                    disabled_message("specialists", f"{mode} to a specialist")
+                    + " reply and cancel_queue still settle this task."
+                )
         if mode == "cancel_queue":
             voided = self.queue.cancel_all(invocation_id, "cancelled_by_boss")
             if group := self.swarm.groups.get(invocation_id):
@@ -732,6 +740,11 @@ class CollabHub:
                     )
                     if lead is not None and not orchestration_enabled(lead.host):
                         raise ValueError("sub_boss is unavailable when off or meetings-only")
+                    if task.bot is not None:
+                        from agentnave.extensions import disabled_message, extension_enabled
+
+                        if not extension_enabled("specialists", self._conversations.root):
+                            raise ValueError(disabled_message("specialists", "a queued turn"))
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
                 bot_config = None

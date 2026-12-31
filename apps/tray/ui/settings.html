@@ -70,8 +70,8 @@
   <div class="subnav-set" role="group" aria-labelledby="nav-set-team">
     <span id="nav-set-team" class="subnav-title" data-en="Assistants">助手与执行</span>
     <a draggable="false" id="nav-apps" href="#apps" data-en="Apps">应用<span id="apps-badge" class="badge-dot" hidden></span></a>
-    <a draggable="false" id="nav-bots" href="#bots" data-en="Specialists">专业员工</a>
-    <a draggable="false" id="nav-memory" href="#memory" data-en="General memory">通用记忆</a>
+    <a draggable="false" id="nav-bots" href="#bots" hidden data-en="Specialists">专业员工</a>
+    <a draggable="false" id="nav-memory" href="#memory" hidden data-en="General memory">通用记忆</a>
     <a draggable="false" id="nav-extensions" href="#extensions" data-en="Extensions">扩展</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
@@ -83,7 +83,7 @@
     <span id="nav-set-personal" class="subnav-title" data-en="Personalize">个性化</span>
     <a draggable="false" id="nav-general" href="#general" data-en="General">常规</a>
     <a draggable="false" id="nav-avatars" href="#avatars" data-en="Characters">角色形象</a>
-    <a draggable="false" id="nav-voice" href="#voice" data-en="Voice">语音</a>
+    <a draggable="false" id="nav-voice" href="#voice" hidden data-en="Voice">语音</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-system">
     <span id="nav-set-system" class="subnav-title" data-en="System">系统</span>
@@ -157,17 +157,89 @@
           </div>
           <input id="extension-score" class="switch-input" type="checkbox" aria-describedby="extension-score-desc" disabled>
         </div>
-        <div class="comic-viewport" tabindex="0" role="group" aria-label="批量打分示例" data-en-label="Batch scoring example">
-          <div class="comic-stage">
-            <img id="extension-score-art" alt="" width="1296" height="557" draggable="false">
-            <div class="comic-bubble b1"><span data-en="Dumping dozens of files&#10;into chat blows up context…">几十个素材塞进聊天，
+        <details class="comic-fold">
+          <summary class="comic-toggle" aria-label="批量打分：图解原理" data-en-label="Batch scoring: how it works"><span data-en="How it works">图解原理</span></summary>
+          <div class="comic-viewport" tabindex="0" role="group" aria-label="批量打分示例" data-en-label="Batch scoring example">
+            <div class="comic-stage" data-comic="score">
+              <img id="extension-score-art" alt="" width="1296" height="557" draggable="false">
+              <div class="comic-bubble b1"><span data-en="Dumping dozens of files&#10;into chat blows up context…">几十个素材塞进聊天，
 又费额度又爆上下文…</span></div>
-            <div class="comic-bubble b2"><span data-en="Send to the decision model!&#10;Scores each item on its own">交给决策模型底座！
+              <div class="comic-bubble b2"><span data-en="Send to the decision model!&#10;Scores each item on its own">交给决策模型底座！
 图文音视频逐条独立评</span></div>
-            <div class="comic-bubble b3"><span data-en="Returns scores &amp; top picks—&#10;main chat stays clean!">只带回分数和榜单，
+              <div class="comic-bubble b3"><span data-en="Returns scores &amp; top picks—&#10;main chat stays clean!">只带回分数和榜单，
 主对话清清爽爽！</span></div>
+            </div>
           </div>
+        </details>
+      </div>
+      <div class="s-card extension-card">
+        <div class="extension-head">
+          <div>
+            <label for="extension-specialists" data-en="Specialists">专业员工</label>
+            <p id="extension-specialists-desc" data-en="Runs named roles in clean isolated homes with dedicated skills and project logs, distilling observations into reusable cross-project methods (independent of general memory).">在独立干净账号环境里运行固定角色，按需挂载专属技能与项目日志，干完活还能把观察自动提炼成跨项目复用的方法（不依赖通用记忆）。</p>
+          </div>
+          <input id="extension-specialists" class="switch-input" type="checkbox" aria-describedby="extension-specialists-desc" disabled>
         </div>
+        <details class="comic-fold">
+          <summary class="comic-toggle" aria-label="专业员工：图解原理" data-en-label="Specialists: how it works"><span data-en="How it works">图解原理</span></summary>
+          <div class="comic-viewport" tabindex="0" role="group" aria-label="专业员工示例" data-en-label="Specialists example">
+            <div class="comic-stage" data-comic="specialists">
+              <img id="extension-specialists-art" alt="" width="1296" height="557" draggable="false">
+              <div class="comic-bubble b1"><span data-en="Every new chat,&#10;rewriting role &amp; skills again…">每次新开聊天，
+又要重写人设和技能…</span></div>
+              <div class="comic-bubble b2"><span data-en="Clean isolated home!&#10;Own account &amp; bound skills">独立干净环境运行！
+只挂专属技能与隔离账号</span></div>
+              <div class="comic-bubble b3"><span data-en="Distills methods automatically—&#10;works across any model!">项目观察自动提炼方法，
+换模型也能接着干！</span></div>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="s-card extension-card">
+        <div class="extension-head">
+          <div>
+            <label for="extension-memory_dream" data-en="General memory">通用记忆</label>
+            <p id="extension-memory_dream-desc" data-en="Uses local Markdown as source of truth, syncs core profile &amp; preferences across AI hosts, and runs incremental idle dreaming with audit &amp; undo (keeps specialist methods independent).">以本地 Markdown 为真源，自动把身份与偏好同步进各 AI 宿主，空闲时按增量水位线做梦整理新事实并支持审计与撤销（关闭不影响专业员工整理方法）。</p>
+          </div>
+          <input id="extension-memory_dream" class="switch-input" type="checkbox" aria-describedby="extension-memory_dream-desc" disabled>
+        </div>
+        <details class="comic-fold">
+          <summary class="comic-toggle" aria-label="通用记忆：图解原理" data-en-label="General memory: how it works"><span data-en="How it works">图解原理</span></summary>
+          <div class="comic-viewport" tabindex="0" role="group" aria-label="通用记忆示例" data-en-label="General memory example">
+            <div class="comic-stage" data-comic="memory_dream">
+              <img id="extension-memory_dream-art" alt="" width="1296" height="557" draggable="false">
+              <div class="comic-bubble b1"><span data-en="Switch AI clients,&#10;repeat your preferences again…">换个 AI 客户端，
+偏好和背景全得重说…</span></div>
+              <div class="comic-bubble b2"><span data-en="Local Markdown truth—&#10;syncs core prefs to every host!">本地 Markdown 真源，
+常驻偏好自动同步各家！</span></div>
+              <div class="comic-bubble b3"><span data-en="Idle incremental dreaming—&#10;protects quotes &amp; easy undo!">空闲时增量做梦整理，
+原话受保护且随时可撤销！</span></div>
+            </div>
+          </div>
+        </details>
+      </div>
+      <div class="s-card extension-card">
+        <div class="extension-head">
+          <div>
+            <label for="extension-voice" data-en="Voice playback">语音播报</label>
+            <p id="extension-voice-desc" data-en="Captures task results and meeting replies locally in the tray, synthesizes them by speaker voice, and queues hands-free playback.">由本地托盘拦截任务回执与会议发言，按角色音色分段调用云端合成并排队播报，不用一直盯屏幕也能听完汇报。</p>
+          </div>
+          <input id="extension-voice" class="switch-input" type="checkbox" aria-describedby="extension-voice-desc" disabled>
+        </div>
+        <details class="comic-fold">
+          <summary class="comic-toggle" aria-label="语音播报：图解原理" data-en-label="Voice playback: how it works"><span data-en="How it works">图解原理</span></summary>
+          <div class="comic-viewport" tabindex="0" role="group" aria-label="语音播报示例" data-en-label="Voice playback example">
+            <div class="comic-stage" data-comic="voice">
+              <img id="extension-voice-art" alt="" width="1296" height="557" draggable="false">
+              <div class="comic-bubble b1"><span data-en="Long reports &amp; meetings—&#10;staring at screens gets tiring…">长汇报和会议记录，
+一直盯屏幕眼睛太累…</span></div>
+              <div class="comic-bubble b2"><span data-en="Splits by speaker voice,&#10;synthesizes &amp; queues playback!">托盘按角色音色分段，
+云端合成并自动排队播报！</span></div>
+              <div class="comic-bubble b3"><span data-en="Pop on headphones &amp; listen—&#10;hands and eyes get a rest!">戴上耳机听完汇报，
+双手和眼睛都能歇会儿！</span></div>
+            </div>
+          </div>
+        </details>
       </div>
       <p class="s-muted" data-en="Tool lists update in new sessions. Turning an extension off keeps existing records.">工具列表在新会话中更新，关闭不删除已有记录。</p>
       <p id="extensions-status" class="s-muted is-bad" role="status" hidden></p>

@@ -164,6 +164,8 @@
     return h("div.s-row.is-stack", {}, h("div.s-control", {}, open, toggle), preview);
   }
 
+  const specialistsOn = () => AN.extensions?.()?.specialists !== false;
+
   function renderRootRows(disabled) {
     const memoryPath = typeof memoryData?.root === "string" ? memoryData.root : "";
     const botsPath = typeof memoryData?.bots_root === "string" ? memoryData.bots_root : "";
@@ -177,20 +179,20 @@
         onPick: pickAndRelocate,
       }),
       memoryTools(disabled),
-      renderRootRow({
+      ...(specialistsOn() ? [renderRootRow({
         id: "specialist",
         label: L("专业员工", "Specialists"),
         path: botsPath,
         disabled: disabled || botsBlocked,
         onPick: pickAndSwitchSpecialists,
-      }),
+      })] : []),
     ];
   }
 
   // A migration under way or a damaged file blocks writes, so it stays in plain sight.
   function renderSpecialistNotes() {
     const blocked = memoryData?.bots_migration || memoryData?.bots_error;
-    return typeof blocked === "string" && blocked
+    return specialistsOn() && typeof blocked === "string" && blocked
       ? [h("div.s-alert.is-warn.specialist-root-note", {}, h("div.s-alert-body", {}, blocked))]
       : [];
   }
@@ -223,7 +225,7 @@
   // Switching the specialist folder upgrades a v1/v2 file: say so beside that button.
   function renderUpgradeRow() {
     const version = memoryData?.bots_version;
-    if (renderSpecialistNotes().length || !Number.isInteger(version) || version >= 3) return [];
+    if (!specialistsOn() || renderSpecialistNotes().length || !Number.isInteger(version) || version >= 3) return [];
     return [h("div.s-row.specialist-upgrade-note", {}, h("span.s-muted", {}, L(
       "更换专业员工目录后，旧版应用不能再写入员工经验。",
       "After changing the specialists folder, older app versions can no longer write specialist experience.",
@@ -509,6 +511,7 @@
   const visible = () => !$("pane-memory")?.hidden && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
+  addEventListener("agentnave:extensions", () => { if (memoryData && !busy) render(); });
   window.AgentNaveMemorySettings = { load: refresh };
   if (!$("pane-memory")?.hidden) void refresh();
 }

@@ -32,7 +32,13 @@ from agentnave.conversations import (
     ForwardError,
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
-from agentnave.extensions import EXTENSIONS, enabled_extensions
+from agentnave.extensions import (
+    EXTENSION_TOOLS,
+    Extension,
+    disabled_message,
+    enabled_extensions,
+    extension_enabled,
+)
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id, tray_private_client
 from agentnave.host_choice import (
@@ -785,12 +791,12 @@ def _pin_t3_child_arguments(name: str, arguments: dict[str, Any], tool: Any) -> 
 
 
 class _Server(MCPServer[Runtime]):
-    published_extensions: frozenset[str] = frozenset()
+    published_extensions: frozenset[Extension] = frozenset()
 
     @scoped
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
-        bots = configured_bots()
+        bots = configured_bots() if "specialists" in self.published_extensions else []
         mode = orchestration_mode(HOST)
         enabled = dispatch_enabled(mode)
         catalog = safe_seats()
@@ -813,7 +819,9 @@ class _Server(MCPServer[Runtime]):
         published: list[Any] = []
         for tool in await super().list_tools():
             name = tool.name
-            if name in EXTENSIONS and name not in self.published_extensions:
+            if (
+                extension := EXTENSION_TOOLS.get(name)
+            ) and extension not in self.published_extensions:
                 continue
             if name in _HIDDEN_TOOLS:
                 continue
@@ -908,10 +916,6 @@ class _Server(MCPServer[Runtime]):
         is_t3_child = current_t3_mode(HOST) == "child"
         if is_t3_child and name in T3_CHILD_REFUSED_TOOLS:
             raise ToolError(t3_child_refusal(name))
-        if name in EXTENSIONS and name not in enabled_extensions():
-            raise ToolError(
-                f"{name} is disabled. Enable it in AgentNave App → Settings → Extensions (设置 → 扩展)."
-            )
         if name in _TRAY_PRIVATE_TOOLS and not tray_private_client():
             raise ToolError(
                 f"Refused: {name} is reserved for the AgentNave App private STDIO client."
@@ -927,6 +931,10 @@ class _Server(MCPServer[Runtime]):
             or (name == "send_to_agent" and arguments.get("mode") not in ("reply", "cancel_queue"))
         ):
             raise ToolError(t3_child_refusal(name))
+        if (extension := EXTENSION_TOOLS.get(name)) and not extension_enabled(extension):
+            if is_t3_child:
+                _pin_t3_child_arguments(name, arguments, None)  # Its hard refusal comes first.
+            raise ToolError(disabled_message(extension, name))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
         if t3_doc is not None and name in ("recommend_seat", "list_members"):

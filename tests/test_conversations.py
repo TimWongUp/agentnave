@@ -2102,7 +2102,6 @@ async def test_write_receipts_are_small_and_list_reads_old_history(
             "read_conversation",
             "isolated_dirs",
             "send_to_agent",
-            "specialist_library",
         }
 
 

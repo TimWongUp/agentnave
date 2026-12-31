@@ -925,6 +925,54 @@ def _setup_v3_specialist(tmp_path: Path, data_dir: Path) -> tuple[BotConfig, str
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("specialists", [False, True])
+async def test_general_and_specialist_dreams_follow_their_own_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory: bool, specialists: bool
+) -> None:
+    data_dir, _mem_dir, trace_file, _mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    _bot, scope_key, _facts = _setup_v3_specialist(tmp_path, data_dir)
+    path = data_dir / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings["extensions"] = {"memory_dream": memory, "specialists": specialists}
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    source = _claude_source(_make_session_file(tmp_path, "s.jsonl", "hello"), "s-1")
+    if memory:
+        _patch_sources(monkeypatch, [source])
+    else:
+
+        def unused(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("sessions are scanned for general memory only")
+
+        monkeypatch.setattr(dream_mod, "dream_sources", unused)
+    from agentnave.dream_ledger import write_run_record
+
+    general = {"bot": None, "scope": "general"}
+    specialist = {"bot": "analyst", "scope": scope_key}
+    async with Client(mcp) as client:
+
+        async def call(**arguments: object) -> Any:
+            return await client.call_tool("bot_memory_action", arguments)
+
+        plan = _payload((await call(action="dream_plan", day=DAY)).structured_content)
+        assert plan["items"] == [general] * memory + [specialist] * specialists
+        run = {**_general_args(), "seat": "missing"}
+        for on, item in ((memory, general), (specialists, specialist)):
+            result = await client.call_tool("bot_memory_action", {**run, **item})
+            assert result.is_error and ("扩展未开启" in str(result.content)) is not on
+            run_id = f"20261214T120000Z-{'a' if item is general else 'b'}bcd1234"
+            write_run_record(data_dir, {"run_id": run_id, "day": DAY, "unapplied": [], **item})
+            actions = ["dream_undo"]
+            if item is general:
+                actions += ["dream_adopt", "dream_dismiss"]
+            for action in actions:
+                index = {} if action == "dream_undo" else {"proposal_index": 0}
+                result = await call(action=action, run_id=run_id, **index)
+                assert ("扩展未开启" in str(result.content)) is not on
+    assert _traces(trace_file) == []
+
+
+@pytest.mark.asyncio
 async def test_specialist_dream_plan_run_retract_and_non_leaking_diary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

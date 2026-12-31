@@ -83,11 +83,20 @@ dialog.char-guide-dialog::backdrop { background: #0006; }
 .settings-page .subnav a[aria-current]::before { opacity: 1; }
 .settings-page .subnav a:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 #pane-extensions .s-muted { margin: 8px 2px 0; }
-.extension-card { padding: 0 16px 16px; }
-.extension-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 4px 14px; }
+.extension-card { padding: 0 16px 12px; }
+.extension-card + .extension-card { margin-top: 16px; }
+.extension-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 4px 6px; }
 .extension-head label { font-size: var(--text-md); font-weight: var(--fw-semibold); line-height: var(--lh-snug); }
 .extension-head p { margin: 4px 0 0; text-wrap: pretty; font-size: var(--text-sm); line-height: var(--lh-normal); color: var(--muted); }
 .extension-head .switch-input { flex: none; }
+.extension-card .comic-fold { margin: 0; padding: 0; border: 0; }
+.comic-toggle { display: flex; align-items: center; gap: 8px; width: fit-content; padding: 4px 8px 4px 4px; border-radius: 6px; font-size: var(--text-xs); font-weight: var(--fw-medium); line-height: var(--lh-normal); color: var(--muted); list-style: none; cursor: pointer; user-select: none; -webkit-user-select: none; transition: color var(--dur-hover) var(--ease-out); }
+.comic-toggle::-webkit-details-marker { display: none; }
+.comic-toggle::before { content: ""; flex: none; width: 5px; height: 5px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform var(--dur-in) var(--ease-out); }
+.comic-fold[open] > .comic-toggle::before { transform: rotate(45deg); }
+.comic-toggle:hover { color: var(--ink); }
+.comic-toggle:focus-visible { outline: 2px solid var(--ink); outline-offset: 0; }
+.comic-fold[open] > .comic-viewport { margin: 8px 0 4px; }
 .comic-viewport { overflow-x: auto; overscroll-behavior-x: contain; border: 1px solid var(--line); border-radius: 10px; }
 @media (prefers-reduced-motion: no-preference) {
   .comic-viewport { scroll-behavior: smooth; }
@@ -104,12 +113,15 @@ dialog.char-guide-dialog::backdrop { background: #0006; }
 /* Scale the lettering with the artwork, leaving the bubble's anchor and width unchanged. */
 .comic-bubble span { display: block; white-space: pre-line; zoom: calc(1.72cqw / var(--text-sm)); }
 .comic-bubble:lang(en) span { zoom: calc(1.54cqw / var(--text-sm)); }
-.comic-bubble::after { content: ""; position: absolute; bottom: 0; left: 50%; width: 1.5cqw; height: 1.5cqw; background: inherit; transform: translate(-50%, 50%) rotate(45deg); }
+.comic-bubble::after { content: ""; position: absolute; bottom: 0; left: var(--tail, 50%); width: 1.5cqw; height: 1.5cqw; background: inherit; transform: translate(-50%, 50%) rotate(45deg); }
 .comic-bubble.b1 { left: 17.13%; }
 .comic-bubble.b2 { left: 50.04%; }
 .comic-bubble.b3 { left: 82.91%; }
-.comic-bubble.b2::after { left: 60%; }
-.comic-bubble.b3::after { left: 36%; }
+/* Each tail points at its speaker; only those off the bubble's centre are listed. */
+[data-comic="score"] .b2 { --tail: 60%; }
+[data-comic="score"] .b3 { --tail: 36%; }
+[data-comic="memory_dream"] .b3 { --tail: 68%; }
+[data-comic="voice"] .b1 { --tail: 44%; }
 .settings-page .subnav .badge-dot { right: 10px; top: calc(50% - 3px); }
 /* Each section's glyph in the side column: drawn for AgentNave, tinted by the link colour through a mask. */
 #nav-apps { --nav-icon: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2016%2016%27%20fill%3D%27none%27%20stroke%3D%27black%27%20stroke-width%3D%271.4%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%222.2%22%20y%3D%222.2%22%20width%3D%224.8%22%20height%3D%224.8%22%20rx%3D%221.2%22%2F%3E%3Crect%20x%3D%229%22%20y%3D%222.2%22%20width%3D%224.8%22%20height%3D%224.8%22%20rx%3D%221.2%22%2F%3E%3Crect%20x%3D%222.2%22%20y%3D%229%22%20width%3D%224.8%22%20height%3D%224.8%22%20rx%3D%221.2%22%2F%3E%3Crect%20x%3D%229%22%20y%3D%229%22%20width%3D%224.8%22%20height%3D%224.8%22%20rx%3D%221.2%22%2F%3E%3C%2Fsvg%3E"); }

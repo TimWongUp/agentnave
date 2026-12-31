@@ -509,14 +509,11 @@ impl Hosts {
         };
         let document = crate::rules::rules_document(document, &self.context.data);
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
-        let (saved_apps, l0) = if self.uninstalling {
-            (json!({}), None)
-        } else {
-            (
-                crate::memory::saved_apps(&self.context.data),
-                crate::memory::current_l0(&self.context.data, &self.context.home),
-            )
-        };
+        let saved_apps = crate::memory::saved_apps(&self.context.data);
+        let saved_apps = self.memory_switches(&connected, &saved_apps);
+        let l0 = (!self.uninstalling)
+            .then(|| crate::memory::current_l0(&self.context.data, &self.context.home))
+            .flatten();
         let memory_l0 = match l0.as_deref() {
             Some(text) => crate::rules::MemoryL0::Ready(text),
             None => crate::rules::MemoryL0::Unavailable(&memory_root),
@@ -530,8 +527,27 @@ impl Hosts {
             also,
             &self.rules_backup(),
             self.service_behind(),
-            &saved_apps,
-            memory_l0,
+            saved_apps.as_ref().map(|apps| (apps, memory_l0)),
+        )
+    }
+    /// The boss rows that carry general memory: `saved` as chosen, every connected row off with
+    /// the extension, and None to leave the files alone while that is not known (ADR-0181).
+    pub(crate) fn memory_switches(
+        &self,
+        connected: &[crate::rules::App],
+        saved: &Value,
+    ) -> Option<Value> {
+        if self.uninstalling {
+            return Some(json!({}));
+        }
+        if crate::settings::extension(&self.context.data, "memory_dream")? {
+            return Some(saved.clone());
+        }
+        Some(
+            connected
+                .iter()
+                .map(|app| (app.key.to_owned(), json!(false)))
+                .collect(),
         )
     }
     pub fn is_uninstalling(&self) -> bool {
@@ -547,6 +563,9 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
+        let Some(saved_apps) = self.memory_switches(&connected, saved_apps) else {
+            return Vec::new();
+        };
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
         let l0 = crate::memory::current_l0(&self.context.data, &self.context.home);
         let memory_l0 = match l0.as_deref() {
@@ -557,7 +576,7 @@ impl Hosts {
             &self.all_rule_apps(),
             &connected,
             home,
-            saved_apps,
+            &saved_apps,
             memory_l0,
             &[],
             &self.rules_backup(),
