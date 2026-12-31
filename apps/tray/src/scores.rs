@@ -307,6 +307,36 @@ fn read_checks(dir: &Path, id: &str) -> Option<Value> {
     Some(Value::Object(out))
 }
 
+pub(crate) fn has_history(root: &Path) -> bool {
+    let Some(dir) = scores_dir(root) else {
+        return false;
+    };
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let path = entry.path();
+            let Some(id) = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".json"))
+                .filter(|id| valid_id(id))
+            else {
+                return false;
+            };
+            open_plain(&path)
+                .and_then(|file| read_limited(file, MAX_STATUS_BYTES))
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|doc| {
+                    doc["score_id"] == id
+                        && doc["status"]
+                            .as_str()
+                            .is_some_and(|s| STATUSES.contains(&s))
+                })
+        })
+}
+
 fn list(root: &Path) -> Value {
     let Some(dir) = scores_dir(root) else {
         return json!({ "tasks": [] });

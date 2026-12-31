@@ -9,9 +9,60 @@ fn write_data(hosts: &Hosts, name: &str, document: &Value) {
 }
 
 #[test]
+fn extension_post_syncs_rules_and_owned_skill() {
+    let (_temp, mut hosts) = fixture();
+    use_current_service(&hosts);
+    let h = host(&hosts, "codex");
+    let skill = h.optional("agn-score").unwrap();
+    let rules = h.root.path.join("AGENTS.md");
+    executable_file(
+        &hosts.context.search[0].join("codex"),
+        "#!/bin/sh\nexit 99\n",
+    );
+    write_data(
+        &hosts,
+        "decision-keys.json",
+        &json!({"version":1,"keys":{"gemini":"fake"}}),
+    );
+    write_data(
+        &hosts,
+        "orchestration.json",
+        &json!({"version":1,"preset":"split"}),
+    );
+    hosts.action("connect", &json!({"id":"codex"})).unwrap();
+    assert!(!skill.exists());
+    let reader = crate::data::Reader::new(hosts.context.data.clone());
+    reader.use_hosts(hosts);
+    for enabled in [true, false, true] {
+        let body = json!({"version":1,"extensions":{"score":enabled}}).to_string();
+        let saved = reader.request("POST", "/app/settings", Some("1"), body.as_bytes());
+        assert_eq!(saved.status, 200);
+        assert_eq!(skill.join("SKILL.md").exists(), enabled);
+        assert_eq!(
+            fs::read_to_string(&rules).unwrap().contains("agn-score"),
+            enabled
+        );
+    }
+    save(&skill.join("SKILL.md"), "mine");
+    let saved = reader.request(
+        "POST",
+        "/app/settings",
+        Some("1"),
+        br#"{"version":1,"extensions":{"score":false}}"#,
+    );
+    assert_eq!(saved.status, 200);
+    assert_eq!(fs::read_to_string(skill.join("SKILL.md")).unwrap(), "mine");
+}
+
+#[test]
 fn score_skill_follows_whether_the_decision_model_is_ready() {
     let (_temp, mut hosts) = fixture();
     let h = host(&hosts, "pi");
+    write_data(
+        &hosts,
+        "settings.json",
+        &json!({"version":1,"extensions":{"score":true}}),
+    );
     let score = h.optional("agn-score").unwrap();
     executable_file(&hosts.context.search[0].join("pi"), "#!/bin/sh\nexit 99\n");
     // No decision-model.json means Gemini, which has no key yet: nothing to install.
@@ -28,6 +79,23 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
     assert_eq!(post_key("g-key").status, 200);
     let hosts = state.lock().unwrap().take().unwrap();
     assert_eq!(score_state(&hosts, &score), "app");
+
+    for (enabled, expected) in [(false, "missing"), (true, "app")] {
+        crate::settings::save(
+            &hosts.context.data,
+            &json!({"version":1,"extensions":{"score":enabled}}),
+        )
+        .unwrap();
+        assert!(hosts.sync_score_skills().is_empty());
+        assert_eq!(score_state(&hosts, &score), expected);
+    }
+
+    let settings = hosts.context.data.join("settings.json");
+    let saved_settings = fs::read(&settings).unwrap();
+    fs::write(&settings, b"{").unwrap();
+    assert!(hosts.sync_score_skills().is_empty());
+    assert_eq!(score_state(&hosts, &score), "app");
+    fs::write(&settings, saved_settings).unwrap();
 
     // A broken key file decides nothing: the copy stays, and none is installed on a guess.
     let keys = hosts.context.data.join("decision-keys.json");
@@ -109,9 +177,38 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
 }
 
 #[test]
+fn default_off_clears_both_app_names_and_keeps_custom_former_score() {
+    let (_temp, hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let former = h.optional("agentnave-score").unwrap();
+    let current = h.optional("agn-score").unwrap();
+    for path in [&former, &current] {
+        skill::install(
+            path,
+            &hosts.context.app,
+            "pi",
+            &hosts.context.home,
+            skill::SCORE.1,
+        )
+        .unwrap();
+    }
+    save(&hosts.context.data.join("decision-keys.json"), "{");
+    hosts.ensure_skill(&h, true).unwrap();
+    assert!(!former.exists() && !current.exists());
+    save(&former.join("SKILL.md"), "mine");
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(fs::read_to_string(former.join("SKILL.md")).unwrap(), "mine");
+}
+
+#[test]
 fn another_build_of_the_same_version_is_updated_and_its_former_name_cleared() {
     let (_temp, hosts) = fixture();
     let h = host(&hosts, "pi");
+    write_data(
+        &hosts,
+        "settings.json",
+        &json!({"version":1,"extensions":{"score":true}}),
+    );
     let (former, score) = (
         h.optional("agentnave-score").unwrap(),
         h.optional("agn-score").unwrap(),

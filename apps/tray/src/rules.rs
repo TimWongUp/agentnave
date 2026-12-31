@@ -54,7 +54,7 @@ pub fn migrate_custom(document: &mut Value, picker: &str) {
         .as_str()
         .map(|text| catalog::swap_picker(&roles::migrate_legacy(text), picker));
     if let Some(text) = migrated {
-        document["custom"] = text.into();
+        document["custom"] = catalog::score_clause(document, &text).into();
     }
 }
 
@@ -78,7 +78,7 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
         .split_inclusive('\n')
         .filter(|line| line.trim_end_matches(['\r', '\n']) != image_line)
         .collect();
-    let mut text = roles::apply(document, without_image);
+    let mut text = catalog::score_clause(document, &roles::apply(document, without_image));
     if catalog::has_image(document) {
         if text.is_empty() {
             text.push_str(image_line);
@@ -349,6 +349,7 @@ pub(super) fn selects_t3(boss: &str, document: &Value, t3: &Value) -> bool {
 pub(crate) fn rules_document(document: &Value, data: &Path) -> Value {
     let mut result =
         with_registered_meeting_accounts(&crate::seats::with_seats(document, data), data);
+    result["extensions"] = crate::settings::extensions(data);
     result["has_configured_bots"] = Value::Bool(crate::bots::store::has_specialists(data));
     result
 }

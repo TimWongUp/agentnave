@@ -114,6 +114,7 @@
     if (!page || event.data?.type !== "agentnave:settings") return;
     const data = event.data;
     if (data.action === "navigate") navigate(data.path);
+    else if (page === settings && data.action === "score-navigation") AN.setScoreNavigation(data.enabled);
     else if (data.action === "changed") { refreshVoice(); AN.art?.loadVideoPacks?.(); }
     else if (data.action === "loading") page.loaded = false;
     else if (data.action === "ready") {

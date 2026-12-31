@@ -2103,6 +2103,7 @@ All checks passed!
     autostart_available: !q.has("preview"),
     error: null,
   });
+  const mockExtensions = { score: false };
   let mockRetentionDays = null;
   let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
   let mockBotsRoot = "/Users/preview/.agentnave-bots";
@@ -2369,7 +2370,7 @@ All checks passed!
       };
     }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
-    if (path === "/app/settings") return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
+    if (path === "/app/settings") return { settings: { version: 1, extensions: { ...mockExtensions }, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
     if (path === "/app/preferences") return preferencesView();
     // &video: the installed 544px clips, if the server behind the preview has them under /art/video.
     if (path === "/app/video-packs") return q.has("video") ? { packs: { 544: { installed: true, stamp: "preview" } }, ext: "mov" } : {};
@@ -2680,6 +2681,7 @@ All checks passed!
     }
     if (path === "/app/settings") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
+      if (body.extensions) Object.assign(mockExtensions, body.extensions);
       if (Object.hasOwn(body, "history_retention_days")) mockRetentionDays = body.history_retention_days;
       if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
       for (const key of ["office_desk_limit", "max_running"])

@@ -1,6 +1,123 @@
 use super::*;
 
 #[test]
+fn extensions_follow_history_until_saved_and_preserve_future_keys() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let scores = root.join("scores");
+    fs::create_dir(&scores).unwrap();
+    assert_eq!(extensions(root), normalized_extensions(None));
+    let id = "score-000000000001";
+    let record = json!({"score_id":id,"status":"finished"}).to_string();
+    fs::write(scores.join(format!("{id}.checks.json")), &record).unwrap();
+    fs::write(
+        root.join("decision-keys.json"),
+        r#"{"version":1,"keys":{"gemini":"fake"}}"#,
+    )
+    .unwrap();
+    assert_eq!(extensions(root), json!({"score":false}));
+    fs::write(scores.join(format!("{id}.json")), &record).unwrap();
+    assert_eq!(extensions(root), json!({"score":true}));
+    assert!(!root.join(FILE).exists());
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/app-files/settings");
+    fs::copy(
+        fixtures.join("valid-extensions-malformed.json"),
+        root.join(FILE),
+    )
+    .unwrap();
+    assert_eq!(extensions(root), normalized_extensions(None));
+    fs::copy(
+        fixtures.join("valid-extensions-isolated.json"),
+        root.join(FILE),
+    )
+    .unwrap();
+    assert_eq!(
+        extensions(root),
+        json!({"score":false,"future":{"mode":"x"}})
+    );
+    let body = br#"{"version":1,"extensions":{"score":true}}"#;
+    assert_eq!(request(root, "POST", None, body).status, 403);
+    assert_eq!(request(root, "POST", Some("1"), body).status, 200);
+    assert_eq!(
+        extensions(root),
+        json!({"score":true,"future":{"mode":"x"}})
+    );
+    assert_eq!(max_running(root), 7);
+    assert_eq!(
+        fs::read_to_string(scores.join(format!("{id}.json"))).unwrap(),
+        record
+    );
+}
+
+#[test]
+fn uncertain_score_migration_survives_unrelated_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("scores")).unwrap();
+    fs::write(
+        root.join("scores/score-000000000001.json"),
+        r#"{"score_id":"score-000000000001","status":"finished"}"#,
+    )
+    .unwrap();
+    let keys = root.join("decision-keys.json");
+    fs::write(&keys, b"{").unwrap();
+    for limit in [2, 3] {
+        save(root, &json!({"version":1,"max_running":limit})).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(root.join(FILE)).unwrap()).unwrap();
+        assert!(saved.get("extensions").is_none());
+        assert_eq!(score_skill_ready(root), None);
+        assert_eq!(extensions(root)["score"], false);
+    }
+    fs::write(keys, r#"{"version":1,"keys":{"gemini":"fake"}}"#).unwrap();
+    assert_eq!(extensions(root)["score"], true);
+    save(root, &json!({"version":1,"extensions":{"future":42}})).unwrap();
+    assert_eq!(extensions(root), json!({"score":true,"future":42}));
+}
+
+#[test]
+fn invalid_extension_patch_is_rejected_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join(FILE);
+    fs::write(
+        &file,
+        br#"{"version":1,"history_retention_days":45,"extensions":{"score":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(extensions(root)["score"], false);
+    assert_eq!(score_skill_ready(root), None);
+    save(root, &json!({"version":1,"extensions":{"score":true}})).unwrap();
+    assert_eq!(extensions(root)["score"], true);
+    assert!(state(root)["settings"]["history_retention_days"].is_null());
+    let saved = fs::read(&file).unwrap();
+    for patch in [
+        json!("bad"),
+        json!(null),
+        json!({"score":1}),
+        json!({"score":"true"}),
+        json!({"score":null}),
+    ] {
+        let body = json!({"version":1,"extensions":patch}).to_string();
+        assert_eq!(
+            request(root, "POST", Some("1"), body.as_bytes()).status,
+            400
+        );
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
+}
+
+#[test]
+fn preview_rejects_extension_write() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let body = br#"{"version":1,"extensions":{"score":true}}"#;
+    let response = request(root, "POST", Some("1"), body);
+    assert_eq!(response.status, if crate::PREVIEW { 403 } else { 200 });
+    assert_eq!(root.join(FILE).exists(), !crate::PREVIEW);
+}
+
+#[test]
 fn settings_default_validate_and_save_atomically() {
     let root = tempfile::tempdir().unwrap();
     assert_eq!(DEFAULT_MAX_RUNNING, 12);
@@ -34,6 +151,7 @@ fn settings_default_validate_and_save_atomically() {
         json!({
             "version": 1,
             "max_running": 2,
+            "extensions": normalized_extensions(None),
             "office_desk_limit": 6,
             "history_retention_days": null,
             "account_concurrency": {},
@@ -53,6 +171,7 @@ fn settings_default_validate_and_save_atomically() {
             "max_running": 5,
             "office_desk_limit": 6,
             "future": true,
+            "extensions": normalized_extensions(None),
             "x": 1,
             "history_retention_days": null,
             "account_concurrency": {},

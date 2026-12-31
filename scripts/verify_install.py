@@ -30,7 +30,6 @@ TOOLS = [
     "isolated_dirs",
     "specialist_library",
     "send_to_agent",
-    "score",
 ]
 
 

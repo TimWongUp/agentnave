@@ -28,6 +28,46 @@ fn default_memory() -> Value {
     json!({"root": null, "apps": {}})
 }
 
+fn normalized_extensions(value: Option<&Value>) -> Value {
+    let mut map = value
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let score = map.get("score").and_then(Value::as_bool).unwrap_or(false);
+    map.insert("score".into(), Value::Bool(score));
+    Value::Object(map)
+}
+
+fn legacy_score(root: &Path) -> Option<bool> {
+    if crate::scores::has_history(root) {
+        crate::decision_model::ready(root)
+    } else {
+        Some(false)
+    }
+}
+
+fn legacy_extensions(root: &Path) -> Value {
+    json!({"score": legacy_score(root).unwrap_or(false)})
+}
+
+/// An indeterminate migration or unreadable settings must not authorize Skill removal.
+pub(crate) fn score_skill_ready(root: &Path) -> Option<bool> {
+    match read_parts(root).ok()? {
+        None => legacy_score(root),
+        Some((_, errors)) if errors.pending_score => None,
+        Some((doc, _)) if doc["extensions"]["score"] == true => crate::decision_model::ready(root),
+        Some(_) => Some(false),
+    }
+}
+
+pub(crate) fn extensions(root: &Path) -> Value {
+    match read(root) {
+        Ok(Some(doc)) => doc["extensions"].clone(),
+        Ok(None) => legacy_extensions(root),
+        Err(_) => normalized_extensions(None),
+    }
+}
+
 pub fn defaults() -> Value {
     json!({
         "version": 1,
@@ -36,6 +76,7 @@ pub fn defaults() -> Value {
         "history_retention_days": null,
         "account_concurrency": {},
         "memory": default_memory(),
+        "extensions": normalized_extensions(None),
     })
 }
 
@@ -222,6 +263,19 @@ fn read_desk_limit(document: &Value) -> u64 {
     }
 }
 
+fn retention_days(value: Option<&Value>) -> Result<Option<u64>, String> {
+    let retention = match value {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .filter(|days| matches!(days, 30 | 90 | 180))
+                .ok_or("history_retention_days 必须为 null、30、90 或 180")?,
+        ),
+    };
+    Ok(retention)
+}
+
 fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
@@ -234,17 +288,13 @@ fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
             .filter(|value| MAX_RUNNING.contains(value))
             .ok_or("max_running 必须为 1–32 的整数")?,
     };
-    let retention = match object.get("history_retention_days") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(
-            value
-                .as_u64()
-                .filter(|days| matches!(days, 30 | 90 | 180))
-                .ok_or("history_retention_days 必须为 null、30、90 或 180")?,
-        ),
-    };
+    let retention = retention_days(object.get("history_retention_days"))?;
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
     let mut normalized = Map::new();
+    normalized.insert(
+        "extensions".into(),
+        normalized_extensions(object.get("extensions")),
+    );
     normalized.insert("version".into(), json!(1));
     normalized.insert("max_running".into(), json!(max_running));
     normalized.insert("history_retention_days".into(), json!(retention));
@@ -272,6 +322,7 @@ pub fn validate(document: &Value) -> Result<Value, String> {
 #[derive(Debug, Default)]
 pub(crate) struct SectionErrors {
     pub memory: Option<String>,
+    pending_score: bool,
 }
 
 /// Validates core settings strictly while isolating a broken `memory` block: an invalid one
@@ -286,11 +337,18 @@ pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionError
     normalized.insert("memory".into(), memory);
     let errors = SectionErrors {
         memory: memory_error,
+        pending_score: false,
     };
     Ok((Value::Object(normalized), errors))
 }
 
 fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
+    if let Some(patch) = document.get("extensions") {
+        let values = patch.as_object().ok_or("extensions 必须为对象")?;
+        if values.get("score").is_some_and(|v| !v.is_boolean()) {
+            return Err("extensions.score 必须为布尔值".into());
+        }
+    }
     let validated = validate(document)?;
     if let Some(root) = validated["memory"]["root"].as_str()
         && document.get("memory").is_some()
@@ -312,7 +370,14 @@ fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     validate_isolated(&document)
-        .map(Some)
+        .map(|(mut validated, mut errors)| {
+            if document.get("extensions").is_none() {
+                let score = legacy_score(root);
+                errors.pending_score = score.is_none();
+                validated["extensions"]["score"] = json!(score.unwrap_or(false));
+            }
+            Some((validated, errors))
+        })
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
 }
 
@@ -390,6 +455,12 @@ fn limits_meta() -> Value {
     })
 }
 
+fn defaults_for_root(root: &Path) -> Value {
+    let mut doc = defaults();
+    doc["extensions"] = legacy_extensions(root);
+    doc
+}
+
 /// What the settings page shows; a broken file reports why and offers the defaults to save.
 pub fn state(root: &Path) -> Value {
     let limits = limits_meta();
@@ -402,7 +473,7 @@ pub fn state(root: &Path) -> Value {
             "memory_error": errors.memory.map(|error| format!("{FILE} 格式错误：{error}")),
         }),
         Ok(None) => json!({
-            "settings": defaults(),
+            "settings": defaults_for_root(root),
             "limits": limits,
             "saved": false,
             "error": null,
@@ -480,11 +551,35 @@ pub(crate) fn save_with_home(
     if memory_settings(merged.get("memory")).is_err() {
         merged.remove("memory");
     }
-    merged.extend(given.clone());
+    if retention_days(merged.get("history_retention_days")).is_err() {
+        merged.remove("history_retention_days");
+    }
+    let mut changes = given.clone();
+    let extension_patch = changes.remove("extensions");
+    let patch = extension_patch.as_ref().and_then(Value::as_object);
+    if !merged.contains_key("extensions") && !patch.is_some_and(|p| p.contains_key("score")) {
+        if let Some(score) = legacy_score(root) {
+            merged.insert("extensions".into(), json!({"score":score}));
+        } else if patch.is_some_and(|p| !p.is_empty()) {
+            return Err("暂时无法确定打分扩展状态".into());
+        }
+    }
+    if let Some(values) = patch.filter(|p| !p.is_empty()) {
+        let mut extensions = normalized_extensions(merged.get("extensions"));
+        for (key, value) in values {
+            extensions[key] = value.clone();
+        }
+        merged.insert("extensions".into(), extensions);
+    }
+    let pending = !merged.contains_key("extensions");
+    merged.extend(changes);
     // The retired scorer section (ADR-0149) goes with the next save.
     merged.remove("scorer");
     let known = validate(&Value::Object(merged.clone()))?;
     merged.extend(known.as_object().cloned().unwrap_or_default());
+    if pending {
+        merged.remove("extensions");
+    }
     crate::data_files::write_atomic(root, FILE, &Value::Object(merged))
 }
 
@@ -533,6 +628,9 @@ pub(crate) fn request_with_home(
         return Response::error(405, "此路由只接受 GET 或 POST");
     }
     with_payload(action, body, |payload| {
+        if crate::PREVIEW && payload.get("extensions").is_some() {
+            return Response::error(403, "预览版不能修改扩展");
+        }
         save(
             root,
             &payload,
