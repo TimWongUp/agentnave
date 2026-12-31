@@ -293,14 +293,17 @@ class Prompts:
             request_id, reply = entry
             self.connection.send(id=request_id, result=reply(message))
 
-    def cancel_all(self) -> None:
-        self.cancelled = True
+    def cancel_pending(self) -> None:
         for prompt_id, (request_id, _reply) in list(self.pending.items()):
             result = self._cancel_results.pop(prompt_id, _selected())
             self.connection.send(id=request_id, result=result)
             self.emit({"type": "agentnave_prompt_closed", "prompt_id": prompt_id})
         self.pending.clear()
         self._cancel_results.clear()
+
+    def cancel_all(self) -> None:
+        self.cancelled = True
+        self.cancel_pending()
 
     def close(self) -> None:
         for prompt_id in self.pending:

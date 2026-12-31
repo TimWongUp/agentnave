@@ -938,3 +938,54 @@ def test_cli_one_shot_delivers_queued_answers_before_stdin_eof(tmp_path: Path) -
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_cli_one_shot_allow_all_survives_mid_turn_stdin_eof(tmp_path: Path) -> None:
+    script = _write_fake_acp(tmp_path)
+    # Delay permission request slightly so stdin EOF arrives during run_turn before permission.
+    delayed_script = tmp_path / "fake_acp_delayed_perm.py"
+    delayed_script.write_text(
+        script.read_text(encoding="utf-8").replace(
+            'if case == "permission":',
+            'if case == "permission":\n            __import__("time").sleep(0.15)',
+        ),
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "agentnave.acp_core",
+            "--permission-mode",
+            "allow_all",
+            "--",
+            sys.executable,
+            "-u",
+            str(delayed_script),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "FAKE_ACP_CASE": "permission"},
+    )
+    assert proc.stdin is not None and proc.stdout is not None
+    try:
+        proc.stdin.write(json.dumps({"prompt": "delayed perm", "cwd": str(tmp_path)}) + "\n")
+        proc.stdin.flush()
+        result_payload: dict[str, Any] | None = None
+        while line := proc.stdout.readline():
+            ev = json.loads(line)
+            if ev.get("event") == "init":
+                proc.stdin.close()
+            elif ev.get("event") == "result":
+                result_payload = ev["result"]
+                break
+        assert proc.wait(timeout=10) == 0
+        assert result_payload is not None
+        assert result_payload["status"] == "SUCCESS"
+        assert result_payload["response"] == "perm=opt-allow"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

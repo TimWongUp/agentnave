@@ -413,7 +413,7 @@ def run_turn(turn: Turn, prompt: str, *, turn_seq: int = 1) -> Message:
             if message is None:
                 if source == "stdin" and conn.ignore_stdin_eof:
                     conn.mark_stdin_eof()
-                    turn.prompts.cancel_all()
+                    turn.prompts.cancel_pending()
                     continue
                 raise RuntimeError(f"{conn.label} input closed during the turn")
             if source == "stdin":
