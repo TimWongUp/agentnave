@@ -42,8 +42,11 @@ def observed_facts(row: Mapping[str, Any]) -> dict[str, Any] | None:
     if isolation:
         if isinstance(shortstat := isolation.get("diff_shortstat"), str) and shortstat:
             facts["diff_shortstat"] = shortstat[:_MAX_SHORTSTAT_CHARS]
-        if isolation.get("summary_status") == "complete" and isinstance(
-            files := isolation.get("task_changed_files"), list
+        if (
+            isolation.get("summary_status") == "complete"
+            and isolation.get("truncated") is not True
+            and isolation.get("task_changed_files_truncated") is not True
+            and isinstance(files := isolation.get("task_changed_files"), list)
         ):
             facts["changed_file_count"] = len(cast(list[object], files))
         if isolation.get("uncommitted") is True:

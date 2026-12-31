@@ -718,3 +718,156 @@ def test_budget_wait_keeps_all_rows_and_paginates_without_metadata_overflow(
     )
     budget_wait(auto_payload, DEFAULT_WAIT_DELIVERY, None, ctx)
     assert len(compact_json(without_empty_fields(auto_payload)).encode("utf-8")) <= 8000
+
+
+def test_codex_cold_resume_does_not_recount_prior_thread_usage_and_establishes_warm_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentnave.adapters import codex as codex_mod
+    from agentnave.adapters import codex_app_server
+
+    emitted: list[dict[str, Any]] = []
+    monkeypatch.setattr(codex_app_server, "emit", emitted.append)
+
+    class FakeConnection:
+        def __init__(self, notifications: list[dict[str, Any]]) -> None:
+            self._notifications = list(notifications)
+            self._turn_seq = 0
+
+        def request(self, method: str, _params: dict[str, Any]) -> dict[str, Any]:
+            if method == "thread/resume":
+                return {"thread": {"id": "thr-resumed"}, "model": "gpt-5.4"}
+            if method == "turn/start":
+                self._turn_seq += 1
+                return {"turn": {"id": f"turn-{self._turn_seq}"}}
+            raise AssertionError(f"unexpected request {method}")
+
+        def notification(self) -> dict[str, Any]:
+            return self._notifications.pop(0)
+
+    class FakeInputs:
+        def set_target(self, _conn: object, _tid: str, _turn_id: str) -> None:
+            pass
+
+    # Prior thread had 3000 input tokens before cold resume.
+    # Turn 1 after cold resume: two model steps (800 + 1400 = 2200), thread total becomes 5200.
+    # Turn 2 in the same warm process: one step (600), thread total becomes 5800.
+    conn = FakeConnection(
+        [
+            {"method": "turn/started", "params": {"threadId": "thr-resumed", "turnId": "turn-1"}},
+            {
+                "method": "thread/tokenUsage/updated",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turnId": "turn-1",
+                    "tokenUsage": {
+                        "total": {"inputTokens": 3800, "outputTokens": 40},
+                        "last": {"inputTokens": 800, "outputTokens": 40},
+                    },
+                },
+            },
+            {
+                "method": "thread/tokenUsage/updated",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turnId": "turn-1",
+                    "tokenUsage": {
+                        "total": {"inputTokens": 5200, "outputTokens": 100},
+                        "last": {"inputTokens": 1400, "outputTokens": 60},
+                    },
+                },
+            },
+            {
+                "method": "item/completed",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turnId": "turn-1",
+                    "item": {"type": "agentMessage", "text": "turn1 ok", "phase": "final_answer"},
+                },
+            },
+            {
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turn": {"id": "turn-1", "status": "completed"},
+                },
+            },
+            {"method": "turn/started", "params": {"threadId": "thr-resumed", "turnId": "turn-2"}},
+            {
+                "method": "thread/tokenUsage/updated",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turnId": "turn-2",
+                    "tokenUsage": {
+                        "total": {"inputTokens": 5800, "outputTokens": 130},
+                        "last": {"inputTokens": 600, "outputTokens": 30},
+                    },
+                },
+            },
+            {
+                "method": "item/completed",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turnId": "turn-2",
+                    "item": {"type": "agentMessage", "text": "turn2 ok", "phase": "final_answer"},
+                },
+            },
+            {
+                "method": "turn/completed",
+                "params": {
+                    "threadId": "thr-resumed",
+                    "turn": {"id": "turn-2", "status": "completed"},
+                },
+            },
+        ]
+    )
+
+    thread = codex_app_server.resume_thread(
+        cast(Any, conn), {"session_id": "thr-resumed", "prompt": "p1", "cwd": "/tmp"}, "auto", None
+    )
+    assert thread.resumed is True
+    end1 = codex_app_server.run_turn(
+        cast(Any, conn), thread, {"prompt": "p1", "cwd": "/tmp"}, cast(Any, FakeInputs())
+    )
+    emitted.append(end1)
+    captured1 = b"".join(
+        codex_mod._capture_line(json.dumps(ev).encode())  # pyright: ignore[reportPrivateUsage]
+        for ev in emitted
+    )
+    parsed1 = CodexAdapter().parse(0, captured1, b"")
+    assert parsed1.status is InvocationStatus.SUCCEEDED
+    assert parsed1.usage == TokenUsage(input_tokens=2200, output_tokens=100)
+
+    emitted.clear()
+    end2 = codex_app_server.run_turn(
+        cast(Any, conn), thread, {"prompt": "p2", "cwd": "/tmp"}, cast(Any, FakeInputs())
+    )
+    emitted.append(end2)
+    captured2 = b"".join(
+        codex_mod._capture_line(json.dumps(ev).encode())  # pyright: ignore[reportPrivateUsage]
+        for ev in emitted
+    )
+    parsed2 = CodexAdapter().parse(0, captured2, b"")
+    assert parsed2.status is InvocationStatus.SUCCEEDED
+    assert parsed2.usage == TokenUsage(input_tokens=600, output_tokens=30)
+
+
+def test_observed_facts_omits_changed_file_count_when_truncated() -> None:
+    from agentnave.transport.reports import observed_facts
+
+    for flag in ("truncated", "task_changed_files_truncated"):
+        facts = observed_facts(
+            {
+                "status": "succeeded",
+                "elapsed_ms": 50,
+                "isolation": {
+                    "summary_status": "complete",
+                    "diff_shortstat": "201 untracked",
+                    "task_changed_files": [f"f{i}.txt" for i in range(200)],
+                    flag: True,
+                },
+            }
+        )
+        assert facts is not None
+        assert facts["diff_shortstat"] == "201 untracked"
+        assert "changed_file_count" not in facts

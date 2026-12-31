@@ -329,6 +329,7 @@ class Thread:
     # exec sends the cwd on a started thread's turn; a resumed thread keeps the one it saved.
     send_cwd: bool = True
     warnings: list[str] = field(default_factory=list[str])
+    resumed: bool = False
     last_total_usage: dict[str, int] | None = None
 
 
@@ -347,7 +348,7 @@ def _resume_overrides(mode: str, sandbox: str | None) -> dict[str, Any]:
     return {} if sandbox is None else {"sandbox": sandbox}
 
 
-def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool) -> Thread:
+def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool, resumed: bool = False) -> Thread:
     thread_id = _object(result.get("thread")).get("id")
     if not isinstance(thread_id, str) or not thread_id:
         raise RuntimeError("codex app-server returned no thread id")
@@ -355,7 +356,13 @@ def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool) -> Thread:
     resolved = result.get("approvalPolicy")
     auto_review = result.get("approvalsReviewer") in _AUTO_REVIEWERS
     approval = resolved if mode == "bypass" or auto_review else "never"
-    return Thread(thread_id, approval, clean_model(result.get("model")), send_cwd=send_cwd)
+    return Thread(
+        thread_id,
+        approval,
+        clean_model(result.get("model")),
+        send_cwd=send_cwd,
+        resumed=resumed,
+    )
 
 
 def resume_thread(
@@ -370,7 +377,7 @@ def resume_thread(
     if turn.get("model") is not None:
         params["model"] = turn["model"]
     result = connection.request("thread/resume", params)
-    return _thread(result, mode, send_cwd=False)
+    return _thread(result, mode, send_cwd=False, resumed=True)
 
 
 def open_thread(
@@ -470,8 +477,12 @@ def _turn_usage(
     latest_total: dict[str, int] | None,
     base_total: dict[str, int] | None,
     summed_last: dict[str, int],
+    *,
+    resumed: bool = False,
 ) -> dict[str, Any] | None:
-    if latest_total:
+    # Cold resume with excludeTurns=true restores prior thread totals without replaying prior
+    # turn notifications; without a known baseline, prefer per-step `last` sums for this turn.
+    if latest_total and not (resumed and base_total is None):
         if base_total:
             delta: dict[str, Any] = {}
             for dst, _ in _USAGE_KEYS:
@@ -581,7 +592,7 @@ def run_turn(
                 for key, val in last.items():
                     summed_last[key] = summed_last.get(key, 0) + val
         elif method == "turn/completed":
-            usage = _turn_usage(latest_total, base_total, summed_last)
+            usage = _turn_usage(latest_total, base_total, summed_last, resumed=thread.resumed)
             if latest_total:
                 thread.last_total_usage = latest_total
             return turn_end(turn_payload, usage)
