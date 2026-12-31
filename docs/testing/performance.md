@@ -449,3 +449,29 @@ macOS 27.2.1 arm64，本地候选，未建 PR。用各提交的独立源码副�
 - **说明与局限**：
   - 仅压缩对外发布的 `description` 与 `inputSchema`（精简 `forward` 嵌套切片、合并 `members` 重复的 8-provider 枚举与正则/冗余 facets），保留 `forward` 切片键名提示、`access` 非沙箱安全边界说明、`order` 默认值、`seats` 省略/`[]` 与 App 会议席位语义、顶层 `additionalProperties: false` 与全部 8 个 `GroupSeatSpec` 字段，且服务端运行期 Pydantic 严格校验未放松。
   - 仅度量 MCP 工具发现阶段的静态序列化字节数，未包含真实宿主模型调用或端到端会话 token 计费对比。
+
+### P0/P1 综合基准（2026-12-31，本地模拟 CLI 实测）
+
+本地模拟 CLI 实测，非真实模型响应耗时。受测提交 `a697dc2256a7bba5769c54ab918bbeed5458fabd`，生产代码与 `b843dd1009287fe8aff874670086e0260f845c13` 相同。macOS 27.2.1（arm64），Apple M5，CPython 3.14.5，Git 2.53.0。这组数据作为 P0/P1 合入后的回归基线，同一版本对比扩展开关与批量大小，未测合入前版本。
+
+在仓库根目录运行 `E2E_SAMPLES=5 uv run pytest -q -s tests/test_e2e_workflows.py`，不启用 xdist。MCP 客户端通过 stdio 连接独立服务进程，使用临时数据根、未指定宿主和本地 fake Claude 可执行文件。耗时用 `perf_counter` 取 5 次墙钟时间的中位数，括号内为最小值至最大值。
+
+| 工具发现 | 全新默认，扩展全关 | 扩展全开，配置 1 名模拟专业员工 |
+| --- | ---: | ---: |
+| 工具数 | 14 | 17 |
+| 发布定义合计（B） | 21,979 | 33,933 |
+| `run_round`（B） | 2,943 | 2,943 |
+| `start_agent`（B） | 2,009 | 2,009 |
+| `list_tools`（ms） | 3.765（3.348–4.352） | 3.773（3.516–4.927） |
+
+每种配置新建连接，首次列出工具后用 `cache_mode="refresh"` 重测，包含 stdio 往返和客户端解析。逐工具按上节的紧凑 JSON 口径统计 `description` 与 `inputSchema` 的 UTF-8 字节数并求和，排除名称、注解和消息外层。默认总预算设为 23,000 B（约留 5% 余量），沿用 `run_round` 的 3,200 B 上限。全开组写入 `bots.json`，因为 `start_bot` 还要求存在可发现的专业员工。
+
+| 工作流 | 中位数（范围），ms |
+| --- | ---: |
+| 单任务隔离写与结算 | 815.954（636.676–1,922.214） |
+| 双任务并行隔离写与结算，整批 | 2,747.933（2,119.657–3,929.762） |
+| `acp_core` 冷启动至首轮完成 | 58.776（58.354–66.497） |
+
+隔离写先跑一次带进度检查的双任务回归，再在同一连接中交替发单任务和双任务。计时从 `start_agent` 到 `wait(gather=true, detail="card")` 返回，含创建 worktree、启动模拟进程、每任务新增并提交一个文件、计算 `diff_shortstat` 与回执传输。采样不设进度等待，释放目录在计时外。Git 与进程调度耗时波动较大，单次耗时不设通过阈值。
+
+每次 ACP 采样从启动 `python -m agentnave.acp_core` 到进程退出，包含本地假 ACP 服务端启动、握手、新建会话、首轮提示、`allow_all` 权限应答与 token 用量回传。另起进程验证 `session/load` 冷续接，续接耗时不计入首轮。
