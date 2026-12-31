@@ -2,6 +2,8 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 托盘漫画底图直接复制到 `ui/art` 后，架构检查报 WebP 缺少 Alpha 通道。普通 VP8 底图只有颜色数据，重新有损编码可能改变用户确认过的画面。需要保留原图时，可把原 VP8 数据封装进扩展 WebP，另加全不透明的 ALPH 数据，再用 WebKit 解码前后两张图逐像素对比。适用于不含透明区域的静态 VP8 底图。（出处：批量打分漫画，`tests/test_architecture_invariants.py::test_tray_art_png_and_webp_assets_carry_alpha_channel` 与 WebKit 27.2 实测） [2026-12-31]
+
 - MCP 测试刚连上时，历史清理线程可能还没开始，也可能正忙，单次读取 `restart_safe` 不能证明启动结束。要验证服务空闲或任务结束后能立即重启，用 `client_after_startup()` 先确认清理已开始并等到服务空闲，保留操作后的即时断言。放慢 `retention.cleanup` 可复现空任务列表仍报 `other_busy`。（出处：Linux CI 与 `tests/test_wait_guidance.py` 本地复现） [2026-12-28]
 
 - 多员工提议确认（`confirm_proposal`）曾采用“逐个边保存边抓目录快照”并在读取旧 `PERSONA.md` 失败时标记 `Untouched` 继续覆盖，若目录可写但旧普通 `PERSONA.md` 不可读（如 `0200`）且后续步骤失败，回滚跳过恢复导致旧人设永久丢失。原因是把可恢复性检查与写入交织在循环内，拿不到备份仍允许覆写。避免方法：多目标原子写入须在持写锁后、首次写盘前对整批目标完成可恢复性预检（含祖先符号链接检查与旧文件可读快照），任一目标无法证明可安全恢复即整批拒绝且不写盘；执行失败仅回滚实际尝试写过的项，不碰未尝试目录。回归由 `apps/tray/src/library/tests.rs::confirm_proposal_preflights_new_bot_homes_and_rolls_back_only_attempted` 覆盖。适用范围：所有批量落盘且承诺失败全量撤回的托盘写事务。（出处：PR #768 整合深审、`apps/tray/src/library/proposals.rs`） [2026-12-27]

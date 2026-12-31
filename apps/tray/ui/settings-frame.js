@@ -18,7 +18,7 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
     if (location.hash === next) dispatchEvent(new HashChangeEvent("hashchange"));
     else location.hash = next;
   }
-  window.AgentNaveSettingsFrame = { navigate, changed: () => send({ action: "changed" }) };
+  window.AgentNaveSettingsFrame = { navigate, scoreNavigation: enabled => send({ action: "score-navigation", enabled }), changed: () => send({ action: "changed" }) };
   document.addEventListener("click", event => {
     const link = event.target.closest("a[href]");
     if (!link || event.button || link.getAttribute("href").startsWith("#")) return;

@@ -32,6 +32,7 @@ from agentnave.conversations import (
     ForwardError,
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
+from agentnave.extensions import EXTENSIONS, enabled_extensions
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id, tray_private_client
 from agentnave.host_choice import (
@@ -523,6 +524,8 @@ def remove_spawn_requests(root: Path) -> None:
 
 @asynccontextmanager
 async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
+    if isinstance(_server, _Server):
+        _server.published_extensions = enabled_extensions()
     runtime = Runtime()
     async with AsyncExitStack() as stack:
         stack.push_async_callback(runtime.conversations.close)
@@ -782,6 +785,8 @@ def _pin_t3_child_arguments(name: str, arguments: dict[str, Any], tool: Any) -> 
 
 
 class _Server(MCPServer[Runtime]):
+    published_extensions: frozenset[str] = frozenset()
+
     @scoped
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
@@ -808,6 +813,8 @@ class _Server(MCPServer[Runtime]):
         published: list[Any] = []
         for tool in await super().list_tools():
             name = tool.name
+            if name in EXTENSIONS and name not in self.published_extensions:
+                continue
             if name in _HIDDEN_TOOLS:
                 continue
             if meetings_only and name == "start_bot":
@@ -898,6 +905,10 @@ class _Server(MCPServer[Runtime]):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
+        if name in EXTENSIONS and name not in enabled_extensions():
+            raise ToolError(
+                f"{name} is disabled. Enable it in AgentNave App → Settings → Extensions (设置 → 扩展)."
+            )
         is_t3_child = current_t3_mode(HOST) == "child"
         if is_t3_child and name in T3_CHILD_REFUSED_TOOLS:
             raise ToolError(t3_child_refusal(name))

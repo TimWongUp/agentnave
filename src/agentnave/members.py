@@ -576,6 +576,15 @@ def read_account_concurrencies() -> dict[str, int | None]:
     }
 
 
+def read_extension_settings() -> dict[str, object] | None:
+    """Only absence requests migration. Keep future values opaque."""
+    settings = _read_settings()
+    if "extensions" not in settings:
+        return None
+    value = settings["extensions"]
+    return cast(dict[str, object], value) if isinstance(value, dict) else {}
+
+
 def read_memory_settings(root: Path | None = None) -> MemorySettings:
     """The memory root and per-host switches from settings.json under `root` (the process data
     root by default); a broken `memory` section raises here alone and never invalidates the other

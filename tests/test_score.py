@@ -92,6 +92,10 @@ MEDIA_SAMPLES = {"image": PNG_BYTES, "audio": WAV_BYTES, "video": MP4_BYTES, "pd
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/settings.json").write_text(
+        '{"version":1,"extensions":{"score":true}}', encoding="utf-8"
+    )
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
     monkeypatch.delenv("TERM_PROGRAM", raising=False)
@@ -372,7 +376,6 @@ def test_path_boundary_symlinks_denylist_and_size(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     home_dir = tmp_path / "home"
     workspace.mkdir()
-    data_dir.mkdir()
     (home_dir / ".ssh").mkdir(parents=True)
 
     def check(
@@ -952,7 +955,10 @@ async def test_score_image_async_wait_restart_safe_and_no_realpath_leak(
         assert started["status"] == "running"
         assert "wait(" in str(started["next"])
 
-        # While running -> restart_safe must be False.
+        (tmp_path / "data/settings.json").write_text(
+            '{"version":1,"extensions":{"score":false}}', encoding="utf-8"
+        )
+        # While running -> restart_safe must be False even after disabling score.
         inv_running = _payload((await client.call_tool("list_invocations", {})).structured_content)
         assert inv_running["restart_safe"] is False
 
@@ -1053,6 +1059,11 @@ async def test_score_cancel_stops_new_requests_and_preserves_written_lines(
                 break
             await asyncio.sleep(0.02)
         first_done.set()
+        (status_path.parent.parent / "settings.json").write_text(
+            '{"version":1,"extensions":{"score":false}}', encoding="utf-8"
+        )
+        refused = await client.call_tool("score", {})
+        assert refused.is_error and "Settings" in str(refused.content)
 
         cancelled_res = await client.call_tool("cancel", {"id": score_id})
         assert not cancelled_res.is_error, cancelled_res.content
@@ -1778,6 +1789,9 @@ async def test_restart_safe_waits_for_a_cancelled_upload_to_be_deleted(
             if gemini_files.calls("GET", "/v1beta/files/f1"):
                 break
             await asyncio.sleep(0.01)
+        (tmp_path / "data/settings.json").write_text(
+            '{"version":1,"extensions":{}}', encoding="utf-8"
+        )
         await client.call_tool("cancel", {"id": started["score_id"]})
         for _ in range(200):
             if gemini_files.calls("DELETE"):
@@ -1843,7 +1857,11 @@ async def test_score_source_precedence_ignores_legacy_scorer_and_never_falls_bac
     # An older App's scorer section (even an invalid one) no longer steers or breaks scoring.
     (data_dir / "settings.json").write_text(
         json.dumps(
-            {"version": 1, "scorer": {"default_source": "gemini", "allowed_dirs": ["rel", 3]}}
+            {
+                "version": 1,
+                "extensions": {"score": True},
+                "scorer": {"default_source": "gemini", "allowed_dirs": ["rel", 3]},
+            }
         ),
         encoding="utf-8",
     )
@@ -2204,7 +2222,7 @@ def test_read_items_file_enforces_path_boundaries(tmp_path: Path) -> None:
     home_dir = tmp_path / "home"
     work_dir = tmp_path / "work"
     ssh_dir = home_dir / ".ssh"
-    for d in (data_dir, ssh_dir, work_dir):
+    for d in (ssh_dir, work_dir):
         d.mkdir(parents=True)
 
     valid = work_dir / "items.jsonl"

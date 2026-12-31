@@ -114,8 +114,8 @@ pub(super) fn meeting_line(document: &Value) -> Option<String> {
 }
 
 /// The switches that swap one line of a shared section instead of choosing a whole section:
-/// `lead_only` and `boss_core`, which the App keeps from being on together.
-const LINE_SWITCHES: [&str; 2] = ["lead_only", "boss_core"];
+/// `lead_only` and `boss_core` are mutually exclusive. `score` follows the extension.
+const LINE_SWITCHES: [&str; 3] = ["lead_only", "boss_core", "score"];
 
 /// Whether the line of `switch` is swapped in the section `name`.
 fn replaces_in(switch: &'static Value, name: &str) -> bool {
@@ -139,7 +139,8 @@ fn assemble_steps(
             let default = switch["default"]
                 .as_bool()
                 .expect("line switch default in orchestration_rules.json");
-            apply_line_switches && flag(document, str_at(switch, "field"), default)
+            (apply_line_switches || str_at(switch, "field") == "extensions.score")
+                && flag(document, str_at(switch, "field"), default)
         })
         .collect();
     let mut out = String::new();
@@ -391,9 +392,20 @@ fn split_role_base(document: &Value) -> String {
     assemble_steps(document, &steps[..end], false, false)
 }
 
-fn dispatch_parts(tail: &str) -> Value {
+pub(super) fn score_clause(document: &Value, text: &str) -> String {
+    let switch = &catalog()["switches"]["score"];
+    let off = str_at(switch, "when_false");
+    let on = str_at(switch, "when_true");
+    if flag(document, str_at(switch, "field"), false) {
+        text.replace(off, on)
+    } else {
+        text.replace(on, off)
+    }
+}
+
+fn dispatch_parts(document: &Value, tail: &str) -> Value {
     json!({
-        "base": section("shared"),
+        "base": score_clause(document, section("shared")),
         "parallel_writes_asked": section("parallel_writes_when_asked"),
         "parallel_writes_own": section("parallel_writes_by_boss"),
         "checks": section("shared_checks"),
@@ -431,8 +443,8 @@ pub(super) fn presets_payload(document: &Value) -> Value {
         "role_sections": super::roles::sections(false),
         "role_sections_medium": super::roles::sections(true),
         "role_base": {"split": split_role_base(document)},
-        "decision_parts": dispatch_parts("dispatch_decision"),
-        "split_parts": dispatch_parts("dispatch_split"),
+        "decision_parts": dispatch_parts(document, "dispatch_decision"),
+        "split_parts": dispatch_parts(document, "dispatch_split"),
         "t3": Value::Object(t3),
         "non_t3_heading": section("t3_non_t3_heading"),
         "lead": {"asked": str_at(lead, "when_false"), "always": str_at(lead, "when_true")},

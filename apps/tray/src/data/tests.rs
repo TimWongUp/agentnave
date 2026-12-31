@@ -2149,6 +2149,13 @@ fn office_resources_are_embedded_cached_and_reject_traversal() {
     let reader = Reader::new(dir.path().to_path_buf());
     assert_eq!(reader.request("GET", "/art/../x", None, &[]).status, 404);
     assert_eq!(reader.respond("/art/missing.webp").status, 404);
+    let comic = reader.respond("/art/extensions/score.webp");
+    assert_eq!(comic.status, 200);
+    assert_eq!(comic.content_type, "image/webp");
+    assert_eq!(
+        comic.body,
+        include_bytes!("../../ui/art/extensions/score.webp").as_slice()
+    );
     if let Some((name, bytes)) = ART.first() {
         let response = reader.request("GET", &format!("/art/{name}"), None, &[]);
         assert_eq!(response.status, 200);

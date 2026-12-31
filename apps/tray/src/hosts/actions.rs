@@ -245,7 +245,7 @@ impl Hosts {
         skill::remove(&path, app, host.id, home, &[])?;
         Ok(true)
     }
-    /// agn-score follows the decision model: installed while it is ready, the App's own copy
+    /// agn-score follows the extension and model: installed while both are ready, the App's own copy
     /// removed once it is not (a copy the user wrote stays), and while that cannot be told only an
     /// App copy already there is kept up to date. A preview build never reads the keys.
     fn ensure_score(&self, host: &Host, path: &Path, active: bool) -> Result<bool, String> {
@@ -256,7 +256,12 @@ impl Hosts {
         let (app, home) = (&self.context.app, &self.context.home);
         // An unedited App copy, whichever build wrote it.
         let current = skill::state(path, home, &[]);
-        match crate::decision_model::ready(&self.context.data) {
+        let ready = if crate::settings::extensions(&self.context.data)["score"] == true {
+            crate::decision_model::ready(&self.context.data)
+        } else {
+            Some(false)
+        };
+        match ready {
             Some(true) => {
                 // Keep a copy the user wrote or edited instead of moving it to backups.
                 if current["state"] == "external" {

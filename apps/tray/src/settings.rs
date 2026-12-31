@@ -28,6 +28,28 @@ fn default_memory() -> Value {
     json!({"root": null, "apps": {}})
 }
 
+fn normalized_extensions(value: Option<&Value>) -> Value {
+    let mut map = value
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let score = map.get("score").and_then(Value::as_bool).unwrap_or(false);
+    map.insert("score".into(), Value::Bool(score));
+    Value::Object(map)
+}
+
+fn legacy_extensions(root: &Path) -> Value {
+    json!({"score": crate::scores::has_history(root) && crate::decision_model::ready(root) == Some(true)})
+}
+
+pub(crate) fn extensions(root: &Path) -> Value {
+    match read(root) {
+        Ok(Some(doc)) => doc["extensions"].clone(),
+        Ok(None) => legacy_extensions(root),
+        Err(_) => normalized_extensions(None),
+    }
+}
+
 pub fn defaults() -> Value {
     json!({
         "version": 1,
@@ -36,6 +58,7 @@ pub fn defaults() -> Value {
         "history_retention_days": null,
         "account_concurrency": {},
         "memory": default_memory(),
+        "extensions": normalized_extensions(None),
     })
 }
 
@@ -245,6 +268,10 @@ fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     };
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
     let mut normalized = Map::new();
+    normalized.insert(
+        "extensions".into(),
+        normalized_extensions(object.get("extensions")),
+    );
     normalized.insert("version".into(), json!(1));
     normalized.insert("max_running".into(), json!(max_running));
     normalized.insert("history_retention_days".into(), json!(retention));
@@ -312,7 +339,12 @@ fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     validate_isolated(&document)
-        .map(Some)
+        .map(|(mut validated, errors)| {
+            if document.get("extensions").is_none() {
+                validated["extensions"] = legacy_extensions(root);
+            }
+            Some((validated, errors))
+        })
         .map_err(|error| format!("{FILE} 格式错误：{error}"))
 }
 
@@ -390,6 +422,12 @@ fn limits_meta() -> Value {
     })
 }
 
+fn defaults_for_root(root: &Path) -> Value {
+    let mut doc = defaults();
+    doc["extensions"] = legacy_extensions(root);
+    doc
+}
+
 /// What the settings page shows; a broken file reports why and offers the defaults to save.
 pub fn state(root: &Path) -> Value {
     let limits = limits_meta();
@@ -402,7 +440,7 @@ pub fn state(root: &Path) -> Value {
             "memory_error": errors.memory.map(|error| format!("{FILE} 格式错误：{error}")),
         }),
         Ok(None) => json!({
-            "settings": defaults(),
+            "settings": defaults_for_root(root),
             "limits": limits,
             "saved": false,
             "error": null,
@@ -480,7 +518,21 @@ pub(crate) fn save_with_home(
     if memory_settings(merged.get("memory")).is_err() {
         merged.remove("memory");
     }
+    let mut extensions = merged
+        .get("extensions")
+        .map(|v| normalized_extensions(Some(v)))
+        .unwrap_or_else(|| legacy_extensions(root));
+    if let Some(patch) = given.get("extensions") {
+        if let Some(values) = patch.as_object() {
+            for (key, value) in values {
+                extensions[key] = value.clone();
+            }
+        } else {
+            return Err("extensions 必须为对象".into());
+        }
+    }
     merged.extend(given.clone());
+    merged.insert("extensions".into(), extensions);
     // The retired scorer section (ADR-0149) goes with the next save.
     merged.remove("scorer");
     let known = validate(&Value::Object(merged.clone()))?;
@@ -533,6 +585,9 @@ pub(crate) fn request_with_home(
         return Response::error(405, "此路由只接受 GET 或 POST");
     }
     with_payload(action, body, |payload| {
+        if crate::PREVIEW && payload.get("extensions").is_some() {
+            return Response::error(403, "预览版不能修改扩展");
+        }
         save(
             root,
             &payload,

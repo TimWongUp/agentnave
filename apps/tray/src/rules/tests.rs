@@ -136,6 +136,18 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         meetings.contains("主管可以开 AgentNave 会议室")
             && !meetings.contains("只在用户要求时开会")
     );
+    let scoring = json!({"preset":"split","extensions":{"score":true}});
+    let scored = text_of(&scoring, "split").unwrap();
+    assert_eq!(scored.matches("agn-score").count(), 1);
+    assert!(!text.contains("agn-score"));
+    assert!(
+        presets(&scoring)["split_parts"]["base"]
+            .as_str()
+            .unwrap()
+            .contains("agn-score")
+    );
+    let custom = json!({"preset":"custom","custom":scored});
+    assert!(!text_of(&custom, "custom").unwrap().contains("agn-score"));
     let parallel_writes = json!({"preset": "split", "split_options": {"parallel_writes": true}});
     let parallel_writes = text_of(&parallel_writes, "split").unwrap();
     assert!(

@@ -67,7 +67,7 @@
     modes: {},
   };
   let detected = {};
-  const TABS = ["apps", "general", "bots", "memory", "orchestration", "review", "avatars", "voice", "storage", "about"];
+  const TABS = ["apps", "general", "bots", "memory", "extensions", "orchestration", "review", "avatars", "voice", "storage", "about"];
   // Sections that moved: old links still open the page that holds them now, at their part of it.
   const MOVED_TABS = { updates: ["about"], hosts: ["apps"], members: ["apps"], decision: ["orchestration", "decision"], advanced: ["review"] };
   let currentTab = "apps"; // One of TABS.
@@ -850,6 +850,45 @@
     menu.disabled = busy || !limitDoc || Boolean(limitError);
   };
 
+  let extensionsBusy = false;
+  async function loadExtensions() {
+    if (extensionsBusy) return;
+    extensionsBusy = true;
+    const status = $("extensions-status");
+    const art = $("extension-score-art");
+    if (!art.src) art.src = AN.art.url("extensions/score.webp");
+    const input = $("extension-score");
+    const report = message => { status.textContent = message; status.hidden = !message; };
+    input.disabled = true;
+    report("");
+    try {
+      const data = await AN.fetchJson("/app/settings");
+      if (data.error) throw new Error(data.error);
+      input.checked = data.settings.extensions?.score === true;
+      input.onchange = async () => {
+        const enabled = input.checked;
+        extensionsBusy = input.disabled = true;
+        report("");
+        try {
+          const result = await AN.post("/app/settings", { version: 1, extensions: { score: enabled } });
+          AN.setScoreNavigation(enabled);
+          window.AgentNaveSettingsFrame?.scoreNavigation(enabled);
+          if (result.failures?.length) report(L("已保存，部分应用未同步。", "Saved. Some apps could not sync."));
+        } catch (error) {
+          input.checked = !enabled;
+          report(error.message);
+        } finally {
+          extensionsBusy = input.disabled = false;
+        }
+      };
+      input.disabled = false;
+    } catch (error) {
+      report(error.message);
+    } finally {
+      extensionsBusy = false;
+    }
+  }
+
   async function loadLimit() {
     const revision = limitRevision;
     if (!$("max-running").options.length) {
@@ -991,6 +1030,7 @@
       window.AgentNaveGeneralSettings?.load();
     }
     if (tab === "voice") window.AgentNaveVoiceSettings?.load();
+    if (tab === "extensions") loadExtensions();
     if (tab === "memory") {
       window.AgentNaveMemorySettings?.load();
       window.AgentNaveMemoryDream?.load();
