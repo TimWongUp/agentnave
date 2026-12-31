@@ -48,7 +48,7 @@ from agentnave.models import (
     InvocationStatus,
     ProviderActivity,
 )
-from agentnave.native_prompts import NativePrompt, PromptChannel
+from agentnave.native_prompts import NativePrompt, PromptChannel, readable_input
 from agentnave.processes import (
     ProviderCompletion,
     _wait_windows_supervisor_ready,  # pyright: ignore[reportPrivateUsage]
@@ -1838,6 +1838,27 @@ def test_prompt_content_hides_credentials_before_cutting_it(
     assert "pass" not in NativePrompt("f" * 32, "permission", "Bash", tool_input=twice).tool_input
     mixed = json.dumps(json.dumps('demo"pass\\word123', ensure_ascii=False), ensure_ascii=True)
     assert "pass" not in NativePrompt("f" * 32, "permission", "Bash", tool_input=mixed).tool_input
+
+
+def test_short_prompt_input_is_not_marked_as_cut() -> None:
+    whole = NativePrompt("e" * 32, "permission", "Bash", tool_input="x" * 4000)
+    assert "tool_input_truncated" not in whole.payload() and not whole.full_input
+    assert "tool_input_truncated" not in whole.history()
+
+
+def test_prompt_input_cut_by_the_helper_stays_marked_when_masking_shortens_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVICE_TOKEN", "s" * 5000)
+    prompt = NativePrompt("e" * 32, "permission", "Bash", "s" * 5000, input_chars=300_000)
+    assert prompt.truncated == {"shown_chars": 4, "total_chars": 300_000}
+
+
+def test_readable_prompt_input_only_adds_line_breaks() -> None:
+    text = json.dumps({"command": "one\ntwo\\n" + "x" * 5000 + "\nend"})
+    lines = readable_input(text).split("\n")
+    assert "".join(lines) == text and max(map(len, lines)) == 1000
+    assert lines[0] == '{"command": "one\\n'
 
 
 def test_provider_health_cooldown_keeps_deadline_and_clears_success(tmp_path: Path) -> None:

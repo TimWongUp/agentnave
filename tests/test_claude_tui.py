@@ -18,6 +18,7 @@ from agentnave import claude_tui as tui
 from agentnave.adapters.claude import ClaudeAdapter
 from agentnave.adapters.codebuddy import CodeBuddyAdapter
 from agentnave.models import InvocationRequest, InvocationStatus
+from agentnave.native_prompts import prompt_from_event
 from agentnave.processes import spawn_process, terminate_process_tree
 
 pytestmark = pytest.mark.claude_tui
@@ -1769,9 +1770,14 @@ def test_elicitation_hook_cancels_like_print(tmp_path: Path) -> None:
 
 def test_prompt_event_hides_secrets_before_cutting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SERVICE_TOKEN", "env-secret-value-1")
-    command = "x" * 7980 + "env-secret-value-1"
-    event = tui.prompt_event("f" * 32, {"tool_name": "Bash", "tool_input": {"command": command}})
-    assert "env-sec" not in str(event["tool_input"])
+    for cut in (4000, 200_000):
+        command = "x" * (cut - 20) + "env-secret-value-1" + "y" * 100
+        event = tui.prompt_event(
+            "f" * 32, {"tool_name": "Bash", "tool_input": {"command": command}}
+        )
+        assert "env-sec" not in str(event["tool_input"])
+        prompt = prompt_from_event(event)
+        assert prompt and "env-sec" not in prompt.tool_input + prompt.full_input
 
 
 def test_hook_timeout_settings_and_bounded_event(tmp_path: Path) -> None:
@@ -1783,9 +1789,15 @@ def test_hook_timeout_settings_and_bounded_event(tmp_path: Path) -> None:
     assert "Stop" in settings["hooks"]
     assert settings["hooks"]["PreToolUse"][0]["matcher"] == "AskUserQuestion|ExitPlanMode"
     event = tui.prompt_event(
-        "f" * 32, {"tool_name": "Bash", "tool_input": {"command": "x" * 10000}}
+        "f" * 32, {"tool_name": "Bash", "tool_input": {"command": "x" * 300_000}}
     )
-    assert len(str(event["tool_input"])) == 8000
+    whole = len('{"command": ""}') + 300_000
+    assert len(str(event["tool_input"])) == 200_000 and event["tool_input_chars"] == whole
+    prompt = prompt_from_event(event)
+    assert prompt and prompt.truncated == {"shown_chars": 4000, "total_chars": whole}
+    prompt.input_saved("/a.md")
+    cut = prompt.payload().get("tool_input_truncated")
+    assert cut and cut.get("attachment_chars") == 200_000 and "unavailable" in cut.get("note", "")
 
 
 def test_prompt_scan_closes_dead_hook_and_preserves_parallel_requests(

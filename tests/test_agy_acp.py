@@ -123,6 +123,30 @@ async def test_cold_resume_sets_slug_effort_and_mode(acp: Path, tmp_path: Path) 
 
 
 @pytest.mark.asyncio
+async def test_long_permission_input_is_marked_as_cut(
+    acp: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_agy: str
+) -> None:
+    raw = '{"token": "safe-fake-secret"}'
+    assert raw in fake_agy
+    long = '{"token": "safe-fake-secret", "command": "x" * 300000}'
+    write_fake_cli(tmp_path, "agy", fake_agy.replace(raw, long))
+    monkeypatch.setenv("FAKE_AGY_CASE", "permissions")
+    manager = InvocationManager()
+    try:
+        invocation = manager.start(InvocationRequest("antigravity", "go", tmp_path))
+        permission = await manager.wait_for_update(invocation, 5)
+        assert isinstance(permission, NativePrompt)
+        cut = permission.payload().get("tool_input_truncated")
+        whole = len('{"token": "****", "command": ""}') + 300000
+        assert cut and cut["shown_chars"] == len(permission.tool_input) == 4000
+        assert cut["total_chars"] == whole and "unavailable" in cut.get("note", "")
+        assert len(permission.full_input) == 200_000
+        assert "safe-fake-secret" not in permission.full_input
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_permission_interaction_and_form_are_answered(
     acp: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
