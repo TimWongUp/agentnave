@@ -51,6 +51,15 @@
       bar.append(play);
     }
     document.body.append(bar);
+    // Prototypes of the desks: `&desk=` picks one from the start, and here they are one press apart.
+    const desks = document.createElement("script");
+    desks.src = "prototypes/desks.js";
+    desks.onload = () => bar.prepend(...["现在", "胡桃木", "蓝钢", "表盘"].map((name, i) => {
+      const button = document.createElement("button");
+      Object.assign(button, { type: "button", className: "pod-talk", textContent: name, onclick: () => ProtoDesks.pick(["", ...ProtoDesks.KINDS][i]) });
+      return button;
+    }));
+    document.body.append(desks);
     const beside = () => { const cam = document.querySelector(".cam")?.getBoundingClientRect(); if (cam?.width) bar.style.right = `${innerWidth - cam.left + 6}px`; };
     beside();
     addEventListener("resize", beside);
