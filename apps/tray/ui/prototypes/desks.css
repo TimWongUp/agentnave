@@ -18,6 +18,7 @@
 .pd-desk .pd-top { fill: url(#proto-top); }
 .pd-make .pd-front { fill: var(--pd-f); }
 .pd-desk .pd-front { fill: var(--pd-leg, var(--pd-f)); } /* a leg is thin, so on the dark ground it is a step lighter than the table's front */
+.pd-make .pd-edge { fill: color-mix(in srgb, var(--pd-leg) 65%, var(--pd-f)); }
 .pd-make .pd-dark { fill: var(--pd-d); }
 .pd-make .pd-shade { fill: var(--pd-d); opacity: .55; }
 .pd-make .pd-trim { fill: var(--pd-m); }
@@ -55,6 +56,6 @@
 :root:is([data-proto-desk="walnut"], [data-proto-desk="steel"]) .stage .seat .card text { fill: var(--pd-w); }
 :root[data-proto-desk="dial"] .stage .seat .card text { fill: var(--ink); }
 
-/* how far down a figure the table's edge is (desks.js, LOWS), and the names of a low one with as much over the ink as under it */
+/* how far down a figure the table's edge is (desks.js, LOWS), and its names with about as much over the ink as under it */
 .mscene { --head: calc(var(--pd-head, .75) * var(--S)); }
 .stage .seat .card text { translate: 0 calc(var(--pd-rise, 0) * -1 * var(--u)); }
