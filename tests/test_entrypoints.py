@@ -339,7 +339,7 @@ async def test_a_seat_does_not_turn_fast_back_on_after_the_user_turned_it_off(
         for _ in range(2):
             kept = await _start_and_wait(client, session_id="session-e2e")
             assert kept["fast"] is False
-            assert "defaults_applied" not in kept
+            assert kept["defaults_applied"] == ["fast (session_id history)"]
         on = await _start_and_wait(
             client, session_id="session-e2e", provider_options={"fast": True}
         )
@@ -373,7 +373,7 @@ async def test_fast_shows_in_receipts_and_records_and_a_resume_can_turn_it_on_or
         # A resume that names nothing keeps the thread's model, effort and speed.
         kept = await run(session_id="session-e2e")
         assert kept["fast"] is True
-        assert "defaults_applied" not in kept
+        assert kept["defaults_applied"] == ["fast (session_id history)"]
         off = await run(session_id="session-e2e", provider_options={"fast": False})
         assert off["fast"] is False and off["model"] == "claude-opus-5-5"
         # Another model leaves the old one's speed behind.
@@ -549,7 +549,7 @@ async def test_resume_keeps_the_threads_last_model(
         )
         resumed = await _start_and_wait(client, session_id="session-e2e")
         assert (resumed["model"], resumed["effort"]) == ("cheap", "low")
-        assert "defaults_applied" not in resumed
+        assert resumed["defaults_applied"] == ["effort (session_id history)"]
         # A role-named seat that supplies no model for this CLI must still keep the thread's.
         root = tmp_path / "data"
         (root / "review.json").write_text(
@@ -585,6 +585,137 @@ async def test_resume_keeps_the_threads_last_model(
             client, session_id="session-e2e", provider_options={"model": "other"}
         )
         assert switched["model"] == "other" and "effort" not in switched
+
+
+def _cli_defaults(root: Path, **claude: object) -> None:
+    """What the App last read from Claude's own settings."""
+    empty: dict[str, object] = {"model": None, "effort": None, "efforts": {}}
+    entry = {**empty, **claude}
+    (root / "cli-defaults.json").write_text(json.dumps({"version": 1, "clis": {"claude": entry}}))
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_the_effort_of_a_thread_that_named_no_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "data"
+    root.mkdir()
+    account = {
+        "id": "work",
+        "provider": "claude",
+        "label": "工作",
+        "dir": str(tmp_path / "work-home"),
+        "managed": True,
+    }
+    (root / "accounts.json").write_text(json.dumps({"version": 1, "accounts": [account]}))
+    write_fake_cli(
+        tmp_path,
+        "claude",
+        "import json, sys\n"
+        "sys.stdin.read()\n"
+        "print(json.dumps({'type': 'result', 'result': json.dumps(sys.argv[1:]),"
+        " 'session_id': 'session-e2e'}))\n",
+    )
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    opus = {"model": "opus", "effort": "xhigh", "efforts": {"opus": "xhigh"}}
+    kept = ["effort (session_id history)"]
+
+    async def run(client: Client, **arguments: object) -> tuple[dict[str, object], list[str]]:
+        started = await client.call_tool(
+            "start_agent", dispatch_args({"prompt": "ok", **arguments})
+        )
+        assert not started.is_error, started.content
+        receipt = _payload(started.structured_content)
+        update = _first(
+            await client.call_tool("wait", {"detail": "full", "ids": [receipt["invocation_id"]]})
+        )
+        return receipt, cast(list[str], json.loads(str(update["output"])))
+
+    async with Client(mcp) as client:
+        _cli_defaults(root, **opus)
+        first, argv = await run(client, provider="claude", account="work", cwd=str(tmp_path))
+        assert first["effort"] == "xhigh" and "model" not in first
+        assert "defaults_applied" not in first and "xhigh" in " ".join(argv)
+        # The App no longer knows the CLI's default model, nor the level it runs at.
+        _cli_defaults(root)
+        for _ in range(2):
+            resumed, argv = await run(client, session_id="session-e2e")
+            assert resumed["effort"] == "xhigh" and "model" not in resumed
+            assert resumed["defaults_applied"] == kept
+            assert "xhigh" in " ".join(argv) and "--model" not in " ".join(argv)
+        explicit, _ = await run(
+            client, session_id="session-e2e", provider_options={"effort": "low", "fast": False}
+        )
+        assert explicit["effort"] == "low" and "defaults_applied" not in explicit
+        resumed, _ = await run(client, session_id="session-e2e")
+        assert (resumed["effort"], resumed["fast"]) == ("low", False)
+        assert resumed["defaults_applied"] == [*kept, "fast (session_id history)"]
+        # The levels the App allows for the model the CLI runs still bind a kept one.
+        _cli_defaults(root, **opus)
+        models = {"opus": {"efforts": ["high", "xhigh"]}, "haiku": {}}
+        members = {"version": 1, "clis": {"claude": {"models": models}}, "modes": {}}
+        (root / "members.json").write_text(json.dumps(members))
+        refused = await client.call_tool(
+            "start_agent", dispatch_args({"prompt": "ok", "session_id": "session-e2e"})
+        )
+        assert refused.is_error and "Effort 'low' is not allowed" in str(refused.content)
+        # Another model, picked in the App or by the caller, does not take the old level.
+        (root / "members.json").write_text(
+            json.dumps({**members, "defaults": {"task": {"claude": "haiku"}}})
+        )
+        moved, _ = await run(client, session_id="session-e2e")
+        assert moved["model"] == "haiku"
+        assert not {"effort", "fast", "defaults_applied"} & moved.keys()
+        (root / "members.json").unlink()
+        await run(
+            client, provider="claude", account="work", cwd=str(tmp_path)
+        )  # unnamed again, at xhigh
+        named, _ = await run(client, session_id="session-e2e", provider_options={"model": "sonnet"})
+        assert named["model"] == "sonnet" and "effort" not in named
+
+
+@pytest.mark.asyncio
+async def test_resume_keeps_the_effort_when_the_same_model_is_named_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    root = tmp_path / "data"
+    root.mkdir()
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(root))
+    kept = ["effort (session_id history)"]
+
+    def write_seat(**seat: object) -> None:
+        write_group_seats(
+            root / "orchestration.json",
+            {
+                "version": 1,
+                "preset": "split",
+                "worker": {"easy": {"provider": "claude", "model": "chosen", **seat}},
+            },
+        )
+
+    async with Client(mcp) as client:
+        _cli_defaults(root, efforts={"chosen": "xhigh"})
+        write_seat()
+        first = await _start_and_wait(client, cwd=str(tmp_path), seat="worker-easy", role="实现")
+        assert (first["model"], first["effort"]) == ("chosen", "xhigh")
+        _cli_defaults(root)
+        # The seat still names the thread's model, without a level.
+        again = await _start_and_wait(client, session_id="session-e2e")
+        assert (again["model"], again["effort"]) == ("chosen", "xhigh")
+        assert again["defaults_applied"] == kept
+        # A level the seat sets now wins.
+        write_seat(effort="high")
+        seated = await _start_and_wait(client, session_id="session-e2e")
+        assert seated["effort"] == "high" and "defaults_applied" not in seated
+        # The caller naming the model the thread already runs on moves nothing either.
+        write_seat()
+        named = await _start_and_wait(
+            client, session_id="session-e2e", provider_options={"model": "chosen"}
+        )
+        assert (named["model"], named["effort"]) == ("chosen", "high")
+        assert named["defaults_applied"] == kept
 
 
 @pytest.mark.asyncio
@@ -630,7 +761,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
         )
         # Explicit identity wins; the unconfigured seat supplies no model, so the thread's stays.
         assert (explicit["model"], explicit["effort"]) == ("chosen", "high")
-        assert "defaults_applied" not in explicit
+        assert explicit["defaults_applied"] == ["effort (session_id history)"]
         missing = await client.call_tool(
             "start_agent", dispatch_args({"prompt": "ok", "session_id": "session-e2e"})
         )
@@ -651,7 +782,7 @@ async def test_start_agent_resume_inherits_persisted_latest_task_and_explicit_va
         assert latest["access"] == "read"
         renamed = await _start_and_wait(client, session_id="session-e2e", role="实现参数推断")
         assert "access" not in renamed
-        assert "defaults_applied" not in renamed
+        assert renamed["defaults_applied"] == ["effort (session_id history)"]
         await _start_and_wait(
             client, session_id="session-e2e", role="只读复核", seat="explorer-hard"
         )
@@ -2567,7 +2698,7 @@ async def test_members_apply_defaults_and_enforce_each_mode(
         resumed = await start({}, "session-e2e")
         # A resumed thread keeps its own model and effort; the App still fills the rest.
         assert resumed["model"] == "chosen" and resumed["effort"] == "medium"
-        assert "defaults_applied" not in resumed
+        assert resumed["defaults_applied"] == ["effort (session_id history)"]
         explicit = await start({"model": "chosen", "effort": "high", "agent": "explicit"})
         assert "defaults_applied" not in explicit and explicit["effort"] == "high"
         # Old CLI-wide settings are ignored even if their file is malformed.
@@ -3007,7 +3138,7 @@ async def test_resume_with_explicit_model_leaves_a_cooling_seat_model(
         assert "defaults_applied" not in switched
         kept = await _start_and_wait(client, session_id="session-e2e")
         assert kept["model"] == "seat-other"
-        assert "defaults_applied" not in kept
+        assert kept["defaults_applied"] == ["effort (session_id history)"]
         # 显式切换到另一个工位时，新工位模型生效（不再延续旧的显式覆盖）。
         switched_seat = await client.call_tool(
             "start_agent",

@@ -1523,6 +1523,35 @@ async def test_swarm_review_resume_cooldown_reports_to_parent(swarm: Path) -> No
         assert "provider_options" not in error and "another CLI" not in error
 
 
+async def test_swarm_resume_keeps_the_workers_last_effort(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+
+    def write_defaults(efforts: dict[str, str]) -> None:
+        clis = {"claude": {"model": None, "effort": None, "efforts": efforts}}
+        (root / "cli-defaults.json").write_text(json.dumps({"version": 1, "clis": clis}))
+
+    write_defaults({"opus": "xhigh"})
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-probe", manager_session_id="review-chat")
+        [update] = (await _call(client, "wait", ids=[start["invocation_id"]]))["updates"]
+        [ask] = update["worker_asks"]
+        write_defaults({})
+        await _call(
+            client,
+            "send_to_agent",
+            mode="reply",
+            invocation_id=start["invocation_id"],
+            ask_id=ask["ask_id"],
+            message="blanked",
+            manager_session_id="review-chat",
+        )
+        result = await _result(client, start["invocation_id"])
+    [first, again] = result["swarm"]["children"]
+    assert first["conversation_id"] == again["conversation_id"]
+    efforts = [task.effort for task in _saved_turns(first["conversation_id"])]
+    assert efforts == ["xhigh", "xhigh"]
+
+
 async def test_swarm_frozen_reviewer_is_refused_on_resume_and_when_queued(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -476,7 +476,7 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     options, _ = apply_task_defaults(
         args.provider,
         args.seat,
-        args.apply_history(options),
+        args.apply_history(options, chosen, spec.host),
         seat_applied,
         spec.excluded_providers,
         spec.host,

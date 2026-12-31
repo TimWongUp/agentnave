@@ -639,10 +639,10 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         accounts.resolve(provider, arguments.account)
         caller_options = dict(provider_options or {})
         if session_id is not None and arguments.explicit_model and "model" not in caller_options:
-            caller_options = arguments.apply_history(caller_options)
+            caller_options = arguments.apply_history(caller_options, seat, runtime.HOST)
         caller_options = arguments.keep_fast_off(caller_options, seat)
         options, seat_applied = apply_seat(seat, provider, caller_options)
-        options = arguments.apply_history(options)
+        options = arguments.apply_history(options, seat, runtime.HOST)
         options, _defaults_applied = apply_task_defaults(
             provider,
             seat_name,
@@ -688,8 +688,9 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             "first to confirm the task was not started before dispatching it again."
         ) from exc
     # Successful start_agent receipts keep only substantive changes/compatibility notes
-    # (auto-isolation, review alias/fresh-thread notes) and omit routine internal defaults.
-    substantive_defaults = list(arguments.review_notes)
+    # (auto-isolation, review alias/fresh-thread notes, a resumed thread's kept effort or speed)
+    # and omit routine internal defaults.
+    substantive_defaults = [*arguments.review_notes, *arguments.kept_notes]
     if launch.isolation_auto:
         substantive_defaults.append(AUTO_ISOLATION_APPLIED)
     payload = await _task_start_payload(
