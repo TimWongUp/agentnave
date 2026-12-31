@@ -85,20 +85,30 @@ async def test_run_round_published_schema_is_compact_and_valid(
     assert set(props) == expected_fields
 
     # Core seats semantics stay visible in both tool description and seats parameter description.
-    assert "remark" in desc and "App seats" in desc
+    assert "remark" in desc and "App seats" in desc and "requires members" in desc
     seats_desc = str(_dict(props["seats"]).get("description", ""))
     assert "omitted" in seats_desc and "[]" in seats_desc and "remark" in seats_desc
-    assert "App seats" in seats_desc
+    assert "App seats" in seats_desc and "requires members" in seats_desc
 
-    # forward is compacted like start_agent.
+    # order retains its default value hint; key guardrails remain visible on other parameters.
+    assert "parallel (default)" in str(_dict(props["order"]).get("description", ""))
+    assert "decide_answers" in str(_dict(props["review"]).get("description", ""))
+    assert "restrict tools in prompt" in str(_dict(props["isolated"]).get("description", ""))
+    assert "group_id only" in str(_dict(props["retry_seats"]).get("description", ""))
+
+    # forward is compacted like start_agent while keeping slice keys discoverable.
     forward = _dict(props["forward"])
+    forward_desc = str(forward.get("description", ""))
+    assert all(
+        key in forward_desc for key in ("message_id", "view", "sections", "line_range", "max_chars")
+    )
     assert forward == {
         "type": "array",
-        "description": forward["description"],
+        "description": forward_desc,
         "items": {"anyOf": [{"type": "string"}, {"type": "object"}]},
     }
 
-    # members keeps structural hints and single provider enum without verbose noise.
+    # members keeps structural hints, single provider enum, and non-sandbox access warning.
     members = _dict(props["members"])
     assert "minItems" not in members and "maxItems" not in members
     member_items = _dict(members["items"])
@@ -108,6 +118,7 @@ async def test_run_round_published_schema_is_compact_and_valid(
     assert set(member_props) == set(GroupSeatSpec.model_fields)
     assert "pattern" not in _dict(member_props["id"])
     assert "enum" in _dict(member_props["provider"])
+    assert "no OS sandbox" in str(_dict(member_props["access"]).get("description", ""))
     fallbacks = _dict(member_props["fallbacks"])
     assert fallbacks["items"] == {"type": "object"}
     assert "maxItems" not in fallbacks

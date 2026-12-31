@@ -500,14 +500,14 @@ async def run_round(
         list[str] | None,
         Field(
             description=(
-                "Ordered seat ids; omitted/[] posts remark (except new+prompt without members "
-                "runs all App seats)."
+                "Ordered seat ids; omitted/[] posts remark (new+prompt without members: omit "
+                "seats for all App seats; [] requires members)."
             )
         ),
     ] = None,
     order: Annotated[
         Literal["parallel", "serial"],
-        Field(description="parallel: isolated peers; serial: sequential visibility."),
+        Field(description="parallel (default): isolated peers; serial: sequential visibility."),
     ] = "parallel",
     instructions: Annotated[
         dict[str, str] | None,
@@ -515,7 +515,12 @@ async def run_round(
     ] = None,
     forward: Annotated[
         ForwardSpecs | None,
-        Field(description="<=20 message_ids/slices (this or handoff workspace); requires seats."),
+        Field(
+            description=(
+                "<=20 message_ids or {message_id,view?,sections?,line_range?,max_chars?} slices "
+                "(this/handoff workspace); requires seats."
+            )
+        ),
     ] = None,
     title: Annotated[
         str | None,
@@ -565,7 +570,7 @@ async def run_round(
     and share committed entries.
     New: title required; omit members for App seats/fallbacks (ids: primary CLI order; unset
     auto-fill). Prompt with members & seats omitted runs all App seats; else omitted/[] seats
-    posts a public remark (no round).
+    posts a public remark (new meeting with [] requires members).
     Existing: omit new-only args; 1 active round; wait on round_id. Close with a no-seat summary.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed

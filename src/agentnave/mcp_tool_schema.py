@@ -127,15 +127,22 @@ def compact_run_round_schema(schema: dict[str, Any]) -> dict[str, Any]:
         if isinstance(members := props_dict.get("members"), dict):
             members_dict = cast(dict[str, Any], members)
             provider_schema: dict[str, Any] = {"type": "string"}
+            access_schema: dict[str, Any] = {"type": "string", "enum": ["read", "write"]}
             items = members_dict.get("items")
             if isinstance(items, dict):
                 item_props = cast(dict[str, Any], items).get("properties")
                 if isinstance(item_props, dict):
-                    raw_provider = cast(dict[str, Any], item_props).get("provider")
+                    item_props_dict = cast(dict[str, Any], item_props)
+                    raw_provider = item_props_dict.get("provider")
                     if isinstance(raw_provider, dict) and isinstance(
                         enum := cast(dict[str, Any], raw_provider).get("enum"), list
                     ):
                         provider_schema["enum"] = enum
+                    raw_access = item_props_dict.get("access")
+                    if isinstance(raw_access, dict) and isinstance(
+                        access_desc := cast(dict[str, Any], raw_access).get("description"), str
+                    ):
+                        access_schema["description"] = access_desc
             props_dict["members"] = {
                 "type": "array",
                 "description": members_dict["description"],
@@ -154,7 +161,7 @@ def compact_run_round_schema(schema: dict[str, Any]) -> dict[str, Any]:
                         "provider_options": {"type": "object"},
                         "cwd": {"type": "string"},
                         "role": {"type": "string"},
-                        "access": {"type": "string", "enum": ["read", "write"]},
+                        "access": access_schema,
                     },
                 },
             }
