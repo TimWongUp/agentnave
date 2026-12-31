@@ -584,6 +584,8 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
   }
   G.send(node, "reply", true);
   assert.equal(node.belt.rides.size, 1);
+  const [ride] = node.belt.rides;
+  assert.deepEqual(Array.from(ride.run.run.frames, (f) => f.opacity), [1, 1], "override the hidden .ride for the whole trip");
   assert.ok(runs.every((r) => !node.belt.runs.includes(r.node)), "only the message speeds up");
   at(1900);
   const before = table.bench.at(1900).a;

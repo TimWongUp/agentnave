@@ -645,7 +645,7 @@ globalThis.OfficeGears = (() => {
     own.runs[back ? 1 : 0].append(mark);
     own.rides.add(ride);
     if (own.bench) {
-      ride.run = play(mark, [{ transform: along(0) }, { transform: along(sign * way) }], { duration: RUSH, easing: "cubic-bezier(.35, 0, .65, 1)" }, t);
+      ride.run = play(mark, [{ opacity: 1, transform: along(0) }, { opacity: 1, transform: along(sign * way) }], { duration: RUSH, easing: "cubic-bezier(.35, 0, .65, 1)" }, t);
       ride.over = () => { if (own.rides.delete(ride)) drop(ride.run); mark.remove(); };
       ride.run.run.finished?.then(ride.over, ride.over);
       return;
