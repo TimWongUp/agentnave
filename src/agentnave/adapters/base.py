@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
@@ -323,6 +323,13 @@ class AdapterHooks:
     def timeline(
         self, event: dict[str, object], activity: ProviderActivity | None
     ) -> Iterable[Update]:
+        # The activity feed carries only the end of a long text, which may start inside a
+        # credential: the message itself is taken whole from its event.
+        if activity is not None and (end := activity.public_output):
+            for text in (event.get("text"), event.get("data")):
+                if isinstance(text, str) and len(text) > len(end) and text.endswith(end):
+                    activity = replace(activity, public_output=text)
+                    break
         return from_activity(activity)
 
     def terminal_event(self, event: dict[str, object]) -> bool:

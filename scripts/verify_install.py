@@ -6,7 +6,6 @@ Usage: python verify_install.py <agentnave-mcp> [legacy-studio-launcher]
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import subprocess
 import sys
@@ -14,9 +13,6 @@ import tempfile
 from pathlib import Path
 
 from mcp import Client, StdioServerParameters
-from mcp.types import TextResourceContents
-
-RUN_CARD_MIME = "text/html;profile=mcp-app"
 
 TOOLS = [
     "start_agent",
@@ -36,7 +32,6 @@ TOOLS = [
     "send_to_agent",
     "workspace_board",
     "score",
-    "run_card_state",
 ]
 
 
@@ -87,21 +82,6 @@ async def _check(launcher: str, home: Path) -> None:
         assert names == TOOLS, names
         assert not any(home.iterdir()), f"{launcher} wrote files before any request"
         assert not _listening(), f"{launcher} listens before a request"
-        resources = (await client.list_resources()).resources
-        start_meta = next(tool.meta for tool in tools if tool.name == "start_agent") or {}
-        card_uri = start_meta["ui"]["resourceUri"]
-        card_resource = next((res for res in resources if str(res.uri) == card_uri), None)
-        assert card_resource is not None, [str(res.uri) for res in resources]
-        assert card_resource.mime_type == RUN_CARD_MIME, card_resource.mime_type
-        read_card = await client.read_resource(card_uri)
-        assert read_card.contents, "empty run card resource"
-        first = read_card.contents[0]
-        assert first.mime_type == RUN_CARD_MIME, first.mime_type
-        assert isinstance(first, TextResourceContents) and "card-host" in first.text
-        digest = hashlib.sha256(first.text.encode("utf-8")).hexdigest()[:8]
-        assert card_uri == f"ui://agn/run-card-{digest}.html", card_uri
-        assert not any(home.iterdir()), f"{launcher} wrote files while reading run card resource"
-        assert not _listening(), f"{launcher} listens after reading run card resource"
         opened = await client.call_tool("list", {"scope": "all"})
         assert not opened.is_error, opened.content
         assert not _listening(), "history listing started a TCP listener"
@@ -112,9 +92,7 @@ async def main(launcher: str, *legacy_launchers: str) -> None:
         assert not Path(legacy).exists(), f"legacy launcher still installed: {legacy}"
     import agentnave
 
-    package_root = Path(agentnave.__file__).resolve().parent
-    assert (package_root / "run_card.html").is_file(), "missing bundled run_card.html"
-    skills = package_root / "skills"
+    skills = Path(agentnave.__file__).resolve().parent / "skills"
     assert (skills / "agn-manager/SKILL.md").is_file(), "missing bundled agn-manager"
     assert (skills / "agn-swarm/SKILL.md").is_file(), "missing bundled agn-swarm"
     assert (skills / "agn-meeting/SKILL.md").is_file(), "missing bundled agn-meeting"

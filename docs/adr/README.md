@@ -170,6 +170,7 @@
 | 0176 | [AGN 新派任务必填工作标题](0176-required-task-titles.md) | 已接受 | — |
 | 0177 | [从职责创建专业员工，创建时确定固定工位](0177-specialist-creation-defaults.md) | 已接受 | — |
 | 0178 | [自动选组长按带队职责确定通用工位](0178-team-lead-seat-direction.md) | 已接受 | — |
+| 0180 | [去掉对话内 MCP 运行卡片](0180-remove-mcp-run-card.md) | 已接受 | — |
 
 ## 已取代或撤销
 
