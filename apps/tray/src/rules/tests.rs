@@ -146,8 +146,13 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
             .unwrap()
             .contains("agn-score")
     );
-    let custom = json!({"preset":"custom","custom":scored});
+    let mut custom = json!({"preset":"custom","custom":scored});
     assert!(!text_of(&custom, "custom").unwrap().contains("agn-score"));
+    migrate_custom(&mut custom, "boss");
+    assert!(!custom["custom"].as_str().unwrap().contains("agn-score"));
+    custom["extensions"] = json!({"score":true});
+    migrate_custom(&mut custom, "boss");
+    assert!(custom["custom"].as_str().unwrap().contains("agn-score"));
     let parallel_writes = json!({"preset": "split", "split_options": {"parallel_writes": true}});
     let parallel_writes = text_of(&parallel_writes, "split").unwrap();
     assert!(

@@ -905,13 +905,13 @@ class _Server(MCPServer[Runtime]):
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
+        is_t3_child = current_t3_mode(HOST) == "child"
+        if is_t3_child and name in T3_CHILD_REFUSED_TOOLS:
+            raise ToolError(t3_child_refusal(name))
         if name in EXTENSIONS and name not in enabled_extensions():
             raise ToolError(
                 f"{name} is disabled. Enable it in AgentNave App → Settings → Extensions (设置 → 扩展)."
             )
-        is_t3_child = current_t3_mode(HOST) == "child"
-        if is_t3_child and name in T3_CHILD_REFUSED_TOOLS:
-            raise ToolError(t3_child_refusal(name))
         if name in _TRAY_PRIVATE_TOOLS and not tray_private_client():
             raise ToolError(
                 f"Refused: {name} is reserved for the AgentNave App private STDIO client."

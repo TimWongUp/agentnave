@@ -56,16 +56,18 @@ fn orchestration(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
     } else {
         "boss"
     };
-    let (document, error) = match crate::members::read_orchestration(root) {
-        Ok(mut document) => {
-            crate::rules::migrate_custom(&mut document, picker);
-            (document, Value::Null)
-        }
+    let (mut document, error) = match crate::members::read_orchestration(root) {
+        Ok(document) => (document, Value::Null),
         Err(error) => (json!({"version": 1, "preset": "off"}), json!(error)),
     };
+    let mut effective = crate::rules::rules_document(&document, root);
+    crate::rules::migrate_custom(&mut effective, picker);
+    if let Some(custom) = effective.get("custom") {
+        document["custom"] = custom.clone();
+    }
     let rules = rule_files(root, host_state);
     Response::json(&json!({"document": document, "error": error,
-        "presets": crate::rules::presets(&crate::rules::rules_document(&document, root)), "roles": crate::orchestration_roles::catalog(),
+        "presets": crate::rules::presets(&effective), "roles": crate::orchestration_roles::catalog(),
         "seat_presets": crate::orchestration_roles::presets(),
         "files": rules["files"], "bosses": rules["bosses"]}))
 }

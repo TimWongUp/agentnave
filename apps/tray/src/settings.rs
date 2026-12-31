@@ -38,8 +38,26 @@ fn normalized_extensions(value: Option<&Value>) -> Value {
     Value::Object(map)
 }
 
+fn legacy_score(root: &Path) -> Option<bool> {
+    if crate::scores::has_history(root) {
+        crate::decision_model::ready(root)
+    } else {
+        Some(false)
+    }
+}
+
 fn legacy_extensions(root: &Path) -> Value {
-    json!({"score": crate::scores::has_history(root) && crate::decision_model::ready(root) == Some(true)})
+    json!({"score": legacy_score(root).unwrap_or(false)})
+}
+
+/// An indeterminate migration or unreadable settings must not authorize Skill removal.
+pub(crate) fn score_skill_ready(root: &Path) -> Option<bool> {
+    match read_parts(root).ok()? {
+        None => legacy_score(root),
+        Some((_, errors)) if errors.pending_score => None,
+        Some((doc, _)) if doc["extensions"]["score"] == true => crate::decision_model::ready(root),
+        Some(_) => Some(false),
+    }
 }
 
 pub(crate) fn extensions(root: &Path) -> Value {
@@ -245,6 +263,19 @@ fn read_desk_limit(document: &Value) -> u64 {
     }
 }
 
+fn retention_days(value: Option<&Value>) -> Result<Option<u64>, String> {
+    let retention = match value {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .filter(|days| matches!(days, 30 | 90 | 180))
+                .ok_or("history_retention_days 必须为 null、30、90 或 180")?,
+        ),
+    };
+    Ok(retention)
+}
+
 fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
     let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
@@ -257,15 +288,7 @@ fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
             .filter(|value| MAX_RUNNING.contains(value))
             .ok_or("max_running 必须为 1–32 的整数")?,
     };
-    let retention = match object.get("history_retention_days") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(
-            value
-                .as_u64()
-                .filter(|days| matches!(days, 30 | 90 | 180))
-                .ok_or("history_retention_days 必须为 null、30、90 或 180")?,
-        ),
-    };
+    let retention = retention_days(object.get("history_retention_days"))?;
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
     let mut normalized = Map::new();
     normalized.insert(
@@ -299,6 +322,7 @@ pub fn validate(document: &Value) -> Result<Value, String> {
 #[derive(Debug, Default)]
 pub(crate) struct SectionErrors {
     pub memory: Option<String>,
+    pending_score: bool,
 }
 
 /// Validates core settings strictly while isolating a broken `memory` block: an invalid one
@@ -313,11 +337,18 @@ pub(crate) fn validate_isolated(document: &Value) -> Result<(Value, SectionError
     normalized.insert("memory".into(), memory);
     let errors = SectionErrors {
         memory: memory_error,
+        pending_score: false,
     };
     Ok((Value::Object(normalized), errors))
 }
 
 fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<Value, String> {
+    if let Some(patch) = document.get("extensions") {
+        let values = patch.as_object().ok_or("extensions 必须为对象")?;
+        if values.get("score").is_some_and(|v| !v.is_boolean()) {
+            return Err("extensions.score 必须为布尔值".into());
+        }
+    }
     let validated = validate(document)?;
     if let Some(root) = validated["memory"]["root"].as_str()
         && document.get("memory").is_some()
@@ -339,9 +370,11 @@ fn read_parts(root: &Path) -> Result<Option<(Value, SectionErrors)>, String> {
     let document: Value =
         serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
     validate_isolated(&document)
-        .map(|(mut validated, errors)| {
+        .map(|(mut validated, mut errors)| {
             if document.get("extensions").is_none() {
-                validated["extensions"] = legacy_extensions(root);
+                let score = legacy_score(root);
+                errors.pending_score = score.is_none();
+                validated["extensions"]["score"] = json!(score.unwrap_or(false));
             }
             Some((validated, errors))
         })
@@ -518,25 +551,35 @@ pub(crate) fn save_with_home(
     if memory_settings(merged.get("memory")).is_err() {
         merged.remove("memory");
     }
-    let mut extensions = merged
-        .get("extensions")
-        .map(|v| normalized_extensions(Some(v)))
-        .unwrap_or_else(|| legacy_extensions(root));
-    if let Some(patch) = given.get("extensions") {
-        if let Some(values) = patch.as_object() {
-            for (key, value) in values {
-                extensions[key] = value.clone();
-            }
-        } else {
-            return Err("extensions 必须为对象".into());
+    if retention_days(merged.get("history_retention_days")).is_err() {
+        merged.remove("history_retention_days");
+    }
+    let mut changes = given.clone();
+    let extension_patch = changes.remove("extensions");
+    let patch = extension_patch.as_ref().and_then(Value::as_object);
+    if !merged.contains_key("extensions") && !patch.is_some_and(|p| p.contains_key("score")) {
+        if let Some(score) = legacy_score(root) {
+            merged.insert("extensions".into(), json!({"score":score}));
+        } else if patch.is_some_and(|p| !p.is_empty()) {
+            return Err("暂时无法确定打分扩展状态".into());
         }
     }
-    merged.extend(given.clone());
-    merged.insert("extensions".into(), extensions);
+    if let Some(values) = patch.filter(|p| !p.is_empty()) {
+        let mut extensions = normalized_extensions(merged.get("extensions"));
+        for (key, value) in values {
+            extensions[key] = value.clone();
+        }
+        merged.insert("extensions".into(), extensions);
+    }
+    let pending = !merged.contains_key("extensions");
+    merged.extend(changes);
     // The retired scorer section (ADR-0149) goes with the next save.
     merged.remove("scorer");
     let known = validate(&Value::Object(merged.clone()))?;
     merged.extend(known.as_object().cloned().unwrap_or_default());
+    if pending {
+        merged.remove("extensions");
+    }
     crate::data_files::write_atomic(root, FILE, &Value::Object(merged))
 }
 

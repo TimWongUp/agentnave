@@ -90,6 +90,13 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
         assert_eq!(score_state(&hosts, &score), expected);
     }
 
+    let settings = hosts.context.data.join("settings.json");
+    let saved_settings = fs::read(&settings).unwrap();
+    fs::write(&settings, b"{").unwrap();
+    assert!(hosts.sync_score_skills().is_empty());
+    assert_eq!(score_state(&hosts, &score), "app");
+    fs::write(&settings, saved_settings).unwrap();
+
     // A broken key file decides nothing: the copy stays, and none is installed on a guess.
     let keys = hosts.context.data.join("decision-keys.json");
     let saved_keys = fs::read(&keys).unwrap();

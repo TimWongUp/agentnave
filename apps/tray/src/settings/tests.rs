@@ -51,6 +51,63 @@ fn extensions_follow_history_until_saved_and_preserve_future_keys() {
 }
 
 #[test]
+fn uncertain_score_migration_survives_unrelated_saves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("scores")).unwrap();
+    fs::write(
+        root.join("scores/score-000000000001.json"),
+        r#"{"score_id":"score-000000000001","status":"finished"}"#,
+    )
+    .unwrap();
+    let keys = root.join("decision-keys.json");
+    fs::write(&keys, b"{").unwrap();
+    for limit in [2, 3] {
+        save(root, &json!({"version":1,"max_running":limit})).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(root.join(FILE)).unwrap()).unwrap();
+        assert!(saved.get("extensions").is_none());
+        assert_eq!(score_skill_ready(root), None);
+        assert_eq!(extensions(root)["score"], false);
+    }
+    fs::write(keys, r#"{"version":1,"keys":{"gemini":"fake"}}"#).unwrap();
+    assert_eq!(extensions(root)["score"], true);
+    save(root, &json!({"version":1,"extensions":{"future":42}})).unwrap();
+    assert_eq!(extensions(root), json!({"score":true,"future":42}));
+}
+
+#[test]
+fn invalid_extension_patch_is_rejected_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let file = root.join(FILE);
+    fs::write(
+        &file,
+        br#"{"version":1,"history_retention_days":45,"extensions":{"score":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(extensions(root)["score"], false);
+    assert_eq!(score_skill_ready(root), None);
+    save(root, &json!({"version":1,"extensions":{"score":true}})).unwrap();
+    assert_eq!(extensions(root)["score"], true);
+    assert!(state(root)["settings"]["history_retention_days"].is_null());
+    let saved = fs::read(&file).unwrap();
+    for patch in [
+        json!("bad"),
+        json!(null),
+        json!({"score":1}),
+        json!({"score":"true"}),
+        json!({"score":null}),
+    ] {
+        let body = json!({"version":1,"extensions":patch}).to_string();
+        assert_eq!(
+            request(root, "POST", Some("1"), body.as_bytes()).status,
+            400
+        );
+        assert_eq!(fs::read(&file).unwrap(), saved);
+    }
+}
+
+#[test]
 fn preview_rejects_extension_write() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

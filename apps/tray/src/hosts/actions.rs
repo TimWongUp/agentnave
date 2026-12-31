@@ -256,12 +256,7 @@ impl Hosts {
         let (app, home) = (&self.context.app, &self.context.home);
         // An unedited App copy, whichever build wrote it.
         let current = skill::state(path, home, &[]);
-        let ready = if crate::settings::extensions(&self.context.data)["score"] == true {
-            crate::decision_model::ready(&self.context.data)
-        } else {
-            Some(false)
-        };
-        match ready {
+        match crate::settings::score_skill_ready(&self.context.data) {
             Some(true) => {
                 // Keep a copy the user wrote or edited instead of moving it to backups.
                 if current["state"] == "external" {

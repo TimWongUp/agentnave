@@ -576,9 +576,17 @@ def read_account_concurrencies() -> dict[str, int | None]:
     }
 
 
+def _retention_days(settings: dict[str, object]) -> int | None:
+    value = settings.get("history_retention_days")
+    if value is not None and (type(value) is not int or value not in (30, 90, 180)):
+        raise SettingsFileError("invalid history_retention_days")
+    return cast(int | None, value)
+
+
 def read_extension_settings() -> dict[str, object] | None:
     """Only absence requests migration. Keep future values opaque."""
     settings = _read_settings()
+    _retention_days(settings)
     if "extensions" not in settings:
         return None
     value = settings["extensions"]
@@ -609,10 +617,7 @@ def read_history_retention_days(root: Path | None = None) -> int | None:
     path = (root or data_root()) / "settings.json"
     try:
         settings = _checked_settings(json.loads(path.read_text(encoding="utf-8")))
-        value = settings.get("history_retention_days")
-        if value is not None and (type(value) is not int or value not in (30, 90, 180)):
-            raise ValueError("invalid retention settings")
-        return cast(int | None, value)
+        return _retention_days(settings)
     except FileNotFoundError:
         return None
     except (OSError, ValueError):

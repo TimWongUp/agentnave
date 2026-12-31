@@ -29,6 +29,8 @@ def test_history_only_when_extensions_absent(
     assert not settings.exists()
     settings.write_text('{"version":1}')
     assert enabled_extensions() == EXTENSIONS
+    settings.write_text('{"version":1,"history_retention_days":45,"extensions":{"score":true}}')
+    assert not enabled_extensions()
     for case in ("isolated", "malformed"):
         settings.write_bytes(
             (

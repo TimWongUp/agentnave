@@ -54,7 +54,7 @@ pub fn migrate_custom(document: &mut Value, picker: &str) {
         .as_str()
         .map(|text| catalog::swap_picker(&roles::migrate_legacy(text), picker));
     if let Some(text) = migrated {
-        document["custom"] = text.into();
+        document["custom"] = catalog::score_clause(document, &text).into();
     }
 }
 

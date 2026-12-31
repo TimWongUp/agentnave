@@ -1258,6 +1258,9 @@ async def test_score_t3_main_allowed_and_child_refused_with_identical_tool_list(
         assert refused.is_error
         assert "T3 Code delegated child thread" in str(refused.content)
         assert "score" in str(refused.content)
+        monkeypatch.setattr(mcp_runtime, "enabled_extensions", frozenset)
+        disabled = await client.call_tool("score", {})
+        assert disabled.is_error and "T3 Code delegated child thread" in str(disabled.content)
 
 
 def test_score_retention_cleanup(tmp_path: Path) -> None:
