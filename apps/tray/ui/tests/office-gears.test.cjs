@@ -107,8 +107,8 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
   const { G } = gears(), { tip, pitch: small } = G.wheel(G.TEETH.pinion), swung = [0, G.SWING, -G.SWING, 0.37 * G.SWING, -0.61 * G.SWING];
   const holds = (parts, x, y) => parts.some(([X, Y, w, h, r]) => Math.hypot(Math.max(0, Math.abs(X - x) - w), Math.max(0, Math.abs(Y - y) - h)) <= r + 5); // others keep further off than that
   const on = (r, a) => [r * Math.sin(a), r * Math.cos(a)];
-  for (const [size, text] of CUTS) for (const n of [1, 2, 3]) {
-    const what = `${n} of ${size} with text of ${text}`, plan = G.meeting(n, size, text), full = G.meeting(3, size, text), { cut } = plan, half1 = size * 0.41;
+  for (const [size, text] of CUTS) for (const lines of [1, 2, 3]) for (const n of [1, 2, 3]) {
+    const what = `${n} of ${size} with ${lines} lines of ${text}`, plan = G.meeting(n, size, text, lines), full = G.meeting(3, size, text, lines), { cut } = plan, half1 = size * 0.41;
     const { Z, z, seats, end, half, pin, title, parts, R } = plan, { step, pitch, root } = G.wheel(Z), top = R - cut.say + 4;
     assert.equal(seats.length, n);
     near(seats.reduce((sum, { x }) => sum + x, 0), 0, 1e-6, `${what}: the same to both sides`);
@@ -116,7 +116,7 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
     for (const { a, x, y } of seats) { near(Math.hypot(x, y), R, 1e-6, `${what}: their feet are at the edge of the table`); near(Math.atan2(x, y), a, 1e-9, `${what}: and they lean as it does there`); }
     assert.ok((end - seats.at(-1).a) * R >= cut.seat / 2 - 1e-6, `${what}: the table reaches past the last one`);
     assert.ok(cut.seat >= size, `${what}: nobody is over their neighbour`);
-    if (n > 1) assert.ok(end > G.meeting(n - 1, size, text).end, "the more there are, the longer it is");
+    if (n > 1) assert.ok(end > G.meeting(n - 1, size, text, lines).end, "the more there are, the longer it is");
     assert.deepEqual([Z, R, pin], [full.Z, full.R, full.pin], `${what}: a piece of the same round, on the same wheel`);
     assert.ok(R + cut.deep > root - G.RIM && R + cut.deep < root, `${what}: the teeth stand out from under the table`);
     assert.equal(pin[0], 0, `${what}: the wheel is right under the middle`);
@@ -153,6 +153,30 @@ test("a meeting's table rolls on a wheel right under its middle: everyone with t
   for (const cut of CUTS) for (const n of [1, 2, 3]) assert.deepEqual(room(G.meeting(n, ...cut)), room(G.meeting(4, ...cut)));
   // What there is to set is in one place.
   assert.deepEqual([G.TABLE.swing, G.TABLE.rock, G.SWING, G.ROCK, G.SETTLE], [4, 7000, (4 * Math.PI) / 180, G.TABLE.rock, G.TABLE.settle]);
+});
+
+test("a meeting's table is as deep as what is written on it, and gets deeper from below: nobody at it or around it moves for that", () => {
+  const { G } = gears(), tip = G.wheel(G.TEETH.pinion).tip;
+  const sides = ({ parts, R }) => [[0, -1], [1, -1], [0, 1], [1, 1]].map(([k, sign]) => sign * Math.max(...parts.map((p) => sign * p[k] + p[k + 2] + p[4])) - (k ? R : 0));
+  for (const [size, text] of CUTS) for (const n of [1, 2, 3]) {
+    const [one, two, three] = [1, 2, 3].map((lines) => G.meeting(n, size, text, lines)), what = `${n} of ${size} with text of ${text}`;
+    for (const { cut, pin, spare, R } of [one, two, three]) {
+      near(cut.head, 0.65 * size, 1e-9, `${what}: they sit behind it, and not on it`);
+      near(cut.lip, 0.12 * size, 1e-9, `${what}: the plane before them`);
+      assert.ok(cut.deep - cut.lip - 4 >= 12 * cut.lines * text, `${what}: ${cut.lines} lines have room on its front`);
+      assert.ok(cut.deep >= 0.37 * size - 1e-9, `${what}: it hides what is under its edge`);
+      assert.ok(spare >= -1e-9, `${what}: it stays within the room it keeps`);
+      near(pin[1] + spare - R, two.pin[1] + two.spare - two.R, 1e-6, `${what}: the place kept for its wheel, from the edge they sit at`);
+    }
+    assert.deepEqual([one.cut.lines, two.cut.lines], [1, 2], what);
+    assert.ok(one.cut.deep <= two.cut.deep && two.cut.deep <= three.cut.deep, what);
+    if (three.cut.lines < 3) assert.equal(three, two, `${what}: no more lines than there is room for, and then it is that table`);
+    for (const plan of [one, three]) sides(plan).forEach((v, i) => near(v, sides(two)[i], 1e-6, `${what}: the same room, side ${i}`));
+    for (const plan of [one, three]) { near(plan.R, two.R, 1e-6, `${what}: on the same curve`); plan.seats.forEach(({ a }, i) => near(a, two.seats[i].a, 1e-9, `${what}: in the same places`)); }
+    // The small wheel hangs right under the front, not where the deepest table would have it.
+    for (const { cut, pin, R } of [one, two, three]) assert.ok(pin[1] - tip - R - cut.deep < 14, `${what}: ${pin[1] - tip - R - cut.deep} under it`);
+  }
+  assert.ok(CUTS.some((cut) => G.meeting(3, ...cut, 3).cut.lines === 3) && G.meeting(3, ...CUTS[0], 1).cut.deep < 0.4 * CUTS[0][0], "a thin table for one line, a deeper one where it takes three");
 });
 
 test("a meeting's table starts, stops and comes to rest without a jump, whoever sits at it goes with it, and what they say stays level", () => {
