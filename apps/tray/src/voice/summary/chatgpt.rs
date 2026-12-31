@@ -15,6 +15,7 @@ const AUTHORIZE: &str = "https://auth.openai.com/api/accounts/authorize";
 const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const DYNAMIC_CLIENT: &str = "dynamic_agent_client";
 const AGENT_NAME: &str = "AgentNave";
+const SWITCHED_OFF: &str = "语音播报扩展已关闭，登录未完成";
 const DIRECT_SCOPE: &str = "chatgpt.tokens.use.direct";
 const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
@@ -157,8 +158,9 @@ fn host_id(root: &Path) -> Result<String, String> {
     Ok(host)
 }
 
-/// Opens the browser and waits for it in the background; a newer sign-in replaces this one.
-pub(in crate::voice) fn start(root: &Path) -> Result<(), String> {
+/// Opens the browser and waits for it in the background; a newer sign-in replaces this one, and
+/// turning the voice extension off in `shared` ends it.
+pub(in crate::voice) fn start(root: &Path, shared: &Path) -> Result<(), String> {
     let host = host_id(root)?;
     let listener = TcpListener::bind(CALLBACK)
         .or_else(|_| TcpListener::bind("127.0.0.1:0"))
@@ -171,6 +173,7 @@ pub(in crate::voice) fn start(root: &Path) -> Result<(), String> {
         verifier: random(48)?,
         host,
         root: root.to_path_buf(),
+        shared: shared.to_path_buf(),
     };
     let url = authorize_url(
         &sign_in.redirect,
@@ -205,16 +208,22 @@ struct SignIn {
     verifier: String,
     host: String,
     root: PathBuf,
+    shared: PathBuf,
 }
 
 impl SignIn {
+    /// Settings that cannot be read for a moment do not end a sign-in the user is in the middle of.
+    fn switched_off(&self) -> bool {
+        crate::settings::extension(&self.shared, "voice") == Some(false)
+    }
+
     fn wait(&self, listener: &TcpListener, generation: u64) -> Result<(), String> {
         listener
             .set_nonblocking(true)
             .map_err(|_| "无法等待登录结果")?;
         let deadline = std::time::Instant::now() + SIGN_IN_TIMEOUT;
         loop {
-            if flow().generation != generation {
+            if flow().generation != generation || self.switched_off() {
                 return Ok(());
             }
             if std::time::Instant::now() >= deadline {
@@ -257,6 +266,9 @@ impl SignIn {
         let client = value(query, "client_id")
             .filter(|client| !client.trim().is_empty())
             .ok_or("OpenAI 没有完成注册，请重新登录")?;
+        if self.switched_off() {
+            return Err(SWITCHED_OFF.into());
+        }
         let reply = post_token(
             TOKEN,
             &[
@@ -274,6 +286,9 @@ impl SignIn {
         let user = checked_user(id, &client, &self.nonce)?;
         let mut account = account_from(&reply, &client, &self.host, &user)?;
         account["plan"] = json!(plan(&[id, account["access"].as_str().unwrap_or("")]));
+        if self.switched_off() {
+            return Err(SWITCHED_OFF.into());
+        }
         save_login(&self.root, generation, account)
     }
 }
@@ -751,6 +766,37 @@ fn stream_text(stream: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_the_extension_off_ends_a_sign_in_under_way() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(
+            root.join("settings.json"),
+            r#"{"version":1,"extensions":{"voice":false}}"#,
+        )
+        .unwrap();
+        let sign_in = SignIn {
+            redirect: String::new(),
+            state: "s".into(),
+            nonce: "n".into(),
+            verifier: "v".into(),
+            host: "h".into(),
+            root: root.to_path_buf(),
+            shared: root.to_path_buf(),
+        };
+        // Refused before the code is sent anywhere.
+        assert_eq!(
+            sign_in.finish("code=c&client_id=i", 0).unwrap_err(),
+            SWITCHED_OFF
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let generation = flow().generation;
+        let started = Instant::now();
+        sign_in.wait(&listener, generation).unwrap();
+        assert!(started.elapsed() < SIGN_IN_TIMEOUT / 2);
+        assert!(!root.join("voice-keys.json").exists());
+    }
 
     #[test]
     fn sign_out_rejects_in_flight_refreshes_and_login_callbacks() {

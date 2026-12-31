@@ -7,6 +7,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -32,6 +33,13 @@ from agentnave.conversations import (
     ForwardError,
 )
 from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
+from agentnave.extensions import (
+    EXTENSION_TOOLS,
+    Extension,
+    disabled_message,
+    enabled_extensions,
+    extension_enabled,
+)
 from agentnave.group import Round
 from agentnave.host import detect_host, host_session_id, tray_private_client
 from agentnave.host_choice import (
@@ -53,10 +61,15 @@ from agentnave.mcp_payloads import (
     SeatRunPayload,
     TaskIsolationSummaryPayload,
     TaskStartPayload,
+    TokenUsagePayload,
     UnreceivedPayload,
 )
 from agentnave.mcp_projection import compact_json, without_empty_fields
-from agentnave.mcp_tool_schema import compact_input_schema, compact_start_agent_schema
+from agentnave.mcp_tool_schema import (
+    compact_input_schema,
+    compact_run_round_schema,
+    compact_start_agent_schema,
+)
 from agentnave.mcp_wait_tasks import WaitTasksExtension, WaitTaskStore, wait_tasks_active
 from agentnave.members import (
     AdapterOptionsError,
@@ -523,6 +536,8 @@ def remove_spawn_requests(root: Path) -> None:
 
 @asynccontextmanager
 async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
+    if isinstance(_server, _Server):
+        _server.published_extensions = enabled_extensions()
     runtime = Runtime()
     async with AsyncExitStack() as stack:
         stack.push_async_callback(runtime.conversations.close)
@@ -532,6 +547,7 @@ async def _lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
         stack.push_async_callback(runtime.scores.shutdown)
         stack.callback(runtime.close_inbox)
         stack.callback(runtime.wait_tasks.close)
+        stack.callback(runtime.manager.begin_shutdown)  # runs first
         try:
             await asyncio.to_thread(runtime.conversations.isolated.recover)
         except (OSError, ValueError):
@@ -566,7 +582,6 @@ _CHAT_TOOLS = frozenset(
         "run_round",
         "isolated_dirs",
         "send_to_agent",
-        "workspace_board",
     }
 )
 
@@ -783,10 +798,12 @@ def _pin_t3_child_arguments(name: str, arguments: dict[str, Any], tool: Any) -> 
 
 
 class _Server(MCPServer[Runtime]):
+    published_extensions: frozenset[Extension] = frozenset()
+
     @scoped
     async def list_tools(self) -> list[Any]:
         t3_doc, t3_preset, t3_error = t3_state_for_host(HOST)
-        bots = configured_bots()
+        bots = configured_bots() if "specialists" in self.published_extensions else []
         mode = orchestration_mode(HOST)
         enabled = dispatch_enabled(mode)
         catalog = safe_seats()
@@ -809,6 +826,10 @@ class _Server(MCPServer[Runtime]):
         published: list[Any] = []
         for tool in await super().list_tools():
             name = tool.name
+            if (
+                extension := EXTENSION_TOOLS.get(name)
+            ) and extension not in self.published_extensions:
+                continue
             if name in _HIDDEN_TOOLS:
                 continue
             if meetings_only and name == "start_bot":
@@ -865,6 +886,8 @@ class _Server(MCPServer[Runtime]):
             compacted = compact_input_schema(schema)
             if name == "start_agent":
                 compacted = compact_start_agent_schema(compacted)
+            elif name == "run_round":
+                compacted = compact_run_round_schema(compacted)
             elif name == "list_members":
                 seat_prop = compacted.get("properties", {}).get("seat")
                 if isinstance(seat_prop, dict):
@@ -900,10 +923,7 @@ class _Server(MCPServer[Runtime]):
         self, name: str, arguments: dict[str, Any], context: Context[Runtime, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
         is_t3_child = current_t3_mode(HOST) == "child"
-        if is_t3_child and (
-            name in T3_CHILD_REFUSED_TOOLS
-            or (name == "workspace_board" and arguments.get("action") not in ("list", "get"))
-        ):
+        if is_t3_child and name in T3_CHILD_REFUSED_TOOLS:
             raise ToolError(t3_child_refusal(name))
         if name in _TRAY_PRIVATE_TOOLS and not tray_private_client():
             raise ToolError(
@@ -920,6 +940,10 @@ class _Server(MCPServer[Runtime]):
             or (name == "send_to_agent" and arguments.get("mode") not in ("reply", "cancel_queue"))
         ):
             raise ToolError(t3_child_refusal(name))
+        if (extension := EXTENSION_TOOLS.get(name)) and not extension_enabled(extension):
+            if is_t3_child:
+                _pin_t3_child_arguments(name, arguments, None)  # Its hard refusal comes first.
+            raise ToolError(disabled_message(extension, name))
         if t3_doc is not None and name in T3_HIDDEN_DISPATCH_TOOLS:
             raise ToolError(t3_dispatch_refusal(name, arguments))
         if t3_doc is not None and name in ("recommend_seat", "list_members"):
@@ -1110,6 +1134,26 @@ def invocation_request_error(provider: ProviderName, exc: ValueError) -> ToolErr
     )
 
 
+_COMPACT_PROGRESS_HEADS = 2
+_COMPACT_PROGRESS_CHARS = 200
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _compact_progress_heads(
+    heads: list[str],
+    *,
+    max_items: int = _COMPACT_PROGRESS_HEADS,
+    max_chars: int = _COMPACT_PROGRESS_CHARS,
+) -> list[str]:
+    """Keep the most recent running progress heads compact by collapsing extra whitespace."""
+    compact: list[str] = []
+    for head in heads:
+        cleaned = _WHITESPACE_RE.sub(" ", head).strip()
+        if cleaned:
+            compact.append(cleaned[:max_chars])
+    return compact[-max_items:]
+
+
 def finished_payload(invocation_id: str, result: InvocationResult) -> InvocationPayload:
     payload: InvocationPayload = {
         "invocation_id": invocation_id,
@@ -1127,6 +1171,8 @@ def finished_payload(invocation_id: str, result: InvocationResult) -> Invocation
         payload["session_id"] = result.session_id
     if result.reported_model:
         payload["model"] = result.reported_model
+    if result.usage is not None and (usage := result.usage.to_dict()):
+        payload["usage"] = cast(TokenUsagePayload, usage)
     if result.error:
         payload["error"] = {"code": result.error.code, "message": result.error.message}
     if result.warnings:
@@ -1146,6 +1192,8 @@ def _isolation_summary_payload(summary: ChangeSummary) -> TaskIsolationSummaryPa
             payload["task_changed_files"] = list(summary.task_changed_files)
             if summary.diff_base_oid is not None:
                 payload["diff_base_oid"] = summary.diff_base_oid
+            if summary.diff_shortstat:
+                payload["diff_shortstat"] = summary.diff_shortstat
         if summary.head_oid is not None:
             payload["head_oid"] = summary.head_oid
         if summary.actual_branch is not None:
@@ -1281,8 +1329,9 @@ def update_payload(
         response["activity"] = summary
     if include_progress and (include_running_output or isinstance(update, InvocationError)):
         heads, age = manager.public_progress(invocation_id)
-        if heads:
-            response["progress_heads"] = heads
+        compact_heads = _compact_progress_heads(heads) if heads else []
+        if compact_heads:
+            response["progress_heads"] = compact_heads
         if age is not None:
             response["progress_age_ms"] = age
         latest, _ = manager.recent_output(invocation_id)
@@ -1476,6 +1525,8 @@ def round_payload(
                 seat["progress_heads"] = list(result.progress_heads)
             if result.session_id:
                 seat["session_id"] = result.session_id
+            if result.usage is not None and (usage := result.usage.to_dict()):
+                seat["usage"] = cast(TokenUsagePayload, usage)
             if result.error:
                 seat["error"] = {"code": result.error.code, "message": result.error.message}
             if result.warnings:
@@ -1498,8 +1549,9 @@ def round_payload(
                 seat["activity"] = summary
             if include_output and (include_running_output or run.blockers):
                 heads, age = manager.public_progress(run.invocation_id)
-                if heads:
-                    seat["progress_heads"] = heads
+                compact_heads = _compact_progress_heads(heads) if heads else []
+                if compact_heads:
+                    seat["progress_heads"] = compact_heads
                 if age is not None:
                     seat["progress_age_ms"] = age
                 latest, _ = manager.recent_output(run.invocation_id)

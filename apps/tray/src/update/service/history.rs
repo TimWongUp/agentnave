@@ -15,6 +15,7 @@ fn read(base: &Path) -> Option<Vec<Value>> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+// Compare the installed default tool set only. User extension switches are session projections.
 fn names(env: &Path) -> Option<Value> {
     let site = installed_metadata(env)?.parent()?.to_path_buf();
     let path = site.join("agentnave/tool_names.json");

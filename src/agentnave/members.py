@@ -576,6 +576,20 @@ def read_account_concurrencies() -> dict[str, int | None]:
     }
 
 
+def _retention_days(settings: dict[str, object]) -> int | None:
+    value = settings.get("history_retention_days")
+    if value is not None and (type(value) is not int or value not in (30, 90, 180)):
+        raise SettingsFileError("invalid history_retention_days")
+    return cast(int | None, value)
+
+
+def read_extension_settings(root: Path | None = None) -> dict[str, object]:
+    """The whole checked file: a missing extension key is derived from the other sections too."""
+    settings = _read_settings(root)
+    _retention_days(settings)
+    return settings
+
+
 def read_memory_settings(root: Path | None = None) -> MemorySettings:
     """The memory root and per-host switches from settings.json under `root` (the process data
     root by default); a broken `memory` section raises here alone and never invalidates the other
@@ -600,10 +614,7 @@ def read_history_retention_days(root: Path | None = None) -> int | None:
     path = (root or data_root()) / "settings.json"
     try:
         settings = _checked_settings(json.loads(path.read_text(encoding="utf-8")))
-        value = settings.get("history_retention_days")
-        if value is not None and (type(value) is not int or value not in (30, 90, 180)):
-            raise ValueError("invalid retention settings")
-        return cast(int | None, value)
+        return _retention_days(settings)
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -690,7 +701,11 @@ def _catalog():
 
 def auto_specialists_enabled() -> bool:
     roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-    return roles is None or roles.auto_specialists
+    if roles is not None and not roles.auto_specialists:
+        return False
+    from agentnave.extensions import extension_enabled
+
+    return extension_enabled("specialists")
 
 
 def orchestration_mode(host: Host) -> OrchestrationPreset | None:

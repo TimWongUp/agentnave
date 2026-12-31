@@ -43,6 +43,7 @@ from agentnave.dispatch_prompt import (
 from agentnave.launch_gate import LaunchGateLease, acquire_launch_gate
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import (
+    HOST_CLOSED,
     InvocationError,
     InvocationListing,
     InvocationPhase,
@@ -92,6 +93,12 @@ _SENSITIVE_DIAGNOSTIC = re.compile(
     r"(?:token|key)\b[\"']?\s*[:=]|"
     r"[a-z][a-z0-9+.-]*://[^/\s]*@|[A-Za-z0-9+/_=-]{40,}",
     re.IGNORECASE,
+)
+_CANCELLED_ERROR = InvocationError("cancelled", "invocation was cancelled")
+_HOST_CLOSED_ERROR = InvocationError(
+    HOST_CLOSED,
+    "The host closed or the AgentNave service stopped before this run finished; nobody "
+    "cancelled it. If a session_id was saved, resume it from the same supervisor chat.",
 )
 _OUTPUT_LIMIT_ERROR = InvocationError(
     "output_limit_exceeded", "provider output exceeded the AgentNave capture limit"
@@ -287,6 +294,11 @@ class _InvocationRecord:
     start_seq: int = 0
     end_seq: int | None = None
     session_id: str | None = None
+    # The session last reported through on_session_id, or the one this turn resumes.
+    captured_session_id: str | None = None
+    on_session_id: Callable[[str], None] | None = None
+    # Why the run is being stopped; the first cause stands.
+    cancel_error: InvocationError | None = None
     on_inbox_change: Callable[[], None] | None = None
     on_model_change: Callable[[], None] | None = None
     background_wait: BackgroundWaitTracker = field(default_factory=BackgroundWaitTracker)
@@ -336,6 +348,7 @@ class _InvocationRecord:
     ) -> None:
         self.request = request
         self.session_id = session_id or self.session_id
+        self.captured_session_id = request.session_id
         self.reported_model = None
         self.reported_effort = None
         self.turn_started_at = time.monotonic()
@@ -395,7 +408,7 @@ class _InvocationRecord:
 
     def observe_background_tasks(self, state: BackgroundTasksState) -> None:
         if state.session_id:
-            self.session_id = state.session_id
+            self.capture_session(state.session_id)
         before_model = self.reported_model
         if state.model:
             self.reported_model = state.model
@@ -412,6 +425,14 @@ class _InvocationRecord:
             self.background_wait_changed.set()
         if was_waiting != self.background_wait.waiting:
             self.progress.hold()
+
+    def capture_session(self, session_id: str) -> None:
+        if session_id == self.captured_session_id:
+            return
+        if self.on_session_id is None:
+            self.session_id = self.captured_session_id = session_id
+        else:
+            self.on_session_id(session_id)
 
     def finish_steers(self) -> None:
         self.terminal_event.set()
@@ -475,6 +496,9 @@ class _InvocationRecord:
                         on_late_steer_ack(entry)
             return
         self.last_event_at = time.monotonic()
+        # A session named at launch counts once the CLI has shown any event.
+        if session_id := adapter.event_session_id(event) or self.session_id:
+            self.capture_session(session_id)
         if adapter.terminal_event(event):
             self.finish_steers()
         # Once the final outcome is known, the task's end is reported once by its settlement;
@@ -937,7 +961,7 @@ def _run_outcome(
         error = _OUTPUT_LIMIT_ERROR
     elif io.cancel_task in done and record.cancel_event.is_set():
         terminal = InvocationStatus.CANCELLED
-        error = InvocationError("cancelled", "invocation was cancelled")
+        error = record.cancel_error or _CANCELLED_ERROR
     elif io.completion_task in done:
         completion = io.completion_task.result()
         if completion.kind == "exit" and completion.returncode is not None:
@@ -1104,6 +1128,7 @@ class InvocationManager:
         self._pool = WarmPool(self.keep_seconds, self.max_kept, self.max_memory_bytes)
         self._seq = 0
         self._closed = False
+        self._closing = False
         self.on_forget: Callable[[str], None] | None = None
         self.on_prompt_change: Callable[[str], None] | None = None
         self.on_model_change: Callable[[str], None] | None = None
@@ -1280,11 +1305,13 @@ class InvocationManager:
         extra_env: dict[str, str] | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         keep_warm: bool = True,
+        on_session_id: Callable[[str, str | None], None] | None = None,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
         isolated dir) or one started with keep_warm=False never keeps its process (ADR-0120,
-        ADR-0146)."""
+        ADR-0146). on_session_id is told, on the event loop, whenever the run's native session
+        becomes known or changes, and what to go back to if that session proves foreign."""
         if claim is None:
             claim = self.reserve(request)
         try:
@@ -1302,12 +1329,16 @@ class InvocationManager:
                 health_root=self.health_root,
                 start_seq=self._next_seq(),
                 session_id=request.session_id or prepared.session_id,
+                captured_session_id=request.session_id,
                 on_inbox_change=self.on_inbox_change,
                 on_model_change=lambda: self._model_changed(invocation_id),
                 isolated=isolated,
                 keep_warm=keep_warm,
                 supports_steer=supports_steer,
                 private_secrets=private_secrets,
+            )
+            record.on_session_id = lambda session_id: self._capture_session(
+                invocation_id, record, session_id, on_session_id
             )
             if prepared.keep_stdin_open:
                 record.prompts.encode = adapter.encode_prompt_answer
@@ -1322,6 +1353,7 @@ class InvocationManager:
                     on_settled,
                     initial_claim=claim,
                     on_turn_complete=on_turn_complete,
+                    on_session_id=on_session_id,
                 )
             )
         except BaseException:
@@ -1413,6 +1445,21 @@ class InvocationManager:
     def cancel_event_of(self, invocation_id: str) -> asyncio.Event | None:
         record = self._records.get(invocation_id)
         return record.cancel_event if record is not None else None
+
+    @property
+    def closing(self) -> bool:
+        """The service is shutting down: nothing new should start."""
+        return self._closing
+
+    def captured_session_id(self, invocation_id: str) -> str | None:
+        """The native session this run is known by, as last given to on_session_id."""
+        record = self._records.get(invocation_id)
+        return record.captured_session_id if record is not None else None
+
+    def cancel_error_of(self, invocation_id: str) -> InvocationError:
+        """Why this run is being stopped: its host closed, or someone cancelled it."""
+        record = self._records.get(invocation_id)
+        return (record.cancel_error if record is not None else None) or _CANCELLED_ERROR
 
     def check_start(
         self, request: InvocationRequest, *, ignore_invocation_id: str | None = None
@@ -1876,6 +1923,8 @@ class InvocationManager:
 
     async def cancel(self, invocation_id: str, *, mark_read: bool = True) -> InvocationResult:
         record = self._record(invocation_id)
+        if record.cancel_error is None:
+            record.cancel_error = _HOST_CLOSED_ERROR if self._closing else _CANCELLED_ERROR
         record.phase = InvocationPhase.STOPPING
         for prompt in record.prompts.pending():
             try:
@@ -1895,9 +1944,15 @@ class InvocationManager:
             record.result_read = True
         return result
 
+    def begin_shutdown(self) -> None:
+        """From here on, whatever stops a run is the service closing, not a cancel request.
+        Called before meetings shut down, since they cancel their own seats."""
+        self._closing = True
+
     async def shutdown(self) -> None:
         if self._closed:
             return
+        self.begin_shutdown()
         self._closed = True
         for record in self._records.values():
             if record.cleanup_handle is not None:
@@ -1939,6 +1994,23 @@ class InvocationManager:
             if other.end_seq is None or other.end_seq > record.start_seq:
                 return True
         return False
+
+    def _capture_session(
+        self,
+        invocation_id: str,
+        record: _InvocationRecord,
+        session_id: str,
+        save: Callable[[str, str | None], None] | None,
+    ) -> None:
+        """Take a session a running CLI reported, unless another run of this server holds it;
+        settlement then rejects this run as before."""
+        if session_id != record.request.session_id and self._has_overlapping_session(
+            record, session_id
+        ):
+            return
+        record.session_id = record.captured_session_id = session_id
+        if save is not None:
+            save(invocation_id, session_id)
 
     def _settle_session(
         self, record: _InvocationRecord, result: InvocationResult
@@ -1987,6 +2059,7 @@ class InvocationManager:
         *,
         initial_claim: IO[bytes] | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
+        on_session_id: Callable[[str, str | None], None] | None = None,
     ) -> InvocationResult:
         outcome = InvocationStatus.FAILED
         current_prepared = prepared
@@ -2014,6 +2087,15 @@ class InvocationManager:
                 if record.turn_started_at is not None:
                     record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
+                if (
+                    result.session_id is None
+                    and record.captured_session_id != record.request.session_id
+                ):
+                    # Reported while running, but the ended run has none to resume: another
+                    # run's, or an empty one its CLI dropped. Take it back.
+                    record.captured_session_id = record.request.session_id
+                    if on_session_id is not None:
+                        on_session_id(invocation_id, record.request.session_id)
                 outcome = result.status
                 self._remember_bot_context(
                     record.request,
@@ -2542,7 +2624,11 @@ class InvocationManager:
 
         # Without a final answer, an interrupted run keeps the reply text seen so far.
         partial = parsed.output or record.output_tail
-        if terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
+        host_closed = error is not None and error.code == HOST_CLOSED
+        if host_closed:
+            # Nobody accepted the reply as final, so the run stays interrupted (ADR-0114 §4).
+            partial = parsed.output or bg_cancel_reply or record.output_tail
+        elif terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
             # Only background tasks remained: settle directly with the reply already written,
             # noting that the helper process group was terminated (ADR-0114 section 4).
             result = InvocationResult(
@@ -2556,6 +2642,7 @@ class InvocationManager:
                 _duration_ms(started),
                 warnings=(*parsed.warnings, background_cancel_warning(bg_cancel_tasks)),
                 capture_incomplete=capture_incomplete,
+                usage=parsed.usage,
             )
             return _scrub(
                 await self._observe(record, adapter, result, None, stdout.data, stderr.data)
@@ -2576,6 +2663,7 @@ class InvocationManager:
                 progress_heads=tuple(record.progress_heads),
                 # Only the supervisor reports this code here: it could not start the provider.
                 never_started=error is not None and error.code == "launch_error",
+                usage=parsed.usage,
             )
             return _scrub(
                 await self._observe(
@@ -2602,6 +2690,7 @@ class InvocationManager:
             progress_heads=tuple(record.progress_heads)
             if parsed.status is not InvocationStatus.SUCCEEDED
             else (),
+            usage=parsed.usage,
         )
         return _scrub(
             await self._observe(
@@ -2653,13 +2742,16 @@ class InvocationManager:
 def _cancelled_before_spawn(
     record: _InvocationRecord, prepared: PreparedCommand
 ) -> InvocationResult:
+    error = record.cancel_error or _CANCELLED_ERROR
+    # A session only named for the launch does not exist: never offer it for picking work up.
+    named = None if error.code == HOST_CLOSED else prepared.session_id
     return InvocationResult(
         InvocationStatus.CANCELLED,
         record.request.provider,
         "",
-        prepared.session_id or record.request.session_id,
+        named or record.request.session_id,
         _duration_ms(record.started_at),
-        InvocationError("cancelled", "invocation was cancelled"),
+        error,
         never_started=True,
     )
 

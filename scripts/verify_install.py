@@ -28,10 +28,7 @@ TOOLS = [
     "handoff",
     "read_conversation",
     "isolated_dirs",
-    "specialist_library",
     "send_to_agent",
-    "workspace_board",
-    "score",
 ]
 
 

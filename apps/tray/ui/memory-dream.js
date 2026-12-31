@@ -5,6 +5,8 @@
 // (memories written or adopted in the last 24h) or "All records" (full timeline, minus the
 // proposals already on top), so a memory never shows twice. Manual run stays beside the view switch.
 // Repository lessons live apart in a folded "Project lessons" block with their own switch.
+// With general memory off and specialists on (ADR-0181) the block moves to the specialists page and
+// keeps only what organizes their methods: switch, model, manual run, and their records with undo.
 {
   const { h, $, L, load, post, isHidden, onVisibility } = AN;
   const S = AN.settings ||= {};
@@ -46,6 +48,18 @@
     if (!notice) return;
     notice.textContent = text;
     notice.classList.toggle("error", bad);
+  }
+
+  const methodsOnly = () => {
+    const on = AN.extensions?.();
+    return Boolean(on && on.memory_dream === false && on.specialists === true);
+  };
+  // A run may hold items of both kinds; only those of an extension that is on are shown.
+  const kindShown = (item) => AN.extensions?.()?.[item?.bot == null ? "memory_dream" : "specialists"] !== false;
+  const shownRun = (run) => (Array.isArray(run?.items) ? { ...run, items: run.items.filter(kindShown) } : run);
+  function place() {
+    const home = methodsOnly() ? $("bot-methods") : $("pane-memory");
+    if (home && root.parentElement !== home) home.append?.(root);
   }
 
   const cleanStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -678,8 +692,9 @@
   }
 
   function effectiveRun() {
-    if (data?.last_effective) return data.last_effective;
-    const last = data?.last;
+    const effective = shownRun(data?.last_effective);
+    if (effective && (!Array.isArray(effective.items) || effective.items.length)) return effective;
+    const last = shownRun(data?.last);
     if (last && last.state === "finished" && !last.error && Array.isArray(last.items) && last.items.some(isChangedItem)) {
       return last;
     }
@@ -725,7 +740,7 @@
   function recentRecords() {
     const list = [];
     const eff = effectiveRun();
-    const last = data?.last || null;
+    const last = shownRun(data?.last) || null;
     const same = last && eff && JSON.stringify(last) === JSON.stringify(eff);
     if (last && !same) list.push(last);
     if (eff) list.push(eff);
@@ -733,7 +748,7 @@
   }
 
   function auditRuns() {
-    return Array.isArray(data?.runs) ? data.runs : [];
+    return Array.isArray(data?.runs) ? data.runs.filter(kindShown) : [];
   }
 
   function runScopeName(run) {
@@ -1230,11 +1245,12 @@
   }
 
   function auditRecordsPanel(runs, disabled) {
-    const isPageFilter = Boolean(recordsFilter && recordsFilter !== "__specialist__");
+    const filter = methodsOnly() ? "" : recordsFilter;
+    const isPageFilter = Boolean(filter && recordsFilter !== "__specialist__");
     const onFilteredPage = (i) => i?.page === recordsFilter || i?.subpage === recordsFilter;
     const matching = runs.filter((run) => {
-      if (!recordsFilter) return true;
-      if (recordsFilter === "__specialist__") return run.bot != null;
+      if (!filter) return true;
+      if (filter === "__specialist__") return run.bot != null;
       if (run.bot != null) return false;
       const inApplied = Array.isArray(run.applied) && run.applied.some(onFilteredPage);
       const inUnapplied = Array.isArray(run.unapplied) && run.unapplied.some((i) => !i?.expired && !isPendingProposal(run, i) && onFilteredPage(i));
@@ -1420,8 +1436,10 @@
     }, running ? L("正在整理…", "Organizing…") : L("立即整理", "Organize now"));
     runBtn.addEventListener("click", () => void runNow());
     const tools = [runBtn];
-    if (recordsOpen && runs.length) tools.push(recordsFilterSelect(runs));
-    tools.push(viewSwitch());
+    if (!methodsOnly()) {
+      if (recordsOpen && runs.length) tools.push(recordsFilterSelect(runs));
+      tools.push(viewSwitch());
+    }
 
     const rows = [
       h("div.s-row.is-lead.dream-activity-head", {},
@@ -1429,13 +1447,13 @@
         h("div.dream-head-tools", {}, ...tools)),
     ];
 
-    const problem = lastProblem(data?.last);
+    const problem = lastProblem(shownRun(data?.last));
     if (problem) {
       rows.push(h("div.s-row.dream-note-row", {},
         h("span.dream-note.is-bad", { role: "status", title: problem }, problem)));
     }
 
-    rows.push(...(recordsOpen ? [recordsPanel(disabled)] : feedRows(runs, disabled)));
+    rows.push(...(recordsOpen || methodsOnly() ? [recordsPanel(disabled)] : feedRows(runs, disabled)));
     return rows;
   }
 
@@ -1447,8 +1465,9 @@
 
   function renderStatusSection(disabled, target) {
     if (!statusBox) return;
-    pendingSlot?.replaceChildren(...pendingCard(auditRuns(), disabled));
     statusBox.replaceChildren(...statusRows(disabled, target));
+    if (methodsOnly()) return;
+    pendingSlot?.replaceChildren(...pendingCard(auditRuns(), disabled));
     const collectFold = collectExceptionsBlock(disabled);
     collectSlot?.replaceChildren(...(collectFold ? [collectFold] : []));
     lessonsSlot?.replaceChildren(lessonsBlock(disabled));
@@ -1456,6 +1475,7 @@
 
   function render() {
     if (!root || !data) return;
+    place();
     const disabled = busy || Boolean(data.error);
     const target = inspectTarget(schedule());
     if (data.error) say(data.error, true);
@@ -1467,7 +1487,7 @@
     statusBox = h("div.s-wrap.dream-run-section");
     renderStatusSection(disabled, target);
     root.replaceChildren(
-      h("h2.s-title", {}, L("自动整理", "Auto-organize")),
+      h("h2.s-title", {}, methodsOnly() ? L("方法自动整理", "Method organization") : L("自动整理", "Auto-organize")),
       pendingSlot,
       h("div.s-card.dream-main-card", {},
         autoToggleRow(disabled, target),
@@ -1479,7 +1499,7 @@
     );
   }
 
-  const visible = () => !$("pane-memory")?.hidden && !isHidden();
+  const visible = () => !$(methodsOnly() ? "pane-bots" : "pane-memory")?.hidden && !isHidden();
   const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled || usage?.scanning);
   const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
@@ -1495,6 +1515,8 @@
 
   async function refresh(fromPoll = false) {
     if (!root || busy) return;
+    place();
+    if (!visible()) return watch();
     if (fromPoll && (!visible() || inFlight > 0)) {
       if (!visible()) watch();
       return;
@@ -1547,6 +1569,11 @@
   addEventListener("agentnave:accounts-changed", () => render());
   addEventListener("agentnave:model-names", () => render());
   addEventListener("agentnave:memory-apps-changed", () => render());
+  addEventListener("agentnave:extensions", () => {
+    place();
+    if (visible()) void refresh();
+    else watch();
+  });
   window.AgentNaveMemoryDream = { load: refresh, render, sync: watch };
   if (!$("pane-memory")?.hidden) void refresh();
 }

@@ -48,6 +48,11 @@ const DEFAULT_PAGES: [(&str, &str); 6] = [
 ];
 static MEMORY_SYNC: Mutex<()> = Mutex::new(());
 
+/// Whether general memory runs (ADR-0181). Off, or not known yet, nothing here starts or writes.
+pub(crate) fn enabled(data_root: &Path) -> bool {
+    crate::settings::extension_on(data_root, "memory_dream")
+}
+
 pub(crate) fn sync_lock() -> MutexGuard<'static, ()> {
     MEMORY_SYNC
         .lock()
@@ -193,7 +198,8 @@ pub(crate) fn sync_apps_settings(data_root: &Path, hosts: &crate::hosts::Hosts) 
         }
     }
     let next_apps = Value::Object(merged);
-    if crate::PREVIEW || hosts.is_uninstalling() {
+    // The switches' defaults, once saved, would read as earlier use of the extension.
+    if crate::PREVIEW || hosts.is_uninstalling() || !enabled(data_root) {
         return next_apps;
     }
     let state = crate::settings::state(data_root);
@@ -219,22 +225,34 @@ pub(crate) fn sync_apps_settings(data_root: &Path, hosts: &crate::hosts::Hosts) 
 }
 
 /// Reconcile the baseline, `settings.memory.apps`, host and clean-account rules, and their write
-/// permissions after `POST /app/settings` updates `settings.json`.
+/// permissions after `POST /app/settings` updates `settings.json`. Turning the extension on (off
+/// before, by `was_enabled`) does what a start with it on does.
 pub(crate) fn sync_after_settings_save(
     data_root: &Path,
     home: &Path,
     old_root: &Path,
+    was_enabled: bool,
     host_state: &Mutex<Option<crate::hosts::Hosts>>,
 ) -> Vec<Value> {
     if crate::PREVIEW {
         return Vec::new();
     }
+    let on = enabled(data_root);
+    let started = on && !was_enabled;
+    if started {
+        ensure_initialized(data_root, home);
+    }
     let new_root = {
         let _guard = sync_lock();
         let new_root = effective_root(data_root, home);
-        if new_root != old_root {
+        if on && (started || new_root != old_root) {
             seed_default_pages(&new_root, home);
-            if let Some(contents) = initial_contents(&new_root) {
+            // A baseline of this root from before the extension was off still records what changed.
+            let known = history::load_baseline(data_root)
+                .is_some_and(|base| base.root == new_root.display().to_string());
+            if !(started && known)
+                && let Some(contents) = initial_contents(&new_root)
+            {
                 let _ = history::save_baseline(
                     data_root,
                     &Baseline {
@@ -322,7 +340,7 @@ impl Watcher {
     /// if it matches the current memory root (recording offline edits to `general.jsonl`), else
     /// seed the baseline cleanly without spurious diffs.
     pub(crate) fn startup_sync(&mut self) {
-        if crate::PREVIEW {
+        if crate::PREVIEW || !enabled(&self.data_root) {
             return;
         }
         let _guard = sync_lock();
@@ -348,7 +366,7 @@ impl Watcher {
     /// Poll memory root `.md` mtime & size. Returns `true` when the memory blocks in host and
     /// clean-account rules should be refreshed.
     pub(crate) fn poll_if_changed(&mut self) -> bool {
-        if crate::PREVIEW {
+        if crate::PREVIEW || !enabled(&self.data_root) {
             return false;
         }
         let _guard = sync_lock();
@@ -393,7 +411,7 @@ impl Watcher {
 /// Immediately diff the active memory root against the baseline under `sync_lock()`, attributing
 /// landed manifests (`dream:`, `dream-adopt:`, `dream-undo:`) into `general.jsonl`.
 pub(crate) fn sync_history_now(data_root: &Path, home: &Path) {
-    if crate::PREVIEW {
+    if crate::PREVIEW || !enabled(data_root) {
         return;
     }
     let _guard = sync_lock();

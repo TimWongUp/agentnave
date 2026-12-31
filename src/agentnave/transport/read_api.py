@@ -203,8 +203,8 @@ def query_history(
         index = conversations.db.message_index(*source[:3])
         if artifacts:
             key = source.message_id.split(":", 1)[0]
-            cwd, facts = conversations.db.artifact_context(key, source.message_id)
-            if row := artifact_row(source, index, cwd, facts):
+            cwd, facts, usage = conversations.db.artifact_context(key, source.message_id)
+            if row := artifact_row(source, index, cwd, facts, usage):
                 items.append(row)
         else:
             items.append(

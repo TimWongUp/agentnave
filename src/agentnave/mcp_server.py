@@ -3,7 +3,7 @@
 from mcp_types import ToolAnnotations
 
 from agentnave.mcp_bots import bot_memory_action, start_bot
-from agentnave.mcp_collab import send_to_agent, workspace_board
+from agentnave.mcp_collab import send_to_agent
 from agentnave.mcp_dispatch import start_agent
 from agentnave.mcp_history import (
     clear_provider_cooldown,
@@ -56,7 +56,6 @@ __all__ = [
     "start_agent",
     "start_bot",
     "wait",
-    "workspace_board",
 ]
 
 mcp.tool(
@@ -201,13 +200,6 @@ mcp.tool(
         open_world_hint=True,
     ),
 )(bot_memory_action)
-
-mcp.tool(
-    title="Read or curate tiered workspace facts",
-    annotations=ToolAnnotations(
-        read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
-    ),
-)(workspace_board)
 
 mcp.tool(
     title="Score text or local images, audio, video or PDFs with the decision engine",

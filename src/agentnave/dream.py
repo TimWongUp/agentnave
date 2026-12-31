@@ -50,6 +50,7 @@ from agentnave.bots import (
 from agentnave.dream_ledger import read_run_record, validate_run_id
 from agentnave.dream_rules import read_global_rules_reference
 from agentnave.dream_sources import dream_sources
+from agentnave.extensions import enabled_extensions, extension_enabled
 from agentnave.general_dream import (
     GENERAL_SCOPE,
     DreamPlan,
@@ -652,6 +653,13 @@ async def _run_specialist_dream(
             shutil.rmtree(work_dir, ignore_errors=True)
 
 
+def _check_extension(data_root: Path, bot: str | None) -> None:
+    """General memory and each specialist's methods are organized under their own switch."""
+    name, label = ("memory_dream", "通用记忆") if bot is None else ("specialists", "专业员工")
+    if not extension_enabled(name, data_root):
+        raise ToolError(f"“{label}”扩展未开启，请在「设置 → 扩展」开启后再试。")
+
+
 async def _handle_dream_plan(
     data_root: Path,
     day_str: str,
@@ -663,27 +671,31 @@ async def _handle_dream_plan(
     since: datetime | None = None,
 ) -> dict[str, Any]:
     items: list[dict[str, object]] = []
-    raw_sources = await asyncio.to_thread(
-        dream_sources,
-        data_root,
-        day_date,
-        lookback_days=lookback_days,
-        min_idle_seconds=idle_minutes * 60,
-    )
-    try:
-        pending_general = await asyncio.to_thread(
-            has_pending_work,
+    enabled = await asyncio.to_thread(enabled_extensions, data_root)
+    if "memory_dream" in enabled:
+        raw_sources = await asyncio.to_thread(
+            dream_sources,
             data_root,
-            raw_sources,
-            default_window_start(day_str, lookback_days, since=since),
-            memory_root=memory_root(data_root),
-            min_sessions=min_sessions,
-            min_time=since,
+            day_date,
+            lookback_days=lookback_days,
+            min_idle_seconds=idle_minutes * 60,
         )
-    except ValueError as exc:
-        raise ToolError(str(exc)) from exc
-    if pending_general:
-        items.append({"bot": None, "scope": GENERAL_SCOPE})
+        try:
+            pending_general = await asyncio.to_thread(
+                has_pending_work,
+                data_root,
+                raw_sources,
+                default_window_start(day_str, lookback_days, since=since),
+                memory_root=memory_root(data_root),
+                min_sessions=min_sessions,
+                min_time=since,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
+        if pending_general:
+            items.append({"bot": None, "scope": GENERAL_SCOPE})
+    if "specialists" not in enabled:
+        return {"items": items}
     try:
         specialist_items = await asyncio.to_thread(
             plan_specialist_dreams, day=day_str, data_root=data_root
@@ -766,6 +778,7 @@ async def handle_dream_action(
             raise ToolError("员工 id 不能为空。")
         if cleaned_bot == STEWARD_BOT_ID:
             raise ToolError("总管已退役，不能执行做梦。")
+    _check_extension(conversations.root, cleaned_bot)
 
     # Validate target, permissions, account, model/effort, and health upfront before skipping
     # or touching recovery state. Every dream runs read-only (ADR-0154 §2).
@@ -849,6 +862,7 @@ async def handle_dream_adopt(
     if proposal_index is None or isinstance(proposal_index, bool) or proposal_index < 0:
         raise ToolError("dream_adopt 需要非负整数 proposal_index。")
 
+    _check_extension(conversations.root, None)
     dreams = ctx.request_context.lifespan_context.dreams
     token = dreams.begin("adopt", None, safe_id)
     if token is None:
@@ -893,6 +907,7 @@ async def handle_dream_dismiss(
     if proposal_index is None or isinstance(proposal_index, bool) or proposal_index < 0:
         raise ToolError("dream_dismiss 需要非负整数 proposal_index。")
 
+    _check_extension(conversations.root, None)
     dreams = ctx.request_context.lifespan_context.dreams
     token = dreams.begin("dismiss", None, safe_id)
     if token is None:
@@ -946,6 +961,7 @@ async def handle_dream_undo(
     bot_id = bot_raw if isinstance(bot_raw, str) and bot_raw.strip() else None
     if (applied_index is not None or proposal_index is not None) and bot_id is not None:
         raise ToolError("仅通用记忆整理支持按单条记忆删除。")
+    _check_extension(conversations.root, bot_id)
     dreams = ctx.request_context.lifespan_context.dreams
     token = dreams.begin("undo", bot_id, safe_id)
     if token is None:

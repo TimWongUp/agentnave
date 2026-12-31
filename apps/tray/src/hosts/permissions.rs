@@ -236,7 +236,10 @@ impl Hosts {
         let switches = if self.uninstalling {
             json!({})
         } else {
-            crate::rules::memory_switches(&connected, &self.context.home, saved_apps)
+            let Some(saved) = self.memory_switches(&connected, saved_apps) else {
+                return Vec::new();
+            };
+            crate::rules::memory_switches(&connected, &self.context.home, &saved)
         };
 
         let mut targets: Vec<TargetEntry> = Vec::new();

@@ -30,6 +30,7 @@ from agentnave.collab.dropbox import (
 )
 from agentnave.collab.mail_db import MailDB, MailRecord
 from agentnave.collab.worker_cli import MUTATING_ACTIONS
+from agentnave.extensions import extension_enabled
 from agentnave.json_text import json_text
 from agentnave.models import Host
 from agentnave.native_prompts import (
@@ -1052,8 +1053,9 @@ class WorkerSidecar:
                 raise SidecarError(
                     403, "memory_not_authorized", "A bound bot memory directory changed"
                 )
+            allowed = general if extension_enabled("memory_dream") else None
             return recall_memories(
-                private, general, query, limit=limit, scoped=scoped, project=project
+                private, allowed, query, limit=limit, scoped=scoped, project=project
             )
 
         items = await asyncio.to_thread(recall)

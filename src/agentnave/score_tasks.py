@@ -66,6 +66,11 @@ _LOG = logging.getLogger(__name__)
 MEDIA_WORKERS = 4
 _MEDIA_EXECUTOR = ThreadPoolExecutor(max_workers=MEDIA_WORKERS, thread_name_prefix="score-media")
 
+
+def is_score_status_file(path: Path) -> bool:
+    return bool(_STATUS_NAME_RE.fullmatch(path.name)) and not path.is_symlink() and path.is_file()
+
+
 type ScoreJobStatus = Literal["running", "finished", "cancelled", "interrupted", "error"]
 type _TerminalStatus = Literal["finished", "cancelled", "interrupted", "error"]
 type _ProgressKey = tuple[ScoreJobStatus, int, int, int, int, int, str | None]
@@ -952,7 +957,7 @@ def mark_orphaned_scores_interrupted(
     recovered: list[str] = []
     for path in sorted(scores_dir.glob("score-*.json")):
         # Only status files; never the write-once `<score_id>.checks.json` metadata.
-        if not _STATUS_NAME_RE.fullmatch(path.name) or path.is_symlink() or not path.is_file():
+        if not is_score_status_file(path):
             continue
         try:
             raw: object = json.loads(path.read_text(encoding="utf-8"))

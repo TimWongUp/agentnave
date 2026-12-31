@@ -559,6 +559,7 @@
     renderWhenIdle();
   }
   addEventListener("agentnave:settings-hidden", stop);
+  addEventListener("agentnave:extensions", ({ detail }) => { if (detail?.voice === false) stop(); });
   addEventListener("hashchange", () => { if (location.hash !== "#voice") stop(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
   addEventListener("pagehide", stop);

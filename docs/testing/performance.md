@@ -432,3 +432,48 @@ macOS 27.2.1 arm64，本地候选，未建 PR。用各提交的独立源码副�
   - 缓存目录键按真实 `agy 1.6.4 acp` 行为仅依赖用户主目录（POSIX 按 `HOME`、macOS 经 `F_GETPATH` 取磁盘规范大小写、Windows 按 `USERPROFILE` 并统一扩展盘符与扩展 UNC 路径，取 `<home>/.gemini/antigravity-cli/mcp`），不按 `GEMINI_HOME` 分组。若未来 `agy` 版本新增或改用新的 MCP 缓存目录环境变量，需同步更新键解析逻辑。
   - 门控由父端 `InvocationManager` 在真实冷启动入口持有：启动前开始保护（按成功入队取票顺序严格 FIFO），收到 `agy_acp` 既有 `init` 事件（`session/new` 或 `session/resume` 打开成功）即放行，不等待模型推理回合；失败、取消（含异步任务取消）或未达 `init` 提前退出时，由既有平台 supervisor（POSIX 进程组 / Windows kill-on-close Job Object）彻底回收进程树后再释放锁，不新增无依据主路径超时；排队等待纳入既有无进展提醒（`progress_stalled`，状态标示为等待共享冷启动门控，若另一主管持锁挂死可及时感知并手动取消）。已知不可控崩溃边界：若持锁的 AgentNave 服务进程自身在 `init` 前被 `SIGKILL` 强杀，OS 会立即释放父进程文件锁，而 POSIX `supervisor.py` 需最多约 1–3 秒完成父进程死亡探测与进程组清理（Windows 经 Job Object 立即回收），该罕见崩溃窗口内可能出现一次可恢复的短暂重叠。`WarmPool` 热复用不重新排队；其他 Provider 保持原 1–3 秒随机错峰不变。
   - 离线对比表为假 CLI 固定休眠模拟，不含真实 `agy` 进程启动、真实 MCP 服务器拉起与模型推理耗时，不可直接等同于真机端到端耗时；Windows 实机验证交由主管在 Tim-MiniPc 统一执行。
+
+### `run_round` 发布工具定义与 Schema 精简（2026-12-31）
+
+- **性质**：离线确定性测量（通过进程内 `mcp.list_tools()` 序列化实际发布的工具定义，无外部模型调用）
+- **平台与环境**：macOS ARM64、Python 3.14.5
+- **受测版本**：基线 `origin/main`（`1909c496`）对比实现代码提交 `f4f7c0f3`（`f4f7c0f318801fbe1447bb3d95df09da8df31589`）
+- **测法**：同环境下（宿主 `antigravity`、无宿主会话 ID）调用 `mcp.list_tools()`，分别对 `run_round` 的 `description`、`inputSchema` 及整体 `{"description": ..., "inputSchema": ...}` 按 `json.dumps(..., ensure_ascii=False, separators=(",", ":")).encode("utf-8")` 统计精确 UTF-8 字节数，并用 `Draft202012Validator.check_schema` 验证合法性（其他宿主如 `codex`/`grok` 为 `5,998 B → 2,945 B`，未指定 `AGENTNAVE_HOST` 为 `6,005 B → 2,952 B`，均减少 `3,053 B` 且低于 `3,200 B`）。
+
+| 测量项 | 改前 `1909c496`（字节） | 改后 `f4f7c0f3`（字节） | 变化 |
+| --- | ---: | ---: | ---: |
+| `description` | 1,011 | 457 | -554 B（-54.8%） |
+| `inputSchema` | 4,968 | 2,469 | -2,499 B（-50.3%） |
+| **总计（`{"description":...,"inputSchema":...}`）** | **6,010** | **2,957** | **-3,053 B（-50.8%）** |
+
+- **说明与局限**：
+  - 仅压缩对外发布的 `description` 与 `inputSchema`（精简 `forward` 嵌套切片、合并 `members` 重复的 8-provider 枚举与正则/冗余 facets），保留 `forward` 切片键名提示、`access` 非沙箱安全边界说明、`order` 默认值、`seats` 省略/`[]` 与 App 会议席位语义、顶层 `additionalProperties: false` 与全部 8 个 `GroupSeatSpec` 字段，且服务端运行期 Pydantic 严格校验未放松。
+  - 仅度量 MCP 工具发现阶段的静态序列化字节数，未包含真实宿主模型调用或端到端会话 token 计费对比。
+
+### P0/P1 综合基准（2026-12-31，本地模拟 CLI 实测）
+
+2027-01-01 复测修正了首轮采样。初测时父宿主影响了导入期注册的工具描述，前一轮启动的随机错峰也延续到了下一轮。本表使用导入前屏蔽宿主探测、关闭随机错峰后重新采集的结果，两组测法不同，不能据此推断生产性能变化。
+
+本地模拟 CLI 实测，非真实模型响应耗时。受测提交 `18d5ec6323e0ab65335f590b978e02bef593f540`，生产代码与 `b843dd1009287fe8aff874670086e0260f845c13` 相同。macOS 27.2.1（arm64），Apple M5，CPython 3.14.5，Git 2.53.0。这组数据作为 P0/P1 合入后的回归基线，同一版本对比扩展开关与批量大小，未测合入前版本。
+
+在仓库根目录运行 `E2E_SAMPLES=5 uv run pytest -q -s tests/test_e2e_workflows.py`，不启用 xdist。MCP 客户端通过 stdio 连接独立服务进程，使用临时数据根、未指定宿主和本地 fake Claude 可执行文件。耗时用 `perf_counter` 取 5 次墙钟时间的中位数，括号内为最小值至最大值。
+
+| 工具发现 | 全新默认，扩展全关 | 扩展全开，配置 1 名模拟专业员工 |
+| --- | ---: | ---: |
+| 工具数 | 14 | 17 |
+| 发布定义合计（B） | 22,011 | 33,973 |
+| `run_round`（B） | 2,947 | 2,947 |
+| `start_agent`（B） | 2,013 | 2,013 |
+| `list_tools`（ms） | 2.306（2.049–3.229） | 3.120（3.001–3.213） |
+
+每种配置新建连接，首次列出工具后用 `cache_mode="refresh"` 重测，包含 stdio 往返和客户端解析。逐工具按上节的紧凑 JSON 口径统计 `description` 与 `inputSchema` 的 UTF-8 字节数并求和，排除名称、注解和消息外层。默认总预算设为 23,000 B（约留 5% 余量），沿用 `run_round` 的 3,200 B 上限。全开组写入 `bots.json`，因为 `start_bot` 还要求存在可发现的专业员工。
+
+| 工作流 | 中位数（范围），ms |
+| --- | ---: |
+| 单任务隔离写与结算 | 620.613（607.965–669.494） |
+| 双任务并行隔离写与结算，整批 | 720.495（712.011–733.658） |
+| `acp_core` 冷启动至首轮完成 | 60.029（59.340–66.027） |
+
+隔离写先跑一次带进度检查的双任务回归，再在同一连接中交替发单任务和双任务。计时从 `start_agent` 到 `wait(gather=true, detail="card")` 返回，含创建 worktree、启动模拟进程、每任务新增并提交一个文件、计算 `diff_shortstat` 与回执传输。采样不设进度等待，释放目录在计时外。测试子进程将 `InvocationManager.spawn_interval` 设为 `(0.0, 0.0)`，排除生产环境同一 Provider 启动间默认 1–3 秒的随机错峰。表中耗时不代表启用错峰时的派发延迟，单次耗时不设通过阈值。
+
+每次 ACP 采样从启动 `python -m agentnave.acp_core` 到进程退出，包含本地假 ACP 服务端启动、握手、新建会话、首轮提示、`allow_all` 权限应答与 token 用量回传。另起进程验证 `session/load` 冷续接，续接耗时不计入首轮。

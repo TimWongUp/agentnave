@@ -1,4 +1,4 @@
-"""Keep an invocation open for command, schedule and subagent wakeups.
+"""Keep an Antigravity invocation open for command, schedule and subagent wakeups.
 
 Background tool and child tracking adapted from T3 Code's AntigravityProtocol.ts
 and AntigravityChildWork.ts. Copyright (c) 2026 T3 Tools Inc. Licensed under MIT.
@@ -6,10 +6,10 @@ and AntigravityChildWork.ts. Copyright (c) 2026 T3 Tools Inc. Licensed under MIT
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 
-from agentnave.agy_acp.connection import Message, obj
+from agentnave.acp_core.connection import Message, obj
+from agentnave.acp_core.outcome import Tool as _CoreTool
 from agentnave.agy_acp.native import NativeTurn
 
 QUIET_SECONDS = 0.6
@@ -21,78 +21,57 @@ _SCHEDULE_NAMES = {"schedule", "run schedule", "running schedule"}
 _CHILD_NAMES = {"invoke_subagent", "start_subagent"}
 
 
-def _tool_name(update: Message) -> str:
-    for value in (
-        obj(update.get("_meta")).get("toolName"),
-        update.get("title"),
-        update.get("kind"),
-    ):
-        if isinstance(value, str):
-            name = value.lower().removeprefix("running ").removeprefix("run ").removesuffix("?")
-            if re.fullmatch(r"[a-z_][a-z0-9_]{0,63}", name):
-                return name
-    return "tool"
+def tool_outlives_prompt(tool: _CoreTool) -> bool:
+    if tool.status not in _ACTIVE:
+        return False
+    if tool.name in _SCHEDULE_NAMES or tool.name in _CHILD_NAMES:
+        return True
+    return tool.kind == "execute" and obj(tool.raw_input).get("IsDaemon") is not True
 
 
 @dataclass
-class Tool:
-    name: str = "tool"
-    kind: str = ""
-    status: str = ""
-    raw_input: object = None
-
-    def update(self, data: Message) -> None:
-        if data.get("title") or data.get("_meta") or self.name == "tool":
-            name = _tool_name(data)
-            if name != "tool":
-                self.name = name
-        if isinstance(kind := data.get("kind"), str):
-            self.kind = kind
-        if isinstance(status := data.get("status"), str):
-            self.status = status
-        if data.get("rawInput") is not None:
-            self.raw_input = data["rawInput"]
-
+class Tool(_CoreTool):
     def outlives_prompt(self) -> bool:
-        if self.status not in _ACTIVE:
-            return False
-        if self.name in _SCHEDULE_NAMES or self.name in _CHILD_NAMES:
-            return True
-        return self.kind == "execute" and obj(self.raw_input).get("IsDaemon") is not True
+        return tool_outlives_prompt(self)
 
 
 @dataclass
 class Work:
     native: NativeTurn
-    tools: dict[str, Tool] = field(default_factory=dict[str, Tool])
+    tools: dict[str, _CoreTool] = field(default_factory=dict[str, _CoreTool])
     children: set[str] = field(default_factory=set[str])
     at_boundary: bool = False
     _poll_at: float = 0
     _native_tasks: set[str] = field(default_factory=set[str])
     _native_wake: bool = False
 
-    def update_tool(self, update: Message) -> tuple[str, Tool] | None:
-        key = update.get("toolCallId")
-        if not isinstance(key, str) or not key:
-            return None
-        tool = self.tools.setdefault(key, Tool())
-        tool.update(update)
+    def record_tool(self, key: str, tool: _CoreTool) -> None:
+        self.tools[key] = tool
         if tool.name in _CHILD_NAMES:
             if tool.status == "failed":
                 self.children.discard(key)
             else:
                 self.children.add(key)
+
+    def update_tool(self, update: Message) -> tuple[str, _CoreTool] | None:
+        key = update.get("toolCallId")
+        if not isinstance(key, str) or not key:
+            return None
+        tool = self.tools.setdefault(key, Tool())
+        tool.update(update)
+        self.record_tool(key, tool)
         return key, tool
 
     def task_state(self, now: float) -> tuple[set[str], bool]:
         if now >= self._poll_at:
             self._native_tasks, self._native_wake = self.native.background(self.children)
             self._poll_at = now + _DISK_POLL_SECONDS
-        tasks = {key for key, tool in self.tools.items() if tool.outlives_prompt()}
+        tasks = {key for key, tool in self.tools.items() if tool_outlives_prompt(tool)}
         return tasks | self._native_tasks, self._native_wake
 
-    def only_background(self, tasks: set[str]) -> bool:
-        return self.at_boundary and all(
+    def only_background(self, tasks: set[str], *, at_boundary: bool | None = None) -> bool:
+        boundary = self.at_boundary if at_boundary is None else at_boundary
+        return boundary and all(
             tool.status not in _ACTIVE
             or key in tasks
             or (tool.kind == "execute" and obj(tool.raw_input).get("IsDaemon") is True)

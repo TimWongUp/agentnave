@@ -61,6 +61,38 @@ fn reset_failure_cooldown_if_ok(settled: &Value) {
     }
 }
 
+/// What dreaming covers now: general memory and each specialist's methods have a switch of their
+/// own (ADR-0181). With neither, nothing runs at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Kinds {
+    pub general: bool,
+    pub specialists: bool,
+}
+
+impl Kinds {
+    pub(crate) fn of(root: &Path) -> Self {
+        let extensions = crate::settings::extensions(root);
+        Self {
+            general: extensions["memory_dream"] == true,
+            specialists: extensions["specialists"] == true,
+        }
+    }
+
+    pub(crate) fn any(self) -> bool {
+        self.general || self.specialists
+    }
+
+    /// Whether `path`, a write on the dream routes, belongs to an extension that is on.
+    pub(crate) fn allows(self, path: &str) -> bool {
+        match path {
+            "/app/memory/dream/adopt" | "/app/memory/dream/dismiss" | "/app/memory/dream/open" => {
+                self.general
+            }
+            _ => self.any(),
+        }
+    }
+}
+
 /// How a long private call ended without a result.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum CallFailure {
@@ -317,6 +349,10 @@ impl AutoPoller {
         let Ok(schedule) = store::read_schedule(root) else {
             return;
         };
+        let kinds = Kinds::of(root);
+        if !kinds.any() {
+            return;
+        }
         if !schedule.enabled {
             return;
         }
@@ -329,7 +365,7 @@ impl AutoPoller {
             *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) = now + FAILURE_COOLDOWN;
             return;
         }
-        let last_completed = store::auto_gate_timestamp(root);
+        let last_completed = store::auto_gate_timestamp(root, kinds.general);
         let Some(min_sessions) = auto_min_sessions(last_completed.as_deref(), Utc::now()) else {
             *self.next_allowed.lock().unwrap_or_else(|p| p.into_inner()) =
                 now + AUTO_CHECK_INTERVAL;
@@ -382,14 +418,19 @@ fn state(app: &AppHandle, root: &Path) -> Value {
     };
     let home = dirs::home_dir().unwrap_or_default();
     let memory_root = crate::memory::effective_root(root, &home);
+    let kinds = Kinds::of(root);
     json!({
         "schedule": store::schedule_json(&schedule),
         "seats": seats(root),
         "running": app.state::<BotRuntime>().dreaming(),
         "last": last,
         "last_effective": last_effective,
-        "runs": store::read_audit_runs(root),
-        "recent_external_stated": crate::memory::history::read_recent_external_stated(root, &memory_root),
+        "runs": store::read_audit_runs(root, kinds),
+        "recent_external_stated": if kinds.general {
+            crate::memory::history::read_recent_external_stated(root, &memory_root)
+        } else {
+            Vec::new()
+        },
         "names": names(root),
         "error": schedule_error.or(runs_error),
     })
@@ -789,11 +830,14 @@ pub(crate) fn request(
     body: &[u8],
 ) -> Response {
     let root = reader.root();
+    if method == "POST" && !Kinds::of(root).allows(path) {
+        return Response::error(409, "对应的扩展未开启，请先在「设置 → 扩展」开启");
+    }
     match path {
         "/app/memory/dream" if method == "GET" => Response::json(&state(app, root)),
         "/app/memory/dream" => Response::error(405, "此路由只接受 GET"),
         "/app/memory/dream/runs" if method == "GET" => {
-            Response::json(&json!({"runs": store::read_audit_runs(root)}))
+            Response::json(&json!({"runs": store::read_audit_runs(root, Kinds::of(root))}))
         }
         "/app/memory/dream/runs" => Response::error(405, "此路由只接受 GET"),
         "/app/memory/dream/settings" => response::post(method, action, body, |payload| {
