@@ -91,12 +91,12 @@ dialog.bot-dialog { width: min(580px, 94vw); max-height: 88vh; }
 .bot-field.is-block { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .bot-field code, .bot-path { font-family: var(--mono); font-size: var(--text-xs); color: var(--muted); overflow-wrap: anywhere; }
 .bot-form :is(input[type="text"], select) { width: 100%; min-width: 0; }
-.bot-form textarea { box-sizing: border-box; width: 100%; min-height: 120px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font-family: var(--mono); font-size: var(--text-xs); line-height: var(--lh-relaxed); resize: vertical; }
+.bot-form textarea { box-sizing: border-box; width: 100%; min-height: 120px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); font-family: var(--mono); font-size: var(--text-sm); line-height: var(--lh-relaxed); resize: vertical; }
 .bot-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-sm); }
 .bot-export { flex: none; max-height: 150px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-family: var(--mono); font-size: var(--text-xs); line-height: var(--lh-relaxed); white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
 
 /* The seat rows, stacked to fit the dialog: CLI | model, then effort | action. */
-.bot-form textarea.bot-duty { min-height: 0; padding: 7px 10px; font-family: inherit; font-size: var(--text-sm); line-height: var(--lh-normal); }
+.bot-form textarea.bot-duty { min-height: 0; padding: 7px 10px; font-family: inherit; line-height: var(--lh-normal); }
 .bot-templates { display: flex; flex-wrap: wrap; gap: 5px; }
 .bot-templates button { padding: 5px 8px; border-radius: 8px; font-size: var(--text-sm); }
 .bot-templates button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }

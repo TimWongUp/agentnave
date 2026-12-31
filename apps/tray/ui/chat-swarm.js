@@ -57,10 +57,22 @@ const ChatSwarm = (() => {
   // An `oval` once chosen stays unless another shows them `loyal` times as large.
   function ring(units, core, room, { gap, clear = gap, oval = null, loyal = 1, widest = 2 }) {
     const n = units.length, dial = hours(n);
+    // Leave a straight approach to each pinion. On either side of twelve, spread the
+    // hours up to the last low meeting over a quarter turn, keeping clockwise order.
+    for (const side of [1, -1]) {
+      const index = (k) => side > 0 ? k : n - k;
+      let last = Math.floor((side > 0 ? n : n - 1) / 2);
+      while (last > n / 4 && !units[index(last)].hook) last--;
+      if (last <= n / 4) continue;
+      for (let k = 1; k <= last; k++) {
+        const a = k * Math.PI / (2 * last);
+        dial[index(k)] = { x: side * Math.sin(a), y: -Math.cos(a) };
+      }
+    }
     const low = Math.max(0, Math.max(...core.map((p) => p[1] + p[3] + p[4])) + Math.min(...core.map((p) => p[1] - p[3] - p[4]))); // it reaches further down than up
     const wide = units.map(({ parts }) => Math.max(...parts.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r)));
     const middle = Math.max(...core.map(([x, y, w, h, r]) => Math.hypot(Math.abs(x) + w, Math.abs(y) + h) + r));
-    const stand = (way, by) => way.map(([x, y], i) => { const at = [x * by, y * by + Math.max(0, y) * low]; return { at, parts: units[i].still ? units[i].parts : turned(units[i].parts, ...at) }; });
+    const stand = (way, by) => way.map(([x, y], i) => { const at = [x * by, units[i].hook ? Math.min(y * by, -units[i].hook[1]) : y * by + Math.max(0, y) * low]; return { at, parts: units[i].still ? units[i].parts : turned(units[i].parts, ...at) }; });
     // Does the line to number i, at x,y, pass through the parts of someone at X,Y?
     const meets = (i, x, y, X, Y, others, wide) => {
       const [ex, ey] = units[i].hook ? [x + units[i].hook[0], y + units[i].hook[1]] : [x, y], far = Math.hypot(ex, ey) || 1, along = (X * ex + Y * ey) / far;

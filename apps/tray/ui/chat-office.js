@@ -1149,7 +1149,7 @@ function updateRoom(rec, r, ctx) {
     dress(s, d ? deskChar(d) : "default", s.el, s.plate.parentNode);
     setSay(s.say, quiet || over || quietRoom ? "" : word, !quietRoom && busy);
     // the model's name and their part only; the card on hover has the rest
-    setText(s.nm, name.replace(/([a-z])([A-Z])/g, "$1\u200b$2")); // where it may go on in the next line: Deep|Seek
+    setText(s.nm, name.replace(/-/g, "-\u200b").replace(/([a-z])([A-Z])/g, "$1\u200b$2"));
     setText(s.plate, absent ? word : d?.role || "");
     said.push([d?.role, name, word].filter(Boolean).join(L(" ", " ")));
     nodes.push(s.el);
@@ -1943,7 +1943,7 @@ const Orbit = (() => {
   const isRoom = (node) => node.classList.contains("room");
   const seatsOf = (node) => [...node.querySelectorAll(".seat:not(.seat-ghost)")];
   // A meeting is as wide as its table wherever that swings. The small wheel is right under the middle of it, whatever the way to
-  // it from the supervisor, and there the line ends; whatever of the meeting is on its way it runs behind.
+  // it from the supervisor, and the line reaches it from below or the side.
   function roomUnit(node) {
     const [plan, { parts: all }] = [seatsOf(node).length, OfficeGears.CROWD_SEATS].map((n) => OfficeGears.meeting(n, plate.scene * FIGURE, text)), up = (Math.min(...all.map(([, y, , h, r]) => y - h - r)) + Math.max(...all.map(([, y, , h, r]) => y + h + r))) / 2; // the same for each, or the table would move as people come
     const from = (parts) => parts.map(([x, y, ...size]) => [x, y - up, ...size]);
@@ -2248,10 +2248,13 @@ const Orbit = (() => {
       const maxH = cut.deep - cut.lip - 4;
       for (const seat of seatsOf(room)) {
         const plate = seat.querySelector(".plate");
-        const card = seat.querySelector(".card");
-        const fits = `${cut.size}|${cut.text}|${world.hasAttribute("data-compact-text")}|${seat.querySelector(".seat-nm")?.textContent}|${plate?.textContent}`;
+        const card = seat.querySelector(".card"), name = seat.querySelector(".seat-nm");
+        const fits = `${cut.size}|${cut.text}|${world.hasAttribute("data-compact-text")}|${name?.textContent}|${plate?.textContent}`;
         if (!anew && seat.fits === fits) continue;
         seat.fits = fits;
+        // WebKit clips a single unbreakable word in a line-clamped box without an ellipsis.
+        setAttr(seat, "data-long-word", null);
+        if (name && name.scrollWidth > name.clientWidth) setAttr(seat, "data-long-word", "");
         setAttr(seat, "data-hide-plate", null);
         if (!plate || !plate.textContent || !card) continue;
         if (card.offsetHeight > maxH) setAttr(seat, "data-hide-plate", "");
@@ -2332,7 +2335,7 @@ const Orbit = (() => {
       // From behind the supervisor's dial to behind the wheel it drives: it runs while that turns.
       const whole = Math.round(Math.hypot(...endOf(placed.get(to))));
       if (strand.long !== whole) strand.node.style.width = `${(strand.long = whole)}px`;
-      OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.case, to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, calm, enter: entering });
+      OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.case, to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, bench: isRoom(to) ? gear : null, calm, enter: entering });
       if (entering && typeof strand.node.animate === "function")
         moves(strand.node.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
     }

@@ -564,6 +564,47 @@ const whole = (from, to, step, long) => from - step <= 254 && to + step >= long 
 const strips = (node) => [".goes path", ".comes path"].map((one) => { const [, x, w] = /^M(\S+) 0h(\S+)$/.exec(node.querySelector(one).getAttribute("d")).map(Number); return [x, x + w]; });
 const covers = (node, far, step, long = 600) => strips(node).every(([from, to], i) => [0, far].every((by) => { const x = i ? -by : by; return whole(from + x, to + x, step, long); }));
 const seen = (node, step, long = 600) => covers(node, step, step, long) && strips(node).every(([from, to], i) => to + (i ? 0 : step) <= long + 0.16 * step && from - (i ? step : 0) >= -232);
+test("both meeting runs follow the pinion pitch circle through a swing, a stop and a restart", () => {
+  const { G, host, runs, at, root } = gears(), table = host("table"), scene = host("mscene"), node = host("strand");
+  for (const [t, on, n] of [[0, true, 3], [1250, false, 2], [1700, true, 4]]) {
+    at(t);
+    const plan = G.meeting(n);
+    G.bench(table, plan, { on, scene, calm: !t });
+    G.belt(node, { long: 620, from: 254, to: 46, u: 1.3, on, bench: table.bench });
+    const pin = runs.find((r) => r.node === table.bench.parts[1].b);
+    for (const [i, strip] of node.belt.runs.entries()) {
+      const chain = runs.find((r) => r.node === strip.children[0]);
+      assert.deepEqual([chain.from, chain.timing.duration, chain.frames.length], [pin.from, pin.timing.duration, pin.frames.length]);
+      pin.frames.forEach(({ transform }, k) => {
+        const angle = Number(/rotate\((.+)deg/.exec(transform)[1]) * Math.PI / 180;
+        const travel = Number(/translateX\((.+)px/.exec(chain.frames[k].transform)[1]);
+        near(travel, (i ? -1 : 1) * G.wheel(plan.z).pitch * (angle - G.pinion(plan, 0)), 0.006, `run ${i}, frame ${k}`);
+      });
+    }
+  }
+  G.send(node, "reply", true);
+  assert.equal(node.belt.rides.size, 1);
+  const [ride] = node.belt.rides;
+  assert.deepEqual(Array.from(ride.run.run.frames, (f) => f.opacity), [1, 1], "override the hidden .ride for the whole trip");
+  assert.ok(runs.every((r) => !node.belt.runs.includes(r.node)), "only the message speeds up");
+  at(1900);
+  const before = table.bench.at(1900).a;
+  root.dataset.officeTheme = "tide";
+  G.recut();
+  assert.equal(node.belt.strips.length, 1);
+  near(table.bench.at(1900).a, before, 1e-9, "changing theme during startup keeps the angle");
+  root.setAttribute("data-still", "");
+  G.refresh();
+  at(3500);
+  near(table.bench.at(3500).a, before, 1e-9, "frozen in place");
+  root.removeAttribute("data-still");
+  G.refresh();
+  near(table.bench.at(3500).a, before, 1e-9, "starts again from there");
+  G.slack(node);
+  G.clear(table);
+  assert.deepEqual(runs.map((r) => r.timing.duration), [260, 260], "only the two table resize fades remain");
+});
+
 test("a chain that only walks is never cut, as a cut costs a surface on every frame, and yet nothing of it is past the wheel", () => {
   for (const theme of ["clockwork", "tide"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
     const { G, host, runs, root, at } = gears(), node = host("strand"), what = `${theme}, ${long} at ${u}`;
