@@ -20,10 +20,16 @@ from agentnave.acp_core import (
     Prompts,
     Turn,
     cancel_turn,
+    classify_failure,
     configure,
+    current_model_effort,
     extract_usage,
     open_session,
     run_turn,
+)
+from agentnave.agy_acp.outcome import failure as agy_failure
+from agentnave.agy_acp.protocol import (
+    current_model_effort as agy_current_model_effort,
 )
 from agentnave.agy_acp.protocol import open_session as agy_open_session
 
@@ -93,22 +99,27 @@ for raw in sys.stdin:
         )
     elif method == "session/load":
         session_id = params["sessionId"]
-        send(
-            id=rid,
-            result={
-                "sessionId": session_id,
-                "models": {"currentModelId": options_state["model"]},
-                "modes": {"currentModeId": options_state["mode"]},
-                "configOptions": [
-                    {
-                        "id": "model",
-                        "category": "model",
-                        "currentValue": options_state["model"],
-                        "options": [{"value": "std-model-a"}, {"value": "std-model-b"}],
-                    }
-                ],
-            },
-        )
+        if case == "load-null":
+            send(id=rid, result=None)
+        elif case == "load-different-id":
+            send(id=rid, result={"sessionId": "other-session-id"})
+        else:
+            send(
+                id=rid,
+                result={
+                    "sessionId": session_id,
+                    "models": {"currentModelId": options_state["model"]},
+                    "modes": {"currentModeId": options_state["mode"]},
+                    "configOptions": [
+                        {
+                            "id": "model",
+                            "category": "model",
+                            "currentValue": options_state["model"],
+                            "options": [{"value": "std-model-a"}, {"value": "std-model-b"}],
+                        }
+                    ],
+                },
+            )
     elif method == "session/set_config_option":
         cid = params.get("configId")
         val = params.get("value")
@@ -152,6 +163,55 @@ for raw in sys.stdin:
                     continue
                 em = json.loads(extra)
                 if em.get("method") == "session/cancel":
+                    send(id=rid, result={"stopReason": "cancelled"})
+                    break
+            continue
+
+        if case == "midstream-usage":
+            update(sid, "agent_message_chunk", content={"type": "text", "text": "Hello "})
+            update(sid, "usage_update", size=200000, used=12345)
+            update(sid, "agent_message_chunk", content={"type": "text", "text": "world"})
+            send(
+                id=rid,
+                result={
+                    "stopReason": "end_turn",
+                    "usage": {"inputTokens": 50, "outputTokens": 12},
+                },
+            )
+            continue
+
+        if case == "refusal":
+            send(id=rid, result={"stopReason": "refusal"})
+            continue
+
+        if case == "permission-cancel":
+            send(
+                id=9002,
+                method="session/request_permission",
+                params={
+                    "sessionId": sid,
+                    "toolCall": {"toolCallId": "call-wait", "kind": "execute"},
+                    "options": [
+                        {"optionId": "opt-allow", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "opt-deny", "kind": "reject_once", "name": "Deny"},
+                    ],
+                },
+            )
+            # Server waits for BOTH permission reply and session/cancel before ending.
+            got_perm = False
+            got_cancel = False
+            for extra in sys.stdin:
+                extra = extra.strip()
+                if not extra:
+                    continue
+                em = json.loads(extra)
+                if em.get("id") == 9002:
+                    outcome = (em.get("result") or {}).get("outcome") or {}
+                    assert outcome.get("outcome") == "cancelled", em
+                    got_perm = True
+                elif em.get("method") == "session/cancel":
+                    got_cancel = True
+                if got_perm and got_cancel:
                     send(id=rid, result={"stopReason": "cancelled"})
                     break
             continue
@@ -522,3 +582,241 @@ def test_cli_entrypoint_end_to_end(tmp_path: Path) -> None:
     assert res2["status"] == "SUCCESS"
     assert res2["conversation_id"] == "cold-99"
     assert json.loads(res2["response"])["sid"] == "cold-99"
+
+
+def test_session_load_null_and_different_id_preserve_requested_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _write_fake_acp(tmp_path)
+    for case in ("load-null", "load-different-id"):
+        monkeypatch.setenv("FAKE_ACP_CASE", case)
+        conn = Connection([sys.executable, "-u", str(script)], str(tmp_path), read_stdin=False)
+        try:
+            sid, _session = open_session(conn, str(tmp_path), "requested-77")
+            assert sid == "requested-77"
+            turn = Turn(sid=sid, connection=conn, emit_fn=lambda _e: None)
+            result = run_turn(turn, "hello")
+        finally:
+            conn.close()
+        assert result["result"]["status"] == "SUCCESS"
+        assert result["result"]["conversation_id"] == "requested-77"
+
+
+def test_midstream_usage_update_does_not_truncate_and_prompt_response_usage_extracted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _write_fake_acp(tmp_path)
+    monkeypatch.setenv("FAKE_ACP_CASE", "midstream-usage")
+    conn = Connection([sys.executable, "-u", str(script)], str(tmp_path), read_stdin=False)
+    try:
+        sid, _session = open_session(conn, str(tmp_path))
+        turn = Turn(sid=sid, connection=conn, emit_fn=lambda _e: None)
+        result = run_turn(turn, "concat")
+    finally:
+        conn.close()
+
+    res = result["result"]
+    assert res["status"] == "SUCCESS"
+    assert res["response"] == "Hello world"
+    assert res["usage"] == {"input_tokens": 50, "output_tokens": 12}
+
+
+def test_standard_refusal_not_misclassified_as_quota_while_agy_keeps_mapping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert classify_failure("refusal", None) == ("FAILED", "ACP refused the turn")
+    agy_res = agy_failure("refusal", None)
+    assert agy_res is not None and agy_res[0] == "BLOCKED" and "quota exhausted" in agy_res[1]
+
+    script = _write_fake_acp(tmp_path)
+    monkeypatch.setenv("FAKE_ACP_CASE", "refusal")
+    conn = Connection([sys.executable, "-u", str(script)], str(tmp_path), read_stdin=False)
+    try:
+        sid, _session = open_session(conn, str(tmp_path))
+        turn = Turn(sid=sid, connection=conn, emit_fn=lambda _e: None)
+        result = run_turn(turn, "refuse me")
+    finally:
+        conn.close()
+
+    assert result["result"]["status"] == "FAILED"
+    assert "quota" not in str(result["result"]["error"]).lower()
+
+
+def test_current_model_effort_does_not_invent_suffix_without_models() -> None:
+    payload = {
+        "configOptions": [
+            {"id": "model", "category": "model", "currentValue": "gpt-5"},
+            {"id": "thought_level", "category": "thought_level", "currentValue": "high"},
+        ]
+    }
+    assert current_model_effort(payload) == ("gpt-5", "high")
+    assert agy_current_model_effort(payload) == ("gpt-5-high", "high")
+
+
+def test_allow_all_never_selects_persistent_and_interaction_stays_isolated() -> None:
+    sent: list[dict[str, Any]] = []
+    emitted: list[dict[str, Any]] = []
+
+    class _FakeConn:
+        stdin_eof = False
+
+        def send(self, **msg: Any) -> None:
+            sent.append(msg)
+
+        def reject(self, msg: dict[str, Any]) -> None:
+            sent.append({"rejected": msg})
+
+    prompts = Prompts(
+        connection=_FakeConn(),  # type: ignore[arg-type]
+        emit=emitted.append,
+        permission_policy="allow_all",
+    )
+    # Only allow_always offered -> must cancel rather than persist rule (ADR-0057).
+    prompts.ask(
+        {
+            "id": 11,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "c-persist", "kind": "execute"},
+                "options": [{"optionId": "always-1", "kind": "allow_always"}],
+            },
+        },
+        "s1",
+        "shell",
+        {},
+    )
+    assert sent == [{"id": 11, "result": {"outcome": {"outcome": "cancelled"}}}]
+    assert emitted == []
+
+    # interaction_ question must still be relayed to boss even under allow_all.
+    sent.clear()
+    prompts.ask(
+        {
+            "id": 12,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "interaction_1", "title": "Pick one"},
+                "options": [{"optionId": "opt-a", "kind": "allow_once", "name": "A"}],
+            },
+        },
+        "s1",
+        "ask_question",
+        {},
+    )
+    assert sent == []
+    assert len(emitted) == 1 and emitted[0]["kind"] == "question"
+
+
+def test_agentnave_cancel_cancels_pending_permission_without_deadlock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _write_fake_acp(tmp_path)
+    monkeypatch.setenv("FAKE_ACP_CASE", "permission-cancel")
+    events: list[dict[str, Any]] = []
+    conn = Connection([sys.executable, "-u", str(script)], str(tmp_path), read_stdin=False)
+    try:
+        sid, _session = open_session(conn, str(tmp_path))
+
+        def on_emit(event: dict[str, Any]) -> None:
+            events.append(event)
+            if event.get("type") == "agentnave_prompt":
+                conn.inbox.put(("stdin", {"type": "agentnave_cancel"}))
+
+        turn = Turn(sid=sid, connection=conn, permission_policy="ask", emit_fn=on_emit)
+        result = run_turn(turn, "wait for perm")
+    finally:
+        conn.close()
+
+    assert result["result"]["status"] == "CANCELLED"
+    closed = [e for e in events if e.get("type") == "agentnave_prompt_closed"]
+    assert len(closed) == 1
+
+
+def test_cli_one_shot_stdin_eof_does_not_hang_on_permission_and_keep_alive_reuses_session(
+    tmp_path: Path,
+) -> None:
+    script = _write_fake_acp(tmp_path)
+
+    # 1. One-shot with closed stdin + permission request -> auto-cancels permission and exits.
+    turn_payload = json.dumps({"prompt": "need perm", "cwd": str(tmp_path)})
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "agentnave.acp_core",
+            "--",
+            sys.executable,
+            "-u",
+            str(script),
+        ],
+        input=turn_payload + "\n",
+        capture_output=True,
+        text=True,
+        env={**os.environ, "FAKE_ACP_CASE": "permission"},
+        timeout=10,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    events = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    res = [e for e in events if e.get("event") == "result"][0]["result"]
+    assert res["status"] == "SUCCESS"
+    assert res["response"] == "perm=cancelled"
+
+    # 2. Keep-alive serves multiple turns on the same session.
+    proc_ka = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "agentnave.acp_core",
+            "--keep-alive",
+            "--",
+            sys.executable,
+            "-u",
+            str(script),
+        ],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "FAKE_ACP_CASE": "standard"},
+    )
+    assert proc_ka.stdin is not None and proc_ka.stdout is not None
+    try:
+        proc_ka.stdin.write(json.dumps({"prompt": "turn 1", "cwd": str(tmp_path)}) + "\n")
+        proc_ka.stdin.flush()
+        first_res: dict[str, Any] | None = None
+        while line := proc_ka.stdout.readline():
+            ev = json.loads(line)
+            if ev.get("event") == "result":
+                first_res = ev["result"]
+                break
+        assert first_res is not None
+        assert json.loads(first_res["response"])["count"] == 1
+
+        proc_ka.stdin.write(
+            json.dumps(
+                {
+                    "prompt": "turn 2",
+                    "cwd": str(tmp_path),
+                    "session_id": first_res["conversation_id"],
+                }
+            )
+            + "\n"
+        )
+        proc_ka.stdin.flush()
+        second_res: dict[str, Any] | None = None
+        while line := proc_ka.stdout.readline():
+            ev = json.loads(line)
+            if ev.get("event") == "result":
+                second_res = ev["result"]
+                break
+        assert second_res is not None
+        assert json.loads(second_res["response"])["count"] == 2
+        proc_ka.stdin.close()
+        assert proc_ka.wait(timeout=10) == 0
+    finally:
+        if proc_ka.poll() is None:
+            proc_ka.kill()
+            proc_ka.wait()

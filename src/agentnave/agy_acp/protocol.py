@@ -8,11 +8,15 @@ from collections.abc import Callable
 from agentnave.acp_core.connection import AuthenticationError, Connection, Message, RpcError, obj
 from agentnave.acp_core.protocol import (
     TURN_OPTIONS,
-    current_model,
-    current_model_effort,
 )
 from agentnave.acp_core.protocol import (
     configure as _core_configure,
+)
+from agentnave.acp_core.protocol import (
+    current_model as _core_current_model,
+)
+from agentnave.acp_core.protocol import (
+    current_model_effort as _core_current_model_effort,
 )
 from agentnave.acp_core.protocol import (
     open_session as _core_open_session,
@@ -57,6 +61,14 @@ def open_session(
     )
 
 
+def current_model_effort(session: Message) -> tuple[str | None, str | None]:
+    return _core_current_model_effort(session, combine_effort_suffix=True)
+
+
+def current_model(session: Message) -> str | None:
+    return _core_current_model(session, combine_effort_suffix=True)
+
+
 def configure(
     connection: Connection,
     sid: str,
@@ -73,6 +85,7 @@ def configure(
         on_stdin=on_stdin,
         label="Antigravity",
         unavailable_hint="not reported by agy",
+        combine_effort_suffix=True,
     )
 
 

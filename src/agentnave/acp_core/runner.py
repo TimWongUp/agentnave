@@ -48,6 +48,7 @@ class TurnHooks(Protocol):
     quiet_seconds: float
     wake_grace_seconds: float
     spontaneous_reply_silence_seconds: float
+    usage_marks_boundary: bool
 
     def on_tool_update(self, key: str, tool: Tool) -> None: ...
 
@@ -73,6 +74,7 @@ class NullTurnHooks:
     quiet_seconds: float = 0.0
     wake_grace_seconds: float = 0.0
     spontaneous_reply_silence_seconds: float = 0.0
+    usage_marks_boundary: bool = False
 
     def on_tool_update(self, key: str, tool: Tool) -> None:
         return None
@@ -170,7 +172,7 @@ class Turn:
                 if isinstance(text := obj(update.get("content")).get("text"), str) and text:
                     self._size += len(text)
                     if self._size > _REPLY_LIMIT:
-                        raise ValueError(f"{self.hooks.label} reply exceeded its output limit")
+                        raise ValueError(f"{self.connection.label} reply exceeded its output limit")
                     self._reply.append(text)
                     self._step("agent_response", state="ACTIVE", text_delta=text)
             return True
@@ -191,7 +193,8 @@ class Turn:
             )
             return True
         if kind == "usage_update":
-            self.at_boundary = True
+            if self.hooks.usage_marks_boundary:
+                self.at_boundary = True
             if parsed_usage := extract_usage(update):
                 self._usage = parsed_usage
             return True
@@ -423,12 +426,16 @@ def run_turn(turn: Turn, prompt: str, *, turn_seq: int = 1) -> Message:
                         quiet = now
                         had_post_tasks = queued_reply = waking_reply = False
                 elif kind == "agentnave_cancel":
+                    turn.prompts.cancel_all()
                     cancel_turn(conn, turn.sid)
                 else:
                     turn.prompts.answer(message)
             elif "method" not in message:
                 if steer.on_response(message) == "latest":
-                    stop = response("session/prompt", message).get("stopReason")
+                    prompt_result = response("session/prompt", message)
+                    if parsed_usage := extract_usage(prompt_result):
+                        turn._usage = parsed_usage  # pyright: ignore[reportPrivateUsage]
+                    stop = prompt_result.get("stopReason")
                     error = turn.hooks.last_error()
                     if outcome := turn.hooks.classify_failure(stop, error):
                         return turn.result(*outcome)
@@ -447,6 +454,8 @@ def run_turn(turn: Turn, prompt: str, *, turn_seq: int = 1) -> Message:
                     waking_reply = True
                     queued_reply = False
                     wake_grace_until = None
+        if turn.prompts.pending and conn.stdin_eof:
+            turn.prompts.cancel_all()
         if stopped is None and not turn.at_boundary and not turn.waiting:
             continue
         tasks, wake = turn.hooks.task_state(now, turn.tools)
@@ -553,6 +562,9 @@ def serve(
     connection_factory: Callable[[list[str], str], Connection] | None = None,
     open_session_fn: Callable[..., tuple[str, Message]] | None = None,
     configure_fn: Callable[..., None] | None = None,
+    current_model_effort_fn: Callable[[Message], tuple[str | None, str | None]] = (
+        current_model_effort
+    ),
     hooks_factory: Callable[[str], TurnHooks] | None = None,
     turn_factory: Callable[[str, Connection, str | None, str | None], Turn] | None = None,
     run_turn_fn: Callable[..., Message] = run_turn,
@@ -609,7 +621,7 @@ def serve(
                 configure_fn(connection, sid, session, data, on_stdin=startup_stdin)
             else:
                 configure(connection, sid, session, data, on_stdin=startup_stdin, label=label)
-            confirmed_model, confirmed_effort = current_model_effort(session)
+            confirmed_model, confirmed_effort = current_model_effort_fn(session)
             if confirmed_model:
                 model_event: Message = {
                     "event": "session_model",

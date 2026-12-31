@@ -86,10 +86,8 @@ def open_session(
                 {**params, "sessionId": session_id},
                 connection.reject,
                 on_stdin=on_stdin,
+                allow_null=resume_method == "session/load",
             )
-            returned_sid = session.get("sessionId")
-            if isinstance(returned_sid, str) and returned_sid:
-                session_id = returned_sid
     except RpcError as exc:
         if map_rpc_error is not None:
             mapped = map_rpc_error(exc)
@@ -115,7 +113,9 @@ def _value(session: Message, key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def current_model_effort(session: Message) -> tuple[str | None, str | None]:
+def current_model_effort(
+    session: Message, *, combine_effort_suffix: bool = False
+) -> tuple[str | None, str | None]:
     """Return the confirmed (model_id, thought_level) from an ACP session payload."""
     family, effort = _value(session, "model"), _value(session, "thought_level")
     models = obj(session.get("models"))
@@ -136,13 +136,14 @@ def current_model_effort(session: Message) -> tuple[str | None, str | None]:
                 return full, effort
             if family in available:
                 return family, None
-        if not isinstance(native, str) or native != family:
+        if combine_effort_suffix and (not isinstance(native, str) or native != family):
             return full, effort
+        return family, effort
     return family, None
 
 
-def current_model(session: Message) -> str | None:
-    return current_model_effort(session)[0]
+def current_model(session: Message, *, combine_effort_suffix: bool = False) -> str | None:
+    return current_model_effort(session, combine_effort_suffix=combine_effort_suffix)[0]
 
 
 def _available(session: Message, key: str) -> str:
@@ -164,9 +165,14 @@ def _available(session: Message, key: str) -> str:
     )
 
 
-def _selected(session: Message, key: str, wanted: str) -> bool:
+def _selected(
+    session: Message, key: str, wanted: str, *, combine_effort_suffix: bool = False
+) -> bool:
     if key == "model":
-        return wanted in (current_model(session), _value(session, "model"))
+        return wanted in (
+            current_model(session, combine_effort_suffix=combine_effort_suffix),
+            _value(session, "model"),
+        )
     return _value(session, key) == wanted
 
 
@@ -180,9 +186,12 @@ def _set_config(
     on_stdin: Callable[[Message], bool] | None = None,
     label: str = "ACP",
     unavailable_hint: str = "not reported",
+    combine_effort_suffix: bool = False,
 ) -> None:
     entry = _config(session, key)
-    if key != "model" and _selected(session, key, wanted):
+    if key != "model" and _selected(
+        session, key, wanted, combine_effort_suffix=combine_effort_suffix
+    ):
         return
     available = _available(session, key) or unavailable_hint
     invalid = f"{label} {key} {wanted!r} is unavailable. Available: {available}"
@@ -214,7 +223,7 @@ def _set_config(
         if exc.code != -32602:
             raise
         raise ValueError(invalid) from exc
-    if not _selected(changed, key, wanted):
+    if not _selected(changed, key, wanted, combine_effort_suffix=combine_effort_suffix):
         raise ValueError(invalid)
     for field in ("configOptions", "models", "modes"):
         if field in changed:
@@ -230,6 +239,7 @@ def configure(
     on_stdin: Callable[[Message], bool] | None = None,
     label: str = "ACP",
     unavailable_hint: str = "not reported",
+    combine_effort_suffix: bool = False,
 ) -> None:
     for key, field in (("model", "model"), ("effort", "thought_level"), ("mode", "mode")):
         if isinstance(value := turn.get(key), str):
@@ -242,4 +252,5 @@ def configure(
                 on_stdin=on_stdin,
                 label=label,
                 unavailable_hint=unavailable_hint,
+                combine_effort_suffix=combine_effort_suffix,
             )

@@ -133,13 +133,11 @@ def classify_failure(
         if (match := _HTTP.search(text))
         else ""
     )
-    if (
-        stop == "refusal"
-        or "QUOTA_EXHAUSTED" in upper
-        or "RESOURCE_EXHAUSTED" in upper
-        or http == "429"
-    ):
+    if "QUOTA_EXHAUSTED" in upper or "RESOURCE_EXHAUSTED" in upper or http == "429":
         return "BLOCKED", f"{label} quota exhausted. {mask_secrets(text)[:16000]}"
+    if stop == "refusal":
+        detail = mask_secrets(" ".join(text.split()))[:400]
+        return "FAILED", f"{label} refused the turn: {detail}".rstrip(": ")
     if error is not None:
         http_label = f" (HTTP {http})" if http else ""
         detail = mask_secrets(" ".join(text.split()))[:400]

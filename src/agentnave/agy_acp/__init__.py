@@ -33,7 +33,12 @@ from agentnave.agy_acp.background import (
 from agentnave.agy_acp.connection import Connection
 from agentnave.agy_acp.native import NativeTurn
 from agentnave.agy_acp.outcome import failure
-from agentnave.agy_acp.protocol import TURN_OPTIONS, configure, open_session
+from agentnave.agy_acp.protocol import (
+    TURN_OPTIONS,
+    configure,
+    current_model_effort,
+    open_session,
+)
 from agentnave.native_prompts import mask_secrets
 
 
@@ -45,6 +50,7 @@ class _AgyTurnHooks:
     quiet_seconds: float = QUIET_SECONDS
     wake_grace_seconds: float = WAKE_GRACE_SECONDS
     spontaneous_reply_silence_seconds: float = SPONTANEOUS_REPLY_SILENCE_SECONDS
+    usage_marks_boundary: bool = True
 
     def on_tool_update(self, key: str, tool: Tool) -> None:
         self.work.record_tool(key, tool)
@@ -132,6 +138,7 @@ def serve(command: list[str], allowed: frozenset[str], keep_alive: bool) -> int:
         connection_factory=Connection,
         open_session_fn=open_session,
         configure_fn=configure,
+        current_model_effort_fn=current_model_effort,
         turn_factory=lambda sid, conn, model, effort: Turn(
             sid,
             cast(Connection, conn),

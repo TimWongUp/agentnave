@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from agentnave.acp_core.outcome import classify_failure, reset_at
+from agentnave.native_prompts import mask_secrets
 
 _HTTP = re.compile(r'\bError (\d{3})\b|\(code (\d{3})\)|"code"\s*:\s*(\d{3})', re.I)
 _BAD_SIGNATURE = re.compile(
@@ -27,12 +28,9 @@ def failure(stop: object, error: str | None) -> tuple[str, str] | None:
         if (match := _HTTP.search(text))
         else ""
     )
-    if not (
-        stop == "refusal"
-        or "QUOTA_EXHAUSTED" in upper
-        or "RESOURCE_EXHAUSTED" in upper
-        or http == "429"
-    ):
+    if stop == "refusal":
+        return "BLOCKED", f"Antigravity quota exhausted. {mask_secrets(text)[:16000]}"
+    if not ("QUOTA_EXHAUSTED" in upper or "RESOURCE_EXHAUSTED" in upper or http == "429"):
         if http == "403" and "VALIDATION_REQUIRED" in upper:
             return (
                 "BLOCKED",

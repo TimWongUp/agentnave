@@ -171,6 +171,11 @@ class Prompts:
     pending: dict[str, tuple[object, Reply]] = field(
         default_factory=dict[str, tuple[object, Reply]]
     )
+    _cancel_results: dict[str, Message] = field(default_factory=dict[str, Message])
+    cancelled: bool = False
+
+    def _cannot_ask(self) -> bool:
+        return self.cancelled or bool(getattr(self.connection, "stdin_eof", False))
 
     def ask(self, message: Message, sid: str, name: str, raw_input: object) -> None:
         params = obj(message.get("params"))
@@ -180,13 +185,14 @@ class Prompts:
             self._permission(message["id"], params, name, raw_input)
         elif message["method"] == "elicitation/create":
             fields = _fields(params) if params.get("mode") == "form" else []
-            if fields:
+            if fields and not self._cannot_ask():
                 self._ask(
                     message["id"],
                     lambda reply: _form_reply(fields, reply),
                     "question",
                     "ask_question",
                     [field_obj.payload() for field_obj in fields],
+                    cancel_result={"action": "cancel"},
                 )
             else:
                 self.connection.send(id=message["id"], result={"action": "cancel"})
@@ -205,7 +211,7 @@ class Prompts:
                 opt for opt in options if opt.get("kind") not in ("allow_always", "reject_always")
             ]
             choices = _choices(single_use, "optionId", "name")
-            if not choices:
+            if not choices or self._cannot_ask():
                 self.connection.send(id=request_id, result=_selected())
                 return
             self._ask(
@@ -214,16 +220,25 @@ class Prompts:
                 "question",
                 "ask_question",
                 [_question(text, choices)],
+                cancel_result=_selected(),
             )
             return
 
+        if self.cancelled:
+            self.connection.send(id=request_id, result=_selected())
+            return
         if self.permission_policy == "allow_all":
-            option = _pick_option(options, ("allow_once", "allow_always"))
+            # ADR-0057: never auto-select persistent allow_always rules.
+            option = _pick_option(options, ("allow_once",))
             self.connection.send(id=request_id, result=_selected(option))
             return
         if self.permission_policy == "deny_all":
-            option = _pick_option(options, ("reject_once", "reject_always"))
+            # ADR-0057: never auto-select persistent reject_always rules.
+            option = _pick_option(options, ("reject_once",))
             self.connection.send(id=request_id, result=_selected(option))
+            return
+        if self._cannot_ask():
+            self.connection.send(id=request_id, result=_selected())
             return
 
         def decide(answer: Message) -> Message:
@@ -239,6 +254,7 @@ class Prompts:
             "permission",
             name,
             tool_input=mask_secrets(json.dumps(raw, ensure_ascii=False))[:8000],
+            cancel_result=_selected(),
         )
 
     def _ask(
@@ -250,9 +266,13 @@ class Prompts:
         questions: list[Message] | None = None,
         *,
         tool_input: str = "",
+        cancel_result: Message | None = None,
     ) -> None:
         prompt_id = uuid4().hex
         self.pending[prompt_id] = (request_id, reply)
+        self._cancel_results[prompt_id] = (
+            cancel_result if cancel_result is not None else _selected()
+        )
         self.emit(
             {
                 "type": "agentnave_prompt",
@@ -267,11 +287,23 @@ class Prompts:
     def answer(self, message: Message) -> None:
         if message.get("type") != "agentnave_answer":
             return
-        if entry := self.pending.pop(str(message.get("prompt_id")), None):
+        prompt_id = str(message.get("prompt_id"))
+        self._cancel_results.pop(prompt_id, None)
+        if entry := self.pending.pop(prompt_id, None):
             request_id, reply = entry
             self.connection.send(id=request_id, result=reply(message))
+
+    def cancel_all(self) -> None:
+        self.cancelled = True
+        for prompt_id, (request_id, _reply) in list(self.pending.items()):
+            result = self._cancel_results.pop(prompt_id, _selected())
+            self.connection.send(id=request_id, result=result)
+            self.emit({"type": "agentnave_prompt_closed", "prompt_id": prompt_id})
+        self.pending.clear()
+        self._cancel_results.clear()
 
     def close(self) -> None:
         for prompt_id in self.pending:
             self.emit({"type": "agentnave_prompt_closed", "prompt_id": prompt_id})
         self.pending.clear()
+        self._cancel_results.clear()

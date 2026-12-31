@@ -54,6 +54,7 @@ def _read(
     label: str = "ACP",
     auth_error_detector: AuthErrorDetector | None = None,
     emit_eof: bool = True,
+    on_eof: Callable[[], None] | None = None,
 ) -> None:
     try:
         while line := stream.readline(LINE_LIMIT + 1):
@@ -72,6 +73,8 @@ def _read(
     except (OSError, ValueError, RuntimeError) as exc:
         inbox.put((source, exc))
     finally:
+        if on_eof is not None:
+            on_eof()
         if emit_eof:
             inbox.put((source, None))
 
@@ -101,16 +104,24 @@ class Connection:
         self.inbox: queue.Queue[Frame] = queue.Queue()
         self._outbox: queue.Queue[bytes | threading.Event | None] = queue.Queue()
         self._closing = threading.Event()
+        self._stdin_closed = threading.Event()
         self._write_error: RuntimeError | None = None
         self.counter = 0
         self._writer = threading.Thread(target=self._write, args=(self.process.stdin,), daemon=True)
         self._writer.start()
-        readers: list[tuple[IO[bytes], Source, bool]] = [
-            (self.process.stdout, agent_source, True),
+        readers: list[tuple[IO[bytes], Source, bool, Callable[[], None] | None]] = [
+            (self.process.stdout, agent_source, True, None),
         ]
         if read_stdin:
-            readers.append((sys.stdin.buffer, cast(Source, "stdin"), not ignore_stdin_eof))
-        for stream, source, emit_eof in readers:
+            readers.append(
+                (
+                    sys.stdin.buffer,
+                    cast(Source, "stdin"),
+                    not ignore_stdin_eof,
+                    self._stdin_closed.set,
+                )
+            )
+        for stream, source, emit_eof, on_eof in readers:
             threading.Thread(
                 target=_read,
                 args=(stream, source, self.inbox),
@@ -118,9 +129,15 @@ class Connection:
                     "label": label,
                     "auth_error_detector": auth_error_detector,
                     "emit_eof": emit_eof,
+                    "on_eof": on_eof,
                 },
                 daemon=True,
             ).start()
+
+    @property
+    def stdin_eof(self) -> bool:
+        closed = getattr(self, "_stdin_closed", None)
+        return bool(closed is not None and closed.is_set())
 
     def _write(self, stream: IO[bytes]) -> None:
         try:
@@ -219,6 +236,7 @@ class Connection:
         incoming: Callable[[Message], None],
         *,
         on_stdin: Callable[[Message], bool] | None = None,
+        allow_null: bool = False,
     ) -> Message:
         request_id = self.request(method, params)
         deferred: list[Frame] = []
@@ -234,7 +252,7 @@ class Connection:
                 message = frame[1]
                 assert message is not None
                 if "method" not in message and message.get("id") == request_id:
-                    return response(method, message)
+                    return response(method, message, allow_null=allow_null)
                 incoming(message)
             raise RuntimeError(f"{self.label} input closed")
         finally:
@@ -257,9 +275,11 @@ class Connection:
             self.process.wait()
 
 
-def response(method: str, message: Message) -> Message:
+def response(method: str, message: Message, *, allow_null: bool = False) -> Message:
     if "error" in message:
         raise RpcError(method, obj(message["error"]))
+    if allow_null and message.get("result") is None:
+        return {}
     if not isinstance(message.get("result"), dict):
         raise ValueError(f"{method} returned an invalid result")
     return obj(message["result"])
