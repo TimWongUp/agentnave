@@ -89,7 +89,7 @@ button.s-cell:hover { background: var(--fill); }
 .s-card { padding: 13px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
 .s-card-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
 .s-main-label { color: var(--ink); font-size: var(--text-sm); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
-.s-main-select { min-width: 0; max-width: 210px; height: 28px; font-size: var(--text-xs); }
+.s-main-select { min-width: 0; max-width: 210px; height: 28px; font-size: var(--text-sm); }
 .s-hist { display: block; width: 100%; height: auto; }
 .s-hist .s-gridline { stroke: var(--line); stroke-width: 1; }
 .s-hist .s-base { stroke: var(--line-strong); stroke-width: 1; }

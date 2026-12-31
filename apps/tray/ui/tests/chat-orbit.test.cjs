@@ -236,8 +236,8 @@ function checkFloor(o, what) {
     assert.ok(long - rim - RING.boss - RING.case > 20, `${what}: and there is some of it to see`);
     const dot = (x, y) => quad(x - 1, y - 1, 2, 2);
     const line = sized(Array.from({ length: 41 }, (_, i) => dot(x1 + ((x2 - x1) * i) / 40, y1 + ((y2 - y1) * i) / 40)));
-    // What is in the way of the line to a meeting is the meeting's own: there it runs behind (the lowest layer, see below).
-    for (const other of all) assert.ok(clear(line, other !== one ? other.sized : one.middle ? [] : one.sized.slice(1), 0), `${what}: the line to ${one.id} runs through ${other.id}`);
+    // The line reaches the pinion from below or from the side, clear of the table and its occupants.
+    for (const other of all) assert.ok(clear(line, other !== one ? other.sized : one.sized.slice(1), 0), `${what}: the line to ${one.id} runs through ${other.id}`);
   }
   assert.equal(o.el.wires.querySelectorAll(".strand").length, all.length, `${what}: one line to each`);
   return all;
@@ -2405,6 +2405,9 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");
   assert.match(chatCss, /\.stage \.seat\[data-hide-plate\] \.plate \{ display: none; \}/, "overflowing role plate can hide cleanly while model stays inside bench");
+  assert.match(lookCss, /\.stage \.seat \.seat-nm \{[^}]*font-size: calc\(12 \* var\(--u\)\)/, "seat models use the same size as the arc models");
+  assert.match(chatCss, /\.seat \.seat-nm \{[^}]*overflow-wrap: normal;[^}]*text-overflow: ellipsis;/);
+  assert.match(chatCss, /\.seat\[data-long-word\] \.seat-nm \{ display: block; white-space: nowrap;/, "WebKit needs a single-line box to elide an unbreakable model");
   assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su\)\)/, "meeting bubbles are set in their room's own unit --su");
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\)\);/, "it stands where its room was made, and is never moved from there onto a neighbour");
   assert.match(chatCss, /\.stage \.seat \.say \{ --out: calc\(var\(--head\) \+ 17 \* var\(--su\)\)[^}]*top: var\(--head\); translate: calc\(-50% \+ var\(--say-x, 0\) \* var\(--out\)\) calc\(-50% \+ var\(--sy, -1\) \* var\(--out\)\);[^}]*height:\s*calc\(19 \* var\(--su\)\)/, "17*su to its middle less half of 19*su: seat bubbles sit >= 7*su above the figure, so they never touch horns/hair");

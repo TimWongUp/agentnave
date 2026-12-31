@@ -442,7 +442,11 @@ globalThis.OfficeGears = (() => {
     if (own.on === on) return level(host);
     own.on = on;
     own.from = t;
-    if (on) {
+    if (still()) {
+      const a = before(t).a;
+      own.span = 0;
+      own.at = () => ({ a });
+    } else if (on) {
       // By a clock of its own, which stands where the table is and on its way.
       const { a } = before(t), v = speed(before, t), at = Math.asin(clamp(a / SWING, -1, 1)), span = quick ? 0 : 2 * FIND;
       own.since = quick ? 0 : t - ((v < -1e-9 ? Math.PI - at : at) / TAU) * ROCK;
@@ -480,8 +484,8 @@ globalThis.OfficeGears = (() => {
   }
   // Has one part do what the table does, from the start of its present move on, wherever in that it is by now.
   function sets(own, part) {
-    const { from, span, on, since } = own, { b, turn } = part, frames = (n, at) => Array.from({ length: n + 1 }, (_, i) => ({ transform: turned(turn(at(i / n))) }));
-    b.style.transform = turned(turn(0));
+    const { from, span, on, since } = own, { b, turn, transform = turned } = part, frames = (n, at) => Array.from({ length: n + 1 }, (_, i) => ({ transform: transform(turn(at(i / n))) }));
+    b.style.transform = transform(turn(still() ? own.at(now()).a : 0));
     if (still() || typeof b.animate !== "function") return;
     const goes = () => {
       if (!on) return;
@@ -525,13 +529,13 @@ globalThis.OfficeGears = (() => {
   const belts = new Set();
   const strip = (kids) => { const i = document.createElement("i"), b = document.createElement("b"); b.append(sv("svg", {}, ...kids)); i.append(b); return i; };
   // `on`: the wheel turns, and so the chain runs. `long` may change while it does; the links stay where they are.
-  function belt(node, { long, from, to, u, on, calm = false, enter = false }) {
+  function belt(node, { long, from, to, u, on, bench = null, calm = false, enter = false }) {
     const t = now(), first = calm || still() || held !== null;
     let own = node.belt;
-    if (own && (own.u !== u || own.wet !== wet())) { slack(node); own = null; }
+    if (own && (own.u !== u || own.wet !== wet() || own.bench !== bench)) { slack(node); own = null; }
     if (!own) {
       const lines = () => ["pins", "links"].map((name) => sv("path", { class: name }));
-      own = node.belt = { u, wet: wet(), on: null, base: 0, since: 0, at: null, loops: [], way: [], rides: new Set(), free: 0, runs: [strip(lines()), strip(lines())] };
+      own = node.belt = { u, bench, wet: wet(), on: null, base: 0, since: 0, at: null, loops: [], way: [], rides: new Set(), free: 0, runs: [strip(lines()), strip(lines())] };
       own.runs.forEach((run, i) => { run.className = i ? "comes" : "goes"; });
       const box = document.createElement("i");
       box.className = own.wet ? "chain stream" : "chain";
@@ -551,6 +555,19 @@ globalThis.OfficeGears = (() => {
       Object.assign(own.box.style, { width: `${long}px`, height: `${(apart + step).toFixed(2)}px`, marginTop: `${(-(apart + step) / 2).toFixed(2)}px` });
       lay(own);
     }
+    if (bench) {
+      // A pinion turns against the sector. Both pitch circles travel the same distance.
+      // Make the strips parts of the bench so start, coast, visibility and loop share its clock.
+      own.on = on;
+      if (!own.strips) {
+        own.strips = own.runs.slice(0, own.wet ? 1 : 2).map((run, i) => ({
+          b: run.children[0], transform: along, turn: (a) => (i ? 1 : -1) * wheel(bench.plan.Z).pitch * a,
+        }));
+        bench.parts.push(...own.strips);
+        for (const part of own.strips) sets(bench, part);
+      }
+      return;
+    }
     if (own.on === on) return;
     const before = own.at, quick = first || (!before && !(enter && on));
     own.on = on;
@@ -569,7 +586,10 @@ globalThis.OfficeGears = (() => {
   // beyond a small one and nothing has to be cut off: those that go start a link short of it and end on it, those that come
   // start on it. A message, or finding the clock, takes them further, and until that is over they are longer and cut off.
   function lay(own) {
-    const { step, way } = own.plan, more = own.rides.size ? way : own.way.length ? 2 * step : 0, dash = own.wet ? 0.01 : 0.3 * step;
+    const { step, way } = own.plan, dash = own.wet ? 0.01 : 0.3 * step;
+    // Both ends of a rocking strip need enough spare links for a full stroke.
+    const more = own.bench ? step * (1 + Math.ceil(wheel(own.bench.plan.Z).pitch * SWING / step))
+      : own.rides.size ? way : own.way.length ? 2 * step : 0;
     const first = own.base - step * Math.floor(own.base / step) - more, whole = Math.round((own.long - first) / step);
     own.box.classList.toggle("hurries", Boolean(more));
     own.box.querySelector(".line path")?.setAttribute("d", `M0 0H${own.long}`);
@@ -612,8 +632,10 @@ globalThis.OfficeGears = (() => {
   // chain hurries on until that link is there. The next message waits for its turn.
   function send(node, kind, back, delay = 0) {
     const own = node.belt;
-    if (!own?.at || still() || held !== null || typeof node.animate !== "function") return;
-    const t = Math.max(now() + delay, own.free), { step, way, out, back: home } = own.plan, sign = back ? -1 : 1, off = own.base + sign * own.at(t).a;
+    if (!own || still() || held !== null || typeof node.animate !== "function") return;
+    const t = Math.max(now() + delay, own.free), { step, way, out, back: home } = own.plan, sign = back ? -1 : 1;
+    // On a rocking chain only the message travels end to end. Never accelerate the pinion.
+    const off = own.base + sign * (own.bench ? 0 : own.at(t).a);
     // The link nearest to where one sets off, and never one that is in sight there.
     const x = off + step * (back ? Math.ceil((home - off) / step) : Math.floor((out - off) / step));
     const mark = document.createElement("b"), ride = { node: mark, x, t, back, run: null };
@@ -622,6 +644,12 @@ globalThis.OfficeGears = (() => {
     own.free = t + RUSH;
     own.runs[back ? 1 : 0].append(mark);
     own.rides.add(ride);
+    if (own.bench) {
+      ride.run = play(mark, [{ transform: along(0) }, { transform: along(sign * way) }], { duration: RUSH, easing: "cubic-bezier(.35, 0, .65, 1)" }, t);
+      ride.over = () => { if (own.rides.delete(ride)) drop(ride.run); mark.remove(); };
+      ride.run.run.finished?.then(ride.over, ride.over);
+      return;
+    }
     if (own.rides.size === 1) lay(own);
     carry(own, ride);
     const rush = own.runs.map((run, i) => play(run, [{ transform: along(0) }, { transform: along(i ? -way : way) }], { duration: RUSH, easing: "cubic-bezier(.35, 0, .65, 1)" }, t));
@@ -633,6 +661,10 @@ globalThis.OfficeGears = (() => {
     const own = node.belt;
     if (!own) return;
     halt(own, node);
+    if (own.bench) {
+      for (const part of own.strips) halfway(part);
+      own.bench.parts = own.bench.parts.filter((part) => !own.strips.includes(part));
+    }
     for (const ride of [...own.rides]) ride.over();
     own.box.remove();
     belts.delete(node);
@@ -640,18 +672,21 @@ globalThis.OfficeGears = (() => {
   }
 
   // Motion was turned off or on again: everyone stands where the clock began, in the mesh, or runs.
-  function refresh() {
+  function refresh(keepSwing = false) {
     for (const node of belts) {
       const own = node.belt;
       if (still()) for (const ride of [...own.rides]) ride.over();
+      if (own.bench) continue;
       if (own.on) own.at = ((beat) => (t) => ({ a: beat(t) }))(pace(own.plan.step, own.since));
       walk(node, now(), 0);
     }
-    for (const el of document.querySelectorAll(".rack")) {
+    if (!keepSwing) for (const el of document.querySelectorAll(".rack")) {
       const host = el.parentNode, own = host.bench;
       if (!own) continue;
-      Object.assign(own, { from: now(), span: 0, at: own.on ? (t) => ({ a: rock(t - own.since) }) : () => ({ a: 0 }) });
-      swing(host);
+      // Freeze all parts at the same angle. On resume, ease from there even if a reply ended meanwhile.
+      const { on, scene } = own;
+      own.on = null;
+      bench(host, own.plan, { on, scene });
     }
     for (const el of document.querySelectorAll(".gear")) {
       const host = el.parentNode, gear = host.gear;
@@ -670,8 +705,8 @@ globalThis.OfficeGears = (() => {
       if (gear) gear.b.replaceChildren(...disc(gear.z, gear.small));
       if (bench) recast(bench);
     }
-    for (const node of [...belts]) { const { long, from, to, u, on } = node.belt; belt(node, { long, from, to, u, on, calm: true }); }
-    refresh();
+    for (const node of [...belts]) { const { long, from, to, u, on, bench } = node.belt; belt(node, { long, from, to, u, on, bench, calm: true }); }
+    refresh(true);
   }
   // Who sits at a meeting, by place, when `max` are seen at most: whoever is at their answer, then who waits for a reply, then who
   // answered last, and among equals as they are listed. Whoever sits there stays, in their place, until someone is there who
