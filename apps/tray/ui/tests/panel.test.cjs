@@ -1,6 +1,7 @@
 // The menu bar panel (ADR-0182), run whole: its page, its scripts and the shared helpers they use.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
 const { panel, flush } = require("./helpers/panel.cjs");
 
 const NOW = Date.parse("2026-12-31T10:00:00Z");
@@ -26,7 +27,8 @@ test("an office at work says what on the left and who on the right, each a way t
   ])] } });
   assert.deepEqual(names(app), ["Grok 5", "GPT-6.1-Sol", "Opus 5.5"]);
   assert.deepEqual(texts(app, ".line"), ["补回归测试", "修登录超时"]);
-  assert.equal(app.all(".title time")[0].textContent, "6 分钟", "as long as its longest task has been going on");
+  assert.equal(app.all(".about time")[0].textContent, "6 分钟", "as long as its longest task has been going on");
+  assert.equal(app.all(".title")[0].textContent, "登录流程重构", "the title shares its line with nothing that changes");
   const [grok, , opus] = app.all(".seat");
   assert.equal(grok.getAttribute("href"), "/chat/login#desk:thread%3Ab");
   assert.equal(grok.getAttribute("aria-label"), "Grok 5，Grok，在干活");
@@ -365,9 +367,60 @@ test("a screen reader hears that someone stopped, not how, and every control has
   for (const el of app.all("a, button").filter((el) => !el.hidden)) assert.ok(el.getAttribute("aria-label") || el.textContent.trim(), `${el.tagName}.${el.className} has no name`);
 });
 
+const teller = (app) => (name, target, clientX, clientY) => { for (const fn of app.doc.listeners[name]) fn({ target, clientX, clientY }); };
+
+test("opened again, nothing looks pointed at until the pointer has moved, whatever it was on", async () => {
+  const app = await panel({ quota: { accounts: [account("claude", [40])] }, stage: { managers: [
+    office("login", "登录流程重构", [...Array.from({ length: 8 }, (_, i) => desk(`d${i}`, "grok-5", { on: true })), ...meeting("r1", "去留", ["grok-5", "glm-5.1"]).desks], { status: "running", rooms: [meeting("r1", "去留", ["grok-5", "glm-5.1"]).room] }),
+    office("site", "官网改版", [])] } });
+  const card = app.$("tip"), tell = teller(app), pointing = () => app.root.hasAttribute("data-pointer");
+  const all = app.all("[data-tip]");
+  for (const kind of [".about", "a.seat", ".into", ".face", ".quota", ".gear"]) assert.ok(all.some((el) => el === app.all(kind)[0]), `${kind} has a card`);
+  tell("pointermove", all[0], 1, 1);
+  for (const [i, el] of all.entries()) {
+    tell("pointermove", el, 100 + i, 50);
+    tell("pointerover", el);
+    await app.tick(300);
+    assert.equal(card.hidden, false, "its card shows");
+    el.focus(); // clicked
+    await app.show(false);
+    assert.deepEqual([card.hidden, pointing()], [true, false]);
+    assert.ok(app.doc.activeElement !== el, "and what was clicked does not keep the focus");
+    await app.show(true);
+    // What WebKit reports of a pointer it still believes there.
+    tell("pointerover", el);
+    tell("pointermove", el, 100 + i, 50);
+    tell("pointerover", el);
+    await app.tick(2300);
+    assert.deepEqual([card.hidden, pointing()], [true, false]);
+  }
+  tell("pointermove", all[0], 300, 60);
+  assert.equal(pointing(), true, "the first real move is enough");
+  await app.tick(300);
+  assert.equal(card.hidden, false, "also for what the pointer is already on");
+});
+
+test("every hover style waits for the pointer to move", () => {
+  const css = readFileSync(`${__dirname}/../panel.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const hovers = [...css.matchAll(/([^{}]+)\{[^{}]*\}/g)].flatMap(([, selector]) => selector.split(/,(?![^(]*\))/)).filter((one) => one.includes(":hover"));
+  assert.ok(hovers.length > 3);
+  for (const one of hovers) assert.match(one.trim(), /^:root\[data-pointer\] /);
+});
+
+test("Escape puts the panel away, and only Escape", async () => {
+  const app = await panel(), press = (key) => { let taken = false; for (const fn of app.doc.listeners.keydown) fn({ key, preventDefault() { taken = true; } }); return taken; };
+  const closes = () => app.posts.filter(([path]) => path === "/app/window/close").length;
+  assert.equal(press("Tab"), false);
+  assert.equal(closes(), 0);
+  assert.equal(press("Escape"), true, "taken, so the system does not beep");
+  assert.equal(closes(), 1);
+});
+
 test("the hover card shows after a moment, at once on keyboard focus, and leaves with what it was about", async () => {
   const app = await panel({ stage: { managers: [office("login", "登录流程重构", [desk("a", "gpt-6.1-sol", { on: true, title: "修登录超时" })])] } });
-  const seat = app.all(".seat")[0], card = app.$("tip"), tell = (name, target) => { for (const fn of app.doc.listeners[name]) fn({ target }); };
+  const seat = app.all(".seat")[0], card = app.$("tip"), tell = teller(app);
+  tell("pointermove", app.$("list"), 5, 5);
+  tell("pointermove", app.$("list"), 6, 5);
   tell("pointerover", seat.querySelector(".who"));
   await app.tick(200);
   assert.equal(card.hidden, true);

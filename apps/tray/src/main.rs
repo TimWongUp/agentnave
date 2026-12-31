@@ -437,14 +437,18 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
             "quit" => app.exit(0),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Down,
+                ..
+            } => window::press_icon(tray.app_handle()),
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
-            } = event
-            {
+            } => {
                 badge::drip(tray.app_handle(), &preferences::general::current());
                 if preferences::general::current()["tray_click"] == "office" {
                     window::hide_visible_panel(tray.app_handle());
@@ -453,6 +457,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
                     window::toggle_panel(tray.app_handle(), rect);
                 }
             }
+            _ => {}
         })
         .build(app)?;
     let handle = handle.clone();

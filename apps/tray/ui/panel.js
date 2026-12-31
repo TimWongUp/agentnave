@@ -148,7 +148,7 @@ const hostKey = (m) => `${m.app || m.host}|${m.label}`;
 const logo = (m) => h("span.logo", { "aria-hidden": "true" }, hostTile(m.app || m.host, m.label));
 function makeOffice(office) {
   const rec = { logo: h("span.logo-slot"), name: h("b"), time: h("time"), first: h("span.line"), second: h("span.line"), people: peopleBox(office.id), strips: h("div.strips") };
-  rec.about = h("a.about", {}, h("span.title", {}, rec.logo, rec.name, rec.time), rec.first, rec.second);
+  rec.about = h("a.about", {}, h("span.title", {}, rec.logo, rec.name), rec.first, rec.time, rec.second);
   rec.rooms = keyed(() => meetingStrip(office.id), (strip, meeting) => strip.draw(meeting));
   rec.el = h("section.office", {}, rec.about, rec.people.box, rec.strips);
   return rec;
@@ -319,10 +319,28 @@ function tipOver(target, wait) {
   tipFor = el;
   tipTimer = setTimeout(showTip, wait, el);
 }
-document.addEventListener("pointerover", (event) => tipOver(event.target, 250));
-document.documentElement.addEventListener("pointerleave", hideTip);
+// WebKit is not told that the pointer left a window that hides under it: opened again, whatever was under the
+// pointer still matches :hover and is reported as pointed at. So neither the cards nor the hover styles
+// (data-pointer in panel.css) believe it until the pointer is somewhere else than it was.
+const root = document.documentElement;
+let spot = null;
+const pointing = () => "pointer" in root.dataset;
+document.addEventListener("pointermove", ({ target, clientX: x, clientY: y }) => {
+  if (!pointing() && spot && (x !== spot.x || y !== spot.y)) {
+    root.dataset.pointer = "";
+    tipOver(target, 250);
+  }
+  spot = { x, y };
+}, { passive: true });
+document.addEventListener("pointerover", (event) => { if (pointing()) tipOver(event.target, 250); });
+root.addEventListener("pointerleave", hideTip);
 document.addEventListener("focusin", (event) => { if (event.target.matches?.(":focus-visible")) tipOver(event.target, 0); });
 document.addEventListener("focusout", hideTip);
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.preventDefault(); // else the system beeps at a key nobody took
+  fetch("/app/window/close", { method: "POST", headers: { "X-AgentNave-Action": "1" } }).catch(() => {});
+});
 
 // ---- drawing ----
 // Only that someone stopped is spoken, once, to a screen reader.
@@ -378,16 +396,19 @@ addEventListener("agentnave:visibility", () => {
   wasHidden = hidden;
   cancelAnimationFrame(arm);
   if (hidden) {
-    document.documentElement.dataset.panelArm = "true";
+    root.dataset.panelArm = "true";
+    delete root.dataset.pointer;
+    document.activeElement?.blur?.(); // or what was last clicked gets the focus, and its card, back
     Object.assign(state, { before: null, slowAt: 0 });
     state.all.clear();
     tallest = 0;
     hideTip();
     $("list").scrollTop = 0;
-  } else arm = requestAnimationFrame(() => delete document.documentElement.dataset.panelArm);
+  } else arm = requestAnimationFrame(() => delete root.dataset.panelArm);
 });
 // A model-name choice changes the names shown; draw them again now.
 addEventListener("agentnave:model-names", draw);
 
+setAttr(document.querySelector(".gear"), "data-tip", L("设置", "Settings"));
 for (const el of document.querySelectorAll("a[href]")) setAttr(el, "href", href(el.getAttribute("href")));
 const run = poll(refresh, PACE);

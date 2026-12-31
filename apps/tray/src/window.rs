@@ -19,7 +19,7 @@ pub(crate) const PANEL: &str = "panel";
 pub(crate) const UPDATE_PAGE: &str = "/chat/?check-update";
 
 /// The panel at its tallest; it is only as tall as what it shows (`fit_panel`).
-const PANEL_SIZE: (f64, f64) = (480.0, 640.0);
+const PANEL_SIZE: (f64, f64) = (540.0, 640.0);
 const PANEL_MIN_HEIGHT: f64 = 120.0;
 /// How tall it opens the first time, before its page has said: one office at work and the latest others.
 const PANEL_FIRST_HEIGHT: f64 = 282.0;
@@ -28,14 +28,17 @@ const PANEL_FIRST_HEIGHT: f64 = 282.0;
 const PANEL_RADIUS: f64 = 16.0;
 const MAIN_SIZE: (f64, f64) = (1440.0, 900.0);
 const MAIN_MIN: (f64, f64) = (420.0, 480.0);
-/// A click on the tray icon first blurs the open panel; this keeps that click from reopening it.
+/// A click on the tray icon may first blur the open panel; this keeps that click from reopening it.
 const REOPEN_GUARD: Duration = Duration::from_millis(300);
 /// How long the main window must hold still before its size counts as the one it was left at.
 const SETTLE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct WindowState {
-    panel_hidden: Mutex<Option<Instant>>,
+    /// When a loss of focus last hid the panel.
+    panel_blurred: Mutex<Option<Instant>>,
+    /// When the click now on the tray icon began (macOS).
+    icon_pressed: Mutex<Option<Instant>>,
     /// The panel's height once its page has said one, and the icon it last opened under.
     panel_fit: Mutex<(Option<f64>, Option<Rect>)>,
     placements: Mutex<Placements>,
@@ -69,6 +72,11 @@ impl WindowAction {
             Self::Zoom if window.is_maximized().unwrap_or(false) => window.unmaximize(),
             Self::Zoom => window.maximize(),
             Self::Minimize => window.minimize(),
+            // The panel is built once and only ever hidden: Escape in its page puts it away.
+            Self::Close if window.label() == PANEL => {
+                hide_visible_panel(window.app_handle());
+                Ok(())
+            }
             Self::Close => window.close(),
         };
         let _ = done;
@@ -200,20 +208,19 @@ fn round_panel(panel: &WebviewWindow) {
     }
 }
 
-/// Hide on losing focus. The time guards the reopen: a click on the menu bar icon first blurs
-/// the panel, then toggles it, and that toggle must not show it again.
+/// Hide on losing focus. The time guards the reopen: a click on the tray icon may first blur the
+/// panel, then toggle it, and that toggle must not show it again.
 pub(crate) fn hide_panel(app: &AppHandle) {
     if hide_visible_panel(app) {
         *app.state::<crate::Tray>()
             .windows
-            .panel_hidden
+            .panel_blurred
             .lock()
             .unwrap() = Some(Instant::now());
     }
 }
 
-/// Whether the panel was showing. Once hidden by an outside click it stays hidden on the blur
-/// that may follow, so that blur sets no reopen guard either.
+/// Whether the panel was showing.
 pub(crate) fn hide_visible_panel(app: &AppHandle) -> bool {
     let Some(panel) = app.get_webview_window(PANEL) else {
         return false;
@@ -227,15 +234,31 @@ pub(crate) fn hide_visible_panel(app: &AppHandle) -> bool {
 }
 
 /// Recent macOS may refuse to activate the app when its menu bar icon is clicked, so the
-/// panel never becomes key and never loses focus. A global monitor sees only clicks sent to
-/// other apps: the panel itself and its menu bar icon never trigger it, so it needs no reopen
-/// guard and an immediate click on the icon opens the panel again.
+/// panel never becomes key and never loses focus. A global monitor sees the presses sent to
+/// other processes: never those in the panel, but where the system hosts menu bar icons in a
+/// process of its own (seen on macOS 27.2) also those on ours. That press is the start of a
+/// click whose end toggles the panel, so it is left to it. Any other press is a click
+/// elsewhere, which sets no reopen guard, not even through the blur it may have caused: the
+/// next click on the icon opens the panel at once.
 #[cfg(target_os = "macos")]
 fn hide_panel_on_outside_click(app: &AppHandle) {
-    use objc2_app_kit::{NSEvent, NSEventMask};
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventType};
     let app = app.clone();
-    let handler = block2::RcBlock::new(move |_| {
+    let handler = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
+        // SAFETY: the event lives as long as this call.
+        let event = unsafe { event.as_ref() };
+        // Without a window of ours, an event's place is already the one on screen.
+        if event.r#type() == NSEventType::LeftMouseDown
+            && icon_frame(&app).is_some_and(|icon| on_icon(event.locationInWindow(), icon))
+        {
+            return;
+        }
         hide_visible_panel(&app);
+        *app.state::<crate::Tray>()
+            .windows
+            .panel_blurred
+            .lock()
+            .unwrap() = None;
     });
     let mask =
         NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
@@ -245,7 +268,57 @@ fn hide_panel_on_outside_click(app: &AppHandle) {
     ));
 }
 
+/// Where the menu bar icon is, in the screen coordinates of mouse events.
+#[cfg(target_os = "macos")]
+fn icon_frame(app: &AppHandle) -> Option<objc2_core_foundation::CGRect> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    app.tray_by_id(TRAY)?
+        .with_inner_tray_icon(|tray| {
+            let item = tray.ns_status_item()?;
+            // SAFETY: tauri runs this on the main thread; the item keeps its button and the
+            // button its window, neither of which is kept past this call.
+            unsafe {
+                let button: *mut AnyObject = msg_send![&*item, button];
+                let window: *mut AnyObject = msg_send![button.as_ref()?, window];
+                Some(msg_send![window.as_ref()?, frame])
+            }
+        })
+        .ok()
+        .flatten()
+}
+
+/// Whether a point lies on the icon. Nothing is above a menu bar icon, so neither is a limit:
+/// at the very top of the screen the pointer is on the icon's edge.
+#[cfg(target_os = "macos")]
+fn on_icon(at: objc2_core_foundation::CGPoint, icon: objc2_core_foundation::CGRect) -> bool {
+    at.x >= icon.origin.x && at.x < icon.origin.x + icon.size.width && at.y >= icon.origin.y
+}
+
+/// A click on the tray icon begins. On macOS the reopen guard counts from here, so that holding
+/// the button changes nothing; elsewhere it counts from the click's end.
+pub(crate) fn press_icon(app: &AppHandle) {
+    if cfg!(target_os = "macos") {
+        *app.state::<crate::Tray>()
+            .windows
+            .icon_pressed
+            .lock()
+            .unwrap() = Some(Instant::now());
+    }
+}
+
+/// Whether the click that began at `pressed` is what took the focus from the panel at `blurred`,
+/// just before that press was heard of or at any time since.
+fn click_blurred(blurred: Instant, pressed: Instant) -> bool {
+    pressed.saturating_duration_since(blurred) < REOPEN_GUARD
+}
+
 pub(crate) fn toggle_panel(app: &AppHandle, icon: Rect) {
+    let (blurred, pressed) = {
+        let state = app.state::<crate::Tray>();
+        let blurred = *state.windows.panel_blurred.lock().unwrap();
+        (blurred, state.windows.icon_pressed.lock().unwrap().take())
+    };
     let Some(panel) = app.get_webview_window(PANEL) else {
         return;
     };
@@ -254,13 +327,8 @@ pub(crate) fn toggle_panel(app: &AppHandle, icon: Rect) {
         set_window_hidden(&panel, true);
         return;
     }
-    let hidden = *app
-        .state::<crate::Tray>()
-        .windows
-        .panel_hidden
-        .lock()
-        .unwrap();
-    if hidden.is_some_and(|at| at.elapsed() < REOPEN_GUARD) {
+    let pressed = pressed.unwrap_or_else(Instant::now);
+    if blurred.is_some_and(|at| click_blurred(at, pressed)) {
         return;
     }
     let height = {
@@ -910,6 +978,34 @@ mod tests {
         );
         assert_eq!(x, 1920.0 - PANEL_SIZE.0 - 6.0);
         assert_eq!(y, -1042.0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_press_on_the_menu_bar_icon_is_no_click_elsewhere() {
+        use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+        // Screen coordinates start at the bottom left; the icon ends at the top edge, 956.
+        let icon = CGRect::new(CGPoint::new(1200.0, 923.0), CGSize::new(38.0, 33.0));
+        let on = |x, y| on_icon(CGPoint::new(x, y), icon);
+        assert!(on(1219.0, 940.0) && on(1200.0, 923.0));
+        assert!(on(1219.0, 956.0), "at the very top of the screen");
+        assert!(
+            !on(1199.0, 940.0) && !on(1238.0, 940.0),
+            "the icons beside it"
+        );
+        assert!(!on(1219.0, 922.0), "below it, where the panel opens");
+    }
+
+    #[test]
+    fn a_click_that_took_the_focus_does_not_reopen_the_panel_however_long_it_is_held() {
+        let pressed = Instant::now();
+        let ms = Duration::from_millis;
+        assert!(click_blurred(pressed, pressed));
+        // Heard of after the blur it caused, or before it.
+        assert!(click_blurred(pressed, pressed + ms(20)));
+        assert!(click_blurred(pressed + ms(900), pressed));
+        // The focus was lost to something else before.
+        assert!(!click_blurred(pressed, pressed + REOPEN_GUARD));
     }
 
     #[test]

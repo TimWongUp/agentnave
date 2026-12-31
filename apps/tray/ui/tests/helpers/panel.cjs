@@ -67,6 +67,7 @@ class El {
   fire(name, event = {}) { for (let el = this; el; el = el.parentNode) for (const fn of el.listeners[name] || []) fn({ target: this, ...event }); }
   click() { this.fire("click"); }
   focus() { this.doc.activeElement = this; }
+  blur() { if (this.doc.activeElement === this) this.doc.activeElement = this.doc.body; }
   scrollTo({ top }) { this.scrollTop = top; }
   getBoundingClientRect() { return { left: 0, top: this.offsetTop, width: 40, height: this.offsetHeight, right: 40, bottom: this.offsetTop + this.offsetHeight }; }
   // Heights the stylesheet gives; what holds them adds up its shown children.
@@ -76,7 +77,7 @@ class El {
     return own ?? this.children.reduce((sum, el) => sum + el.offsetHeight, 0);
   }
   get offsetTop() { let top = 0; for (const el of this.parentNode?.children || []) { if (el === this) break; top += el.offsetHeight; } return top; }
-  get offsetWidth() { return 100; } get clientWidth() { return 480; }
+  get offsetWidth() { return 100; } get clientWidth() { return 540; }
   get clientHeight() { return Math.min(this.offsetHeight, 500); } get scrollHeight() { return this.offsetHeight; }
 }
 function parse(html, doc) {
