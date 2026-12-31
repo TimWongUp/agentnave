@@ -177,6 +177,30 @@ fn score_skill_follows_whether_the_decision_model_is_ready() {
 }
 
 #[test]
+fn default_off_clears_both_app_names_and_keeps_custom_former_score() {
+    let (_temp, hosts) = fixture();
+    let h = host(&hosts, "pi");
+    let former = h.optional("agentnave-score").unwrap();
+    let current = h.optional("agn-score").unwrap();
+    for path in [&former, &current] {
+        skill::install(
+            path,
+            &hosts.context.app,
+            "pi",
+            &hosts.context.home,
+            skill::SCORE.1,
+        )
+        .unwrap();
+    }
+    save(&hosts.context.data.join("decision-keys.json"), "{");
+    hosts.ensure_skill(&h, true).unwrap();
+    assert!(!former.exists() && !current.exists());
+    save(&former.join("SKILL.md"), "mine");
+    hosts.ensure_skill(&h, true).unwrap();
+    assert_eq!(fs::read_to_string(former.join("SKILL.md")).unwrap(), "mine");
+}
+
+#[test]
 fn another_build_of_the_same_version_is_updated_and_its_former_name_cleared() {
     let (_temp, hosts) = fixture();
     let h = host(&hosts, "pi");

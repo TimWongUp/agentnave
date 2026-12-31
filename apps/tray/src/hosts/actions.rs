@@ -277,11 +277,22 @@ impl Hosts {
                 }
             }
             Some(false) => {
-                if current["state"] != "app" {
-                    return Ok(false);
+                // There is no replacement under the current name for remove_former to detect.
+                let mut changed = false;
+                for (former, name, _) in skill::RENAMED {
+                    if *name == skill::SCORE.0
+                        && let Some(old) = host.optional(former)
+                        && skill::state(&old, home, &[])["state"] == "app"
+                    {
+                        skill::remove_with(&old, app, host.id, home, &[], true)?;
+                        changed = true;
+                    }
                 }
-                skill::remove_with(path, app, host.id, home, &[], true)?;
-                Ok(true)
+                if current["state"] == "app" {
+                    skill::remove_with(path, app, host.id, home, &[], true)?;
+                    changed = true;
+                }
+                Ok(changed)
             }
             None => self.ensure_one(host, path, embedded, false),
         }
