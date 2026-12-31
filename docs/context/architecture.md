@@ -45,7 +45,7 @@
 
 评审开关由托盘原子写入 `review-settings.json`，服务每次请求读取，AgentNave 与 T3 共用。缺省、损坏与旧版兼容规则见 [ADR-0172](../adr/0172-review-depth-and-family.md)。槽位仍由 `review-slots.json` 单独保存。
 
-- **只读任务（ADR-0076）**：`access="read"` 是指令约定，允许检查与测试，不提供 OS 沙箱，不改原生权限、默认完全放开档或同会话读写续接。普通员工、专业员工、组长受控派发和只读会议席位共用 Invocation 每轮前后的 Git 快照。禁用可选锁，比较工作树的 HEAD、非忽略路径状态与脏文件元数据；变化只追加到终态 `warnings`（最多列 10 条路径），不归因、不回滚。非 Git、快照失败、同服务同工作树有重叠可写轮次时跳过。快照与重叠记录随在途 Invocation 释放。外部写入可能触发提示，期间改后恢复或元数据相同可能漏检。
+- **只读任务（ADR-0076）**：`access="read"` 是指令约定，允许检查与测试，不提供 OS 沙箱，不改原生权限、默认完全放开档或同会话读写续接。普通员工、专业员工、组长受控派发和只读会议席位共用 Invocation 每轮前后的 Git 快照。禁用可选锁，比较工作树的 HEAD、非忽略路径状态与脏文件元数据；同一 Invocation 的变化跨轮汇总到终态 `warnings`（最多列 10 条路径），不归因、不回滚。非 Git、工作树根与最近的 `.git` 不符、快照失败、同服务同工作树有重叠可写轮次时跳过。单路径元数据不可读时仍比较 Git 状态。快照与重叠记录随在途 Invocation 释放。外部写入可能触发提示，期间改后恢复或元数据相同可能漏检。
 - **用户仓库唯一写入边界**：仅限主工作树根 `.agentnave-worktrees/`、`info/exclude`、`agentnave/` 受管分支、git 公共目录下 `agentnave/` 锁与租约，以及受管隔离目录下排除的 `.agentnave-attach/` 与 `.agentnave-mail/`。检查与删除绝不触发 git hooks/filter/fsmonitor，不进入嵌套仓库。
 - **SQLite 锁与迁移**：`agentnave.db` 每会话一把跨语言 OS 锁（托盘改名/删除同锁，工作区批量清理除外）；`agentnave.db`、`worktrees.db`、`mail.db` **仅服务执行 schema 迁移**，托盘遇旧库只读展示并提示重连。
 - **共写与隔离边界**：

@@ -2002,6 +2002,7 @@ class InvocationManager:
         outcome = InvocationStatus.FAILED
         current_prepared = prepared
         turn_wall_at = record.started_wall_at
+        changes = dirty_check.Changes()
         held_claim = initial_claim
         locked_session = record.request.session_id if held_claim is not None else None
         try:
@@ -2040,11 +2041,9 @@ class InvocationManager:
                 )
                 writers, record.overlapping_writers = record.overlapping_writers, None
                 if before is not None and after is not None:
-                    warning = await asyncio.to_thread(
-                        dirty_check.dirty_warning, before, after, writers or set()
-                    )
-                    if warning:
-                        result = replace(result, warnings=(*result.warnings, warning))
+                    await asyncio.to_thread(changes.observe, before, after, writers or set())
+                if warning := changes.warning():
+                    result = replace(result, warnings=(*result.warnings, warning))
                 reported = record.reported_model
                 if (
                     not reported

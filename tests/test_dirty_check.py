@@ -4,13 +4,21 @@ import asyncio
 import os
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from fake_cli import write_fake_cli
 
 from agentnave.core import InvocationManager
-from agentnave.dirty_check import dirty_warning, snapshot
+from agentnave.dirty_check import Changes, Snapshot, snapshot
 from agentnave.models import InvocationRequest, InvocationStatus
+
+
+def dirty_warning(before: Snapshot, after: Snapshot | None, writers: set[Path]) -> str | None:
+    changes = Changes()
+    if after is not None:
+        changes.observe(before, after, writers)
+    return changes.warning()
 
 
 def git(repo: Path, *args: str) -> None:
@@ -95,6 +103,84 @@ def test_commits_and_branch_switch(repo: Path) -> None:
     warning = dirty_warning(before, after, set())
     assert warning and "HEAD changed" in warning and "committed" in warning
     assert dirty_warning(before, None, set()) is None
+
+
+@pytest.mark.parametrize("replacement", ["file", "nested"])
+def test_directory_replacement_preserves_tracked_deletion(repo: Path, replacement: str) -> None:
+    parent = repo / "dir"
+    parent.mkdir()
+    tracked = parent / "child"
+    tracked.touch()
+    git(repo, "add", "dir")
+    git(repo, "commit", "-m", "tracked child")
+    before = snapshot(repo)
+    assert before
+    tracked.unlink()
+    if replacement == "file":
+        parent.rmdir()
+        parent.touch()
+    else:
+        git(parent, "init")
+        (parent / "secret").touch()
+    warning = dirty_warning(before, snapshot(repo), set())
+    assert warning and "'dir/child'" in warning and "secret" not in warning
+
+
+def test_committed_gitlink_change_lists_only_the_pointer(repo: Path) -> None:
+    before = snapshot(repo)
+    assert before
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{before.oid},module")
+    git(repo, "commit", "-m", "add gitlink")
+    warning = dirty_warning(before, snapshot(repo), set())
+    assert warning and "'module'" in warning
+
+
+def test_redirected_worktree_is_skipped(repo: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init")
+    (other / "private").touch()
+    git(repo, "config", "core.worktree", str(other))
+    assert snapshot(repo) is None
+
+
+def test_unavailable_metadata_does_not_disable_checkout(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agentnave import dirty_check
+
+    (repo / "prior").write_text("dirty")
+    before = snapshot(repo)
+    assert before
+    (repo / "new").touch()
+    monkeypatch.setattr(dirty_check, "stat_fingerprint", Mock(side_effect=PermissionError))
+    warning = dirty_warning(before, snapshot(repo), set())
+    assert warning and "'new'" in warning and "prior" not in warning
+
+
+def test_multiturn_path_limit(repo: Path) -> None:
+    changes = Changes()
+    before = snapshot(repo)
+    assert before
+    for turn in range(2):
+        for index in range(6):
+            (repo / f"change-{turn}-{index}").touch()
+        after = snapshot(repo)
+        assert after
+        changes.observe(before, after, set())
+        before = after
+    warning = changes.warning()
+    assert warning and warning.count("change-") == 10 and "+2 more" in warning
+
+
+def test_deleted_writer_directory_still_counts(repo: Path) -> None:
+    before = snapshot(repo)
+    assert before
+    writer = repo / "sub"
+    writer.mkdir()
+    (repo / "edit").unlink()
+    writer.rmdir()
+    assert dirty_warning(before, snapshot(repo), {writer}) is None
 
 
 def test_no_index_refresh_or_repository_programs(repo: Path) -> None:
