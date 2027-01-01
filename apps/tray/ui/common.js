@@ -46,6 +46,15 @@
     if (typeof zh === "string" && typeof en === "string") translations.set(zh, en);
     return root.lang.startsWith("en") ? en : zh;
   };
+  const scoringLink = document.querySelector('a[id="nav-scoring"]');
+  let extensionValues = null;
+  function updateScoringLink() {
+    if (!scoringLink || !extensionValues) return;
+    const enabled = extensionValues.score === true;
+    scoringLink.dataset.en = enabled ? "Scoring" : "Picks";
+    scoringLink.textContent = root.lang.startsWith("en") ? scoringLink.dataset.en : enabled ? "打分" : "选位";
+    delete scoringLink.dataset.pending;
+  }
   const labels = [...document.querySelectorAll("[data-en]")].map(node => {
     const text = [...(node.childNodes || [])].find(n => n.nodeType === 3 && n.nodeValue.trim());
     return { node, text, zh: text?.nodeValue || node.textContent, en: node.dataset.en };
@@ -77,6 +86,7 @@
         }
       }
     }
+    updateScoringLink();
   }
   setLanguage(root.lang);
 
@@ -373,20 +383,19 @@
   // Each system keeps its own window buttons: macOS draws traffic lights at the left of the bar,
   // Windows has no title bar to put them in, so the bar carries Windows' caption buttons at the
   // right. Either way the bar drags the window and zooms it on double-click.
-  const scoringLink = document.querySelector("#nav-scoring");
   // The built-in extensions that are on (ADR-0181); null until the settings are read. A change is
   // announced as "agentnave:extensions", so what belongs to one shows or leaves at once.
-  let extensionValues = null;
   const extensions = () => extensionValues;
   function setExtensions(values) {
     extensionValues = { ...extensionValues, ...values };
-    if (scoringLink) scoringLink.hidden = extensionValues.score !== true;
+    updateScoringLink();
     window.dispatchEvent(new CustomEvent("agentnave:extensions", { detail: { ...extensionValues } }));
   }
   // A switch turned while this was on its way is newer than the answer, which still fills in the others.
-  if (scoringLink) fetchJson("/app/settings").then(data => {
-    if (data.settings?.extensions) setExtensions({ ...data.settings.extensions, ...extensionValues });
-  }).catch(() => {});
+  if (scoringLink) fetchJson("/app/settings", { timeoutMs: 3000 }).then(
+    data => setExtensions({ ...data.settings?.extensions, ...extensionValues }),
+    () => setExtensions({}),
+  );
 
   const bar = document.querySelector("header.bar");
   if (bar && inApp() && root.dataset.embedded !== "true") {

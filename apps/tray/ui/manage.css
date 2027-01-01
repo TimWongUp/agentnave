@@ -61,6 +61,8 @@ button.win-btn:active:enabled { transform: none; }
 .bar a { white-space: nowrap; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; }
 .nav { display: flex; gap: 2px; }
 .nav a { padding: 5px 12px; border-radius: 7px; color: var(--muted); font-size: var(--text-sm); font-weight: var(--fw-medium); }
+#nav-scoring[data-pending] { visibility: hidden; }
+#nav-scoring:lang(en) { box-sizing: content-box; min-width: 4em; text-align: center; }
 .nav a:hover { background: var(--fill); color: var(--ink); }
 .bar-end { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
 /* Both ends share the width the nav leaves, so the nav stays centered whatever the right end holds. */
