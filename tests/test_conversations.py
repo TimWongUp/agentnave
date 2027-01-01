@@ -4342,7 +4342,7 @@ def native_prompt_provider(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def prepare(_self: ClaudeAdapter, request: InvocationRequest) -> PreparedCommand:
         script = """
-import json, sys, time
+import json, sys, time, uuid
 initial = json.loads(sys.stdin.readline())['prompt']
 question = 'QUESTION_CASE' in initial
 tool_input = json.dumps({'command':'x'*3980+'API_KEY=supersecret123\\n'+'y'*9000+' && rm -rf build'}) if 'LONG_CASE' in initial else '{}'
@@ -4351,7 +4351,7 @@ print(json.dumps({'type':'agentnave_prompt','prompt_id':'c'*32,
                   'tool_input':tool_input,'questions':[{'question':'Which?', 'options':[{'label':'A'},{'label':'B'}]}] if question else []}), flush=True)
 answer = json.loads(sys.stdin.readline())
 time.sleep(0.2)
-print(json.dumps({'type':'result','is_error':False,'session_id':'native-prompt-session',
+print(json.dumps({'type':'result','is_error':False,'session_id':uuid.uuid4().hex,
                   'result':json.dumps(answer)}), flush=True)
 """
         return PreparedCommand(
@@ -4626,6 +4626,9 @@ async def test_native_meeting_prompts_wake_once_and_save_seat_audit(
         final = await _wait(client, round_id)
         assert final["status"] == "finished"
         seats = _state(data_root, show["group_id"])["rounds"][0]["seats"]
+        assert all(seat["status"] == "succeeded" for seat in seats), [
+            seat.get("error") for seat in seats
+        ]
         assert all(seat["prompts"][0]["answer"]["decision"] == "deny" for seat in seats)
 
 
