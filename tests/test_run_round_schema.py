@@ -418,6 +418,7 @@ async def test_saved_meeting_reports_only_requested_healthy_seats(
         message = str(partial.content)
         assert f"group_id={group}" in message and "seat_id=one" in message
         assert "account=default" in message and "frozen by the user" in message
+        assert "in App" in message and "clear_provider_cooldown" in message
         assert 'seats=["three", "two"]' in message and "unused" not in message
         provider_health.record(isolated_env, "claude", "auth")
         refused = await client.call_tool("run_round", args)
@@ -425,4 +426,5 @@ async def test_saved_meeting_reports_only_requested_healthy_seats(
         message = str(refused.content)
         assert all(f"seat_id={seat}" in message for seat in ("one", "two", "three"))
         assert "cooling down after auth" in message and "Cannot continue" in message
+        assert "in App" in message and "clear_provider_cooldown" in message
         assert "unused" not in message and "seats=[" not in message

@@ -149,22 +149,23 @@ def current_model(session: Message, *, combine_effort_suffix: bool = False) -> s
 
 
 def _available(session: Message, key: str) -> list[str]:
-    if key == "model":
-        options = objects(obj(session.get("models")).get("availableModels"))
-        slugs = [slug for item in options if isinstance(slug := item.get("modelId"), str) and slug]
-        if slugs:
-            return slugs
     if key == "mode" and not _config(session, key):
         return [
             str(item["id"])
             for item in objects(obj(session.get("modes")).get("availableModes"))
             if "id" in item
         ]
-    return [
+    values = [
         str(item["value"])
         for item in objects(_config(session, key).get("options"))
         if item.get("value") not in (None, "")
     ]
+    if key != "model":
+        return values
+    # agy can list effort-specific IDs in models and family IDs in configOptions.
+    options = objects(obj(session.get("models")).get("availableModels"))
+    slugs = [slug for item in options if isinstance(slug := item.get("modelId"), str) and slug]
+    return list(dict.fromkeys([*slugs, *values]))
 
 
 def _model_error(label: str, wanted: str, available: list[str], detail: str) -> ValueError:
@@ -244,7 +245,7 @@ def _set_config(
             raise _model_error(
                 label,
                 wanted,
-                _available(changed, key) or available,
+                list(dict.fromkeys([*_available(changed, key), *available])),
                 f"Current model: {selected or 'not reported'}",
             )
         raise ValueError(invalid)

@@ -370,6 +370,32 @@ def test_no_model_list_does_not_imply_unavailability(rejected: bool) -> None:
     assert ("-32602): invalid option" if rejected else "Current model: previous") in message
 
 
+@pytest.mark.parametrize("rejected", [True, False])
+def test_agy_family_listed_alongside_effort_slug(rejected: bool) -> None:
+    conn = Mock(spec=Connection)
+    session = {
+        "models": {"availableModels": [{"modelId": "gemini-example-low"}]},
+        "configOptions": [{"id": "model", "options": [{"value": "gemini-example"}]}],
+    }
+    if rejected:
+        conn.call.side_effect = RpcError(
+            "session/set_config_option", {"code": -32602, "message": "invalid effort"}
+        )
+    else:
+        conn.call.return_value = {
+            "models": {
+                "currentModelId": "previous",
+                "availableModels": [{"modelId": "gemini-example-low"}],
+            }
+        }
+    with pytest.raises(ValueError) as failure:
+        agy_configure(conn, "sid", session, {"model": "gemini-example"})
+    conn.call.assert_called_once()
+    message = str(failure.value)
+    assert "ACP did not confirm setting model 'gemini-example'" in message
+    assert ("-32602): invalid effort" if rejected else "Current model: previous") in message
+
+
 @pytest.mark.parametrize("source", ["initial", "changed"])
 @pytest.mark.parametrize("listed", [True, False])
 def test_unconfirmed_model_uses_reported_options(source: str, listed: bool) -> None:

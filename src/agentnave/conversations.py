@@ -330,7 +330,11 @@ class Conversations(ConversationStore):
                 if passed
                 else "None of the requested seats passed the health check. Cannot continue with them"
             )
-            raise ValueError(f"group_id={group_id}. {'. '.join(blocked)}. {guidance}")
+            raise ValueError(
+                f"group_id={group_id}. {'. '.join(blocked)}. {guidance}. "
+                "The user can lift a freeze or clear a cooldown in App, "
+                "or ask you to call clear_provider_cooldown"
+            )
 
     def run(
         self,
