@@ -89,7 +89,11 @@ function mount({ tasks, details, language = false, routes = {} }) {
       return { task: doc, rows: rows.slice(from), next: rows.length, more: false, skipped: 0, truncated: false };
     }])),
     ...routes,
-  }, { setTimeout: fn => timers.push(fn), clearTimeout() {} });
+  }, { setTimeout: fn => timers.push(fn), clearTimeout() {}, CustomEvent });
+  const events = new EventTarget();
+  page.context.window.addEventListener = events.addEventListener.bind(events);
+  page.context.window.dispatchEvent = events.dispatchEvent.bind(events);
+  page.context.AN.setExtensions({ score: true });
   page.add("div", { id: "s-head" });
   page.add("div", { id: "s-body" });
   if (language) page.document.documentElement.lang = "en";
@@ -234,6 +238,7 @@ test("the preview mock draws a running, three finished and an interrupted task, 
     page.context.window.location = page.context.location;
     vm.runInContext(source("mock.js"), page.context);
     page.context.fetch = page.context.window.fetch;
+    page.context.AN.extensions = () => ({ score: true });
     page.add("div", { id: "s-head" });
     page.add("div", { id: "s-body" });
     for (const file of ["score-logic.js", "score-chart.js", "seat-picks-logic.js", "seat-picks.js", "score.js"]) page.load(file);
@@ -359,6 +364,7 @@ test("a read that does not move on is not repeated at once", async () => {
     "/app/scores": { tasks: [doc] },
     "/app/scores/score-bbbbbbbbbbbb": () => { reads++; return { task: doc, rows: [], next: 0, more: true, skipped: 0, truncated: false }; },
   }, { setTimeout: () => 1, clearTimeout() {} });
+  page.context.AN.extensions = () => ({ score: true });
   page.add("div", { id: "s-head" });
   page.add("div", { id: "s-body" });
   for (const file of ["score-logic.js", "score-chart.js", "seat-picks-logic.js", "seat-picks.js", "score.js"]) page.load(file);
@@ -407,6 +413,29 @@ test("a video plays from its encoded media route and stops loading when another 
   cells(p)[1].emit("click");
   assert.equal(video.hasAttribute("src"), false);
   assert.equal(p.document.querySelector(".s-detail video"), null);
+});
+
+test("a late task list cannot start a detail read after scoring is turned off", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const p = mount({ tasks: () => [doc], details: () => ({ [doc.score_id]: { task: doc, rows: [] } }) });
+  p.context.AN.setExtensions({ score: false });
+  await settle();
+  assert.deepEqual(p.log, ["list"]);
+  assert.equal(p.document.title, "选位 · AgentNave");
+});
+
+test("turning off scoring immediately releases an open video and stops score requests", async () => {
+  const doc = task("score-bbbbbbbbbbbb");
+  const p = mount({ tasks: () => [doc], details: () => ({ [doc.score_id]: { task: doc, rows: fileRows() } }) });
+  await settle();
+  cells(p)[0].emit("click");
+  const video = p.document.querySelector(".s-detail video");
+  assert.ok(video.hasAttribute("src"));
+  p.log.length = 0;
+  p.context.AN.setExtensions({ score: false });
+  assert.equal(video.hasAttribute("src"), false);
+  await p.next();
+  assert.deepEqual(p.log, []);
 });
 
 test("a video opened before a trip to the seat-pick view plays again on return", async () => {

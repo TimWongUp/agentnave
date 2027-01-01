@@ -47,7 +47,7 @@ test("the page has one card per extension, in order, with its art, quick link, b
   const cards = pane.split('<div class="s-card extension-card">').slice(1);
   assert.deepEqual(cards.map(card => /<input id="extension-(\w+)"/.exec(card)[1]), KEYS);
   const expectedLinks = {
-    score: { href: "/score/", en: "Open Scoring →", zh: "前往打分 →" },
+    score: { href: "/score/#score", en: "Open Scoring →", zh: "前往打分 →" },
     specialists: { href: "#bots", en: "Configure →", zh: "配置 →" },
     memory_dream: { href: "#memory", en: "Configure →", zh: "配置 →" },
     voice: { href: "#voice", en: "Configure →", zh: "配置 →" },
@@ -112,19 +112,81 @@ test("every comic starts folded, holds all three panels, and switches language o
 
 test("a switch turned before the page has read the settings keeps the others as saved", async () => {
   const answers = [];
-  const link = { hidden: true };
+  const link = { hidden: false, dataset: { pending: "" } };
   const window = { ANAppearance: { applyTheme() {}, reducedMotion: { matches: true } }, addEventListener() {}, dispatchEvent() {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../common.js"), "utf8"), {
     window, navigator: {}, getSelection: () => "", setInterval() {}, setTimeout() {}, CustomEvent: class {},
     localStorage: { getItem: () => null, setItem() {} }, fetch: path => new Promise(resolve => { if (path === "/app/settings") answers.push(resolve); }),
-    document: { documentElement: { lang: "zh-CN", dataset: {}, classList: { toggle() {} } }, querySelector: selector => (selector === "#nav-scoring" ? link : null), querySelectorAll: () => [], addEventListener() {} },
+    document: { documentElement: { lang: "zh-CN", dataset: {}, classList: { toggle() {} } }, querySelector: selector => (selector === 'a[id="nav-scoring"]' ? link : null), querySelectorAll: () => [], addEventListener() {} },
   });
   window.AN.setExtensions({ voice: false });
   assert.equal(answers.length, 1);
   answers[0]({ ok: true, json: async () => ({ settings: { extensions: all(true) } }) });
   await new Promise(setImmediate);
   assert.equal(link.hidden, false);
+  assert.equal(link.textContent, "打分");
+  assert.equal(link.dataset.en, "Scoring");
+  window.AN.setLanguage("en");
+  assert.equal(link.textContent, "Scoring");
+  window.AN.setExtensions({ score: false });
+  assert.equal(link.dataset.pending, undefined);
+  assert.equal(link.hidden, false);
+  assert.equal(link.textContent, "Picks");
+  window.AN.setLanguage("zh-CN");
+  assert.equal(link.textContent, "选位");
+  window.AN.setExtensions({ score: true });
   assert.deepEqual({ ...window.AN.extensions() }, { ...all(true), voice: false });
+});
+
+test("a failed settings read leaves core picks reachable on every top bar", async () => {
+  for (const file of ["chat", "usage", "settings", "score"]) {
+    const html = fs.readFileSync(path.join(__dirname, "../" + file + ".html"), "utf8");
+    const nav = html.match(/<a [^>]*id="nav-scoring".*?<\/a>/)[0];
+    assert.match(nav, /href="\/score\/".*data-en="Picks">选位/);
+    assert.doesNotMatch(nav, /hidden/);
+  }
+  const { createPage, settle } = require("./helpers/dom.cjs");
+  const page = createPage({}, { CustomEvent, window: Object.assign(new EventTarget(), { ANAppearance: { applyTheme() {}, reducedMotion: {} } }) });
+  const link = page.add("a", { id: "nav-scoring", "data-pending": "" });
+  page.load("common.js");
+  await settle();
+  assert.equal(link.textContent, "选位");
+  assert.equal(link.dataset.pending, undefined);
+});
+
+test("settings changes reach the office nav and the retained score frame, including its quick link", () => {
+  const { createPage } = require("./helpers/dom.cjs");
+  const events = new EventTarget();
+  const page = createPage({}, { CustomEvent, Event, window: Object.assign(events, { ANAppearance: { applyTheme() {}, preferences: () => ({}), reducedMotion: {} } }) });
+  const link = page.add("a", { id: "nav-scoring" });
+  page.load("common.js");
+  const { context, document } = page;
+  context.AN = context.window.AN;
+  context.location = new URL("http://agentnave.localhost/chat/");
+  page.add("header", { class: "bar" });
+  page.add("main", { id: "app" });
+  page.load("office-settings.js");
+  context.AN.navigate("/score/");
+  const frame = document.querySelector(".office-score");
+  const messages = [];
+  frame.contentWindow = { postMessage: data => messages.push(data) };
+  const send = (source, data) => events.dispatchEvent(Object.assign(new Event("message"), {
+    source, data: { type: "agentnave:settings", ...data },
+  }));
+  send(frame.contentWindow, { action: "ready" });
+  context.AN.navigate("/settings/");
+  const settings = document.querySelector(".office-settings");
+  settings.contentWindow = { postMessage() {} };
+  for (const score of [true, false, true]) {
+    send(settings.contentWindow, { action: "extensions", values: { score } });
+    assert.equal(link.textContent, score ? "打分" : "选位");
+    assert.equal(frame.title, link.textContent);
+    assert.equal(messages.at(-1).action, "extensions");
+    assert.equal(messages.at(-1).values.score, score);
+  }
+  send(settings.contentWindow, { action: "navigate", path: "/score/#score" });
+  assert.equal(frame.hidden, false);
+  assert.ok(messages.some(message => message.action === "section" && message.hash === "#score"));
 });
 
 test("each extension saves its own switch, tells the office and rolls back a refused write", async () => {

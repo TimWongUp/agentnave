@@ -16,7 +16,11 @@
     detail: null, filter: "all", view: "grid", topN: null, mainPick: null,
     threshold: null, thresholdSet: false, selected: null, tick: 0, page: "score",
   };
-  try { if (localStorage.getItem(PAGE_KEY) === "picks") state.page = "picks"; } catch { /* the scoring view shows */ }
+  let preferred = "score";
+  try { if (localStorage.getItem(PAGE_KEY) === "picks") preferred = "picks"; } catch { /* use the default */ }
+  if (location.hash === "#score") preferred = "score";
+  const activePage = () => !AN.extensions() ? null : AN.extensions().score === true ? preferred : "picks";
+  state.page = activePage();
   const ui = {};
   let seq = 0, grid = { sig: "", rendered: 0, nodes: [], tail: [] };
   let derived = { id: null, count: -1, hasMeta: false, checks: [] };
@@ -57,8 +61,10 @@
   }
 
   async function loadList() {
+    const mine = seq;
     try {
       const data = await AN.load("/app/scores");
+      if (mine !== seq) return;
       state.tasks = data.tasks || [];
       state.listFailed = false;
       const known = state.tasks.some(item => item.score_id === state.id);
@@ -67,13 +73,13 @@
         if (next !== state.id) pick(next, false);
       }
     } catch {
-      state.listFailed = true;
+      if (mine === seq) state.listFailed = true;
     }
   }
 
   async function loadDetail() {
     const id = state.id, mine = ++seq;
-    if (!id) return;
+    if (!id || state.page !== "score") return;
     for (;;) {
       const fresh = state.detail?.id !== id;
       const from = fresh ? 0 : state.detail.next;
@@ -99,6 +105,7 @@
 
   const detailPending = () => state.id && (state.detail?.id !== state.id || state.detail.more || state.detail.task?.status === "running");
   async function tick() {
+    if (!state.page) return;
     if (state.page === "picks") {
       // The seat-pick stage is live: read every poll (the tray answers an unchanged folder from memory).
       await Picks.load();
@@ -107,7 +114,7 @@
     }
     state.tick++;
     if (state.tasks === null || state.tick % LIST_EVERY === 1) await loadList();
-    if (detailPending()) await loadDetail();
+    if (state.page === "score" && detailPending()) await loadDetail();
     render();
   }
 
@@ -477,17 +484,29 @@
     ui.note.textContent = notes.join(" · ");
   }
 
-  function showPage(page) {
-    if (state.page === page) return;
-    state.page = page;
-    if (page !== "picks") state.tick = 0;
-    try { localStorage.setItem(PAGE_KEY, page); } catch { /* not remembered */ }
+  function syncPage() {
+    const page = activePage();
+    const changed = state.page !== page;
+    if (changed) {
+      seq++; // Invalidate list and paged detail reads before leaving scoring.
+      state.page = page;
+      state.tick = 0;
+    }
     render();
-    tick();
+    if (changed && !AN.isHidden()) tick();
+  }
+
+  function showPage(page) {
+    if (ui.views.hidden || state.page === page) return;
+    preferred = page;
+    try { localStorage.setItem(PAGE_KEY, page); } catch { /* not remembered */ }
+    syncPage();
   }
 
   function render() {
     const picks = state.page === "picks";
+    ui.views.hidden = AN.extensions()?.score !== true;
+    if (!state.page) { ui.head.hidden = ui.body.hidden = true; return; }
     setChecked(ui.views, state.page);
     ui.head.hidden = picks;
     ui.body.hidden = picks;
@@ -570,10 +589,26 @@
     ui.slider.addEventListener("input", () => { state.threshold = Number(ui.slider.value); state.thresholdSet = true; render(); });
   }
 
+  function updateTitle() {
+    if (!AN.extensions()) return;
+    document.title = AN.extensions().score === true ? L("打分 · AgentNave", "Scoring · AgentNave") : L("选位 · AgentNave", "Seat picks · AgentNave");
+  }
+
   build();
+  updateTitle();
+  window.addEventListener("agentnave:extensions", () => {
+    updateTitle();
+    syncPage();
+  });
+  window.addEventListener("hashchange", () => {
+    if (location.hash !== "#score") return;
+    preferred = "score";
+    syncPage();
+  });
   window.addEventListener("message", event => {
     if (window.parent !== window && event.source === window.parent && event.data?.type === "agentnave:settings" && event.data.action === "language") {
       AN.setLanguage(event.data.language);
+      updateTitle();
       build(); grid = { sig: "", rendered: 0, nodes: [], tail: [] };
       render();
     }
