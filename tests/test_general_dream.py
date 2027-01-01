@@ -164,8 +164,9 @@ def test_prompt_limits_taste_to_cross_project_aesthetics_and_explicit_examples(
 ) -> None:
     plan = _plan(data, memory, [_source(_one_session(tmp_path))])
     prompt = build_batch_prompt(plan, 0)
-    assert "example：taste.md 及其子页只记跨项目成立的个人审美取向" in prompt
-    assert "用户明确偏爱或排斥的具体作品、设计风格及理由" in prompt
+    assert "example：只记跨项目成立的个人审美取向" in prompt
+    assert "用户明确偏爱或排斥的具体作品、设计风格及理由 → 只能 taste.md 及其子页" in prompt
+    assert "只有用户明确表达了通用审美原则，才从部件反馈中提取品味" in prompt
     assert "不把单个项目中具体组件或控件的一次性评审意见、修改细节或原型取舍写成品味" in prompt
     assert "必须抽象为跨项目成立的审美表达" in prompt
     assert "具体部件最多在括号里作简短举例" in prompt
