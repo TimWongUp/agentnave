@@ -204,9 +204,10 @@ impl Hosts {
                 _ => continue,
             };
             let dispatch = dispatch_entry(&host, document, t3);
-            let manage_wait_bg =
+            let ordinary_antigravity =
                 host.boss == "antigravity" && !split::is_t3_antigravity_row(host.id);
             let wait_bg = wants_background_wait(&host);
+            let wait_eager = ordinary_antigravity && dispatch == Some("start_agent");
             let wait_bg_marker = json!("always");
             for path in &host.user_layers {
                 if !path.exists() {
@@ -229,7 +230,7 @@ impl Hosts {
                             match row {
                                 Some(row) if row == host.id => {
                                     expose_dispatch(entry, key, field, &marker, dispatch);
-                                    if manage_wait_bg {
+                                    if ordinary_antigravity {
                                         reconcile_tool_marker(
                                             entry,
                                             "tools",
@@ -238,11 +239,14 @@ impl Hosts {
                                             &wait_bg_marker,
                                             wait_bg,
                                         );
+                                        reconcile_tool_marker(
+                                            entry, "tools", "wait", "eager", &marker, wait_eager,
+                                        );
                                     }
                                 }
                                 None | Some("") => {
                                     expose_dispatch(entry, key, field, &marker, None);
-                                    if manage_wait_bg {
+                                    if ordinary_antigravity {
                                         reconcile_tool_marker(
                                             entry,
                                             "tools",
@@ -250,6 +254,9 @@ impl Hosts {
                                             "background",
                                             &wait_bg_marker,
                                             false,
+                                        );
+                                        reconcile_tool_marker(
+                                            entry, "tools", "wait", "eager", &marker, false,
                                         );
                                     }
                                 }
