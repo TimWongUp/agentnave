@@ -1,7 +1,7 @@
 "use strict";
 // The office's two looks. They are one office: who stands where, how large, and what is written is the same in both, and only
 // what the rims, the lines, the supervisor's dial and the sign of whoever is at work are made of differs. Clockwork has gears
-// and chains (office-gears.js) and a dial that is a clock; tide has water, and a dial with the moon as it is today.
+// and chains (office-gears.js) and the movement they belong to, which tells the time; tide has water, and the moon as it is today.
 // What is here is the dial, what people sit at, and the signs beside text; their colours are in office-look.css.
 globalThis.OfficeLook = (() => {
   const root = document.documentElement, listen = globalThis.window?.addEventListener?.bind(window) || (() => {});
@@ -57,36 +57,286 @@ globalThis.OfficeLook = (() => {
   const arc = (r, end) => `M${on(r, -end)}A${r.toFixed(1)} ${r.toFixed(1)} 0 0 0 ${on(r, end)}`;
   const back = (r, end) => `L${on(r, end)}A${r.toFixed(1)} ${r.toFixed(1)} 0 0 1 ${on(r, -end)}Z`;
 
-  // ---- a look: `plate` is what the supervisor's dial has on it and `hand` what goes round on that; `tell` sets the dial to the
-  // time and says in how many ms it has to be told again; `mini` is the sign of whoever is at work beside text, and `live` what
-  // is added to it where it moves. `desk` and `table` are what people sit at.
+  // ---- the supervisor's movement: an epicyclic train around whoever sits in the middle of it. The barrel's wall carries a ring
+  // of teeth that stands still; a sun wheel under the glass drives three planets round inside that, once a minute, so where the first of them
+  // is, is the second. That one is a flying tourbillon, the next a centre wheel, the third an open barrel. All are of one module, so they
+  // mesh at every moment: RING = SUN + 2 * PLANET, a planet turns RING / PLANET times as it goes round once, and the sun 1 + RING / SUN times.
+  // In px of the supervisor's ring (232 of them from its middle), degrees clockwise from twelve.
+  const RING = 180, PLANET = 30, SUN = 120, MOD = 254.5 / (RING / 2), ORBIT = (MOD * (RING - PLANET)) / 2, SPAN = 232, PITCH = 36, ZOOM = (MOD * PLANET) / 2 / PITCH; // a planet is drawn with a pitch circle of 36
+  const rad = (deg) => (deg * Math.PI) / 180, polar = (r, deg) => `${(r * Math.sin(rad(deg))).toFixed(2)} ${(-r * Math.cos(rad(deg))).toFixed(2)}`;
+  const shape = (cls, d, more) => svg("path", { class: cls, d, ...more }), round = (r, way = 1) => `M${r} 0A${r} ${r} 0 1 ${way} ${-r} 0A${r} ${r} 0 1 ${way} ${r} 0Z`;
+  const circle = (cls, r, more) => svg("circle", { class: cls, r, ...more }), spin = (deg, ...kids) => svg("g", { transform: `rotate(${deg})` }, ...kids), move = (x, y, ...kids) => svg("g", { transform: `translate(${x} ${y})` }, ...kids);
+  const many = (n, make) => Array.from({ length: n }, (_, i) => make((i * 360) / n, i));
+  // The outline of a wheel with involute teeth, one of them at twelve. `play`: air between two flanks, taken off this one.
+  function toothed(z, up, down, play = 0.5, mod = MOD) {
+    const r = (mod * z) / 2, base = r * Math.cos(rad(20)), inv = (at) => { const a = Math.acos(Math.min(1, base / at)); return Math.tan(a) - a; };
+    const half = (at) => ((Math.PI / 2 / z + inv(r) - inv(Math.max(base, at)) - play / 2 / r) * 180) / Math.PI, low = r - down * mod, high = r + up * mod, steps = [low, r - down * mod * 0.35, r, r + up * mod * 0.6, high];
+    return `M${many(z, (a) => [...steps.map((at) => polar(at, a - half(at))), ...steps.toReversed().map((at) => polar(at, a + half(at)))].join("L")).join("L")}Z`;
+  }
+  // `n` holes that leave as many arms, each `web` wide, between two radii.
+  const crossed = (n, low, high, web) => many(n, (a) => { const from = (r) => a + ((web / 2 / r) * 180) / Math.PI, to = (r) => a + 360 / n - ((web / 2 / r) * 180) / Math.PI; return `M${polar(low, from(low))}L${polar(high, from(high))}A${high} ${high} 0 0 1 ${polar(high, to(high))}L${polar(low, to(low))}A${low} ${low} 0 0 0 ${polar(low, from(low))}Z`; }).join("");
+  const sector = (low, high, half) => `M${polar(low, -half)}L${polar(high, -half)}A${high} ${high} 0 0 1 ${polar(high, half)}L${polar(low, half)}A${low} ${low} 0 0 0 ${polar(low, -half)}Z`;
+  const coil = (from, to, turns) => { const n = Math.round(turns * 24); return `M${Array.from({ length: n + 1 }, (_, i) => polar(from + ((to - from) * i) / n, (i * 360) / 24)).join("L")}`; };
+  const bolt = (x, y, r, slot) => move(x, y, circle("mv-sunk", r + 0.9), circle("mv-bolt", r), shape("mv-slot", `M${-r * 0.8} 0H${r * 0.8}`, { transform: `rotate(${slot})`, "stroke-width": r * 0.34 }));
+  const ruby = (x, y, r) => move(x, y, circle("mv-sunk", r * 1.75), circle("mv-chaton", r * 1.55), circle("mv-ruby", r), svg("ellipse", { class: "mv-ruby-hi", cx: -r * 0.3, cy: -r * 0.38, rx: r * 0.42, ry: r * 0.28 }), circle("mv-oil", r * 0.26));
+  // The glass the supervisor sits on. It is as round as the movement leaves room for, and goes out as a bridge would where there is something
+  // to read: above to the model's name, below to what they are at. `half`: degrees to either side; `high`: how far out.
+  const STAGE = 193, CAP = 226, DEEP = 244;
+  const lobe = (mid, half, high) => {
+    const step = high - STAGE, foot = Math.min(12, step * 0.36), head = Math.min(9, step * 0.28), flare = Math.min(6, step * 0.2), at = (r, deg, way) => polar(r, mid + way * deg), round = 2.6 * (head / 9);
+    return [`${at(STAGE, half + flare, -1)}Q${at(STAGE + 1, half + 0.6, -1)} ${at(STAGE + foot, half, -1)}L${at(high - head, half, -1)}Q${at(high, half, -1)} ${at(high, half - round, -1)}A${high} ${high} 0 0 1 ${at(high, half - round, 1)}Q${at(high, half, 1)} ${at(high - head, half, 1)}L${at(STAGE + foot, half, 1)}Q${at(STAGE + 1, half + 0.6, 1)} ${at(STAGE, half + flare, 1)}`, half + flare];
+  };
+  const pane = ({ top = 0, low = 0, deep = CAP }) => {
+    const lobes = [...(top ? [lobe(0, top, CAP)] : []), ...(low ? [lobe(180, low, deep)] : [])];
+    if (!lobes.length) return round(STAGE);
+    const rest = lobes.length === 1 ? 1 : 0; // the way round to the next of them
+    return `M${lobes.map(([d]) => d).join(`A${STAGE} ${STAGE} 0 ${rest} 1 `)}A${STAGE} ${STAGE} 0 ${rest} 1 ${lobes[0][0].split("Q")[0]}Z`;
+  };
+  const radial = (id, r, stops, more) => svg("radialGradient", { id, gradientUnits: "userSpaceOnUse", cx: 0, cy: 0, r, ...more }, ...stops.map(([offset, cls, opacity]) => svg("stop", { offset, class: cls, ...(opacity !== undefined && { "stop-opacity": opacity }) })));
+  const falls = (id, r, stops) => svg("linearGradient", { id, gradientUnits: "userSpaceOnUse", x1: -r * 0.5, y1: -r * 0.866, x2: r * 0.5, y2: r * 0.866 }, ...stops.map(([offset, cls, opacity]) => svg("stop", { offset, class: cls, ...(opacity !== undefined && { "stop-opacity": opacity }) })));
+
+  // Each part that moves is a layer of its own, `half` px to either side of the middle of the dial or of what carries it.
+  function part(half, within, cls, ...kids) {
+    const node = document.createElement("i"), wide = (100 * half) / within;
+    node.className = `mv-part ${cls}`;
+    Object.assign(node.style, { left: `${50 - wide / 2}%`, top: `${50 - wide / 2}%`, width: `${wide}%`, height: `${wide}%` });
+    if (kids.length) node.append(svg("svg", { viewBox: `${-half} ${-half} ${2 * half} ${2 * half}` }, ...kids));
+    return node;
+  }
+  const away = (half) => `translateY(${((-100 * ORBIT) / (2 * half * ZOOM)).toFixed(4)}%)`; // in parts of itself, so it holds at any zoom
+
+  function movement() {
+    const teeth = toothed(PLANET, 0.65, 0.8, 0.5, (2 * PITCH) / PLANET), HALF = 46, stage = pane({ top: 30 }), glass = (cls, more) => shape(`mv-glass ${cls}`, stage, more);
+    // ---- what stands still, lowest first: the main plate in its well, then the ring of teeth and the rim
+    const pearls = [248, 238.6, 229.2, 219.8, 210.4, 201].map((r, k) => many(Math.round((2 * Math.PI * r) / 9), (a) => { const [x, y] = polar(r, a + k * 1.1).split(" ").map(Number); return [5.6, 3.1].map((q) => `M${(x - q * 0.9).toFixed(1)} ${(y + q * 0.45).toFixed(1)}A${q} ${q} 0 0 1 ${(x + q * 0.6).toFixed(1)} ${(y - q * 0.8).toFixed(1)}`).join(""); }).join("")).join("");
+    const floor = part(300, SPAN, "mv-floor",
+      svg("defs", {}, radial("mv-well", 262, [[0.66, "mv-deep"], [0.8, "mv-bed"], [0.95, "mv-bed"], [1, "mv-deep"]]), radial("mv-drop", 292, [[0.94, "s-drop"], [1, "s-drop0"]]), radial("mv-glow", 258, [[0.68, "mv-mood", 0.95], [0.84, "mv-mood", 0.28], [1, "mv-mood", 0]])),
+      shape("fall", round(292) + round(268, 0), { fill: "url(#mv-drop)", transform: "translate(2.5 5)" }), circle("mv-deep", 268), circle("", 262, { fill: "url(#mv-well)" }), shape("mv-pearls", pearls), circle("mv-lamp", 258, { fill: "url(#mv-glow)" }));
+    // ---- the sun, of which the glass shows the teeth
+    const sun = part(190, SPAN, "mv-sun", shape("mv-steel", toothed(SUN, 0.65, 0.8) + crossed(10, 138, 157, 7)), circle("mv-steel-hi", 164.5), circle("mv-line", 161));
+    // ---- the carrier: a ring and arms under the planets, and between two of them a weight
+    const wing = (by) => { const [low, high] = [ORBIT - 15 - by, ORBIT + 19 + by], e = 27 + by * 0.25; return `M${polar(ORBIT - 2.5 - by, -e)}C${polar(ORBIT - 3, -e + 8)} ${polar(low, -e + 6)} ${polar(low, -e + 13)}A${low} ${low} 0 0 1 ${polar(low, e - 13)}C${polar(low, e - 6)} ${polar(ORBIT - 3, e - 8)} ${polar(ORBIT - 2.5 - by, e)}L${polar(ORBIT + 2.5 + by, e)}C${polar(ORBIT + 3, e - 8)} ${polar(high, e - 6)} ${polar(high, e - 13)}A${high} ${high} 0 0 0 ${polar(high, -e + 13)}C${polar(high, -e + 6)} ${polar(ORBIT + 3, -e + 8)} ${polar(ORBIT + 2.5 + by, -e)}Z`; };
+    const weight = (a) => spin(a, shape("mv-plate-drop", wing(2)), shape("mv-plate-edge", wing(1.9)), shape("mv-plate", wing(0)), ...Array.from({ length: 9 }, (_, i) => spin(-14 + i * 3.5, shape("mv-stripe", sector(ORBIT - 14.4, ORBIT + 18.4, 0.82)))), shape("mv-line", wing(-2)), ...[-1, 1].map((way) => { const [x, y] = polar(ORBIT + 2, way * 9).split(" "); return bolt(x, y, 3.2, way * 38); }));
+    const arm = (a) => spin(a, shape("mv-plate-edge", "M-15-120L-9.6-196V-218H9.6V-196L15-120Z"), shape("mv-plate", "M-13-120L-7.8-196V-218H7.8V-196L13-120Z"));
+    const carrier = part(250, SPAN, "mv-carrier", circle("mv-hoop-drop", ORBIT), circle("mv-hoop-edge soft", ORBIT), circle("mv-hoop-edge", ORBIT), circle("mv-hoop soft", ORBIT), circle("mv-hoop", ORBIT), ...[0, 120, 240].map(arm), circle("mv-line", ORBIT - 2.6), circle("mv-line", ORBIT + 2.6), ...[60, 180, 300].map(weight), ...[0, 120, 240].map((a) => spin(a, move(0, -ORBIT, circle("mv-halo far", 52), circle("mv-halo", 47.5)))));
+    // ---- the second planet: a gilt centre wheel, its arms bevelled, a steel one of five on the same arbor
+    const second = part(HALF, SPAN / ZOOM, "mv-planet", shape("mv-gilt", teeth + crossed(5, 9, 28.4, 4.4), { "fill-rule": "evenodd" }), circle("mv-gilt-hi", 29.3), circle("mv-gilt-lo", 32.4), shape("mv-gilt-ray", many(60, (a) => `M${polar(29.6, a)}L${polar(32.2, a)}`).join("")),
+      shape("mv-steel", toothed(10, 0.55, 0.7) + crossed(5, 5.4, 9.6, 2.4), { "fill-rule": "evenodd" }), circle("mv-steel-hi", 11), ruby(0, 0, 3));
+    // ---- the third: a barrel without its lid, the spring wound up in it
+    const third = part(HALF, SPAN / ZOOM, "mv-planet", shape("mv-steel", teeth + round(30.6, 0), { "fill-rule": "evenodd" }), circle("mv-drum", 30.6), shape("mv-spring-drop", coil(8, 29.4, 8.25)), shape("mv-spring", coil(8, 29.4, 8.25)), shape("mv-spring-hi", coil(8, 29.4, 8.25)), circle("mv-steel-hi", 30.9), circle("mv-steel-lo", 32.6),
+      circle("mv-sunk", 9), shape("mv-gilt", `${many(12, (a) => `${polar(8.6, a)}L${polar(6.6, a + 4)}`).join("L").replace(/^/, "M")}Z`), shape("mv-plate", "M-3.4-3.4H3.4V3.4H-3.4Z"), circle("mv-bolt", 1.9));
+    // ---- the first: the tourbillon. What carries it stays upright, so its shadow and the light on it stay where the light is; the cage turns
+    // in that, and in the cage what beats: the escape wheel, the lever, the balance and its spring.
+    const hero = part(HALF, SPAN / ZOOM, "mv-hero", svg("defs", {}, radial("mv-hero-drop", 47, [[0.76, "s-drop"], [1, "s-drop0"]])), circle("", 47, { fill: "url(#mv-hero-drop)", transform: "translate(2 4)" }));
+    const cage = part(HALF, HALF, "mv-cage", circle("mv-drum", 31), shape("mv-steel", teeth + round(30.4, 0), { "fill-rule": "evenodd" }), circle("mv-steel-hi", 30.9), circle("mv-steel-lo", 33), ...[90, 210, 330].map((a) => spin(a, shape("mv-steel dull", "M-2.6 0L-1.6-31H1.6L2.6 0Z"))), circle("mv-steel dull", 6), move(0, -21.4, circle("mv-sunk", 2.4)));
+    const E = 9, [escY, forkY] = [-20.6, -9.9];
+    const escape = part(E, HALF, "mv-escape", shape("mv-gilt", `M${many(15, (a) => `${polar(5.9, a - 9)}L${polar(7.9, a + 2)}L${polar(7.7, a + 4.4)}L${polar(5.9, a + 4)}`).join("L")}Z${crossed(3, 2, 4.9, 1.2)}`, { "fill-rule": "evenodd" }), circle("mv-ruby", 0.9));
+    const lever = part(E, HALF, "mv-lever", shape("mv-steel", "M-5.4-4.6L-4.2-5.4L-1.4-1.3L-.8-1.5H.8L1.4-1.3L4.2-5.4L5.4-4.6L1.5 1.1L.8 4.2L1.9 6.2L1.2 6.5L0 5.1L-1.2 6.5L-1.9 6.2L-.8 4.2L-1.5 1.1Z"), shape("mv-ruby", "M-5.9-5L-4-6.3L-3.4-5.4L-5.3-4.1ZM5.9-5L4-6.3L3.4-5.4L5.3-4.1Z"), circle("mv-ruby", 0.9));
+    for (const [node, y] of [[escape, escY], [lever, forkY]]) node.style.top = `${50 + (100 * (y - E)) / (2 * HALF)}%`;
+    const balance = part(27, HALF, "mv-balance", shape("mv-rim-drop", round(24) + round(19.6, 0)), shape("mv-gilt", round(23.8) + crossed(3, 3.6, 19.4, 2.8), { "fill-rule": "evenodd" }), circle("mv-gilt-hi", 20.2), circle("mv-gilt-lo", 22.6), ...many(12, (a, i) => spin(a, shape(i % 3 ? "mv-gilt-screw" : "mv-bolt", i % 3 ? "M-1.3-23H1.3V-25.7H-1.3Z" : "M-1.7-22.8H1.7V-26.4H-1.7Z"))), circle("mv-steel", 4.4), shape("mv-ruby", "M-.8-3.9H.8V-5.6H-.8Z"));
+    const spring = part(16, HALF, "mv-hair", shape("mv-hairspring", coil(3.2, 14.6, 6.4)));
+    const top = part(HALF, HALF, "mv-bridge", ...[30, 150, 270].map((a) => spin(a, shape("mv-plate-drop", "M-3.4-4L-2.2-25A3.6 3.6 0 0 0-5-31.6A32 32 0 0 1 5-31.6A3.6 3.6 0 0 0 2.2-25L3.4-4Z"), shape("mv-polish-lo", "M-2.6-4L-1.7-25Q-1.9-28.6-4.6-31.9A32.2 32.2 0 0 1 4.6-31.9Q1.9-28.6 1.7-25L2.6-4Z"), shape("mv-polish", "M0-4V-32.2A32.2 32.2 0 0 0-4.6-31.9Q-1.9-28.6-1.7-25L-2.6-4Z"), bolt(0, -30.2, 1.7, 30 + a))), circle("mv-polish", 5.8), circle("mv-steel-lo", 5.8), ruby(0, 0, 2.7));
+    cage.append(escape, lever, balance, spring, top);
+    hero.append(cage);
+    // ---- over all that moves: the ring it rolls in, the hours, the hands, the glass and what the light does on it
+    // The hours are twelve bars of one kind, in two halves to either side of their ridge; one of them is towards the light.
+    const bars = (lit) => many(12, (a) => [-1, 1].filter((way) => (Math.sin(rad(a) + 0.52) < 0 === way > 0) === lit).map((way) => { const half = ((way * 2) / 262) * (180 / Math.PI); return `M${polar(257, a)}L${polar(265, a)}L${polar(265, a + half)}L${polar(257, a + half)}Z`; }).join("")).join("");
+    const hand = (name, r, hole, w, tip) => { const way = (k) => `M0-150H${k * w * 1.25}L${k * w}${-(r - hole - 1.2)}A${hole + 2.6} ${hole + 2.6} 0 0 ${k > 0 ? 0 : 1} ${k * w * 0.9}${-(r + hole + 2)}L0${-tip}V${-(r + hole)}A${hole} ${hole} 0 0 ${k > 0 ? 1 : 0} 0${-(r - hole)}Z`; return [move(1.6, 3.2, svg("g", { class: `${name} mv-hand-drop` }, shape("", way(1) + way(-1)))), svg("g", { class: name }, shape("mv-hand-rim", way(1) + way(-1)), shape("mv-hand", way(1)), shape("mv-hand-hi", way(-1)))]; };
+    const over = part(300, SPAN, "mv-over",
+      svg("defs", {}, falls("mv-ring", 262, [[0, "s-hi"], [0.2, "s-mid"], [0.38, "s-lo"], [0.5, "s-mid"], [0.64, "s-lo"], [0.84, "s-hi"], [1, "s-mid"]]), falls("mv-edge", 262, [[0, "s-edge-hi"], [0.5, "s-edge"], [1, "s-edge-lo"]]), falls("mv-edge-in", 262, [[0, "s-edge-lo"], [0.5, "s-edge"], [1, "s-edge-hi"]]), falls("mv-sheen", 255, [[0, "mv-white", 0.2], [0.3, "mv-white", 0], [0.7, "mv-black", 0], [1, "mv-black", 0.26]]),
+        radial("mv-wall", 257, [[0.9, "mv-black", 0], [1, "mv-black", 0.55]]), radial("mv-glass", 226, [[0, "mv-bg", 1], [0.62, "mv-bg", 1], [0.75, "mv-bg", 0.76], [0.8, "mv-bg", 0.4], [0.84, "mv-bg", 0.1], [0.862, "mv-bg", 0.985], [1, "mv-bg", 0.985]]), radial("mv-lower", 193, [[0, "mv-bg", 1], [0.74, "mv-bg", 0.96], [0.86, "mv-bg", 0.6], [1, "mv-bg", 0.28]]), radial("mv-aura", 178, [[0.12, "mv-disc", 1], [1, "mv-disc", 0]], { cy: -28 }), ...[0, 1].map((n) => radial(`mv-name${n}`, 1, [[0, "mv-bg", 0.97], [0.74, "mv-bg", 0.95], [1, "mv-bg", 0]], { class: "mv-name", gradientTransform: "scale(.001)" })),
+        svg("clipPath", { id: "mv-pane" }, glass("mv-around", { "clip-rule": "evenodd" })), svg("clipPath", { id: "mv-stage" }, glass(""))),
+      glass("mv-dusk mv-around", { "fill-rule": "evenodd" }),
+      shape("", round(257) + round(226, 0), { fill: "url(#mv-wall)", transform: "translate(-1 -2)" }),
+      // the rim, from 266.9 to 276.3: bare metal, satin between two polished bevels
+      circle("mv-rim", 271.5), circle("mv-rim-in", 267.9, { stroke: "url(#mv-edge-in)" }), circle("mv-rim-out", 274.9, { stroke: "url(#mv-edge)" }),
+      shape("mv-crown-drop", round(266.6) + toothed(RING, 0.8, 0.65, -0.7), { transform: "translate(1 2.2)", "fill-rule": "evenodd" }), shape("mv-crown", round(266.6) + toothed(RING, 0.8, 0.65, -0.7), { fill: "url(#mv-ring)", stroke: "url(#mv-edge-in)", "fill-rule": "evenodd" }), circle("mv-crown-edge", 266, { stroke: "url(#mv-edge)" }),
+      shape("mv-minutes", many(60, (a, i) => (i % 5 ? `M${polar(261.6, a)}L${polar(265, a)}` : "")).join("")), shape("mv-bar-drop", bars(true) + bars(false), { transform: "translate(.7 1.2)" }), shape("gold-hi", bars(true)), shape("gold-lo", bars(false)),
+      ...hand("hour", 231, 6.6, 4.6, 255), ...hand("minute", 247, 3.6, 2.7, 267),
+      svg("g", { "clip-path": "url(#mv-pane)" }, circle("", 256, { fill: "url(#mv-sheen)" }), shape("mv-gloss", "M-300-40L40-300H96L-300 4ZM-300 22L120-300H134L-300 34Z"), glass("mv-stage-drop far", { transform: "translate(3 7)" }), glass("mv-stage-drop", { transform: "translate(1.6 3.6)" })),
+      glass("mv-bezel", { stroke: "url(#mv-edge)" }), glass("mv-groove"), glass("mv-enamel"), glass("mv-groove in"),
+      svg("g", { "clip-path": "url(#mv-stage)" }, glass("", { fill: "url(#mv-glass)" }), glass("", { fill: "url(#mv-lower)" }), ...[0, 1].map((n) => circle("", DEEP, { fill: `url(#mv-name${n})` })), circle("mv-aura", 193, { fill: "url(#mv-aura)" }), glass("mv-rim-light")));
+    const dial = part(SPAN, SPAN, "mv-dial");
+    dial.append(floor, sun, carrier, second, third, hero, over);
+    // Where each is when the first planet stands at `t` degrees: [what, how].
+    const rolling = (from) => (t) => `rotate(${(t + from).toFixed(3)}deg) ${away(HALF)} rotate(${(((-(t + from)) * RING) / PLANET).toFixed(3)}deg)`;
+    dial.train = [[carrier, (t) => `rotate(${t.toFixed(3)}deg)`], [sun, (t) => `rotate(${(t * (1 + RING / SUN)).toFixed(3)}deg)`], [hero, (t) => `rotate(${t.toFixed(3)}deg) ${away(HALF)} rotate(${(-t).toFixed(3)}deg)`], [cage, (t) => `rotate(${(t * (1 - RING / PLANET)).toFixed(3)}deg)`], [second, rolling(120)], [third, rolling(240)]];
+    dial.beats = { balance, spring, lever, escape };
+    for (const node of dial.querySelectorAll(".mv-around")) node.setAttribute("d", round(255) + stage);
+    return dial;
+  }
+  // The glass goes out to what is written as far as that is long, so as much of the movement is seen as can be. What is below is measured where
+  // it stands, in parts of the ring, as its place and size go with the window; `AIR`: what is left clear between it and the line of the state.
+  const AIR = 13, ROOM = 4; // and the steps in which the glass is cut, so that it does not change with every digit
+  function cover(dial, host) {
+    if (!host?.offsetWidth) return;
+    const long = host.querySelector(".arc-meta text")?.getComputedTextLength?.() || 0, frame = host.querySelector(".boss-ring")?.getBoundingClientRect?.();
+    const top = long ? Math.min(75, Math.max(20, 2 * Math.ceil((((long / 2 + 15) / 208) * 180) / Math.PI / 2))) : 0;
+    const lines = [], corners = [];
+    for (const line of frame?.width ? host.querySelectorAll(".label > *") : []) {
+      const box = line.getBoundingClientRect(), k = (2 * SPAN) / frame.width, half = (box.width * k) / 2, [from, to] = [box.top, box.bottom].map((y) => (y - frame.top) * k - SPAN);
+      if (!half || !line.textContent) continue;
+      lines.push([0, (from + to) / 2, half * 1.55 + 14, (to - from) * 0.95 + 8].map(Math.round));
+      for (const y of [from, to]) corners.push([Math.hypot(half, y) + AIR, Math.atan2(half, y)]);
+    }
+    // it goes out where a corner would not fit in the round, and then wide enough for those close to where it begins as well
+    const deepest = Math.max(0, ...corners.map(([r]) => r)), low = deepest > STAGE ? ROOM * Math.ceil(Math.max(...corners.map(([r, a]) => (r > STAGE - 8 ? ((a + AIR / r) * 180) / Math.PI : 0))) / ROOM) : 0;
+    const deep = Math.min(DEEP, Math.max(STAGE + 17, ROOM * Math.ceil(deepest / ROOM)));
+    const cut = [top, low, deep, ...lines].join();
+    if (dial.cut === cut) return;
+    dial.cut = cut;
+    const d = pane({ top, low, deep });
+    for (const node of dial.querySelectorAll(".mv-glass")) node.setAttribute("d", (node.classList.contains("mv-around") ? round(255) : "") + d);
+    // what goes by under them does not show through between their letters
+    dial.querySelectorAll(".mv-name").forEach((node, i) => { const [x, y, wide, high] = lines[i] || [0, 0, 0.001, 0.001]; node.setAttribute("gradientTransform", `translate(${x} ${y}) scale(${wide} ${high})`); });
+  }
+
+  // ---- what keeps it going. All of the train runs on one time, the second of the minute, so nothing of it ever falls out of mesh: at work it
+  // goes round evenly, as a good watch does, and while there is nothing to do it stands, and the balance swings out. It stops on a full second,
+  // when the balance is in the middle. It goes round a million times and not for ever, as nothing without an end can be run backwards to the time.
+  const MINUTE = 60000, FAR = 10 * MINUTE, CATCH = 1400;
+  function pacing(dial) {
+    let goes = null, train = [], beats = [], catching = 0, stood = null, away = false; // `goes` is null before it was first told; `away`: nobody saw it since
+    const canMove = typeof dial.animate === "function", stand = (t) => { for (const [node, how] of dial.train) node.style.transform = how(t); };
+    const second = (now) => now.getTime() % MINUTE;
+    const clear = (runs) => { for (const run of runs) run.cancel(); return []; };
+    function beat() {
+      beats = clear(beats);
+      const { balance, spring, lever, escape } = dial.beats, FAR_OUT = 128, sine = ["cubic-bezier(.39, .575, .565, 1)", "cubic-bezier(.37, 0, .63, 1)", "cubic-bezier(.47, 0, .745, .715)"];
+      const go = (node, keys, duration, iterations = Infinity) => node.animate(keys, { duration, iterations });
+      if (!goes) { // swings out
+        const dying = (part) => [0, 70, -42, 24, -11, 4, 0].map((v) => ({ transform: `rotate(${v * part}deg)`, easing: sine[1] }));
+        beats = [go(balance, dying(1), 3000, 1), go(spring, dying(0.4), 3000, 1)];
+        return;
+      }
+      const swing = (at) => [[0, 0], [0.25, 1], [0.75, -1], [1, 0]].map(([offset, v], i) => ({ offset, transform: at(v * FAR_OUT), easing: sine[i] }));
+      beats = [go(balance, swing((v) => `rotate(${v}deg)`), 1000), go(spring, swing((v) => `rotate(${(v * 0.4).toFixed(2)}deg) scale(${(1 - v * 0.00075).toFixed(4)})`), 1000),
+        go(lever, [[0, 0], [0.05, -9], [0.47, -9], [0.53, 9], [0.97, 9], [1, 0]].map(([offset, v]) => ({ offset, transform: `rotate(${v}deg)` })), 1000),
+        // a tooth is let go at every other beat: ten of them, and one of its three arms is where the one before it was
+        go(escape, Array.from({ length: 10 }, (_, i) => [{ offset: (i + 0.06) / 10, transform: `rotate(${12 * i}deg)` }, { offset: (i + 0.24) / 10, transform: `rotate(${12 * (i + 1)}deg)` }]).flat(), 5000)];
+    }
+    const halt = (unseen = false) => { clearTimeout(catching); catching = 0; away ||= unseen; for (const run of [...train, ...beats]) if (run.playState === "running") run.pause?.(); };
+    return {
+      halt,
+      drop() { halt(); train = clear(train); beats = clear(beats); goes = stood = null; away = false; },
+      // `still`: nothing may move, and it stands where it is best seen. Returns whether it has to be told of every second.
+      keep(now, works, still, resting) {
+        const at = second(now), fresh = !train.length;
+        if (!canMove || still) { this.drop(); stand(222); return false; }
+        if (resting) { if (fresh && stood === null) stand(at * 0.006); halt(); return false; }
+        if (!works) {
+          if (fresh) { if (goes === null) { goes = false; stand((stood = at) * 0.006); } return false; } // nothing is made to run before it does
+          if (!goes) return false;
+          if (now.getMilliseconds() >= 90) return true; // on the next full second
+          goes = false;
+          halt(); beat();
+          return false;
+        }
+        const glide = goes !== null && !away; // where it can be seen no wheel jumps
+        away = false;
+        if (!goes) {
+          goes = true;
+          if (fresh) { stand(at * 0.006); train = dial.train.map(([node, how]) => node.animate([{ transform: how(0) }, { transform: how(360) }], { duration: MINUTE, iterations: 1e6 })); for (const run of train) run.currentTime = FAR + (stood ?? at); stood = null; }
+          beat();
+        }
+        for (const run of beats) if (run.playState === "paused") run.play?.();
+        // behind the time after a rest, it goes there by the shorter way, every wheel in mesh as it does
+        const off = ((at - (train[0].currentTime % MINUTE) + 1.5 * MINUTE) % MINUTE) - MINUTE / 2;
+        if (catching) return true;
+        if (Math.abs(off) > 400 && glide) {
+          for (const run of train) { run.playbackRate = 1 + off / CATCH; run.play?.(); }
+          catching = setTimeout(() => { catching = 0; const t = FAR + second(new Date()); for (const run of train) { run.playbackRate = 1; run.currentTime = t; } }, CATCH);
+        } else if (Math.abs(off) > 60 || train[0].playState !== "running") for (const run of train) { run.playbackRate = 1; run.currentTime = FAR + at; run.play?.(); }
+        return true;
+      },
+    };
+  }
+
+  // ---- what the supervisor sits at, whatever the host: one more bridge of the movement. Its plate stands inside the glass and its two legs come
+  // down along the edge of that as the claws outside go round a wheel, each to an eye with a screw in it, so nothing of it is before the movement.
+  // In the box of a desk, where the middle of the glass is at CX CY; the chair is in a box of 266 by 266, where only what its sitter leaves free is seen.
+  const CX = 199.5, CY = 75.9, about = (r, deg) => `${(CX + r * Math.sin(rad(deg))).toFixed(2)} ${(CY - r * Math.cos(rad(deg))).toFixed(2)}`;
+  function bridgeDesk() {
+    const top = "M55 65.5H344Q350 65.5 353.4 69.4L373 92.4Q376.4 97.4 370 98.2Q199.5 104.6 29 98.2Q22.6 97.4 26 92.4L45.6 69.4Q49 65.5 55 65.5Z", brink = "Q376.4 97.4 370 98.2Q199.5 104.6 29 98.2Q22.6 97.4 26 92.4";
+    // the yoke: what is seen of the plate from before, and the legs, in one piece
+    const R = 175.4, half = (x) => 2 * CX - x, foot = [about(168, 239.2), about(168, 120.8)].map((at) => at.split(" ").map(Number)), yoke = `M24.6 95.4Q199.5 105.4 374.4 95.4L${about(R, 98)}A${R} ${R} 0 0 1 ${about(R, 119)}A7.6 7.6 0 0 1 ${(foot[1][0] - 7.2).toFixed(2)} ${(foot[1][1] - 2.4).toFixed(2)}C${half(66)} 140 ${half(84)} 117.6 ${half(128)} 114.6Q199.5 110.6 128 114.6C84 117.6 66 140 ${(foot[0][0] + 7.2).toFixed(2)} ${(foot[0][1] - 2.4).toFixed(2)}A7.6 7.6 0 0 1 ${about(R, 241)}A${R} ${R} 0 0 1 ${about(R, 262)}Z`;
+    const N = 15, far = (i) => 48 + (303 / N) * i, near = (i) => 30 + (339 / N) * i, stripe = (i) => `M${far(i).toFixed(1)} 66H${(far(i) + 10.4).toFixed(1)}L${(near(i) + 11.8).toFixed(1)} 100H${near(i).toFixed(1)}Z`;
+    return [
+      svg("defs", {}, svg("clipPath", { id: "b-top" }, shape("", top)), svg("clipPath", { id: "b-yoke" }, shape("", yoke)), svg("linearGradient", { id: "b-face", gradientUnits: "userSpaceOnUse", x1: 60, y1: 60, x2: 330, y2: 190 }, ...[[0, "b-s0"], [0.3, "b-s1"], [0.55, "b-s0"], [0.8, "b-s2"], [1, "b-s1"]].map(([offset, cls]) => svg("stop", { offset, class: cls }))), svg("linearGradient", { id: "b-polish", gradientUnits: "userSpaceOnUse", x1: 110, y1: 50, x2: 290, y2: 200 }, ...[[0, "b-p0"], [0.5, "b-p1"], [1, "b-p2"]].map(([offset, cls]) => svg("stop", { offset, class: cls }))), svg("linearGradient", { id: "b-plane", x1: 0, y1: 0, x2: 1, y2: 0.25 }, ...[[0, "b-t0"], [0.45, "b-t1"], [1, "b-t2"]].map(([offset, cls]) => svg("stop", { offset, class: cls })))),
+      // the yoke: its shadow on the glass, a polished bevel lit from the upper left, and a satin face with a line cut along it
+      shape("b-drop", yoke, { transform: "translate(1.6 3.4)" }), shape("b-bevel-lo", yoke, { transform: "translate(.7 1)" }), shape("b-bevel-hi", yoke, { transform: "translate(-.6 -.8)" }), shape("b-edge", yoke), shape("b-face", yoke, { fill: "url(#b-face)" }),
+      svg("g", { "clip-path": "url(#b-yoke)" }, shape("b-grain", Array.from({ length: 34 }, (_, i) => `M${-60 + i * 15} 200L${10 + i * 15} 80`).join("")), shape("b-under", "M20 97.4Q199.5 107.4 379 97.4")), svg("g", { "clip-path": "url(#b-yoke)" }, shape("b-cut", yoke), shape("b-gilt", yoke), shape("b-cut b-cut-in", yoke), shape("b-polish", yoke, { stroke: "url(#b-polish)" })),
+      ...foot.map(([x, y], i) => bolt(x, y, 3.5, [34, -52][i])),
+      // the plate, striped from back to front
+      shape("b-rim", top), shape("b-plane", top, { fill: "url(#b-plane)" }), svg("g", { "clip-path": "url(#b-top)" }, shape("b-stripe", Array.from({ length: N }, (_, i) => stripe(i)).join("")), shape("b-far", "M40 66.3H360")), shape("b-brink-lo", `M373 92.4${brink}`), shape("b-brink", `M373 92.4${brink}`, { transform: "translate(0 -1.1)" }),
+      // a pad of strap leather for the laptop
+      shape("b-pad-drop", "M137 68.6H262Q264.6 68.6 265.6 70.6L273.4 94Q274.2 97 270.6 97H128.4Q124.8 97 125.6 94L133.4 70.6Q134.4 68.6 137 68.6Z"), shape("b-pad", "M137 67.6H262Q264.6 67.6 265.6 69.6L273.4 93Q274.2 96 270.6 96H128.4Q124.8 96 125.6 93L133.4 69.6Q134.4 67.6 137 67.6Z"), shape("b-stitch", "M137.8 69.8H261.2Q262.8 69.8 263.4 71L270.6 92.4Q271 94 269.4 94H129.6Q128 94 128.4 92.4L135.6 71Q136.2 69.8 137.8 69.8Z"),
+      // a steel cup with a knurled foot, and a balance kept under glass
+      svg("ellipse", { class: "b-cast", cx: 82, cy: 82.6, rx: 16, ry: 4 }), shape("b-loop", "M88 60.4Q98.6 58.6 97.8 66.4T87.4 74.2"), shape("b-loop b-loop-lit", "M88 60.4Q98.6 58.6 97.8 66.4T87.4 74.2"), shape("b-cup", "M65.6 55.4H89.6L88.4 77.4Q88.2 82.4 82.6 82.4H72.6Q67 82.4 66.8 77.4Z"), shape("b-cup-lit", "M69 57.6L70 76M72.4 58V77"), shape("b-cup-band", "M66.2 73.8Q77.6 76.6 88.8 73.8L88.4 77.4Q88.2 82.4 82.6 82.4H72.6Q67 82.4 66.8 77.4Z"), shape("b-knurl", Array.from({ length: 9 }, (_, i) => `M${69 + i * 2.2} 76.2V81.4`).join("")), svg("ellipse", { class: "b-lip", cx: 77.6, cy: 55.4, rx: 12, ry: 2.9 }), svg("ellipse", { class: "b-tea", cx: 77.6, cy: 55.8, rx: 10, ry: 2.1 }),
+      svg("ellipse", { class: "b-cast", cx: 325, cy: 82.6, rx: 21, ry: 4.6 }), shape("b-base", "M304 77V80.4A18 4.6 0 0 0 340 80.4V77Z"), svg("ellipse", { class: "b-base b-base-top", cx: 322, cy: 77, rx: 18, ry: 4.6 }), shape("b-post", "M322 77V50"),
+      move(322, 55.6, shape("b-wheel", round(10.4) + crossed(3, 2, 8.2, 1.5), { "fill-rule": "evenodd" }), shape("b-coil", coil(1.8, 6, 3.4)), ...many(9, (a) => spin(a, shape("b-wheel", "M-.8-10.2H.8V-12H-.8Z"))), circle("mv-ruby", 1.4)),
+      shape("b-dome", "M307 77V53A15 15 0 0 1 337 53V77A15 3.8 0 0 1 307 77Z"), shape("b-dome-lit", "M310.4 74V54.4Q310.6 47 315.6 43.4"), shape("b-dome-lit b-dome-thin", "M333.6 72V58"), circle("b-knob", 2, { cx: 322, cy: 36.4 }),
+    ];
+  }
+  // A frame of polished steel, and in it the leather of a strap with its stitches; it stands on five arms, as a wheel has them.
+  function strapChair() {
+    const back = "M84 176C62 158 58 122 67 98C75 77 102 70.6 133 70.6S191 77 199 98C208 122 204 158 182 176Z", pad = "M90 170C72 154 68 124 75.6 102C82 84.6 106 79 133 79S184 84.6 190.4 102C198 124 194 154 176 170Z";
+    const arm = (x, y, w) => `M133 229L${x - w} ${y}L${x + w} ${y + 0.6}L138 236Z`, legs = [[98, 244.6], [168, 244.6]], near = [[73, 252], [193, 252], [133, 257]];
+    const castor = ([x, y], r) => [svg("ellipse", { class: "b-castor", cx: x, cy: y + r * 0.6, rx: r * 0.86, ry: r }), circle("b-hub", r * 0.36, { cx: x, cy: y + r * 0.6 })];
+    const limb = ([x, y], w) => { const way = Math.sign(x - 133); return way ? `M133 ${y > 250 ? 227 : 226}Q${133 + way * 34} ${y - 19} ${x + way * 2} ${y - 6}V${y + 1}Q${133 + way * 32} ${y - 9} 133 ${y > 250 ? 240 : 236}Z` : `M${133 - w} 228L${133 - w * 0.8} ${y + 1}H${133 + w * 0.8}L${133 + w} 228Z`; };
+    return [
+      svg("defs", {}, svg("linearGradient", { id: "b-hide", x1: 0.1, y1: 0, x2: 0.9, y2: 1 }, ...[[0, "b-h0"], [0.5, "b-h1"], [1, "b-h2"]].map(([offset, cls]) => svg("stop", { offset, class: cls })))),
+      svg("ellipse", { class: "b-cast", cx: 135, cy: 259.6, rx: 72, ry: 6 }),
+      ...legs.flatMap((at) => [shape("b-limb b-limb-far", limb(at, 4)), ...castor(at, 4)]), ...near.flatMap((at) => [shape("b-limb", limb(at, 4.6)), ...castor(at, 5.4)]),
+      shape("b-column", "M126 206H140V218H138V231Q138 236 133 236T128 231V218H126Z"), shape("b-column-hi", "M130 207.6V230"),
+      // the back, its frame bevelled towards the light
+      shape("b-frame-lo", back, { transform: "translate(.8 1.2)" }), shape("b-frame", back), shape("b-frame-hi", back, { transform: "translate(-.6 -.8)" }), shape("b-hide", pad, { fill: "url(#b-hide)" }), shape("b-seam", "M108 82.4Q101 122 106 170M158 82.4Q165 122 160 170"), shape("b-stitch", "M93 166C77 152 73 125 80 104.6C85.6 89 108 83.4 133 83.4S180.4 89 186 104.6C193 125 189 152 173 166"),
+      ...[1, -1].map((way) => svg("g", way < 0 ? { transform: "translate(266 0) scale(-1 1)" } : {}, shape("b-limb", "M60 160Q56 182 76 196L82 190Q66 178 68 160Z"), svg("rect", { class: "b-frame", x: 46, y: 147, width: 36, height: 13, rx: 6.5 }), svg("rect", { class: "b-hide", x: 48.4, y: 147.4, width: 31.2, height: 8.6, rx: 4.3, fill: "url(#b-hide)" }))),
+      shape("b-frame", "M72 178H194Q206 178 205 192Q204 212 190 212H76Q62 212 61 192Q60 178 72 178Z"), shape("b-hide", "M74 175H192Q202 175 201 190Q200 206.6 188 206.6H78Q66 206.6 65 190Q64 175 74 175Z", { fill: "url(#b-hide)" }), shape("b-stitch", "M71 198Q73 203 80 203H186Q193 203 195 198"),
+    ];
+  }
+
+  // ---- a look: `plate` is what the supervisor's dial has on it; `tell` sets that to the time and says in how many ms it has to be
+  // told again; `mini` is the sign of whoever is at work beside text, and `live` what is added to it where it moves. `desk` and `table`
+  // are what people sit at, and `chair` the supervisor's, where the theme has a suite of its own for them.
   const LOOKS = {
+    // A desk is a bridge on two turned pillars at either end, as plates have always stood apart; a meeting's table is the bridge over a rack.
     clockwork: {
-      hand: () => disc(svg("path", { class: "second", d: "M0-104.6V-117.4" })),
-      plate: () => disc(svg("path", { class: "minutes", d: strokes(60, 114, 116.4, 5) }), svg("path", { class: "hours", d: strokes(12, 110.6, 116.4, 3) }), svg("path", { class: "quarters", d: strokes(4, 107.6, 116.4) }),
-        svg("path", { class: "hour", d: "M0-92.5L5.4-99L0-112L-5.4-99Z" }), svg("path", { class: "minute", d: "M0-92.5L2.4-98L0-117.6L-2.4-98Z" })),
-      // The second hand goes a step a second, as a large wheel goes round once a minute; the others move when the minute does.
+      plate: movement,
+      // The hands are told when the minute has changed, and the movement every second it goes.
       tell(dial, now, still) {
-        const at = OfficeGears.hands(now);
-        for (const name of ["hour", "minute"]) setAttr(dial.querySelector(`.${name}`), "transform", `rotate(${at[name]})`);
-        if (!still) dial.querySelector("b").style.transform = `rotate(${at.second}deg)`;
-        return still ? Math.min(10000, 60000 - (now % 60000)) : 1000 - (now % 1000);
+        const at = OfficeGears.hands(now), { plate } = dial;
+        for (const name of ["hour", "minute"]) for (const node of dial.querySelectorAll(`.${name}`)) setAttr(node, "transform", `rotate(${at[name]})`);
+        cover(plate, dial.parentNode);
+        dial.pacing ||= pacing(plate);
+        const goes = dial.pacing.keep(now, dial.parentNode?.dataset?.mood === "working", root.hasAttribute("data-still"), still);
+        return goes ? 1000 - (now % 1000) : Math.min(10000, MINUTE - (now % MINUTE));
       },
       mini: () => [ring(4.7), svg("path", { class: "teeth", d: strokes(12, 5.2, 7.1) })],
-      // What the supervisor's dial is: its ground in its case, its marks along the edge, and legs that are a line each.
+      chair: strapChair,
       desk({ lip, foot, far }, boss) {
-        const mid = (95 + lip) / 2, marks = (half, which) => Array.from({ length: 23 }, (_, i) => (which(i % 6 === 5) ? `M${(31 + 14.609 * i).toFixed(1)} ${mid - half}V${mid + half}` : "")).join("");
+        if (boss) return bridgeDesk();
+        // the plate: striped from back to front, its edge bevelled all round and polished, its front face in satin
+        const N = 11, back = (i) => 42 + (314 / N) * i, near = (i) => 17.5 + (363 / N) * i, face = lip - 1;
+        const stripes = Array.from({ length: N }, (_, i) => `M${back(i).toFixed(1)} 72.6H${(back(i) + 13).toFixed(1)}L${(near(i) + 15).toFixed(1)} 93.6H${near(i).toFixed(1)}Z`);
+        const pillar = (x, top, bottom, k) => { const y = (v) => (top + (bottom - top) * v).toFixed(1), side = (way) => (w) => (x + way * w * k).toFixed(1), l = side(-1), r = side(1);
+          return `M${l(7.4)} ${y(0)}H${r(7.4)}V${y(0.06)}Q${r(7)} ${y(0.11)} ${r(4)} ${y(0.13)}Q${r(2.6)} ${y(0.24)} ${r(3)} ${y(0.33)}Q${r(7.2)} ${y(0.44)} ${r(6)} ${y(0.57)}Q${r(4.2)} ${y(0.64)} ${r(2.8)} ${y(0.68)}H${r(5)}V${y(0.73)}H${r(3)}Q${r(2.8)} ${y(0.84)} ${r(4)} ${y(0.9)}H${r(8)}V${y(1)}H${l(8)}V${y(0.9)}H${l(4)}Q${l(2.8)} ${y(0.84)} ${l(3)} ${y(0.73)}H${l(5)}V${y(0.68)}H${l(2.8)}Q${l(4.2)} ${y(0.64)} ${l(6)} ${y(0.57)}Q${l(7.2)} ${y(0.44)} ${l(3)} ${y(0.33)}Q${l(2.6)} ${y(0.24)} ${l(4)} ${y(0.13)}Q${l(7)} ${y(0.11)} ${l(7.4)} ${y(0.06)}Z`; };
+        const shine = (x, top, bottom, k) => `M${x - 2 * k} ${top + (bottom - top) * 0.14}V${top + (bottom - top) * 0.3}M${x - 3.2 * k} ${top + (bottom - top) * 0.4}V${top + (bottom - top) * 0.56}M${x - 2 * k} ${top + (bottom - top) * 0.75}V${top + (bottom - top) * 0.88}`;
+        const heads = [30.6, 367.4], y = 89.6, rx = 4.2; // of its two screws
         return [
-          line("wire far", both((x) => `M${x(44.5)} ${lip}V${far - 1}M${x(39.5)} ${far - 1}H${x(49.5)}`)), line("wire", both((x) => `M${x(24.5)} ${lip}V${foot - 2}M${x(17)} ${foot - 2}H${x(32)}`)),
-          line("board", TOP, front(lip - 1)), line("ticks", marks(2.4, (hour) => !hour)), line("ticks hour", marks(3.4, (hour) => hour)),
-          // a lamp to work by, a mug, and a glass of sand
-          ...(boss ? [line("wire thin", "M52 77L43 53L64 38", HANDLE, "M338 36V79M356 36V79"), line("board thin", "M34 80Q34 75.6 52 75.6T70 80Q70 84 52 84T34 80Z", "M57 56Q51 36 67 29Q85 25 91 43Z", MUG, "M331 31H363V37H331ZM331 78H363V84H331Z", "M340 37C340 50 345.4 53 345.4 57.5C345.4 62 340 65 340 78H354C354 65 348.6 62 348.6 57.5C348.6 53 354 50 354 37Z"),
-            line("brass", oval(43, 53, 3.6), "M60 56.6Q76 57 89.6 45.4Q81 47 74.6 49T60 56.6Z", "M341.6 46Q347 48 352.4 46Q350.6 51.6 347 55.4Q343.4 51.6 341.6 46ZM341.6 77Q342.6 70 347 67.4Q351.4 70 352.4 77Z")] : []),
+          line("pillar far", both((x) => pillar(x(47), lip - 2, far, 0.66))), line("pillar", both((x) => pillar(x(25), lip - 2, foot, 1))), line("pillar-shine", shine(25, lip, foot, 1), shine(373, lip, foot, 1)),
+          line("plate-edge", TOP, front(lip)), line("plate-top", TOP), line("plate-stripe", ...stripes), line("plate-lit", "M40 72.2H358"), line("plate-bevel", "M13.4 95.4H384.6L386 98.6H12Z"),
+          line("plate-face", `M12 98.6H386V${face - 2}Q386 ${face} 384 ${face}H14Q12 ${face} 12 ${face - 2}Z`), line("plate-line", `M15 ${face - 2.6}H383`),
+          line("sunk", ...heads.map((x) => oval(x, y, rx + 1.8, (rx + 1.8) * 0.46))), line("screw", ...heads.map((x) => oval(x, y, rx, rx * 0.46))), line("slot", ...heads.map((x) => `M${x - rx * 0.72} ${y + 0.9}L${x + rx * 0.72} ${y - 0.9}`)),
         ];
       },
       table({ R, lip, out, end }) {
-        const n = Math.floor((end * R - 9) / 7), marks = (which, from) => Array.from({ length: 2 * n + 1 }, (_, i) => (which((i - n) % 5 === 0) ? `M${on(from, (7 * (i - n)) / R)}L${on(lip - 2.2, (7 * (i - n)) / R)}` : "")).join("");
-        return [line("board", arc(R + 0.8, end - 0.8 / R), back(out - 0.8, end - 0.8 / R)), line("fold", arc(lip, end)), line("ticks", marks((hour) => !hour, lip - 4.8)), line("ticks hour", marks((hour) => hour, R + 2.6))];
+        const inset = 0.8 / R, deep = lip - R, n = Math.round((2 * end * R) / 15), each = (2 * end) / n;
+        const wedge = (i) => { const a = -end + i * each, b = a + each * 0.46; return `M${on(R + 2.4, a)}L${on(R + 2.4, b)}L${on(lip - 1.6, b)}L${on(lip - 1.6, a)}Z`; };
+        const r = Math.min(4, deep * 0.18), at = R + deep * 0.5, a = end - (r + 5.5) / at, [x, y] = [at * Math.sin(a), at * Math.cos(a)];
+        const head = (way) => svg("g", { transform: `translate(${(way * x).toFixed(1)} ${y.toFixed(1)})` }, svg("circle", { class: "sunk", r: r + 1.5 }), svg("circle", { class: "screw", r }), svg("path", { class: "slot", d: `M${-r * 0.8} 0H${r * 0.8}`, transform: `rotate(${way * 35})` }));
+        return [line("plate-edge", arc(R + 0.8, end - inset), back(out - 0.8, end - inset)), line("plate-top", arc(R + 1.6, end - 2 * inset), back(lip, end - 2 * inset)), line("plate-stripe", ...Array.from({ length: n }, (_, i) => wedge(i))), line("plate-lit", arc(R + 2, end - 2 * inset)),
+          line("board", arc(lip, end - 2 * inset), back(out - 1.6, end - 2 * inset)), line("plate-bevel-line", arc(lip, end - 2 * inset)), line("plate-line", arc(out - 3.4, end - 5 / out)), head(-1), head(1)];
       },
     },
     tide: {
@@ -150,7 +400,7 @@ globalThis.OfficeLook = (() => {
   function tell() {
     clearTimeout(ticking);
     ticking = 0;
-    if (!clock?.isConnected || root.classList.contains("paused")) return;
+    if (!clock?.isConnected || root.classList.contains("paused") || clock.unseen) return void clock?.pacing?.halt(true);
     ticking = setTimeout(tell, LOOKS[clock.theme].tell(clock, new Date(), root.hasAttribute("data-still") || resting()));
   }
   // Out of sight nothing turns.
@@ -171,17 +421,28 @@ globalThis.OfficeLook = (() => {
   };
   function wear(host) {
     if (host.lookTrim?.theme === theme()) return;
-    const art = LOOKS[theme()], b = document.createElement("b");
-    b.append(...[art.hand?.()].filter(Boolean));
-    host.lookTrim?.remove();
-    clock = host.lookTrim = layer("trim", art.plate(), b);
-    clock.theme = theme();
+    const art = LOOKS[theme()], plate = art.plate();
+    strip(host);
+    clock = host.lookTrim = layer("trim", plate);
+    Object.assign(clock, { theme: theme(), plate });
     host.append(clock);
     tell();
+    watched?.observe(host, { attributes: true, attributeFilter: ["data-mood", "aria-label"] }); // the label has the model
+    seen?.observe(clock);
+    for (const text of host.querySelectorAll(".label > *, .arc-meta text")) sized?.observe(text);
   }
+  // Text of another length or size, and the glass is cut anew before it is seen.
+  const sized = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (clock?.plate?.train) cover(clock.plate, clock.parentNode); }) : null;
+  // What the supervisor is at sets the pace of the movement, and out of sight it stands.
+  const watched = typeof MutationObserver === "function" ? new MutationObserver(tell) : null;
+  const seen = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => { for (const { target, isIntersecting } of entries) if (target.unseen !== !isIntersecting) { target.unseen = !isIntersecting; if (target === clock) tell(); } }) : null;
   // Takes it off again.
   function strip(host) {
-    host.lookTrim?.remove();
+    if (!host.lookTrim) return;
+    clearTimeout(ticking);
+    host.lookTrim.pacing?.drop();
+    seen?.unobserve(host.lookTrim);
+    host.lookTrim.remove();
     host.lookTrim = null;
   }
 
@@ -192,7 +453,13 @@ globalThis.OfficeLook = (() => {
     node.lookKey = key;
     node.replaceChildren(...make(LOOKS[theme()]));
   }
-  const desk = (node, boss = false) => draw(node, `${theme()}|${boss}`, (art) => art.desk(boss ? BOSS : DESK, boss));
+  // Given the supervisor's `chair` as well, it draws that too where the theme has one of its own, and says whether it has.
+  const desk = (node, boss = false, chair = null) => {
+    draw(node, `${theme()}|${boss}`, (art) => art.desk(boss ? BOSS : DESK, boss));
+    const own = Boolean(chair && LOOKS[theme()].chair);
+    if (own) draw(chair, theme(), (art) => art.chair());
+    return own;
+  };
   const table = (node, plan) => draw(node, `${theme()}|${plan.key}`, (art) => art.table({ R: plan.R, lip: plan.R + plan.cut.lip, out: plan.R + plan.cut.deep, end: plan.end }));
 
   // ---- the small sign of a state, the same everywhere beside text: each has a form of its own, not only a colour.

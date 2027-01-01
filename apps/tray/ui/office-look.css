@@ -3,22 +3,51 @@
    colour everywhere, that of theme.css, so whoever is at work is the same green as the supervisor's ring, a line or a sign;
    whatever is no state (the supervisor, a role) wears the theme's --metal. appearance.js has settled data-theme to light or
    dark before anything here is drawn. */
-:root:root { /* brass is for the dial and for what people sit at, never for a state */
-  --brass: #bda277; --metal: var(--muted); --pro: var(--brass); --bezel: color-mix(in srgb, var(--brass) 62%, var(--bg)); --dial: color-mix(in srgb, var(--brass) 11%, var(--bg));
-  --board: var(--dial); --on-board: var(--ink); /* the front of a table, and the names on it */
+:root:root { /* clockwork: blackened nickel, its bevels bright; steel for what holds, gilt for what runs, blue for the hands, ruby for a pivot */
+  --metal: var(--muted); --pro: #bda277;
+  /* the lines, the wheels and what people sit at */
+  --idle: #3d3e41; --idle-line: #86878a;
+  --cut0: #2b2c2f; --cut1: #4b4d51; --cut2: #333538; --cast: #08080a; --edge: #85888d; --edge-hi: #d3d6da; --edge-lo: #404246; --crisp: #17181a; --cap: #3a3c40; --satin: #2e3033; --groove: #0b0b0c; --groove-lit: #6c6f74;
+  --ring-hi: #66696e; --ring-mid: #3f4145; --ring-lo: #2a2b2e; --engraved: #c3c5c9;
+  --screw: #7d828a; --screw-hi: #c9cdd3; --screw-lo: #44484e; --screw-slot: #1b1d20; --gold: #b5965a; --gold-hi: #f0deb0; --gold-lo: #6c5630; --stone: #aebbd0; --stone-hi: #ffffff; --drop: 62%; --gleam: 20%; --dim: 34%;
+  --board: var(--satin); --on-board: #e6e6e6; --sheen: 5.5%;
+  --many-hi: color-mix(in srgb, var(--edge-hi) 55%, var(--cut2)); --many-mid: color-mix(in srgb, var(--edge) 55%, var(--cut2)); --many-lo: color-mix(in srgb, var(--edge-lo) 70%, var(--cut0));
+  /* the supervisor's movement */
+  --mv-deep: #040405; --mv-bed: #1d1f23; --mv-pearl: #6b7077; --mv-pearl-at: .2;
+  --mv-steel: #b3b9c1; --mv-steel-hi: #eef1f4; --mv-steel-lo: #44484f; --mv-dull: #5d6269; --mv-drum: #0c0d0f;
+  --mv-gilt: #c39a55; --mv-gilt-hi: #ffe9b8; --mv-gilt-lo: #6b4c1e; --mv-plate: #55585e; --mv-stripe: #7a7f87; --mv-plate-edge: #cfd3d8; --mv-polish: #dfe3e8; --mv-polish-lo: #7b818a;
+  --mv-ruby: #c81e4e; --mv-ruby-hi: #ffb3c6; --mv-ruby-lo: #6d0c27; --mv-spring: #7c93c4; --mv-spring-hi: #d5e0fa; --mv-hair: #7fa6ff; --mv-bolt: #8b9098; --mv-slot: #1b1d20;
+  --mv-hand: #2f5fc4; --mv-hand-hi: #a9c6ff; --mv-hand-rim: #0a0d14; --mv-shade: .6; --mv-lamp: .34; --mv-gloss: .1; --mv-dusk: #08080a; --mv-aura: 40%; --mv-rim: #4b4e54;
+  /* their desk and chair */
+  --b-t0: #7d828a; --b-t1: #555960; --b-t2: #43464c; --b-stripe: #9aa0a8; --b-s0: #5d6168; --b-s1: #7b8088; --b-s2: #44474d; --b-edge: #c3c8ce; --b-hi: #f6f8fa; --b-lo: #25272b; --b-cut: #2c2e32; --b-grain: .07; --b-drop: .55; --b-p2: #6a6e75;
+  --b-h0: #34486f; --b-h1: #22304f; --b-h2: #151e34; --b-thread: #c9b184; --b-frame: #aab0b8; --b-limb: #858b93; --b-glass: #dfe9f5;
 }
-:root[data-theme="light"] { --brass: #94794a; }
+:root[data-theme="light"] { /* nickel silver, left as it is, a little warm */
+  --pro: #94794a;
+  --idle: #dfdfdf; --idle-line: #8c8c8c;
+  --cut0: #cbc5b9; --cut1: #fbf9f5; --cut2: #dcd7cc; --cast: #4a453c; --edge: #c9c4b9; --edge-hi: #ffffff; --edge-lo: #8d8678; --crisp: #9f988a; --cap: #ebe8e1; --satin: #f3f1ec; --groove: #f6f4f0; --groove-lit: #ffffff; --board: var(--satin); --on-board: var(--ink);
+  --ring-hi: #ffffff; --ring-mid: #e6e3dc; --ring-lo: #cbc6bb; --engraved: #4b4740;
+  --screw: #b0b3b8; --screw-hi: #ffffff; --screw-lo: #7e8288; --screw-slot: #4d5156; --gold: #b8924a; --gold-hi: #f5e3b3; --gold-lo: #7b5c26; --stone: #c9d5e6; --stone-hi: #ffffff; --drop: 24%; --gleam: 34%; --dim: 12%;
+  --sheen: 4%;
+  --mv-deep: #35332f; --mv-bed: #77736b; --mv-pearl: #ffffff; --mv-pearl-at: .22;
+  --mv-steel: #d9dce0; --mv-steel-hi: #ffffff; --mv-steel-lo: #7e838a; --mv-dull: #a9adb3; --mv-drum: #2b2a27;
+  --mv-gilt: #d3a654; --mv-gilt-hi: #fff0c6; --mv-gilt-lo: #8a6326; --mv-plate: #ebe7df; --mv-stripe: #fbf9f5; --mv-plate-edge: #a39c8d; --mv-polish: #ffffff; --mv-polish-lo: #a4a9b0;
+  --mv-ruby: #c4174a; --mv-ruby-hi: #ffc4d3; --mv-ruby-lo: #7c0d2f; --mv-spring: #dfe6f3; --mv-spring-hi: #ffffff; --mv-hair: #86aaf7; --mv-bolt: #b3b6ba; --mv-slot: #4d5156;
+  --mv-hand: #1f3f94; --mv-hand-hi: #6f95e6; --mv-hand-rim: #ffffff; --mv-shade: .42; --mv-lamp: .3; --mv-gloss: .15; --mv-dusk: #55524c; --mv-aura: 55%; --mv-rim: #bebdb9;
+  --b-t0: #fbf9f4; --b-t1: #e4e0d6; --b-t2: #cfc9bc; --b-stripe: #ffffff; --b-s0: #ddd8cc; --b-s1: #f6f3ec; --b-s2: #bdb6a7; --b-edge: #b9b2a3; --b-p2: #8f8778; --b-hi: #ffffff; --b-lo: #6d675b; --b-cut: #a59d8c; --b-grain: .1; --b-drop: .2;
+  --b-h0: #47639b; --b-h1: #2f4674; --b-h2: #20325a; --b-thread: #ecd9ae; --b-frame: #c9ccd0; --b-limb: #a9adb2; --b-glass: #6f87a5;
+}
 /* The rims of whoever is at work are duller than the state's own colour in the dark, so the figures are the brightest there is;
    the marks and the text keep it. --cut and --solid: how much of it the outline and the inside of a solid part have. At rest
-   a part is no colour at all: --fill in a --faint outline. */
-:root:root .stage { --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 20%; --glow: 52%; --glow-rest: 30%; }
-:root:root[data-theme="dark"] .stage { --cut: 69%; --cut-bad: 80%; --cut-near: 88%; --links: 80%; --solid: 46%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
+   a part is no colour at all: bare steel. */
+:root:root .stage { --cut: 100%; --cut-bad: 100%; --cut-near: 100%; --links: 100%; --solid: 58%; --glow: 52%; --glow-rest: 30%; }
+:root:root[data-theme="dark"] .stage { --cut: 96%; --cut-bad: 92%; --cut-near: 88%; --links: 92%; --solid: 66%; --office-aura: 40%; --glow: 28%; --glow-rest: 16%; }
 :root:root[data-theme="dark"] .stage :is([data-mood="working"], [data-mood="review"]) .boss-ring { --halo: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); --part: var(--run); }
 :root:root[data-theme="dark"] .stage [data-mood="review"] .boss-ring { --part: var(--ask); }
 :root:root[data-office-theme="tide"] { /* tide: night water, the shore, and the moon over it; thin lines, so none is dulled */
   --shore: #8ba3ae; --moonlight: #dfe7ea; --night: #0b1215; --hand: var(--moonlight); --metal: #b9cdd6; --pro: #b9cdd6;
   --dial: color-mix(in srgb, #8fb0bd 15%, var(--bg)); --bezel: color-mix(in srgb, #a9c4ce 55%, var(--bg));
-  --board: #1f5c74; --on-board: var(--foam); --foam: #f4f8f5; --sea: #3b8aa6; --sand: #cdbd9a; --grain: #7d6e54; --pile: #a8977a; --soaked: #2f6277; --drawn: #14262d; --brink: #7fb8cb; --pale: var(--metal);
+  --board: #1f5c74; --on-board: var(--foam); --foam: #f4f8f5; --sea: #3b8aa6; --sand: #cdbd9a; --grain: #7d6e54; --pile: #a8977a; --soaked: #2f6277; --drawn: #14262d; --brink: #7fb8cb; --pale: var(--metal); --idle-line: var(--faint);
 }
 :root:root[data-office-theme="tide"][data-theme="light"] {
   --shore: #738c97; --moonlight: #fffef8; --night: #7d98a4; --hand: #3f5b67; --metal: #3f5b67; --pro: #3f5b67;
@@ -40,12 +69,13 @@
 .sign .ink { stroke: var(--on-bright); stroke-width: 1.7; }
 .sign .dot { fill: var(--tone); stroke: none; }
 
-.strand { --h: calc(12 * var(--u)); position: absolute; left: 0; top: calc(var(--h) / -2); height: var(--h); transform-origin: 0 50%; }
+.strand, .strand-foot { --h: calc(12 * var(--u)); position: absolute; left: 0; top: calc(var(--h) / -2); height: var(--h); transform-origin: 0 50%; }
+.strand-feet { position: absolute; z-index: -1; left: 0; top: 0; display: block; width: 0; height: 0; pointer-events: none; }
+.strand-foot { display: block; will-change: transform; }
 .strand > i { position: absolute; display: block; }
 
 /* ---- what the supervisor's dial has on it (office-look.js) ---- */
 .trim { position: absolute; z-index: 7; left: 0; right: 0; top: 0; display: block; width: calc(2 * var(--R)); height: calc(2 * var(--R)); margin: 0 auto; pointer-events: none; will-change: opacity; }
-.trim b { position: absolute; inset: 0; display: block; will-change: transform; }
 .trim svg { display: block; width: 100%; height: 100%; fill: none; overflow: visible; }
 .trim > svg { position: absolute; inset: 0; }
 @keyframes turn { to { transform: rotate(360deg); } }
@@ -56,28 +86,25 @@
 .gear.gear-outline { z-index: 1; }
 .gear b { position: absolute; inset: 0; display: block; will-change: transform; }
 .gear svg { display: block; width: 100%; height: 100%; overflow: visible; }
-:is(.gear, .rack, .pinion) path { --part: var(--state, var(--faint)); fill: color-mix(in srgb, var(--part) var(--solid), var(--bg)); stroke: color-mix(in srgb, var(--part) var(--cut), var(--bg)); stroke-width: 2; stroke-linejoin: round; transition: fill 220ms ease-out, stroke 220ms ease-out; }
-.gear-outline path, .pinion path { fill: var(--bg); stroke-width: 2.2; }
+:is(.gear, .rack, .pinion) .cog { --part: var(--state, var(--faint)); fill: color-mix(in srgb, var(--part) var(--solid), var(--bg)); stroke: color-mix(in srgb, var(--part) var(--cut), var(--bg)); stroke-width: 2; stroke-linejoin: round; transition: fill 220ms ease-out, stroke 220ms ease-out; }
 :root[data-still] :is(.gear, .rack, .pinion) :is(path, circle) { transition: none; }
-[data-tone="bad"] > .gear path { --cut: var(--cut-bad); }
-:is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear path { --part: var(--faint); }
-:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear:not(.gear-outline) path { fill: var(--fill); }
-:root:root[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > :is(.gear, .gear-outline) path,
-:root:root[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table path:not(.shore *, .glint),
-:root:root[data-theme="dark"] .stage .pod-more .gear-more path { stroke: var(--faint); }
-:is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear path, .room:is(:hover, .sel, :focus-visible) > .table path:not(.shore *, .glint) { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
-:is(.worker:hover, .worker:focus-visible, .worker.sel) > .gear-outline path { stroke-width: 2.6; }
+[data-tone="bad"] > .gear .cog { --cut: var(--cut-bad); }
+:is([data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear .cog { --part: var(--faint); }
+:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear .cog, .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table .cog { fill: var(--idle); stroke: var(--idle-line); }
+:root:root[data-theme="dark"] .stage :is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .gear .cog, :root:root[data-theme="dark"] .stage .room:is([data-tone="done"], [data-tone="wait"], [data-tone="none"], [data-tone="off"]) > .table .cog, :root:root[data-theme="dark"] .stage .pod-more .gear-more .cog { stroke: var(--idle-line); }
+:is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear .cog, .room:is(:hover, .sel, :focus-visible) > .table .cog { stroke: color-mix(in srgb, var(--part) var(--cut-near), var(--bg)); }
+:is(.worker:hover, .worker:focus-visible, .worker.sel) > .gear-outline .cog { stroke-width: 2.6; }
 :root:root .stage .pod-more:not([data-plain]) { min-width: 72px; height: 72px; padding: 0; background: none; box-shadow: none; }
 :root:root .stage .pod-more:not([data-plain]) > span { position: relative; z-index: 2; }
 :root:root .stage .pod-more:not([data-plain]) > i:not(.gear-more) { z-index: 3; }
 :root:root .stage .pod-more .gear-more { z-index: 0; }
-:root:root .stage .pod-more .gear-more :is(path, circle) { fill: var(--bg); stroke: var(--faint); stroke-width: 2.2; }
-:root:root .stage .pod-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more :is(path, circle) { stroke: var(--ink); stroke-width: 2.6; }
+:root:root .stage .pod-more .gear-more :is(.cog, .round) { fill: var(--bg); stroke: var(--idle-line); stroke-width: 2.2; }
+:root:root .stage .pod-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more :is(.cog, .round) { stroke: var(--ink); stroke-width: 2.6; }
 :root:root .stage .pod-more[data-plain] .gear-more { display: none; }
 
 /* ---- in clockwork its chain: two runs of links from behind the supervisor's plate to behind a wheel. A link that carries something is one
    of them, in the colour of what it is. ---- */
-.strand { --part: var(--faint); }
+.strand { --part: var(--idle-line); }
 .strand.run { --part: var(--run); }
 .strand.bad { --part: var(--bad); }
 .strand.ask { --part: var(--ask); }
@@ -88,8 +115,6 @@
 .chain b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; }
 .chain svg { position: absolute; display: block; width: 1px; height: 1px; overflow: visible; }
 .chain path { fill: none; stroke: color-mix(in srgb, var(--part) var(--links), var(--bg)); transition: stroke 220ms ease-out; }
-.chain .pins { stroke-width: calc(.8 * var(--u)); }
-.chain .links { stroke-width: calc(1.9 * var(--u)); stroke-linecap: round; }
 .ride { --link: calc(5 * var(--u)); opacity: 0; }
 .chain .ride::before { content: ""; position: absolute; left: calc(var(--link) / -2); top: calc(-1.8 * var(--u)); width: var(--link); height: calc(3.6 * var(--u)); border-radius: 9px; background: var(--mail); box-shadow: 0 0 0 calc(.7 * var(--u)) var(--bg); }
 .ride-dispatch { --mail: var(--ink); }
@@ -106,8 +131,8 @@
 :root:root .stage > .floor .worker::before { content: ""; position: absolute; inset: -14px; border-radius: 50%; pointer-events: auto; } /* to the tips of its teeth */
 /* Layer-3 gears show only their toothed outer contour; hide the inner .frame ring inside .finished-face and express specialist/reviewer on the contour itself. */
 :root:root .stage > .floor .worker .frame { display: none; }
-:root:root .stage > .floor .worker[data-kind="pro"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: var(--pro); }
-:root:root .stage > .floor .worker[data-kind="review"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline path { stroke: var(--muted); stroke-width: 2.5; }
+:root:root .stage > .floor .worker[data-kind="pro"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline .cog { stroke: var(--pro); }
+:root:root .stage > .floor .worker[data-kind="review"]:not([data-tone="run"], [data-tone="ask"], [data-tone="bad"]) > .gear-outline .cog { stroke: var(--muted); stroke-width: 2.5; }
 :root:root .stage .desk:not(.compact) > .frame .mark { r: 94.2px; }
 :root:root .stage .desk[data-kind="lead"] > .frame .mark { stroke: color-mix(in srgb, var(--state, var(--faint)) var(--cut), var(--bg)); }
 :root:root .stage .worker .label { z-index: 8; }
@@ -129,36 +154,25 @@
 .table b { position: absolute; left: 0; top: 0; display: block; width: 0; height: 0; will-change: transform; }
 .table b > i { position: absolute; left: 0; top: 0; display: block; }
 .table svg { position: absolute; left: 0; top: 0; display: block; width: 1px; height: 1px; overflow: visible; }
-.pinion .arbor { fill: color-mix(in srgb, var(--state, var(--faint)) var(--cut), var(--bg)); transition: opacity 220ms ease-out; }
+.pinion .arbor { transition: opacity 220ms ease-out; }
 .room[data-crowd] .pinion .arbor { opacity: 0; } /* the number has its place */
-:root:root .stage .room-more:is(:hover, :focus-visible, [aria-expanded="true"]) ~ .table .pinion :is(path:not(.glint), .drop) { stroke: var(--ink); stroke-width: 2.6; }
+ /* the number has its place */
+:root:root .stage .room-more:is(:hover, :focus-visible, [aria-expanded="true"]) ~ .table .pinion :is(.cog:not(.arms, .hub), .drop) { stroke: var(--ink); stroke-width: 2.6; }
 .stage .room .zone-h { position: absolute; z-index: 1; left: calc(var(--lx) - var(--title-w) / 2); bottom: calc(100% - var(--title-y)); width: var(--title-w); flex-direction: column; align-items: center; justify-content: flex-end; gap: 0; text-align: center; }
 .stage .room .zone-title { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
 .stage .room-at { max-width: 100%; margin: 0; line-height: calc(15 * var(--u)); }
 .stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--u)) var(--bg); }
 .stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--u)) 0 calc(1 * var(--u)) var(--bg); }
-.gear-more :is(path, circle) { fill: var(--bg); stroke: var(--faint); stroke-width: 2.2; }
-html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide"] .gear-more path { display: none; }
+.gear-more :is(.cog, .round) { fill: var(--bg); stroke: var(--idle-line); stroke-width: 2.2; }
+html:not([data-office-theme="tide"]) .gear-more .round, [data-office-theme="tide"] .gear-more :is(path, .groove) { display: none; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .stage .seat .card text { fill: var(--on-board); }
 .stage > .floor[data-compact-text] .seat .plate { display: none; }
 
 /* ---- what people sit at (office-look.js): a desk, in the box of the pictures there are of a supervisor's, and a meeting's table.
-   In clockwork they are what the dial is, in tide sand, water and piles. Nothing of them moves, and none has a state's colour. ---- */
+   In clockwork they are bridges of the movement, in tide sand, water and piles. Nothing of them moves, and none has a state's colour. ---- */
 :is(.l-desk, .bench) path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
 :is(.l-desk, .bench) .board { fill: var(--board); }
-.l-desk .board { stroke: var(--bezel); stroke-width: 4; }
-.l-desk .thin { stroke-width: 3; }
-.l-desk .wire { stroke: var(--bezel); stroke-width: 5.5; }
-.l-desk .wire.far { stroke-width: 4; opacity: .7; }
-.l-desk .wire.thin { stroke-width: 3; }
-.l-desk .ticks { stroke: var(--brass); stroke-width: 1.4; stroke-linecap: butt; }
-.l-desk .ticks.hour { stroke-width: 3; }
-.l-desk .brass { fill: var(--brass); }
-.bench .board { stroke: var(--bezel); stroke-width: 1.6; }
-.bench .fold { stroke: var(--bezel); stroke-width: 1.2; }
-.bench .ticks { stroke: var(--brass); stroke-width: .8; stroke-linecap: butt; }
-.bench .ticks.hour { stroke-width: 1.6; }
 [data-office-theme="tide"] .l-desk .board { stroke: var(--drawn); stroke-width: 1.6; }
 [data-office-theme="tide"] .bench .board { stroke: none; }
 :is(.l-desk, .bench) .sand { fill: var(--sand); }
@@ -177,16 +191,9 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 .l-desk .arm { stroke: var(--drawn); stroke-width: 6.6; }
 .l-desk .arm.lit { stroke: var(--pale); stroke-width: 3.6; }
 
-/* ---- the supervisor's clock: a brass case around the plate, the hours and minutes on it, and hands that go round on the case
-   instead of across the figure. The ring within says what the supervisor is at. ---- */
-:root:root .stage .boss-ring { box-shadow: 0 0 0 7px var(--bg), 0 0 0 10px var(--halo), 0 0 0 41.5px var(--dial), 0 0 0 44px var(--bezel); }
-.minutes, .hours, .quarters { stroke: var(--brass); }
-.minutes { stroke-width: .6; opacity: .85; }
-.hours { stroke-width: 1.7; }
-.quarters { stroke-width: 3.6; }
-.trim :is(.hour, .minute) { fill: color-mix(in srgb, var(--brass) 50%, var(--ink)); stroke: var(--bg); stroke-width: 1.2; paint-order: stroke; stroke-linejoin: round; }
-.second { stroke: var(--ink); stroke-width: 1; stroke-linecap: round; }
-:root[data-still] .second { visibility: hidden; }
+/* ---- around the supervisor's ring in tide: water, and the edge of the dial. Clockwork's movement covers the ring (below). ---- */
+:root:root[data-office-theme="tide"] .stage .boss-ring { box-shadow: 0 0 0 7px var(--bg), 0 0 0 10px var(--halo), 0 0 0 41.5px var(--dial), 0 0 0 44px var(--bezel); }
+
 .sign .teeth { stroke-width: 1.6; stroke-linecap: butt; }
 /* in linear and running bubbles the sign of whoever is at work animates. Ten times a second the gear moves on by a third of a pixel,
    which is as even to the eye as every frame would be, for a third of the work. */
@@ -239,11 +246,11 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 
 /* a meeting's table: two circles that touch, water between the board and the line while someone is at their answer, and a glint
    in the drop that shows it roll */
-.table .shore path { fill: none; stroke: var(--wet); stroke-width: 2; }
+.table .shore path { fill: none; stroke: var(--wet); stroke-width: 2; stroke-linejoin: round; transition: stroke 220ms ease-out; }
 .table .shore.bed path { stroke: var(--bg); stroke-width: var(--wide); }
 .table .shore.still path { stroke-width: 1.4; opacity: .4; }
-.table :is(.drop, .glint) { fill: none; stroke: var(--wet); stroke-width: 2; stroke-linecap: round; }
-.table .drop { fill: var(--bg); transition: stroke 220ms ease-out; }
+.table :is(.drop, .glint) { fill: none; stroke: var(--wet); stroke-width: 2; stroke-linecap: round; transition: stroke 220ms ease-out; }
+.table .drop { fill: var(--bg); }
 .table .glint { opacity: .75; }
 [data-office-theme="tide"] .pinion .arbor { fill: var(--wet); }
 
@@ -269,3 +276,133 @@ html:not([data-office-theme="tide"]) .gear-more circle, [data-office-theme="tide
 .moon:not(.today) { opacity: .62; }
 .today .limb { stroke: var(--hand); stroke-width: .8; }
 .today-hand { fill: var(--hand); stroke: var(--bg); stroke-width: 1.3; paint-order: stroke; stroke-linejoin: round; }
+
+/* ---- clockwork: a movement seen from the back, in layers. The bridges lie lowest, the wheels run on them, and the keeps and straps lie over
+   what runs. Blue is for hands, gold for jewel settings, pillars and the bars of the hours, a ruby for what turns on it; screws are bare steel.
+   No state has any of these: what a state colours is what turns, a wheel with its teeth, its chain and a rack. ---- */
+.paint { position: absolute; width: 0; height: 0; overflow: hidden; }
+.s-none { stop-color: #fff; stop-opacity: 0; } .s-gleam { stop-color: #fff; stop-opacity: var(--gleam); } .s-dim { stop-color: #000; stop-opacity: var(--dim); }
+.s-drop { stop-color: #000; stop-opacity: var(--drop); } .s-drop0 { stop-color: #000; stop-opacity: 0; }
+.s-gold-hi { stop-color: var(--gold-hi); } .s-gold { stop-color: var(--gold); } .s-gold-lo { stop-color: var(--gold-lo); }
+.s-screw-hi { stop-color: var(--screw-hi); } .s-screw { stop-color: var(--screw); } .s-screw-lo { stop-color: var(--screw-lo); }
+.s-jewel-hi { stop-color: var(--stone-hi); } .s-jewel { stop-color: var(--stone); }
+.s-cut0 { stop-color: var(--cut0); } .s-cut1 { stop-color: var(--cut1); } .s-cut2 { stop-color: var(--cut2); }
+.s-hi { stop-color: var(--ring-hi); } .s-mid { stop-color: var(--ring-mid); } .s-lo { stop-color: var(--ring-lo); }
+.s-edge-hi { stop-color: var(--edge-hi); } .s-edge { stop-color: var(--edge); } .s-edge-lo { stop-color: var(--edge-lo); }
+/* small parts there are several of */
+.sunk { fill: var(--cast); opacity: .55; }
+.screw { fill: var(--screw); }
+.slot { fill: none; stroke: var(--screw-slot); stroke-linecap: butt; }
+.pivot { fill: var(--cast); }
+/* a wheel: the recess it runs in and its shadow under it, the light on it and its keep over it, and only what is between them turns */
+.gear > :is(.bay, .keep) { position: absolute; inset: 0; }
+.gear > .keep { will-change: transform; }
+.gear .well { fill: none; stroke: var(--groove); }
+:is(.gear, .pinion) .ground { fill: var(--bg); }
+:is(.gear, .pinion) .bevel { fill: none; stroke: var(--edge-hi); stroke-width: 1.1; opacity: .75; }
+:root[data-theme="dark"] :is(.gear, .pinion) .bevel { opacity: .28; }
+:is(.gear, .pinion, .rack) .groove { --part: var(--state, var(--idle-line)); fill: none; stroke: color-mix(in srgb, var(--part) 70%, var(--bg)); stroke-width: .8; opacity: .8; }
+.gear .gleam { fill: none; }
+.gear .turned { transform: rotate(calc(var(--turn, 0rad) + 180deg)); }
+:is(.keep, .strap) .cast { fill: var(--cast); opacity: .5; } :is(.keep, .strap) .chamfer { fill: var(--edge-hi); } :is(.keep, .strap) .top { fill: var(--cap); }
+:root[data-theme="light"] .keep .chamfer { fill: var(--edge); }
+.pinion .arms { stroke-width: 1.2; }
+.pinion .hub { stroke-width: 1.4; }
+/* a bridge: its shadow, its bevel (the same shape towards the light and away from it), a crisp line, and its striped top */
+.bridge, .strap { position: absolute; left: 0; top: 50%; display: block; width: 1px; height: 1px; overflow: visible; }
+.strap { will-change: transform; }
+.bridge use, .bridge use * { stroke-linejoin: round; }
+.bridge .shade { fill: #000; stroke: #000; stroke-width: 5; opacity: .13; } .bridge .shade.far { stroke-width: 9; opacity: .06; }
+:root[data-theme="dark"] .bridge .shade { opacity: .5; }
+.bridge .bevel-low { fill: var(--edge-lo); stroke: var(--edge-lo); stroke-width: 3.6; } .bridge .bevel-high { fill: var(--edge-hi); stroke: var(--edge-hi); stroke-width: 3.6; } .bridge .bevel-mid { fill: var(--edge); stroke: var(--edge); stroke-width: 3.2; } .bridge .bevel-line { fill: var(--crisp); stroke: var(--crisp); stroke-width: .9; }
+.bridge .groove { fill: var(--groove); } .bridge .groove-edge { fill: var(--edge-lo); } .bridge .groove-lit { fill: var(--groove-lit); }
+/* its chain */
+.chain .inner { stroke-width: calc(1 * var(--u)); opacity: .72; }
+.chain .plate-link { stroke-width: calc(1.7 * var(--u)); }
+.chain .bead { stroke-width: calc(2.9 * var(--u)); stroke-linecap: round; }
+.chain path.rivet { stroke: var(--groove); stroke-width: calc(1 * var(--u)); stroke-linecap: round; }
+/* whoever sits in a wheel sits on brushed steel: the light on it comes round in lobes, fainter than anything that is to be read */
+:root:root:not([data-office-theme="tide"]) .stage .desk:not(.compact) > .frame { --grey: color-mix(in srgb, var(--ink) var(--sheen), transparent);
+  background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--glow-rest), var(--bg)) 12%, transparent 66%), conic-gradient(from 20deg, var(--grey), transparent 14%, var(--grey) 27%, transparent 40%, var(--grey) 52%, transparent 64%, var(--grey) 77%, transparent 90%, var(--grey)), var(--bg); }
+:root:root:not([data-office-theme="tide"]) .stage .boss-ring { border-color: transparent; background: none; }
+.gold-hi { fill: var(--gold-hi); } .gold-lo { fill: var(--gold-lo); }
+:root[data-theme="light"] .gold-hi { fill: #d8b566; }
+/* a desk and a meeting's table: bridges as well, on pillars or over a rack */
+.l-desk .pillar { fill: var(--gold); stroke: var(--gold-lo); stroke-width: 1.2; } .l-desk .pillar.far { fill: var(--gold-lo); stroke: var(--gold-lo); opacity: .85; } .l-desk .pillar-shine { stroke: var(--gold-hi); stroke-width: 1.5; opacity: .9; }
+:is(.l-desk, .bench) .plate-edge { fill: var(--edge); stroke: var(--edge-lo); } .l-desk .plate-edge { stroke-width: 2.6; } .bench .plate-edge { stroke-width: 1.6; }
+:is(.l-desk, .bench) .plate-top { fill: var(--cut2); } :is(.l-desk, .bench) .plate-stripe { fill: var(--cut1); opacity: .8; }
+:is(.l-desk, .bench) .plate-lit { stroke: var(--edge-hi); stroke-width: 1.2; opacity: .8; }
+.l-desk .plate-bevel { fill: var(--edge-hi); } .l-desk .plate-face { fill: var(--satin); } :is(.l-desk, .bench) .plate-line { stroke: var(--edge-lo); stroke-width: .9; opacity: .6; }
+.bench .plate-bevel-line { stroke: var(--edge-hi); stroke-width: 2; stroke-linecap: butt; }
+:is(.l-desk, .bench) .sunk { fill: var(--cast); } :is(.l-desk, .bench) .screw { fill: var(--screw); } .l-desk .slot { stroke: var(--screw-slot); stroke-width: 1.7; } .bench .slot { stroke: var(--screw-slot); stroke-width: 1.8; }
+
+/* ---- the lines are in two parts (office-gears.js, foot and arm): the slide of one runs in the jaws of the other, and its scale shows how far it is out */
+.bridge .slide-edge { fill: var(--edge-lo); stroke: var(--edge-lo); stroke-width: 2.4; }
+.bridge .slide { fill: var(--satin); stroke: var(--edge-hi); stroke-width: .7; }
+.bridge .scale { fill: none; stroke: var(--engraved); stroke-width: .7; opacity: .6; }
+.stage .boss-zone:focus-visible { outline: none; }
+.stage .boss-zone:focus-visible .boss-ring { outline: 2px solid var(--ink); outline-offset: 50px; }
+/* with many of them the lines step back: their edges are less bright, and the straps are gone */
+.floor[data-many] :is(.strand, .strand-foot) { --edge-hi: var(--many-hi); --edge-lo: var(--many-lo); --edge: var(--many-mid); }
+.floor[data-many] .strand .strap { display: none; }
+/* ---- the supervisor's movement (office-look.js, movement): they sit on a pane of glass in the middle of an open well, and all of the
+   movement goes round them. The line of enamel around the glass is the state, and its light falls into the well. ---- */
+.boss-zone { --mood: var(--idle-line); }
+.boss-zone[data-mood="working"] { --mood: var(--run); }
+html:not([data-office-theme="tide"]) .trim { z-index: -1; will-change: auto; }
+.mv-part { position: absolute; display: block; }
+.mv-part svg { position: absolute; }
+.mv-part:is(.mv-sun, .mv-carrier, .mv-planet, .mv-hero, .mv-cage, .mv-escape, .mv-lever, .mv-balance, .mv-hair) { will-change: transform; }
+/* stops */
+.mv-deep { stop-color: var(--mv-deep); fill: var(--mv-deep); } .mv-bed { stop-color: var(--mv-bed); } .mv-bg { stop-color: var(--bg); } .mv-white { stop-color: #fff; } .mv-black { stop-color: #000; }
+.mv-mood { stop-color: var(--mood); } .mv-disc { stop-color: color-mix(in srgb, var(--disc) var(--mv-aura), var(--bg)); }
+/* the well */
+.mv-pearls { stroke: var(--mv-pearl); stroke-width: .8; opacity: var(--mv-pearl-at); }
+.mv-lamp { opacity: 0; transition: opacity 600ms ease-out; }
+.boss-zone[data-mood="working"] .mv-lamp { opacity: var(--mv-lamp); }
+/* metals */
+.mv-steel { fill: var(--mv-steel); stroke: var(--mv-steel-lo); stroke-width: .5; } .mv-steel.dull { fill: var(--mv-dull); }
+.mv-steel-hi { stroke: var(--mv-steel-hi); stroke-width: .7; } .mv-steel-lo { stroke: var(--mv-steel-lo); stroke-width: .5; opacity: .8; }
+.mv-gilt { fill: var(--mv-gilt); stroke: var(--mv-gilt-lo); stroke-width: .5; } .mv-gilt-hi { stroke: var(--mv-gilt-hi); stroke-width: .8; } .mv-gilt-lo { stroke: var(--mv-gilt-lo); stroke-width: .5; opacity: .8; }
+.mv-gilt-ray { stroke: var(--mv-gilt-hi); stroke-width: .5; opacity: .5; } .mv-gilt-screw { fill: var(--mv-gilt-hi); stroke: var(--mv-gilt-lo); stroke-width: .3; }
+.mv-drum { fill: var(--mv-drum); } .mv-line { stroke: var(--mv-steel-lo); stroke-width: .6; opacity: .7; }
+.mv-plate { fill: var(--mv-plate); } .mv-plate-edge { fill: var(--mv-plate-edge); stroke: color-mix(in srgb, var(--mv-plate-edge) 40%, transparent); stroke-width: 1.1; } .mv-hoop-drop { stroke: #000; stroke-width: 3; opacity: calc(var(--mv-shade) * .55); } .mv-plate-drop { fill: #000; stroke: #000; stroke-width: 3; stroke-linejoin: round; opacity: calc(var(--mv-shade) * .55); } .mv-stripe { fill: var(--mv-stripe); }
+.mv-hoop-edge { stroke: var(--mv-plate-edge); stroke-width: 12.4; } .mv-hoop { stroke: var(--mv-plate); stroke-width: 10; } .mv-hoop-edge.soft { stroke-width: 13.6; opacity: .4; } .mv-hoop.soft { stroke-width: 10.9; opacity: .5; } /* edges in two steps, or a large part that turns has stairs along them */
+.mv-halo { fill: #000; opacity: calc(var(--mv-shade) * .5); } .mv-halo.far { opacity: calc(var(--mv-shade) * .25); }
+.mv-polish { fill: var(--mv-polish); } .mv-polish-lo { fill: var(--mv-polish-lo); }
+.mv-rim-drop { fill: #000; opacity: .28; }
+.mv-sunk { fill: #000; opacity: .5; } .mv-bolt { fill: var(--mv-bolt); } .mv-slot { stroke: var(--mv-slot); }
+.mv-chaton { fill: var(--mv-gilt); stroke: var(--mv-gilt-hi); stroke-width: .5; } .mv-ruby { fill: var(--mv-ruby); stroke: var(--mv-ruby-lo); stroke-width: .3; } .mv-ruby-hi { fill: var(--mv-ruby-hi); opacity: .85; } .mv-oil { fill: var(--mv-ruby-lo); }
+.mv-spring-drop { stroke: #000; stroke-width: 2.1; opacity: .55; } .mv-spring { stroke: var(--mv-spring); stroke-width: 1.5; } .mv-spring-hi { stroke: var(--mv-spring-hi); stroke-width: .45; }
+.mv-hairspring { stroke: var(--mv-hair); stroke-width: .75; }
+/* over it: teeth, hours, hands */
+.mv-crown { stroke-width: .9; } .mv-crown-drop { fill: #000; opacity: calc(var(--mv-shade) * .8); } .mv-crown-edge { stroke-width: 1.4; }
+.mv-minutes { stroke: var(--engraved); stroke-width: 1; }
+.mv-bar-drop { fill: #000; opacity: calc(var(--mv-shade) * .7); }
+/* the rim: satin between two polished bevels */
+.mv-rim { stroke: var(--mv-rim); stroke-width: 6; } .mv-rim-in { stroke-width: 2; } .mv-rim-out { stroke-width: 2.8; }
+.mv-hand { fill: var(--mv-hand); } .mv-hand-hi { fill: var(--mv-hand-hi); } .mv-hand-rim { fill: none; stroke: var(--mv-hand-rim); stroke-width: 1.8; stroke-linejoin: round; } .mv-hand-drop { fill: #000; opacity: calc(var(--mv-shade) * .8); }
+/* the glass: its shadow, its setting, the line of enamel that is the state, and the pane */
+.mv-gloss { fill: #fff; opacity: var(--mv-gloss); }
+.mv-stage-drop { fill: none; stroke: #000; stroke-width: 9; opacity: calc(var(--mv-shade) * .7); } .mv-stage-drop.far { stroke-width: 20; opacity: calc(var(--mv-shade) * .4); }
+.mv-dusk { fill: var(--mv-dusk); opacity: 0; transition: opacity 600ms ease-out; }
+.boss-zone:not([data-mood="working"]) .mv-dusk { opacity: .56; }
+.mv-bezel { stroke-width: 14; stroke-linejoin: round; } .mv-groove { stroke: var(--mv-deep); stroke-width: 11.4; } .mv-enamel { stroke: var(--mood); stroke-width: 9.6; transition: stroke 220ms ease-out; } .mv-groove.in { stroke: var(--mv-deep); stroke-width: 1.6; }
+.mv-rim-light { stroke: var(--edge-hi); stroke-width: 2; opacity: .55; }
+
+/* ---- what the supervisor sits at (office-look.js, bridgeDesk and strapChair): a bridge of the movement, and a chair of polished steel and strap leather.
+   The same metals, light and screws as in the well around it. ---- */
+.b-p0 { stop-color: var(--b-hi); } .b-p1 { stop-color: var(--b-edge); } .b-p2 { stop-color: var(--b-p2); } .b-t0 { stop-color: var(--b-t0); } .b-t1 { stop-color: var(--b-t1); } .b-t2 { stop-color: var(--b-t2); } .b-s0 { stop-color: var(--b-s0); } .b-s1 { stop-color: var(--b-s1); } .b-s2 { stop-color: var(--b-s2); } .b-h0 { stop-color: var(--b-h0); } .b-h1 { stop-color: var(--b-h1); } .b-h2 { stop-color: var(--b-h2); }
+svg.l-chair { overflow: visible; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+:is(.l-desk, .l-chair) .b-drop { fill: #000; stroke: #000; stroke-width: 2; opacity: var(--b-drop); } :is(.l-desk, .l-chair) .b-cast { fill: #000; opacity: calc(var(--b-drop) * .6); }
+:is(.l-desk, .l-chair) .b-bevel-lo { fill: var(--b-lo); stroke: var(--b-lo); stroke-width: 2.2; } :is(.l-desk, .l-chair) .b-bevel-hi { fill: var(--b-hi); stroke: var(--b-hi); stroke-width: 2; } :is(.l-desk, .l-chair) .b-edge { fill: var(--b-edge); stroke: var(--b-edge); stroke-width: 1.6; }
+:is(.l-desk, .l-chair) .b-face { fill: url(#b-face); } :is(.l-desk, .l-chair) .b-grain { stroke: #fff; stroke-width: 7; opacity: var(--b-grain); } :is(.l-desk, .l-chair) .b-under { stroke: #000; stroke-width: 7; opacity: .22; } :is(.l-desk, .l-chair) .b-cut { stroke: var(--b-cut); stroke-width: 11.4; opacity: .5; } :is(.l-desk, .l-chair) .b-gilt { stroke: var(--mv-gilt); stroke-width: 10.2; } :is(.l-desk, .l-chair) .b-cut-in { stroke: var(--b-s0); stroke-width: 8.2; opacity: 1; } :is(.l-desk, .l-chair) .b-polish { stroke-width: 5.2; }
+:is(.l-desk, .l-chair) .b-rim { fill: var(--b-edge); stroke: var(--b-lo); stroke-width: 2; } :is(.l-desk, .l-chair) .b-plane { fill: url(#b-plane); } :is(.l-desk, .l-chair) .b-stripe { fill: var(--b-stripe); opacity: .34; } :is(.l-desk, .l-chair) .b-far { stroke: var(--b-hi); stroke-width: 1.1; opacity: .8; } :is(.l-desk, .l-chair) .b-brink { stroke: var(--b-hi); stroke-width: 1.7; } :is(.l-desk, .l-chair) .b-brink-lo { stroke: var(--b-lo); stroke-width: 1.6; }
+:is(.l-desk, .l-chair) .b-pad-drop { fill: #000; opacity: .3; } :is(.l-desk, .l-chair) .b-pad { fill: var(--b-h1); stroke: var(--b-h2); stroke-width: .8; } :is(.l-desk, .l-chair) .b-stitch { stroke: var(--b-thread); stroke-width: .8; stroke-dasharray: 2.5 1.9; stroke-linecap: butt; opacity: .85; }
+:is(.l-desk, .l-chair) .b-loop { stroke: var(--b-lo); stroke-width: 4; } :is(.l-desk, .l-chair) .b-loop-lit { stroke: var(--b-frame); stroke-width: 2.2; } :is(.l-desk, .l-chair) .b-cup { fill: var(--b-frame); stroke: var(--b-lo); stroke-width: 1; } :is(.l-desk, .l-chair) .b-cup-lit { stroke: var(--b-hi); stroke-width: 1.5; opacity: .8; } :is(.l-desk, .l-chair) .b-cup-band { fill: var(--mv-gilt); stroke: var(--mv-gilt-lo); stroke-width: .7; } :is(.l-desk, .l-chair) .b-knurl { stroke: var(--mv-gilt-lo); stroke-width: .7; } :is(.l-desk, .l-chair) .b-lip { fill: var(--b-hi); stroke: var(--b-lo); stroke-width: .8; } :is(.l-desk, .l-chair) .b-tea { fill: #4a2c1b; }
+:is(.l-desk, .l-chair) .b-base { fill: var(--mv-gilt-lo); } :is(.l-desk, .l-chair) .b-base-top { fill: var(--mv-gilt); stroke: var(--mv-gilt-hi); stroke-width: .8; } :is(.l-desk, .l-chair) .b-post { stroke: var(--mv-gilt-lo); stroke-width: 2; } :is(.l-desk, .l-chair) .b-wheel { fill: var(--mv-gilt); stroke: var(--mv-gilt-lo); stroke-width: .5; } :is(.l-desk, .l-chair) .b-coil { stroke: var(--mv-hair); stroke-width: .7; }
+:is(.l-desk, .l-chair) .b-dome { fill: var(--b-glass); fill-opacity: .12; stroke: var(--b-glass); stroke-width: 1.1; stroke-opacity: .85; } :is(.l-desk, .l-chair) .b-dome-lit { stroke: #fff; stroke-width: 2; opacity: .75; } :is(.l-desk, .l-chair) .b-dome-thin { stroke-width: 1; } :is(.l-desk, .l-chair) .b-knob { fill: var(--mv-gilt-hi); stroke: var(--mv-gilt-lo); stroke-width: .6; }
+:is(.l-desk, .l-chair) .b-frame { fill: var(--b-frame); stroke: var(--b-lo); stroke-width: 1.2; } :is(.l-desk, .l-chair) .b-frame-lo { fill: var(--b-lo); stroke: var(--b-lo); stroke-width: 1.6; } :is(.l-desk, .l-chair) .b-frame-hi { stroke: var(--b-hi); stroke-width: 1.5; opacity: .9; } :is(.l-desk, .l-chair) .b-hide { fill: url(#b-hide); stroke: var(--b-h2); stroke-width: 1.2; } :is(.l-desk, .l-chair) .b-seam { stroke: var(--b-h2); stroke-width: 1.4; opacity: .8; }
+:is(.l-desk, .l-chair) .b-limb { fill: var(--b-limb); stroke: var(--b-lo); stroke-width: 1.1; } :is(.l-desk, .l-chair) .b-limb-far { opacity: .8; } :is(.l-desk, .l-chair) .b-column { fill: var(--b-limb); stroke: var(--b-lo); stroke-width: 1; } :is(.l-desk, .l-chair) .b-column-hi { stroke: var(--b-hi); stroke-width: 1.8; opacity: .8; } :is(.l-desk, .l-chair) .b-castor { fill: var(--b-lo); stroke: var(--b-frame); stroke-width: 1; } :is(.l-desk, .l-chair) .b-hub { fill: var(--mv-gilt); }
+/* where the laptop stands on it, which is a little higher or lower with each host: the shadow goes with it */
+:root:not([data-office-theme="tide"]) .boss-zone .laptop::before { content: ""; position: absolute; left: 17%; right: 17%; top: 65%; height: 9.5%; border-radius: 50%; background: radial-gradient(closest-side, #000000b3, #00000066 62%, transparent); opacity: calc(var(--b-drop) + .25); }

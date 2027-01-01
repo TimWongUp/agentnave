@@ -73,7 +73,7 @@ function openScope(scope, opener, at, lit) { // `at`: the message to go to in a 
     }
   }
   revealed?.scrollIntoView?.({ block: "nearest" });
-  if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer);
+  if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer, opener);
   if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key, state.scopeKey !== before, at, lit);
   if (overlay.matches) el.tl.focus({ preventScroll: true });
 }
