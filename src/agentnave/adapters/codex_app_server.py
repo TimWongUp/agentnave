@@ -874,8 +874,8 @@ def serve(args: Args) -> int:
                     raise ValueError(f"this Codex process serves thread {served} only")
                 if connection is None:
                     connection = Connection(args.command)
-                    connection.owned, unsettled = unsettled, None
                     handshake(connection)
+                    connection.owned, unsettled = unsettled, None
                 connection.begin_turn()
                 if thread is None:
                     thread = open_thread(connection, turn, args.mode, args.sandbox)

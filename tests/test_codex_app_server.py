@@ -49,7 +49,7 @@ for line in sys.stdin:
     record(message)
     method = message.get("method")
     if method == "initialize":
-        if os.environ.get("FAKE_CODEX_FAIL_INIT"):
+        if os.environ.get("FAKE_CODEX_FAIL_INIT") or os.path.exists(log + ".fail-init"):
             out({"id": message["id"], "error": {"code": -1, "message": "not signed in"}})
         else:
             out({"id": message["id"], "result": {}})
@@ -1103,6 +1103,24 @@ async def test_codex_app_server_lost_while_archiving_is_replaced_for_the_next_tu
         *again,
         *again,
     ]
+
+
+@pytest.mark.asyncio
+async def test_codex_replacement_that_fails_to_initialize_is_sent_nothing_more(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CODEX_EXIT_ARCHIVE", "1")
+    manager = InvocationManager()
+    try:
+        first = await _codex(manager, tmp_path, "first")
+        Path(f"{fake_codex}.fail-init").touch()  # the kept bridge's environment is fixed
+        second = await _codex(manager, tmp_path, "second", first.session_id)
+    finally:
+        await manager.shutdown()
+    assert first.status is InvocationStatus.SUCCEEDED, first
+    assert second.error is not None and "not signed in" in second.error.message
+    assert len(_launches(fake_codex)) == 2
+    assert _lifecycle(fake_codex) == ["thread/start", "turn/start", "thread/archive"]
 
 
 def _bridge(*options: str) -> list[str]:
