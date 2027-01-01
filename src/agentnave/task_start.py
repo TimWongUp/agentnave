@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Collection, Iterable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -329,14 +330,16 @@ class NativeSeat(Exception):
 
 def _relative_subpath(child: Path, parent: Path) -> Path | None:
     """Return child relative to parent when child lies inside parent, or None."""
-    for left, right in (
+    candidates: list[tuple[Path, Path]] = [
         (child, parent),
-        (child.resolve(), parent.resolve()),
         (
             Path(os.path.normcase(os.path.abspath(child))),
             Path(os.path.normcase(os.path.abspath(parent))),
         ),
-    ):
+    ]
+    with suppress(OSError, RuntimeError):
+        candidates.insert(1, (child.resolve(), parent.resolve()))
+    for left, right in candidates:
         try:
             rel = left.relative_to(right)
         except ValueError:
@@ -356,7 +359,8 @@ def _resolve_isolated_resume_cwd(
 
     - Omitting per-item cwd (including when only a batch/top-level cwd is given) inherits the
       recorded isolated cwd.
-    - An explicit per-item cwd inside the same isolated worktree is kept.
+    - An explicit per-item cwd inside the same isolated worktree is kept (verified by actual
+      containment in isolation_path, never trusting a symlinked task.cwd pointing outside).
     - An explicit per-item cwd that matches the recorded source/main root (or the same relative
       subdirectory under either) is corrected back to the isolated cwd with a receipt note.
     - Any other explicit directory (including another task's worktree) is refused before launch.
@@ -366,23 +370,35 @@ def _resolve_isolated_resume_cwd(
     candidate = Path(cwd)
     if not candidate.is_absolute():
         return cwd, None
-    if same_local_path(candidate, task.cwd):
-        return cwd, None
-    if task.isolation_path and is_same_or_subpath(candidate, Path(task.isolation_path)):
-        return cwd, None
-    roots = [Path(root) for root in (task.isolation_source_root, task.isolation_main_root) if root]
-    rel = (
-        _relative_subpath(Path(task.cwd), Path(task.isolation_path))
-        if task.isolation_path
-        else None
-    )
-    matches: list[Path] = []
-    for root in roots:
-        matches.append(root)
-        if rel is not None:
-            matches.append(root / rel)
-    if any(same_local_path(candidate, expected) for expected in matches):
-        return task.cwd, f"cwd (kept isolated worktree {task.isolation_id})"
+    try:
+        if task.isolation_path:
+            iso_root = Path(task.isolation_path)
+            if is_same_or_subpath(candidate, iso_root):
+                return cwd, None
+            if not iso_root.exists():
+                norm_candidate = Path(os.path.normcase(os.path.abspath(candidate)))
+                norm_root = Path(os.path.normcase(os.path.abspath(iso_root)))
+                if norm_candidate.is_relative_to(norm_root):
+                    return cwd, None
+        elif same_local_path(candidate, task.cwd):
+            return cwd, None
+        roots = [
+            Path(root) for root in (task.isolation_source_root, task.isolation_main_root) if root
+        ]
+        rel = (
+            _relative_subpath(Path(task.cwd), Path(task.isolation_path))
+            if task.isolation_path
+            else None
+        )
+        matches: list[Path] = []
+        for root in roots:
+            matches.append(root)
+            if rel is not None:
+                matches.append(root / rel)
+        if any(same_local_path(candidate, expected) for expected in matches):
+            return task.cwd, f"cwd (kept isolated worktree {task.isolation_id})"
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"Cannot resolve cwd {cwd!r}: {exc}") from exc
     raise ValueError(
         f"session_id {session_id!r} belongs to isolated cwd {task.cwd!r}, not {cwd!r}; "
         "omit cwd to resume in its isolated worktree, or omit session_id to start a new thread"
@@ -682,8 +698,17 @@ def resolve_start(
                 )
             arguments.resumed_task = task
             arguments.inherit(task, session_id=session_id, explicit_cwd=explicit_cwd)
-            if swarm_role is None and task.swarm_role == "sub_boss":
+            effective_sub_boss = (not allow_native_subagent) or (
+                swarm_role is None and task.swarm_role == "sub_boss"
+            )
+            if effective_sub_boss:
                 allow_native_subagent = False
+                # Never let a writable seat default silently escalate a read-only sub_boss.
+                if task.access == "read" and arguments.access is None:
+                    arguments.access = "read"
+                    note = "access (kept read-only sub_boss)"
+                    arguments.defaults.append(note)
+                    arguments.kept_notes.append(note)
         elif arguments.provider is None or arguments.cwd is None:
             raise ValueError("Unknown session_id; pass provider and cwd explicitly")
     if arguments.cwd is None:

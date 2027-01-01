@@ -556,7 +556,12 @@ class Conversations(ConversationStore):
         return found
 
     def running_writer_cwds(
-        self, manager_session_id: str | None, *, workspace: str | None = None
+        self,
+        manager_session_id: str | None,
+        *,
+        workspace: str | None = None,
+        exclude_session_id: str | None = None,
+        include_undeclared: bool = False,
     ) -> list[Path]:
         """Where this boss's running private write tasks work; every boss's without an identity,
         as with the inbox. workspace names the boss's workspace directly instead."""
@@ -576,7 +581,11 @@ class Conversations(ConversationStore):
             ):
                 continue
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
-            if task is not None and task.access == "write":
+            if task is None:
+                continue
+            if exclude_session_id is not None and task.session_id == exclude_session_id:
+                continue
+            if task.access == "write" or (include_undeclared and task.access != "read"):
                 found.append(listing.cwd)
         # Write seats of running rounds, such as a bot room seat sleeping on its children. A
         # Bot room seat has no read/write setting and runs on the Bot's own permission tier, so

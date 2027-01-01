@@ -1111,6 +1111,33 @@ async def test_resumed_sub_boss_rechecks_gates_when_inheriting_role(swarm: Path)
         finally:
             orch_path.write_text(saved_orch, encoding="utf-8")
 
+        # A read-only sub_boss on a writable seat keeps read-only when access is omitted on resume (V3).
+        ro_lead = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "lead-only",
+                    "seat": "worker-easy",
+                    "role": "只读组长",
+                    "access": "read",
+                    "swarm_role": "sub_boss",
+                }
+            ],
+            cwd=str(swarm),
+            manager_session_id="swarm-gate-ro",
+        )
+        ro_res = await _result(client, ro_lead["invocation_id"])
+        ro_resumed = await _call(
+            client,
+            "start_agent",
+            tasks=[{"prompt": "lead-only", "session_id": ro_res["session_id"]}],
+            manager_session_id="swarm-gate-ro",
+        )
+        assert ro_resumed["access"] == "read"
+        assert "access (kept read-only sub_boss)" in ro_resumed.get("defaults_applied", [])
+        await _result(client, ro_resumed["invocation_id"])
+
 
 async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
     async with Client(mcp) as client:

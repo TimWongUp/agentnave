@@ -167,18 +167,22 @@ async def _auto_isolated(
 ) -> TaskLaunch:
     """A new write task gets its own isolated directory when this boss already has a write task
     in the same checkout: an earlier one of this call, or one still running (ADR-0085). The
-    first stays where it was sent; a resumed write thread refuses to double-write a checkout
-    that another writer already owns."""
-    if launch.isolation is not None or arguments.access != "write" or arguments.cwd is None:
-        return launch
-    others = [
-        *launch.earlier_writers,
-        *conversations.running_writer_cwds(launch.manager_session_id),
-    ]
-    if not others:
+    first stays where it was sent; any writable resumed thread (access='write' or omitted)
+    refuses to double-write a checkout that another writer already owns."""
+    if launch.isolation is not None or arguments.access == "read" or arguments.cwd is None:
         return launch
     cwd = Path(arguments.cwd)
     if launch.session_id is not None:
+        others = [
+            *launch.earlier_writers,
+            *conversations.running_writer_cwds(
+                launch.manager_session_id,
+                exclude_session_id=launch.session_id,
+                include_undeclared=True,
+            ),
+        ]
+        if not others:
+            return launch
         resumed = arguments.resumed_task
         if needs_resumed_rebuild(cwd, resumed):
             assert resumed is not None and resumed.isolation_path is not None
@@ -192,7 +196,13 @@ async def _auto_isolated(
                 "resuming this session here."
             )
         return launch
-    if not await asyncio.to_thread(shares_work_tree, cwd, others):
+    if arguments.access != "write":
+        return launch
+    others = [
+        *launch.earlier_writers,
+        *conversations.running_writer_cwds(launch.manager_session_id),
+    ]
+    if not others or not await asyncio.to_thread(shares_work_tree, cwd, others):
         return launch
     return replace(launch, isolation=IsolationInput(), isolation_auto=True)
 
@@ -200,9 +210,9 @@ async def _auto_isolated(
 def _writer_start(
     ctx: Context[Runtime], manager_session_id: str | None, access: str | None
 ) -> AbstractAsyncContextManager[object]:
-    """One boss's write starts run one at a time from the shared-checkout check until the task
-    is registered, so two concurrent writers cannot both find the checkout free."""
-    if access != "write":
+    """One boss's writable starts run one at a time from the shared-checkout check until the
+    task is registered, so two concurrent writers cannot both find the checkout free."""
+    if access == "read":
         return nullcontext()
     try:
         key = _conversations(ctx).inbox_key(manager_session_id)
@@ -700,7 +710,7 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             request, started = await _acquire_and_start_task(
                 conversations, launch, arguments, options, explicit_model=explicit_model
             )
-        if access == "write":
+        if access != "read":
             isolated = started.isolation
             launch.earlier_writers.append(
                 Path(isolated.cwd) if isolated is not None else request.cwd

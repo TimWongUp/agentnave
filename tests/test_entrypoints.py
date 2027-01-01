@@ -10222,6 +10222,30 @@ async def test_start_agent_isolated_resume_cwd_correction_and_rejection(
             text = str(rejected.content)
             assert wt_cwd in text and "omit cwd" in text
 
+        # 3b. Symlinked historical subdir pointing to main repo cannot bypass correction (V2).
+        if sys.platform != "win32":
+            wt_sub_path = Path(wt_cwd)
+            saved_sub = tmp_path / "saved-sub"
+            wt_sub_path.rename(saved_sub)
+            wt_sub_path.symlink_to(repo)
+            symlink_escape = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "prompt": "symlink-escape",
+                            "session_id": first_sid,
+                            "cwd": str(repo),
+                            "access": "write",
+                        }
+                    ],
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
+            assert symlink_escape.is_error and "replaced by a link" in str(symlink_escape.content)
+            wt_sub_path.unlink()
+            saved_sub.rename(wt_sub_path)
+
         # 4. After explicit release, resuming with main repo cwd is refused (never runs in main).
         released = _payload(
             (
@@ -10251,6 +10275,49 @@ async def test_start_agent_isolated_resume_cwd_correction_and_rejection(
             },
         )
         assert after_release.is_error and wt_id in str(after_release.content)
+
+        # 5. Symlink loop on a batch item returns not_started instead of dropping sibling receipts (V4).
+        if sys.platform != "win32":
+            loop_a = tmp_path / "loop-a"
+            loop_b = tmp_path / "loop-b"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            batch_loop = _payload(
+                (
+                    await client.call_tool(
+                        "start_agent",
+                        {
+                            "tasks": [
+                                {
+                                    "role": "good-sibling",
+                                    "provider": "claude",
+                                    "prompt": "ok",
+                                    "cwd": str(unrelated),
+                                    "access": "read",
+                                },
+                                {
+                                    "prompt": "loop-item",
+                                    "session_id": first_sid,
+                                    "cwd": str(loop_a),
+                                    "access": "write",
+                                },
+                            ],
+                            "manager_session_id": "iso-cwd-chat",
+                        },
+                    )
+                ).structured_content
+            )
+            loop_results = cast(list[dict[str, Any]], batch_loop["results"])
+            assert loop_results[0]["status"] == "running"
+            assert loop_results[1]["status"] == "not_started"
+            await client.call_tool(
+                "wait",
+                {
+                    "ids": [loop_results[0]["invocation_id"]],
+                    "gather": True,
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
 
 
 @pytest.mark.asyncio
@@ -10419,6 +10486,67 @@ async def test_start_agent_batch_mixes_new_and_resumed_sessions_and_blocks_doubl
             "wait",
             {
                 "ids": [conflict_results[0]["invocation_id"]],
+                "gather": True,
+                "manager_session_id": "batch-mix",
+            },
+        )
+
+        # Same-checkout write conflict also blocks a resumed thread that omits access (V1).
+        unseated = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "unseated-writer",
+                                "provider": "claude",
+                                "prompt": "unseated-init",
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        unseated_sid = str(
+            cast(list[dict[str, Any]], _payload(unseated["wait"])["updates"])[0]["session_id"]
+        )
+        omitted_access_conflict = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "main-writer-2",
+                                "prompt": "ok",
+                                "seat": "a",
+                                "access": "write",
+                            },
+                            {
+                                "prompt": "resume-no-access",
+                                "session_id": unseated_sid,
+                            },
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                    },
+                )
+            ).structured_content
+        )
+        omitted_results = cast(list[dict[str, Any]], omitted_access_conflict["results"])
+        assert omitted_results[0]["status"] == "running"
+        assert omitted_results[1]["status"] == "not_started"
+        assert "Another write task already owns this checkout" in str(
+            _payload(omitted_results[1]["error"])["message"]
+        )
+        await client.call_tool(
+            "wait",
+            {
+                "ids": [omitted_results[0]["invocation_id"]],
                 "gather": True,
                 "manager_session_id": "batch-mix",
             },

@@ -2,7 +2,7 @@
 
 - 状态：部分修订；组长自动选位方向见 [ADR-0178](0178-team-lead-seat-direction.md)；T3 子 Boss 统一选位、AGN 子 Boss 复用统一合同派专业员工及严格叶子边界见 [ADR-0161](0161-t3-sub-boss-specialist-and-routing-skill.md)
 - 日期：2026-12-19
-- 2027-01-01 修订：`start_agent` 续接已知原生会话时，若原任务为 `sub_boss` 且本轮省略 `swarm_role`，自动继承 `sub_boss` 身份并复跑完整门禁；仅显式传 `swarm_role="worker"` 才降级为普通员工。
+- 2027-01-01 修订：`start_agent` 续接已知原生会话时，若原任务为 `sub_boss` 且本轮省略 `swarm_role`，自动继承 `sub_boss` 身份并复跑完整门禁；原任务为只读组长且省略 `access` 时保留只读上限（不因工位默认可写而静默扩权）；仅显式传 `swarm_role="worker"` 才降级为普通员工。
 - 2026-12-29 修订：`send_to_agent` 的排队续接与停轮重开没有角色参数，由服务沿用上一轮的组长授权，不再静默降为普通员工。`start_agent` 续接当时仍须显式传 `swarm_role`（已由 2027-01-01 修订）。
 - 2026-12-23 修订：子 Boss 自动选位改为排除 `easy`，保留 `medium`、`hard` 与无难度工位并按任务复杂度在 `medium` 与 `hard` 间选位；同方向两者皆可用时经决策模型打分（`easy`/`medium` 落 `medium`，`hard` 落 `hard`），仅剩其一时直接选用并在回执说明缺档原因，两者皆不可用时报 `no_candidates`。点名工位和第 3 层执行者沿用原规则。
 - 2026-12-22 修订：蜂群按交付单元授权，子 Boss 承担组内独立评审与验收。T3 对应边界见 ADR-0161。
