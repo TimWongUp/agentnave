@@ -32,7 +32,8 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
     if (event.source !== window.parent || event.data?.type !== "agentnave:settings") return;
     const data = event.data;
     if (data.action === "section") section(data.hash);
-    else if (data.action === "extensions") AN.setExtensions(data.values);
+    // The office replays the latest values on ready if common.js is still loading.
+    else if (data.action === "extensions") window.AN?.setExtensions(data.values);
     else if (data.action === "uninstall") window.dispatchEvent(new Event("agentnave:uninstall"));
     else if (data.action === "visible") {
       document.documentElement.dataset.artPaused = String(!data.visible);

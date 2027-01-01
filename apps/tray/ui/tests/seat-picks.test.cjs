@@ -209,6 +209,22 @@ test("the extension link opens scoring on first load and on a retained page", as
   await settle();
   assert.equal(retained.log.at(-1), "scores");
   assert.equal(retained.document.querySelector(".sp").hidden, true);
+
+  // The retained frame still has #score after a manual switch back to picks.
+  retained.document.querySelector('.s-views button[data-value="picks"]').emit("click");
+  await settle();
+  const { window } = retained.context;
+  window.parent = {};
+  retained.context.location.search = "?embedded=1";
+  retained.context.dispatchEvent = window.dispatchEvent;
+  retained.context.HashChangeEvent = Event;
+  retained.load("settings-frame.js");
+  window.dispatchEvent(Object.assign(new Event("message"), {
+    source: window.parent, data: { type: "agentnave:settings", action: "section", hash: "#score" },
+  }));
+  await settle();
+  assert.deepEqual(retained.log, ["picks", "scores", "picks", "scores"]);
+  assert.equal(storage.get("agentnave.score.page"), "picks");
 });
 
 test("the 打分 | 选位 switch remembers the last choice and the stage follows a pick live", async () => {

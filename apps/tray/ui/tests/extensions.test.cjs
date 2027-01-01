@@ -112,12 +112,12 @@ test("every comic starts folded, holds all three panels, and switches language o
 
 test("a switch turned before the page has read the settings keeps the others as saved", async () => {
   const answers = [];
-  const link = { hidden: false, dataset: { pending: "" } };
+  const link = { hidden: false, dataset: { pending: "", en: "Picks" }, textContent: "选位", children: [] };
   const window = { ANAppearance: { applyTheme() {}, reducedMotion: { matches: true } }, addEventListener() {}, dispatchEvent() {} };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../common.js"), "utf8"), {
     window, navigator: {}, getSelection: () => "", setInterval() {}, setTimeout() {}, CustomEvent: class {},
     localStorage: { getItem: () => null, setItem() {} }, fetch: path => new Promise(resolve => { if (path === "/app/settings") answers.push(resolve); }),
-    document: { documentElement: { lang: "zh-CN", dataset: {}, classList: { toggle() {} } }, querySelector: selector => (selector === 'a[id="nav-scoring"]' ? link : null), querySelectorAll: () => [], addEventListener() {} },
+    document: { documentElement: { lang: "zh-CN", dataset: {}, classList: { toggle() {} } }, querySelector: selector => (selector === 'a[id="nav-scoring"]' ? link : null), querySelectorAll: selector => selector === "[data-en]" ? [link] : [], addEventListener() {} },
   });
   window.AN.setExtensions({ voice: false });
   assert.equal(answers.length, 1);
@@ -154,6 +154,44 @@ test("a failed settings read leaves core picks reachable on every top bar", asyn
   assert.equal(link.dataset.pending, undefined);
 });
 
+test("a settings timeout reveals picks and a late response cannot undo a switch", async () => {
+  const { createPage, settle } = require("./helpers/dom.cjs");
+  let timeout, finish;
+  const page = createPage({}, {
+    CustomEvent, window: Object.assign(new EventTarget(), { ANAppearance: { applyTheme() {}, reducedMotion: {} } }),
+    setTimeout(fn, ms) { if (ms === 3000) timeout = fn; },
+    fetch: path => new Promise(resolve => { if (path === "/app/settings") finish = resolve; }),
+  });
+  const link = page.add("a", { id: "nav-scoring", "data-pending": "" });
+  page.load("common.js");
+  const { AN } = page.context.window;
+  assert.equal(AN.extensions(), null);
+  timeout();
+  await settle();
+  assert.equal(link.dataset.pending, undefined);
+  assert.equal(link.textContent, "选位");
+  AN.setExtensions({ score: true });
+  finish({ ok: true, json: async () => ({ settings: { extensions: { score: false } } }) });
+  await settle();
+  assert.equal(link.textContent, "打分");
+});
+
+test("the frame tolerates an early broadcast before common.js and accepts the ready replay", () => {
+  const parent = {};
+  let receive;
+  const window = { parent, addEventListener(type, fn) { if (type === "message") receive = fn; } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../settings-frame.js"), "utf8"), {
+    window, URLSearchParams, location: new URL("http://x/score/?embedded=1"),
+    document: { documentElement: { dataset: {} }, addEventListener() {} },
+  });
+  const message = { source: parent, data: { type: "agentnave:settings", action: "extensions", values: { score: true } } };
+  receive(message);
+  let saved;
+  window.AN = { setExtensions(values) { saved = values; } };
+  receive(message);
+  assert.deepEqual(saved, { score: true });
+});
+
 test("settings changes reach the office nav and the retained score frame, including its quick link", () => {
   const { createPage } = require("./helpers/dom.cjs");
   const events = new EventTarget();
@@ -173,7 +211,10 @@ test("settings changes reach the office nav and the retained score frame, includ
   const send = (source, data) => events.dispatchEvent(Object.assign(new Event("message"), {
     source, data: { type: "agentnave:settings", ...data },
   }));
+  context.AN.setExtensions({ score: false });
+  messages.length = 0;
   send(frame.contentWindow, { action: "ready" });
+  assert.ok(messages.some(message => message.action === "extensions" && message.values.score === false));
   context.AN.navigate("/settings/");
   const settings = document.querySelector(".office-settings");
   settings.contentWindow = { postMessage() {} };
