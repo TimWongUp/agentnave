@@ -159,6 +159,19 @@ def test_prompt_is_read_only_numbered_and_never_exposes_paths(
     finish(plan, now=WHEN)
 
 
+def test_prompt_limits_taste_to_cross_project_aesthetics_and_explicit_examples(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    prompt = build_batch_prompt(plan, 0)
+    assert "example：taste.md 及其子页只记跨项目成立的个人审美取向" in prompt
+    assert "用户明确偏爱或排斥的具体作品、设计风格及理由" in prompt
+    assert "不把单个项目中具体组件或控件的一次性评审意见、修改细节或原型取舍写成品味" in prompt
+    assert "必须抽象为跨项目成立的审美表达" in prompt
+    assert "具体部件最多在括号里作简短举例" in prompt
+    finish(plan, now=WHEN)
+
+
 def test_page_text_cannot_close_prompt_sections_and_only_lowercase_md_pages_are_read(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
