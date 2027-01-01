@@ -10219,8 +10219,10 @@ async def test_start_agent_isolated_resume_cwd_correction_and_rejection(
                 },
             )
             assert rejected.is_error
-            text = str(rejected.content)
-            assert wt_cwd in text and "omit cwd" in text
+            text = "\n".join(
+                item.text for item in rejected.content if isinstance(item, TextContent)
+            )
+            assert repr(wt_cwd) in text and repr(wrong) in text and "omit cwd" in text
 
         # 3b. Symlinked historical subdir pointing to main repo cannot bypass correction (V2).
         if sys.platform != "win32":
