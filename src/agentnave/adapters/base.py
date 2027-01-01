@@ -343,8 +343,9 @@ class AdapterHooks:
         period and parses with exit status 0. Execution blockers observed on or after this event
         still record provider cooldown, but are suppressed from running-time ``execution_blocked``
         alerts so the caller is notified once at terminal settlement (ADR-0039 / ADR-0104). Only
-        declare it for single-turn runs: never for multi-turn or stdin-kept interactive runtimes,
-        where a turn's end is not the process's. A ``keep_alive`` command is the exception: there
+        declare it when the turn ends the invocation. A single-turn wrapper like ``claude_tui``
+        may keep stdin open if it emits exactly one final ``result`` after cleanup.
+        A ``keep_alive`` command is the exception: there
         it ends one turn, which is settled at once with no grace, and the process may be kept for
         the next one (ADR-0120).
         """

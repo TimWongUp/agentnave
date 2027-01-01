@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict, cast
@@ -357,13 +358,19 @@ def blocker_hint(
 ) -> str:
     """The quota hint for a blocker known only by its code, with a leading space; else empty."""
     if classify(InvocationStatus.BLOCKED, code, None, [code]) == "quota":
-        hint = " " + QUOTA_RESUME_HINT
-        if provider is not None:
-            alts = same_cli_alternatives(root, provider, account, model)
-            if alts:
-                hint += f" Same-CLI alternatives: {', '.join(alts)}."
-        return hint
+        return quota_hint(root, provider, account, model)
     return ""
+
+
+def quota_hint(
+    root: Path | None, provider: str | None, account: str | None, model: str | None
+) -> str:
+    hint = " " + QUOTA_RESUME_HINT
+    if provider is not None:
+        alts = same_cli_alternatives(root, provider, account, model)
+        if alts:
+            hint += f" Same-CLI alternatives: {', '.join(alts)}."
+    return hint
 
 
 def reason(
@@ -1002,9 +1009,20 @@ def observe_result(
     *,
     account: str | None = None,
 ) -> InvocationResult:
-    if root is not None:
-        if result.status is InvocationStatus.SUCCEEDED:
+    if result.status is InvocationStatus.SUCCEEDED:
+        if root is not None:
             clear(root, result.provider, model, all_models=False, account=account)
-        elif category := blocker(result, error_message, reported_errors):
-            record(root, result.provider, category, model, reset, account=account)
+        return result
+    category = blocker(result, error_message, reported_errors)
+    if root is not None and category:
+        record(root, result.provider, category, model, reset, account=account)
+    error = result.error
+    if (
+        category == "quota"
+        and result.status in (InvocationStatus.FAILED, InvocationStatus.BLOCKED)
+        and error is not None
+        and QUOTA_RESUME_HINT not in error.message
+    ):
+        hint = quota_hint(root, result.provider if root else None, account, model)
+        return replace(result, error=replace(error, message=error.message + hint))
     return result
