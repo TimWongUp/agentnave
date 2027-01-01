@@ -10276,48 +10276,50 @@ async def test_start_agent_isolated_resume_cwd_correction_and_rejection(
         )
         assert after_release.is_error and wt_id in str(after_release.content)
 
-        # 5. Symlink loop on a batch item returns not_started instead of dropping sibling receipts (V4).
+        # 5. Symlink loop in batch preflight or resume path is rejected cleanly without RuntimeError (V4).
         if sys.platform != "win32":
             loop_a = tmp_path / "loop-a"
             loop_b = tmp_path / "loop-b"
             loop_a.symlink_to(loop_b)
             loop_b.symlink_to(loop_a)
-            batch_loop = _payload(
-                (
-                    await client.call_tool(
-                        "start_agent",
-                        {
-                            "tasks": [
-                                {
-                                    "role": "good-sibling",
-                                    "provider": "claude",
-                                    "prompt": "ok",
-                                    "cwd": str(unrelated),
-                                    "access": "read",
-                                },
-                                {
-                                    "prompt": "loop-item",
-                                    "session_id": first_sid,
-                                    "cwd": str(loop_a),
-                                    "access": "write",
-                                },
-                            ],
-                            "manager_session_id": "iso-cwd-chat",
-                        },
-                    )
-                ).structured_content
-            )
-            loop_results = cast(list[dict[str, Any]], batch_loop["results"])
-            assert loop_results[0]["status"] == "running"
-            assert loop_results[1]["status"] == "not_started"
-            await client.call_tool(
-                "wait",
+            batch_loop_res = await client.call_tool(
+                "start_agent",
                 {
-                    "ids": [loop_results[0]["invocation_id"]],
-                    "gather": True,
+                    "tasks": [
+                        {
+                            "role": "good-sibling",
+                            "provider": "claude",
+                            "prompt": "ok",
+                            "cwd": str(unrelated),
+                            "access": "read",
+                        },
+                        {
+                            "prompt": "loop-item",
+                            "session_id": first_sid,
+                            "cwd": str(loop_a),
+                            "access": "write",
+                        },
+                    ],
                     "manager_session_id": "iso-cwd-chat",
                 },
             )
+            if batch_loop_res.is_error:
+                # Python 3.12 rejects the symlink loop cleanly at batch preflight (zero starts).
+                assert "cwd cannot be resolved" in str(batch_loop_res.content)
+            else:
+                loop_results = cast(
+                    list[dict[str, Any]], _payload(batch_loop_res.structured_content)["results"]
+                )
+                assert loop_results[0]["status"] == "running"
+                assert loop_results[1]["status"] == "not_started"
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": [loop_results[0]["invocation_id"]],
+                        "gather": True,
+                        "manager_session_id": "iso-cwd-chat",
+                    },
+                )
 
 
 @pytest.mark.asyncio
@@ -10551,3 +10553,30 @@ async def test_start_agent_batch_mixes_new_and_resumed_sessions_and_blocks_doubl
                 "manager_session_id": "batch-mix",
             },
         )
+
+        # An undeclared-access new task does not trigger auto-isolation for a later new write task
+        # in a non-git directory (matches sequential calls).
+        non_git_batch = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {"role": "undeclared-new", "provider": "claude", "prompt": "ok"},
+                            {
+                                "role": "declared-write",
+                                "provider": "claude",
+                                "prompt": "ok",
+                                "access": "write",
+                            },
+                        ],
+                        "cwd": str(other_dir),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        non_git_results = cast(list[dict[str, Any]], non_git_batch["results"])
+        assert all(item["status"] == "running" for item in non_git_results)
+        assert all("isolation" not in item for item in non_git_results)

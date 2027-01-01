@@ -144,6 +144,7 @@ class Dispatch:
     manager_model: str | None
     manager_session_id: str | None
     earlier_writers: list[Path] = field(default_factory=list[Path])
+    earlier_undeclared_writers: list[Path] = field(default_factory=list[Path])
 
     def launch(self, task: StartTask, seat: str | None) -> TaskLaunch:
         return TaskLaunch(
@@ -169,6 +170,7 @@ class Dispatch:
             swarm_role=task.swarm_role,
             explicit_cwd=task.cwd is not None,
             earlier_writers=self.earlier_writers,
+            earlier_undeclared_writers=self.earlier_undeclared_writers,
             implementers=task.implementers,
         )
 

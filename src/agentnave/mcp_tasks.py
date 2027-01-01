@@ -156,6 +156,8 @@ class TaskLaunch:
     implementers: list[str] | None = None  # who wrote the change a review slot looks at
     # Where earlier write tasks of the same call run; shared by every task of the call.
     earlier_writers: list[Path] = field(default_factory=list[Path])
+    # Earlier writable tasks without declared access (access=None); checked only on resume.
+    earlier_undeclared_writers: list[Path] = field(default_factory=list[Path])
 
 
 # defaults_applied entry of a task whose isolated directory the service asked for.
@@ -175,6 +177,7 @@ async def _auto_isolated(
     if launch.session_id is not None:
         others = [
             *launch.earlier_writers,
+            *launch.earlier_undeclared_writers,
             *conversations.running_writer_cwds(
                 launch.manager_session_id,
                 exclude_session_id=launch.session_id,
@@ -710,9 +713,14 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             request, started = await _acquire_and_start_task(
                 conversations, launch, arguments, options, explicit_model=explicit_model
             )
-        if access != "read":
+        if access == "write":
             isolated = started.isolation
             launch.earlier_writers.append(
+                Path(isolated.cwd) if isolated is not None else request.cwd
+            )
+        elif access is None:
+            isolated = started.isolation
+            launch.earlier_undeclared_writers.append(
                 Path(isolated.cwd) if isolated is not None else request.cwd
             )
     except KeyError as exc:

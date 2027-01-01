@@ -1138,6 +1138,24 @@ async def test_resumed_sub_boss_rechecks_gates_when_inheriting_role(swarm: Path)
         assert "access (kept read-only sub_boss)" in ro_resumed.get("defaults_applied", [])
         await _result(client, ro_resumed["invocation_id"])
 
+        # Explicit downgrade to worker with omitted access also keeps read-only (V3).
+        ro_downgraded = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "plain downgrade",
+                    "session_id": ro_res["session_id"],
+                    "swarm_role": "worker",
+                    "enable_worker_channel": True,
+                }
+            ],
+            manager_session_id="swarm-gate-ro",
+        )
+        assert ro_downgraded["access"] == "read"
+        assert "access (kept read-only sub_boss)" in ro_downgraded.get("defaults_applied", [])
+        await _result(client, ro_downgraded["invocation_id"])
+
 
 async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
     async with Client(mcp) as client:

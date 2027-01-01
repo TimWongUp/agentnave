@@ -703,12 +703,13 @@ def resolve_start(
             )
             if effective_sub_boss:
                 allow_native_subagent = False
-                # Never let a writable seat default silently escalate a read-only sub_boss.
-                if task.access == "read" and arguments.access is None:
-                    arguments.access = "read"
-                    note = "access (kept read-only sub_boss)"
-                    arguments.defaults.append(note)
-                    arguments.kept_notes.append(note)
+            # Never let a writable seat default silently escalate a read-only sub_boss
+            # (whether inheriting sub_boss or explicitly downgrading to worker).
+            if task.swarm_role == "sub_boss" and task.access == "read" and arguments.access is None:
+                arguments.access = "read"
+                note = "access (kept read-only sub_boss)"
+                arguments.defaults.append(note)
+                arguments.kept_notes.append(note)
         elif arguments.provider is None or arguments.cwd is None:
             raise ValueError("Unknown session_id; pass provider and cwd explicitly")
     if arguments.cwd is None:
