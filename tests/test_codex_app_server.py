@@ -23,9 +23,10 @@ from agentnave.timeline import Update
 
 # A stand-in for `codex app-server`: logs what it is sent and answers like the real protocol. A
 # started thread's approval and reviewer come from its --config overrides; a resumed thread's from
-# thread/resume, else what the session saved (on-request, user).
+# thread/resume, else what the session saved (on-request, user). As in Codex 0.180, archiving moves
+# the rollout file and unloads the thread, and an archived thread does not resume.
 _APP_SERVER = """
-import json, os, sys, time
+import json, os, pathlib, sys, time
 log = os.environ["FAKE_CODEX_LOG"]
 def record(value):
     with open(log, "a", encoding="utf-8") as handle:
@@ -36,6 +37,13 @@ def out(value):
 record({"argv": sys.argv[1:], "pid": os.getpid(), "cwd": os.getcwd()})
 settings = dict(arg.split("=", 1) for arg in sys.argv[2:] if "=" in arg)
 thread, turns, pending = None, 0, None
+home = pathlib.Path(os.environ["CODEX_HOME"])
+def rollout(thread, archived):
+    folder = home / ("archived_sessions" if archived else "sessions/2026/01/01")
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"rollout-1-{thread}.jsonl"
+def fail(text, code=-32600):
+    out({"id": message["id"], "error": {"code": code, "message": text}})
 for line in sys.stdin:
     message = json.loads(line)
     record(message)
@@ -50,6 +58,7 @@ for line in sys.stdin:
             "summary": "Error parsing rules; custom rules not applied.", "details": "bad.rules"}})
     elif method == "thread/start":
         thread = f"thread-{os.getpid()}"
+        rollout(thread, False).touch()
         params = message["params"]
         approval = os.environ.get("FAKE_CODEX_ALLOWED_APPROVAL") or params.get(
             "approvalPolicy") or json.loads(settings.get("approval_policy", '"on-request"'))
@@ -61,11 +70,36 @@ for line in sys.stdin:
              "approvalPolicy": approval, "approvalsReviewer": reviewer}})
     elif method == "thread/resume":
         params = message["params"]
+        if rollout(params["threadId"], True).exists():
+            fail(f"session {params['threadId']} is archived. Run `codex unarchive "
+                 f"{params['threadId']}` to unarchive it first.")
+            continue
+        if os.environ.get("FAKE_CODEX_FAIL_RESUME"):
+            fail("cannot resume")
+            continue
         thread = params["threadId"]
         out({"id": message["id"], "result": {"thread": {"id": thread},
              "model": params.get("model", "native-resume"), "reasoningEffort": None,
              "approvalPolicy": params.get("approvalPolicy", "on-request"),
              "approvalsReviewer": params.get("approvalsReviewer", "user")}})
+    elif method == "thread/archive":
+        if os.environ.get("FAKE_CODEX_NO_ARCHIVE"):
+            fail("unknown variant `thread/archive`")
+        elif not os.environ.get("FAKE_CODEX_HANG_ARCHIVE"):
+            target = message["params"]["threadId"]
+            rollout(target, False).rename(rollout(target, True))
+            thread = None
+            out({"method": "thread/archived", "params": {"threadId": target}})
+            out({"id": message["id"], "result": {}})
+        if os.environ.get("FAKE_CODEX_EXIT_IDLE"):
+            time.sleep(0.3)  # gone while idle, well after the turn ended
+            break
+    elif method == "thread/unarchive":
+        target = message["params"]["threadId"]
+        rollout(target, True).rename(rollout(target, False))
+        out({"id": message["id"], "result": {"thread": {"id": target}}})
+    elif method == "turn/start" and message["params"]["threadId"] != thread:
+        fail("thread not found")
     elif method == "turn/start":
         turns += 1
         turn = f"turn-{turns}"
@@ -120,16 +154,14 @@ for line in sys.stdin:
         out({"method": "item/completed", "params": {**base,
              "item": {"type": "agentMessage", "id": "m1", "text": text}}})
         out({"method": "turn/completed", "params": {"threadId": thread,
-             "turn": {"id": turn, "status": "completed", "items": []}}})
+             "turn": {"id": turn, "status": os.environ.get("FAKE_CODEX_STATUS", "completed"),
+                      "items": []}}})
         pending = None
         if os.environ.get("FAKE_CODEX_ORPHAN_STDOUT"):
             import subprocess
             subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"],
                              stdin=subprocess.DEVNULL)
             break  # gone, while what it started still holds its stdout
-        if os.environ.get("FAKE_CODEX_EXIT_IDLE"):
-            time.sleep(0.3)  # gone while idle, well after the turn ended
-            break
 """
 
 
@@ -141,6 +173,7 @@ def fake_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(codex, "_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setattr(codex, "_WINDOWS_DESKTOP_CODEX_PATHS", ())
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    (tmp_path / "codex-home").mkdir()  # appearing mid-run, it would count as a config change
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
     log = tmp_path / "app-server.jsonl"
     monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
@@ -445,14 +478,14 @@ async def test_codex_turns_share_one_app_server_thread(fake_codex: Path, tmp_pat
     ]
     methods = [entry.get("method") for entry in logged if "argv" not in entry]
     assert methods.count("initialize") == methods.count("thread/start") == 1
-    assert methods.count("turn/start") == 2 and "thread/resume" not in methods
+    assert methods.count("turn/start") == 2
     # As exec sends them: no cwd and no permissions on thread/start, which leaves them to the
     # config; every turn sends the cwd and the approval policy the thread resolved.
     (start,) = _sent(fake_codex, "thread/start")
     assert start == {
         "ephemeral": False,
         "historyMode": "paginated",
-        "threadSource": "user",
+        "threadSource": "subagent",
         "model": "gpt-test",
     }
     turn_starts = _sent(fake_codex, "turn/start")
@@ -521,7 +554,7 @@ async def test_codex_threads_and_turns_carry_execs_permission_fields(
     assert start == {
         "ephemeral": False,
         "historyMode": "paginated",
-        "threadSource": "user",
+        "threadSource": "subagent",
         **thread,
     }
     (turn_start,) = _sent(fake_codex, "turn/start")
@@ -616,9 +649,10 @@ async def test_codex_unfixed_permissions_run_an_app_server_that_is_not_kept(
     assert _launches(fake_codex) == [["app-server"], ["app-server"]]
     # No permission fields: the app-server resolves them from its config layers.
     (start,) = _sent(fake_codex, "thread/start")
-    assert start == {"ephemeral": False, "historyMode": "paginated", "threadSource": "user"}
-    (resume,) = _sent(fake_codex, "thread/resume")
-    assert resume == {"threadId": first.session_id, "excludeTurns": True}
+    assert start == {"ephemeral": False, "historyMode": "paginated", "threadSource": "subagent"}
+    # Refused as archived, then sent again once the thread is unarchived.
+    resumes = _sent(fake_codex, "thread/resume")
+    assert resumes == 2 * [{"threadId": first.session_id, "excludeTurns": True}]
     first_turn, second_turn = _sent(fake_codex, "turn/start")
     assert first_turn["cwd"] == str(tmp_path) and "cwd" not in second_turn
     assert first_turn["approvalPolicy"] == second_turn["approvalPolicy"] == "never"
@@ -641,7 +675,8 @@ async def test_codex_app_server_exiting_between_turns_is_not_reused(
         await manager.shutdown()
     assert len(_launches(fake_codex)) == 2
     assert [resume["threadId"] for resume in _sent(fake_codex, "thread/resume")] == [
-        first.session_id
+        first.session_id,
+        first.session_id,
     ]
 
 
@@ -718,7 +753,8 @@ async def test_codex_isolated_run_does_not_keep_its_app_server(
         await manager.shutdown()
     assert [argv[0] for argv in _launches(fake_codex)] == ["app-server", "app-server"]
     assert [resume["threadId"] for resume in _sent(fake_codex, "thread/resume")] == [
-        result.session_id
+        result.session_id,
+        result.session_id,
     ]
 
 
@@ -876,3 +912,203 @@ def test_codex_early_steer_bundled_with_turn_rejects_promptly(
     assert events.index(acks[0]) < next(
         idx for idx, ev in enumerate(events) if ev.get("type") == "turn.completed"
     )
+
+
+def _lifecycle(log: Path) -> list[str]:
+    """The thread and turn requests sent, in order."""
+    methods = [str(entry.get("method")) for entry in _logged(log)]
+    return [method for method in methods if method.startswith(("thread/", "turn/"))]
+
+
+def _rollouts(tmp_path: Path, folder: str) -> list[str]:
+    return [path.name for path in (tmp_path / "codex-home" / folder).rglob("rollout-*")]
+
+
+_APPROVE: dict[str, ProviderOption] = {"approve_for_me": True}
+
+
+@pytest.mark.asyncio
+async def test_codex_warm_turns_archive_the_thread_and_reload_it(
+    fake_codex: Path, tmp_path: Path
+) -> None:
+    manager = InvocationManager()
+    session_id = None
+    try:
+        for turn in ("1", "2", "3"):
+            result = await _codex(manager, tmp_path, "go", session_id, _APPROVE)
+            assert result.status is InvocationStatus.SUCCEEDED, result
+            assert result.output.split(":")[1] == turn
+            session_id = result.session_id
+            # Already archived when the result is out, not when the kept process ends.
+            assert _rollouts(tmp_path, "sessions") == []
+            assert _rollouts(tmp_path, "archived_sessions") == [f"rollout-1-{session_id}.jsonl"]
+    finally:
+        await manager.shutdown()
+    assert len(_launches(fake_codex)) == 1  # archiving did not make the kept process stale
+    again = ["thread/unarchive", "thread/resume", "turn/start", "thread/archive"]
+    assert _lifecycle(fake_codex) == [
+        "thread/start",
+        "turn/start",
+        "thread/archive",
+        *again,
+        *again,
+    ]
+    for resume in _sent(fake_codex, "thread/resume"):
+        assert resume == {
+            "threadId": session_id,
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandbox": "workspace-write",
+            "excludeTurns": True,
+        }
+
+
+@pytest.mark.asyncio
+async def test_codex_cold_resume_unarchives_then_archives_again(
+    fake_codex: Path, tmp_path: Path
+) -> None:
+    manager = InvocationManager()
+    try:
+        first = await _codex(manager, tmp_path, "first", options={})
+        second = await _codex(manager, tmp_path, "second", first.session_id, {})
+    finally:
+        await manager.shutdown()
+    assert second.status is InvocationStatus.SUCCEEDED, second
+    assert second.session_id == first.session_id
+    assert _lifecycle(fake_codex)[3:] == [
+        "thread/resume",
+        "thread/unarchive",
+        "thread/resume",
+        "turn/start",
+        "thread/archive",
+    ]
+    assert _rollouts(tmp_path, "sessions") == []
+
+
+@pytest.mark.asyncio
+async def test_codex_failed_resume_after_unarchive_archives_again(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = InvocationManager()
+    try:
+        first = await _codex(manager, tmp_path, "first", options={})
+        monkeypatch.setenv("FAKE_CODEX_FAIL_RESUME", "1")
+        second = await _codex(manager, tmp_path, "second", first.session_id, {})
+    finally:
+        await manager.shutdown()
+    assert second.status is InvocationStatus.FAILED
+    assert second.error is not None and "cannot resume" in second.error.message
+    assert _lifecycle(fake_codex)[-2:] == ["thread/resume", "thread/archive"]
+    assert _rollouts(tmp_path, "sessions") == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{}, _APPROVE])
+async def test_codex_never_archives_a_chat_found_unarchived(
+    fake_codex: Path, tmp_path: Path, options: dict[str, ProviderOption]
+) -> None:
+    folder = tmp_path / "codex-home/sessions/2026/01/01"
+    folder.mkdir(parents=True)
+    (folder / "rollout-1-users-chat.jsonl").touch()
+    manager = InvocationManager()
+    try:
+        for _ in range(2):
+            result = await _codex(manager, tmp_path, "go", "users-chat", options)
+            assert result.status is InvocationStatus.SUCCEEDED, result
+    finally:
+        await manager.shutdown()
+    assert not {"thread/archive", "thread/unarchive"} & set(_lifecycle(fake_codex))
+    assert _rollouts(tmp_path, "sessions") == ["rollout-1-users-chat.jsonl"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variable", ["FAKE_CODEX_STATUS", "FAKE_CODEX_NO_TURN_ID"])
+async def test_codex_failed_turn_still_archives_its_thread(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.setenv(variable, "failed")
+    manager = InvocationManager()
+    try:
+        result = await _codex(manager, tmp_path, "first")
+    finally:
+        await manager.shutdown()
+    assert result.status is InvocationStatus.FAILED
+    assert _lifecycle(fake_codex) == ["thread/start", "turn/start", "thread/archive"]
+    assert _rollouts(tmp_path, "sessions") == []
+
+
+@pytest.mark.asyncio
+async def test_codex_without_thread_archive_still_completes_and_stays_warm(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_CODEX_NO_ARCHIVE", "1")
+    manager = InvocationManager()
+    try:
+        first = await _codex(manager, tmp_path, "first")
+        second = await _codex(manager, tmp_path, "second", first.session_id)
+    finally:
+        await manager.shutdown()
+    assert first.status is second.status is InvocationStatus.SUCCEEDED
+    assert len(_launches(fake_codex)) == 1
+    assert _lifecycle(fake_codex) == [
+        "thread/start",
+        *(["turn/start", "thread/archive"] * 2),
+    ]
+
+
+def _serve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns: int
+) -> tuple[int, list[dict[str, Any]]]:
+    """Run the bridge in this process, so its limits can be patched."""
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr(bridge, "emit", events.append)
+    source = tmp_path / "turns"
+    turn = {"session_id": None, "cwd": str(tmp_path), "prompt": "go"}
+    source.write_text((json.dumps(turn) + "\n") * turns, encoding="utf-8")
+    command = [codex.CodexAdapter().executable_path(), "app-server"]
+    with source.open("rb") as stream:
+        monkeypatch.setattr(sys, "stdin", stream)
+        code = bridge.serve(bridge.Args("bypass", None, frozenset(), command))
+    return code, events
+
+
+def test_codex_archive_without_a_reply_ends_the_process_after_the_result(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether the thread is still loaded is then unknown, so no later turn may use it."""
+    monkeypatch.setenv("FAKE_CODEX_HANG_ARCHIVE", "1")
+    monkeypatch.setattr(bridge, "ARCHIVE_TIMEOUT", 0.1)
+    code, events = _serve(tmp_path, monkeypatch, turns=2)
+    assert code == 0
+    assert [e["type"] for e in events if e["type"].startswith("turn.")] == [
+        "turn.started",
+        "turn.completed",
+    ]
+    assert _lifecycle(fake_codex) == ["thread/start", "turn/start", "thread/archive"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows ends the Job Object without a signal")
+def test_codex_cancelled_bridge_archives_while_the_app_server_answers(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    monkeypatch.setenv("FAKE_CODEX_STEER", "1")  # the turn stays open
+    script = Path(bridge.__file__)
+    executable = codex.CodexAdapter().executable_path()
+    argv = [sys.executable, "-I", str(script), "--permissions", "bypass", "--", executable]
+    process = subprocess.Popen([*argv, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        turn = {"session_id": None, "cwd": str(tmp_path), "prompt": "go"}
+        process.stdin.write(json.dumps(turn).encode() + b"\n")
+        process.stdin.flush()
+        while b"turn.started" not in (line := process.stdout.readline()):
+            assert line
+        process.terminate()
+        assert process.wait(10) == 143
+    finally:
+        process.kill()
+        process.communicate()
+    assert _lifecycle(fake_codex) == ["thread/start", "turn/start", "thread/archive"]
+    assert _rollouts(tmp_path, "sessions") == []

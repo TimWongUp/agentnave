@@ -123,6 +123,8 @@ def _install_fake_claude_and_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPat
         "        out({'method': 'thread/started', 'params': {'thread': {'id': thread}}})\n"
         "        out({'id': msg['id'], 'result': {'thread': {'id': thread}, "
         "'approvalPolicy': params.get('approvalPolicy', 'never'), 'approvalsReviewer': 'user'}})\n"
+        "    elif method in ('thread/archive', 'thread/unarchive'):\n"
+        "        out({'id': msg['id'], 'result': {}})\n"
         "    elif method == 'thread/resume':\n"
         "        params = msg['params']\n"
         "        thread = params['threadId']\n"
