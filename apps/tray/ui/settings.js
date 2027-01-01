@@ -105,6 +105,9 @@
     if (link?.getAttribute("href") === "/settings/") return e.preventDefault();
     if (link && confirmLeave(link.href)) e.preventDefault();
   }, true);
+  $("extension-score-link")?.addEventListener("click", (e) => {
+    if (confirmLeave(e.currentTarget.href)) e.preventDefault();
+  });
 
   window.addEventListener("beforeunload", (e) => {
     if (unsaved() || S.busy || S.savingNow()) {

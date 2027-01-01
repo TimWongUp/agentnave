@@ -70,6 +70,30 @@ pub(crate) fn extension_on(root: &Path, key: &str) -> bool {
     extension(root, key) == Some(true)
 }
 
+/// Persists an extension's currently inferred value if it has not been saved yet, so mutating its
+/// own files (such as deleting the last voice API key) cannot flip the extension off unexpectedly.
+pub(crate) fn pin_extension_if_missing(root: &Path, key: &str) -> Result<(), String> {
+    if crate::PREVIEW {
+        return Ok(());
+    }
+    let has_saved = fs::read(root.join(FILE))
+        .ok()
+        .and_then(|content| serde_json::from_slice::<Value>(&content).ok())
+        .and_then(|doc| doc.get("extensions")?.as_object()?.get(key).cloned())
+        .is_some();
+    if has_saved {
+        return Ok(());
+    }
+    let Some(on) = extension(root, key) else {
+        return Ok(());
+    };
+    save_with_home(
+        root,
+        &json!({"version": 1, "extensions": { key: on }}),
+        None,
+    )
+}
+
 pub fn defaults() -> Value {
     json!({
         "version": 1,

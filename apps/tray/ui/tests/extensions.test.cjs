@@ -41,20 +41,39 @@ function settingsPage(saved) {
   return { AN, get, writes, office, loads, replaced };
 }
 
-test("the page has one card per extension, in order, with its art, both languages and three bubbles", () => {
+test("the page has one card per extension, in order, with its art, quick link, both languages and three bubbles", () => {
   const html = fs.readFileSync(path.join(__dirname, "../settings.html"), "utf8");
   const pane = html.slice(html.indexOf('id="pane-extensions"'), html.indexOf('id="pane-memory"'));
   const cards = pane.split('<div class="s-card extension-card">').slice(1);
   assert.deepEqual(cards.map(card => /<input id="extension-(\w+)"/.exec(card)[1]), KEYS);
+  const expectedLinks = {
+    score: { href: "/score/", en: "Open Scoring →", zh: "前往打分 →" },
+    specialists: { href: "#bots", en: "Configure →", zh: "配置 →" },
+    memory_dream: { href: "#memory", en: "Configure →", zh: "配置 →" },
+    voice: { href: "#voice", en: "Configure →", zh: "配置 →" },
+  };
   cards.forEach((card, i) => {
-    assert.match(card, new RegExp(`data-comic="${KEYS[i]}"`));
-    assert.match(card, new RegExp(`aria-describedby="extension-${KEYS[i]}-desc"`));
+    const key = KEYS[i];
+    const link = expectedLinks[key];
+    assert.match(card, new RegExp(`id="extension-${key}-link" class="extension-link" href="${link.href}" hidden data-en="${link.en}">${link.zh}</a>`));
+    assert.match(card, new RegExp(`data-comic="${key}"`));
+    assert.match(card, new RegExp(`aria-describedby="extension-${key}-desc"`));
     assert.equal([...card.matchAll(/class="comic-bubble b\d"><span data-en="[^"]+&#10;[^"]+">[^<]+\n[^<]+</g)].length, 3);
-    const art = fs.readFileSync(path.join(__dirname, `../art/extensions/${KEYS[i]}.webp`));
-    assert.ok(art.subarray(0, 64).includes("ALPH"), KEYS[i]);
+    const art = fs.readFileSync(path.join(__dirname, `../art/extensions/${key}.webp`));
+    assert.ok(art.subarray(0, 64).includes("ALPH"), key);
   });
+  // Sidebar has 5 groups, with Extensions owning Manage extensions and nested hidden children.
+  const subnav = html.slice(html.indexOf('<nav class="nav subnav"'), html.indexOf("</nav>", html.indexOf('<nav class="nav subnav"')));
+  assert.deepEqual(
+    [...subnav.matchAll(/id="(nav-set-[\w-]+)"/g)].map(([, id]) => id),
+    ["nav-set-team", "nav-set-work", "nav-set-extensions", "nav-set-personal", "nav-set-system"],
+  );
+  const extGroup = subnav.slice(subnav.indexOf('id="nav-set-extensions"'), subnav.indexOf('id="nav-set-personal"'));
+  assert.match(extGroup, /id="nav-extensions" href="#extensions" data-en="Manage extensions">管理扩展<\/a>/);
+  const tree = extGroup.slice(extGroup.indexOf('<div class="subnav-tree">'));
   // Nothing flashes by for someone who has these off.
-  for (const tab of ["bots", "memory", "voice"]) assert.match(html, new RegExp(`id="nav-${tab}" href="#${tab}" hidden`));
+  for (const tab of ["bots", "memory", "voice"]) assert.match(tree, new RegExp(`id="nav-${tab}" href="#${tab}" hidden`));
+  assert.match(tree, /id="nav-voice" href="#voice" hidden data-en="Voice playback">语音播报<\/a>/);
 });
 
 test("every comic starts folded, holds all three panels, and switches language open or closed", () => {
@@ -132,12 +151,18 @@ test("each extension saves its own switch, tells the office and rolls back a ref
   }
 });
 
-test("the side column follows the switches, and a section turned off gives way to the extensions page", async () => {
+test("the side column and card quick links follow the switches, and a section turned off gives way to the extensions page", async () => {
   const saved = all(true), page = settingsPage(saved);
   const turn = (key, on) => { saved[key] = on; page.AN.setExtensions({ [key]: on }); };
   page.AN.setExtensions(all(true));
   const hidden = () => ["bots", "memory", "voice"].map(tab => page.get("nav-" + tab).hidden);
+  const linksHidden = () => KEYS.map(key => page.get(`extension-${key}-link`).hidden);
   assert.deepEqual(hidden(), [false, false, false]);
+  assert.deepEqual(linksHidden(), [false, false, false, false]);
+  turn("score", false);
+  assert.equal(page.get("extension-score-link").hidden, true);
+  turn("score", true);
+  assert.equal(page.get("extension-score-link").hidden, false);
   for (const [tab, key] of [["bots", "specialists"], ["memory", "memory_dream"], ["voice", "voice"]]) {
     page.AN.settings.setTab(tab);
     assert.equal(page.AN.settings.currentTab, tab);
@@ -146,6 +171,7 @@ test("the side column follows the switches, and a section turned off gives way t
     assert.equal(page.get("pane-" + tab).hidden, true);
     assert.equal(page.get("pane-extensions").hidden, false);
     assert.equal(page.get("nav-" + tab).hidden, true);
+    assert.equal(page.get(`extension-${key}-link`).hidden, true);
     assert.equal(page.replaced.at(-1), "#extensions");
     await new Promise(setImmediate);
     // An old link leads to the switch too, and loads nothing of what is off.
@@ -155,10 +181,16 @@ test("the side column follows the switches, and a section turned off gives way t
     assert.deepEqual(page.loads, []);
     await new Promise(setImmediate);
     turn(key, true);
+    assert.equal(page.get(`extension-${key}-link`).hidden, false);
   }
   turn("memory_dream", false);
   assert.deepEqual(hidden(), [false, true, false]);
   page.loads.length = 0;
   page.AN.settings.setTab("bots");
   assert.deepEqual(page.loads, ["bots", "dream"]);
+});
+
+test("standalone score quick link checks confirmLeave before navigating", () => {
+  const js = fs.readFileSync(path.join(__dirname, "../settings.js"), "utf8");
+  assert.match(js, /\$\("extension-score-link"\)\?\.addEventListener\("click",\s*\(e\)\s*=>\s*\{\s*if \(confirmLeave\(e\.currentTarget\.href\)\) e\.preventDefault\(\);/);
 });

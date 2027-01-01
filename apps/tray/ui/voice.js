@@ -875,7 +875,7 @@
     const reading = (current || paused && queue[0])?.id === m.id;
     const idleLabel = L("读摘要", "Read summary");
     AN.setText(rec.readLabel, reading ? paused ? L("继续", "Resume") : L("暂停", "Pause") : idleLabel);
-    const title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音中开启语音播报并配置音色引擎", "Enable voice readout and configure an engine in Settings → Voice");
+    const title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音播报中配置音色引擎和 API 密钥", "Configure a voice engine and API key in Settings → Voice playback");
     AN.setAttr(rec.read, "title", title);
     AN.setAttr(rec.read, "aria-label", title);
     AN.setAttr(rec.read, "aria-pressed", String(Boolean(reading)));
