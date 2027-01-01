@@ -70,20 +70,25 @@
   <div class="subnav-set" role="group" aria-labelledby="nav-set-team">
     <span id="nav-set-team" class="subnav-title" data-en="Assistants">助手与执行</span>
     <a draggable="false" id="nav-apps" href="#apps" data-en="Apps">应用<span id="apps-badge" class="badge-dot" hidden></span></a>
-    <a draggable="false" id="nav-bots" href="#bots" hidden data-en="Specialists">专业员工</a>
-    <a draggable="false" id="nav-memory" href="#memory" hidden data-en="General memory">通用记忆</a>
-    <a draggable="false" id="nav-extensions" href="#extensions" data-en="Extensions">扩展</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-work">
     <span id="nav-set-work" class="subnav-title" data-en="Dispatch">派活规则</span>
     <a draggable="false" id="nav-orchestration" href="#orchestration" data-en="Orchestration & seats">编排与工位<span id="orchestration-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
     <a draggable="false" id="nav-review" href="#review" data-en="Review">评审<span id="review-badge" class="badge-dot" title="有未保存的修改" data-en-title="Unsaved changes" hidden></span></a>
   </div>
+  <div class="subnav-set" role="group" aria-labelledby="nav-set-extensions">
+    <span id="nav-set-extensions" class="subnav-title" data-en="Extensions">扩展</span>
+    <a draggable="false" id="nav-extensions" href="#extensions" data-en="Manage extensions">管理扩展</a>
+    <div class="subnav-tree">
+      <a draggable="false" id="nav-bots" href="#bots" hidden data-en="Specialists">专业员工</a>
+      <a draggable="false" id="nav-memory" href="#memory" hidden data-en="General memory">通用记忆</a>
+      <a draggable="false" id="nav-voice" href="#voice" hidden data-en="Voice playback">语音播报</a>
+    </div>
+  </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-personal">
     <span id="nav-set-personal" class="subnav-title" data-en="Personalize">个性化</span>
     <a draggable="false" id="nav-general" href="#general" data-en="General">常规</a>
     <a draggable="false" id="nav-avatars" href="#avatars" data-en="Characters">角色形象</a>
-    <a draggable="false" id="nav-voice" href="#voice" hidden data-en="Voice">语音</a>
   </div>
   <div class="subnav-set" role="group" aria-labelledby="nav-set-system">
     <span id="nav-set-system" class="subnav-title" data-en="System">系统</span>
@@ -147,7 +152,7 @@
   </section>
 
   <section id="pane-extensions" class="tab-pane" hidden aria-labelledby="nav-extensions">
-    <header class="s-head"><h1 class="s-head-title" data-en="Extensions">扩展</h1></header>
+    <header class="s-head"><h1 class="s-head-title" data-en="Manage extensions">管理扩展</h1></header>
     <div class="s-group">
       <div class="s-card extension-card">
         <div class="extension-head">
@@ -155,7 +160,10 @@
             <label for="extension-score" data-en="Batch scoring">批量打分</label>
             <p id="extension-score-desc" data-en="Runs item-by-item in parallel on your decision model without bloating chat context; Gemini also supports audio, video &amp; PDFs.">由决策模型底座独立并发逐条打分，不撑爆主对话上下文；决策模型选 Gemini 时还支持音频、视频和 PDF。</p>
           </div>
-          <input id="extension-score" class="switch-input" type="checkbox" aria-describedby="extension-score-desc" disabled>
+          <div class="extension-actions">
+            <a draggable="false" id="extension-score-link" class="extension-link" href="/score/" hidden data-en="Open Scoring →">前往打分 →</a>
+            <input id="extension-score" class="switch-input" type="checkbox" aria-describedby="extension-score-desc" disabled>
+          </div>
         </div>
         <details class="comic-fold">
           <summary class="comic-toggle" aria-label="批量打分：图解原理" data-en-label="Batch scoring: how it works"><span data-en="How it works">图解原理</span></summary>
@@ -178,7 +186,10 @@
             <label for="extension-specialists" data-en="Specialists">专业员工</label>
             <p id="extension-specialists-desc" data-en="Runs named roles in clean isolated homes with dedicated skills and project logs, distilling observations into reusable cross-project methods (independent of general memory).">在独立干净账号环境里运行固定角色，按需挂载专属技能与项目日志，干完活还能把观察自动提炼成跨项目复用的方法（不依赖通用记忆）。</p>
           </div>
-          <input id="extension-specialists" class="switch-input" type="checkbox" aria-describedby="extension-specialists-desc" disabled>
+          <div class="extension-actions">
+            <a draggable="false" id="extension-specialists-link" class="extension-link" href="#bots" hidden data-en="Configure →">配置 →</a>
+            <input id="extension-specialists" class="switch-input" type="checkbox" aria-describedby="extension-specialists-desc" disabled>
+          </div>
         </div>
         <details class="comic-fold">
           <summary class="comic-toggle" aria-label="专业员工：图解原理" data-en-label="Specialists: how it works"><span data-en="How it works">图解原理</span></summary>
@@ -201,7 +212,10 @@
             <label for="extension-memory_dream" data-en="General memory">通用记忆</label>
             <p id="extension-memory_dream-desc" data-en="Uses local Markdown as source of truth, syncs core profile &amp; preferences across AI hosts, and runs incremental idle dreaming with audit &amp; undo (keeps specialist methods independent).">以本地 Markdown 为真源，自动把身份与偏好同步进各 AI 宿主，空闲时按增量水位线做梦整理新事实并支持审计与撤销（关闭不影响专业员工整理方法）。</p>
           </div>
-          <input id="extension-memory_dream" class="switch-input" type="checkbox" aria-describedby="extension-memory_dream-desc" disabled>
+          <div class="extension-actions">
+            <a draggable="false" id="extension-memory_dream-link" class="extension-link" href="#memory" hidden data-en="Configure →">配置 →</a>
+            <input id="extension-memory_dream" class="switch-input" type="checkbox" aria-describedby="extension-memory_dream-desc" disabled>
+          </div>
         </div>
         <details class="comic-fold">
           <summary class="comic-toggle" aria-label="通用记忆：图解原理" data-en-label="General memory: how it works"><span data-en="How it works">图解原理</span></summary>
@@ -224,7 +238,10 @@
             <label for="extension-voice" data-en="Voice playback">语音播报</label>
             <p id="extension-voice-desc" data-en="Captures task results and meeting replies locally in the tray, synthesizes them by speaker voice, and queues hands-free playback.">由本地托盘拦截任务回执与会议发言，按角色音色分段调用云端合成并排队播报，不用一直盯屏幕也能听完汇报。</p>
           </div>
-          <input id="extension-voice" class="switch-input" type="checkbox" aria-describedby="extension-voice-desc" disabled>
+          <div class="extension-actions">
+            <a draggable="false" id="extension-voice-link" class="extension-link" href="#voice" hidden data-en="Configure →">配置 →</a>
+            <input id="extension-voice" class="switch-input" type="checkbox" aria-describedby="extension-voice-desc" disabled>
+          </div>
         </div>
         <details class="comic-fold">
           <summary class="comic-toggle" aria-label="语音播报：图解原理" data-en-label="Voice playback: how it works"><span data-en="How it works">图解原理</span></summary>
@@ -281,7 +298,7 @@
   </section>
 
   <section id="pane-voice" class="tab-pane" hidden aria-labelledby="nav-voice">
-    <header class="s-head"><h1 class="s-head-title" data-en="Voice">语音</h1></header>
+    <header class="s-head"><h1 class="s-head-title" data-en="Voice playback">语音播报</h1></header>
     <div id="voice-settings"></div>
   </section>
 

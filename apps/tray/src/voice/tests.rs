@@ -536,5 +536,29 @@ fn the_extension_switch_closes_the_voice_routes() {
             (&state()["enabled"], &state()["extension"]),
             (&json!(true), &json!(true))
         );
+        // Legacy voice.json#enabled=false must not lock out voice once the extension switch is on.
+        let mut legacy_off = settings.clone();
+        legacy_off["enabled"] = json!(false);
+        storage::save_settings(root, &legacy_off).unwrap();
+        assert_eq!(
+            (&state()["enabled"], &state()["extension"]),
+            (&json!(true), &json!(true))
+        );
+        let speak_reply = request(
+            root,
+            "/app/voice/speak",
+            "POST",
+            Some("1"),
+            json!({"family": null, "text": "大家好。", "full": true})
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(speak_reply.status, 400);
+        assert!(String::from_utf8_lossy(&speak_reply.body).contains("请先保存所选引擎的 API 密钥"));
+        let voices_reply = request(root, "/app/voice/voices/elevenlabs", "GET", None, b"");
+        assert_eq!(voices_reply.status, 400);
+        assert!(
+            String::from_utf8_lossy(&voices_reply.body).contains("请先保存所选引擎的 API 密钥")
+        );
     }
 }

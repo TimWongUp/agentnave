@@ -2389,7 +2389,7 @@ All checks passed!
       return { workspaces: days <= 30 ? 3 : days <= 90 ? 1 : 0 };
     }
     if (path === "/app/voice/player") return structuredClone(mockPlayer);
-    if (path === "/app/voice") return { ...structuredClone(mockVoice), extension: mockExtensions.voice, ...(mockExtensions.voice ? {} : { enabled: false }) };
+    if (path === "/app/voice") return { ...structuredClone(mockVoice), extension: mockExtensions.voice, enabled: mockExtensions.voice };
     if (path === "/app/voice/cache") return { bytes: mockVoiceCacheBytes };
     if (path.startsWith("/app/voice/models/")) return [{ id: mockVoice.model, name: mockVoice.model }];
     if (path.startsWith("/app/voice/voices/")) return [{ id: "voice-1", name: "默认音色" }];
@@ -2707,13 +2707,13 @@ All checks passed!
     if (path === "/app/voice") {
       Object.assign(mockVoice, body);
       if (body.summary) mockVoice.summary = { ...mockVoice.summary, ...body.summary };
-      return structuredClone(mockVoice);
+      return { ...structuredClone(mockVoice), extension: mockExtensions.voice, enabled: mockExtensions.voice };
     }
     if (path === "/app/voice/key") {
       mockVoice.keys[body.engine] = Boolean(body.key);
       if (body.key) mockVoice.key_previews[body.engine] = maskKey(body.key);
       else delete mockVoice.key_previews[body.engine];
-      return structuredClone(mockVoice);
+      return { ...structuredClone(mockVoice), extension: mockExtensions.voice, enabled: mockExtensions.voice };
     }
     if (path === "/app/voice/summary/models") return [{ id: "gpt-5.4-mini", owned_by: "openai", reasoning_levels: ["low", "medium"] }];
     if (path === "/app/voice/cache/clear") {

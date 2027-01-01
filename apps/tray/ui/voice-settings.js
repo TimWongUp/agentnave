@@ -481,8 +481,6 @@
   function render() {
     if (!config) return;
     pendingRender = false;
-    const enabled = h("input.switch-input", { type: "checkbox", checked: config.enabled, disabled: busy, "aria-label": L("语音播报", "Voice playback") });
-    enabled.addEventListener("change", () => save({ enabled: enabled.checked }));
     const chained = h("input.switch-input", { type: "checkbox", checked: config.continue_read, disabled: busy, "aria-label": L("点读后连播", "Continue reading after click") });
     chained.addEventListener("change", () => save({ continue_read: chained.checked }));
     const scopeLabel = L("朗读哪些消息", "Messages to read");
@@ -490,13 +488,7 @@
     const cloud = config.summary.enabled
       ? L("回答内容会发送给所选摘要平台；摘要文本会发送给所选语音引擎。", "Replies are sent to the selected summary platform; summary text is sent to the selected voice engine.")
       : L("回答内容会发送给所选语音引擎。", "Replies are sent to the selected voice engine.");
-    const masterRow = row(h("span.s-label", {}, L("语音播报", "Voice playback"), AN.settings.settingTip(cloud)), enabled);
-    if (!config.enabled) {
-      root.replaceChildren(group(null, masterRow));
-      return;
-    }
     const playback = [
-      masterRow,
       row(L("点读后连播", "Continue reading after click"), chained),
       row(L("收听时长", "Listening duration"), segments(L("收听时长", "Listening duration"), "listen_minutes", [
         [30, L("30 分钟", "30 min")], [60, L("1 小时", "1 hour")], [120, L("2 小时", "2 hours")], [240, L("4 小时", "4 hours")], [480, L("8 小时", "8 hours")],
@@ -520,6 +512,7 @@
     engine.push(row(L("语音模型", "Voice model"), picker(L("语音模型", "Voice model"), models, config.model,
       id => save({ models: { ...config.models, [config.engine]: id } }))), cacheRow());
     root.replaceChildren(
+      h("p.s-muted.voice-privacy-note", {}, cloud),
       group(null, ...playback),
       group(null, ...engine),
       modelSettings(),
@@ -559,7 +552,14 @@
     renderWhenIdle();
   }
   addEventListener("agentnave:settings-hidden", stop);
-  addEventListener("agentnave:extensions", ({ detail }) => { if (detail?.voice === false) stop(); });
+  addEventListener("agentnave:extensions", ({ detail }) => {
+    if (detail?.voice === false) {
+      stop();
+      if (config) config = { ...config, extension: false, enabled: false };
+    } else if (detail?.voice === true && loaded && location.hash === "#voice") {
+      void load();
+    }
+  });
   addEventListener("hashchange", () => { if (location.hash !== "#voice") stop(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
   addEventListener("pagehide", stop);

@@ -200,19 +200,32 @@ test("failed summary platform switch preserves an open manual model input and ty
   assert.equal(app.labelled("手填摘要模型 ID").value, "my-draft-model");
 });
 
-test("disabled master switch and disabled summary switch hide all dependent controls", async () => {
-  const off = page(provider("gpt-a", { enabled: false }), LISTED);
-  await off.open();
-  assert.equal(off.rows().length, 1);
-  assert.ok(off.labelled("语音播报"));
-  assert.equal(off.labelled("elevenlabs API 密钥"), undefined);
-  assert.equal(off.rowOf("引擎"), undefined);
-  assert.equal(off.rowOf("使用摘要模型"), undefined);
+test("voice settings has no duplicate master switch, keeps privacy notice, and hides summary sub-controls when summary is off", async () => {
+  const on = page(provider("gpt-a", { enabled: true }), LISTED);
+  await on.open();
+  assert.equal(on.labelled("语音播报"), undefined, "no duplicate master toggle in #pane-voice");
+  assert.ok(on.rowOf("点读后连播"));
+  assert.ok(on.rowOf("引擎"));
+  assert.ok(on.labelled("elevenlabs API 密钥"));
+  const note = on.walk(on.root).find((item) => item.className === "s-muted voice-privacy-note");
+  assert.ok(note);
+  assert.match(on.text(note), /摘要平台.*语音引擎/);
+
+  // Even if legacy config had enabled: false, controls render directly instead of a blank page.
+  const legacy = page(provider("gpt-a", { enabled: false }), LISTED);
+  await legacy.open();
+  assert.equal(legacy.labelled("语音播报"), undefined);
+  assert.ok(legacy.rowOf("点读后连播"));
+  assert.ok(legacy.rowOf("引擎"));
+  assert.ok(legacy.rowOf("使用摘要模型"));
 
   const noSummary = page({ ...provider("gpt-a"), summary: { ...provider("gpt-a").summary, enabled: false } }, LISTED);
   await noSummary.open();
   assert.ok(noSummary.labelled("elevenlabs API 密钥"));
   assert.ok(noSummary.rowOf("使用摘要模型"));
+  const noSummaryNote = noSummary.walk(noSummary.root).find((item) => item.className === "s-muted voice-privacy-note");
+  assert.ok(noSummaryNote);
+  assert.match(noSummary.text(noSummaryNote), /回答内容会发送给所选语音引擎/);
   assert.equal(noSummary.rowOf("摘要详细程度"), undefined);
   assert.equal(noSummary.rowOf("朗读语言"), undefined);
   assert.equal(noSummary.rowOf("摘要平台"), undefined);
