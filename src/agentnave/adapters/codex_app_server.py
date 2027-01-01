@@ -57,6 +57,8 @@ RPC_TIMEOUT = 120.0
 STEER_TIMEOUT = 5.0
 # A finished turn's result waits for this, so it is far shorter than RPC_TIMEOUT.
 ARCHIVE_TIMEOUT = 15.0
+# A cancelled run has two seconds before its process group is killed.
+CANCEL_ARCHIVE_TIMEOUT = 1.0
 END_TURN_TIMEOUT = 1.0
 TURN_OPTIONS = ("model", "effort", "serviceTierForTurn")
 # Notifications no turn event is made of; opting out keeps the pipe quiet.
@@ -140,6 +142,10 @@ class Connection:
             stderr=None,  # the provider's own stderr, which the service drains
         )
         self._write_lock = threading.Lock()
+        self._torn = False  # a message was cut off while being written: nothing may follow it
+        # The thread to archive: started here, or unarchived here to be resumed. Never a chat
+        # the user keeps unarchived.
+        self.owned: str | None = None
         self._messages: queue.Queue[dict[str, Any] | None] = queue.Queue()
         self._backlog: list[dict[str, Any]] = []
         self._closed = False
@@ -157,8 +163,12 @@ class Connection:
         assert self.process.stdin is not None
         data = json.dumps(value, ensure_ascii=False).encode("utf-8") + b"\n"
         with self._write_lock:
+            if self._torn:
+                raise BrokenPipeError("the last message to codex app-server was cut off")
+            self._torn = True
             self.process.stdin.write(data)
             self.process.stdin.flush()
+            self._torn = False
 
     def _read(self) -> None:
         assert self.process.stdout is not None
@@ -240,7 +250,9 @@ class Connection:
             raise RuntimeError("codex app-server exited")
         return message
 
-    def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def request(
+        self, method: str, params: dict[str, Any], *, timeout: float | None = None
+    ) -> dict[str, Any]:
         """Replies go only to their requester; notifications stay in arrival order."""
         response: queue.Queue[dict[str, Any] | None] = queue.Queue()
         with self._state:
@@ -251,9 +263,8 @@ class Connection:
             self._responses[request_id] = response
         try:
             self.send({"id": request_id, "method": method, "params": params})
-            timeout = {"turn/steer": STEER_TIMEOUT, "thread/archive": ARCHIVE_TIMEOUT}.get(
-                method, RPC_TIMEOUT
-            )
+            if timeout is None:
+                timeout = STEER_TIMEOUT if method == "turn/steer" else RPC_TIMEOUT
             message = response.get(timeout=timeout)
         except queue.Empty:
             raise TimeoutError(f"codex app-server {method} timed out") from None
@@ -293,6 +304,13 @@ class Connection:
             if message is None:
                 self._closed = True
                 return
+
+    def kill(self) -> None:
+        """End an app-server that is not to be waited for."""
+        self.begin_turn()
+        self.process.kill()
+        self.process.wait()
+        self._lost()  # now, not when the reader notices: end_turn must already see it gone
 
     def close(self) -> None:
         self.begin_turn()  # the bridge is ending itself: an exit now is no idle loss
@@ -338,8 +356,6 @@ class Thread:
     warnings: list[str] = field(default_factory=list[str])
     resumed: bool = False
     last_total_usage: dict[str, int] | None = None
-    # Started here, or unarchived here to be resumed: never a chat the user keeps unarchived.
-    should_archive: bool = False
     # Archiving also unloads the thread: it must be unarchived and resumed before another turn.
     archived: bool = False
 
@@ -376,41 +392,39 @@ def _thread(result: dict[str, Any], mode: str, *, send_cwd: bool, resumed: bool 
     )
 
 
-def _archive(connection: Connection, thread_id: str) -> bool:
-    """Best effort: an older Codex without thread/archive, or a lost app-server, changes nothing
-    about the turn. Raises only TimeoutError: the thread may still be archived later."""
+def archive_owned(connection: Connection, timeout: float | None = None) -> bool:
+    """Archive the thread AgentNave owns, if any: best effort, as an older Codex has no
+    thread/archive. False when the app-server is gone or did not answer, so that whether the
+    thread is still loaded is unknown."""
+    if connection.owned is None:
+        return True
     try:
-        connection.request("thread/archive", {"threadId": thread_id})
-    except TimeoutError:
-        raise
+        connection.request(
+            "thread/archive",
+            {"threadId": connection.owned},
+            timeout=ARCHIVE_TIMEOUT if timeout is None else timeout,
+        )
+    except RequestError:
+        return True
     except (OSError, RuntimeError):
         return False
+    connection.owned = None
     return True
 
 
-def archive_thread(connection: Connection, thread: Thread) -> bool:
-    """Archive a thread AgentNave owns; whether the process can still serve another turn."""
-    if thread.should_archive and not thread.archived:
-        try:
-            thread.archived = _archive(connection, thread.id)
-        except TimeoutError:
-            return False
-    return True
-
-
-def _is_archived(exc: RequestError) -> bool:
-    return exc.code == -32600 and isinstance(exc.message, str) and "archived" in exc.message.lower()
+def _is_archived(exc: RequestError, thread_id: str) -> bool:
+    return exc.code == -32600 and f"{thread_id} is archived" in str(exc.message)
 
 
 def _unarchive_and_resume(connection: Connection, params: dict[str, Any]) -> dict[str, Any]:
-    thread_id = params["threadId"]
-    connection.request("thread/unarchive", {"threadId": thread_id})
+    # Owned before the request: whatever fails or is cancelled from here on, serve archives it.
+    connection.owned = params["threadId"]
     try:
-        return connection.request("thread/resume", params)
-    except BaseException:  # a cancelled run (SystemExit) must not leave it unarchived either
-        with suppress(TimeoutError):
-            _archive(connection, thread_id)
+        connection.request("thread/unarchive", {"threadId": params["threadId"]})
+    except RequestError:
+        connection.owned = None  # refused: this bridge did not unarchive it
         raise
+    return connection.request("thread/resume", params)
 
 
 def _resume_params(turn: dict[str, Any], mode: str, sandbox: str | None) -> dict[str, Any]:
@@ -430,17 +444,13 @@ def resume_thread(
     """thread/resume as exec sends it for `codex exec resume <id>` without -C. An archived thread
     is unarchived for the turn and archived again after it."""
     params = _resume_params(turn, mode, sandbox)
-    unarchived = False
     try:
         result = connection.request("thread/resume", params)
     except RequestError as exc:
-        if not _is_archived(exc):
+        if not _is_archived(exc, params["threadId"]):
             raise
         result = _unarchive_and_resume(connection, params)
-        unarchived = True
-    thread = _thread(result, mode, send_cwd=False, resumed=True)
-    thread.should_archive = unarchived
-    return thread
+    return _thread(result, mode, send_cwd=False, resumed=True)
 
 
 def reload_thread(
@@ -480,7 +490,7 @@ def open_thread(
         del params["historyMode"]
         result = connection.request("thread/start", params)
     thread = _thread(result, mode, send_cwd=True)
-    thread.should_archive = True
+    connection.owned = thread.id
     return thread
 
 
@@ -741,12 +751,17 @@ class TurnInput:
             self._target = (connection, thread_id, turn_id)
 
     def end_turn(self) -> None:
+        """Stop steering: until finish_turn, a steer that still arrives is rejected."""
         with self._condition:
-            self._active = False
             self._target = None
             self._condition.wait_for(lambda: not self._in_flight, timeout=END_TURN_TIMEOUT)
             # A late reply must not emit an ACK after the terminal event or in another turn.
             self._in_flight.clear()
+
+    def finish_turn(self) -> None:
+        """Nothing is answered from here on: the terminal event is next."""
+        with self._condition:
+            self._active = False
 
     def _steer(self, frame: dict[str, Any]) -> None:
         steer_id, message = frame.get("steer_id"), frame.get("message")
@@ -847,44 +862,62 @@ def parse_args(argv: list[str]) -> Args:
 def serve(args: Args) -> int:
     connection: Connection | None = None
     thread: Thread | None = None
+    served: str | None = None
+    # An owned thread whose app-server was lost before it was known to be archived.
+    unsettled: str | None = None
     inputs = TurnInput()
     try:
-        while (turn := inputs.read_turn()) is not None:
-            validate_turn(turn, args.allowed)
-            if connection is None:
-                connection = Connection(args.command)
-                handshake(connection)
-            connection.begin_turn()
-            if thread is None:
-                thread = open_thread(connection, turn, args.mode, args.sandbox)
-                fail_on_rules_error(connection)
-            elif turn.get("session_id") != thread.id:
-                raise ValueError(f"this Codex process serves thread {thread.id} only")
-            else:
-                if thread.archived:
-                    reload_thread(connection, thread, turn, args.mode, args.sandbox)
-                # Also what reloading sent: run_turn repeats the thread's warnings itself.
-                connection.forget_idle()
-            end = run_turn(connection, thread, turn, inputs)
+        try:
+            while (turn := inputs.read_turn()) is not None:
+                validate_turn(turn, args.allowed)
+                if served is not None and turn.get("session_id") != served:
+                    raise ValueError(f"this Codex process serves thread {served} only")
+                if connection is None:
+                    connection = Connection(args.command)
+                    connection.owned, unsettled = unsettled, None
+                    handshake(connection)
+                connection.begin_turn()
+                if thread is None:
+                    thread = open_thread(connection, turn, args.mode, args.sandbox)
+                    served = thread.id
+                    fail_on_rules_error(connection)
+                else:
+                    if thread.archived:
+                        reload_thread(connection, thread, turn, args.mode, args.sandbox)
+                    # Also what reloading sent: run_turn repeats the thread's warnings itself.
+                    connection.forget_idle()
+                end = run_turn(connection, thread, turn, inputs)
+                inputs.end_turn()
+                # Before the terminal event: the service then records where the rollout file is,
+                # and a kept process is reused only while that stays the same (ADR-0120).
+                owned = connection.owned
+                settled = archive_owned(connection)
+                thread.archived = owned is not None and connection.owned is None
+                if not settled:
+                    connection.kill()
+                inputs.finish_turn()
+                emit(end)
+                if args.one_shot:
+                    return 0
+                if not connection.end_turn():
+                    # The service may already count on this process for the next turn, so stay:
+                    # that turn resumes the thread on a new app-server.
+                    unsettled = connection.owned
+                    connection.kill()
+                    connection.close()
+                    connection = thread = None
+            return 0
+        except (OSError, ValueError, RuntimeError) as exc:
             inputs.end_turn()
-            # Before the terminal event: the service then records where the rollout file is, and
-            # a kept process is reused only while that stays the same (ADR-0120).
-            reusable = archive_thread(connection, thread)
-            emit(end)
-            if args.one_shot or not reusable:
-                return 0
-            if not connection.end_turn():
-                return 1
-        return 0
-    except (OSError, ValueError, RuntimeError) as exc:
-        inputs.end_turn()
-        if connection is not None and thread is not None:
-            archive_thread(connection, thread)
-        emit({"type": "turn.failed", "error": {"message": str(exc)}})
-        return 1
+            if connection is not None and not archive_owned(connection):
+                connection.kill()
+            inputs.finish_turn()
+            emit({"type": "turn.failed", "error": {"message": str(exc)}})
+            return 1
     except SystemExit:  # cancelled: see _terminated
-        if connection is not None and thread is not None:
-            archive_thread(connection, thread)
+        if connection is not None:
+            archive_owned(connection, CANCEL_ARCHIVE_TIMEOUT)
+            connection.kill()
         raise
     finally:
         if connection is not None:

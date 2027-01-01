@@ -78,11 +78,17 @@ for line in sys.stdin:
             fail("cannot resume")
             continue
         thread = params["threadId"]
+        if os.environ.get("FAKE_CODEX_BAD_RESUME"):
+            out({"id": message["id"], "result": {}})
+            continue
         out({"id": message["id"], "result": {"thread": {"id": thread},
              "model": params.get("model", "native-resume"), "reasoningEffort": None,
              "approvalPolicy": params.get("approvalPolicy", "on-request"),
              "approvalsReviewer": params.get("approvalsReviewer", "user")}})
     elif method == "thread/archive":
+        if os.environ.get("FAKE_CODEX_EXIT_ARCHIVE"):
+            break
+        time.sleep(float(os.environ.get("FAKE_CODEX_SLOW_ARCHIVE", 0)))
         if os.environ.get("FAKE_CODEX_NO_ARCHIVE"):
             fail("unknown variant `thread/archive`")
         elif not os.environ.get("FAKE_CODEX_HANG_ARCHIVE"):
@@ -815,7 +821,9 @@ def test_end_turn_bounds_steer_without_false_ack(
         def __init__(self) -> None:
             pass
 
-        def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        def request(
+            self, method: str, params: dict[str, Any], *, timeout: float | None = None
+        ) -> dict[str, Any]:
             workers.append(threading.current_thread())
             started.set()
             if reply == "timeout":
@@ -986,18 +994,22 @@ async def test_codex_cold_resume_unarchives_then_archives_again(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("variable", "error"),
+    [("FAKE_CODEX_FAIL_RESUME", "cannot resume"), ("FAKE_CODEX_BAD_RESUME", "no thread id")],
+)
 async def test_codex_failed_resume_after_unarchive_archives_again(
-    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, error: str
 ) -> None:
     manager = InvocationManager()
     try:
         first = await _codex(manager, tmp_path, "first", options={})
-        monkeypatch.setenv("FAKE_CODEX_FAIL_RESUME", "1")
+        monkeypatch.setenv(variable, "1")
         second = await _codex(manager, tmp_path, "second", first.session_id, {})
     finally:
         await manager.shutdown()
     assert second.status is InvocationStatus.FAILED
-    assert second.error is not None and "cannot resume" in second.error.message
+    assert second.error is not None and error in second.error.message
     assert _lifecycle(fake_codex)[-2:] == ["thread/resume", "thread/archive"]
     assert _rollouts(tmp_path, "sessions") == []
 
@@ -1056,48 +1068,151 @@ async def test_codex_without_thread_archive_still_completes_and_stays_warm(
     ]
 
 
-def _serve(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, turns: int
-) -> tuple[int, list[dict[str, Any]]]:
-    """Run the bridge in this process, so its limits can be patched."""
-    events: list[dict[str, Any]] = []
-    monkeypatch.setattr(bridge, "emit", events.append)
-    source = tmp_path / "turns"
-    turn = {"session_id": None, "cwd": str(tmp_path), "prompt": "go"}
-    source.write_text((json.dumps(turn) + "\n") * turns, encoding="utf-8")
-    command = [codex.CodexAdapter().executable_path(), "app-server"]
-    with source.open("rb") as stream:
-        monkeypatch.setattr(sys, "stdin", stream)
-        code = bridge.serve(bridge.Args("bypass", None, frozenset(), command))
-    return code, events
+@pytest.mark.asyncio
+@pytest.mark.parametrize("variable", ["FAKE_CODEX_HANG_ARCHIVE", "FAKE_CODEX_EXIT_ARCHIVE"])
+async def test_codex_app_server_lost_while_archiving_is_replaced_for_the_next_turn(
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """The result stands, and a resume right after it is not handed to a process on its way out."""
+    script = tmp_path / "bridge" / "codex_app_server.py"
+    script.parent.mkdir()
+    script.write_text(
+        "from agentnave.adapters import codex_app_server as bridge\n"
+        "bridge.ARCHIVE_TIMEOUT = 0.5\n"
+        "bridge.main()\n"
+    )
+    monkeypatch.setattr(codex, "__file__", str(script.with_name("codex.py")))
+    monkeypatch.setenv(variable, "1")
+    manager = InvocationManager()
+    session_id = None
+    try:
+        for _ in range(3):
+            result = await _codex(manager, tmp_path, "go", session_id)
+            assert result.status is InvocationStatus.SUCCEEDED, result
+            session_id = result.session_id
+            assert len(manager._pool) == 1  # pyright: ignore[reportPrivateUsage]
+    finally:
+        await manager.shutdown()
+    assert len(_launches(fake_codex)) == 3
+    # Still AgentNave's own: each new app-server is asked to archive it again.
+    again = ["thread/resume", "turn/start", "thread/archive"]
+    assert _lifecycle(fake_codex) == [
+        "thread/start",
+        "turn/start",
+        "thread/archive",
+        *again,
+        *again,
+    ]
 
 
-def test_codex_archive_without_a_reply_ends_the_process_after_the_result(
+def _bridge(*options: str) -> list[str]:
+    script = str(Path(bridge.__file__))
+    executable = codex.CodexAdapter().executable_path()
+    argv = [sys.executable, "-I", script, "--permissions", "bypass", *options]
+    return [*argv, "--", executable, "app-server"]
+
+
+@pytest.mark.asyncio
+async def test_codex_steer_arriving_while_archiving_is_rejected(
     fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Whether the thread is still loaded is then unknown, so no later turn may use it."""
-    monkeypatch.setenv("FAKE_CODEX_HANG_ARCHIVE", "1")
-    monkeypatch.setattr(bridge, "ARCHIVE_TIMEOUT", 0.1)
-    code, events = _serve(tmp_path, monkeypatch, turns=2)
-    assert code == 0
-    assert [e["type"] for e in events if e["type"].startswith("turn.")] == [
-        "turn.started",
-        "turn.completed",
-    ]
-    assert _lifecycle(fake_codex) == ["thread/start", "turn/start", "thread/archive"]
+    monkeypatch.setenv("FAKE_CODEX_SLOW_ARCHIVE", "1")
+    process = await asyncio.create_subprocess_exec(
+        *_bridge("--one-shot"), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
+    )
+    try:
+        assert process.stdin is not None
+        turn = {"session_id": None, "cwd": str(tmp_path), "prompt": "go"}
+        process.stdin.write(json.dumps(turn).encode() + b"\n")
+        async with asyncio.timeout(15):
+            while not fake_codex.exists() or "thread/archive" not in fake_codex.read_text():
+                await asyncio.sleep(0.01)
+            process.stdin.write(
+                codex.CodexAdapter().encode_steer("late", steer_id="late", turn_seq=1)
+            )
+            output, _ = await process.communicate()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+    *_, ack, end = [json.loads(line) for line in output.splitlines()]
+    assert (ack["type"], ack["status"]) == ("agentnave_steer_ack", "rejected")
+    assert end["type"] == "turn.completed"
+
+
+def test_nothing_follows_a_message_cut_off_while_it_was_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancel (SystemExit) in the middle of a long prompt leaves half a line in the pipe."""
+    connection = bridge.Connection([sys.executable, "-c", "import sys; sys.stdin.read()"])
+    written: list[bytes] = []
+
+    class Pipe:
+        def write(self, data: bytes) -> None:
+            written.append(data[:5])
+            raise SystemExit(143)
+
+    stdin = connection.process.stdin
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(connection.process, "stdin", Pipe())
+            with pytest.raises(SystemExit):
+                connection.request("turn/start", {})
+            connection.owned = "thread"
+            assert bridge.archive_owned(connection) is False
+            assert len(written) == 1
+    finally:
+        assert connection.process.stdin is stdin
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    ("message", "archived"),
+    [
+        ("session t-1 is archived. Run `codex unarchive t-1` to unarchive it first.", True),
+        ("session t-1 is not archived", False),
+        ("session t-2 is archived", False),
+        ("cannot read /home/archived_sessions/t-1.jsonl", False),
+    ],
+)
+def test_only_the_archived_thread_error_leads_to_unarchiving(message: str, archived: bool) -> None:
+    sent: list[str] = []
+
+    class FakeConnection(bridge.Connection):
+        def __init__(self) -> None:
+            self.owned = None
+
+        def request(
+            self, method: str, params: dict[str, Any], *, timeout: float | None = None
+        ) -> dict[str, Any]:
+            sent.append(method)
+            if sent == ["thread/resume"]:
+                raise bridge.RequestError(method, -32600, message)
+            return {"thread": {"id": "t-1"}}
+
+    connection = FakeConnection()
+    turn = {"session_id": "t-1", "cwd": "", "prompt": ""}
+    if archived:
+        bridge.resume_thread(connection, turn, "bypass", None)
+        assert sent == ["thread/resume", "thread/unarchive", "thread/resume"]
+    else:
+        with pytest.raises(bridge.RequestError):
+            bridge.resume_thread(connection, turn, "bypass", None)
+        assert sent == ["thread/resume"]
+    assert connection.owned == ("t-1" if archived else None)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Windows ends the Job Object without a signal")
+@pytest.mark.parametrize("answers", [True, False])
 def test_codex_cancelled_bridge_archives_while_the_app_server_answers(
-    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: bool
 ) -> None:
     import subprocess
 
     monkeypatch.setenv("FAKE_CODEX_STEER", "1")  # the turn stays open
-    script = Path(bridge.__file__)
-    executable = codex.CodexAdapter().executable_path()
-    argv = [sys.executable, "-I", str(script), "--permissions", "bypass", "--", executable]
-    process = subprocess.Popen([*argv, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    if not answers:
+        monkeypatch.setenv("FAKE_CODEX_HANG_ARCHIVE", "1")
+    process = subprocess.Popen(_bridge(), stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         assert process.stdin is not None and process.stdout is not None
         turn = {"session_id": None, "cwd": str(tmp_path), "prompt": "go"}
@@ -1106,9 +1221,9 @@ def test_codex_cancelled_bridge_archives_while_the_app_server_answers(
         while b"turn.started" not in (line := process.stdout.readline()):
             assert line
         process.terminate()
-        assert process.wait(10) == 143
+        assert process.wait(4) == 143  # not ARCHIVE_TIMEOUT, nor close()'s five seconds
     finally:
         process.kill()
         process.communicate()
     assert _lifecycle(fake_codex) == ["thread/start", "turn/start", "thread/archive"]
-    assert _rollouts(tmp_path, "sessions") == []
+    assert bool(_rollouts(tmp_path, "sessions")) is not answers
