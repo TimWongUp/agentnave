@@ -3525,7 +3525,7 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
                                 "role": "check",
                                 "provider": "claude",
                                 "prompt": "HOLD_OPEN",
-                                "isolation": {"ref": "main"},
+                                "isolation": {},
                             }
                         ],
                         "cwd": str(subdir),
@@ -3543,6 +3543,30 @@ async def test_mcp_isolated_task_lifecycle_receipts_and_release_flow(
         assert "defaults_applied" not in running
         warnings_text = " ".join(cast(list[str], running["warnings"]))
         assert "Uncommitted changes" in warnings_text
+
+        # Explicit non-HEAD ref skips the redundant dirty-worktree warning.
+        clean_ref = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "check-ref",
+                                "provider": "claude",
+                                "prompt": "ok",
+                                "access": "read",
+                                "isolation": {"ref": "main"},
+                            }
+                        ],
+                        "cwd": str(subdir),
+                        "manager_session_id": "chat-ref",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        assert "Uncommitted changes" not in " ".join(cast(list[str], clean_ref.get("warnings", [])))
 
         listed_busy = _payload(
             (
@@ -5733,8 +5757,34 @@ async def test_start_agent_checks_everything_free_before_any_decision(
         await refused(
             {"tasks": [good, good], "seat": "a"}, "Unknown argument(s) for start_agent: seat"
         )
-        for key in ("provider", "session_id", "conversation_id", "wait", "provider_options"):
+        for key in ("provider", "conversation_id", "wait", "provider_options"):
             await refused({"tasks": [good, {**good, key: "x"}]}, key)
+        await refused(
+            {"tasks": [good, {"prompt": "resume", "session_id": "s-1", "isolation": {}}]},
+            "isolation cannot be combined with session_id",
+        )
+        await refused(
+            {"tasks": [good, {"prompt": "resume", "session_id": "s-1", "seat": "auto"}]},
+            "seat='auto' cannot be combined with session_id",
+        )
+        await refused(
+            {
+                "tasks": [
+                    {"prompt": "r1", "session_id": "dup-sess"},
+                    {"prompt": "r2", "session_id": "dup-sess"},
+                ]
+            },
+            "duplicate session_id 'dup-sess'",
+        )
+        await refused(
+            {
+                "tasks": [
+                    good,
+                    {"prompt": "resume", "session_id": "s-1", "cwd": "relative/path"},
+                ]
+            },
+            "tasks[1]: cwd must be an absolute path",
+        )
         await refused(
             {"tasks": [good, {k: v for k, v in good.items() if k != "access"}]},
             "tasks[1]: seat='auto' needs access",
@@ -10057,3 +10107,490 @@ async def test_start_agent_isolated_ref_review_keeps_commit_auto_releases_and_pr
         resumed_body = json.loads(str(resumed_update["output"]))
         assert resumed_body == {"head": commit_v1, "content": "x = 2", "sees_v2": True}
         assert not wt_rev.exists()
+
+
+@pytest.mark.asyncio
+async def test_start_agent_isolated_resume_cwd_correction_and_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_claude(tmp_path, monkeypatch)
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    subdir = repo / "packages" / "app"
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+
+    async with Client(mcp) as client:
+        # Start two isolated threads: one in subdir (kept), one in repo root (another worktree).
+        first = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "iso-sub",
+                                "provider": "claude",
+                                "prompt": "work",
+                                "access": "write",
+                                "isolation": {},
+                            }
+                        ],
+                        "cwd": str(subdir),
+                        "manager_session_id": "iso-cwd-chat",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        first_iso = _payload(first["isolation"])
+        wt_id = str(first_iso["id"])
+        wt_cwd = str(first_iso["cwd"])
+        first_sid = str(
+            cast(list[dict[str, Any]], _payload(first["wait"])["updates"])[0]["session_id"]
+        )
+
+        other = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "iso-other",
+                                "provider": "claude",
+                                "prompt": "other",
+                                "access": "write",
+                                "isolation": {},
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "iso-cwd-other",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        other_wt = str(_payload(other["isolation"])["path"])
+
+        # 1. Omitting per-item cwd (with top-level cwd set to main repo or unrelated) keeps wt_cwd.
+        top_only = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [{"prompt": "keep", "session_id": first_sid, "access": "write"}],
+                        "cwd": str(unrelated),
+                        "manager_session_id": "iso-cwd-chat",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        assert _payload(top_only["isolation"])["cwd"] == wt_cwd
+        assert "defaults_applied" not in top_only
+
+        # 2. Explicit per-item cwd matching main root or corresponding subdir is corrected back.
+        for passed in (str(repo), str(subdir)):
+            corrected = _payload(
+                (
+                    await client.call_tool(
+                        "start_agent",
+                        {
+                            "tasks": [
+                                {
+                                    "prompt": "fix",
+                                    "session_id": first_sid,
+                                    "cwd": passed,
+                                    "access": "write",
+                                }
+                            ],
+                            "manager_session_id": "iso-cwd-chat",
+                            "wait": True,
+                        },
+                    )
+                ).structured_content
+            )
+            assert _payload(corrected["isolation"])["cwd"] == wt_cwd
+            assert corrected["defaults_applied"] == [f"cwd (kept isolated worktree {wt_id})"]
+
+        # 3. Explicit per-item cwd pointing to unrelated dir or another worktree is refused.
+        for wrong in (str(unrelated), other_wt):
+            rejected = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "prompt": "wrong",
+                            "session_id": first_sid,
+                            "cwd": wrong,
+                            "access": "write",
+                        }
+                    ],
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
+            assert rejected.is_error
+            text = "\n".join(
+                item.text for item in rejected.content if isinstance(item, TextContent)
+            )
+            assert repr(wt_cwd) in text and repr(wrong) in text and "omit cwd" in text
+
+        # 3b. Symlinked historical subdir pointing to main repo cannot bypass correction (V2).
+        if sys.platform != "win32":
+            wt_sub_path = Path(wt_cwd)
+            saved_sub = tmp_path / "saved-sub"
+            wt_sub_path.rename(saved_sub)
+            wt_sub_path.symlink_to(repo)
+            symlink_escape = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "prompt": "symlink-escape",
+                            "session_id": first_sid,
+                            "cwd": str(repo),
+                            "access": "write",
+                        }
+                    ],
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
+            assert symlink_escape.is_error and "replaced by a link" in str(symlink_escape.content)
+            wt_sub_path.unlink()
+            saved_sub.rename(wt_sub_path)
+
+        # 4. After explicit release, resuming with main repo cwd is refused (never runs in main).
+        released = _payload(
+            (
+                await client.call_tool(
+                    "isolated_dirs",
+                    {
+                        "action": "release",
+                        "id": wt_id,
+                        "manager_session_id": "iso-cwd-chat",
+                    },
+                )
+            ).structured_content
+        )
+        assert released["status"] == "deleted"
+        after_release = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {
+                        "prompt": "after-release",
+                        "session_id": first_sid,
+                        "cwd": str(repo),
+                        "access": "write",
+                    }
+                ],
+                "manager_session_id": "iso-cwd-chat",
+            },
+        )
+        assert after_release.is_error and wt_id in str(after_release.content)
+
+        # 5. Symlink loop in batch preflight or resume path is rejected cleanly without RuntimeError (V4).
+        if sys.platform != "win32":
+            loop_a = tmp_path / "loop-a"
+            loop_b = tmp_path / "loop-b"
+            loop_a.symlink_to(loop_b)
+            loop_b.symlink_to(loop_a)
+            batch_loop_res = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [
+                        {
+                            "role": "good-sibling",
+                            "provider": "claude",
+                            "prompt": "ok",
+                            "cwd": str(unrelated),
+                            "access": "read",
+                        },
+                        {
+                            "prompt": "loop-item",
+                            "session_id": first_sid,
+                            "cwd": str(loop_a),
+                            "access": "write",
+                        },
+                    ],
+                    "manager_session_id": "iso-cwd-chat",
+                },
+            )
+            if batch_loop_res.is_error:
+                # Python 3.12 rejects the symlink loop cleanly at batch preflight (zero starts).
+                assert "cwd cannot be resolved" in str(batch_loop_res.content)
+            else:
+                loop_results = cast(
+                    list[dict[str, Any]], _payload(batch_loop_res.structured_content)["results"]
+                )
+                assert loop_results[0]["status"] == "running"
+                assert loop_results[1]["status"] == "not_started"
+                await client.call_tool(
+                    "wait",
+                    {
+                        "ids": [loop_results[0]["invocation_id"]],
+                        "gather": True,
+                        "manager_session_id": "iso-cwd-chat",
+                    },
+                )
+
+
+@pytest.mark.asyncio
+async def test_start_agent_batch_mixes_new_and_resumed_sessions_and_blocks_double_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: _FakeDecisionClient
+) -> None:
+    script = tmp_path / ("claude.py" if os.name == "nt" else "claude")
+    script.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "prompt = sys.stdin.buffer.read().decode()\n"
+        f"prompt = prompt.split({TASK_SEPARATOR!r}, 1)[0].strip()\n"
+        "resumed = next((a.split('=', 1)[1] for a in sys.argv if a.startswith('--resume=')), None)\n"
+        "sid = resumed or f'sess-{prompt}'\n"
+        "print(json.dumps({'type':'result','result':'ok','session_id':sid,'num_turns':1,'is_error':False}))\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    if os.name == "nt":
+        (tmp_path / "claude.cmd").write_text(
+            f'@"{sys.executable}" -X utf8 "%~dp0claude.py" %*\n', encoding="utf-8"
+        )
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    _write_own_seats([_own_seat("a", "claude", "write"), _own_seat("b", "claude", "read")])
+    _write_decision_key()
+    (Path(os.environ["AGENTNAVE_DATA_DIR"]) / "settings.json").write_text(
+        json.dumps({"version": 1, "max_running": 4})
+    )
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+
+    async with Client(mcp) as client:
+        # Prepare a plain thread in repo and an isolated thread in repo.
+        plain = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "plain-writer",
+                                "prompt": "plain-init",
+                                "seat": "a",
+                                "access": "write",
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        plain_inv = str(plain["invocation_id"])
+        plain_sid = str(
+            cast(list[dict[str, Any]], _payload(plain["wait"])["updates"])[0]["session_id"]
+        )
+
+        isolated = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "iso-writer",
+                                "prompt": "iso-init",
+                                "seat": "a",
+                                "access": "write",
+                                "isolation": {},
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        iso_wt_cwd = str(_payload(isolated["isolation"])["cwd"])
+        iso_sid = str(
+            cast(list[dict[str, Any]], _payload(isolated["wait"])["updates"])[0]["session_id"]
+        )
+
+        # AGN invocation handle passed as session_id in a batch is rejected upfront (zero starts).
+        handle_err = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [
+                    {"role": "new-one", "prompt": "ok", "access": "read", "cwd": str(other_dir)},
+                    {"prompt": "bad", "session_id": plain_inv},
+                ],
+                "manager_session_id": "batch-mix",
+            },
+        )
+        assert handle_err.is_error and "AgentNave handle" in str(handle_err.content)
+        assert decision.batches == []
+
+        # Batch mixing a new auto-picked task + isolated resume (omitting cwd/seat/provider,
+        # and explicit conversation_id=None) sends only the new task to recommend_many.
+        decision.answers = [ChoiceAnswer("custom:role a")]
+        mixed = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "new-writer",
+                                "prompt": "ok",
+                                "access": "write",
+                                "conversation_id": None,
+                            },
+                            {
+                                "prompt": "resume-iso",
+                                "session_id": iso_sid,
+                                "access": "write",
+                            },
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        assert len(decision.batches) == 1 and len(decision.batches[0]) == 1
+        results = cast(list[dict[str, Any]], mixed["results"])
+        assert all(item["status"] == "running" for item in results), results
+        assert _payload(results[1]["isolation"])["cwd"] == iso_wt_cwd
+
+        # Same-checkout write conflict: new writer owns repo, resumed plain writer in repo is refused.
+        conflict = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "main-writer",
+                                "prompt": "ok",
+                                "seat": "a",
+                                "access": "write",
+                            },
+                            {
+                                "prompt": "resume-conflict",
+                                "session_id": plain_sid,
+                                "access": "write",
+                            },
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                    },
+                )
+            ).structured_content
+        )
+        conflict_results = cast(list[dict[str, Any]], conflict["results"])
+        assert conflict_results[0]["status"] == "running"
+        assert conflict_results[1]["status"] == "not_started"
+        assert "Another write task already owns this checkout" in str(
+            _payload(conflict_results[1]["error"])["message"]
+        )
+        await client.call_tool(
+            "wait",
+            {
+                "ids": [conflict_results[0]["invocation_id"]],
+                "gather": True,
+                "manager_session_id": "batch-mix",
+            },
+        )
+
+        # Same-checkout write conflict also blocks a resumed thread that omits access (V1).
+        unseated = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "unseated-writer",
+                                "provider": "claude",
+                                "prompt": "unseated-init",
+                            }
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        unseated_sid = str(
+            cast(list[dict[str, Any]], _payload(unseated["wait"])["updates"])[0]["session_id"]
+        )
+        omitted_access_conflict = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {
+                                "role": "main-writer-2",
+                                "prompt": "ok",
+                                "seat": "a",
+                                "access": "write",
+                            },
+                            {
+                                "prompt": "resume-no-access",
+                                "session_id": unseated_sid,
+                            },
+                        ],
+                        "cwd": str(repo),
+                        "manager_session_id": "batch-mix",
+                    },
+                )
+            ).structured_content
+        )
+        omitted_results = cast(list[dict[str, Any]], omitted_access_conflict["results"])
+        assert omitted_results[0]["status"] == "running"
+        assert omitted_results[1]["status"] == "not_started"
+        assert "Another write task already owns this checkout" in str(
+            _payload(omitted_results[1]["error"])["message"]
+        )
+        await client.call_tool(
+            "wait",
+            {
+                "ids": [omitted_results[0]["invocation_id"]],
+                "gather": True,
+                "manager_session_id": "batch-mix",
+            },
+        )
+
+        # An undeclared-access new task does not trigger auto-isolation for a later new write task
+        # in a non-git directory (matches sequential calls).
+        non_git_batch = _payload(
+            (
+                await client.call_tool(
+                    "start_agent",
+                    {
+                        "tasks": [
+                            {"role": "undeclared-new", "provider": "claude", "prompt": "ok"},
+                            {
+                                "role": "declared-write",
+                                "provider": "claude",
+                                "prompt": "ok",
+                                "access": "write",
+                            },
+                        ],
+                        "cwd": str(other_dir),
+                        "manager_session_id": "batch-mix",
+                        "wait": True,
+                    },
+                )
+            ).structured_content
+        )
+        non_git_results = cast(list[dict[str, Any]], non_git_batch["results"])
+        assert all(item["status"] == "running" for item in non_git_results)
+        assert all("isolation" not in item for item in non_git_results)

@@ -201,7 +201,8 @@ class IsolatedDirs:
                     "isolated directories cannot be created for it"
                 )
         base_oid = resolve_target_commit(ctx, ref)
-        warnings = collect_creation_warnings(ctx)
+        ref_name = ref.strip() if ref is not None else ""
+        warnings = collect_creation_warnings(ctx) if ref_name in ("", "HEAD") else ()
         with self._mutating(), repo_lock(ctx.repo_common_dir):
             return self._create_locked(ctx, ws_id, base_oid, warnings)
 
