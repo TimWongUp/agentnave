@@ -242,6 +242,7 @@ def test_relay_probe_activity_publishes_verified_state(tmp_path: Path) -> None:
     r.follow = None
     r.update_failed = False
     r.host_tools_hash = "abc"
+    r.tasks_declared = {"yes": 0, "no": 0}
     r.runtime_version = "1.19.0"
     r.runtime_tools_hash = "abc"
     r.dispatched = False

@@ -576,7 +576,7 @@ def test_claude_guidance_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         assert again_text == wait_guidance.CLAUDE_SHORT_WAIT_AGAIN
         assert "wait_seconds=270" in again_text
 
-    # Non-cli Claude (e.g. desktop app) uses generic foreground WAIT_NEXT.
+    # Claude desktop outside Claude.app's own process chain uses generic foreground WAIT_NEXT.
     _clear_claude_env(monkeypatch)
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
     assert not wait_guidance.long_wait_enabled_for_host(host)
@@ -590,6 +590,134 @@ def test_claude_guidance_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
     assert not wait_guidance.long_wait_enabled_for_host(host, t3_mode="main")
     assert not wait_guidance.long_wait_enabled_for_host(host, t3_mode="child")
+
+
+DESKTOP = "/Applications/Claude.app/Contents"
+DESKTOP_CLAUDE = (
+    "/Users/me/Library/Application Support/Claude/claude-code-fixed/a/claude.app"
+    "/Contents/MacOS/claude"
+)
+
+
+def _probe_claude(
+    *chain: str,
+    argv: tuple[str, ...] = (),
+    version: str | None = "2.1.358",
+    platform: str = "darwin",
+) -> bool:
+    """Probe with `chain` as the executables above the service, nearest first."""
+    exes = dict(enumerate(chain, start=10))
+
+    def parent(pid: int) -> int:
+        return pid + 1 if pid + 1 in exes else 1
+
+    def executable(pid: int) -> str:
+        if pid not in exes:
+            raise OSError("no such process")
+        return exes[pid]
+
+    return wait_guidance.probe_watch_host_cli(
+        "claude",
+        parent_pid=10,
+        read_parent=parent,
+        read_executable=executable,
+        read_argv=lambda _pid: argv or ("claude", "--args-from-env"),
+        read_version=lambda exe: version if exe == DESKTOP_CLAUDE else None,
+        platform=platform,
+    )
+
+
+def test_claude_watch_needs_a_session_the_desktop_app_started() -> None:
+    relay = "/opt/agentnave/bin/python3.12"
+    helper, app = f"{DESKTOP}/Helpers/disclaimer", f"{DESKTOP}/MacOS/Claude"
+    assert _probe_claude(relay, DESKTOP_CLAUDE, helper, app)
+    assert _probe_claude(relay, DESKTOP_CLAUDE, app)
+
+    # A `claude -p` or SDK run started from a desktop session's shell inherits its entrypoint.
+    for nested in (
+        (relay, DESKTOP_CLAUDE, "/bin/zsh", DESKTOP_CLAUDE, helper, app),
+        (relay, DESKTOP_CLAUDE, DESKTOP_CLAUDE, helper, app),
+        (relay, "/opt/homebrew/bin/node", "/bin/zsh", DESKTOP_CLAUDE, helper, app),
+        (relay, "/opt/homebrew/bin/node", DESKTOP_CLAUDE, helper, app),
+    ):
+        assert not _probe_claude(*nested), nested
+    assert not _probe_claude(relay, DESKTOP_CLAUDE, helper, "/Applications/T3 Code.app/x")
+    assert not _probe_claude(
+        relay, DESKTOP_CLAUDE, helper, "/Volumes/Other/Claude.app/Contents/MacOS/Claude"
+    )
+    assert not _probe_claude(relay, DESKTOP_CLAUDE)
+    assert not _probe_claude(relay, DESKTOP_CLAUDE, helper, app, argv=("claude", "-p", "hi"))
+
+    assert not _probe_claude(relay, DESKTOP_CLAUDE, helper, app, version=None)
+    assert not _probe_claude(relay, DESKTOP_CLAUDE, helper, app, version="2.1.298")
+    for platform in ("win32", "linux"):
+        assert not _probe_claude(relay, DESKTOP_CLAUDE, helper, app, platform=platform)
+
+
+def test_claude_desktop_watches_only_without_tasks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = Host("claude", "env")
+
+    def guidance(**options: Any) -> tuple[str, str]:
+        shared: dict[str, Any] = {"watch_supported": _watch_all, **options}
+        mode = {k: v for k, v in shared.items() if k != "again"}
+        text = wait_guidance.build_wait_guidance(
+            host, root=tmp_path, pid=1, started_at=10.0, boss_key="s-boss", **shared
+        )
+        return wait_guidance.wait_guidance_mode(host, **mode), text
+
+    _clear_claude_env(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
+    mode, text = guidance()
+    assert mode == "watch:claude"
+    assert "-I -m agentnave.inbox_watch" in text
+    assert "Bash with run_in_background=true" in text
+    # A background start that fails, or a watch that cannot run, keeps the foreground wait.
+    assert "if the tool is rejected, fails, or cannot run in the background, fall back to" in text
+    assert "on `watch_unavailable`, fall back to a blocking wait" in text
+    assert guidance(again=True)[1].startswith("Still pending: reply to any new user message")
+
+    # Declared: exactly the task guidance. Unverified process chain: the foreground wait.
+    assert guidance(tasks=True) == ("task", wait_guidance.TASK_WAIT_NEXT)
+    assert not wait_guidance.uses_background_watch(host, watch_supported=_watch_all, tasks=True)
+    foreground = ("default", wait_guidance.WAIT_NEXT)
+    assert guidance(watch_supported=_watch_none) == foreground
+    assert guidance(t3_mode="child") == foreground
+
+    for name, value in (
+        ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+        ("CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND", "1"),
+        ("DISABLE_MCP_TASK_BACKGROUND", "1"),
+        ("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setenv(name, value)
+            assert guidance() == foreground, name
+
+    for entrypoint in ("sdk-cli", "sdk-py", "sdk-ts", "claude-vscode", "t3-code"):
+        monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", entrypoint)
+        assert guidance() == foreground, entrypoint
+    monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT")
+    assert guidance() == foreground
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+    assert guidance() == ("claude_long", wait_guidance.CLAUDE_LONG_WAIT_NEXT)
+
+
+def test_claude_desktop_instructions_defer_to_the_receipt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "orchestration.json").write_text('{"version": 1, "preset": "split"}')
+    _clear_claude_env(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", "claude-desktop")
+    host = Host("claude", "env")
+    plain = mcp_runtime.build_mcp_instructions(host, watch_supported=lambda _name: False)
+    watched = mcp_runtime.build_mcp_instructions(host, watch_supported=_watch_all)
+    assert watched == (
+        f"{plain} When a receipt's `next` gives a background watch command, run that instead of "
+        "calling wait."
+    )
 
 
 def test_mcp_tasks_guidance_separates_protocol_from_host_wakeup(
