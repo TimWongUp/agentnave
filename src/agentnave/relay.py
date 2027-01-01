@@ -73,11 +73,13 @@ SESSION_ENV = "AGENTNAVE_MANAGER_SESSION"
 STARTED_ENV = "AGENTNAVE_MANAGER_STARTED_AT"
 # 2026-07-28 and later hosts skip initialize; every request carries this envelope instead.
 _PROTOCOL_KEY = "io.modelcontextprotocol/protocolVersion"
+_CAPABILITIES_KEY = "io.modelcontextprotocol/clientCapabilities"
 _ENVELOPE_KEYS = (
     _PROTOCOL_KEY,
     "io.modelcontextprotocol/clientInfo",
-    "io.modelcontextprotocol/clientCapabilities",
+    _CAPABILITIES_KEY,
 )
+_TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
 _SERVER_INFO_KEY = "io.modelcontextprotocol/serverInfo"
 _SUBSCRIPTION_KEY = "io.modelcontextprotocol/subscriptionId"
 
@@ -347,6 +349,9 @@ class Relay:
         self.left = threading.Event()
         self.host_pending: set[str] = set()
         self.host_methods: dict[str, str] = {}
+        # Tool calls of this connection that did and did not declare MCP Tasks: the host decides per
+        # request, and a wait without it blocks the chat (ADR-0131).
+        self.tasks_declared = {"yes": 0, "no": 0}
         # Boss chats this connection spoke for, latest last: the tray finds the workspace of a
         # terminal whose CLI runs this relay (ADR-0103).
         self.bosses: list[str] = []
@@ -653,6 +658,8 @@ class Relay:
                 payload["dispatched"] = True
             if self.bosses:
                 payload["bosses"] = self.bosses
+            if any(self.tasks_declared.values()):
+                payload["tasks_declared"] = dict(self.tasks_declared)
             if self.activity is not None:
                 payload["activity"] = self.activity
         path = self.connection_path
@@ -762,8 +769,12 @@ class Relay:
             elif method == "notifications/initialized":
                 self.initialized = line
             elif method == "tools/call":
-                arguments = _object((_object(message.get("params")) or {}).get("arguments")) or {}
+                params = _object(message.get("params")) or {}
+                arguments = _object(params.get("arguments")) or {}
                 self._note_boss(arguments.get("manager_session_id"))
+                capabilities = _object((_object(params.get("_meta")) or {}).get(_CAPABILITIES_KEY))
+                extensions = _object((capabilities or {}).get("extensions")) or {}
+                self.tasks_declared["yes" if _TASKS_EXTENSION in extensions else "no"] += 1
 
     def _note_boss(self, session_id: object) -> None:
         if session_id is None:

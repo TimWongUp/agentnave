@@ -6,6 +6,8 @@ import contextlib
 import io
 import json
 import os
+import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -17,7 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from fake_cli import CLAUDE_OVER_PRINT
+from fake_cli import CLAUDE_OVER_PRINT, write_fake_cli
 
 from agentnave import relay as launcher
 from agentnave.db import Database
@@ -608,6 +610,32 @@ def test_connection_names_the_boss_chats_it_spoke_for(tmp_path: Path) -> None:
         host.writer.close()
         host.thread.join(10)
     assert bosses == [boss_key("codex", "chat-2"), boss_key("codex", "chat-1")]
+
+
+def test_connection_counts_calls_that_declare_tasks(tmp_path: Path) -> None:
+    # Claude decides per request whether to declare MCP Tasks; the receipt shows which it did.
+    data = tmp_path / "data"
+    host = Host(
+        tmp_path, env={**os.environ, "AGENTNAVE_HOST": "claude", "AGENTNAVE_DATA_DIR": str(data)}
+    )
+    meta = _tasks_meta()
+    without = {**meta, "io.modelcontextprotocol/clientCapabilities": {"secret": "private"}}
+
+    def receipt() -> dict[str, Any]:
+        host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+        (path,) = data.glob("connections/*.json")
+        assert b"private" not in path.read_bytes()
+        return json.loads(path.read_bytes())
+
+    try:
+        host.call("tools/list", {"_meta": meta})
+        assert "tasks_declared" not in receipt()
+        for declared in (meta, without, without):
+            host.call("tools/call", {"name": "whoami", "arguments": {}, "_meta": declared})
+        assert receipt()["tasks_declared"] == {"yes": 1, "no": 2}
+    finally:
+        host.writer.close()
+        host.thread.join(10)
 
 
 def test_connection_boss_falls_back_to_host_env_like_the_service(
@@ -1485,6 +1513,97 @@ def test_relay_passes_wait_tasks_through_and_swaps_only_after_they_end(tmp_path:
         host.writer.close()
         host.thread.join(10)
     assert host.code == [0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="The Claude desktop watch is macOS only")
+def test_claude_desktop_without_tasks_is_woken_by_a_background_watch(tmp_path: Path) -> None:
+    """The real server process and a fake Claude desktop: dispatch, run the watch command the
+    receipt gives in the background, and collect once it exits (ADR-0131)."""
+    flag = tmp_path / "finish"
+    write_fake_cli(
+        tmp_path,
+        "claude",
+        "import json,os,sys,time\n"
+        "sys.stdin.read()\n"
+        f"while not os.path.exists({str(flag)!r}):\n    time.sleep(0.05)\n"
+        "print(json.dumps({'type':'result','result':'done','session_id':'s','is_error':False}))\n",
+    )
+    data = tmp_path / "data"
+    data.mkdir()
+    inherited = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    host = Host(
+        tmp_path,
+        env={
+            **inherited,
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "AGENTNAVE_HOST": "claude",
+            "CLAUDE_CODE_ENTRYPOINT": "claude-desktop",
+            "AGENTNAVE_DATA_DIR": str(data),
+        },
+        # No Claude.app runs above the test, and the fake provider is the host's own CLI.
+        script_text=CLAUDE_OVER_PRINT
+        + "from agentnave import mcp_runtime, mcp_server\n"
+        + "mcp_runtime.watch_host_cli_supported = lambda name: name == 'claude'\n"
+        + "mcp_runtime.EXCLUDED_PROVIDERS = frozenset()\n"
+        + "mcp_server.main()\n",
+    )
+
+    def call(name: str, arguments: dict[str, Any], *, tasks: bool = False) -> dict[str, Any]:
+        meta = _tasks_meta()
+        if not tasks:
+            meta["io.modelcontextprotocol/clientCapabilities"] = {}
+        return host.call("tools/call", {"name": name, "arguments": arguments, "_meta": meta})
+
+    watcher: subprocess.Popen[str] | None = None
+    try:
+        started = call(
+            "start_agent",
+            {
+                "tasks": [{"role": "check", "provider": "claude", "prompt": "answer"}],
+                "cwd": str(tmp_path),
+                "wait": True,
+            },
+        )["structuredContent"]
+        assert "wait" not in started  # nothing blocked the chat
+        found = re.search(r"blocking wait\): (.+? --gather)\. ", started["next"])
+        assert found is not None, started["next"]
+        watcher = subprocess.Popen(
+            shlex.split(found.group(1)), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        with pytest.raises(subprocess.TimeoutExpired):
+            watcher.wait(1)
+
+        # A request that declares tasks on the same connection still gets a wait task.
+        task = call("wait", {}, tasks=True)
+        assert task["resultType"] == "task"
+        host.call("tasks/cancel", {"taskId": task["taskId"], "_meta": _tasks_meta()})
+
+        flag.touch()
+        output, errors = watcher.communicate(timeout=15)
+        assert (watcher.returncode, output, errors) == (0, "ready\n", "")
+        collected = call("wait", {"wait_seconds": 0, "gather": True})["structuredContent"]
+        assert collected["all_finished"] is True
+        (update,) = collected["updates"]
+        assert update["invocation_id"] == started["invocation_id"]
+        assert update["status"] == "succeeded" and "done" in json.dumps(update)
+        assert host.relay.tasks_declared == {"yes": 1, "no": 2}
+    finally:
+        if watcher is not None and watcher.poll() is None:
+            watcher.kill()
+            watcher.wait()
+        host.writer.close()
+        host.thread.join(10)
+    assert host.code == [0]
+
+
+def _tasks_meta() -> dict[str, Any]:
+    return {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "fake desktop", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {
+            "extensions": {"io.modelcontextprotocol/tasks": {}}
+        },
+    }
 
 
 def _slot(service: Path, version: str, *, broken: bool = False) -> Path:

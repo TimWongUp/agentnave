@@ -234,11 +234,12 @@ def t3_active_mode() -> T3OrchestrationMode | None:
 
 
 def uses_background_watch() -> bool:
-    """Whether this connection uses a non-T3 background `inbox_watch` command (ADR-0114)."""
+    """Whether this request uses a non-T3 background `inbox_watch` command (ADR-0114)."""
     return _uses_background_watch(
         HOST,
         t3_active=current_t3_mode(HOST) != "none",
         watch_supported=watch_host_cli_supported,
+        tasks=wait_tasks_active(),
     )
 
 
@@ -1007,6 +1008,10 @@ _WATCH_DISPATCH_GUIDE = (
     "right away (--gather when only this batch is pending), or start_agent(wait=false) then "
     "wait(gather=true) when dispatching in steps."
 )
+# Requests of one desktop connection may or may not declare MCP Tasks; only receipts know (ADR-0131).
+_CLAUDE_DESKTOP_WATCH_NOTE = (
+    " When a receipt's `next` gives a background watch command, run that instead of calling wait."
+)
 _DEFAULT_DISPATCH_GUIDE = (
     " Receive as ready (逐个收): start_agent(wait=false), then wait (returns as any is ready). "
     "Gather batch (整批等齐): one start_agent(wait=true) to wait for this batch right away, "
@@ -1042,7 +1047,11 @@ def build_mcp_instructions(
         elif _uses_background_watch(
             host, t3_active=t3_mode != "none", watch_supported=watch_supported
         ):
-            text += _WATCH_DISPATCH_GUIDE
+            text += (
+                _DEFAULT_DISPATCH_GUIDE + _CLAUDE_DESKTOP_WATCH_NOTE
+                if host.name == "claude"
+                else _WATCH_DISPATCH_GUIDE
+            )
         else:
             text += _DEFAULT_DISPATCH_GUIDE
     if host.name == "codex" and t3_mode == "none":

@@ -14,6 +14,7 @@
 - 2026-12-14 修订：`wait(gather=true)` 的等待任务按整批等齐判断就绪（[ADR-0007](0007-wait-any-ready-subset.md) 2026-12-14 修订）；派发后的等待任务改用同一判据，任务或打分以异常失败终态结束也提前完成；收件箱事件补上未读组员提问（第 2 节）。
 - 2026-12-26 修订：非 T3 Codex 在支持 MCP Tasks 的连接上，派发与等待任务回执 `next`（含整批续等与 `seq` 续号）在保留原任务协议陈述的前提下复用统一的简短条件化 `functions.exec`／`functions.wait` 提示（不改变任务协议，不把 300000 当作 `wait_seconds`，也不承诺自动唤醒；T3 专用路径（服务说明、后台监听与 Tasks 路径）及其他宿主不变）。
 - 2026-12-26 修订：同一连接同一会话在已实际下发过同模式完整 MCP Tasks 等待指引后的连续 `wait(again=True)` 改发短锚点（保留 MCP wait task 协议事实、`before ending your turn`、省略 `ids`/`wait_seconds`、`seq` 递增、非 T3 Codex 的 `yield_time_ms=300000` 与 `cell_id` 防短查动作句及 `gather=true` 短标记），首发指引与协议行为不变；已发状态作为去重缓存不阻塞 `restart_safe`（丢后仅重发一次完整版）。
+- 2027-01-01 修订：Claude 桌面端的请求没有声明 `io.modelcontextprotocol/tasks` 时，不再只剩前台 270 秒 `wait`，回执改给 [ADR-0114](0114-tui-runtime-like-a-user.md) 的只读监听命令，由 `Bash(run_in_background=true)` 挂后台（第 8 节）；声明了的请求不变。中继在连接回执里记下工具调用是否声明过 Tasks（第 5 节）。
 - 补充见 [ADR-0149](0149-generic-decision-scorer.md)：`wait` 任务同步监视 `score` 打分任务句柄并在终态交付统计与结果路径。
 - 沿用：[ADR-0116](0116-progress-stall-reminder.md)（到限只提醒）、[ADR-0117](0117-private-dispatch-without-skill.md)（随宿主变化的用法写进回执）、[ADR-0121](0121-t3-code-orchestration.md)（T3 主线程的后台命令等收件箱）。
 
@@ -61,7 +62,8 @@ ADR-0082 否决把 `wait` 做成 MCP task，理由是 Claude Code 桌面端和 V
 ### 5. `restart_safe` 与中继
 
 - 任务只存在服务进程内存。存在租约有效的 `working` 任务时，`restart_safe` 为假，中继不换进程；租约失效的任务不阻止切换，客户端恢复轮询时得到 `-32602`，再 `wait` 即可。
-- 中继不改：`tasks/*` 当作普通请求透传，热切换复用的 envelope 已带客户端能力。
+- 中继不拦截：`tasks/*` 当作普通请求透传，热切换复用的 envelope 已带客户端能力。
+- 中继在 `connections/*.json` 里写 `tasks_declared: {"yes": n, "no": n}`，即本连接的 `tools/call` 中声明与未声明 Tasks 扩展的次数，不记能力内容、工具名或参数。宿主没把 `wait` 转后台时，先看这里。计数在中继进程里，换服务进程不丢，不计入 `restart_safe`；它随连接回执清理，宿主退出后不长期保留。
 
 ### 6. 回执与状态文字
 
@@ -74,6 +76,18 @@ ADR-0082 否决把 `wait` 做成 MCP task，理由是 Claude Code 桌面端和 V
 - 不提供 `tasks/list`、`tasks/result` 与任务通知；Claude Code 不用它们。
 - 不删除 1500 秒长等待与托盘写入的 Claude 条目超时下限，留给不支持任务的 Claude Code 版本与关闭任务的环境。
 
+### 8. 没有声明 Tasks 的 Claude 桌面端
+
+Claude 是否声明扩展不由服务决定，同一版本的不同连接也会不同。桌面端没声明时 `wait` 只能在前台阻塞，用户也没有可靠的设置能改。因此按请求选择：
+
+- 请求声明了 Tasks：照第 1～6 节，行为与文字不变。
+- 没声明，且确认是 Claude 桌面端自己开的会话：回执 `next` 给 `inbox_watch` 命令，要求用 `Bash(run_in_background=true)` 运行，确认挂上后台才结束本轮；`start_agent(wait=true)` 直接返回回执，不先等 270 秒。启动被拒、失败或监听返回 `watch_unavailable` 时退回前台 `wait`。主管仍直接调用 `wait` 时照旧阻塞，因为它就是这条退路。
+- 其他情况不变。
+
+「Claude 桌面端自己开的会话」须同时满足：macOS；非 T3；`CLAUDE_CODE_ENTRYPOINT=claude-desktop`；没有显式关闭后台（与第 6 节同一组变量）；Claude Code 不低于 2.1.299；进程链是 `Claude.app` 主程序（可隔一层同包 `disclaimer`）直接启动 `claude`，再由它直接启动本服务。入口变量不能单独作准：在桌面会话的 shell 里跑 `claude -p` 或 SDK 会继承它，而桌面端的启动参数经环境传入，命令行里看不出是否交互。任一项读不到就走前台 `wait`。
+
+服务说明在连接时生成，那时不知道后续请求是否声明，所以桌面端只多一句「回执给了监听命令就运行它，不调 `wait`」。
+
 ## 取舍
 
 - **只让等待成为任务**：派发回执和 `cancel` 的含义不变，boss 的循环（派发、等、处理就绪项、再等）也不变，只是等的那一步在后台进行；派发后的等待任务只用于整批派，代价是成功派发的回执要到等齐才送达；分开派仍要多调一次 `wait`，换来不依赖宿主是否接受任务。
@@ -85,4 +99,6 @@ ADR-0082 否决把 `wait` 做成 MCP task，理由是 Claude Code 桌面端和 V
 
 - **派发工具直接返回任务（派发也在任务里做）**：见第 1 节，启动失败和 `not_started` 延迟到终态才送达；现做法先同步派发，只把等待转为任务，`tasks/cancel` 也只停止等待。
 - **一个任务一直等到 `all_finished`**：待答弹框、待审与卡住提醒必须中途交给 boss，不能攒到最后。
+- **让桌面端用户改设置来转后台**：无法替其他用户设置，见 ADR-0082 对 `CLAUDE_AUTO_BACKGROUND_TASKS` 的否决。
+- **没声明时让 `wait` 立即返回监听命令**：监听起不来时就没有可用的前台等待了。
 - **按宿主名或入口判断是否发任务**：客户端已在每次请求里声明能力，按声明判断不会误判版本；只排除 T3，因为那里已有验证过的后台命令方案。
