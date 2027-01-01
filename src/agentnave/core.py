@@ -551,19 +551,15 @@ class _InvocationRecord:
                         adapter.quota_reset(line, b"", datetime.now(UTC)),
                         account=self.request.account,
                     )
-                message = "CLI reported an execution blocker; inspect or cancel the invocation."
-                if category == "quota":
-                    message += " " + provider_health.QUOTA_RESUME_HINT
-                    if self.health_root is not None:
-                        alts = provider_health.same_cli_alternatives(
+                if not finished:
+                    message = "CLI reported an execution blocker; inspect or cancel the invocation."
+                    if category == "quota":
+                        message += provider_health.quota_hint(
                             self.health_root,
-                            self.request.provider,
+                            self.request.provider if self.health_root else None,
                             self.request.account,
                             provider_health.model_option(self.request.provider_options),
                         )
-                        if alts:
-                            message += f" Same-CLI alternatives: {', '.join(alts)}."
-                if not finished:
                     self.raise_attention(InvocationError(code, message))
             if activity.kind == "message" and activity.public_output:
                 self._note_output(activity)

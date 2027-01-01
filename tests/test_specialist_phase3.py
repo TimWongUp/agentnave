@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from fake_cli import CLAUDE_SESSION
 from fs_links import link_dir
 from mcp.client import Client
 
@@ -76,8 +77,8 @@ def _install_fake_claude(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pat
         f"with open({str(trace_file)!r}, 'a', encoding='utf-8') as f:\n"
         "    f.write(json.dumps(rec, ensure_ascii=False) + '\\n')\n"
         "reply = '## Summary\\n记忆：测试技能经验\\nOK'\n"
-        "sess = 'sess-phase3-claude'\n"
-        "sys.stdout.buffer.write((json.dumps({'type': 'result', 'result': reply, 'session_id': sess, "
+        f"{CLAUDE_SESSION}"
+        "sys.stdout.buffer.write((json.dumps({'type': 'result', 'result': reply, 'session_id': session, "
         "'num_turns': 1, 'is_error': False}, ensure_ascii=False) + '\\n').encode('utf-8'))\n"
         "sys.stdout.buffer.flush()\n",
         encoding="utf-8",
@@ -2381,7 +2382,9 @@ async def test_single_candidate_seat_and_resumed_thread_never_move_on_a_capacity
                 {
                     "bot": "video",
                     "prompt": "第二轮",
-                    "session_id": "sess-phase3-claude",
+                    "session_id": _payload(first.structured_content)["wait"]["updates"][0][
+                        "session_id"
+                    ],
                     "access": "read",
                     "manager_session_id": "boss-d2-neg-2",
                 },

@@ -569,8 +569,8 @@ async def run_round(
     """Create/continue a saved meeting (group_id=conversation_id); seats keep native sessions
     and share committed entries.
     New: title required; omit members for App seats/fallbacks (ids: primary CLI order; unset
-    auto-fill). Prompt with members & seats omitted runs all App seats; else omitted/[] seats
-    posts a public remark (new meeting with [] requires members).
+    auto-fill). Omit prompt to open only. A prompt without members or seats runs all App seats.
+    Otherwise omitted/[] seats post a public remark (new meeting with [] requires members).
     Existing: omit new-only args; 1 active round; wait on round_id. Close with a no-seat summary.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
@@ -603,17 +603,18 @@ async def run_round(
         ctx.request_context.lifespan_context.refresh_inbox()
         return await waited_dispatch(payload, round_id, wait, manager_session_id, ctx)
     new = group_id is None
-    app_members = new and members is None and seats is None and prompt is not None
+    app_members = new and members is None and seats is None
     autofilled_seats: frozenset[str] = frozenset()
     if app_members and title and title.strip():
         members, autofilled_seats = _app_members(conversations.host, conversations.root)
-        seats = [seat.id for seat in members]
+        if prompt is not None:
+            seats = [seat.id for seat in members]
     seats = seats or []
     if new:
         if not title or not title.strip() or not members:
             raise ToolError(
-                "A new meeting needs title and members (or a prompt with members and seats both omitted, "
-                "to use the App's meeting seats). Correct the arguments and retry."
+                "A new meeting needs title and members (omit both members and seats to use "
+                "the App's meeting seats). Correct the arguments and retry."
             )
         unknown = sorted(set(seats) - {seat.id for seat in members})
         if unknown:

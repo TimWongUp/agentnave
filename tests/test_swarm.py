@@ -450,6 +450,39 @@ async def test_report_pages_reach_tail_and_cancel_reports_terminal_status(
         assert result["output"] == "succeeded"
 
 
+async def test_auto_wait_reports_only_current_lead_progress(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    milestone = {"phase": "test", "summary": "x" * 1000, "artifacts": ["private"]}
+    monkeypatch.setattr(WorkerSidecar, "latest_milestone", Mock(return_value=milestone))
+    async with client_after_startup() as client:
+        start = await _start(client, swarm, "boss-guided")
+        await _until((swarm / "ready").exists)
+        args = dict(detail="auto", ids=[start["invocation_id"]])
+        with monkeypatch.context() as clock:
+            clock.setattr("agentnave.mcp_tasks._wait_window", Mock(return_value=0.05))
+            [waiting] = (await _call(client, "wait", **args, wait_seconds=270))["updates"]
+        assert waiting["reason"] == "wait_elapsed" and waiting["swarm_role"] == "sub_boss"
+        assert waiting["swarm"] == {"phase": "waiting_children", "child_counts": {"running": 1}}
+        assert "activity" not in waiting and "progress_heads" not in waiting
+        assert waiting["latest_milestone"] == {"phase": "test", "summary": "x" * 240}
+        [quiet] = (await _call(client, "wait", **args, wait_seconds=0, include_output=False))[
+            "updates"
+        ]
+        assert quiet["swarm"] == waiting["swarm"] and "latest_milestone" not in quiet
+        (swarm / "finish-child").touch()
+        [done] = (await _call(client, "wait", **args))["updates"]
+        assert done["status"] == "succeeded"
+        assert "swarm" not in done and "latest_milestone" not in done
+
+        await _start(client, swarm, "lead-resumable")
+        await _until((swarm / "lead-ready").exists)
+        [active] = (await _call(client, "wait", detail="auto", wait_seconds=0))["updates"]
+        assert active["swarm"] == {"phase": "running"} and active["activity"]
+        (swarm / "lead-finish").touch()
+        assert (await _call(client, "wait"))["all_finished"]
+
+
 async def test_guidance_can_wake_lead_before_child_finishes(swarm: Path) -> None:
     _limit(2)
     async with Client(mcp) as client:

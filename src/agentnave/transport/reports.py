@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
@@ -55,15 +56,38 @@ def observed_facts(row: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 def resume_fields(task: TaskRecord) -> dict[str, Any]:
-    """What a resume must name besides session_id. The service inherits provider, account, cwd,
-    seat and model, but a specialist resumes through start_bot(bot=...) and a group leader
-    silently comes back as an ordinary worker without its swarm_role."""
+    """Resume metadata. The service restores the isolated working directory and inherits
+    sub_boss when swarm_role is omitted. Specialists resume through start_bot(bot=...)."""
     fields: dict[str, Any] = {}
     if task.bot:
         fields["bot"] = task.bot
     if task.swarm_role == "sub_boss":
         fields["swarm_role"] = task.swarm_role
     return fields
+
+
+def _running_progress(row: dict[str, Any]) -> None:
+    swarm = row.pop("swarm", None)
+    if swarm and (phase := swarm.get("phase")):
+        summary = {"phase": phase}
+        counts = Counter(child["status"] for child in swarm.get("children", ()))
+        if counts:
+            summary["child_counts"] = dict(counts)
+        row["swarm"] = summary
+        if phase == "waiting_children":
+            row.pop("activity", None)
+    if milestone := row.pop("latest_milestone", None):
+        row["latest_milestone"] = {
+            key: milestone[key][:limit]
+            for key, limit in (
+                ("phase", 120),
+                ("summary", 240),
+                ("commit_oid", 64),
+                ("recorded_at", 40),
+                ("content_source", 32),
+            )
+            if isinstance(milestone.get(key), str)
+        }
 
 
 def project_report(row: dict[str, Any], conversations: Conversations) -> None:
@@ -89,19 +113,26 @@ def project_report(row: dict[str, Any], conversations: Conversations) -> None:
     if facts := observed_facts(row):
         row["facts"] = facts
     for key in (
-        "swarm",
         "identity",
         "model",
         "effort",
         "defaults_applied",
         "fast",
         "isolation",
-        "latest_milestone",
         "provider",
         "account",
         "account_kind",
     ):
         row.pop(key, None)
-    if row["status"] != "running":
-        for key in ("reason", "progress_heads", "progress_age_ms", "output_age_ms"):
+    if row["status"] == "running":
+        _running_progress(row)
+    else:
+        for key in (
+            "swarm",
+            "latest_milestone",
+            "reason",
+            "progress_heads",
+            "progress_age_ms",
+            "output_age_ms",
+        ):
             row.pop(key, None)

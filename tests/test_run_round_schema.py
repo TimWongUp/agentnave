@@ -4,6 +4,7 @@ import inspect
 import json
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
@@ -11,7 +12,7 @@ import pytest
 from jsonschema import Draft202012Validator
 from mcp import Client
 
-from agentnave import mcp_rounds, mcp_runtime
+from agentnave import mcp_rounds, mcp_runtime, provider_health
 from agentnave.host import Host
 from agentnave.mcp_runtime import GroupSeatSpec
 from agentnave.mcp_server import mcp
@@ -31,9 +32,9 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     script = bin_dir / ("claude.py" if os.name == "nt" else "claude")
     script.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, sys\n"
+        "import json, sys, uuid\n"
         "sys.stdin.buffer.read()\n"
-        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': 'sess-1',\n"
+        "print(json.dumps({'type': 'result', 'result': 'ok', 'session_id': uuid.uuid4().hex,\n"
         "                  'num_turns': 1, 'is_error': False}))\n",
         encoding="utf-8",
     )
@@ -321,6 +322,11 @@ async def test_run_round_seats_omitted_and_empty_semantics(
         assert not remark_empty.is_error, remark_empty.content
         assert "round" not in _dict(remark_empty.structured_content)
 
+        unconfigured = await client.call_tool(
+            "run_round", {"title": "Missing App seats", "cwd": str(tmp_path)}
+        )
+        assert unconfigured.is_error and "no meeting seats" in str(unconfigured.content)
+
         # 4. New meeting with prompt + omitted members + omitted seats -> runs all App seats.
         isolated_env.mkdir(parents=True, exist_ok=True)
         (isolated_env / "orchestration.json").write_text(
@@ -336,6 +342,18 @@ async def test_run_round_seats_omitted_and_empty_semantics(
             ),
             encoding="utf-8",
         )
+        empty = await client.call_tool(
+            "run_round",
+            {"title": "App seats only", "cwd": str(tmp_path), "manager_session_id": "boss-1"},
+        )
+        assert not empty.is_error, empty.content
+        opened = _dict(empty.structured_content)
+        assert opened["group_id"] and "round" not in opened and "entries" not in opened
+        assert [m["id"] for m in cast(list[dict[str, object]], opened["members"])] == [
+            "claude",
+            "claude-2",
+        ]
+
         app_meeting = await client.call_tool(
             "run_round",
             {
@@ -369,5 +387,44 @@ async def test_run_round_seats_omitted_and_empty_semantics(
         # Wait briefly so background fake CLI tasks finish cleanly before teardown.
         await client.call_tool(
             "wait",
-            {"ids": [str(round_data["round_id"])], "wait_seconds": 10},
+            {"ids": [str(round_data["round_id"])], "wait_seconds": 270},
         )
+
+
+@pytest.mark.asyncio
+async def test_saved_meeting_reports_only_requested_healthy_seats(
+    tmp_path: Path, isolated_env: Path
+) -> None:
+    async with Client(mcp) as client:
+        opened = await client.call_tool(
+            "run_round",
+            {
+                "title": "Health",
+                "cwd": str(tmp_path),
+                "members": [
+                    {"id": seat, "provider": "claude", "provider_options": {"model": seat}}
+                    for seat in ("one", "two", "three", "unused")
+                ],
+            },
+        )
+        assert not opened.is_error, opened.content
+        group = _dict(opened.structured_content)["group_id"]
+        args = {"group_id": group, "seats": ["three", "one", "two"], "prompt": "Discuss"}
+        provider_health.freeze(
+            isolated_env, "claude", datetime.now(UTC) + timedelta(hours=1), "one"
+        )
+        partial = await client.call_tool("run_round", args)
+        assert partial.is_error
+        message = str(partial.content)
+        assert f"group_id={group}" in message and "seat_id=one" in message
+        assert "account=default" in message and "frozen by the user" in message
+        assert "in App" in message and "clear_provider_cooldown" in message
+        assert 'seats=["three", "two"]' in message and "unused" not in message
+        provider_health.record(isolated_env, "claude", "auth")
+        refused = await client.call_tool("run_round", args)
+        assert refused.is_error
+        message = str(refused.content)
+        assert all(f"seat_id={seat}" in message for seat in ("one", "two", "three"))
+        assert "cooling down after auth" in message and "Cannot continue" in message
+        assert "in App" in message and "clear_provider_cooldown" in message
+        assert "unused" not in message and "seats=[" not in message

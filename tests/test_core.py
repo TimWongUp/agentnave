@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -2557,6 +2558,57 @@ def test_handed_out_note_and_no_shared_memory_block(
     # The user's shared memory sits in the account's global rules; a run never carries it.
     assert HANDED_OUT_INSTRUCTIONS not in direct and "<user_memory>" not in direct
     assert "<bot_materials>x</bot_materials>" in direct
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,delay", [("claude", 0.2), ("claude", 60), ("codex", 0.2)])
+async def test_terminal_quota_first_update_is_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, delay: float
+) -> None:
+    message = "usage limit reached"
+    event = (
+        {"type": "result", "is_error": True, "result": message}
+        if provider == "claude"
+        else {"type": "turn.failed", "error": {"message": message}}
+    )
+    script = f"import time; print({json.dumps(event)!r}, flush=True); time.sleep({delay})"
+    manager = InvocationManager()
+    manager.health_root = tmp_path
+    monkeypatch.setattr(ClaudeAdapter, "usage_query", Mock(return_value=None))
+    monkeypatch.setattr(CodexAdapter, "usage_query", Mock(return_value=None))
+    monkeypatch.setattr(provider_health, "same_cli_alternatives", Mock(return_value=["other"]))
+    request = InvocationRequest(provider, "work", tmp_path)
+    prepared = replace(
+        manager.prepare(request), argv=(sys.executable, "-c", script), keep_alive=False
+    )
+    try:
+        handle = manager.start(request, prepared=prepared)
+        update = await manager.wait_for_update(handle, 10)
+        assert isinstance(update, InvocationResult)
+        assert update.status is InvocationStatus.FAILED
+        assert update.error and message in update.error.message
+        assert update.error.message.count(provider_health.QUOTA_RESUME_HINT) == 1
+        assert update.error.message.count("Same-CLI alternatives: other.") == 1
+        assert not manager.unread_blockers(handle)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["authentication_failed", "insufficient_quota"])
+async def test_claude_retry_wakes_before_exit(tmp_path: Path, code: str) -> None:
+    event = {"type": "system", "subtype": "api_retry", "error": code}
+    script = f"import time; print({json.dumps(event)!r}, flush=True); time.sleep(60)"
+    manager = InvocationManager()
+    request = InvocationRequest("claude", "work", tmp_path)
+    prepared = replace(manager.prepare(request), argv=(sys.executable, "-c", script))
+    try:
+        handle = manager.start(request, prepared=prepared)
+        update = await manager.wait_for_update(handle, 5)
+        assert isinstance(update, InvocationError) and update.code == code
+        assert await manager.wait(handle, 0) is None
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio
