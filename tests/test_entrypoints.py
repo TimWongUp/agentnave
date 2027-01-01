@@ -8681,6 +8681,8 @@ async def test_run_round_meeting_seat_fallbacks_and_t3_list_members(
         '    elif method == "thread/start":\n'
         '        out({"method": "thread/started", "params": {"thread": {"id": "thr-1"}}})\n'
         '        out({"id": msg["id"], "result": {"thread": {"id": "thr-1"}}})\n'
+        '    elif method == "thread/archive":\n'
+        '        out({"id": msg["id"], "result": {}})\n'
         '    elif method == "turn/start":\n'
         '        out({"id": msg["id"], "result": {"turn": {"id": "turn-1"}}})\n'
         '        out({"method": "turn/started", "params": {"threadId": "thr-1", "turn": {"id": "turn-1"}}})\n'
@@ -9445,6 +9447,8 @@ for line in sys.stdin:
         send(id=request["id"], result={})
     elif method in ("thread/start", "thread/resume"):
         send(id=request["id"], result={"thread": {"id": sid}})
+    elif method == "thread/archive":
+        send(id=request["id"], result={})
     elif method == "turn/start":
         root = account_dir / "sessions/2026/01/01"
         root.mkdir(parents=True, exist_ok=True)
