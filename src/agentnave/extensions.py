@@ -159,8 +159,9 @@ def _used_memory(root: Path, settings: dict[str, object]) -> bool:
 
 
 def _used_voice(root: Path, _settings: dict[str, object]) -> bool:
-    if _plain_object(root / "voice.json").get("enabled") is True:
-        return True
+    enabled = _plain_object(root / "voice.json").get("enabled")
+    if isinstance(enabled, bool):
+        return enabled
     keys = _plain_object(root / "voice-keys.json")
     # `chatgpt_host` names this device's sign-in, it is no credential.
     if any(_text(value) for name, value in keys.items() if name != "chatgpt_host"):

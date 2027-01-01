@@ -556,7 +556,7 @@
     if (detail?.voice === false) {
       stop();
       if (config) config = { ...config, extension: false, enabled: false };
-    } else if (detail?.voice === true && loaded && location.hash === "#voice") {
+    } else if (detail?.voice === true && loaded && config?.extension === false && location.hash === "#voice") {
       void load();
     }
   });
@@ -567,7 +567,13 @@
   addEventListener("focus", async () => {
     if (!loaded || busy || location.hash !== "#voice") return;
     const next = normalizeConfig(await request("/app/voice").catch(() => null));
-    if (next && JSON.stringify(next) !== JSON.stringify(config)) void load();
+    if (!next) return;
+    if (next.extension === false) {
+      stop();
+      AN.setExtensions?.({ voice: false });
+      return;
+    }
+    if (JSON.stringify(next) !== JSON.stringify(config)) void load();
   });
   function hasDrafts() {
     if (!config) return false;

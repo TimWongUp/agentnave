@@ -25,7 +25,7 @@
 | `score` | 本机配置能使用决策模型，且至少有一份有效打分记录 |
 | `specialists` | 常规（非链接）`bots.json` 里至少有一名非 `steward` 员工；目录迁移中或文件读不出为未定 |
 | `memory_dream` | `memory.root` 为绝对路径、`memory.apps` 有开启项、`memory-history/general.jsonl` 非空、有 `dreams/general-*.json`，或 `dream-schedule.json` 已开启或选了模型 |
-| `voice` | `voice.json` 已开启，或 `voice-keys.json` 有非空密钥或令牌 |
+| `voice` | `voice.json` 已开启；或 `voice.json` 未明确设置布尔 `enabled` 且 `voice-keys.json` 有非空密钥或令牌 |
 
 打分记录仅认 `scores/score-<12 位小写十六进制>.json` 的普通文件，大小不超过 64 KiB，文件名与 `score_id` 相符，状态为服务支持的任务状态。
 
@@ -51,7 +51,7 @@
 
 语音只在托盘内，以 `settings.json#extensions.voice` 为唯一总开关。关闭时立即停止播放并清空队列，隐藏全部语音控件，中止进行中的 ChatGPT 登录，拒绝合成、摘要、试听和改设置的请求。设置、密钥、令牌和缓存都保留；读取状态与清理缓存仍可用。
 
-`GET /app/voice` 返回的 `enabled` 直接反映 `settings.json#extensions.voice`；扩展开启后，合成、目录读取、摘要模型与试听不再被旧 `voice.json#enabled == false` 拦住（未配 API 密钥时仍由密钥校验自然拦截，不会发起外部请求）。老用户首次升级且尚未落盘 `settings.json#extensions.voice` 时，仍按上表从旧 `voice.json#enabled` 与 `voice-keys.json` 一次性推断初始状态。前端「语音播报」设置页不再保留第二个同名总开关，仅保留云端发送隐私提示。
+`GET /app/voice` 返回的 `enabled` 直接反映 `settings.json#extensions.voice`；扩展开启后，合成、目录读取、摘要模型与试听不再被旧 `voice.json#enabled == false` 拦住（未配 API 密钥时仍由密钥校验自然拦截，不会发起外部请求）。未落盘 `settings.json#extensions.voice` 时按上表从磁盘推断，在下次保存 `settings.json` 或首次写入语音设置/密钥/登录态时固定落盘（预览版不写正式 `settings.json`），避免删除最后一个密钥或退出 ChatGPT 导致扩展意外关闭。前端「语音播报」设置页不再保留第二个同名总开关，仅保留云端发送隐私提示。
 
 ### 设置导航与直达入口
 

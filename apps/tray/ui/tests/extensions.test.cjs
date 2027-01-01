@@ -189,3 +189,8 @@ test("the side column and card quick links follow the switches, and a section tu
   page.AN.settings.setTab("bots");
   assert.deepEqual(page.loads, ["bots", "dream"]);
 });
+
+test("standalone score quick link checks confirmLeave before navigating", () => {
+  const js = fs.readFileSync(path.join(__dirname, "../settings.js"), "utf8");
+  assert.match(js, /\$\("extension-score-link"\)\?\.addEventListener\("click",\s*\(e\)\s*=>\s*\{\s*if \(confirmLeave\(e\.currentTarget\.href\)\) e\.preventDefault\(\);/);
+});

@@ -6,6 +6,9 @@ const vm = require("node:vm");
 // The voice settings page on a DOM just deep enough to read its rows and press its buttons.
 function page(config, models = [], english = false) {
   const posts = [];
+  const winListeners = {};
+  const setExtensionsCalls = [];
+  let voiceGets = 0;
   const node = (tag, attrs = {}) => ({
     tag, attrs: { ...attrs }, children: [], listeners: {}, style: {}, dataset: {}, className: "", open: false, value: "", disabled: false,
     setAttribute(key, value) { this.attrs[key] = value; if (key === "value") this.value = value; if (key === "disabled") this.disabled = true; },
@@ -24,10 +27,18 @@ function page(config, models = [], english = false) {
   const state = { config, models };
   const body = (data) => ({ ok: true, status: 200, json: async () => structuredClone(data) });
   const context = vm.createContext({
-    AN: { h, L: (zh, en) => (english ? en : zh), art: { url: (name) => name, head: () => node("span"), character: () => "" }, settings: { settingTip: () => null } },
+    AN: {
+      h,
+      L: (zh, en) => (english ? en : zh),
+      art: { url: (name) => name, head: () => node("span"), character: () => "" },
+      settings: { settingTip: () => null },
+      setExtensions: (values) => setExtensionsCalls.push({ ...values }),
+    },
     Avatars: { families: { gpt: ["GPT"] } }, structuredClone, setTimeout: () => 0, clearTimeout() {}, Promise, JSON, AbortController, Audio: class {}, URL,
     document: { getElementById: (id) => (id === "voice-settings" ? root : id === "notice" ? notice : node("div")), addEventListener() {}, hidden: false, activeElement: null },
-    location: { hash: "#voice" }, addEventListener() {}, window: {},
+    location: { hash: "#voice" },
+    addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
+    window: {},
     fetch: async (path, options = {}) => {
       if (options.method === "POST") posts.push({ path, body: JSON.parse(options.body) });
       if (path === "/app/voice" && options.method === "POST" && state.failSave) return { ok: false, status: 500, json: async () => ({ error: "保存失败" }) };
@@ -41,7 +52,7 @@ function page(config, models = [], english = false) {
         state.config = { ...state.config, keys: { ...state.config.keys, [engine]: Boolean(key) } };
         return body(state.config);
       }
-      if (path === "/app/voice") return body(state.config);
+      if (path === "/app/voice") { voiceGets++; return body(state.config); }
       if (path === "/app/voice/summary/models") return body(state.models);
       if (path === "/app/voice/cache") return body({ bytes: 0 });
       return body([]);
@@ -57,11 +68,15 @@ function page(config, models = [], english = false) {
   const rowOf = (label) => rows().find((row) => text(row.children[0]) === label);
   const labelled = (label) => walk(root).find((item) => item.attrs["aria-label"] === label);
   const open = async () => { await context.window.AgentNaveVoiceSettings.load(); await new Promise(setImmediate); };
-  return { open, rows, rowOf, labelled, walk, text, posts, state, root, api: context.window.AgentNaveVoiceSettings };
+  return {
+    open, rows, rowOf, labelled, walk, text, posts, state, root,
+    api: context.window.AgentNaveVoiceSettings,
+    winListeners, setExtensionsCalls, getVoiceGets: () => voiceGets,
+  };
 }
 
 const provider = (model, extra = {}) => ({
-  enabled: true, listen_minutes: 60, continue_read: false, read_scope: "all", code: "skip", cache_limit_mb: 200, engine: "elevenlabs", minimax_region: "cn",
+  extension: true, enabled: true, listen_minutes: 60, continue_read: false, read_scope: "all", code: "skip", cache_limit_mb: 200, engine: "elevenlabs", minimax_region: "cn",
   model: "", models: {}, voices: {}, personas: {}, chatgpt: { signed_in: false },
   keys: { elevenlabs: true, "summary:openai": true }, key_previews: {},
   summary_platforms: [{ id: "chatgpt", name: "ChatGPT" }, { id: "magpie", name: "Magpie" }, { id: "custom", name: "自定义" }, { id: "openai", name: "OpenAI" }],
@@ -286,4 +301,23 @@ test("voice key deletion requires inline confirmation, inputs save on Enter, and
   app.api.discardDrafts();
   assert.equal(app.api.hasDrafts(), false);
   assert.equal(app.labelled("elevenlabs API 密钥").value, "");
+});
+
+test("voice-settings avoids redundant reload on initial extensions broadcast and syncs off on focus", async () => {
+  const app = page(provider("gpt-a", { extension: true, enabled: true }), LISTED);
+  await app.open();
+  const afterOpen = app.getVoiceGets();
+  // Late /app/settings broadcast with voice: true while already on must not reload.
+  for (const fn of app.winListeners["agentnave:extensions"] || []) fn({ detail: { voice: true } });
+  await new Promise(setImmediate);
+  assert.equal(app.getVoiceGets(), afterOpen);
+  // Turning voice off then back on reloads once.
+  for (const fn of app.winListeners["agentnave:extensions"] || []) fn({ detail: { voice: false } });
+  for (const fn of app.winListeners["agentnave:extensions"] || []) fn({ detail: { voice: true } });
+  await new Promise(setImmediate);
+  assert.equal(app.getVoiceGets(), afterOpen + 1);
+  // Refocusing after another window turned voice off propagates extension=false.
+  app.state.config = { ...app.state.config, extension: false, enabled: false };
+  for (const fn of app.winListeners.focus || []) await fn();
+  assert.deepEqual(app.setExtensionsCalls, [{ voice: false }]);
 });

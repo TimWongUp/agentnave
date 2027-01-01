@@ -192,8 +192,15 @@ fn has_general_dream(root: &Path) -> Option<bool> {
 
 fn used_voice(root: &Path) -> Option<bool> {
     let settings = plain_json(&root.join("voice.json"));
+    if let Some(doc) = settings.as_ref() {
+        if doc["enabled"] == true {
+            return Some(true);
+        }
+        if doc["enabled"] == false {
+            return Some(false);
+        }
+    }
     let keys = plain_json(&root.join("voice-keys.json"));
-    let on = settings.as_ref().is_some_and(|doc| doc["enabled"] == true);
     let signed_in = keys.as_ref().is_some_and(|doc| {
         // `chatgpt_host` names this device's sign-in, it is no credential.
         text(&doc["chatgpt"]["refresh"])
@@ -202,7 +209,7 @@ fn used_voice(root: &Path) -> Option<bool> {
                     .any(|(name, value)| name != "chatgpt_host" && text(value))
             })
     });
-    if on || signed_in {
+    if signed_in {
         return Some(true);
     }
     settings.and(keys).map(|_| false)

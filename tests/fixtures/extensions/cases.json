@@ -669,6 +669,15 @@
     "minimax": "k"
    }
   },
+  "enabled": []
+ },
+ {
+  "name": "voice key without settings",
+  "files": {
+   "voice-keys.json": {
+    "minimax": "k"
+   }
+  },
   "enabled": [
    "voice"
   ]

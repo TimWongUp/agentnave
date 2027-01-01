@@ -267,22 +267,26 @@ pub fn request(
     let root = root(shared);
     let result = match path {
         "/app/voice" if !crate::settings::extension_on(shared, "voice") => return extension_off(),
-        "/app/voice" => storage::save_settings(&root, &payload).map(|()| get(shared, "/app/voice")),
-        "/app/voice/key" => storage::save_key(&root, &payload).map(|()| {
-            CATALOGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            get(shared, "/app/voice")
-        }),
+        "/app/voice" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| storage::save_settings(&root, &payload))
+            .map(|()| get(shared, "/app/voice")),
+        "/app/voice/key" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| storage::save_key(&root, &payload))
+            .map(|()| {
+                CATALOGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                get(shared, "/app/voice")
+            }),
         "/app/voice/speak" => speak(&root, &payload),
         "/app/voice/cache/clear" => {
             storage::clear_cache(&root).map(|()| Response::json(&json!({"cleared": true})))
         }
         "/app/voice/summary/models" => summary_models(&root),
-        "/app/voice/chatgpt/start" => {
-            summary::chatgpt::start(&root, shared).map(|()| get(shared, "/app/voice"))
-        }
-        "/app/voice/chatgpt/sign-out" => {
-            summary::chatgpt::sign_out(&root).map(|()| get(shared, "/app/voice"))
-        }
+        "/app/voice/chatgpt/start" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| summary::chatgpt::start(&root, shared))
+            .map(|()| get(shared, "/app/voice")),
+        "/app/voice/chatgpt/sign-out" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| summary::chatgpt::sign_out(&root))
+            .map(|()| get(shared, "/app/voice")),
         _ => return Response::error(404, "没有此语音路由"),
     };
     match result {
