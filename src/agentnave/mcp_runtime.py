@@ -1322,7 +1322,9 @@ def update_payload(
         response["swarm"] = swarm
     if identity := conversations.task_identity(invocation_id):
         response["identity"] = identity
-    if milestone := conversations.collab.sidecar.latest_milestone(invocation_id):
+    if include_progress and (
+        milestone := conversations.collab.sidecar.latest_milestone(invocation_id)
+    ):
         response["latest_milestone"] = milestone
     if depth := conversations.collab.queue.pending_count(invocation_id):
         response["queue_depth"] = depth

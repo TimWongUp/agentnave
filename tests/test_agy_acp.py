@@ -118,6 +118,11 @@ async def test_cold_resume_sets_slug_effort_and_mode(acp: Path, tmp_path: Path) 
             )
             assert bad.status is InvocationStatus.FAILED and bad.session_id == "agy-1"
             assert bad.error and "Available:" in bad.error.message
+            if "model" in options:
+                assert (
+                    "model 'unknown' is unavailable. Available: gemini-example-low"
+                    in bad.error.message
+                )
     finally:
         await manager.shutdown()
 
