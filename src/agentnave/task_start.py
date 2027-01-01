@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -10,10 +11,12 @@ from typing import TYPE_CHECKING, Literal, cast
 
 from agentnave import accounts, provider_health
 from agentnave.adapters import get_adapter
+from agentnave.bots import same_local_path
 from agentnave.host import Host
 from agentnave.host_choice import host_cli_mode
 from agentnave.isolated import other_active_leases, shares_cwd_tree
 from agentnave.isolated.prompts import TaskIsolationInfo
+from agentnave.isolated.repo import is_same_or_subpath
 from agentnave.member_policy import default_model
 from agentnave.members import (
     MemberFileError,
@@ -324,6 +327,68 @@ class NativeSeat(Exception):
         self.warnings = warnings or []
 
 
+def _relative_subpath(child: Path, parent: Path) -> Path | None:
+    """Return child relative to parent when child lies inside parent, or None."""
+    for left, right in (
+        (child, parent),
+        (child.resolve(), parent.resolve()),
+        (
+            Path(os.path.normcase(os.path.abspath(child))),
+            Path(os.path.normcase(os.path.abspath(parent))),
+        ),
+    ):
+        try:
+            rel = left.relative_to(right)
+        except ValueError:
+            continue
+        return rel if rel.parts else None
+    return None
+
+
+def _resolve_isolated_resume_cwd(
+    cwd: str | None,
+    *,
+    explicit_cwd: bool,
+    task: TaskRecord,
+    session_id: str,
+) -> tuple[str, str | None]:
+    """Keep a managed isolated thread on its own worktree when resuming.
+
+    - Omitting per-item cwd (including when only a batch/top-level cwd is given) inherits the
+      recorded isolated cwd.
+    - An explicit per-item cwd inside the same isolated worktree is kept.
+    - An explicit per-item cwd that matches the recorded source/main root (or the same relative
+      subdirectory under either) is corrected back to the isolated cwd with a receipt note.
+    - Any other explicit directory (including another task's worktree) is refused before launch.
+    """
+    if not explicit_cwd or cwd is None:
+        return task.cwd, None
+    candidate = Path(cwd)
+    if not candidate.is_absolute():
+        return cwd, None
+    if same_local_path(candidate, task.cwd):
+        return cwd, None
+    if task.isolation_path and is_same_or_subpath(candidate, Path(task.isolation_path)):
+        return cwd, None
+    roots = [Path(root) for root in (task.isolation_source_root, task.isolation_main_root) if root]
+    rel = (
+        _relative_subpath(Path(task.cwd), Path(task.isolation_path))
+        if task.isolation_path
+        else None
+    )
+    matches: list[Path] = []
+    for root in roots:
+        matches.append(root)
+        if rel is not None:
+            matches.append(root / rel)
+    if any(same_local_path(candidate, expected) for expected in matches):
+        return task.cwd, f"cwd (kept isolated worktree {task.isolation_id})"
+    raise ValueError(
+        f"session_id {session_id!r} belongs to isolated cwd {task.cwd!r}, not {cwd!r}; "
+        "omit cwd to resume in its isolated worktree, or omit session_id to start a new thread"
+    )
+
+
 @dataclass
 class StartArguments:
     provider: ProviderName | None
@@ -343,7 +408,13 @@ class StartArguments:
     account: str | None = None  # a registered account of the provider; None: the default one
     explicit_model: bool = False
 
-    def inherit(self, task: TaskRecord) -> None:
+    def inherit(
+        self,
+        task: TaskRecord,
+        *,
+        session_id: str | None = None,
+        explicit_cwd: bool = True,
+    ) -> None:
         if task.provider in RETIRED_PROVIDERS:
             raise retired_provider_error(task.provider)
         self.provider = self._inherited(
@@ -351,7 +422,21 @@ class StartArguments:
         )
         # The thread's session lives in its account's directory, so it keeps that account.
         self.account = self._inherited(self.account, task.account, "account")
-        self.cwd = self._inherited(self.cwd, task.cwd, "cwd")
+        if task.isolation_id is not None and session_id is not None:
+            resolved_cwd, note = _resolve_isolated_resume_cwd(
+                self.cwd,
+                explicit_cwd=explicit_cwd,
+                task=task,
+                session_id=session_id,
+            )
+            self.cwd = resolved_cwd
+            if note is not None:
+                self.defaults.append(note)
+                self.kept_notes.append(note)
+            elif not explicit_cwd:
+                self.defaults.append("cwd (session_id history)")
+        else:
+            self.cwd = self._inherited(self.cwd, task.cwd, "cwd")
         role = (self.role or "").strip()
         self.role = self._inherited(self.role, task.role, "role")
         # A new role is a new duty: the old seat would otherwise outrank it. Blank only clears the label.
@@ -578,6 +663,8 @@ def resolve_start(
     provider_options: Mapping[str, ProviderOption] | None = None,
     *,
     allow_native_subagent: bool = True,
+    explicit_cwd: bool = True,
+    swarm_role: Literal["worker", "sub_boss"] | None = None,
 ) -> StartArguments:
     explicit_seat = arguments.seat
     if session_id is not None:
@@ -594,7 +681,9 @@ def resolve_start(
                     "or omit session_id to start a separate normal thread"
                 )
             arguments.resumed_task = task
-            arguments.inherit(task)
+            arguments.inherit(task, session_id=session_id, explicit_cwd=explicit_cwd)
+            if swarm_role is None and task.swarm_role == "sub_boss":
+                allow_native_subagent = False
         elif arguments.provider is None or arguments.cwd is None:
             raise ValueError("Unknown session_id; pass provider and cwd explicitly")
     if arguments.cwd is None:

@@ -25,6 +25,7 @@ from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
 from agentnave.handoff import handoff_dispatch_warning
 from agentnave.inbox_events import review_event_key
+from agentnave.isolated.repo import is_same_or_subpath
 from agentnave.manager_identity import model_warnings
 from agentnave.mcp_followup import settle_follow_up
 from agentnave.mcp_isolated import (
@@ -70,6 +71,7 @@ from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_r
 from agentnave.members import (
     ProviderName,
     apply_seat,
+    orchestration_enabled,
     role_seat,
     validate_provider_options,
 )
@@ -92,7 +94,11 @@ from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback, compact_seat_fallback
 from agentnave.seat_recommendation import Recommendation
 from agentnave.store import TaskLineage, TaskRecord
-from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
+from agentnave.task_isolation import (
+    check_resumed_cwd_not_redirected,
+    needs_resumed_rebuild,
+    shares_work_tree,
+)
 from agentnave.task_start import (
     NativeSeat,
     StartArguments,
@@ -145,6 +151,8 @@ class TaskLaunch:
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
     sub_boss: bool = False
+    swarm_role: Literal["worker", "sub_boss"] | None = None
+    explicit_cwd: bool = True
     implementers: list[str] | None = None  # who wrote the change a review slot looks at
     # Where earlier write tasks of the same call run; shared by every task of the call.
     earlier_writers: list[Path] = field(default_factory=list[Path])
@@ -159,19 +167,32 @@ async def _auto_isolated(
 ) -> TaskLaunch:
     """A new write task gets its own isolated directory when this boss already has a write task
     in the same checkout: an earlier one of this call, or one still running (ADR-0085). The
-    first stays where it was sent; an explicit isolation or a resumed thread is left as asked."""
-    if (
-        launch.isolation is not None
-        or launch.session_id is not None
-        or arguments.access != "write"
-        or arguments.cwd is None
-    ):
+    first stays where it was sent; a resumed write thread refuses to double-write a checkout
+    that another writer already owns."""
+    if launch.isolation is not None or arguments.access != "write" or arguments.cwd is None:
         return launch
     others = [
         *launch.earlier_writers,
         *conversations.running_writer_cwds(launch.manager_session_id),
     ]
-    if not others or not await asyncio.to_thread(shares_work_tree, Path(arguments.cwd), others):
+    if not others:
+        return launch
+    cwd = Path(arguments.cwd)
+    if launch.session_id is not None:
+        resumed = arguments.resumed_task
+        if needs_resumed_rebuild(cwd, resumed):
+            assert resumed is not None and resumed.isolation_path is not None
+            wt_root = Path(resumed.isolation_path)
+            conflict = any(is_same_or_subpath(other, wt_root) for other in others)
+        else:
+            conflict = await asyncio.to_thread(shares_work_tree, cwd, others)
+        if conflict:
+            raise ValueError(
+                "Another write task already owns this checkout; wait for it to finish before "
+                "resuming this session here."
+            )
+        return launch
+    if not await asyncio.to_thread(shares_work_tree, cwd, others):
         return launch
     return replace(launch, isolation=IsolationInput(), isolation_auto=True)
 
@@ -604,8 +625,23 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             manager_session_id,
             provider_options,
             allow_native_subagent=not launch.sub_boss,
+            explicit_cwd=launch.explicit_cwd,
+            swarm_role=launch.swarm_role,
         )
+        effective_sub_boss = launch.sub_boss or (
+            launch.swarm_role is None
+            and arguments.resumed_task is not None
+            and arguments.resumed_task.swarm_role == "sub_boss"
+        )
+        if effective_sub_boss and not launch.sub_boss:
+            launch = replace(launch, sub_boss=True)
         if launch.sub_boss:
+            if runtime.current_t3_mode(runtime.HOST) != "none" or not orchestration_enabled(
+                runtime.HOST
+            ):
+                raise ValueError(
+                    "sub_boss requires active non-T3 dispatch (unavailable when off or meetings-only)"
+                )
             if is_review_slot(arguments.seat):  # inherited from the resumed session
                 raise ValueError(_SUB_BOSS_REVIEW)
             if is_image_seat(arguments.seat):
