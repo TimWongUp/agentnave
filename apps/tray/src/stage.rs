@@ -421,6 +421,23 @@ fn boss_label(host: Option<&str>, app: Option<&str>) -> &'static str {
     boss_name(host, app).1.unwrap_or_else(|| label(host))
 }
 
+fn boss_label_code(host: Option<&str>, app: Option<&str>) -> Option<&'static str> {
+    use crate::data::boss_app::{ANTIGRAVITY_DESKTOP, CLAUDE_DESKTOP, CODEX_DESKTOP};
+    match (host, app) {
+        (Some("claude"), Some(CLAUDE_DESKTOP)) => Some("host.claude_desktop"),
+        (Some("codex"), Some(CODEX_DESKTOP)) => Some("host.codex_desktop"),
+        (Some("antigravity"), Some(ANTIGRAVITY_DESKTOP)) => Some("host.antigravity_desktop"),
+        (
+            Some(
+                "codex" | "claude" | "codebuddy" | "workbuddy" | "grok" | "antigravity" | "pi"
+                | "deepseek" | "devin" | "zcode" | "opencode" | "acp" | "gemini" | "hermes",
+            ),
+            _,
+        ) => None,
+        _ => Some("stage.unknown_supervisor"),
+    }
+}
+
 /// The mark and name of a Claude or Codex boss, by the app its session records name (see
 /// `data::boss_app`); neither name is claimed for a boss whose app is unknown.
 fn boss_name(

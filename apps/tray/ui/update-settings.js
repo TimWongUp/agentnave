@@ -160,13 +160,25 @@
     $("btn-retry-update").hidden = isUpdating;
     if (hasError && !isUpdating) {
       errorBox.hidden = false;
-      const blockers = updateInfo?.blockers?.length ? updateInfo.blockers : serviceInfo?.blockers;
+      const updateFailed = updateInfo?.state === "failed" || Boolean(updateInfo?.error);
+      const activeBlockers = updateFailed
+        ? (Array.isArray(updateInfo?.blockers) && updateInfo.blockers.length ? updateInfo.blockers : null)
+        : (Array.isArray(serviceInfo?.blockers) && serviceInfo.blockers.length ? serviceInfo.blockers : null);
+      const hasBlockers = Boolean(activeBlockers?.length);
       const baseText = guardPending
-        ? (guardInfo.message || L(`本机服务已升级至 v${guardInfo.target_version}，但 App 尚未完成更新，已暂停新工作，请重试更新。`, `Local service is upgraded to v${guardInfo.target_version}, but the App update is incomplete. New work is paused; please retry.`))
-        : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Please try again."));
-      errorText.textContent = Array.isArray(blockers) && blockers.length
-        ? `${baseText}（${blockers.map((b) => b.summary).filter(Boolean).join("；")}）`
-        : baseText;
+        ? (guardInfo.message || L(`本机服务已升级至 v${guardInfo.target_version || ""}，但 App 尚未完成更新，已暂停新工作，请重试更新。`, `Local service is upgraded to v${guardInfo.target_version || ""}, but the App update is incomplete. New work is paused; please retry.`))
+        : hasBlockers
+          ? L("存在未结工作，已暂缓更新", "Update deferred due to unsettled work")
+          : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Please try again."));
+      if (hasBlockers) {
+        const summaries = activeBlockers
+          .map((b) => (AN.i18nCodes?.updateBlocker?.(b)?.summary || b.summary || "").trim())
+          .filter(Boolean);
+        const detail = summaries.join(L("；", "; "));
+        errorText.textContent = detail ? L(`${baseText}（${detail}）`, `${baseText} (${detail})`) : baseText;
+      } else {
+        errorText.textContent = baseText;
+      }
     } else {
       errorBox.hidden = true;
     }

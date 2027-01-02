@@ -54,6 +54,16 @@ impl Response {
         response.status = status;
         response
     }
+
+    pub fn error_code(status: u16, code: &str, params: Value, message: &str) -> Self {
+        let mut body = json!({"code": code, "error": message});
+        if !params.is_null() {
+            body["params"] = params;
+        }
+        let mut response = Self::json(&body);
+        response.status = status;
+        response
+    }
 }
 
 /// A bodyless write route: an explicit POST with the action header.
@@ -63,10 +73,20 @@ pub(crate) fn action(
     handle: impl FnOnce() -> Response,
 ) -> Response {
     if method != "POST" {
-        return Response::error(405, "此操作只接受 POST");
+        return Response::error_code(
+            405,
+            "http.method_not_allowed",
+            Value::Null,
+            "This action requires POST",
+        );
     }
     if action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error_code(
+            403,
+            "http.missing_action_header",
+            Value::Null,
+            "Missing action request header",
+        );
     }
     handle()
 }
@@ -79,7 +99,12 @@ pub(crate) fn post(
     handle: impl FnOnce(Value) -> Response,
 ) -> Response {
     if method != "POST" {
-        return Response::error(405, "此操作只接受 POST");
+        return Response::error_code(
+            405,
+            "http.method_not_allowed",
+            Value::Null,
+            "This action requires POST",
+        );
     }
     with_payload(action, body, handle)
 }
@@ -90,10 +115,20 @@ pub(crate) fn with_payload(
     handle: impl FnOnce(Value) -> Response,
 ) -> Response {
     if action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error_code(
+            403,
+            "http.missing_action_header",
+            Value::Null,
+            "Missing action request header",
+        );
     }
     let Ok(payload) = serde_json::from_slice::<Value>(body) else {
-        return Response::error(400, "请求必须为 JSON");
+        return Response::error_code(
+            400,
+            "http.invalid_json",
+            Value::Null,
+            "Request body must be JSON",
+        );
     };
     handle(payload)
 }

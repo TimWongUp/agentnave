@@ -277,8 +277,10 @@
   }
   const platformIcon = id => h("img.voice-platform-icon", { alt: "", src: art.url(["magpie", "custom"].includes(id) ? "logo-default.svg" : `platform/${id}.svg`) });
   const MANUAL_MODEL = "__manual__";
+  const platformLabel = (p) => AN.i18nCodes?.voicePlatformName?.(p?.id, p?.name) || p?.name || p?.id || "";
   function summarySource() {
-    return picker(L("摘要平台", "Summary platform"), config.summary_platforms, config.summary.provider, async id => {
+    const platforms = (config.summary_platforms || []).map(p => ({ ...p, name: platformLabel(p) }));
+    return picker(L("摘要平台", "Summary platform"), platforms, config.summary.provider, async id => {
       confirmDeleteKey = null;
       if (await summarySave({ provider: id, ...(id === config.summary.provider ? {} : { model: "", effort: "" }) })) {
         drafts.model = null;
@@ -405,7 +407,7 @@
     const provider = config.summary.provider;
     if (provider === "custom") parts.push(summaryConnection(), keyRow("summary", L("摘要", "Summary")));
     if (provider === "chatgpt") parts.push(chatgptAccount());
-    if (summaryPlatform()) parts.push(keyRow(`summary:${provider}`, config.summary_platforms.find(p => p.id === provider)?.name));
+    if (summaryPlatform()) parts.push(keyRow(`summary:${provider}`, platformLabel(config.summary_platforms.find(p => p.id === provider) || { id: provider })));
     const refresh = h("button", { type: "button", disabled: busy || !config.enabled || !config.summary.enabled }, L("刷新", "Refresh"));
     refresh.addEventListener("click", async () => {
       busy = true; render();

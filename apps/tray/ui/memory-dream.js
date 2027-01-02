@@ -40,6 +40,7 @@
   const SPECIALIST_COMPLETED_RE = /^completed: promoted=(\d+) replaced=(\d+) retracted=(\d+) duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
   const SPECIALIST_RECOVERED_RE = /^completed: recovered_partial_commit \(scope=p-[0-9a-f]{24}\)$/;
   const GENERAL_SUMMARY_RE = /^通用记忆\s+\d{4}-\d{2}-\d{2}：\d+\s*个来源，(.+?)(?:；提醒：.*)?[。.]?$/;
+  const LEGACY_NO_CHANGE_RE = /没有改动/;
   const DIFF_COUNTS_RE = /\+(\d+)\/-(\d+)/g;
   const SCOPE_SUFFIX_RE = /\s*\(scope=p-[0-9a-f]{24}\)/g;
 
@@ -621,8 +622,11 @@
 
   function isChangedItem(item) {
     if (!item || item.status !== "completed") return false;
+    if (typeof item.changed === "boolean") return item.changed;
+    if (item.stats && typeof item.stats.memory_applied === "number") return item.stats.memory_applied > 0;
+    if (item.status_code === "no_changes") return false;
     const raw = typeof item.summary === "string" ? item.summary : "";
-    if (item.bot == null && raw.includes("没有改动")) return false;
+    if (item.bot == null && LEGACY_NO_CHANGE_RE.test(raw)) return false;
     // A general run that only touched repo lessons changed no memory page.
     if (item.bot == null && GENERAL_SUMMARY_RE.test(raw) && formatGeneralDetail(raw) === null) return false;
     return true;
@@ -657,6 +661,8 @@
   }
 
   function formatItemDetail(item) {
+    const structured = AN.i18nCodes?.dreamItemDetail?.(item);
+    if (structured) return structured;
     const raw = typeof item.summary === "string" ? item.summary.trim() : "";
     if (item.bot == null) {
       const formatted = formatGeneralDetail(raw);
@@ -1149,7 +1155,7 @@
     const selectedCount = offBosses.filter((boss) => boss.keys.some((k) => selected.has(String(k).toLowerCase()))).length;
     const options = offBosses.map((boss) => {
       const keys = boss.keys.map((k) => String(k).toLowerCase());
-      const labels = Array.isArray(boss.labels) && boss.labels.length ? boss.labels : keys;
+      const labels = AN.bossLabels ? AN.bossLabels(boss) : (Array.isArray(boss.labels) && boss.labels.length ? boss.labels : keys);
       const labelText = labels.join(L("、", ", "));
       const checked = keys.some((k) => selected.has(k));
       const checkbox = h("input.dream-collect-check", {

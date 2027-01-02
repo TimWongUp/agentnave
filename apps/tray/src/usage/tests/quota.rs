@@ -29,7 +29,7 @@ fn claude_reads_its_limits_and_leaves_out_unknown_kinds_and_broken_percentages()
     let api_key = json!({"subtype": "success", "response": {"rate_limits_available": false}});
     assert_eq!(
         quota::claude_groups(&api_key).unwrap_err(),
-        "这个账号没有订阅额度"
+        "This account has no subscription quota"
     );
     assert!(quota::claude_groups(&json!({"subtype": "error", "error": "x"})).is_err());
 }
@@ -189,7 +189,7 @@ fn claude_and_codex_are_asked_over_stdin_and_stopped_once_they_answer() {
     let silent = fake(temp.path(), "quiet", "exit 0\n");
     assert_eq!(
         quota::query(&target("codex", silent, None)).unwrap_err(),
-        "CLI 没有给出额度"
+        "CLI returned no quota data"
     );
 }
 
@@ -309,7 +309,7 @@ fn antigravity_reads_multiline_json_after_leading_noise_and_reports_invalid_outp
     let old = fake_cmd(temp.path(), "old-agy", "echo unknown command\r\n");
     assert_eq!(
         quota::query(&target("antigravity", old, None)).unwrap_err(),
-        "CLI 没有给出额度（需要 agy 1.5.22 或更新版本）"
+        "CLI returned no quota data (requires agy 1.5.22 or later)"
     );
 }
 
@@ -337,7 +337,7 @@ fn antigravity_times_out_and_terminates_hanging_process_tree() {
     let started = std::time::Instant::now();
     let err = quota::antigravity_with_limit(&hanging, std::time::Duration::from_millis(1200))
         .unwrap_err();
-    assert_eq!(err, "查询超时");
+    assert_eq!(err, "Quota check timed out");
     assert!(
         started.elapsed() < std::time::Duration::from_secs(5),
         "timeout should abort promptly"
@@ -361,13 +361,13 @@ fn grok_uses_the_xai_sign_in_and_waits_for_the_cli_to_renew_an_expiring_one() {
     let cursor_only = json!({"cursor::session": {"key": "cursor-token"}});
     assert_eq!(
         quota::grok_session(&cursor_only, now).unwrap_err(),
-        "没有登录 Grok"
+        "Not signed in to Grok"
     );
     let expiring = json!({"https://auth.x.ai": {"key": "k", "expires_at": "2026-12-05T20:22:00Z"}});
     assert!(
         quota::grok_session(&expiring, now)
             .unwrap_err()
-            .contains("过期")
+            .contains("expired")
     );
 }
 
@@ -393,7 +393,7 @@ fn grok_reads_the_period_credits_or_else_the_monthly_budget() {
     let nothing = json!({"config": {"onDemandCap": {"val": 0}, "monthlyLimit": {"val": 0}}});
     assert_eq!(
         quota::grok_groups(&nothing).unwrap_err(),
-        "Grok 没有给出额度"
+        "Grok returned no quota data"
     );
 }
 
@@ -577,7 +577,10 @@ fn a_period_counts_the_sessions_and_models_the_account_pays_for() {
 #[test]
 fn an_answer_without_any_window_is_a_failure() {
     let empty = vec![json!({"name": "Gemini", "windows": []})];
-    assert_eq!(quota::with_windows(empty).unwrap_err(), "CLI 没有给出额度");
+    assert_eq!(
+        quota::with_windows(empty).unwrap_err(),
+        "CLI returned no quota data"
+    );
     assert!(quota::with_windows(vec![]).is_err());
     let some = vec![json!({"name": null, "windows": [{"minutes": 300}]})];
     assert!(quota::with_windows(some).is_ok());
@@ -706,7 +709,10 @@ fn claude_tells_no_subscription_apart_from_a_failed_answer() {
     // Available, but nothing readable: a failure, which keeps the last answer.
     let empty = json!({"subtype": "success", "response": {"rate_limits_available": true}});
     let groups = quota::claude_groups(&empty).unwrap();
-    assert_eq!(quota::with_windows(groups).unwrap_err(), "CLI 没有给出额度");
+    assert_eq!(
+        quota::with_windows(groups).unwrap_err(),
+        "CLI returned no quota data"
+    );
 }
 
 #[test]
@@ -753,10 +759,11 @@ fn a_failed_look_keeps_the_last_answer_and_its_time() {
         {"minutes": 10080, "model": null, "used_percent": 30.0, "resets_at": now - 1},
     ]})];
     let before = entry(groups, now - 600_000);
-    let after = quota::settle(&before, Err("查询超时".to_owned()), now);
+    let after = quota::settle(&before, Err("Quota check timed out".to_owned()), now);
     assert_eq!(after.checked_at, now);
     assert_eq!(after.answered_at, now - 600_000);
-    assert_eq!(after.error.as_deref(), Some("查询超时"));
+    assert_eq!(after.error.as_deref(), Some("Quota check timed out"));
+    assert_eq!(after.error_code.as_deref(), Some("quota.timeout"));
     assert!(!after.unsupported);
     // The window whose reset has passed no longer says anything and goes.
     assert_eq!(

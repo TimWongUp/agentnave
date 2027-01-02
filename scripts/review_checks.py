@@ -72,6 +72,7 @@ DOC_LINK_ROOTS = (
     "README.en.md",
     "docs/context/architecture.md",
     "docs/installation.md",
+    "docs/installation.zh.md",
     "docs/studio.md",
     "docs/testing/windows-native.md",
     "docs/agents/release-process.md",

@@ -1,5 +1,32 @@
 use super::*;
 
+fn host_display(host: &Host) -> Value {
+    if host.id == "workbuddy" {
+        return json!({"kind": "desktop", "base": "WorkBuddy"});
+    }
+    if host.id == "claude-desktop" {
+        return json!({"kind": "desktop", "base": "Claude"});
+    }
+    if let Some(folder) = host.id.strip_prefix("codex@") {
+        return json!({"kind": "folder", "base": "Codex", "detail": folder});
+    }
+    if split::is_t3_antigravity_row(host.id) {
+        let detail = host
+            .label
+            .split_once("\u{00b7} ")
+            .and_then(|(_, rest)| rest.strip_suffix('\u{ff09}'));
+        return json!({"kind": "t3", "base": "Antigravity", "detail": detail});
+    }
+    if split::is_account_row(host.id) {
+        let detail = host
+            .label
+            .split_once('\u{ff08}')
+            .and_then(|(_, rest)| rest.strip_suffix('\u{ff09}'));
+        return json!({"kind": "account", "base": "Claude", "detail": detail});
+    }
+    json!({"kind": "plain", "base": host.label})
+}
+
 pub(super) fn read_user_layers(host: &Host) -> Vec<Result<Document, String>> {
     host.user_layers.iter().map(|p| host.read_at(p)).collect()
 }
@@ -414,10 +441,10 @@ impl Hosts {
         } else {
             json!({"state":"unknown","copies":[]})
         };
-        json!({"id":host.id,"boss":host.boss,"default_host_cli":crate::providers::default_host_cli(host.id),"mark":host.id.split('@').next(),"label":host.label,"installed":installed,"detect_source":source,"app_path":app_path,"clients":clients,"status":status,
+        json!({"id":host.id,"boss":host.boss,"default_host_cli":crate::providers::default_host_cli(host.id),"mark":host.id.split('@').next(),"label":host.label,"display":host_display(host),"installed":installed,"detect_source":source,"app_path":app_path,"clients":clients,"status":status,
             "entry":kind,"command":command,"command_state":command_state,"has_host_env":has_env,"config_path":host.config,"root":{"path":host.root.path,"source":host.root.source},
             "layers":layers,"shadowed_by":shadowed,"tested":matches!(host.boss, "codex" | "claude" | "codebuddy" | "workbuddy" | "grok" | "antigravity" | "pi" | "deepseek" | "hermes"),"skill":skill,"skills":skills,"reload":reload,"fault":self.fault_state_in(rows, host, entry),
-            "reload_hint":reload_hint(host.id),"reopen":reopen::instructions(host),"copy_actions":reopen::copy_actions(host),"cli_copy_stop":cfg!(unix),"trust":trust_hint(host.boss).trim_start_matches('；'),"launcher":self.launcher_note_from(host, layer_docs),"attention":attention,"last_action":self.actions.get(host.id),"first_seen":self.settings[host.id]["first_seen"].as_str().unwrap_or(&self.detected_at)})
+            "reload_hint":reload_hint(host.id),"reopen":reopen::instructions(host),"reopen_codes":reopen::instruction_codes(host),"copy_actions":reopen::copy_actions(host),"cli_copy_stop":cfg!(unix),"trust":trust_hint(host.boss).trim_start_matches('；'),"launcher":self.launcher_note_from(host, layer_docs),"attention":attention,"last_action":self.actions.get(host.id),"first_seen":self.settings[host.id]["first_seen"].as_str().unwrap_or(&self.detected_at)})
     }
     pub fn cached_snapshot(&self) -> &Value {
         &self.cached
@@ -446,7 +473,9 @@ impl Hosts {
                 .iter()
                 .any(|h| h["status"] != "absent" && h["mark"] == state["mark"]);
             if !shown && !absent.iter().any(|h| h["mark"] == state["mark"]) {
-                absent.push(json!({"mark":state["mark"],"label":state["label"]}));
+                absent.push(
+                    json!({"mark":state["mark"],"label":state["label"],"display":state["display"]}),
+                );
             }
         }
         let hosts: Vec<_> = states

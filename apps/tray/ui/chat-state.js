@@ -345,10 +345,11 @@ function updateItem(rec, g, flat = false) {
   rec.time.hidden = !age;
   setText(rec.time, age);
   setAttr(rec.time, "title", ran || null);
+  const label = AN.groupLabel ? AN.groupLabel(g) : g.label;
   setAttr(
     rec.el,
     "aria-label",
-    L(`${name}，${handoffWord(g)}主管在 ${g.label}，${word}${ran && `，${ran}`}`, `${name}, ${handoffWord(g)}supervisor in ${g.label}, ${word}${ran && `, ${ran}`}`),
+    L(`${name}，${handoffWord(g)}主管在 ${label}，${word}${ran && `，${ran}`}`, `${name}, ${handoffWord(g)}supervisor in ${label}, ${word}${ran && `, ${ran}`}`),
   );
   const place = itemPlace(g);
   setAttr(rec.el, "title", `${name} · ${place}`);
@@ -372,7 +373,7 @@ function updateItem(rec, g, flat = false) {
     const parts = [];
     if (g.status === "review") parts.push(GROUP.review[0]);
     if (g.handoff === "changed") parts.push(L("主管已更换", "Supervisor changed"));
-    if (handoff) parts.push(g.label);
+    if (handoff) parts.push(AN.groupLabel ? AN.groupLabel(g) : g.label);
     if (project) parts.push(project);
     const metaText = parts.filter(Boolean).join(" · ");
     rec.meta.hidden = !metaText;
@@ -390,7 +391,8 @@ function updateItem(rec, g, flat = false) {
 // The boss, then the project when the item is pinned under awaiting handoff.
 function itemPlace(g) {
   const project = g.handoff === "pending" ? projectTitleOf(g) : "";
-  return [g.label, project !== chatName(g) && project].filter(Boolean).join(" · ");
+  const label = AN.groupLabel ? AN.groupLabel(g) : g.label;
+  return [label, project !== chatName(g) && project].filter(Boolean).join(" · ");
 }
 // Isolated directories nobody works in any more still wait for boss to release them.
 function isolatedCount(n) {

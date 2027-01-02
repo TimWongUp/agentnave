@@ -162,9 +162,10 @@ function drawOffice(rec, office) {
   setText(rec.time, time);
   setText(rec.first, lines.first);
   setText(rec.second, lines.more ? L(`等 ${lines.more + 1} 件`, `and ${lines.more} more`) : lines.second);
+  const label = AN.groupLabel ? AN.groupLabel(m) : m.label;
   setAttr(rec.about, "href", href(`/chat/${id}`));
-  setAttr(rec.about, "data-tip", `${name}\n${[m.label, m.project !== name && m.project, time].filter(Boolean).join(" · ")}`);
-  setAttr(rec.about, "aria-label", [name, m.label, n ? L(`${n} 人在干活`, `${n} at work`) : L("空闲", "Idle")].join(L("，", ", ")));
+  setAttr(rec.about, "data-tip", `${name}\n${[label, m.project !== name && m.project, time].filter(Boolean).join(" · ")}`);
+  setAttr(rec.about, "aria-label", [name, label, n ? L(`${n} 人在干活`, `${n} at work`) : L("空闲", "Idle")].join(L("，", ", ")));
   setAttr(rec.el, "aria-label", name);
   setAttr(rec.el, "data-head", people.length ? null : "");
   rec.people.draw(people);
@@ -181,9 +182,10 @@ const quiets = keyed(() => {
   fill(rec, "logo", hostKey(m), () => logo(m));
   setText(rec.name, name);
   setText(rec.time, span(now - at(m.updated)));
+  const label = AN.groupLabel ? AN.groupLabel(m) : m.label;
   setAttr(rec.el, "href", href(`/chat/${m.group}`));
-  setAttr(rec.el, "data-tip", `${name}\n${[m.label, m.project !== name && m.project, ago(m.updated, now)].filter(Boolean).join(" · ")}`);
-  setAttr(rec.el, "aria-label", [name, m.label, ago(m.updated, now)].join(L("，", ", ")));
+  setAttr(rec.el, "data-tip", `${name}\n${[label, m.project !== name && m.project, ago(m.updated, now)].filter(Boolean).join(" · ")}`);
+  setAttr(rec.el, "aria-label", [name, label, ago(m.updated, now)].join(L("，", ", ")));
 });
 
 // ---- when the list is longer than the panel: every open office by its mark, those in view ringed ----

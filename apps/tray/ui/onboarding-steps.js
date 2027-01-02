@@ -42,7 +42,7 @@ window.ANOnboarding = (() => {
       id: host.id,
       boss: host.boss || productOf(host.id),
       mark: host.mark || host.id,
-      label: host.label,
+      label: AN.hostLabel ? AN.hostLabel(host) : host.label,
       status: host.status,
       checked: host.status === "connected" || targets.includes(host),
       signedOut: signedOut(host.id, members),

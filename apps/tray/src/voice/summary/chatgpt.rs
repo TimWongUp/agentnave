@@ -455,7 +455,15 @@ pub(super) fn access_token(root: &Path) -> Result<Account, String> {
         Err(_) if account["expires"].as_u64().unwrap_or(0) > now() => {
             return Ok(Account::from(&account, access));
         }
-        Err(error) => return Err(format!("ChatGPT 令牌刷新失败：{error}")),
+        Err(error) => {
+            if parse_coded_err(&error).is_some() {
+                return Err(error);
+            }
+            return Err(coded_err(
+                "voice.auth_failed",
+                format!("ChatGPT token refresh failed: {error}"),
+            ));
+        }
     };
     let host = account["host"].as_str().unwrap_or("");
     let user = account["user"].as_str().unwrap_or("");

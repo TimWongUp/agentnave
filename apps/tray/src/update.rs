@@ -744,9 +744,14 @@ fn release_notes(body: Option<&str>, current: &str, target: &str) -> Value {
     let mut items: Vec<Value> = entries
         .into_iter()
         .filter(|entry| {
+            let has_notes = entry["notes"].is_string()
+                || entry["notes_i18n"].as_object().is_some_and(|map| {
+                    map.values()
+                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                });
             entry["version"].as_str().is_some_and(|version| {
                 parse(version) > parse(current) && parse(version) <= parse(target)
-            }) && entry["notes"].is_string()
+            }) && has_notes
         })
         .collect();
     items.sort_by(|a, b| {

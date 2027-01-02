@@ -1113,6 +1113,7 @@ fn repeated_handoffs_emit_separate_cards_with_unique_ids_latest_note_and_matchin
     assert_eq!(source_desktop["label"], "Claude 桌面");
     assert_eq!(target_office["label"], "Claude");
     assert_eq!(target_office["handoff_from"][0]["label"], "Claude 桌面");
+    assert_eq!(target_office["handoff_from"][0]["app"], "claude-desktop");
     let desktop_cards: Vec<_> = source_desktop["messages"]
         .as_array()
         .unwrap()

@@ -520,6 +520,8 @@ def test_run_record_manifest_and_journal_shapes(tmp_path: Path, data: Path, memo
         "day",
         "at",
         "status",
+        "status_code",
+        "stats",
         "summary",
         "sources",
         "digests",
@@ -527,6 +529,20 @@ def test_run_record_manifest_and_journal_shapes(tmp_path: Path, data: Path, memo
         "unapplied",
         "files",
         "undone",
+    }
+    assert record["status_code"] == "completed"
+    assert record["stats"] == {
+        "sources": 1,
+        "applied": 1,
+        "memory_applied": 1,
+        "lesson_applied": 0,
+        "added": 1,
+        "removed": 0,
+        "splits": 0,
+        "unapplied": 0,
+        "adoptable": 0,
+        "deferred": 0,
+        "unsliceable": 0,
     }
     assert (record["version"], record["scope"], record["bot"], record["undone"]) == (
         1,

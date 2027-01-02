@@ -16,8 +16,8 @@
 1. **版本号**（严格递增稳定 `MAJOR.MINOR.PATCH`，一致性由自动化测试与 CI 强校验）：`pyproject.toml`、`src/agentnave/__init__.py`、`apps/tray/Cargo.toml`、`server.json`（顶层 `version` 与 PyPI `packages[].version`）。
 2. **锁文件**：`uv.lock`（`uv lock`）、`apps/tray/Cargo.lock`。
 3. **文档与更新日志**：
-   - `docs/releases/v<version>.md`（标题可选；正文非空；`## 升级` 独立成节。应用内只显示去掉可选标题、该节之前的正文，关键风险写在这段正文；`## 升级` 放详细步骤）。
-   - `docs/installation.md`、`README.md`、`README.en.md`、`docs/linux-headless.md` 中的版本示例与升级说明。
+   - `docs/releases/v<version>.md`（单文件双语格式，必须同时包含 `<!-- lang:zh -->` 与 `<!-- lang:en -->` 两段：中文段以 `## 升级` 分节、英文段以 `## Upgrade` 分节，各自节前正文非空；应用内按当前界面语言选用对应段正文，`latest.json` 同时保留 `notes` 字符串与 `notes_i18n` 映射以兼容旧客户端；关键风险写在正文，`## 升级` / `## Upgrade` 放详细步骤）。
+   - `docs/installation.md`、`docs/installation.zh.md`、`README.md`、`README.en.md`、`docs/linux-headless.md` 中的版本示例与升级说明。
 
 ## PyPI 与 MCP Registry 分发（可选启用）
 

@@ -89,6 +89,7 @@
       g.title,
       g.host,
       g.app,
+      typeof AN !== "undefined" && AN.groupLabel ? AN.groupLabel(g) : g.label,
       g.label,
       g.preview,
       g.group,

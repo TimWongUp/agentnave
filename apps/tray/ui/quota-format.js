@@ -76,10 +76,11 @@
       const answered = members.filter(a => a.groups?.length);
       const many = answered.length > 1;
       const named = a => (members.length > 1 ? accountName(a) : null);
+      const errText = a => AN.i18nCodes?.quotaError?.(a) || a.error || "";
       const notes = members.filter(a => !answered.includes(a)).map(a => ({
-        name: named(a), text: a.error || L("查询中…", "Checking…"),
+        name: named(a), text: errText(a) || L("查询中…", "Checking…"),
       }));
-      const stale = answered.filter(a => a.error).map(a => ({ name: named(a), text: a.error }));
+      const stale = answered.filter(a => a.error || a.error_code).map(a => ({ name: named(a), text: errText(a) }));
       const found = new Map();
       for (const a of answered) for (const g of a.groups) for (const w of g.windows || []) {
         const key = `${w.minutes}|${w.model || ""}|${g.name || ""}`;
@@ -111,7 +112,7 @@
     }).filter(p => p.windows.length || p.notes.length);
   }
   // A note as one line: whose it is, then what it says.
-  const noteText = n => (n.name ? `${n.name}：${n.text}` : n.text);
+  const noteText = n => (n.name ? L(`${n.name}：${n.text}`, `${n.name}: ${n.text}`) : n.text);
   const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
   const amount = item => {
     const cost = Number(item.cost_usd) || 0;

@@ -364,11 +364,12 @@ pub(super) fn commands(os: &str) -> Value {
     let mut all = serde_json::Map::new();
     for provider in crate::providers::PROVIDERS {
         let mut entries = Vec::new();
+        let install_script_label = crate::preferences::general::text("安装脚本", "Install script");
         match (provider, windows) {
-            ("claude", false) => entries.push(json!({"label": "安装脚本", "command": "curl -fsSL https://claude.ai/install.sh | bash"})),
+            ("claude", false) => entries.push(json!({"kind": "install_script", "label": install_script_label, "command": "curl -fsSL https://claude.ai/install.sh | bash"})),
             ("claude", true) => entries.push(json!({"label": "PowerShell", "command": "irm https://claude.ai/install.ps1 | iex"})),
             ("codex", false) => {
-                entries.push(json!({"label": "安装脚本", "command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh"}));
+                entries.push(json!({"kind": "install_script", "label": install_script_label, "command": "curl -fsSL https://chatgpt.com/codex/install.sh | sh"}));
                 if os == "macos" { entries.push(json!({"label": "Homebrew", "command": "brew install --cask codex"})); }
             }
             ("codex", true) => entries.push(json!({"label": "PowerShell", "command": "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""})),

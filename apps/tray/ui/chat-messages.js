@@ -175,7 +175,7 @@ function speakerDesk(m, ctx) {
 const calledName = (desk, who) => desk?.role || who?.identity?.role || (desk ? deskName(desk) : AN.deskName(who || {}));
 function speakerName(m, ctx) {
   const s = m.speaker || {};
-  if (s.role === "system") return s.label || L("系统", "System");
+  if (s.role === "system") return AN.i18nCodes?.stageSpeakerLabel?.(s) || L("系统", "System");
   if (isUser(m)) return L("用户", "User");
   if (isReport(m)) return L("组员回报", "Member report");
   if (isBoss(m)) return L("主管", "Supervisor");
@@ -225,7 +225,7 @@ function speakerDisplay(m, ctx, rank) {
   if (m.speaker?.role === "system" || isUser(m)) return { name: speakerName(m, ctx), fullName: speakerName(m, ctx), model: "" };
   if (isReport(m)) return { name: L("组员回报", "Member report"), fullName: L("组员回报", "Member report"), model: reporterNames(m, ctx) };
   if (isBoss(m)) {
-    const fullName = ctx?.c?.label || m.speaker?.label || L("主管", "Supervisor");
+    const fullName = (AN.groupLabel ? AN.groupLabel(ctx?.c) : ctx?.c?.label) || AN.i18nCodes?.stageSpeakerLabel?.(m.speaker) || L("主管", "Supervisor");
     return { name: stripRolePrefix(fullName, rank), fullName, model: bossModelText(m, ctx) };
   }
   if (isDelegator(m)) {

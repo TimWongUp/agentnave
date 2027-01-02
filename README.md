@@ -160,7 +160,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 在小程序里点「更新」，再按提示重新连接你的 AI 助手。
 
-> **还在用 v1.19.0 或更早的版本？** 不要直接更新到最新版。先把手上的任务做完或停掉，装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，确认里面没有没做完的事，再更新到最新版。跳过这一步可能中断任务、丢失没保存的内容。手动安装的更新步骤见[升级说明](docs/installation.md#upgrade-repair-and-rollback)。
+> **还在用 v1.19.0 或更早的版本？** 不要直接更新到最新版。先把手上的任务做完或停掉，装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，确认里面没有没做完的事，再更新到最新版。跳过这一步可能中断任务、丢失没保存的内容。手动安装的更新步骤见[升级说明](docs/installation.zh.md#升级修复与回滚)。
 
 ## 👀 支持哪些 AI 助手
 

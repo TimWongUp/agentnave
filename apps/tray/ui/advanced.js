@@ -303,16 +303,24 @@
       el("span", { className: "s-label" }, tile, label),
       reviewSelect(`boss/${key}`, AN.L(`${label}的档位`, `Preset for ${label}`), mode,
         Object.entries(ORCHESTRATION_NAMES).map(([value, text]) => [value, text, value === "custom" && !written && mode !== value]), (next) => setBossMode(keys, next)));
-    box.replaceChildren(...orchestration.bosses.map((boss) => row(boss.keys[0], boss.labels.join(AN.L("、", ", ")),
-      AN.hostTile ? AN.hostTile(boss.mark, boss.labels[0]) : null, bossMode(shown, boss), boss.keys)),
+    const bLabels = (boss) => (AN.bossLabels ? AN.bossLabels(boss) : boss.labels || []);
+    box.replaceChildren(...orchestration.bosses.map((boss) => {
+      const labels = bLabels(boss);
+      return row(boss.keys[0], labels.join(AN.L("、", ", ")),
+        AN.hostTile ? AN.hostTile(boss.mark, labels[0]) : null, bossMode(shown, boss), boss.keys);
+    }),
     row(LATER, AN.L("之后新接入的主管", "Supervisors connected later"), null, shown.preset, [LATER]));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
   // The bosses that are not on the mode shown, named beside it.
   function othersText() {
     const shown = orchestrationShown();
+    const bLabels = (boss) => (AN.bossLabels ? AN.bossLabels(boss) : boss.labels || []);
     return orchestration.bosses.filter((boss) => bossMode(shown, boss) !== orchestrationView && orchestrationView !== "custom")
-      .map((boss) => AN.L(`${boss.labels.join("、")}：${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`, `${boss.labels.join(", ")}: ${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`)).join(AN.L("；", "; "));
+      .map((boss) => {
+        const labels = bLabels(boss);
+        return AN.L(`${labels.join("、")}：${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`, `${labels.join(", ")}: ${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`);
+      }).join(AN.L("；", "; "));
   }
 
   // The boss page saves a boss's choice for its own kind of CLI by itself; both the saved document
@@ -352,7 +360,8 @@
   function taskScopeNote() {
     const on = orchestration && !orchestration.error
       ? orchestration.bosses.filter((boss) => usesSeats(bossMode(orchestration.document, boss))) : [];
-    const names = on.flatMap((boss) => boss.labels).join(AN.L("、", ", "));
+    const bLabels = (boss) => (AN.bossLabels ? AN.bossLabels(boss) : boss.labels || []);
+    const names = on.flatMap(bLabels).join(AN.L("、", ", "));
     return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的主管。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to supervisors without orchestration.`) : "";
   }
 

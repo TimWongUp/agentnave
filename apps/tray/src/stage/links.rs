@@ -23,6 +23,7 @@ pub(super) struct ClaimCard {
 
 struct Peer {
     host: Option<String>,
+    app: Option<&'static str>,
     label: String,
     title: String,
 }
@@ -44,6 +45,7 @@ impl Peer {
         };
         Self {
             host: host.map(str::to_owned),
+            app: group.app,
             label: host_label,
             title,
         }
@@ -79,47 +81,75 @@ pub(super) fn attach_links(groups: &mut [Group], links: &[WorkspaceLink]) {
     }
 }
 
+fn insert_peer_meta(obj: &mut Value, app: Option<&str>, has_host: bool) {
+    if let Some(map) = obj.as_object_mut() {
+        if let Some(app) = app {
+            map.insert("app".to_owned(), json!(app));
+        }
+        if !has_host {
+            map.insert("label_code".to_owned(), json!("stage.unknown_supervisor"));
+        }
+    }
+}
+
 fn outgoing_json(link: &WorkspaceLink, peers: &HashMap<String, Peer>) -> Value {
     if link.target_boss == crate::manage::MARKED_BY_USER {
         return json!({"status": "marked", "claimed_at": link.claimed_at});
     }
     let fallback_label = boss_label(link.target_host.as_deref(), None);
     match link.target.as_deref() {
-        None => json!({
-            "status": "claimed",
-            "host": link.target_host,
-            "label": fallback_label,
-            "claimed_at": link.claimed_at,
-        }),
-        Some(target_id) => match peers.get(target_id) {
-            Some(peer) => json!({
-                "status": "linked",
-                "group": target_id,
-                "host": peer.host.as_deref().or(link.target_host.as_deref()),
-                "label": peer.label,
-                "title": peer.title,
-                "claimed_at": link.claimed_at,
-            }),
-            None => json!({
-                "status": "cleaned",
+        None => {
+            let mut out = json!({
+                "status": "claimed",
                 "host": link.target_host,
                 "label": fallback_label,
                 "claimed_at": link.claimed_at,
-            }),
+            });
+            insert_peer_meta(&mut out, None, link.target_host.is_some());
+            out
+        }
+        Some(target_id) => match peers.get(target_id) {
+            Some(peer) => {
+                let host = peer.host.as_deref().or(link.target_host.as_deref());
+                let mut out = json!({
+                    "status": "linked",
+                    "group": target_id,
+                    "host": host,
+                    "label": peer.label,
+                    "title": peer.title,
+                    "claimed_at": link.claimed_at,
+                });
+                insert_peer_meta(&mut out, peer.app, host.is_some());
+                out
+            }
+            None => {
+                let mut out = json!({
+                    "status": "cleaned",
+                    "host": link.target_host,
+                    "label": fallback_label,
+                    "claimed_at": link.claimed_at,
+                });
+                insert_peer_meta(&mut out, None, link.target_host.is_some());
+                out
+            }
         },
     }
 }
 
 fn incoming_json(link: &WorkspaceLink, peers: &HashMap<String, Peer>) -> Value {
     match peers.get(&link.source) {
-        Some(peer) => json!({
-            "status": "linked",
-            "group": link.source,
-            "host": peer.host,
-            "label": peer.label,
-            "title": peer.title,
-            "claimed_at": link.claimed_at,
-        }),
+        Some(peer) => {
+            let mut out = json!({
+                "status": "linked",
+                "group": link.source,
+                "host": peer.host,
+                "label": peer.label,
+                "title": peer.title,
+                "claimed_at": link.claimed_at,
+            });
+            insert_peer_meta(&mut out, peer.app, peer.host.is_some());
+            out
+        }
         None => json!({
             "status": "cleaned",
             "claimed_at": link.claimed_at,

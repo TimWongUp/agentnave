@@ -320,7 +320,7 @@
         const button = el("button", { type: "button", className: "cli-install-copy",
           onClick: () => copyInstallCommand(entry.command, button) }, L("复制", "Copy"));
         methods.appendChild(el("div", { className: "cli-install-command" },
-          el("span", { className: "badge badge-muted" }, entry.label === "安装脚本" ? L("安装脚本", "Install script") : entry.label),
+          el("span", { className: "badge badge-muted" }, AN.i18nCodes?.hostInstallMethod?.(entry) || entry.label),
           el("code", {}, entry.command), button));
       }
       row.appendChild(methods);
