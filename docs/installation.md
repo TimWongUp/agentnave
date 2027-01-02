@@ -156,10 +156,10 @@ Releases can also be published to PyPI when repository variable `PUBLISH_PYPI=tr
   the STDIO server directly without creating `~/.agentnave/members.json`.
 
 When `members.json` is absent, the server falls back to read-only `PATH` detection for supported
-local CLIs (`list_members()` reports `discovery.source = "path_fallback"` and
-`login_verified = false`, without writing config files or spawning CLIs to verify login). Explicit
-`provider` tasks and explicit `members` meetings work immediately; use the desktop App or the
-`agn-setup` Skill to save default models, seats, or meeting rosters.
+local CLIs (without writing config files or spawning CLIs to verify login; releases after `v1.22.1`
+also report `discovery.source = "path_fallback"` and `login_verified = false` in `list_members()`).
+Explicit `provider` tasks and explicit `members` meetings work immediately; use the desktop App or
+the `agn-setup` Skill to save default models, seats, or meeting rosters.
 
 Minimal headless registrations (substitute the absolute launcher path from
 `$(uv tool dir --bin)/agentnave-mcp`, or `uvx --from agentnave agentnave-mcp` for quick PyPI
@@ -167,7 +167,8 @@ trials):
 
 - Claude Code: `claude mcp add agentnave --transport stdio --scope user -- "$AGENTNAVE_MCP"`
 - Codex CLI: `codex mcp add agentnave -- "$AGENTNAVE_MCP"`
-- OpenCode (`~/.config/opencode/opencode.json`): `mcp.servers.agentnave` with
+- OpenCode (requires a release after `v1.22.1`; `~/.config/opencode/opencode.json`):
+  `mcp.servers.agentnave` with
   `{"type": "local", "command": ["/absolute/path/to/agentnave-mcp"], "environment": {"AGENTNAVE_HOST": "opencode"}, "timeout": 360000}`
 - Generic `mcpServers` JSON hosts: `{"command": "/absolute/path/to/agentnave-mcp", "args": []}`
 

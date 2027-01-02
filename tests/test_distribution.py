@@ -76,17 +76,29 @@ def test_python_workflow_validates_server_json_and_defines_gated_publish_pypi() 
     assert "server.json PyPI package version must match" in workflow
     assert "<!-- mcp-name:" in workflow
 
+    # verify uploads the already-verified distributions for PyPI without OIDC permissions.
+    assert "name: Upload verified distributions for PyPI" in workflow
+    assert "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
+    assert "name: pypi-dist" in workflow
+
     # publish-pypi job contract.
     match = re.search(r"(?m)^  publish-pypi:\n(.*)\Z", workflow, re.S)
     assert match is not None, "Missing publish-pypi job in .github/workflows/python.yml"
     block = match.group(1)
 
     assert "needs: [release-metadata, lint, verify, publish-release]" in block
-    assert "vars.PUBLISH_PYPI == 'true'" in block
+    assert "!cancelled()" in block
     assert "needs.release-metadata.outputs.changed == 'true'" in block
+    assert "needs.release-metadata.result == 'success'" in block
+    assert "needs.lint.result == 'success'" in block
+    assert "needs.verify.result == 'success'" in block
+    assert "needs.publish-release.result == 'success'" in block
+    assert "vars.PUBLISH_PYPI == 'true'" in block
     assert "name: pypi" in block
     assert "url: https://pypi.org/p/agentnave" in block
     assert "id-token: write" in block
-    assert "run: uv build" in block
+    assert "contents: read" not in block
+    assert "uv build" not in block
+    assert "uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131" in block
     assert "uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086" in block
     assert "skip-existing: true" in block

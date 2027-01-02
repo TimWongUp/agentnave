@@ -95,7 +95,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 ### Linux，或者不想装小程序
 
-不装桌面 App 也可以直接以 STDIO MCP 冷启动：缺失 `members.json` 时，服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写配置文件，也不假设已登录，`list_members()` 会如实标注 `login_verified: false`），你可以直接显式指定 `provider` 派活或显式传 `members` 开会。需要默认模型、分工工位或固定会议席位时，再用桌面 App 或 `agn-setup` Skill 配置。
+不装桌面 App 也可以直接以 STDIO MCP 冷启动：缺失 `members.json` 时，服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写配置文件，也不假设已登录；`v1.22.1` 之后的版本在 `list_members()` 中还会返回 `discovery` 与 `login_verified: false` 标注），你可以直接显式指定 `provider` 派活或显式传 `members` 开会。需要默认模型、分工工位或固定会议席位时，再用桌面 App 或 `agn-setup` Skill 配置。
 
 **安装方式对比：**
 
@@ -121,7 +121,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
   ```bash
   codex mcp add agentnave -- "$(uv tool dir --bin)/agentnave-mcp"
   ```
-- **OpenCode**（`~/.config/opencode/opencode.json`）：
+- **OpenCode**（需要 `v1.22.1` 之后的版本；`~/.config/opencode/opencode.json`）：
   ```json
   {
     "mcp": {
