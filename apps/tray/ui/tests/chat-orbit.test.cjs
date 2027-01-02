@@ -2400,7 +2400,7 @@ test("the supervisor's clock is right: by the second, after the page was hidden,
   assert.ok(!runs.some((run) => run.node.closest?.(".trim")));
 });
 
-test("where there is something to read the supervisor's glass is the ground from side to side, however long the text, and clear elsewhere", () => {
+test("the supervisor's glass is the ground under what is written, below from side to side however long it is, and clear along the rest of its edge, under the model's name too", () => {
   const o = office(), boss = o.el.boss, flat = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
   o.draw(chat(desk("one")), true);
   const lines = boss.querySelector(".label").children, all = Object.getPrototypeOf(boss).querySelectorAll;
@@ -2414,7 +2414,7 @@ test("where there is something to read the supervisor's glass is the ground from
     // What lies on the glass and is of the colour of the ground: how much of what is behind it does not show at a place.
     const num = (node, name) => Number(node.getAttribute(name));
     const grounds = boss.querySelectorAll("radialGradient").filter((one) => one.querySelectorAll("stop").every((stop) => stop.classList.contains("mv-bg")) && boss.querySelectorAll(".mv-glass").some((node) => node.getAttribute("fill") === `url(#${one.id || one.getAttribute("id")})`));
-    assert.equal(grounds.length, 4);
+    assert.equal(grounds.length, 3);
     // As it is now: the nodes are drawn anew for the next.
     const drawn = grounds.map((one) => ({ r: num(one, "r"), cx: num(one, "cx"), cy: num(one, "cy"), stops: one.querySelectorAll("stop").map((stop) => [num(stop, "offset"), num(stop, "stop-opacity")]) }));
     return (x, y) => 1 - drawn.reduce((through, { r, cx, cy, stops }) => {
@@ -2424,13 +2424,14 @@ test("where there is something to read the supervisor's glass is the ground from
       return through * (1 - (from + ((to - from) * (at - a)) / (b - a)));
     }, 1);
   };
-  const bare = worn(0, 150, 0), sides = [...Array(18)].map((_, i) => 87 + i).flatMap((deg) => [deg, -deg]), on = (r, deg) => [r * Math.sin((deg * Math.PI) / 180), -r * Math.cos((deg * Math.PI) / 180)];
+  const bare = worn(0, 150, 0), on = (r, deg) => [r * Math.sin((deg * Math.PI) / 180), -r * Math.cos((deg * Math.PI) / 180)];
   for (const r of [176, 182, 188, 192]) assert.ok(bare(...on(r, 0)) < 0.9 && bare(...on(r, 90)) < 0.9, "without a name the edge is clear above as it is at the sides");
   for (const arc of [0, 60, 140, 260, 420, 520]) for (const name of [60, 150, 300]) for (const state of [0, 30, 110, 260]) {
     const ground = worn(arc, name, state), what = `a name of ${arc}, ${name} and ${state} below`;
     for (let y = 92; y <= 190; y += 7) for (let x = 0; Math.hypot(x, y) < 192; x += 6) for (const way of [1, -1]) assert.ok(ground(way * x, y) > 0.99, `${what}: ${way * x} ${y}`);
-    for (let deg = 0; deg <= (arc / 2 / 208) * (180 / Math.PI); deg += 2) for (let r = arc ? 120 : 999; r < 226; r += 5) for (const way of [1, -1]) assert.ok(ground(...on(r, way * deg)) > 0.99, `${what}: above, ${way * deg} ${r}`);
-    for (const deg of sides) for (const r of [176, 184, 192]) assert.ok(ground(...on(r, deg)) - bare(...on(r, deg)) < 0.01, `${what}: clear at the sides, ${deg} ${r}`);
+    for (let deg = 0; deg <= (arc / 2 / 208) * (180 / Math.PI); deg += 2) for (let r = arc ? 196 : 999; r < 226; r += 3) for (const way of [1, -1]) assert.ok(ground(...on(r, way * deg)) > 0.98, `${what}: above, ${way * deg} ${r}`);
+    // From one side over the top to the other it is one edge, as clear at every place.
+    for (let deg = -104; deg <= 104; deg += 4) for (const r of [170, 176, 184, 192]) assert.ok(Math.abs(ground(...on(r, deg)) - bare(...on(r, 90))) < 0.01, `${what}: clear along the edge, ${deg} ${r}`);
   }
 });
 
