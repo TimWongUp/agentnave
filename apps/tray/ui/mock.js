@@ -791,6 +791,42 @@ All checks passed!
     Object.assign(msg, { visibility, thread, desk, message_id, forward });
   const recipientOf = (conv, sp) => ({ key: sp.key, provider: sp.provider, model: sp.model, label: sp.label, seat: seatOf(conv, sp), identity: sp.identity });
 
+  // Match Rust `Group::timeline()`: historical messages (including answered/closed approvals) in
+  // time order first, then each typing bubble followed by its own pending approvals in time order.
+  function timelineAnchor(m) {
+    if (!m.conversation) return null;
+    if (m.thread?.kind === "room") {
+      const seat = m.focus || m.desk;
+      return seat ? `room|${m.conversation}|${seat}|${m.round ?? ""}` : null;
+    }
+    return m.reply_to ? `task|${m.conversation}|${m.desk || ""}|${m.reply_to}` : null;
+  }
+  function orderTimeline(list, limit = null) {
+    const typing = [];
+    const others = [];
+    for (const m of list) (m.kind === "typing" ? typing : others).push(m);
+    typing.sort((a, b) => (a._s != null && b._s != null ? a._s - b._s : (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0)) || String(a.id || "").localeCompare(String(b.id || "")));
+    typing.forEach((m) => delete m._s);
+    const liveKeys = new Set(typing.map(timelineAnchor).filter(Boolean));
+    const attached = new Map();
+    const out = [];
+    for (const m of others) {
+      const key = m.kind === "approval" && m.approval?.status === "pending" ? timelineAnchor(m) : null;
+      if (key && liveKeys.has(key)) (attached.get(key) || attached.set(key, []).get(key)).push(m);
+      else out.push(m);
+    }
+    out.sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+    for (const bubble of typing) {
+      out.push(bubble);
+      const key = timelineAnchor(bubble);
+      if (key && attached.has(key)) {
+        out.push(...attached.get(key).sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0)));
+        attached.delete(key);
+      }
+    }
+    return limit ? out.slice(-limit) : out;
+  }
+
   function messagesOf(g, w) {
     const manager = { role: "manager", provider: g.host, model: null, label: label(g) };
     const speakerOf = (e) => ({ role: "member", provider: e.provider, model: e.model, label: e.label || e.model, identity: e.identity });
@@ -852,7 +888,7 @@ All checks passed!
           typing.push(office(
             { ...base, id: `ty:${conv.id}:${e.key}`, time: nowIso(), kind: "typing", ...(g.host === "codex"
               ? { text: "", doing: "tool:Read", doing_since: nowIso(), tools: ["Grep", "Bash", "Edit", "web_search", "command_execution"] }
-              : { text: e.lines.join("\n") }), status: "running", detail: null, _s: sp.start },
+              : { text: e.lines.join("\n") }), status: "running", detail: null, reply_to: show ? null : `p:${conv.id}:${e.key}`, ...(show ? { focus: desk } : {}), _s: sp.start },
             { visibility: "private", thread, desk, message_id: show ? null : mid },
           ));
         else if (e.status === "succeeded")
@@ -879,9 +915,7 @@ All checks passed!
       text: ho === "pending" ? `${label(g)} 交出 agent，等待接手` : ho === "changed" ? `${label(g)} 交出 agent，Codex 已接手` : `${label(g)} 交出 agent，已由 Codex 接手`,
       detail: "下一步：评审三个 PR 后统一发版。\n说明按纯文本显示：<script>alert(1)</script>\n\n" + "保留已有改动，核对 CI 与正式发布产物。\n".repeat(25),
     });
-    out.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
-    typing.sort((a, b) => a._s - b._s).forEach((m) => delete m._s);
-    return [...out, ...typing].slice(-300);
+    return orderTimeline([...out, ...typing], 300);
   }
 
   // Preview pages share the same saved controls, just as the tray's two windows do.
@@ -1127,7 +1161,7 @@ All checks passed!
       return d;
     };
     const office = () => {
-      messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+      const ordered = orderTimeline(messages);
       const hoMode = q.get("handoff");
       const handoff_from = hoMode
         ? [{
@@ -1142,7 +1176,7 @@ All checks passed!
         : [];
       return { group, label: manager.label, host: manager.provider, boss_effort: manager.effort || null, title: "办公室重绘与发布验收", project: "agentnave",
         project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
-        updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks, false, rooms), delegations, messages,
+        updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks, false, rooms), delegations, messages: ordered,
         handoff_from, isolated: [], members: [] };
     };
     if (DEMO) {
@@ -1496,9 +1530,9 @@ All checks passed!
     room(1, -34 * minute, "收起后的组员一行里，最该留下什么？", ["名字、在做什么、现在的状态，别的展开再看。", "失败原因要留，不然每次都得点开。", "状态不能只靠颜色，要有文字。"]);
     room(2, -29 * minute, "缩进线要多明显？", ["能看出归属就够，不要比文字抢眼。", "1 像素即可，靠缩进而不是颜色。", null], true);
     const rooms = [{ id: "colors", title: "收起行留什么", status: "review", round: { number: 2, order: "parallel" }, pending_review: 2, last_active: time(-28 * minute), seats: seats.map((d) => ({ seat: d.key, desk: d.key, identity: d.identity })) }];
-    messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+    const ordered = orderTimeline(messages);
     return { group, label: manager.label, host: manager.provider, boss_effort: manager.effort, title: "消息列表重做", project: "agentnave", project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave",
-      status: "running", updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], desks, optimized: { count: 0, desks: [] }, rooms, delegations, messages, handoff_from: [], isolated: [], members: [] };
+      status: "running", updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], desks, optimized: { count: 0, desks: [] }, rooms, delegations, messages: ordered, handoff_from: [], isolated: [], members: [] };
   }
 
   // Both of these draw the same office from a list of who was given what, when and for how long; times are in seconds since the start.

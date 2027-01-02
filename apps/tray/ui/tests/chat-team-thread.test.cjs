@@ -448,3 +448,176 @@ test("a lead's card is at work as long as anyone below is, however deep", () => 
   const card = o.context.tpDirectory(o.state.chat, o.state.ctx).find((one) => one.querySelector(".tp-card-name")?.textContent === "消息列表");
   assert.equal(card.querySelector(".tp-badge").textContent, "进行中");
 });
+
+test("pending asks sit after the member's typing bubble (native, child_prompt dedup, and child_ask), reuse the node when answered, and keep scroll position", () => {
+  const typing = (inv, desk, min) => ({
+    ...answer(inv, desk, min, "还在查"),
+    id: `typing:${desk}`,
+    kind: "typing",
+    status: "running",
+  });
+  const nativeAsk = (status, min) => ({
+    id: "t1:approval:p1",
+    kind: "approval",
+    desk: "test",
+    conversation: "c-test",
+    thread: { kind: "desk", key: "test" },
+    time: at(min),
+    text: "",
+    reply_to: "t1:prompt",
+    speaker: says("test"),
+    delegation: { invocation_id: "t1", parent_invocation_id: "job" },
+    approval: {
+      prompt_id: "p1",
+      invocation_id: "t1",
+      kind: "question",
+      status,
+      questions: [{ question: "要不要继续？" }],
+      answer: status === "answered" ? { actor: "boss", answers: { "要不要继续？": "继续" } } : {},
+    },
+  });
+  const wake = report("r-ask", 10, [
+    { event: "child_prompt", invocation_id: "t1", prompt_id: "p1", kind: "question", questions: [{ question: "要不要继续？" }] },
+    { event: "child_ask", invocation_id: "i1", ask_id: "a1", question: "是否需要补截图？" },
+  ]);
+  const pendingPayload = [
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("t1", "test", 1, "补用例"),
+    ask("i1", "impl", 1, "改界面"),
+    wake,
+    typing("t1", "test", 15),
+    nativeAsk("pending", 9),
+    typing("i1", "impl", 15),
+  ];
+
+  // 1. Native pending approval after typing + child_prompt in report: no duplicate, located on open.
+  const o = list(pendingPayload);
+  o.context.openScope({ kind: "channel", lead: "lead", key: "test" });
+  assert.deepEqual(
+    o.main().filter((id) => id === "t1:prompt" || id === "typing:test" || id.includes("approval") || id.startsWith("r-ask")),
+    ["t1:prompt", "typing:test", "t1:approval:p1"],
+    "child_prompt must deduplicate against native approval placed after typing",
+  );
+  assert.equal(o.jumps.at(-1), o.state.nodes.get("t1:approval:p1").el, "opening locates pending approval");
+
+  // 2. Pending -> answered: moves above typing, reuses the exact same DOM node, and compensates scrollTop when anchored on typing.
+  const askEl = o.state.nodes.get("t1:approval:p1").el;
+  const typingEl = o.state.nodes.get("typing:test").el;
+  o.context.bottom = false;
+  o.el.tl.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 });
+  const layoutRect = function () {
+    const idx = o.el.inner.children.indexOf(this);
+    const top = idx < 0 ? 0 : idx * 100 - o.el.tl.scrollTop;
+    return { top, bottom: top + 100, height: idx < 0 ? 0 : 100 };
+  };
+  for (const node of o.el.inner.children) node.getBoundingClientRect = layoutRect;
+  const typingIdxBefore = o.el.inner.children.indexOf(typingEl);
+  o.state.flashId = null; // user scrolled and took over from initial locate
+  o.el.tl.scrollTop = typingIdxBefore * 100; // typing is the first visible bubble at viewport top=0
+  const typingTopBefore = typingEl.getBoundingClientRect().top;
+  const answeredPayload = [
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("t1", "test", 1, "补用例"),
+    ask("i1", "impl", 1, "改界面"),
+    wake,
+    nativeAsk("answered", 11),
+    typing("t1", "test", 15),
+    typing("i1", "impl", 15),
+  ];
+  o.draw(answeredPayload);
+  assert.deepEqual(
+    o.main().filter((id) => id === "t1:prompt" || id === "typing:test" || id.includes("approval")),
+    ["t1:prompt", "t1:approval:p1", "typing:test"],
+    "answered approval moves above typing",
+  );
+  assert.equal(o.state.nodes.get("t1:approval:p1").el, askEl, "approval DOM node is reused, not rebuilt");
+  assert.equal(o.state.nodes.get("typing:test").el, typingEl, "typing DOM node is reused");
+  assert.equal(o.el.tl.scrollTop, (typingIdxBefore + 1) * 100, "scrollTop compensates +100px as approval moves above typing");
+  assert.equal(typingEl.getBoundingClientRect().top, typingTopBefore, "anchored typing bubble stays at the same viewport offset");
+
+  // 3. Relayed child_ask: sits after member's typing bubble while pending, moves above typing once lead answers.
+  o.go("impl");
+  assert.deepEqual(
+    o.main().filter((id) => id === "i1:prompt" || id === "typing:impl" || id.startsWith("r-ask")),
+    ["i1:prompt", "typing:impl", "r-ask:prompt#1"],
+    "relayed pending child_ask sits after member typing bubble",
+  );
+  o.draw([...pendingPayload, answer("r-ask", "lead", 12, "不需要截图", { reply_to: "r-ask:prompt", delegation: { invocation_id: "job" } })]);
+  assert.deepEqual(
+    o.main().filter((id) => id === "i1:prompt" || id === "typing:impl" || id.startsWith("r-ask")),
+    ["i1:prompt", "r-ask:prompt#1", "typing:impl"],
+    "once lead answers, historical relayed question stays above typing",
+  );
+
+  // 4. D2: pending approval >30min after prompt does not insert a time separator between typing and pending approval.
+  const latePending = [
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("t1", "test", 1, "补用例"),
+    typing("t1", "test", 45),
+    nativeAsk("pending", 45),
+  ];
+  const late = list(latePending, { key: "test" });
+  const lateMain = late.main();
+  assert.equal(
+    lateMain.indexOf("t1:approval:p1"),
+    lateMain.indexOf("typing:test") + 1,
+    "no time separator may split typing and its immediately following pending approval",
+  );
+
+  // 5. S1: lead's own pending approval stays directly after lead's typing bubble, before the crew row.
+  const leadAsk = {
+    id: "job:approval:p0",
+    kind: "approval",
+    desk: "lead",
+    conversation: "c-lead",
+    thread: { kind: "desk", key: "lead" },
+    time: at(16),
+    text: "",
+    reply_to: "job:prompt",
+    speaker: says("lead"),
+    delegation: { invocation_id: "job", parent_invocation_id: null },
+    approval: { prompt_id: "p0", invocation_id: "job", kind: "question", status: "pending", questions: [{ question: "确认方向？" }] },
+  };
+  const leadPending = list([
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("i1", "impl", 1, "改界面"),
+    { ...answer("job", "lead", 15, "正在汇总"), id: "typing:lead", kind: "typing", status: "running" },
+    leadAsk,
+  ]);
+  assert.deepEqual(
+    leadPending.main().slice(-3),
+    ["typing:lead", "job:approval:p0", "crew"],
+    "lead's pending approval sits directly after typing:lead and before crew row",
+  );
+  // Once answered, lead's approval moves above typing:lead while crew stays after typing:lead.
+  leadPending.draw([
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("i1", "impl", 1, "改界面"),
+    { ...leadAsk, approval: { ...leadAsk.approval, status: "answered", answer: { actor: "boss", answers: { "确认方向？": "确认" } } } },
+    { ...answer("job", "lead", 15, "正在汇总"), id: "typing:lead", kind: "typing", status: "running" },
+  ]);
+  assert.deepEqual(
+    leadPending.main().slice(-3),
+    ["job:approval:p0", "typing:lead", "crew"],
+    "answered lead approval moves above typing:lead",
+  );
+
+  // 6. D1: renderTicker picks the chronologically latest non-typing message, not an older pending approval at the tail.
+  const src = readFileSync(`${__dirname}/../chat.js`, "utf8").replace(/\r\n/g, "\n");
+  o.el.ticker = o.add("div");
+  o.el.tick = o.add("div");
+  o.run(src.slice(src.indexOf("function renderTicker("), src.indexOf("// ---------------------------------------------------------------- body states")));
+  const newerReply = answer("s1", "solo", 40, "已整理发布说明");
+  const tickerPayload = [
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("t1", "test", 1, "补用例"),
+    ask("s1", "solo", 35, "写说明"),
+    newerReply,
+    typing("t1", "test", 41),
+    nativeAsk("pending", 5),
+  ];
+  o.draw(tickerPayload);
+  o.state.tickId = null;
+  o.context.renderTicker(o.state.chat, o.state.ctx);
+  assert.equal(o.state.tickId, newerReply.id, "ticker must pick the newer 10:40 reply over an older 10:05 pending approval");
+});

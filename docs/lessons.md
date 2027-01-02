@@ -2,6 +2,8 @@
 
 只记本项目踩过的坑（现象、原因、避免方法、适用范围、日期与出处）；必须遵守的规则进 `AGENTS.md`，设计取舍进 ADR；已被测试、CI 或公共代码兜住或已失效的条目删掉。
 
+- 托盘预览的 `mock.js` 曾仅按消息时间戳排序，使待答复提问因时间戳晚于 `typing` 而看似排在运行气泡下面，掩盖了真实后端 `Group::timeline()` 把所有 `typing` 追加到末尾导致待答复永远排在运行气泡上面的问题；调整为待答复紧跟各自 `typing` 后，`chat-topics.js` 的 `teamPlan` 又因在单趟遍历中只检查“已遍历到的消息”做 `child_prompt` 去重、并在遇到组长回报时直接写入 `child_ask`，导致重复或倒序。避免方法：预览 mock 复用与 Rust 相同的排序规则，不靠手调时间戳凑出期望顺序；前端依赖消息相对次序做去重或插入转达消息时，须按完整列表判断并在末尾统一归位。适用于托盘对话消息排序与预览夹具。（出处：`apps/tray/src/stage/group.rs`、`apps/tray/ui/chat-topics.js`、`apps/tray/ui/mock.js`） [2027-01-02]
+
 - 嵌入设置页首次点击语言按钮可能没反应，第二次才生效。首次按下鼠标会让 iframe 获得焦点，偏好刷新在松手前替换了按钮，浏览器无法把点击交给原按钮。设置值未变时保留控件，验证时从外层页面直接点击，不要先聚焦或只调用 click 监听器。适用于焦点变化会刷新控件的嵌入页。出处为 Chrome 离线预览和 `apps/tray/ui/language-settings.js`，`appearance.test.cjs` 覆盖刷新后节点不变。[2027-01-02]
 
 - 并行会议的假 CLI 共用固定原生会话 ID，会触发 `foreign_session`。若另一席还在运行，`wait` 会提前报 `seat_lost`，否则整轮仍可显示 `finished`，掩盖单席失败。模拟并发新会话时每个进程生成独立 ID，并检查每席状态。适用于并发假 CLI 夹具，专测会话冲突的用例除外。（出处：`tests/test_conversations.py::test_native_meeting_prompts_wake_once_and_save_seat_audit`，加逐席断言后复现） [2027-01-01]

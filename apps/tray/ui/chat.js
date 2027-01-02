@@ -578,7 +578,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
   state.stand = own ? plan.stand : new Map();
   state.asking = []; // the rows in which someone waits for an answer
   const recs = [], drawn = new Set();
-  let day = null, round = null, before = null, prevSpeaker = "", asked = null, spoke = 0;
+  let day = null, round = null, before = null, prevSpeaker = "", prevKind = "", asked = null, spoke = 0;
   const separator = (id, text) => {
     prevSpeaker = "";
     const rec = node(id, () => ({ el: h("div.sep", {}, ""), sep: true }));
@@ -594,6 +594,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
       if (rec.asks) state.asking.push(rec);
       recs.push(rec);
       prevSpeaker = "";
+      prevKind = "crew";
       continue;
     }
     const at = AN.at(m.time), date = new Date(at).toDateString();
@@ -610,7 +611,8 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
       separator(`round:${m.conversation}:${m.round}`, L(`第 ${m.round} 轮`, `Round ${m.round}`));
     }
     if (m.kind !== "typing") {
-      if (before !== null && Math.abs(at - before) >= QUIET_MS) separator(`time:${m.id}`, clock(m.time));
+      const rightAfterTyping = prevKind === "typing" && isAsking(m);
+      if (before !== null && Math.abs(at - before) >= QUIET_MS && !rightAfterTyping) separator(`time:${m.id}`, clock(m.time));
       before = at;
     }
     if (state.nodes.has(m.id) && state.nodes.get(m.id).kind !== m.kind) state.nodes.delete(m.id);
@@ -632,6 +634,7 @@ function renderConversationMessages(shown, ctx, reset, remeasure = false) {
     setAttr(rec.el, "data-cont", spKey && spKey === prevSpeaker && !hasMeta && Math.abs(at - spoke) < CONT_MS ? "" : null);
     spoke = at;
     prevSpeaker = spKey;
+    prevKind = m.kind;
     recs.push(rec);
     if (!state.seenIds.has(m.id)) {
       state.seenIds.add(m.id);
@@ -787,7 +790,16 @@ function focusConversation(id) {
 
 // ---------------------------------------------------------------- ticker
 function renderTicker(c, ctx) {
-  const last = [...c.messages].reverse().find((m) => m.kind !== "typing");
+  let last = null, best = -Infinity;
+  for (const m of c.messages) {
+    if (m.kind === "typing") continue;
+    const at = AN.at(m.time);
+    const ts = Number.isFinite(at) ? at : -Infinity;
+    if (!last || ts >= best) {
+      best = ts;
+      last = m;
+    }
+  }
   el.ticker.hidden = !last;
   if (!last || state.tickId === last.id) return;
   state.tickId = last.id;
