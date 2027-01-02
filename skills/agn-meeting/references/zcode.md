@@ -1,13 +1,13 @@
 # ZCode
 
-`provider: "zcode"`，首次使用先调用 `list_members(provider="zcode")`。ZCode 同时支持主管和工位；作为主管时同类工位从私聊排除，仍可参与会议。
+`provider: "zcode"`; call `list_members(provider="zcode")` on first use. ZCode supports both Supervisor and Worker roles; as Supervisor, same-CLI seats are excluded from private dispatch but can still join meetings.
 
-工位通过 ZCode 原生 `app-server --stdio` 运行，保留原生认证与会话。macOS 未安装独立 CLI 时，可使用 ZCode App 附带的官方 Node bundle，需要可执行的 Node.js。Windows／Linux 使用 PATH 中的 `zcode`。
+Workers run via ZCode's native `app-server --stdio`, preserving native auth and sessions. On macOS without a standalone CLI, the official Node bundle inside ZCode.app can be used (requires an executable `node`). Windows and Linux use `zcode` on `PATH`.
 
-`model` 使用 ZCode 模型目录中的 `providerId/modelId`，例如 `my-route/my-model`；裸模型名仅在目录中唯一匹配时可用。`effort` 映射为原生 `thoughtLevel`，可用值取决于所选模型。某些路由要求指定模型时同时提供 effort；原生拒绝时返回原错误，不替换模型。省略字段保留原生设置；会话模型设置不写成工作区默认值。
+`model` uses `providerId/modelId` from ZCode's model catalog (e.g., `my-route/my-model`); bare model names work only when uniquely matched. `effort` maps to native `thoughtLevel`, with allowed values depending on the chosen model. Some routes require `effort` whenever `model` is specified; on native rejection, return the original error without substituting models. Omitted fields preserve native defaults, and per-session model settings are not written as workspace defaults.
 
-`permission_mode` 支持 `auto`、`build`、`edit`、`plan`、`yolo`、`guarded`。ZCode 的 `auto` 为未实现的预留模式，故自动与完全放开均对应 `yolo`，续接同样生效。
+`permission_mode` supports `auto`, `build`, `edit`, `plan`, `yolo`, and `guarded`. Because ZCode's `auto` is an unimplemented reserved mode, both **Auto** and **Full access** map to `yolo` (including on resume).
 
-使用结果的 `sess_...` 原生 `session_id` 在相同 cwd 续接，不使用 Invocation ID。普通任务保留原生配置和工具。主管原生 ID 未由宿主提供时，按主 Skill 生成并复用当前聊天的归属 UUID，不把共享 MCP 配置写成固定聊天 ID。
+Resume in the same `cwd` using the returned native `sess_...` `session_id` (NEVER the invocation ID). Ordinary tasks keep native configs and tools. When the host provides no native Supervisor session ID, generate and reuse a per-chat UUID per `SKILL.md`—NEVER hardcode a fixed chat ID in shared MCP config.
 
-宿主用户级 MCP：`~/.zcode/cli/config.json` 的 `mcp.servers.agentnave`；Skill：`~/.zcode/skills/agn-manager`。修改后新建会话或重启 ZCode。
+Host user-level MCP: `mcp.servers.agentnave` in `~/.zcode/cli/config.json`; Skill: `~/.zcode/skills/agn-manager`. Start a new session or restart ZCode after changes.

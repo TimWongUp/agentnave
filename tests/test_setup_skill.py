@@ -43,7 +43,7 @@ def test_config_check_reports_files_list_members_does_not_read(tmp_path: Path) -
 
     (tmp_path / "seats.json").write_text('{"version": 1, "picker": "decision", "seats": []}')
     code, output = _check_config(tmp_path)
-    assert code == 1 and "没有 gemini 的密钥" in output
+    assert code == 1 and "no key is configured for gemini" in output
     secret = "never-print-this"
     (tmp_path / "decision-keys.json").write_text(
         json.dumps({"version": 1, "keys": {"gemini": secret}})
@@ -107,7 +107,7 @@ def test_backup_of_keys_is_private_and_never_reused(tmp_path: Path) -> None:
     data = tmp_path / ".agentnave"
     data.mkdir(mode=0o755)
     (data / "decision-keys.json").write_text("{}")
-    script = _block(SKILL, "备份目录: $B")
+    script = _block(SKILL, "Backup directory: $B")
     env = {**os.environ, "HOME": str(tmp_path), "AGENTNAVE_DATA_DIR": str(data)}
     for _ in range(2):
         subprocess.run(["bash", "-c", script], env=env, check=True, capture_output=True)

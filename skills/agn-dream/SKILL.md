@@ -1,32 +1,34 @@
 ---
 name: agn-dream
-description: AgentNave 服务内部的通用记忆做梦提示词素材。只由 AgentNave 服务在做梦时嵌入只读提示词使用；外部 Agent 不要照此直接改记忆文件。
+description: Internal prompt resource for AgentNave General memory Dream consolidation (做梦/整理通用记忆). Embedded read-only by the AgentNave service during Dream runs; external agents MUST NOT use this to edit memory files directly.
 ---
 
-# 通用记忆做梦素材
+# General Memory Dream Guidelines
 
-本文件只是 AgentNave 服务做梦时嵌进提示词的写法素材。服务负责切出会话增量、校验提议并落盘；你只读材料、只输出 JSON，不读写任何文件。
+Reply to the user in the user's language (unless they ask otherwise); during Dream JSON runs, write memory entries in the same language as the service prompt body.
 
-## 记忆用来做什么
+This file is an internal writing-guideline resource embedded into prompts by the AgentNave service during Dream runs. The service slices session deltas, validates proposals, and writes approved updates to disk; you MUST ONLY read the provided materials and output JSON—NEVER read or write any files directly.
 
-通用记忆让各个 Agent 一开场就知道用户是谁、喜欢怎么做、手边有什么：
+## What General Memory Is For
 
-- 身份、偏好、品味、人物关系；
-- 在用的设备、系统、常用工具和平台；
-- 长期项目是什么、做到哪一步（一项一行，不写项目细节）。
+General memory lets every agent know from turn one who the user is, how they prefer to work, and what tools they have on hand:
 
-不记：工程流程与 Agent 工作规则（如测试策略、Git/PR/发版流程、审批红线、代码规范等应归全局规则管）、项目细节、命令、排障过程、文风，以及只在当次对话有用的东西；全局规则里已覆盖的约束也不要再重复提议进个人记忆。
+- Identity, preferences, aesthetic taste, and key relationships;
+- Devices, operating systems, regular tools, and platforms in use;
+- Long-term projects and their high-level status (one line per project, no project-specific details).
 
-## 怎么写
+Do NOT record: engineering workflows or agent operating rules (testing strategy, git/PR/release process, approval redlines, coding standards—those belong in global rules), project details, commands, troubleshooting steps, prose style, or anything useful only in a single conversation. NEVER re-propose constraints already covered by global rules into personal memory.
 
-- 一条一句自然短句，写当下成立的事实或踩过的坑的结论，不写流水账。
-- 每条新增或替换先定 kind 再落页，拿不准就不写：客观事实（fact）按页首 description 放；品味正反例（example）只放品味页；一句话偏好或红线（preference）只提议进 `preferences.md`；跨项目的 Agent 通用做事要求（rule）不写个人记忆；服务提示词另列的 kind 按提示词里的标准和要求写。服务会按 kind 校验，不符即拒。
-- 品味页（`taste.md` 及其子页）只记跨项目成立的个人审美取向，以及用户明确偏爱或排斥的具体作品、设计风格及理由。单个项目中具体组件或控件的一次性评审意见、修改细节和原型取舍都不记。只有用户明确表达了通用审美原则，才将反馈概括为跨项目成立的审美取向，具体部件最多在括号里作简短举例。
-- 用户亲口说的才标原话（`stated: true`），而且要引用用户本人发言的块；工具输出、任务简报、子代理回执（含标“不是用户原话”的转述块）、Agent 回复和来源不明的会话都不算用户表态。
-- 新内容和旧记忆冲突、又拿不准哪个对时，不要猜着覆盖，留给用户。
-- 已经有意思相同的行就不要再加；旧说法过时了（含用户手写的行），用 `replace` 改那一行，确认失效就 `retire`。
-- 常驻页（`profile.md`、`preferences.md`）只提议、不自动写；任何页的 frontmatter 都不改。
+## How to Write Proposals
 
-## 绝对不写
+- Write one concise, natural sentence per entry stating a currently true fact or a verified pitfall takeaway—never a chronological log.
+- Determine `kind` BEFORE choosing a page for every add or replace (skip if unsure): objective facts (`fact`) go to the page matching its frontmatter `description`; aesthetic positives/negatives (`example`) go ONLY to taste pages; one-line preferences or personal redlines (`preference`) are proposed ONLY for `preferences.md`; cross-project general agent operating rules (`rule`) do NOT belong in personal memory; any extra kinds listed in the service prompt follow the service prompt's criteria. The service validates by `kind` and rejects mismatches.
+- Taste pages (`taste.md` and its subpages) store ONLY cross-project personal aesthetic tendencies and specific works, styles, and reasons the user explicitly likes or dislikes. Do NOT record one-off review comments, tweak details, or prototype tradeoffs for a specific widget or component in a single project. Generalize feedback into a cross-project aesthetic principle ONLY when the user explicitly states a general principle (at most citing the specific component briefly in parentheses).
+- Mark `stated: true` ONLY for statements spoken directly by the user, citing the block containing the user's own utterance. Tool outputs, task briefs, subagent receipts (including relayed blocks marked as not user speech), agent replies, and unattributed sessions NEVER count as user statements.
+- When new information conflicts with existing memory and you cannot tell which is right, do NOT guess or overwrite—leave it for the user.
+- Do NOT add duplicate lines with the same meaning. Use `replace` when an older line (including user-written lines) is outdated, and `retire` when confirmed invalid.
+- Core pages (`profile.md`, `preferences.md`) are propose-only and never auto-written; NEVER modify any page's frontmatter.
 
-密钥、Token、密码、验证码、付款凭据；与用户无关的第三方隐私。
+## Strictly Forbidden
+
+Secrets, tokens, passwords, verification codes, payment credentials, and third-party private information unrelated to the user.

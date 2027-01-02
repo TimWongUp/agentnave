@@ -1,6 +1,6 @@
 # Grok CLI
 
-等待方式一律按回执 `next` 执行（交互版需显式传 `block_until_ms: 0` 以免阻塞 30 秒）。`provider: "grok"`；用户点名时的写法示例：
+Always follow receipt `next` for waiting (interactive Grok requires explicit `block_until_ms: 0` to avoid blocking for 30 seconds). `provider: "grok"`; example when specified by the user:
 
 ```json
 {"model": "grok-4.7", "effort": "high"}
