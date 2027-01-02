@@ -20,19 +20,23 @@ pub(super) const HOSTS: [&str; 5] = ["codebuddy", "workbuddy", "grok", "pi", "de
 const DECODED: u64 = 4 << 20;
 
 /// The chat's name in its CLI, from the session record the workspace saved.
-pub(super) fn title_of(host: &str, record: &Path) -> Option<CliTitle> {
+pub(super) fn title_of(
+    host: &str,
+    record: &Path,
+    files: &mut super::SessionFiles,
+) -> Option<CliTitle> {
     match host {
-        "codebuddy" | "workbuddy" => title::claude(record),
-        "grok" => grok(&record.parent()?.join("summary.json")),
-        "pi" => title::pi(record),
-        "deepseek" => deepseek(record),
+        "codebuddy" | "workbuddy" => title::claude(record, files),
+        "grok" => grok(&record.parent()?.join("summary.json"), files),
+        "pi" => title::pi(record, files),
+        "deepseek" => deepseek(record, files),
         _ => None,
     }
 }
 
 /// Grok's own title for a session, else the summary it keeps of it.
-pub(super) fn grok(summary: &Path) -> Option<CliTitle> {
-    cached(summary, |summary, _| {
+pub(super) fn grok(summary: &Path, files: &mut super::SessionFiles) -> Option<CliTitle> {
+    cached(summary, files, |summary, _| {
         let bytes = fs::read(summary)?;
         let title = serde_json::from_slice::<Value>(&bytes)
             .ok()
@@ -51,8 +55,8 @@ pub(super) fn grok(summary: &Path) -> Option<CliTitle> {
     })
 }
 
-fn deepseek(record: &Path) -> Option<CliTitle> {
-    cached(record, |record, _| {
+fn deepseek(record: &Path, files: &mut super::SessionFiles) -> Option<CliTitle> {
+    cached(record, files, |record, _| {
         let file = fs::File::open(record)?;
         let mut text = Vec::new();
         // A record that fails midway still yields what was decoded before.

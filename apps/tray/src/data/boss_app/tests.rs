@@ -47,6 +47,83 @@ fn older_chat(connection: &rusqlite::Connection, host: &str, session: &str) -> S
 }
 
 #[test]
+fn session_file_hits_and_misses_live_for_one_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut first = SessionFiles::default();
+    assert!(!first.is_file(&path));
+    write(&path, "abc");
+    assert!(first.stamp(&path).is_none());
+
+    let mut next = SessionFiles::default();
+    assert!(next.is_file(&path));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(next.stamp(&path).unwrap().len, 3);
+    assert!(!SessionFiles::default().is_file(&path));
+}
+
+#[test]
+fn route_rechecks_records_and_indexes_even_with_the_same_boss_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("codex");
+    let other = dir.path().join("other");
+    let relative = format!("sessions/2026/01/01/rollout-1-{CODEX_SESSION}.jsonl");
+    let saved = home.join(&relative);
+    let boss = || Boss {
+        workspace: "ws".into(),
+        key: boss_key("codex", CODEX_SESSION),
+        host: "codex".into(),
+        file: Some(saved.clone()),
+    };
+    let rows = BossRows {
+        bosses: vec![boss()],
+        cwd_bosses: vec![boss()],
+        ..Default::default()
+    };
+    let apps = BossApps::new();
+    let route = |root: &Path| {
+        apps.route_data_from(&rows, || Homes {
+            codex: vec![root.to_owned()],
+            ..Default::default()
+        })
+    };
+    let record = |root: &Path, name: &str, level: &str| {
+        let cwd = dir.path().join(name);
+        let header = serde_json::json!({"payload":{"originator":"codex_cli_rs","cwd":cwd}});
+        let turn =
+            serde_json::json!({"type":"turn_context","payload":{"model":"gpt-5.4","effort":level}});
+        write(&root.join(&relative), &format!("{header}\n{turn}\n"));
+        write(
+            &root.join("session_index.jsonl"),
+            &serde_json::json!({"id":CODEX_SESSION,"thread_name":name}).to_string(),
+        );
+    };
+    let check = |root: &Path, name: &str, level: &str| {
+        let (apps, titles, cwds, efforts) = route(root);
+        assert_eq!(apps, vec![("ws".to_owned(), CODEX_CLI)]);
+        assert_eq!(titles[0].1.text, name);
+        assert_eq!(Path::new(&cwds["ws"]), dir.path().join(name));
+        assert_eq!(efforts["ws"], level);
+    };
+
+    assert_eq!(route(&home), RouteData::default());
+    record(&home, "first", "low");
+    check(&home, "first", "low");
+    check(&home, "first", "low");
+    record(&home, "renamed", "high");
+    effort::expire_cache_for_test(&saved);
+    check(&home, "renamed", "high");
+
+    fs::remove_file(&saved).unwrap();
+    let (apps, titles, cwds, efforts) = route(&home);
+    assert!(apps.is_empty() && cwds.is_empty() && efforts.is_empty());
+    assert_eq!(titles[0].1.text, "renamed");
+    record(&other, "moved", "medium");
+    check(&other, "moved", "medium");
+    assert!(route(&home).3.is_empty());
+}
+
+#[test]
 fn boss_keys_match_the_service() {
     // Python: "s-" + sha256(json.dumps([host, id], ensure_ascii=False).encode()).hexdigest()[:32]
     assert_eq!(
@@ -664,7 +741,7 @@ fn a_claude_title_prefers_the_users_own_and_the_latest_entry() {
     let write_to = |name: &str, text: String| {
         let file = dir.path().join(name);
         fs::write(&file, text).unwrap();
-        title::claude(&file)
+        title::claude(&file, &mut SessionFiles::default())
     };
     assert_eq!(write_to("none", "{\"type\":\"user\"}\n".to_owned()), None);
     assert_eq!(
@@ -702,7 +779,9 @@ fn a_claude_title_far_from_the_end_is_still_found_at_the_start() {
     )
     .unwrap();
     assert_eq!(
-        title::claude(&early).map(|t| t.text).as_deref(),
+        title::claude(&early, &mut SessionFiles::default())
+            .map(|t| t.text)
+            .as_deref(),
         Some("early")
     );
 
@@ -719,7 +798,9 @@ fn a_claude_title_far_from_the_end_is_still_found_at_the_start() {
     )
     .unwrap();
     assert_eq!(
-        title::claude(&late).map(|t| t.text).as_deref(),
+        title::claude(&late, &mut SessionFiles::default())
+            .map(|t| t.text)
+            .as_deref(),
         Some("late")
     );
 
@@ -736,7 +817,7 @@ fn a_claude_title_far_from_the_end_is_still_found_at_the_start() {
     )
     .unwrap();
     assert_eq!(
-        title::claude(&custom_then_auto),
+        title::claude(&custom_then_auto, &mut SessionFiles::default()),
         Some(title::CliTitle {
             text: "user named".to_owned(),
             custom: true,
@@ -758,10 +839,14 @@ fn codex_names_come_from_its_session_index_and_the_latest_line_wins() {
     );
     let homes = vec![PathBuf::from("/missing"), dir.path().to_owned()];
     assert_eq!(
-        title::codex(&homes, CODEX_SESSION).map(|t| (t.text, t.custom)),
+        title::codex(&homes, CODEX_SESSION, &mut SessionFiles::default())
+            .map(|t| (t.text, t.custom)),
         Some(("renamed".to_owned(), false))
     );
-    assert_eq!(title::codex(&homes, "unknown"), None);
+    assert_eq!(
+        title::codex(&homes, "unknown", &mut SessionFiles::default()),
+        None
+    );
 }
 
 /// Each workspace gets its boss chat's CLI name: Claude's from the transcript, Codex's from the
@@ -894,8 +979,9 @@ fn other_clis_name_their_chats_in_their_own_records() {
     fs::create_dir_all(packed_path.parent().unwrap()).unwrap();
     fs::write(&packed_path, packed(events.as_bytes())).unwrap();
 
-    let name =
-        |host: &str, record: &str| other::title_of(host, &at(record)).map(|t| (t.text, t.custom));
+    let name = |host: &str, record: &str| {
+        other::title_of(host, &at(record), &mut SessionFiles::default()).map(|t| (t.text, t.custom))
+    };
     let some = |text: &str, custom| Some((text.to_owned(), custom));
     assert_eq!(
         name("codebuddy", "cb/projects/p/x.jsonl"),
@@ -955,36 +1041,51 @@ fn title_cache_throttles_rereads_of_growing_files_within_window() {
     fs::write(&file, "first\n").unwrap();
 
     let mut reads = 0usize;
-    let first = title::cached_with(&file, Duration::from_secs(60), |_, _| {
-        reads += 1;
-        Ok(Some(title::CliTitle {
-            text: "v1".to_owned(),
-            custom: false,
-        }))
-    });
+    let first = title::cached_with(
+        &file,
+        &mut SessionFiles::default(),
+        Duration::from_secs(60),
+        |_, _| {
+            reads += 1;
+            Ok(Some(title::CliTitle {
+                text: "v1".to_owned(),
+                custom: false,
+            }))
+        },
+    );
     assert_eq!(reads, 1);
     assert_eq!(first.as_ref().map(|t| t.text.as_str()), Some("v1"));
 
     // File grows within the throttle window: return cached value without re-reading.
     fs::write(&file, "first\nsecond line makes file longer\n").unwrap();
-    let throttled = title::cached_with(&file, Duration::from_secs(60), |_, _| {
-        reads += 1;
-        Ok(Some(title::CliTitle {
-            text: "v2".to_owned(),
-            custom: false,
-        }))
-    });
+    let throttled = title::cached_with(
+        &file,
+        &mut SessionFiles::default(),
+        Duration::from_secs(60),
+        |_, _| {
+            reads += 1;
+            Ok(Some(title::CliTitle {
+                text: "v2".to_owned(),
+                custom: false,
+            }))
+        },
+    );
     assert_eq!(reads, 1);
     assert_eq!(throttled.as_ref().map(|t| t.text.as_str()), Some("v1"));
 
     // Once the throttle window has elapsed, the changed file is read again.
-    let refreshed = title::cached_with(&file, Duration::ZERO, |_, _| {
-        reads += 1;
-        Ok(Some(title::CliTitle {
-            text: "v2".to_owned(),
-            custom: false,
-        }))
-    });
+    let refreshed = title::cached_with(
+        &file,
+        &mut SessionFiles::default(),
+        Duration::ZERO,
+        |_, _| {
+            reads += 1;
+            Ok(Some(title::CliTitle {
+                text: "v2".to_owned(),
+                custom: false,
+            }))
+        },
+    );
     assert_eq!(reads, 2);
     assert_eq!(refreshed.as_ref().map(|t| t.text.as_str()), Some("v2"));
 }
@@ -998,7 +1099,9 @@ fn grok_summary_titles_are_cached_and_throttled() {
     write(&summary, "{\"generated_title\":\"Grok initial\"}");
 
     assert_eq!(
-        other::title_of("grok", &record).map(|t| t.text).as_deref(),
+        other::title_of("grok", &record, &mut SessionFiles::default())
+            .map(|t| t.text)
+            .as_deref(),
         Some("Grok initial")
     );
 
@@ -1008,7 +1111,9 @@ fn grok_summary_titles_are_cached_and_throttled() {
         "{\"generated_title\":\"Grok updated much longer title\"}",
     );
     assert_eq!(
-        other::title_of("grok", &record).map(|t| t.text).as_deref(),
+        other::title_of("grok", &record, &mut SessionFiles::default())
+            .map(|t| t.text)
+            .as_deref(),
         Some("Grok initial")
     );
 }
@@ -1388,7 +1493,10 @@ fn codex_effort_survives_long_turns_beyond_tail_window_and_clears_on_explicit_no
     write(&codex, &initial);
 
     // Cold read steps back across bounded chunks and finds xhigh.
-    assert_eq!(effort::codex(&codex).as_deref(), Some("xhigh"));
+    assert_eq!(
+        effort::codex(&codex, &mut SessionFiles::default()).as_deref(),
+        Some("xhigh")
+    );
 
     // Growing file appends another ~320 KiB of tool output without a new turn_context:
     // warm tail scan misses turn_context and retains cached xhigh instead of clearing.
@@ -1399,7 +1507,10 @@ fn codex_effort_survives_long_turns_beyond_tail_window_and_clears_on_explicit_no
             f.write_all(pad.as_bytes()).unwrap();
         }
     }
-    assert_eq!(effort::codex(&codex).as_deref(), Some("xhigh"));
+    assert_eq!(
+        effort::codex(&codex, &mut SessionFiles::default()).as_deref(),
+        Some("xhigh")
+    );
 
     // Growing file appends a new `low` turn_context followed by >256 KiB of tool output in one
     // burst: bounded scan back to previous `len` catches the new effort instead of staying stuck.
@@ -1415,7 +1526,10 @@ fn codex_effort_survives_long_turns_beyond_tail_window_and_clears_on_explicit_no
             f.write_all(pad.as_bytes()).unwrap();
         }
     }
-    assert_eq!(effort::codex(&codex).as_deref(), Some("low"));
+    assert_eq!(
+        effort::codex(&codex, &mut SessionFiles::default()).as_deref(),
+        Some("low")
+    );
 
     // Explicit new turn_context with no effort field clears the cached effort.
     effort::expire_cache_for_test(&codex);
@@ -1427,5 +1541,5 @@ fn codex_effort_survives_long_turns_beyond_tail_window_and_clears_on_explicit_no
         )
         .unwrap();
     }
-    assert_eq!(effort::codex(&codex), None);
+    assert_eq!(effort::codex(&codex, &mut SessionFiles::default()), None);
 }
