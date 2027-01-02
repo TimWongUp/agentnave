@@ -3469,7 +3469,7 @@ test("custom rules copied in one language still follow after the rules language 
   }
 });
 
-test("the rules language is its own control: picking posts it, the same one does not, Sync writes again", async () => {
+test("only Sync writes the selected rules language, independently of the interface", async () => {
   const posts = [];
   let language = "zh", failures = [];
   const { app } = tableEditor({ version: 1 });
@@ -3497,6 +3497,14 @@ test("the rules language is its own control: picking posts it, the same one does
   await settle();
   assert.deepEqual(posts, [], "the language in use is not written again by its own button");
   button("en").listeners.click();
+  await settle();
+  assert.deepEqual(posts, [], "selecting a different language must not touch host files");
+  assert.equal(button("en").attrs?.["aria-checked"] ?? button("en")["aria-checked"], "true");
+  button("zh").listeners.click();
+  await settle();
+  assert.deepEqual(posts, [], "reverting a selection must not write either");
+  button("en").listeners.click();
+  button("sync").listeners.click();
   await settle();
   assert.deepEqual(posts, [{ language: "en" }]);
   assert.equal(button("en").attrs?.["aria-checked"] ?? button("en")["aria-checked"], "true");

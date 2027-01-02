@@ -895,6 +895,7 @@ async def _handle_dream_plan(
     lookback_days: int = 0,
     min_sessions: int = 0,
     since: datetime | None = None,
+    lang: DreamLang = DEFAULT_DREAM_LANG,
 ) -> dict[str, Any]:
     items: list[dict[str, object]] = []
     enabled = await asyncio.to_thread(enabled_extensions, data_root)
@@ -914,6 +915,7 @@ async def _handle_dream_plan(
                 default_window_start(day_str, lookback_days, since=since),
                 memory_root=memory_root(data_root),
                 min_sessions=min_sessions,
+                lang=lang,
                 min_time=since,
             )
         except ValueError as exc:
@@ -1000,6 +1002,7 @@ async def handle_dream_action(
             lookback_days=lookback_days,
             min_sessions=min_sessions,
             since=since_dt,
+            lang=eff_lang,
         )
 
     try:

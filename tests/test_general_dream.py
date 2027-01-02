@@ -605,6 +605,15 @@ def test_journal_only_counts_dream_changes_not_outside_edits(
     assert "work.md" not in journal_path(data, DAY).read_text(encoding="utf-8")
 
 
+def test_unreadable_state_stops_english_dream_plan_without_resetting(data: Path) -> None:
+    state = data / "dreams" / "general-state.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError, match="Cannot read incremental dream state"):
+        has_pending_work(data, [], WINDOW, lang="en")
+    assert state.read_text(encoding="utf-8") == "{broken"
+
+
 def test_v1_state_migrates_conservatively(tmp_path: Path, data: Path, memory: Path) -> None:
     path = _session(
         tmp_path,

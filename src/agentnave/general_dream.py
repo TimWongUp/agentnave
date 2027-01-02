@@ -370,7 +370,9 @@ def _parse_pending(val: object) -> PendingOp | None:
     }
 
 
-def read_state(data_root: Path, *, now: datetime | None = None) -> _State:
+def read_state(
+    data_root: Path, *, now: datetime | None = None, lang: DreamLang = DEFAULT_DREAM_LANG
+) -> _State:
     """Read `general-state.json`, migrating v1 conservatively; a broken file is an error so the
     service never silently starts over and re-reads every session."""
     path = _state_path(data_root)
@@ -379,15 +381,24 @@ def read_state(data_root: Path, *, now: datetime | None = None) -> _State:
     except FileNotFoundError:
         return _empty_state()
     except (OSError, ValueError) as exc:
-        raise ValueError(f"梦境增量状态无法读取：{path.name}") from exc
+        raise ValueError(
+            {
+                "zh": f"梦境增量状态无法读取：{path.name}",
+                "en": f"Cannot read incremental dream state: {path.name}",
+            }[lang]
+        ) from exc
+    invalid = {
+        "zh": f"梦境增量状态格式不对：{path.name}",
+        "en": f"Invalid incremental dream state: {path.name}",
+    }[lang]
     if not isinstance(raw, dict):
-        raise ValueError(f"梦境增量状态格式不对：{path.name}")
+        raise ValueError(invalid)
     doc = cast(dict[str, object], raw)
     if doc.get("version") == 1 and isinstance(processed := doc.get("processed"), dict):
         return _migrate_v1(cast(dict[object, object], processed), now=now)
     sessions, pending = doc.get("sessions"), doc.get("pending_ops")
     if doc.get("version") != STATE_VERSION or not isinstance(sessions, dict):
-        raise ValueError(f"梦境增量状态格式不对：{path.name}")
+        raise ValueError(invalid)
     state = _empty_state()
     state["migrated_at"] = _str_or_none(doc.get("migrated_at"))
     for key, val in cast(dict[object, object], sessions).items():
@@ -681,7 +692,7 @@ def _locked_state(plan: DreamPlan) -> Generator[None]:
             )
         sleep(0.05)
     with handle:
-        plan.store = read_state(plan.data_root, now=plan.started)
+        plan.store = read_state(plan.data_root, now=plan.started, lang=plan.lang)
         yield
 
 
@@ -784,6 +795,7 @@ def has_pending_work(
     memory_root: Path | None = None,
     min_sessions: int = 0,
     min_time: datetime | None = None,
+    lang: DreamLang = DEFAULT_DREAM_LANG,
 ) -> bool:
     """Read-only: whether a general dream run would find a real delta, fresh baselines, pending
     proposals for the active memory root, or an unpersisted v1->v2 state migration.
@@ -791,10 +803,10 @@ def has_pending_work(
     When `min_sessions >= 1` (automatic background polling), require at least `min_sessions`
     sessions with new user turns (`ready`) rather than waking up on pure baseline registrations.
     """
-    _refuse_preview()
+    _refuse_preview(lang)
     if _state_is_v1(data_root):
         return True
-    state = read_state(data_root, now=now)
+    state = read_state(data_root, now=now, lang=lang)
     pending = (
         _active_pending(state["pending_ops"], memory_root.absolute())
         if memory_root is not None
@@ -804,19 +816,21 @@ def has_pending_work(
         return True
     if min_sessions >= 1:
         ready, _skipped, _baselines = _slice_sources(
-            parse_sources(sources),
+            parse_sources(sources, lang=lang),
             state,
             window_start,
             min_time=min_time,
+            lang=lang,
             ready_limit=min_sessions,
             baseline_limit=0,
         )
         return len(ready) >= min_sessions
     ready, _skipped, baselines = _slice_sources(
-        parse_sources(sources),
+        parse_sources(sources, lang=lang),
         state,
         window_start,
         min_time=min_time,
+        lang=lang,
         ready_limit=1,
         baseline_limit=1,
         stop_when_ready_or_baseline=True,
@@ -912,7 +926,7 @@ def prepare(
     if (
         not parsed
         and not needs_v1_persist
-        and not _active_pending(read_state(data_root, now=when)["pending_ops"], root)
+        and not _active_pending(read_state(data_root, now=when, lang=eff_lang)["pending_ops"], root)
     ):
         plan.summary = {
             "zh": f"通用记忆 {day}：没有新的来源，不运行也不记日记。",

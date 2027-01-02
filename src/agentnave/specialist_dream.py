@@ -451,7 +451,7 @@ def _ensure_eligible_bot(bot: BotConfig, data_root: Path) -> Path:
         raise ValueError("Steward bot is excluded from specialist dreaming")
     if not _is_scoped_bot(bot):
         raise ValueError(f"Specialist {bot.id!r} does not use v3 project-scoped memory")
-    ensure_no_bots_migration(data_root, action="员工做梦")
+    ensure_no_bots_migration(data_root, action="specialist dreaming")
     return verify_bot_home(bot, data_root)
 
 
@@ -460,7 +460,7 @@ def list_pending_scopes(bot: BotConfig, *, data_root: Path | None = None) -> lis
     if _is_preview() or bot.id == STEWARD_BOT_ID or not _is_scoped_bot(bot):
         return []
     root_data = data_root if data_root is not None else app_data_root()
-    ensure_no_bots_migration(root_data, action="规划员工做梦")
+    ensure_no_bots_migration(root_data, action="planning specialist dreams")
     verify_bot_home(bot, root_data)
     _, state = _load_state(root_data, bot.id)
     scopes: list[str] = []
@@ -486,7 +486,7 @@ def plan_specialist_dreams(
     if _is_preview():
         return []
     root_data = data_root if data_root is not None else app_data_root()
-    ensure_no_bots_migration(root_data, action="规划员工做梦")
+    ensure_no_bots_migration(root_data, action="planning specialist dreams")
     if bots is None:
         doc = read_bots(root_data)
         candidates: Sequence[BotConfig] = doc.bots if doc is not None else ()

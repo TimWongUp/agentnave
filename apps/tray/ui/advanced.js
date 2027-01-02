@@ -37,6 +37,7 @@
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
   let customSeed = null; // What the editor was filled with to start from; dropped again if left as it is.
   let customTouched = false; // The editor holds text of its own rather than what is saved.
+  let pendingRulesLanguage = null;
   let languageBusy = false; // The rules are being rewritten in the language picked.
   const LATER = "later"; // Stands for the bosses connected later, which take the document's `preset`.
   const expandedRoles = new Set();
@@ -453,7 +454,7 @@
   }
 
   // The language of what the App writes into the supervisors' rules files, apart from the interface
-  // language. Picking one, or writing again, rewrites the connected supervisors' files at once.
+  // language. Only Sync may change a host file.
   async function saveRulesLanguage(language) {
     if (languageBusy || !orchestration) return;
     languageBusy = true;
@@ -461,6 +462,7 @@
     try {
       const data = await postJson("/app/orchestration/language", { language });
       loadSeq++;
+      pendingRulesLanguage = null;
       orchestration.rules_language = data.rules_language;
       takeRules(data);
       // The page's own copies of the generated lines are in the old language until read again.
@@ -479,7 +481,7 @@
 
   function renderRulesLanguage() {
     const box = $("orchestration-language");
-    const current = orchestration?.rules_language;
+    const current = pendingRulesLanguage || orchestration?.rules_language;
     const languages = [["zh", AN.L("中文", "Chinese")], ["en", "English"]];
     box.hidden = !current;
     if (box.hidden) return box.replaceChildren();
@@ -487,14 +489,17 @@
     const label = AN.L("规则语言", "Rules language");
     box.replaceChildren(el("div", { className: "s-row" },
       el("span", { className: "s-label" }, label, settingTip(AN.L(
-        "写进主管全局规则的编排说明和通用记忆说明用哪种语言。它和界面语言分开，切换界面语言不会改动规则文件。在这里切换会立即重写已接入主管的规则文件；自定义规则和已有的记忆内容保持原文。「同步」按当前语言重新写入一次。",
-        "The language of the orchestration and General memory instructions written to the supervisors’ global rules. It is separate from the interface language, so changing that never touches the rules files. Switching here rewrites the connected supervisors’ rules files at once; custom rules and existing memories stay as written. Sync writes the files again in the current language."))),
+        "选择语言后点「同步」，更新已接入主管的编排和通用记忆说明。自定义规则和已有记忆保持原文。切换界面语言不会改动规则文件。",
+        "Choose a language and click Sync to update orchestration and general memory instructions for connected supervisors. Custom rules and existing memories stay as written. Changing the interface language leaves host files untouched."))),
       el("div", { className: "s-control" },
         el("div", { className: "segment-control", role: "radiogroup", "aria-label": label }, ...languages.map(([value, text]) => el("button", {
           type: "button", className: `segment-btn${current === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `rules-language/${value}` },
-          "aria-checked": String(current === value), disabled: languageBusy, onClick: () => { if (orchestration.rules_language !== value) void saveRulesLanguage(value); },
+          "aria-checked": String(current === value), disabled: languageBusy, onClick: () => {
+            pendingRulesLanguage = value === orchestration.rules_language ? null : value;
+            renderRulesLanguage();
+          },
         }, text))),
-        el("button", { type: "button", dataset: { focusKey: "rules-language/sync" }, disabled: languageBusy, onClick: () => void saveRulesLanguage(orchestration.rules_language) },
+        el("button", { type: "button", dataset: { focusKey: "rules-language/sync" }, disabled: languageBusy, onClick: () => void saveRulesLanguage(current) },
           languageBusy ? AN.L("同步中…", "Syncing…") : AN.L("同步", "Sync")))));
     if (focusKey) box.querySelector?.(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
