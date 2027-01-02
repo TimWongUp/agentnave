@@ -184,7 +184,7 @@ fn refresh(reader: &Reader) -> Option<()> {
         return Some(());
     }
     if let Err(error) = crate::data_files::write_atomic_bytes(root, FILE, &bytes) {
-        eprintln!("无法写入本机技能与 MCP 清单：{error}");
+        eprintln!("Failed to write local Skill and MCP inventory: {error}");
     }
     Some(())
 }

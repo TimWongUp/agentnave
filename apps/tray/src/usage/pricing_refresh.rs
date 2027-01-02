@@ -50,7 +50,7 @@ pub(super) fn maybe_refresh() {
     }
     std::thread::spawn(move || {
         if let Err(error) = fetch(&path) {
-            eprintln!("用量价表更新失败：{error}");
+            eprintln!("Usage pricing refresh failed: {error}");
         }
     });
 }
@@ -81,7 +81,7 @@ fn fetch(path: &Path) -> Result<(), String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err("价表响应超过大小限制".into());
+        return Err("Pricing response exceeds size limit".into());
     }
     save(path, &bytes)
 }
@@ -89,11 +89,13 @@ fn fetch(path: &Path) -> Result<(), String> {
 pub(super) fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let source: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let cache = extract(&source)?;
-    let parent = path.parent().ok_or("价表缓存路径无父目录")?;
+    let parent = path
+        .parent()
+        .ok_or("Pricing cache path has no parent directory")?;
     let name = path
         .file_name()
         .and_then(|s| s.to_str())
-        .ok_or("价表缓存路径无效")?;
+        .ok_or("Invalid pricing cache path")?;
     crate::data_files::write_atomic(parent, name, &cache)?;
     super::pricing::update(&cache);
     Ok(())
@@ -187,7 +189,7 @@ pub(super) fn extract(source: &Value) -> Result<Value, String> {
     }
     let cache = json!({"models": models});
     if !valid_cache(&cache) {
-        return Err("有效模型价格不足 20 条".into());
+        return Err("Fewer than 20 valid model pricing entries".into());
     }
     Ok(cache)
 }

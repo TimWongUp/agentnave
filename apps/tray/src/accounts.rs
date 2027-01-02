@@ -16,6 +16,7 @@ mod request;
 mod tests;
 
 use crate::data_files::write_atomic;
+use crate::preferences::general::text;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::fs;
@@ -113,11 +114,15 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 /// The name as saved: 1 to 40 characters once trimmed, none of them a control character.
-pub(crate) fn clean_label(text: &str) -> Result<String, String> {
-    let label = text.trim();
+pub(crate) fn clean_label(input: &str) -> Result<String, String> {
+    let label = input.trim();
     let count = label.chars().count();
     if count == 0 || count > LABEL_MAX || label.chars().any(char::is_control) {
-        return Err(format!("账号名称需为 1–{LABEL_MAX} 个字符"));
+        return Err(text(
+            &format!("账号名称需为 1–{LABEL_MAX} 个字符"),
+            &format!("Account name must be 1–{LABEL_MAX} characters"),
+        )
+        .to_owned());
     }
     Ok(label.to_owned())
 }
@@ -155,9 +160,13 @@ fn normalized(dir: &str) -> String {
 }
 
 fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
-    value
-        .as_object()
-        .ok_or_else(|| format!("{what} 必须为对象"))
+    value.as_object().ok_or_else(|| {
+        text(
+            &format!("{what} 必须为对象"),
+            &format!("{what} must be an object"),
+        )
+        .to_owned()
+    })
 }
 
 fn validate_row(row: &Value, what: &str) -> Result<(), String> {
@@ -166,18 +175,36 @@ fn validate_row(row: &Value, what: &str) -> Result<(), String> {
         .keys()
         .find(|key| !FIELDS.contains(&key.as_str()) && !OPTIONAL.contains(&key.as_str()))
     {
-        return Err(format!("{what} 含未知字段 {key}"));
+        return Err(text(
+            &format!("{what} 含未知字段 {key}"),
+            &format!("{what} contains unknown field {key}"),
+        )
+        .to_owned());
     }
     if let Some(key) = FIELDS.iter().find(|key| !fields.contains_key(**key)) {
-        return Err(format!("{what} 缺少 {key}"));
+        return Err(text(
+            &format!("{what} 缺少 {key}"),
+            &format!("{what} is missing {key}"),
+        )
+        .to_owned());
     }
     if !fields["id"].as_str().is_some_and(valid_id) {
-        return Err(format!("{what} 的 id 无效"));
+        return Err(text(
+            &format!("{what} 的 id 无效"),
+            &format!("{what}.id is invalid"),
+        )
+        .to_owned());
     }
     let clean = match fields.get("kind") {
         None => false,
         Some(kind) if kind == "clean" => true,
-        Some(_) => return Err(format!("{what} 的 kind 无效")),
+        Some(_) => {
+            return Err(text(
+                &format!("{what} 的 kind 无效"),
+                &format!("{what}.kind is invalid"),
+            )
+            .to_owned());
+        }
     };
     let provider = fields["provider"].as_str().unwrap_or_default();
     let supported = if clean {
@@ -186,29 +213,57 @@ fn validate_row(row: &Value, what: &str) -> Result<(), String> {
         provider == PROVIDER
     };
     if !supported {
-        return Err(format!("{what} 的 CLI 不受支持"));
+        return Err(text(
+            &format!("{what} 的 CLI 不受支持"),
+            &format!("{what} uses an unsupported CLI"),
+        )
+        .to_owned());
     }
     if !fields["label"]
         .as_str()
         .is_some_and(|label| clean_label(label).is_ok())
     {
-        return Err(format!("{what} 的名称无效"));
+        return Err(text(
+            &format!("{what} 的名称无效"),
+            &format!("{what} has an invalid name"),
+        )
+        .to_owned());
     }
     if !fields["dir"].as_str().is_some_and(absolute) {
-        return Err(format!("{what} 的目录必须是绝对路径"));
+        return Err(text(
+            &format!("{what} 的目录必须是绝对路径"),
+            &format!("{what} directory must be an absolute path"),
+        )
+        .to_owned());
     }
     if !fields["managed"].is_boolean() {
-        return Err(format!("{what} 的 managed 必须为布尔值"));
+        return Err(text(
+            &format!("{what} 的 managed 必须为布尔值"),
+            &format!("{what}.managed must be a boolean"),
+        )
+        .to_owned());
     }
     if clean && fields["managed"] != true {
-        return Err(format!("{what} 是干净账号，必须由 App 托管"));
+        return Err(text(
+            &format!("{what} 是干净账号，必须由 App 托管"),
+            &format!("{what} is an isolated environment and must be managed by the app"),
+        )
+        .to_owned());
     }
     if let Some(shares) = fields.get("shares") {
         if !clean {
-            return Err(format!("{what} 不是干净账号，不能有 shares"));
+            return Err(text(
+                &format!("{what} 不是干净账号，不能有 shares"),
+                &format!("{what} is not an isolated environment and cannot set shares"),
+            )
+            .to_owned());
         }
         if !shares.as_str().is_some_and(valid_id) {
-            return Err(format!("{what} 的 shares 无效"));
+            return Err(text(
+                &format!("{what} 的 shares 无效"),
+                &format!("{what}.shares is invalid"),
+            )
+            .to_owned());
         }
     }
     Ok(())
@@ -225,38 +280,60 @@ pub fn validate(document: &Value) -> Result<(), String> {
         .keys()
         .find(|key| !["version", "accounts", "default_labels"].contains(&key.as_str()))
     {
-        return Err(format!("{FILE} 含未知字段 {key}"));
+        return Err(text(
+            &format!("{FILE} 含未知字段 {key}"),
+            &format!("{FILE} contains unknown field {key}"),
+        )
+        .to_owned());
     }
     if let Some(labels) = top.get("default_labels") {
         for (provider, label) in object(labels, "default_labels")? {
             if !takes_account(provider) {
-                return Err(format!("default_labels 含未知 CLI {provider}"));
+                return Err(text(
+                    &format!("default_labels 含未知 CLI {provider}"),
+                    &format!("default_labels contains unknown CLI {provider}"),
+                )
+                .to_owned());
             }
             if !label
                 .as_str()
                 .is_some_and(|label| clean_label(label).is_ok())
             {
-                return Err(format!(
-                    "default_labels.{provider} 需为 1–{LABEL_MAX} 个字符"
-                ));
+                return Err(text(
+                    &format!("default_labels.{provider} 需为 1–{LABEL_MAX} 个字符"),
+                    &format!("default_labels.{provider} must be 1–{LABEL_MAX} characters"),
+                )
+                .to_owned());
             }
         }
     }
     if document["version"].as_u64() != Some(1) {
-        return Err(format!("{FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{FILE} 的 version 必须为 1"),
+            &format!("{FILE} version must be 1"),
+        )
+        .to_owned());
     }
     let rows = document["accounts"]
         .as_array()
-        .ok_or("accounts 必须为数组")?;
+        .ok_or_else(|| text("accounts 必须为数组", "accounts must be an array"))?;
     let (mut ids, mut dirs) = (HashSet::new(), HashSet::new());
     for (index, row) in rows.iter().enumerate() {
         let what = format!("accounts[{index}]");
         validate_row(row, &what)?;
         if !ids.insert(row["id"].as_str().unwrap_or_default()) {
-            return Err(format!("{what} 的 id 重复"));
+            return Err(text(
+                &format!("{what} 的 id 重复"),
+                &format!("{what}.id is duplicated"),
+            )
+            .to_owned());
         }
         if !dirs.insert(normalized(row["dir"].as_str().unwrap_or_default())) {
-            return Err(format!("{what} 的目录重复"));
+            return Err(text(
+                &format!("{what} 的目录重复"),
+                &format!("{what} directory is duplicated"),
+            )
+            .to_owned());
         }
     }
     for (index, row) in rows.iter().enumerate() {
@@ -266,12 +343,28 @@ pub fn validate(document: &Value) -> Result<(), String> {
         let original = rows.iter().find(|other| other["id"] == shares);
         let what = format!("accounts[{index}]");
         match original {
-            None => return Err(format!("{what} 共用的账号 {shares} 未登记")),
+            None => {
+                return Err(text(
+                    &format!("{what} 共用的账号 {shares} 未登记"),
+                    &format!("{what} shares unregistered account {shares}"),
+                )
+                .to_owned());
+            }
             Some(original) if original["provider"] != row["provider"] => {
-                return Err(format!("{what} 共用的账号 {shares} 不是同一个 CLI 的"));
+                return Err(text(
+                    &format!("{what} 共用的账号 {shares} 不是同一个 CLI 的"),
+                    &format!("{what} shares account {shares} from a different CLI"),
+                )
+                .to_owned());
             }
             Some(original) if original["kind"] == "clean" => {
-                return Err(format!("{what} 共用的账号 {shares} 本身是干净账号"));
+                return Err(text(
+                    &format!("{what} 共用的账号 {shares} 本身是干净账号"),
+                    &format!(
+                        "{what} shares account {shares}, which is itself an isolated environment"
+                    ),
+                )
+                .to_owned());
             }
             Some(_) => {}
         }
@@ -295,11 +388,28 @@ fn read_file(root: &Path) -> Result<Value, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Value::Null),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let document: Value =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
-    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    let document: Value = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
+    validate(&document).map_err(|error| {
+        text(
+            &format!("{FILE} 格式错误：{error}"),
+            &format!("{FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     Ok(document)
 }
 
@@ -505,7 +615,11 @@ pub(crate) fn create_clean(
     shares: Option<&str>,
 ) -> Result<Account, String> {
     if !clean_providers().contains(&provider) {
-        return Err("这个 CLI 不能建干净账号".into());
+        return Err(text(
+            "这个 CLI 不能建干净账号",
+            "This CLI does not support isolated environments",
+        )
+        .into());
     }
     create_managed(root, home, provider, Kind::Clean, label, shares)
 }
@@ -517,7 +631,15 @@ fn canonical(dir: &Path) -> Result<PathBuf, String> {
     if cfg!(windows) {
         return Ok(dir.to_owned());
     }
-    fs::canonicalize(dir).map_err(|error| format!("无法确定账号目录的真实路径：{error}"))
+    fs::canonicalize(dir).map_err(|error| {
+        format!(
+            "{}{error}",
+            text(
+                "无法确定账号目录的真实路径：",
+                "Failed to resolve real path of account directory: ",
+            )
+        )
+    })
 }
 
 /// Antigravity finds the system keychain through `Library` under its `HOME`; with none there it
@@ -525,9 +647,11 @@ fn canonical(dir: &Path) -> Result<PathBuf, String> {
 /// one. A folder that already has one is refused.
 fn keychain_free(provider: &str, dir: &Path) -> Result<(), String> {
     if provider == "antigravity" && dir.join("Library").exists() {
-        return Err(
-            "这个目录里已有 Library，Antigravity 会借它读到系统钥匙串，不能用来建干净账号".into(),
-        );
+        return Err(text(
+            "这个目录里已有 Library，Antigravity 会借它读到系统钥匙串，不能用来建干净账号",
+            "This directory already contains Library, which Antigravity uses to access the system keychain; it cannot be used for an isolated environment",
+        )
+        .into());
     }
     Ok(())
 }
@@ -550,7 +674,12 @@ fn without_home_rules(provider: &str, kind: Kind, home: &Path, dir: &Path) -> Re
         dir.join("settings.json"),
         serde_json::to_vec_pretty(&settings).unwrap_or_default(),
     )
-    .map_err(|error| format!("无法写入账号设置：{error}"))
+    .map_err(|error| {
+        format!(
+            "{}{error}",
+            text("无法写入账号设置：", "Failed to write account settings: ")
+        )
+    })
 }
 
 fn create_managed(
@@ -569,13 +698,27 @@ fn create_managed(
             account.id == shares && account.provider == provider && account.kind == Kind::Named
         })
     {
-        return Err("共用额度的账号必须是这个 CLI 已登记的普通账号".into());
+        return Err(text(
+            "共用额度的账号必须是这个 CLI 已登记的普通账号",
+            "The quota-sharing account must be a registered standard account for this CLI",
+        )
+        .into());
     }
     let managed = managed_root(home, provider);
-    fs::create_dir_all(&managed).map_err(|error| format!("无法创建账号目录：{error}"))?;
+    fs::create_dir_all(&managed).map_err(|error| {
+        format!(
+            "{}{error}",
+            text("无法创建账号目录：", "Failed to create account directory: ")
+        )
+    })?;
     let id = next_id(&accounts, home);
     let dir = managed.join(&id);
-    fs::create_dir(&dir).map_err(|error| format!("无法创建账号目录：{error}"))?;
+    fs::create_dir(&dir).map_err(|error| {
+        format!(
+            "{}{error}",
+            text("无法创建账号目录：", "Failed to create account directory: ")
+        )
+    })?;
     private(&dir);
     let account = canonical(&dir)
         .and_then(|path| keychain_free(provider, &dir).map(|()| path))
@@ -613,7 +756,7 @@ pub(crate) fn rename(root: &Path, id: &str, label: &str) -> Result<Account, Stri
     let account = accounts
         .iter_mut()
         .find(|account| account.id == id)
-        .ok_or("找不到这个账号")?;
+        .ok_or_else(|| text("找不到这个账号", "Account not found"))?;
     account.label = label;
     let renamed = account.clone();
     save(root, &accounts)?;
@@ -623,7 +766,7 @@ pub(crate) fn rename(root: &Path, id: &str, label: &str) -> Result<Account, Stri
 /// Names `provider`'s default account; an empty name gives it back its plain name.
 pub(crate) fn rename_default(root: &Path, provider: &str, label: &str) -> Result<(), String> {
     if !takes_account(provider) {
-        return Err("这个 CLI 没有账号".into());
+        return Err(text("这个 CLI 没有账号", "This CLI does not support accounts").into());
     }
     let _writing = writing();
     let accounts = read(root)?;
@@ -643,7 +786,7 @@ pub(crate) fn unbind(root: &Path, id: &str) -> Result<Account, String> {
     let at = accounts
         .iter()
         .position(|account| account.id == id)
-        .ok_or("找不到这个账号")?;
+        .ok_or_else(|| text("找不到这个账号", "Account not found"))?;
     let account = accounts.remove(at);
     save(root, &accounts)?;
     Ok(account)

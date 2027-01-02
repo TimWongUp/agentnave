@@ -8,6 +8,7 @@ pub(in crate::hosts) use self::memory::{
 };
 use self::yaml::*;
 
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::ops::Range;
 
@@ -51,23 +52,41 @@ impl Document {
                     json!({})
                 } else if matches!(format, Format::Json) {
                     let clean = clean_json(raw)?;
-                    let value = serde_json::from_str(&clean)
-                        .map_err(|_| "配置文件的 JSON 格式有误，请先修复该文件后重试")?;
+                    let value = serde_json::from_str(&clean).map_err(|_| {
+                        text(
+                            "配置文件的 JSON 格式有误，请先修复该文件后重试",
+                            "Fix the invalid JSON in the configuration file and try again",
+                        )
+                    })?;
                     validate_json_servers_cleaned(&clean, key)?;
                     value
                 } else {
-                    let value: toml::Value = toml::from_str(raw)
-                        .map_err(|_| "配置文件的 TOML 格式有误，请先修复该文件后重试")?;
-                    serde_json::to_value(value)
-                        .map_err(|_| "配置文件的 TOML 内容无法读取，请先检查该文件后重试")?
+                    let value: toml::Value = toml::from_str(raw).map_err(|_| {
+                        text(
+                            "配置文件的 TOML 格式有误，请先修复该文件后重试",
+                            "Fix the invalid TOML in the configuration file and try again",
+                        )
+                    })?;
+                    serde_json::to_value(value).map_err(|_| {
+                        text(
+                            "配置文件的 TOML 内容无法读取，请先检查该文件后重试",
+                            "Cannot read the TOML configuration. Check the file and try again",
+                        )
+                    })?
                 };
                 if !all.is_object() {
-                    return Err("配置文件顶层格式有误（需为对象），请先检查该文件后重试".into());
+                    return Err(text(
+                        "配置文件顶层格式有误（需为对象），请先检查该文件后重试",
+                        "The top level of the configuration must be an object. Check the file and try again",
+                    ).into());
                 }
                 let entry = match all.get_mut(key) {
                     Some(servers) => servers
                         .as_object_mut()
-                        .ok_or("配置文件里的 MCP 服务项格式有误（需为对象），请先检查该文件后重试")?
+                        .ok_or(text(
+                            "配置文件里的 MCP 服务项格式有误（需为对象），请先检查该文件后重试",
+                            "The MCP server entry must be an object. Check the configuration file and try again",
+                        ))?
                         .remove("agentnave"),
                     None => None,
                 };
@@ -84,22 +103,38 @@ impl Document {
                 let root = yaml_fields(raw, 0)?;
                 if let Some(parent) = root.iter().find(|f| f.key == key) {
                     if !parent.value.is_empty() && parent.value != "{}" {
-                        return Err("Hermes mcp_servers 需使用普通 YAML 映射块".into());
+                        return Err(text(
+                            "Hermes mcp_servers 需使用普通 YAML 映射块",
+                            "Use a standard YAML block mapping for Hermes mcp_servers",
+                        )
+                        .into());
                     }
                     let block = &raw[parent.body.clone()];
                     let block_indent = yaml_indent(block, parent.indent + 2);
                     if block_indent <= parent.indent {
-                        return Err("Hermes mcp_servers 需使用普通 YAML 映射块".into());
+                        return Err(text(
+                            "Hermes mcp_servers 需使用普通 YAML 映射块",
+                            "Use a standard YAML block mapping for Hermes mcp_servers",
+                        )
+                        .into());
                     }
                     let fields = yaml_fields(block, block_indent)?;
                     if let Some(field) = fields.iter().find(|f| f.key == "agentnave") {
                         if !field.value.is_empty() {
-                            return Err("Hermes agentnave 需使用普通 YAML 映射块".into());
+                            return Err(text(
+                                "Hermes agentnave 需使用普通 YAML 映射块",
+                                "Use a standard YAML block mapping for the Hermes agentnave entry",
+                            )
+                            .into());
                         }
                         let entry_body = &block[field.body.clone()];
                         let entry_indent = yaml_indent(entry_body, field.indent + 2);
                         if entry_indent <= field.indent {
-                            return Err("Hermes agentnave 需使用普通 YAML 映射块".into());
+                            return Err(text(
+                                "Hermes agentnave 需使用普通 YAML 映射块",
+                                "Use a standard YAML block mapping for the Hermes agentnave entry",
+                            )
+                            .into());
                         }
                         let entry = yaml_entry(entry_body, entry_indent)?;
                         let mut rest = raw.to_owned();
@@ -126,7 +161,11 @@ impl Document {
             },
         };
         if entry.as_ref().is_some_and(|e| !e.is_object()) {
-            return Err("agentnave 条目必须为对象".into());
+            return Err(text(
+                "agentnave 条目必须为对象",
+                "The agentnave entry must be an object",
+            )
+            .into());
         }
         Ok(Self {
             raw: raw.into(),
@@ -148,8 +187,12 @@ impl Document {
             });
         }
         let clean = clean_json(raw)?;
-        let mut rest: Value = serde_json::from_str(&clean)
-            .map_err(|_| "配置文件的 JSON 格式有误，请先修复该文件后重试")?;
+        let mut rest: Value = serde_json::from_str(&clean).map_err(|_| {
+            text(
+                "配置文件的 JSON 格式有误，请先修复该文件后重试",
+                "Fix the invalid JSON in the configuration file and try again",
+            )
+        })?;
         let fields = json_fields_cleaned(&clean)?;
         let nested = fields.iter().find(|f| f.0 == "mcp");
         let document = Self::parse(
@@ -159,7 +202,10 @@ impl Document {
         )?;
         if document.rest.as_object().is_some_and(|o| o.is_empty()) {
             rest.as_object_mut()
-                .ok_or("配置根必须为对象")?
+                .ok_or(text(
+                    "配置根必须为对象",
+                    "The configuration root must be an object",
+                ))?
                 .remove("mcp");
         } else {
             rest["mcp"] = document.rest;
@@ -233,8 +279,10 @@ impl Document {
                 }
             }
             Format::Toml => {
-                let mut doc: toml_edit::DocumentMut =
-                    self.raw.parse().map_err(|_| "TOML 解析失败")?;
+                let mut doc: toml_edit::DocumentMut = self
+                    .raw
+                    .parse()
+                    .map_err(|_| text("TOML 解析失败", "Failed to parse TOML"))?;
                 if let Some(entry) = entry {
                     if doc.get(self.key).is_none() {
                         doc[self.key] = toml_edit::Item::Table(toml_edit::Table::new());
@@ -242,7 +290,7 @@ impl Document {
                     let inline = doc[self.key].is_inline_table();
                     let servers = doc[self.key]
                         .as_table_like_mut()
-                        .ok_or("TOML MCP 配置无效")?;
+                        .ok_or(text("TOML MCP 配置无效", "Invalid TOML MCP configuration"))?;
                     if let Some(current) = servers.get_mut("agentnave") {
                         toml_patch(current, self.entry.as_ref(), entry)?;
                     } else {
@@ -391,22 +439,38 @@ impl Document {
     pub fn verify(&self, written: &str, desired: Option<&Value>) -> Result<(), String> {
         let after = Self::parse(written, self.format, self.key)?;
         if after.entry.as_ref() != desired {
-            return Err("写后条目校验失败".into());
+            return Err(text(
+                "写后条目校验失败",
+                "Failed to verify the entry after saving",
+            )
+            .into());
         }
         if matches!(self.format, Format::Yaml | Format::DshPatch) {
             // Compare exact non-target bytes, allowing only a newly created empty container.
             let expected = self.render(desired)?;
             if written != expected {
-                return Err("写后校验发现其他 YAML 内容变化".into());
+                return Err(text(
+                    "写后校验发现其他 YAML 内容变化",
+                    "Other YAML content changed during the write",
+                )
+                .into());
             }
         }
         if matches!(self.format, Format::DshPatch) {
             // Independent of render: other items and comments survive, only `[]` comes or goes.
             if dsh_rest(&after.rest) != dsh_rest(&self.rest) {
-                return Err("写后校验发现其他补丁变化".into());
+                return Err(text(
+                    "写后校验发现其他补丁变化",
+                    "Other patches changed during the write",
+                )
+                .into());
             }
         } else if !matches!(self.format, Format::Yaml) && after.rest != self.rest {
-            return Err("写后校验发现其他配置变化".into());
+            return Err(text(
+                "写后校验发现其他配置变化",
+                "Other settings changed during the write",
+            )
+            .into());
         }
         Ok(())
     }
@@ -423,8 +487,12 @@ impl Document {
         }
         match format {
             Format::Json => {
-                let value: Value = serde_json::from_str(&clean_json(raw)?)
-                    .map_err(|_| "配置文件的 JSON 格式有误")?;
+                let value: Value = serde_json::from_str(&clean_json(raw)?).map_err(|_| {
+                    text(
+                        "配置文件的 JSON 格式有误",
+                        "Invalid JSON in the configuration file",
+                    )
+                })?;
                 Ok(value
                     .get(key)
                     .and_then(Value::as_object)
@@ -432,8 +500,12 @@ impl Document {
                     .unwrap_or_default())
             }
             Format::Zcode => {
-                let value: Value = serde_json::from_str(&clean_json(raw)?)
-                    .map_err(|_| "配置文件的 JSON 格式有误")?;
+                let value: Value = serde_json::from_str(&clean_json(raw)?).map_err(|_| {
+                    text(
+                        "配置文件的 JSON 格式有误",
+                        "Invalid JSON in the configuration file",
+                    )
+                })?;
                 Ok(value
                     .get("mcp")
                     .and_then(|mcp| mcp.get("servers"))
@@ -442,9 +514,14 @@ impl Document {
                     .unwrap_or_default())
             }
             Format::Toml => {
-                let parsed: toml::Value =
-                    toml::from_str(raw).map_err(|_| "配置文件的 TOML 格式有误")?;
-                let value = serde_json::to_value(parsed).map_err(|_| "无法读取 TOML 内容")?;
+                let parsed: toml::Value = toml::from_str(raw).map_err(|_| {
+                    text(
+                        "配置文件的 TOML 格式有误",
+                        "Invalid TOML in the configuration file",
+                    )
+                })?;
+                let value = serde_json::to_value(parsed)
+                    .map_err(|_| text("无法读取 TOML 内容", "Cannot read the TOML content"))?;
                 Ok(value
                     .get(key)
                     .and_then(Value::as_object)
@@ -563,9 +640,14 @@ fn toml_item(value: &Value, inline: bool) -> Result<toml_edit::Item, String> {
         }
         Ok(item)
     } else {
-        let encoded = toml::to_string(&json!({"value": value})).map_err(|_| "TOML 编码失败")?;
-        let mut encoded: toml_edit::DocumentMut = encoded.parse().map_err(|_| "TOML 编码失败")?;
-        Ok(encoded.remove("value").ok_or("TOML 值编码失败")?)
+        let encoded = toml::to_string(&json!({"value": value}))
+            .map_err(|_| text("TOML 编码失败", "Failed to encode TOML"))?;
+        let mut encoded: toml_edit::DocumentMut = encoded
+            .parse()
+            .map_err(|_| text("TOML 编码失败", "Failed to encode TOML"))?;
+        Ok(encoded
+            .remove("value")
+            .ok_or(text("TOML 值编码失败", "Failed to encode the TOML value"))?)
     }
 }
 

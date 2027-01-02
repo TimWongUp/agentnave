@@ -1,6 +1,7 @@
 //! The office alone plays voice, and starts it. It publishes what it plays and listens to, so that
 //! the menu bar panel can stop it.
 
+use crate::preferences::general::text;
 use crate::response::Response;
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -33,17 +34,30 @@ pub fn request(
         ("GET", "/app/voice/player") => {
             Response::json(&PLAYER.lock().unwrap().shown.clone().unwrap_or(Value::Null))
         }
-        _ if method != "POST" => Response::error(405, "此操作只接受 POST"),
-        _ if action != Some("1") => Response::error(403, "缺少操作请求头"),
+        _ if method != "POST" => {
+            Response::error(405, text("此操作只接受 POST", "This action requires POST"))
+        }
+        _ if action != Some("1") => {
+            Response::error(403, text("缺少操作请求头", "Missing action header"))
+        }
         ("POST", "/app/voice/player") if label == OFFICE => match serde_json::from_slice(body) {
             Ok(shown) => {
                 published(app, shown);
                 Response::json(&json!({"ok": true}))
             }
-            Err(_) => Response::error(400, "播放状态格式不对"),
+            Err(_) => Response::error(
+                400,
+                text("播放状态格式不对", "Invalid playback status format"),
+            ),
         },
         ("POST", "/app/voice/player/command") if label == PANEL => stop(app, body),
-        _ => Response::error(403, "这个窗口不能操作语音播放"),
+        _ => Response::error(
+            403,
+            text(
+                "这个窗口不能操作语音播放",
+                "This window cannot control voice playback",
+            ),
+        ),
     }
 }
 
@@ -91,7 +105,7 @@ fn tell_panel(app: &AppHandle, shown: &Value) {
 fn stop(app: &AppHandle, body: &[u8]) -> Response {
     let click = serde_json::from_slice::<Value>(body).unwrap_or_default();
     if click["kind"] != "stop_all" {
-        return Response::error(400, "未知的语音操作");
+        return Response::error(400, text("未知的语音操作", "Unknown voice action"));
     }
     if let Some(office) = office_showing(app) {
         let _ = office.eval(event("agentnave:voice-command", &click));

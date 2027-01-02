@@ -1763,3 +1763,68 @@ fn the_extension_switch_starts_and_stops_general_memory() {
     assert!(!watcher.poll_if_changed());
     assert!(root.join("projects.md").is_file());
 }
+
+#[test]
+fn memory_l0_and_relocate_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = dir.path().join("mem");
+        std::fs::create_dir_all(&mem).unwrap();
+        let l0 = l0::generate(&mem);
+        assert!(l0.contains("Memory root:"), "unexpected l0: {l0}");
+        assert!(l0.contains("## Index"), "unexpected l0: {l0}");
+        assert!(
+            !l0.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "unexpected CJK in English L0: {l0}"
+        );
+
+        let err = relocate::relocate(dir.path(), dir.path(), "relative/path").unwrap_err();
+        assert!(err.contains("absolute path"), "unexpected error: {err}");
+        assert!(
+            !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "unexpected CJK in English error: {err}"
+        );
+    });
+}
+
+#[test]
+fn delete_line_missing_page_returns_409_in_both_zh_and_en() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mem = dir.path().join("mem");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&mem).unwrap();
+    std::fs::write(
+        data.join("settings.json"),
+        json!({
+            "version": 1,
+            "extensions": {"memory_dream": true},
+            "memory": {"root": mem.display().to_string()}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let host_state = Mutex::new(None);
+    let body = json!({"page": "missing.md", "line": "- [stated] test"}).to_string();
+
+    for (lang, expected_prefix) in [("zh", "未找到记忆页"), ("en", "Memory page not found:")]
+    {
+        crate::preferences::general::with_test_language(lang, || {
+            let res = request::request(
+                &data,
+                &host_state,
+                "POST",
+                "/app/memory/delete-line",
+                Some("1"),
+                body.as_bytes(),
+            );
+            assert_eq!(res.status, 409, "lang={lang} expected 409");
+            let parsed: Value = serde_json::from_slice(&res.body).unwrap();
+            let err = parsed["error"].as_str().unwrap();
+            assert!(
+                err.starts_with(expected_prefix),
+                "lang={lang} unexpected error: {err}"
+            );
+        });
+    }
+}

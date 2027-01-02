@@ -67,7 +67,11 @@ pub fn validate(field: &str, value: &Value) -> Result<(), String> {
             &name,
         ),
         "scale" if matches!(value.as_u64(), Some(90 | 100 | 115)) => Ok(()),
-        "scale" => Err(format!("{name} 必须为 90、100 或 115")),
+        "scale" => Err(text(
+            &format!("{name} 必须为 90、100 或 115"),
+            &format!("{name} must be 90, 100, or 115"),
+        )
+        .into()),
         "autostart" | "open_on_start" | "tray_count" | "keep_awake" | "battery_still"
         | "pause_unfocused"
             if value.is_boolean() =>
@@ -75,8 +79,15 @@ pub fn validate(field: &str, value: &Value) -> Result<(), String> {
             Ok(())
         }
         "autostart" | "open_on_start" | "tray_count" | "keep_awake" | "battery_still"
-        | "pause_unfocused" => Err(format!("{name} 必须为布尔值")),
-        _ => Err(format!("未知的设置项：{name}")),
+        | "pause_unfocused" => Err(text(
+            &format!("{name} 必须为布尔值"),
+            &format!("{name} must be a boolean"),
+        )
+        .into()),
+        _ => Err(format!(
+            "{}{name}",
+            text("未知的设置项：", "Unknown setting: ")
+        )),
     }
 }
 
@@ -103,7 +114,11 @@ pub fn current() -> Value {
 
 pub fn reject_autostart(preview: bool, changes: &Value) -> Result<(), String> {
     if preview && changes["general"].get("autostart").is_some() {
-        Err("预览版不可修改开机启动".into())
+        Err(text(
+            "预览版不可修改开机启动",
+            "Cannot change launch at login in preview builds",
+        )
+        .into())
     } else {
         Ok(())
     }
@@ -144,7 +159,35 @@ pub(crate) fn system_locale() -> String {
     "zh-CN".into()
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_LANGUAGE_OVERRIDE: std::cell::Cell<Option<&'static str>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+struct TestLanguageGuard(Option<&'static str>);
+
+#[cfg(test)]
+impl Drop for TestLanguageGuard {
+    fn drop(&mut self) {
+        TEST_LANGUAGE_OVERRIDE.with(|cell| cell.set(self.0));
+    }
+}
+
+#[cfg(test)]
+pub fn with_test_language<T>(lang: &str, f: impl FnOnce() -> T) -> T {
+    let normalized = if is_english_lang(lang) { "en" } else { "zh" };
+    let previous = TEST_LANGUAGE_OVERRIDE.with(|cell| cell.replace(Some(normalized)));
+    let _guard = TestLanguageGuard(previous);
+    f()
+}
+
 pub fn current_language() -> &'static str {
+    #[cfg(test)]
+    if let Some(lang) = TEST_LANGUAGE_OVERRIDE.with(|cell| cell.get()) {
+        return lang;
+    }
     LANGUAGE_CACHE.get_or_init(saved_language)
 }
 

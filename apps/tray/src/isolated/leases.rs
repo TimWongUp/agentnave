@@ -1,5 +1,6 @@
 //! Repository-level lock and per-worktree OS usage leases (`<common_dir>/agentnave/`).
 
+use crate::preferences::general::text;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -87,24 +88,49 @@ pub(crate) fn is_same_or_subpath(child: &Path, parent: &Path) -> bool {
 
 fn check_safe_dir(path: &Path) -> Result<(), String> {
     if is_link(path) {
-        return Err(format!("仓库锁路径存在不安全链接：{}", path.display()));
+        return Err(format!(
+            "{}{}",
+            text(
+                "仓库锁路径存在不安全链接：",
+                "Unsafe link in the repository lock path: "
+            ),
+            path.display()
+        ));
     }
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
-        Ok(meta) if !meta.is_dir() => Err(format!("仓库状态路径不是目录：{}", path.display())),
+        Ok(meta) if !meta.is_dir() => Err(format!(
+            "{}{}",
+            text(
+                "仓库状态路径不是目录：",
+                "Repository state path is not a directory: "
+            ),
+            path.display()
+        )),
         Ok(_) => Ok(()),
     }
 }
 
 fn check_safe_regular(path: &Path) -> Result<(), String> {
     if is_link(path) {
-        return Err(format!("锁文件存在不安全链接：{}", path.display()));
+        return Err(format!(
+            "{}{}",
+            text(
+                "锁文件存在不安全链接：",
+                "Unsafe link in the lock file path: "
+            ),
+            path.display()
+        ));
     }
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e.to_string()),
-        Ok(meta) if !meta.is_file() => Err(format!("锁路径不是普通文件：{}", path.display())),
+        Ok(meta) if !meta.is_file() => Err(format!(
+            "{}{}",
+            text("锁路径不是普通文件：", "Lock path is not a regular file: "),
+            path.display()
+        )),
         Ok(_) => Ok(()),
     }
 }
@@ -122,10 +148,21 @@ fn check_lease_regular(path: &Path) -> Result<bool, String> {
             }
             Err(e) => return Err(e.to_string()),
             Ok(meta) if !plain_entry(&meta) => {
-                return Err(format!("锁文件存在不安全链接：{}", path.display()));
+                return Err(format!(
+                    "{}{}",
+                    text(
+                        "锁文件存在不安全链接：",
+                        "Unsafe link in the lock file path: "
+                    ),
+                    path.display()
+                ));
             }
             Ok(meta) if !meta.is_file() => {
-                return Err(format!("锁路径不是普通文件：{}", path.display()));
+                return Err(format!(
+                    "{}{}",
+                    text("锁路径不是普通文件：", "Lock path is not a regular file: "),
+                    path.display()
+                ));
             }
             Ok(_) => return Ok(true),
         }
@@ -136,7 +173,8 @@ fn check_lease_regular(path: &Path) -> Result<bool, String> {
 fn state_dir(repo_common_dir: &Path) -> Result<PathBuf, String> {
     if is_link(repo_common_dir) || !repo_common_dir.is_dir() {
         return Err(format!(
-            "无效的 Git 公共目录：{}",
+            "{}{}",
+            text("无效的 Git 公共目录：", "Invalid Git common directory: "),
             repo_common_dir.display()
         ));
     }
@@ -147,7 +185,10 @@ fn state_dir(repo_common_dir: &Path) -> Result<PathBuf, String> {
 
 fn leases_dir(repo_common_dir: &Path, isolation_id: &str) -> Result<PathBuf, String> {
     if !valid_isolation_id(isolation_id) {
-        return Err(format!("无效的隔离目录 ID：{isolation_id}"));
+        return Err(format!(
+            "{}{isolation_id}",
+            text("无效的隔离目录 ID：", "Invalid Isolated directory ID: ")
+        ));
     }
     let base = state_dir(repo_common_dir)?.join("leases");
     check_safe_dir(&base)?;
@@ -198,13 +239,23 @@ fn try_lock_verified(path: &Path, create: bool) -> Result<Option<File>, TryLockE
         };
         let opened = match file.metadata() {
             Ok(meta) if meta.is_file() && plain_entry(&meta) => meta,
-            Ok(_) => return Err(TryLockError::Error(io::Error::other("锁不是普通文件"))),
+            Ok(_) => {
+                return Err(TryLockError::Error(io::Error::other(text(
+                    "锁不是普通文件",
+                    "The lock is not a regular file",
+                ))));
+            }
             Err(e) => return Err(TryLockError::Error(e)),
         };
         file.try_lock()?;
         let current = match fs::symlink_metadata(path) {
             Ok(meta) if meta.is_file() && plain_entry(&meta) => meta,
-            Ok(_) => return Err(TryLockError::Error(io::Error::other("锁不是普通文件"))),
+            Ok(_) => {
+                return Err(TryLockError::Error(io::Error::other(text(
+                    "锁不是普通文件",
+                    "The lock is not a regular file",
+                ))));
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) if maybe_delete_pending(&e, create) => {
                 thread::sleep(DELETE_PENDING_RETRY);
@@ -247,7 +298,11 @@ pub(crate) fn acquire_repo_lock(
             Ok(None) | Err(TryLockError::WouldBlock) => {
                 if Instant::now() >= deadline {
                     return Err(format!(
-                        "仓库隔离目录锁正忙，请稍后重试：{}",
+                        "{}{}",
+                        text(
+                            "仓库隔离目录锁正忙，请稍后重试：",
+                            "The repository's Isolated directory lock is busy. Try again later: "
+                        ),
                         repo_common_dir.display()
                     ));
                 }
@@ -293,7 +348,14 @@ pub(crate) fn has_active_leases(
     entries.sort();
     for entry in entries {
         if entry.extension().and_then(|ext| ext.to_str()) != Some("lock") {
-            return Err(format!("租约目录中存在异常文件：{}", entry.display()));
+            return Err(format!(
+                "{}{}",
+                text(
+                    "租约目录中存在异常文件：",
+                    "Unexpected file in the lease directory: "
+                ),
+                entry.display()
+            ));
         }
         if !check_lease_regular(&entry)? {
             continue;
@@ -317,7 +379,11 @@ pub(crate) fn remove_lease_dir_locked(
         return Ok(());
     }
     if has_active_leases(repo_common_dir, isolation_id)? {
-        return Err(format!("隔离目录 {isolation_id} 仍有活跃租约"));
+        return Err(text(
+            &format!("隔离目录 {isolation_id} 仍有活跃租约"),
+            &format!("Isolated directory {isolation_id} still has active leases"),
+        )
+        .to_owned());
     }
     let _ = fs::remove_dir(&dir);
     Ok(())

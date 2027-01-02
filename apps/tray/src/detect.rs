@@ -184,7 +184,16 @@ fn detected_with(
         probes
             .into_iter()
             .map(|(provider, probe)| {
-                let failed = || failure(provider, None, "探测异常结束");
+                let failed = || {
+                    failure(
+                        provider,
+                        None,
+                        crate::preferences::general::text(
+                            "探测异常结束",
+                            "Detection exited unexpectedly",
+                        ),
+                    )
+                };
                 (provider, probe.join().unwrap_or_else(|_| failed()))
             })
             .collect()
@@ -960,7 +969,11 @@ fn listed_models(
             })
             .and_then(|(source, models)| {
                 if models.is_empty() {
-                    Err("Pi 没有列出可用模型，请先运行 pi /login 或配置 auth.json".to_owned())
+                    Err(crate::preferences::general::text(
+                        "Pi 没有列出可用模型，请先运行 pi /login 或配置 auth.json",
+                        "Pi did not list any available models; run `pi /login` or configure auth.json first",
+                    )
+                    .to_owned())
                 } else {
                     Ok((source, models))
                 }
@@ -985,7 +998,7 @@ fn listed_models(
             }
             ("help", models)
         }),
-        _ => Err("未知 CLI".to_owned()),
+        _ => Err(crate::preferences::general::text("未知 CLI", "Unknown CLI").to_owned()),
     }
 }
 

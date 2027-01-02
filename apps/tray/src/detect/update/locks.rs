@@ -30,11 +30,19 @@ pub(super) struct Claim<'a> {
 impl Updates {
     pub(super) fn claim(&self, preview: bool, provider: &str) -> Result<Claim<'_>, String> {
         if preview {
-            return Err("预览版不执行 CLI 更新".into());
+            return Err(crate::preferences::general::text(
+                "预览版不执行 CLI 更新",
+                "Preview builds do not update CLIs",
+            )
+            .into());
         }
         let mut running = self.running.lock().unwrap_or_else(|p| p.into_inner());
         if !running.providers.insert(provider.to_owned()) {
-            return Err("已有 CLI 正在更新此 Provider，请稍后重试".into());
+            return Err(crate::preferences::general::text(
+                "已有 CLI 正在更新此 Provider，请稍后重试",
+                "An update for this CLI is already in progress; try again later",
+            )
+            .into());
         }
         Ok(Claim {
             updates: self,

@@ -479,8 +479,8 @@
     }
     setChecked(ui.topSeg, state.topN || current?.top_n || 10);
     const notes = [];
-    if (state.detail?.skipped) notes.push(L(`已跳过 ${state.detail.skipped} 行损坏数据`, `${state.detail.skipped} damaged lines skipped`));
-    if (state.detail?.truncated) notes.push(L("结果过大，只显示前面一部分", "Large result: only the first part is shown"));
+    if (state.detail?.skipped) notes.push(AN.plural ? AN.plural(state.detail.skipped, "已跳过 {count} 行损坏数据", "{count} corrupted line skipped", "{count} corrupted lines skipped") : L(`已跳过 ${state.detail.skipped} 行损坏数据`, state.detail.skipped === 1 ? "1 corrupted line skipped" : `${state.detail.skipped} corrupted lines skipped`));
+    if (state.detail?.truncated) notes.push(L("结果过大，只显示前面一部分", "Result is large; showing only the beginning"));
     ui.note.textContent = notes.join(" · ");
   }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::general::text;
 mod history;
 mod launcher;
 pub(crate) use history::{has_tool_history, tool_change};
@@ -44,7 +45,12 @@ pub(crate) fn upgrade_service_to(
     version: &str,
     archive: Option<&[u8]>,
 ) -> Result<ServiceUpgradeOutcome, String> {
-    let dirs = service_dirs(app).ok_or("宿主目录检测尚未完成，请稍后重试")?;
+    let dirs = service_dirs(app).ok_or_else(|| {
+        text(
+            "宿主目录检测尚未完成，请稍后重试",
+            "Host directory detection has not finished yet; try again shortly",
+        )
+    })?;
     let current = app
         .path()
         .app_data_dir()
@@ -54,8 +60,18 @@ pub(crate) fn upgrade_service_to(
     if let Some(outcome) = classify_service_state(current.as_deref(), version, INSTALL_VERSION) {
         return Ok(outcome);
     }
-    let uv = find_uv().ok_or("未找到 uv，请先安装 uv 或在终端运行升级命令")?;
-    let target = version_dirs(app, &dirs, version).ok_or("无法定位应用数据目录")?;
+    let uv = find_uv().ok_or_else(|| {
+        text(
+            "未找到 uv，请先安装 uv 或在终端运行升级命令",
+            "uv not found; install uv first or run the upgrade command in a terminal",
+        )
+    })?;
+    let target = version_dirs(app, &dirs, version).ok_or_else(|| {
+        text(
+            "无法定位应用数据目录",
+            "Could not locate app data directory",
+        )
+    })?;
     install_service_version(&uv, &target, version, archive)?;
     cleanup::register(&target.tools.join("agentnave"));
     write_active(app, version, &target)?;
@@ -104,7 +120,7 @@ pub(crate) fn run(uv: &Path, args: &[&str], dirs: &ToolDirs) -> Result<(), Strin
         .rev()
         .map(str::trim)
         .find(|line| !line.is_empty())
-        .unwrap_or("uv 返回失败");
+        .unwrap_or_else(|| text("uv 返回失败", "uv exited with an error"));
     Err(reason.chars().take(200).collect())
 }
 
@@ -114,11 +130,17 @@ pub(crate) fn output_within(
     limit: Duration,
 ) -> Result<std::process::Output, String> {
     crate::process::output(command, limit).map_err(|error| match error {
-        crate::process::OutputError::Timeout => format!(
-            "超过 {} 分钟没有完成，请检查网络后重试",
-            limit.as_secs() / 60
-        ),
-        crate::process::OutputError::Reader => "uv 进程读取失败".to_owned(),
+        crate::process::OutputError::Timeout => {
+            let mins = limit.as_secs() / 60;
+            text(
+                &format!("超过 {mins} 分钟没有完成，请检查网络后重试"),
+                &format!("Timed out after {mins} minutes; check your network and try again"),
+            )
+            .to_owned()
+        }
+        crate::process::OutputError::Reader => {
+            text("uv 进程读取失败", "Failed to read output from uv").to_owned()
+        }
         crate::process::OutputError::Io(error) => error.to_string(),
     })
 }
@@ -209,7 +231,10 @@ pub(crate) fn install_service_version(
     archive: Option<&[u8]>,
 ) -> Result<(), String> {
     let embedded = if version == INSTALL_VERSION {
-        Some(extract_wheel(EMBEDDED_WHEEL, INSTALL_VERSION).ok_or("内嵌 wheel 版本不匹配")?)
+        Some(
+            extract_wheel(EMBEDDED_WHEEL, INSTALL_VERSION)
+                .ok_or_else(|| text("内嵌 wheel 版本不匹配", "Embedded wheel version mismatch"))?,
+        )
     } else {
         archive.and_then(|bytes| wheel_from_archive(bytes, version))
     };
@@ -220,7 +245,9 @@ pub(crate) fn install_service_version(
             .path()
             .join(format!("agentnave-{version}-py3-none-any.whl"));
         fs::write(&file, wheel).map_err(|error| error.to_string())?;
-        let source = file.to_str().ok_or("临时目录路径无效")?;
+        let source = file
+            .to_str()
+            .ok_or_else(|| text("临时目录路径无效", "Invalid temporary directory path"))?;
         let online = run(
             uv,
             &["tool", "install", "--force", "--python", "3.12", source],
@@ -253,10 +280,12 @@ pub(crate) fn install_service_version(
         // Dependencies still missing from the cache: the direct index was unreachable, so try a
         // mirror before giving up. This is the only path that needs the network.
         let Some(mirrored) = with_mirror(dirs) else {
-            return Err(format!(
-                "{}（已保留指定的软件源，请检查其网络或依赖配置）",
-                online.unwrap_err()
-            ));
+            let err = online.unwrap_err();
+            return Err(text(
+                &format!("{err}（已保留指定的软件源，请检查其网络或依赖配置）"),
+                &format!("{err} (kept your configured package index; check its network or dependency settings)"),
+            )
+            .to_owned());
         };
         if run(
             uv,
@@ -267,10 +296,12 @@ pub(crate) fn install_service_version(
         {
             return Ok(());
         }
-        return Err(format!(
-            "{}（首次安装需要联网下载依赖：直连与镜像均失败，可设置 UV_DEFAULT_INDEX 或使用代理）",
-            online.unwrap_err()
-        ));
+        let err = online.unwrap_err();
+        return Err(text(
+            &format!("{err}（首次安装需要联网下载依赖：直连与镜像均失败，可设置 UV_DEFAULT_INDEX 或使用代理）"),
+            &format!("{err} (first install requires network access for dependencies: both direct and mirror indexes failed; set UV_DEFAULT_INDEX or configure a proxy)"),
+        )
+        .to_owned());
     }
     let source = format!("git+{REPOSITORY}@v{version}");
     run(
@@ -496,7 +527,13 @@ pub(crate) fn write_active_manifest(base: &Path, value: &Value) -> Result<(), St
     #[cfg(unix)]
     if let Err(error) = value["bin"]
         .as_str()
-        .ok_or_else(|| "active.json 缺少启动器路径".to_owned())
+        .ok_or_else(|| {
+            text(
+                "active.json 缺少启动器路径",
+                "active.json is missing the launcher path",
+            )
+            .to_owned()
+        })
         .and_then(|bin| launcher::write(base, Path::new(bin)))
     {
         let _ = std::fs::remove_file(&staging);
@@ -524,11 +561,18 @@ pub(crate) fn write_active_manifest(base: &Path, value: &Value) -> Result<(), St
         };
         if let Err(error) = rollback {
             return Err(format!(
-                "无法写入 active.json，恢复固定启动器也失败：{error}"
+                "{}{error}",
+                text(
+                    "无法写入 active.json，恢复固定启动器也失败：",
+                    "Failed to write active.json, and restoring the fixed launcher also failed: ",
+                )
             ));
         }
     }
-    Err(last.map_or_else(|| "无法写入 active.json".into(), |error| error.to_string()))
+    Err(last.map_or_else(
+        || text("无法写入 active.json", "Failed to write active.json").into(),
+        |error| error.to_string(),
+    ))
 }
 
 /// A note with the upgrade command when the installed service is older than this app.

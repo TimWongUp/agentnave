@@ -588,7 +588,7 @@
 
   function overall(data) {
     const o = data.overall || {};
-    if (!num(o.total_tokens) && !num(o.total_calls)) return [empty(data.scanning ? L("正在统计，请稍候", "Counting, please wait") : L("这段时间没有用量记录", "No usage in this period"))];
+    if (!num(o.total_tokens) && !num(o.total_calls)) return [empty(data.scanning ? L("正在统计，请稍候", "Counting…") : L("这段时间没有用量记录", "No usage in this period"))];
     const { grain, buckets, nowIdx, midnightIdx } = normalizeBuckets(data), items = buildSeriesItems(data, buckets);
     const totals = buckets.map(b => state.metric === "cost" ? num(b.cost_usd) : tokValue(b)), total = metricValue(o);
 
@@ -708,7 +708,7 @@
   }
   function projects(data) {
     const list = [...(data.projects || [])].sort((a, b) => (a.key === "other") - (b.key === "other") || num(b.total?.cost_usd) - num(a.total?.cost_usd) || num(b.total?.total_tokens) - num(a.total?.total_tokens));
-    if (!list.length) return [empty(data.scanning ? L("正在首次扫描，请稍候", "Scanning for the first time, please wait") : L("还没有项目用量记录", "No project usage yet"))];
+    if (!list.length) return [empty(data.scanning ? L("正在首次扫描，请稍候", "Running first scan…") : L("还没有项目用量记录", "No project usage yet"))];
     const hasAgents = list.some(p => num(p.boss?.total_tokens) > 0 || num(p.workers?.total_tokens) > 0 || num(p.boss?.calls) > 0 || num(p.workers?.calls) > 0);
     const hasNative = list.some(p => p.native != null || (p.by_provider || []).some(bp => bp.native_tokens != null));
     const showAgents = hasAgents || !hasNative, showNative = hasNative, allTotal = list.reduce((a, p) => a + metricValue(p.total), 0);

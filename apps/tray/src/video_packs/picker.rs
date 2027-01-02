@@ -47,5 +47,9 @@ pub(crate) fn choose(
     _app: &tauri::AppHandle,
     _can_create: bool,
 ) -> Result<Option<PathBuf>, String> {
-    Err("此平台暂不支持选择文件夹".into())
+    Err(crate::preferences::general::text(
+        "此平台暂不支持选择文件夹",
+        "Folder picking is not supported on this platform",
+    )
+    .into())
 }

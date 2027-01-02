@@ -24,8 +24,8 @@
   function windowName(w) {
     const m = Number(w.minutes) || 0;
     const base = m === 300 ? L("5 小时", "5 hours") : m === 10080 ? L("每周", "Weekly")
-      : m % 1440 === 0 ? L(`${m / 1440} 天`, `${m / 1440} days`)
-        : m % 60 === 0 ? L(`${m / 60} 小时`, `${m / 60} hours`) : L(`${m} 分钟`, `${m} min`);
+      : m % 1440 === 0 ? AN.plural(m / 1440, "{count} 天", "{count} day", "{count} days")
+        : m % 60 === 0 ? AN.plural(m / 60, "{count} 小时", "{count} hour", "{count} hours") : L(`${m} 分钟`, `${m} min`);
     return w.model ? `${base} · ${w.model}` : base;
   }
   function resetText(ms, now) {

@@ -8,6 +8,24 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[test]
+fn specialist_errors_are_english_in_en_mode() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("bots.json"), "{").unwrap();
+    crate::preferences::general::with_test_language("en", || {
+        let error = store::read_bots(root.path()).unwrap_err();
+        assert_eq!(error.status, 409);
+        assert!(
+            error.message.starts_with("Invalid format in bots.json: "),
+            "{}",
+            error.message
+        );
+        assert!(error.message.is_ascii(), "{}", error.message);
+        let path_error = store::resolve_within_dir(root.path(), &["/outside"]).unwrap_err();
+        assert_eq!(path_error, "The memory path must be relative");
+    });
+}
+
 fn seed_clean_accounts(root: &Path, home: &Path) {
     let claude_dir = home.join(".agentnave-accounts/claude/a1");
     let codex_dir = home.join(".agentnave-accounts/codex/a2");

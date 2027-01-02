@@ -9,6 +9,7 @@ mod tests;
 
 use crate::bots::{self, BotSkillRef};
 use crate::data_files::write_atomic;
+use crate::preferences::general::text;
 use crate::private_keys::{mask_key, write_private_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -179,7 +180,7 @@ pub(crate) fn valid_skill(skill: &LibrarySkill) -> Result<(), String> {
         || !valid_text(&skill.name, 120, true)
         || !valid_text(&skill.description, 500, false)
     {
-        return Err("invalid skill metadata".into());
+        return Err(text("技能信息无效", "Invalid Skill metadata").into());
     }
     let reference = BotSkillRef {
         root: skill.root.clone(),
@@ -268,7 +269,11 @@ pub(crate) fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {
         || mcp.command.contains(['\0', '\r', '\n'])
         || command_self_invokes(&mcp.command, &mcp.args)
     {
-        return Err("invalid MCP metadata or self-invoking command".into());
+        return Err(text(
+            "MCP 信息无效或命令会调用 AgentNave 自身",
+            "Invalid MCP metadata or a command that invokes AgentNave itself",
+        )
+        .into());
     }
     if mcp.args.len() > 64
         || mcp.env.len() > 64
@@ -279,12 +284,20 @@ pub(crate) fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {
             .iter()
             .any(|(key, value)| !valid_env_key(key) || value.contains('\0'))
     {
-        return Err("invalid MCP argument or environment value".into());
+        return Err(text(
+            "MCP 参数或环境变量值无效",
+            "Invalid MCP argument or environment variable value",
+        )
+        .into());
     }
     let mut secrets = HashSet::new();
     for key in &mcp.secret_env_keys {
         if !valid_env_key(key) || !secrets.insert(key) || mcp.env.contains_key(key) {
-            return Err("invalid or overlapping MCP secret environment key".into());
+            return Err(text(
+                "MCP 密钥环境变量名无效或重复",
+                "Invalid or conflicting MCP secret environment variable name",
+            )
+            .into());
         }
     }
     if let Some(cwd) = &mcp.cwd
@@ -293,12 +306,12 @@ pub(crate) fn valid_mcp(mcp: &LibraryMcp) -> Result<(), String> {
                 .split(['/', '\\'])
                 .any(|part| matches!(part, "." | "..")))
     {
-        return Err("invalid MCP cwd".into());
+        return Err(text("MCP 工作目录无效", "Invalid MCP working directory").into());
     }
     if let Some(host) = &mcp.source_host
         && !valid_text(host, 64, true)
     {
-        return Err("invalid MCP source host".into());
+        return Err(text("MCP 来源宿主无效", "Invalid MCP source host").into());
     }
     Ok(())
 }
@@ -309,7 +322,11 @@ pub(crate) fn validate_library(file: &LibraryFile) -> Result<(), String> {
         || file.mcps.len() > MAX_MCPS
         || file.bot_mcps.len() > MAX_SKILLS
     {
-        return Err("invalid library version or count".into());
+        return Err(text(
+            "库版本或条目数量无效",
+            "Invalid library version or item count",
+        )
+        .into());
     }
     let mut skill_ids = HashSet::new();
     let mut skill_paths = HashSet::new();
@@ -318,14 +335,18 @@ pub(crate) fn validate_library(file: &LibraryFile) -> Result<(), String> {
         if !skill_ids.insert(skill.id.clone())
             || !skill_paths.insert((root_key(&skill.root), skill.path.clone()))
         {
-            return Err("duplicate skill id or root/path".into());
+            return Err(text(
+                "技能 ID 或库内路径重复",
+                "Duplicate Skill ID or path in the same library",
+            )
+            .into());
         }
     }
     let mut mcp_ids = HashSet::new();
     for mcp in &file.mcps {
         valid_mcp(mcp)?;
         if !mcp_ids.insert(mcp.id.clone()) {
-            return Err("duplicate MCP id".into());
+            return Err(text("MCP ID 重复", "Duplicate MCP server ID").into());
         }
     }
     for (bot, ids) in &file.bot_mcps {
@@ -335,7 +356,11 @@ pub(crate) fn validate_library(file: &LibraryFile) -> Result<(), String> {
             || ids.iter().collect::<HashSet<_>>().len() != ids.len()
             || ids.iter().any(|id| !mcp_ids.contains(id))
         {
-            return Err("invalid bot MCP assignment".into());
+            return Err(text(
+                "专业员工的 MCP 绑定无效",
+                "Invalid MCP assignment for this Specialist",
+            )
+            .into());
         }
     }
     Ok(())
@@ -343,7 +368,7 @@ pub(crate) fn validate_library(file: &LibraryFile) -> Result<(), String> {
 
 pub(crate) fn validate_keys(file: &LibraryKeysFile) -> Result<(), String> {
     if file.version != 1 || file.mcps.len() > MAX_MCPS {
-        return Err("invalid library keys version".into());
+        return Err(text("库密钥文件版本无效", "Invalid key file version").into());
     }
     for (id, values) in &file.mcps {
         if !valid_id(id)
@@ -352,7 +377,7 @@ pub(crate) fn validate_keys(file: &LibraryKeysFile) -> Result<(), String> {
                 .iter()
                 .any(|(key, value)| !valid_env_key(key) || value.is_empty() || value.contains('\0'))
         {
-            return Err("invalid library key metadata".into());
+            return Err(text("库密钥信息无效", "Invalid library key metadata").into());
         }
     }
     Ok(())
@@ -371,14 +396,18 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))))
     {
-        return Err("invalid proposal metadata".into());
+        return Err(text("提议信息无效", "Invalid proposal metadata").into());
     }
     if proposal.skills.is_empty()
         && proposal.mcps.is_empty()
         && proposal.bot_assignments.is_empty()
         && proposal.new_bots.is_empty()
     {
-        return Err("proposal must contain a change".into());
+        return Err(text(
+            "提议至少要包含一项改动",
+            "A proposal must include at least one change",
+        )
+        .into());
     }
     let mut skills = HashSet::new();
     let mut skill_paths = HashSet::new();
@@ -387,14 +416,22 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
         if !skills.insert(skill.id.clone())
             || !skill_paths.insert((root_key(&skill.root), skill.path.clone()))
         {
-            return Err("duplicate proposal skill".into());
+            return Err(text(
+                "提议中有重复技能",
+                "The proposal contains a duplicate Skill",
+            )
+            .into());
         }
     }
     let mut mcps = HashSet::new();
     for mcp in &proposal.mcps {
         valid_mcp(mcp)?;
         if !mcps.insert(mcp.id.clone()) {
-            return Err("duplicate proposal MCP".into());
+            return Err(text(
+                "提议中有重复 MCP",
+                "The proposal contains a duplicate MCP server",
+            )
+            .into());
         }
     }
     if proposal.skills.len() > MAX_SKILLS
@@ -402,7 +439,11 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
         || proposal.bot_assignments.len() > MAX_SKILLS
         || proposal.new_bots.len() > MAX_NEW_BOTS
     {
-        return Err("proposal exceeds maximum item limits".into());
+        return Err(text(
+            "提议的条目数量超过上限",
+            "The proposal exceeds the item limit",
+        )
+        .into());
     }
     let mut bots = HashSet::new();
     let valid_list = |ids: &[String]| {
@@ -423,7 +464,11 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
                 && assignment.add_mcps.is_empty()
                 && assignment.remove_mcps.is_empty()
         {
-            return Err("invalid or empty bot assignment".into());
+            return Err(text(
+                "专业员工的绑定无效或为空",
+                "The Specialist assignment is invalid or empty",
+            )
+            .into());
         }
     }
     let mut new_ids = HashSet::new();
@@ -434,7 +479,11 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
             || !valid_text(&bot.description, 200, true)
             || !valid_text(&bot.persona, MAX_PERSONA_CHARS, false)
         {
-            return Err("invalid or duplicate new specialist".into());
+            return Err(text(
+                "新专业员工信息无效或 ID 重复",
+                "Invalid new Specialist details or duplicate ID",
+            )
+            .into());
         }
         let mut seat = serde_json::Map::new();
         seat.insert("provider".into(), json!(bot.provider));
@@ -451,7 +500,10 @@ pub(crate) fn validate_proposal(proposal: &LibraryProposal) -> Result<(), String
         if !bot.fallbacks.is_empty() {
             seat.insert("fallbacks".into(), Value::Array(bot.fallbacks.clone()));
         }
-        crate::members::validate_seat(&Value::Object(seat), "新员工固定工位")?;
+        crate::members::validate_seat(
+            &Value::Object(seat),
+            text("新员工固定工位", "Dedicated Seat for the new Specialist"),
+        )?;
     }
     Ok(())
 }
@@ -466,11 +518,12 @@ pub(crate) fn root_key(root: &str) -> String {
 }
 
 pub(crate) fn read_regular_bytes(path: &Path) -> Result<Vec<u8>, String> {
-    let meta = fs::symlink_metadata(path).map_err(|_| "文件不存在".to_owned())?;
+    let meta =
+        fs::symlink_metadata(path).map_err(|_| text("文件不存在", "File not found").to_owned())?;
     if !meta.is_file() || meta.file_type().is_symlink() {
-        return Err("文件必须是普通文件".into());
+        return Err(text("文件必须是普通文件", "Expected a regular file").into());
     }
-    fs::read(path).map_err(|_| "无法读取库文件".to_owned())
+    fs::read(path).map_err(|_| text("无法读取库文件", "Cannot read the library file").to_owned())
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -479,19 +532,26 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 
 pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
     let data = read_regular_bytes(path)?;
-    serde_json::from_slice(&data).map_err(|_| "库文件格式错误".into())
+    serde_json::from_slice(&data)
+        .map_err(|_| text("库文件格式错误", "Invalid library file format").into())
 }
 
 pub(crate) fn read_library_sha(root: &Path) -> Result<String, String> {
     let path = root.join("library.json");
     match fs::symlink_metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(_) => Err("无法读取 library.json".into()),
+        Err(_) => Err(text("无法读取 library.json", "Cannot read library.json").into()),
         Ok(meta) => {
             if !meta.is_file() || meta.file_type().is_symlink() {
-                return Err("library.json 必须是普通文件".into());
+                return Err(text(
+                    "library.json 必须是普通文件",
+                    "library.json must be a regular file",
+                )
+                .into());
             }
-            let bytes = fs::read(&path).map_err(|_| "无法读取 library.json".to_owned())?;
+            let bytes = fs::read(&path).map_err(|_| {
+                text("无法读取 library.json", "Cannot read library.json").to_owned()
+            })?;
             Ok(format!("{:x}", Sha256::digest(bytes)))
         }
     }
@@ -536,19 +596,21 @@ pub(crate) fn save_library(root: &Path, file: &LibraryFile) -> Result<(), String
     write_atomic(
         root,
         "library.json",
-        &serde_json::to_value(file).map_err(|_| "无法编码库文件")?,
+        &serde_json::to_value(file)
+            .map_err(|_| text("无法编码库文件", "Cannot encode the library file"))?,
     )
 }
 
 pub(crate) fn save_keys(root: &Path, file: &LibraryKeysFile) -> Result<(), String> {
     if crate::PREVIEW {
-        return Err("预览版不保存 MCP 密钥".into());
+        return Err(text("预览版不保存 MCP 密钥", "Preview does not save MCP secrets").into());
     }
     validate_keys(file)?;
     write_private_json(
         root,
         "library-keys.json",
-        &serde_json::to_value(file).map_err(|_| "无法编码密钥文件")?,
+        &serde_json::to_value(file)
+            .map_err(|_| text("无法编码密钥文件", "Cannot encode the key file"))?,
     )
 }
 

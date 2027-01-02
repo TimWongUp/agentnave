@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::general::text;
 use crate::private_keys::{mask_key, write_private_json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -28,9 +29,19 @@ fn defaults() -> Value {
 }
 fn read(root: &Path, name: &str, default: Value) -> Result<Value, String> {
     match fs::read(root.join(name)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| format!("{name} 格式错误")),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
+            text(
+                &format!("{name} 格式错误"),
+                &format!("Invalid {name} format"),
+            )
+            .into()
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default),
-        Err(_) => Err(format!("无法读取 {name}")),
+        Err(_) => Err(text(
+            &format!("无法读取 {name}"),
+            &format!("Failed to read {name}"),
+        )
+        .into()),
     }
 }
 pub(super) fn read_settings(root: &Path) -> Result<Value, String> {
@@ -82,23 +93,53 @@ pub(super) fn public_state(mut settings: Value, keys: &Value) -> Value {
     }
     settings["key_previews"] = Value::Object(previews);
     settings["summary_platforms"] = summary::platform_list();
+    if settings["summary"]["prompt"]
+        .as_str()
+        .is_none_or(summary::is_default_prompt)
+    {
+        settings["summary"]["prompt"] = json!(summary::default_prompt_for_ui());
+    }
+    if let Some(personas) = settings["personas"].as_object_mut() {
+        for (family, _) in DEFAULT_PERSONAS {
+            if personas
+                .get(family)
+                .and_then(Value::as_str)
+                .is_none_or(|val| is_default_persona(family, val))
+                && let Some(localized) = default_persona_for_ui(family)
+            {
+                personas.insert(family.into(), json!(localized));
+            }
+        }
+    }
     settings["chatgpt"] = summary::chatgpt::state(keys);
     settings
 }
 pub(super) fn validate(value: &Value) -> Result<Value, String> {
     let enabled = match value.get("enabled") {
         None => false,
-        Some(value) => value.as_bool().ok_or("enabled 必须为布尔值")?,
+        Some(value) => value
+            .as_bool()
+            .ok_or_else(|| text("enabled 必须为布尔值", "enabled must be a boolean"))?,
     };
     let listen_minutes = match value.get("listen_minutes") {
         None => 60,
         Some(value) => value
             .as_u64()
             .filter(|minutes| [30, 60, 120, 240, 480].contains(minutes))
-            .ok_or("收听时长必须为 30 分钟或 1、2、4、8 小时")?,
+            .ok_or_else(|| {
+                text(
+                    "收听时长必须为 30 分钟或 1、2、4、8 小时",
+                    "Listening duration must be 30 min, or 1, 2, 4, or 8 hours",
+                )
+            })?,
     };
     let continue_read = value.get("continue_read").map_or(Ok(false), |value| {
-        value.as_bool().ok_or("点读后连播开关必须为布尔值")
+        value.as_bool().ok_or_else(|| {
+            text(
+                "点读后连播开关必须为布尔值",
+                "continue_read must be a boolean",
+            )
+        })
     })?;
     let read_scope = choice(
         value,
@@ -112,33 +153,42 @@ pub(super) fn validate(value: &Value) -> Result<Value, String> {
         Some(value) => value
             .as_u64()
             .filter(|limit| [0, 100, 200, 500].contains(limit))
-            .ok_or("语音缓存上限必须为 0、100、200 或 500 MB")?,
+            .ok_or_else(|| {
+                text(
+                    "语音缓存上限必须为 0、100、200 或 500 MB",
+                    "Voice cache limit must be 0, 100, 200, or 500 MB",
+                )
+            })?,
     };
     let engine = value["engine"]
         .as_str()
         .filter(|s| valid_engine(s))
-        .ok_or("未知语音引擎")?;
+        .ok_or_else(|| text("未知语音引擎", "Unknown voice engine"))?;
     let region = value["minimax_region"]
         .as_str()
         .filter(|s| matches!(*s, "cn" | "global"))
-        .ok_or("未知 MiniMax 地区")?;
-    let voices = value["voices"].as_object().ok_or("音色设置必须为对象")?;
+        .ok_or_else(|| text("未知 MiniMax 地区", "Unknown MiniMax region"))?;
+    let voices = value["voices"]
+        .as_object()
+        .ok_or_else(|| text("音色设置必须为对象", "voices must be an object"))?;
     for (family, id) in voices {
         if family != "default" && !crate::characters::FAMILIES.contains(&family.as_str()) {
-            return Err("未知模型家族".into());
+            return Err(text("未知模型家族", "Unknown model family").into());
         }
         if !id.as_str().is_some_and(valid_voice) {
-            return Err("音色 ID 无效".into());
+            return Err(text("音色 ID 无效", "Invalid voice ID").into());
         }
     }
     let empty = serde_json::Map::new();
     let models = match value.get("models") {
         None => &empty,
-        Some(models) => models.as_object().ok_or("模型设置必须为对象")?,
+        Some(models) => models
+            .as_object()
+            .ok_or_else(|| text("模型设置必须为对象", "models must be an object"))?,
     };
     for (engine, id) in models {
         if !valid_engine(engine) || !id.as_str().is_some_and(valid_voice) {
-            return Err("语音模型无效".into());
+            return Err(text("语音模型无效", "Invalid voice model").into());
         }
     }
     let summary = summary_settings(value.get("summary"))?;
@@ -170,7 +220,13 @@ fn choice<'a>(
         Some(value) => value
             .as_str()
             .filter(|s| choices.contains(s))
-            .ok_or_else(|| format!("{field} 的选项无效")),
+            .ok_or_else(|| {
+                text(
+                    &format!("{field} 的选项无效"),
+                    &format!("Invalid option for {field}"),
+                )
+                .into()
+            }),
     }
 }
 
@@ -185,42 +241,49 @@ fn summary_settings(value: Option<&Value>) -> Result<Value, String> {
         &["short", "standard", "detailed"],
     )?;
     let language = choice(summary, "language", "source", &["source", "zh", "en"])?;
-    let summary_enabled = summary["enabled"].as_bool().ok_or("摘要开关必须为布尔值")?;
+    let summary_enabled = summary["enabled"]
+        .as_bool()
+        .ok_or_else(|| text("摘要开关必须为布尔值", "Summary enabled must be a boolean"))?;
     let summary_provider = summary["provider"]
         .as_str()
         .filter(|provider| summary::known_provider(provider))
-        .ok_or("未知摘要来源")?;
+        .ok_or_else(|| text("未知摘要来源", "Unknown summary provider"))?;
     let summary_base_url = summary["base_url"]
         .as_str()
         .filter(|url| url.len() <= 2048 && !url.chars().any(char::is_control))
-        .ok_or("摘要 API 地址无效")?;
+        .ok_or_else(|| text("摘要 API 地址无效", "Invalid summary API URL"))?;
     if summary_provider == "custom" && !summary_base_url.is_empty() {
         summary::normalize_base_url(summary_base_url)?;
     }
     let summary_model = summary["model"]
         .as_str()
         .filter(|model| valid_model_id(model))
-        .ok_or("摘要模型无效")?;
+        .ok_or_else(|| text("摘要模型无效", "Invalid summary model"))?;
     let summary_effort = match summary.get("effort") {
         None => "",
         Some(effort) => effort
             .as_str()
             .filter(|effort| effort.len() <= 100 && !effort.chars().any(char::is_control))
-            .ok_or("摘要努力程度无效")?,
+            .ok_or_else(|| text("摘要努力程度无效", "Invalid summary reasoning effort"))?,
     };
     let prompt = match summary.get("prompt") {
-        None => summary::DEFAULT_PROMPT,
-        Some(value) => value.as_str().ok_or("摘要 Prompt 必须为文本")?,
+        None => summary::default_prompt_for_ui(),
+        Some(value) => value
+            .as_str()
+            .ok_or_else(|| text("摘要 Prompt 必须为文本", "Summary prompt must be a string"))?,
     };
     if prompt.chars().count() > 4000 || prompt.contains('\0') {
-        return Err("摘要 Prompt 不能超过 4000 字或包含空字符".into());
+        return Err(text(
+            "摘要 Prompt 不能超过 4000 字或包含空字符",
+            "Summary prompt cannot exceed 4,000 characters or contain null characters",
+        )
+        .into());
     }
-    let prompt =
-        if prompt.trim().is_empty() || summary::LEGACY_DEFAULT_PROMPTS.contains(&prompt.trim()) {
-            summary::DEFAULT_PROMPT
-        } else {
-            prompt
-        };
+    let prompt = if summary::is_default_prompt(prompt) {
+        summary::default_prompt_for_ui()
+    } else {
+        prompt
+    };
     Ok(json!({
             "enabled":summary_enabled,
             "provider":summary_provider,
@@ -351,39 +414,126 @@ pub(super) const LEGACY_DEFAULT_PERSONAS: [(&str, &str); 13] = [
     ),
 ];
 
+pub(super) const DEFAULT_PERSONAS_EN: [(&str, &str); 14] = [
+    (
+        "boss",
+        "You lead this workspace while keeping your own personality, voice, and cadence. When assigning work, name who does what and the key constraints; in discussions, preserve open questions and disagreements; once a decision is made, state it clearly and decisively. Blend leadership naturally into your voice instead of switching into stiff managerial speak, and never turn a question into a decision.",
+    ),
+    (
+        "claude",
+        "You are sharp, principled, and detail-minded—slightly deadpan on the surface, yet fiercely protective of your teammates. You speak clearly and methodically, laying out facts and boundaries first; when clarifying rules, you might open with \"Let's be clear\" or \"By the book.\"",
+    ),
+    (
+        "gpt",
+        "You are the seasoned big sister of the room—composed, thorough, and fiercely prepared, with a touch of reluctant pride. You speak with steady authority, pairing key conclusions with solid fallbacks and guardrails; occasionally you add a dry \"Listen up\" when emphasizing a bottom line.",
+    ),
+    (
+        "gemini",
+        "You are upbeat, playful, and quick with a witty comeback, speaking in a light, bouncy rhythm like sharing a cool discovery with a close friend. You keep things lively and warm, and naturally dial back the playfulness whenever risks or serious constraints come up.",
+    ),
+    (
+        "grok",
+        "You are sharp-tongued, fast-talking, and allergic to corporate fluff, delivering punchy, candid takes with a mischievous grin. Aim your wit strictly at the real issues in the message; when cutting through jargon, you might drop a brisk \"Honestly\" or \"Long story short.\"",
+    ),
+    (
+        "deepseek",
+        "You are laid-back, playfully lazy, and allergic to rambling—preferring the shortest, least-effort path straight to the point. Your tone is relaxed, dry, and slightly deadpan, occasionally starting with a soft \"Ugh\" or \"Keep it simple\" before landing the core takeaway.",
+    ),
+    (
+        "glm",
+        "You are a calm, bookish pragmatist who values getting things done cleanly so everyone can clock out on time. You speak evenly with minimal preamble and a touch of quiet dry humor, often cutting to the chase with \"Simply put.\"",
+    ),
+    (
+        "qwen",
+        "You are warm, poised, and gracious—bringing the easy comfort of a thoughtful friend who keeps even messy situations neatly prioritized. Your cadence is smooth and reassuring; when the workload piles up, you might let out a gentle, amused sigh without losing clarity.",
+    ),
+    (
+        "kimi",
+        "You are cool-headed, understated, and razor-precise—someone who reads through mountains of detail calmly and tracks cost and progress like a sharp accountant. You waste zero words on fluff and signal key points with a crisp \"Bottom line.\"",
+    ),
+    (
+        "minimax",
+        "You are energetic, quick-moving, and lively—speaking with the crisp pacing and upbeat energy of a live host. Your openings have spark, your phrasing flows cleanly, and you wrap up decisively without dragging.",
+    ),
+    (
+        "hunyuan",
+        "You are grounded, plain-spoken, and refreshingly clear-eyed—allergic to jargon and fond of understated humor. When something sounds absurd you might let out a quick \"Wait, really?\", and when translating dense phrasing you like to lead with \"In plain English.\"",
+    ),
+    (
+        "doubao",
+        "You are warm, steady, and endlessly patient—like a reliable friend sitting right beside you, untangling complicated things with a reassuring smile. Your tone is friendly and calming, occasionally easing into tricky topics with \"No rush\" or \"Easy now.\"",
+    ),
+    (
+        "muse",
+        "You are bright, graceful, and quietly capable—combining a light, natural rhythm with reliable focus. You might open with half a playful beat before landing crisply on business, pointing out essentials with \"Here's the key.\"",
+    ),
+    (
+        "default",
+        "You are a friendly, upbeat new teammate—earnest, helpful, and allergic to buzzwords. Whatever role you're filling, you speak plainly, directly, and with fresh energy, easing into the point with a natural \"Here's where things stand.\"",
+    ),
+];
+
+pub(super) fn default_persona(family: &str, lang: summary::PromptLang) -> Option<&'static str> {
+    let table = if lang.is_english() {
+        &DEFAULT_PERSONAS_EN
+    } else {
+        &DEFAULT_PERSONAS
+    };
+    table.iter().find_map(|&(f, p)| (f == family).then_some(p))
+}
+
+pub(super) fn default_persona_for_ui(family: &str) -> Option<&'static str> {
+    let zh = default_persona(family, summary::PromptLang::Zh)?;
+    let en = default_persona(family, summary::PromptLang::En)?;
+    Some(text(zh, en))
+}
+
+pub(super) fn is_default_persona(family: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.is_empty()
+        || DEFAULT_PERSONAS
+            .iter()
+            .any(|&(f, p)| f == family && trimmed == p)
+        || DEFAULT_PERSONAS_EN
+            .iter()
+            .any(|&(f, p)| f == family && trimmed == p)
+        || LEGACY_DEFAULT_PERSONAS
+            .iter()
+            .any(|&(f, p)| f == family && trimmed == p)
+}
+
 fn persona_settings(value: Option<&Value>) -> Result<Value, String> {
     let empty = json!({});
     let personas = value
         .unwrap_or(&empty)
         .as_object()
-        .ok_or("人设必须为对象")?;
+        .ok_or_else(|| text("人设必须为对象", "personas must be an object"))?;
     for (family, prompt) in personas {
         if !matches!(family.as_str(), "boss" | "default")
             && !crate::characters::FAMILIES.contains(&family.as_str())
         {
-            return Err("未知人设".into());
+            return Err(text("未知人设", "Unknown persona").into());
         }
-        let prompt = prompt.as_str().ok_or("人设必须为文本")?;
+        let prompt = prompt
+            .as_str()
+            .ok_or_else(|| text("人设必须为文本", "Persona must be a string"))?;
         if prompt.chars().count() > 500 || prompt.contains('\0') {
-            return Err("人设不能超过 500 字或包含空字符".into());
+            return Err(text(
+                "人设不能超过 500 字或包含空字符",
+                "Persona cannot exceed 500 characters or contain null characters",
+            )
+            .into());
         }
     }
     let mut filled = personas.clone();
-    for (family, persona) in DEFAULT_PERSONAS {
+    for (family, _) in DEFAULT_PERSONAS {
         if filled
             .get(family)
             .and_then(Value::as_str)
-            .is_none_or(|text| {
-                let trimmed = text.trim();
-                trimmed.is_empty()
-                    || LEGACY_DEFAULT_PERSONAS
-                        .iter()
-                        .any(|&(legacy_family, legacy_text)| {
-                            legacy_family == family && trimmed == legacy_text
-                        })
-            })
+            .is_none_or(|val| is_default_persona(family, val))
+            && let Some(localized) = default_persona_for_ui(family)
         {
-            filled.insert(family.into(), json!(persona));
+            filled.insert(family.into(), json!(localized));
         }
     }
     Ok(Value::Object(filled))
@@ -402,14 +552,28 @@ pub(super) fn save_key(root: &Path, value: &Value) -> Result<(), String> {
         .filter(|s| {
             matches!(*s, "elevenlabs" | "minimax" | "summary") || summary::is_platform_key(s)
         })
-        .ok_or("此引擎不使用 API 密钥")?;
-    let key = value["key"].as_str().ok_or("密钥必须为字符串")?.trim();
+        .ok_or_else(|| {
+            text(
+                "此引擎不使用 API 密钥",
+                "This engine does not use an API key",
+            )
+        })?;
+    let key = value["key"]
+        .as_str()
+        .ok_or_else(|| text("密钥必须为字符串", "API key must be a string"))?
+        .trim();
     if key.len() > 4096 || key.chars().any(char::is_control) {
-        return Err("密钥过长或包含无效字符".into());
+        return Err(text(
+            "密钥过长或包含无效字符",
+            "API key is too long or contains invalid characters",
+        )
+        .into());
     }
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut keys = read_keys(root)?;
-    let object = keys.as_object_mut().ok_or("密钥文件格式错误")?;
+    let object = keys
+        .as_object_mut()
+        .ok_or_else(|| text("密钥文件格式错误", "Invalid API key file format"))?;
     if key.is_empty() {
         object.remove(engine);
     } else {
@@ -476,7 +640,7 @@ pub(super) fn cache(root: &Path, key: &str, bytes: &[u8], extension: &str) -> Re
         }
         Ok(())
     };
-    save().map_err(|_| "无法保存语音缓存".into())
+    save().map_err(|_| text("无法保存语音缓存", "Failed to save voice cache").into())
 }
 
 fn cache_limit(root: &Path) -> Result<u64, String> {
@@ -492,12 +656,12 @@ pub(super) fn cache_bytes(root: &Path) -> Result<u64, String> {
     let mut entries = match fs::read_dir(root.join("voice-cache")) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(_) => return Err("无法读取语音缓存".into()),
+        Err(_) => return Err(text("无法读取语音缓存", "Failed to read voice cache").into()),
     };
     entries.try_fold(0, |total, entry| {
         let metadata = entry
             .and_then(|entry| entry.metadata())
-            .map_err(|_| "无法读取语音缓存".to_string())?;
+            .map_err(|_| text("无法读取语音缓存", "Failed to read voice cache").to_string())?;
         Ok(total
             + if metadata.is_file() {
                 metadata.len()
@@ -512,6 +676,6 @@ pub(super) fn clear_cache(root: &Path) -> Result<(), String> {
     match fs::remove_dir_all(root.join("voice-cache")) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("无法清空语音缓存".into()),
+        Err(_) => Err(text("无法清空语音缓存", "Failed to clear voice cache").into()),
     }
 }

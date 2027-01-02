@@ -306,7 +306,10 @@ impl Group {
         let host = show.item.host.as_deref();
         let mut who = if forwarded {
             let mut who = manager_speaker(entry, host, "");
-            who["label"] = json!("主管转发");
+            who["label"] = json!(crate::preferences::general::text(
+                "主管转发",
+                "Forwarded by Supervisor",
+            ));
             who["label_code"] = json!("stage.manager_forward");
             who
         } else if manager {
@@ -314,7 +317,12 @@ impl Group {
         } else if has_seat {
             member_speaker(identity)
         } else {
-            speaker("system", "", "", "系统")
+            speaker(
+                "system",
+                "",
+                "",
+                crate::preferences::general::text("系统", "System"),
+            )
         };
         if !forwarded && !manager && !has_seat {
             who["label_code"] = json!("stage.system");
@@ -336,7 +344,7 @@ impl Group {
             },
             who,
             if absent {
-                "本轮缺席"
+                crate::preferences::general::text("本轮缺席", "Absent this round")
             } else {
                 text(entry, "text")
             },

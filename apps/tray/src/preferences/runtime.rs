@@ -22,7 +22,13 @@ pub fn state(app: &AppHandle) -> Value {
     let enabled = match autostart::is_enabled(app) {
         Ok(enabled) => enabled,
         Err(error) => {
-            state["error"] = json!(format!("无法读取开机启动状态：{error}"));
+            state["error"] = json!(format!(
+                "{}{error}",
+                general::text(
+                    "无法读取开机启动状态：",
+                    "Failed to read launch-at-login state: "
+                )
+            ));
             false
         }
     };
@@ -48,14 +54,23 @@ pub fn request(app: &AppHandle, method: &str, action: Option<&str>, body: &[u8])
         return Response::json(&state(app));
     }
     if method != "POST" {
-        return Response::error(405, "此路由只接受 GET 或 POST");
+        return Response::error(
+            405,
+            general::text(
+                "此路由只接受 GET 或 POST",
+                "This route only accepts GET or POST",
+            ),
+        );
     }
     if action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error(
+            403,
+            general::text("缺少操作请求头", "Missing action request header"),
+        );
     }
     let payload: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
-        Err(_) => return Response::error(400, "无效的 JSON"),
+        Err(_) => return Response::error(400, general::text("无效的 JSON", "Invalid JSON")),
     };
     let result = save(app, &payload);
     match result {
@@ -83,13 +98,25 @@ pub fn save(app: &AppHandle, payload: &Value) -> Result<Value, String> {
             if let Some(previous) = previous
                 && let Err(rollback) = autostart::set(app, previous)
             {
-                return Err(format!("{error}；恢复开机启动状态失败：{rollback}"));
+                return Err(general::text(
+                    &format!("{error}；恢复开机启动状态失败：{rollback}"),
+                    &format!("{error}; failed to restore launch-at-login state: {rollback}"),
+                )
+                .to_owned());
             }
             return Err(error);
         }
     };
     general::refresh_language_from(&document);
-    apply(app).map_err(|error| format!("设置已保存，但应用失败：{error}"))?;
+    apply(app).map_err(|error| {
+        format!(
+            "{}{error}",
+            general::text(
+                "设置已保存，但应用失败：",
+                "Settings saved, but applying failed: "
+            )
+        )
+    })?;
     Ok(document)
 }
 
@@ -126,13 +153,13 @@ pub fn apply(app: &AppHandle) -> Result<(), String> {
     }
     let runtime = app.state::<Runtime>();
     for item in runtime.menu.lock().unwrap().iter() {
-        let (zh, en) = match item.id().as_ref() {
-            "open" => ("打开 AgentNave", "Open AgentNave"),
-            "settings" => ("设置…", "Settings…"),
-            "quit" => ("退出 AgentNave", "Quit AgentNave"),
+        let label = match item.id().as_ref() {
+            "open" => general::text("打开 AgentNave", "Open AgentNave"),
+            "settings" => general::text("设置…", "Settings…"),
+            "quit" => general::text("退出 AgentNave", "Quit AgentNave"),
             _ => continue,
         };
-        let _ = item.set_text(general::text(zh, en));
+        let _ = item.set_text(label);
     }
     if let Some(updates) = app.try_state::<crate::Updates>() {
         updates.refresh_label();

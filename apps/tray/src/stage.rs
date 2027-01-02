@@ -55,7 +55,7 @@ fn label(host: Option<&str>) -> &'static str {
         Some("acp") => "ACP",
         Some("gemini") => "Gemini CLI",
         Some("hermes") => "Hermes",
-        _ => "未知主管",
+        _ => crate::preferences::general::text("未知主管", "Unknown Supervisor"),
     }
 }
 
@@ -116,12 +116,13 @@ fn member_status(status: &str) -> &str {
 }
 
 fn failure(status: &str) -> &str {
+    use crate::preferences::general::text;
     match status {
-        "failed" => "失败",
-        "blocked" => "受阻",
-        "cancelled" => "已取消",
-        "interrupted" => "已中断",
-        _ => "等待中",
+        "failed" => text("失败", "Failed"),
+        "blocked" => text("受阻", "Blocked"),
+        "cancelled" => text("已取消", "Cancelled"),
+        "interrupted" => text("已中断", "Interrupted"),
+        _ => text("等待中", "Pending"),
     }
 }
 
@@ -190,9 +191,13 @@ fn model(identity: &Value) -> &str {
     if !reported.is_empty() {
         return reported;
     }
-    match text(identity, "model") {
-        "原生设置" | "继承原生设置" => "",
-        value => value,
+    let model = text(identity, "model");
+    if model == crate::preferences::general::text_for("zh", "原生设置", "Default")
+        || model == crate::preferences::general::text_for("zh", "继承原生设置", "Inherit default")
+    {
+        ""
+    } else {
+        model
     }
 }
 
@@ -448,14 +453,30 @@ fn boss_name(
         ANTIGRAVITY_CLI, ANTIGRAVITY_DESKTOP, CLAUDE_CLI, CLAUDE_DESKTOP, CODEX_CLI, CODEX_DESKTOP,
     };
     match (host, app) {
-        (Some("claude"), Some(CLAUDE_DESKTOP)) => (Some(CLAUDE_DESKTOP), Some("Claude 桌面")),
+        (Some("claude"), Some(CLAUDE_DESKTOP)) => (
+            Some(CLAUDE_DESKTOP),
+            Some(crate::preferences::general::text(
+                "Claude 桌面",
+                "Claude Desktop",
+            )),
+        ),
         (Some("claude"), Some(CLAUDE_CLI)) => (None, Some("Claude Code")),
         (Some("claude"), _) => (None, Some("Claude")),
-        (Some("codex"), Some(CODEX_DESKTOP)) => (Some(CODEX_DESKTOP), Some("Codex 桌面")),
+        (Some("codex"), Some(CODEX_DESKTOP)) => (
+            Some(CODEX_DESKTOP),
+            Some(crate::preferences::general::text(
+                "Codex 桌面",
+                "Codex Desktop",
+            )),
+        ),
         (Some("codex"), Some(CODEX_CLI)) => (None, Some("Codex CLI")),
-        (Some("antigravity"), Some(ANTIGRAVITY_DESKTOP)) => {
-            (Some(ANTIGRAVITY_DESKTOP), Some("Antigravity 桌面"))
-        }
+        (Some("antigravity"), Some(ANTIGRAVITY_DESKTOP)) => (
+            Some(ANTIGRAVITY_DESKTOP),
+            Some(crate::preferences::general::text(
+                "Antigravity 桌面",
+                "Antigravity Desktop",
+            )),
+        ),
         (Some("antigravity"), Some(ANTIGRAVITY_CLI)) => (None, Some("Antigravity CLI")),
         _ => (None, None),
     }
@@ -679,7 +700,11 @@ fn meaningful_title(title: &str) -> bool {
     let title = title.trim();
     !title.is_empty()
         && !matches!(
-            title.strip_suffix(" 任务"),
+            title
+                .strip_suffix(crate::preferences::general::text_for(
+                    "zh", " 任务", " task",
+                ))
+                .or_else(|| title.strip_suffix(" task")),
             Some(
                 "antigravity"
                     | "claude"

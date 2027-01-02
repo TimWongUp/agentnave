@@ -318,7 +318,11 @@ impl Group {
             let body = if status == "succeeded" {
                 text(task, "output").to_owned()
             } else if status == "review" {
-                "待审核，请在主管对话中决定".into()
+                crate::preferences::general::text(
+                    "待审核，请在主管对话中决定",
+                    "Awaiting review; decide in the Supervisor conversation",
+                )
+                .into()
             } else {
                 failure(status).into()
             };

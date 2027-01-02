@@ -44,7 +44,9 @@ impl Read for Frames {
                         }
                         Ok(_) => {
                             self.frame = None;
-                            return Err(io::Error::other("压缩日志解压大小超过上限"));
+                            return Err(io::Error::other(
+                                "Compressed log decompressed size exceeds limit",
+                            ));
                         }
                         Err(_) => {
                             self.frame = None;

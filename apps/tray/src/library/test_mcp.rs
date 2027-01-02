@@ -1,6 +1,7 @@
 //! Manual local stdio MCP connection tester (`POST /app/bots/library/mcps/test`).
 
 use super::{LibraryMcp, command_self_invokes, read_keys, read_library, valid_mcp};
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -36,8 +37,12 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
     let keys = read_keys(root).map_err(|e| (409, e))?;
 
     if let Some(mcp_val) = payload.get("mcp") {
-        let mcp: LibraryMcp = serde_json::from_value(mcp_val.clone())
-            .map_err(|_| (400, "MCP 配置格式错误".to_owned()))?;
+        let mcp: LibraryMcp = serde_json::from_value(mcp_val.clone()).map_err(|_| {
+            (
+                400,
+                text("MCP 配置格式错误", "Invalid MCP configuration").to_owned(),
+            )
+        })?;
         valid_mcp(&mcp).map_err(|e| (400, e))?;
         let in_library = library.mcps.iter().any(|item| item.id == mcp.id);
         let mut merged_env = mcp.env.clone();
@@ -78,14 +83,31 @@ fn resolve_target(root: &Path, payload: &Value) -> Result<TestTarget, (u16, Stri
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| (400, "缺少要测试的 MCP ID".to_owned()))?;
-    let mcp = library
-        .mcps
-        .iter()
-        .find(|m| m.id == id)
-        .ok_or_else(|| (404, "找不到指定的 MCP".to_owned()))?;
+        .ok_or_else(|| {
+            (
+                400,
+                text(
+                    "缺少要测试的 MCP ID",
+                    "Specify the ID of the MCP server to test",
+                )
+                .to_owned(),
+            )
+        })?;
+    let mcp = library.mcps.iter().find(|m| m.id == id).ok_or_else(|| {
+        (
+            404,
+            text("找不到指定的 MCP", "MCP server not found").to_owned(),
+        )
+    })?;
     if command_self_invokes(&mcp.command, &mcp.args) {
-        return Err((400, "禁止测试指向 AgentNave 自身的命令".to_owned()));
+        return Err((
+            400,
+            text(
+                "禁止测试指向 AgentNave 自身的命令",
+                "Cannot test a command that invokes AgentNave itself",
+            )
+            .to_owned(),
+        ));
     }
     let mut merged_env = mcp.env.clone();
     let mut secrets = Vec::new();
@@ -117,7 +139,11 @@ fn recv_jsonrpc_response(
     loop {
         let now = Instant::now();
         if now >= deadline {
-            return Err("连接超时（10 秒内未收到 MCP 响应）".to_owned());
+            return Err(text(
+                "连接超时（10 秒内未收到 MCP 响应）",
+                "Connection timed out (no MCP response within 10 seconds)",
+            )
+            .to_owned());
         }
         let remain = deadline.saturating_duration_since(now);
         match rx.recv_timeout(remain) {
@@ -134,19 +160,30 @@ fn recv_jsonrpc_response(
                         let raw_detail = err
                             .get("message")
                             .and_then(Value::as_str)
-                            .unwrap_or("MCP 返回错误");
+                            .unwrap_or(text("MCP 返回错误", "MCP server returned an error"));
                         let safe_detail = redact_secrets(raw_detail, secrets);
-                        return Err(format!("MCP 返回错误：{safe_detail}"));
+                        return Err(format!(
+                            "{}{safe_detail}",
+                            text("MCP 返回错误：", "MCP server returned an error: ")
+                        ));
                     }
                     return Ok(msg);
                 }
             }
             Ok(Err(err)) => return Err(err),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                return Err("连接超时（10 秒内未收到 MCP 响应）".to_owned());
+                return Err(text(
+                    "连接超时（10 秒内未收到 MCP 响应）",
+                    "Connection timed out (no MCP response within 10 seconds)",
+                )
+                .to_owned());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("MCP 进程在完成握手前已退出".to_owned());
+                return Err(text(
+                    "MCP 进程在完成握手前已退出",
+                    "The MCP process exited before the handshake finished",
+                )
+                .to_owned());
             }
         }
     }
@@ -176,7 +213,7 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
                 "tool_count": 0,
                 "tools": [],
                 "warning": null,
-                "error": format!("无法启动 MCP 进程：{}", err.kind()),
+                "error": format!("{}{}", text("无法启动 MCP 进程：", "Cannot start the MCP process: "), err.kind()),
             }));
         }
     };
@@ -189,7 +226,7 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
             "tool_count": 0,
             "tools": [],
             "warning": null,
-            "error": "无法打开子进程标准输入",
+            "error": text("无法打开子进程标准输入", "Cannot open the child process's standard input"),
         }));
     };
     let Some(stdout) = child.stdout.take() else {
@@ -201,7 +238,7 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
             "tool_count": 0,
             "tools": [],
             "warning": null,
-            "error": "无法打开子进程标准输出",
+            "error": text("无法打开子进程标准输出", "Cannot open the child process's standard output"),
         }));
     };
 
@@ -221,7 +258,9 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
                     }
                 }
                 Err(_) => {
-                    let _ = tx.send(Err("读取 MCP 输出失败".to_owned()));
+                    let _ = tx.send(Err(
+                        text("读取 MCP 输出失败", "Failed to read MCP output").to_owned()
+                    ));
                     break;
                 }
             }
@@ -240,27 +279,30 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
                 "clientInfo": { "name": "agentnave-test", "version": env!("CARGO_PKG_VERSION") }
             }
         });
-        writeln!(stdin, "{init_req}").map_err(|_| "写入 initialize 请求失败".to_owned())?;
+        writeln!(stdin, "{init_req}")
+            .map_err(|_| "Failed to write the initialize request".to_owned())?;
         stdin
             .flush()
-            .map_err(|_| "刷新 initialize 请求失败".to_owned())?;
+            .map_err(|_| "Failed to flush the initialize request".to_owned())?;
         let _ = recv_jsonrpc_response(&rx, 1, deadline, &target.secrets)?;
 
         let initialized = json!({
             "jsonrpc": "2.0",
             "method": "notifications/initialized"
         });
-        writeln!(stdin, "{initialized}").map_err(|_| "写入 initialized 通知失败".to_owned())?;
+        writeln!(stdin, "{initialized}")
+            .map_err(|_| "Failed to write the initialized notification".to_owned())?;
         let list_req = json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/list",
             "params": {}
         });
-        writeln!(stdin, "{list_req}").map_err(|_| "写入 tools/list 请求失败".to_owned())?;
+        writeln!(stdin, "{list_req}")
+            .map_err(|_| "Failed to write the tools/list request".to_owned())?;
         stdin
             .flush()
-            .map_err(|_| "刷新 tools/list 请求失败".to_owned())?;
+            .map_err(|_| "Failed to flush the tools/list request".to_owned())?;
         let list_resp = recv_jsonrpc_response(&rx, 2, deadline, &target.secrets)?;
 
         let tools = list_resp
@@ -290,7 +332,10 @@ pub(crate) fn test_stdio_mcp(root: &Path, payload: &Value) -> Result<Value, (u16
         Ok(tools) => {
             let tool_count = tools.len();
             let warning = if tool_count > TOOL_WARNING_THRESHOLD {
-                Some("该 MCP 暴露了较多工具，同时勾选多个可能会占用较多上下文")
+                Some(text(
+                    "该 MCP 暴露了较多工具，同时勾选多个可能会占用较多上下文",
+                    "This MCP server exposes many tools. Enabling several servers may use a large share of the context window",
+                ))
             } else {
                 None
             };

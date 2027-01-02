@@ -17,6 +17,7 @@ use crate::orchestration_roles::{
     self as roles, CUSTOM_KIND, IMAGE_KIND, MAX_SEATS, object, trim_text, validate_seat_cards,
     validate_seat_metadata,
 };
+use crate::preferences::general::text;
 use crate::providers::PROVIDERS;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -84,39 +85,69 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
         .keys()
         .find(|key| !SEAT_FIELDS.contains(&key.as_str()))
     {
-        return Err(format!("{what} 含未知字段 {key}"));
+        return Err(text(
+            &format!("{what} 含未知字段 {key}"),
+            &format!("{what} contains unknown field {key}"),
+        )
+        .to_owned());
     }
     validate_seat_metadata(fields, what)?;
-    let text = |key: &str| fields.get(key).and_then(Value::as_str);
-    let id = text("id").unwrap_or_default();
-    let kind = text("kind").unwrap_or_default();
+    let str_field = |key: &str| fields.get(key).and_then(Value::as_str);
+    let id = str_field("id").unwrap_or_default();
+    let kind = str_field("kind").unwrap_or_default();
     match kind {
         IMAGE_KIND if id != IMAGE_ID && reserved(id) => {
-            return Err(format!("{what} 的标识与分组工位或评审角色重名"));
+            return Err(text(
+                &format!("{what} 的标识与分组工位或评审角色重名"),
+                &format!("{what} ID conflicts with a group seat or review role"),
+            )
+            .to_owned());
         }
         CUSTOM_KIND if reserved(id) => {
-            return Err(format!("{what} 的标识与分组工位、生图工位或评审角色重名"));
+            return Err(text(
+                &format!("{what} 的标识与分组工位、生图工位或评审角色重名"),
+                &format!("{what} ID conflicts with a group seat, image seat, or review role"),
+            )
+            .to_owned());
         }
         IMAGE_KIND | CUSTOM_KIND => {}
         group => {
             let wanted = prefix_of(group)
-                .map(|prefix| format!("{prefix}-{}", text("difficulty").unwrap_or_default()));
+                .map(|prefix| format!("{prefix}-{}", str_field("difficulty").unwrap_or_default()));
             if wanted.as_deref() != Some(id) {
-                return Err(format!("{what} 是分组工位，标识必须为分组前缀加难度"));
+                return Err(text(
+                    &format!("{what} 是分组工位，标识必须为分组前缀加难度"),
+                    &format!(
+                        "{what} is a group seat; its ID must be the group prefix plus difficulty"
+                    ),
+                )
+                .to_owned());
             }
         }
     }
-    if !text("provider").is_some_and(|provider| PROVIDERS.contains(&provider)) {
-        return Err(format!("{what} 的 CLI 不受支持"));
+    if !str_field("provider").is_some_and(|provider| PROVIDERS.contains(&provider)) {
+        return Err(text(
+            &format!("{what} 的 CLI 不受支持"),
+            &format!("{what} uses an unsupported CLI"),
+        )
+        .to_owned());
     }
-    if !text("model").is_some_and(|model| !model.trim().is_empty()) {
-        return Err(format!("{what} 缺少模型"));
+    if !str_field("model").is_some_and(|model| !model.trim().is_empty()) {
+        return Err(text(
+            &format!("{what} 缺少模型"),
+            &format!("{what} is missing a model"),
+        )
+        .to_owned());
     }
     if fields
         .get("effort")
         .is_some_and(|effort| !effort.is_string())
     {
-        return Err(format!("{what} 的 effort 必须为字符串"));
+        return Err(text(
+            &format!("{what} 的 effort 必须为字符串"),
+            &format!("{what}.effort must be a string"),
+        )
+        .to_owned());
     }
     crate::members::validate_fast(fields, what)?;
     crate::members::validate_acp_profile(fields, what)?;
@@ -134,35 +165,57 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
 pub fn validate(document: &Value) -> Result<(), String> {
     let top = object(document, FILE)?;
     if let Some(key) = top.keys().find(|key| !TOP_FIELDS.contains(&key.as_str())) {
-        return Err(format!("{FILE} 含未知字段 {key}"));
+        return Err(text(
+            &format!("{FILE} 含未知字段 {key}"),
+            &format!("{FILE} contains unknown field {key}"),
+        )
+        .to_owned());
     }
     if document["version"].as_u64() != Some(1) {
-        return Err(format!("{FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{FILE} 的 version 必须为 1"),
+            &format!("{FILE} version must be 1"),
+        )
+        .to_owned());
     }
     if top.get("picker").is_some_and(|picker| {
         !picker
             .as_str()
             .is_some_and(|picker| PICKERS.contains(&picker))
     }) {
-        return Err("picker 必须为 boss 或 decision".into());
+        return Err(text(
+            "picker 必须为 boss 或 decision",
+            "picker must be boss or decision",
+        )
+        .into());
     }
     if top
         .get("random_candidates")
         .is_some_and(|value| !value.is_boolean())
     {
-        return Err("random_candidates 必须为布尔值".into());
+        return Err(text(
+            "random_candidates 必须为布尔值",
+            "random_candidates must be a boolean",
+        )
+        .into());
     }
     // The service reads a missing list as a new user's groups, never null.
     if top.get("enabled_roles").is_some_and(Value::is_null) {
-        return Err("enabled_roles 必须为数组".into());
+        return Err(text("enabled_roles 必须为数组", "enabled_roles must be an array").into());
     }
     roles::enabled_groups(document)?;
     let seats = match top.get("seats") {
         None => &Vec::new(),
-        Some(seats) => seats.as_array().ok_or("seats 必须为数组")?,
+        Some(seats) => seats
+            .as_array()
+            .ok_or_else(|| text("seats 必须为数组", "seats must be an array"))?,
     };
     if seats.len() > MAX_SEATS {
-        return Err(format!("工位最多 {MAX_SEATS} 个"));
+        return Err(text(
+            &format!("工位最多 {MAX_SEATS} 个"),
+            &format!("At most {MAX_SEATS} seats are allowed"),
+        )
+        .to_owned());
     }
     for (index, seat) in seats.iter().enumerate() {
         validate_seat(seat, &format!("seats[{index}]"))?;
@@ -223,15 +276,32 @@ fn read_file(root: &Path, preview: bool) -> Result<Option<Value>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let mut document =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let mut document = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     if preview {
         convert_groups(&mut document, false);
     }
     crate::retired_providers::seats(&mut document);
-    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    validate(&document).map_err(|error| {
+        text(
+            &format!("{FILE} 格式错误：{error}"),
+            &format!("{FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     Ok(Some(document))
 }
 
@@ -441,9 +511,13 @@ fn free_name(role: &str, taken: &mut HashSet<String>) -> String {
     let mut name = role.to_owned();
     while taken.contains(&name) {
         let suffix = if number == 1 {
-            "（专项）".to_owned()
+            text("（专项）", " (Specialty)").to_owned()
         } else {
-            format!("（专项{number}）")
+            text(
+                &format!("（专项{number}）"),
+                &format!(" (Specialty {number})"),
+            )
+            .to_owned()
         };
         let room = roles::ROLE_MAX_CHARS.saturating_sub(suffix.chars().count());
         name = format!("{}{suffix}", role.chars().take(room).collect::<String>());
@@ -476,7 +550,7 @@ fn migrate_table(root: &Path, file: &str) -> Result<(), String> {
 fn migrate_groups(root: &Path) {
     for file in [FILE, crate::t3_seats::FILE] {
         if let Err(error) = migrate_table(root, file) {
-            eprintln!("无法转换 {file} 里的专项工位：{error}");
+            eprintln!("Failed to migrate specialty seats in {file}: {error}");
         }
     }
 }
@@ -496,7 +570,7 @@ pub(crate) fn prepare_as(root: &Path, preview: bool) {
         return;
     }
     if let Err(error) = migrate(root) {
-        eprintln!("无法迁移工位设置：{error}");
+        eprintln!("Failed to migrate seat settings: {error}");
     }
 }
 

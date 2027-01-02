@@ -1,3 +1,4 @@
+use crate::preferences::general::text;
 use std::path::Path;
 
 pub(super) fn repair_file(file: &Path, exe: &Path) -> Result<bool, String> {
@@ -12,14 +13,34 @@ pub(super) fn repair_file(file: &Path, exe: &Path) -> Result<bool, String> {
         .as_dictionary_mut()
         .and_then(|document| document.get_mut("ProgramArguments"))
         .and_then(plist::Value::as_array_mut)
-        .ok_or("开机启动文件缺少 ProgramArguments")?;
-    let program = arguments.first_mut().ok_or("开机启动文件缺少可执行文件")?;
-    let current = exe.to_str().ok_or("可执行文件路径无法转换为 Unicode")?;
+        .ok_or_else(|| {
+            text(
+                "开机启动文件缺少 ProgramArguments",
+                "Launch agent plist is missing ProgramArguments",
+            )
+        })?;
+    let program = arguments.first_mut().ok_or_else(|| {
+        text(
+            "开机启动文件缺少可执行文件",
+            "Launch agent plist is missing the executable path",
+        )
+    })?;
+    let current = exe.to_str().ok_or_else(|| {
+        text(
+            "可执行文件路径无法转换为 Unicode",
+            "Executable path is not valid Unicode",
+        )
+    })?;
     if program.as_string() == Some(current) {
         return Ok(false);
     }
     *program = plist::Value::String(current.into());
-    let parent = file.parent().ok_or("开机启动文件没有父目录")?;
+    let parent = file.parent().ok_or_else(|| {
+        text(
+            "开机启动文件没有父目录",
+            "Launch agent plist has no parent directory",
+        )
+    })?;
     let mut saved = tempfile::NamedTempFile::new_in(parent).map_err(|error| error.to_string())?;
     document
         .to_writer_xml(saved.as_file_mut())

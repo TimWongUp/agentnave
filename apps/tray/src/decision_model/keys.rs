@@ -4,6 +4,7 @@
 //! or sent as a request header; a response shows a saved key only as `key_previews`' masked text.
 
 use super::models::{SOURCES, source};
+use crate::preferences::general::text;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::ErrorKind;
@@ -16,11 +17,23 @@ static WRITE: Mutex<()> = Mutex::new(());
 
 /// The `keys` object of the file, empty while it is missing.
 fn read_keys(root: &Path) -> Result<Map<String, Value>, String> {
-    let broken = || format!("{KEYS_FILE} 格式错误，请先修复或删除这个文件");
+    let broken = || {
+        text(
+            &format!("{KEYS_FILE} 格式错误，请先修复或删除这个文件"),
+            &format!("{KEYS_FILE} has an invalid format; repair or delete it first"),
+        )
+        .to_owned()
+    };
     let content = match fs::read(root.join(KEYS_FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Default::default()),
-        Err(_) => return Err(format!("无法读取 {KEYS_FILE}")),
+        Err(_) => {
+            return Err(text(
+                &format!("无法读取 {KEYS_FILE}"),
+                &format!("Failed to read {KEYS_FILE}"),
+            )
+            .to_owned());
+        }
     };
     let document: Value = serde_json::from_slice(&content).map_err(|_| broken())?;
     let keys = document["keys"].as_object().filter(|keys| {
@@ -29,7 +42,7 @@ fn read_keys(root: &Path) -> Result<Map<String, Value>, String> {
     keys.cloned().ok_or_else(broken)
 }
 
-fn text(keys: &Map<String, Value>, provider: &str) -> Option<String> {
+fn key_value(keys: &Map<String, Value>, provider: &str) -> Option<String> {
     keys.get(provider)
         .and_then(Value::as_str)
         .map(str::trim)
@@ -41,7 +54,12 @@ fn states(keys: &Map<String, Value>) -> Value {
     Value::Object(
         SOURCES
             .iter()
-            .map(|source| (source.id.to_owned(), json!(text(keys, source.id).is_some())))
+            .map(|source| {
+                (
+                    source.id.to_owned(),
+                    json!(key_value(keys, source.id).is_some()),
+                )
+            })
             .collect(),
     )
 }
@@ -61,7 +79,7 @@ pub(crate) fn key_previews(root: &Path) -> Value {
         SOURCES
             .iter()
             .filter_map(|source| {
-                let key = text(&keys, source.id)?;
+                let key = key_value(&keys, source.id)?;
                 Some((
                     source.id.to_owned(),
                     json!(crate::private_keys::mask_key(&key)),
@@ -79,7 +97,7 @@ pub(crate) fn no_keys() -> Value {
 /// The saved key of a source, for the header of a request to it; None while there is none or the
 /// file cannot be read.
 pub(super) fn key_of(root: &Path, provider: &str) -> Option<String> {
-    text(&read_keys(root).ok()?, provider)
+    key_value(&read_keys(root).ok()?, provider)
 }
 
 /// Whether the active source has a usable key. Never follow a linked key file.
@@ -87,18 +105,32 @@ pub(super) fn has_key_plain(root: &Path, provider: &str) -> Result<bool, String>
     let path = root.join(KEYS_FILE);
     match fs::symlink_metadata(&path) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            return Err(format!("{KEYS_FILE} 是符号链接，不据此判断就绪状态"));
+            return Err(text(
+                &format!("{KEYS_FILE} 是符号链接，不据此判断就绪状态"),
+                &format!("{KEYS_FILE} is a symlink and cannot be used to determine readiness"),
+            )
+            .to_owned());
         }
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err(format!("无法读取 {KEYS_FILE}")),
+        Err(_) => {
+            return Err(text(
+                &format!("无法读取 {KEYS_FILE}"),
+                &format!("Failed to read {KEYS_FILE}"),
+            )
+            .to_owned());
+        }
     }
-    let key = text(&read_keys(root)?, provider);
+    let key = key_value(&read_keys(root)?, provider);
     if key
         .as_ref()
         .is_some_and(|value| !value.bytes().all(|b| b.is_ascii_graphic()))
     {
-        return Err(format!("{KEYS_FILE} 密钥含无效字符"));
+        return Err(text(
+            &format!("{KEYS_FILE} 密钥含无效字符"),
+            &format!("{KEYS_FILE} key contains invalid characters"),
+        )
+        .to_owned());
     }
     Ok(key.is_some())
 }
@@ -109,13 +141,21 @@ pub(crate) fn save_key(root: &Path, payload: &Value) -> Result<&'static str, Str
     let provider = match &payload["provider"] {
         Value::Null => super::models::DEFAULT_SOURCE,
         Value::String(provider) => provider,
-        _ => return Err("来源必须为字符串".into()),
+        _ => return Err(text("来源必须为字符串", "Provider must be a string").into()),
     };
-    let source = source(provider).ok_or("决策来源不受支持")?;
-    let key = payload["key"].as_str().ok_or("密钥必须为字符串")?.trim();
+    let source = source(provider)
+        .ok_or_else(|| text("决策来源不受支持", "Unsupported decision provider"))?;
+    let key = payload["key"]
+        .as_str()
+        .ok_or_else(|| text("密钥必须为字符串", "API key must be a string"))?
+        .trim();
     // Visible ASCII only, as the service requires of a key that goes into an HTTP header.
     if key.len() > KEY_MAX_BYTES || !key.chars().all(|c| c.is_ascii_graphic()) {
-        return Err("密钥过长或包含无效字符".into());
+        return Err(text(
+            "密钥过长或包含无效字符",
+            "API key is too long or contains invalid characters",
+        )
+        .into());
     }
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut keys = read_keys(root)?;

@@ -44,21 +44,36 @@ pub(crate) fn request(
     // A scored video, played from the one file the service recorded (ADR-0149 §6).
     if let Some((id, object)) = rest.and_then(|rest| rest.split_once("/media/")) {
         if !matches!(method, "GET" | "HEAD") {
-            return Response::error(405, "此路由只接受 GET");
+            return Response::error(
+                405,
+                crate::preferences::general::text(
+                    "此路由只接受 GET",
+                    "This route only accepts GET",
+                ),
+            );
         }
         if !valid_id(id) {
-            return Response::error(404, "找不到打分任务");
+            return Response::error(
+                404,
+                crate::preferences::general::text("找不到打分任务", "Scoring task not found"),
+            );
         }
         return media::serve(root, id, object, range, method == "HEAD");
     }
     if method != "GET" {
-        return Response::error(405, "此路由只接受 GET");
+        return Response::error(
+            405,
+            crate::preferences::general::text("此路由只接受 GET", "This route only accepts GET"),
+        );
     }
     if path == "/app/scores" {
         return Response::json(&list(root));
     }
     let Some(id) = rest.filter(|id| valid_id(id)) else {
-        return Response::error(404, "找不到打分任务");
+        return Response::error(
+            404,
+            crate::preferences::general::text("找不到打分任务", "Scoring task not found"),
+        );
     };
     let from = query
         .and_then(|query| query.split('&').find_map(|part| part.strip_prefix("from=")))
@@ -66,7 +81,10 @@ pub(crate) fn request(
         .unwrap_or(0);
     match detail(root, id, from) {
         Some(value) => Response::json(&value),
-        None => Response::error(404, "找不到打分任务"),
+        None => Response::error(
+            404,
+            crate::preferences::general::text("找不到打分任务", "Scoring task not found"),
+        ),
     }
 }
 

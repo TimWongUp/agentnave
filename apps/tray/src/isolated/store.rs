@@ -1,5 +1,6 @@
 //! SQLite read/write access to `<data_root>/worktrees.db` (`SCHEMA_VERSION = 1`).
 
+use crate::preferences::general::text;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -122,9 +123,14 @@ impl WorktreeStore {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|e| e.to_string())?;
         if version != VERSION {
-            return Err(format!(
-                "worktrees.db 版本为 {version}，当前 App 只支持 {VERSION}；请重连宿主或更新 App"
-            ));
+            return Err(text(
+                &format!(
+                    "worktrees.db 版本为 {version}，当前 App 只支持 {VERSION}；请重连宿主或更新 App"
+                ),
+                &format!(
+                    "worktrees.db is at version {version}. This app supports only version {VERSION}. Reconnect the host or update the app"
+                ),
+            ).to_owned());
         }
         Ok(Some(connection))
     }

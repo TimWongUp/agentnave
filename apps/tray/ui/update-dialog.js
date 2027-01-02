@@ -280,7 +280,7 @@
       status = await post(quiet ? "/app/update/check?quiet=1" : "/app/update/check");
     } catch (error) {
       if (check.cancelled) return void load("/app/status").then(done, () => {});
-      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(error.message, L("请检查网络后重试。", "Please check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
+      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(error.message, L("请检查网络后重试。", "Check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
     }
     done(status);
     if (check.cancelled) return;
@@ -288,7 +288,7 @@
     const service = status.service;
     if (update?.state === "installing") return follow(status, false);
     if (update?.state === "failed")
-      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(update.error, L("请检查网络后重试。", "Please check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
+      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(update.error, L("请检查网络后重试。", "Check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
     if (update?.state === "available") {
       const items = update.notes?.items || [];
       const link = update.notes?.link;
@@ -302,7 +302,7 @@
       return show(L(`有新版本 v${update.version}`, `New version v${update.version}`), [
         h("p.upd-sub", {}, L(`当前 v${status.version}`, `Current v${status.version}`)),
         h("div.upd-notes", {}, ...notes),
-        h("p.upd-note", {}, L("更新前仅核验当前数据根内受管任务、审批、队列与终端（其他数据根或外部未受管进程需自行确认收尾）；先升级本机服务，再安装 App 并自动重启。", "Preflight checks managed tasks, approvals, queues, and terminals under the current data root only (wrap up other data roots or unmanaged processes manually); upgrades the local service first, then installs the app and restarts.")),
+        h("p.upd-note", {}, L("更新前仅核验当前数据根内受管任务、审批、队列与终端（其他数据根或外部未受管进程需自行确认收尾）；先升级本机服务，再安装 App 并自动重启。", "Preflight checks managed tasks, approvals, queues, and terminals under the current data root only (wrap up other data roots or unmanaged processes manually); upgrades the local service first, then installs the App and restarts.")),
       ], [[L("稍后", "Later"), close], [L("立即更新", "Update now"), () => apply(update.version, false), true]]);
     }
     if (service?.state === "failed")

@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::general::text;
 use crate::process::kill_group;
 
 /// PATH for a probe: the CLI's own directory, then the inherited PATH, then the common
@@ -78,7 +79,13 @@ pub(super) fn ask(
         .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "无法启动该 CLI，请确认它已正确安装并可运行".to_owned())?;
+        .map_err(|_| {
+            text(
+                "无法启动该 CLI，请确认它已正确安装并可运行",
+                "Failed to launch this CLI; check that it is properly installed and executable",
+            )
+            .to_owned()
+        })?;
     let stdin = child.stdin.take();
     let written = stdin
         .map(|mut stdin| writeln!(stdin, "{request}").map(|()| stdin))
@@ -98,19 +105,25 @@ pub(super) fn ask(
     let deadline = Instant::now() + TIMEOUT;
     let answer = loop {
         if written.is_err() {
-            break Err("无法发送请求".to_owned());
+            break Err(text("无法发送请求", "Failed to send request").to_owned());
         }
         match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(value) if answers(&value) => break Ok(value),
             Ok(_) => {}
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                break Err(format!(
-                    "等待超时（{} 秒内未完成），请稍后重试",
-                    TIMEOUT.as_secs()
-                ));
+                let secs = TIMEOUT.as_secs();
+                break Err(text(
+                    &format!("等待超时（{secs} 秒内未完成），请稍后重试"),
+                    &format!("Timed out after {secs}s; try again later"),
+                )
+                .to_owned());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break Err("CLI 没有返回结果，请稍后重试或在终端检查登录状态".to_owned());
+                break Err(text(
+                    "CLI 没有返回结果，请稍后重试或在终端检查登录状态",
+                    "The CLI returned no result; try again later or check its sign-in status in a terminal",
+                )
+                .to_owned());
             }
         }
     };
@@ -140,7 +153,7 @@ pub(super) fn claude_models(path: &Path) -> Result<Vec<Value>, String> {
     })?;
     let models = claude_picker(&response);
     if models.is_empty() {
-        return Err("Claude 没有列出模型".to_owned());
+        return Err(text("Claude 没有列出模型", "Claude did not list any models").to_owned());
     }
     Ok(models)
 }
@@ -176,7 +189,7 @@ pub(super) fn pi_rpc_models(path: &Path) -> Result<Vec<Value>, String> {
     let response = ask(rpc, &request, |line| line["id"] == "agentnave-models")?;
     let models = response["data"]["models"]
         .as_array()
-        .ok_or("Pi 没有列出模型")?;
+        .ok_or_else(|| text("Pi 没有列出模型", "Pi did not list any models"))?;
     Ok(models
         .iter()
         .filter_map(|entry| {
@@ -561,12 +574,20 @@ pub(super) fn run_command(mut command: Command) -> Result<String, String> {
         Ok(Some(status)) => status,
         Ok(None) => {
             crate::process::stop(&mut child, false);
-            return Err(format!(
-                "等待超时（{} 秒内未完成），请稍后重试",
-                TIMEOUT.as_secs()
-            ));
+            let secs = TIMEOUT.as_secs();
+            return Err(text(
+                &format!("等待超时（{secs} 秒内未完成），请稍后重试"),
+                &format!("Timed out after {secs}s; try again later"),
+            )
+            .to_owned());
         }
-        Err(_) => return Err("无法等待 CLI 返回结果，请稍后重试".to_owned()),
+        Err(_) => {
+            return Err(text(
+                "无法等待 CLI 返回结果，请稍后重试",
+                "Failed while waiting for the CLI response; try again later",
+            )
+            .to_owned());
+        }
     };
     // A descendant still holding the pipes a second after the CLI exited is stopped with its
     // group; the group outlives its reaped leader while members remain, so its ID stays reserved.
@@ -595,7 +616,13 @@ pub(super) fn run_command(mut command: Command) -> Result<String, String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map_or_else(
-            || format!("退出码 {status}"),
+            || {
+                text(
+                    &format!("退出码 {status}"),
+                    &format!("Exit status {status}"),
+                )
+                .to_owned()
+            },
             |line| redact_reason(line).chars().take(200).collect(),
         );
     Err(reason)
@@ -751,11 +778,14 @@ pub(super) fn codex_models_in(home: &Path) -> Result<(Vec<Value>, Vec<String>), 
     {
         return parse_codex_cache(&text);
     }
-    let text = std::fs::read_to_string(home.join("models_cache.json")).map_err(|_| {
-        "找不到或无法读取 Codex 缓存文件（models_cache.json）；请先打开一次 Codex，再点「刷新模型列表」"
-            .to_owned()
+    let content = std::fs::read_to_string(home.join("models_cache.json")).map_err(|_| {
+        text(
+            "找不到或无法读取 Codex 缓存文件（models_cache.json）；请先打开一次 Codex，再点「刷新模型列表」",
+            "Codex cache file (models_cache.json) is missing or unreadable; open Codex once, then click Refresh models",
+        )
+        .to_owned()
     })?;
-    parse_codex_cache(&text)
+    parse_codex_cache(&content)
 }
 
 /// The `model_catalog_json` file Codex's `config.toml` points at, resolved against its home the
@@ -778,14 +808,22 @@ fn codex_catalog(home: &Path) -> Option<PathBuf> {
     })
 }
 
-pub(super) fn parse_codex_cache(text: &str) -> Result<(Vec<Value>, Vec<String>), String> {
-    let cache: Value = serde_json::from_str(text).map_err(|_| {
-        "Codex 缓存文件（models_cache.json）格式损坏；请先打开一次 Codex，或删除该文件后刷新"
-            .to_owned()
+pub(super) fn parse_codex_cache(raw: &str) -> Result<(Vec<Value>, Vec<String>), String> {
+    let cache: Value = serde_json::from_str(raw).map_err(|_| {
+        text(
+            "Codex 缓存文件（models_cache.json）格式损坏；请先打开一次 Codex，或删除该文件后刷新",
+            "Codex cache file (models_cache.json) is corrupted; open Codex once or delete the file and refresh",
+        )
+        .to_owned()
     })?;
     let mut entries: Vec<&Value> = cache["models"]
         .as_array()
-        .ok_or("Codex 缓存文件（models_cache.json）缺少模型列表；请先打开一次 Codex 后刷新")?
+        .ok_or_else(|| {
+            text(
+                "Codex 缓存文件（models_cache.json）缺少模型列表；请先打开一次 Codex 后刷新",
+                "Codex cache file (models_cache.json) is missing its models list; open Codex once and refresh",
+            )
+        })?
         .iter()
         .filter(|entry| entry["visibility"].as_str() != Some("hide"))
         .collect();

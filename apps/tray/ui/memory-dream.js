@@ -99,7 +99,7 @@
     if (!id) return S.defaultLabels?.[p] || "";
     const entry = accountEntry(p, id);
     if (!entry) return null;
-    return entry.kind === "clean" ? L(`${entry.label} · 干净`, `${entry.label} · clean`) : entry.label;
+    return entry.kind === "clean" ? L(`${entry.label} · 干净`, `${entry.label} · isolated`) : entry.label;
   };
   const cliValue = (p, account) => (account ? `${p}@${account}` : p);
   const parseCli = (value) => {
@@ -1026,7 +1026,7 @@
           h(
             "details.dream-split-lines",
             {},
-            h("summary", {}, L(`搬迁的 ${moved.length} 条`, `${moved.length} moved lines`)),
+            h("summary", {}, AN.plural ? AN.plural(moved.length, "搬迁的 {count} 条", "{count} moved line", "{count} moved lines") : L(`搬迁的 ${moved.length} 条`, moved.length === 1 ? "1 moved line" : `${moved.length} moved lines`)),
             h("ul.dream-split-list", {}, ...moved.map((line) => h("li.dream-split-line", {}, line))),
           ),
         );
@@ -1062,7 +1062,7 @@
     const fold = h(
       "details.dream-digests-fold",
       {},
-      h("summary", {}, L(`查看本次扫描的 ${digests.length} 个会话`, `View ${digests.length} scanned sessions`)),
+      h("summary", {}, AN.plural ? AN.plural(digests.length, "查看本次扫描的 {count} 个会话", "View {count} scanned session", "View {count} scanned sessions") : L(`查看本次扫描的 ${digests.length} 个会话`, digests.length === 1 ? "View 1 scanned session" : `View ${digests.length} scanned sessions`)),
       h(
         "div.dream-digests",
         {},
@@ -1112,7 +1112,7 @@
       const when = formatShortTime({ at: entry.at });
       if (when) titleKids.push(h("span.dream-change-time", {}, when));
     }
-    titleKids.push(badge("is-external", L("外部新增原话", "External stated line")));
+    titleKids.push(badge("is-external", L("外部新增原话", "Externally added note")));
     const actions = [
       actionButton("dream-open-btn", L("打开", "Open"), busy, () => openPage(entry.page)),
       actionButton("dream-delete-btn.dream-external-delete-btn.is-danger", L("删除", "Delete"), disabled, () => deleteExternalLine(entry.page, entry.line)),
@@ -1387,7 +1387,7 @@
       btn.addEventListener("click", () => setRecordsOpen(open));
       return btn;
     };
-    return h("div.segment-control.dream-view-switch", { role: "group", "aria-label": L("整理动态", "Organize activity") },
+    return h("div.segment-control.dream-view-switch", { role: "group", "aria-label": L("整理动态", "Organization activity") },
       option("dream-view-recent", L("最近", "Recent"), false),
       option("dream-records-btn", L("全部记录", "All records"), true));
   }

@@ -351,7 +351,7 @@ function scopeHead(c, ctx, shown) {
         key: `desk|${d.key}|${ctx.logo ? modelLogoKey(desk) : deskChar(desk)}|${!!ctx.logo}`,
         ico: () => ctx.logo?.(desk) || ART.head(deskChar(desk)),
         title: deskName(desk),
-        sub: `${cliOf(desk)}${desk.role ? ` · ${desk.role}` : ""} · ${L(`${real} 条消息`, `${real} messages`)}`,
+        sub: `${cliOf(desk)}${desk.role ? ` · ${desk.role}` : ""} · ${AN.plural ? AN.plural(real, "{count} 条消息", "{count} message", "{count} messages") : L(`${real} 条消息`, real === 1 ? "1 message" : `${real} messages`)}`,
       };
   }
   if (d.kind === "room") {
@@ -362,7 +362,9 @@ function scopeHead(c, ctx, shown) {
         key: `room|${d.id}|${ctx.logo ? modelLogoKey(first) : ""}`,
         ico: () => ctx.logo?.(first) || roomIcon(),
         title: room.title,
-        sub: L(`会议室 · ${room.seats.length} 位 · ${roundText(room)}`, `Meeting room · ${room.seats.length} seats · ${roundText(room)}`),
+        sub: AN.plural
+          ? AN.plural(room.seats.length, `会议室 · {count} 位 · ${roundText(room)}`, `Meeting room · {count} seat · ${roundText(room)}`, `Meeting room · {count} seats · ${roundText(room)}`)
+          : L(`会议室 · ${room.seats.length} 位 · ${roundText(room)}`, room.seats.length === 1 ? `Meeting room · 1 seat · ${roundText(room)}` : `Meeting room · ${room.seats.length} seats · ${roundText(room)}`),
       };
     }
   }
@@ -371,7 +373,9 @@ function scopeHead(c, ctx, shown) {
     key: `all|${c.host}|${bossLabel}`,
     ico: () => hostTile(c.app || c.host, bossLabel),
     title: L("主管", "Supervisor"),
-    sub: L(`${bossLabel} · 全部消息 ${real} 条`, `${bossLabel} · ${real} messages`),
+    sub: AN.plural
+      ? AN.plural(real, `${bossLabel} · 全部消息 {count} 条`, `${bossLabel} · {count} message`, `${bossLabel} · {count} messages`)
+      : L(`${bossLabel} · 全部消息 ${real} 条`, real === 1 ? `${bossLabel} · 1 message` : `${bossLabel} · ${real} messages`),
   };
 }
 // Like threads in an office chat: each reply sits under the task or agenda item it answers, so

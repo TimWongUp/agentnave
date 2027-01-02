@@ -5,6 +5,19 @@ use std::fs;
 
 mod cleanup;
 
+#[test]
+fn isolated_directory_errors_are_english_in_en_mode() {
+    let root = tempfile::tempdir().unwrap();
+    crate::preferences::general::with_test_language("en", || {
+        let error = leases::has_active_leases(root.path(), "bad/id").unwrap_err();
+        assert_eq!(error, "Invalid Isolated directory ID: bad/id");
+        let result = release::inspect(root.path(), "wt-123456789abc", "workspace");
+        assert_eq!(result["status"], "not_found");
+        assert_eq!(result["message"], "The Isolated directory no longer exists");
+        assert!(result.to_string().is_ascii(), "{result}");
+    });
+}
+
 fn registry(root: &Path, rows: &[(&str, &str, &str, &str)]) {
     let connection = Connection::open(root.join(store::NAME)).unwrap();
     connection

@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::general::text;
 
 pub(super) const DEFAULT_MODEL: &str = "eleven_v4_turbo";
 
@@ -9,10 +10,20 @@ pub(super) fn models(key: &str) -> Result<Vec<Voice>, String> {
             .header("xi-api-key", key),
         key,
     )?;
-    let data: Value = serde_json::from_slice(&bytes).map_err(|_| "ElevenLabs 模型响应格式错误")?;
+    let data: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        text(
+            "ElevenLabs 模型响应格式错误",
+            "Invalid ElevenLabs models response",
+        )
+    })?;
     Ok(data
         .as_array()
-        .ok_or("ElevenLabs 未返回模型列表")?
+        .ok_or_else(|| {
+            text(
+                "ElevenLabs 未返回模型列表",
+                "ElevenLabs did not return a model list",
+            )
+        })?
         .iter()
         .filter(|m| m["can_do_text_to_speech"] == true)
         .filter_map(|m| {
@@ -31,10 +42,20 @@ pub(super) fn voices(key: &str) -> Result<Vec<Voice>, String> {
             .header("xi-api-key", key),
         key,
     )?;
-    let data: Value = serde_json::from_slice(&bytes).map_err(|_| "ElevenLabs 音色响应格式错误")?;
+    let data: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        text(
+            "ElevenLabs 音色响应格式错误",
+            "Invalid ElevenLabs voices response",
+        )
+    })?;
     Ok(data["voices"]
         .as_array()
-        .ok_or("ElevenLabs 未返回音色列表")?
+        .ok_or_else(|| {
+            text(
+                "ElevenLabs 未返回音色列表",
+                "ElevenLabs did not return a voice list",
+            )
+        })?
         .iter()
         .filter_map(|v| {
             Some(Voice {
@@ -51,7 +72,11 @@ pub(super) fn synthesize(
     text: &str,
 ) -> Result<Vec<u8>, String> {
     if key.is_empty() {
-        return Err("请先保存 ElevenLabs API 密钥".into());
+        return Err(crate::preferences::general::text(
+            "请先保存 ElevenLabs API 密钥",
+            "Save your ElevenLabs API key first",
+        )
+        .into());
     }
     http(
         client()?

@@ -377,7 +377,7 @@
     const names = entries.slice(0, 3).map((item) => skillShortName(item.path));
     const tail = entries.length > 3 ? ` +${entries.length - 3}` : "";
     return h("span.bot-skill-summary.is-ok", { title: entries.map((item) => `${item.root}/${item.path}`).join("\n") },
-      L(`${entries.length} 项技能`, `${entries.length} skills`), " · ", `${names.join(", ")}${tail}`);
+      AN.plural(entries.length, "{count} 项技能", "{count} Skill", "{count} Skills"), " · ", `${names.join(", ")}${tail}`);
   }
 
   function mcpSummaryNode(bot) {

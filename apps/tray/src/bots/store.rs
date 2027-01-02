@@ -4,6 +4,7 @@ use super::{
 };
 use crate::accounts::Kind;
 use crate::data_files::{create_private_dir, write_atomic};
+use crate::preferences::general::text;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -225,13 +226,21 @@ pub(crate) fn check_no_escaping_symlinks(
     if let Ok(meta) = fs::symlink_metadata(path)
         && (!plain_entry(&meta) || !meta.is_dir())
     {
-        return Err("Bot 目录不能是符号链接或非目录".into());
+        return Err(text(
+            "Bot 目录不能是符号链接或非目录",
+            "The Specialist directory must be a regular directory, not a symlink",
+        )
+        .into());
     }
     if path.starts_with(bots_root)
         && let Ok(meta) = fs::symlink_metadata(bots_root)
         && (!plain_entry(&meta) || !meta.is_dir())
     {
-        return Err("Bot 根目录不能是符号链接".into());
+        return Err(text(
+            "Bot 根目录不能是符号链接",
+            "The Specialist root cannot be a symlink",
+        )
+        .into());
     }
     if path.starts_with(home) {
         for ancestor in path.ancestors() {
@@ -241,7 +250,11 @@ pub(crate) fn check_no_escaping_symlinks(
             if let Ok(meta) = fs::symlink_metadata(ancestor)
                 && (!plain_entry(&meta) || !meta.is_dir())
             {
-                return Err("Bot 路径经过符号链接，请改用真实目录".into());
+                return Err(text(
+                    "Bot 路径经过符号链接，请改用真实目录",
+                    "The Specialist path contains a symlink. Use the actual directory",
+                )
+                .into());
             }
         }
         return Ok(());
@@ -257,7 +270,11 @@ pub(crate) fn check_no_escaping_symlinks(
             && let Ok(meta) = fs::symlink_metadata(ancestor)
             && (!plain_entry(&meta) || !meta.is_dir())
         {
-            return Err("Bot 路径经过符号链接，请改用真实目录".into());
+            return Err(text(
+                "Bot 路径经过符号链接，请改用真实目录",
+                "The Specialist path contains a symlink. Use the actual directory",
+            )
+            .into());
         }
     }
     Ok(())
@@ -271,13 +288,17 @@ fn safe_relative_parts(parts: &[&str]) -> Result<(), String> {
             || part.starts_with('\\')
             || super::is_windows_drive(part)
         {
-            return Err("记忆路径必须是相对路径".into());
+            return Err(text("记忆路径必须是相对路径", "The memory path must be relative").into());
         }
         if part
             .split(['/', '\\'])
             .any(|seg| seg.is_empty() || matches!(seg, "." | ".."))
         {
-            return Err("记忆路径不能包含 `.`、`..` 或空段".into());
+            return Err(text(
+                "记忆路径不能包含 `.`、`..` 或空段",
+                "The memory path cannot contain `.`, `..` or empty components",
+            )
+            .into());
         }
     }
     Ok(())
@@ -286,7 +307,11 @@ fn safe_relative_parts(parts: &[&str]) -> Result<(), String> {
 pub(crate) fn resolve_within_dir(base: &Path, parts: &[&str]) -> Result<PathBuf, String> {
     safe_relative_parts(parts)?;
     if !plain_dir(base) {
-        return Err("Bot 目录不存在或为符号链接".into());
+        return Err(text(
+            "Bot 目录不存在或为符号链接",
+            "The Specialist directory is missing or is a symlink",
+        )
+        .into());
     }
     let mut cur = base.to_path_buf();
     for (idx, part) in parts.iter().enumerate() {
@@ -294,10 +319,12 @@ pub(crate) fn resolve_within_dir(base: &Path, parts: &[&str]) -> Result<PathBuf,
             cur.push(seg);
             if let Ok(meta) = fs::symlink_metadata(&cur) {
                 if !plain_entry(&meta) {
-                    return Err("记忆路径包含符号链接".into());
+                    return Err(
+                        text("记忆路径包含符号链接", "The memory path contains a symlink").into(),
+                    );
                 }
                 if idx + 1 < parts.len() && !meta.is_dir() {
-                    return Err("记忆目录路径无效".into());
+                    return Err(text("记忆目录路径无效", "Invalid memory directory path").into());
                 }
             }
         }
@@ -306,7 +333,11 @@ pub(crate) fn resolve_within_dir(base: &Path, parts: &[&str]) -> Result<PathBuf,
         let base_real = real(base);
         let cur_real = real(&cur);
         if !cur_real.starts_with(&base_real) {
-            return Err("记忆路径越界".into());
+            return Err(text(
+                "记忆路径越界",
+                "The memory path is outside the allowed directory",
+            )
+            .into());
         }
     }
     Ok(cur)
@@ -327,12 +358,34 @@ pub(crate) fn read_bots(root: &Path) -> Result<BotsFile, StoreError> {
                 bots: Vec::new(),
             });
         }
-        Err(err) => return Err(StoreError::conflict(format!("无法读取 {BOTS_FILE}：{err}"))),
+        Err(err) => {
+            return Err(StoreError::conflict(
+                text(
+                    &format!("无法读取 {BOTS_FILE}：{err}"),
+                    &format!("Cannot read {BOTS_FILE}: {err}"),
+                )
+                .to_owned(),
+            ));
+        }
     };
-    validate(&content)
-        .map_err(|err| StoreError::conflict(format!("{BOTS_FILE} 格式错误：{err}")))?;
-    serde_json::from_str(&content)
-        .map_err(|err| StoreError::conflict(format!("{BOTS_FILE} 损坏：{err}")))
+    validate(&content).map_err(|err| {
+        StoreError::conflict(
+            text(
+                &format!("{BOTS_FILE} 格式错误：{err}"),
+                &format!("Invalid format in {BOTS_FILE}: {err}"),
+            )
+            .to_owned(),
+        )
+    })?;
+    serde_json::from_str(&content).map_err(|err| {
+        StoreError::conflict(
+            text(
+                &format!("{BOTS_FILE} 损坏：{err}"),
+                &format!("{BOTS_FILE} is corrupt: {err}"),
+            )
+            .to_owned(),
+        )
+    })
 }
 
 pub(crate) fn read_rooms(root: &Path) -> Result<BotRoomsFile, StoreError> {
@@ -345,22 +398,54 @@ pub(crate) fn read_rooms(root: &Path) -> Result<BotRoomsFile, StoreError> {
             });
         }
         Err(err) => {
-            return Err(StoreError::conflict(format!(
-                "无法读取 {ROOMS_FILE}：{err}"
-            )));
+            return Err(StoreError::conflict(
+                text(
+                    &format!("无法读取 {ROOMS_FILE}：{err}"),
+                    &format!("Cannot read {ROOMS_FILE}: {err}"),
+                )
+                .to_owned(),
+            ));
         }
     };
-    validate_rooms(&content)
-        .map_err(|err| StoreError::conflict(format!("{ROOMS_FILE} 格式错误：{err}")))?;
-    serde_json::from_str(&content)
-        .map_err(|err| StoreError::conflict(format!("{ROOMS_FILE} 损坏：{err}")))
+    validate_rooms(&content).map_err(|err| {
+        StoreError::conflict(
+            text(
+                &format!("{ROOMS_FILE} 格式错误：{err}"),
+                &format!("Invalid format in {ROOMS_FILE}: {err}"),
+            )
+            .to_owned(),
+        )
+    })?;
+    serde_json::from_str(&content).map_err(|err| {
+        StoreError::conflict(
+            text(
+                &format!("{ROOMS_FILE} 损坏：{err}"),
+                &format!("{ROOMS_FILE} is corrupt: {err}"),
+            )
+            .to_owned(),
+        )
+    })
 }
 
 fn encode_bots_doc(doc: &BotsFile) -> Result<Value, StoreError> {
-    let value = serde_json::to_value(doc)
-        .map_err(|err| StoreError::internal(format!("序列化 {BOTS_FILE} 失败：{err}")))?;
-    let raw = serde_json::to_string_pretty(&value)
-        .map_err(|err| StoreError::internal(format!("序列化 {BOTS_FILE} 失败：{err}")))?;
+    let value = serde_json::to_value(doc).map_err(|err| {
+        StoreError::internal(
+            text(
+                &format!("序列化 {BOTS_FILE} 失败：{err}"),
+                &format!("Failed to serialize {BOTS_FILE}: {err}"),
+            )
+            .to_owned(),
+        )
+    })?;
+    let raw = serde_json::to_string_pretty(&value).map_err(|err| {
+        StoreError::internal(
+            text(
+                &format!("序列化 {BOTS_FILE} 失败：{err}"),
+                &format!("Failed to serialize {BOTS_FILE}: {err}"),
+            )
+            .to_owned(),
+        )
+    })?;
     validate(&raw).map_err(StoreError::bad_request)?;
     Ok(value)
 }
@@ -370,24 +455,38 @@ pub(crate) fn save_bots_doc(root: &Path, doc: &BotsFile) -> Result<(), StoreErro
     write_atomic(root, BOTS_FILE, &value).map_err(StoreError::internal)
 }
 
-fn write_persona(dir: &Path, filename: &str, text: &str) -> Result<(), StoreError> {
+fn write_persona(dir: &Path, filename: &str, content: &str) -> Result<(), StoreError> {
     if !plain_dir(dir) {
-        return Err(StoreError::bad_request("Bot 目录不存在或为符号链接"));
+        return Err(StoreError::bad_request(text(
+            "Bot 目录不存在或为符号链接",
+            "The Specialist directory is missing or is a symlink",
+        )));
     }
     let target = resolve_within_dir(dir, &[filename]).map_err(StoreError::bad_request)?;
     if let Ok(meta) = fs::symlink_metadata(&target)
         && (!plain_entry(&meta) || !meta.is_file())
     {
-        return Err(StoreError::bad_request("人设文件不能是符号链接或目录"));
+        return Err(StoreError::bad_request(text(
+            "人设文件不能是符号链接或目录",
+            "The persona file cannot be a symlink or directory",
+        )));
     }
     let write = || -> Result<(), Box<dyn std::error::Error>> {
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(text.as_bytes())?;
+        tmp.write_all(content.as_bytes())?;
         tmp.as_file().sync_all()?;
         tmp.persist(&target)?;
         Ok(())
     };
-    write().map_err(|err| StoreError::internal(format!("无法写入 {filename}：{err}")))
+    write().map_err(|err| {
+        StoreError::internal(
+            text(
+                &format!("无法写入 {filename}：{err}"),
+                &format!("Cannot write {filename}: {err}"),
+            )
+            .to_owned(),
+        )
+    })
 }
 
 fn read_regular_bytes(base: &Path, parts: &[&str]) -> Option<Vec<u8>> {
@@ -1042,7 +1141,13 @@ fn opt_nonblank_string(value: &Value, key: &str) -> Result<Option<String>, Store
             let trimmed = trim(text);
             Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
         }
-        Some(_) => Err(StoreError::bad_request(format!("{key} 必须为字符串"))),
+        Some(_) => Err(StoreError::bad_request(
+            text(
+                &format!("{key} 必须为字符串"),
+                &format!("{key} must be a string"),
+            )
+            .to_owned(),
+        )),
     }
 }
 
@@ -1053,11 +1158,23 @@ fn opt_u32(value: &Value, key: &str) -> Result<Option<u32>, StoreError> {
             let num = raw
                 .as_u64()
                 .and_then(|v| u32::try_from(v).ok())
-                .ok_or_else(|| StoreError::bad_request(format!("{key} 必须为整数")))?;
+                .ok_or_else(|| {
+                    StoreError::bad_request(
+                        text(
+                            &format!("{key} 必须为整数"),
+                            &format!("{key} must be an integer"),
+                        )
+                        .to_owned(),
+                    )
+                })?;
             if !(512..=65_536).contains(&num) {
-                return Err(StoreError::bad_request(format!(
-                    "{key} 必须在 512–65536 字节之间"
-                )));
+                return Err(StoreError::bad_request(
+                    text(
+                        &format!("{key} 必须在 512–65536 字节之间"),
+                        &format!("{key} must be between 512 and 65536 bytes"),
+                    )
+                    .to_owned(),
+                ));
             }
             Ok(Some(num))
         }
@@ -1083,8 +1200,12 @@ fn opt_provider_patch(value: &Value) -> Result<FieldPatch<Provider>, StoreError>
         Some(Value::Null) => Ok(FieldPatch::Clear),
         Some(Value::String(raw)) if trim(raw).is_empty() => Ok(FieldPatch::Clear),
         Some(raw) => {
-            let provider: Provider = serde_json::from_value(raw.clone())
-                .map_err(|_| StoreError::bad_request("provider 不是支持的 CLI"))?;
+            let provider: Provider = serde_json::from_value(raw.clone()).map_err(|_| {
+                StoreError::bad_request(text(
+                    "provider 不是支持的 CLI",
+                    "Choose a supported CLI for provider",
+                ))
+            })?;
             Ok(FieldPatch::Set(provider))
         }
     }
@@ -1102,7 +1223,13 @@ fn opt_string_patch(value: &Value, key: &str) -> Result<FieldPatch<String>, Stor
                 Ok(FieldPatch::Set(trimmed.to_owned()))
             }
         }
-        Some(_) => Err(StoreError::bad_request(format!("{key} 必须为字符串"))),
+        Some(_) => Err(StoreError::bad_request(
+            text(
+                &format!("{key} 必须为字符串"),
+                &format!("{key} must be a string"),
+            )
+            .to_owned(),
+        )),
     }
 }
 
@@ -1111,7 +1238,13 @@ fn opt_bool_patch(value: &Value, key: &str) -> Result<FieldPatch<bool>, StoreErr
         None => Ok(FieldPatch::Omit),
         Some(Value::Null) => Ok(FieldPatch::Clear),
         Some(Value::Bool(on)) => Ok(FieldPatch::Set(*on)),
-        Some(_) => Err(StoreError::bad_request(format!("{key} 必须为布尔值"))),
+        Some(_) => Err(StoreError::bad_request(
+            text(
+                &format!("{key} 必须为布尔值"),
+                &format!("{key} must be a boolean"),
+            )
+            .to_owned(),
+        )),
     }
 }
 
@@ -1120,7 +1253,10 @@ fn opt_fallbacks_patch(value: &Value) -> Result<FieldPatch<Vec<Value>>, StoreErr
         None => Ok(FieldPatch::Omit),
         Some(Value::Null) => Ok(FieldPatch::Clear),
         Some(Value::Array(items)) => Ok(FieldPatch::Set(items.clone())),
-        Some(_) => Err(StoreError::bad_request("fallbacks 必须为数组")),
+        Some(_) => Err(StoreError::bad_request(text(
+            "fallbacks 必须为数组",
+            "fallbacks must be an array",
+        ))),
     }
 }
 
@@ -1134,14 +1270,20 @@ fn opt_skills_patch(
             let mut list = Vec::with_capacity(items.len());
             for item in items {
                 let parsed: BotSkillRef = serde_json::from_value(item.clone()).map_err(|_| {
-                    StoreError::bad_request("skills 每项必须仅包含字符串字段 root 和 path")
+                    StoreError::bad_request(text(
+                        "skills 每项必须仅包含字符串字段 root 和 path",
+                        "Each skills entry must contain only the string fields root and path",
+                    ))
                 })?;
                 list.push(parsed);
             }
             skills::validate_skills(bot_id, &list).map_err(StoreError::bad_request)?;
             Ok(FieldPatch::Set(list))
         }
-        Some(_) => Err(StoreError::bad_request("skills 必须为数组")),
+        Some(_) => Err(StoreError::bad_request(text(
+            "skills 必须为数组",
+            "skills must be an array",
+        ))),
     }
 }
 
@@ -1170,13 +1312,20 @@ fn format_upgrade_blockers(blockers: &[crate::update::Blocker]) -> String {
     }
     let first = &blockers[0];
     if blockers.len() == 1 {
-        format!("{}。{}", first.summary, first.action)
+        format!("{}{}{}", first.summary, text("。", ". "), first.action)
     } else {
-        format!(
-            "有 {} 项未结工作或未确认连接（如：{}）。请先完成答复、收取、取消或重启旧版宿主连接后重试。",
-            blockers.len(),
-            first.summary
-        )
+        text(
+            &format!(
+                "有 {} 项未结工作或未确认连接（如：{}）。请先完成答复、收取、取消或重启旧版宿主连接后重试。",
+                blockers.len(),
+                first.summary
+            ),
+            &format!(
+                "Unfinished tasks or unverified connections: {} (for example, {}). Reply, collect results, cancel tasks or restart older host connections, then try again.",
+                blockers.len(),
+                first.summary
+            ),
+        ).to_owned()
     }
 }
 
@@ -1186,7 +1335,8 @@ fn check_seat(root: &Path, seat: Option<&Value>) -> Result<(), StoreError> {
     let Some(seat) = seat else {
         return Ok(());
     };
-    crate::members::validate_seat(seat, "固定工位").map_err(StoreError::bad_request)?;
+    crate::members::validate_seat(seat, text("固定工位", "Dedicated Seat"))
+        .map_err(StoreError::bad_request)?;
     let picks = std::iter::once(seat).chain(seat["fallbacks"].as_array().into_iter().flatten());
     let named: Vec<(&str, &str)> = picks
         .filter_map(|pick| Some((pick["provider"].as_str()?, pick["account"].as_str()?)))
@@ -1200,9 +1350,13 @@ fn check_seat(root: &Path, seat: Option<&Value>) -> Result<(), StoreError> {
             .iter()
             .any(|acc| acc.id == id && acc.provider == provider)
         {
-            return Err(StoreError::bad_request(format!(
-                "账号 `{id}` 不是 {provider} 的已登记账号"
-            )));
+            return Err(StoreError::bad_request(
+                text(
+                    &format!("账号 `{id}` 不是 {provider} 的已登记账号"),
+                    &format!("Account `{id}` is not registered for {provider}"),
+                )
+                .to_owned(),
+            ));
         }
     }
     Ok(())
@@ -1249,7 +1403,10 @@ fn reserve_bot_home(
             .iter()
             .any(|other| dirs_overlap(&dir, &other.home(root)))
         {
-            return Err(StoreError::conflict("新员工目录与已有员工目录重叠"));
+            return Err(StoreError::conflict(text(
+                "新员工目录与已有员工目录重叠",
+                "The new Specialist directory overlaps an existing one",
+            )));
         }
         let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
@@ -1257,10 +1414,21 @@ fn reserve_bot_home(
         match builder.create(&dir) {
             Ok(()) => return Ok(id),
             Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
-            Err(err) => return Err(StoreError::internal(format!("无法创建 Bot 目录：{err}"))),
+            Err(err) => {
+                return Err(StoreError::internal(format!(
+                    "{}{err}",
+                    text(
+                        "无法创建 Bot 目录：",
+                        "Cannot create the Specialist directory: "
+                    )
+                )));
+            }
         }
     }
-    Err(StoreError::conflict("无法分配新员工标识"))
+    Err(StoreError::conflict(text(
+        "无法分配新员工标识",
+        "Cannot allocate a new Specialist ID",
+    )))
 }
 
 pub(crate) fn save_bot_locked(
@@ -1277,37 +1445,45 @@ pub(crate) fn save_bot_locked(
     if payload["setup_steward"].as_bool() == Some(true)
         || opt_nonblank_string(payload, "offer_id")?.is_some()
     {
-        return Err(StoreError::gone(super::RETIRED));
+        return Err(StoreError::gone(super::retired_message()));
     }
     let id = payload["id"]
         .as_str()
         .map(trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| StoreError::bad_request("请填写 Bot ID"))?
+        .ok_or_else(|| StoreError::bad_request(text("请填写 Bot ID", "Enter a Specialist ID")))?
         .to_owned();
     if id == STEWARD_BOT_ID || original_id.as_deref() == Some(STEWARD_BOT_ID) {
-        return Err(StoreError::bad_request(
+        return Err(StoreError::bad_request(text(
             "总管已停用，只保留历史与资产，不能新建或修改",
-        ));
+            "The steward has been retired. History and assets are preserved, but you cannot create or edit the steward",
+        )));
     }
     if !slug(&id) {
-        return Err(StoreError::bad_request(
+        return Err(StoreError::bad_request(text(
             "Bot ID 须为 1–64 位小写字母、数字、`-` 或 `_`，且不能使用保留词",
-        ));
+            "Use 1-64 lowercase letters, digits, `-` or `_` for the Specialist ID. Reserved words are unavailable",
+        )));
     }
     if let Some(orig) = original_id.as_deref()
         && orig != id
     {
-        return Err(StoreError::bad_request(
+        return Err(StoreError::bad_request(text(
             "专业员工 ID 固定不可修改，请仅修改显示名称",
-        ));
+            "The Specialist ID is permanent. Edit the display name instead",
+        )));
     }
     let name = opt_nonblank_string(payload, "name")?;
     let description = payload["description"]
         .as_str()
         .map(trim)
         .filter(|s| short(s, 200))
-        .ok_or_else(|| StoreError::bad_request("Bot 简介需为 1–200 个字符"))?
+        .ok_or_else(|| {
+            StoreError::bad_request(text(
+                "Bot 简介需为 1–200 个字符",
+                "Enter a Specialist description of 1-200 characters",
+            ))
+        })?
         .to_owned();
     let provider_patch = opt_provider_patch(payload)?;
     let account_patch = opt_string_patch(payload, "account")?;
@@ -1327,28 +1503,46 @@ pub(crate) fn save_bot_locked(
                     .as_str()
                     .map(trim)
                     .filter(|s| !s.is_empty())
-                    .ok_or_else(|| StoreError::bad_request("references 每项须为非空字符串"))?;
+                    .ok_or_else(|| {
+                        StoreError::bad_request(text(
+                            "references 每项须为非空字符串",
+                            "Each entry in references must be a nonempty string",
+                        ))
+                    })?;
                 list.push(text.to_owned());
             }
             if list.len() > 32 {
-                return Err(StoreError::bad_request("references 最多 32 条"));
+                return Err(StoreError::bad_request(text(
+                    "references 最多 32 条",
+                    "references can contain up to 32 entries",
+                )));
             }
             list
         }
-        Some(_) => return Err(StoreError::bad_request("references 必须为数组")),
+        Some(_) => {
+            return Err(StoreError::bad_request(text(
+                "references 必须为数组",
+                "references must be an array",
+            )));
+        }
     };
     let skills_patch = opt_skills_patch(payload, &id)?;
     let persona_text = match payload.get("persona_text") {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(text.as_str()),
-        Some(_) => return Err(StoreError::bad_request("persona_text 必须为字符串")),
+        Some(_) => {
+            return Err(StoreError::bad_request(text(
+                "persona_text 必须为字符串",
+                "persona_text must be a string",
+            )));
+        }
     };
     // Team rosters no longer dispatch anything (ADR-0153); a saved roster stays as it was.
     if payload["team"]
         .as_array()
         .is_some_and(|team| !team.is_empty())
     {
-        return Err(StoreError::gone(super::RETIRED));
+        return Err(StoreError::gone(super::retired_message()));
     }
 
     if let Some(message) = super::roots::blocking_message(root) {
@@ -1362,10 +1556,22 @@ pub(crate) fn save_bot_locked(
                 .iter()
                 .position(|b| b.id == orig)
                 .map(Some)
-                .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{orig}`"))),
-            None if file.bots.iter().any(|b| b.id == id) => {
-                Err(StoreError::conflict(format!("Bot `{id}` 已存在")))
-            }
+                .ok_or_else(|| {
+                    StoreError::not_found(
+                        text(
+                            &format!("找不到 Bot `{orig}`"),
+                            &format!("Specialist `{orig}` not found"),
+                        )
+                        .to_owned(),
+                    )
+                }),
+            None if file.bots.iter().any(|b| b.id == id) => Err(StoreError::conflict(
+                text(
+                    &format!("Bot `{id}` 已存在"),
+                    &format!("Specialist `{id}` already exists"),
+                )
+                .to_owned(),
+            )),
             None => Ok(None),
         }
     };
@@ -1410,7 +1616,10 @@ pub(crate) fn save_bot_locked(
     if existing.map(seat_fields) != Some(seat_fields(&bot)) {
         let seat = bot.seat();
         if seat.is_none() && seat_fields(&bot) != (None, None, None, None, None, false, &[][..]) {
-            return Err(StoreError::bad_request("固定工位需要同时选好 CLI 和模型"));
+            return Err(StoreError::bad_request(text(
+                "固定工位需要同时选好 CLI 和模型",
+                "Choose both a CLI and a model for the dedicated Seat",
+            )));
         }
         check_seat(root, seat.as_ref())?;
     }
@@ -1456,11 +1665,21 @@ pub(crate) fn save_bot_locked(
         (existing_pos != Some(idx) && dirs_overlap(dir_path, &other.home(&bots_root)))
             .then_some(other)
     }) {
-        return Err(StoreError::conflict(format!(
-            "目录 `{}` 与 Bot `{}` 的目录相同或存在嵌套重叠",
-            dir_path.display(),
-            other.id
-        )));
+        return Err(StoreError::conflict(
+            text(
+                &format!(
+                    "目录 `{}` 与 Bot `{}` 的目录相同或存在嵌套重叠",
+                    dir_path.display(),
+                    other.id
+                ),
+                &format!(
+                    "Directory `{}` overlaps the directory for Specialist `{}`",
+                    dir_path.display(),
+                    other.id
+                ),
+            )
+            .to_owned(),
+        ));
     }
     let previous_provider = existing.and_then(|b| b.provider);
     let members = existing.map_or_else(Vec::new, |b| b.team.clone());
@@ -1493,7 +1712,13 @@ pub(crate) fn save_bot_locked(
                 resolve_within_dir(dir_path, &[legacy_name]).map_err(StoreError::bad_request)?;
             if plain_file(&legacy_path) {
                 let legacy_text = fs::read_to_string(&legacy_path).map_err(|err| {
-                    StoreError::internal(format!("无法读取旧人设文件 {legacy_name}：{err}"))
+                    StoreError::internal(
+                        text(
+                            &format!("无法读取旧人设文件 {legacy_name}：{err}"),
+                            &format!("Cannot read the previous persona file {legacy_name}: {err}"),
+                        )
+                        .to_owned(),
+                    )
                 })?;
                 write_persona(dir_path, PERSONA_FILENAME, &legacy_text)?;
             }
@@ -1551,9 +1776,15 @@ fn enter_quiescence<'a>(
 ) -> Result<QuiescenceWindow<'a>, StoreError> {
     let version = super::roots::BOTS_VERSION;
     let Some(q) = quiescence else {
-        return Err(StoreError::conflict(format!(
-            "无法升级到 bots.json v{version}：缺少本机服务能力核验上下文"
-        )));
+        return Err(StoreError::conflict(
+            text(
+                &format!("无法升级到 bots.json v{version}：缺少本机服务能力核验上下文"),
+                &format!(
+                    "Cannot upgrade to bots.json v{version}: the local service check is unavailable"
+                ),
+            )
+            .to_owned(),
+        ));
     };
     let guard_state =
         crate::update::guard::enter_format_upgrade(root, crate::update::INSTALL_VERSION)
@@ -1575,10 +1806,15 @@ fn enter_quiescence<'a>(
         q.wait_budget,
     ));
     if !blockers.is_empty() {
-        return Err(StoreError::conflict(format!(
-            "无法升级到 bots.json v{version}（需要写入静止窗口且排除旧版或不明版本的服务）：{}",
-            format_upgrade_blockers(&blockers)
-        )));
+        let details = format_upgrade_blockers(&blockers);
+        return Err(StoreError::conflict(text(
+            &format!(
+                "无法升级到 bots.json v{version}（需要写入静止窗口且排除旧版或不明版本的服务）：{details}"
+            ),
+            &format!(
+                "Cannot upgrade to bots.json v{version} until writes stop and older or unrecognized services are ruled out: {details}"
+            ),
+        ).to_owned()));
     }
     Ok(QuiescenceWindow {
         _heartbeat: heartbeat,
@@ -1619,10 +1855,20 @@ pub(crate) fn switch_root(
 
 /// Create the Bot's home folder safely.
 fn prepare_home(dir: &Path) -> Result<(), StoreError> {
-    create_private_dir(dir)
-        .map_err(|err| StoreError::internal(format!("无法创建 Bot 目录：{err}")))?;
+    create_private_dir(dir).map_err(|err| {
+        StoreError::internal(format!(
+            "{}{err}",
+            text(
+                "无法创建 Bot 目录：",
+                "Cannot create the Specialist directory: "
+            )
+        ))
+    })?;
     if !plain_dir(dir) {
-        return Err(StoreError::bad_request("Bot 目录不是安全普通目录"));
+        return Err(StoreError::bad_request(text(
+            "Bot 目录不是安全普通目录",
+            "The Specialist directory is not a safe, regular directory",
+        )));
     }
     Ok(())
 }
@@ -1666,12 +1912,16 @@ where
 {
     let id = trim(id);
     if id.is_empty() {
-        return Err(StoreError::bad_request("缺少 Bot ID"));
+        return Err(StoreError::bad_request(text(
+            "缺少 Bot ID",
+            "Missing Specialist ID",
+        )));
     }
     if id == STEWARD_BOT_ID {
-        return Err(StoreError::bad_request(
+        return Err(StoreError::bad_request(text(
             "总管已停用，其历史与资产保留，不能删除",
-        ));
+            "The retired steward cannot be deleted. History and assets are preserved",
+        )));
     }
     let _guard = writing();
     if let Some(message) = super::roots::blocking_message(root) {
@@ -1679,11 +1929,15 @@ where
     }
     let _assets = super::roots::AssetsLock::for_write(root)?;
     let mut file = read_bots(root)?;
-    let pos = file
-        .bots
-        .iter()
-        .position(|b| b.id == id)
-        .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{id}`")))?;
+    let pos = file.bots.iter().position(|b| b.id == id).ok_or_else(|| {
+        StoreError::not_found(
+            text(
+                &format!("找不到 Bot `{id}`"),
+                &format!("Specialist `{id}` not found"),
+            )
+            .to_owned(),
+        )
+    })?;
     // Old rooms stay exactly as they were (ADR-0153): history only, exempt from cleanup.
     let removed = file.bots.remove(pos);
     team::forget(&mut file.bots, id);
@@ -1691,17 +1945,35 @@ where
     // Clean dependent `bot_mcps` in `library.json` before committing `bots.json` so a library
     // failure aborts cleanly without deleting the specialist or leaving an orphaned binding.
     let mut library = crate::library::read_library(root).map_err(|err| {
-        StoreError::conflict(format!(
-            "未删除员工：{err}。请修复或移走 {} 后重试；移走会清空技能库、MCP 库和所有员工的 MCP 绑定，已存密钥仍留在 library-keys.json",
-            root.join("library.json").display()
-        ))
+        StoreError::conflict(text(
+            &format!(
+                "未删除员工：{err}。请修复或移走 {} 后重试；移走会清空技能库、MCP 库和所有员工的 MCP 绑定，已存密钥仍留在 library-keys.json",
+                root.join("library.json").display()
+            ),
+            &format!(
+                "Specialist not deleted: {err}. Repair or move {} and try again. Moving it clears the Skill and MCP libraries and all Specialists' MCP assignments. Saved secrets remain in library-keys.json",
+                root.join("library.json").display()
+            ),
+        ).to_owned())
     })?;
     let prev_library = if library.bot_mcps.remove(id).is_some() {
         let prev = fs::read(root.join("library.json")).map_err(|err| {
-            StoreError::conflict(format!("未删除员工：无法读取 library.json：{err}"))
+            StoreError::conflict(format!(
+                "{}{err}",
+                text(
+                    "未删除员工：无法读取 library.json：",
+                    "Specialist not deleted. Cannot read library.json: "
+                )
+            ))
         })?;
         save_lib(root, &library).map_err(|err| {
-            StoreError::conflict(format!("未删除员工：无法更新 library.json：{err}"))
+            StoreError::conflict(format!(
+                "{}{err}",
+                text(
+                    "未删除员工：无法更新 library.json：",
+                    "Specialist not deleted. Cannot update library.json: "
+                )
+            ))
         })?;
         Some(prev)
     } else {
@@ -1714,10 +1986,17 @@ where
         {
             return Err(StoreError {
                 status: err.status,
-                message: format!(
-                    "{}（且回滚 library.json 失败：{rollback_err}）",
-                    err.message
-                ),
+                message: text(
+                    &format!(
+                        "{}（且回滚 library.json 失败：{rollback_err}）",
+                        err.message
+                    ),
+                    &format!(
+                        "{} (library.json rollback also failed: {rollback_err})",
+                        err.message
+                    ),
+                )
+                .to_owned(),
             });
         }
         return Err(err);
@@ -1734,10 +2013,16 @@ where
             .any(|other| dirs_overlap(&target, &other.home(&bots_root)))
     {
         fs::remove_dir_all(&target).map_err(|err| {
-            StoreError::internal(format!(
-                "员工已删除，但目录没有删掉，请手动删除 {}：{err}",
-                target.display()
-            ))
+            StoreError::internal(text(
+                &format!(
+                    "员工已删除，但目录没有删掉，请手动删除 {}：{err}",
+                    target.display()
+                ),
+                &format!(
+                    "The Specialist was deleted, but the directory remains. Remove {} manually: {err}",
+                    target.display()
+                ),
+            ).to_owned())
         })?;
         return Ok(true);
     }
@@ -1749,7 +2034,15 @@ pub(crate) fn find_bot(root: &Path, bot_id: &str) -> Result<BotConfig, StoreErro
     file.bots
         .into_iter()
         .find(|b| b.id == bot_id)
-        .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))
+        .ok_or_else(|| {
+            StoreError::not_found(
+                text(
+                    &format!("找不到 Bot `{bot_id}`"),
+                    &format!("Specialist `{bot_id}` not found"),
+                )
+                .to_owned(),
+            )
+        })
 }
 
 /// A Bot's home and the `bots.json` version it is read under, after the checks the service makes
@@ -1766,7 +2059,15 @@ fn find_bot_home(
         .bots
         .into_iter()
         .find(|b| b.id == bot_id)
-        .ok_or_else(|| StoreError::not_found(format!("找不到 Bot `{bot_id}`")))?;
+        .ok_or_else(|| {
+            StoreError::not_found(
+                text(
+                    &format!("找不到 Bot `{bot_id}`"),
+                    &format!("Specialist `{bot_id}` not found"),
+                )
+                .to_owned(),
+            )
+        })?;
     if version == super::roots::BOTS_VERSION {
         super::roots::check_root_in_use(root, home, &bots_root)?;
     }
@@ -1782,7 +2083,7 @@ pub(crate) fn read_memory_overview(
 ) -> Result<Value, StoreError> {
     let bot_id = trim(bot_id);
     if bot_id.is_empty() {
-        return Err(StoreError::bad_request("缺少 bot 参数"));
+        return Err(StoreError::bad_request("Missing bot parameter"));
     }
     let (bot, target_dir, version) = find_bot_home(root, home, bot_id)?;
     let profile_raw = read_regular_bytes(&target_dir, &["PROFILE.md"]).unwrap_or_default();
@@ -1817,7 +2118,7 @@ pub(crate) fn recall_local(
 ) -> Result<Vec<Value>, StoreError> {
     let bot_id = trim(bot_id);
     if bot_id.is_empty() {
-        return Err(StoreError::bad_request("缺少 bot 参数"));
+        return Err(StoreError::bad_request("Missing bot parameter"));
     }
     let (_, private, version) = find_bot_home(root, home, bot_id)?;
     let capped = limit.clamp(1, MAX_RECALL_LIMIT);

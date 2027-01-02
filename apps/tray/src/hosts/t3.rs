@@ -23,7 +23,7 @@ pub(crate) fn t3_request(
         return state(root, host_state);
     }
     if method != "POST" {
-        return Response::error(405, "此路由只接受 GET 或 POST");
+        return Response::error(405, "This route only accepts GET or POST");
     }
     with_payload(action, body, |payload| {
         save_seats(root, host_state, payload)

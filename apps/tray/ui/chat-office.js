@@ -717,7 +717,7 @@ function sideItems(c, ctx) {
         scope: { kind: "room", id: r.id },
         heads: here,
         name: r.title,
-        sub: `${roundText(r)} · ${L(`${r.seats.length} 位参会`, `${r.seats.length} seats`)}`,
+        sub: `${roundText(r)} · ${(AN.plural ? AN.plural(r.seats.length, "{count} 位参会", "{count} seat", "{count} seats") : L(`${r.seats.length} 位参会`, r.seats.length === 1 ? "1 seat" : `${r.seats.length} seats`))}`,
         tone,
         // linear says no more than this in the row, and the rest on hover
         brief,

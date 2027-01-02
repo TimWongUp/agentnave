@@ -29,7 +29,7 @@ function makeNode(tag, { text = "", attrs = {}, dataset = {}, childNodes = null 
   return node;
 }
 
-function bootCommon({ initialLang = "zh-CN", navigatorLanguage = "zh-CN", nodes = [] } = {}) {
+function bootCommon({ initialLang = "zh-CN", navigatorLanguage = "zh-CN", search = "", nodes = [], scoringLink = null } = {}) {
   const root = makeNode("html");
   root.lang = initialLang;
   root.dataset = { theme: "system", motion: "system" };
@@ -52,7 +52,7 @@ function bootCommon({ initialLang = "zh-CN", navigatorLanguage = "zh-CN", nodes 
     createElement: (tag) => makeNode(tag),
     createElementNS: (_ns, tag) => makeNode(tag),
     createTextNode: (text) => ({ nodeType: 3, nodeValue: String(text), textContent: String(text) }),
-    querySelector: () => null,
+    querySelector: (selector) => (selector === 'a[id="nav-scoring"]' ? scoringLink : null),
     querySelectorAll: (selector) => nodes.filter((n) => matchesSelector(n, selector)),
     addEventListener() {},
   };
@@ -60,8 +60,9 @@ function bootCommon({ initialLang = "zh-CN", navigatorLanguage = "zh-CN", nodes 
   const context = {
     window: null,
     document: doc,
+    URLSearchParams,
     navigator: { language: navigatorLanguage, userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" },
-    location: { protocol: "http:", hostname: "127.0.0.1", href: "http://127.0.0.1/chat/" },
+    location: { protocol: "http:", hostname: "127.0.0.1", search, href: `http://127.0.0.1/chat/${search}` },
     localStorage: { getItem: () => null, setItem() {} },
     getSelection: () => "",
     matchMedia: () => ({ matches: false, addEventListener() {} }),
@@ -421,4 +422,183 @@ test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across l
     officeCtx.updateBoss(rec, chat, { running: 0, review: 0, asking: 0 });
     assert.equal(rec.zoneName.textContent, zhExpected);
   }
+});
+
+test("?lang=pseudo wraps and expands English copy by ~35%-40% across L, LNodes, plural, data-en*, and i18nCodes", () => {
+  const CJK = /[\u3400-\u4dbf\u4e00-\u9fff]/;
+  const label = makeNode("span", { text: "设置", dataset: { en: "Settings and updates" } });
+  const input = makeNode("input", {
+    attrs: { placeholder: "搜索", "aria-label": "搜索项目", title: "点击搜索" },
+    dataset: { enPlaceholder: "Search projects", enLabel: "Search workspace items", enTitle: "Click to search items" },
+  });
+  const scoring = makeNode("a", { text: "选位", dataset: { en: "Picks", pending: "" } });
+  const { AN, root, context } = bootCommon({ initialLang: "zh-CN", search: "?lang=pseudo", nodes: [label, input], scoringLink: scoring });
+  vm.runInNewContext(readFileSync(`${__dirname}/../i18n-codes.js`, "utf8"), context, { filename: "i18n-codes.js" });
+
+  assert.equal(root.lang, "en");
+  assert.match(label.childNodes[0].nodeValue, /^\[.*\]$/);
+  assert.doesNotMatch(label.childNodes[0].nodeValue, CJK);
+  for (const attr of ["placeholder", "aria-label", "title"]) {
+    const val = input.getAttribute(attr);
+    assert.match(val, /^\[.*\]$/, `${attr} must be pseudolocalized: ${val}`);
+    assert.doesNotMatch(val, CJK);
+  }
+
+  // Calling setLanguage again keeps pseudo mode active and does not double-wrap.
+  AN.setLanguage("zh-CN");
+  assert.equal(root.lang, "en");
+  assert.match(label.childNodes[0].nodeValue, /^\[[^[\]]+\]$/);
+
+  AN.setExtensions({ score: true });
+  assert.match(scoring.textContent, /^\[.*\]$/);
+  assert.doesNotMatch(scoring.textContent, CJK);
+
+  // Representative sentence expansion check (~35%-40% inner length expansion).
+  const sentence = "Check for updates and install the local service automatically.";
+  const pseudoSentence = AN.pseudolocalize(sentence);
+  assert.match(pseudoSentence, /^\[.*\]$/);
+  const inner = pseudoSentence.slice(1, -1);
+  const ratio = (inner.length - sentence.length) / sentence.length;
+  assert.ok(ratio >= 0.34 && ratio <= 0.41, `expected 35%-40% expansion, got ${(ratio * 100).toFixed(1)}% for ${pseudoSentence}`);
+
+  // L(), LNodes(), plural(), and i18nCodes all pass through pseudolocalization.
+  const viaL = AN.L("保存更改", "Save changes to disk");
+  assert.match(viaL, /^\[.*\]$/);
+  assert.doesNotMatch(viaL, CJK);
+
+  const link = AN.h("a", { href: "#apps" }, AN.L("应用页", "Apps section"));
+  const nodes = AN.LNodes(["请在", link, "安装"], ["Install in the ", link, "."]);
+  assert.match(nodes[0].nodeValue, /^\[.*\] $/);
+  assert.equal(nodes[1], link);
+  assert.equal(nodes[2].nodeValue, ".");
+
+  const p = AN.plural(12, "{count} 个模型", "{count} model", "{count} models");
+  assert.match(p, /^\[12 .*\]$/);
+
+  const codeMsg = AN.i18nCodes.render("http.method_not_allowed");
+  assert.match(codeMsg, /^\[.*\]$/);
+  assert.doesNotMatch(codeMsg, CJK);
+  const blocker = AN.i18nCodes.updateBlocker({ kind: "terminal_running", count: 3 });
+  assert.match(blocker.summary, /^\[.*3.*\]$/);
+  assert.match(blocker.action, /^\[.*\]$/);
+  assert.doesNotMatch(blocker.summary, CJK);
+  assert.doesNotMatch(blocker.action, CJK);
+});
+
+test("?lang=pseudo preserves placeholders, numbers, code, paths, URLs, versions, and empty strings", () => {
+  const { AN } = bootCommon({ initialLang: "en", search: "?lang=pseudo" });
+
+  // Placeholders and numbers inside sentences stay verbatim.
+  const withPlaceholders = AN.pseudolocalize("Loaded {count} items for %s (%1$s) with ${user} at 3.14 on v1.22.1");
+  assert.match(withPlaceholders, /^\[.*\]$/);
+  for (const token of ["{count}", "%s", "%1$s", "${user}", "3.14", "v1.22.1"]) {
+    assert.ok(withPlaceholders.includes(token), `expected "${withPlaceholders}" to preserve "${token}"`);
+  }
+
+  // Inline code/path/URL stay intact; "Yes/No" is still pseudolocalized.
+  const inline = AN.pseudolocalize("Run `claude --continue` in /Users/tim/app or see https://example.com/docs");
+  assert.ok(inline.includes("`claude --continue`"));
+  assert.ok(inline.includes("/Users/tim/app"));
+  assert.ok(inline.includes("https://example.com/docs"));
+  const slashWord = AN.pseudolocalize("Yes/No");
+  assert.match(slashWord, /^\[.*\]$/);
+
+  // Pure code, paths, versions, numbers, and empty/whitespace strings remain untouched.
+  for (const unchanged of [
+    "",
+    "   ",
+    "12345",
+    "100%",
+    "v1.22.1",
+    "1.22.1+t53ceff04",
+    "/Users/tim/Library/Application Support",
+    "apps/tray/ui/common.js",
+    "C:\\Users\\tim\\app",
+    "https://example.com/releases",
+    "AGENTNAVE_DATA_DIR",
+    "members.json",
+    "`claude --continue`",
+    "--dry-run",
+    "{count}",
+    "%s",
+  ]) {
+    assert.equal(AN.pseudolocalize(unchanged), unchanged, `expected "${unchanged}" to stay unchanged`);
+  }
+
+  // Normal zh-CN / en modes are completely unaffected, and common.js avoids regex lookbehind (macOS 11+ WebKit).
+  const commonSrc = readFileSync(`${__dirname}/../common.js`, "utf8");
+  assert.doesNotMatch(commonSrc, /\(\?<[=!]/, "common.js must not use regex lookbehind for Safari < 16.4 compatibility");
+  const zh = bootCommon({ initialLang: "zh-CN", search: "" });
+  assert.equal(zh.AN.L("保存", "Save"), "保存");
+  const en = bootCommon({ initialLang: "en", search: "?embedded=1" });
+  assert.equal(en.AN.L("保存", "Save"), "Save");
+  assert.equal(en.AN.L("关闭", "Close"), "Close");
+  assert.equal(en.AN.plural(2, "{count} 个模型", "{count} model", "{count} models"), "2 models");
+});
+
+test("update-settings.js never leaks Chinese guardInfo.message in English mode", async () => {
+  const CJK = /[\u3400-\u4dbf\u4e00-\u9fff]/;
+  const nodes = new Map();
+  const el = () => ({ textContent: "", hidden: false, disabled: false, className: "", addEventListener() {}, setAttribute() {}, removeAttribute() {} });
+  let status;
+  const S = {
+    $: (id) => { if (!nodes.has(id)) nodes.set(id, el()); return nodes.get(id); },
+    L: (_zh, en) => en,
+    apiGetStatus: async () => status,
+    apiCheckUpdate: async () => status,
+    bindAdvanced() {},
+    showNotice() {},
+  };
+  vm.runInNewContext(readFileSync(`${__dirname}/../update-settings.js`, "utf8"), {
+    AN: { settings: S },
+    window: { addEventListener() {}, dispatchEvent() {} },
+    document: { documentElement: { lang: "en" }, addEventListener() {} },
+    CustomEvent: class {},
+  });
+
+  // Case 1: structured target_version + app_version take precedence over Chinese message.
+  status = {
+    version: "1.19.0",
+    update: { state: "none" },
+    service: null,
+    guard: { state: "service_upgraded", target_version: "1.20.0", app_version: "1.19.0", message: "本机服务已升级至 v1.20.0，请重试更新" },
+  };
+  await S.loadStatus();
+  const msg1 = nodes.get("update-error-text").textContent;
+  assert.doesNotMatch(msg1, CJK);
+  assert.match(msg1, /v1\.20\.0/);
+  assert.match(msg1, /v1\.19\.0/);
+
+  // Case 2: missing version fields with Chinese message falls back to English copy.
+  status = {
+    version: "1.19.0",
+    update: { state: "none" },
+    service: null,
+    guard: { state: "service_upgraded", message: "本机服务已升级，请重试更新" },
+  };
+  await S.loadStatus();
+  const msg2 = nodes.get("update-error-text").textContent;
+  assert.doesNotMatch(msg2, CJK);
+  assert.match(msg2, /Local service is upgraded/);
+
+  // Case 3: missing version fields with English message preserves it.
+  status = {
+    version: "1.19.0",
+    update: { state: "none" },
+    service: null,
+    guard: { state: "service_upgraded", message: "Service upgraded; finish updating the app." },
+  };
+  await S.loadStatus();
+  assert.equal(nodes.get("update-error-text").textContent, "Service upgraded; finish updating the app.");
+
+  // Case 4: structured version fields with detailed English message preserve the backend English message.
+  const detailedEn = "Local service is upgraded to v1.20.0, but the update guard could not be saved; fix data directory permissions and retry.";
+  status = {
+    version: "1.19.0",
+    update: { state: "none" },
+    service: null,
+    guard: { state: "service_upgraded", target_version: "1.20.0", app_version: "1.19.0", message: detailedEn },
+  };
+  await S.loadStatus();
+  assert.equal(nodes.get("update-error-text").textContent, detailedEn);
 });

@@ -40,6 +40,33 @@
     }
   }
 
+  const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff]/;
+  const isEnglish = () => Boolean(document?.documentElement?.lang?.startsWith("en"));
+  function guardText(guardInfo) {
+    const targetVer = String(guardInfo?.target_version || "").trim();
+    const appVer = String(guardInfo?.app_version || "").trim();
+    const rawMessage = typeof guardInfo?.message === "string" ? guardInfo.message.trim() : "";
+    const fallback = () => targetVer
+      ? (appVer
+        ? L(
+          `本机服务已升级至 v${targetVer}（App 仍为 v${appVer}），App 尚未完成更新，已暂停新工作，请重试更新。`,
+          `Local service is upgraded to v${targetVer} (App is still v${appVer}), so the App update is incomplete. New work is paused; please retry.`,
+        )
+        : L(
+          `本机服务已升级至 v${targetVer}，但 App 尚未完成更新，已暂停新工作，请重试更新。`,
+          `Local service is upgraded to v${targetVer}, but the App update is incomplete. New work is paused; please retry.`,
+        ))
+      : L(
+        "本机服务已升级，但 App 尚未完成更新，已暂停新工作，请重试更新。",
+        "Local service is upgraded, but the App update is incomplete. New work is paused; please retry.",
+      );
+    if (isEnglish()) {
+      if (rawMessage && !CJK_RE.test(rawMessage)) return rawMessage;
+      return fallback();
+    }
+    return rawMessage || fallback();
+  }
+
   // Render Updates panel
   function renderUpdates() {
     if (!appStatus) return;
@@ -166,16 +193,16 @@
         : (Array.isArray(serviceInfo?.blockers) && serviceInfo.blockers.length ? serviceInfo.blockers : null);
       const hasBlockers = Boolean(activeBlockers?.length);
       const baseText = guardPending
-        ? (guardInfo.message || L(`本机服务已升级至 v${guardInfo.target_version || ""}，但 App 尚未完成更新，已暂停新工作，请重试更新。`, `Local service is upgraded to v${guardInfo.target_version || ""}, but the App update is incomplete. New work is paused; please retry.`))
+        ? guardText(guardInfo)
         : hasBlockers
           ? L("存在未结工作，已暂缓更新", "Update deferred due to unsettled work")
-          : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Please try again."));
+          : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Try again."));
       if (hasBlockers) {
         const summaries = activeBlockers
           .map((b) => (AN.i18nCodes?.updateBlocker?.(b)?.summary || b.summary || "").trim())
           .filter(Boolean);
         const detail = summaries.join(L("；", "; "));
-        errorText.textContent = detail ? L(`${baseText}（${detail}）`, `${baseText} (${detail})`) : baseText;
+        errorText.textContent = detail ? `${baseText}${L("（", " (")}${detail}${L("）", ")")}` : baseText;
       } else {
         errorText.textContent = baseText;
       }
@@ -306,7 +333,7 @@
         serviceBadge.className = "tag failed";
         serviceBadge.textContent = L("升级失败", "Upgrade failed");
         serviceMsg.hidden = false;
-        serviceMsg.textContent = serviceInfo.error || L("升级服务失败，请重试", "Failed to upgrade service; please try again");
+        serviceMsg.textContent = serviceInfo.error || L("升级服务失败，请重试", "Failed to upgrade service; try again");
       } else if (isServiceOutdated) {
         serviceBadge.hidden = false;
         serviceBadge.className = "tag outdated";

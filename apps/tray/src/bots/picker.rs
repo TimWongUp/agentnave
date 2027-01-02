@@ -6,6 +6,8 @@
 //! - Windows uses the existing `windows` crate's native `IFileOpenDialog` on a dedicated STA
 //!   thread (no extra crate dependencies, no desktop scripting).
 
+#[cfg(not(any(target_os = "macos", windows)))]
+use crate::preferences::general::text;
 use std::path::{Path, PathBuf};
 
 /// Strip Windows verbatim path prefixes (`\\?\C:\...` -> `C:\...`, `\\?\UNC\...` -> `\\...`)
@@ -101,6 +103,7 @@ pub(crate) fn choose_skill_files(
 #[cfg(windows)]
 mod win {
     use super::strip_verbatim_prefix;
+    use crate::preferences::general::text;
     use std::path::{Path, PathBuf};
     use windows::Win32::Foundation::{ERROR_CANCELLED, RPC_E_CHANGED_MODE, S_FALSE, S_OK};
     use windows::Win32::System::Com::{
@@ -133,7 +136,11 @@ mod win {
             Ok(ComGuard(false))
         } else {
             Err(format!(
-                "无法初始化 Windows 文件对话框 COM 环境：0x{:08X}",
+                "{}0x{:08X}",
+                text(
+                    "无法初始化 Windows 文件对话框 COM 环境：",
+                    "Failed to initialize COM for the Windows file dialog: "
+                ),
                 hr.0 as u32
             ))
         }
@@ -144,9 +151,14 @@ mod win {
     }
 
     unsafe fn shell_item_path(item: &IShellItem) -> Result<PathBuf, String> {
-        let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
-            .map_err(|err| format!("无法读取所选路径：{err}"))?;
-        let text = unsafe { raw.to_string() }.map_err(|err| format!("路径编码无效：{err}"));
+        let raw = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }.map_err(|err| {
+            format!(
+                "{}{err}",
+                text("无法读取所选路径：", "Cannot read the selected path: ")
+            )
+        })?;
+        let text = unsafe { raw.to_string() }
+            .map_err(|err| format!("{}{err}", text("路径编码无效：", "Invalid path encoding: ")));
         unsafe { CoTaskMemFree(Some(raw.0 as _)) };
         text.map(|s| PathBuf::from(strip_verbatim_prefix(&s)))
     }
@@ -156,29 +168,62 @@ mod win {
             let _com = init_sta()?;
             unsafe {
                 let dialog: IFileOpenDialog =
-                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                        .map_err(|err| format!("无法打开文件夹选择器：{err}"))?;
-                let opts = dialog
-                    .GetOptions()
-                    .map_err(|err| format!("无法读取文件夹选择器选项：{err}"))?;
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(
+                        |err| {
+                            format!(
+                                "{}{err}",
+                                text("无法打开文件夹选择器：", "Cannot open the folder picker: ")
+                            )
+                        },
+                    )?;
+                let opts = dialog.GetOptions().map_err(|err| {
+                    format!(
+                        "{}{err}",
+                        text(
+                            "无法读取文件夹选择器选项：",
+                            "Cannot read folder picker options: "
+                        )
+                    )
+                })?;
                 dialog
                     .SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)
-                    .map_err(|err| format!("无法配置文件夹选择器：{err}"))?;
+                    .map_err(|err| {
+                        format!(
+                            "{}{err}",
+                            text(
+                                "无法配置文件夹选择器：",
+                                "Cannot configure the folder picker: "
+                            )
+                        )
+                    })?;
                 if let Err(err) = dialog.Show(None) {
                     if is_cancelled(&err) {
                         return Ok(None);
                     }
-                    return Err(format!("打开文件夹选择器失败：{err}"));
+                    return Err(format!(
+                        "{}{err}",
+                        text(
+                            "打开文件夹选择器失败：",
+                            "Failed to open the folder picker: "
+                        )
+                    ));
                 }
-                let item = dialog
-                    .GetResult()
-                    .map_err(|err| format!("无法获取所选文件夹：{err}"))?;
+                let item = dialog.GetResult().map_err(|err| {
+                    format!(
+                        "{}{err}",
+                        text("无法获取所选文件夹：", "Cannot get the selected folder: ")
+                    )
+                })?;
                 shell_item_path(&item).map(Some)
             }
         });
-        handle
-            .join()
-            .map_err(|_| "Windows 文件夹选择器线程异常结束".to_owned())?
+        handle.join().map_err(|_| {
+            text(
+                "Windows 文件夹选择器线程异常结束",
+                "The Windows folder picker thread exited unexpectedly",
+            )
+            .to_owned()
+        })?
     }
 
     pub(super) fn pick_files(
@@ -190,20 +235,34 @@ mod win {
             let _com = init_sta()?;
             unsafe {
                 let dialog: IFileOpenDialog =
-                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-                        .map_err(|err| format!("无法打开文件选择器：{err}"))?;
-                let mut opts = dialog
-                    .GetOptions()
-                    .map_err(|err| format!("无法读取文件选择器选项：{err}"))?
-                    | FOS_FORCEFILESYSTEM
+                    CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).map_err(
+                        |err| {
+                            format!(
+                                "{}{err}",
+                                text("无法打开文件选择器：", "Cannot open the file picker: ")
+                            )
+                        },
+                    )?;
+                let mut opts = dialog.GetOptions().map_err(|err| {
+                    format!(
+                        "{}{err}",
+                        text(
+                            "无法读取文件选择器选项：",
+                            "Cannot read file picker options: "
+                        )
+                    )
+                })? | FOS_FORCEFILESYSTEM
                     | FOS_PATHMUSTEXIST
                     | FOS_FILEMUSTEXIST;
                 if multiple {
                     opts |= FOS_ALLOWMULTISELECT;
                 }
-                dialog
-                    .SetOptions(opts)
-                    .map_err(|err| format!("无法配置文件选择器：{err}"))?;
+                dialog.SetOptions(opts).map_err(|err| {
+                    format!(
+                        "{}{err}",
+                        text("无法配置文件选择器：", "Cannot configure the file picker: ")
+                    )
+                })?;
 
                 let skill_name = HSTRING::from("SKILL.md");
                 let skill_spec = HSTRING::from("SKILL.md");
@@ -234,28 +293,45 @@ mod win {
                     if is_cancelled(&err) {
                         return Ok(Vec::new());
                     }
-                    return Err(format!("打开文件选择器失败：{err}"));
+                    return Err(format!(
+                        "{}{err}",
+                        text("打开文件选择器失败：", "Failed to open the file picker: ")
+                    ));
                 }
 
-                let results = dialog
-                    .GetResults()
-                    .map_err(|err| format!("无法获取所选文件：{err}"))?;
-                let count = results
-                    .GetCount()
-                    .map_err(|err| format!("无法统计所选文件数：{err}"))?;
+                let results = dialog.GetResults().map_err(|err| {
+                    format!(
+                        "{}{err}",
+                        text("无法获取所选文件：", "Cannot get the selected file: ")
+                    )
+                })?;
+                let count = results.GetCount().map_err(|err| {
+                    format!(
+                        "{}{err}",
+                        text("无法统计所选文件数：", "Cannot count the selected files: ")
+                    )
+                })?;
                 let mut out = Vec::with_capacity(count as usize);
                 for idx in 0..count {
-                    let item = results
-                        .GetItemAt(idx)
-                        .map_err(|err| format!("无法读取第 {} 个所选文件：{err}", idx + 1))?;
+                    let item = results.GetItemAt(idx).map_err(|err| {
+                        text(
+                            &format!("无法读取第 {} 个所选文件：{err}", idx + 1),
+                            &format!("Cannot read selected file number {}: {err}", idx + 1),
+                        )
+                        .to_owned()
+                    })?;
                     out.push(shell_item_path(&item)?);
                 }
                 Ok(out)
             }
         });
-        handle
-            .join()
-            .map_err(|_| "Windows 文件选择器线程异常结束".to_owned())?
+        handle.join().map_err(|_| {
+            text(
+                "Windows 文件选择器线程异常结束",
+                "The Windows file picker thread exited unexpectedly",
+            )
+            .to_owned()
+        })?
     }
 }
 
@@ -275,7 +351,11 @@ pub(crate) fn choose_skill_files(
 
 #[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn choose_skill_root(_app: &tauri::AppHandle) -> Result<Option<PathBuf>, String> {
-    Err("此平台暂不支持选择技能库文件夹".into())
+    Err(text(
+        "此平台暂不支持选择技能库文件夹",
+        "Selecting a Skill library folder is unavailable on this platform",
+    )
+    .into())
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
@@ -284,5 +364,9 @@ pub(crate) fn choose_skill_files(
     _initial_dir: Option<&Path>,
     _multiple: bool,
 ) -> Result<Vec<PathBuf>, String> {
-    Err("此平台暂不支持选择技能文件".into())
+    Err(text(
+        "此平台暂不支持选择技能文件",
+        "Selecting Skill files is unavailable on this platform",
+    )
+    .into())
 }

@@ -64,7 +64,12 @@ pub(super) fn attach_links(groups: &mut [Group], links: &[WorkspaceLink]) {
         for link in links {
             if link.source == group.id {
                 let outgoing = outgoing_json(link, &peers);
-                let target_label = outgoing["label"].as_str().unwrap_or("未知主管").to_owned();
+                let target_label = outgoing["label"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        crate::preferences::general::text("未知主管", "Unknown Supervisor")
+                    })
+                    .to_owned();
                 group.handoff_links.push(ClaimCard {
                     target_boss: link.target_boss.clone(),
                     label: target_label,

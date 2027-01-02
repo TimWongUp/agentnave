@@ -73,13 +73,25 @@ pub(crate) fn exited(app: &AppHandle) {
 
 fn guard(preview: bool, overview: &Overview) -> Result<(), String> {
     if preview {
-        return Err("预览版不能卸载 AgentNave".into());
+        return Err(crate::preferences::general::text(
+            "预览版不能卸载 AgentNave",
+            "Preview builds cannot uninstall AgentNave",
+        )
+        .into());
     }
     if overview.count("running") + overview.count("review") > 0 {
-        return Err("还有任务在跑，结束之后才能卸载".into());
+        return Err(crate::preferences::general::text(
+            "还有任务在跑，结束之后才能卸载",
+            "Tasks are still running; wait for them to finish before uninstalling",
+        )
+        .into());
     }
     if overview.running_uncertain() {
-        return Err("无法确认运行状态，请恢复数据读取后重试".into());
+        return Err(crate::preferences::general::text(
+            "无法确认运行状态，请恢复数据读取后重试",
+            "Unable to verify running status; restore data access and try again",
+        )
+        .into());
     }
     Ok(())
 }
@@ -133,12 +145,16 @@ pub(crate) fn cancel(app: &AppHandle) {
 
 fn execute(app: &AppHandle, reader: &Reader, payload: &Value) -> Result<Vec<Value>, String> {
     let state = app.state::<Uninstall>();
-    let _operation = state.operation.try_lock().map_err(|_| "卸载正在进行")?;
+    let _operation = state.operation.try_lock().map_err(|_| {
+        crate::preferences::general::text("卸载正在进行", "Uninstall is already in progress")
+    })?;
     guard(crate::PREVIEW, &reader.overview())?;
-    let delete = payload["delete_history"]
-        .as_bool()
-        .ok_or("缺少记录删除选项")?;
-    let home = dirs::home_dir().ok_or("无法定位用户目录")?;
+    let delete = payload["delete_history"].as_bool().ok_or_else(|| {
+        crate::preferences::general::text("缺少记录删除选项", "Missing history deletion option")
+    })?;
+    let home = dirs::home_dir().ok_or_else(|| {
+        crate::preferences::general::text("无法定位用户目录", "Could not locate home directory")
+    })?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let plan = cleanup::Plan::new(
         vec![
@@ -159,7 +175,10 @@ fn execute(app: &AppHandle, reader: &Reader, payload: &Value) -> Result<Vec<Valu
         return Ok(failures);
     }
     if let Err(error) = preferences::autostart::remove(app) {
-        failures.push(json!({"host": "开机启动", "error": error}));
+        failures.push(json!({
+            "host": crate::preferences::general::text("开机启动", "Launch at login"),
+            "error": error,
+        }));
         return Ok(failures);
     }
     #[cfg(windows)]

@@ -14,6 +14,7 @@ mod tests;
 use crate::bots::BotRuntime;
 use crate::data::Reader;
 use crate::data::snapshot::Overview;
+use crate::preferences::general::text;
 use crate::response::{self, Response};
 use chrono::{DateTime, Local, NaiveDate, Utc};
 use run::{Backend, Job, Trigger};
@@ -195,12 +196,18 @@ fn seat_listed(root: &Path, seat: &str) -> bool {
     seats(root).iter().any(|item| item["id"] == seat)
 }
 
-const SEAT_GONE: &str = "原先选的工位已不可用，请在记忆页重新选择客户端和模型";
+fn seat_gone() -> String {
+    text(
+        "原先选的工位已不可用，请在记忆页重新选择客户端和模型",
+        "The previously selected seat is no longer available; choose a CLI and model on the Memory page",
+    )
+    .to_owned()
+}
 
 /// Why the saved pick cannot run, from local files only: a run never probes a CLI.
 fn target_missing(root: &Path, target: &Target) -> Option<String> {
     match target {
-        Target::Seat(seat) => (!seat_listed(root, seat)).then(|| SEAT_GONE.to_owned()),
+        Target::Seat(seat) => (!seat_listed(root, seat)).then(seat_gone),
         Target::Direct {
             provider, account, ..
         } => {
@@ -231,10 +238,14 @@ fn save_problem_with(
 ) -> Option<String> {
     let target = next.target.as_ref()?;
     match target {
-        Target::Seat(seat) if previous.and_then(Target::seat) != Some(seat.as_str()) => {
-            Some("不能再选工位，请直选客户端和模型".into())
-        }
-        Target::Seat(seat) => (next.enabled && !seat_listed(root, seat)).then(|| SEAT_GONE.into()),
+        Target::Seat(seat) if previous.and_then(Target::seat) != Some(seat.as_str()) => Some(
+            text(
+                "不能再选工位，请直选客户端和模型",
+                "Seats can no longer be selected; choose a CLI and model directly",
+            )
+            .into(),
+        ),
+        Target::Seat(seat) => (next.enabled && !seat_listed(root, seat)).then(seat_gone),
         Target::Direct { .. } if previous == Some(target) && !next.enabled => None,
         Target::Direct {
             provider,
@@ -472,7 +483,13 @@ fn save_settings(app: &AppHandle, root: &Path, payload: &Value) -> Response {
 
 fn run_now(app: &AppHandle, reader: &Reader) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里保存改动");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里保存改动",
+                "Preview builds are read-only; save changes in the release app",
+            ),
+        );
     }
     let root = reader.root().to_path_buf();
     let schedule = match store::read_schedule(&root) {
@@ -480,13 +497,22 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
         Err(error) => return Response::error(409, &error),
     };
     let Some(target) = schedule.target.clone() else {
-        return Response::error(400, "先选好整理记忆用的客户端和模型");
+        return Response::error(
+            400,
+            text(
+                "先选好整理记忆用的客户端和模型",
+                "Choose a CLI and model for dreaming first",
+            ),
+        );
     };
     if let Some(problem) = target_missing(&root, &target) {
         return Response::error(400, &problem);
     }
     let Some(hold) = app.state::<BotRuntime>().hold_dream() else {
-        return Response::error(409, "记忆整理正在进行");
+        return Response::error(
+            409,
+            text("记忆整理正在进行", "Dreaming is already in progress"),
+        );
     };
     let day = Local::now().naive_local().date();
     let service = Service::new(app, reader);
@@ -520,10 +546,10 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
         || trimmed.chars().any(char::is_control)
         || !trimmed.ends_with(".md")
     {
-        return Err("页面路径不合法".into());
+        return Err(text("页面路径不合法", "Invalid page path").into());
     }
     if !crate::bots::store::plain_dir(memory_root) {
-        return Err("记忆目录不存在".into());
+        return Err(text("记忆目录不存在", "Memory directory does not exist").into());
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.is_empty()
@@ -531,7 +557,7 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
             .iter()
             .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || seg.starts_with('.'))
     {
-        return Err("页面路径不合法".into());
+        return Err(text("页面路径不合法", "Invalid page path").into());
     }
     let mut current = memory_root.to_path_buf();
     for (idx, seg) in parts.iter().enumerate() {
@@ -539,18 +565,32 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
         let is_last = idx + 1 == parts.len();
         if is_last {
             if !crate::bots::store::plain_file(&current) {
-                return Err(format!("未找到记忆页：{trimmed}"));
+                return Err(format!(
+                    "{}{trimmed}",
+                    text("未找到记忆页：", "Memory page not found: ")
+                ));
             }
         } else if !crate::bots::store::plain_dir(&current) {
-            return Err(format!("未找到记忆页：{trimmed}"));
+            return Err(format!(
+                "{}{trimmed}",
+                text("未找到记忆页：", "Memory page not found: ")
+            ));
         }
     }
-    let canon_root =
-        std::fs::canonicalize(memory_root).map_err(|_| "无法解析记忆目录".to_owned())?;
-    let canon_target =
-        std::fs::canonicalize(&current).map_err(|_| format!("未找到记忆页：{trimmed}"))?;
+    let canon_root = std::fs::canonicalize(memory_root)
+        .map_err(|_| text("无法解析记忆目录", "Failed to resolve memory directory").to_owned())?;
+    let canon_target = std::fs::canonicalize(&current).map_err(|_| {
+        format!(
+            "{}{trimmed}",
+            text("未找到记忆页：", "Memory page not found: ")
+        )
+    })?;
     if !canon_target.starts_with(&canon_root) {
-        return Err("页面路径超出记忆目录".into());
+        return Err(text(
+            "页面路径超出记忆目录",
+            "Page path is outside the memory directory",
+        )
+        .into());
     }
     #[cfg(windows)]
     let canon_target = PathBuf::from(crate::bots::picker::strip_verbatim_prefix(
@@ -602,7 +642,7 @@ pub(crate) fn launch_target(target: &str) -> Result<(), String> {
         )
     };
     if result.0 as isize <= 32 {
-        return Err("无法打开目标".into());
+        return Err(text("无法打开目标", "Failed to open target").into());
     }
     Ok(())
 }
@@ -627,16 +667,24 @@ pub(crate) fn launch_target(target: &str) -> Result<(), String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     crate::temp_dir::apply_to_command(&mut command);
-    command.spawn().map_err(|_| "无法打开目标页面".to_owned())?;
+    command
+        .spawn()
+        .map_err(|_| text("无法打开目标页面", "Failed to open target page").to_owned())?;
     Ok(())
 }
 
 fn open_page(root: &Path, payload: &Value) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里操作");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里操作",
+                "Preview builds are read-only; perform this action in the release app",
+            ),
+        );
     }
     let Some(page) = payload.get("page").and_then(Value::as_str) else {
-        return Response::error(400, "缺少 page 参数");
+        return Response::error(400, text("缺少 page 参数", "Missing page parameter"));
     };
     let home = dirs::home_dir().unwrap_or_default();
     let memory_root = crate::memory::effective_root(root, &home);
@@ -659,7 +707,13 @@ fn open_page(root: &Path, payload: &Value) -> Response {
 
 fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里保存改动");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里保存改动",
+                "Preview builds are read-only; save changes in the release app",
+            ),
+        );
     }
     let Some(run_id) = payload
         .get("run_id")
@@ -667,10 +721,13 @@ fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return Response::error(400, "缺少有效的 run_id");
+        return Response::error(400, text("缺少有效的 run_id", "Missing valid run_id"));
     };
     let Some(proposal_index) = payload.get("proposal_index").and_then(Value::as_u64) else {
-        return Response::error(400, "缺少有效的 proposal_index");
+        return Response::error(
+            400,
+            text("缺少有效的 proposal_index", "Missing valid proposal_index"),
+        );
     };
     let root = reader.root();
     if let Some(reason) = crate::update::new_work_blocked(app, root) {
@@ -707,7 +764,13 @@ fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response
 
 fn dismiss_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里保存改动");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里保存改动",
+                "Preview builds are read-only; save changes in the release app",
+            ),
+        );
     }
     let Some(run_id) = payload
         .get("run_id")
@@ -715,10 +778,13 @@ fn dismiss_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Respon
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return Response::error(400, "缺少有效的 run_id");
+        return Response::error(400, text("缺少有效的 run_id", "Missing valid run_id"));
     };
     let Some(proposal_index) = payload.get("proposal_index").and_then(Value::as_u64) else {
-        return Response::error(400, "缺少有效的 proposal_index");
+        return Response::error(
+            400,
+            text("缺少有效的 proposal_index", "Missing valid proposal_index"),
+        );
     };
     let root = reader.root();
     if let Some(reason) = crate::update::new_work_blocked(app, root) {
@@ -752,7 +818,13 @@ fn dismiss_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Respon
 
 fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里保存改动");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里保存改动",
+                "Preview builds are read-only; save changes in the release app",
+            ),
+        );
     }
     let Some(run_id) = payload
         .get("run_id")
@@ -760,24 +832,46 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        return Response::error(400, "缺少有效的 run_id");
+        return Response::error(400, text("缺少有效的 run_id", "Missing valid run_id"));
     };
     let applied_index = match payload.get("applied_index") {
         None | Some(Value::Null) => None,
         Some(val) => match val.as_u64() {
             Some(idx) => Some(idx),
-            None => return Response::error(400, "applied_index 必须是非负整数"),
+            None => {
+                return Response::error(
+                    400,
+                    text(
+                        "applied_index 必须是非负整数",
+                        "applied_index must be a non-negative integer",
+                    ),
+                );
+            }
         },
     };
     let proposal_index = match payload.get("proposal_index") {
         None | Some(Value::Null) => None,
         Some(val) => match val.as_u64() {
             Some(idx) => Some(idx),
-            None => return Response::error(400, "proposal_index 必须是非负整数"),
+            None => {
+                return Response::error(
+                    400,
+                    text(
+                        "proposal_index 必须是非负整数",
+                        "proposal_index must be a non-negative integer",
+                    ),
+                );
+            }
         },
     };
     if applied_index.is_some() && proposal_index.is_some() {
-        return Response::error(400, "applied_index 与 proposal_index 不能同时指定");
+        return Response::error(
+            400,
+            text(
+                "applied_index 与 proposal_index 不能同时指定",
+                "applied_index and proposal_index cannot both be specified",
+            ),
+        );
     }
     let root = reader.root();
     if let Some(reason) = crate::update::new_work_blocked(app, root) {
@@ -831,18 +925,34 @@ pub(crate) fn request(
 ) -> Response {
     let root = reader.root();
     if method == "POST" && !Kinds::of(root).allows(path) {
-        return Response::error(409, "对应的扩展未开启，请先在「设置 → 扩展」开启");
+        return Response::error(
+            409,
+            text(
+                "对应的扩展未开启，请先在「设置 → 扩展」开启",
+                "The required extension is disabled; enable it in Settings -> Extensions first",
+            ),
+        );
     }
     match path {
         "/app/memory/dream" if method == "GET" => Response::json(&state(app, root)),
-        "/app/memory/dream" => Response::error(405, "此路由只接受 GET"),
+        "/app/memory/dream" => {
+            Response::error(405, text("此路由只接受 GET", "This route only accepts GET"))
+        }
         "/app/memory/dream/runs" if method == "GET" => {
             Response::json(&json!({"runs": store::read_audit_runs(root, Kinds::of(root))}))
         }
-        "/app/memory/dream/runs" => Response::error(405, "此路由只接受 GET"),
+        "/app/memory/dream/runs" => {
+            Response::error(405, text("此路由只接受 GET", "This route only accepts GET"))
+        }
         "/app/memory/dream/settings" => response::post(method, action, body, |payload| {
             if crate::PREVIEW {
-                return Response::error(403, "预览版只读：请在正式版里保存改动");
+                return Response::error(
+                    403,
+                    text(
+                        "预览版只读：请在正式版里保存改动",
+                        "Preview builds are read-only; save changes in the release app",
+                    ),
+                );
             }
             save_settings(app, root, &payload)
         }),

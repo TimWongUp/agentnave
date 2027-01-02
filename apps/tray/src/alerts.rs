@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use tauri::AppHandle;
 
 use crate::data::Reader;
+use crate::preferences::general::text_for;
 use crate::response::Response;
 
 mod permission;
@@ -96,23 +97,22 @@ struct Notice {
 
 impl Observation {
     fn notice(&self, english: bool) -> Notice {
-        let status = match (self.outcome, english) {
-            (Outcome::Completed, false) => "完成",
-            (Outcome::RoundEnded, false) => "本轮结束",
-            (Outcome::Review, false) => "待审核",
-            (Outcome::Failed, false) => "失败",
-            (Outcome::Blocked, false) => "受阻",
-            (Outcome::Completed, true) => "Completed",
-            (Outcome::RoundEnded, true) => "Round ended",
-            (Outcome::Review, true) => "Awaiting review",
-            (Outcome::Failed, true) => "Failed",
-            (Outcome::Blocked, true) => "Blocked",
+        let lang = if english { "en" } else { "zh" };
+        let status = match self.outcome {
+            Outcome::Completed => text_for(lang, "完成", "Completed"),
+            Outcome::RoundEnded => text_for(lang, "本轮结束", "Round ended"),
+            Outcome::Review => text_for(lang, "待审核", "Awaiting review"),
+            Outcome::Failed => text_for(lang, "失败", "Failed"),
+            Outcome::Blocked => text_for(lang, "受阻", "Blocked"),
         };
         let duration = match self.elapsed_ms {
-            Some(ms) if english => format!("{}m {}s", ms / 60_000, ms / 1_000 % 60),
-            Some(ms) => format!("{}分{}秒", ms / 60_000, ms / 1_000 % 60),
-            None if english => "duration unavailable".into(),
-            None => "耗时未知".into(),
+            Some(ms) => text_for(
+                lang,
+                &format!("{}分{}秒", ms / 60_000, ms / 1_000 % 60),
+                &format!("{}m {}s", ms / 60_000, ms / 1_000 % 60),
+            )
+            .to_owned(),
+            None => text_for(lang, "耗时未知", "duration unavailable").to_owned(),
         };
         Notice {
             title: self.title.clone(),
@@ -240,19 +240,16 @@ pub(crate) fn test(app: &AppHandle, method: &str, action: Option<&str>) -> Respo
         let document = crate::preferences::read(&crate::preferences::dir()).unwrap_or_default();
         let options = Options::from(&document);
         let english = options.english;
+        let lang = if english { "en" } else { "zh" };
         if !options.enabled {
-            return Response::json(&json!({"sent": false, "reason": if english {
-                "Notifications are turned off"
-            } else { "提醒已关闭" }}));
+            return Response::json(&json!({
+                "sent": false,
+                "reason": text_for(lang, "提醒已关闭", "Notifications are turned off"),
+            }));
         }
         let notice = Notice {
             title: "AgentNave".into(),
-            body: if english {
-                "Test notification"
-            } else {
-                "测试通知"
-            }
-            .into(),
+            body: text_for(lang, "测试通知", "Test notification").into(),
         };
         let result = match send(app, &notice, true, english) {
             Ok(()) => json!({"sent": true}),

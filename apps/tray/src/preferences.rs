@@ -5,6 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use crate::preferences::general::text;
 use serde_json::{Map, Value, json};
 
 pub mod autostart;
@@ -38,11 +39,17 @@ pub fn read(dir: &Path) -> Result<Map<String, Value>, String> {
     let content = match fs::read(dir.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Map::new()),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
     match serde_json::from_slice(&content) {
         Ok(Value::Object(document)) => Ok(document),
-        _ => Err(format!("{FILE} 损坏")),
+        _ => Err(text(&format!("{FILE} 损坏"), &format!("{FILE} is corrupted")).to_owned()),
     }
 }
 
@@ -63,7 +70,10 @@ fn validate_field(section: &str, field: &str, value: &Value) -> Result<(), Strin
         "onboarding" => onboarding::validate(field, value),
         "isolated_cleanup" => isolated_cleanup::validate(field, value),
         "updates" => updates(field, value),
-        _ => Err(format!("未知的设置分区：{section}")),
+        _ => Err(format!(
+            "{}{section}",
+            text("未知的设置分区：", "Unknown settings section: ")
+        )),
     }
 }
 
@@ -72,30 +82,51 @@ fn updates(field: &str, value: &Value) -> Result<(), String> {
     match field {
         "auto_check" => match value.as_bool() {
             Some(_) => Ok(()),
-            None => Err("updates.auto_check 必须为 true 或 false".into()),
+            None => Err(text(
+                "updates.auto_check 必须为 true 或 false",
+                "updates.auto_check must be true or false",
+            )
+            .into()),
         },
         "check_hours" => match value.as_u64() {
             Some(4 | 12 | 24) => Ok(()),
-            _ => Err("updates.check_hours 必须为 4、12 或 24".into()),
+            _ => Err(text(
+                "updates.check_hours 必须为 4、12 或 24",
+                "updates.check_hours must be 4, 12, or 24",
+            )
+            .into()),
         },
-        _ => Err(format!("未知的设置项：updates.{field}")),
+        _ => Err(format!(
+            "{}updates.{field}",
+            text("未知的设置项：", "Unknown setting: ")
+        )),
     }
 }
 
 fn one_of(value: &Value, allowed: &[&str], name: &str) -> Result<(), String> {
     match value.as_str() {
         Some(v) if allowed.contains(&v) => Ok(()),
-        _ => Err(format!("{name} 必须为 {}", allowed.join("、"))),
+        _ => Err(text(
+            &format!("{name} 必须为 {}", allowed.join("、")),
+            &format!("{name} must be one of: {}", allowed.join(", ")),
+        )
+        .to_owned()),
     }
 }
 
 fn validate_changes(changes: &Value) -> Result<(), String> {
     general::reject_autostart(crate::PREVIEW, changes)?;
-    let changes = changes.as_object().ok_or("设置必须为 JSON 对象")?;
+    let changes = changes
+        .as_object()
+        .ok_or_else(|| text("设置必须为 JSON 对象", "Preferences must be a JSON object"))?;
     for (section, fields) in changes {
-        let fields = fields
-            .as_object()
-            .ok_or_else(|| format!("{section} 必须为 JSON 对象"))?;
+        let fields = fields.as_object().ok_or_else(|| {
+            text(
+                &format!("{section} 必须为 JSON 对象"),
+                &format!("{section} must be a JSON object"),
+            )
+            .to_owned()
+        })?;
         for (field, value) in fields {
             validate_field(section, field, value)?;
         }
@@ -122,7 +153,15 @@ pub fn update(dir: &Path, changes: &Value) -> Result<Value, String> {
             target.insert(field.clone(), value.clone());
         }
     }
-    fs::create_dir_all(dir).map_err(|error| format!("无法创建设置目录：{error}"))?;
+    fs::create_dir_all(dir).map_err(|error| {
+        format!(
+            "{}{error}",
+            text(
+                "无法创建设置目录：",
+                "Failed to create preferences directory: "
+            )
+        )
+    })?;
     let document = Value::Object(document);
     crate::data_files::write_atomic(dir, FILE, &document)?;
     Ok(document)

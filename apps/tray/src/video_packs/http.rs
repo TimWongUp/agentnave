@@ -27,7 +27,7 @@ pub fn base() -> Option<&'static str> {
 pub fn start(shared: PathBuf) {
     let listener = match TcpListener::bind(("127.0.0.1", 0)) {
         Ok(listener) => listener,
-        Err(error) => return eprintln!("无法启动视频本机端口：{error}"),
+        Err(error) => return eprintln!("Failed to bind local video HTTP port: {error}"),
     };
     let Ok(port) = listener.local_addr().map(|addr| addr.port()) else {
         return;

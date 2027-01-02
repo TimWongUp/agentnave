@@ -5,6 +5,7 @@
 //! only and never spawns arbitrary commands.
 
 use crate::data_files::write_atomic;
+use crate::preferences::general::text;
 use crate::response::Response;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -55,51 +56,91 @@ fn valid_resume_method(method: &str) -> bool {
 }
 
 pub(crate) fn validate(document: &Value) -> Result<Value, String> {
-    let top = document
-        .as_object()
-        .ok_or_else(|| format!("{FILE} 顶层必须为 JSON 对象"))?;
+    let top = document.as_object().ok_or_else(|| {
+        text(
+            &format!("{FILE} 顶层必须为 JSON 对象"),
+            &format!("{FILE} top level must be a JSON object"),
+        )
+        .to_owned()
+    })?;
     if let Some(key) = top.keys().find(|k| !TOP_FIELDS.contains(&k.as_str())) {
-        return Err(format!("{FILE} 包含未知顶层字段 {key}"));
+        return Err(text(
+            &format!("{FILE} 包含未知顶层字段 {key}"),
+            &format!("{FILE} contains unknown top-level field {key}"),
+        )
+        .to_owned());
     }
     if top.get("version").and_then(Value::as_u64) != Some(1)
         || top.get("version").is_some_and(Value::is_boolean)
     {
-        return Err(format!("{FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{FILE} 的 version 必须为 1"),
+            &format!("{FILE} version must be 1"),
+        )
+        .to_owned());
     }
     let raw_profiles = top
         .get("profiles")
         .and_then(Value::as_object)
-        .ok_or_else(|| format!("{FILE} 的 profiles 必须为对象"))?;
+        .ok_or_else(|| {
+            text(
+                &format!("{FILE} 的 profiles 必须为对象"),
+                &format!("{FILE} profiles must be an object"),
+            )
+            .to_owned()
+        })?;
 
     let mut normalized_profiles = Map::new();
     for (id, raw_profile) in raw_profiles {
         if !valid_id(id) {
-            return Err(format!(
-                "无效的 ACP 配置 ID {id:?}（需为 1-32 位小写字母/数字/连字符，且不能为 default 或 opencode）"
-            ));
+            return Err(text(
+                &format!(
+                    "无效的 ACP 配置 ID {id:?}（需为 1-32 位小写字母/数字/连字符，且不能为 default 或 opencode）"
+                ),
+                &format!(
+                    "Invalid ACP profile ID {id:?} (must be 1-32 lowercase letters, digits, or hyphens, and cannot be default or opencode)"
+                ),
+            )
+            .to_owned());
         }
-        let profile = raw_profile
-            .as_object()
-            .ok_or_else(|| format!("ACP 配置 {id:?} 必须为对象"))?;
+        let profile = raw_profile.as_object().ok_or_else(|| {
+            text(
+                &format!("ACP 配置 {id:?} 必须为对象"),
+                &format!("ACP profile {id:?} must be an object"),
+            )
+            .to_owned()
+        })?;
         if let Some(key) = profile
             .keys()
             .find(|k| !PROFILE_FIELDS.contains(&k.as_str()))
         {
-            return Err(format!("ACP 配置 {id:?} 包含未知字段 {key}"));
+            return Err(text(
+                &format!("ACP 配置 {id:?} 包含未知字段 {key}"),
+                &format!("ACP profile {id:?} contains unknown field {key}"),
+            )
+            .to_owned());
         }
 
         let label = match profile.get("label") {
             None => id.clone(),
             Some(v) => {
-                let text = v
-                    .as_str()
-                    .ok_or_else(|| format!("ACP 配置 {id:?} 的 label 必须为非空字符串"))?;
-                if text.trim().is_empty() || has_control_chars(text) {
-                    return Err(format!(
-                        "ACP 配置 {id:?} 的 label 必须为不含控制字符的非空字符串"
-                    ));
+                let raw = v.as_str().ok_or_else(|| {
+                    text(
+                        &format!("ACP 配置 {id:?} 的 label 必须为非空字符串"),
+                        &format!("ACP profile {id:?} label must be a non-empty string"),
+                    )
+                    .to_owned()
+                })?;
+                if raw.trim().is_empty() || has_control_chars(raw) {
+                    return Err(text(
+                        &format!("ACP 配置 {id:?} 的 label 必须为不含控制字符的非空字符串"),
+                        &format!(
+                            "ACP profile {id:?} label must be a non-empty string without control characters"
+                        ),
+                    )
+                    .to_owned());
                 }
-                text.trim().to_owned()
+                raw.trim().to_owned()
             }
         };
 
@@ -107,29 +148,55 @@ pub(crate) fn validate(document: &Value) -> Result<Value, String> {
             .get("command")
             .and_then(Value::as_array)
             .filter(|arr| !arr.is_empty())
-            .ok_or_else(|| format!("ACP 配置 {id:?} 的 command 必须为非空字符串数组"))?;
+            .ok_or_else(|| {
+                text(
+                    &format!("ACP 配置 {id:?} 的 command 必须为非空字符串数组"),
+                    &format!("ACP profile {id:?} command must be a non-empty string array"),
+                )
+                .to_owned()
+            })?;
         let mut command = Vec::with_capacity(raw_command.len());
         for (idx, item) in raw_command.iter().enumerate() {
             let arg = item
                 .as_str()
                 .filter(|s| !s.is_empty() && !has_control_chars(s))
                 .ok_or_else(|| {
-                    format!("ACP 配置 {id:?} 的 command[{idx}] 必须为不含控制字符的非空字符串")
+                    text(
+                        &format!("ACP 配置 {id:?} 的 command[{idx}] 必须为不含控制字符的非空字符串"),
+                        &format!(
+                            "ACP profile {id:?} command[{idx}] must be a non-empty string without control characters"
+                        ),
+                    )
+                    .to_owned()
                 })?;
             command.push(Value::String(arg.to_owned()));
         }
 
         let mut env_out = Map::new();
         if let Some(raw_env) = profile.get("env") {
-            let env_map = raw_env
-                .as_object()
-                .ok_or_else(|| format!("ACP 配置 {id:?} 的 env 必须为字符串键值对象"))?;
+            let env_map = raw_env.as_object().ok_or_else(|| {
+                text(
+                    &format!("ACP 配置 {id:?} 的 env 必须为字符串键值对象"),
+                    &format!("ACP profile {id:?} env must be a string key-value object"),
+                )
+                .to_owned()
+            })?;
             for (k, v) in env_map {
                 let Some(val) = v.as_str() else {
-                    return Err(format!("ACP 配置 {id:?} 的 env 键值必须为字符串"));
+                    return Err(text(
+                        &format!("ACP 配置 {id:?} 的 env 键值必须为字符串"),
+                        &format!("ACP profile {id:?} env values must be strings"),
+                    )
+                    .to_owned());
                 };
                 if k.is_empty() || k.contains('=') || has_control_chars(k) || val.contains('\0') {
-                    return Err(format!("ACP 配置 {id:?} 的 env 包含非法变量名或 NUL 字符"));
+                    return Err(text(
+                        &format!("ACP 配置 {id:?} 的 env 包含非法变量名或 NUL 字符"),
+                        &format!(
+                            "ACP profile {id:?} env contains an invalid variable name or NUL character"
+                        ),
+                    )
+                    .to_owned());
                 }
                 env_out.insert(k.clone(), Value::String(val.to_owned()));
             }
@@ -138,13 +205,23 @@ pub(crate) fn validate(document: &Value) -> Result<Value, String> {
         let resume_method = match profile.get("resume_method") {
             None => DEFAULT_RESUME_METHOD.to_owned(),
             Some(v) => {
-                let method = v
-                    .as_str()
-                    .ok_or_else(|| format!("ACP 配置 {id:?} 的 resume_method 必须为字符串"))?;
+                let method = v.as_str().ok_or_else(|| {
+                    text(
+                        &format!("ACP 配置 {id:?} 的 resume_method 必须为字符串"),
+                        &format!("ACP profile {id:?} resume_method must be a string"),
+                    )
+                    .to_owned()
+                })?;
                 if !valid_resume_method(method) {
-                    return Err(format!(
-                        "ACP 配置 {id:?} 的 resume_method 格式无效（仅允许字母/数字/_/-//，长度 1-64）"
-                    ));
+                    return Err(text(
+                        &format!(
+                            "ACP 配置 {id:?} 的 resume_method 格式无效（仅允许字母/数字/_/-//，长度 1-64）"
+                        ),
+                        &format!(
+                            "ACP profile {id:?} has an invalid resume_method (only letters, digits, _, -, / allowed; length 1-64)"
+                        ),
+                    )
+                    .to_owned());
                 }
                 method.to_owned()
             }
@@ -152,14 +229,24 @@ pub(crate) fn validate(document: &Value) -> Result<Value, String> {
 
         let mut models_out = Vec::new();
         if let Some(raw_models) = profile.get("models") {
-            let arr = raw_models
-                .as_array()
-                .ok_or_else(|| format!("ACP 配置 {id:?} 的 models 必须为字符串数组"))?;
+            let arr = raw_models.as_array().ok_or_else(|| {
+                text(
+                    &format!("ACP 配置 {id:?} 的 models 必须为字符串数组"),
+                    &format!("ACP profile {id:?} models must be a string array"),
+                )
+                .to_owned()
+            })?;
             for (idx, item) in arr.iter().enumerate() {
                 let model = item
                     .as_str()
                     .filter(|s| !s.trim().is_empty() && !has_control_chars(s))
-                    .ok_or_else(|| format!("ACP 配置 {id:?} 的 models[{idx}] 必须为非空字符串"))?;
+                    .ok_or_else(|| {
+                        text(
+                            &format!("ACP 配置 {id:?} 的 models[{idx}] 必须为非空字符串"),
+                            &format!("ACP profile {id:?} models[{idx}] must be a non-empty string"),
+                        )
+                        .to_owned()
+                    })?;
                 models_out.push(Value::String(model.trim().to_owned()));
             }
         }
@@ -181,13 +268,21 @@ pub(crate) fn validate(document: &Value) -> Result<Value, String> {
         None | Some(Value::Null) => Value::Null,
         Some(Value::String(id)) => {
             if !valid_id(id) || !normalized_profiles.contains_key(id) {
-                return Err(format!(
-                    "{FILE} 的 default_profile {id:?} 不在已定义的 profiles 中"
-                ));
+                return Err(text(
+                    &format!("{FILE} 的 default_profile {id:?} 不在已定义的 profiles 中"),
+                    &format!("{FILE} default_profile {id:?} is not defined in profiles"),
+                )
+                .to_owned());
             }
             Value::String(id.clone())
         }
-        Some(_) => return Err(format!("{FILE} 的 default_profile 必须为字符串或 null")),
+        Some(_) => {
+            return Err(text(
+                &format!("{FILE} 的 default_profile 必须为字符串或 null"),
+                &format!("{FILE} default_profile must be a string or null"),
+            )
+            .to_owned());
+        }
     };
 
     Ok(json!({
@@ -199,7 +294,11 @@ pub(crate) fn validate(document: &Value) -> Result<Value, String> {
 
 fn reject_symlink(path: &Path) -> Result<(), String> {
     if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(format!("{FILE} 不能为符号链接"));
+        return Err(text(
+            &format!("{FILE} 不能为符号链接"),
+            &format!("{FILE} must not be a symlink"),
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -218,15 +317,26 @@ fn read_with_revision(root: &Path) -> Result<(Value, String), String> {
     let path = root.join(FILE);
     reject_symlink(&path)?;
     let raw = match fs::read_to_string(&path) {
-        Ok(text) => text,
+        Ok(content) => content,
         Err(err) if err.kind() == ErrorKind::NotFound => {
             return Ok((default_document(), "missing".into()));
         }
-        Err(_) => return Err(format!("无法读取 {FILE}")),
+        Err(_) => {
+            return Err(text(
+                &format!("无法读取 {FILE}"),
+                &format!("Failed to read {FILE}"),
+            )
+            .to_owned());
+        }
     };
     let rev = revision_of_bytes(raw.as_bytes());
-    let parsed: Value =
-        serde_json::from_str(&raw).map_err(|_| format!("{FILE} 不是有效的 JSON 文件"))?;
+    let parsed: Value = serde_json::from_str(&raw).map_err(|_| {
+        text(
+            &format!("{FILE} 不是有效的 JSON 文件"),
+            &format!("{FILE} is not a valid JSON file"),
+        )
+        .to_owned()
+    })?;
     let validated = validate(&parsed)?;
     Ok((validated, rev))
 }
@@ -252,13 +362,24 @@ fn save_checked(
     let (_, current_rev) = read_with_revision(root).map_err(|e| {
         (
             409,
-            format!("当前 {FILE} 已损坏或不可安全读取（{e}），已拒绝覆盖以防数据丢失；请先修复或移除该文件"),
+            text(
+                &format!("当前 {FILE} 已损坏或不可安全读取（{e}），已拒绝覆盖以防数据丢失；请先修复或移除该文件"),
+                &format!("Current {FILE} is corrupted or cannot be safely read ({e}); refused to overwrite to avoid data loss. Repair or remove the file first."),
+            )
+            .to_owned(),
         )
     })?;
     if let Some(expected) = expected_revision
         && expected != current_rev
     {
-        return Err((409, format!("{FILE} 已被其他操作修改，请刷新后再保存")));
+        return Err((
+            409,
+            text(
+                &format!("{FILE} 已被其他操作修改，请刷新后再保存"),
+                &format!("{FILE} was modified by another operation; refresh and save again"),
+            )
+            .to_owned(),
+        ));
     }
     write_atomic(root, FILE, &normalized).map_err(|e| (500, e))?;
     let (_, new_rev) = read_with_revision(root).map_err(|e| (500, e))?;
@@ -271,19 +392,37 @@ fn delete_profile_checked(
     expected_revision: Option<&str>,
 ) -> Result<(Value, String), (u16, String)> {
     if !valid_id(id) {
-        return Err((400, format!("无效的 ACP 配置 ID {id:?}")));
+        return Err((
+            400,
+            text(
+                &format!("无效的 ACP 配置 ID {id:?}"),
+                &format!("Invalid ACP profile ID {id:?}"),
+            )
+            .to_owned(),
+        ));
     }
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let (mut doc, current_rev) = read_with_revision(root).map_err(|e| {
         (
             409,
-            format!("当前 {FILE} 已损坏或不可安全读取（{e}），已拒绝覆盖；请先修复或移除该文件"),
+            text(
+                &format!("当前 {FILE} 已损坏或不可安全读取（{e}），已拒绝覆盖；请先修复或移除该文件"),
+                &format!("Current {FILE} is corrupted or cannot be safely read ({e}); refused to overwrite. Repair or remove the file first."),
+            )
+            .to_owned(),
         )
     })?;
     if let Some(expected) = expected_revision
         && expected != current_rev
     {
-        return Err((409, format!("{FILE} 已被其他操作修改，请刷新后再删除")));
+        return Err((
+            409,
+            text(
+                &format!("{FILE} 已被其他操作修改，请刷新后再删除"),
+                &format!("{FILE} was modified by another operation; refresh and delete again"),
+            )
+            .to_owned(),
+        ));
     }
     if let Some(profiles) = doc["profiles"].as_object_mut() {
         profiles.remove(id);
@@ -378,16 +517,30 @@ fn request_with_preview(
         return Response::json(&state(root));
     }
     if preview {
-        return Response::error(403, "预览模式禁止修改自定义 ACP 配置");
+        return Response::error(
+            403,
+            text(
+                "预览模式禁止修改自定义 ACP 配置",
+                "Preview mode does not allow modifying custom ACP profiles",
+            ),
+        );
     }
     if action != Some("1") {
-        return Response::error(403, "缺少操作确认头");
+        return Response::error(
+            403,
+            text("缺少操作确认头", "Missing action confirmation header"),
+        );
     }
     match (method, path) {
         ("PUT" | "POST", "/api/acp-profiles") => {
             let payload: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
-                Err(_) => return Response::error(400, "请求体不是有效的 JSON"),
+                Err(_) => {
+                    return Response::error(
+                        400,
+                        text("请求体不是有效的 JSON", "Request body is not valid JSON"),
+                    );
+                }
             };
             let doc = payload.get("document").unwrap_or(&payload);
             let expected_revision = payload.get("expected_revision").and_then(Value::as_str);
@@ -407,10 +560,18 @@ fn request_with_preview(
         ("POST", "/api/acp-profiles/delete") => {
             let payload: Value = match serde_json::from_slice(body) {
                 Ok(v) => v,
-                Err(_) => return Response::error(400, "请求体不是有效的 JSON"),
+                Err(_) => {
+                    return Response::error(
+                        400,
+                        text("请求体不是有效的 JSON", "Request body is not valid JSON"),
+                    );
+                }
             };
             let Some(id) = payload.get("id").and_then(Value::as_str) else {
-                return Response::error(400, "缺少要删除的 id");
+                return Response::error(
+                    400,
+                    text("缺少要删除的 id", "Missing profile ID to delete"),
+                );
             };
             let expected_revision = payload.get("expected_revision").and_then(Value::as_str);
             match delete_profile_checked(root, id, expected_revision) {
@@ -431,7 +592,7 @@ fn request_with_preview(
                 .strip_prefix("/api/acp-profiles/")
                 .filter(|s| !s.is_empty() && !s.contains('/'))
             else {
-                return Response::error(400, "无效的 ACP 配置 ID");
+                return Response::error(400, text("无效的 ACP 配置 ID", "Invalid ACP profile ID"));
             };
             match delete_profile_checked(root, id, None) {
                 Ok((saved, revision)) => {

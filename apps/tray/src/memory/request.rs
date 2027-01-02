@@ -1,4 +1,5 @@
 use crate::hosts::Hosts;
+use crate::preferences::general::text;
 use crate::response::{Response, with_payload};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -13,7 +14,13 @@ pub(crate) fn request(
     body: &[u8],
 ) -> Response {
     if method == "POST" && !super::enabled(data_root) {
-        return Response::error(409, "通用记忆扩展未开启，请先在「设置 → 扩展」开启");
+        return Response::error(
+            409,
+            text(
+                "通用记忆扩展未开启，请先在「设置 → 扩展」开启",
+                "The General memory extension is disabled; enable it in Settings -> Extensions first",
+            ),
+        );
     }
     match (method, path) {
         ("GET", "/app/memory") => get_state(data_root, host_state),
@@ -30,12 +37,15 @@ pub(crate) fn request(
         }),
         ("POST", "/app/memory/open") => with_payload(action, body, |_| {
             if crate::PREVIEW {
-                return Response::error(403, "预览版只读");
+                return Response::error(403, text("预览版只读", "Preview builds are read-only"));
             }
             let (home, _) = home_and_connected(host_state);
             let root = super::effective_root(data_root, &home);
             if !root.is_absolute() || !crate::bots::store::plain_dir(&root) {
-                return Response::error(400, "记忆目录不可用");
+                return Response::error(
+                    400,
+                    text("记忆目录不可用", "Memory directory is unavailable"),
+                );
             }
             match crate::dream::launch_target(&root.to_string_lossy()) {
                 Ok(()) => Response::json(&json!({"ok": true})),
@@ -49,7 +59,7 @@ pub(crate) fn request(
             delete_line(data_root, host_state, &payload)
         }),
         (_, "/app/memory" | "/app/memory/l0" | "/app/memory/pages") => {
-            Response::error(405, "此路由只接受 GET")
+            Response::error(405, text("此路由只接受 GET", "This route only accepts GET"))
         }
         (
             _,
@@ -57,9 +67,15 @@ pub(crate) fn request(
             | "/app/memory/pages/describe"
             | "/app/memory/pages/disable"
             | "/app/memory/pages/delete",
-        ) => Response::error(405, "此路由只接受 POST"),
+        ) => Response::error(
+            405,
+            text("此路由只接受 POST", "This route only accepts POST"),
+        ),
         (_, "/app/memory/relocate" | "/app/memory/open" | "/app/memory/delete-line") => {
-            Response::error(405, "此路由只接受 POST")
+            Response::error(
+                405,
+                text("此路由只接受 POST", "This route only accepts POST"),
+            )
         }
         _ => Response::not_found(),
     }
@@ -134,7 +150,13 @@ fn edit_page(
     payload: &Value,
 ) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里保存改动");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里保存改动",
+                "Preview builds are read-only; save changes in the release app",
+            ),
+        );
     }
     let settings_state = crate::settings::state(data_root);
     if let Some(error) = settings_state["error"].as_str() {
@@ -155,7 +177,7 @@ fn edit_page(
                 Some(disabled) => {
                     super::pages::set_disabled(&root, name, disabled).map(|()| name.to_owned())
                 }
-                None => Err("缺少 disabled 开关值".into()),
+                None => Err(text("缺少 disabled 开关值", "Missing disabled boolean value").into()),
             },
             _ => super::pages::delete(&root, name).map(|()| name.to_owned()),
         }
@@ -174,17 +196,23 @@ fn edit_page(
 
 fn delete_line(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里保存改动");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里保存改动",
+                "Preview builds are read-only; save changes in the release app",
+            ),
+        );
     }
     let settings_state = crate::settings::state(data_root);
     if let Some(error) = settings_state["error"].as_str() {
         return Response::error(409, error);
     }
     let Some(page) = payload.get("page").and_then(Value::as_str) else {
-        return Response::error(400, "缺少 page 参数");
+        return Response::error(400, text("缺少 page 参数", "Missing page parameter"));
     };
     let Some(line) = payload.get("line").and_then(Value::as_str) else {
-        return Response::error(400, "缺少 line 参数");
+        return Response::error(400, text("缺少 line 参数", "Missing line parameter"));
     };
     let (home, _) = home_and_connected(host_state);
     let outcome = {
@@ -193,6 +221,13 @@ fn delete_line(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Va
         super::pages::delete_stated_line(&root, page, line)
     };
     if let Err((status, error)) = outcome {
+        // Keep 409 contract when dream::resolve_memory_page returns English "Memory page not found:"
+        // until P3 migrates memory/pages.rs to structured errors.
+        let status = if status == 400 && error.starts_with("Memory page not found:") {
+            409
+        } else {
+            status
+        };
         return Response::error(status, &error);
     }
     super::sync_history_now(data_root, &home);
@@ -206,10 +241,19 @@ fn delete_line(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Va
 
 fn relocate_root(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {
     if crate::PREVIEW {
-        return Response::error(403, "预览版只读：请在正式版里保存改动");
+        return Response::error(
+            403,
+            text(
+                "预览版只读：请在正式版里保存改动",
+                "Preview builds are read-only; save changes in the release app",
+            ),
+        );
     }
     let Some(target) = payload["target"].as_str() else {
-        return Response::error(400, "缺少 target 目录路径");
+        return Response::error(
+            400,
+            text("缺少 target 目录路径", "Missing target directory path"),
+        );
     };
     let settings_state = crate::settings::state(data_root);
     if let Some(error) = settings_state["error"].as_str() {

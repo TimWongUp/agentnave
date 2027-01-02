@@ -5,6 +5,7 @@
 //! CLI's health to the service.
 
 use crate::accounts::Account;
+use crate::preferences::general::text;
 use serde_json::Value;
 
 /// The direct pick's account, when it names one, must still be registered for that CLI.
@@ -16,12 +17,23 @@ pub(crate) fn account_problem(
     let account = account?;
     let accounts = match accounts {
         Ok(accounts) => accounts,
-        Err(error) => return Some(format!("无法确认所选账号：{error}")),
+        Err(error) => {
+            return Some(format!(
+                "{}{error}",
+                text("无法确认所选账号：", "Could not verify selected account: ")
+            ));
+        }
     };
     (!accounts
         .iter()
         .any(|item| item.id == account && item.provider == provider))
-    .then(|| format!("所选账号 {account} 已不是 {provider} 的已登记账号，请在记忆页重新选择"))
+    .then(|| {
+        text(
+            &format!("所选账号 {account} 已不是 {provider} 的已登记账号，请在记忆页重新选择"),
+            &format!("Selected account {account} is no longer a registered {provider} account; choose another on the Memory page"),
+        )
+        .to_owned()
+    })
 }
 
 /// The ids `members.json` keeps for `provider`'s models.
@@ -110,14 +122,22 @@ pub(crate) fn model_problem(
 ) -> Option<String> {
     let probe = &detected[provider];
     if probe["installed"] != true {
-        return Some(format!(
-            "客户端 {provider} 未安装或未检测到，请先在设置里配置"
-        ));
+        return Some(
+            text(
+                &format!("客户端 {provider} 未安装或未检测到，请先在设置里配置"),
+                &format!("CLI {provider} is not installed or not detected; configure it in Settings first"),
+            )
+            .to_owned(),
+        );
     }
     if !cli_confirmed(members, provider) {
-        return Some(format!(
-            "客户端 {provider} 未在应用里启用，请先在设置里启用或改选其他客户端"
-        ));
+        return Some(
+            text(
+                &format!("客户端 {provider} 未在应用里启用，请先在设置里启用或改选其他客户端"),
+                &format!("CLI {provider} is not enabled in the app; enable it in Settings or choose another CLI"),
+            )
+            .to_owned(),
+        );
     }
     let same = |a: &str, b: &str| same_model(probe, a, b);
     let modes = members
@@ -145,7 +165,13 @@ pub(crate) fn model_problem(
             .any(|id| same(id, model))
     };
     if !known || pool.is_some_and(|pool| !in_pool(pool)) {
-        return Some(format!("模型 {model} 不在 {provider} 可用的文本模型里"));
+        return Some(
+            text(
+                &format!("模型 {model} 不在 {provider} 可用的文本模型里"),
+                &format!("Model {model} is not in {provider}'s available text models"),
+            )
+            .to_owned(),
+        );
     }
     let effort = effort?;
     // Configured levels sit under the name the settings already give the model (`savedName`).
@@ -166,5 +192,11 @@ pub(crate) fn model_problem(
         own.into_iter().flatten().any(|level| level == effort)
             || shared.is_some_and(|config| config["effort"] == effort)
     };
-    (!offered).then(|| format!("模型 {model} 不支持推理档 {effort}"))
+    (!offered).then(|| {
+        text(
+            &format!("模型 {model} 不支持推理档 {effort}"),
+            &format!("Model {model} does not support reasoning effort {effort}"),
+        )
+        .to_owned()
+    })
 }

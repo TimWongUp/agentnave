@@ -86,13 +86,25 @@ pub fn request(
     body: &[u8],
 ) -> Response {
     if method != "POST" {
-        return Response::error(405, "此操作只接受 POST");
+        return Response::error(
+            405,
+            crate::preferences::general::text(
+                "此操作只接受 POST",
+                "This operation only accepts POST",
+            ),
+        );
     }
     if action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error(
+            403,
+            crate::preferences::general::text("缺少操作请求头", "Missing action request header"),
+        );
     }
     if !FAMILIES.contains(&family) {
-        return Response::error(404, "没有这个模型家族");
+        return Response::error(
+            404,
+            crate::preferences::general::text("没有这个模型家族", "Unknown model family"),
+        );
     }
     let mut parts = Vec::new();
     let mut rest = body;
@@ -101,24 +113,45 @@ pub fn request(
             break;
         }
         let Some((head, tail)) = rest.split_first_chunk::<4>() else {
-            return Response::error(400, "小人图片不完整");
+            return Response::error(
+                400,
+                crate::preferences::general::text(
+                    "小人图片不完整",
+                    "Character image is incomplete",
+                ),
+            );
         };
         let len = u32::from_be_bytes(*head) as usize;
         if len > FRAME_LIMIT || len > tail.len() {
-            return Response::error(400, &format!("{size}/{state}.webp 超过 1 MB 或不完整"));
+            return Response::error(
+                400,
+                crate::preferences::general::text(
+                    &format!("{size}/{state}.webp 超过 1 MB 或不完整"),
+                    &format!("{size}/{state}.webp exceeds 1 MB or is incomplete"),
+                ),
+            );
         }
         let (bytes, tail) = tail.split_at(len);
         if webp_size(bytes) != Some((edge, edge)) {
             return Response::error(
                 400,
-                &format!("{size}/{state}.webp 必须是 {edge}×{edge} 的 WebP"),
+                crate::preferences::general::text(
+                    &format!("{size}/{state}.webp 必须是 {edge}×{edge} 的 WebP"),
+                    &format!("{size}/{state}.webp must be a {edge}x{edge} WebP image"),
+                ),
             );
         }
         parts.push((size, state, bytes));
         rest = tail;
     }
     if !rest.is_empty() {
-        return Response::error(400, "小人图片多出了内容");
+        return Response::error(
+            400,
+            crate::preferences::general::text(
+                "小人图片多出了内容",
+                "Character image has trailing data",
+            ),
+        );
     }
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = root.join("characters");
@@ -150,7 +183,13 @@ pub fn request(
     };
     match save() {
         Ok(()) => Response::json(&list(root)),
-        Err(error) => Response::error(500, &format!("无法保存小人：{error}")),
+        Err(error) => Response::error(
+            500,
+            &format!(
+                "{}{error}",
+                crate::preferences::general::text("无法保存小人：", "Failed to save character: ")
+            ),
+        ),
     }
 }
 

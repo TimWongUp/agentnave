@@ -1,5 +1,6 @@
 //! Remove only AgentNave's global Antigravity hook, preserving unrelated entries.
 use crate::config_paths::safe_path;
+use crate::preferences::general::text;
 use serde_json::Value;
 use std::{fs, io::Write, path::Path};
 
@@ -11,29 +12,50 @@ pub(super) fn remove_interactive(home: &Path) -> Result<(), String> {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(_) => {
-                return Err(format!(
-                    "write_failed:无法读取 Antigravity 钩子配置（{}），请检查文件权限",
-                    path.display()
-                ));
+                return Err(text(
+                    &format!(
+                        "write_failed:无法读取 Antigravity 钩子配置（{}），请检查文件权限",
+                        path.display()
+                    ),
+                    &format!(
+                        "write_failed:Cannot read the Antigravity hooks configuration ({}). Check file permissions",
+                        path.display()
+                    ),
+                ).to_owned());
             }
         };
         let mut document: Value = serde_json::from_slice(&original).map_err(|_| {
-            format!(
-                "parse_failed:Antigravity 钩子配置（{}）JSON 格式有误，请先修复后再试",
-                path.display()
-            )
+            text(
+                &format!(
+                    "parse_failed:Antigravity 钩子配置（{}）JSON 格式有误，请先修复后再试",
+                    path.display()
+                ),
+                &format!(
+                    "parse_failed:Fix the invalid JSON in the Antigravity hooks configuration ({}) and try again",
+                    path.display()
+                ),
+            ).to_owned()
         })?;
         let entries = document.as_object_mut().ok_or_else(|| {
-            format!(
-                "parse_failed:Antigravity 钩子配置（{}）顶层格式有误，请先修复后再试",
-                path.display()
-            )
+            text(
+                &format!(
+                    "parse_failed:Antigravity 钩子配置（{}）顶层格式有误，请先修复后再试",
+                    path.display()
+                ),
+                &format!(
+                    "parse_failed:Fix the top-level structure of the Antigravity hooks configuration ({}) and try again",
+                    path.display()
+                ),
+            ).to_owned()
         })?;
         if entries.remove("agentnave-interactive").is_none() {
             return Ok(());
         }
         let empty = entries.is_empty();
-        let parent = path.parent().ok_or("write_failed:配置路径无父目录")?;
+        let parent = path.parent().ok_or(text(
+            "write_failed:配置路径无父目录",
+            "write_failed:The configuration path has no parent directory",
+        ))?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent)
             .map_err(|error| format!("write_failed:{error}"))?;
         tmp.as_file()
@@ -60,7 +82,11 @@ pub(super) fn remove_interactive(home: &Path) -> Result<(), String> {
         }
         return Ok(());
     }
-    Err("conflict:hooks.json 连续发生变化，请重试".into())
+    Err(text(
+        "conflict:hooks.json 连续发生变化，请重试",
+        "conflict:hooks.json keeps changing. Try again",
+    )
+    .into())
 }
 
 #[cfg(test)]

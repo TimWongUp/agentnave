@@ -1,5 +1,6 @@
 use super::config::{DirsChange, Removable, update_claude_memory_dirs, update_codex_memory_roots};
 use super::{CONFIG_BACKUP, Hosts, backup_bytes, safe_path};
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
@@ -88,7 +89,11 @@ fn read_bytes(path: &Path, home: &Path) -> Result<Option<Vec<u8>>, String> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err("write_failed:无法读取配置".into()),
+        Err(_) => Err(text(
+            "write_failed:无法读取配置",
+            "write_failed:Cannot read the configuration",
+        )
+        .into()),
     }
 }
 
@@ -141,8 +146,12 @@ fn edit_permission_file(
         if original.is_none() && add_root.is_none() {
             return Ok(None);
         }
-        let raw = std::str::from_utf8(original.as_deref().unwrap_or_default())
-            .map_err(|_| "parse_failed:配置编码无效")?;
+        let raw = std::str::from_utf8(original.as_deref().unwrap_or_default()).map_err(|_| {
+            text(
+                "parse_failed:配置编码无效",
+                "parse_failed:Invalid configuration encoding",
+            )
+        })?;
 
         // When only removing and the relevant key is not even mentioned, leave unrelated configs alone.
         if add_root.is_none() {
@@ -167,19 +176,41 @@ fn edit_permission_file(
             return Ok(None);
         };
 
-        let parent = path.parent().ok_or("write_failed:配置路径无父目录")?;
+        let parent = path.parent().ok_or(text(
+            "write_failed:配置路径无父目录",
+            "write_failed:The configuration path has no parent directory",
+        ))?;
         safe_path(path, home)?;
-        fs::create_dir_all(parent).map_err(|_| "write_failed:无法创建配置目录")?;
-        let mut tmp =
-            tempfile::NamedTempFile::new_in(parent).map_err(|_| "write_failed:无法暂存配置")?;
+        fs::create_dir_all(parent).map_err(|_| {
+            text(
+                "write_failed:无法创建配置目录",
+                "write_failed:Cannot create the configuration directory",
+            )
+        })?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| {
+            text(
+                "write_failed:无法暂存配置",
+                "write_failed:Cannot stage the configuration",
+            )
+        })?;
         if let Ok(meta) = fs::metadata(path) {
             tmp.as_file()
                 .set_permissions(meta.permissions())
-                .map_err(|_| "write_failed:无法保留文件权限")?;
+                .map_err(|_| {
+                    text(
+                        "write_failed:无法保留文件权限",
+                        "write_failed:Cannot preserve file permissions",
+                    )
+                })?;
         }
         tmp.write_all(expected.as_bytes())
             .and_then(|_| tmp.as_file().sync_all())
-            .map_err(|_| "write_failed:无法暂存配置")?;
+            .map_err(|_| {
+                text(
+                    "write_failed:无法暂存配置",
+                    "write_failed:Cannot stage the configuration",
+                )
+            })?;
 
         let current = read_bytes(path, home)?;
         if bytes_hash(&current) != bytes_hash(&original) || current != original {
@@ -192,11 +223,19 @@ fn edit_permission_file(
             continue;
         }
         safe_path(path, home)?;
-        tmp.persist(path)
-            .map_err(|_| "write_failed:无法原子替换配置")?;
+        tmp.persist(path).map_err(|_| {
+            text(
+                "write_failed:无法原子替换配置",
+                "write_failed:Cannot replace the configuration file atomically",
+            )
+        })?;
         return Ok(Some(change));
     }
-    Err("conflict:配置连续发生并发变化，请稍后重试".into())
+    Err(text(
+        "conflict:配置连续发生并发变化，请稍后重试",
+        "conflict:Another process keeps changing the configuration. Try again later",
+    )
+    .into())
 }
 
 impl Hosts {

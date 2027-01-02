@@ -1,4 +1,5 @@
 use super::Hosts;
+use crate::preferences::general::text;
 use crate::response::{Response, with_payload};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -17,7 +18,7 @@ pub(crate) fn orchestration_request(
             return orchestration(root, host_state);
         }
         if method != "POST" {
-            return Response::error(405, "此路由只接受 GET 或 POST");
+            return Response::error(405, "This route only accepts GET or POST");
         }
         return with_payload(action, body, |payload| {
             save_orchestration(root, host_state, &payload)
@@ -25,7 +26,7 @@ pub(crate) fn orchestration_request(
     }
     if path == "/app/orchestration/host-cli" {
         if method != "POST" {
-            return Response::error(405, "此路由只接受 POST");
+            return Response::error(405, "This route only accepts POST");
         }
         return with_payload(action, body, |payload| {
             save_host_cli(root, host_state, &payload)
@@ -79,10 +80,10 @@ fn save_host_cli(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value
         .map(|keys| keys.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let Some(choice) = payload["choice"].as_str() else {
-        return Response::error(400, "缺少 choice");
+        return Response::error(400, "Missing choice");
     };
     if keys.is_empty() {
-        return Response::error(400, "缺少 keys");
+        return Response::error(400, "Missing keys");
     }
     // Saves to the file are serialized by the host state, as the whole-file save is.
     let _guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
@@ -240,7 +241,7 @@ pub(crate) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Valu
 }
 pub(crate) fn skill_request(method: &str) -> Response {
     if method != "GET" {
-        return Response::error(405, "此路由只接受 GET");
+        return Response::error(405, "This route only accepts GET");
     }
     Response::json(&super::skill_catalog())
 }
@@ -267,20 +268,29 @@ pub(crate) fn request(
                 | "/app/hosts/reveal-backups"
         );
     if !read && !write {
-        return Response::error(404, "未知路由");
+        return Response::error(404, "Unknown route");
     }
     if (read && method != "GET") || (write && method != "POST") {
-        return Response::error(405, "此路由不接受该方法");
+        return Response::error(405, "Method not allowed for this route");
     }
     if write && action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error(403, "Missing action header");
     }
     let mut guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
     let Some(hosts) = guard.as_mut() else {
-        return Response::error(503, "宿主接入尚未初始化");
+        return Response::error(
+            503,
+            text("宿主接入尚未初始化", "Host integration is not initialized"),
+        );
     };
     if hosts.uninstalling && method != "GET" {
-        return Response::error(409, "卸载已开始，请完成卸载或重新打开 App");
+        return Response::error(
+            409,
+            text(
+                "卸载已开始，请完成卸载或重新打开 App",
+                "Uninstall is in progress. Finish uninstalling or reopen the app",
+            ),
+        );
     }
     match path {
         "/app/hosts" => {
@@ -301,7 +311,7 @@ pub(crate) fn request(
         },
         _ => {
             let Ok(payload) = serde_json::from_slice::<Value>(body) else {
-                return Response::error(400, "请求必须为 JSON");
+                return Response::error(400, "The request must be JSON");
             };
             let operation = path.rsplit('/').next().unwrap();
             // A moved host's old rules files and permission files still carry managed entries;
@@ -352,7 +362,13 @@ fn host_action_response(
         )
     {
         let message = result["message"].as_str().unwrap_or_default();
-        result["message"] = json!(format!("{message}；员工名单未更新：{error}"));
+        result["message"] = json!(
+            text(
+                &format!("{message}；员工名单未更新：{error}"),
+                &format!("{message}. Failed to update the Worker list: {error}")
+            )
+            .to_owned()
+        );
     }
     Response::json(&result)
 }

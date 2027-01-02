@@ -76,7 +76,7 @@ function channelHead(ctx, d) {
   const leadFull = d.lead ? channelName(ctx, d.lead) : "";
   const leadShort = leadFull && AN.stripRolePrefix ? AN.stripRolePrefix(leadFull, ["组长", "Lead"]) : leadFull;
   const team = [...ctx.desks.values()].filter(m => m.swarm?.lead === key).length;
-  const about = isLead ? team ? L(`与主管 · ${team} 位组员`, `With the supervisor · ${team} members`) : L("与主管 · 还没派组员", "With the supervisor · no members yet")
+  const about = isLead ? team ? AN.plural(team, "与主管 · {count} 位组员", "With the supervisor · {count} member", "With the supervisor · {count} members") : L("与主管 · 还没派组员", "With the supervisor · no members yet")
     : d.lead ? L(`与组长「${leadShort}」`, `With their lead, ${leadShort}`) : L("与主管", "With the supervisor");
   const fullAbout = !isLead && d.lead ? L(`与组长「${leadFull}」`, `With their lead, ${leadFull}`) : about;
   const title = channelTitle(ctx, d);
@@ -330,7 +330,7 @@ function updateFace(one, member, topic, ctx, over) {
   setAttr(one.el, "aria-label", [called, now.word, now.why].filter(Boolean).join(L("，", ", ")));
   setAttr(one.el, "title", [
     [called, role && model, accountOf(speaker || {})].filter(Boolean).join(" · "),
-    [now.word, tasks.length > 1 && L(`来回 ${tasks.length} 轮`, `${tasks.length} rounds`)].filter(Boolean).join(" · "),
+    [now.word, tasks.length > 1 && AN.plural(tasks.length, "来回 {count} 轮", "{count} round", "{count} rounds")].filter(Boolean).join(" · "),
     tasks.length ? tpFirst(tasks[0].text) : member.name !== name && member.name, now.why,
   ].filter(Boolean).join("\n"));
 }

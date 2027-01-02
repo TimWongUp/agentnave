@@ -125,7 +125,7 @@
     let snap = null;
     const playlist = h("ol.voice-queue", { "aria-label": L("播放列表", "Playlist") });
     const player = AN.voicePlayer((kind, value) => { if (["open", "locate", "settings"].includes(kind)) open(false); act(kind, value); });
-    const upNext = h("h3.voice-next-title", { hidden: true }, L("接下来", "Up Next"));
+    const upNext = h("h3.voice-next-title", { hidden: true }, L("接下来", "Up next"));
     const menu = h("div.voice-menu", { id: "voice-menu", hidden: true }, player.el, upNext, playlist);
     const label = h("span.bar-voice-label", {}, L("语音", "Voice"));
     const button = h("button.bar-voice", { type: "button", "aria-haspopup": "true", "aria-expanded": "false", "aria-controls": "voice-menu" },
@@ -187,7 +187,7 @@
     }
     onLanguage(() => {
       playlist.setAttribute("aria-label", L("播放列表", "Playlist"));
-      upNext.textContent = L("接下来", "Up Next");
+      upNext.textContent = L("接下来", "Up next");
       if (snap) render(AN.voiceState(snap));
       else label.textContent = L("语音", "Voice");
     });
