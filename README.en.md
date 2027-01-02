@@ -97,7 +97,60 @@ The app is available in English and Chinese; choose under Settings → General.
 
 ### Linux, or without the app
 
-Send this to your AI assistant and it will follow the guide:
+You can also cold-start AgentNave directly as a local STDIO MCP server without the desktop app. When `members.json` is absent, the server performs read-only `PATH` detection of supported local CLIs (without writing any config files or assuming CLIs are signed in; `list_members()` explicitly reports `login_verified: false`). You can dispatch tasks with an explicit `provider` or open meetings with explicit `members` right away, and configure default models, seats, or meeting rosters later via the desktop app or the `agn-setup` Skill.
+
+**Install options:**
+
+- **Long-term use (recommended, keeps the hot-update relay working)**: install a persistent launcher with `uv tool install` (use the package name once published to PyPI; install from the GitHub tag for now):
+  ```bash
+  # Install the current release from its GitHub tag
+  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+  # Once published to PyPI:
+  # uv tool install --python 3.12 agentnave
+  ```
+- **Zero-install quick try (no automatic hot-updates; available once published to PyPI)**:
+  ```bash
+  uvx --from agentnave agentnave-mcp
+  ```
+
+**Minimal MCP setup for common hosts** (replace the launcher with the absolute path from `$(uv tool dir --bin)/agentnave-mcp`; once published to PyPI, `uvx --from agentnave agentnave-mcp` also works for quick trials):
+
+- **Claude Code**:
+  ```bash
+  claude mcp add agentnave --transport stdio --scope user -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **Codex CLI**:
+  ```bash
+  codex mcp add agentnave -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **OpenCode** (`~/.config/opencode/opencode.json`):
+  ```json
+  {
+    "mcp": {
+      "servers": {
+        "agentnave": {
+          "type": "local",
+          "command": ["/absolute/path/to/agentnave-mcp"],
+          "environment": { "AGENTNAVE_HOST": "opencode" },
+          "timeout": 360000
+        }
+      }
+    }
+  }
+  ```
+- **Generic JSON hosts** (`mcpServers` format):
+  ```json
+  {
+    "mcpServers": {
+      "agentnave": {
+        "command": "/absolute/path/to/agentnave-mcp",
+        "args": []
+      }
+    }
+  }
+  ```
+
+Or send this to your AI assistant and it will follow the full guide:
 
 ```text
 Follow https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md to install AgentNave v1.22.1 for me

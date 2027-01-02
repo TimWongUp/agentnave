@@ -13,11 +13,19 @@
 
 同一候选的运行代码已核实且未变化时，无需重复安装，门控不变。
 
-1. **版本号**（严格递增稳定 `MAJOR.MINOR.PATCH`，一致性由自动化测试与 CI 强校验）：`pyproject.toml`、`src/agentnave/__init__.py`、`apps/tray/Cargo.toml`。
+1. **版本号**（严格递增稳定 `MAJOR.MINOR.PATCH`，一致性由自动化测试与 CI 强校验）：`pyproject.toml`、`src/agentnave/__init__.py`、`apps/tray/Cargo.toml`、`server.json`（顶层 `version` 与 PyPI `packages[].version`）。
 2. **锁文件**：`uv.lock`（`uv lock`）、`apps/tray/Cargo.lock`。
 3. **文档与更新日志**：
    - `docs/releases/v<version>.md`（标题可选；正文非空；`## 升级` 独立成节。应用内只显示去掉可选标题、该节之前的正文，关键风险写在这段正文；`## 升级` 放详细步骤）。
    - `docs/installation.md`、`README.md`、`README.en.md`、`docs/linux-headless.md` 中的版本示例与升级说明。
+
+## PyPI 与 MCP Registry 分发（可选启用）
+
+- **首次启用 PyPI 自动发布**：
+  1. 在 PyPI（`https://pypi.org`）为包 `agentnave` 登记 OIDC Trusted Publisher：Repository 为 `TimWongUp/agentnave`、Workflow 为 `python.yml`、Environment 为 `pypi`。
+  2. 在 GitHub 仓库创建 `pypi` Environment，并将仓库变量 `PUBLISH_PYPI` 设为 `true`。
+  3. 启用后，版本 PR 合入 `main` 且 `publish-release` 公开 GitHub Release 后，`.github/workflows/python.yml` 中的 `publish-pypi` job 会自动执行 `uv build` 并通过 OIDC 上传 sdist/wheel（`skip-existing: true`，重跑幂等，且位于 GitHub Release 之后，绝不阻塞桌面安装包发布）。
+- **MCP Registry 发布**：对应版本已在 PyPI 公开且 `README.md` 包含与 `server.json` `name` 一致的 `<!-- mcp-name: io.github.timwongup/agentnave -->` 归属注释后，由维护者核对根目录 `server.json` 并运行 `mcp-publisher publish`（需经明确发版授权，不在常规开发分支执行）。
 
 ## 失败恢复
 

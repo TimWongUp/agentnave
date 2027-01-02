@@ -95,7 +95,60 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 ### Linux，或者不想装小程序
 
-把下面这句话发给你的 AI 助手，它会照着文档装好：
+不装桌面 App 也可以直接以 STDIO MCP 冷启动：缺失 `members.json` 时，服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写配置文件，也不假设已登录，`list_members()` 会如实标注 `login_verified: false`），你可以直接显式指定 `provider` 派活或显式传 `members` 开会。需要默认模型、分工工位或固定会议席位时，再用桌面 App 或 `agn-setup` Skill 配置。
+
+**安装方式对比：**
+
+- **长期使用（推荐，支持热更新链路）**：通过 `uv tool install` 安装固定启动器（公开发布到 PyPI 后可直接用包名；当前从 GitHub 标签安装）：
+  ```bash
+  # 当前版本从 GitHub 标签安装
+  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+  # 公开发布到 PyPI 后可改用：
+  # uv tool install --python 3.12 agentnave
+  ```
+- **零安装快速试用（无自动热更新，适用于公开发布到 PyPI 后）**：
+  ```bash
+  uvx --from agentnave agentnave-mcp
+  ```
+
+**主流宿主最小 MCP 接入示例**（将 `<agentnave-mcp>` 替换为 `$(uv tool dir --bin)/agentnave-mcp` 的绝对路径；公开发布到 PyPI 后试用也可用 `uvx --from agentnave agentnave-mcp`）：
+
+- **Claude Code**：
+  ```bash
+  claude mcp add agentnave --transport stdio --scope user -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **Codex CLI**：
+  ```bash
+  codex mcp add agentnave -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **OpenCode**（`~/.config/opencode/opencode.json`）：
+  ```json
+  {
+    "mcp": {
+      "servers": {
+        "agentnave": {
+          "type": "local",
+          "command": ["/absolute/path/to/agentnave-mcp"],
+          "environment": { "AGENTNAVE_HOST": "opencode" },
+          "timeout": 360000
+        }
+      }
+    }
+  }
+  ```
+- **通用 JSON 宿主**（`mcpServers` 格式）：
+  ```json
+  {
+    "mcpServers": {
+      "agentnave": {
+        "command": "/absolute/path/to/agentnave-mcp",
+        "args": []
+      }
+    }
+  }
+  ```
+
+也可以直接把下面这句话发给你的 AI 助手，它会照着文档装好：
 
 ```text
 按照 https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md 帮我安装 AgentNave v1.22.1
@@ -145,3 +198,5 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 ## 📄 许可证
 
 AgentNave 以 [MIT 许可证](LICENSE)发布。
+
+<!-- mcp-name: io.github.timwongup/agentnave -->

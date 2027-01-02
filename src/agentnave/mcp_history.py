@@ -53,6 +53,7 @@ from agentnave.member_expand import (
 )
 from agentnave.member_summary import (
     available_providers,
+    cold_start_discovery,
     project_meeting,
     project_orchestration,
     project_review,
@@ -383,6 +384,7 @@ async def list_members(
             ),
             available_modes=entry.available_modes,
             installed=entry.installed,
+            login_verified=entry.login_verified,
             permission=entry.permission,
             members=entry.models,
             accounts=entry.accounts,
@@ -412,6 +414,7 @@ async def list_members(
         host_source=members.host_source,
         restricted=members.restricted,
         providers=available_providers(snapshot, excluded, runtime.HOST),
+        discovery=cold_start_discovery(snapshot),
         provider_errors=provider_errors(snapshot) or None,
         review=project_review(members.review),
         review_error=members.review_error,

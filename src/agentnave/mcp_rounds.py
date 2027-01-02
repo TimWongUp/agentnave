@@ -214,7 +214,9 @@ def _check_isolated_options(members: list[GroupSeatSpec]) -> None:
 APP_MEETING_APPLIED = "members (App meeting seats)"
 APP_MEETING_AUTOFILL_APPLIED = "seat (auto-filled from discussion members)"
 _NO_APP_MEETING = (
-    "members was omitted but the App has no meeting seats for this host; pass members."
+    "members was omitted but the App has no meeting seats for this host; pass members. "
+    "Pick CLIs from list_members().providers.discussion (and pass seats to run a round), "
+    "or configure default meeting seats in the AgentNave App or via agn-setup."
 )
 
 

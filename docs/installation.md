@@ -147,7 +147,29 @@ App 的「设置 → 编排与工位」负责保存编排配置，并按已接�
 
 开发者新增 Provider CLI 时，需同时接入员工与主管，按 `tests/test_architecture_invariants.py` 核对跨端注册表和默认零注入不变量，并在取得当次授权后完成真实调用验收（边界见 [AGENTS.md](../AGENTS.md)）。
 
-GitHub Release publication does not publish the package to a package index.
+Releases can also be published to PyPI when repository variable `PUBLISH_PYPI=true` is enabled
+(see [docs/agents/release-process.md](agents/release-process.md)). Once a release is live on PyPI:
+
+- **Long-term use (recommended)**: `uv tool install --python 3.12 agentnave` installs a persistent
+  launcher and preserves the idle hot-update relay path.
+- **Zero-install quick try (no automatic hot-updates)**: `uvx --from agentnave agentnave-mcp` runs
+  the STDIO server directly without creating `~/.agentnave/members.json`.
+
+When `members.json` is absent, the server falls back to read-only `PATH` detection for supported
+local CLIs (`list_members()` reports `discovery.source = "path_fallback"` and
+`login_verified = false`, without writing config files or spawning CLIs to verify login). Explicit
+`provider` tasks and explicit `members` meetings work immediately; use the desktop App or the
+`agn-setup` Skill to save default models, seats, or meeting rosters.
+
+Minimal headless registrations (substitute the absolute launcher path from
+`$(uv tool dir --bin)/agentnave-mcp`, or `uvx --from agentnave agentnave-mcp` for quick PyPI
+trials):
+
+- Claude Code: `claude mcp add agentnave --transport stdio --scope user -- "$AGENTNAVE_MCP"`
+- Codex CLI: `codex mcp add agentnave -- "$AGENTNAVE_MCP"`
+- OpenCode (`~/.config/opencode/opencode.json`): `mcp.servers.agentnave` with
+  `{"type": "local", "command": ["/absolute/path/to/agentnave-mcp"], "environment": {"AGENTNAVE_HOST": "opencode"}, "timeout": 360000}`
+- Generic `mcpServers` JSON hosts: `{"command": "/absolute/path/to/agentnave-mcp", "args": []}`
 
 The remaining commands reuse these variables; run them in the same shell or define them again.
 `uv` manages the isolated Python 3.12 runtime. Use a fixed release rather than mutable `main`, and
