@@ -463,16 +463,27 @@ fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
     Ok(Response::ok("audio/mpeg", audio).with_notice(None))
 }
 
-fn persona_for(settings: &Value, family: &str, boss: bool, lang: summary::PromptLang) -> String {
-    let character = settings["personas"][family]
+fn resolve_persona<'a>(
+    settings: &'a Value,
+    family: &str,
+    lang: summary::PromptLang,
+) -> Option<&'a str> {
+    let saved = settings["personas"][family]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())?;
+    if storage::is_default_persona(family, saved) {
+        storage::default_persona(family, lang).or(Some(saved))
+    } else {
+        Some(saved)
+    }
+}
+
+fn persona_for(settings: &Value, family: &str, boss: bool, lang: summary::PromptLang) -> String {
+    let character = resolve_persona(settings, family, lang);
     let boss_role = boss
-        .then(|| settings["personas"]["boss"].as_str())
-        .flatten()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .then(|| resolve_persona(settings, "boss", lang))
+        .flatten();
     match (character, boss_role) {
         (Some(character), Some(role)) => format!(
             "{character}\n{}{role}",

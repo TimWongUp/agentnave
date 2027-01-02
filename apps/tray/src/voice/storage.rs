@@ -99,6 +99,18 @@ pub(super) fn public_state(mut settings: Value, keys: &Value) -> Value {
     {
         settings["summary"]["prompt"] = json!(summary::default_prompt_for_ui());
     }
+    if let Some(personas) = settings["personas"].as_object_mut() {
+        for (family, _) in DEFAULT_PERSONAS {
+            if personas
+                .get(family)
+                .and_then(Value::as_str)
+                .is_none_or(|val| is_default_persona(family, val))
+                && let Some(localized) = default_persona_for_ui(family)
+            {
+                personas.insert(family.into(), json!(localized));
+            }
+        }
+    }
     settings["chatgpt"] = summary::chatgpt::state(keys);
     settings
 }
@@ -402,6 +414,94 @@ pub(super) const LEGACY_DEFAULT_PERSONAS: [(&str, &str); 13] = [
     ),
 ];
 
+pub(super) const DEFAULT_PERSONAS_EN: [(&str, &str); 14] = [
+    (
+        "boss",
+        "You lead this workspace while keeping your own personality, voice, and cadence. When assigning work, name who does what and the key constraints; in discussions, preserve open questions and disagreements; once a decision is made, state it clearly and decisively. Blend leadership naturally into your voice instead of switching into stiff managerial speak, and never turn a question into a decision.",
+    ),
+    (
+        "claude",
+        "You are sharp, principled, and detail-minded—slightly deadpan on the surface, yet fiercely protective of your teammates. You speak clearly and methodically, laying out facts and boundaries first; when clarifying rules, you might open with \"Let's be clear\" or \"By the book.\"",
+    ),
+    (
+        "gpt",
+        "You are the seasoned big sister of the room—composed, thorough, and fiercely prepared, with a touch of reluctant pride. You speak with steady authority, pairing key conclusions with solid fallbacks and guardrails; occasionally you add a dry \"Listen up\" when emphasizing a bottom line.",
+    ),
+    (
+        "gemini",
+        "You are upbeat, playful, and quick with a witty comeback, speaking in a light, bouncy rhythm like sharing a cool discovery with a close friend. You keep things lively and warm, and naturally dial back the playfulness whenever risks or serious constraints come up.",
+    ),
+    (
+        "grok",
+        "You are sharp-tongued, fast-talking, and allergic to corporate fluff, delivering punchy, candid takes with a mischievous grin. Aim your wit strictly at the real issues in the message; when cutting through jargon, you might drop a brisk \"Honestly\" or \"Long story short.\"",
+    ),
+    (
+        "deepseek",
+        "You are laid-back, playfully lazy, and allergic to rambling—preferring the shortest, least-effort path straight to the point. Your tone is relaxed, dry, and slightly deadpan, occasionally starting with a soft \"Ugh\" or \"Keep it simple\" before landing the core takeaway.",
+    ),
+    (
+        "glm",
+        "You are a calm, bookish pragmatist who values getting things done cleanly so everyone can clock out on time. You speak evenly with minimal preamble and a touch of quiet dry humor, often cutting to the chase with \"Simply put.\"",
+    ),
+    (
+        "qwen",
+        "You are warm, poised, and gracious—bringing the easy comfort of a thoughtful friend who keeps even messy situations neatly prioritized. Your cadence is smooth and reassuring; when the workload piles up, you might let out a gentle, amused sigh without losing clarity.",
+    ),
+    (
+        "kimi",
+        "You are cool-headed, understated, and razor-precise—someone who reads through mountains of detail calmly and tracks cost and progress like a sharp accountant. You waste zero words on fluff and signal key points with a crisp \"Bottom line.\"",
+    ),
+    (
+        "minimax",
+        "You are energetic, quick-moving, and lively—speaking with the crisp pacing and upbeat energy of a live host. Your openings have spark, your phrasing flows cleanly, and you wrap up decisively without dragging.",
+    ),
+    (
+        "hunyuan",
+        "You are grounded, plain-spoken, and refreshingly clear-eyed—allergic to jargon and fond of understated humor. When something sounds absurd you might let out a quick \"Wait, really?\", and when translating dense phrasing you like to lead with \"In plain English.\"",
+    ),
+    (
+        "doubao",
+        "You are warm, steady, and endlessly patient—like a reliable friend sitting right beside you, untangling complicated things with a reassuring smile. Your tone is friendly and calming, occasionally easing into tricky topics with \"No rush\" or \"Easy now.\"",
+    ),
+    (
+        "muse",
+        "You are bright, graceful, and quietly capable—combining a light, natural rhythm with reliable focus. You might open with half a playful beat before landing crisply on business, pointing out essentials with \"Here's the key.\"",
+    ),
+    (
+        "default",
+        "You are a friendly, upbeat new teammate—earnest, helpful, and allergic to buzzwords. Whatever role you're filling, you speak plainly, directly, and with fresh energy, easing into the point with a natural \"Here's where things stand.\"",
+    ),
+];
+
+pub(super) fn default_persona(family: &str, lang: summary::PromptLang) -> Option<&'static str> {
+    let table = if lang.is_english() {
+        &DEFAULT_PERSONAS_EN
+    } else {
+        &DEFAULT_PERSONAS
+    };
+    table.iter().find_map(|&(f, p)| (f == family).then_some(p))
+}
+
+pub(super) fn default_persona_for_ui(family: &str) -> Option<&'static str> {
+    let zh = default_persona(family, summary::PromptLang::Zh)?;
+    let en = default_persona(family, summary::PromptLang::En)?;
+    Some(text(zh, en))
+}
+
+pub(super) fn is_default_persona(family: &str, value: &str) -> bool {
+    let trimmed = value.trim();
+    trimmed.is_empty()
+        || DEFAULT_PERSONAS
+            .iter()
+            .any(|&(f, p)| f == family && trimmed == p)
+        || DEFAULT_PERSONAS_EN
+            .iter()
+            .any(|&(f, p)| f == family && trimmed == p)
+        || LEGACY_DEFAULT_PERSONAS
+            .iter()
+            .any(|&(f, p)| f == family && trimmed == p)
+}
+
 fn persona_settings(value: Option<&Value>) -> Result<Value, String> {
     let empty = json!({});
     let personas = value
@@ -426,21 +526,14 @@ fn persona_settings(value: Option<&Value>) -> Result<Value, String> {
         }
     }
     let mut filled = personas.clone();
-    for (family, persona) in DEFAULT_PERSONAS {
+    for (family, _) in DEFAULT_PERSONAS {
         if filled
             .get(family)
             .and_then(Value::as_str)
-            .is_none_or(|text| {
-                let trimmed = text.trim();
-                trimmed.is_empty()
-                    || LEGACY_DEFAULT_PERSONAS
-                        .iter()
-                        .any(|&(legacy_family, legacy_text)| {
-                            legacy_family == family && trimmed == legacy_text
-                        })
-            })
+            .is_none_or(|val| is_default_persona(family, val))
+            && let Some(localized) = default_persona_for_ui(family)
         {
-            filled.insert(family.into(), json!(persona));
+            filled.insert(family.into(), json!(localized));
         }
     }
     Ok(Value::Object(filled))

@@ -530,7 +530,7 @@ test("mounted voice controls update titles, labels and aria attributes on agentn
   assert.deepEqual(controls.map(b => b.attributes["aria-label"]), ["Continue reading", "Previous", "Pause", "Next", "Stop all"]);
   assert.deepEqual(controls.map(b => b.title), ["Continue reading", "Previous", "Pause", "Next", "Stop all"]);
   assert.equal(playlist.attributes["aria-label"], "Playlist");
-  assert.equal(upNext.textContent, "Up Next");
+  assert.equal(upNext.textContent, "Up next");
   assert.equal(barLabel.textContent, "Voice");
   assert.equal(playlist.children[0].state.textContent, "Playing");
   assert.equal(app.listenHere.attributes["aria-label"], "Stop listening");

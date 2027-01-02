@@ -249,12 +249,12 @@
     "voice.insufficient_balance": () =>
       L("语音服务余额不足或账单异常，请检查账户余额后再试", "Insufficient voice service balance or billing issue. Check your account balance and try again."),
     "voice.rate_limited": () =>
-      L("语音服务请求过快或额度已用完，请稍后再试", "Voice service rate limit or quota reached. Please try again later."),
+      L("语音服务请求过快或额度已用完，请稍后再试", "Voice service rate limit or quota reached. Try again later."),
     "voice.service_unavailable": (p) => {
       const status = str(p.status);
       return status
         ? L(`语音服务暂时不可用（${status}），请稍后重试`, `Voice service temporarily unavailable (${status}). Please try again later.`)
-        : L("语音服务暂时不可用，请稍后重试", "Voice service temporarily unavailable. Please try again later.");
+        : L("语音服务暂时不可用，请稍后重试", "Voice service temporarily unavailable. Try again later.");
     },
     "voice.network_error": () =>
       L("语音请求失败，请检查网络或代理", "Voice request failed. Check your network or proxy."),
@@ -337,11 +337,11 @@
     "dream.adopt.other_root": () => L("该提议属于其他记忆目录，无法在当前记忆目录采纳", "This proposal belongs to another memory directory and cannot be adopted here"),
     "dream.adopt.case_ambiguous": (p) => {
       const page = str(p.page);
-      return L(`常驻页 ${page} 存在大小写歧义，未采纳`, `Resident page ${page} has a case conflict; not adopted`);
+      return L(`常驻页 ${page} 存在大小写歧义，未采纳`, `Always-loaded page ${page} has a case conflict and was not applied`);
     },
     "dream.adopt.page_missing": (p) => {
       const page = str(p.page);
-      return L(`常驻页 ${page} 不存在或无法读取`, `Resident page ${page} is missing or unreadable`);
+      return L(`常驻页 ${page} 不存在或无法读取`, `Always-loaded page ${page} is missing or unreadable`);
     },
     "dream.adopt.duplicate": (p) => {
       const page = str(p.page);

@@ -150,12 +150,12 @@
     });
     const preview = h("pre.memory-l0", { id: "memory-l0", hidden: true });
     const toggle = h("button", { type: "button", disabled, id: "memory-preview", "aria-controls": "memory-l0", "aria-expanded": "false" },
-      L("预览常驻块（L0）", "Preview resident block (L0)"));
+      L("预览常驻块（L0）", "Preview always-loaded summary (L0)"));
     toggle.addEventListener("click", async () => {
       if (preview.hidden) {
         toggle.disabled = true;
         try { preview.textContent = (await load("/app/memory/l0")).text; }
-        catch (err) { say(err.message || L("无法读取常驻块", "Cannot load resident block"), true); return; }
+        catch (err) { say(err.message || L("无法读取常驻块", "Cannot load always-loaded summary"), true); return; }
         finally { toggle.disabled = false; }
       }
       preview.hidden = !preview.hidden;
@@ -328,7 +328,7 @@
     const stem = pageStem(name);
     if (page.fixed) {
       return h("div.s-row.is-compact", { "data-page": name }, h("span.s-label.memory-page-name", { title: name }, stem),
-        h("span.s-muted.memory-page-desc", {}, L("常驻页", "Resident page")));
+        h("span.s-muted.memory-page-desc", {}, L("常驻页", "Always-loaded page")));
     }
     const description = descDrafts.get(name) ?? (page.description || "");
     const input = descField(`page/${name}/description`, description, L("说明", "Description"), disabled,
@@ -393,7 +393,7 @@
     return h("div.s-group", {},
       h("h2.s-title", {},
         L("页面", "Pages"),
-        h("span.s-title-aside", {}, L("说明会给做梦模型看，也列在各 Agent 的记忆目录里", "Descriptions guide auto-organize and list in every Agent's memory index")),
+        h("span.s-title-aside", {}, L("说明会给做梦模型看，也列在各 Agent 的记忆目录里", "Descriptions guide auto-organize and appear in each agent's memory index")),
       ),
       h("div.s-card.memory-pages", {}, ...pages.flatMap((page) => renderPageRow(page, disabled)), renderAddRow(disabled)),
     );

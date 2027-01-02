@@ -177,7 +177,7 @@ fn platform_display_name(platform: &Platform) -> &'static str {
     match platform.id {
         "zhipu" => text("智谱 GLM", "Zhipu GLM"),
         "qwen" => text("通义千问", "Qwen"),
-        "volcengine" => text("火山方舟（豆包）", "Volcengine (Doubao)"),
+        "volcengine" => text("火山方舟（豆包）", "Volcengine Ark (Doubao)"),
         "siliconflow" => text("硅基流动", "SiliconFlow"),
         _ => platform.name,
     }
@@ -187,7 +187,7 @@ fn platform_display_name(platform: &Platform) -> &'static str {
 pub(super) fn platform_list() -> Value {
     let mut list = vec![json!({
         "id": "chatgpt",
-        "name": text("ChatGPT 订阅", "ChatGPT Subscription"),
+        "name": text("ChatGPT 订阅", "ChatGPT subscription"),
     })];
     list.extend(
         PLATFORMS

@@ -367,9 +367,20 @@ function baseRoutes() {
       continue_read: false,
       keys: { elevenlabs: true, minimax: false, "summary:openai": false },
       voices: {},
-      personas: {},
-      summary: { enabled: true, provider: "openai", model: "gpt-4o-mini", prompt: "Summarize concisely." },
-      summary_platforms: [{ id: "openai", name: "OpenAI" }, { id: "google", name: "Google Gemini" }],
+      personas: {
+        boss: "You lead this workspace while keeping your own personality, voice, and cadence.",
+        claude: "You are sharp, principled, and detail-minded, speaking clearly and methodically.",
+        gpt: "You are composed, thorough, and prepared, pairing key conclusions with solid fallbacks.",
+        gemini: "You are upbeat, playful, and quick with a witty comeback.",
+        default: "You are a friendly, upbeat new teammate who speaks plainly and directly.",
+      },
+      summary: { enabled: true, provider: "openai", model: "gpt-4o-mini", prompt: "Speak in plain, natural everyday English." },
+      summary_platforms: [
+        { id: "chatgpt", name: "ChatGPT subscription" },
+        { id: "openai", name: "OpenAI" },
+        { id: "google", name: "Google Gemini" },
+        { id: "volcengine", name: "Volcengine Ark (Doubao)" },
+      ],
     },
     "/app/voice/voices/elevenlabs": [{ id: "v1", name: "Rachel" }],
     "/app/voice/cache": { bytes: 4096, files: 2 },
@@ -527,6 +538,17 @@ test("Settings renders zero CJK in English across all 11 tabs", async () => {
   assert.ok(langBtns.includes("中文"), "General tab keeps native language endonym button 中文");
   const readingBtns = app.$("pane-voice")?.querySelector('[aria-label="Reading language"]')?.querySelectorAll("button.segment-btn").map((b) => b.textContent.trim()) || [];
   assert.ok(readingBtns.includes("中文"), "Voice tab keeps native reading-language endonym button 中文");
+  // Expand all persona folds on the Voice tab and verify textarea values contain zero CJK.
+  const voicePane = app.$("pane-voice");
+  const personaFolds = voicePane.querySelectorAll("details.s-fold");
+  assert.ok(personaFolds.length >= 5, "Voice tab renders character persona folds");
+  for (const fold of personaFolds) fold.open = true;
+  const personaTextareas = voicePane.querySelectorAll("details.s-fold textarea");
+  assert.ok(personaTextareas.some((ta) => ta.value && !CJK_RE.test(ta.value)), "Expanded persona textareas contain English default personas");
+  for (const ta of personaTextareas) {
+    assert.ok(!CJK_RE.test(ta.value || ""), `Persona textarea leaked CJK: ${ta.value}`);
+  }
+  assert.deepEqual(collectCjk(voicePane, "", { allowLanguageEndonym: true }), []);
 
   assert.deepEqual(Object.fromEntries(hits), {}, `CJK leaked in English Settings tabs: ${JSON.stringify(Object.fromEntries(hits), null, 2)}`);
 });

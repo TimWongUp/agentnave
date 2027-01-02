@@ -197,7 +197,7 @@
         ? guardText(guardInfo)
         : hasBlockers
           ? L("存在未结工作，已暂缓更新", "Update deferred due to unsettled work")
-          : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Please try again."));
+          : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Try again."));
       if (hasBlockers) {
         const summaries = activeBlockers
           .map((b) => (AN.i18nCodes?.updateBlocker?.(b)?.summary || b.summary || "").trim())
@@ -334,7 +334,7 @@
         serviceBadge.className = "tag failed";
         serviceBadge.textContent = L("升级失败", "Upgrade failed");
         serviceMsg.hidden = false;
-        serviceMsg.textContent = serviceInfo.error || L("升级服务失败，请重试", "Failed to upgrade service; please try again");
+        serviceMsg.textContent = serviceInfo.error || L("升级服务失败，请重试", "Failed to upgrade service; try again");
       } else if (isServiceOutdated) {
         serviceBadge.hidden = false;
         serviceBadge.className = "tag outdated";

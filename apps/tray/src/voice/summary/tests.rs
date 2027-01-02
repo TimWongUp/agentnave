@@ -1234,3 +1234,81 @@ fn voice_defaults_and_errors_are_english_without_cjk_in_en_mode() {
         }
     });
 }
+
+#[test]
+fn voice_default_personas_are_english_in_en_mode_and_preserve_custom() {
+    let has_cjk = |s: &str| contains_cjk(s);
+    assert_eq!(
+        storage::DEFAULT_PERSONAS_EN.len(),
+        storage::DEFAULT_PERSONAS.len()
+    );
+    for (family, en_persona) in storage::DEFAULT_PERSONAS_EN {
+        assert!(
+            !has_cjk(en_persona),
+            "DEFAULT_PERSONAS_EN[{family}] contains CJK"
+        );
+        assert!(
+            en_persona.chars().count() <= 500,
+            "DEFAULT_PERSONAS_EN[{family}] exceeds 500 chars"
+        );
+    }
+
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = storage::read_settings(dir.path()).unwrap();
+        let personas = settings["personas"].as_object().unwrap();
+        for (family, en_persona) in storage::DEFAULT_PERSONAS_EN {
+            let val = personas[family].as_str().unwrap();
+            assert_eq!(
+                val, en_persona,
+                "read_settings persona mismatch for {family}"
+            );
+            assert!(
+                !has_cjk(val),
+                "read_settings persona leaked CJK for {family}"
+            );
+        }
+
+        // Saved Chinese default & legacy personas normalize to English defaults in English UI.
+        let mut zh_saved = settings.clone();
+        zh_saved["personas"]["claude"] = json!(storage::DEFAULT_PERSONAS[1].1);
+        zh_saved["personas"]["boss"] = json!(storage::LEGACY_DEFAULT_PERSONAS[0].1);
+        zh_saved["personas"]["gpt"] = json!("My custom persona stays untouched.");
+        let public = storage::public_state(zh_saved.clone(), &json!({}));
+        assert_eq!(
+            public["personas"]["claude"],
+            storage::DEFAULT_PERSONAS_EN[1].1
+        );
+        assert_eq!(
+            public["personas"]["boss"],
+            storage::DEFAULT_PERSONAS_EN[0].1
+        );
+        assert_eq!(
+            public["personas"]["gpt"],
+            "My custom persona stays untouched."
+        );
+
+        // Platform display names match i18n-codes.js casing & naming.
+        let platforms = public["summary_platforms"].as_array().unwrap();
+        assert_eq!(
+            platforms.iter().find(|p| p["id"] == "chatgpt").unwrap()["name"],
+            "ChatGPT subscription"
+        );
+        assert_eq!(
+            platforms.iter().find(|p| p["id"] == "volcengine").unwrap()["name"],
+            "Volcengine Ark (Doubao)"
+        );
+
+        // persona_for routes built-in defaults by prompt_lang without overwriting custom personas.
+        let en_composed = persona_for(&zh_saved, "claude", true, PromptLang::En);
+        assert!(
+            !has_cjk(&en_composed),
+            "English persona_for leaked CJK: {en_composed}"
+        );
+        assert!(en_composed.contains(storage::DEFAULT_PERSONAS_EN[1].1));
+        assert!(en_composed.contains(storage::DEFAULT_PERSONAS_EN[0].1));
+
+        let custom_composed = persona_for(&zh_saved, "gpt", false, PromptLang::En);
+        assert_eq!(custom_composed, "My custom persona stays untouched.");
+    });
+}
