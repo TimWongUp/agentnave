@@ -1,7 +1,7 @@
 # Pi Coding Agent
 
-等待方式一律按回执 `next` 执行。`provider: "pi"`；用户点名时 `model` 可用 `provider/model`，`effort` 映射为 `--thinking`（`off`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`）。
+Always follow receipt `next` for waiting. `provider: "pi"`; when specified by the user, `model` accepts `provider/model`, and `effort` maps to `--thinking` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
 
-其他专有选项（完整列表查 `list_members(provider="pi")`）：`provider`（模型后端，须同时传 `model`）与 `tools`（原生工具允许列表）。Pi 没有内置文件或进程权限隔离，且会自动加载工作目录中的 `AGENTS.md`。
+Other provider-specific options (check `list_members(provider="pi")` for the full list): `provider` (model backend; MUST be passed together with `model`) and `tools` (native tool allowlist). Pi has no built-in file or process permission isolation and automatically loads `AGENTS.md` from `cwd`.
 
-用结果返回的 `session_id` 在相同 `cwd` 续接。
+Resume in the same `cwd` using the returned `session_id`.

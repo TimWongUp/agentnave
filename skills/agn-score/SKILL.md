@@ -1,39 +1,41 @@
 ---
 name: agn-score
-description: 批量打分：用户要求批量筛选、评分、排序或初筛多条文本、图片、截图、音频、视频或 PDF，或按多条标准挑出前 N 项时加载，用 AgentNave（AGN）的 `score` 工具交给决策模型逐项判断。
+description: Batch scoring and triage: use when the user asks to filter, score, rank, shortlist, or pick top-N items across multiple texts, images, screenshots, audio, video, or PDFs using AgentNave's `score` tool via the decision model (批量打分/筛选/评分/排序/挑前N项/初筛).
 ---
 
-# 批量打分
+# Batch Scoring
 
-`score` 把一批对象交给「设置 → 编排与工位 → 决策模型」里选好的来源，逐项回答同一组检查，再按门槛判为留下（keep）、淘汰（drop）或待复核（review），也可取前 N 名。它不写代码、不跑 CLI，适合「从这 200 张截图里挑出能用的」「给这些标题按吸引力排个序」这类判断。
+Reply to the user in the user's language (unless they ask otherwise).
 
-## 拆题
+`score` sends a batch of items to the source configured under **Settings → Orchestration & Seats → Decision Model**, evaluates the same set of checks on every item, and classifies each as `keep`, `drop`, or `review` by threshold (or ranks the top N). It writes no code and launches no CLI—ideal for tasks like "pick usable screenshots from these 200 images" or "rank these titles by appeal".
 
-- **一题只问一件事。** 「清晰且构图好且无水印」拆成三题，每题一个正向问题；合在一题里，模型无法分别给概率，门槛也没法分开设。
-- **说明写全。** 模型看不到检查的键名，`instructions` 要独立说清判断对象和标准。
-- **三种题型：**
-  - `yes_no`：是或否，例如「截图里能看清完整的报错信息吗？」
-  - `choice`：单选，`options` 的值写清每项含义；兜底项用键名 `other`，不要用 `a`/`b` 这类按位置命名的键（Gemini 会按字母重排选项）。
-  - `score`：有序档位，`levels` 从低到高，每档写具体情境（「主体模糊，看不出是什么」→「主体清楚，但背景杂乱」→「主体清楚、构图干净，可直接用」），不要写纯数字 `1`–`5`。
-- **`title` 和每题的 `label` 用用户的语言**，托盘「打分」页直接显示它们。
+## Designing Checks
 
-## 门槛
+- **One question per check.** Split "sharp, well-composed, and watermark-free" into three separate positive questions; combining them prevents the model from assigning separate probabilities and prevents independent thresholds.
+- **Make `instructions` self-contained.** The model does not see check key names; state the target and criteria clearly inside `instructions`.
+- **Three check types:**
+  - `yes_no`: Binary question, e.g. "Is the full error message clearly readable in the screenshot?"
+  - `choice`: Single choice; explain every entry in `options` clearly. Use `other` for the catch-all key—NEVER use positional keys like `a`/`b` (Gemini reorders options alphabetically).
+  - `score`: Ordered levels from low to high; describe concrete criteria for each level (e.g., "subject blurry and unrecognizable" → "subject clear but background cluttered" → "subject clear, clean composition, ready to use") rather than bare numbers `1`–`5`.
+- **Write `title` and every check's `label` in the user's language**, as the tray's **Score** page displays them directly.
 
-- `rules` 按题设：`yes_no` 用 `min_probability`，`choice` 用 `allowed`（可加 `min_probability`），`score` 用 `min_score`。`score` 的分数是按概率加权的档位下标，从 0 起算：4 档时满分是 3，`min_score: 2` 表示大体落在第三档及以上。
-- 全部通过才留下，任一不过就淘汰；拒答、缺答、置信度不足或请求出错的对象进待复核。
-- 慎设高 `min_confidence`。它在不同来源含义不同（Gemini 是最高选项的占比，多档打分常只有 0.4–0.5），设高了会把大量对象推进待复核。拿不准时先不设，看结果再定。
-- 要排名时给 `top_n`；只有一道 `score` 题时自动按它排，有多道时用 `rank_by` 指定。
+## Thresholds
 
-## 文件
+- Configure `rules` per check: `min_probability` for `yes_no`, `allowed` (with optional `min_probability`) for `choice`, and `min_score` for `score`. A `score` value is the probability-weighted 0-based level index: with 4 levels, max is 3 and `min_score: 2` roughly means level 3 or above.
+- An item is `keep` ONLY if every check passes; failing any check marks it `drop`; refusals, missing answers, low confidence, or request errors go to `review`.
+- Be cautious with high `min_confidence`. Its meaning varies by provider (for Gemini it is the top option's probability, often only `0.4`–`0.5` on multi-level scores), so setting it too high floods `review`. When unsure, omit it first and inspect results.
+- Set `top_n` to rank items; when there is a single `score` check it ranks by that automatically, or pass `rank_by` when multiple exist.
 
-- 少量对象直接传 `items`：文本用 `{kind: "text", text: ...}`；本机文件用 `{kind: "image"|"audio"|"video"|"pdf", path: ...}`，格式按文件头识别，须与 `kind` 一致。不支持网址，先下载到本机。
-- 批量文本（或混合条目）较多时，用 `items_path` 传本机 UTF-8 JSONL 清单文件（每行一条对象 JSON，上限 16 MiB、1000 条），与 `items` 二选一，避免把大段正文塞进工具入参。
-- **临时数据落 temp，既有文件先核隐私**：本次任务自己拉取或整理的临时候选，写到系统临时目录（不污染用户工作区）；磁盘上原本就有的文件或清单（媒体或 JSONL）可直接传原路径，但填写 `path` / `items_path` 前必须先核对文件范围与隐私（确认不含密钥、凭据、个人敏感信息或超出用户授权的内容——既有清单查来源、字段结构和敏感关键词即可，不必把全文读进对话）。
-- 传绝对路径时不用传 `cwd`；传相对路径（含清单内带相对 `path` 的媒体条目）时，用 `cwd` 给出它所在的绝对目录。
-- 音频、视频和 PDF 只有 Gemini 支持：当前决策来源不是 Gemini 时，传 `source="gemini"`。来源不支持某类对象或缺密钥时会直接报错，不会自动换来源；照报错提示请用户在设置里补密钥或换来源。
+## Input Files & Privacy
 
-## 收结果
+- Pass small batches inline via `items`: `{kind: "text", text: ...}` for text, or `{kind: "image"|"audio"|"video"|"pdf", path: ...}` for local files (format is detected by magic bytes and MUST match `kind`). URLs are not supported—download locally first.
+- For larger text or mixed batches, pass a local UTF-8 JSONL manifest via `items_path` (one item JSON per line, max 16 MiB and 1,000 items; mutually exclusive with `items`) instead of stuffing large payloads into tool arguments.
+- **Stage temporary data in temp; check privacy on existing files**: Write temporary candidates generated or fetched for this task to the system temp directory (do not pollute the user's workspace). Pre-existing files or manifests on disk may be passed by their original path, but BEFORE setting `path` or `items_path`, verify file scope and privacy (confirm no secrets, credentials, sensitive personal data, or out-of-scope content—for existing manifests, check provenance, field schema, and sensitive keywords without dumping the whole file into chat).
+- Omit `cwd` when passing absolute paths; pass the absolute base directory in `cwd` when using relative paths (including relative `path` entries inside a JSONL manifest).
+- Audio, video, and PDF are supported ONLY by Gemini: pass `source="gemini"` if the active decision source is not Gemini. Unsupported media types or missing keys fail immediately without auto-switching sources; follow the error message to ask the user to add the key or switch sources in Settings.
 
-- 少量纯文本（不超过 5 条）通常当场返回结果；其余返回 `score_id` 后在后台进行。
-- 后台任务用 `wait(ids=[score_id])` 收统计、前 N 名和逐条结果文件 `results_path`，`wait_seconds=0` 只看进度；要提前停下用 `cancel(id=score_id)`。
-- 汇报时给出留下、淘汰、待复核的数量和前几名，待复核的说明原因，并告诉用户可以在托盘顶栏的「打分」页逐项查看，拖动门槛滑条复盘（不会重新打分）。
+## Collecting Results
+
+- Small plain-text batches (≤5 items) usually return inline immediately; larger or media batches return a `score_id` and run in the background.
+- Call `wait(ids=[score_id])` to collect counts, top-N items, and the per-item `results_path` (`wait_seconds=0` checks progress only); call `cancel(id=score_id)` to stop early.
+- In your report, give `keep`, `drop`, and `review` counts plus the top items, explain why items landed in `review`, and let the user know they can inspect every item and adjust threshold sliders interactively on the tray's **Score** page (without re-scoring).

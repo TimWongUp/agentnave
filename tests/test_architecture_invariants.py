@@ -893,8 +893,11 @@ def test_swarm_shortcut_is_user_invoked_and_routes_to_manager() -> None:
     text = (ROOT / "skills/agn-swarm/SKILL.md").read_text(encoding="utf-8")
     _, metadata, body = text.split("---", 2)
     assert "disable-model-invocation: true" in metadata.splitlines()
-    assert "只在用户点选或点名时使用" in metadata
-    assert "agn-manager" in body and "只对当前任务有效，不改设置" in body
+    assert "Use ONLY when explicitly selected or named by the user" in metadata
+    assert (
+        "agn-manager" in body
+        and "Applies to the current task only; does NOT change saved settings." in body
+    )
 
 
 def test_swarm_leads_return_the_candidate_before_supervisor_requests_review() -> None:
@@ -919,15 +922,23 @@ def test_swarm_leads_return_the_candidate_before_supervisor_requests_review() ->
 
 def test_swarm_handback_only_requires_a_commit_for_changes() -> None:
     text = (ROOT / "skills/agn-manager/references/collab.md").read_text(encoding="utf-8")
-    handback = next(line for line in text.splitlines() if "待确认，未评审" in line)
-    assert handback.index("自查") < handback.index("有改动") < handback.index("提交")
-    assert handback.index("提交号") < handback.index("待确认，未评审")
+    handback = next(
+        line for line in text.splitlines() if "pending confirmation, unreviewed" in line
+    )
+    assert handback.index("self-check") < handback.index("For changes") < handback.index("commit")
+    assert handback.index("SHA") < handback.index("pending confirmation, unreviewed")
 
 
 def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
     """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
     text = (ROOT / "skills" / "agn-meeting" / "SKILL.md").read_text(encoding="utf-8")
-    for forbidden in ("sub_boss", "start_bot", "私聊可省略", "私聊省略"):
+    for forbidden in (
+        "sub_boss",
+        "start_bot",
+        "omitting `title` in a private chat",
+        "私聊可省略",
+        "私聊省略",
+    ):
         assert forbidden not in text, f"agn-meeting/SKILL.md leaked forbidden term {forbidden!r}"
     assert "review=true" in text and "agn-review" in text
 

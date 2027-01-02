@@ -1,7 +1,9 @@
 ---
 name: agn-swarm
-description: 蜂群模式：主管确认候选后，组长再按要求组织独立评审。只在用户点选或点名时使用。
+description: Swarm mode shortcut: Supervisor confirms the candidate first, then the Team lead runs independent review on request. Use ONLY when explicitly selected or named by the user (蜂群模式/组长).
 disable-model-invocation: true
 ---
 
-本任务启用蜂群模式，主管连小活也交组长。加载 `agn-manager`，按[蜂群分工](../agn-manager/references/collab.md)选组长、派发和验收，主管确认候选并明确要求开始评审后，组长才派评审。起名与简报见「简报与插话」。只对当前任务有效，不改设置。
+Reply to the user in the user's language (unless they ask otherwise).
+
+Swarm mode is active for this task; the Supervisor delegates even small tasks to Team leads. Load `agn-manager` and follow [Swarm & Collaboration](../agn-manager/references/collab.md) for Team lead selection, dispatch, and acceptance—the Team lead dispatches independent review ONLY after the Supervisor confirms the candidate and explicitly requests starting review. See [Briefs & Steering](../agn-manager/references/briefs.md) for task naming and briefs. Applies to the current task only; does NOT change saved settings.

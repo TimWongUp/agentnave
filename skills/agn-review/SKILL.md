@@ -1,149 +1,151 @@
 ---
 name: agn-review
-description: 代码评审流程：先跑检查、按风险分级，派 review-main/quick/verify 只读槽位评审、裁决问题并写评审记录。何时评审与记录位置按用户规则。
+description: Independent code review workflow: run checks first, tier by risk, dispatch read-only `review-main`/`review-quick`/`review-verify` slots, adjudicate findings, and write a review record (代码评审/独立评审/PR评审/复核/评审记录). When to review and where to record follow user or project rules.
 ---
 
-# AgentNave 评审
+# AgentNave Review
 
-**蜂群模式**按[蜂群分工](../agn-manager/references/collab.md)执行，主管确认候选并明确要求开始评审后，组长才在组内运行本 Skill，只认自己派出的独立评审结论。主管不直派 `review-*` 槽位，最终验收仍核对评审记录和检查结果。
+Reply to the user in the user's language (unless they ask otherwise).
 
-执行者（蜂群组长，其他任务为主管）固定候选、裁决问题并组织整改。何时评审、是否开 PR 和记录位置按用户或项目规则。派发、等待与续接按工具描述和回执 `next`。
+In **Swarm mode**, follow [Swarm & Collaboration](../agn-manager/references/collab.md): the Team lead runs this Skill inside its team ONLY after the Supervisor confirms the candidate and explicitly requests starting review, and accepts ONLY independent review conclusions it dispatched itself. The Supervisor NEVER dispatches `review-*` slots directly, while still verifying the review record and check results at final acceptance.
 
-## 授权
+The executor (Team lead in Swarm mode; Supervisor otherwise) pins the candidate, adjudicates findings, and drives rework. When to review, whether to open a PR, and where to post the record follow user or project rules. Dispatch, waiting, and resuming follow tool descriptions and receipt `next`.
 
-- 执行评审时可派只读评审工位，无需用户点名 CLI；每个工位都消耗配额，按风险定席数，不凑人数。评审者须用独立新会话，只读且不得再派人。写过本次代码的会话不得担任评审者，评审会话不得转做实施。
-- 权限类参数不自行追加；只读靠 Provider 原生权限，`access="read"` 只是声明。
-- 只开会档（规则块写明只用会议室）不私聊派评审工位：告诉用户在 AgentNave App 把编排切到其他档再评审，或由用户决定改在会议室里讨论。
+## Authorization
 
-## 1. 评审前准备
+- During review, you may dispatch read-only review seats without the user naming a CLI. Every seat consumes quota—size seat count by risk rather than padding headcount. Reviewers MUST run in a fresh independent session, read-only, and NEVER delegate further. A session that wrote the current code MUST NOT act as reviewer, and a review session MUST NOT switch to implementation.
+- NEVER append permission parameters on your own; read-only enforcement relies on the provider's native permissions (`access="read"` is declarative only).
+- Under the meetings-only preset (rules block states Meeting rooms only), NEVER dispatch private review seats: tell the user to switch presets in the AgentNave App before reviewing, or let the user choose to discuss in a Meeting room instead.
 
-1. 按[简报模板](references/brief.md)固定已提交的评审范围，记录完整 base 和 head SHA。有目标分支时以合并基为起点，单分支以经验证的任务起始提交为起点，禁止猜测。范围不明或差异为空时停止并报告。候选落后时，验证与最新目标分支的临时合并结果。
-2. 派评审工位前通过必要的快速检查，复用仍有效的结果。失败先在授权内处理，耗时测试和 CI 可与评审并行。
-3. 先读并遵循项目评审规则（如根目录的 `REVIEW.md`），结合相关规格、Issue、ADR、PR 和已确认的用户需求与验收标准评审。
+## 1. Pre-Review Preparation
 
-## 2. 定深与选视角
+1. Pin the committed review range per [Review Brief](references/brief.md) and record full `base` and `head` SHAs. When a target branch exists, `base` is the merge-base; on a single branch, `base` is the verified task-start commit—NEVER guess. Stop and report if the range is unclear or the diff is empty. If the candidate is behind the target branch, verify a temporary merge against the latest target branch.
+2. Pass necessary fast checks before dispatching reviewers, reusing still-valid results. Fix failures within authorization first; slow test suites and CI may run in parallel with review.
+3. Read and follow project review rules first (e.g., root `REVIEW.md`), reviewing against relevant specs, Issues, ADRs, PRs, and confirmed user requirements and acceptance criteria.
 
-从已确认的需求、项目承诺和实际使用场景出发，列出这次改动未排除的**失败假设**（什么输入或状态下会出什么错，写成可证伪的形式）。只凭能构造出异常样例不升级。真实的权限边界、不可信外部输入和不可逆数据损失即使罕见也要评估。
+## 2. Depth Tiering & Lens Selection
 
-先确定项目下限，再从当前目录回执读取 `review_settings`。非 T3 主管用 `list_members()`（不传 `provider`/`seat`），非 T3 组长用受控通道的 `list-seats`，T3 主线程和组长用 `recommend_seat()`（不传 `tasks`）。`auto_depth` 和 `prefer_different_family` 已是生效值。遇到 `error` 或缺少所需字段时报告异常，不从普通工位的 `picker` 猜测。
+Starting from confirmed requirements, project commitments, and real usage scenarios, list the uneliminated **failure hypotheses** for this change (what input or state triggers what failure, phrased falsifiably). Do NOT escalate merely because a contrived edge case can be constructed; however, real permission boundaries, untrusted external inputs, and irreversible data loss MUST be evaluated even if rare.
 
-用户明确要求评审或指定深度时跳过决策模型，按要求执行并遵守下限，未指定深度时按下表定级。`auto_depth=false` 时也按下表人工定级，不调用决策模型。
+Determine the project floor first, then read `review_settings` from the current catalog receipt: `list_members()` (without `provider`/`seat`) for non-T3 Supervisors, `list-seats` over the controlled channel for non-T3 Team leads, or `recommend_seat()` (without `tasks`) for T3 main threads and Team leads. `auto_depth` and `prefer_different_family` are already resolved effective values. On `error` or missing fields, report the issue—NEVER guess from ordinary seat `picker`.
 
-其余情况下，`auto_depth=true` 时先单独定深，不派任务。只提供改动标题、去掉秘密的改动说明和完整 `git diff --numstat <base> <head>` 输出，不传代码差异。项目有下限就传 `minimum`（`quick`、`standard` 或 `deep`），否则省略。
+When the user explicitly requests review or specifies a depth, skip the decision model, honor the request while respecting the project floor, and use the table below if depth was not specified. When `auto_depth=false`, tier manually using the table below without calling the decision model.
 
-- 非 T3 主管用 `recommend_seat(task="<标题>", access="read", review={description, numstat, minimum})`。
-- 非 T3 组长将 numstat 输出通过管道交给受控通道的 `recommend-seat "<标题>" --access read --numstat - --description "<说明>" --minimum standard`，按项目调整或省略下限。
-- T3 用 `recommend_seat(tasks=[{task:"<标题>", access:"read", review:{description, numstat, minimum}}])`，读取对应结果项。
+Otherwise, when `auto_depth=true`, run depth selection alone before dispatching anything. Provide ONLY the change title, a secret-free change description, and the full `git diff --numstat <base> <head>` output—do NOT pass code diffs. Pass `minimum` (`quick`, `standard`, or `deep`) if the project defines a floor; omit it otherwise.
 
-记录 `review.record`。仅当 `review.depth=waived` 且确认整项属于机械更新版本与发布说明、勘误与格式、代码注释或不改判断和覆盖范围的测试小修时，写明免审理由和范围，结束流程，不得记作独立评审通过。规则、Skill、指引、ADR、测试判断或覆盖、默认值及运行行为变化均不得免审。误判或存疑至少快审。不可用、超时或异常按标准并记明原因。所有结果均遵守项目下限。其余按 `review.slots` 与下表分配视角。
+- Non-T3 Supervisor: `recommend_seat(task="<title>", access="read", review={description, numstat, minimum})`.
+- Non-T3 Team lead: pipe numstat output into controlled-channel `recommend-seat "<title>" --access read --numstat - --description "<description>" --minimum standard` (adjust or omit `--minimum` per project).
+- T3: `recommend_seat(tasks=[{task:"<title>", access:"read", review:{description, numstat, minimum}}])` and read the corresponding result item.
 
-人工定级时按实际行为变化和未排除的独立风险定级，同一根因的不同表现不重复计数。不得低于项目规定的最低等级，相邻等级分不清时取更高。文件路径和行数仅作线索。仅改版本号、发版说明等不改变发版机制时，不因此自动深审。
+Record `review.record`. ONLY when `review.depth=waived` AND you confirm the entire change is purely mechanical version/release-note updates, typos/formatting, code comments, or minor test tweaks that do not alter assertions or coverage, document the waiver reason and scope and end the workflow—NEVER record it as passing independent review. Changes to rules, Skills, guides, ADRs, test assertions/coverage, defaults, or runtime behavior MUST NEVER be waived. If misclassified or uncertain, run at least `quick`. On unavailability, timeout, or error, default to `standard` and record the reason. All outcomes MUST obey the project floor. Otherwise assign lenses per `review.slots` and the table below.
 
-| 深度 | 条件 | 席位 |
+When tiering manually, judge by actual behavior changes and uneliminated independent risks (do NOT double-count symptoms of the same root cause). NEVER go below the project minimum; when borderline between two adjacent tiers, pick the higher one. File paths and line counts are clues only. Mechanical version bumps or release notes that do not alter release mechanics do NOT automatically trigger `deep`.
+
+| Depth | Criteria | Seats |
 | --- | --- | --- |
-| 快审 | 局部、可恢复，已有相关验证，至多一个清晰的低风险失败假设，未触及更高等级条件 | 1 席 `review-quick`：正确性、规格及该假设（如有） |
-| 标准 | 存在多个独立风险，实质改变用户可见行为、公开接口或跨模块协作，或不满足快审且未达到深审条件 | 1 席 `review-main` 看完整 diff，按 `## 缺陷` 与 `## 规格与契约` 两栏输出 |
-| 深审 | 信任与授权边界、凭据隔离、不可逆数据操作、重大兼容性风险、发版及自动化检查机制、进程生命周期等高风险行为 | `review-main`（完整 diff）+ `review-verify`：高危假设整改前就明确时并行派，依赖整改结果时留到整改后反证 |
+| Quick | Local, reversible, already covered by relevant verification, at most one clear low-risk failure hypothesis, and triggers no higher-tier criteria | 1× `review-quick`: correctness, spec, and that hypothesis (if any) |
+| Standard | Multiple independent risks, substantive changes to user-visible behavior, public interfaces, or cross-module coordination, or ineligible for Quick without reaching Deep | 1× `review-main` on full diff, structured into `## Defects` and `## Spec & Contracts` |
+| Deep | High-risk changes: trust/authorization boundaries, credential isolation, irreversible data operations, major compatibility risks, release/automation gates, process lifecycle, etc. | `review-main` (full diff) + `review-verify`: dispatch in parallel if high-risk hypotheses are clear up front, or defer `review-verify` for post-rework falsification if they depend on rework |
 
-视角从 [视角库](references/lenses.md) 选：正确性必看，其余按失败假设挑，写进简报。视角是关注点，不是工位；一个工位可以带多个视角，同一假设只交给一个工位。
+Pick lenses from [Review Lenses](references/lenses.md): **Correctness** is mandatory; pick the rest by failure hypotheses and list them in the brief. Lenses are focus areas, not seats—one seat may carry multiple lenses, and each hypothesis goes to one seat.
 
-**超大跨子系统改动**（如生产代码约 1500 行以上）可按能独立核验、边界清晰的子系统拆成 2–3 组并行评审，各自按风险定级。纯文档且不改变行为的部分采用确定性检查和快审，遵守项目最低评审等级。跨组接口指定一个工位核对两端。
+**Very large cross-subsystem changes** (e.g., ~1,500+ lines of production code) may be split into 2–3 parallel review groups along clean, independently verifiable subsystem boundaries, each tiered by risk. Purely non-behavioral docs use deterministic checks plus `quick` review (respecting the project minimum). Assign one seat to verify both sides of cross-group interfaces.
 
-完成标准：深度及理由、失败假设清单、每个假设的负责工位与视角。
+Done when: depth and rationale, failure hypothesis list, and seat + lens assignments for every hypothesis are defined.
 
-## 3. 派发与槽位
+## 3. Dispatch & Slots
 
-按 [简报模板](references/brief.md) 给每个工位写简报，多个工位并行派出，互不可见，一起等待。
+Write one brief per seat using [Review Brief](references/brief.md), dispatch multiple seats in parallel (isolated from each other), and wait together.
 
-- **非 T3 主管（非蜂群）**：`start_agent(tasks=[{seat: "review-main"|"review-quick"|"review-verify", role: "<评审标题>", access: "read", prompt: ...}], cwd=...)`。`seat` 决定模型。派发后核对回执的 `provider`/`model`/`effort`、`review_family`、`seat_fallback` 与（若有）`defaults_applied` 中的继承或兼容提醒。评审前先提交；评审期间还要改原目录时，传候选目录作 `cwd` 并带 `isolation={"ref": "<head>"}` 在独立目录读固定提交（无改动自动释放），结论只对该提交有效，之后改动按增量补审。
-  - 逐项看回执。遇到 `status="not_started"` 且 `reason="native_seat"`，按回执交给宿主自带子代理只读执行，不为该项调用 AgentNave 的 `wait`。已启动的其他项按 `next` 继续收齐，不重复派发。
-- **非 T3 组长** 仅经本轮受控通道执行 `dispatch "<简报>" --seat review-main --role "<评审标题>" --access read`，按深度替换槽位。评审前先提交；需固定评审提交时加 `--isolation`（入队即固定当前 `HEAD`，未提交改动不在评审内，无改动自动释放）。组长结束本轮会睡眠等评审，不亲自并发改代码，同组其他员工可继续改，之后的改动按增量补审。核对 `model`、`reported_model`（若有）、`inherited_from`、`seat_fallback` 与 `isolation_base_oid`（带 `--isolation` 时）。主审未配置或点名要求无法用槽位满足时，停止并上报主管。不传任意 provider 或模型。
-- **T3 组长或非蜂群主线程** 按 [T3 派法](references/t3.md) 经 `recommend_seat` + `delegate_task`。
+- **Non-T3 Supervisor (non-Swarm)**: `start_agent(tasks=[{seat: "review-main"|"review-quick"|"review-verify", role: "<review title>", access: "read", prompt: ...}], cwd=...)`. `seat` determines the model. After dispatch, check receipt `provider`/`model`/`effort`, `review_family`, `seat_fallback`, and any inheritance/compatibility note in `defaults_applied`. Commit before review; if you need to keep editing the original directory during review, pass the candidate repo as `cwd` with `isolation={"ref": "<head>"}` to inspect the pinned commit in an isolated directory (auto-released when clean). Conclusions apply only to that commit; later edits require incremental review.
+  - Inspect each result item. On `status="not_started"` with `reason="native_seat"`, hand that item to the host's native subagent read-only per the receipt and do NOT call AgentNave `wait` for it. Collect all other started items per `next` without re-dispatching.
+- **Non-T3 Team lead**: Use ONLY the controlled channel: `dispatch "<brief>" --seat review-main --role "<review title>" --access read` (substituting the slot by depth). Commit before review; pass `--isolation` to pin the current `HEAD` at enqueue time (uncommitted edits are excluded; auto-released when clean). The Team lead sleeps while awaiting review and does not edit concurrently itself, while other Workers in the team may keep editing (later edits require incremental review). Check `model`, `reported_model` (if present), `inherited_from`, `seat_fallback`, and `isolation_base_oid` (with `--isolation`). If `review-main` is unconfigured or a user-named requirement cannot be satisfied by slots, stop and escalate to the Supervisor. NEVER pass arbitrary providers or models.
+- **T3 Team lead or non-Swarm main thread**: Dispatch via `recommend_seat` + `delegate_task` per [T3 Review Dispatch](references/t3.md).
 
-仅在新派具名评审槽位时补充实现者，自己参与实现也要报模型名。非 T3 主管在任务项传 `implementers`（模型名或任务 ID 列表），组长按需重复传 `--implementer <模型名或组内任务 ID>`。组内写任务和 AgentNave 隔离目录内的写任务自动计入。
+Supply implementers ONLY when launching a new named review slot; include your own model name if you participated in implementation. Non-T3 Supervisors pass `implementers` (model names or task IDs) on the task item; Team leads repeat `--implementer <model name or group task ID>` as needed. Write tasks inside the team and write tasks in AgentNave isolated directories are counted automatically.
 
-共享检出有多个写任务时，在 `implementers` 或 `forward` 中列全本次写任务 ID。服务以这些任务和补报的模型为准。没提供写任务 ID 时，服务只推断当前工作区同一检出最近的写任务及其所在组，回执标为 `latest_task`。核对是否属于本次改动，有误时用任务 ID 明确范围。
+When multiple write tasks share a checkout, list ALL write task IDs for this change in `implementers` or `forward` so the service uses those tasks plus reported models. If none are given, the service infers only the latest write task (and its group) in the same checkout of the current workspace, marking the receipt `latest_task`—verify it belongs to this change and pass explicit task IDs if inaccurate.
 
-`prefer_different_family=true` 时，服务优先选与实现者不同系列的可用候选，组内保留用户顺序，全部未知时沿用原顺序。关闭时严格按主选、备选顺序取第一个可用候选。两种情况下都要核对 `review_family` 和实际模型，在评审记录写明系列关系，同系列或无法判定时注明原因。用户点名的模型优先。
+When `prefer_different_family=true`, the service prefers usable candidates from a different model family than the implementers, preserving user order within each group (or original order if all are unknown). When disabled, it takes the first usable candidate strictly in primary/fallback order. In both cases, check `review_family` and the actual model, record the family relationship in the review record, and state the reason if same-family or unknown. User-named models take precedence.
 
-选模型的来源按顺序取第一个适用的：
+Select the model source using the first applicable tier in order:
 
-1. **本次点名**：用户在当前对话里指定的 CLI、账号、模型或档位；指明槽位时只对该槽位生效。本次评审的复核沿用。
-2. **App 评审槽位**：`review-quick`、`review-verify` 未配置时由服务显式继承 `review-main`；`review-verify` 继承时开独立新线程，记录注明「同模型新上下文」。回执带顺位回退说明时仍属此来源，记录里写明实际模型。
-3. **自动**（非 T3 组长除外）：仅当回执明确返回 `not_configured`，表明 `review-main` 当前未配置时，非 T3 从可用组员、T3 从 T3 模型列表选择，记录注明 `来源：自动`。配置损坏或候选不可用不得视为未配置。
+1. **Current-turn user override**: CLI, account, model, or effort specified by the user in this conversation (scoped to a specific slot if named). Reused for re-checks in this review.
+2. **App review slots**: If `review-quick` or `review-verify` is unconfigured, the service explicitly inherits `review-main` (`review-verify` inheritance opens a fresh independent thread and MUST note `same model, fresh context` in the record). Receipts noting candidate fallback still belong to this source—record the actual model.
+3. **Automatic** (except non-T3 Team leads): ONLY when the receipt explicitly returns `not_configured` (meaning `review-main` is unconfigured), pick from available members (non-T3) or the T3 model list (T3) and note `Source: automatic` in the record. Broken configs or unavailable candidates do NOT count as `not_configured`.
 
-未配置槽位而自动选模时也遵循系列偏好。换 CLI、账号或同系列版本／档位不算换系列；只有同一模型可用时允许同模型独立新会话，记录注明「同模型新上下文」。
+Automatic selection for unconfigured slots still respects family preference. Switching CLI, account, or version/effort within the same family does NOT count as a different family; when only the same model is available, a fresh independent session on the same model is permitted with `same model, fresh context` noted in the record.
 
-**硬底线**：
+**Hard Limits**:
 
-- 确认任务已因额度上限结束时，按回执中的同槽位候选顺序换下一个备选，点名的模型也适用。非点名候选被 T3 明确拒绝（实例、模型或档位）且未创建任务时，可按回执换同槽位备选。每次替换都记录实际模型并告知用户。
-- 超时、断线、权限被拒或任务可能仍在运行时，不盲目重派或换模型。
-- 用户禁止替换、同槽位无可用备选或点名的模型因其他原因不可用时，停下报告原因、已知恢复时间和可选方案，交用户决定。不跨槽位替换。
-- 配置槽位额度耗尽且无备选、缺少独立评审者或因其他原因无法完成独立评审时，标明「独立评审未完成」并上报。不得跨槽位、用普通工位顶替或自行放行。
+- When a task is confirmed to have ended due to a quota limit, switch to the next fallback candidate in the same slot per the receipt (applies to user-named models too). When T3 explicitly rejects a non-user-named candidate (instance, model, or effort) without creating a task, you may switch to the next fallback in the same slot per the receipt. Record the actual model and inform the user on every swap.
+- NEVER blindly re-dispatch or swap models on timeout, disconnect, permission denial, or when a task may still be running.
+- If the user forbade substitution, no usable fallback remains in the slot, or a user-named model is unavailable for a non-quota reason, stop and report the reason, known reset time, and options for the user to decide. NEVER substitute across slots.
+- If configured review slots exhaust quota with no fallback, no independent reviewer is available, or independent review cannot be completed for any other reason, mark `independent review not completed` and escalate. NEVER substitute across slots, use an ordinary seat, or self-approve.
 
-完成标准：每个已分配的失败假设都有终态报告，或记下缺席原因与用户的决定。
+Done when: every assigned failure hypothesis has a terminal report, or its absence reason and user decision are recorded.
 
-## 4. 裁决
+## 4. Adjudication
 
-逐条核对 finding 与固定候选和引用证据，给一个判定：
+Check every finding against the pinned candidate and cited evidence, assigning one verdict:
 
-- **CONFIRMED**：能指出触发它的输入或状态及错误结果，并引用对应行。
-- **PLAUSIBLE**：机制成立，触发条件不确定（时序、环境、配置）；写明什么能证实它。现实可达的状态（竞态、罕见路径上的空值、未排除的边界）不因「推测性」被驳回。
-- **REFUTED**：须有明确反证，如代码、测试或规格证明判断不成立，已有保护措施排除该风险，或仅涉及风格且无可观察影响。未复现不等于已排除。
+- **CONFIRMED**: Can pinpoint the triggering input/state, the erroneous outcome, and exact lines.
+- **PLAUSIBLE**: Mechanism holds, while trigger conditions are uncertain (timing, environment, config); state what would confirm it. Realistically reachable states (races, nulls on rare paths, unguarded boundaries) MUST NOT be dismissed as "speculative".
+- **REFUTED**: Requires concrete counterevidence—code, tests, or specs proving the claim false, existing guards eliminating the risk, or purely stylistic with no observable impact. Failure to reproduce does NOT equal refuted.
 
-评审意见冲突时，依据证据质量、覆盖范围和可复现性裁决，不按多数票决定。无法判定的阻断级争议，优先通过定向测试或复现核实。仍无法判定时，集中交 `review-verify` 独立核实。整次评审最多一次争议核实，不计入 §5 的三轮评审上限。
+Resolve conflicting reviewer opinions by evidence quality, coverage, and reproducibility—NEVER by majority vote. For undecided blocking disputes, verify via targeted test or repro first; if still unresolved, send them together to `review-verify` for independent verification (at most one dispute verification per review, excluded from §5's 3-round cap).
 
-决定是否整改前，核对触发条件在实际环境中如何出现、影响谁、后果多重。新增防护要权衡收益、误伤正常功能的风险和维护成本。仅凭构造样例或 Agent 自行写入文档的未确认承诺，不得阻断或扩大整改范围。
+Before deciding to fix, check how the trigger occurs in real environments, who is affected, and how severe the impact is. Weigh new guards against risk of breaking normal behavior and maintenance cost. NEVER block or expand scope based solely on contrived examples or unconfirmed promises an agent wrote into docs.
 
-每个问题决定修复、补证、记录或交用户处理。
+For each issue, decide: fix, add evidence, record, or escalate to the user.
 
-- **阻断**：本次引入、放大或使其首次可达的已确认中高危问题，违反明确需求或影响正常使用的实质错误，以及有现实触发依据的重大安全、授权或数据损失风险。
-- **重大既有风险**：及时告知用户，涉及当前交付安全时暂停放行，不擅自扩大整改范围。
-- **不阻断**：其余低危问题、与本次改动无关的既有问题、缺乏现实依据的假设性风险，以及超出支持范围且后果可恢复的极端情况。
-- 需求或支持范围不明确且影响放行时，交用户决定。
-- 同一根因的问题合并处理。仅当新证据证明遗漏了受支持的使用场景、实际风险发生变化或产生新的实质后果时，才重新裁决。不得通过反复构造输入变体扩大整改范围。
+- **Blocking**: Confirmed medium/high-severity issues introduced, amplified, or newly made reachable by this change; substantive errors violating explicit requirements or breaking normal use; and major security, authorization, or data-loss risks with realistic trigger evidence.
+- **Major pre-existing risk**: Notify the user promptly; pause release if it threatens the safety of the current delivery, without unilaterally expanding rework scope.
+- **Non-blocking**: Remaining low-severity issues, unrelated pre-existing issues, hypothetical risks without realistic basis, and out-of-scope extremes with recoverable consequences.
+- Escalate to the user when ambiguous requirements or support scope affect release.
+- Merge findings sharing the same root cause. Re-adjudicate ONLY when new evidence reveals a missed supported scenario, a changed real risk, or a new substantive consequence. NEVER expand rework scope by repeatedly contriving input variants.
 
-完成标准：每条 finding 有判定和处理决定。
+Done when: every finding has a verdict and disposition.
 
-## 5. 整改、定向复核与停点
+## 5. Rework, Targeted Re-Check & Stop Conditions
 
-1. 在已有授权内整改，通过受影响的检查和回归测试后再派复核。
-2. **复核条件**：
-   - **必须复核**：整改中高危阻断问题，或修改生产代码逻辑，即使测试全部通过，也须至少一次独立定向复核。
-   - **允许免复核**：本轮无中高危阻断问题，整改仅涉及低危显见问题、纯文档、注释或测试，未改变实际功能逻辑，并在新 head 上通过相关检查。
-   - 定向复核只检查原问题是否解决，以及整改是否引入或放大实质问题。
-3. **三轮上限与上下文**：整次评审最多 **3 轮**（首审 + 最多 2 轮定向复核）。并行工位、延迟派发和分组评审共享轮次。无未解决阻断且已满足复核要求时即结束，不为凑轮次继续评审。
-   - 后续仅派发负责待复核问题的原工位、延迟入场的 `review-verify` 和风险升级后新增的工位。首次入场的工位按 [简报模板](references/brief.md) 的「首次评审」要求核查其负责范围，不重置轮次。
-   - **第 1 轮（首审）**：干净独立上下文。
-   - **第 2 轮（一复）**：复核槽位在同槽位新开独立上下文（不换槽位、不静默换模型），按 [简报模板](references/brief.md) 带最小自包含背景，核查原失败机制是否根治及增量有无实质回归。
-   - **第 3 轮（二复收口）**：蜂群模式和 T3 按第 3 步同槽位新开任务。其他任务续接第 2 轮原线程收口（原线程失联或不可续接时允许退回同槽位新线程并在记录注明）；若第 2 轮用了 `isolation`，续接已释放会话会按原提交重建工作树，只适合看 `git diff`，需核查新工作树或跑检查时改按第 3 步同槽位新开并带新 `ref`。复核工位仅核实待复核问题是否解决，以及末次整改是否直接引入阻断级问题，不主动扩大检查范围。
-     若意外发现有充分现实依据的重大安全、授权或数据损失风险，涉及当前交付安全时暂停放行，交用户决定。其他范围外问题记录为剩余风险，不阻断。
-4. **早停与硬止损**：一轮复核没有产生能改变判断的新证据时，停止重复评审。三轮结束后仍有阻断问题，禁止沿用原方案继续打补丁。重新分析根因，在已确认的需求和授权范围内自主选择替代方案并继续推进。仅涉及重大取舍或超出授权范围时，交用户决定。不得通过形式上的方案调整重置轮次。**轮次用完不等于通过。**
-5. **重新定深**：整改或复核改变实际风险时，按第 2 步重新评估评审等级。同一方案内调整风险等级、增补修复或更换评审工位，均不重置轮次。仅在达到三轮上限后实质更换解决方案，或用户明确要求重开时，从第 1 轮起算。
+1. Rework within existing authorization and pass affected checks and regression tests before dispatching re-check.
+2. **Re-check conditions**:
+   - **Mandatory re-check**: Fixing any medium/high blocking issue OR modifying production code logic requires at least one independent targeted re-check—even if all tests pass.
+   - **Re-check may be waived**: No medium/high blocking issues in the round, rework touches only low-severity obvious fixes, pure docs, comments, or tests without changing actual functional logic, and relevant checks pass on the new head.
+   - Targeted re-check checks ONLY whether original issues are resolved and whether rework introduced or amplified substantive regressions.
+3. **3-round cap & context**: At most **3 rounds** total (initial review + up to 2 targeted re-checks). Parallel seats, deferred seats, and split groups share the round count. Stop as soon as no unresolved blockers remain and re-check requirements are met—never pad rounds.
+   - Subsequent rounds dispatch ONLY the original seat(s) owning pending re-check items, deferred `review-verify`, and any seat newly added after risk escalation. A seat entering for the first time inspects its assigned scope per "First Review" in [Review Brief](references/brief.md) without resetting the round count.
+   - **Round 1 (Initial review)**: Clean independent context.
+   - **Round 2 (First re-check)**: Open a fresh independent context in the same slot (no slot change, no silent model swap) with minimal self-contained context per [Review Brief](references/brief.md) to verify original failure mechanisms are fixed and the delta has no substantive regressions.
+   - **Round 3 (Second re-check / closing)**: In Swarm mode and T3, open a new task in the same slot per §3. For other tasks, resume Round 2's thread to close (falling back to a fresh thread in the same slot with a note in the record if lost/unresumable; if Round 2 used `isolation`, resuming a released session rebuilds the worktree at the old commit and is only suitable for `git diff`—open a new task with the new `ref` per §3 if you need to inspect the new tree or run checks). The reviewer checks ONLY whether pending items are resolved and whether the last rework directly introduced blocking regressions, without expanding scope.
+     If a major security, authorization, or data-loss risk with solid realistic trigger evidence is discovered incidentally and threatens the current delivery, pause release and escalate to the user; record any other out-of-scope issues as residual risk without blocking.
+4. **Early stop & hard stop**: Stop repeating review if a re-check round produces no new evidence that changes judgment. If blockers remain after 3 rounds, NEVER keep patching the same approach—re-analyze the root cause and choose an alternative approach within confirmed requirements and authorization (escalate to the user only for major tradeoffs or out-of-scope authority). NEVER reset the round counter via cosmetic tweaks. **Exhausting rounds does NOT equal passing.**
+5. **Re-tiering**: If rework or re-check changes actual risk, re-evaluate depth per §2. Adjusting risk tier, adding fixes, or swapping reviewer seats within the same approach NEVER resets the round counter. Restart from Round 1 ONLY after replacing the solution substantively upon hitting the 3-round cap, or when explicitly requested by the user.
 
-只读评审使用共享目录时，结束后由执行者通过 `git status --porcelain` 确认没有意外写入。
+When read-only review uses a shared directory, the executor MUST verify `git status --porcelain` afterward to confirm no accidental writes occurred.
 
-复用仍然有效的实测结果，仅补充受整改影响或尚未覆盖的关键流程。涉及真实用户操作时，优先交由实机测试工位验证，由执行者验收。
+Reuse still-valid live test results and supplement only key flows affected by rework or not yet covered. When real user interactions are involved, prefer dispatching a live-testing seat and verifying as executor.
 
-默认在无外部副作用的环境中验证。真实环境测试须符合项目规则和用户授权，记录受测身份、结果及恢复状态。无法验证的部分注明剩余风险。
+Verify in side-effect-free environments by default. Real-environment testing MUST obey project rules and user authorization, recording tested identity, outcome, and restoration state. Document anything unverifiable as residual risk.
 
-## 6. 记录
+## 6. Review Record
 
-评审完成后写一条记录。PR 评论默认三行：
+Write a review record upon completion. Write user-facing reports and PR comments in the user's language. Default PR comment format is three lines:
 
-1. 评审结论、深度、实际轮数。
-2. 验证结果，注明失败、未验证项或影响放行的 CI 状态。
-3. 评审范围 `base → head`，用短 SHA 分别链接到完整提交。无法链接时写完整 SHA。
+1. Verdict, depth, and actual round count.
+2. Verification results, noting any failures, unverified items, or release-affecting CI status.
+3. Review range `base → head`, linking short SHAs to full commits (or writing full SHAs when links are unavailable).
 
-有实质问题、处理结果或剩余风险时按需补充，不列空项。仅在异常或用户要求时展开工位、模型和执行过程。
+Add substantive findings, dispositions, or residual risks as needed; omit empty sections. Expand seats, models, and execution details only on anomalies or user request.
 
-执行记录保留完整 base 和 head SHA、定级理由、各问题的判定与处理、检查对应的提交和 CI 状态、实测环境与提交及其和 head 的差异（是否影响运行产物）。工位、实际模型和按前文要求注明的例外可沿用已有执行记录，无需重复抄入评论。
+Keep in the execution record: full `base` and `head` SHAs, tiering rationale, each finding's verdict and disposition, commits corresponding to checks and CI status, live-test environment/commit and its delta from `head` (and whether runtime artifacts are affected). Seats, actual models, and required exception notes may reference the execution record without repeating them in PR comments.
 
-蜂群模式评审记录默认随交付正文返回，写清完整 `base..head`、阻断项、复核结论和检查对应的 SHA，由有发布授权的一方发到 PR。其他任务按用户或项目规则，没有规定时写在给用户的回复里。合并或接手前据此复核。
+In Swarm mode, return the review record with the delivery summary—stating full `base..head`, blockers, re-check verdicts, and checked SHAs—for the party with publish authority to post to the PR. For other tasks, follow user or project rules, or include it in your reply to the user if unspecified. Verify against this record before merging or handing off.
 
-合并时必须确保待合并分支的 head 与评审通过的完整提交编号一致。优先使用合并工具提供的提交校验参数。提交变化时，按下节复核受影响的部分，更新评审记录后再合并。
+Before merging, confirm the target branch head matches the exact full SHA approved in review (prefer merge tools' head-SHA verification flags). If the commit changes, re-verify affected parts per the section below and update the review record before merging.
 
-## CI 与候选变化
+## CI & Candidate Changes
 
-- 评审不依赖 CI。是否等待 CI 按交付流程和项目规则执行。检查失败时区分本次引入的问题与既有故障，未运行的检查不得视为通过。不为评审新建 CI。
-- head 或 base 变化后，只有风险覆盖、findings 和验证证据仍适用时才复用先前结论：检查新增 diff 与集成影响，重新定深，只补受影响的部分，再补一条新记录。
+- Review does NOT depend on CI; follow delivery workflow and project rules on whether to wait for CI. Distinguish newly introduced failures from pre-existing ones; NEVER treat unrun checks as passing; NEVER create new CI for review.
+- When `head` or `base` changes, reuse prior conclusions ONLY where risk coverage, findings, and verification evidence still hold: inspect the new diff and integration impact, re-tier, supplement only affected parts, and write a new review record.

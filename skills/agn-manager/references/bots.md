@@ -1,34 +1,34 @@
-# 专业员工（Bot）
+# Specialists (`bot`)
 
-专业员工拥有独立身份、人设（`PERSONA.md`）、技能清单、项目隔离经验与自己的固定工位（CLI、账号、模型与备选）。
+A Specialist has a persistent identity, persona (`PERSONA.md`), skill list, project-isolated experience, and its own **Fixed seat** (CLI, account, model, and fallbacks).
 
-## 派发限制与固定工位
+## Dispatch Limits & Fixed Seats
 
-- **不得再派人**：专业员工无论由主管、AGN 组长还是 T3 组长启动，都不获得 `SwarmSpec`，服务端剥离 `T3CODE_*`，绝不能调用 `delegate_task`、`start_agent`、`start_bot`、`recommend_seat`、`run_round`、`handoff`、`score` 或任何下派原语。
-- **固定工位互不相通**：员工只运行在 App 里为它保存的固定工位上，按备选顺位取第一个可用（不随机）。派发时禁止传 `seat`、`provider`、`account`、`provider_options`；没设固定工位或全部候选不可用时直接报错，把原因告知用户，绝不拿普通工位顶替。
-- **缺少 MCP 时停下报告**：员工因客户端缺少所需 MCP 无法完成时，应停下报告并请用户在 App 调整该员工的固定工位。
+- **NEVER delegate further**: Whether launched by the Supervisor, an AGN Team lead, or a T3 Team lead, a Specialist NEVER receives a `SwarmSpec`, has `T3CODE_*` stripped by the service, and MUST NEVER call `delegate_task`, `start_agent`, `start_bot`, `recommend_seat`, `run_round`, `handoff`, `score`, or any delegation primitive.
+- **Fixed seats are strictly isolated**: A Specialist runs ONLY on the Fixed seat saved for it in the App, picking the first available candidate in fallback order (never random). NEVER pass `seat`, `provider`, `account`, or `provider_options` when dispatching a Specialist. If no Fixed seat is configured or all candidates are unavailable, fail immediately and report the reason to the user—NEVER substitute an ordinary seat.
+- **Stop and report missing MCPs**: If a Specialist cannot finish because its client lacks a required MCP, it MUST stop, report the gap, and ask the user to adjust its Fixed seat in the App.
 
-## 新建员工
+## Creating a Specialist
 
-用户明确要建员工时，从一句话拟名称、未占用的英文 `id` 和职责，直接提交提议。仅职责不清时问一句。按用户指定的账号、模型、档位和习惯填写，指定项不可用就说明阻塞，不擅自替换。
+When the user explicitly asks to create a Specialist, draft a name, an unused English `id`, and a responsibility from their description and submit a proposal immediately—ask at most one question only if the responsibility is unclear. Fill in any user-specified account, model, effort, and habits; if a specified choice is unavailable, report the blocker and NEVER silently replace it.
 
-1. 用 `list_members()` 核对宿主和已有员工。普通宿主查 `list_members(provider="all")` 的 `providers`，优先当前 CLI，否则取首个能派活的。按 `specialist_accounts` 查每个模型能派专业员工的账号，缺省表示没有已核实的组合。普通任务的 `available_modes`、账号和模型行可能排除宿主自身，不能据此过滤专业员工。默认账号（`default`，提交时省略 `account`）能派活就优先，否则按返回顺序取首个能派活的账号。没有可用组合就报告。
-2. 模型按用户点名、任务默认（`default` 为 true 或含 `task`）、同 CLI 其他模式默认、`selectable_models` 首个键的顺序选，核对可用性，不按模型行顺序猜默认。T3 按 CLI 查 `list_members(provider=...)`，不传 `all`，同序看 `members` 的 `default` 和 `provider_details.selectable_models`。会议名单无法核实任务账号和任务默认，说明未核实项。发生替换时说明原因。
-3. 需要技能或 MCP 时查 `specialist_library(action="list")`，直接推荐并用用户的语言写清用途。调一次 `specialist_library(action="propose")`，将员工和固定工位写进 `new_bots`，技能与 MCP 写进同 `id` 的 `bot_assignments`。
-4. 告知所选工位和替换原因，请用户在 App「设置 → 专业员工」核对并点「同意并应用」。标识建后不可改。不代点，确认前不派活。
+1. Call `list_members()` to check the host and existing Specialists. On ordinary hosts, inspect `providers` from `list_members(provider="all")`: prefer the current CLI, otherwise take the first dispatch-capable CLI. Check `specialist_accounts` for accounts capable of dispatching a Specialist for each model; omission means no verified combination exists. Ordinary task `available_modes`, accounts, and model rows may exclude the host itself—do NOT filter Specialists by them. Prefer the default account (`default`, omit `account` when submitting) if it can dispatch; otherwise take the first dispatch-capable account in returned order. Report if no usable combination exists.
+2. Choose the model in priority order: user-specified, task default (`default` is `true` or contains `task`), another mode's default on the same CLI, then the first key in `selectable_models`. Verify availability; NEVER guess defaults from row order. In T3, query `list_members(provider=...)` per CLI (do NOT pass `all`) and inspect `default` in `members` and `provider_details.selectable_models` in the same priority order. Meeting rosters cannot verify task accounts or task defaults—note unverified items explicitly. Explain the reason whenever a substitution occurs.
+3. If skills or MCPs are needed, call `specialist_library(action="list")`, recommend directly, and describe their purpose in the user's language. Call `specialist_library(action="propose")` once, placing the Specialist and Fixed seat in `new_bots` and its skills/MCPs in `bot_assignments` under the same `id`.
+4. Tell the user the chosen seat and any substitution reason, and ask them to review and click **Approve & Apply** in the App under **Settings → Specialists**. The `id` cannot be changed after creation. NEVER click on the user's behalf and NEVER dispatch the Specialist before approval.
 
-## 选位与启动入口
+## Selection & Launch Entry Points
 
-- **`auto_specialists` 开关**：默认开启，仅控制专业员工是否进入自动选位候选；关闭后自动选位只看普通工位，显式点名 `bot`（稳定 `id` 或唯一显示名；重名须消歧，缺失报告）仍照常可用。
-- **非 T3 入口**：
-  - 点名或已确定员工时直接调 `start_bot(bot=..., prompt=..., cwd=...)`（续接同一员工 `session_id` 时可省 `cwd`），可选 `title`、`access`（默认 `read`，并发写自动隔离）、`forward`/`forward_mode`、`wait`；不传权限参数。
-  - `start_agent` 批内或单项也可传 `bot`，或 `seat="auto"` 命中专业员工后由服务直接走同一专业执行路径（同客户端不做宿主原生子代理映射）。
-- **T3 入口**：统一经 `recommend_seat` 选位，专业员工项返回 `start_bot` 参数，原样交给 `start_bot` 并用 `wait` 收件（见 [T3 混合编排](t3.md)）；远端任务不外带本机专业员工与记忆。
-- **只开会档限制**：`meetings` 档禁止新开或续接专业员工及 `queue`/`steer`，仅保留在途收尾（`reply`/`cancel_queue`、`wait`/`cancel`/`answer_prompt`）。
+- **`auto_specialists` toggle**: Enabled by default; controls ONLY whether Specialists enter automatic seat-picking candidates. When disabled, automatic picking considers only ordinary seats, while explicitly naming `bot` (stable `id` or unique display name; disambiguate duplicates, report missing) still works normally.
+- **Non-T3 entry points**:
+  - When a Specialist is named or decided, call `start_bot(bot=..., prompt=..., cwd=...)` directly (`cwd` may be omitted when resuming the same Specialist's `session_id`), with optional `title`, `access` (defaults to `read`; concurrent writes auto-isolate), `forward`/`forward_mode`, and `wait`; NEVER pass permission parameters.
+  - A `start_agent` single or batch item may also pass `bot`, or `seat="auto"` matching a Specialist enters the exact same Specialist execution path directly (no host-native subagent mapping even for the same client).
+- **T3 entry point**: Pick uniformly via `recommend_seat`; Specialist items return `start_bot` parameters—pass them verbatim to `start_bot` and collect with `wait` (see [T3 Hybrid Orchestration](t3.md)). Remote tasks NEVER carry local Specialists or local memory.
+- **Meetings-only restriction**: The `meetings` preset forbids starting or resuming Specialists and forbids `queue`/`steer`, permitting only in-flight completion (`reply`/`cancel_queue`, `wait`/`cancel`/`answer_prompt`).
 
-## 技能核验、记忆与续接
+## Skill Verification, Memory & Resume
 
-- **技能核验**：启动与排队续接前服务核验所选 `SKILL.md` 引用，缺失或不可读即停并列出缺项；仅传递核对后的规范绝对路径供员工按需读取，不自动安装或扩权。
-- **记忆边界**：服务按 `PERSONA.md` 与本员工验证方法/当前项目经验组织上下文；通用记忆仅在发起宿主已开启记忆开关时只读附带并开放只读 `recall-memory`，派出的员工不写通用记忆。
-- **续接核对**：续接（含排队下一轮）须满足同员工、同项目、同工作区、同记忆布局、通用记忆未收紧，且原 CLI/账号仍在当前固定工位内；否则拒绝续接，由主管新开线程按需 `forward`。
-- **收口**：`wait`、`cancel`、`answer_prompt`、`send_to_agent` 与普通任务共用；任务成功后服务自动收口本员工项目观察。
+- **Skill verification**: Before launch and queued resume, the service verifies all selected `SKILL.md` references and stops with the missing list if any are absent or unreadable. Only verified canonical absolute paths are passed for on-demand reading—never auto-installed or privilege-escalated.
+- **Memory boundaries**: The service builds context from `PERSONA.md`, verified Specialist methods, and current-project experience. General memory is attached read-only (with read-only `recall-memory`) ONLY when the initiating host has memory enabled; dispatched Specialists NEVER write General memory.
+- **Resume checks**: Resuming (including queued follow-up turns) requires the same Specialist, same project, same workspace, same memory layout, no tightened General memory access, and the original CLI/account still present in the current Fixed seat. Otherwise resume is rejected and the Supervisor opens a new thread with `forward` as needed.
+- **Closing**: `wait`, `cancel`, `answer_prompt`, and `send_to_agent` are shared with ordinary tasks; upon success, the service automatically records the Specialist's project observations.

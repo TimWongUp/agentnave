@@ -1,24 +1,24 @@
-# 简报与插话
+# Briefs & Steering
 
-## 首次派发
+## Initial Dispatch
 
-普通派发的简报只要求任务名和正文。用短语说清做什么，不写模型名。用 `start_agent` 时，任务名填在 `role`，正文填在 `prompt`。新接手的人看不到主对话。简报要自包含，说清这次具体要做什么、边界在哪，重述必须遵守的规则。
+An ordinary dispatch brief only requires a task name and body. State clearly what to do in a short phrase; do NOT include model names. With `start_agent`, put the task name in `role` and the body in `prompt`. A fresh recipient cannot see the main conversation—make the brief self-contained, specify the exact scope and boundaries, and restate mandatory rules.
 
-下面四点仅供参考，按任务取舍。正文没有必写项，不要求小标题，写成一段话也可以。
+The four items below are optional guidance—adapt to the task. None are mandatory, headings are not required, and a single paragraph is fine:
 
-- **目标**：要做什么，为什么做？
-- **背景**：哪些事实、决定或材料能帮对方判断？
-- **限制**：有什么约束，哪些地方不能动？
-- **完成标准**：怎样算完成，希望对方返回什么？
+- **Goal**: What to do and why?
+- **Context**: What facts, decisions, or materials help the recipient judge?
+- **Constraints**: What rules apply, and what MUST NOT be touched?
+- **Acceptance criteria**: What defines done, and what should be returned?
 
-不放密钥或敏感信息。涉及授权时说清能做到哪一步。独立核查时给问题和原始证据，不预先透露推断或结论。
+NEVER include secrets or sensitive information. When authorization is involved, state explicitly how far the recipient may go. For independent verification, provide the question and raw evidence without revealing your hypothesis or conclusion up front.
 
-## 派发与续接
+## Dispatch & Resume
 
-- AGN 新任务的 `role` 为 1–40 个可打印字符，组长、评审和自动选位都要填。组内 `dispatch` 用 `--role`。点名专业员工免填，服务自动使用员工本名。`session_id` 续接或[组长原地重派](dispatch.md)可省略，沿用原名。T3 的任务名和 `brief_suffix` 见 [T3 派法](t3.md)。评审简报见 `agn-review` 的 `references/brief.md`。
-- 同一线程续接或整改，只写新信息和这次要做的事即可。可用 [`forward`](workflows.md#流水线) 带上评审结论等已完成的消息。
-- 长报告由服务分批交付。每次调用保留的标准输出上限为 1 MiB，标准错误为 64 KiB，超限报 `output_limit_exceeded` 并终止。
+- For new AGN tasks, `role` MUST be 1–40 printable characters and is required for Team leads, reviews, and automatic seat picking. Group-channel `dispatch` uses `--role`. Named Specialists omit `role` (the service uses the Specialist's own name). `session_id` resumes and [in-place Team lead retries](dispatch.md) may omit `role` to keep the original name. See [T3 Hybrid Orchestration](t3.md) for T3 task naming and `brief_suffix`. See `agn-review`'s `references/brief.md` for review briefs.
+- When resuming or requesting rework on the same thread, include only new information and what to do in this turn. You may attach completed messages such as review findings via [`forward`](workflows.md#pipelines).
+- Long reports are delivered in chunks by the service. Each invocation retains up to 1 MiB of stdout and 64 KiB of stderr; exceeding the limit fails with `output_limit_exceeded` and terminates the task.
 
-## 插话与停轮
+## Steering & Interrupting
 
-运行中的私聊用 [`send_to_agent`](collab.md) 插话或排队。停轮重发会终止在途命令和后台进程，已执行的操作不会撤销。按回执 `next` 用 `wait` 收取被停轮次和新轮次的结果。队列作废时，`wait` 的 `voided_queue` 会说明原因。原生弹框用 `answer_prompt`，会议席位见[会话与审核](studio.md)。
+Use [`send_to_agent`](collab.md) to steer or queue instructions for a running private task. Interrupt-and-resend terminates in-flight commands and background processes without undoing already-executed side effects. Collect both the interrupted turn and the new turn via `wait` per receipt `next`. If a queued instruction is voided, `voided_queue` in `wait` explains why. Answer native prompts with `answer_prompt`; for meeting seats, see [Sessions & Meetings](studio.md).

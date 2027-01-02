@@ -1,53 +1,55 @@
-# 评审简报
+# Review Brief
 
-评审工位不继承主对话。新派评审（含复核）必填短标题，写明评审对象，不写模型名。每个工位一份简报，用不上的行删掉，不留占位。
+Review seats do NOT inherit the main conversation. Every new review dispatch (including re-checks) MUST include a short task title naming the review target (without model names). Write one brief per seat, delete unused lines, and leave no placeholders.
 
-## 首次评审
+For user-facing summaries and PR review records, write in the user's language (Chinese or English) rather than hardcoding a fixed language.
 
-```text
-候选：head <完整 SHA>，base <完整 SHA>；有目标分支时 base 为合并基，git diff <base>...<head>；无独立目标分支时 base 为任务开始前记录且经 git merge-base --is-ancestor 验证的完整 SHA，git diff <base>..<head>，禁止猜测 HEAD~1。cwd 为候选所在仓库根目录
-意图：<这次改动要解决什么，一两句>
-行为变化：<哪些可观察行为变了、哪些故意没变>
-已通过的检查：<lint、类型、测试、项目检查脚本，各注明命令；这些能报的问题不用再报>
-证据边界：<REVIEW.md、规格、Issue、ADR、PR 的路径或 URL；没有 PR、Issue 或 ADR 时，写当前会话已确认的需求与验收标准>
-视角：<从 lenses.md 选的视角，正确性必含>
-失败假设：<从实际操作、受支持的配置或外部输入出发，写明具体入口和可能后果。没有依据时不凑假设>
-止损：某个假设要越出证据边界取证（反汇编、通读无关子系统）时，记为未验证、不再深挖，其余照常查完。
-修 bug 的改动：先确认根因是否被消除，而不只是症状被压住。
-不报：<REVIEW.md 的不报清单；已由上面检查覆盖的项；纯风格>
-返回：按下方格式分两栏 `## 缺陷` 与 `## 规格与契约`。重大既有风险单列，说明是否影响当前交付安全。其余既有与低危问题合写在末尾，不超过 3 行。没有实质问题就直说，并列出未审范围。不复述代码和规格原文。
-```
-
-快审核对正确性和规格，有明确的低风险失败假设时一并核查。标准及以上的 `review-main` 看完整 diff，失败假设只是重点，清单外的问题同样要报。
-
-## 定向复核
-
-按 `SKILL.md` 第 5 步选择上下文。新开任务用下方完整自包含简报。仅第 3 轮续接原线程时可省略已共享的 `基准`、`止损`、`不报` 与原失败场景，须保留 `轮次`、遗留项、处理、增量、验证与第 3 轮 `返回` 口径。
+## First Review
 
 ```text
-轮次：<第 2 轮（一复，独立上下文）／第 3 轮（二复，最终收口）>
-基准：base <完整 SHA>，prev_head <完整 SHA>，new_head <完整 SHA>；意图与证据边界（1–2 句，附 REVIEW.md／规格路径）
-复核清单：<每条含原 finding ID、位置、原失败场景（1–2 句）、处理说明（已修／补证／不修及理由）。沿原场景核实，检查新增防护是否误伤正常用法>
-已关闭项摘要（可选）：<1–3 行，首轮／上轮已判 REFUTED 或归入已知局限的边界，无能推翻原结论的新证据不重开>
-增量：git diff <prev_head>..<new_head>
-验证：<新 head 上跑过的确定性检查与回归测试结果>
-止损：核查越出证据边界时记为未验证、不再深挖，其余照常查完。
-不报：<REVIEW.md 的不报清单；已由上面检查覆盖的项；纯风格>
-返回（新增回归均按下方 Finding 格式输出）：
-- 第 2 轮：逐项确认原失败机制是否根治；增量是否引入或放大实质回归。不重审未改动代码。
-- 第 3 轮：逐项回报「已解决」「仍可复现」或「证据不足」，仅检查末次整改直接引入的阻断级回归，不主动扩大范围。偶遇重大安全、授权或数据损失风险时，说明现实触发依据及对当前交付的影响。其他范围外问题仅记为剩余风险。
+Candidate: head <full SHA>, base <full SHA>; with a target branch, base is the merge-base (`git diff <base>...<head>`); on a single branch, base is the full SHA recorded before work started and verified with `git merge-base --is-ancestor` (`git diff <base>..<head>`)—NEVER guess HEAD~1. `cwd` is the candidate repo root.
+Intent: <what this change solves, 1–2 sentences>
+Behavior changes: <what observable behavior changed, and what was intentionally kept unchanged>
+Checks already passed: <lint, typecheck, tests, project check scripts with exact commands; do not re-report issues these already catch>
+Evidence boundary: <paths or URLs to REVIEW.md, specs, Issues, ADRs, PRs; if none exist, state the confirmed requirements and acceptance criteria from this session>
+Lenses: <lenses selected from lenses.md; correctness is mandatory>
+Failure hypotheses: <grounded in real operations, supported configs, or external inputs, naming concrete entry points and consequences; do not invent hypotheses without basis>
+Stop rule: If verifying a hypothesis requires going outside the evidence boundary (disassembly, reading unrelated subsystems), mark it unverified and stop digging; finish checking everything else normally.
+Bug-fix changes: Verify whether the root cause is eliminated rather than merely suppressing symptoms.
+Out of scope / do not report: <REVIEW.md exclusion list; items already covered by passed checks above; pure style>
+Output format: Organize into two sections: `## Defects` and `## Spec & Contracts`. List major pre-existing risks separately and state whether they threaten current delivery safety. Combine remaining pre-existing and low-severity items at the end in at most 3 lines. If there are no substantive issues, say so directly and list unreviewed scope. Do not quote code or specs verbatim.
 ```
 
-## Finding 格式
+`review-quick` checks correctness and spec, plus any explicit low-risk failure hypothesis. `review-main` (Standard and above) inspects the full diff—failure hypotheses are focus points, and issues outside the list MUST still be reported.
 
-每条 finding 包含：
+## Targeted Re-Check
 
-- `id`：本工位内唯一，如 `M1`、`V2`
-- `位置`：`file:line`；同类问题把所有位置列全
-- `category`：所属视角，如 `correctness`、`spec`、`trust`、`concurrency`、`contract`、`platform`、`test`、`architecture`
-- `严重度`：高、中、低
-- `相对 base 变化`：`本次引入`、`本次放大或首次可达`、`纯属既有`、`证据不足`
-- `失败场景`：输入或状态的实际来源 → 触发条件 → 错误结果及影响。仅在构造样例中复现时，说明哪些前提尚未证实。
-- `证据类别`：代码、规格、仓库规范或判断；判断类注明属于判断
+Choose context per §5 of `SKILL.md`. New tasks MUST use the full self-contained brief below. ONLY when resuming the Round 2 thread in Round 3 may you omit already-shared `Baseline`, `Stop rule`, `Out of scope`, and original failure scenarios—while ALWAYS keeping `Round`, pending items, dispositions, delta, verification, and the Round 3 `Output` rules.
 
-结尾说明有无实质 finding，列出未审范围与待决定事项；没有就直说，不凑数。
+```text
+Round: <Round 2 (first re-check, fresh independent context) / Round 3 (second re-check, final closing)>
+Baseline: base <full SHA>, prev_head <full SHA>, new_head <full SHA>; intent & evidence boundary (1–2 sentences, with REVIEW.md / spec paths)
+Re-check checklist: <each item with original finding ID, location, original failure scenario (1–2 sentences), and disposition (fixed / evidenced / won't-fix + rationale). Verify along the original scenario and check whether new guards break normal usage>
+Closed items summary (optional): <1–3 lines of items marked REFUTED or known limitations in prior rounds; do not reopen without new evidence overturning the prior conclusion>
+Delta: `git diff <prev_head>..<new_head>`
+Verification: <deterministic checks and regression test results run on new_head>
+Stop rule: If checking goes outside the evidence boundary, mark unverified and stop digging; finish checking everything else normally.
+Out of scope / do not report: <REVIEW.md exclusion list; items already covered by passed checks above; pure style>
+Output (report any new regressions using the Finding Format below):
+- Round 2: Confirm item by item whether each original failure mechanism is fixed and whether the delta introduces or amplifies substantive regressions. Do not re-review untouched code.
+- Round 3: Report each item as `resolved`, `still reproducible`, or `insufficient evidence`, and check ONLY whether the final rework directly introduced blocking regressions without expanding scope. If you incidentally encounter a major security, authorization, or data-loss risk, state its realistic trigger basis and impact on current delivery; record any other out-of-scope issues only as residual risk.
+```
+
+## Finding Format
+
+Every finding MUST include:
+
+- `id`: Unique within the seat, e.g. `M1`, `V2`
+- `location`: `file:line`; list all locations for repeated instances
+- `category`: Lens name, e.g. `correctness`, `spec`, `trust`, `concurrency`, `contract`, `platform`, `test`, `architecture`
+- `severity`: `high`, `medium`, or `low`
+- `vs_base`: `introduced`, `amplified_or_newly_reachable`, `pre_existing`, or `insufficient_evidence`
+- `failure_scenario`: Actual source of input/state → trigger condition → erroneous outcome and impact. If reproduced only via a contrived example, state which premises remain unconfirmed.
+- `evidence_type`: `code`, `spec`, `repo_rule`, or `judgment` (explicitly label judgment calls)
+
+Conclude by stating whether any substantive findings exist, plus unreviewed scope and open decisions—if none, say so directly without padding.

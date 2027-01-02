@@ -1,42 +1,42 @@
-# 决策模型选位
+# Decision-Model Picking
 
-蜂群主管按[蜂群分工](collab.md)派组长，不套用下文的主管自做兜底；`picker=decision` 时可对组长项（`swarm_role="sub_boss"`）传 `seat="auto"`，单独调 `recommend_seat` 也要传 `swarm_role="sub_boss"`。只读和可写组长均从通用执行与对口自定义专项中选中档或困难档，只有执行组未启用时才可退到通用探索。
+A Swarm Supervisor dispatches Team leads per [Swarm & Collaboration](collab.md) and does NOT apply the Supervisor self-execution fallbacks below. Under `picker=decision`, you may pass `seat="auto"` on Team lead items (`swarm_role="sub_boss"`); standalone `recommend_seat` calls MUST also pass `swarm_role="sub_boss"`. Both read-only and writable Team leads are picked at `medium` or `hard` from General Worker and matching custom seats; General Explorer is used ONLY when General Worker is disabled.
 
-`picker=decision` 时，服务把派发内容交给外部决策模型，在同一次判断中按方向与难度匹配全部已启用工位，并在编排开启「主动使用专业员工」且已配置员工时一并匹配专业员工（发现阶段仅提供员工 `id`、名称与职责，不传私有日志或项目材料；关闭该开关或未配置员工时，仅在用户点名 `bot` 时调用专业员工）。主管写简报、声明本次任务的读写权限 `access`、验收结果；选哪个方向、难度或专业员工交给服务，派发前不用先查 `list_members`。命中专业员工时，`start_agent` 直接进入与 `start_bot` 共用的专业执行路径，不再返回让主管重派；员工只用自己的固定工位，还没设好的也会参与匹配，命中后报告阻塞。拆成几项、能否并行写入、何时开会仍按规则块；会议席位和评审槽位的候选由配置决定。评审按 `agn-review` 读取目录回执的 `review_settings`。`auto_depth` 决定是否由决策模型定深，`prefer_different_family` 决定是否优先跨系列，两个开关独立于普通工位选法。
+Under `picker=decision`, the service sends the dispatch brief to an external decision model to match all enabled seats by domain and difficulty in a single judgment—and also matches Specialists when **Proactively use Specialists** is enabled and Specialists are configured (discovery shares only Specialist `id`, name, and responsibility, never private logs or project files; when disabled or unconfigured, Specialists are used only when explicitly named via `bot`). The Supervisor writes the brief, declares `access` for the turn, and verifies results; seat domain, difficulty, and Specialist selection are handled by the service without needing `list_members` first. When a Specialist matches, `start_agent` enters the same execution path as `start_bot` directly rather than returning for re-dispatch; Specialists use only their Fixed seats (unconfigured Specialists still participate in matching and report a blocker if matched). Splitting, parallel writes, and meetings still follow the rules block; meeting seats and review slots follow configuration. For reviews, read `review_settings` from the catalog receipt per `agn-review`: `auto_depth` controls whether the decision model selects review depth and `prefer_different_family` controls cross-family preference—both are independent of ordinary seat picking.
 
-## 派发
+## Dispatching
 
-| 情况 | 调用 |
+| Scenario | Call |
 | --- | --- |
-| 一项任务 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`，`access` 按是否改文件填；`role` 按[简报](briefs.md)填写，不传 `provider` 和模型；命中专业员工时直接启动 |
-| 点名专业员工 | 直接调 `start_bot`，或在 `start_agent` 项内传 `bot`（不传 `seat`，员工只用自己的固定工位）；点名不增权，找不到或重名报告 |
-| 几项互不依赖的任务（如一项调查拆成几份） | `start_agent` 的 `tasks` 传多项，每项各写 `role`、`access` 和 `prompt`，省略 `seat`；服务用一次决策请求为这些项选工位或专业员工并同时启动，点名工位、员工或 CLI 的项照单项规则启动 |
-| 先调查、之后可能在同一线程转入实现 | `start_agent` 的单个 `tasks` 项填 `seat="auto"`、`access="read"`、带 `isolation`；本轮只授权调查。服务按任务方向与难度从非生图工位中选位，任务仍按只读记录，回执 `recommendation.note` 说明原因；后续按主文件「先计划／调查后实现」 |
-| 接着同一线程干活 | 传 `session_id`，不传 `seat`，沿用原工位 |
-| 想先看选谁再定 | `recommend_seat`，`task` 直接传打算派发的 prompt，只返回选择、不启动；普通项按返回的 `seat` 派发，命中员工时把返回的 `bot` 交给 `start_bot`（开启同档候选随机选时，`native`、`model`、`effort` 只是按首个可用顺位的预测，以启动回执为准） |
-| 生成图片 | `seat="auto"`、`access="write"`，决策模型按各生图卡的名称与职责挑一张；要自己挑时查 `list_members.orchestration.image_generation`（按 ID 列出全部生图卡），点名该卡 ID 并写清画风与产物路径。没有生图工位时报告缺项 |
+| Single task | `start_agent` with one `tasks` item: `seat="auto"`, `access` per file-edit need, `role` per [Briefs & Steering](briefs.md), omit `provider` and model; launches directly if a Specialist matches |
+| Named Specialist | Call `start_bot` directly, or pass `bot` inside `start_agent` (omit `seat`; runs on its Fixed seat only); naming grants no extra authority; report missing or ambiguous names |
+| Multiple independent tasks (e.g., splitting research) | Pass multiple items in `start_agent`'s `tasks`, each with `role`, `access`, and `prompt`, omitting `seat`; one decision call picks seats or Specialists and launches all at once, while items naming a seat, Specialist, or CLI follow their own rules |
+| Investigate first, possibly implement later in the same thread | Single `start_agent` item with `seat="auto"`, `access="read"`, and `isolation` (read-only authorized for this turn); the service picks from non-image seats by domain and difficulty, records the task as read-only, and explains in `recommendation.note`; follow "Plan/investigate then implement" later |
+| Continue the same thread | Pass `session_id` without `seat` to keep the original seat |
+| Preview seat choice before launching | Call `recommend_seat` with the planned prompt in `task` (returns choice without launching); dispatch ordinary items with the returned `seat`, or pass returned `bot` to `start_bot` (when same-tier random selection is enabled, `native`, `model`, and `effort` are only a preview of the first available candidate; the launch receipt is authoritative) |
+| Image generation | `seat="auto"` and `access="write"` lets the decision model pick by card name and responsibility; to pick manually, inspect `list_members.orchestration.image_generation`, pass that card's ID, and specify style and output path. Report if no image-generation seat is configured |
 
-可写项的自动隔离见[派发参数](dispatch.md)；所有启用方向（通用探索、通用执行与全部自定义专项）均按任务职责参与选位，`access` 控制本次执行权限，不按静态读写标签筛掉自定义专项（生图卡仅在 `access="write"` 且非分阶段时参与）。只读任务成功且完全无改动时服务自动释放，见[多任务编排](workflows.md)；保留下来的目录由主管验收合入后用 `isolated_dirs` 释放。
+See [Dispatch Parameters](dispatch.md) for automatic write isolation. All enabled domains (General Explorer, General Worker, and all custom seats) participate in selection by responsibility; `access` controls execution permission for the turn rather than filtering out custom seats by static read/write labels (image-generation cards participate ONLY when `access="write"` and not staged). Successful read-only tasks with zero changes auto-release their isolated directory (see [Multi-Task Workflows](workflows.md)); retained directories are released via `isolated_dirs` after integration and verification.
 
-## 简报就是决策依据
+## The Brief Is the Decision Input
 
-决策模型读到的是 prompt 原文，超过 4000 字时只有开头 3000 字和结尾 1000 字。有 `forward` 时还会发送转发交付头。不要发送密钥和个人信息。
+The decision model reads the raw prompt (truncated to the first 3,000 and last 1,000 characters if over 4,000 characters), plus forwarded delivery headers when `forward` is used. NEVER include secrets or personal data.
 
-## 读回执
+## Reading Receipts
 
-成功启动回执的 `recommendation` 给出命中的 `seat`（或 `bot`）、`role`、`difficulty`、`confidence`（独立 `recommend_seat` 与未启动回执另含前几名 `candidates`）。选择是数据，主管照常对结果负责：
+Successful launch receipts include `recommendation` with the chosen `seat` (or `bot`), `role`, `difficulty`, and `confidence` (standalone `recommend_seat` and `not_started` receipts also include top `candidates`). Selection is data; the Supervisor remains responsible for outcomes:
 
-- **正常相近候选不轻易改派**：`confidence` 偏低时，若选中方向本身合理，不单独因此触发核对、查 `list_members` 或 `cancel`，照常等待，失败再升级；某专项缺目标难度档时服务选该专项最近档也不算选错，与顺位耗尽时的同难度回退分开处理。
-- **两类明显错配先查再改派**：仅在（1）明显跨方向不对题，或（2）跨两档难度明显错配（如步骤已写明的机械小改选了 `hard`，或开放架构／未知根因的复杂任务选了 `easy`）时，先查 `list_members.orchestration` 的启用分组和 `custom_seats`，确认存在可用的更合适工位（优先选能完成任务的最低难度档）后，再 `cancel`（已启动时），按 `role`、`description`、`difficulty` 直接指定 `seat` 重派，并在回报里说明改选理由；若目标专项缺档或更合适档位不可用，则不 `cancel`。
-- `seat_fallback`：按回执 `note` 均属于用户设置，不改派（生图工位始终按顺位；分组与自建工位开启随机选且传 `session_id` 续接同一工位时，若原模型仍在候选中则沿用原候选）。
+- **Do NOT second-guess reasonable picks**: Low `confidence` alone does NOT justify inspecting `list_members` or calling `cancel` when the chosen domain is reasonable—wait normally and escalate only on failure. Choosing the nearest available tier when a custom seat lacks the target tier is expected behavior, separate from same-tier fallback after exhausting candidates.
+- **Re-dispatch ONLY on clear mismatch**: Only when (1) the domain is clearly off-topic, or (2) difficulty is off by two tiers (e.g., `hard` for a spelled-out mechanical tweak, or `easy` for open-ended architecture or unknown root cause), inspect enabled groups and `custom_seats` in `list_members.orchestration`, confirm a better available seat exists (preferring the lowest tier capable of the task), then `cancel` (if launched), re-dispatch with explicit `seat` per `role`/`description`/`difficulty`, and explain why in your report. Do NOT `cancel` if the target custom seat lacks that tier or no better tier is available.
+- `seat_fallback`: Any fallback noted in receipt `note` reflects user configuration—do NOT re-dispatch (image-generation seats always use strict order; when random selection is enabled on groups/custom seats and you resume via `session_id`, the previous model is kept if still in the candidate pool).
 
-## 没启动时
+## Handling `not_started`
 
-多项派发的 `results` 按原顺序逐项返回，`status` 为 `not_started` 的项按 `error.code` 处理，其余项照常等待。
+Multi-item `results` return in original order. Handle any `status="not_started"` item by `error.code`, and wait for the remaining items normally:
 
-| `code` | 处理 |
+| `code` | Action |
 | --- | --- |
-| `native_seat` | 选中的是宿主同类工位：按回执 `native_dispatch` 与 `message` 交给宿主自带子代理 |
-| `no_candidates` | 没有能派的工位（工位有任一顺位可用即算可派，全部顺位都不可用才排除）：主管自己完成，或说明缺少能力 |
-| `start_failed` | 这一项启动失败（如技能引用缺失、工位账号已删除或自动隔离建不成）：按报错原因修正或报告，不回落普通工位 |
-| 其余（`no_key`、`network`、`rate_limited`、`auth`、`rejected`、`bad_response`、`config_error`、员工阻塞） | 决策失败或命中员工但它缺固定工位、环境或技能时，绝不冒充无匹配回落普通路径；决策接口报错时查 `list_members` 由主管显式指定 `seat` 或 `start_bot`，并把错误转告用户一次 |
+| `native_seat` | Selected seat is the host's own CLI: hand off to the host's native subagent per receipt `native_dispatch` and `message` |
+| `no_candidates` | No dispatchable seat (a seat is dispatchable if any candidate is usable, excluded only when all candidates are unavailable): complete it as Supervisor or report the missing capability |
+| `start_failed` | Launch failed (e.g., missing skill reference, deleted account, or auto-isolation error): fix or report the cause—NEVER fall back to an ordinary seat |
+| Other (`no_key`, `network`, `rate_limited`, `auth`, `rejected`, `bad_response`, `config_error`, Specialist blocked) | When decision picking fails or a matched Specialist lacks a Fixed seat, environment, or skill, NEVER pretend there was no match and fall back silently; on decision API errors, inspect `list_members`, pick an explicit `seat` or `start_bot` as Supervisor, and report the error to the user once |
