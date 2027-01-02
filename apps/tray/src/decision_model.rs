@@ -12,6 +12,7 @@ mod models;
 
 use crate::data_files::write_atomic;
 use crate::orchestration_roles::object;
+use crate::preferences::general::text;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::ErrorKind;
@@ -32,9 +33,13 @@ pub(crate) const FIELDS: [&str; 3] = ["decision_provider", "decision_model", "de
 fn normalize_address(address: &str) -> Result<String, String> {
     let address = address.trim();
     if address.chars().count() > 512 {
-        return Err("决策模型 API 地址过长".into());
+        return Err(text(
+            "决策模型 API 地址过长",
+            "Decision model API URL is too long",
+        )
+        .into());
     }
-    crate::endpoint::normalize_endpoint(address, "决策模型 API")
+    crate::endpoint::normalize_endpoint(address, text("决策模型 API", "Decision model API"))
 }
 
 /// The source the file names, the default one while it names none.
@@ -42,9 +47,11 @@ fn source_of(top: &Map<String, Value>) -> Result<&'static Source, String> {
     let id = match top.get("decision_provider") {
         None => models::DEFAULT_SOURCE,
         Some(Value::String(id)) => id,
-        Some(_) => return Err("决策来源必须为字符串".into()),
+        Some(_) => {
+            return Err(text("决策来源必须为字符串", "Decision provider must be a string").into());
+        }
     };
-    source(id).ok_or_else(|| "决策来源不受支持".into())
+    source(id).ok_or_else(|| text("决策来源不受支持", "Unsupported decision provider").into())
 }
 
 fn validate_source(top: &Map<String, Value>) -> Result<(), String> {
@@ -52,11 +59,21 @@ fn validate_source(top: &Map<String, Value>) -> Result<(), String> {
     let address = match top.get("decision_base_url") {
         None | Some(Value::Null) => "",
         Some(Value::String(address)) => address.as_str(),
-        Some(_) => return Err("decision_base_url 必须为字符串".into()),
+        Some(_) => {
+            return Err(text(
+                "decision_base_url 必须为字符串",
+                "decision_base_url must be a string",
+            )
+            .into());
+        }
     };
     match source.address {
         Address::None if !address.trim().is_empty() => {
-            return Err(format!("{} 不使用自定义 API 地址", source.id));
+            return Err(text(
+                &format!("{} 不使用自定义 API 地址", source.id),
+                &format!("{} does not use a custom API URL", source.id),
+            )
+            .to_owned());
         }
         Address::Required => drop(normalize_address(address)?),
         _ => {}
@@ -64,14 +81,20 @@ fn validate_source(top: &Map<String, Value>) -> Result<(), String> {
     let model = match top.get("decision_model") {
         None => None,
         Some(Value::String(model)) => Some(model.trim()),
-        Some(_) => return Err("决策模型必须为字符串".into()),
+        Some(_) => {
+            return Err(text("决策模型必须为字符串", "Decision model must be a string").into());
+        }
     };
     match (&source.model, model) {
-        (Model::Fixed(fixed), Some(model)) if model != *fixed => Err("决策模型不受支持".into()),
-        (Model::Free, None) => Err("请填写决策模型".into()),
-        (_, Some(model)) if !models::valid_model_id(model) => {
-            Err("决策模型需为 1 到 200 个可见 ASCII 字符".into())
+        (Model::Fixed(fixed), Some(model)) if model != *fixed => {
+            Err(text("决策模型不受支持", "Unsupported decision model").into())
         }
+        (Model::Free, None) => Err(text("请填写决策模型", "Enter a decision model").into()),
+        (_, Some(model)) if !models::valid_model_id(model) => Err(text(
+            "决策模型需为 1 到 200 个可见 ASCII 字符",
+            "Decision model must be 1 to 200 visible ASCII characters",
+        )
+        .into()),
         _ => Ok(()),
     }
 }
@@ -85,10 +108,18 @@ pub fn validate(document: &Value) -> Result<(), String> {
         .keys()
         .find(|key| key.as_str() != "version" && !FIELDS.contains(&key.as_str()))
     {
-        return Err(format!("{FILE} 含未知字段 {key}"));
+        return Err(text(
+            &format!("{FILE} 含未知字段 {key}"),
+            &format!("{FILE} contains unknown field {key}"),
+        )
+        .to_owned());
     }
     if document["version"].as_u64() != Some(1) {
-        return Err(format!("{FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{FILE} 的 version 必须为 1"),
+            &format!("{FILE} version must be 1"),
+        )
+        .to_owned());
     }
     validate_source(top)
 }
@@ -148,12 +179,29 @@ fn read_file(root: &Path) -> Result<Option<Value>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let mut document =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let mut document = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     let retired = take_retired(&mut document);
-    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    validate(&document).map_err(|error| {
+        text(
+            &format!("{FILE} 格式错误：{error}"),
+            &format!("{FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     if let Some(id) = retired {
         document["decision_provider"] = json!(id);
     }
@@ -178,7 +226,11 @@ fn is_symlink_entry(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(meta.file_type().is_symlink()),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!("无法读取 {}：{error}", path.display())),
+        Err(error) => Err(text(
+            &format!("无法读取 {}：{error}", path.display()),
+            &format!("Failed to read {}: {error}", path.display()),
+        )
+        .to_owned()),
     }
 }
 

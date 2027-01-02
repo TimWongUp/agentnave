@@ -267,28 +267,55 @@ pub fn request(
         return if method == "GET" {
             Response::json(&status(shared))
         } else {
-            Response::error(405, "此路由只接受 GET")
+            Response::error(
+                405,
+                crate::preferences::general::text(
+                    "此路由只接受 GET",
+                    "This route only accepts GET",
+                ),
+            )
         };
     }
     let parts: Vec<_> = path.trim_start_matches('/').split('/').collect();
     let ["app", "video-packs", tier, operation] = parts.as_slice() else {
-        return Response::error(404, "未知视频包路由");
+        return Response::error(
+            404,
+            crate::preferences::general::text("未知视频包路由", "Unknown video pack route"),
+        );
     };
     if !valid_tier(tier) || !matches!(*operation, "import" | "download" | "cancel" | "delete") {
-        return Response::error(404, "未知视频包路由");
+        return Response::error(
+            404,
+            crate::preferences::general::text("未知视频包路由", "Unknown video pack route"),
+        );
     }
     if method != "POST" {
-        return Response::error(405, "此操作只接受 POST");
+        return Response::error(
+            405,
+            crate::preferences::general::text(
+                "此操作只接受 POST",
+                "This operation only accepts POST",
+            ),
+        );
     }
     if action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error(
+            403,
+            crate::preferences::general::text("缺少操作请求头", "Missing action request header"),
+        );
     }
     if *operation == "delete"
         && crate::PREVIEW
         && !is_installed(&write_root(shared).join("video-packs").join(tier))
         && resolve(shared, tier).is_some()
     {
-        return Response::error(403, "预览版不可删除正式版已装的视频包");
+        return Response::error(
+            403,
+            crate::preferences::general::text(
+                "预览版不可删除正式版已装的视频包",
+                "Preview builds cannot delete video packs installed by the release app",
+            ),
+        );
     }
     let result = match *operation {
         "import" => import(shared, app, tier, body),
@@ -319,7 +346,15 @@ fn import(
         download::import_dir(shared, tier, Path::new(path))?;
         return Ok(status(shared));
     }
-    let chosen = picker::choose(app.ok_or("无法打开文件夹选择器")?, false)?;
+    let chosen = picker::choose(
+        app.ok_or_else(|| {
+            crate::preferences::general::text(
+                "无法打开文件夹选择器",
+                "Failed to open folder picker",
+            )
+        })?,
+        false,
+    )?;
     if let Some(chosen) = chosen {
         download::import_dir(shared, tier, &chosen)?;
         Ok(status(shared))

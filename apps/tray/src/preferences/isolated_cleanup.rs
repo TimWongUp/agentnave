@@ -1,14 +1,17 @@
 use serde_json::Value;
 
 use crate::isolated::cleanup::IDLE_DAYS;
+use crate::preferences::general::text;
 
 /// Rules of the automatic isolated-directory cleanup (ADR-0115 §6); every one defaults to off.
 pub(super) fn validate(field: &str, value: &Value) -> Result<(), String> {
     match field {
         "merged" | "unchanged" | "workspace_deleted" if value.is_boolean() => Ok(()),
-        "merged" | "unchanged" | "workspace_deleted" => {
-            Err(format!("isolated_cleanup.{field} 必须为布尔值"))
-        }
+        "merged" | "unchanged" | "workspace_deleted" => Err(text(
+            &format!("isolated_cleanup.{field} 必须为布尔值"),
+            &format!("isolated_cleanup.{field} must be a boolean"),
+        )
+        .to_owned()),
         "idle_days"
             if value.is_null()
                 || value
@@ -17,8 +20,15 @@ pub(super) fn validate(field: &str, value: &Value) -> Result<(), String> {
         {
             Ok(())
         }
-        "idle_days" => Err("isolated_cleanup.idle_days 必须为 null、7、14、30 或 90".into()),
-        _ => Err(format!("未知的设置项：isolated_cleanup.{field}")),
+        "idle_days" => Err(text(
+            "isolated_cleanup.idle_days 必须为 null、7、14、30 或 90",
+            "isolated_cleanup.idle_days must be null, 7, 14, 30, or 90",
+        )
+        .into()),
+        _ => Err(format!(
+            "{}isolated_cleanup.{field}",
+            text("未知的设置项：", "Unknown setting: ")
+        )),
     }
 }
 

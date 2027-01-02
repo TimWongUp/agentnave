@@ -9,6 +9,7 @@
 //! surfaced as explicit warnings.
 
 use crate::accounts::{Account, Kind};
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -74,15 +75,26 @@ pub(crate) fn legacy_permission_warnings(data_root: &Path, home: &Path) -> Vec<V
         let includes_memory_root = paths
             .iter()
             .any(|entry| path_matches_root(entry, &memory_root, home));
-        let joined_paths = paths.join("、");
-        let message = format!(
-            "独立环境「{}」（{}）的 {} 仍保留 {}：{}。旧版未记录逐项归属，无法确认是否由 AgentNave 添加，已原样保留、未自动撤销；该环境原生仍可访问上述目录，如需收紧请手动编辑该文件。",
-            account.label,
-            account.provider,
-            config_path.display(),
-            setting_key,
-            joined_paths,
-        );
+        let joined_paths = paths.join(text("、", ", "));
+        let message = text(
+            &format!(
+                "独立环境「{}」（{}）的 {} 仍保留 {}：{}。旧版未记录逐项归属，无法确认是否由 AgentNave 添加，已原样保留、未自动撤销；该环境原生仍可访问上述目录，如需收紧请手动编辑该文件。",
+                account.label,
+                account.provider,
+                config_path.display(),
+                setting_key,
+                joined_paths,
+            ),
+            &format!(
+                "Isolated environment \"{}\" ({}) still keeps {} in {}: {}. Earlier versions did not record per-entry ownership, so it was preserved unchanged rather than removed automatically; this environment still has native access to those directories. Edit the file manually to tighten access.",
+                account.label,
+                account.provider,
+                setting_key,
+                config_path.display(),
+                joined_paths,
+            ),
+        )
+        .to_owned();
         warnings.push(json!({
             "account_id": account.id,
             "account_label": account.label,

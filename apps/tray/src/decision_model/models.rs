@@ -3,6 +3,7 @@
 //! writes a file. A key goes into a request header and nowhere else.
 
 use crate::endpoint::is_loopback_url;
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -37,7 +38,6 @@ pub(super) enum Address {
 
 pub(super) struct Source {
     pub id: &'static str,
-    name_zh: &'static str,
     name_en: &'static str,
     pub key: Key,
     pub model: Model,
@@ -50,7 +50,6 @@ pub(super) struct Source {
 pub(super) const SOURCES: [Source; 6] = [
     Source {
         id: "gemini",
-        name_zh: "Google Gemini",
         name_en: "Google Gemini",
         key: Key::Required,
         model: Model::Default("gemini-decision-2"),
@@ -60,7 +59,6 @@ pub(super) const SOURCES: [Source; 6] = [
     },
     Source {
         id: "openai",
-        name_zh: "OpenAI",
         name_en: "OpenAI",
         key: Key::Required,
         model: Model::Fixed("gpt-6-luna"),
@@ -70,7 +68,6 @@ pub(super) const SOURCES: [Source; 6] = [
     },
     Source {
         id: "typesafe",
-        name_zh: "TypeSafe AI",
         name_en: "TypeSafe AI",
         key: Key::Required,
         model: Model::Default("jev-1.16.0"),
@@ -80,7 +77,6 @@ pub(super) const SOURCES: [Source; 6] = [
     },
     Source {
         id: "openrouter",
-        name_zh: "OpenRouter",
         name_en: "OpenRouter",
         key: Key::Required,
         model: Model::Default("liquid/d1.3-ultra"),
@@ -100,7 +96,6 @@ pub(super) const SOURCES: [Source; 6] = [
     },
     Source {
         id: "perplexity",
-        name_zh: "Perplexity",
         name_en: "Perplexity",
         key: Key::Required,
         // A versioned name keeps thresholds stable; an alias can move to a newer model.
@@ -111,7 +106,6 @@ pub(super) const SOURCES: [Source; 6] = [
     },
     Source {
         id: "custom",
-        name_zh: "自定义端点",
         name_en: "Custom endpoint",
         key: Key::Optional,
         model: Model::Free,
@@ -133,6 +127,14 @@ impl Source {
         }
     }
 
+    pub(super) fn name_zh(&self) -> &'static str {
+        if self.id == "custom" {
+            crate::preferences::general::text_for("zh", "自定义端点", "Custom endpoint")
+        } else {
+            self.name_en
+        }
+    }
+
     pub(super) fn takes_address(&self) -> bool {
         !matches!(self.address, Address::None)
     }
@@ -146,7 +148,7 @@ pub(crate) fn providers() -> Value {
             .map(|source| {
                 json!({
                     "id": source.id,
-                    "name_zh": source.name_zh,
+                    "name_zh": source.name_zh(),
                     "name_en": source.name_en,
                     "key": match source.key {
                         Key::Required => "required",
@@ -193,7 +195,16 @@ pub(super) fn fetch_catalog(
 ) -> Result<Vec<Value>, Failure> {
     let source = source(provider)
         .filter(|source| source.catalog)
-        .ok_or((400, "这个来源没有可读取的模型目录".to_string()))?;
+        .ok_or_else(|| {
+            (
+                400,
+                text(
+                    "这个来源没有可读取的模型目录",
+                    "This provider does not have a readable model catalog",
+                )
+                .to_owned(),
+            )
+        })?;
     let base = catalog_base(root, source, base_url)?;
     let key = request_key(root, source, &base, preview)?;
     let cache_key = cache_key(root, source, &base, key.as_deref());
@@ -209,9 +220,12 @@ pub(super) fn fetch_catalog(
             parse_openrouter,
         ),
         "typesafe" => {
-            let key = key
-                .as_deref()
-                .ok_or((400, "请先保存 TypeSafe 密钥".into()))?;
+            let key = key.as_deref().ok_or_else(|| {
+                (
+                    400,
+                    text("请先保存 TypeSafe 密钥", "Save your TypeSafe API key first").into(),
+                )
+            })?;
             fetch(
                 "https://api.typesafe.ai/v1/models",
                 Some(key),
@@ -238,7 +252,14 @@ pub(super) fn request_key(
     preview: bool,
 ) -> Result<Option<String>, Failure> {
     match source.id {
-        "typesafe" if preview => Err((403, "预览版不使用正式版密钥读取目录".into())),
+        "typesafe" if preview => Err((
+            403,
+            text(
+                "预览版不使用正式版密钥读取目录",
+                "Preview builds do not use release API keys to read catalogs",
+            )
+            .into(),
+        )),
         "openrouter" | "custom" if preview => Ok(None),
         "custom" if saved_address(root, source).as_deref() != Some(base) => Ok(None),
         _ => Ok(super::keys::key_of(root, source.id)),
@@ -254,20 +275,40 @@ fn auth_denied_message(
     preview: bool,
 ) -> String {
     if sent_key.is_some() {
-        return "平台拒绝了密钥，请检查已保存的密钥".into();
+        return text(
+            "平台拒绝了密钥，请检查已保存的密钥",
+            "The provider rejected the API key; check your saved key",
+        )
+        .into();
     }
     if preview && matches!(source.id, "openrouter" | "custom") {
-        return "预览版不使用正式版密钥，该目录需要认证".into();
+        return text(
+            "预览版不使用正式版密钥，该目录需要认证",
+            "Preview builds do not use release API keys, and this catalog requires authentication",
+        )
+        .into();
     }
     if source.id == "custom" {
         if saved_address(root, source).as_deref() != Some(base)
             && super::keys::key_of(root, "custom").is_some()
         {
-            return "该端点需要认证，请先保存当前地址后再刷新目录".into();
+            return text(
+                "该端点需要认证，请先保存当前地址后再刷新目录",
+                "This endpoint requires authentication; save the current URL before refreshing the catalog",
+            )
+            .into();
         }
-        return "该端点需要认证，请先保存自定义端点密钥".into();
+        return text(
+            "该端点需要认证，请先保存自定义端点密钥",
+            "This endpoint requires authentication; save your custom endpoint API key first",
+        )
+        .into();
     }
-    "模型目录拒绝了未认证请求".into()
+    text(
+        "模型目录拒绝了未认证请求",
+        "The model catalog rejected the unauthenticated request",
+    )
+    .into()
 }
 
 /// Where this session's answers are kept apart: the data root, the source and its address, and
@@ -321,7 +362,8 @@ fn catalog_base(root: &Path, source: &Source, given: Option<&str>) -> Result<Str
 
 /// Custom System One `/models` URL derived from the URL path only, never trimming the host.
 pub(super) fn custom_models_url(base: &str) -> Result<String, Failure> {
-    let mut url = reqwest::Url::parse(base).map_err(|_| (400, "地址无效".to_string()))?;
+    let mut url =
+        reqwest::Url::parse(base).map_err(|_| (400, text("地址无效", "Invalid URL").to_owned()))?;
     let path = url.path().trim_end_matches('/');
     let path = path.strip_suffix("/systemone").unwrap_or(path);
     let next = if path.ends_with("/models") {
@@ -341,8 +383,18 @@ fn fetch(
     auth_denied: &str,
     parse: fn(&Value) -> Vec<Value>,
 ) -> Result<Vec<Value>, Failure> {
-    let unreachable = || (502, "无法连接模型目录，请检查地址、网络或代理".to_string());
-    let target = reqwest::Url::parse(url).map_err(|_| (400, "地址无效".to_string()))?;
+    let unreachable = || {
+        (
+            502,
+            text(
+                "无法连接模型目录，请检查地址、网络或代理",
+                "Could not connect to the model catalog; check the URL, network, or proxy",
+            )
+            .to_owned(),
+        )
+    };
+    let target =
+        reqwest::Url::parse(url).map_err(|_| (400, text("地址无效", "Invalid URL").to_owned()))?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
@@ -363,7 +415,11 @@ fn fetch(
     if !status.is_success() {
         let message = match status.as_u16() {
             401 | 403 => auth_denied.to_string(),
-            code => format!("模型目录返回 {code}"),
+            code => text(
+                &format!("模型目录返回 {code}"),
+                &format!("Model catalog returned {code}"),
+            )
+            .to_owned(),
         };
         return Err((502, message));
     }
@@ -373,10 +429,21 @@ fn fetch(
         .read_to_end(&mut bytes)
         .map_err(|_| unreachable())?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err((502, "模型目录过大".into()));
+        return Err((
+            502,
+            text("模型目录过大", "Model catalog response is too large").into(),
+        ));
     }
-    let document: Value =
-        serde_json::from_slice(&bytes).map_err(|_| (502, "模型目录返回了无效 JSON".to_string()))?;
+    let document: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        (
+            502,
+            text(
+                "模型目录返回了无效 JSON",
+                "Model catalog returned invalid JSON",
+            )
+            .to_owned(),
+        )
+    })?;
     let mut models = parse(&document);
     // Drop any model entry whose fields (id, name, price, etc.) echo back the sent Bearer key.
     if let Some(secret) = key.map(str::trim).filter(|k| !k.is_empty()) {

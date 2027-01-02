@@ -1,6 +1,7 @@
 //! What `claude auth status --json` says about one account folder. The answer goes to the page
 //! that asked and nowhere else: the e-mail and plan are never written to a file or the log.
 
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -48,7 +49,7 @@ pub(crate) fn program(provider: &str) -> Option<PathBuf> {
 /// account, which keeps the environment as it is.
 pub(crate) fn status(dir: Option<&Path>) -> Value {
     let Some(program) = program(super::PROVIDER) else {
-        return json!({"error": "这个 CLI 没有安装"});
+        return json!({"error": text("这个 CLI 没有安装", "This CLI is not installed")});
     };
     status_with(&program, dir)
 }
@@ -58,7 +59,7 @@ pub(crate) fn status(dir: Option<&Path>) -> Value {
 /// needs a sign-in and spends no quota.
 pub(crate) fn clean_status(provider: &str, dir: &Path) -> Value {
     let Some(program) = program(provider) else {
-        return json!({"error": "这个 CLI 没有安装"});
+        return json!({"error": text("这个 CLI 没有安装", "This CLI is not installed")});
     };
     match provider {
         "codex" | "antigravity" => clean_status_with(provider, &program, dir),
@@ -78,7 +79,7 @@ pub(super) fn clean_status_with(provider: &str, program: &Path, dir: &Path) -> V
         command.env_remove("GEMINI_HOME");
     }
     let Ok(output) = crate::process::output(command, LIMIT) else {
-        return json!({"error": "无法读取登录状态"});
+        return json!({"error": text("无法读取登录状态", "Failed to read sign-in status")});
     };
     let said = format!(
         "{}{}",
@@ -98,7 +99,7 @@ pub(super) fn clean_status_with(provider: &str, program: &Path, dir: &Path) -> V
     if said.to_lowercase().contains(signed_out) {
         return json!({"logged_in": false, "method": null, "email": null, "plan": null, "error": null});
     }
-    json!({"error": "无法读取登录状态"})
+    json!({"error": text("无法读取登录状态", "Failed to read sign-in status")})
 }
 
 /// `program args` run quietly away from any project and from the session the App was opened in.
@@ -124,12 +125,12 @@ pub(super) fn status_with(program: &Path, dir: Option<&Path>) -> Value {
         command.env(CONFIG_VARIABLE, dir);
     }
     let Ok(output) = crate::process::output(command, LIMIT) else {
-        return json!({"error": "无法读取登录状态"});
+        return json!({"error": text("无法读取登录状态", "Failed to read sign-in status")});
     };
     // A folder nobody signed in to answers with a failure status and still names its state.
     match serde_json::from_slice::<Value>(&output.stdout) {
         Ok(reported) => shown(&reported),
-        Err(_) => json!({"error": "无法读取登录状态"}),
+        Err(_) => json!({"error": text("无法读取登录状态", "Failed to read sign-in status")}),
     }
 }
 

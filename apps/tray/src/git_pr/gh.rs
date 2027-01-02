@@ -13,6 +13,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::preferences::general::text;
 use crate::process::{OutputError, output};
 
 const GH_TIMEOUT: Duration = Duration::from_secs(15);
@@ -170,8 +171,15 @@ impl GhClient {
             ],
         )?;
         if out.status.success() {
-            let value: Value = serde_json::from_slice(&out.stdout)
-                .map_err(|e| GhError::Other(format!("解析 gh pr view 输出失败：{e}")))?;
+            let value: Value = serde_json::from_slice(&out.stdout).map_err(|e| {
+                GhError::Other(format!(
+                    "{}{e}",
+                    text(
+                        "解析 gh pr view 输出失败：",
+                        "Failed to parse gh pr view output: ",
+                    )
+                ))
+            })?;
             return Ok(parse_pr_view_json(&value, Some(repo)));
         }
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -225,14 +233,21 @@ impl GhClient {
         }
         crate::process::hide_window(&mut cmd);
         output(cmd, timeout).map_err(|err| match err {
-            OutputError::Timeout => GhError::Other("gh 执行超时".into()),
+            OutputError::Timeout => {
+                GhError::Other(text("gh 执行超时", "gh command timed out").into())
+            }
             OutputError::Io(e)
                 if e.kind() == std::io::ErrorKind::NotFound && !program.is_file() =>
             {
                 GhError::NotInstalled
             }
-            OutputError::Io(e) => GhError::Other(format!("无法执行 gh：{e}")),
-            OutputError::Reader => GhError::Other("读取 gh 输出失败".into()),
+            OutputError::Io(e) => GhError::Other(format!(
+                "{}{e}",
+                text("无法执行 gh：", "Failed to run gh: ")
+            )),
+            OutputError::Reader => {
+                GhError::Other(text("读取 gh 输出失败", "Failed to read gh output").into())
+            }
         })
     }
 }
@@ -243,16 +258,25 @@ pub(crate) fn validate_github_url(raw: &str) -> Result<String, String> {
         || !raw.starts_with("https://github.com/")
         || raw.chars().any(|c| c.is_control() || c.is_whitespace())
     {
-        return Err("仅允许打开 https://github.com/ 开头的链接".to_owned());
+        return Err(text(
+            "仅允许打开 https://github.com/ 开头的链接",
+            "Only URLs starting with https://github.com/ are allowed",
+        )
+        .to_owned());
     }
-    let parsed = tauri::Url::parse(raw).map_err(|_| "无效的 GitHub 链接".to_owned())?;
+    let parsed = tauri::Url::parse(raw)
+        .map_err(|_| text("无效的 GitHub 链接", "Invalid GitHub URL").to_owned())?;
     if parsed.scheme() != "https"
         || parsed.host_str() != Some("github.com")
         || parsed.port().is_some()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
     {
-        return Err("仅允许打开 https://github.com/ 开头的链接".to_owned());
+        return Err(text(
+            "仅允许打开 https://github.com/ 开头的链接",
+            "Only URLs starting with https://github.com/ are allowed",
+        )
+        .to_owned());
     }
     Ok(parsed.to_string())
 }

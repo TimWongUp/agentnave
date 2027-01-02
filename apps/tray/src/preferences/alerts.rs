@@ -1,3 +1,4 @@
+use crate::preferences::general::text;
 use serde_json::Value;
 
 pub(super) fn validate(field: &str, value: &Value) -> Result<(), String> {
@@ -5,10 +6,21 @@ pub(super) fn validate(field: &str, value: &Value) -> Result<(), String> {
         "notify" => super::one_of(value, &["off", "system"], "alerts.notify"),
         "scope" => super::one_of(value, &["all", "meetings"], "alerts.scope"),
         "threshold" if value.as_u64().is_some_and(|n| [0, 10, 30].contains(&n)) => Ok(()),
-        "threshold" => Err("alerts.threshold 必须为 0、10、30（分钟）".into()),
+        "threshold" => Err(text(
+            "alerts.threshold 必须为 0、10、30（分钟）",
+            "alerts.threshold must be 0, 10, or 30 (minutes)",
+        )
+        .into()),
         "problems" if value.is_boolean() => Ok(()),
-        "problems" => Err("alerts.problems 必须为布尔值".into()),
-        _ => Err(format!("未知的设置项：alerts.{field}")),
+        "problems" => Err(text(
+            "alerts.problems 必须为布尔值",
+            "alerts.problems must be a boolean",
+        )
+        .into()),
+        _ => Err(format!(
+            "{}alerts.{field}",
+            text("未知的设置项：", "Unknown setting: ")
+        )),
     }
 }
 

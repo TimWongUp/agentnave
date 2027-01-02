@@ -188,7 +188,14 @@ fn mutate(
 
 pub(crate) fn rename(dir: &Path, key: &str, alias: &str) -> Result<SidebarState, (u16, String)> {
     let Some(key) = normalize_project_key(key) else {
-        return Err((400, "需要有效的项目路径".into()));
+        return Err((
+            400,
+            crate::preferences::general::text(
+                "需要有效的项目路径",
+                "A valid project path is required",
+            )
+            .into(),
+        ));
     };
     let alias = normalize_alias(alias);
     mutate(dir, |state| {
@@ -207,7 +214,14 @@ pub(crate) fn pin_project(
     pinned: bool,
 ) -> Result<SidebarState, (u16, String)> {
     let Some(key) = normalize_project_key(key) else {
-        return Err((400, "需要有效的项目路径".into()));
+        return Err((
+            400,
+            crate::preferences::general::text(
+                "需要有效的项目路径",
+                "A valid project path is required",
+            )
+            .into(),
+        ));
     };
     mutate(dir, |state| {
         let before = state.pinned_projects.clone();
@@ -248,7 +262,14 @@ pub(crate) fn pin_group(
 ) -> Result<SidebarState, (u16, String)> {
     let group = group.trim();
     if group.is_empty() {
-        return Err((400, "需要有效的工作区 ID".into()));
+        return Err((
+            400,
+            crate::preferences::general::text(
+                "需要有效的工作区 ID",
+                "A valid workspace ID is required",
+            )
+            .into(),
+        ));
     }
     mutate(dir, |state| {
         let before = state.pinned_groups.clone();

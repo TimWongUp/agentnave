@@ -11,6 +11,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::preferences::general::text;
 use serde_json::{Map, Value, json};
 
 const FILE: &str = "settings.json";
@@ -122,7 +123,13 @@ fn account_limits(value: Option<&Value>) -> Result<Map<String, Value>, String> {
         .as_object()
         .filter(|limits| limits.values().all(allowed))
         .cloned()
-        .ok_or_else(|| "account_concurrency 必须为对象，值为 null 或 1–10 的整数".into())
+        .ok_or_else(|| {
+            text(
+                "account_concurrency 必须为对象，值为 null 或 1–10 的整数",
+                "account_concurrency must be an object with values of null or integers from 1 to 10",
+            )
+            .into()
+        })
 }
 
 pub(crate) fn valid_dir_syntax(dir: &str) -> bool {
@@ -144,18 +151,30 @@ fn memory_settings(value: Option<&Value>) -> Result<Value, String> {
     let Some(value) = value else {
         return Ok(default_memory());
     };
-    let object = value
-        .as_object()
-        .ok_or_else(|| "memory 必须为 JSON 对象".to_string())?;
+    let object = value.as_object().ok_or_else(|| {
+        text("memory 必须为 JSON 对象", "memory must be a JSON object").to_owned()
+    })?;
     let root = match object.get("root") {
         None | Some(Value::Null) => Value::Null,
         Some(Value::String(root)) if valid_dir_syntax(root) => json!(root),
-        Some(_) => return Err("memory.root 必须为 null 或绝对路径".into()),
+        Some(_) => {
+            return Err(text(
+                "memory.root 必须为 null 或绝对路径",
+                "memory.root must be null or an absolute path",
+            )
+            .into());
+        }
     };
     let apps = match object.get("apps") {
         None => Map::new(),
         Some(Value::Object(apps)) if apps.values().all(Value::is_boolean) => apps.clone(),
-        Some(_) => return Err("memory.apps 必须为对象，值为 true 或 false".into()),
+        Some(_) => {
+            return Err(text(
+                "memory.apps 必须为对象，值为 true 或 false",
+                "memory.apps must be an object with boolean values",
+            )
+            .into());
+        }
     };
     Ok(json!({"root": root, "apps": apps}))
 }
@@ -268,11 +287,19 @@ fn desk_limit(document: &Value) -> Result<u64, String> {
             .as_u64()
             .filter(|n| OFFICE_DESK_LIMIT.contains(n))
             .ok_or_else(|| {
-                format!(
-                    "office_desk_limit 必须为 {}–{} 的整数",
-                    OFFICE_DESK_LIMIT.start(),
-                    OFFICE_DESK_LIMIT.end()
+                text(
+                    &format!(
+                        "office_desk_limit 必须为 {}–{} 的整数",
+                        OFFICE_DESK_LIMIT.start(),
+                        OFFICE_DESK_LIMIT.end()
+                    ),
+                    &format!(
+                        "office_desk_limit must be an integer from {} to {}",
+                        OFFICE_DESK_LIMIT.start(),
+                        OFFICE_DESK_LIMIT.end()
+                    ),
                 )
+                .to_owned()
             }),
     }
 }
@@ -296,23 +323,35 @@ fn retention_days(value: Option<&Value>) -> Result<Option<u64>, String> {
             value
                 .as_u64()
                 .filter(|days| matches!(days, 30 | 90 | 180))
-                .ok_or("history_retention_days 必须为 null、30、90 或 180")?,
+                .ok_or_else(|| {
+                    text(
+                        "history_retention_days 必须为 null、30、90 或 180",
+                        "history_retention_days must be null, 30, 90, or 180",
+                    )
+                })?,
         ),
     };
     Ok(retention)
 }
 
 fn validate_core(document: &Value) -> Result<Map<String, Value>, String> {
-    let object = document.as_object().ok_or("设置必须为 JSON 对象")?;
+    let object = document
+        .as_object()
+        .ok_or_else(|| text("设置必须为 JSON 对象", "Settings must be a JSON object"))?;
     if object.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err("version 必须为 1".into());
+        return Err(text("version 必须为 1", "version must be 1").into());
     }
     let max_running = match object.get("max_running") {
         None => DEFAULT_MAX_RUNNING,
         Some(value) => value
             .as_u64()
             .filter(|value| MAX_RUNNING.contains(value))
-            .ok_or("max_running 必须为 1–32 的整数")?,
+            .ok_or_else(|| {
+                text(
+                    "max_running 必须为 1–32 的整数",
+                    "max_running must be an integer from 1 to 32",
+                )
+            })?,
     };
     let retention = retention_days(object.get("history_retention_days"))?;
     let account_concurrency = account_limits(object.get("account_concurrency"))?;
@@ -378,9 +417,11 @@ fn validate_for_save_with_home(document: &Value, home: Option<&Path>) -> Result<
         && document.get("memory").is_some()
         && too_broad_dir(root, home)
     {
-        return Err(
-            "记忆根范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
-        );
+        return Err(text(
+            "记忆根范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根",
+            "Memory root is too broad: cannot use root, home, parent of home, drive root, or UNC root",
+        )
+        .into());
     }
     Ok(validated)
 }
@@ -389,10 +430,21 @@ fn read_parts(root: &Path) -> Result<Option<(Value, Parts)>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let document: Value =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let document: Value = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     validate_isolated(&document)
         .map(|(mut validated, errors)| {
             let extensions = extensions::resolve(root, &document);
@@ -403,7 +455,13 @@ fn read_parts(root: &Path) -> Result<Option<(Value, Parts)>, String> {
             };
             Some((validated, parts))
         })
-        .map_err(|error| format!("{FILE} 格式错误：{error}"))
+        .map_err(|error| {
+            text(
+                &format!("{FILE} 格式错误：{error}"),
+                &format!("{FILE} has an invalid format: {error}"),
+            )
+            .to_owned()
+        })
 }
 
 /// The saved document; `None` when there is none yet. A broken `memory` falls back
@@ -418,13 +476,28 @@ pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let document: Value =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
-    let object = document
-        .as_object()
-        .ok_or_else(|| format!("{FILE} 格式错误：设置必须为 JSON 对象"))?;
+    let document: Value = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
+    let object = document.as_object().ok_or_else(|| {
+        text(
+            &format!("{FILE} 格式错误：设置必须为 JSON 对象"),
+            &format!("{FILE} has an invalid format: settings must be a JSON object"),
+        )
+        .to_owned()
+    })?;
     Ok(object.contains_key("memory"))
 }
 
@@ -495,7 +568,13 @@ pub fn state(root: &Path) -> Value {
             "limits": limits,
             "saved": true,
             "error": null,
-            "memory_error": errors.memory.map(|error| format!("{FILE} 格式错误：{error}")),
+            "memory_error": errors.memory.map(|error| {
+                text(
+                    &format!("{FILE} 格式错误：{error}"),
+                    &format!("{FILE} has an invalid format: {error}"),
+                )
+                .to_owned()
+            }),
         }),
         Ok(None) => json!({
             "settings": defaults_for_root(root),
@@ -546,7 +625,9 @@ pub(crate) fn save_with_home(
     document: &Value,
     home: Option<&Path>,
 ) -> Result<(), String> {
-    let given = document.as_object().ok_or("设置必须为 JSON 对象")?;
+    let given = document
+        .as_object()
+        .ok_or_else(|| text("设置必须为 JSON 对象", "Settings must be a JSON object"))?;
     validate_for_save_with_home(document, home)?;
     check_memory_root_clear_of_specialists(root, document, home)?;
     let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
@@ -602,7 +683,10 @@ pub(crate) fn pick_dir(
 ) -> crate::response::Response {
     crate::response::action(method, action, || {
         let Some(app) = app else {
-            return crate::response::Response::error(500, "无法打开文件夹选择器");
+            return crate::response::Response::error(
+                500,
+                text("无法打开文件夹选择器", "Failed to open folder picker"),
+            );
         };
         match crate::video_packs::picker::choose(app, can_create) {
             Ok(path) => crate::response::Response::json(
@@ -636,11 +720,23 @@ pub(crate) fn request_with_home(
         return Response::json(&crate::settings::state(root));
     }
     if method != "POST" {
-        return Response::error(405, "此路由只接受 GET 或 POST");
+        return Response::error(
+            405,
+            text(
+                "此路由只接受 GET 或 POST",
+                "This route only accepts GET or POST",
+            ),
+        );
     }
     with_payload(action, body, |payload| {
         if crate::PREVIEW && payload.get("extensions").is_some() {
-            return Response::error(403, "预览版不能修改扩展");
+            return Response::error(
+                403,
+                text(
+                    "预览版不能修改扩展",
+                    "Preview builds cannot modify extensions",
+                ),
+            );
         }
         save(
             root,

@@ -610,3 +610,60 @@ fn format_upgrade_and_update_preflight_are_mutually_exclusive_and_lease_scoped()
     assert!(guard::read_active(root).is_some_and(|g| g.is_service_upgraded()));
     guard::clear(root);
 }
+
+#[test]
+fn update_guard_messages_and_blockers_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let (draining, _) = guard::enter_preflight(root, "1.20.0", "1.19.1").unwrap();
+        let draining_msg = draining.blocking_message();
+        let draining_status = draining.to_status_value();
+        assert_eq!(
+            draining_status["message"].as_str(),
+            Some(draining_msg.as_str())
+        );
+        assert!(draining_msg.contains("Preparing to update to v1.20.0"));
+
+        let lease_err = guard::advance_epoch_owned(root, Some("wrong-lease")).unwrap_err();
+        guard::clear(root);
+
+        let fmt_guard = guard::enter_format_upgrade(root, "1.19.1").unwrap();
+        let fmt_msg = fmt_guard.blocking_message();
+        assert!(fmt_msg.contains("Specialist"));
+        guard::clear(root);
+
+        let upgraded = guard::mark_service_upgraded(root, "1.20.0", "1.19.1").unwrap();
+        let upgraded_msg = upgraded.blocking_message();
+        assert!(upgraded_msg.contains("v1.20.0"));
+        assert!(upgraded_msg.contains("v1.19.1"));
+        guard::clear(root);
+
+        let expired_err = guard::advance_epoch_owned(root, None).unwrap_err();
+        let err_blocker = guard::preflight_error_blocker("boom");
+        let one_summary = guard::blockers_summary(std::slice::from_ref(&err_blocker));
+        let two_summary = guard::blockers_summary(&[err_blocker.clone(), err_blocker.clone()]);
+
+        for msg in [
+            draining_msg,
+            fmt_msg,
+            upgraded_msg,
+            lease_err,
+            expired_err,
+            err_blocker.summary,
+            err_blocker.action,
+            one_summary,
+            two_summary,
+        ] {
+            assert!(
+                !msg.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English guard message: {msg}"
+            );
+            assert!(
+                !msg.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English guard message: {msg}"
+            );
+        }
+    });
+}

@@ -276,7 +276,7 @@ fn poll(
         }
         let overview = reader.overview();
         if let Err(error) = preferences::runtime::refresh_working(&app, &overview) {
-            eprintln!("无法应用常规设置：{error}");
+            eprintln!("Failed to apply general preferences: {error}");
         }
         if !PREVIEW && !reader.uninstalling() && memory_scanned.elapsed() >= MEMORY_POLL {
             memory_scanned = Instant::now();
@@ -447,7 +447,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     preferences::general::refresh_language();
     power::watch(handle.clone());
     if let Err(error) = preferences::autostart::repair(handle) {
-        eprintln!("无法修复开机启动路径：{error}");
+        eprintln!("Failed to repair launch-at-login path: {error}");
     }
     // Before any Bot page or room reads a Bot home (ADR-0152); the preview never moves real data.
     let home = dirs::home_dir().unwrap_or_default();
@@ -461,7 +461,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         bots::roots::run(reader.root());
         memory_watcher.startup_sync();
         for failure in memory::clean::sync(reader.root(), &home, &[]) {
-            eprintln!("无法同步干净账号的记忆块：{failure}");
+            eprintln!("Failed to sync isolated environment memory block: {failure}");
         }
     }
     let host_context = hosts::Context::live(handle.path().app_data_dir()?);
@@ -470,7 +470,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     let overview = reader.overview();
     let menu = preferences::runtime::menu(handle)?;
     if let Err(error) = preferences::runtime::apply(handle) {
-        eprintln!("无法应用常规设置：{error}");
+        eprintln!("Failed to apply general preferences: {error}");
     }
     TrayIconBuilder::with_id(TRAY)
         .icon(badge::initial(
@@ -584,9 +584,13 @@ impl ProtocolRequest {
             .get("X-AgentNave-Action")
             .and_then(|v| v.to_str().ok());
         match (method, path.as_str()) {
-            _ if preview_refuses(PREVIEW, method, path) => {
-                response::Response::error(403, "预览版只读：请在正式版里保存改动")
-            }
+            _ if preview_refuses(PREVIEW, method, path) => response::Response::error(
+                403,
+                preferences::general::text(
+                    "预览版只读：请在正式版里保存改动",
+                    "Preview builds are read-only; save changes in the release app",
+                ),
+            ),
             ("GET", path) if path.starts_with("/art/video/") => reader.video_asset(
                 path,
                 self.request
@@ -601,7 +605,13 @@ impl ProtocolRequest {
                 uninstall::request(app, reader, method, path, action, self.request.body())
             }
             _ if reader.uninstalling() && method != "GET" && !path.starts_with("/app/window/") => {
-                response::Response::error(409, "卸载已开始，请完成卸载或重新打开 App")
+                response::Response::error(
+                    409,
+                    preferences::general::text(
+                        "卸载已开始，请完成卸载或重新打开 App",
+                        "Uninstall has started; finish uninstalling or reopen the app",
+                    ),
+                )
             }
             _ if !PREVIEW
                 && update_blocks_new_work(method, path)
@@ -670,7 +680,10 @@ impl ProtocolRequest {
                         step.run(&window);
                         response::Response::json(&serde_json::json!({"ok": true}))
                     }
-                    _ => response::Response::error(404, "找不到窗口"),
+                    _ => response::Response::error(
+                        404,
+                        preferences::general::text("找不到窗口", "Window not found"),
+                    ),
                 }
             }),
             ("POST", "/app/window/panel") if label == window::PANEL => {
@@ -683,7 +696,10 @@ impl ProtocolRequest {
                             window::fit_panel(app, height);
                             response::Response::json(&serde_json::json!({"ok": true}))
                         }
-                        None => response::Response::error(400, "高度格式不对"),
+                        None => response::Response::error(
+                            400,
+                            preferences::general::text("高度格式不对", "Invalid height format"),
+                        ),
                     }
                 })
             }

@@ -587,3 +587,27 @@ fn a_clean_codex_or_antigravity_account_tells_its_sign_in_state_from_its_own_fol
     );
     assert!(auth::clean_status_with("antigravity", &agy, Path::new("/x"))["error"].is_string());
 }
+
+#[test]
+fn accounts_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let errors = [
+            clean_label("").unwrap_err(),
+            validate(&json!({"version": 2, "accounts": []})).unwrap_err(),
+            validate(&json!({"version": 1, "accounts": "bad"})).unwrap_err(),
+            rename(dir.path(), "a99", "Work").unwrap_err(),
+            rename_default(dir.path(), "unknown-cli", "Default").unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error: {err}"
+            );
+        }
+    });
+}

@@ -123,7 +123,11 @@ pub(super) fn line_parts(
 
 pub(super) fn line(status: &str, output: &str, error: &str) -> String {
     if status == "review" {
-        return "待审核：请在主管对话中决定".into();
+        return crate::preferences::general::text(
+            "待审核：请在主管对话中决定",
+            "Awaiting review: decide in the Supervisor conversation",
+        )
+        .into();
     }
     let lines = || output.lines().map(plain).filter(|s| !s.is_empty());
     match status {
@@ -155,10 +159,16 @@ pub(super) fn line(status: &str, output: &str, error: &str) -> String {
 fn human_error(error: &str) -> Option<&'static str> {
     match error.trim() {
         "owner_exited; previous invocation cannot resume" => {
-            Some("负责这次任务的进程已退出，已产出的内容仍保留")
+            Some(crate::preferences::general::text(
+                "负责这次任务的进程已退出，已产出的内容仍保留",
+                "The process handling this task exited; any output already produced is preserved",
+            ))
         }
         "server_restarted; previous invocation cannot resume" => {
-            Some("AgentNave 服务已重启，无法续接，已产出的内容仍保留")
+            Some(crate::preferences::general::text(
+                "AgentNave 服务已重启，无法续接，已产出的内容仍保留",
+                "The AgentNave service restarted and cannot resume; any output already produced is preserved",
+            ))
         }
         _ => None,
     }

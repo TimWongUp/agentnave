@@ -34,7 +34,7 @@ pub(super) fn status(shared: &Path, tier: &str) -> Value {
 
 pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) {
-        Err("下载已取消".into())
+        Err(crate::preferences::general::text("下载已取消", "Download cancelled").into())
     } else {
         Ok(())
     }
@@ -173,7 +173,13 @@ fn open_response(
     if have > limit {
         output
             .set_len(0)
-            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
+            .map_err(|_| {
+                crate::preferences::general::text(
+                    "无法写入视频包临时文件，请检查磁盘空间与权限后重试",
+                    "Failed to write temporary video pack file; check disk space and permissions and try again",
+                )
+                .to_string()
+            })?;
         have = 0;
     }
     let send = |offset: u64| {
@@ -181,38 +187,69 @@ fn open_response(
         if offset > 0 {
             req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
         }
-        req.send()
-            .map_err(|_| "视频包下载连接失败，请检查网络或代理后重试".to_string())
+        req.send().map_err(|_| {
+            crate::preferences::general::text(
+                "视频包下载连接失败，请检查网络或代理后重试",
+                "Failed to connect for video pack download; check your network or proxy and try again",
+            )
+            .to_string()
+        })
     };
     let mut response = send(have)?;
     check_cancel(cancel)?;
     if have > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
         output
             .set_len(0)
-            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
+            .map_err(|_| {
+                crate::preferences::general::text(
+                    "无法写入视频包临时文件，请检查磁盘空间与权限后重试",
+                    "Failed to write temporary video pack file; check disk space and permissions and try again",
+                )
+                .to_string()
+            })?;
         have = 0;
         response = send(0)?;
         check_cancel(cancel)?;
     }
     let status = response.status();
     if !status.is_success() {
-        return Err(format!(
-            "视频包下载失败（服务器返回 {}），请稍后重试",
-            status.as_u16()
-        ));
+        let code = status.as_u16();
+        return Err(crate::preferences::general::text(
+            &format!("视频包下载失败（服务器返回 {code}），请稍后重试"),
+            &format!("Video pack download failed (server returned {code}); try again later"),
+        )
+        .to_owned());
     }
     if have > 0 && status == reqwest::StatusCode::PARTIAL_CONTENT {
         output
             .seek(SeekFrom::End(0))
-            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
+            .map_err(|_| {
+                crate::preferences::general::text(
+                    "无法写入视频包临时文件，请检查磁盘空间与权限后重试",
+                    "Failed to write temporary video pack file; check disk space and permissions and try again",
+                )
+                .to_string()
+            })?;
         Ok((response, have))
     } else {
         output
             .set_len(0)
-            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
+            .map_err(|_| {
+                crate::preferences::general::text(
+                    "无法写入视频包临时文件，请检查磁盘空间与权限后重试",
+                    "Failed to write temporary video pack file; check disk space and permissions and try again",
+                )
+                .to_string()
+            })?;
         output
             .seek(SeekFrom::Start(0))
-            .map_err(|_| "无法写入视频包临时文件，请检查磁盘空间与权限后重试".to_string())?;
+            .map_err(|_| {
+                crate::preferences::general::text(
+                    "无法写入视频包临时文件，请检查磁盘空间与权限后重试",
+                    "Failed to write temporary video pack file; check disk space and permissions and try again",
+                )
+                .to_string()
+            })?;
         Ok((response, 0))
     }
 }
@@ -228,7 +265,11 @@ fn transfer(
     let total = response.content_length().map(|len| downloaded + len);
     let limit = 221 * install::CLIP_LIMIT;
     if total.is_some_and(|total| total > limit) {
-        return Err("视频包下载超过大小限制".into());
+        return Err(crate::preferences::general::text(
+            "视频包下载超过大小限制",
+            "Video pack download exceeds size limit",
+        )
+        .into());
     }
     update(key, cancel, |state| {
         state["downloaded"] = json!(downloaded);
@@ -237,16 +278,24 @@ fn transfer(
     let mut buffer = [0; 65536];
     loop {
         check_cancel(cancel)?;
-        let n = response
-            .read(&mut buffer)
-            .map_err(|_| "视频包下载中断，请检查网络后重试".to_string())?;
+        let n = response.read(&mut buffer).map_err(|_| {
+            crate::preferences::general::text(
+                "视频包下载中断，请检查网络后重试",
+                "Video pack download was interrupted; check your network and try again",
+            )
+            .to_string()
+        })?;
         check_cancel(cancel)?;
         if n == 0 {
             break;
         }
         downloaded += n as u64;
         if downloaded > limit {
-            return Err("视频包下载超过大小限制".into());
+            return Err(crate::preferences::general::text(
+                "视频包下载超过大小限制",
+                "Video pack download exceeds size limit",
+            )
+            .into());
         }
         output.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
         update(key, cancel, |state| state["downloaded"] = json!(downloaded));
@@ -282,7 +331,11 @@ fn run(key: &Key, cancel: &Arc<AtomicBool>) -> Result<(), String> {
         .open(&part)
         .map_err(|e| e.to_string())?;
     let client = build_client()?;
-    let mut last = Err("无法下载视频包".into());
+    let mut last = Err(crate::preferences::general::text(
+        "无法下载视频包",
+        "Failed to download video pack",
+    )
+    .into());
     for url in urls(&key.1) {
         check_cancel(cancel)?;
         last = transfer(&client, &url, &mut archive, key, cancel);
@@ -314,7 +367,7 @@ fn run(key: &Key, cancel: &Arc<AtomicBool>) -> Result<(), String> {
         .get(key)
         .is_some_and(|job| Arc::ptr_eq(&job.cancel, cancel))
     {
-        return Err("下载已取消".into());
+        return Err(crate::preferences::general::text("下载已取消", "Download cancelled").into());
     }
     let result = install::swap(&base, &key.1, staged);
     if result.is_ok() {

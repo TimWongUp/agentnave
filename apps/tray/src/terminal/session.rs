@@ -175,11 +175,21 @@ impl Session {
 
         let pair = native_pty_system()
             .openpty(size(cols, rows))
-            .map_err(|error| format!("无法创建终端：{error}"))?;
-        let child = pair
-            .slave
-            .spawn_command(command)
-            .map_err(|error| format!("无法启动 CLI：{error}"))?;
+            .map_err(|error| {
+                format!(
+                    "{}{error}",
+                    crate::preferences::general::text(
+                        "无法创建终端：",
+                        "Failed to create terminal: "
+                    )
+                )
+            })?;
+        let child = pair.slave.spawn_command(command).map_err(|error| {
+            format!(
+                "{}{error}",
+                crate::preferences::general::text("无法启动 CLI：", "Failed to start CLI: ")
+            )
+        })?;
         // Only the CLI holds the terminal's other end, so reading ends once it and its children exit.
         drop(pair.slave);
         let reader = pair
@@ -252,12 +262,22 @@ impl Session {
     pub(crate) fn write(&self, bytes: &[u8]) -> Result<(), String> {
         let mut writer = self.writer.lock().unwrap_or_else(|p| p.into_inner());
         let Some(writer) = writer.as_mut() else {
-            return Err("终端已关闭".into());
+            return Err(
+                crate::preferences::general::text("终端已关闭", "Terminal is closed").into(),
+            );
         };
         writer
             .write_all(bytes)
             .and_then(|()| writer.flush())
-            .map_err(|error| format!("无法写入终端：{error}"))?;
+            .map_err(|error| {
+                format!(
+                    "{}{error}",
+                    crate::preferences::general::text(
+                        "无法写入终端：",
+                        "Failed to write to terminal: "
+                    )
+                )
+            })?;
         Ok(())
     }
 

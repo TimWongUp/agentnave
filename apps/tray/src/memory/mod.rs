@@ -11,6 +11,7 @@ mod tests;
 
 pub(crate) use request::request;
 
+use crate::preferences::general::text;
 use history::{Baseline, FileSig};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -20,32 +21,52 @@ use std::sync::{Mutex, MutexGuard};
 
 const DEFAULT_MEMORY_DIR: &str = ".agentnave-memory";
 /// The on-demand pages seeded into a memory root that holds no page at all yet (ADR-0152 §2).
-const DEFAULT_PAGES: [(&str, &str); 6] = [
-    (
-        "taste.md",
-        "品味：跨项目成立的个人审美取向与偏爱的具体作品、风格及理由（特定项目部件反馈仅可作简短举例，不把项目具体部件的评审决策当成品味记）；一句话的偏好或红线写 preferences.md，对 Agent 的做事要求不记",
-    ),
-    (
-        "people.md",
-        "人物：家人、朋友、同事的称呼、关系、生日和近况；不记用户本人",
-    ),
-    (
-        "life.md",
-        "生活：住处、交通、作息、饮食、爱好、财务、物品存放；不记设备和工作",
-    ),
-    (
-        "work.md",
-        "工作：职业、所在组织、岗位与职责；长期项目写 projects.md",
-    ),
-    (
-        "projects.md",
-        "项目：长期项目，每项一行：名称、简介、真源、阶段；不记项目细节、命令和决策，踩坑写进该仓库 docs/lessons.md",
-    ),
-    (
-        "environment.md",
-        "环境：在用的设备、操作系统、常用工具和平台；不记密钥、排障经验和 agent 的做事方法",
-    ),
-];
+fn default_pages() -> [(&'static str, &'static str); 6] {
+    [
+        (
+            "taste.md",
+            text(
+                "品味：跨项目成立的个人审美取向与偏爱的具体作品、风格及理由（特定项目部件反馈仅可作简短举例，不把项目具体部件的评审决策当成品味记）；一句话的偏好或红线写 preferences.md，对 Agent 的做事要求不记",
+                "Taste: cross-project personal aesthetic preferences, favorite works, styles, and reasons (project-specific feedback may be cited briefly as an example, not stored as taste); put one-line preferences or hard rules in preferences.md and omit instructions for how agents work",
+            ),
+        ),
+        (
+            "people.md",
+            text(
+                "人物：家人、朋友、同事的称呼、关系、生日和近况；不记用户本人",
+                "People: names, relationships, birthdays, and updates for family, friends, and colleagues; omit the user",
+            ),
+        ),
+        (
+            "life.md",
+            text(
+                "生活：住处、交通、作息、饮食、爱好、财务、物品存放；不记设备和工作",
+                "Life: home, commute, routine, food, hobbies, finances, and where things are kept; omit devices and work",
+            ),
+        ),
+        (
+            "work.md",
+            text(
+                "工作：职业、所在组织、岗位与职责；长期项目写 projects.md",
+                "Work: profession, organization, role, and responsibilities; put long-term projects in projects.md",
+            ),
+        ),
+        (
+            "projects.md",
+            text(
+                "项目：长期项目，每项一行：名称、简介、真源、阶段；不记项目细节、命令和决策，踩坑写进该仓库 docs/lessons.md",
+                "Projects: long-term projects, one per line with name, summary, source of truth, and stage; omit project details, commands, and decisions (put lessons in the repo's docs/lessons.md)",
+            ),
+        ),
+        (
+            "environment.md",
+            text(
+                "环境：在用的设备、操作系统、常用工具和平台；不记密钥、排障经验和 agent 的做事方法",
+                "Environment: devices, operating systems, common tools, and platforms in use; omit secrets, troubleshooting notes, and agent workflow rules",
+            ),
+        ),
+    ]
+}
 static MEMORY_SYNC: Mutex<()> = Mutex::new(());
 
 /// Whether general memory runs (ADR-0181). Off, or not known yet, nothing here starts or writes.
@@ -93,25 +114,31 @@ pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: 
     if memory_root == default_root(home)
         && let Err(error) = crate::data_files::create_private_dir(memory_root)
     {
-        eprintln!("无法创建记忆根 {}：{error}", memory_root.display());
+        eprintln!(
+            "Failed to create memory root {}: {error}",
+            memory_root.display()
+        );
         return;
     }
     if !crate::bots::store::plain_dir(memory_root) || has_markdown(memory_root) {
         return;
     }
-    for (name, description) in DEFAULT_PAGES
+    for (name, description) in default_pages()
         .into_iter()
         .chain(l0::FIXED_FILES.map(|name| (name, "")))
     {
         let path = memory_root.join(name);
-        let text = if description.is_empty() {
+        let content = if description.is_empty() {
             String::new()
         } else {
             format!("---\ndescription: \"{description}\"\n---\n")
         };
-        match pages::write_new_page(&path, &text) {
+        match pages::write_new_page(&path, &content) {
             Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
-                eprintln!("无法创建默认记忆页 {}：{error}", path.display());
+                eprintln!(
+                    "Failed to create default memory page {}: {error}",
+                    path.display()
+                );
             }
             _ => {}
         }
@@ -181,7 +208,7 @@ where
         }
     });
     if let Err(error) = crate::settings::save_with_home(data_root, &doc, Some(home)) {
-        eprintln!("无法初始化记忆设置：{error}");
+        eprintln!("Failed to initialize memory settings: {error}");
     }
 }
 
@@ -218,7 +245,7 @@ pub(crate) fn sync_apps_settings(data_root: &Path, hosts: &crate::hosts::Hosts) 
         if let Err(error) =
             crate::settings::save_with_home(data_root, &doc, Some(&hosts.context.home))
         {
-            eprintln!("无法更新 memory.apps：{error}");
+            eprintln!("Failed to update memory.apps: {error}");
         }
     }
     next_apps
@@ -348,7 +375,7 @@ impl Watcher {
         if fs::symlink_metadata(&legacy).is_ok_and(|meta| meta.is_file())
             && let Err(error) = fs::remove_file(&legacy)
         {
-            eprintln!("无法删除旧的 {}：{error}", legacy.display());
+            eprintln!("Failed to remove legacy {}: {error}", legacy.display());
         }
         let root = effective_root(&self.data_root, &self.home);
         // Missing on first run and missing after a successful scan are different states.
@@ -459,7 +486,7 @@ fn record_history_locked(data_root: &Path, root: &Path, scan: &mut history::Scan
         let now_iso = crate::time_format::iso(now);
         let (entries, newly_claimed) = history::attribute_diffs(&diffs, &manifests, &now_iso);
         if let Err(error) = history::append_entries_and_prune(data_root, &entries, now) {
-            eprintln!("无法记录记忆改动历史：{error}");
+            eprintln!("Failed to record memory change history: {error}");
             return Some(false);
         }
         claimed = base.claimed_manifests;
@@ -474,7 +501,7 @@ fn record_history_locked(data_root: &Path, root: &Path, scan: &mut history::Scan
             claimed_manifests: claimed,
         },
     ) {
-        eprintln!("无法更新记忆基线：{error}");
+        eprintln!("Failed to update memory baseline: {error}");
         return Some(false);
     }
     Some(true)

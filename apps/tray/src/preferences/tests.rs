@@ -323,3 +323,30 @@ fn updates_auto_check_is_a_boolean() {
         json!(false)
     );
 }
+
+#[test]
+fn preferences_validation_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [
+            json!("not-an-object"),
+            json!({"unknown": {"k": 1}}),
+            json!({"updates": {"auto_check": "off"}}),
+            json!({"updates": {"check_hours": 5}}),
+            json!({"alerts": {"threshold": 20}}),
+            json!({"isolated_cleanup": {"idle_days": 10}}),
+            json!({"hints": {"decision_picker": false}}),
+            json!({"onboarding": {"typo": true}}),
+        ] {
+            let err = update(dir.path(), &bad).unwrap_err();
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error for {bad}: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error for {bad}: {err}"
+            );
+        }
+    });
+}

@@ -376,7 +376,7 @@ pub(super) fn run_with(
         };
         if let Err(e) = file_with(&mut conn, provider, &path, cwds, &mut resolver, scan_now) {
             complete = false;
-            eprintln!("用量日志 {}：{e}", path.display());
+            eprintln!("Usage log scan failed for {}: {e}", path.display());
         }
     }
     let mut resolve_fn = |e: &Event| resolver.resolve(e);
@@ -390,7 +390,7 @@ pub(super) fn run_with(
         &mut resolve_fn,
     ) {
         complete = false;
-        eprintln!("用量日志 {}：{e}", zcode_db.display());
+        eprintln!("Usage log scan failed for {}: {e}", zcode_db.display());
     }
     let opencode_db = discover::opencode_db();
     if let Err(e) = zcode::scan_provider(
@@ -402,7 +402,7 @@ pub(super) fn run_with(
         &mut resolve_fn,
     ) {
         complete = false;
-        eprintln!("用量日志 {}：{e}", opencode_db.display());
+        eprintln!("Usage log scan failed for {}: {e}", opencode_db.display());
     }
     for hermes_db in discover::hermes_dbs() {
         if let Err(e) = hermes::scan_with(
@@ -413,16 +413,16 @@ pub(super) fn run_with(
             &mut resolve_fn,
         ) {
             complete = false;
-            eprintln!("用量日志 {}：{e}", hermes_db.display());
+            eprintln!("Usage log scan failed for {}: {e}", hermes_db.display());
         }
     }
     let devin_db = discover::devin_db();
     if let Err(e) = zcode::scan_devin(&mut conn, &devin_db, scan_now, &mut resolve_fn) {
         complete = false;
-        eprintln!("用量日志 {}：{e}", devin_db.display());
+        eprintln!("Usage log scan failed for {}: {e}", devin_db.display());
     }
     if let Err(e) = db::prune(&mut conn, scan_now) {
-        eprintln!("用量库清理失败：{e}");
+        eprintln!("Usage database prune failed: {e}");
     }
     Ok(complete.then_some(scan_now))
 }

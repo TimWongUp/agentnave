@@ -6,11 +6,19 @@ pub(crate) fn safe_path(path: &Path, home: &Path) -> Result<(), String> {
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
-        return Err("write_failed:配置路径必须是无父目录跳转的绝对路径".into());
+        return Err(crate::preferences::general::text(
+            "write_failed:配置路径必须是无父目录跳转的绝对路径",
+            "write_failed:Config path must be an absolute path without parent traversal",
+        )
+        .into());
     }
     for ancestor in path.ancestors() {
         if ancestor != home && ancestor.is_symlink() {
-            return Err("symlink_path:配置路径经过符号链接，请手动处理".into());
+            return Err(crate::preferences::general::text(
+                "symlink_path:配置路径经过符号链接，请手动处理",
+                "symlink_path:Config path traverses a symlink; please handle it manually",
+            )
+            .into());
         }
     }
     Ok(())

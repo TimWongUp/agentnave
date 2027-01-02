@@ -44,7 +44,10 @@ pub fn request(root: &Path, method: &str, path: &str, action: Option<&str>) -> R
         });
     }
     if method != "GET" {
-        return Response::error(405, "此路由只接受 GET");
+        return Response::error(
+            405,
+            crate::preferences::general::text("此路由只接受 GET", "This route only accepts GET"),
+        );
     }
     if path == "/app/storage" {
         return match bytes(root) {
@@ -58,7 +61,13 @@ pub fn request(root: &Path, method: &str, path: &str, action: Option<&str>) -> R
             .strip_prefix("days=")
             .and_then(|days| days.parse::<u64>().ok());
         let Some(days @ (30 | 90 | 180)) = days else {
-            return Response::error(400, "days 必须为 30、90 或 180");
+            return Response::error(
+                400,
+                crate::preferences::general::text(
+                    "days 必须为 30、90 或 180",
+                    "days must be 30, 90, or 180",
+                ),
+            );
         };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -71,7 +80,13 @@ pub fn request(root: &Path, method: &str, path: &str, action: Option<&str>) -> R
             Err(error) => Response::error(500, &error),
         };
     }
-    Response::error(400, "缺少有效的存储路由或 days 参数")
+    Response::error(
+        400,
+        crate::preferences::general::text(
+            "缺少有效的存储路由或 days 参数",
+            "Missing valid storage route or days parameter",
+        ),
+    )
 }
 
 fn open(root: &Path) -> io::Result<()> {

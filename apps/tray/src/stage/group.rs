@@ -131,14 +131,20 @@ impl Group {
             .previous_host
             .as_deref()
             .map(|host| boss_label(Some(host), None))
-            .unwrap_or("这个工作区");
+            .unwrap_or_else(|| crate::preferences::general::text("这个工作区", "this workspace"));
         let label = boss_label(host, self.app);
         let handoff = if self.handoff.pending {
             Some("pending")
         } else {
             self.handoff.changed.then_some("changed")
         };
-        let took_over = (handoff == Some("changed")).then(|| format!("{label} 接手了 {previous}"));
+        let took_over = (handoff == Some("changed")).then(|| {
+            crate::preferences::general::text(
+                &format!("{label} 接手了 {previous}"),
+                &format!("{label} took over from {previous}"),
+            )
+            .to_owned()
+        });
         // A workspace handed on again keeps its former boss while it waits for the next one.
         let previous_host = self
             .handoff
@@ -631,11 +637,19 @@ impl Group {
             };
             let to_label = boss_label(self.handoff.host.as_deref(), self.app);
             let text = match self.handoff.previous_host.as_deref() {
-                Some(from) => format!(
-                    "{} 交出工作区，{to_label} 已接手",
-                    boss_label(Some(from), None)
-                ),
-                None => format!("工作区已交出，{to_label} 已接手"),
+                Some(from) => {
+                    let from_label = boss_label(Some(from), None);
+                    crate::preferences::general::text(
+                        &format!("{from_label} 交出工作区，{to_label} 已接手"),
+                        &format!("{from_label} handed off workspace; {to_label} took over"),
+                    )
+                    .to_owned()
+                }
+                None => crate::preferences::general::text(
+                    &format!("工作区已交出，{to_label} 已接手"),
+                    &format!("Workspace handed off; {to_label} took over"),
+                )
+                .to_owned(),
             };
             self.messages.push(handoff_card(
                 format!("{}:handoff:{released}", self.id),
@@ -662,9 +676,20 @@ impl Group {
             .flatten();
         for (index, link) in self.handoff_links.iter().enumerate() {
             let text = if link.target_boss == crate::manage::MARKED_BY_USER {
-                format!("{from_label} 交出工作区，已标为已接手")
+                crate::preferences::general::text(
+                    &format!("{from_label} 交出工作区，已标为已接手"),
+                    &format!("{from_label} handed off workspace (marked as taken over)"),
+                )
+                .to_owned()
             } else {
-                format!("{from_label} 交出工作区，已由 {} 接手", link.label)
+                crate::preferences::general::text(
+                    &format!("{from_label} 交出工作区，已由 {} 接手", link.label),
+                    &format!(
+                        "{from_label} handed off workspace; taken over by {}",
+                        link.label
+                    ),
+                )
+                .to_owned()
             };
             let detail = if latest_claim == Some(index) {
                 json!(self.handoff.note)
@@ -682,7 +707,11 @@ impl Group {
         if self.handoff.pending
             && let Some(released) = self.handoff.released.as_deref()
         {
-            let text = format!("{from_label} 交出工作区，等待接手");
+            let text = crate::preferences::general::text(
+                &format!("{from_label} 交出工作区，等待接手"),
+                &format!("{from_label} handed off workspace, awaiting takeover"),
+            )
+            .to_owned();
             self.messages.push(handoff_card(
                 format!("{}:handoff:pending", self.id),
                 released,
@@ -896,7 +925,10 @@ fn handoff_card(id: String, time: &str, text: &str, detail: Value, status: Optio
         time,
         "",
         "handoff",
-        json!({"role": "system", "label": "工作区交接"}),
+        json!({
+            "role": "system",
+            "label": crate::preferences::general::text("工作区交接", "Workspace handoff"),
+        }),
         text,
     );
     message["detail"] = detail;

@@ -70,12 +70,18 @@ pub(super) fn check_patch(document: &Value) -> Result<(), String> {
     let Some(patch) = document.get("extensions") else {
         return Ok(());
     };
-    let values = patch.as_object().ok_or("extensions 必须为对象")?;
+    let values = patch.as_object().ok_or_else(|| {
+        crate::preferences::general::text("extensions 必须为对象", "extensions must be an object")
+    })?;
     match KEYS
         .iter()
         .find(|key| values.get(**key).is_some_and(|value| !value.is_boolean()))
     {
-        Some(key) => Err(format!("extensions.{key} 必须为布尔值")),
+        Some(key) => Err(crate::preferences::general::text(
+            &format!("extensions.{key} 必须为布尔值"),
+            &format!("extensions.{key} must be a boolean"),
+        )
+        .to_owned()),
         None => Ok(()),
     }
 }

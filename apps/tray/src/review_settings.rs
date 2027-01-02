@@ -4,6 +4,7 @@
 //! is on, so a save writes only the fields the user picked.
 
 use crate::data_files::write_atomic;
+use crate::preferences::general::text;
 use crate::response::{Response, with_payload};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -20,21 +21,37 @@ static SAVING: Mutex<()> = Mutex::new(());
 fn check_switches<'a>(fields: impl Iterator<Item = (&'a String, &'a Value)>) -> Result<(), String> {
     for (key, value) in fields {
         if !SWITCHES.contains(&key.as_str()) {
-            return Err(format!("{FILE} 含未知字段 {key}"));
+            return Err(text(
+                &format!("{FILE} 含未知字段 {key}"),
+                &format!("{FILE} contains unknown field {key}"),
+            )
+            .to_owned());
         }
         if !value.is_boolean() {
-            return Err(format!("{FILE} 的 {key} 必须为布尔值"));
+            return Err(text(
+                &format!("{FILE} 的 {key} 必须为布尔值"),
+                &format!("{FILE} field {key} must be a boolean"),
+            )
+            .to_owned());
         }
     }
     Ok(())
 }
 
 pub(crate) fn validate(document: &Value) -> Result<(), String> {
-    let top = document
-        .as_object()
-        .ok_or_else(|| format!("{FILE} 必须为对象"))?;
+    let top = document.as_object().ok_or_else(|| {
+        text(
+            &format!("{FILE} 必须为对象"),
+            &format!("{FILE} must be an object"),
+        )
+        .to_owned()
+    })?;
     if top.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err(format!("{FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{FILE} 的 version 必须为 1"),
+            &format!("{FILE} version must be 1"),
+        )
+        .to_owned());
     }
     check_switches(top.iter().filter(|(key, _)| *key != "version"))
 }
@@ -44,11 +61,28 @@ pub fn read(root: &Path) -> Result<Value, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(json!({"version": 1})),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let document =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
-    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    let document = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
+    validate(&document).map_err(|error| {
+        text(
+            &format!("{FILE} 格式错误：{error}"),
+            &format!("{FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     Ok(document)
 }
 
@@ -63,9 +97,21 @@ pub(crate) fn request(root: &Path, method: &str, action: Option<&str>, body: &[u
         }
         "POST" => with_payload(action, body, |payload| match payload.as_object() {
             Some(picked) if !picked.is_empty() => save_request(root, picked),
-            _ => Response::error(400, "请求必须为至少含一个开关的对象"),
+            _ => Response::error(
+                400,
+                text(
+                    "请求必须为至少含一个开关的对象",
+                    "Request must be an object containing at least one switch",
+                ),
+            ),
         }),
-        _ => Response::error(405, "此路由只接受 GET 或 POST"),
+        _ => Response::error(
+            405,
+            text(
+                "此路由只接受 GET 或 POST",
+                "This route only accepts GET or POST",
+            ),
+        ),
     }
 }
 

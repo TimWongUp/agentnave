@@ -1,10 +1,14 @@
 //! Where the first-run guide stands: shown, finished, or skipped by the user.
+use crate::preferences::general::text;
 use serde_json::Value;
 
 pub(super) fn validate(field: &str, value: &Value) -> Result<(), String> {
     match field {
         "state" => super::one_of(value, &["active", "done", "skipped"], "onboarding.state"),
-        _ => Err(format!("未知的设置项：onboarding.{field}")),
+        _ => Err(format!(
+            "{}onboarding.{field}",
+            text("未知的设置项：", "Unknown setting: ")
+        )),
     }
 }
 

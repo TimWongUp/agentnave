@@ -60,8 +60,13 @@ pub(crate) fn create_private_dir(path: &Path) -> std::io::Result<()> {
 
 /// Replace `name` under `root` atomically: a unique sibling file, synced, then renamed.
 pub(crate) fn write_atomic(root: &Path, name: &str, document: &Value) -> Result<(), String> {
-    let mut bytes =
-        serde_json::to_vec_pretty(document).map_err(|error| format!("无法保存 {name}：{error}"))?;
+    let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| {
+        crate::preferences::general::text(
+            &format!("无法保存 {name}：{error}"),
+            &format!("Failed to save {name}: {error}"),
+        )
+        .to_owned()
+    })?;
     bytes.push(b'\n');
     write_atomic_bytes(root, name, &bytes)
 }
@@ -77,7 +82,13 @@ pub(crate) fn write_atomic_bytes(root: &Path, name: &str, bytes: &[u8]) -> Resul
         temporary.persist(root.join(name))?;
         Ok(())
     };
-    write().map_err(|error| format!("无法保存 {name}：{error}"))
+    write().map_err(|error| {
+        crate::preferences::general::text(
+            &format!("无法保存 {name}：{error}"),
+            &format!("Failed to save {name}: {error}"),
+        )
+        .to_owned()
+    })
 }
 
 /// A file a first-run step reads: None when it is missing or damaged, which its settings page
@@ -86,7 +97,11 @@ pub(crate) fn read_to_migrate(root: &Path, name: &str) -> Result<Option<Value>, 
     match fs::read(root.join(name)) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("无法读取 {name}：{error}")),
+        Err(error) => Err(crate::preferences::general::text(
+            &format!("无法读取 {name}：{error}"),
+            &format!("Failed to read {name}: {error}"),
+        )
+        .to_owned()),
     }
 }
 

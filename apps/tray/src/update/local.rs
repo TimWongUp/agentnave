@@ -1,6 +1,7 @@
 //! The local installers (macOS and Windows) use the tray's embedded wheel and service layout
 //! without starting the UI.
 use super::*;
+use crate::preferences::general::text;
 
 pub(crate) fn entry() {
     let mut args = std::env::args_os().skip(1);
@@ -17,7 +18,13 @@ pub(crate) fn entry() {
             .next()
             .map(PathBuf::from)
             .filter(|path| path.is_absolute() && args.next().is_none())
-            .ok_or_else(|| "需要提供应用数据目录的绝对路径".to_owned())
+            .ok_or_else(|| {
+                text(
+                    "需要提供应用数据目录的绝对路径",
+                    "An absolute path to the app data directory is required",
+                )
+                .to_owned()
+            })
             .and_then(|app_data| local_service(&app_data, action == "--activate-embedded-service")),
         _ => return,
     };
@@ -30,12 +37,17 @@ pub(crate) fn entry() {
 
 fn local_service(app_data: &Path, activate: bool) -> Result<(), String> {
     if crate::PREVIEW || !INSTALL_VERSION.contains('+') {
-        return Err("本机安装需要带独立构建号的非预览版".into());
+        return Err(text(
+            "本机安装需要带独立构建号的非预览版",
+            "Local installation requires a non-preview build with an explicit build number",
+        )
+        .into());
     }
     let dirs = slot_dirs(
         app_data,
         &ToolDirs {
-            home: dirs::home_dir().ok_or("无法定位用户目录")?,
+            home: dirs::home_dir()
+                .ok_or_else(|| text("无法定位用户目录", "Could not locate home directory"))?,
             tools: PathBuf::new(),
             bin: PathBuf::new(),
             network: std::env::vars().collect(),
@@ -73,9 +85,14 @@ fn local_service(app_data: &Path, activate: bool) -> Result<(), String> {
             if active.is_some_and(|value| value["version"].as_str() == Some(INSTALL_VERSION))
                 || marker.exists()
             {
-                return Err("已有服务槽位不完整，请先回滚或清理".into());
+                return Err(text(
+                    "已有服务槽位不完整，请先回滚或清理",
+                    "Existing service slot is incomplete; roll back or clean it up first",
+                )
+                .into());
             }
-            let uv = find_uv().ok_or("未找到 uv，请先安装 uv")?;
+            let uv = find_uv()
+                .ok_or_else(|| text("未找到 uv，请先安装 uv", "uv not found; install uv first"))?;
             install_service(&uv, &dirs)?;
         }
         Some(lease)
@@ -83,11 +100,19 @@ fn local_service(app_data: &Path, activate: bool) -> Result<(), String> {
         None
     };
     if !ready() {
-        return Err("嵌入服务安装不完整".into());
+        return Err(text(
+            "嵌入服务安装不完整",
+            "Embedded service installation is incomplete",
+        )
+        .into());
     }
     cleanup::register(&env);
     if fs::read(marker).as_deref().ok() != Some(b"1") {
-        return Err("无法登记服务槽位的运行租约".into());
+        return Err(text(
+            "无法登记服务槽位的运行租约",
+            "Failed to register runtime lease for the service slot",
+        )
+        .into());
     }
     if activate {
         activate_slot(app_data, INSTALL_VERSION, &dirs)?;

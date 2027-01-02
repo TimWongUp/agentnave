@@ -166,8 +166,13 @@ pub fn clear(
     scope: Scope,
 ) -> Result<(), String> {
     let lock_path = root.join("locks/provider-health.lock");
-    fs::create_dir_all(lock_path.parent().unwrap())
-        .map_err(|_| "暂时无法更新冷却状态，请稍后重试".to_string())?;
+    fs::create_dir_all(lock_path.parent().unwrap()).map_err(|_| {
+        crate::preferences::general::text(
+            "暂时无法更新冷却状态，请稍后重试",
+            "Unable to update cooldown status right now; try again later",
+        )
+        .to_string()
+    })?;
     for _ in 0..5 {
         let mut options = OpenOptions::new();
         #[cfg(windows)]
@@ -181,9 +186,20 @@ pub fn clear(
             .create(true)
             .truncate(false)
             .open(&lock_path)
-            .map_err(|_| "暂时无法更新冷却状态，请稍后重试".to_string())?;
-        lock.try_lock()
-            .map_err(|_| "CLI 冷却状态正忙，请重试".to_string())?;
+            .map_err(|_| {
+                crate::preferences::general::text(
+                    "暂时无法更新冷却状态，请稍后重试",
+                    "Unable to update cooldown status right now; try again later",
+                )
+                .to_string()
+            })?;
+        lock.try_lock().map_err(|_| {
+            crate::preferences::general::text(
+                "CLI 冷却状态正忙，请重试",
+                "CLI cooldown status is busy; try again",
+            )
+            .to_string()
+        })?;
         if !same_file(&lock, &lock_path) {
             continue;
         }
@@ -195,7 +211,11 @@ pub fn clear(
         let _ = fs::remove_file(&lock_path);
         return result;
     }
-    Err("CLI 冷却状态正忙，请重试".into())
+    Err(crate::preferences::general::text(
+        "CLI 冷却状态正忙，请重试",
+        "CLI cooldown status is busy; try again",
+    )
+    .into())
 }
 
 fn clear_locked(
@@ -209,23 +229,44 @@ fn clear_locked(
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(_) => {
-            return Err(format!(
-                "无法读取冷却状态文件（{}），请检查文件权限后重试",
-                path.display()
-            ));
+            return Err(crate::preferences::general::text(
+                &format!(
+                    "无法读取冷却状态文件（{}），请检查文件权限后重试",
+                    path.display()
+                ),
+                &format!(
+                    "Failed to read cooldown status file ({}); check file permissions and try again",
+                    path.display()
+                ),
+            )
+            .to_owned());
         }
     };
     let mut document: Value = serde_json::from_slice(&bytes).map_err(|_| {
-        format!(
-            "冷却状态文件（{}）格式损坏，删除该文件即可清除全部冷却",
-            path.display()
+        crate::preferences::general::text(
+            &format!(
+                "冷却状态文件（{}）格式损坏，删除该文件即可清除全部冷却",
+                path.display()
+            ),
+            &format!(
+                "Cooldown status file ({}) is corrupted; delete it to clear all cooldowns",
+                path.display()
+            ),
         )
+        .to_owned()
     })?;
     if document["version"].as_i64() != Some(1) {
-        return Err(format!(
-            "冷却状态文件（{}）版本不受支持，删除该文件即可清除全部冷却",
-            path.display()
-        ));
+        return Err(crate::preferences::general::text(
+            &format!(
+                "冷却状态文件（{}）版本不受支持，删除该文件即可清除全部冷却",
+                path.display()
+            ),
+            &format!(
+                "Cooldown status file ({}) version is unsupported; delete it to clear all cooldowns",
+                path.display()
+            ),
+        )
+        .to_owned());
     }
     if let (Scope::Frozen(model), true) = (scope, document["providers"].is_object()) {
         if clear_freeze(
@@ -239,10 +280,17 @@ fn clear_locked(
         return Ok(());
     }
     let providers = document["providers"].as_object_mut().ok_or_else(|| {
-        format!(
-            "冷却状态文件（{}）格式损坏，删除该文件即可清除全部冷却",
-            path.display()
+        crate::preferences::general::text(
+            &format!(
+                "冷却状态文件（{}）格式损坏，删除该文件即可清除全部冷却",
+                path.display()
+            ),
+            &format!(
+                "Cooldown status file ({}) is corrupted; delete it to clear all cooldowns",
+                path.display()
+            ),
         )
+        .to_owned()
     })?;
     let changed = match providers.get_mut(provider) {
         Some(item) => match account {
@@ -359,27 +407,58 @@ pub(crate) fn request(
             .as_str()
             .filter(|p| crate::providers::PROVIDERS.contains(p))
         else {
-            return Response::error(400, "需要有效的 CLI");
+            return Response::error(
+                400,
+                crate::preferences::general::text("需要有效的 CLI", "A valid CLI is required"),
+            );
         };
         if !payload["model"].is_null() && payload["model"].as_str().is_none_or(str::is_empty) {
-            return Response::error(400, "需要有效的模型");
+            return Response::error(
+                400,
+                crate::preferences::general::text("需要有效的模型", "A valid model is required"),
+            );
         }
         if !payload["group"].is_null() && payload["group"].as_str().is_none_or(str::is_empty) {
-            return Response::error(400, "需要有效的额度组");
+            return Response::error(
+                400,
+                crate::preferences::general::text(
+                    "需要有效的额度组",
+                    "A valid quota group is required",
+                ),
+            );
         }
         if !payload["account"].is_null()
             && !payload["account"]
                 .as_str()
                 .is_some_and(crate::accounts::valid_id)
         {
-            return Response::error(400, "需要有效的账号");
+            return Response::error(
+                400,
+                crate::preferences::general::text("需要有效的账号", "A valid account is required"),
+            );
         }
         let account = payload["account"].as_str();
         let frozen = payload["frozen"].as_bool() == Some(true);
         let scope = match (payload["model"].as_str(), payload["group"].as_str()) {
             (model, None) if frozen => Scope::Frozen(model),
-            (_, Some(_)) if frozen => return Response::error(400, "冻结没有额度组"),
-            (Some(_), Some(_)) => return Response::error(400, "模型与额度组只能选一个"),
+            (_, Some(_)) if frozen => {
+                return Response::error(
+                    400,
+                    crate::preferences::general::text(
+                        "冻结没有额度组",
+                        "Frozen entries do not have a quota group",
+                    ),
+                );
+            }
+            (Some(_), Some(_)) => {
+                return Response::error(
+                    400,
+                    crate::preferences::general::text(
+                        "模型与额度组只能选一个",
+                        "Specify either a model or a quota group, not both",
+                    ),
+                );
+            }
             (Some(model), None) => Scope::Model(model),
             (None, Some(group)) => Scope::Group(group),
             (None, None) => Scope::Cli,

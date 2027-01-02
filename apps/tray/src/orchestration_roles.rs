@@ -1,5 +1,6 @@
 //! The fixed role catalog the server, the App and the generated rules share, plus shared seat
 //! metadata checks mirrored from `src/agentnave/orchestration_roles.py`.
+use crate::preferences::general::text;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
@@ -123,9 +124,13 @@ pub(crate) fn printable_text(text: Option<&str>, limit: usize) -> bool {
 }
 
 pub(crate) fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
-    value
-        .as_object()
-        .ok_or_else(|| format!("{what} 必须为对象"))
+    value.as_object().ok_or_else(|| {
+        text(
+            &format!("{what} 必须为对象"),
+            &format!("{what} must be an object"),
+        )
+        .to_owned()
+    })
 }
 
 /// Validates the metadata fields shared by `CustomSeat` and `T3Seat` (`SeatMetadata` on the server).
@@ -133,42 +138,73 @@ pub(crate) fn validate_seat_metadata(
     fields: &Map<String, Value>,
     what: &str,
 ) -> Result<(), String> {
-    let text = |key: &str| fields.get(key).and_then(Value::as_str);
-    if !text("id").is_some_and(valid_id) {
-        return Err(format!("{what} 的标识无效"));
+    let str_field = |key: &str| fields.get(key).and_then(Value::as_str);
+    if !str_field("id").is_some_and(valid_id) {
+        return Err(text(
+            &format!("{what} 的标识无效"),
+            &format!("{what} has an invalid ID"),
+        )
+        .to_owned());
     }
-    let kind = text("kind").unwrap_or_default();
+    let kind = str_field("kind").unwrap_or_default();
     let fixed = group_access(kind);
     if ![CUSTOM_KIND, IMAGE_KIND].contains(&kind) && fixed.is_none() {
-        return Err(format!("{what} 的类型无效"));
+        return Err(text(
+            &format!("{what} 的类型无效"),
+            &format!("{what} has an invalid kind"),
+        )
+        .to_owned());
     }
-    if !printable_text(text("role"), ROLE_MAX_CHARS) {
-        return Err(format!("{what} 的专业需为 1–{ROLE_MAX_CHARS} 个可打印字符"));
+    if !printable_text(str_field("role"), ROLE_MAX_CHARS) {
+        return Err(text(
+            &format!("{what} 的专业需为 1–{ROLE_MAX_CHARS} 个可打印字符"),
+            &format!("{what} role must be 1–{ROLE_MAX_CHARS} printable characters"),
+        )
+        .to_owned());
     }
-    if !printable_text(text("description"), DESCRIPTION_MAX_CHARS) {
-        return Err(format!(
-            "{what} 的说明需为 1–{DESCRIPTION_MAX_CHARS} 个可打印字符"
-        ));
+    if !printable_text(str_field("description"), DESCRIPTION_MAX_CHARS) {
+        return Err(text(
+            &format!("{what} 的说明需为 1–{DESCRIPTION_MAX_CHARS} 个可打印字符"),
+            &format!("{what} description must be 1–{DESCRIPTION_MAX_CHARS} printable characters"),
+        )
+        .to_owned());
     }
     if (kind != CUSTOM_KIND || fields.contains_key("access"))
-        && !matches!(text("access"), Some("read" | "write"))
+        && !matches!(str_field("access"), Some("read" | "write"))
     {
-        return Err(format!("{what} 的读写类型必须为 read 或 write"));
+        return Err(text(
+            &format!("{what} 的读写类型必须为 read 或 write"),
+            &format!("{what} access must be read or write"),
+        )
+        .to_owned());
     }
-    if fixed.is_some_and(|access| Some(access) != text("access")) {
-        return Err(format!("{what} 的读写类型与所属工位分组不符"));
+    if fixed.is_some_and(|access| Some(access) != str_field("access")) {
+        return Err(text(
+            &format!("{what} 的读写类型与所属工位分组不符"),
+            &format!("{what} access does not match its seat group"),
+        )
+        .to_owned());
     }
     if kind == IMAGE_KIND {
         // A null difficulty is as good as none, as the service reads it.
-        if text("access") != Some("write")
+        if str_field("access") != Some("write")
             || fields
                 .get("difficulty")
                 .is_some_and(|value| !value.is_null())
         {
-            return Err(format!("{what} 是生图工位，只能可写且没有难度"));
+            return Err(text(
+                &format!("{what} 是生图工位，只能可写且没有难度"),
+                &format!("{what} is an image seat; it must be write-only with no difficulty"),
+            )
+            .to_owned());
         }
-    } else if !text("difficulty").is_some_and(|difficulty| DIFFICULTIES.contains(&difficulty)) {
-        return Err(format!("{what} 的难度无效"));
+    } else if !str_field("difficulty").is_some_and(|difficulty| DIFFICULTIES.contains(&difficulty))
+    {
+        return Err(text(
+            &format!("{what} 的难度无效"),
+            &format!("{what} has an invalid difficulty"),
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -182,17 +218,29 @@ pub(crate) fn validate_seat_cards(seats: &[Value]) -> Result<(), String> {
 
     for (index, seat) in seats.iter().enumerate() {
         if !ids.insert(seat["id"].as_str().unwrap_or_default()) {
-            return Err(format!("工位标识重复：{}", seat["id"]));
+            return Err(text(
+                &format!("工位标识重复：{}", seat["id"]),
+                &format!("Duplicate seat ID: {}", seat["id"]),
+            )
+            .to_owned());
         }
         let (kind, role) = (seat["kind"].as_str(), seat["role"].as_str().map(trim_text));
         if !levels.insert((kind, role, seat["difficulty"].as_str())) {
-            return Err(format!("seats[{index}] 与同一张卡片的另一档重复"));
+            return Err(text(
+                &format!("seats[{index}] 与同一张卡片的另一档重复"),
+                &format!("seats[{index}] duplicates another difficulty on the same card"),
+            )
+            .to_owned());
         }
 
         if ![Some(CUSTOM_KIND), Some(IMAGE_KIND)].contains(&kind)
             && *group_roles.entry(kind).or_insert(role) != role
         {
-            return Err(format!("seats[{index}] 的分组对应了不同的名称"));
+            return Err(text(
+                &format!("seats[{index}] 的分组对应了不同的名称"),
+                &format!("seats[{index}] maps the same group to different role names"),
+            )
+            .to_owned());
         }
     }
     Ok(())
@@ -214,16 +262,31 @@ pub(crate) fn checked_groups(
             return Ok(legacy.filter_map(group).collect());
         }
         Some(Value::Array(picked)) => picked,
-        Some(_) => return Err("enabled_roles 必须为数组".into()),
+        Some(_) => {
+            return Err(text("enabled_roles 必须为数组", "enabled_roles must be an array").into());
+        }
     };
     let mut seen = HashSet::new();
     for role in picked {
-        let role = role.as_str().ok_or("enabled_roles 只能包含角色名")?;
+        let role = role.as_str().ok_or_else(|| {
+            text(
+                "enabled_roles 只能包含角色名",
+                "enabled_roles must contain only role names",
+            )
+        })?;
         if !known.contains(&role) {
-            return Err(format!("enabled_roles 含未知角色 {role}"));
+            return Err(text(
+                &format!("enabled_roles 含未知角色 {role}"),
+                &format!("enabled_roles contains unknown role {role}"),
+            )
+            .to_owned());
         }
         if !seen.insert(role) {
-            return Err(format!("enabled_roles 重复了角色 {role}"));
+            return Err(text(
+                &format!("enabled_roles 重复了角色 {role}"),
+                &format!("enabled_roles contains duplicate role {role}"),
+            )
+            .to_owned());
         }
     }
     Ok(known

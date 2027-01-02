@@ -1763,3 +1763,26 @@ fn the_extension_switch_starts_and_stops_general_memory() {
     assert!(!watcher.poll_if_changed());
     assert!(root.join("projects.md").is_file());
 }
+
+#[test]
+fn memory_l0_and_relocate_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = dir.path().join("mem");
+        std::fs::create_dir_all(&mem).unwrap();
+        let l0 = l0::generate(&mem);
+        assert!(l0.contains("Memory root:"), "unexpected l0: {l0}");
+        assert!(l0.contains("## Index"), "unexpected l0: {l0}");
+        assert!(
+            !l0.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "unexpected CJK in English L0: {l0}"
+        );
+
+        let err = relocate::relocate(dir.path(), dir.path(), "relative/path").unwrap_err();
+        assert!(err.contains("absolute path"), "unexpected error: {err}");
+        assert!(
+            !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "unexpected CJK in English error: {err}"
+        );
+    });
+}

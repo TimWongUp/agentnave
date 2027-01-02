@@ -6,22 +6,29 @@ use super::{
     Account, Kind, PROVIDER, absolute, auth, clean_label, managed_root, next_id, normalized, read,
     real, remember_id, save, writing,
 };
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The folder a path field names: `~` stands for the home folder, anything else must be absolute.
 /// A trailing separator is dropped, because the CLI keys its stored sign-in by the exact text.
-pub(super) fn expand(home: &Path, text: &str) -> Result<PathBuf, String> {
-    let text = text.trim();
+pub(super) fn expand(home: &Path, input: &str) -> Result<PathBuf, String> {
+    let input = input.trim();
     let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
-    let expanded = match text.strip_prefix('~') {
+    let expanded = match input.strip_prefix('~') {
         Some("") => home.to_owned(),
         Some(rest) if rest.starts_with(separators) => {
             home.join(rest.trim_start_matches(separators))
         }
-        _ if absolute(text) => PathBuf::from(text),
-        _ => return Err("请填写绝对路径，或以 ~ 开头".into()),
+        _ if absolute(input) => PathBuf::from(input),
+        _ => {
+            return Err(text(
+                "请填写绝对路径，或以 ~ 开头",
+                "Enter an absolute path or a path starting with ~",
+            )
+            .into());
+        }
     };
     let shown = expanded.display().to_string();
     let trimmed = shown.trim_end_matches(separators);
@@ -41,16 +48,24 @@ fn same(left: &Path, right: &Path) -> bool {
 /// folder nor one already registered.
 fn check(dir: &Path, default: &Path, registered: &[Account]) -> Result<(), String> {
     if !dir.exists() {
-        return Err("目录不存在".into());
+        return Err(text("目录不存在", "Directory does not exist").into());
     }
     if !dir.is_dir() {
-        return Err("这个路径不是文件夹".into());
+        return Err(text("这个路径不是文件夹", "This path is not a directory").into());
     }
     if same(dir, default) {
-        return Err("这是默认账号的目录".into());
+        return Err(text(
+            "这是默认账号的目录",
+            "This is the default account's directory",
+        )
+        .into());
     }
     match registered.iter().find(|account| same(dir, &account.dir)) {
-        Some(account) => Err(format!("这个目录已关联为“{}”", account.label)),
+        Some(account) => Err(text(
+            &format!("这个目录已关联为“{}”", account.label),
+            &format!("This directory is already linked as \"{}\"", account.label),
+        )
+        .to_owned()),
         None => Ok(()),
     }
 }
@@ -79,16 +94,18 @@ pub(super) fn candidates(dirs: &[PathBuf], program: Option<&Path>) -> Vec<Value>
             .map(|dir| {
                 scope.spawn(move || match program {
                     Some(program) => auth::status_with(program, Some(dir)),
-                    None => json!({"error": "这个 CLI 没有安装"}),
+                    None => {
+                        json!({"error": text("这个 CLI 没有安装", "This CLI is not installed")})
+                    }
                 })
             })
             .collect();
         dirs.iter()
             .zip(reads)
             .map(|(dir, read)| {
-                let state = read
-                    .join()
-                    .unwrap_or_else(|_| json!({"error": "无法读取登录状态"}));
+                let state = read.join().unwrap_or_else(
+                    |_| json!({"error": text("无法读取登录状态", "Failed to read sign-in status")}),
+                );
                 let name = dir.file_name().unwrap_or_default().to_string_lossy();
                 json!({"dir": dir.display().to_string(), "name": name, "state": state})
             })
@@ -110,7 +127,12 @@ pub(super) fn link(
     let mut accounts = read(root)?;
     check(&dir, default, &accounts)?;
     let managed = managed_root(home, PROVIDER);
-    fs::create_dir_all(&managed).map_err(|error| format!("无法保存账号：{error}"))?;
+    fs::create_dir_all(&managed).map_err(|error| {
+        format!(
+            "{}{error}",
+            text("无法保存账号：", "Failed to save account: ")
+        )
+    })?;
     let account = Account {
         id: next_id(&accounts, home),
         provider: PROVIDER.to_owned(),

@@ -1,5 +1,6 @@
 //! One-time hints the user has put away; a hint once dismissed never shows again.
 
+use crate::preferences::general::text;
 use serde_json::Value;
 
 /// The hints the pages know: the decision model is set up while the boss still picks the seats.
@@ -7,11 +8,18 @@ const HINTS: &[&str] = &["decision_picker"];
 
 pub(super) fn validate(field: &str, value: &Value) -> Result<(), String> {
     if !HINTS.contains(&field) {
-        return Err(format!("未知的设置项：hints.{field}"));
+        return Err(format!(
+            "{}hints.{field}",
+            text("未知的设置项：", "Unknown setting: ")
+        ));
     }
     match value {
         Value::Bool(true) => Ok(()),
-        _ => Err(format!("hints.{field} 只能为 true")),
+        _ => Err(text(
+            &format!("hints.{field} 只能为 true"),
+            &format!("hints.{field} must be true"),
+        )
+        .to_owned()),
     }
 }
 

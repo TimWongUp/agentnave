@@ -1503,3 +1503,27 @@ fn audit_run_projection_sanitizes_status_reason_and_stats_fields() {
     assert!(items[0].get("reason_code").is_none());
     assert_eq!(items[0]["stats"], json!({"sources": 2, "added": 1}));
 }
+
+#[test]
+fn dream_validation_and_page_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let errors = [
+            store::validate(&json!({"version": 1, "enabled": true})).unwrap_err(),
+            store::validate(&json!({"version": 1, "time": "bad"})).unwrap_err(),
+            run::plan_items(&json!({})).unwrap_err(),
+            super::resolve_memory_page(dir.path(), "../escape.md").unwrap_err(),
+            super::resolve_memory_page(dir.path(), "missing.md").unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error: {err}"
+            );
+        }
+    });
+}

@@ -727,7 +727,7 @@ fn build_main(app: &AppHandle, label: &str, target: Url) {
         .build();
     if let Ok(window) = built {
         if let Err(error) = preferences::runtime::zoom(&window) {
-            eprintln!("无法设置窗口缩放：{error}");
+            eprintln!("Failed to set window zoom: {error}");
         }
         let tracked = window.clone();
         window.on_window_event(move |event| match event {

@@ -33,7 +33,10 @@ const MAX_ERROR_CHARS: usize = 2000;
 
 pub(crate) fn request(reader: &Reader, method: &str, path: &str) -> Response {
     if method != "GET" {
-        return Response::error(405, "此路由只接受 GET");
+        return Response::error(
+            405,
+            crate::preferences::general::text("此路由只接受 GET", "This route only accepts GET"),
+        );
     }
     if path != "/app/seat-picks" {
         return Response::not_found();

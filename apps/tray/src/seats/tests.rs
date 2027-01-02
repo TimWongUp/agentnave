@@ -737,3 +737,26 @@ fn candidate_weights_take_one_to_ten_on_task_seats_and_leave_one_out() {
     drawn["fallbacks"] = json!([{"provider": "claude", "model": "opus", "weight": 2}]);
     assert!(validate(&table(vec![drawn])).is_err());
 }
+
+#[test]
+fn seats_validation_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let mut bad_seat = custom("custom-0", "Debug", "easy");
+        bad_seat["provider"] = json!("unknown-cli");
+        let errors = [
+            validate(&json!({"version": 2, "seats": []})).unwrap_err(),
+            validate(&json!({"version": 1, "picker": "other", "seats": []})).unwrap_err(),
+            validate(&table(vec![bad_seat])).unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error: {err}"
+            );
+        }
+    });
+}
