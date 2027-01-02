@@ -41,15 +41,69 @@
   // Bilingual text: the page's <html lang> carries the App's interface language. The App sets
   // it when serving the page, including the system language, before any text is built.
   const root = document.documentElement;
-  const L = (zh, en) => (root.lang.startsWith("en") ? en : zh);
+  const PSEUDO = (() => {
+    try {
+      return typeof location !== "undefined"
+        && typeof URLSearchParams === "function"
+        && new URLSearchParams(location.search || "").get("lang") === "pseudo";
+    } catch {
+      return false;
+    }
+  })();
+  const PSEUDO_MAP = { a: "à", e: "è", i: "ì", o: "ò", u: "ù", A: "À", E: "È", I: "Ì", O: "Ò", U: "Ù" };
+  const PSEUDO_SKIP_RE = /^(?:v?\d+(?:\.\d+)*(?:[+-][\w.-]+)?|(?:https?|agentnave|file):\/\/\S+|(?:~|\.{1,2})?\/[^\s]*|(?:~|\.{1,2})?\/[\w .@+-]+(?:\/[\w .@+-]+)+\/?|[A-Za-z]:\\[\w .\\@+-]+|[\w.-]+(?:\/[\w.-]+){2,}\/?|[\w.-]+\.(?:js|cjs|mjs|ts|tsx|jsx|json|ya?ml|toml|rs|py|md|html|css|sh|bat|ps1|txt|log|db|sqlite|lock|env|xml|svg|png|jpe?g|webp|gif|mp3|mp4|webm|pdf)|--?[a-z][\w-]*|`[^`]+`)$/i;
+  const PSEUDO_ENV_RE = /^[_A-Z][_A-Z0-9]*_[_A-Z0-9]+$/;
+  const PSEUDO_TOKEN_RE = /(`[^`]+`|\{[^{}]+\}|\$\{[^}]+\}|%(?:\d+\$)?[-+#0 ]*(?:\d+)?(?:\.\d+)?[sdifoxXeEgGbu%]|(?:https?|agentnave|file):\/\/[^\s)\]]+|\bv\d+(?:\.\d+)*(?:[+-][\w.-]+)?\b|(?<=^|[\s([{'"=:,])(?:~|\.{1,2})?\/[\w.@+/-]+|[A-Za-z]:\\[\w.\\@+-]+|\d+(?:[.,:/-]\d+)*)/g;
+  function pseudoPad(length) {
+    if (length <= 0) return "";
+    if (length === 1) return "~";
+    let out = " ";
+    while (out.length < length) out += out.length % 7 === 0 ? " " : "~";
+    return out.slice(0, length);
+  }
+  function pseudolocalize(input) {
+    if (typeof input !== "string" || !input) return input;
+    const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(input);
+    if (!match) return input;
+    const [, lead, core, trail] = match;
+    if (!core || !/[A-Za-z]/.test(core)) return input;
+    if (PSEUDO_SKIP_RE.test(core) || PSEUDO_ENV_RE.test(core)) return input;
+    let body = "";
+    let translatableLen = 0;
+    let lastIndex = 0;
+    PSEUDO_TOKEN_RE.lastIndex = 0;
+    let m;
+    while ((m = PSEUDO_TOKEN_RE.exec(core)) !== null) {
+      if (m.index > lastIndex) {
+        const chunk = core.slice(lastIndex, m.index);
+        translatableLen += chunk.length;
+        body += chunk.replace(/[aeiouAEIOU]/g, (ch) => PSEUDO_MAP[ch] || ch);
+      }
+      body += m[0];
+      lastIndex = m.index + m[0].length;
+    }
+    if (lastIndex < core.length) {
+      const chunk = core.slice(lastIndex);
+      translatableLen += chunk.length;
+      body += chunk.replace(/[aeiouAEIOU]/g, (ch) => PSEUDO_MAP[ch] || ch);
+    }
+    if (translatableLen === 0) return input;
+    const extra = Math.max(1, Math.round(translatableLen * 0.37));
+    return `${lead}[${body}${pseudoPad(extra)}]${trail}`;
+  }
+  const L = (zh, en) => (PSEUDO ? pseudolocalize(en) : (root.lang.startsWith("en") ? en : zh));
   function LNodes(zhParts, enParts) {
-    const parts = root.lang.startsWith("en") ? enParts : zhParts;
+    const useEn = PSEUDO || root.lang.startsWith("en");
+    const parts = useEn ? enParts : zhParts;
     const list = Array.isArray(parts) ? parts : [parts];
     const out = [];
     for (const part of list.flat(Infinity)) {
       if (part == null || part === false) continue;
       if (typeof part === "object") out.push(part);
-      else out.push(typeof document.createTextNode === "function" ? document.createTextNode(String(part)) : String(part));
+      else {
+        const text = PSEUDO ? pseudolocalize(String(part)) : String(part);
+        out.push(typeof document.createTextNode === "function" ? document.createTextNode(text) : text);
+      }
     }
     return out;
   }
@@ -109,10 +163,12 @@
   function plural(count, zhText, enOne, enOther) {
     const n = Number(count);
     const finite = Number.isFinite(n);
-    const template = root.lang.startsWith("en")
+    const useEn = PSEUDO || root.lang.startsWith("en");
+    const template = useEn
       ? (finite && enPluralRules.select(n) === "one" ? enOne : enOther)
       : zhText;
-    const text = String(template ?? "");
+    const raw = String(template ?? "");
+    const text = PSEUDO ? pseudolocalize(raw) : raw;
     if (!text.includes("{count}")) return text;
     return text.replaceAll("{count}", finite ? formatNumber(n) : String(count));
   }
@@ -123,7 +179,9 @@
     const enabled = extensionValues.score === true;
     scoringLink.dataset.zh = enabled ? "打分" : "选位";
     scoringLink.dataset.en = enabled ? "Scoring" : "Picks";
-    scoringLink.textContent = root.lang.startsWith("en") ? scoringLink.dataset.en : scoringLink.dataset.zh;
+    scoringLink.textContent = PSEUDO
+      ? pseudolocalize(scoringLink.dataset.en)
+      : (root.lang.startsWith("en") ? scoringLink.dataset.en : scoringLink.dataset.zh);
     delete scoringLink.dataset.pending;
   }
   const ATTR_I18N = [
@@ -133,16 +191,16 @@
   ];
   let languageInitialized = false;
   function setLanguage(language) {
-    const next = String(language || "zh-CN");
+    const next = PSEUDO ? "en" : String(language || "zh-CN");
     const changed = languageInitialized && root.lang !== next;
-    const english = next.startsWith("en");
+    const english = PSEUDO || next.startsWith("en");
     root.lang = next;
     for (const node of document.querySelectorAll("[data-en]")) {
       const textNode = [...(node.childNodes || [])].find((n) => n.nodeType === 3 && n.nodeValue.trim());
       const ds = node.dataset || (node.dataset = {});
       if (ds.zh === undefined) ds.zh = textNode ? textNode.nodeValue : (node.textContent || "");
       const enVal = ds.en ?? node.getAttribute?.("data-en") ?? "";
-      const text = english ? enVal : ds.zh;
+      const text = english ? (PSEUDO ? pseudolocalize(enVal) : enVal) : ds.zh;
       if (textNode) textNode.nodeValue = text;
       else if (!node.children?.length) node.textContent = text;
       if (node.tagName === "TITLE") document.title = text;
@@ -152,7 +210,7 @@
         const ds = node.dataset || (node.dataset = {});
         if (ds[zhKey] === undefined) ds[zhKey] = node.getAttribute?.(targetAttr) ?? "";
         const enVal = ds[enKey] ?? node.getAttribute?.(dataAttr) ?? "";
-        node.setAttribute?.(targetAttr, english ? enVal : ds[zhKey]);
+        node.setAttribute?.(targetAttr, english ? (PSEUDO ? pseudolocalize(enVal) : enVal) : ds[zhKey]);
       }
     }
     updateScoringLink();
@@ -1390,5 +1448,5 @@
     return raw;
   }
   const usageFormat = { num: usageNum, compact: usageCompact, money: usageMoney, unpricedAll: usageUnpricedAll, costText: usageCostText, pct: usagePct };
-  window.AN = { extensions, setExtensions, h, $, L, LNodes, plural, locale, formatDate, formatTime, formatDateTime, formatNumber, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, groupLabel, hostLabel, bossLabels, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
+  window.AN = { extensions, setExtensions, h, $, L, LNodes, pseudolocalize, plural, locale, formatDate, formatTime, formatDateTime, formatNumber, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, groupLabel, hostLabel, bossLabels, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
 }
