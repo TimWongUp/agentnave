@@ -29,27 +29,42 @@
   if (page !== "chat") return;
   // The office's themes, one press apart: the App has them in its settings.
   addEventListener("load", () => {
+    const L = (zh, en) => (typeof AN !== "undefined" && AN.L ? AN.L(zh, en) : (document.documentElement.lang.startsWith("en") ? en : zh));
     const bar = document.createElement("div");
     Object.assign(bar.style, { position: "fixed", zIndex: 40, right: "45%", bottom: "54px", display: "flex", gap: "4px", padding: "4px", borderRadius: "10px", background: "var(--bg)", fontFamily: "var(--sans)", fontSize: "var(--text-xs)" });
     bar.id = "preview-style";
-    for (const [i, name] of ["机芯", "潮汐"].entries()) {
+    const styleButtons = [
+      [styles[0], () => L("机芯", "Clockwork")],
+      [styles[1], () => L("潮汐", "Tide")],
+    ].map(([themeId, label]) => {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "pod-talk";
-      button.textContent = name;
-      button.onclick = () => dispatchEvent(new CustomEvent("agentnave:preferences", { detail: { office_theme: styles[i] } }));
+      button.textContent = label();
+      button.onclick = () => dispatchEvent(new CustomEvent("agentnave:preferences", { detail: { office_theme: themeId } }));
       bar.append(button);
-    }
+      return { button, label };
+    });
+    let paused = false;
+    let play = null;
+    const syncPlayLabel = () => {
+      if (play) play.textContent = paused ? L("播放", "Play") : L("暂停", "Pause");
+    };
     if (params.has("demo")) {
-      const play = document.createElement("button");
-      Object.assign(play, { type: "button", className: "pod-talk", textContent: "暂停" });
+      play = document.createElement("button");
+      Object.assign(play, { type: "button", className: "pod-talk" });
+      syncPlayLabel();
       play.onclick = () => {
-        const paused = play.textContent === "暂停";
-        play.textContent = paused ? "播放" : "暂停";
+        paused = !paused;
+        syncPlayLabel();
         dispatchEvent(new CustomEvent("agentnave:demo", { detail: { paused } }));
       };
       bar.append(play);
     }
+    addEventListener("agentnave:language", () => {
+      for (const item of styleButtons) item.button.textContent = item.label();
+      syncPlayLabel();
+    });
     document.body.append(bar);
     const beside = () => { const cam = document.querySelector(".cam")?.getBoundingClientRect(); if (cam?.width) bar.style.right = `${innerWidth - cam.left + 6}px`; };
     beside();

@@ -53,7 +53,7 @@ function loadActions({ post, load, groupsData = [], selected, go = () => {} } = 
   const body = {};
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: (zh) => zh, at: Date.parse, urgent: (s) => s === "running" || s === "review",
+      h, $: () => null, L: (zh) => zh, plural: (_n, zh) => zh, at: Date.parse, urgent: (s) => s === "running" || s === "review",
       load: load || (async () => ({})), post: post || (async () => ({})), chatName: (g) => g.title || g.group,
     },
     document: { body: { append(...nodes) { for (const node of nodes) body[node.tag] = node; } }, addEventListener() {} },

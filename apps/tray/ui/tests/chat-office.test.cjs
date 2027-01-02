@@ -862,7 +862,7 @@ test("deleteIsolated keeps its button disabled until completion or cancel and ig
   const posts = [];
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: zh => zh, load: async () => ({}), chatName: () => "",
+      h, $: () => null, L: zh => zh, plural: (_n, zh) => zh, load: async () => ({}), chatName: () => "",
       post: (path, body) => {
         posts.push([path, body]);
         if (path === "/app/isolated/inspect") return new Promise(r => { resolveInspect = r; });
@@ -1152,7 +1152,7 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
   };
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: zh => zh,
+      h, $: () => null, L: zh => zh, plural: (_n, zh) => zh,
       at: Date.parse,
       load: async () => statePayload,
       chatName: g => g.title || g.group,
@@ -2334,7 +2334,7 @@ test("isolatedConfirmBody notes merged PR instead of unmerged-commit warning and
   let inspectReply;
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: (zh) => zh, load: async () => ({}), chatName: () => "",
+      h, $: () => null, L: (zh) => zh, plural: (_n, zh) => zh, load: async () => ({}), chatName: () => "",
       post: async () => inspectReply,
     },
     document: { body: { append(...nodes) { for (const n of nodes) if (n.tag === "dialog.act") dialogNode = n; } }, addEventListener() {} },

@@ -7,7 +7,7 @@
 // renderList, openScope) only from event handlers, once both scripts have run.
 const Actions = {};
 {
-  const { h, $, L, load, chatName, urgent } = AN;
+  const { h, $, L, plural, load, chatName, urgent } = AN;
   const picked = new Set(); // workspace ids picked for a batch action
   let anchor = null; // the last workspace clicked, where a Shift range starts
   const DAYS = [7, 30, 90, 180];
@@ -249,17 +249,19 @@ const Actions = {};
       });
       return;
     }
+    const convs = plural(free.length, `${free.length} 个会话`, `${free.length} conversation`, `${free.length} conversations`);
+    const emptyAgents = plural(emptyIds.length, `${emptyIds.length} 个已过期空 agent`, `${emptyIds.length} expired empty agent`, `${emptyIds.length} expired empty agents`);
     const note = free.length && emptyIds.length
-      ? L(`将删除 ${free.length} 个会话与 ${emptyIds.length} 个已过期空 agent 的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${free.length} conversation(s) and ${emptyIds.length} expired empty agent(s). This cannot be undone; each CLI's own session files are not affected.`)
+      ? L(`将删除 ${convs} 与 ${emptyAgents} 的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${convs} and ${emptyAgents}. This cannot be undone; each CLI's own session files are not affected.`)
       : free.length
-        ? L(`将删除 ${free.length} 个会话的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${free.length} conversation(s). This cannot be undone; each CLI's own session files are not affected.`)
+        ? L(`将删除 ${convs} 的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${convs}. This cannot be undone; each CLI's own session files are not affected.`)
         : L("交接文档与 agent 记录会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes and agent records will also be deleted and cannot be recovered; each CLI's own session files are not affected.");
     const answer = await ask({
       title: L(`删除${what}？`, `Delete ${what}?`),
       body: [
         h("ul.act-list", {}, names.map((n) => h("li", {}, n))),
         h("p.act-note", {}, note),
-        kept.length > 0 && h("p.act-note.warn", {}, L(`${kept.length} 个会话正在运行、待审核或被宿主占用，这次会保留。`, `${kept.length} conversation(s) are running, awaiting review, or in use by a host and will be kept.`)),
+        kept.length > 0 && h("p.act-note.warn", {}, plural(kept.length, `${kept.length} 个会话正在运行、待审核或被宿主占用，这次会保留。`, `${kept.length} conversation is running, awaiting review, or in use by a host and will be kept.`, `${kept.length} conversations are running, awaiting review, or in use by a host and will be kept.`)),
       ].filter(Boolean),
       buttons: [{ label: L("取消", "Cancel") }, { label: L("删除", "Delete"), danger: true, primary: true, value: "delete" }],
     });
@@ -290,10 +292,11 @@ const Actions = {};
         results.push(...forgot);
       }
       const failed = results.filter((r) => !["deleted", "missing"].includes(r.status));
-      if (failed.length) say(L(`${failed.length} 项未删除：${failed[0].message}`, `${failed.length} item(s) not deleted: ${failed[0].message}`), true);
-      else if (free.length && emptyIds.length) say(L(`已删除 ${free.length} 个会话与 ${emptyIds.length} 个 agent`, `Deleted ${free.length} conversation(s) and ${emptyIds.length} agent(s)`));
-      else if (emptyIds.length) say(L(`已删除 ${emptyIds.length} 个 agent`, `Deleted ${emptyIds.length} agent(s)`));
-      else say(L(`已删除 ${free.length} 个会话`, `Deleted ${free.length} conversation(s)`));
+      const deletedAgents = plural(emptyIds.length, `${emptyIds.length} 个 agent`, `${emptyIds.length} agent`, `${emptyIds.length} agents`);
+      if (failed.length) say(plural(failed.length, `${failed.length} 项未删除：${failed[0].message}`, `${failed.length} item not deleted: ${failed[0].message}`, `${failed.length} items not deleted: ${failed[0].message}`), true);
+      else if (free.length && emptyIds.length) say(L(`已删除 ${convs} 与 ${deletedAgents}`, `Deleted ${convs} and ${deletedAgents}`));
+      else if (emptyIds.length) say(L(`已删除 ${deletedAgents}`, `Deleted ${deletedAgents}`));
+      else say(L(`已删除 ${convs}`, `Deleted ${convs}`));
     } catch (error) {
       say(L(`删除没有完成：${error.message}。刷新后核对再试。`, `Deletion incomplete: ${error.message}. Refresh and check before trying again.`), true);
     }
@@ -314,8 +317,8 @@ const Actions = {};
     try {
       const results = await Promise.all(ids.map((group) => AN.post("/app/workspaces/forget", { group })));
       const failed = results.filter((r) => r.status !== "deleted");
-      if (failed.length) say(L(`${failed.length} 个 agent 未删除：${failed[0].message}`, `${failed.length} agent(s) not deleted: ${failed[0].message}`), true);
-      else say(L(`已删除 ${ids.length} 个 agent`, `Deleted ${ids.length} agent(s)`));
+      if (failed.length) say(plural(failed.length, `${failed.length} 个 agent 未删除：${failed[0].message}`, `${failed.length} agent not deleted: ${failed[0].message}`, `${failed.length} agents not deleted: ${failed[0].message}`), true);
+      else say(plural(ids.length, `已删除 ${ids.length} 个 agent`, `Deleted ${ids.length} agent`, `Deleted ${ids.length} agents`));
     } catch (error) {
       say(L(`删除没有完成：${error.message}。刷新后核对再试。`, `Deletion incomplete: ${error.message}. Refresh and check before trying again.`), true);
     }
@@ -372,7 +375,7 @@ const Actions = {};
       const files = info.uncommitted_files || [];
       const total = info.uncommitted_total || files.length;
       items.push(h("p.act-note.warn", {}, total
-        ? L(`有 ${total} 处未提交的源码改动或未跟踪文件：`, `Contains ${total} uncommitted source change(s) or untracked file(s):`)
+        ? plural(total, `有 ${total} 处未提交的源码改动或未跟踪文件：`, `Contains ${total} uncommitted source change or untracked file:`, `Contains ${total} uncommitted source changes or untracked files:`)
         : L("存在未提交的源码改动或未跟踪文件。", "Contains uncommitted source changes or untracked files.")));
       if (files.length) {
         const list = files.map((f) => h("li", {}, f));
@@ -408,7 +411,7 @@ const Actions = {};
       const commits = info.unmerged_commits || [];
       const total = info.unmerged_total || commits.length;
       items.push(h("p.act-note.warn", {}, total
-        ? L(`受管分支上有 ${total} 个尚未合入其他分支的提交，删除后很难再找回：`, `Managed branch has ${total} commit(s) not merged into any other branch; they will be hard to recover after deletion:`)
+        ? plural(total, `受管分支上有 ${total} 个尚未合入其他分支的提交，删除后很难再找回：`, `Managed branch has ${total} commit not merged into any other branch; it will be hard to recover after deletion:`, `Managed branch has ${total} commits not merged into any other branch; they will be hard to recover after deletion:`)
         : L("受管分支上有尚未合入其他分支的提交，删除后很难再找回。", "Managed branch has commits not merged into any other branch; they will be hard to recover after deletion.")));
       if (commits.length) {
         const list = commits.map((c) => h("li", {}, c));
@@ -587,7 +590,7 @@ const Actions = {};
       for (const b of choices.children) b.setAttribute("aria-checked", String(b.textContent === dayLabel(days)));
       const n = quiet(stateNow).length;
       count.textContent = n
-        ? L(`有 ${n} 个 agent 超过 ${days} 天没有动静。`, `${n} agent(s) have been inactive for over ${days} days.`)
+        ? plural(n, `有 ${n} 个 agent 超过 ${days} 天没有动静。`, `${n} agent has been inactive for over ${days} days.`, `${n} agents have been inactive for over ${days} days.`)
         : L(`没有超过 ${days} 天没有动静的 agent。`, `No agents have been inactive for over ${days} days.`);
     };
     paint();
@@ -632,7 +635,7 @@ const Actions = {};
     await remove(
       eligible.map((e) => state.groupsData.some((g) => g.group === e.id) ? groupName(e.id) : e.records[0]?.title || e.ws?.title || e.id),
       eligible.flatMap((e) => e.records.filter((i) => confirmedIds.has(i.id))),
-      L(`这 ${eligible.length} 个 agent`, `these ${eligible.length} agents`),
+      plural(eligible.length, eligible.length === 1 ? "这个 agent" : `这 ${eligible.length} 个 agent`, "this agent", `these ${eligible.length} agents`),
       now - days * 864e5,
       eligible.filter((e) => e.empty && confirmedEmpty.has(e.id)).map((e) => e.id),
     );

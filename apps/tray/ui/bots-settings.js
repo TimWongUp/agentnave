@@ -857,8 +857,7 @@
         return button(title, () => {
           if (!edited.has(name)) name.value = preset ? title : "";
           if (!edited.has(description)) {
-            const scope = preset?.group === "worker_writing" ? "写、改、翻译给人看的文章、文案和报告。" : preset?.scope_zh;
-            description.value = preset ? L(scope, englishScope(preset)) : "";
+            description.value = preset ? L(preset.group === "worker_writing" ? "写、改、翻译给人看的文章、文案和报告。" : preset.scope_zh, englishScope(preset)) : "";
           }
           buttons.forEach((item, i) => item.setAttribute("aria-pressed", String(i === index)));
           open.dirty = true;

@@ -2649,6 +2649,7 @@ test("memory-settings shows boss off-switch note and cloud sync conflict banner 
       h,
       $: (id) => (id === "memory-settings" ? root : id === "notice" ? notice : id === "pane-memory" ? pane : null),
       L: (zh) => zh,
+      plural: (_n, zh) => zh,
       load: async (path) => (path === "/app/memory" ? structuredClone(state) : {}),
       post: async (path, body) => {
         posts.push({ path, body });

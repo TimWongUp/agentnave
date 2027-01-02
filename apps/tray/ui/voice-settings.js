@@ -226,7 +226,7 @@
     button.disabled = true;
     try {
       const response = await fetch("/app/voice/speak", { method: "POST", headers: { "X-AgentNave-Action": "1", "Content-Type": "application/json" }, signal: pending.signal,
-        body: JSON.stringify({ family, text: "大家好，我先说一下我的看法。", full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
+        body: JSON.stringify({ family, text: L("大家好，我先说一下我的看法。", "Hi everyone, let me share my thoughts first."), full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
       if (!response.ok) { const data = await response.json(); throw new Error(data.error || L("试听失败", "Preview failed")); }
       if (response.status === 204) return;
       const blob = await response.blob();
@@ -463,11 +463,11 @@
   }
   function persona(family, label) {
     return fold(`persona-${family}`, L("人设", "Persona"),
-      promptEditor(`persona-${family}`, L(`${label}人设`, `${label.trim()} persona`), config.personas[family] || "", 500,
+      promptEditor(`persona-${family}`, L(`${label}人设`, `${label} persona`), config.personas[family] || "", 500,
         value => save({ personas: { ...config.personas, [family]: value } }), true));
   }
   function familySettings() {
-    const rows = [h("div.s-row", {}, h("span.s-label", {}, L("主管", "Supervisor")), persona("boss", L("主管", "Supervisor ")))];
+    const rows = [h("div.s-row", {}, h("span.s-label", {}, L("主管", "Supervisor")), persona("boss", L("主管", "Supervisor")))];
     [...Object.entries(Avatars.families), ["default", [L("新同事", "Newcomer")]]].forEach(([family, [label]], index) => {
       const button = h("button.voice-preview", { type: "button", disabled: busy || !config.enabled || !voices.length, "aria-label": L(`试听${label}音色`, `Preview ${label} voice`) }, L("试听", "Preview"));
       button.addEventListener("click", () => preview(family, button));
