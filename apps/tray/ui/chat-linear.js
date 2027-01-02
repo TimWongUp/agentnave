@@ -50,7 +50,9 @@ const Linear = (() => {
   const meets = (d, ctx) => { const acts = activities(d); return acts.length > 0 && !d.swarm?.asking && acts.every((a) => a.kind === "meeting" && isLiveRoom(a.room, ctx)); };
   const asks = (d, ctx) => ChatSwarm.stateOf(d, ctx) === "ask";
   const busy = (d, ctx) => d.status === "running" || d.status === "pending" || meets(d, ctx) || asks(d, ctx);
-  const works = (d, ctx) => busy(d, ctx) && !asks(d, ctx);
+  // Who is listed as long as it lasts is not all at work: some wait for an answer, and some have yet to start.
+  const waits = (d, ctx) => d.status === "pending" && !meets(d, ctx) && !asks(d, ctx);
+  const works = (d, ctx) => busy(d, ctx) && !asks(d, ctx) && !waits(d, ctx);
   // How it stands is one phrase. At work, and for how long; once through, only when that was; anything else is named first.
   // `full` has the word that is left out, for who has it read out.
   function during(word, begun, from) {
@@ -77,18 +79,29 @@ const Linear = (() => {
     }
     return all;
   }
+  // When whoever waits for an answer asked: the first question that is still open. They may have been at work for long by then.
+  function asked(ctx) {
+    if (ctx.asked) return ctx.asked;
+    const all = (ctx.asked = new Map());
+    for (const m of ctx.c.messages) {
+      const key = ctx.aliases.get(m.desk) || m.desk, was = all.get(key);
+      if (m.approval?.status === "pending" && AN.at(m.time) && !(was && AN.at(was) <= AN.at(m.time))) all.set(key, m.time);
+    }
+    return all;
+  }
   // How someone stands. `team`: the one they lead or belong to. Whoever is behind a lead's row counts with it.
   function stateOf(d, ctx, team) {
     const led = team && team.lead !== d, workers = team && !led ? team.workers : [], at = d.last_active;
     if (meets(d, ctx)) return during(L("开会中", "In meeting"), L("刚开始开会", "Meeting just began"), d.last_prompted);
     if (d.status === "review") return since("wait", L("等主管审阅", "In review"), at);
-    if (asks(d, ctx)) return since("wait", led ? L("等组长答复", "Asked lead") : L("等主管答复", "Asked supervisor"), at);
+    if (asks(d, ctx)) return since("wait", led ? L("等组长答复", "Asked lead") : L("等主管答复", "Asked supervisor"), asked(ctx).get(d.key) || at);
     if (d.status === "pending") return since("wait", L("排队中", "Queued"));
     if (d.status === "running") return during(L("工作中", "Working"), L("刚开始工作", "Just started"), began(ctx).get(d.key) || d.last_prompted);
-    const working = workers.filter((w) => works(w, ctx)).length, waiting = workers.filter((w) => asks(w, ctx)).length;
+    const working = workers.filter((w) => works(w, ctx)).length, waiting = workers.filter((w) => asks(w, ctx)).length, queued = workers.filter((w) => waits(w, ctx)).length;
     // Folded, their dot is here; opened, each has their own.
     if (working) return { ...since(open(d) ? "wait" : "run", AN.plural(working, `${working} 名组员在工作`, `${working} member working`, `${working} members working`)), team: true };
     if (waiting) return since("wait", AN.plural(waiting, `${waiting} 名组员等答复`, `${waiting} member waiting`, `${waiting} members waiting`));
+    if (queued) return since("wait", AN.plural(queued, `${queued} 名组员排队中`, `${queued} member queued`, `${queued} members queued`));
     const how = d.swarm?.status;
     if (how === "blocked") return since("bad", L("受阻", "Blocked"), at);
     if (how === "cancelled") return since("bad", L("已取消", "Cancelled"), at);
@@ -143,10 +156,10 @@ const Linear = (() => {
   const nameOf = (d) => (d.role ? (d.swarm && !d.swarm.lead && AN.stripRolePrefix ? AN.stripRolePrefix(d.role, ["组长", "Lead"]) : d.role) : d.brief ? deskTitle(d) : deskName(d));
   // What opens a team says how many they are, and who of them is at work where nothing else does: not the end of the row, nor their own.
   function sizeOf(team, ctx, said) {
-    const all = team.workers.length, at = team.workers.filter((w) => works(w, ctx)).length, waiting = team.workers.filter((w) => asks(w, ctx)).length, over = all - at - waiting;
+    const all = team.workers.length, at = team.workers.filter((w) => works(w, ctx)).length, waiting = team.workers.filter((w) => asks(w, ctx)).length, queued = team.workers.filter((w) => waits(w, ctx)).length, over = all - at - waiting - queued;
     return {
       open: open(team.lead), text: [L("组长 · ", "Lead of "), L(`${all} 人`, String(all)), at && !said && !open(team.lead) ? L(`，${at} 人在工作`, `, ${at} working`) : ""],
-      full: [AN.plural(all, `${all} 位组员`, `${all} member`, `${all} members`), at && L(`${at} 人在工作`, `${at} working`), waiting && L(`${waiting} 人等答复`, `${waiting} waiting for an answer`), over && L(`${over} 人已结束`, `${over} ended`)].filter(Boolean).join(L("，", ", ")),
+      full: [AN.plural(all, `${all} 位组员`, `${all} member`, `${all} members`), at && L(`${at} 人在工作`, `${at} working`), waiting && L(`${waiting} 人等答复`, `${waiting} waiting for an answer`), queued && L(`${queued} 人排队中`, `${queued} queued`), over && L(`${over} 人已结束`, `${over} ended`)].filter(Boolean).join(L("，", ", ")),
     };
   }
   function drawDesk(d, ctx, team, chosen) {
@@ -156,7 +169,7 @@ const Linear = (() => {
       logoKey: modelLogoKey(d), logo: () => modelLogo(d),
       role: lead && L("组长", "Lead"), tag: lead && !fold ? L("组长", "Lead") : "",
       side: name === deskName(d) ? "" : deskName(d),
-      more: [deskName(d), cliOf(d), accountOf(d), d.bot && L("专业员工", "Specialist"), d.swarm?.review && L("评审", "Review"), accessOf(d), ledBy(d, team)],
+      more: [d.role && d.brief && L(`任务 ${deskTitle({ ...d, role: "" })}`, `task ${deskTitle({ ...d, role: "" })}`), deskName(d), cliOf(d), accountOf(d), d.bot && L("专业员工", "Specialist"), d.swarm?.review && L("评审", "Review"), accessOf(d), ledBy(d, team)],
       does: L("查看对话", "view conversation"),
     });
     return rec;
@@ -234,13 +247,17 @@ const Linear = (() => {
     // Nobody comes or goes while the reader is on the list.
     held = Boolean(placed) && !AN.isHidden() && (inside || focused()) && JSON.stringify(placed) !== JSON.stringify(next);
     if (!held) placed = next;
+    else for (const u of all) if (u.team && !open(u.d)) placed.teams[u.id] = next.teams[u.id]; // but who is behind a folded row nobody sees: opened now, it has them all
 
     const boss = drawBoss(c, n, sel?.kind === "boss"), there = (list, of) => list.map((id) => of.get(ctx.aliases.get(id) || id)).filter(Boolean);
     if (boss.row.parentNode !== root) root.prepend(boss.row);
+    // Whoever is another's by now is told so where they were read, until that team is opened.
+    const teamOf = (w) => { const team = ctx.teams.get(w.key); return team?.lead === w ? null : team; };
+    const stays = (w, team) => { const now = teamOf(w); return !now || now === team || !open(now.lead) || !placed.teams[now.lead.key]?.includes(w.key); };
     const show = (u) => {
       if (u.r) return drawRoom(u.r, ctx, chosen).el;
       const rec = drawDesk(u.d, ctx, u.team, chosen), isOpen = u.team && open(u.d);
-      const members = isOpen ? there(keysOf(u.d).map((key) => placed.teams[key]).find(Boolean) || [], ctx.desks).map((w) => drawDesk(w, ctx, u.team, chosen).el) : [];
+      const members = isOpen ? there(keysOf(u.d).map((key) => placed.teams[key]).find(Boolean) || [], ctx.desks).filter((w) => stays(w, u.team)).map((w) => drawDesk(w, ctx, teamOf(w), chosen).el) : [];
       reconcile(rec.team, members);
       reconcile(rec.el, members.length ? [rec.row, rec.team] : [rec.row]);
       rec.row.classList.toggle("holds", !isOpen && u.id !== chosen && has(u));

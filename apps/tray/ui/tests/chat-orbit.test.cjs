@@ -1589,7 +1589,10 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   // And in fan the arc on the ring of a lead or a direct report at work, 11s a round. Nothing of the kind is on a member.
   const sweep = endless.findIndex(([selector]) => selector === ':root:not([data-still]) [data-tone="run"] > .gear .fn-run-sweep');
   assert.match(endless.splice(sweep, 1)[0][1], /animation: turn 11s infinite linear;/);
-  assert.match(read("office-look.css"), /\[data-unseen\] \.fn-run-sweep \{ animation-play-state: paused; \}/);
+  // Out of sight it stands still, where it is: that rule has to weigh more than the one that sets it going, which says "running" as well.
+  const pause = rules("office-look.css").find(([selector, text]) => /\[data-unseen\].*\.fn-run-sweep$/.test(selector) && /^ ?animation-play-state: paused;? ?$/.test(text))?.[0];
+  const weight = (selector) => selector.match(/\[[^\]]*\]|\.[\w-]+|:(?!not)[\w-]+/g).length;
+  assert.ok(pause && weight(pause) > weight(':root:not([data-still]) [data-tone="run"] > .gear .fn-run-sweep'), pause);
   // Nothing else of it goes on by itself: tide's water is moved by script (the next test), and seen only where there is some.
   assert.deepEqual(endless.map(([selector]) => selector), []);
   assert.match(read("office-look.css"), /^\.waves \{[^}]*visibility: hidden; \}$/m, "where there is no water nothing is drawn");
@@ -3894,6 +3897,8 @@ test("teeth, water, figures and text let the pointer through; only still shapes 
   for (const selector of takes) assert.doesNotMatch(selector, /path|\.bench|\.gear|\.trim|\.fig|\.part|\.finished-face|\.label|\.st\b|\.cli|\.frame|\.chain|\.stream|\.wave/, `${selector} moves or has no plain edge`);
   assert.ok(takes.includes(".hit :is(.whole, .ends)") && takes.includes(".hit .band"));
   assert.match(css, /\.stage :is\(\.room \.mscene, \.pod-more\) \* \{ pointer-events: none; \}/);
+  // A leaf of the fan goes beyond the round its member stands on, and all of it is theirs: what is beside it would be the lead's, or nobody's.
+  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /\n\.gear-outline \.fn-slice-body \{ pointer-events: all; /);
   assert.match(css, /\.stage > \.floor \.desk \{ pointer-events: none; \}/);
   // `*` is no pseudo-element, and seats and numbers are held by theirs: a room on its way out has to say both, and not within :is(), which drops it.
   assert.match(css, /\.stage \.room\.closing \*, \.stage \.room\.closing \*::before \{ pointer-events: none !important; \}/);
@@ -4024,6 +4029,57 @@ test("in tide whoever goes is taken back by the water, whether they are only put
   const more = crewed(keys(8));
   many.draw({ ...more, desks: more.desks.map((d) => (d.key === "w8" ? { ...d, status: "running", last_prompted: when(9) } : d)) });
   assert.ok(images(many) === 1 && many.state.deskRecs.size > 8, "behind the number");
+});
+
+test("a message that is nobody's on the canvas, while the number of the others goes: it is passed over, and what else came is told", () => {
+  for (const theme of ["clockwork", "tide", "fan"]) {
+    const o = office({ theme, motion: true }), people = crewed(["w1", "w2"]), as = (status) => ({ ...people, desks: people.desks.map((d) => (d.key === "w2" ? { ...d, status, swarm: { ...d.swarm, status }, last_prompted: when(9) } : d)) });
+    o.page.document.timeline = { currentTime: 0 };
+    Object.assign(o.context, { MAX_FLIGHTS: 8, eventText: (m) => ({ text: m.text }), plain: (text) => text, isReport: () => false, isSender: () => false });
+    o.state.ready = true;
+    o.page.add("div", { id: "announce" });
+    o.draw(as("failed"), true);
+    assert.equal(o.pod("t").querySelector(".pod-more").hidden, false, `${theme}: one behind the number`);
+    o.page.document.timeline.currentTime = 3000;
+    o.runs.length = 0;
+    const messages = [{ id: "handoff", kind: "notice", desk: null, text: "交接" }, { id: "other", kind: "reply", desk: "not drawn", text: "别处" }, { id: "said", kind: "reply", desk: "solo", text: "好了" }];
+    const next = { ...as("running"), messages };
+    o.draw(next);
+    assert.equal(o.pod("t").querySelector(".pod-more").hidden, true, theme);
+    if (theme === "tide") assert.equal(o.pod("t").querySelectorAll(".pod-more.gone").length, 1, "its image is on its way out");
+    o.context.ingest(next, o.state.ctx, false); // as chat.js does once all is drawn
+    assert.ok(o.runs.some(({ node }) => /\b(ride|say|cargo)\b/.test(node.className) || node.closest?.(".chain")), `${theme}: what the third of them said is on its way`);
+  }
+});
+
+test("in fan the number of the others has its place at once, also while the camera is on its way", () => {
+  const o = fanned(["w1", "w2", "w3"]), people = crewed(["w1", "w2", "w3", "w4"]), more = () => o.pod("t").querySelector(".pod-more");
+  o.fire(o.node("t"), "click");
+  o.draw({ ...people, desks: people.desks.map((d) => (d.key === "w4" ? { ...d, status: "failed", swarm: { ...d.swarm, status: "failed" } } : d)) });
+  assert.deepEqual([more().hidden, Boolean(more().style.left && more().style.top)], [false, true]);
+  o.run(2000);
+  o.arrive();
+  settled(o, ["w1", "w2", "w3"], "and nobody else has gone anywhere");
+});
+
+test("another theme and less motion in one go: everyone is there in the new theme and stands still", () => {
+  const themes = ["clockwork", "tide", "fan"], people = crewed(["w1", "w2"]), half = { ...people, desks: people.desks.map((d) => (d.key === "w1" ? { ...d, status: "running" } : d)) };
+  for (const from of themes) for (const to of themes.filter((one) => one !== from)) for (const floor of [people, half]) {
+    const o = office({ theme: from, motion: true }), still = o.context.reduceMotion, drawn = (one) => one.pod("t").querySelectorAll(".worker").map((n) => n.gear.b.querySelectorAll("path").length);
+    o.context.ANAppearance = { uiReducedMotion: still };
+    o.draw(floor, true);
+    o.run(1500);
+    still.matches = true;
+    o.look(to);
+    o.run(FRAME * 3);
+    const then = office({ theme: to, motion: true });
+    then.draw(floor, true);
+    assert.deepEqual([traces(o).length, drawn(o), o.page.document.documentElement.hasAttribute("data-still")], [0, drawn(then), true], `${from} to ${to}`);
+    still.matches = false;
+    o.look(from);
+    then.look(from);
+    assert.deepEqual(drawn(o), drawn(then), `${to} back to ${from}`);
+  }
 });
 
 test("in fan several who join open one after the other", () => {

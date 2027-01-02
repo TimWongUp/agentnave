@@ -275,10 +275,78 @@ test("with the pointer or the keyboard on the list nobody comes or goes; once it
   assert.deepEqual(listed(), then);
 });
 
+test("whoever opens a team while on the list sees who is in it by now, and who has gone to another lead is not said to be the first one's", () => {
+  const o = linear(), under = (key, leader, status = "idle") => ({ ...worker(key, status), swarm: { lead: leader, status: status === "idle" ? "succeeded" : status, asking: 0 } });
+  const head = (key, joined) => since(lead("idle", {}, { key, role: `组 ${key}` }), joined), members = (key) => o.row(key).parentNode.querySelectorAll(".ln-team .ln").map((n) => n.dataset.key);
+  const enter = () => o.root.emit("pointerenter", { pointerType: "mouse" }), leave = () => { o.root.emit("pointerleave"); o.later(); };
+  // Folded: a member more, and one whose lead had none.
+  o.draw(chat([head("A", 60), since(under("old", "A"), 50), head("B", 59)]), true);
+  enter();
+  o.draw(chat([head("A", 60), since(under("old", "A"), 50), since(under("new", "A", "running"), 1), head("B", 59), since(under("first", "B", "running"), 1)]));
+  assert.deepEqual([o.fold("A").textContent, o.fold("B").textContent], ["组长 · 2 人", "组长 · 1 人"]);
+  for (const key of ["A", "B"]) o.fold(key).click();
+  assert.deepEqual([members("A"), members("B")], [["old", "new"], ["first"]]);
+  // Opened, nobody comes under the pointer.
+  o.draw(chat([head("A", 60), since(under("old", "A"), 50), since(under("new", "A", "running"), 1), since(under("later", "A", "running"), 0), head("B", 59), since(under("first", "B", "running"), 1)]));
+  assert.deepEqual(members("A"), ["old", "new"]);
+  leave();
+  assert.deepEqual(members("A"), ["old", "new", "later"]);
+  // Another lead has called one of them, or the supervisor has: they stay where they are read, and are told as they are.
+  o.fold("B").click();
+  enter();
+  const moved = (own) => chat([head("A", 60), since(under("old", "A"), 50), since(own, 50), head("B", 59), since(under("first", "B"), 1)]);
+  o.draw(moved(under("new", "B", "running")));
+  assert.ok(members("A").includes("new"));
+  assert.match(o.read("new"), /由 组 B 派出/);
+  assert.doesNotMatch(o.read("new"), /由 组 A 派出/);
+  o.fold("B").click();
+  assert.deepEqual([members("A").includes("new"), members("B").includes("new")], [false, true], "that team opened, they are there, and nowhere twice");
+  o.draw(moved({ ...desk("new", "running"), swarm: null }));
+  assert.doesNotMatch(o.read("new"), /派出/, "the supervisor's own by now");
+  // The same where the row they go to is above the one they were read in.
+  leave();
+  o.draw(moved(under("new", "B", "running")));
+  o.fold("A").click();
+  enter();
+  o.draw(moved(under("new", "A", "running")));
+  assert.deepEqual([members("A"), members("B").includes("new")], [[], true]);
+  o.fold("A").click();
+  assert.deepEqual([members("A").includes("new"), members("B").includes("new")], [true, false]);
+  o.draw(moved({ ...desk("new", "running"), swarm: null }));
+  leave();
+  assert.deepEqual([o.people(), members("A"), members("B")].map((keys) => keys.filter((key) => key === "new").length), [1, 0, 0]);
+});
+
+test("a member who has yet to start is listed, but not said to be at work", () => {
+  const o = linear(), say = (...people) => { o.draw(chat(people.map((d, i) => since(d, 60 - i, 9))), true); return [o.how("lead"), o.row("lead").dataset.tone, o.fold("lead").textContent, o.fold("lead").getAttribute("aria-label")]; };
+  const over = worker("c", "idle"), queued = worker("q", "pending"), runs = worker("a", "running");
+  assert.deepEqual(say(lead(), queued, over), ["1 名组员排队中", "wait", "组长 · 2 人", "职责 lead，2 位组员，1 人排队中，1 人已结束"]);
+  o.fold("lead").click();
+  assert.deepEqual([o.how("q"), o.row("q").dataset.tone], ["排队中", "wait"]);
+  o.fold("lead").click();
+  assert.deepEqual(say(lead(), queued, runs), ["1 名组员在工作", "run", "组长 · 2 人", "职责 lead，2 位组员，1 人在工作，1 人排队中"]);
+  assert.deepEqual(say(lead("running"), queued, over).slice(2), ["组长 · 2 人", "职责 lead，2 位组员，1 人排队中，1 人已结束"]);
+  const en = linear({ lang: "en" });
+  en.draw(chat([since(lead(), 60), since(queued, 50)]), true);
+  assert.deepEqual([en.how("lead"), en.fold("lead").getAttribute("aria-label")], ["1 member queued", "职责 lead, 1 member, 1 queued"]);
+});
+
+test("whoever waits for an answer has done so since they asked, and not since they were given the task", () => {
+  const o = linear(), ask = (id, key, minutes, status = "pending") => ({ id, kind: "approval", desk: key, time: ago(minutes), text: "？", approval: { status } });
+  const people = [since(lead("running", { asking: 1 }), 35), since(worker("m", "running", { asking: 1 }), 30), since(desk("solo", "running"), 40)];
+  o.draw(chat(people, { messages: [ask("a", "lead", 20, "answered"), ask("b", "lead", 2), ask("c", "lead", 1), ask("d", "m", 4), ask("e", "solo", 3)] }), true);
+  o.fold("lead").click();
+  assert.deepEqual([o.how("lead"), o.how("m"), o.how("solo")], ["等主管答复 · 2 分钟前", "等组长答复 · 4 分钟前", "等主管答复 · 3 分钟前"]);
+  assert.match(o.read("solo"), /等主管答复 · 3 分钟前/);
+  // Where the question itself is not among what was sent, it is when they were last heard of.
+  o.draw(chat(people.slice(0, 1)), true);
+  assert.equal(o.how("lead"), "等主管答复 · 35 分钟前");
+});
+
 test("what a row leaves out is read out: model, CLI, account, what they may do, whose they are", () => {
   const o = linear(), account = { name: "Hotmail", clean: true };
   for (const [access, word] of [["read", "只读"], ["write", "可写"], [null, null], ["read", "只读"]]) {
-    o.draw(chat([since(lead(), 60), since({ ...worker("m", "idle"), access, account, bot: "artist" }, 50), since({ ...worker("audit", "idle", { review: true }) }, 40), since(desk("solo"), 30)]), !o.row("lead"));
+    o.draw(chat([since(lead(), 60), since({ ...worker("m", "idle"), access, account, bot: "artist" }, 50), since({ ...worker("audit", "idle", { review: true }) }, 40), since(desk("solo", "idle", null, { brief: "核对扇形主题是否保存" }), 30), since(desk("plain", "idle", null, { role: "", brief: "核对设置页排版" }), 20)]), !o.row("lead"));
     if (o.fold("lead").getAttribute("aria-expanded") === "false") o.fold("lead").click();
     assert.match(o.read("m"), /Codex，Hotmail · 干净，专业员工，/);
     assert.match(o.read("m"), /由 职责 lead 派出/);
@@ -287,6 +355,10 @@ test("what a row leaves out is read out: model, CLI, account, what they may do, 
     assert.match(o.read("audit"), /评审/);
     assert.doesNotMatch(o.read("solo"), /只读|可写|派出|专业|评审/);
     assert.match(o.read("lead"), /^职责 lead，组长，/);
+    // What they are to do, where their name does not say it.
+    assert.match(o.read("solo"), /^职责 solo，任务 核对扇形主题是否保存，/);
+    assert.match(o.read("plain"), /^核对设置页排版，/);
+    assert.doesNotMatch(o.read("plain") + o.read("lead"), /任务/);
   }
   o.document.documentElement.lang = "en";
   o.draw();

@@ -2312,7 +2312,7 @@ const Orbit = (() => {
     // but its name is put as it stands there again, for updateDesk and ChatSwarm have just written it anew.
     // In tide and in fan that is whoever joins a team or leaves it as well, or the number of the others: the water and the fan do not wait for the camera.
     // And so is a team that was a fan until this moment: its springs would go on drawing leaves into the other theme's wheels.
-    const fresh = (node) => node.classList.contains("pod") && (OfficeGears.fan() ? !mustered(node) : fans.has(node) || OfficeGears.wet() && (crowd(node).some((desk) => !desk.gear) || Boolean(countOf(node)) !== Boolean(node.rest)));
+    const fresh = (node) => node.classList.contains("pod") && ((OfficeGears.fan() ? !mustered(node) : fans.has(node) || OfficeGears.wet() && crowd(node).some((desk) => !desk.gear)) || OfficeGears.flat() && Boolean(countOf(node)) !== Boolean(node.rest));
     owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node)) && !blocks.some(fresh);
     if (owed) {
       standNames(blocks);
@@ -2462,7 +2462,7 @@ const Orbit = (() => {
     for (const [to, { node }] of strands) if (!ends.has(to)) { OfficeGears.slack(node); node.remove(); strands.get(to).foot.node.remove(); strands.delete(to); }
     for (const to of blocks) {
       routes.set(to, el.boss);
-      if (to.classList.contains("pod")) for (const desk of [...crowd(to), ...[...to.querySelectorAll(":scope > .gone")].map(({ from }) => from)]) routes.set(desk, to.querySelector(".desk:not(.worker)"));
+      if (to.classList.contains("pod")) for (const desk of [...crowd(to), ...[...to.querySelectorAll(":scope > .gone")].map(({ from }) => from).filter(Boolean)]) routes.set(desk, to.querySelector(".desk:not(.worker)"));
       if (!strands.has(to)) {
         strands.set(to, { node: h("i.strand"), foot: { node: h("i.strand-foot") } });
         el.wires.append(strands.get(to).node);

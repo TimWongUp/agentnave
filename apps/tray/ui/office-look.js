@@ -802,13 +802,15 @@ globalThis.OfficeLook = (() => {
   // Another look: everyone changes at once, whatever they are doing.
   let worn = theme();
   listen("agentnave:preferences", () => {
+    const other = worn !== theme();
+    if (other) { // first, as whoever is to stand still does so in the theme that is there by now
+      worn = theme();
+      OfficeGears.recut();
+      if (clock?.isConnected) wear(clock.parentNode);
+      resign();
+    }
     still();
-    if (worn === theme()) return;
-    worn = theme();
-    OfficeGears.recut();
-    if (clock?.isConnected) wear(clock.parentNode);
-    resign();
-    if (state.chat) renderAll(state.chat);
+    if (other && state.chat) renderAll(state.chat);
   });
   if (typeof MutationObserver === "function") new MutationObserver(rest).observe(root, { attributes: true, attributeFilter: ["class"] });
   globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", still);
