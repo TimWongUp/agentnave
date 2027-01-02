@@ -324,11 +324,12 @@ test("settings.html scripts load in declared order and language switch respects 
   assert.deepEqual(posts.find(p => p.path === "/app/preferences").body, { general: { language: "en" } });
   assert.equal(reloaded, 1);
   const translated = makeNode("span");
+  translated.dataset.en = "Resume";
   translated.childNodes = [{ nodeType: 3, nodeValue: context.AN.L("继续", "Resume") }];
   const message = makeNode("p");
   message.childNodes = [{ nodeType: 3, nodeValue: "继续" }];
   message.closest = () => true;
-  document.querySelectorAll = selector => selector === "*" ? [translated, message] : [];
+  document.querySelectorAll = selector => selector === "[data-en]" ? [translated] : [];
   context.AN.setLanguage("en");
   assert.equal(translated.childNodes[0].nodeValue, "Resume");
   assert.equal(message.childNodes[0].nodeValue, "继续", "language changes never translate conversation text");

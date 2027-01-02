@@ -605,12 +605,19 @@
     preferred = "score";
     syncPage();
   });
+  let lastLang = document.documentElement.lang;
+  const onLanguage = () => {
+    lastLang = document.documentElement.lang;
+    updateTitle();
+    build();
+    grid = { sig: "", rendered: 0, nodes: [], tail: [] };
+    render();
+  };
+  window.addEventListener("agentnave:language", onLanguage);
   window.addEventListener("message", event => {
     if (window.parent !== window && event.source === window.parent && event.data?.type === "agentnave:settings" && event.data.action === "language") {
-      AN.setLanguage(event.data.language);
-      updateTitle();
-      build(); grid = { sig: "", rendered: 0, nodes: [], tail: [] };
-      render();
+      if (document.documentElement.lang !== event.data.language) AN.setLanguage(event.data.language);
+      if (lastLang !== document.documentElement.lang) onLanguage();
     }
   });
   render();

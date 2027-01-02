@@ -112,7 +112,11 @@ window.UsagePicker = (() => {
     const trailing = Array.from({ length: Math.max(0, 42 - firstDow - daysInMonth) }, () => h("i"));
     const prevBtn = h("button", { type: "button", "data-month": "-1", "aria-label": L("上个月", "Previous month"), disabled: state.mk <= minMk }, "‹");
     const nextBtn = h("button", { type: "button", "data-month": "1", "aria-label": L("下个月", "Next month"), disabled: state.mk >= maxMk }, "›");
-    const title = L(`${y} 年 ${m + 1} 月`, new Date(Date.UTC(y, m, 1)).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" }));
+    const monthDate = new Date(Date.UTC(y, m, 1));
+    const enMonth = AN.formatDate
+      ? AN.formatDate(monthDate, { month: "short", year: "numeric", timeZone: "UTC" })
+      : monthDate.toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" });
+    const title = L(`${y} 年 ${m + 1} 月`, enMonth);
     const grid = h("div.u-cal-grid", {}, ...weekHeaders, ...blanks, ...dayButtons, ...trailing);
     calBox.replaceChildren(h("div.u-cal-head", {}, prevBtn, h("b", {}, title), nextBtn), grid);
     return { dayButtons, grid };

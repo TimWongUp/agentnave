@@ -1393,8 +1393,9 @@
     const amount = cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`;
     const price = unpriced > 0 && unpriced >= tokens ? L("未定价", "Unpriced")
       : unpriced > 0 ? `${amount} · ${L("部分未定价", "Partly unpriced")}` : amount;
-    const title = `${tokens.toLocaleString()} tokens` + (unpriced > 0
-      ? L(`，其中 ${unpriced.toLocaleString()} 未定价`, `, ${unpriced.toLocaleString()} unpriced`) : "");
+    const fmtInt = (v) => (AN.formatNumber ? AN.formatNumber(v) : Number(v).toLocaleString(L("zh-CN", "en-US")));
+    const title = `${fmtInt(tokens)} tokens` + (unpriced > 0
+      ? L(`，其中 ${fmtInt(unpriced)} 未定价`, `, ${fmtInt(unpriced)} unpriced`) : "");
     return h("div.dream-usage-period", { title },
       h("span.s-muted", {}, label),
       h("b", {}, `${compactTokens.format(tokens)} tokens`),

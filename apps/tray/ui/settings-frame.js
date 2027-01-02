@@ -51,6 +51,12 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
       AN.setFullModelNames(data.full === true);
       receiving = false;
     }
+    else if (data.action === "language") {
+      receiving = true;
+      if (typeof data.choice === "string") document.documentElement.dataset.lang = data.choice;
+      if (typeof data.language === "string") window.AN?.setLanguage?.(data.language);
+      receiving = false;
+    }
   });
   window.addEventListener("agentnave:preferences", event => {
     if (!receiving) send({ action: "preferences", general: event.detail });
@@ -58,6 +64,9 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
   // The choice also travels by message, so the office needs no working storage event to follow it.
   window.addEventListener("agentnave:model-names", event => {
     if (!receiving) send({ action: "model-names", full: event.detail.full });
+  });
+  window.addEventListener("agentnave:language", event => {
+    if (!receiving) send({ action: "language", language: event.detail?.language || document.documentElement.lang, choice: document.documentElement.dataset.lang });
   });
   window.addEventListener("pagehide", () => send({ action: "loading" }));
   window.addEventListener("DOMContentLoaded", () => {

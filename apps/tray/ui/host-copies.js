@@ -33,9 +33,11 @@
     const date = new Date(ms);
     if (Number.isNaN(date.getTime())) return "";
     const now = new Date();
-    const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    const time = AN.formatTime
+      ? AN.formatTime(date, { hour: "2-digit", minute: "2-digit", hour12: false })
+      : date.toLocaleTimeString(L("zh-CN", "en-US"), { hour: "2-digit", minute: "2-digit", hour12: false });
     if (date.toDateString() === now.toDateString()) return time;
-    return `${date.toLocaleDateString()} ${time}`;
+    return `${AN.formatDate ? AN.formatDate(date) : date.toLocaleDateString(L("zh-CN", "en-US"))} ${time}`;
   }
 
   function reopenFallback(host) {

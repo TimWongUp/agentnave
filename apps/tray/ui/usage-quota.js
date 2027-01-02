@@ -86,6 +86,7 @@
   }
 
   document.getElementById("u-refresh").addEventListener("click", () => load(true));
+  window.addEventListener("agentnave:language", render);
   window.addEventListener("message", event => {
     if (window.parent !== window && event.source === window.parent && event.data?.type === "agentnave:settings" && event.data.action === "language") render();
   });

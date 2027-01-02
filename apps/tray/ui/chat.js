@@ -794,6 +794,7 @@ function renderTicker(c, ctx) {
 
 // ---------------------------------------------------------------- body states
 function showBlank(kind) {
+  state.blank = kind || null;
   const none = !kind;
   el.blank.hidden = none;
   el.office.hidden = !none;
@@ -1088,6 +1089,16 @@ addEventListener("agentnave:model-names", () => {
   state.listKey = null;
   state.chatKey = null;
   refresh();
+});
+addEventListener("agentnave:language", () => {
+  state.listKey = null;
+  state.chatKey = null;
+  state.headKey = "";
+  renderSideToggle();
+  if (state.groupsLoaded) renderList();
+  if (state.chat) renderAll(state.chat, false);
+  else if (state.blank) showBlank(state.blank);
+  void AN.providerHealth?.refresh(document.getElementById("provider-health-alert"));
 });
 addEventListener("agentnave:voice", () => {
   if (state.chat) renderConv(state.chat, state.ctx);

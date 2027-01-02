@@ -419,6 +419,10 @@ addEventListener("agentnave:visibility", () => {
 });
 // A model-name choice changes the names shown; draw them again now.
 addEventListener("agentnave:model-names", draw);
+addEventListener("agentnave:language", () => {
+  setAttr(document.querySelector(".gear"), "data-tip", L("设置", "Settings"));
+  draw();
+});
 
 setAttr(document.querySelector(".gear"), "data-tip", L("设置", "Settings"));
 for (const el of document.querySelectorAll("a[href]")) setAttr(el, "href", href(el.getAttribute("href")));

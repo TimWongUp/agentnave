@@ -36,8 +36,9 @@
     const hours = Math.floor(minutes / 60);
     if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后重置`, `Resets in ${hours}h ${minutes % 60}m`);
     const d = new Date(ms), time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const enDate = AN.formatDate ? AN.formatDate(d, { month: "short", day: "numeric" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
     return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} 重置`,
-      `Resets ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
+      `Resets ${enDate} ${time}`);
   }
   // How long until `ms`, to the minute under a day and to the hour beyond.
   function duration(ms, now) {
