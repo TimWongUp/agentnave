@@ -525,7 +525,9 @@ test("?lang=pseudo preserves placeholders, numbers, code, paths, URLs, versions,
     assert.equal(AN.pseudolocalize(unchanged), unchanged, `expected "${unchanged}" to stay unchanged`);
   }
 
-  // Normal zh-CN / en modes are completely unaffected.
+  // Normal zh-CN / en modes are completely unaffected, and common.js avoids regex lookbehind (macOS 11+ WebKit).
+  const commonSrc = readFileSync(`${__dirname}/../common.js`, "utf8");
+  assert.doesNotMatch(commonSrc, /\(\?<[=!]/, "common.js must not use regex lookbehind for Safari < 16.4 compatibility");
   const zh = bootCommon({ initialLang: "zh-CN", search: "" });
   assert.equal(zh.AN.L("保存", "Save"), "保存");
   const en = bootCommon({ initialLang: "en", search: "?embedded=1" });
@@ -588,4 +590,15 @@ test("update-settings.js never leaks Chinese guardInfo.message in English mode",
   };
   await S.loadStatus();
   assert.equal(nodes.get("update-error-text").textContent, "Service upgraded; finish updating the app.");
+
+  // Case 4: structured version fields with detailed English message preserve the backend English message.
+  const detailedEn = "Local service is upgraded to v1.20.0, but the update guard could not be saved; fix data directory permissions and retry.";
+  status = {
+    version: "1.19.0",
+    update: { state: "none" },
+    service: null,
+    guard: { state: "service_upgraded", target_version: "1.20.0", app_version: "1.19.0", message: detailedEn },
+  };
+  await S.loadStatus();
+  assert.equal(nodes.get("update-error-text").textContent, detailedEn);
 });

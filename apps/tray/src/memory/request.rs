@@ -221,6 +221,13 @@ fn delete_line(data_root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Va
         super::pages::delete_stated_line(&root, page, line)
     };
     if let Err((status, error)) = outcome {
+        // Keep 409 contract when dream::resolve_memory_page returns English "Memory page not found:"
+        // until P3 migrates memory/pages.rs to structured errors.
+        let status = if status == 400 && error.starts_with("Memory page not found:") {
+            409
+        } else {
+            status
+        };
         return Response::error(status, &error);
     }
     super::sync_history_now(data_root, &home);

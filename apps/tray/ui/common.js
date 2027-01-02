@@ -53,7 +53,7 @@
   const PSEUDO_MAP = { a: "à", e: "è", i: "ì", o: "ò", u: "ù", A: "À", E: "È", I: "Ì", O: "Ò", U: "Ù" };
   const PSEUDO_SKIP_RE = /^(?:v?\d+(?:\.\d+)*(?:[+-][\w.-]+)?|(?:https?|agentnave|file):\/\/\S+|(?:~|\.{1,2})?\/[^\s]*|(?:~|\.{1,2})?\/[\w .@+-]+(?:\/[\w .@+-]+)+\/?|[A-Za-z]:\\[\w .\\@+-]+|[\w.-]+(?:\/[\w.-]+){2,}\/?|[\w.-]+\.(?:js|cjs|mjs|ts|tsx|jsx|json|ya?ml|toml|rs|py|md|html|css|sh|bat|ps1|txt|log|db|sqlite|lock|env|xml|svg|png|jpe?g|webp|gif|mp3|mp4|webm|pdf)|--?[a-z][\w-]*|`[^`]+`)$/i;
   const PSEUDO_ENV_RE = /^[_A-Z][_A-Z0-9]*_[_A-Z0-9]+$/;
-  const PSEUDO_TOKEN_RE = /(`[^`]+`|\{[^{}]+\}|\$\{[^}]+\}|%(?:\d+\$)?[-+#0 ]*(?:\d+)?(?:\.\d+)?[sdifoxXeEgGbu%]|(?:https?|agentnave|file):\/\/[^\s)\]]+|\bv\d+(?:\.\d+)*(?:[+-][\w.-]+)?\b|(?<=^|[\s([{'"=:,])(?:~|\.{1,2})?\/[\w.@+/-]+|[A-Za-z]:\\[\w.\\@+-]+|\d+(?:[.,:/-]\d+)*)/g;
+  const PSEUDO_TOKEN_RE = /`[^`]+`|\{[^{}]+\}|\$\{[^}]+\}|%(?:\d+\$)?[-+#0 ]*(?:\d+)?(?:\.\d+)?[sdifoxXeEgGbu%]|(?:https?|agentnave|file):\/\/[^\s)\]]+|\bv\d+(?:\.\d+)*(?:[+-][\w.-]+)?\b|(^|[\s([{'"=:,])((?:~|\.{1,2})?\/[\w.@+/-]+)|[A-Za-z]:\\[\w.\\@+-]+|\d+(?:[.,:/-]\d+)*/g;
   function pseudoPad(length) {
     if (length <= 0) return "";
     if (length === 1) return "~";
@@ -79,7 +79,12 @@
         translatableLen += chunk.length;
         body += chunk.replace(/[aeiouAEIOU]/g, (ch) => PSEUDO_MAP[ch] || ch);
       }
-      body += m[0];
+      if (m[2] !== undefined) {
+        translatableLen += m[1].length;
+        body += m[1] + m[2];
+      } else {
+        body += m[0];
+      }
       lastIndex = m.index + m[0].length;
     }
     if (lastIndex < core.length) {

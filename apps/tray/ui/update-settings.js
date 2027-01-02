@@ -61,7 +61,6 @@
         "Local service is upgraded, but the App update is incomplete. New work is paused; please retry.",
       );
     if (isEnglish()) {
-      if (targetVer || appVer) return fallback();
       if (rawMessage && !CJK_RE.test(rawMessage)) return rawMessage;
       return fallback();
     }

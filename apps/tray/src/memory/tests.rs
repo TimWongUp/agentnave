@@ -1786,3 +1786,45 @@ fn memory_l0_and_relocate_errors_are_english_without_cjk_in_en_mode() {
         );
     });
 }
+
+#[test]
+fn delete_line_missing_page_returns_409_in_both_zh_and_en() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mem = dir.path().join("mem");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&mem).unwrap();
+    std::fs::write(
+        data.join("settings.json"),
+        json!({
+            "version": 1,
+            "extensions": {"memory_dream": true},
+            "memory": {"root": mem.display().to_string()}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let host_state = Mutex::new(None);
+    let body = json!({"page": "missing.md", "line": "- [stated] test"}).to_string();
+
+    for (lang, expected_prefix) in [("zh", "未找到记忆页"), ("en", "Memory page not found:")]
+    {
+        crate::preferences::general::with_test_language(lang, || {
+            let res = request::request(
+                &data,
+                &host_state,
+                "POST",
+                "/app/memory/delete-line",
+                Some("1"),
+                body.as_bytes(),
+            );
+            assert_eq!(res.status, 409, "lang={lang} expected 409");
+            let parsed: Value = serde_json::from_slice(&res.body).unwrap();
+            let err = parsed["error"].as_str().unwrap();
+            assert!(
+                err.starts_with(expected_prefix),
+                "lang={lang} unexpected error: {err}"
+            );
+        });
+    }
+}
