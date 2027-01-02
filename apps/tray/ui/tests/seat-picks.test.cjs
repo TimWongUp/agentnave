@@ -209,6 +209,24 @@ test("the built-in names match the service's own files", () => {
   }
 });
 
+test("a seat's name fits its column in English and never runs into the tiers", () => {
+  const css = source("seat-picks.css");
+  const rule = selector => {
+    const at = css.indexOf(`\n${selector} {`);
+    assert.notEqual(at, -1, selector);
+    return css.slice(at, css.indexOf("}", at));
+  };
+  // At 13px "General exploration" is about 124px wide and the lamp with its gap takes 15px: 10.7em.
+  const column = Number(/grid-template-columns: minmax\(0, ([\d.]+)em\)/.exec(rule(".sp-seat"))?.[1]);
+  assert.ok(column >= 11, `name column is ${column}em`);
+  const name = rule(".sp-seat-head b");
+  assert.match(name, /flex: 0 1 auto;/);
+  assert.match(name, /max-width: 100%;/);
+  assert.match(name, /min-width: 0;/);
+  assert.match(name, /overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/);
+  assert.match(rule(".sp-seat-head"), /min-width: 0;/);
+});
+
 // ---- page integration -------------------------------------------------------------------
 function mount({ picks = () => ({ records: [], counts: { picks: 0, rerouted: 0, failed: 0 }, skipped: 0, truncated: false }), scores = () => ({ tasks: [] }), storage = new Map(), language = false, score = true, hash = "" } = {}) {
   const log = [], timers = [];
