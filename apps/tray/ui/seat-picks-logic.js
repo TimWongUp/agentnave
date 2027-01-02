@@ -123,7 +123,10 @@ window.SeatPickLogic = (() => {
     const who = record.host ? cli(record.host) : L("主管", "A supervisor");
     const count = (record.seats || []).length;
     const by = deciderName(record.decider) || L("决策模型", "the decision model");
-    return L(`${who} 要派一个${access}任务，${by} 正在给 ${count} 个工位打分…`, `${who} wants a seat for a ${access} task; ${by} is scoring ${count} seats…`);
+    if (typeof AN !== "undefined" && AN.plural) {
+      return AN.plural(count, `${who} 要派一个${access}任务，${by} 正在给 {count} 个工位打分…`, `${who} wants a seat for a ${access} task; ${by} is scoring {count} seat…`, `${who} wants a seat for a ${access} task; ${by} is scoring {count} seats…`);
+    }
+    return L(`${who} 要派一个${access}任务，${by} 正在给 ${count} 个工位打分…`, count === 1 ? `${who} wants a seat for a ${access} task; ${by} is scoring 1 seat…` : `${who} wants a seat for a ${access} task; ${by} is scoring ${count} seats…`);
   }
 
   // What the stage shows (ADR-0150 §5): every seat the records of the shown record's mode name

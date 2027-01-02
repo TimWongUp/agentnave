@@ -506,7 +506,7 @@
       ])),
       row(codeLabel, segments(codeLabel, "code", [
         ["skip", L("跳过不读", "Skip")],
-        ["mention", L("说“这里有一段代码”", "Say “Here is a code block”")],
+        ["mention", L("说“这里有一段代码”", "Say “Here’s a code snippet”")],
       ])),
     ];
     const engine = [
@@ -557,6 +557,11 @@
     renderWhenIdle();
   }
   addEventListener("agentnave:settings-hidden", stop);
+  addEventListener("agentnave:language", () => {
+    if (!loaded || busy) return;
+    if (hasDrafts()) render();
+    else void load();
+  });
   addEventListener("agentnave:extensions", ({ detail }) => {
     if (detail?.voice === false) {
       stop();

@@ -478,6 +478,7 @@ fn summary_cache_deduplicates_and_model_or_effort_changes_invalidate() {
         let cache_key = storage::hash(
             &json!([
                 version,
+                PromptLang::Zh.as_str(),
                 base,
                 "model-a",
                 storage::hash(""),
@@ -559,7 +560,7 @@ fn summary_cache_deduplicates_and_model_or_effort_changes_invalidate() {
         9
     );
     let system = bodies[7]["messages"][0]["content"].as_str().unwrap();
-    assert!(system.contains("summary.level=short") && system.contains("不超过 40 字"));
+    assert!(system.contains("summary.level=short") && system.contains("at most 40 characters"));
     assert!(system.contains("Output only English speech"));
     assert!(system.contains("code=mention") && system.contains("here's a code snippet"));
 }
@@ -1089,4 +1090,147 @@ fn chatgpt_models_cache_refetches_after_ttl_expires() {
         Some("high".into())
     );
     assert_eq!(server.finish().len(), 2);
+}
+
+#[test]
+fn summary_prompt_routes_en_zh_and_source_without_cjk_leakage() {
+    let has_cjk = |s: &str| contains_cjk(s);
+
+    // 1. language="en" forces pure English prompt suite with zero CJK even on Chinese source.
+    let server = FakeServer::start(3, |request| match request.path.as_str() {
+        "/v1/models" => catalog(),
+        "/v1/chat/completions" => chat("All tests passed and ready to ship."),
+        _ => Reply {
+            status: 404,
+            body: json!({}),
+        },
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut en_settings = summary_settings(
+        &format!("{}/v1", server.root),
+        "custom",
+        "opencode-go/deepseek-v4.1-flash",
+    );
+    en_settings["language"] = json!("en");
+    en_settings["prompt"] = json!(DEFAULT_PROMPT);
+    en_settings["identity"] = json!(
+        scene::Scene::of(
+            &json!({"scene":{"name":"boss","room":true,"to":[{"name":"Claude","role":"Reviewer"}]}}),
+            true
+        )
+        .identity_for(true)
+    );
+    summarize_at(
+        dir.path(),
+        "Tests passed; ready to ship.",
+        &en_settings,
+        "sk-test",
+        None,
+    )
+    .unwrap();
+
+    // 2. language="source" with English source also selects pure English prompt suite and zero CJK.
+    let mut source_en_settings = en_settings.clone();
+    source_en_settings["language"] = json!("source");
+    summarize_at(
+        dir.path(),
+        "Please check the build failure in CI.",
+        &source_en_settings,
+        "sk-test",
+        None,
+    )
+    .unwrap();
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 3);
+    for req in &requests[1..] {
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        let system = body["messages"][0]["content"].as_str().unwrap();
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        assert!(
+            !has_cjk(system),
+            "English summary system prompt leaked CJK: {system}"
+        );
+        assert!(
+            !has_cjk(user),
+            "English summary user message leaked CJK: {user}"
+        );
+        assert!(system.contains("Speaking instructions:"));
+        assert!(system.contains(DEFAULT_PROMPT_EN));
+        assert!(user.contains("Below are the exact words you need to speak."));
+    }
+
+    // 3. language="zh" forces Chinese prompt suite even on English source.
+    assert_eq!(
+        prompt_lang(&json!({"language": "zh"}), "All checks passed."),
+        PromptLang::Zh
+    );
+    // 4. language="source" routes by CJK presence and falls back to UI language on symbols/empty.
+    assert_eq!(
+        prompt_lang(&json!({"language": "source"}), "测试全部通过。"),
+        PromptLang::Zh
+    );
+    assert_eq!(
+        prompt_lang(&json!({"language": "source"}), "All tests passed."),
+        PromptLang::En
+    );
+    crate::preferences::general::with_test_language("en", || {
+        assert_eq!(
+            prompt_lang(&json!({"language": "source"}), "12345 !!!"),
+            PromptLang::En
+        );
+    });
+    crate::preferences::general::with_test_language("zh", || {
+        assert_eq!(
+            prompt_lang(&json!({"language": "source"}), "12345 !!!"),
+            PromptLang::Zh
+        );
+    });
+}
+
+#[test]
+fn voice_defaults_and_errors_are_english_without_cjk_in_en_mode() {
+    let has_cjk = |s: &str| contains_cjk(s);
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = storage::read_settings(dir.path()).unwrap();
+        assert_eq!(settings["summary"]["prompt"], DEFAULT_PROMPT_EN);
+
+        // Legacy and Chinese defaults both normalize to DEFAULT_PROMPT_EN in English UI.
+        settings["summary"]["prompt"] = json!(DEFAULT_PROMPT);
+        let public = storage::public_state(settings.clone(), &json!({}));
+        assert_eq!(public["summary"]["prompt"], DEFAULT_PROMPT_EN);
+        for platform in public["summary_platforms"].as_array().unwrap() {
+            let name = platform["name"].as_str().unwrap();
+            assert!(!has_cjk(name), "platform name leaked CJK: {name}");
+        }
+
+        settings["summary"]["prompt"] = json!(LEGACY_DEFAULT_PROMPTS[0]);
+        let validated = storage::validate(&settings).unwrap();
+        assert_eq!(validated["summary"]["prompt"], DEFAULT_PROMPT_EN);
+
+        // Custom prompt is preserved verbatim.
+        settings["summary"]["prompt"] = json!("Keep it ultra concise.");
+        let validated_custom = storage::validate(&settings).unwrap();
+        assert_eq!(
+            validated_custom["summary"]["prompt"],
+            "Keep it ultra concise."
+        );
+
+        // Uncoded errors in voice modules contain no CJK in English mode.
+        let errs = [
+            normalize_base_url("").unwrap_err(),
+            storage::validate(&json!({"enabled": "yes"})).unwrap_err(),
+            minimax::decode("zz").unwrap_err(),
+            minimax::check(&json!({"base_resp": {"status_code": 1}})).unwrap_err(),
+            elevenlabs::synthesize("", "m", "v", "hi").unwrap_err(),
+            error_of(chatgpt::access_token(dir.path())),
+        ];
+        for err in errs {
+            assert!(
+                !has_cjk(&err),
+                "unexpected CJK in English voice error: {err}"
+            );
+        }
+    });
 }

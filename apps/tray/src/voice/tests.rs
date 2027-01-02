@@ -348,10 +348,22 @@ fn speech_options_default_validate_and_enter_the_effective_prompt() {
     assert_eq!(settings["summary"]["language"], "source");
     let mut summary = settings["summary"].clone();
     let mut keys = std::collections::HashSet::new();
-    for (level, length) in [
-        ("short", "不超过 40 字，一句话"),
-        ("standard", "不超过 150 字，三句以内"),
-        ("detailed", "不超过 300 字，六句以内"),
+    for (level, zh_length, en_length) in [
+        (
+            "short",
+            "不超过 40 字，一句话",
+            "at most 40 characters, one sentence",
+        ),
+        (
+            "standard",
+            "不超过 150 字，三句以内",
+            "at most 150 characters, three sentences or fewer",
+        ),
+        (
+            "detailed",
+            "不超过 300 字，六句以内",
+            "at most 300 characters, six sentences or fewer",
+        ),
     ] {
         summary["level"] = json!(level);
         let language_rules = [
@@ -362,7 +374,12 @@ fn speech_options_default_validate_and_enter_the_effective_prompt() {
         for (language, rule) in language_rules {
             summary["language"] = json!(language);
             let prompt = summary::fixed_prompt("保留费用分歧。", &summary);
-            assert!(prompt.contains(length));
+            let expected_length = if language == "en" {
+                en_length
+            } else {
+                zh_length
+            };
+            assert!(prompt.contains(expected_length));
             assert!(prompt.contains(&format!("summary.language={language}")));
             assert!(prompt.contains(rule));
             for (other, other_rule) in language_rules {

@@ -161,11 +161,11 @@ fn code_notice(raw: &str, language: &str) -> &'static str {
                 .chars()
                 .any(|c| matches!(c, '\u{3400}'..='\u{9fff}' | '\u{20000}'..='\u{2fa1f}'))
             && raw.chars().any(|c| c.is_ascii_alphabetic()));
-    if english {
-        "here's a code snippet"
-    } else {
-        "这里有一段代码"
-    }
+    crate::preferences::general::text_for(
+        if english { "en" } else { "zh" },
+        "这里有一段代码",
+        "here's a code snippet",
+    )
 }
 fn ends_sentence(chars: &[char], index: usize) -> bool {
     "。！？!?".contains(chars[index])

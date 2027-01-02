@@ -428,9 +428,9 @@
     const parts = [];
     const hosts = group.hosts;
     if (hosts.length > 1) {
-      if (group.connectedCount === hosts.length) parts.push(L(`已接入 · ${hosts.length} 个入口`, `Connected · ${hosts.length} entries`));
+      if (group.connectedCount === hosts.length) parts.push(AN.plural ? AN.plural(hosts.length, "已接入 · {count} 个入口", "Connected · {count} entry", "Connected · {count} entries") : L(`已接入 · ${hosts.length} 个入口`, hosts.length === 1 ? "Connected · 1 entry" : `Connected · ${hosts.length} entries`));
       else if (group.connectedCount > 0) parts.push(L(`已接入 ${group.connectedCount}/${hosts.length}`, `Connected ${group.connectedCount}/${hosts.length}`));
-      else parts.push(L(`未接入 · ${hosts.length} 个入口`, `Not connected · ${hosts.length} entries`));
+      else parts.push(AN.plural ? AN.plural(hosts.length, "未接入 · {count} 个入口", "Not connected · {count} entry", "Not connected · {count} entries") : L(`未接入 · ${hosts.length} 个入口`, hosts.length === 1 ? "Not connected · 1 entry" : `Not connected · ${hosts.length} entries`));
     } else if (hosts.length === 1) {
       const h = hosts[0];
       if (h.status === "connected") parts.push(L("已接入", "Connected"));

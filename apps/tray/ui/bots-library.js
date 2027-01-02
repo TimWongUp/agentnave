@@ -101,7 +101,7 @@
       item.description && h("span.s-muted", {}, item.description),
       extra);
     const skillList = (items) => items.length > 0 && h("div.bot-proposal-group", { "data-kind": "skills" },
-      h("div.bot-proposal-label", {}, L(`技能 ${items.length} 项`, `${items.length} skill(s)`),
+      h("div.bot-proposal-label", {}, AN.plural(items.length, "技能 {count} 项", "{count} Skill", "{count} Skills"),
         ...[...new Set(items.map((item) => item.root).filter(Boolean))].map((root) => h("code", {}, root))),
       h("ul.bot-proposal-list", {}, ...items.map((item) => row(item, oldSkills, null, item.root && `${item.root}/${item.path}`))));
     const mcpList = (items) => items.length > 0 && h("div.bot-proposal-group", { "data-kind": "mcps" },
@@ -328,7 +328,7 @@
         if (!selected.length) throw new Error(L("请至少勾选一项新技能", "Select at least one new skill"));
         await AN.post("/app/bots/library/skills/save", { skills: selected });
         await hooks.reload();
-        hooks.say(L(`已导入 ${selected.length} 项技能`, `Imported ${selected.length} skill(s)`));
+        hooks.say(AN.plural(selected.length, "已导入 {count} 项技能", "Imported {count} Skill", "Imported {count} Skills"));
       },
     });
   }
