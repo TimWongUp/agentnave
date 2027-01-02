@@ -448,3 +448,96 @@ test("a lead's card is at work as long as anyone below is, however deep", () => 
   const card = o.context.tpDirectory(o.state.chat, o.state.ctx).find((one) => one.querySelector(".tp-card-name")?.textContent === "消息列表");
   assert.equal(card.querySelector(".tp-badge").textContent, "进行中");
 });
+
+test("pending asks sit after the member's typing bubble (native, child_prompt dedup, and child_ask), reuse the node when answered, and keep scroll position", () => {
+  const typing = (inv, desk, min) => ({
+    ...answer(inv, desk, min, "还在查"),
+    id: `typing:${desk}`,
+    kind: "typing",
+    status: "running",
+  });
+  const nativeAsk = (status, min) => ({
+    id: "t1:approval:p1",
+    kind: "approval",
+    desk: "test",
+    conversation: "c-test",
+    thread: { kind: "desk", key: "test" },
+    time: at(min),
+    text: "",
+    reply_to: "t1:prompt",
+    speaker: says("test"),
+    delegation: { invocation_id: "t1", parent_invocation_id: "job" },
+    approval: {
+      prompt_id: "p1",
+      invocation_id: "t1",
+      kind: "question",
+      status,
+      questions: [{ question: "要不要继续？" }],
+      answer: status === "answered" ? { actor: "boss", answers: { "要不要继续？": "继续" } } : {},
+    },
+  });
+  const wake = report("r-ask", 10, [
+    { event: "child_prompt", invocation_id: "t1", prompt_id: "p1", kind: "question", questions: [{ question: "要不要继续？" }] },
+    { event: "child_ask", invocation_id: "i1", ask_id: "a1", question: "是否需要补截图？" },
+  ]);
+  const pendingPayload = [
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("t1", "test", 1, "补用例"),
+    ask("i1", "impl", 1, "改界面"),
+    wake,
+    typing("t1", "test", 15),
+    nativeAsk("pending", 9),
+    typing("i1", "impl", 15),
+  ];
+
+  // 1. Native pending approval after typing + child_prompt in report: no duplicate, located on open.
+  const o = list(pendingPayload);
+  o.context.openScope({ kind: "channel", lead: "lead", key: "test" });
+  assert.deepEqual(
+    o.main().filter((id) => id === "t1:prompt" || id === "typing:test" || id.includes("approval") || id.startsWith("r-ask")),
+    ["t1:prompt", "typing:test", "t1:approval:p1"],
+    "child_prompt must deduplicate against native approval placed after typing",
+  );
+  assert.equal(o.jumps.at(-1), o.state.nodes.get("t1:approval:p1").el, "opening locates pending approval");
+
+  // 2. Pending -> answered: moves above typing, reuses the exact same DOM node, keeps scroll position when scrolled up.
+  const askEl = o.state.nodes.get("t1:approval:p1").el;
+  const typingEl = o.state.nodes.get("typing:test").el;
+  const promptEl = o.state.nodes.get("t1:prompt").el;
+  o.context.bottom = false;
+  o.el.tl.scrollTop = 180;
+  o.el.tl.getBoundingClientRect = () => ({ top: 0, bottom: 400, height: 400 });
+  promptEl.getBoundingClientRect = () => ({ top: 20, bottom: 120, height: 100 });
+  const answeredPayload = [
+    ask("job", "lead", 0, "重做消息列表"),
+    ask("t1", "test", 1, "补用例"),
+    ask("i1", "impl", 1, "改界面"),
+    wake,
+    nativeAsk("answered", 11),
+    typing("t1", "test", 15),
+    typing("i1", "impl", 15),
+  ];
+  o.draw(answeredPayload);
+  assert.deepEqual(
+    o.main().filter((id) => id === "t1:prompt" || id === "typing:test" || id.includes("approval")),
+    ["t1:prompt", "t1:approval:p1", "typing:test"],
+    "answered approval moves above typing",
+  );
+  assert.equal(o.state.nodes.get("t1:approval:p1").el, askEl, "approval DOM node is reused, not rebuilt");
+  assert.equal(o.state.nodes.get("typing:test").el, typingEl, "typing DOM node is reused");
+  assert.equal(o.el.tl.scrollTop, 180, "scroll position stays anchored while reading above");
+
+  // 3. Relayed child_ask: sits after member's typing bubble while pending, moves above typing once lead answers.
+  o.go("impl");
+  assert.deepEqual(
+    o.main().filter((id) => id === "i1:prompt" || id === "typing:impl" || id.startsWith("r-ask")),
+    ["i1:prompt", "typing:impl", "r-ask:prompt#1"],
+    "relayed pending child_ask sits after member typing bubble",
+  );
+  o.draw([...pendingPayload, answer("r-ask", "lead", 12, "不需要截图", { reply_to: "r-ask:prompt", delegation: { invocation_id: "job" } })]);
+  assert.deepEqual(
+    o.main().filter((id) => id === "i1:prompt" || id === "typing:impl" || id.startsWith("r-ask")),
+    ["i1:prompt", "r-ask:prompt#1", "typing:impl"],
+    "once lead answers, historical relayed question stays above typing",
+  );
+});
