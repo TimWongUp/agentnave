@@ -64,6 +64,7 @@ jobs:
         run: |
           python - <<'PY'
           import ast
+          import json
           import os
           import re
           import subprocess
@@ -89,6 +90,18 @@ jobs:
           )["package"]["version"]
           if cargo_version != version:
               raise SystemExit("pyproject.toml and apps/tray/Cargo.toml version must match")
+          server_manifest = json.loads(Path("server.json").read_text(encoding="utf-8"))
+          if server_manifest.get("version") != version:
+              raise SystemExit("pyproject.toml and server.json version must match")
+          pypi_packages = [
+              pkg for pkg in server_manifest.get("packages", [])
+              if isinstance(pkg, dict) and pkg.get("registryType") == "pypi"
+          ]
+          if not pypi_packages or any(pkg.get("version") != version for pkg in pypi_packages):
+              raise SystemExit("pyproject.toml and server.json PyPI package version must match")
+          mcp_marker = f"<!-- mcp-name: {server_manifest.get('name', '')} -->"
+          if mcp_marker not in Path("README.md").read_text(encoding="utf-8"):
+              raise SystemExit(f"README.md must contain MCP Registry ownership marker: {mcp_marker}")
           previous = tomllib.loads(subprocess.check_output(
               ["git", "show", f"{os.environ['BASE_SHA']}:pyproject.toml"], text=True
           ))["project"]["version"]
@@ -168,7 +181,7 @@ jobs:
 
   verify:
     name: Python 3.12 / ${{ matrix.os }}
-    needs: scope
+    needs: [release-metadata, scope]
     # macOS on a main push runs on the maintainer's self-hosted runner (ADR-0157); the label keeps
     # the job name. Checked here rather than trusted from scope, whose script a pull request can edit.
     runs-on: ${{ github.event_name == 'push' && matrix.os == 'macos-latest' && fromJSON('["self-hosted", "agentnave-mac"]') || matrix.os }}
@@ -252,6 +265,21 @@ jobs:
           # The retired launcher must be absent; verify_install treats its path as an absence check.
           "$UV_TOOL_DIR/agentnave/bin/python" scripts/verify_install.py \
             "$UV_TOOL_BIN_DIR/agentnave-mcp" "$UV_TOOL_BIN_DIR/agentnave-studio-mcp"
+      - name: Upload verified distributions for PyPI
+        if: >-
+          runner.os == 'Linux' && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          needs.release-metadata.outputs.changed == 'true' &&
+          vars.PUBLISH_PYPI == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pypi-dist
+          path: |
+            dist/agentnave-*.tar.gz
+            dist/agentnave-*.whl
+          if-no-files-found: error
+          retention-days: 7
       - name: Verify installed distributions on Windows
         if: runner.os == 'Windows' && needs.scope.outputs.package == 'all'
         env:
@@ -544,3 +572,35 @@ jobs:
         run: |
           python3 scripts/prune_releases.py --repo "$GH_REPO" --keep 5 --best-effort \
             --protect-latest --protect="$RELEASE_TAG" --protect=v1.19.1
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [release-metadata, lint, verify, publish-release]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.release-metadata.outputs.changed == 'true' &&
+      needs.release-metadata.result == 'success' &&
+      needs.lint.result == 'success' &&
+      needs.verify.result == 'success' &&
+      needs.publish-release.result == 'success' &&
+      vars.PUBLISH_PYPI == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/agentnave
+    permissions:
+      id-token: write
+    concurrency:
+      group: publish-pypi-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - name: Download verified distributions
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: pypi-dist
+          path: dist
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1 (v1.14.3)
+        with:
+          skip-existing: true

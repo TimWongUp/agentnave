@@ -158,6 +158,27 @@ class AvailableProviders(StrictModel):
     discussion: list[ProviderName] = Field(default_factory=list[ProviderName])
 
 
+class ColdStartDiscovery(StrictModel):
+    """Read-only PATH fallback summary shown only when members.json is absent."""
+
+    source: Literal["path_fallback"] = "path_fallback"
+    detected: list[ProviderName] = Field(default_factory=list[ProviderName])
+    login_verified: Literal[False] = False
+    note: str = (
+        "Read-only PATH detection (no members.json written); CLI login is not verified. "
+        "Configure defaults in the AgentNave App or via agn-setup."
+    )
+
+
+def cold_start_discovery(snapshot: MemberSnapshot) -> ColdStartDiscovery | None:
+    """Return read-only PATH detection metadata only when members.json is missing."""
+    if snapshot.document is not None:
+        return None
+    return ColdStartDiscovery(
+        detected=[provider for provider in _ALL_PROVIDERS if snapshot.installed(provider)]
+    )
+
+
 def _single_account_usable_for_model(
     provider: ProviderName,
     mode: Mode,
