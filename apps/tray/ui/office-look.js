@@ -144,7 +144,7 @@ globalThis.OfficeLook = (() => {
     const hand = (name, r, hole, w, tip) => { const way = (k) => `M0-150H${k * w * 1.25}L${k * w}${-(r - hole - 1.2)}A${hole + 2.6} ${hole + 2.6} 0 0 ${k > 0 ? 0 : 1} ${k * w * 0.9}${-(r + hole + 2)}L0${-tip}V${-(r + hole)}A${hole} ${hole} 0 0 ${k > 0 ? 1 : 0} 0${-(r - hole)}Z`; return [move(1.6, 3.2, svg("g", { class: `${name} mv-hand-drop` }, shape("", way(1) + way(-1)))), svg("g", { class: name }, shape("mv-hand-rim", way(1) + way(-1)), shape("mv-hand", way(1)), shape("mv-hand-hi", way(-1)))]; };
     const over = part(300, SPAN, "mv-over",
       svg("defs", {}, falls("mv-ring", 262, [[0, "s-hi"], [0.2, "s-mid"], [0.38, "s-lo"], [0.5, "s-mid"], [0.64, "s-lo"], [0.84, "s-hi"], [1, "s-mid"]]), falls("mv-edge", 262, [[0, "s-edge-hi"], [0.5, "s-edge"], [1, "s-edge-lo"]]), falls("mv-edge-in", 262, [[0, "s-edge-lo"], [0.5, "s-edge"], [1, "s-edge-hi"]]), falls("mv-sheen", 255, [[0, "mv-white", 0.2], [0.3, "mv-white", 0], [0.7, "mv-black", 0], [1, "mv-black", 0.26]]),
-        radial("mv-wall", 257, [[0.9, "mv-black", 0], [1, "mv-black", 0.55]]), radial("mv-glass", 226, [[0, "mv-bg", 1], [0.62, "mv-bg", 1], [0.75, "mv-bg", 0.76], [0.8, "mv-bg", 0.4], [0.84, "mv-bg", 0.1], [0.862, "mv-bg", 0.985], [1, "mv-bg", 0.985]]), radial("mv-lower", 193, [[0, "mv-bg", 1], [0.74, "mv-bg", 0.96], [0.86, "mv-bg", 0.6], [1, "mv-bg", 0.28]]), radial("mv-aura", 178, [[0.12, "mv-disc", 1], [1, "mv-disc", 0]], { cy: -28 }), ...[0, 1].map((n) => radial(`mv-name${n}`, 1, [[0, "mv-bg", 0.97], [0.74, "mv-bg", 0.95], [1, "mv-bg", 0]], { class: "mv-name", gradientTransform: "scale(.001)" })),
+        radial("mv-wall", 257, [[0.9, "mv-black", 0], [1, "mv-black", 0.55]]), radial("mv-glass", 226, [[0, "mv-bg", 1], [0.62, "mv-bg", 1], [0.75, "mv-bg", 0.76], [0.8, "mv-bg", 0.4], [0.84, "mv-bg", 0.1]]), radial("mv-lower", 193, [[0, "mv-bg", 1], [0.74, "mv-bg", 0.96], [0.86, "mv-bg", 0.6], [1, "mv-bg", 0.28]]), radial("mv-aura", 178, [[0.12, "mv-disc", 1], [1, "mv-disc", 0]], { cy: -28 }), ...["mv-above", "mv-below"].map((id) => radial(id, 0, [1, 0.85, 0.5, 0.15, 0].map((v) => [1, "mv-bg", v]), { class: id })),
         svg("clipPath", { id: "mv-pane" }, glass("mv-around", { "clip-rule": "evenodd" })), svg("clipPath", { id: "mv-stage" }, glass(""))),
       glass("mv-dusk mv-around", { "fill-rule": "evenodd" }),
       shape("", round(257) + round(226, 0), { fill: "url(#mv-wall)", transform: "translate(-1 -2)" }),
@@ -155,7 +155,7 @@ globalThis.OfficeLook = (() => {
       ...hand("hour", 231, 6.6, 4.6, 255), ...hand("minute", 247, 3.6, 2.7, 267),
       svg("g", { "clip-path": "url(#mv-pane)" }, circle("", 256, { fill: "url(#mv-sheen)" }), shape("mv-gloss", "M-300-40L40-300H96L-300 4ZM-300 22L120-300H134L-300 34Z"), glass("mv-stage-drop far", { transform: "translate(3 7)" }), glass("mv-stage-drop", { transform: "translate(1.6 3.6)" })),
       glass("mv-bezel", { stroke: "url(#mv-edge)" }), glass("mv-groove"), glass("mv-enamel"), glass("mv-groove in"),
-      svg("g", { "clip-path": "url(#mv-stage)" }, glass("", { fill: "url(#mv-glass)" }), glass("", { fill: "url(#mv-lower)" }), ...[0, 1].map((n) => circle("", DEEP, { fill: `url(#mv-name${n})` })), circle("mv-aura", 193, { fill: "url(#mv-aura)" }), glass("mv-rim-light")));
+      svg("g", { "clip-path": "url(#mv-stage)" }, glass("", { fill: "url(#mv-glass)" }), glass("", { fill: "url(#mv-lower)" }), glass("", { fill: "url(#mv-above)" }), glass("", { fill: "url(#mv-below)" }), circle("mv-aura", 193, { fill: "url(#mv-aura)" }), glass("mv-rim-light")));
     const dial = part(SPAN, SPAN, "mv-dial");
     dial.append(floor, sun, carrier, second, third, hero, over);
     // Where each is when the first planet stands at `t` degrees: [what, how].
@@ -168,27 +168,35 @@ globalThis.OfficeLook = (() => {
   // The glass goes out to what is written as far as that is long, so as much of the movement is seen as can be. What is below is measured where
   // it stands, in parts of the ring, as its place and size go with the window; `AIR`: what is left clear between it and the line of the state.
   const AIR = 13, ROOM = 4; // and the steps in which the glass is cut, so that it does not change with every digit
+  const FADE = 36; // the way the glass takes to become clear
   function cover(dial, host) {
     if (!host?.offsetWidth) return;
     const long = host.querySelector(".arc-meta text")?.getComputedTextLength?.() || 0, frame = host.querySelector(".boss-ring")?.getBoundingClientRect?.();
     const top = long ? Math.min(75, Math.max(20, 2 * Math.ceil((((long / 2 + 15) / 208) * 180) / Math.PI / 2))) : 0;
-    const lines = [], corners = [];
+    let text = SPAN; // where what is below begins
+    const corners = [];
     for (const line of frame?.width ? host.querySelectorAll(".label > *") : []) {
       const box = line.getBoundingClientRect(), k = (2 * SPAN) / frame.width, half = (box.width * k) / 2, [from, to] = [box.top, box.bottom].map((y) => (y - frame.top) * k - SPAN);
       if (!half || !line.textContent) continue;
-      lines.push([0, (from + to) / 2, half * 1.55 + 14, (to - from) * 0.95 + 8].map(Math.round));
+      text = Math.min(text, Math.round(from));
       for (const y of [from, to]) corners.push([Math.hypot(half, y) + AIR, Math.atan2(half, y)]);
     }
     // it goes out where a corner would not fit in the round, and then wide enough for those close to where it begins as well
     const deepest = Math.max(0, ...corners.map(([r]) => r)), low = deepest > STAGE ? ROOM * Math.ceil(Math.max(...corners.map(([r, a]) => (r > STAGE - 8 ? ((a + AIR / r) * 180) / Math.PI : 0))) / ROOM) : 0;
     const deep = Math.min(DEEP, Math.max(STAGE + 17, ROOM * Math.ceil(deepest / ROOM)));
-    const cut = [top, low, deep, ...lines].join();
+    const cut = [top, low, deep, text].join();
     if (dial.cut === cut) return;
     dial.cut = cut;
     const d = pane({ top, low, deep });
     for (const node of dial.querySelectorAll(".mv-glass")) node.setAttribute("d", (node.classList.contains("mv-around") ? round(255) : "") + d);
-    // what goes by under them does not show through between their letters
-    dial.querySelectorAll(".mv-name").forEach((node, i) => { const [x, y, wide, high] = lines[i] || [0, 0, 0.001, 0.001]; node.setAttribute("gradientTransform", `translate(${x} ${y}) scale(${wide} ${high})`); });
+    // The glass is clear along its edge, but not where there is something to read: there it is the ground from side to side, however long the text
+    // is, and what goes by under it is not seen. Each of the two is a circle that meets the edge at a right angle, so it gives way along the edge.
+    [[-1, top], [1, text < STAGE ? Math.max((Math.acos(text / STAGE) * 180) / Math.PI, low) : 0]].forEach(([way, half], i) => {
+      const node = dial.querySelector(i ? ".mv-below" : ".mv-above"), full = STAGE * Math.tan(rad(half)), r = half ? full + FADE : 0;
+      setAttr(node, "cy", ((way * STAGE) / Math.cos(rad(half))).toFixed(1));
+      setAttr(node, "r", r.toFixed(1));
+      node.querySelectorAll("stop").forEach((stop, k) => setAttr(stop, "offset", r ? ((full + (FADE * k) / 4) / r).toFixed(4) : 1));
+    });
   }
 
   // ---- what keeps it going. All of the train runs on one time, the second of the minute, so nothing of it ever falls out of mesh: at work it
