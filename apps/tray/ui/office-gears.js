@@ -4,7 +4,8 @@
 // have teeth of one size, so any two mesh. The supervisor drives every large wheel and every pinion by a chain, and what is
 // said between them rides on a link of it. The supervisor's own dial shows the time.
 // In tide the same circles are water, all of it out of the sea round the supervisor's island: it runs down a channel to whoever
-// is at work and round them, and when they are done it goes back. Who stands where and how large is the same (`wet`).
+// is at work and round them, and when they are done it goes back (`wet`). In fan they are thin circles and straight lines, and a
+// lead's members are the leaves of a fan (`fan`). Who stands where and how large is the same in all three.
 // First what is only geometry, in px of the canvas and radians clockwise from +x; then what turns them.
 globalThis.OfficeGears = (() => {
   const TAU = 2 * Math.PI, clamp = (v, low, high) => Math.min(Math.max(v, low), high);
