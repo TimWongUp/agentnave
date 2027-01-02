@@ -155,11 +155,12 @@ Releases can also be published to PyPI when repository variable `PUBLISH_PYPI=tr
 - **Zero-install quick try (no automatic hot-updates)**: `uvx --from agentnave agentnave-mcp` runs
   the STDIO server directly without creating `~/.agentnave/members.json`.
 
-When `members.json` is absent, the server falls back to read-only `PATH` detection for supported
-local CLIs (without writing config files or spawning CLIs to verify login; releases after `v1.22.1`
-also report `discovery.source = "path_fallback"` and `login_verified = false` in `list_members()`).
-Explicit `provider` tasks and explicit `members` meetings work immediately; use the desktop App or
-the `agn-setup` Skill to save default models, seats, or meeting rosters.
+In releases after `v1.22.1`, when `members.json` is absent, the server falls back to read-only
+`PATH` detection for supported local CLIs (without writing config files or spawning CLIs to verify
+login; `list_members()` reports `providers`, `discovery.source = "path_fallback"`, and
+`login_verified = false`). Explicit `provider` tasks and explicit `members` meetings work
+immediately; use the desktop App or the `agn-setup` Skill to save default models, seats, or
+meeting rosters.
 
 Minimal headless registrations (substitute the absolute launcher path from
 `$(uv tool dir --bin)/agentnave-mcp`, or `uvx --from agentnave agentnave-mcp` for quick PyPI

@@ -76,10 +76,19 @@ def test_python_workflow_validates_server_json_and_defines_gated_publish_pypi() 
     assert "server.json PyPI package version must match" in workflow
     assert "<!-- mcp-name:" in workflow
 
-    # verify uploads the already-verified distributions for PyPI without OIDC permissions.
-    assert "name: Upload verified distributions for PyPI" in workflow
-    assert "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in workflow
-    assert "name: pypi-dist" in workflow
+    # verify uploads the already-verified distributions for PyPI without OIDC permissions,
+    # gated by PUBLISH_PYPI and continue-on-error so artifact issues never block desktop releases.
+    upload_match = re.search(
+        r"name: Upload verified distributions for PyPI\n(.*?)\n      - name:",
+        workflow,
+        re.S,
+    )
+    assert upload_match is not None, "Missing PyPI artifact upload step in verify"
+    upload_block = upload_match.group(1)
+    assert "vars.PUBLISH_PYPI == 'true'" in upload_block
+    assert "continue-on-error: true" in upload_block
+    assert "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9" in upload_block
+    assert "name: pypi-dist" in upload_block
 
     # publish-pypi job contract.
     match = re.search(r"(?m)^  publish-pypi:\n(.*)\Z", workflow, re.S)

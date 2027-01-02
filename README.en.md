@@ -97,7 +97,7 @@ The app is available in English and Chinese; choose under Settings → General.
 
 ### Linux, or without the app
 
-You can also cold-start AgentNave directly as a local STDIO MCP server without the desktop app. When `members.json` is absent, the server performs read-only `PATH` detection of supported local CLIs (without writing any config files or assuming CLIs are signed in; releases after `v1.22.1` also include `discovery` and `login_verified: false` in `list_members()`). You can dispatch tasks with an explicit `provider` or open meetings with explicit `members` right away, and configure default models, seats, or meeting rosters later via the desktop app or the `agn-setup` Skill.
+You can also cold-start AgentNave directly as a local STDIO MCP server without the desktop app. In releases after `v1.22.1`, when `members.json` is absent, the server performs read-only `PATH` detection of supported local CLIs (without writing any config files or assuming CLIs are signed in; `list_members()` reports `providers`, `discovery`, and `login_verified: false`). You can dispatch tasks with an explicit `provider` or open meetings with explicit `members` right away, and configure default models, seats, or meeting rosters later via the desktop app or the `agn-setup` Skill.
 
 **Install options:**
 
