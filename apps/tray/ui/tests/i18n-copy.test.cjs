@@ -254,7 +254,7 @@ function findI18nCalls(tokens) {
 // - ["zh", "en", ...] tuples where the next element is a non-CJK English string
 // - { zh: "...", en: "..." } / { labelZh: "...", labelEn: "..." } / { *_zh: "...", *_en: "..." }
 // - *.dataset.zh = ... when *.dataset.en = ... exists in the same file
-function collectBilingualPairTokens(tokens) {
+function collectBilingualPairTokens(fileName, tokens) {
   const pairedZh = new Set();
   const pairedEn = new Set();
 
@@ -264,6 +264,10 @@ function collectBilingualPairTokens(tokens) {
         tokens[i + 1].type === "string" && CJK_RE.test(tokens[i + 1].value) &&
         tokens[i + 2].type === "punc" && tokens[i + 2].value === "," &&
         tokens[i + 3].type === "string" && !CJK_RE.test(tokens[i + 3].value)) {
+      // Only these modules consume translation tuples. An arbitrary [label, id] is not a translation.
+      const roleMatch = tokens[i + 1].value === "组长" && tokens[i + 3].value === "Lead" &&
+        tokens.slice(Math.max(0, i - 24), i).some(t => ["stripRolePrefix", "stripRoleEnds"].includes(t.value));
+      if (!roleMatch && !["common.js", "memory-dream.js", "score-logic.js", "seat-picks-logic.js"].includes(fileName)) continue;
       pairedZh.add(i + 1);
       pairedEn.add(i + 3);
     }
@@ -383,7 +387,7 @@ function isSimpleStringOrTemplate(tokens, range) {
 function checkJsSource(fileName, src) {
   const tokens = tokenizeJs(src);
   const calls = findI18nCalls(tokens);
-  const { pairedZh, pairedEn } = collectBilingualPairTokens(tokens);
+  const { pairedZh, pairedEn } = collectBilingualPairTokens(fileName, tokens);
   const errors = [];
 
   // Track which token indices belong to zh args of L/LNodes/plural, and which belong to en args.
@@ -391,6 +395,12 @@ function checkJsSource(fileName, src) {
   const innermostRole = new Map(); // tokenIndex -> "zh" | "en"
   const sortedCalls = [...calls].sort((a, b) => (b.end - b.start) - (a.end - a.start)); // outer first, inner overwrites
   for (const c of sortedCalls) {
+    // L(...pair) reads the bilingual tuples checked above. Do not exempt literals in the spread.
+    if (c.name === "L" && c.args.length === 1 && tokens[c.args[0].start].value === "...") continue;
+    if (c.args.length !== (c.name === "plural" ? 4 : 2)) {
+      errors.push(`${fileName}:${c.line} [${c.name}] Incomplete translation`);
+      continue;
+    }
     const zhIdx = c.name === "plural" ? 1 : 0;
     const enIndices = c.name === "plural" ? [2, 3] : [1];
     if (c.args[zhIdx]) {
@@ -425,6 +435,9 @@ function checkJsSource(fileName, src) {
     const role = innermostRole.get(i);
     if (role === "zh" && /这个\s*agent\b/i.test(tk.value)) {
       errors.push(`${fileName}:${tk.line} Use 工作区 for the workspace`);
+    }
+    if (!role && !pairedEn.has(i) && (FORBIDDEN_EN_AGENT_S_RE.test(tk.value) || FORBIDDEN_EN_BOSS_RE.test(tk.value))) {
+      errors.push(`${fileName}:${tk.line} Forbidden terminology in UI copy`);
     }
     if (role === "en") {
       checkEnText(tk.line, tk.value, "i18n en");
@@ -606,6 +619,10 @@ test("static i18n gate catches multi-line, nested, placeholder, terminology, and
   assert.ok(jsErrors.some((e) => e.includes("[L vars]")), `missing template var parity check: ${jsErrors}`);
   assert.ok(jsErrors.some((e) => e.includes("[L braces]")), `missing brace placeholder parity check: ${jsErrors}`);
   assert.equal(jsErrors.filter((e) => e.includes("[locale]")).length, 4, `expected 4 locale errors, got: ${jsErrors}`);
+
+  for (const bad of ['L("漏翻")', '["按钮", "id"]', 'L("员工", "Staff")', 'L("这个 agent", "This workspace")', 'date.toLocaleString([])', '"Boss"']) {
+    assert.ok(checkJsSource("synthetic.js", bad).length, bad);
+  }
 
   const sampleHtml = [
     "<div><span>未翻译正文</span></div>",

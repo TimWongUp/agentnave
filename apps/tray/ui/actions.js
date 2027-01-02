@@ -591,7 +591,7 @@ const Actions = {};
       const n = quiet(stateNow).length;
       count.textContent = n
         ? plural(n, `有 ${n} 个工作区超过 ${days} 天没有动静。`, `${n} workspace has been inactive for over ${days} days.`, `${n} workspaces have been inactive for over ${days} days.`)
-        : L(`所有工作区在过去 ${days} 天内都有活动。`, `No workspaces have been inactive for over ${days} days.`);
+        : L(`没有超过 ${days} 天未活动的工作区。`, `No workspaces have been inactive for over ${days} days.`);
     };
     paint();
     const answer = await ask({

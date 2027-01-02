@@ -225,8 +225,11 @@
     const pending = controller = new AbortController();
     button.disabled = true;
     try {
+      const sample = { zh: "大家好，我先说一下我的看法。", en: "Hi everyone, let me share my thoughts first." };
+      const target = config.summary.enabled ? config.summary.language : "source";
+      const text = target === "en" || target === "zh" ? sample[target] : L(sample.zh, sample.en);
       const response = await fetch("/app/voice/speak", { method: "POST", headers: { "X-AgentNave-Action": "1", "Content-Type": "application/json" }, signal: pending.signal,
-        body: JSON.stringify({ family, text: L("大家好，我先说一下我的看法。", "Hi everyone, let me share my thoughts first."), full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
+        body: JSON.stringify({ family, text, full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
       if (!response.ok) { const data = await response.json(); throw new Error(data.error || L("试听失败", "Preview failed")); }
       if (response.status === 204) return;
       const blob = await response.blob();

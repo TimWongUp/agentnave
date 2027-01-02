@@ -54,6 +54,8 @@ function page(config, models = [], english = false) {
       }
       if (path === "/app/voice") { voiceGets++; return body(state.config); }
       if (path === "/app/voice/summary/models") return body(state.models);
+      if (path === "/app/voice/speak") return { ok: true, status: 204 };
+      if (path === "/app/voice/voices/elevenlabs" && state.voices) return body(state.voices);
       if (path === "/app/voice/cache") return body({ bytes: 0 });
       return body([]);
     },
@@ -88,6 +90,24 @@ const saves = (app) => app.posts.filter((post) => post.path === "/app/voice");
 const MANUAL = "手动输入模型 ID…";
 const optionsOf = (page, label) => page.walk(page.labelled(label).parent || page.root).filter(() => false);
 const pickerOptions = (app, label) => app.walk(app.root).find((item) => item.attrs.role === "listbox" && item.attrs["aria-label"] === label).children;
+
+test("voice previews follow the active reading language, then the interface for source text", async () => {
+  const zh = "大家好，我先说一下我的看法。", en = "Hi everyone, let me share my thoughts first.";
+  for (const [english, language, enabled, expected] of [
+    [false, "source", true, zh], [true, "source", true, en],
+    [false, "en", true, en], [true, "zh", true, zh], [true, "zh", false, en],
+  ]) {
+    const config = provider("gpt-a");
+    Object.assign(config.summary, { language, enabled });
+    const app = page(config, LISTED, english);
+    app.state.voices = [{ id: "sample", name: "Sample" }];
+    await app.open();
+    const preview = app.labelled(english ? "Preview GPT voice" : "试听GPT音色");
+    assert.equal(preview.disabled, false);
+    await preview.listeners.click();
+    assert.equal(app.posts.find(p => p.path === "/app/voice/speak").body.text, expected);
+  }
+});
 
 test("the summary model is a list, and its id is typed only on demand", async () => {
   const app = page(provider("gpt-a"), LISTED);
