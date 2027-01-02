@@ -591,11 +591,25 @@ fn legacy_preset_line(body: &str) -> Option<String> {
         return None;
     }
     let mut normalized = body.to_owned();
+    for (former, name, _) in crate::hosts::RENAMED_SKILLS {
+        normalized = normalized.replace(&format!("`{former}`"), &format!("`{name}`"));
+    }
     for &(old, new) in LEGACY_VARIANTS {
         normalized = normalized.replace(old, new);
     }
-    for (former, name, _) in crate::hosts::RENAMED_SKILLS {
-        normalized = normalized.replace(&format!("`{former}`"), &format!("`{name}`"));
+    for (old, current) in [
+        (
+            "- 谁来做（主干保守）：核心设计和主干代码主管自己写；只读调查、独立改动、专业员工与生图派出（细则见 `agn-manager`）。并发写入按「并行写入」一条。",
+            boss_core_line("when_true"),
+        ),
+        (
+            "- 主管只负责编排（已开启）：「谁来做」一条里主管自己做的那块也派出，主管只拆分、写简报、验收和合入。",
+            lead_line("when_true"),
+        ),
+    ] {
+        if normalized == old {
+            return Some(current.to_owned());
+        }
     }
     for (old, key) in [
         (
@@ -725,14 +739,6 @@ pub(super) fn migrate_legacy(text: &str) -> String {
     let brief = section_line("shared", BRIEF_LINE_START);
     // Only whole generated lines qualify. Users may quote or extend them in Custom.
     let legacy_lines = [
-        (
-            "- 谁来做（主干保守）：核心设计和主干代码主管自己写；只读调查、独立改动、专业员工与生图派出（细则见 `agn-manager`）。并发写入按「并行写入」一条。",
-            boss_core_line("when_true"),
-        ),
-        (
-            "- 主管只负责编排（已开启）：「谁来做」一条里主管自己做的那块也派出，主管只拆分、写简报、验收和合入。",
-            lead_line("when_true"),
-        ),
         (LEGACY_BRIEF, brief),
         (LEGACY_BRIEF_PREV, brief),
         (LEGACY_BRIEF_PRE_ROUTER, brief),

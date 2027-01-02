@@ -2663,6 +2663,48 @@ fn custom_rules_keep_their_language_and_their_copied_lines_still_follow() {
 }
 
 #[test]
+fn copied_chinese_core_switch_follows_specialists_after_upgrade() {
+    let old = "- 谁来做（主干保守）：核心设计和主干代码主管自己写；只读调查、独立改动与生图派出（细则见 `agn-manager`）。并发写入按「并行写入」一条。";
+    let current = catalog::catalog()["switches"]["boss_core"]["when_true"]
+        .as_str()
+        .unwrap();
+    for line in [
+        old.to_owned(),
+        old.replace("agn-manager", "agentnave-manager"),
+    ] {
+        let migrated = roles::migrate_legacy(&line);
+        assert_eq!(migrated, current);
+        let off =
+            catalog::apply_specialists(&json!({"extensions":{"specialists":false}}), migrated);
+        assert!(!off.contains("specialist work"));
+        assert_eq!(
+            catalog::apply_specialists(&json!({"extensions":{"specialists":true}}), off),
+            current
+        );
+        let custom = format!("{line} 用户补充");
+        assert_eq!(roles::migrate_legacy(&custom), custom);
+    }
+}
+
+#[test]
+fn copied_chinese_score_entry_handles_former_skill_names_before_switches() {
+    let old = "- 派活前必须按当前宿主的规则选位。Codex 按确切工具名查派发入口，不整组列出。入口仍不可用时报告。复杂编排按需加载 `agentnave-manager`，交接用 `agentnave-handover`，批量打分用 `agentnave-score`。";
+    for entry in [
+        old.to_owned(),
+        old.replace("Codex 按确切工具名查派发入口，不整组列出。", ""),
+    ] {
+        for score in [false, true] {
+            let mut doc = json!({"custom":entry, "extensions":{"score":score}});
+            migrate_custom(&mut doc, "boss");
+            let text = doc["custom"].as_str().unwrap();
+            assert!(text.contains("`agn-handoff`") && !has_cjk(text), "{text}");
+            assert_eq!(text.contains("`agn-score`"), score);
+            assert_eq!(roles::migrate_legacy(text), text);
+        }
+    }
+}
+
+#[test]
 fn copied_chinese_preset_variants_upgrade_without_touching_user_text() {
     let entry = "- 派活前必须按当前宿主的规则选位。Codex 按确切工具名查派发入口，不整组列出。入口仍不可用时报告。复杂编排按需加载 `agn-manager`，交接用 `agn-handoff`，批量打分用 `agn-score`。";
     let old_role = "- 通用探索（只读，`explorer-easy/-hard`）：读代码和材料，查问题、找原因、出计划；没有对应专项的只读任务都归它。";
