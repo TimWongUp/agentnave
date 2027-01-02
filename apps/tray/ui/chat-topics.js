@@ -159,7 +159,7 @@ function teamPlan(ctx, lead) {
     else {
       const entry = { m };
       list.push(entry);
-      if (!isSender(m) && ["reply", "notice", "typing"].includes(m.kind)) topicAt(inv).under = entry;
+      if (!isSender(m) && (["reply", "notice", "typing"].includes(m.kind) || isAsking(m))) topicAt(inv).under = entry;
     }
   }
   function handIn(topic, m, e, id, fresh) {
