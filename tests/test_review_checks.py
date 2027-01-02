@@ -568,3 +568,166 @@ def test_cjk_diff_ratchet_never_blocks_preexisting_cjk_lines(
     git(repo, "commit", "-qam", "touch-legacy-safely")
     code, out = run(repo, capsys, "--base", "main~1")
     assert code == 0, out
+
+
+def test_cjk_diff_rust_cfg_test_field_does_not_skip_subsequent_prod_impl(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G2: #[cfg(test)] struct field (with or without trailing comma) must not swallow impl."""
+    tray = repo / "apps" / "tray" / "src"
+    tray.mkdir(parents=True)
+    (tray / "probe.rs").write_text(
+        "struct Probe {\n"
+        "    #[cfg(test)]\n"
+        "    fixed: bool,\n"
+        "}\n"
+        "impl Probe {\n"
+        "    #[cfg(test)]\n"
+        "    fn helper<A, B>() {\n"
+        '        let _ = "泛型测试辅助中文";\n'
+        "    }\n"
+        "    fn refresh(&mut self) -> &'static str {\n"
+        '        "生产实现漏检中文"\n'
+        "    }\n"
+        "}\n"
+        "struct NoComma {\n"
+        "    #[cfg(test)]\n"
+        "    hits: usize\n"
+        "}\n"
+        "impl NoComma {\n"
+        "    fn finish(&mut self) -> &'static str {\n"
+        '        "无尾逗号后生产中文"\n'
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-cfg-test-field")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    assert "apps/tray/src/probe.rs:11: bare CJK string added" in out
+    assert "apps/tray/src/probe.rs:20: bare CJK string added" in out
+    assert "probe.rs:8:" not in out
+
+
+def test_cjk_diff_rust_string_delimiters_do_not_corrupt_brace_or_arg_parsing(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G3 + S3: string literals containing {, }, , do not break parsing; voice/live.rs excluded."""
+    tray = repo / "apps" / "tray" / "src"
+    (tray / "voice").mkdir(parents=True)
+    (tray / "delims.rs").write_text(
+        "fn ok(lang: &str) {\n"
+        '    let _a = text("用逗号分隔：{", "Separate with , {");\n'
+        '    let _b = text_for(lang, "右括号 }", "Closing brace }");\n'
+        '    let _c = text("单字符逗号", ",");\n'
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        '    const CLOSE: &str = "}";\n'
+        '    const MSG: &str = "右大括号字符串后的测试中文";\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (tray / "voice" / "live.rs").write_text(
+        'const PHRASE: &str = "语音真机测试中文";\n', encoding="utf-8"
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-string-delims-and-voice-live")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    # _c has "," (no ASCII letters) so it must still be rejected; _a, _b, tests, voice/live pass.
+    assert "apps/tray/src/delims.rs:4: bare CJK string added" in out
+    for allowed_line in (2, 3, 9):
+        assert f"delims.rs:{allowed_line}:" not in out
+    assert "voice/live.rs" not in out
+
+
+def test_cjk_diff_invalid_base_fails_and_diff_noprefix_is_overridden(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D4/S2: invalid base must not silently pass; diff.noprefix=true must not bypass check."""
+    code, out = run(repo, capsys, "--base", "nonexistent-base-ref")
+    assert code == 1
+    assert "CJK diff check failed: cannot diff against" in out
+
+    git(repo, "config", "diff.noprefix", "true")
+    tray = repo / "apps" / "tray" / "src"
+    tray.mkdir(parents=True)
+    (tray / "noprefix.rs").write_text('const X: &str = "前缀关闭时仍须拦截";\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "noprefix-bare-cjk")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    assert "apps/tray/src/noprefix.rs:1: bare CJK string added" in out
+
+
+def test_cjk_diff_python_bilingual_pairing_and_strict_non_paired_rejection(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G1: accept paired if-zh returns & zh/en dicts; still block unpaired raises & prompts."""
+    # Real isolated/prompts.py must have zero false positives when all its lines are scanned.
+    real_prompts = (
+        Path(__file__).resolve().parents[1] / "src" / "agentnave" / "isolated" / "prompts.py"
+    )
+    real_src = real_prompts.read_text(encoding="utf-8")
+    all_lines = set(range(1, len(real_src.splitlines()) + 1))
+    assert review_checks._scan_python_cjk_lines(real_src, all_lines) == []  # pyright: ignore[reportPrivateUsage]
+
+    srv = repo / "src" / "agentnave"
+    srv.mkdir(parents=True)
+    (srv / "paired_ok.py").write_text(
+        'LABELS = {"zh": "保存失败", "en": "Failed to save"}\n'
+        "def prompt(zh: bool, read_only: bool) -> str:\n"
+        "    if zh:\n"
+        '        base = "隔离目录说明。"\n'
+        "        if read_only:\n"
+        "            return base\n"
+        '        return f"{base}请在此提交。"\n'
+        '    header = "Isolated directory instructions."\n'
+        "    if read_only:\n"
+        "        return header\n"
+        '    return f"{header} Commit locally here."\n'
+        "def short(zh: bool) -> str:\n"
+        '    return "中文提示" if zh else "English prompt"\n',
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "py-paired-ok")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 0, out
+
+    (srv / "paired_bad.py").write_text(
+        'EMPTY_EN = {"zh": "空英文", "en": ""}\n'
+        'ZH_EN = {"zh": "中文一", "en": "中文二"}\n'
+        'ONLY_ZH = {"zh": "缺英文"}\n'
+        "def mixed_with_unpaired_raise(zh: bool, bad: bool) -> str:\n"
+        "    if bad:\n"
+        '        raise ValueError("函数前非配对报错")\n'
+        "    if zh:\n"
+        "        if bad:\n"
+        '            raise ValueError("分支内非配对报错")\n'
+        '        return "中文返回"\n'
+        '    return "English return"\n'
+        "def broken_en_branch(zh: bool) -> str:\n"
+        "    if zh:\n"
+        '        return "中文分支"\n'
+        '    return ""\n'
+        "def missing_en_return(zh: bool, flag: bool) -> str:\n"
+        "    if zh:\n"
+        "        if flag:\n"
+        '            return "中文一"\n'
+        '        return "中文二"\n'
+        '    return "Only one English return"\n'
+        "def bare_prompt() -> str:\n"
+        '    return "无双语的提示词"\n',
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "py-paired-bad")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    for ln in (1, 2, 3, 6, 9, 14, 19, 20, 23):
+        assert f"src/agentnave/paired_bad.py:{ln}: bare CJK string added" in out
+    assert "paired_bad.py:10:" not in out
+    assert "pair with English" in out

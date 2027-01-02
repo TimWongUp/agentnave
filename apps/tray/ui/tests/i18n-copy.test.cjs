@@ -29,7 +29,7 @@ const BARE_CJK_EXCEPTIONS = new Map([
 ]);
 
 const PLACEHOLDER_VAR_EXCEPTIONS = new Map([
-  ["memory-settings.js|copies|rest", "Idiomatic zh total count (copies.length) vs en remainder count (rest)"],
+  ["memory-settings.js|copies.length|rest", "Idiomatic zh total count (copies.length) vs en remainder count (rest)"],
   ["quota-format.js|d,time|enDate,time", "Locale-specific zh numeric month/day vs preformatted enDate"],
 ]);
 
@@ -250,10 +250,54 @@ function findI18nCalls(tokens) {
   return calls;
 }
 
+// Extract receiver expression tokens immediately before `.dataset.<prop>` (e.g. `scoringLink`, `el.firstChild`).
+function extractDatasetTarget(tokens, datasetIdx) {
+  if (datasetIdx < 2) return null;
+  const dot = tokens[datasetIdx - 1];
+  if (dot.type !== "punc" || (dot.value !== "." && dot.value !== "?.")) return null;
+  const parts = [];
+  let j = datasetIdx - 2;
+  let bracketDepth = 0;
+  while (j >= 0) {
+    const tk = tokens[j];
+    if (tk.type === "punc" && (tk.value === "]" || tk.value === ")")) {
+      bracketDepth++;
+      parts.push(tk.value);
+      j--;
+      continue;
+    }
+    if (tk.type === "punc" && (tk.value === "[" || tk.value === "(")) {
+      if (bracketDepth === 0) break;
+      bracketDepth--;
+      parts.push(tk.value);
+      j--;
+      continue;
+    }
+    if (bracketDepth > 0) {
+      parts.push(tk.value);
+      j--;
+      continue;
+    }
+    if (tk.type === "ident" && !["return", "const", "let", "var", "else", "case", "throw", "yield", "await"].includes(tk.value)) {
+      parts.push(tk.value);
+      j--;
+      continue;
+    }
+    if (tk.type === "punc" && (tk.value === "." || tk.value === "?.")) {
+      parts.push(".");
+      j--;
+      continue;
+    }
+    break;
+  }
+  if (!parts.length) return null;
+  return parts.reverse().join("");
+}
+
 // Collect string tokens that belong to verified bilingual pairs:
-// - ["zh", "en", ...] tuples where the next element is a non-CJK English string
+// - ["zh", "en", ...] tuples where the next element is a non-empty, non-CJK English string
 // - { zh: "...", en: "..." } / { labelZh: "...", labelEn: "..." } / { *_zh: "...", *_en: "..." }
-// - *.dataset.zh = ... when *.dataset.en = ... exists in the same file
+// - <el>.dataset.zh = ... when the same <el>.dataset.en = <non-empty> exists in the file
 function collectBilingualPairTokens(fileName, tokens) {
   const pairedZh = new Set();
   const pairedEn = new Set();
@@ -263,7 +307,7 @@ function collectBilingualPairTokens(fileName, tokens) {
     if (tokens[i].type === "punc" && tokens[i].value === "[" &&
         tokens[i + 1].type === "string" && CJK_RE.test(tokens[i + 1].value) &&
         tokens[i + 2].type === "punc" && tokens[i + 2].value === "," &&
-        tokens[i + 3].type === "string" && !CJK_RE.test(tokens[i + 3].value)) {
+        tokens[i + 3].type === "string" && tokens[i + 3].value.trim().length > 0 && !CJK_RE.test(tokens[i + 3].value)) {
       // Only these modules consume translation tuples. An arbitrary [label, id] is not a translation.
       const roleMatch = tokens[i + 1].value === "组长" && tokens[i + 3].value === "Lead" &&
         tokens.slice(Math.max(0, i - 24), i).some(t => ["stripRolePrefix", "stripRoleEnds"].includes(t.value));
@@ -297,7 +341,7 @@ function collectBilingualPairTokens(fileName, tokens) {
       else if (key.endsWith("_zh")) enKey = `${key.slice(0, -3)}_en`;
       if (enKey && props.has(enKey)) {
         const enIdx = props.get(enKey);
-        if (!CJK_RE.test(tokens[enIdx].value)) {
+        if (tokens[enIdx].value.trim().length > 0 && !CJK_RE.test(tokens[enIdx].value)) {
           pairedZh.add(zhIdx);
           pairedEn.add(enIdx);
         }
@@ -305,19 +349,31 @@ function collectBilingualPairTokens(fileName, tokens) {
     }
   }
 
-  // 3. dataset.zh = ... paired with dataset.en = ...
-  const hasDatasetEn = tokens.some((t, i) =>
-    t.type === "ident" && t.value === "dataset" &&
-    tokens[i + 1]?.value === "." && tokens[i + 2]?.value === "en" &&
-    tokens[i + 3]?.value === "=");
-  if (hasDatasetEn) {
-    for (let i = 0; i + 4 < tokens.length; i++) {
-      if (tokens[i].type === "ident" && tokens[i].value === "dataset" &&
-          tokens[i + 1]?.value === "." && tokens[i + 2]?.value === "zh" &&
-          tokens[i + 3]?.value === "=") {
-        for (let j = i + 4; j < tokens.length && tokens[j].value !== ";"; j++) {
-          if (STRING_TOKEN_TYPES.has(tokens[j].type)) pairedZh.add(j);
-        }
+  // 3. <el>.dataset.zh = ... paired with <el>.dataset.en = <non-empty> on the same element
+  const datasetEnTargets = new Set();
+  for (let i = 0; i + 4 < tokens.length; i++) {
+    if (tokens[i].type === "ident" && tokens[i].value === "dataset" &&
+        tokens[i + 1]?.value === "." && tokens[i + 2]?.value === "en" &&
+        tokens[i + 3]?.value === "=") {
+      const target = extractDatasetTarget(tokens, i);
+      const rhsStrings = [];
+      for (let j = i + 4; j < tokens.length && tokens[j].value !== ";"; j++) {
+        if (STRING_TOKEN_TYPES.has(tokens[j].type)) rhsStrings.push(j);
+      }
+      if (target && rhsStrings.length > 0 && rhsStrings.every(idx => tokens[idx].value.trim().length > 0)) {
+        datasetEnTargets.add(target);
+        for (const idx of rhsStrings) pairedEn.add(idx);
+      }
+    }
+  }
+  for (let i = 0; i + 4 < tokens.length; i++) {
+    if (tokens[i].type === "ident" && tokens[i].value === "dataset" &&
+        tokens[i + 1]?.value === "." && tokens[i + 2]?.value === "zh" &&
+        tokens[i + 3]?.value === "=") {
+      const target = extractDatasetTarget(tokens, i);
+      if (!target || !datasetEnTargets.has(target)) continue;
+      for (let j = i + 4; j < tokens.length && tokens[j].value !== ";"; j++) {
+        if (STRING_TOKEN_TYPES.has(tokens[j].type)) pairedZh.add(j);
       }
     }
   }
@@ -334,7 +390,20 @@ function extractVarsFromExpr(exprTokens) {
     if (i + 1 < exprTokens.length && exprTokens[i + 1].type === "punc" && exprTokens[i + 1].value === "=>") continue;
     if (i > 0 && exprTokens[i - 1].value === "(" && exprTokens[i + 1]?.value === ")" && exprTokens[i + 2]?.value === "=>") continue;
     if (i + 1 < exprTokens.length && exprTokens[i + 1].type === "punc" && exprTokens[i + 1].value === "(") continue;
-    vars.add(t.value);
+    let pathExpr = t.value;
+    let j = i + 1;
+    while (j < exprTokens.length) {
+      if (exprTokens[j].type === "punc" && (exprTokens[j].value === "." || exprTokens[j].value === "?.") &&
+          exprTokens[j + 1]?.type === "ident") {
+        if (exprTokens[j + 2]?.type === "punc" && exprTokens[j + 2].value === "(") break;
+        pathExpr += `.${exprTokens[j + 1].value}`;
+        j += 2;
+        continue;
+      }
+      break;
+    }
+    vars.add(pathExpr);
+    i = j - 1;
   }
   return [...vars].sort();
 }
@@ -382,6 +451,16 @@ function isSimpleStringOrTemplate(tokens, range) {
   if (range.start >= range.end) return false;
   if (tokens[range.start].type === "string" && range.end === range.start + 1) return true;
   return isSimpleTemplateRange(tokens, range);
+}
+
+function isEmptyStringOrTemplate(tokens, range) {
+  if (range.end !== range.start + 1) return false;
+  const tk = tokens[range.start];
+  return (tk.type === "string" || tk.type === "tpl_no_sub") && tk.value.trim() === "";
+}
+
+function isNonEmptyStringOrTemplate(tokens, range) {
+  return isSimpleStringOrTemplate(tokens, range) && !isEmptyStringOrTemplate(tokens, range);
 }
 
 function checkJsSource(fileName, src) {
@@ -450,12 +529,15 @@ function checkJsSource(fileName, src) {
     }
   }
 
-  // 2. Check L(zh, en) and plural(n, zh, enOne, enOther) placeholder & template interpolation parity.
+  // 2. Check L(zh, en) and plural(n, zh, enOne, enOther) empty translations, placeholder & template interpolation parity.
   for (const c of calls) {
-    if (c.name === "L" && c.args.length >= 2) {
+    if ((c.name === "L" || c.name === "LNodes") && c.args.length >= 2) {
       const zhArg = c.args[0];
       const enArg = c.args[1];
-      if (isSimpleStringOrTemplate(tokens, zhArg) && isSimpleStringOrTemplate(tokens, enArg)) {
+      if (isNonEmptyStringOrTemplate(tokens, zhArg) && isEmptyStringOrTemplate(tokens, enArg)) {
+        errors.push(`${fileName}:${c.line} [${c.name} empty] Empty English translation`);
+      }
+      if (c.name === "L" && isSimpleStringOrTemplate(tokens, zhArg) && isSimpleStringOrTemplate(tokens, enArg)) {
         const zhBraces = extractBraces(tokens, zhArg);
         const enBraces = extractBraces(tokens, enArg);
         if (zhBraces.join(",") !== enBraces.join(",")) {
@@ -475,33 +557,74 @@ function checkJsSource(fileName, src) {
         }
       }
     } else if (c.name === "plural" && c.args.length >= 4) {
-      const zhBraces = extractBraces(tokens, c.args[1]);
+      const zhArg = c.args[1];
+      const zhBraces = extractBraces(tokens, zhArg);
+      const zhNonEmpty = isNonEmptyStringOrTemplate(tokens, zhArg);
       for (const ei of [2, 3]) {
+        if (zhNonEmpty && isEmptyStringOrTemplate(tokens, c.args[ei])) {
+          errors.push(`${fileName}:${c.line} [plural empty] Empty English translation at arg[${ei}]`);
+        }
         const enBraces = extractBraces(tokens, c.args[ei]);
         if (zhBraces.join(",") !== enBraces.join(",")) {
           errors.push(`${fileName}:${c.line} [plural braces] Placeholder mismatch zh=[${zhBraces}] en[${ei}]=[${enBraces}]`);
         }
       }
+      if (isSimpleStringOrTemplate(tokens, zhArg)) {
+        const zhHasSub = tokens[zhArg.start].type === "tpl_head";
+        const zhVars = zhHasSub ? extractTemplateVars(tokens, zhArg) : [];
+        const zhVarSet = new Set(zhVars);
+        for (const ei of [2, 3]) {
+          const enArg = c.args[ei];
+          if (!isSimpleStringOrTemplate(tokens, enArg)) continue;
+          const enHasSub = tokens[enArg.start].type === "tpl_head";
+          if (!zhHasSub && enHasSub) {
+            errors.push(`${fileName}:${c.line} [plural interp] One-sided template interpolation at arg[${ei}]`);
+          } else if (zhHasSub && !enHasSub) {
+            // Singular (arg 2) may idiomatically omit the count interpolation (e.g. "1 file"); plural (arg 3) must keep it.
+            if (ei === 3) {
+              errors.push(`${fileName}:${c.line} [plural interp] Missing template interpolation in plural form`);
+            }
+          } else if (zhHasSub && enHasSub) {
+            const enVars = extractTemplateVars(tokens, enArg);
+            const key = `${fileName}|${zhVars.join(",")}|${enVars.join(",")}`;
+            if (ei === 2) {
+              // Singular may omit count variable (subset of zhVars), but must not introduce mismatched variables.
+              const unexpected = enVars.filter((v) => !zhVarSet.has(v));
+              if (unexpected.length && !PLACEHOLDER_VAR_EXCEPTIONS.has(key)) {
+                errors.push(`${fileName}:${c.line} [plural vars] Singular interpolation variable mismatch zh=[${zhVars}] enOne=[${enVars}]`);
+              }
+            } else if (zhVars.join(",") !== enVars.join(",") && !PLACEHOLDER_VAR_EXCEPTIONS.has(key)) {
+              errors.push(`${fileName}:${c.line} [plural vars] Plural interpolation variable mismatch zh=[${zhVars}] enOther=[${enVars}]`);
+            }
+          }
+        }
+      }
     }
   }
 
-  // 3. Forbid locale-less toLocaleString / toLocaleDateString / toLocaleTimeString / Intl.DateTimeFormat.
+  // 3. Forbid locale-less toLocaleString / toLocaleDateString / toLocaleTimeString / Intl.DateTimeFormat / Intl.NumberFormat.
   const LOCALE_METHODS = new Set(["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]);
+  const INTL_CTORS = new Set(["DateTimeFormat", "NumberFormat"]);
+  const isMemberOp = (tk) => tk?.type === "punc" && (tk.value === "." || tk.value === "?.");
   for (let i = 0; i < tokens.length; i++) {
     const tk = tokens[i];
-    const isLocaleMethod = tk.type === "ident" && LOCALE_METHODS.has(tk.value) && tokens[i - 1]?.value === ".";
-    const isIntlDtf = tk.type === "ident" && tk.value === "DateTimeFormat" &&
-      tokens[i - 1]?.value === "." && tokens[i - 2]?.type === "ident" && tokens[i - 2].value === "Intl";
-    if (!isLocaleMethod && !isIntlDtf) continue;
-    if (tokens[i + 1]?.type !== "punc" || tokens[i + 1].value !== "(") continue;
-    const { args } = parseCallArgs(tokens, i + 1);
+    const isLocaleMethod = tk.type === "ident" && LOCALE_METHODS.has(tk.value) && isMemberOp(tokens[i - 1]);
+    const isIntlCtor = tk.type === "ident" && INTL_CTORS.has(tk.value) &&
+      isMemberOp(tokens[i - 1]) && tokens[i - 2]?.type === "ident" && tokens[i - 2].value === "Intl";
+    if (!isLocaleMethod && !isIntlCtor) continue;
+    let openIdx = -1;
+    if (tokens[i + 1]?.type === "punc" && tokens[i + 1].value === "(") openIdx = i + 1;
+    else if (tokens[i + 1]?.type === "punc" && tokens[i + 1].value === "?." &&
+             tokens[i + 2]?.type === "punc" && tokens[i + 2].value === "(") openIdx = i + 2;
+    if (openIdx === -1) continue;
+    const { args } = parseCallArgs(tokens, openIdx);
     const first = args[0];
     const firstTok = first ? tokens[first.start] : null;
     const missingLocale = !first || !firstTok ||
       (firstTok.type === "ident" && (firstTok.value === "undefined" || firstTok.value === "null")) ||
       (firstTok.type === "punc" && (firstTok.value === "{" || (firstTok.value === "[" && tokens[first.start + 1]?.value === "]")));
     if (missingLocale) {
-      errors.push(`${fileName}:${tk.line} [locale] ${isIntlDtf ? "Intl.DateTimeFormat" : tk.value} called without explicit locale`);
+      errors.push(`${fileName}:${tk.line} [locale] ${isIntlCtor ? `Intl.${tk.value}` : tk.value} called without explicit locale`);
     }
   }
 
@@ -522,11 +645,18 @@ function checkHtmlSource(fileName, src) {
   while ((m = tokenRe.exec(cleaned)) !== null) {
     if (m[4] !== undefined) {
       const text = m[4];
+      const ln = lineAt(m.index);
       if (CJK_RE.test(text)) {
         const parent = stack[stack.length - 1];
-        if (!parent || !parent.attrs.has("data-en")) {
-          errors.push(`${fileName}:${lineAt(m.index)} [html text] Bare Chinese text outside [data-en]: ${JSON.stringify(text.trim().slice(0, 80))}`);
+        if (!parent || !parent.attrs.has("data-en") || parent.attrs.get("data-en").trim() === "") {
+          errors.push(`${fileName}:${ln} [html text] Bare Chinese text outside [data-en]: ${JSON.stringify(text.trim().slice(0, 80))}`);
         }
+      }
+      if (FORBIDDEN_EN_BOSS_RE.test(text)) {
+        errors.push(`${fileName}:${ln} [html text] Forbidden "Boss" in HTML text: ${JSON.stringify(text.trim().slice(0, 80))}`);
+      }
+      if (FORBIDDEN_EN_AGENT_S_RE.test(text)) {
+        errors.push(`${fileName}:${ln} [html text] Forbidden "agent(s)" in HTML text: ${JSON.stringify(text.trim().slice(0, 80))}`);
       }
       continue;
     }
@@ -546,19 +676,32 @@ function checkHtmlSource(fileName, src) {
       attrs.set(am[1].toLowerCase(), am[2] ?? am[3] ?? am[4] ?? "");
     }
     const ln = lineAt(m.index);
-    for (const [attr, enAttr] of [["title", "data-en-title"], ["aria-label", "data-en-label"], ["placeholder", "data-en-placeholder"]]) {
-      if (attrs.has(attr) && CJK_RE.test(attrs.get(attr)) && !attrs.has(enAttr)) {
+    for (const [attr, enAttr] of [
+      ["title", "data-en-title"],
+      ["aria-label", "data-en-label"],
+      ["placeholder", "data-en-placeholder"],
+      ["alt", "data-en-alt"],
+      ["value", "data-en-value"],
+    ]) {
+      if (attrs.has(attr) && CJK_RE.test(attrs.get(attr)) && (!attrs.has(enAttr) || attrs.get(enAttr).trim() === "")) {
         errors.push(`${fileName}:${ln} [html attr] <${tag} ${attr}> has Chinese without ${enAttr}`);
       }
     }
-    for (const enAttr of ["data-en", "data-en-title", "data-en-label", "data-en-placeholder"]) {
+    for (const enAttr of ["data-en", "data-en-title", "data-en-label", "data-en-placeholder", "data-en-alt", "data-en-value"]) {
       if (!attrs.has(enAttr)) continue;
       const val = attrs.get(enAttr);
+      if (val.trim() === "") {
+        errors.push(`${fileName}:${ln} [html en] ${enAttr} must not be empty`);
+        continue;
+      }
       if (CJK_RE.test(val) || FULLWIDTH_PUNC_RE.test(val)) {
         errors.push(`${fileName}:${ln} [html en] ${enAttr} contains CJK or full-width Chinese punctuation: ${JSON.stringify(val.slice(0, 80))}`);
       }
       if (FORBIDDEN_EN_AGENT_S_RE.test(val)) {
         errors.push(`${fileName}:${ln} [html en] ${enAttr} contains forbidden "agent(s)": ${JSON.stringify(val.slice(0, 80))}`);
+      }
+      if (/\bStaff\b/.test(val)) {
+        errors.push(`${fileName}:${ln} [html en] ${enAttr} contains forbidden "Staff" (use Worker): ${JSON.stringify(val.slice(0, 80))}`);
       }
       if (FORBIDDEN_EN_BOSS_RE.test(val)) {
         errors.push(`${fileName}:${ln} [html en] ${enAttr} contains forbidden "Boss": ${JSON.stringify(val.slice(0, 80))}`);
@@ -620,17 +763,55 @@ test("static i18n gate catches multi-line, nested, placeholder, terminology, and
   assert.ok(jsErrors.some((e) => e.includes("[L braces]")), `missing brace placeholder parity check: ${jsErrors}`);
   assert.equal(jsErrors.filter((e) => e.includes("[locale]")).length, 4, `expected 4 locale errors, got: ${jsErrors}`);
 
-  for (const bad of ['L("漏翻")', '["按钮", "id"]', 'L("员工", "Staff")', 'L("这个 agent", "This workspace")', 'date.toLocaleString([])', '"Boss"']) {
-    assert.ok(checkJsSource("synthetic.js", bad).length, bad);
+  for (const bad of [
+    'L("漏翻")',
+    'L("保存失败", "")',
+    '["按钮", "id"]',
+    'L("员工", "Staff")',
+    'L("这个 agent", "This workspace")',
+    'date.toLocaleString([])',
+    'd?.toLocaleString()',
+    'd?.toLocaleDateString(undefined)',
+    'd.toLocaleTimeString?.()',
+    'new Intl.NumberFormat()',
+    'Intl?.NumberFormat({ notation: "compact" })',
+    'L(`完成 ${s.done}`, `Done ${s.total}`)',
+    'plural(n, `${n} 个文件`, `${m} file`, `${n} files`)',
+    'plural(n, `${n} 个文件`, "1 file", `${m} files`)',
+    'a.dataset.en = "OK"; b.dataset.zh = "不同元素裸中文";',
+    'a.dataset.en = ""; a.dataset.zh = "空英文配对";',
+    '"Boss"',
+  ]) {
+    assert.ok(checkJsSource("synthetic.js", bad).length > 0, `expected failure for: ${bad}`);
+  }
+
+  // Reasonable singular omission in plural() and same-element dataset.zh/en pairing must pass.
+  for (const ok of [
+    'plural(n, `${n} 个文件`, "1 file", `${n} files`)',
+    'plural(n, `${name} 有 ${n} 项`, `${name} has 1 item`, `${name} has ${n} items`)',
+    'el.dataset.zh = "打分"; el.dataset.en = "Scoring";',
+    'new Intl.NumberFormat("en-US", { notation: "compact" })',
+  ]) {
+    assert.deepEqual(checkJsSource("synthetic.js", ok), [], `unexpected failure for: ${ok}`);
   }
 
   const sampleHtml = [
     "<div><span>未翻译正文</span></div>",
     '<button title="提示" data-en="Boss agent(s)，中文">按钮</button>',
+    '<span data-en="">空翻译</span>',
+    '<img alt="中文图片说明">',
+    '<input type="button" value="提交">',
+    "<p>Ask the Boss</p>",
+    '<span data-en="Staff list">员工列表</span>',
   ].join("\n");
   const htmlErrors = checkHtmlSource("synthetic.html", sampleHtml);
   assert.ok(htmlErrors.some((e) => e.includes("[html text]")), `missing html text check: ${htmlErrors}`);
-  assert.ok(htmlErrors.some((e) => e.includes("[html attr]")), `missing html attr check: ${htmlErrors}`);
+  assert.ok(htmlErrors.some((e) => e.includes("[html attr]") && e.includes("title")), `missing html title check: ${htmlErrors}`);
+  assert.ok(htmlErrors.some((e) => e.includes("[html attr]") && e.includes("alt")), `missing html alt check: ${htmlErrors}`);
+  assert.ok(htmlErrors.some((e) => e.includes("[html attr]") && e.includes("value")), `missing html value check: ${htmlErrors}`);
+  assert.ok(htmlErrors.some((e) => e.includes("must not be empty")), `missing empty data-en check: ${htmlErrors}`);
+  assert.ok(htmlErrors.some((e) => e.includes('Forbidden "Boss" in HTML text')), `missing html text Boss check: ${htmlErrors}`);
+  assert.ok(htmlErrors.some((e) => e.includes('forbidden "Staff"')), `missing html Staff check: ${htmlErrors}`);
   assert.ok(htmlErrors.some((e) => e.includes('forbidden "Boss"')), `missing html Boss check: ${htmlErrors}`);
   assert.ok(htmlErrors.some((e) => e.includes('forbidden "agent(s)"')), `missing html agent(s) check: ${htmlErrors}`);
   assert.ok(htmlErrors.some((e) => e.includes("CJK or full-width")), `missing html en CJK check: ${htmlErrors}`);

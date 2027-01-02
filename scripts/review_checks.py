@@ -26,6 +26,31 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+if __package__:
+    from .review_cjk import (
+        CJK_EXCLUDED_FILES,
+        _scan_python_cjk_lines,
+        _scan_rust_cjk_lines,
+        check_cjk_diff,
+    )
+else:  # Run directly as `python scripts/review_checks.py`, even with PYTHONSAFEPATH=1.
+    _script_dir = str(Path(__file__).resolve().parent)
+    if _script_dir not in sys.path:
+        sys.path.insert(0, _script_dir)
+    from review_cjk import (
+        CJK_EXCLUDED_FILES,
+        _scan_python_cjk_lines,
+        _scan_rust_cjk_lines,
+        check_cjk_diff,
+    )
+
+__all__ = [
+    "CJK_EXCLUDED_FILES",
+    "_scan_python_cjk_lines",
+    "_scan_rust_cjk_lines",
+    "check_cjk_diff",
+]
+
 ROOT = Path(__file__).resolve().parent.parent
 ADR_DIR = Path("docs/adr")
 CURRENT_STATUSES = ("已接受", "部分修订", "部分取代")
@@ -39,31 +64,6 @@ INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)*?\1")
 RUST_CFG_TEST = re.compile(r"#\[cfg\([^]]*\btest\b[^]]*\)\]")
 RUST_CFG_NOT_TEST = re.compile(r"\bnot\s*\(\s*test\s*\)")
 RUST_MOD_OPEN = re.compile(r"\bmod\s+[A-Za-z_][A-Za-z0-9_]*\s*\{")
-CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
-ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
-DIFF_HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
-RUST_TEST_ATTR = re.compile(
-    r"#\[(?:cfg\(\s*(?:test|all\([^]]*\btest\b[^]]*\))\s*\)|(?:[A-Za-z_][A-Za-z0-9_]*::)*test)\]"
-)
-RUST_STR_RE = re.compile(r'"(?:\\[\s\S]|[^"\\])*"')
-RUST_LEX_RE = re.compile(
-    r"(?P<nl>\n)|(?P<ws>[ \t\r]+)|(?P<line_comment>//[^\n]*)|(?P<block_open>/\*)"
-    r"|(?P<attr>#!?\[)|(?P<raw_str>(?:b|c)?r(?P<raw_hashes>#*)\")"
-    r"|(?P<str>(?:b|c)?\"(?:\\[\s\S]|[^\"\\])*\")"
-    r"|(?P<char>'(?:\\[^'\n]+|[^'\\\n])')|(?P<ident>[A-Za-z_][A-Za-z0-9_]*)|(?P<punct>.)"
-)
-PY_RE_FUNCS = frozenset(
-    {"compile", "match", "search", "fullmatch", "sub", "subn", "findall", "finditer", "split"}
-)
-PY_REGEX_NAME_RE = re.compile(r"(?:^|_)(?:re|regex|pattern|patterns|rx)$", re.I)
-CJK_EXCLUDED_FILES = frozenset(
-    {
-        "apps/tray/src/rules/roles.rs",
-        "src/agentnave/wait_task_status.py",
-        "src/agentnave/dispatch_prompt.py",
-        "src/agentnave/orchestration_rules.json",
-    }
-)
 DOC_LINK_ROOTS = (
     "AGENTS.md",
     "REVIEW.md",
@@ -465,252 +465,6 @@ def length_hints(root: Path, base: str) -> list[str]:
                     f"(limit {MAX_RUST_INLINE_TEST_LINES}; move to <module>/tests.rs)"
                 )
     return hints
-
-
-def _parse_diff_added_cjk_lines(diff_text: str) -> dict[str, set[int]]:
-    added: dict[str, set[int]] = {}
-    has_cjk: set[str] = set()
-    cur_file, cur_line = "", 0
-    for raw in diff_text.splitlines():
-        if raw.startswith("+++ "):
-            t = raw[4:].strip()
-            cur_file, cur_line = (t[2:] if t.startswith("b/") else ""), 0
-        elif not cur_file:
-            continue
-        elif hunk := DIFF_HUNK.match(raw):
-            cur_line = int(hunk.group(1))
-        elif cur_line > 0 and raw.startswith("+"):
-            added.setdefault(cur_file, set()).add(cur_line)
-            if CJK_RE.search(raw[1:]):
-                has_cjk.add(cur_file)
-            cur_line += 1
-        elif cur_line > 0 and not raw.startswith(("-", "\\")):
-            cur_line += 1
-    return {p: lines for p, lines in added.items() if p in has_cjk}
-
-
-def _tokenize_rust(source: str) -> list[tuple[str, str, int, int]]:
-    tokens: list[tuple[str, str, int, int]] = []
-    i, n, line = 0, len(source), 1
-    while i < n and (m := RUST_LEX_RE.match(source, i)):
-        kind, text = m.lastgroup, m.group()
-        if kind in ("nl", "ws", "line_comment", "char"):
-            line, i = line + (kind == "nl"), m.end()
-        elif kind == "block_open":
-            depth, i = 1, m.end()
-            while i < n and depth > 0:
-                if source[i : i + 2] in ("/*", "*/"):
-                    depth, i = depth + (1 if source[i] == "/" else -1), i + 2
-                else:
-                    line, i = line + (source[i] == "\n"), i + 1
-        elif kind == "attr":
-            start, start_line, depth, i = i, line, 1, m.end()
-            while i < n and depth > 0:
-                if source[i] == '"' and (sm := RUST_STR_RE.match(source, i)):
-                    line, i = line + sm.group().count("\n"), sm.end()
-                else:
-                    depth += (source[i] == "[") - (source[i] == "]")
-                    line, i = line + (source[i] == "\n"), i + 1
-            tokens.append(("ATTR", source[start:i], start_line, line))
-        elif kind in ("raw_str", "str"):
-            start_line = line
-            if kind == "raw_str":
-                delim = '"' + "#" * len(m.group("raw_hashes"))
-                end_pos = source.find(delim, m.end())
-                body = source[m.end() :] if end_pos == -1 else source[m.end() : end_pos]
-                i = n if end_pos == -1 else end_pos + len(delim)
-            else:
-                body, i = text[text.find('"') + 1 : -1], m.end()
-            line += body.count("\n")
-            tokens.append(("STRING", body, start_line, line))
-        else:
-            tokens.append(("IDENT" if kind == "ident" else "PUNCT", text, line, line))
-            i = m.end()
-    return tokens
-
-
-def _rust_test_token_indices(tokens: list[tuple[str, str, int, int]]) -> set[int]:
-    in_test: set[int] = set()
-    i, total = 0, len(tokens)
-    while i < total:
-        kind, text = tokens[i][0], tokens[i][1]
-        if kind != "ATTR" or not RUST_TEST_ATTR.search(text) or RUST_CFG_NOT_TEST.search(text):
-            i += 1
-            continue
-        j = i + 1
-        while j < total and tokens[j][0] == "ATTR":
-            j += 1
-        nest = 0
-        while j < total and not (nest == 0 and tokens[j][1] in ("{", ";")):
-            nest += (tokens[j][1] in ("(", "[")) - (tokens[j][1] in (")", "]") and nest > 0)
-            j += 1
-        end = j
-        if end < total and tokens[end][1] == "{":
-            depth = 0
-            while end < total:
-                depth += (tokens[end][1] == "{") - (tokens[end][1] == "}")
-                if depth == 0:
-                    break
-                end += 1
-        in_test.update(range(i, min(end + 1, total)))
-        i = end + 1
-    return in_test
-
-
-def _rust_bilingual_token_indices(tokens: list[tuple[str, str, int, int]]) -> set[int]:
-    allowed: set[int] = set()
-    total = len(tokens)
-    for i, (kind, text, _, _) in enumerate(tokens):
-        if (
-            kind != "IDENT"
-            or text not in ("text", "text_for")
-            or i + 1 >= total
-            or tokens[i + 1][1] != "("
-        ):
-            continue
-        args: list[tuple[int, int]] = []
-        depth, arg_start, j = 1, i + 2, i + 2
-        while j < total and depth > 0:
-            t = tokens[j][1]
-            depth += (t in ("(", "[", "{")) - (t in (")", "]", "}"))
-            if (depth == 0 and arg_start < j) or (t == "," and depth == 1):
-                args.append((arg_start, j))
-                arg_start = j + 1
-            j += 1
-        if (text == "text" and len(args) == 2) or len(args) == 3:
-            zh_t = [t[1] for t in tokens[args[-2][0] : args[-2][1]] if t[0] == "STRING"]
-            en_t = [t[1] for t in tokens[args[-1][0] : args[-1][1]] if t[0] == "STRING"]
-            if (
-                any(CJK_RE.search(s) for s in zh_t)
-                and en_t
-                and all(not CJK_RE.search(s) for s in en_t)
-                and any(ASCII_LETTER_RE.search(s) for s in en_t)
-            ):
-                allowed.update(range(args[-2][0], args[-2][1]))
-    return allowed
-
-
-def _matching_added_cjk_lines(lines: list[str], start: int, end: int, added: set[int]) -> list[int]:
-    return [
-        ln
-        for ln in range(start, end + 1)
-        if ln in added and 1 <= ln <= len(lines) and CJK_RE.search(lines[ln - 1])
-    ]
-
-
-def _scan_rust_cjk_lines(source: str, added_lines: set[int]) -> list[int]:
-    tokens = _tokenize_rust(source)
-    skip = _rust_test_token_indices(tokens) | _rust_bilingual_token_indices(tokens)
-    lines = source.splitlines()
-    return sorted(
-        {
-            ln
-            for idx, (kind, text, s, e) in enumerate(tokens)
-            if kind == "STRING" and idx not in skip and CJK_RE.search(text)
-            for ln in _matching_added_cjk_lines(lines, s, e, added_lines)
-        }
-    )
-
-
-def _scan_python_cjk_lines(source: str, added_lines: set[int]) -> list[int]:
-    lines = source.splitlines()
-    try:
-        tree = ast.parse(source)
-    except SyntaxError:
-        return [
-            ln
-            for ln in _matching_added_cjk_lines(lines, 1, len(lines), added_lines)
-            if not lines[ln - 1].lstrip().startswith("#")
-        ]
-    allowed: set[int] = set()
-    strings: list[ast.Constant] = []
-
-    def mark(n: ast.AST | None) -> None:
-        if n is not None:
-            allowed.update(
-                id(c)
-                for c in ast.walk(n)
-                if isinstance(c, ast.Constant) and isinstance(c.value, str)
-            )
-
-    def has_re_name(targets: list[ast.AST]) -> bool:
-        return any(
-            PY_REGEX_NAME_RE.search(t.id if isinstance(t, ast.Name) else t.attr)
-            for t in targets
-            if isinstance(t, ast.Name | ast.Attribute)
-        )
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            strings.append(node)
-        elif isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-            if node.body and isinstance(node.body[0], ast.Expr):
-                v = node.body[0].value
-                if isinstance(v, ast.Constant) and isinstance(v.value, str):
-                    allowed.add(id(v))
-        elif isinstance(node, ast.Call):
-            fn = node.func
-            if (
-                isinstance(fn, ast.Attribute)
-                and fn.attr in PY_RE_FUNCS
-                and isinstance(fn.value, ast.Name)
-                and fn.value.id == "re"
-            ):
-                mark(node.args[0] if node.args else None)
-                for kw in node.keywords:
-                    if kw.arg == "pattern":
-                        mark(kw.value)
-        elif (isinstance(node, ast.Assign) and has_re_name(list(node.targets))) or (
-            isinstance(node, ast.AnnAssign) and has_re_name([node.target])
-        ):
-            mark(node.value)
-    return sorted(
-        {
-            ln
-            for s in strings
-            if id(s) not in allowed and isinstance(s.value, str) and CJK_RE.search(s.value)
-            for ln in _matching_added_cjk_lines(
-                lines, s.lineno, s.end_lineno or s.lineno, added_lines
-            )
-        }
-    )
-
-
-def check_cjk_diff(root: Path, base: str) -> list[str]:
-    """Fail if diff from `base` adds bare CJK strings in `apps/tray/src/` or `src/agentnave/`."""
-    merge_base = (git(root, "merge-base", base, "HEAD") or base).strip()
-    diff_args = ("diff", "--unified=0", "--no-color", "--no-ext-diff", "-M", "--diff-filter=AMR")
-    diff_text = git(root, *diff_args, merge_base, "HEAD", "--", "apps/tray/src", "src/agentnave")
-    if not diff_text:
-        return []
-    problems: list[str] = []
-    for path, added in sorted(_parse_diff_added_cjk_lines(diff_text).items()):
-        p = Path(path)
-        if (
-            "tests" in p.parts
-            or p.name == "tests.rs"
-            or p.stem.startswith("test_")
-            or p.stem.endswith(("_test", "_tests"))
-            or path in CJK_EXCLUDED_FILES
-        ):
-            continue
-        is_tray = path.startswith("apps/tray/src/") and path.endswith(".rs")
-        is_srv = path.startswith("src/agentnave/") and path.endswith((".py", ".json"))
-        if not (is_tray or is_srv) or (src := git(root, "show", f"HEAD:{path}")) is None:
-            continue
-        if is_tray:
-            bad = _scan_rust_cjk_lines(src, added)
-            msg = "bare CJK string added in apps/tray/src/ (use bilingual text()/text_for() pair)"
-        else:
-            lines = src.splitlines()
-            bad = (
-                _scan_python_cjk_lines(src, added)
-                if path.endswith(".py")
-                else _matching_added_cjk_lines(lines, 1, len(lines), added)
-            )
-            msg = "bare CJK string added in src/agentnave/"
-        problems.extend(f"{path}:{ln}: {msg}" for ln in bad)
-    return problems
 
 
 MAX_FAILURE_LINES = 60
