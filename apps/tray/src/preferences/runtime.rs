@@ -88,6 +88,7 @@ pub fn save(app: &AppHandle, payload: &Value) -> Result<Value, String> {
             return Err(error);
         }
     };
+    general::refresh_language_from(&document);
     apply(app).map_err(|error| format!("设置已保存，但应用失败：{error}"))?;
     Ok(document)
 }
@@ -124,7 +125,9 @@ pub fn apply(app: &AppHandle) -> Result<(), String> {
     if let Some(updates) = app.try_state::<crate::Updates>() {
         updates.refresh_label();
     }
-    refresh_working(app, &app.state::<crate::Tray>().reader.overview())
+    let overview = app.state::<crate::Tray>().reader.overview();
+    crate::refresh_tray_chrome(app, &overview);
+    refresh_working(app, &overview)
 }
 
 pub fn zoom(window: &tauri::WebviewWindow) -> Result<(), String> {

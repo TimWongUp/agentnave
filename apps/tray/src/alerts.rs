@@ -64,14 +64,16 @@ impl Options {
                 .unwrap_or(10)
                 * 60_000,
             problems: field("problems").and_then(Value::as_bool).unwrap_or(false),
-            english: crate::preferences::general::resolved_language(
-                document
-                    .get("general")
-                    .and_then(|v| v.get("language"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("system"),
-                &sys_locale::get_locale().unwrap_or_default(),
-            ) == "en",
+            english: crate::preferences::general::is_english_lang(
+                crate::preferences::general::resolved_language(
+                    document
+                        .get("general")
+                        .and_then(|v| v.get("language"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("system"),
+                    &crate::preferences::general::system_locale(),
+                ),
+            ),
         }
     }
 

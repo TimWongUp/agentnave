@@ -148,10 +148,11 @@ pub fn language(dir: &Path) -> String {
 pub fn localize(html: &[u8], general: &Value) -> Vec<u8> {
     let opening = br#"<html lang="zh-CN""#;
     let language = general["language"].as_str().unwrap_or("system");
-    let locale = sys_locale::get_locale().unwrap_or_default();
-    let lang = match general::resolved_language(language, &locale) {
-        "en" => "en",
-        _ => "zh-CN",
+    let locale = general::system_locale();
+    let lang = if general::is_english_lang(general::resolved_language(language, &locale)) {
+        "en"
+    } else {
+        "zh-CN"
     };
     let theme = general["theme"].as_str().unwrap_or("system");
     let office_theme = general["office_theme"].as_str().unwrap_or("clockwork");

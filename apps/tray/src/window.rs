@@ -126,7 +126,7 @@ pub(crate) fn build_panel(app: &AppHandle) -> tauri::Result<()> {
         PANEL,
         WebviewUrl::CustomProtocol(url(if glass { "/panel/?glass" } else { "/panel/" })),
     )
-    .title(crate::APP_NAME)
+    .title(crate::app_name())
     .inner_size(PANEL_SIZE.0, PANEL_FIRST_HEIGHT)
     .resizable(false)
     .decorations(false)
@@ -683,7 +683,7 @@ fn build_main(app: &AppHandle, label: &str, target: Url) {
         *tray.windows.placements.lock().unwrap() = Placements::opened(saved, (width, height));
     }
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::CustomProtocol(target))
-        .title(crate::APP_NAME)
+        .title(crate::app_name())
         .inner_size(width, height)
         .min_inner_size(MAIN_MIN.0, MAIN_MIN.1)
         .maximized(maximized);
