@@ -598,7 +598,7 @@ function createMessage(m) {
 }
 function setFace(rec, m, ctx) {
   const s = m.speaker || {};
-  const key = `${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${isReport(m) ? reporter(reportOf(m).events[0], ctx).desk?.key : ""}|${ART.version()}`;
+  const key = `${document.documentElement.lang}|${!!ctx.logo}|${s.role}|${s.provider}|${s.model}|${m.desk}|${s.desk || ""}|${isBoss(m) ? `${ctx.c.host}|${ctx.c.app || ""}` : ""}|${isReport(m) ? reporter(reportOf(m).events[0], ctx).desk?.key : ""}|${ART.version()}`;
   if (rec.avKey === key) return;
   rec.avKey = key;
   const face = speakerFace(m, ctx);
@@ -1017,7 +1017,7 @@ function updateMessage(rec, m, ctx, id) {
   setText(rec.lock, lock);
   rec.mark.hidden = !lock;
   if (lock) globalThis.OfficeLook?.sign(rec.markSign, m.status === "review" && !m.kept_private ? "ask" : "lock");
-  const toKey = JSON.stringify([!!ctx.logo, ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
+  const toKey = JSON.stringify([document.documentElement.lang, !!ctx.logo, ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
   if (rec.toKey !== toKey) {
     rec.toKey = toKey;
     rec.to.replaceChildren(...to.map(t => chip(t, ctx.logo)));
@@ -1099,7 +1099,7 @@ function renderDelegationTree(rec, m, ctx) {
   const separate = state.drawer?.kind === "channel" && root?.swarm_role === "sub_boss";
   const rows = root && !separate && ctx.delegationChildren?.has(root.invocation_id) ? delegationNodes(root, ctx) : [];
   rec.tree.hidden = !rows.length;
-  const key = JSON.stringify([rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);
+  const key = JSON.stringify([document.documentElement.lang, rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);
   if (rec.treeKey === key) return;
   rec.treeKey = key;
   if (!rows.length) return rec.tree.replaceChildren();
@@ -1128,7 +1128,7 @@ function renderMessageBody(rec, m, peer) {
   }
   // The whole text may read as a report where its beginning did, or not: then it is shown as it is.
   const report = text === m.text ? reportOf(m) : reportOf(m) && AN.messageBody.report(text);
-  const by = report ? JSON.stringify(report.events.map((e) => reporter(e, rec.ctx).name)) : "";
+  const by = report ? JSON.stringify([document.documentElement.lang, ...report.events.map((e) => reporter(e, rec.ctx).name)]) : "";
   if (rec.text === body && rec.summary === summary && rec.by === by) return;
   rec.by = by;
   rec.text = body;

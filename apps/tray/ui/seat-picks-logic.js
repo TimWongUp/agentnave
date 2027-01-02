@@ -173,12 +173,34 @@ window.SeatPickLogic = (() => {
     const found = /-(easy|medium|hard)$/.exec(seat.id);
     return found ? L(...TIERS[found[1]]) : seat.kind === "image" ? seat.name : "";
   };
+  // Records keep a built-in seat's name as it was written, in either language: these are the names
+  // of orchestration_roles.json and review_seats.json (with the review slots' earlier Chinese ones).
+  // The seat has to be the built-in one as well, by its kind or its id, which a user's own seat can
+  // not have; any other name is the user's and stays as it is.
+  const ROLES = {
+    explorer: ["通用探索", "General exploration"],
+    worker: ["通用执行", "General execution"],
+  };
+  const REVIEWS = {
+    "review-main": [["主审", "Primary"], ["主评审", "Primary"]],
+    "review-quick": [["快审", "Quick"]],
+    "review-verify": [["独立验证", "Verify"], ["复核", "Verify"]],
+  };
+  function builtin(seat) {
+    const group = seat.kind || /^(explorer|worker)-(easy|medium|hard)$/.exec(seat.id)?.[1];
+    if (Object.hasOwn(ROLES, group)) return ROLES[group].includes(seat.name) ? ROLES[group] : null;
+    const review = Object.hasOwn(REVIEWS, seat.id) ? REVIEWS[seat.id] : [];
+    return review.some(names => names.includes(seat.name)) ? review[0] : null;
+  }
+  const seatName = (seat, L) => { const names = builtin(seat); return names ? L(...names) : seat.name; };
   function groups(seats, L = zh => zh) {
     const out = [];
     for (const seat of seats || []) {
-      const key = seat.kind === "image" ? "image" : seat.name;
-      let group = out.find(each => each.key === key);
-      if (!group) out.push(group = { key, name: key === "image" ? L("生图", "Image") : seat.name, seats: [] });
+      const image = seat.kind === "image", role = image ? "image" : builtin(seat) || seat.name;
+      let group = out.find(each => each.role === role);
+      // A user's seat may share a built-in one's name and still be its own row, with a key of its own.
+      const key = image ? "image" : seat.name;
+      if (!group) out.push(group = { role, key: out.some(each => each.key === key) ? seat.id : key, name: image ? L("生图", "Image") : seatName(seat, L), seats: [] });
       group.seats.push(seat);
     }
     return out.map(group => {
@@ -203,7 +225,7 @@ window.SeatPickLogic = (() => {
   function pickedLabel(record, L = zh => zh) {
     const seat = pickedSeat(record);
     if (!seat) return record?.picked || "";
-    const head = seat.kind === "image" ? L("生图", "Image") : seat.name || record.picked;
+    const head = seat.kind === "image" ? L("生图", "Image") : seatName(seat, L) || record.picked;
     const sub = tier(seat, L);
     return [head, sub].filter(Boolean).join(" · ");
   }

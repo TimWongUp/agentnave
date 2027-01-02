@@ -2,6 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { readFileSync } = require("node:fs");
 const vm = require("node:vm");
+const { createPage } = require("./helpers/dom.cjs");
 
 function makeNode(tag, { text = "", attrs = {}, dataset = {}, childNodes = null } = {}) {
   const attributes = { ...attrs };
@@ -354,6 +355,78 @@ test("chat.js language switch prioritizes state.blank over stale state.chat", ()
   lang = "en";
   for (const fn of listeners.get("agentnave:language") || []) fn();
   assert.equal(renderedAll, 1, "when not blank, state.chat renders on language switch");
+});
+
+test("the office ticker is written again when the language or the model names change", () => {
+  const src = readFileSync(`${__dirname}/../chat.js`, "utf8").replace(/\r\n/g, "\n");
+  const cut = (from, to) => {
+    const start = src.indexOf(from), end = src.indexOf(to, start);
+    assert.ok(start > 0 && end > start, from);
+    return src.slice(start, end + to.length);
+  };
+  const listeners = new Map();
+  const fire = (name) => { for (const fn of listeners.get(name) || []) fn(); };
+  let lang = "zh-CN", model = "Opus";
+  const el = { ticker: makeNode("footer"), tick: makeNode("span") };
+  const chat = { messages: [{ id: "m1", kind: "prompt", time: "2026-12-07T01:00:00Z" }] };
+  const state = { tickId: null, chat, ctx: {}, blank: null, groupsLoaded: false };
+  const ctx = {
+    state, el,
+    AN: { at: (time) => Date.parse(time), providerHealth: { refresh() {} } },
+    document: { getElementById: () => null },
+    h: (tag, attrs, ...kids) => makeNode(tag, { attrs, text: kids.join("") }),
+    setAttr: (node, key, value) => node.setAttribute(key, value),
+    clock: () => "09:00", fullTime: () => "full",
+    eventText: () => ({ text: lang === "en" ? `Supervisor assigned a task to ${model}` : `主管给 ${model} 布置了任务` }),
+    renderSideToggle() {}, renderList() {}, showBlank() {},
+    addEventListener(name, fn) { (listeners.get(name) || listeners.set(name, []).get(name)).push(fn); },
+  };
+  ctx.renderAll = (c) => ctx.renderTicker(c, state.ctx);
+  ctx.refresh = () => ctx.renderAll(chat);
+  vm.runInNewContext([
+    cut("function renderTicker(", "\n}\n"),
+    cut('addEventListener("agentnave:model-names", () => {', "\n});\n"),
+    cut('addEventListener("agentnave:language", () => {', "\n});\n"),
+  ].join("\n"), ctx);
+
+  ctx.renderAll(chat);
+  assert.equal(el.tick.children[1], "主管给 Opus 布置了任务");
+  lang = "en";
+  fire("agentnave:language");
+  assert.equal(el.tick.children[1], "Supervisor assigned a task to Opus");
+  assert.equal(el.tick.getAttribute("title"), "full Supervisor assigned a task to Opus");
+  model = "Claude Opus 5.6";
+  fire("agentnave:model-names");
+  assert.equal(el.tick.children[1], "Supervisor assigned a task to Claude Opus 5.6");
+  lang = "zh-CN";
+  fire("agentnave:language");
+  assert.equal(el.tick.children[1], "主管给 Claude Opus 5.6 布置了任务");
+});
+
+test("the isolated directories drawer is drawn again in the new language", () => {
+  const page = createPage({});
+  const inner = page.add("div"), drIco = page.add("span");
+  const other = () => page.add("span");
+  Object.assign(page.context, page.context.AN, {
+    state: { nodes: new Map(), expanded: new Set() },
+    el: { inner, drIco, drTitle: other(), drSub: other(), drAll: other(), drBack: other(), jump: other(), drawer: other() },
+    shownName: () => "ws",
+  });
+  page.load("chat-topics.js");
+  // The cards themselves are covered in chat-office.test.cjs; here only whether they are drawn again.
+  page.context.isolatedCard = () => page.context.h("div.iso-clean", {}, page.context.AN.L("清理", "Clean up"));
+  const chat = { group: "ws", isolated: [{ id: "wt-1" }] }, ctx = { desks: new Map() };
+  const draw = () => page.context.renderIsolatedDrawer(chat, ctx);
+  draw();
+  assert.equal(inner.textContent, "清理");
+  assert.equal(drIco.textContent, "隔");
+  const kept = inner.firstChild;
+  draw();
+  assert.equal(inner.firstChild, kept, "the same language keeps the cards");
+  page.document.documentElement.lang = "en";
+  draw();
+  assert.equal(inner.textContent, "Clean up");
+  assert.equal(drIco.textContent, "I");
 });
 
 test("updateBoss names the office and unknownModelNote stay dynamic across language switches", () => {
