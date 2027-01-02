@@ -254,6 +254,7 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         calls[0],
         json!({
             "action": "dream_plan",
+            "lang": "zh",
             "day": "2026-12-14",
             "idle_minutes": 120,
             "lookback_days": 1,
@@ -1519,6 +1520,7 @@ fn dream_run_passes_resolved_ui_language() {
                 ..job(temp.path(), 0, 0)
             };
             run::run(&job, &fake);
+            assert_eq!(fake.calls.borrow()[0]["lang"], lang);
             assert_eq!(fake.calls.borrow()[1]["lang"], lang);
         });
     }

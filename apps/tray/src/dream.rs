@@ -764,6 +764,7 @@ fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response
         "bot_memory_action",
         json!({
             "action": "dream_adopt",
+            "lang": crate::preferences::general::current_language(),
             "run_id": run_id,
             "proposal_index": proposal_index,
         }),
@@ -821,6 +822,7 @@ fn dismiss_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Respon
         "bot_memory_action",
         json!({
             "action": "dream_dismiss",
+            "lang": crate::preferences::general::current_language(),
             "run_id": run_id,
             "proposal_index": proposal_index,
         }),
@@ -903,6 +905,7 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
     let tool_dirs = reader.tool_dirs();
     let mut args = json!({
         "action": "dream_undo",
+        "lang": crate::preferences::general::current_language(),
         "run_id": run_id,
     });
     if let Some(idx) = applied_index {

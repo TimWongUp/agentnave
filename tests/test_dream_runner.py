@@ -352,6 +352,10 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
             "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30"}
         )
         assert bad_day.is_error
+        english = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30", "lang": "en"}
+        )
+        assert english.is_error and "day must be a valid local date" in str(english.content)
 
         bad_lookback = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 8}

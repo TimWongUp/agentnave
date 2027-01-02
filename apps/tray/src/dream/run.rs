@@ -130,6 +130,7 @@ fn record(job: &Job, started: &str, state: &str, error: Option<&str>, items: &[V
 fn plan_arguments(job: &Job, day: &str) -> Value {
     let mut arguments = json!({
         "action": "dream_plan",
+        "lang": current_language(),
         "day": day,
     });
     if job.idle_minutes > 0 {

@@ -848,6 +848,7 @@ async def bot_memory_action(
     min_sessions: Annotated[int, Field(ge=0, le=50)] = 0,
     since: Annotated[str | None, Field(min_length=1, max_length=64)] = None,
     repo_lessons: bool = False,
+    lang: Literal["zh", "en"] | None = None,
     run_id: Annotated[str | None, Field(min_length=1, max_length=160)] = None,
     proposal_index: Annotated[int | None, Field(ge=0, le=10000)] = None,
     applied_index: Annotated[int | None, Field(ge=0, le=10000)] = None,
@@ -862,6 +863,7 @@ async def bot_memory_action(
         return await handle_dream_action(
             ctx,
             action=action,
+            lang=lang,
             day=day,
             bot=bot,
             scope=scope,
@@ -881,16 +883,24 @@ async def bot_memory_action(
     if action == "dream_adopt":
         from agentnave.dream import handle_dream_adopt
 
-        return await handle_dream_adopt(ctx, run_id=run_id, proposal_index=proposal_index)
+        return await handle_dream_adopt(
+            ctx, run_id=run_id, proposal_index=proposal_index, lang=lang
+        )
     if action == "dream_dismiss":
         from agentnave.dream import handle_dream_dismiss
 
-        return await handle_dream_dismiss(ctx, run_id=run_id, proposal_index=proposal_index)
+        return await handle_dream_dismiss(
+            ctx, run_id=run_id, proposal_index=proposal_index, lang=lang
+        )
     if action == "dream_undo":
         from agentnave.dream import handle_dream_undo
 
         return await handle_dream_undo(
-            ctx, run_id=run_id, applied_index=applied_index, proposal_index=proposal_index
+            ctx,
+            run_id=run_id,
+            applied_index=applied_index,
+            proposal_index=proposal_index,
+            lang=lang,
         )
     conversations = _conversations(ctx)
     root = conversations.root
