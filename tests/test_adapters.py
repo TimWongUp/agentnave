@@ -461,11 +461,11 @@ def test_codex_source_selects_only_requested_installation(
     assert _app_server(adapter.prepare(request(tmp_path, "codex")))[0] == str(desktop)
 
     desktop.unlink()
-    with pytest.raises(FileNotFoundError, match="桌面端内置 CLI 不可用"):
+    with pytest.raises(FileNotFoundError, match="Selected Codex desktop CLI is unavailable"):
         adapter.prepare(request(tmp_path, "codex"))
     source = "standalone"
     standalone.unlink()
-    with pytest.raises(FileNotFoundError, match="独立 CLI 不可用"):
+    with pytest.raises(FileNotFoundError, match="Selected Codex standalone CLI is unavailable"):
         adapter.prepare(request(tmp_path, "codex"))
 
 

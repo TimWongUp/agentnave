@@ -166,7 +166,7 @@ async def _execute_score(
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     try:
-        ensure_new_work_allowed(_conversations(ctx).root, action="发起批量打分")
+        ensure_new_work_allowed(_conversations(ctx).root, action="starting batch scoring")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
 

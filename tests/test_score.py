@@ -883,7 +883,7 @@ async def test_score_rejects_url_and_unsupported_modality_without_switching(
             },
         )
         assert url_res.is_error
-        assert "暂不支持网址" in str(url_res.content)
+        assert "URL items are not supported" in str(url_res.content)
 
         # Custom source supports text only -> image batch rejected before starting, listing supporting sources.
         mod_res = await client.call_tool(
@@ -2163,7 +2163,7 @@ def test_parse_items_jsonl_strict_validation_and_no_content_leak(
         ),
         (
             json.dumps({"kind": "url", "url": f"https://example.com/{secret}"}).encode(),
-            "暂不支持网址",
+            "URL items are not supported",
         ),
         (b"\xff\xfeinvalid", "valid UTF-8 JSONL"),
         (b"\xef\xbb\xbf\r\n   \n", "at least one object"),

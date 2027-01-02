@@ -1030,7 +1030,7 @@ def _member_modes(
                             efforts=[],
                             effort=None,
                             options={},
-                            notes="不限模型",
+                            notes="Any model",
                             permitted=mode == "discussion" or provider not in excluded,
                             error=None if installed(provider) else "CLI is not installed",
                         )

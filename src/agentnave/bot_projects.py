@@ -308,11 +308,12 @@ def _methods_index_lines(bot: BotConfig) -> list[str]:
     ]
 
 
-def methods_text(bot: BotConfig, limit: int) -> str:
+def methods_text(bot: BotConfig, limit: int, *, zh: bool = False) -> str:
     _, all_methods = read_methods(bot)
     methods = [item for item in all_methods if not item.get("file")]
     index_lines = _methods_index_lines(bot)
-    index_block: list[str] = ["## 子页目录", *index_lines] if index_lines else []
+    index_heading = "## 子页目录" if zh else "## Subpage index"
+    index_block: list[str] = [index_heading, *index_lines] if index_lines else []
     index_bytes = sum(len(row.encode("utf-8")) + 1 for row in index_block)
 
     lines: list[str] = []

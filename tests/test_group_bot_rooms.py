@@ -320,8 +320,8 @@ async def test_group_pass_skips_entries_advances_cursor_and_passes_bot_context(
     assert req_b1.bot_context == "Persona B"
     assert "led by Tim" in req_a1.prompt
     assert not req_a1.prompt.startswith(_PREAMBLE)
-    assert "如果认为本轮无需发言，请只输出 `[PASS]`。" in req_a1.prompt
-    assert "本轮是收尾轮" not in req_a1.prompt
+    assert "If you have nothing to add this round, output only `[PASS]`." in req_a1.prompt
+    assert "wrap-up round" not in req_a1.prompt
 
     manager.finish("1", output="  `[pass]`\n", session_id="sess-a-1")
     manager.finish("2", output="All systems healthy.", session_id="sess-b-1")
@@ -350,11 +350,14 @@ async def test_group_pass_skips_entries_advances_cursor_and_passes_bot_context(
     assert req_a2.session_id == "sess-a-1"
     assert req_a2.bot_context == "Persona A"
     assert "Current speaker: Tim" in req_a2.prompt
-    assert "如果认为本轮无需发言，请只输出 `[PASS]`。" in req_a2.prompt
-    assert "本轮是收尾轮，请直接收口总结，不再展开新话题。" in req_a2.prompt
+    assert "If you have nothing to add this round, output only `[PASS]`." in req_a2.prompt
+    assert (
+        "This is the wrap-up round; summarize concisely without opening new topics."
+        in req_a2.prompt
+    )
 
     entries_start = req_a2.prompt.index(ENTRIES_HEADER) + len(ENTRIES_HEADER)
-    entries_end = req_a2.prompt.index("\n\n如果认为本轮无需发言")
+    entries_end = req_a2.prompt.index("\n\nIf you have nothing to add this round")
     delivered = cast(list[dict[str, object]], json.loads(req_a2.prompt[entries_start:entries_end]))
     assert [(item["kind"], item.get("text")) for item in delivered] == [
         ("answer", "All systems healthy."),

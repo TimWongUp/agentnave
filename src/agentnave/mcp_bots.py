@@ -50,6 +50,7 @@ from agentnave.bots import (
 from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON, build_allowed_refs
 from agentnave.conversations import Conversations, TaskStart
+from agentnave.dispatch_prompt import chinese_task
 from agentnave.extensions import disabled_message, extension_enabled
 from agentnave.host import tray_private_client
 from agentnave.mcp_gather import point_at_wait, wait_for_handles
@@ -303,7 +304,7 @@ async def _bot_project_scope(
     legacy v1/v2 entries. A resumed session keeps its layout and project (ADR-0153)."""
     if data_root is not None:
         try:
-            check_bot_start(bot, data_root, action="启动或续接专业员工")
+            check_bot_start(bot, data_root, action="starting or resuming a specialist")
         except BotAssetsBlocked as exc:
             raise ToolError(str(exc)) from exc
     project: BotProjectRecord | None = None
@@ -463,6 +464,7 @@ async def _acquire_and_start_bot_task(
             resolved_skills=resolved_skills,
             project=bot_project.key if bot_project is not None else None,
             importing=bot_memory_mode == "import",
+            zh=chinese_task(prompt),
         )
         request = replace(base_request, bot_context=bot_context)
         hold = replace(hold, request=replace(hold.request, bot_context=bot_context))
@@ -737,7 +739,7 @@ async def start_bot(
 
     conversations = _conversations(ctx)
     try:
-        ensure_new_work_allowed(conversations.root, action="启动或续接 Bot")
+        ensure_new_work_allowed(conversations.root, action="starting or resuming a specialist")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     if (refusal := meetings_only_refusal("start_bot")) is not None:
@@ -921,7 +923,7 @@ async def bot_memory_action(
         from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
         try:
-            ensure_new_work_allowed(root, action="保存 Bot 档案")
+            ensure_new_work_allowed(root, action="saving specialist profile")
         except UpdateGuardError as exc:
             raise ToolError(str(exc)) from exc
         if config.id == STEWARD_BOT_ID:
@@ -944,11 +946,13 @@ async def bot_memory_action(
     if action != "start_import":
         raise ToolError(f"Unsupported action: {action}")
     if seat is not None:
-        raise ToolError("导入记忆使用该员工自己的固定工位，不接受其他工位。")
+        raise ToolError(
+            "Memory import uses this specialist's own seat and does not accept another seat."
+        )
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     try:
-        ensure_new_work_allowed(root, action="发起 Bot 记忆导入")
+        ensure_new_work_allowed(root, action="starting specialist memory import")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     if config.id == STEWARD_BOT_ID:
@@ -957,7 +961,8 @@ async def bot_memory_action(
         )
     if not config.scoped_memory:
         raise ToolError(
-            f"bots.json 仍为 v{config.bots_version}，导入的员工经验无法写入。{UPGRADE_HINT}"
+            f"bots.json is still v{config.bots_version}; imported specialist experience cannot "
+            f"be saved. {UPGRADE_HINT}"
         )
     bot_dir = config.local_dir()
     if not bot_dir.is_dir():
@@ -981,7 +986,7 @@ async def bot_memory_action(
         target,
         prompt=task_prompt,
         cwd=str(bot_dir),
-        title=f"导入记忆 · {config.name or config.id}",
+        title=f"Memory import · {config.name or config.id}",
         session_id=None,
         access="read",
         manager_session_id=manager_session_id,

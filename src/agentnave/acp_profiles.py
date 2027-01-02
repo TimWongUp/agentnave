@@ -200,13 +200,9 @@ def resolve_acp_profile(
         if doc is None or profile_id not in doc.profiles:
             known = sorted(doc.profiles) if doc is not None else []
             hint = (
-                f"已配置 / Configured: {', '.join(known)}"
-                if known
-                else "acp.json 未配置任何条目 / no profiles configured in acp.json"
+                f"Configured: {', '.join(known)}" if known else "no profiles configured in acp.json"
             )
-            raise ValueError(
-                f"未找到 ACP 配置 {profile_id!r} (unknown ACP profile {profile_id!r}); {hint}"
-            )
+            raise ValueError(f"Unknown ACP profile {profile_id!r}; {hint}")
         return doc.profiles[profile_id]
     if doc is None or not doc.profiles:
         return None
@@ -216,6 +212,6 @@ def resolve_acp_profile(
         return next(iter(doc.profiles.values()))
     known = ", ".join(sorted(doc.profiles))
     raise ValueError(
-        f"acp.json 包含多个配置但未设置 default_profile；请指定 profile（可用：{known}） / "
-        f"multiple ACP profiles exist without default_profile; specify profile (available: {known})"
+        f"Multiple ACP profiles exist in acp.json without default_profile; "
+        f"specify profile (available: {known})"
     )

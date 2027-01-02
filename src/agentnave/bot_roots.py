@@ -16,7 +16,10 @@ from pathlib import Path
 from agentnave.bots import BotConfig, ensure_safe_memory_root, is_native_absolute, memory_root
 
 BOTS_MIGRATION_FILENAME = "bots-migration.json"
-UPGRADE_HINT = "请在 AgentNave 托盘保存员工或切换员工根目录，完成 bots.json v3 升级后再试。"
+UPGRADE_HINT = (
+    "Save the specialist or switch the specialist root in the AgentNave App to finish "
+    "upgrading bots.json to v3, then try again."
+)
 
 
 class BotAssetsBlocked(ValueError):
@@ -31,8 +34,8 @@ def bots_migration_active(data_root: Path) -> bool:
 def ensure_no_bots_migration(data_root: Path, *, action: str) -> None:
     if bots_migration_active(data_root):
         raise BotAssetsBlocked(
-            f"AgentNave 托盘正在切换员工根目录（{BOTS_MIGRATION_FILENAME}），已暂停{action}；"
-            "请等待托盘完成或恢复后再试。"
+            f"AgentNave App is switching the specialist root ({BOTS_MIGRATION_FILENAME}); "
+            f"{action} is paused. Wait for the switch to finish or recover, then try again."
         )
 
 
@@ -69,17 +72,18 @@ def verify_bots_root(root: Path, data_root: Path) -> Path:
     neither equal to nor nested with the general memory root (ADR-0153)."""
     if not is_native_absolute(str(root)):
         raise BotAssetsBlocked(
-            f"员工根目录 {root} 在本机不可用；请在 AgentNave 托盘重新选择员工根目录。"
+            f"Specialist root {root} is not usable on this device; choose a specialist root "
+            "again in the AgentNave App."
         )
     try:
         ensure_safe_memory_root(root)
     except ValueError as exc:
-        raise BotAssetsBlocked(f"员工根目录 {root} 不安全：{exc}") from exc
+        raise BotAssetsBlocked(f"Specialist root {root} is unsafe: {exc}") from exc
     general = memory_root(data_root)
     if roots_overlap(root, general):
         raise BotAssetsBlocked(
-            f"员工根目录 {root} 与通用记忆根目录 {general} 重合或互相嵌套；"
-            "请在 AgentNave 托盘把两者分开。"
+            f"Specialist root {root} overlaps or nests with general memory root {general}; "
+            "separate them in the AgentNave App."
         )
     return root
 
@@ -93,7 +97,7 @@ def verify_bot_home(bot: BotConfig, data_root: Path) -> Path:
         try:
             ensure_safe_memory_root(home)
         except ValueError as exc:
-            raise BotAssetsBlocked(f"员工目录 {home} 不安全：{exc}") from exc
+            raise BotAssetsBlocked(f"Specialist directory {home} is unsafe: {exc}") from exc
         return home
     return bot.local_dir()
 
@@ -108,9 +112,9 @@ def check_bot_start(bot: BotConfig, data_root: Path, *, action: str) -> None:
 def check_bot_continuation(bot: BotConfig, layout: int | None, data_root: Path) -> None:
     """A session keeps the memory layout it started with: one begun on legacy unscoped
     materials is not continued under v3 project scoping (ADR-0153 续接)."""
-    check_bot_start(bot, data_root, action="续接员工任务")
+    check_bot_start(bot, data_root, action="resuming specialist tasks")
     if (3 if bot.scoped_memory else None) != layout:
         raise BotAssetsBlocked(
-            f"员工 {bot.id!r} 的 bots.json 记忆格式在该会话开始后已变化，不能续接原会话；"
-            "请以同一员工新开任务。"
+            f"Specialist {bot.id!r}'s bots.json memory layout changed after this session started "
+            "and cannot be resumed; start a new task with the same specialist."
         )

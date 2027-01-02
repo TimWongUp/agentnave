@@ -195,7 +195,7 @@ async def start_agent(
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     try:
-        ensure_new_work_allowed(_conversations(ctx).root, action="启动或续接派发任务")
+        ensure_new_work_allowed(_conversations(ctx).root, action="starting or resuming a task")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     for index, task in enumerate(tasks):

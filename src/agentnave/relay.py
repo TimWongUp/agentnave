@@ -423,8 +423,8 @@ class Relay:
                     {
                         "kind": "unverified",
                         "count": 1,
-                        "summary": "宿主连接尚未完成初始化握手",
-                        "action": "请稍候或确认该宿主无未结任务后再试",
+                        "summary": "Host connection has not completed initialization handshake",
+                        "action": "Wait briefly or confirm this host has no unfinished tasks, then retry",
                     }
                 ],
                 "checked_ms": probe_started_ms,
@@ -452,8 +452,8 @@ class Relay:
                     {
                         "kind": "unverified",
                         "count": 1,
-                        "summary": "无法确认服务进程当前状态",
-                        "action": "请确认该宿主无未结任务后重连或关闭该宿主，再重试更新",
+                        "summary": "Unable to verify current service process state",
+                        "action": "Confirm this host has no unfinished tasks, reconnect or close it, then retry the update",
                     }
                 ],
                 "checked_ms": probe_started_ms,
@@ -481,11 +481,11 @@ class Relay:
                     "kind": "in_flight_request",
                     "count": max(in_flight, 1),
                     "summary": (
-                        f"{in_flight} 个宿主请求正在处理中"
+                        f"{in_flight} host request(s) currently in flight"
                         if in_flight > 0
-                        else "探测期间有新的宿主请求往来"
+                        else "New host traffic occurred during the probe"
                     ),
-                    "action": "请等待当前请求返回后再重试更新",
+                    "action": "Wait for current requests to return, then retry the update",
                 }
             )
         safe = (

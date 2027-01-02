@@ -906,9 +906,11 @@ class Groups:
             prompt += "\n\n" + note
         guidance: list[str] = []
         if allow_pass:
-            guidance.append("如果认为本轮无需发言，请只输出 `[PASS]`。")
+            guidance.append("If you have nothing to add this round, output only `[PASS]`.")
         if is_winding_down:
-            guidance.append("本轮是收尾轮，请直接收口总结，不再展开新话题。")
+            guidance.append(
+                "This is the wrap-up round; summarize concisely without opening new topics."
+            )
         if guidance:
             prompt += "\n\n" + "\n".join(guidance)
         if run.instruction:

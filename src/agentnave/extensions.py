@@ -26,17 +26,16 @@ EXTENSION_TOOLS: dict[str, Extension] = {
     "specialist_library": "specialists",
 }
 _LABELS: dict[Extension, str] = {
-    "score": "Batch scoring (批量打分)",
-    "specialists": "Specialists (专业员工)",
-    "memory_dream": "General memory (通用记忆)",
-    "voice": "Voice playback (语音播报)",
+    "score": "Batch scoring",
+    "specialists": "Specialists",
+    "memory_dream": "General memory",
+    "voice": "Voice playback",
 }
 
 
 def disabled_message(name: Extension, subject: str) -> str:
     return (
-        f"{subject} is disabled. Enable {_LABELS[name]} in AgentNave App → Settings → "
-        "Extensions (设置 → 扩展)."
+        f"{subject} is disabled. Enable {_LABELS[name]} in AgentNave App → Settings → Extensions."
     )
 
 

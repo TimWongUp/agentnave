@@ -2147,7 +2147,7 @@ async def test_wait_guidance_tracker_first_full_then_short_and_restart_safe_life
             ).structured_content,
         )
         assert started["next"] == wait_guidance.CODEX_WAIT_NEXT
-        assert started["notice"] == "期间不要重复做，也不要猜结果。"
+        assert started["notice"] == "Do not duplicate the work or guess the outcome while waiting."
         listed1 = cast(
             dict[str, Any], (await client.call_tool("list_invocations", {})).structured_content
         )

@@ -463,7 +463,7 @@ async def test_report_preserves_action_fields_and_conflicts(
         assert "warnings" not in by_id["clean"] and "error" not in by_id["clean"]
         assert by_id["written"].get("warnings") == [
             "check",
-            "写任务报告成功，但目录仍有未提交改动。",
+            "Write task reported success, but uncommitted changes remain in the directory.",
         ]
         assert payload.get("follow_up") == follow and payload.get("file_conflicts") == conflicts
         assert "isolation" not in by_id["written"]

@@ -61,7 +61,9 @@ async def send_to_agent(
         from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
         try:
-            ensure_new_work_allowed(_conversations(ctx).root, action="发送新的排队或引导消息")
+            ensure_new_work_allowed(
+                _conversations(ctx).root, action="sending queued or steer messages"
+            )
         except UpdateGuardError as exc:
             raise ToolError(str(exc)) from exc
     if (refusal := runtime.meetings_only_refusal("send_to_agent", mode=mode)) is not None:

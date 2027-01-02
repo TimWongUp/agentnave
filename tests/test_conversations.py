@@ -4119,7 +4119,7 @@ async def test_run_round_commits_forward_entries_and_seats_receive_them(
         ]
         assert entries[3]["forward_id"] == answer_id
         assert str(entries[3]["forward_source"]).startswith("Room · @未记录模型·Claude Code #1")
-        assert str(entries[4]["forward_source"]).startswith("Room · 主持人")
+        assert str(entries[4]["forward_source"]).startswith("Room · Host")
         views = _views(data_root, group_id)
         forwarded = [item for item in views["director"]["messages"] if item["kind"] == "forward"]
         assert [item["forward_id"] for item in forwarded] == [answer_id, posted_entry["message_id"]]
