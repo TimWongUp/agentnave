@@ -120,6 +120,38 @@ struct Found {
     searched: HashMap<String, Instant>,
 }
 
+/// One request observes each session path once, including misses. Drop this map after
+/// resolution so even a cached DB scan probes the filesystem on the very next poll.
+#[derive(Default)]
+struct SessionFiles(HashMap<std::ffi::OsString, Option<FileStamp>>);
+
+#[derive(Clone, Copy)]
+struct FileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    is_file: bool,
+}
+
+impl SessionFiles {
+    fn stamp(&mut self, path: &Path) -> Option<FileStamp> {
+        let key = path.as_os_str();
+        if let Some(stamp) = self.0.get(key) {
+            return *stamp;
+        }
+        let stamp = fs::metadata(path).ok().map(|meta| FileStamp {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            is_file: meta.is_file(),
+        });
+        self.0.insert(key.to_owned(), stamp);
+        stamp
+    }
+
+    fn is_file(&mut self, path: &Path) -> bool {
+        self.stamp(path).is_some_and(|s| s.is_file)
+    }
+}
+
 type CachedCwd = (u64, Option<SystemTime>, Option<String>);
 
 /// All database rows `BossApps` needs for one route pass, loaded once per DB change.
@@ -244,7 +276,9 @@ impl BossApps {
     ) -> RouteData {
         let homes = homes();
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
-        self.refresh_all(
+        let mut files = SessionFiles::default();
+        Self::refresh_all(
+            &mut files,
             &mut found,
             &rows.bosses,
             &rows.missing_grok,
@@ -252,10 +286,10 @@ impl BossApps {
             &rows.cwd_bosses,
             &homes,
         );
-        let apps = self.resolve_apps(&rows.bosses, &found);
-        let titles = resolve_titles(rows, &found, &homes);
-        let cwds = cwd::resolve_cwds(self, &rows.cwd_bosses, &found, &homes);
-        let efforts = resolve_efforts(rows, &found);
+        let apps = self.resolve_apps(&rows.bosses, &found, &mut files);
+        let titles = resolve_titles(rows, &found, &homes, &mut files);
+        let cwds = cwd::resolve_cwds(self, &rows.cwd_bosses, &found, &homes, &mut files);
+        let efforts = resolve_efforts(rows, &found, &mut files);
         (apps, titles, cwds, efforts)
     }
 
@@ -277,11 +311,17 @@ impl BossApps {
     ) -> Vec<(String, &'static str)> {
         let bosses = bosses(connection);
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
-        self.refresh(&mut found, &bosses, homes);
-        self.resolve_apps(&bosses, &found)
+        let mut files = SessionFiles::default();
+        Self::refresh(&mut files, &mut found, &bosses, homes);
+        self.resolve_apps(&bosses, &found, &mut files)
     }
 
-    fn resolve_apps(&self, bosses: &[Boss], found: &Found) -> Vec<(String, &'static str)> {
+    fn resolve_apps(
+        &self,
+        bosses: &[Boss],
+        found: &Found,
+        files: &mut SessionFiles,
+    ) -> Vec<(String, &'static str)> {
         let mut apps: Vec<_> = bosses
             .iter()
             .filter_map(|boss| {
@@ -296,8 +336,9 @@ impl BossApps {
                     };
                     return Some((boss.workspace.clone(), app));
                 }
-                let file = transcript(boss, found);
-                let named = file.and_then(|file| self.named_by(&boss.host, file));
+                let file = transcript(boss, found, files);
+                let named =
+                    file.and_then(|file| self.named_by(&boss.host, file, files.stamp(file)?.len));
                 let app = named.or_else(|| {
                     (boss.host == "claude" && found.desktop.contains(&boss.key))
                         .then_some(CLAUDE_DESKTOP)
@@ -320,7 +361,9 @@ impl BossApps {
         let (rows, _) = BossRows::load(connection);
         let homes = homes();
         let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
-        self.refresh_all(
+        let mut files = SessionFiles::default();
+        Self::refresh_all(
+            &mut files,
             &mut found,
             &rows.bosses,
             &rows.missing_grok,
@@ -328,34 +371,39 @@ impl BossApps {
             &[],
             &homes,
         );
-        resolve_titles(&rows, &found, &homes)
+        resolve_titles(&rows, &found, &homes, &mut files)
     }
 
     /// Sweep again only for a boss not looked for yet, or whose transcript has since moved.
-    fn refresh(&self, found: &mut Found, bosses: &[Boss], homes: impl FnOnce() -> Homes) {
+    fn refresh(
+        files: &mut SessionFiles,
+        found: &mut Found,
+        bosses: &[Boss],
+        homes: impl FnOnce() -> Homes,
+    ) {
         let needs_check = bosses.iter().any(|boss| {
             if boss.host == "antigravity" {
                 boss.file.is_none() && !found.antigravity.contains_key(&boss.key)
-            } else if boss.file.as_ref().is_some_and(|file| file.is_file()) {
+            } else if boss.file.as_ref().is_some_and(|file| files.is_file(file)) {
                 false
             } else {
                 !found
                     .transcripts
                     .get(&boss.key)
-                    .is_some_and(|known| known.is_file())
+                    .is_some_and(|known| files.is_file(known))
             }
         });
         if !needs_check {
             return;
         }
         let homes = homes();
-        self.refresh_all(found, bosses, &[], &[], &[], &homes);
+        Self::refresh_all(files, found, bosses, &[], &[], &[], &homes);
     }
 
     /// Unified refresh across `of`, `titles`, and `cwds`: sweeps only the host groups that actually
     /// have missing sessions, and never triggers a Claude/Codex/Desktop sweep for an Antigravity miss.
     fn refresh_all(
-        &self,
+        files: &mut SessionFiles,
         found: &mut Found,
         bosses: &[Boss],
         missing_grok: &[(String, String)],
@@ -392,11 +440,11 @@ impl BossApps {
                 record_missing(&boss.key);
                 continue;
             }
-            if boss.file.as_ref().is_some_and(|file| file.is_file()) {
+            if boss.file.as_ref().is_some_and(|file| files.is_file(file)) {
                 continue;
             }
             if let Some(known) = found.transcripts.get(&boss.key) {
-                if known.is_file() {
+                if files.is_file(known) {
                     continue;
                 }
                 found.searched.remove(&boss.key);
@@ -407,7 +455,7 @@ impl BossApps {
 
         for (_, owner) in missing_grok {
             if let Some(known) = found.transcripts.get(owner) {
-                if known.is_file() {
+                if files.is_file(known) {
                     continue;
                 }
                 found.searched.remove(owner);
@@ -418,7 +466,7 @@ impl BossApps {
 
         for (_, owner) in missing_pi {
             if let Some(known) = found.other_transcripts.get(owner) {
-                if known.is_file() {
+                if files.is_file(known) {
                     continue;
                 }
                 found.searched.remove(owner);
@@ -434,7 +482,7 @@ impl BossApps {
             if !is_swept && !is_other {
                 continue;
             }
-            if boss.file.as_ref().is_some_and(|file| file.is_file()) {
+            if boss.file.as_ref().is_some_and(|file| files.is_file(file)) {
                 continue;
             }
             let known = if is_other {
@@ -443,7 +491,7 @@ impl BossApps {
                 found.transcripts.get(&boss.key)
             };
             if let Some(path) = known {
-                if path.is_file() {
+                if files.is_file(path) {
                     continue;
                 }
                 found.searched.remove(&boss.key);
@@ -506,8 +554,7 @@ impl BossApps {
         }
     }
 
-    fn named_by(&self, host: &str, file: &Path) -> Option<&'static str> {
-        let len = fs::metadata(file).ok()?.len();
+    fn named_by(&self, host: &str, file: &Path, len: u64) -> Option<&'static str> {
         let lock = || self.files.lock().unwrap_or_else(|p| p.into_inner());
         let cached = lock().get(file).copied();
         if let Some((seen, app)) = cached {
@@ -541,15 +588,19 @@ impl BossApps {
     }
 }
 
-fn resolve_efforts(rows: &BossRows, found: &Found) -> HashMap<String, String> {
+fn resolve_efforts(
+    rows: &BossRows,
+    found: &Found,
+    files: &mut SessionFiles,
+) -> HashMap<String, String> {
     let mut efforts = HashMap::new();
     for boss in &rows.bosses {
-        let Some(file) = transcript(boss, found) else {
+        let Some(file) = transcript(boss, found, files) else {
             continue;
         };
         let found_effort = match boss.host.as_str() {
-            "claude" => effort::claude(file),
-            "codex" => effort::codex(file),
+            "claude" => effort::claude(file, files),
+            "codex" => effort::codex(file, files),
             _ => None,
         };
         if let Some(level) = found_effort {
@@ -558,7 +609,7 @@ fn resolve_efforts(rows: &BossRows, found: &Found) -> HashMap<String, String> {
     }
     for (workspace, host, file) in &rows.other_title_rows {
         if host == "pi"
-            && let Some(level) = effort::pi(Path::new(file))
+            && let Some(level) = effort::pi(Path::new(file), files)
         {
             efforts.insert(workspace.clone(), level);
         }
@@ -568,7 +619,7 @@ fn resolve_efforts(rows: &BossRows, found: &Found) -> HashMap<String, String> {
             continue;
         }
         if let Some(file) = found.other_transcripts.get(owner)
-            && let Some(level) = effort::pi(file)
+            && let Some(level) = effort::pi(file, files)
         {
             efforts.insert(workspace.clone(), level);
         }
@@ -576,7 +627,12 @@ fn resolve_efforts(rows: &BossRows, found: &Found) -> HashMap<String, String> {
     efforts
 }
 
-fn resolve_titles(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String, CliTitle)> {
+fn resolve_titles(
+    rows: &BossRows,
+    found: &Found,
+    homes: &Homes,
+    files: &mut SessionFiles,
+) -> Vec<(String, CliTitle)> {
     let mut titles: Vec<_> = rows
         .bosses
         .iter()
@@ -585,7 +641,7 @@ fn resolve_titles(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String,
                 return None;
             }
             let title = match boss.host.as_str() {
-                "claude" => title::claude(transcript(boss, found)?),
+                "claude" => title::claude(transcript(boss, found, files)?, files),
                 // Codex's index still names a chat whose rollout was archived or deleted, and
                 // the saved path carries its ID.
                 _ => {
@@ -593,30 +649,38 @@ fn resolve_titles(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String,
                         .file
                         .as_ref()
                         .or_else(|| found.transcripts.get(&boss.key))?;
-                    title::codex(&homes.codex, &rollout_id(file)?)
+                    title::codex(&homes.codex, &rollout_id(file)?, files)
                 }
             }?;
             Some((boss.workspace.clone(), title))
         })
         .collect();
-    titles.extend(other_titles_from(rows, found, homes));
+    titles.extend(other_titles_from(rows, found, homes, files));
     titles.sort_unstable();
     titles
 }
 
 /// The names of the other CLIs' chats, from the session record each workspace saved (or from the
 /// shared sweep / summary DB for Grok and Antigravity CLI when `owner_file` is absent).
-fn other_titles_from(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(String, CliTitle)> {
+fn other_titles_from(
+    rows: &BossRows,
+    found: &Found,
+    homes: &Homes,
+    files: &mut SessionFiles,
+) -> Vec<(String, CliTitle)> {
     let mut titles: Vec<(String, CliTitle)> = rows
         .other_title_rows
         .iter()
         .filter_map(|(workspace, host, file)| {
-            Some((workspace.clone(), other::title_of(host, Path::new(file))?))
+            Some((
+                workspace.clone(),
+                other::title_of(host, Path::new(file), files)?,
+            ))
         })
         .collect();
     for (workspace, owner) in &rows.missing_grok {
         if let Some(record) = found.transcripts.get(owner)
-            && let Some(title) = other::title_of("grok", record)
+            && let Some(title) = other::title_of("grok", record, files)
         {
             titles.push((workspace.clone(), title));
         }
@@ -630,10 +694,14 @@ fn other_titles_from(rows: &BossRows, found: &Found, homes: &Homes) -> Vec<(Stri
 
 /// The session record a boss chat is known by: the one its workspace saved, else the one a sweep
 /// of the session folders found.
-fn transcript<'a>(boss: &'a Boss, found: &'a Found) -> Option<&'a PathBuf> {
+fn transcript<'a>(
+    boss: &'a Boss,
+    found: &'a Found,
+    files: &mut SessionFiles,
+) -> Option<&'a PathBuf> {
     boss.file
         .as_ref()
-        .filter(|file| file.is_file())
+        .filter(|file| files.is_file(file))
         .or_else(|| found.transcripts.get(&boss.key))
 }
 

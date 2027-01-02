@@ -12,7 +12,8 @@ use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
 
 use super::{
-    Boss, BossApps, Found, Homes, antigravity, boss_key, file_name, files_at, is_uuid, session_cwd,
+    Boss, BossApps, Found, Homes, SessionFiles, antigravity, boss_key, file_name, files_at,
+    is_uuid, session_cwd,
 };
 
 type Stamp = (u64, Option<SystemTime>);
@@ -40,8 +41,9 @@ pub(super) fn of(
     }
     let homes = homes();
     let mut found = apps.found.lock().unwrap_or_else(|p| p.into_inner());
-    apps.refresh_all(&mut found, &[], &[], &[], &bosses, &homes);
-    resolve_cwds(apps, &bosses, &found, &homes)
+    let mut files = SessionFiles::default();
+    BossApps::refresh_all(&mut files, &mut found, &[], &[], &[], &bosses, &homes);
+    resolve_cwds(apps, &bosses, &found, &homes, &mut files)
 }
 
 pub(super) fn resolve_cwds(
@@ -49,10 +51,11 @@ pub(super) fn resolve_cwds(
     bosses: &[Boss],
     found: &Found,
     homes: &Homes,
+    files: &mut SessionFiles,
 ) -> HashMap<String, String> {
     let mut out = HashMap::new();
     for boss in bosses {
-        if let Some(cwd) = boss_cwd(apps, boss, found, homes) {
+        if let Some(cwd) = boss_cwd(apps, boss, found, homes, files) {
             out.insert(boss.workspace.clone(), cwd);
         }
     }
@@ -227,11 +230,17 @@ pub(super) fn sweep_other(
     }
 }
 
-fn boss_cwd(apps: &BossApps, boss: &Boss, found: &Found, homes: &Homes) -> Option<String> {
+fn boss_cwd(
+    apps: &BossApps,
+    boss: &Boss,
+    found: &Found,
+    homes: &Homes,
+    files: &mut SessionFiles,
+) -> Option<String> {
     match boss.host.as_str() {
         "claude" => {
-            let from_transcript = super::transcript(boss, found)
-                .and_then(|file| cached_file_cwd(apps, file, session_cwd));
+            let from_transcript = super::transcript(boss, found, files)
+                .and_then(|file| cached_file_cwd(apps, files, file, session_cwd));
             from_transcript.or_else(|| {
                 found
                     .desktop_cwds
@@ -239,23 +248,22 @@ fn boss_cwd(apps: &BossApps, boss: &Boss, found: &Found, homes: &Homes) -> Optio
                     .and_then(|raw| normalize_cwd(Path::new(raw)))
             })
         }
-        "codex" => {
-            super::transcript(boss, found).and_then(|file| cached_file_cwd(apps, file, session_cwd))
-        }
-        "grok" => super::transcript(boss, found).and_then(|record| {
+        "codex" => super::transcript(boss, found, files)
+            .and_then(|file| cached_file_cwd(apps, files, file, session_cwd)),
+        "grok" => super::transcript(boss, found, files).and_then(|record| {
             let summary = if file_name(record) == "summary.json" {
                 record.to_owned()
             } else {
                 record.parent()?.join("summary.json")
             };
-            cached_file_cwd(apps, &summary, grok_summary_cwd)
+            cached_file_cwd(apps, files, &summary, grok_summary_cwd)
         }),
         host if is_other_transcript_host(host) => boss
             .file
             .as_ref()
-            .filter(|file| file.is_file())
+            .filter(|file| files.is_file(file))
             .or_else(|| found.other_transcripts.get(&boss.key))
-            .and_then(|file| cached_file_cwd(apps, file, session_cwd)),
+            .and_then(|file| cached_file_cwd(apps, files, file, session_cwd)),
         "antigravity" => antigravity_cwd(boss, homes),
         "zcode" => zcode_cwd(boss, homes),
         "hermes" => hermes_cwd(boss, homes),
@@ -271,11 +279,12 @@ fn normalize_cwd(path: &Path) -> Option<String> {
 
 fn cached_file_cwd(
     apps: &BossApps,
+    files: &mut SessionFiles,
     file: &Path,
     read: fn(&Path) -> Option<PathBuf>,
 ) -> Option<String> {
-    let meta = fs::metadata(file).ok()?;
-    let (len, modified) = (meta.len(), meta.modified().ok());
+    let meta = files.stamp(file)?;
+    let (len, modified) = (meta.len, meta.modified);
     if let Some((seen_len, seen_mod, cached)) = apps
         .cwds
         .lock()
