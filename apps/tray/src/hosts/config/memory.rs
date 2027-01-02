@@ -1,5 +1,6 @@
 use super::json::{clean_json, json_fields, json_indent, json_set, line_indent};
 use super::yaml::newline;
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::path::{Component, Path, PathBuf};
 
@@ -212,19 +213,25 @@ pub(in crate::hosts) fn update_claude_memory_dirs(
         return Ok(None);
     }
     let base = if raw.trim().is_empty() { "{}" } else { raw };
-    let parsed: Value = serde_json::from_str(&clean_json(base)?)
-        .map_err(|_| "parse_failed:Claude settings.json 的 JSON 格式有误，请先修复该文件后重试")?;
+    let parsed: Value = serde_json::from_str(&clean_json(base)?).map_err(|_| {
+        text(
+            "parse_failed:Claude settings.json 的 JSON 格式有误，请先修复该文件后重试",
+            "parse_failed:Fix the invalid JSON in Claude settings.json and try again",
+        )
+    })?;
     let top_fields = json_fields(base).map_err(|e| format!("parse_failed:{e}"))?;
-    let root_obj = parsed
-        .as_object()
-        .ok_or("parse_failed:Claude settings.json 顶层必须为对象")?;
+    let root_obj = parsed.as_object().ok_or(text(
+        "parse_failed:Claude settings.json 顶层必须为对象",
+        "parse_failed:The top level of Claude settings.json must be an object",
+    ))?;
 
     let (perm_obj, orig_dirs) = match root_obj.get("permissions") {
         None => (None, Vec::new()),
         Some(perm_val) => {
-            let perm_map = perm_val
-                .as_object()
-                .ok_or("parse_failed:Claude settings.json 的 permissions 必须为对象")?;
+            let perm_map = perm_val.as_object().ok_or(text(
+                "parse_failed:Claude settings.json 的 permissions 必须为对象",
+                "parse_failed:permissions in Claude settings.json must be an object",
+            ))?;
             if let Some(perm_field) = top_fields.iter().find(|f| f.0 == "permissions") {
                 json_fields(&base[perm_field.1.clone()])
                     .map_err(|e| format!("parse_failed:{e}"))?;
@@ -235,7 +242,10 @@ pub(in crate::hosts) fn update_claude_memory_dirs(
                     let mut out = Vec::with_capacity(items.len());
                     for item in items {
                         let s = item.as_str().ok_or(
-                            "parse_failed:Claude settings.json 的 permissions.additionalDirectories 每项都必须为字符串",
+                            text(
+                                "parse_failed:Claude settings.json 的 permissions.additionalDirectories 每项都必须为字符串",
+                                "parse_failed:Each entry in permissions.additionalDirectories in Claude settings.json must be a string",
+                            ),
                         )?;
                         out.push(s.to_owned());
                     }
@@ -243,7 +253,10 @@ pub(in crate::hosts) fn update_claude_memory_dirs(
                 }
                 Some(_) => {
                     return Err(
-                        "parse_failed:Claude settings.json 的 permissions.additionalDirectories 必须为数组"
+                        text(
+                            "parse_failed:Claude settings.json 的 permissions.additionalDirectories 必须为数组",
+                            "parse_failed:permissions.additionalDirectories in Claude settings.json must be an array",
+                        )
                             .into(),
                     );
                 }
@@ -317,8 +330,12 @@ pub(in crate::hosts) fn update_claude_memory_dirs(
     if !rendered.is_empty() && !rendered.ends_with('\n') {
         rendered.push_str(eol);
     }
-    let after: Value = serde_json::from_str(&clean_json(&rendered)?)
-        .map_err(|_| "write_failed:Claude settings.json 写后校验失败")?;
+    let after: Value = serde_json::from_str(&clean_json(&rendered)?).map_err(|_| {
+        text(
+            "write_failed:Claude settings.json 写后校验失败",
+            "write_failed:Failed to verify Claude settings.json after saving",
+        )
+    })?;
     let mut expected = parsed;
     if let Some(perms) = expected
         .get_mut("permissions")
@@ -340,7 +357,11 @@ pub(in crate::hosts) fn update_claude_memory_dirs(
         }
     }
     if actual_rest != expected {
-        return Err("write_failed:Claude settings.json 写后校验发现其他字段变化".into());
+        return Err(text(
+            "write_failed:Claude settings.json 写后校验发现其他字段变化",
+            "write_failed:Other fields in Claude settings.json changed during the write",
+        )
+        .into());
     }
     Ok(Some((rendered, change)))
 }
@@ -355,11 +376,18 @@ pub(in crate::hosts) fn update_codex_memory_roots(
     if raw.trim().is_empty() && add_root.is_none() {
         return Ok(None);
     }
-    let mut doc: toml_edit::DocumentMut = raw
-        .parse()
-        .map_err(|_| "parse_failed:Codex config.toml 的 TOML 格式有误，请先修复该文件后重试")?;
-    let before_table: toml::Table = toml::from_str(raw)
-        .map_err(|_| "parse_failed:Codex config.toml 的 TOML 格式有误，请先修复该文件后重试")?;
+    let mut doc: toml_edit::DocumentMut = raw.parse().map_err(|_| {
+        text(
+            "parse_failed:Codex config.toml 的 TOML 格式有误，请先修复该文件后重试",
+            "parse_failed:Fix the invalid TOML in Codex config.toml and try again",
+        )
+    })?;
+    let before_table: toml::Table = toml::from_str(raw).map_err(|_| {
+        text(
+            "parse_failed:Codex config.toml 的 TOML 格式有误，请先修复该文件后重试",
+            "parse_failed:Fix the invalid TOML in Codex config.toml and try again",
+        )
+    })?;
 
     let full_access =
         doc.get("sandbox_mode").and_then(|v| v.as_str()) == Some("danger-full-access");
@@ -368,9 +396,10 @@ pub(in crate::hosts) fn update_codex_memory_roots(
     let orig_roots = match doc.get("sandbox_workspace_write") {
         None => Vec::new(),
         Some(item) => {
-            let table = item
-                .as_table_like()
-                .ok_or("parse_failed:Codex config.toml 的 sandbox_workspace_write 必须为表")?;
+            let table = item.as_table_like().ok_or(text(
+                "parse_failed:Codex config.toml 的 sandbox_workspace_write 必须为表",
+                "parse_failed:sandbox_workspace_write in Codex config.toml must be a table",
+            ))?;
             match table.get("writable_roots") {
                 None => Vec::new(),
                 Some(roots_item) => {
@@ -378,12 +407,18 @@ pub(in crate::hosts) fn update_codex_memory_roots(
                         .as_value()
                         .and_then(|v| v.as_array())
                         .ok_or(
-                            "parse_failed:Codex config.toml 的 sandbox_workspace_write.writable_roots 必须为数组",
+                            text(
+                                "parse_failed:Codex config.toml 的 sandbox_workspace_write.writable_roots 必须为数组",
+                                "parse_failed:sandbox_workspace_write.writable_roots in Codex config.toml must be an array",
+                            ),
                         )?;
                     let mut out = Vec::with_capacity(arr.len());
                     for entry in arr {
                         let s = entry.as_str().ok_or(
-                            "parse_failed:Codex config.toml 的 writable_roots 每项都必须为字符串",
+                            text(
+                                "parse_failed:Codex config.toml 的 writable_roots 每项都必须为字符串",
+                                "parse_failed:Each entry in writable_roots in Codex config.toml must be a string",
+                            ),
                         )?;
                         out.push(s.to_owned());
                     }
@@ -427,8 +462,12 @@ pub(in crate::hosts) fn update_codex_memory_roots(
     if !rendered.is_empty() && !rendered.ends_with('\n') {
         rendered.push_str(eol);
     }
-    let after_table: toml::Table =
-        toml::from_str(&rendered).map_err(|_| "write_failed:Codex config.toml 写后校验失败")?;
+    let after_table: toml::Table = toml::from_str(&rendered).map_err(|_| {
+        text(
+            "write_failed:Codex config.toml 写后校验失败",
+            "write_failed:Failed to verify Codex config.toml after saving",
+        )
+    })?;
     let mut expected_rest = before_table;
     if let Some(tbl) = expected_rest
         .get_mut("sandbox_workspace_write")
@@ -450,7 +489,11 @@ pub(in crate::hosts) fn update_codex_memory_roots(
         }
     }
     if actual_rest != expected_rest {
-        return Err("write_failed:Codex config.toml 写后校验发现其他字段变化".into());
+        return Err(text(
+            "write_failed:Codex config.toml 写后校验发现其他字段变化",
+            "write_failed:Other fields in Codex config.toml changed during the write",
+        )
+        .into());
     }
     Ok(Some((rendered, change)))
 }

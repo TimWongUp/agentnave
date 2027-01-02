@@ -19,6 +19,22 @@ mod tools_upgrade;
 mod uninstall;
 mod versioned;
 
+#[test]
+fn host_errors_and_reload_guidance_are_english_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let error = Document::parse("{", Format::Json, "mcpServers")
+            .err()
+            .unwrap();
+        assert_eq!(
+            error,
+            "Fix the invalid JSON in the configuration file and try again"
+        );
+        assert_eq!(reload_hint("claude-desktop"), "Restart Claude Desktop");
+        let hint = trust_hint("workbuddy");
+        assert!(hint.contains("Click Trust") && hint.is_ascii(), "{hint}");
+    });
+}
+
 fn fixture() -> (TempDir, Hosts) {
     let temp = tempfile::tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();

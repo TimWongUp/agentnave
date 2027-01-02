@@ -1,5 +1,6 @@
 //! Worktree link validation, nested repository detection, and safe orphan tree removal.
 
+use crate::preferences::general::text;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -280,23 +281,57 @@ pub(crate) fn entry_stat(meta: &fs::Metadata) -> String {
 /// Delete an orphan directory directly under `container` without following links.
 pub(crate) fn remove_tree(path: &Path, container: &Path) -> Result<(), String> {
     if is_link(path) || !path.is_dir() {
-        return Err(format!("拒绝删除 {}：不是普通目录", path.display()));
+        return Err(text(
+            &format!("拒绝删除 {}：不是普通目录", path.display()),
+            &format!(
+                "Refusing to delete {}: not a regular directory",
+                path.display()
+            ),
+        )
+        .to_owned());
     }
     let Some(parent) = path.parent() else {
-        return Err(format!("拒绝删除 {}", path.display()));
+        return Err(format!(
+            "{}{}",
+            text("拒绝删除 ", "Refusing to delete "),
+            path.display()
+        ));
     };
     if is_link(parent) || !same_dir(parent, container) {
-        return Err(format!(
-            "拒绝删除 {}：不在 {} 目录内",
-            path.display(),
-            container.display()
-        ));
+        return Err(text(
+            &format!(
+                "拒绝删除 {}：不在 {} 目录内",
+                path.display(),
+                container.display()
+            ),
+            &format!(
+                "Refusing to delete {}: outside {}",
+                path.display(),
+                container.display()
+            ),
+        )
+        .to_owned());
     }
     make_tree_writable(path);
-    fs::remove_dir_all(path)
-        .map_err(|e| format!("无法删除目录 {}（{e}）；请手动清理", path.display()))?;
+    fs::remove_dir_all(path).map_err(|e| {
+        text(
+            &format!("无法删除目录 {}（{e}）；请手动清理", path.display()),
+            &format!(
+                "Cannot delete directory {} ({e}). Remove it manually",
+                path.display()
+            ),
+        )
+        .to_owned()
+    })?;
     if path.exists() {
-        return Err(format!("无法删除目录 {}；请手动清理", path.display()));
+        return Err(text(
+            &format!("无法删除目录 {}；请手动清理", path.display()),
+            &format!(
+                "Cannot delete directory {}. Remove it manually",
+                path.display()
+            ),
+        )
+        .to_owned());
     }
     Ok(())
 }

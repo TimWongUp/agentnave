@@ -37,6 +37,7 @@ mod timeouts;
 mod transaction;
 
 use crate::detect::executable;
+use crate::preferences::general::text;
 use crate::tool_dirs::ToolDirs;
 use config::{Document, Format};
 use orchestration::{host_env, set_host_env};
@@ -264,7 +265,9 @@ impl Host {
         let raw = match read_regular(path) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(_) => return Err("无法读取宿主配置".into()),
+            Err(_) => {
+                return Err(text("无法读取宿主配置", "Cannot read the host configuration").into());
+            }
         };
         Document::parse(&raw, self.format, self.key)
     }
@@ -666,30 +669,49 @@ fn attention(code: &str, message: &str) -> Value {
 /// Hosts that ask the user to trust an MCP entry again after its config changes.
 fn trust_hint(id: &str) -> &'static str {
     match id {
-        "workbuddy" => {
-            "；WorkBuddy 会把改动后的条目停用，请到“自定义连接器 › MCP 服务管理”点“信任”"
-        }
+        "workbuddy" => text(
+            "；WorkBuddy 会把改动后的条目停用，请到“自定义连接器 › MCP 服务管理”点“信任”",
+            ". WorkBuddy disables modified entries. Click Trust under Custom connectors > MCP service management",
+        ),
         _ => "",
     }
 }
 fn reload_hint(id: &str) -> &'static str {
     if split::is_t3_antigravity_row(id) {
-        return "在 T3 Code 新建线程或重启 T3 Code";
+        return text(
+            "在 T3 Code 新建线程或重启 T3 Code",
+            "Start a new thread in T3 Code or restart T3 Code",
+        );
     }
     match id.split('@').next().unwrap_or(id) {
-        "codex" => "重启 Codex（桌面版需完整退出）",
-        "claude" => "重启 Claude Code",
-        "claude-desktop" => "重启 Claude 桌面",
-        "codebuddy" => "重启 CodeBuddy Code",
-        "workbuddy" => "完整退出并重启 WorkBuddy",
-        "grok" => "重启 Grok CLI",
-        "antigravity" => "重启 Antigravity（桌面版需完整退出）",
-        "pi" => "重启 Pi",
-        "deepseek" => "重启 DeepSeek Harness（桌面版需完整退出）",
-        "hermes" => "重启 Hermes 网关",
-        "opencode" => "重启 OpenCode",
-        "zcode" => "在 ZCode 新建会话或重启 ZCode",
-        _ => "重启宿主应用",
+        "codex" => text(
+            "重启 Codex（桌面版需完整退出）",
+            "Restart Codex (quit the desktop app completely first)",
+        ),
+        "claude" => text("重启 Claude Code", "Restart Claude Code"),
+        "claude-desktop" => text("重启 Claude 桌面", "Restart Claude Desktop"),
+        "codebuddy" => text("重启 CodeBuddy Code", "Restart CodeBuddy Code"),
+        "workbuddy" => text(
+            "完整退出并重启 WorkBuddy",
+            "Quit WorkBuddy completely and restart it",
+        ),
+        "grok" => text("重启 Grok CLI", "Restart Grok CLI"),
+        "antigravity" => text(
+            "重启 Antigravity（桌面版需完整退出）",
+            "Restart Antigravity (quit the desktop app completely first)",
+        ),
+        "pi" => text("重启 Pi", "Restart Pi"),
+        "deepseek" => text(
+            "重启 DeepSeek Harness（桌面版需完整退出）",
+            "Restart DeepSeek Harness (quit the desktop app completely first)",
+        ),
+        "hermes" => text("重启 Hermes 网关", "Restart the Hermes gateway"),
+        "opencode" => text("重启 OpenCode", "Restart OpenCode"),
+        "zcode" => text(
+            "在 ZCode 新建会话或重启 ZCode",
+            "Start a new session in ZCode or restart ZCode",
+        ),
+        _ => text("重启宿主应用", "Restart the host app"),
     }
 }
 /// ZCode falls back to `~/.agents/mcp.json` only while its own user config names no MCP server,
@@ -794,18 +816,41 @@ fn timestamp() -> String {
     crate::update::rfc3339(SystemTime::now())
 }
 pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("配置路径无父目录")?;
-    fs::create_dir_all(parent).map_err(|_| "无法创建配置目录")?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法创建临时配置")?;
+    let parent = path.parent().ok_or(text(
+        "配置路径无父目录",
+        "The configuration path has no parent directory",
+    ))?;
+    fs::create_dir_all(parent).map_err(|_| {
+        text(
+            "无法创建配置目录",
+            "Cannot create the configuration directory",
+        )
+    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| {
+        text(
+            "无法创建临时配置",
+            "Cannot create a temporary configuration file",
+        )
+    })?;
     if let Ok(meta) = fs::metadata(path) {
         tmp.as_file()
             .set_permissions(meta.permissions())
-            .map_err(|_| "无法保留文件权限")?;
+            .map_err(|_| text("无法保留文件权限", "Cannot preserve file permissions"))?;
     }
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|_| "无法写入临时配置")?;
-    tmp.persist(path).map_err(|_| "无法原子替换配置")?;
+        .map_err(|_| {
+            text(
+                "无法写入临时配置",
+                "Cannot write the temporary configuration file",
+            )
+        })?;
+    tmp.persist(path).map_err(|_| {
+        text(
+            "无法原子替换配置",
+            "Cannot replace the configuration file atomically",
+        )
+    })?;
     Ok(())
 }
 /// Host config, Skill and global rules backups are kept apart, so one kind never evicts another.
@@ -840,7 +885,12 @@ fn backup(app: &Path, id: &str, path: &Path, home: &Path) -> Result<(), String> 
     if !path.exists() {
         return Ok(());
     }
-    let bytes = fs::read(path).map_err(|_| "write_failed:无法读取备份源")?;
+    let bytes = fs::read(path).map_err(|_| {
+        text(
+            "write_failed:无法读取备份源",
+            "write_failed:Cannot read the file to back up",
+        )
+    })?;
     backup_bytes(app, SKILL_BACKUP, id, path, &bytes, home)
 }
 pub(super) fn backup_bytes(
@@ -854,7 +904,8 @@ pub(super) fn backup_bytes(
     safe_path(path, home)?;
     let dir = app.join("backups");
     safe_path(&dir, home)?;
-    fs::create_dir_all(&dir).map_err(|_| "无法创建备份目录")?;
+    fs::create_dir_all(&dir)
+        .map_err(|_| text("无法创建备份目录", "Cannot create the backup directory"))?;
     let id = id.replace(['/', '\\', ':'], "_");
     let prefix = format!(
         "{:020}-{kind}-{id}-{}-",
@@ -867,14 +918,15 @@ pub(super) fn backup_bytes(
     let mut file = tempfile::Builder::new()
         .prefix(&prefix)
         .tempfile_in(&dir)
-        .map_err(|_| "无法创建备份")?;
+        .map_err(|_| text("无法创建备份", "Cannot create the backup"))?;
     file.write_all(bytes)
         .and_then(|_| file.as_file().sync_all())
-        .map_err(|_| "无法保存备份")?;
-    file.keep().map_err(|_| "无法保留备份")?;
+        .map_err(|_| text("无法保存备份", "Cannot save the backup"))?;
+    file.keep()
+        .map_err(|_| text("无法保留备份", "Cannot keep the backup file"))?;
     let paths = backup_paths(app, kind);
     for old in paths.iter().take(paths.len().saturating_sub(KEEP_BACKUPS)) {
-        fs::remove_file(old).map_err(|_| "无法清理旧备份")?;
+        fs::remove_file(old).map_err(|_| text("无法清理旧备份", "Cannot remove old backups"))?;
     }
     Ok(())
 }

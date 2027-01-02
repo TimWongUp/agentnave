@@ -1,5 +1,6 @@
 //! The row identity and effective orchestration modes shared with the MCP service.
 use super::{Host, Hosts, managed_entry, split, transaction};
+use crate::preferences::general::text;
 use serde_json::{Map, Value, json};
 
 const DISPATCH_TOOLS: [&str; 2] = ["start_agent", "recommend_seat"];
@@ -57,9 +58,13 @@ pub(super) fn set_host_env(entry: &mut Value, host: &Host, code: &str) -> Result
     if entry.get(key).is_none() {
         entry[key] = json!({});
     }
-    let env = entry[key]
-        .as_object_mut()
-        .ok_or(format!("{code}:{key} 必须为对象"))?;
+    let env = entry[key].as_object_mut().ok_or(
+        text(
+            &format!("{code}:{key} 必须为对象"),
+            &format!("{code}:{key} must be an object"),
+        )
+        .to_owned(),
+    )?;
     if let Value::Object(wanted) = host_env(host) {
         env.extend(wanted);
     }

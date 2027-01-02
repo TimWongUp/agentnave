@@ -140,11 +140,21 @@ impl Hosts {
             match fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("无法清除连接中断提示：{error}")),
+                Err(error) => {
+                    return Err(format!(
+                        "{}{error}",
+                        text(
+                            "无法清除连接中断提示：",
+                            "Cannot clear the disconnection alert: "
+                        )
+                    ));
+                }
             }
         }
         self.cached = self.snapshot();
-        Ok(json!({"host":self.state(host),"ok":true,"message":"已清除连接中断提示"}))
+        Ok(
+            json!({"host":self.state(host),"ok":true,"message":text("已清除连接中断提示", "Disconnection alert cleared")}),
+        )
     }
     /// On a background refresh, never a GET: remove records a newer connection or host exit
     /// answered, and unlabelled ones once every connected row of their boss labels its own.

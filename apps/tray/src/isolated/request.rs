@@ -1,5 +1,6 @@
 //! HTTP route handlers for manual isolated-directory inspection and deletion.
 
+use crate::preferences::general::text;
 use std::path::Path;
 
 use crate::data_files::valid_id;
@@ -20,7 +21,13 @@ pub(crate) fn request(
                 payload["id"].as_str().filter(|id| valid_isolation_id(id)),
                 payload["workspace"].as_str().filter(|ws| valid_id(ws)),
             ) else {
-                return Response::error(400, "需要有效的隔离目录 ID 与工作区 ID");
+                return Response::error(
+                    400,
+                    text(
+                        "需要有效的隔离目录 ID 与工作区 ID",
+                        "Valid Isolated directory and Workspace IDs are required",
+                    ),
+                );
             };
             Response::json(&super::release::inspect(root, id, workspace))
         }),
@@ -33,7 +40,13 @@ pub(crate) fn request(
                     .map(str::trim)
                     .filter(|token| !token.is_empty()),
             ) else {
-                return Response::error(400, "需要有效的隔离目录 ID、工作区 ID 与确认摘要");
+                return Response::error(
+                    400,
+                    text(
+                        "需要有效的隔离目录 ID、工作区 ID 与确认摘要",
+                        "Valid Isolated directory and Workspace IDs and a confirmation digest are required",
+                    ),
+                );
             };
             Response::json(&super::release::delete(root, id, workspace, confirmation))
         }),

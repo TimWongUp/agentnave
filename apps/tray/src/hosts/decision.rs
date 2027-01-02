@@ -22,11 +22,11 @@ pub(crate) fn decision_request(
     match (method, route) {
         ("GET", "/app/seats") => return state(root, crate::PREVIEW),
         ("GET", "/app/decision-models") => return models(root, query),
-        (_, "/app/decision-models") => return Response::error(405, "此路由只接受 GET"),
+        (_, "/app/decision-models") => return Response::error(405, "This route only accepts GET"),
         _ => {}
     }
     if method != "POST" {
-        return Response::error(405, "此路由只接受 GET 或 POST");
+        return Response::error(405, "This route only accepts GET or POST");
     }
     match route {
         "/app/seats" => with_payload(action, body, |payload| save(root, host_state, &payload)),
@@ -93,7 +93,7 @@ fn save_key(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> 
 /// `?provider=<id>[&base_url=<url>][&refresh=1]`: the models the source lists now.
 fn models(root: &Path, query: &str) -> Response {
     let Ok(url) = reqwest::Url::parse(&format!("http://local/?{query}")) else {
-        return Response::error(400, "查询参数无效");
+        return Response::error(400, "Invalid query parameters");
     };
     let param = |name: &str| {
         url.query_pairs()
@@ -113,13 +113,13 @@ fn models(root: &Path, query: &str) -> Response {
 /// sentence of whoever picks the seats.
 fn save(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value) -> Response {
     let Some(fields) = payload.as_object() else {
-        return Response::error(400, "请求必须为对象");
+        return Response::error(400, "The request must be an object");
     };
     if let Some(key) = fields
         .keys()
         .find(|key| !matches!(key.as_str(), "seats" | "model"))
     {
-        return Response::error(400, &format!("未知字段 {key}"));
+        return Response::error(400, &format!("Unknown field: {key}"));
     }
     let mut table = fields.get("seats").cloned();
     let mut model = fields.get("model").cloned();

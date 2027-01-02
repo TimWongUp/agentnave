@@ -2,6 +2,7 @@ use super::client::BotRuntime;
 use super::skills::{self, BotSkillRef};
 use super::store::{self, DEFAULT_RECALL_LIMIT, StoreError};
 use super::trim;
+use crate::preferences::general::text;
 use crate::response::{self, Response};
 use crate::tool_dirs::ToolDirs;
 use serde_json::{Map, Value, json};
@@ -83,8 +84,15 @@ pub(crate) fn request(
 
 /// With the extension off everything specialists have stays as it is (ADR-0181).
 pub(crate) fn extension_refusal(root: &Path, method: &str) -> Option<Response> {
-    (method != "GET" && !crate::settings::extension_on(root, "specialists"))
-        .then(|| Response::error(409, "专业员工扩展未开启，请先在「设置 → 扩展」开启"))
+    (method != "GET" && !crate::settings::extension_on(root, "specialists")).then(|| {
+        Response::error(
+            409,
+            text(
+                "专业员工扩展未开启，请先在「设置 → 扩展」开启",
+                "Enable Specialists in Settings > Extensions first",
+            ),
+        )
+    })
 }
 
 fn update_roster(ctx: &RequestContext<'_>, change: impl FnOnce() -> Response) -> Response {
@@ -125,7 +133,7 @@ pub(crate) fn request_with(
             };
             Response::json(&state)
         }
-        (_, "/app/bots") => Response::error(405, "此路由只接受 GET"),
+        (_, "/app/bots") => Response::error(405, "This route only accepts GET"),
         ("GET", "/app/bots/memory") => get_memory(ctx, query),
         ("GET", "/app/bots/library") => match crate::library::snapshot(ctx.root, &ctx.home) {
             Ok(value) => Response::json(&value),
@@ -174,9 +182,9 @@ pub(crate) fn request_with(
                 post_library_proposal_reject(ctx, &payload)
             })
         }
-        (_, "/app/bots/memory") => Response::error(405, "此路由只接受 GET"),
+        (_, "/app/bots/memory") => Response::error(405, "This route only accepts GET"),
         ("GET", "/app/bots/memory/recall") => get_recall(ctx, query),
-        (_, "/app/bots/memory/recall") => Response::error(405, "此路由只接受 GET"),
+        (_, "/app/bots/memory/recall") => Response::error(405, "This route only accepts GET"),
         (_, "/app/bots/save") => response::post(method, action, body, |payload| {
             update_roster(ctx, || post_save_bot(ctx, &payload))
         }),
@@ -214,7 +222,7 @@ pub(crate) fn request_with(
             | "/app/bots/rooms/send"
             | "/app/bots/rooms/cancel"
             | "/app/bots/rooms/answer-prompt",
-        ) => Response::error(410, super::RETIRED),
+        ) => Response::error(410, super::retired_message()),
         _ => Response::not_found(),
     }
 }
@@ -224,7 +232,13 @@ fn post_library_skill_scan(ctx: &RequestContext<'_>, payload: &Value) -> Respons
         Some(value) => PathBuf::from(value),
         None => {
             let Some(picker) = ctx.picker else {
-                return Response::error(500, "无法打开技能库文件夹选择器");
+                return Response::error(
+                    500,
+                    text(
+                        "无法打开技能库文件夹选择器",
+                        "Cannot open the Skill library folder picker",
+                    ),
+                );
             };
             match picker.pick_root() {
                 Ok(Some(value)) => value,
@@ -235,10 +249,24 @@ fn post_library_skill_scan(ctx: &RequestContext<'_>, payload: &Value) -> Respons
     };
     let root_meta = match std::fs::symlink_metadata(&root) {
         Ok(meta) => meta,
-        Err(_) => return Response::error(400, "技能目录必须是绝对路径且为目录"),
+        Err(_) => {
+            return Response::error(
+                400,
+                text(
+                    "技能目录必须是绝对路径且为目录",
+                    "The Skill directory must be an absolute path to a directory",
+                ),
+            );
+        }
     };
     if !root.is_absolute() || root_meta.file_type().is_symlink() || !root_meta.is_dir() {
-        return Response::error(400, "技能目录必须是普通绝对路径目录（不支持符号链接）");
+        return Response::error(
+            400,
+            text(
+                "技能目录必须是普通绝对路径目录（不支持符号链接）",
+                "Choose an absolute path to a regular Skill directory without symlinks",
+            ),
+        );
     }
     let library = crate::library::read_library(ctx.root).unwrap_or(crate::library::LibraryFile {
         version: 1,
@@ -255,7 +283,7 @@ fn post_library_skill_scan(ctx: &RequestContext<'_>, payload: &Value) -> Respons
 
 fn post_library_skill_delete(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
-        return Response::error(400, "缺少技能 ID");
+        return Response::error(400, text("缺少技能 ID", "Missing Skill ID"));
     };
     let mut library = match crate::library::read_library(ctx.root) {
         Ok(value) => value,
@@ -264,7 +292,7 @@ fn post_library_skill_delete(ctx: &RequestContext<'_>, payload: &Value) -> Respo
     let old = library.skills.len();
     library.skills.retain(|skill| skill.id != id);
     if old == library.skills.len() {
-        return Response::error(404, "找不到技能");
+        return Response::error(404, text("找不到技能", "Skill not found"));
     }
     match crate::library::save_library(ctx.root, &library) {
         Ok(()) => Response::json(&json!({"ok": true, "library": library})),
@@ -274,7 +302,7 @@ fn post_library_skill_delete(ctx: &RequestContext<'_>, payload: &Value) -> Respo
 
 fn post_library_mcp_delete(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let Some(id) = payload.get("id").and_then(Value::as_str) else {
-        return Response::error(400, "缺少 MCP ID");
+        return Response::error(400, text("缺少 MCP ID", "Missing MCP server ID"));
     };
     delete_library_mcp_with(
         ctx.root,
@@ -301,7 +329,7 @@ where
     let old = library.mcps.len();
     library.mcps.retain(|mcp| mcp.id != id);
     if old == library.mcps.len() {
-        return Response::error(404, "找不到 MCP");
+        return Response::error(404, text("找不到 MCP", "MCP server not found"));
     }
     for ids in library.bot_mcps.values_mut() {
         ids.retain(|value| value != id);
@@ -315,7 +343,16 @@ where
         let mut keys = match crate::library::read_keys(root) {
             Ok(value) => value,
             Err(error) => {
-                return Response::error(409, &format!("无法读取密钥文件，MCP 密钥未清理：{error}"));
+                return Response::error(
+                    409,
+                    &format!(
+                        "{}{error}",
+                        text(
+                            "无法读取密钥文件，MCP 密钥未清理：",
+                            "Could not clear MCP secrets because the key file could not be read: "
+                        )
+                    ),
+                );
             }
         };
         if keys.mcps.contains_key(id) {
@@ -334,7 +371,16 @@ where
     if let Some((_, keys)) = keys_update.as_ref()
         && let Err(error) = save_keys(root, keys)
     {
-        return Response::error(409, &format!("无法写入密钥文件，MCP 密钥未清理：{error}"));
+        return Response::error(
+            409,
+            &format!(
+                "{}{error}",
+                text(
+                    "无法写入密钥文件，MCP 密钥未清理：",
+                    "Could not clear MCP secrets because the key file could not be written: "
+                )
+            ),
+        );
     }
     if let Err(error) = save_lib(root, &library) {
         if let Some((prev, _)) = keys_update.as_ref()
@@ -342,7 +388,10 @@ where
         {
             return Response::error(
                 409,
-                &format!("{error}（且回滚密钥文件失败：{rollback_err}）"),
+                text(
+                    &format!("{error}（且回滚密钥文件失败：{rollback_err}）"),
+                    &format!("{error} (key file rollback also failed: {rollback_err})"),
+                ),
             );
         }
         return Response::error(409, &error);
@@ -352,7 +401,7 @@ where
 
 fn post_library_bot_mcps(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let Some(bot_id) = payload.get("bot_id").and_then(Value::as_str) else {
-        return Response::error(400, "缺少 Bot ID");
+        return Response::error(400, text("缺少 Bot ID", "Missing Specialist ID"));
     };
     let ids = payload
         .get("mcp_ids")
@@ -363,10 +412,16 @@ fn post_library_bot_mcps(ctx: &RequestContext<'_>, payload: &Value) -> Response 
         || ids.len() > 32
         || ids.iter().any(|id| !id.is_string())
     {
-        return Response::error(400, "Bot MCP 绑定无效");
+        return Response::error(
+            400,
+            text(
+                "Bot MCP 绑定无效",
+                "Invalid MCP assignment for this Specialist",
+            ),
+        );
     }
     if store::find_bot(ctx.root, bot_id).is_err() {
-        return Response::error(404, "找不到 Bot");
+        return Response::error(404, text("找不到 Bot", "Specialist not found"));
     }
     let mut library = match crate::library::read_library(ctx.root) {
         Ok(value) => value,
@@ -380,7 +435,13 @@ fn post_library_bot_mcps(ctx: &RequestContext<'_>, payload: &Value) -> Response 
     if values.iter().any(|id| !valid.contains(id))
         || values.iter().collect::<HashSet<_>>().len() != values.len()
     {
-        return Response::error(400, "Bot MCP 绑定包含未知或重复 ID");
+        return Response::error(
+            400,
+            text(
+                "Bot MCP 绑定包含未知或重复 ID",
+                "The Specialist's MCP assignment contains unknown or duplicate IDs",
+            ),
+        );
     }
     if values.is_empty() {
         library.bot_mcps.remove(bot_id);
@@ -416,7 +477,12 @@ fn post_library_skill_save(ctx: &RequestContext<'_>, payload: &Value) -> Respons
     for value in values {
         match serde_json::from_value(value) {
             Ok(skill) => incoming.push(skill),
-            Err(_) => return Response::error(400, "技能库条目格式错误"),
+            Err(_) => {
+                return Response::error(
+                    400,
+                    text("技能库条目格式错误", "Invalid Skill library entry"),
+                );
+            }
         }
     }
     let mut library = match crate::library::read_library(ctx.root) {
@@ -458,7 +524,12 @@ where
     let mcp: crate::library::LibraryMcp =
         match serde_json::from_value(payload.get("mcp").unwrap_or(payload).clone()) {
             Ok(value) => value,
-            Err(_) => return Response::error(400, "MCP 库条目格式错误"),
+            Err(_) => {
+                return Response::error(
+                    400,
+                    text("MCP 库条目格式错误", "Invalid MCP library entry"),
+                );
+            }
         };
     let mut library = match crate::library::read_library(root) {
         Ok(value) => value,
@@ -588,12 +659,20 @@ fn req_nonblank<'a>(payload: &'a Value, key: &str) -> Result<&'a str, Response> 
         .as_str()
         .map(trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| Response::error(400, &format!("缺少有效参数 `{key}`")))
+        .ok_or_else(|| {
+            Response::error(
+                400,
+                text(
+                    &format!("缺少有效参数 `{key}`"),
+                    &format!("Missing or invalid parameter `{key}`"),
+                ),
+            )
+        })
 }
 
 fn get_memory(ctx: &RequestContext<'_>, query: &str) -> Response {
     let Some(bot) = query_param(query, "bot") else {
-        return Response::error(400, "缺少 bot 参数");
+        return Response::error(400, "Missing bot parameter");
     };
     match store::read_memory_overview(ctx.root, &ctx.home, &bot) {
         Ok(mut value) => {
@@ -611,13 +690,18 @@ fn get_memory(ctx: &RequestContext<'_>, query: &str) -> Response {
 
 fn get_recall(ctx: &RequestContext<'_>, query: &str) -> Response {
     let Some(bot) = query_param(query, "bot").filter(|s| !trim(s).is_empty()) else {
-        return Response::error(400, "缺少 bot 参数");
+        return Response::error(400, "Missing bot parameter");
     };
     let q = query_param(query, "query").unwrap_or_default();
     let limit = match query_param(query, "limit") {
         Some(raw) if !raw.trim().is_empty() => match raw.trim().parse::<usize>() {
             Ok(n) => n,
-            Err(_) => return Response::error(400, "limit 必须为正整数"),
+            Err(_) => {
+                return Response::error(
+                    400,
+                    text("limit 必须为正整数", "limit must be a positive integer"),
+                );
+            }
         },
         _ => DEFAULT_RECALL_LIMIT,
     };
@@ -664,7 +748,7 @@ fn post_delete_bot(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let remove_dir = match payload.get("remove_dir") {
         None | Some(Value::Null) => false,
         Some(Value::Bool(v)) => *v,
-        Some(_) => return Response::error(400, "remove_dir 必须为布尔值"),
+        Some(_) => return Response::error(400, "remove_dir must be a boolean"),
     };
     match store::delete_bot(ctx.root, &ctx.home, id, remove_dir) {
         Ok(removed_dir) => Response::json(&json!({ "ok": true, "removed_dir": removed_dir })),
@@ -698,13 +782,19 @@ fn post_memory_save_profile(ctx: &RequestContext<'_>, payload: &Value) -> Respon
         Err(reply) => return reply,
     };
     if bot == super::STEWARD_BOT_ID {
-        return Response::error(400, "总管已停用，只保留历史与资产，不能修改长期档案");
+        return Response::error(
+            400,
+            text(
+                "总管已停用，只保留历史与资产，不能修改长期档案",
+                "The steward has been retired. History and assets are preserved, but the long-term profile is read-only",
+            ),
+        );
     }
     if let Err(err) = store::find_bot(ctx.root, bot) {
         return store_error(err);
     }
     let Some(profile) = payload["profile"].as_str() else {
-        return Response::error(400, "参数 `profile` 必须为字符串");
+        return Response::error(400, "Parameter `profile` must be a string");
     };
     let expected_sha = match req_nonblank(payload, "expected_profile_sha") {
         Ok(s) => s,
@@ -736,7 +826,13 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Err(reply) => return reply,
     };
     if bot == super::STEWARD_BOT_ID {
-        return Response::error(400, "总管已停用，只保留历史与资产，不能导入记忆");
+        return Response::error(
+            400,
+            text(
+                "总管已停用，只保留历史与资产，不能导入记忆",
+                "The steward has been retired. History and assets are preserved, but memory imports are disabled",
+            ),
+        );
     }
     let bot_cfg = match store::find_bot(ctx.root, bot) {
         Ok(cfg) => cfg,
@@ -747,7 +843,13 @@ fn post_memory_import(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         Err(reply) => return reply,
     };
     if bot_cfg.seat().is_none() {
-        return Response::error(400, "该员工还没有固定工位，请先编辑员工并选好 CLI 和模型");
+        return Response::error(
+            400,
+            text(
+                "该员工还没有固定工位，请先编辑员工并选好 CLI 和模型",
+                "This Specialist has no dedicated Seat. Edit the Specialist and choose a CLI and model first",
+            ),
+        );
     }
     let mut args = Map::new();
     args.insert("action".into(), json!("start_import"));
@@ -789,7 +891,13 @@ fn post_memory_dismiss_import(ctx: &RequestContext<'_>, payload: &Value) -> Resp
 
 fn post_skill_pick_root(ctx: &RequestContext<'_>) -> Response {
     let Some(picker) = ctx.picker else {
-        return Response::error(500, "无法打开技能库文件夹选择器");
+        return Response::error(
+            500,
+            text(
+                "无法打开技能库文件夹选择器",
+                "Cannot open the Skill library folder picker",
+            ),
+        );
     };
     match picker.pick_root() {
         Ok(None) => Response::json(&json!({ "root": Value::Null })),
@@ -803,7 +911,13 @@ fn post_skill_pick_root(ctx: &RequestContext<'_>) -> Response {
 
 fn post_skill_pick_file(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let Some(picker) = ctx.picker else {
-        return Response::error(500, "无法打开技能文件选择器");
+        return Response::error(
+            500,
+            text(
+                "无法打开技能文件选择器",
+                "Cannot open the Skill file picker",
+            ),
+        );
     };
     let root = match req_nonblank(payload, "root") {
         Ok(root) => root,
@@ -812,7 +926,7 @@ fn post_skill_pick_file(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let multiple = match payload.get("multiple") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(v)) => *v,
-        Some(_) => return Response::error(400, "multiple 必须为布尔值"),
+        Some(_) => return Response::error(400, "multiple must be a boolean"),
     };
     let initial_dir = match skills::canonical_root_dir(root) {
         Ok(dir) => dir,
@@ -834,7 +948,7 @@ fn post_skill_pick_file(ctx: &RequestContext<'_>, payload: &Value) -> Response {
         }
     }
     if accepted.is_empty() && !rejected.is_empty() {
-        return Response::error(400, &rejected.join("；"));
+        return Response::error(400, &rejected.join(text("；", "; ")));
     }
     Response::json(&json!({
         "skills": accepted,
@@ -844,7 +958,10 @@ fn post_skill_pick_file(ctx: &RequestContext<'_>, payload: &Value) -> Response {
 
 fn post_skill_relink(ctx: &RequestContext<'_>, payload: &Value) -> Response {
     let Some(picker) = ctx.picker else {
-        return Response::error(500, "无法打开文件选择器");
+        return Response::error(
+            500,
+            text("无法打开文件选择器", "Cannot open the file picker"),
+        );
     };
     let mode = match req_nonblank(payload, "mode") {
         Ok(mode) => mode,
@@ -903,6 +1020,6 @@ fn post_skill_relink(ctx: &RequestContext<'_>, payload: &Value) -> Response {
                 Err(err) => Response::error(400, &err),
             }
         }
-        _ => Response::error(400, "mode 仅支持 root 或 file"),
+        _ => Response::error(400, "mode must be root or file"),
     }
 }

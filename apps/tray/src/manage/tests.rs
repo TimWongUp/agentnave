@@ -2,6 +2,23 @@ use super::*;
 use crate::data::Reader;
 
 #[test]
+fn conversation_and_workspace_errors_are_english_in_en_mode() {
+    let root = tempfile::tempdir().unwrap();
+    crate::preferences::general::with_test_language("en", || {
+        let result = rename(root.path(), "named", " ");
+        assert_eq!(result["status"], "error");
+        let message = result["message"].as_str().unwrap();
+        assert!(
+            message.contains("single-line title") && message.is_ascii(),
+            "{message}"
+        );
+        let missing = forget(root.path(), "workspace");
+        assert_eq!(missing["status"], "missing");
+        assert_eq!(missing["message"], "The Workspace no longer exists");
+    });
+}
+
+#[test]
 fn cleanup_rechecks_recent_siblings_before_deleting_old_history() {
     let root = tempfile::tempdir().unwrap();
     for id in ["old", "newly-finished"] {

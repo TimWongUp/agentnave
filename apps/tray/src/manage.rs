@@ -19,6 +19,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 use crate::data::snapshot::Overview;
+use crate::preferences::general::text;
 
 mod retention;
 
@@ -92,7 +93,12 @@ fn read_state(connection: &Connection, id: &str) -> Result<Option<State>, String
 fn lock_file(root: &Path, id: &str) -> io::Result<File> {
     let path = crate::db::lock_path(root, id);
     match fs::symlink_metadata(&path) {
-        Ok(meta) if !meta.is_file() => return Err(io::Error::other("锁不是普通文件")),
+        Ok(meta) if !meta.is_file() => {
+            return Err(io::Error::other(text(
+                "锁不是普通文件",
+                "The lock is not a regular file",
+            )));
+        }
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
@@ -116,13 +122,25 @@ fn result(id: &str, status: &str, message: &str) -> Value {
 fn locked(root: &Path, id: &str) -> Result<(Connection, File, State), Value> {
     let connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
-        Ok(None) => return Err(result(id, "missing", "会话已不存在")),
+        Ok(None) => {
+            return Err(result(
+                id,
+                "missing",
+                text("会话已不存在", "The conversation no longer exists"),
+            ));
+        }
         Err(e) => return Err(result(id, "error", &e)),
     };
     // Unknown ids never create a lock file.
     match read_state(&connection, id) {
         Ok(Some(_)) => {}
-        Ok(None) => return Err(result(id, "missing", "会话已不存在")),
+        Ok(None) => {
+            return Err(result(
+                id,
+                "missing",
+                text("会话已不存在", "The conversation no longer exists"),
+            ));
+        }
         Err(e) => return Err(result(id, "error", &e)),
     }
     let lock = lock_file(root, id).map_err(|e| result(id, "error", &e.to_string()))?;
@@ -132,7 +150,14 @@ fn locked(root: &Path, id: &str) -> Result<(Connection, File, State), Value> {
             Ok(()) => break,
             Err(TryLockError::WouldBlock) if attempt + 1 < ATTEMPTS => thread::sleep(RETRY),
             Err(TryLockError::WouldBlock) => {
-                return Err(result(id, "in_use", "正在被某个宿主使用，请空闲后重试"));
+                return Err(result(
+                    id,
+                    "in_use",
+                    text(
+                        "正在被某个宿主使用，请空闲后重试",
+                        "A host is using this conversation. Try again when it is idle",
+                    ),
+                ));
             }
             Err(e) => return Err(result(id, "error", &e.to_string())),
         }
@@ -140,7 +165,11 @@ fn locked(root: &Path, id: &str) -> Result<(Connection, File, State), Value> {
     // Re-read only after acquiring the lock. A saved running status now means a crashed writer.
     match read_state(&connection, id) {
         Ok(Some(state)) => Ok((connection, lock, state)),
-        Ok(None) => Err(result(id, "missing", "会话已不存在")),
+        Ok(None) => Err(result(
+            id,
+            "missing",
+            text("会话已不存在", "The conversation no longer exists"),
+        )),
         Err(e) => Err(result(id, "error", &e)),
     }
 }
@@ -183,7 +212,10 @@ pub fn rename(root: &Path, id: &str, title: &str) -> Value {
         return result(
             id,
             "error",
-            "标题不能为空、不含换行，最多 24 个汉字或 48 个英文字符",
+            text(
+                "标题不能为空、不含换行，最多 24 个汉字或 48 个英文字符",
+                "Enter a nonempty, single-line title of up to 24 Chinese characters or 48 English characters",
+            ),
         );
     }
     let (mut connection, _lock, _state) = match locked(root, id) {
@@ -220,8 +252,14 @@ pub fn rename(root: &Path, id: &str, title: &str) -> Value {
         transaction.commit()
     })();
     match renamed {
-        Ok(()) => json!({"id": id, "status": "renamed", "title": title, "message": "已改名"}),
-        Err(ref err) => result(id, "error", &db_write_error(err, "保存标题")),
+        Ok(()) => {
+            json!({"id": id, "status": "renamed", "title": title, "message": text("已改名", "Conversation renamed")})
+        }
+        Err(ref err) => result(
+            id,
+            "error",
+            &db_write_error(err, text("保存标题", "save the title")),
+        ),
     }
 }
 
@@ -231,7 +269,14 @@ pub fn delete(root: &Path, id: &str) -> Value {
         Err(report) => return report,
     };
     if state.pending {
-        return result(id, "pending_review", "有待审回答，请先由主管处理");
+        return result(
+            id,
+            "pending_review",
+            text(
+                "有待审回答，请先由主管处理",
+                "An answer is awaiting review by the Supervisor",
+            ),
+        );
     }
     // One transaction, so the workspace's handoff never outlives its last conversation.
     let deleted = connection
@@ -253,30 +298,56 @@ pub fn delete(root: &Path, id: &str) -> Value {
             let dir_ok = directories::remove(root, id);
             let timeline_ok = directories::remove_timeline(root, id);
             match (dir_ok && timeline_ok, mail_res) {
-                (true, Ok(())) => result(id, "deleted", "已删除会话记录"),
+                (true, Ok(())) => result(
+                    id,
+                    "deleted",
+                    text("已删除会话记录", "Conversation history deleted"),
+                ),
                 (false, Ok(())) if !timeline_ok => result(
                     id,
                     "deleted",
-                    "已删除会话记录，部分执行过程或其他文件未能删除",
+                    text(
+                        "已删除会话记录，部分执行过程或其他文件未能删除",
+                        "Conversation history deleted. Some execution logs or other files could not be removed",
+                    ),
                 ),
-                (false, Ok(())) => {
-                    result(id, "deleted", "已删除会话记录；部分席位文件或附件未能删除")
-                }
+                (false, Ok(())) => result(
+                    id,
+                    "deleted",
+                    text(
+                        "已删除会话记录；部分席位文件或附件未能删除",
+                        "Conversation history deleted. Some Seat files or attachments could not be removed",
+                    ),
+                ),
                 (true, Err(mail_err)) => result(
                     id,
                     "error",
-                    &format!("已删除会话记录，但协作记录清理失败：{mail_err}"),
+                    &format!(
+                        "{}{mail_err}",
+                        text(
+                            "已删除会话记录，但协作记录清理失败：",
+                            "Conversation history deleted, but collaboration records could not be cleared: "
+                        )
+                    ),
                 ),
                 (false, Err(mail_err)) => result(
                     id,
                     "error",
                     &format!(
-                        "已删除会话记录，部分席位文件、附件或执行过程未能删除，且协作记录清理失败：{mail_err}"
+                        "{}{mail_err}",
+                        text(
+                            "已删除会话记录，部分席位文件、附件或执行过程未能删除，且协作记录清理失败：",
+                            "Conversation history deleted. Some Seat files, attachments or execution logs could not be removed. Failed to clear collaboration records: "
+                        )
                     ),
                 ),
             }
         }
-        Err(ref err) => result(id, "error", &db_write_error(err, "删除会话")),
+        Err(ref err) => result(
+            id,
+            "error",
+            &db_write_error(err, text("删除会话", "delete the conversation")),
+        ),
     }
 }
 
@@ -338,7 +409,13 @@ fn forget_emptied(connection: &Connection, emptied: Option<&str>) -> rusqlite::R
 pub fn forget(root: &Path, group: &str) -> Value {
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
-        Ok(None) => return result(group, "missing", "工作区已不存在"),
+        Ok(None) => {
+            return result(
+                group,
+                "missing",
+                text("工作区已不存在", "The Workspace no longer exists"),
+            );
+        }
         Err(e) => return result(group, "error", &e),
     };
     let deleted = connection
@@ -358,16 +435,33 @@ pub fn forget(root: &Path, group: &str) -> Value {
             Ok(rows)
         });
     match deleted {
-        Ok(0) => result(group, "missing", "工作区有会话或已不存在，刷新后再试"),
+        Ok(0) => result(
+            group,
+            "missing",
+            text(
+                "工作区有会话或已不存在，刷新后再试",
+                "The Workspace contains conversations or no longer exists. Refresh and try again",
+            ),
+        ),
         Ok(_) => match mail::cleanup_mail_db(root, &[], Some(group), false) {
-            Ok(()) => result(group, "deleted", "已删除工作区"),
+            Ok(()) => result(group, "deleted", text("已删除工作区", "Workspace deleted")),
             Err(mail_err) => result(
                 group,
                 "error",
-                &format!("工作区已删除，但协作记录清理失败：{mail_err}"),
+                &format!(
+                    "{}{mail_err}",
+                    text(
+                        "工作区已删除，但协作记录清理失败：",
+                        "Workspace deleted, but collaboration records could not be cleared: "
+                    )
+                ),
             ),
         },
-        Err(ref err) => result(group, "error", &db_write_error(err, "删除工作区")),
+        Err(ref err) => result(
+            group,
+            "error",
+            &db_write_error(err, text("删除工作区", "delete the Workspace")),
+        ),
     }
 }
 
@@ -375,7 +469,13 @@ pub fn forget(root: &Path, group: &str) -> Value {
 pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
-        Ok(None) => return result(group, "missing", "工作区已不存在"),
+        Ok(None) => {
+            return result(
+                group,
+                "missing",
+                text("工作区已不存在", "The Workspace no longer exists"),
+            );
+        }
         Err(e) => return result(group, "error", &e),
     };
     let outcome = (|| -> Result<&'static str, String> {
@@ -412,16 +512,44 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
     })();
     match outcome {
         Ok("deleted") => match mail::cleanup_mail_db(root, &[], Some(group), false) {
-            Ok(()) => result(group, "deleted", "已清理工作区历史"),
+            Ok(()) => result(
+                group,
+                "deleted",
+                text("已清理工作区历史", "Workspace history cleared"),
+            ),
             Err(mail_err) => result(
                 group,
                 "error",
-                &format!("工作区历史已清理，但协作记录清理失败：{mail_err}"),
+                &format!(
+                    "{}{mail_err}",
+                    text(
+                        "工作区历史已清理，但协作记录清理失败：",
+                        "Workspace history cleared, but collaboration records could not be cleared: "
+                    )
+                ),
             ),
         },
-        Ok("changed") => result(group, "changed", "工作区已有新活动或时间无法确认，已保留"),
-        Ok(_) => result(group, "missing", "工作区有会话或已不存在，刷新后再试"),
-        Err(ref err) => result(group, "error", &db_text_error(err, "清理工作区历史")),
+        Ok("changed") => result(
+            group,
+            "changed",
+            text(
+                "工作区已有新活动或时间无法确认，已保留",
+                "The Workspace was kept because it has new activity or the timestamp could not be verified",
+            ),
+        ),
+        Ok(_) => result(
+            group,
+            "missing",
+            text(
+                "工作区有会话或已不存在，刷新后再试",
+                "The Workspace contains conversations or no longer exists. Refresh and try again",
+            ),
+        ),
+        Err(ref err) => result(
+            group,
+            "error",
+            &db_text_error(err, text("清理工作区历史", "clear Workspace history")),
+        ),
     }
 }
 
@@ -430,7 +558,13 @@ pub fn forget_before(root: &Path, group: &str, cutoff: i64) -> Value {
 pub fn handoff(root: &Path, group: &str) -> Value {
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
-        Ok(None) => return result(group, "missing", "工作区已不存在"),
+        Ok(None) => {
+            return result(
+                group,
+                "missing",
+                text("工作区已不存在", "The Workspace no longer exists"),
+            );
+        }
         Err(e) => return result(group, "error", &e),
     };
     let marked = (|| -> rusqlite::Result<bool> {
@@ -470,10 +604,21 @@ pub fn handoff(root: &Path, group: &str) -> Value {
         Ok(true) => result(
             group,
             "waiting",
-            "已标为待接手。可在任意宿主的聊天里请它接手这个工作区",
+            text(
+                "已标为待接手。可在任意宿主的聊天里请它接手这个工作区",
+                "Ready for handoff. Ask any host to take over this Workspace in chat",
+            ),
         ),
-        Ok(false) => result(group, "missing", "工作区已不存在"),
-        Err(ref err) => result(group, "error", &db_write_error(err, "发起交接")),
+        Ok(false) => result(
+            group,
+            "missing",
+            text("工作区已不存在", "The Workspace no longer exists"),
+        ),
+        Err(ref err) => result(
+            group,
+            "error",
+            &db_write_error(err, text("发起交接", "start the handoff")),
+        ),
     }
 }
 
@@ -483,7 +628,16 @@ pub(crate) const MARKED_BY_USER: &str = "app:user";
 /// Close a pending handoff whose work another chat already took on without claiming it. The note
 /// stays, and the link keeps a workspace without conversations until its retention ends.
 pub fn mark_taken_over(root: &Path, group: &str) -> Value {
-    let not_pending = || result(group, "not_pending", "已被接手或已取消，刷新后再看");
+    let not_pending = || {
+        result(
+            group,
+            "not_pending",
+            text(
+                "已被接手或已取消，刷新后再看",
+                "The handoff was already accepted or canceled. Refresh the list",
+            ),
+        )
+    };
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
         Ok(None) => return not_pending(),
@@ -509,9 +663,17 @@ pub fn mark_taken_over(root: &Path, group: &str) -> Value {
             Ok(updated == 1)
         });
     match marked {
-        Ok(true) => result(group, "marked", "已标为已接手"),
+        Ok(true) => result(
+            group,
+            "marked",
+            text("已标为已接手", "Marked as taken over"),
+        ),
         Ok(false) => not_pending(),
-        Err(ref err) => result(group, "error", &db_write_error(err, "标为已接手")),
+        Err(ref err) => result(
+            group,
+            "error",
+            &db_write_error(err, text("标为已接手", "mark the Workspace as taken over")),
+        ),
     }
 }
 
@@ -519,7 +681,16 @@ pub fn mark_taken_over(root: &Path, group: &str) -> Value {
 pub fn cancel_handoff(root: &Path, group: &str) -> Value {
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
-        Ok(None) => return result(group, "not_pending", "已被接手或已取消，刷新后再看"),
+        Ok(None) => {
+            return result(
+                group,
+                "not_pending",
+                text(
+                    "已被接手或已取消，刷新后再看",
+                    "The handoff was already accepted or canceled. Refresh the list",
+                ),
+            );
+        }
         Err(e) => return result(group, "error", &e),
     };
     let outcome = connection
@@ -539,10 +710,13 @@ pub fn cancel_handoff(root: &Path, group: &str) -> Value {
                 return Ok(if pending {
                     (
                         "only_boss",
-                        "这个工作区没有会话，取消后会从列表消失；不需要时请删除工作区",
+                        text(
+                            "这个工作区没有会话，取消后会从列表消失；不需要时请删除工作区",
+                            "This Workspace has no conversations and will disappear from the list if you cancel. Delete it if you no longer need it",
+                        ),
                     )
                 } else {
-                    ("not_pending", "已被接手或已取消，刷新后再看")
+                    ("not_pending", text("已被接手或已取消，刷新后再看", "The handoff was already accepted or canceled. Refresh the list"))
                 });
             }
             let updated = transaction.execute(
@@ -551,14 +725,18 @@ pub fn cancel_handoff(root: &Path, group: &str) -> Value {
             )?;
             transaction.commit()?;
             Ok(if updated == 1 {
-                ("cancelled", "已取消交接")
+                ("cancelled", text("已取消交接", "Handoff canceled"))
             } else {
-                ("not_pending", "已被接手或已取消，刷新后再看")
+                ("not_pending", text("已被接手或已取消，刷新后再看", "The handoff was already accepted or canceled. Refresh the list"))
             })
         });
     match outcome {
         Ok((status, message)) => result(group, status, message),
-        Err(ref err) => result(group, "error", &db_write_error(err, "取消交接")),
+        Err(ref err) => result(
+            group,
+            "error",
+            &db_write_error(err, text("取消交接", "cancel the handoff")),
+        ),
     }
 }
 
@@ -593,12 +771,25 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
     };
     let mut connection = match crate::db::write(root) {
         Ok(Some(connection)) => connection,
-        Ok(None) => return report("missing", "会话已不存在"),
+        Ok(None) => {
+            return report(
+                "missing",
+                text("会话已不存在", "The conversation no longer exists"),
+            );
+        }
         Err(e) => return report("error", &e),
     };
     match workspace_ids(&connection, anchor) {
         Ok(current) if current == expected => {}
-        Ok(_) => return report("changed", "工作区的会话已变化，已保留；请刷新后重试"),
+        Ok(_) => {
+            return report(
+                "changed",
+                text(
+                    "工作区的会话已变化，已保留；请刷新后重试",
+                    "Conversations in the Workspace changed and were kept. Refresh and try again",
+                ),
+            );
+        }
         Err(e) => return report("error", &e),
     }
     // Acquire OS locks before the DB write transaction so a writer can finish without deadlock.
@@ -606,11 +797,22 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
     for id in &expected {
         match locked(root, id) {
             Ok((_, lock, state)) if !state.pending => locks.push(lock),
-            Ok(_) => return report("pending_review", "工作区有待审回答，已整组保留"),
+            Ok(_) => {
+                return report(
+                    "pending_review",
+                    text(
+                        "工作区有待审回答，已整组保留",
+                        "The entire Workspace was kept because an answer is awaiting review",
+                    ),
+                );
+            }
             Err(error) => {
                 return report(
                     error["status"].as_str().unwrap_or("error"),
-                    error["message"].as_str().unwrap_or("工作区暂时不能清理"),
+                    error["message"].as_str().unwrap_or(text(
+                        "工作区暂时不能清理",
+                        "Cannot clear the Workspace right now",
+                    )),
                 );
             }
         }
@@ -670,19 +872,40 @@ pub fn cleanup(root: &Path, ids: &[String], cutoff: i64) -> Vec<Value> {
                 files_removed &= directories::remove_timeline(root, id);
             }
             match (files_removed, mail_res) {
-                (true, Ok(())) => report("deleted", "已清理工作区历史"),
+                (true, Ok(())) => report(
+                    "deleted",
+                    text("已清理工作区历史", "Workspace history cleared"),
+                ),
                 (false, Ok(())) => report(
                     "deleted",
-                    "已清理工作区历史，部分席位文件、附件或执行过程未能删除",
+                    text(
+                        "已清理工作区历史，部分席位文件、附件或执行过程未能删除",
+                        "Workspace history cleared. Some Seat files, attachments or execution logs could not be removed",
+                    ),
                 ),
                 (_, Err(mail_err)) => report(
                     "error",
-                    &format!("工作区历史已清理，但协作记录清理失败：{mail_err}"),
+                    &format!(
+                        "{}{mail_err}",
+                        text(
+                            "工作区历史已清理，但协作记录清理失败：",
+                            "Workspace history cleared, but collaboration records could not be cleared: "
+                        )
+                    ),
                 ),
             }
         }
-        Ok(None) => report("changed", "工作区已有新活动或时间无法确认，已整组保留"),
-        Err(ref err) => report("error", &db_text_error(err, "清理工作区")),
+        Ok(None) => report(
+            "changed",
+            text(
+                "工作区已有新活动或时间无法确认，已整组保留",
+                "The entire Workspace was kept because it has new activity or the timestamp could not be verified",
+            ),
+        ),
+        Err(ref err) => report(
+            "error",
+            &db_text_error(err, text("清理工作区", "clear the Workspace")),
+        ),
     }
 }
 
@@ -695,19 +918,28 @@ fn db_write_error(err: &rusqlite::Error, action: &str) -> String {
                 rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
             )
     );
-    if busy {
-        format!("未能{action}，会话数据库正忙，请稍后重试")
-    } else {
-        format!("未能{action}（数据库写入失败），请稍后重试")
-    }
+    db_error_message(busy, action)
 }
 
 fn db_text_error(err: &str, action: &str) -> String {
     let lower = err.to_ascii_lowercase();
-    if lower.contains("database is locked") || lower.contains("database table is locked") {
-        format!("未能{action}，会话数据库正忙，请稍后重试")
+    let busy = lower.contains("database is locked") || lower.contains("database table is locked");
+    db_error_message(busy, action)
+}
+
+fn db_error_message(busy: bool, action: &str) -> String {
+    if busy {
+        text(
+            &format!("未能{action}，会话数据库正忙，请稍后重试"),
+            &format!("Cannot {action} because the conversation database is busy. Try again later"),
+        )
+        .to_owned()
     } else {
-        format!("未能{action}（数据库写入失败），请稍后重试")
+        text(
+            &format!("未能{action}（数据库写入失败），请稍后重试"),
+            &format!("Cannot {action} because the database write failed. Try again later"),
+        )
+        .to_owned()
     }
 }
 
@@ -722,7 +954,9 @@ pub fn list(root: &Path, overview: Overview) -> Value {
         .and_then(|mut statement| statement.query_map([], |row| row.get(0))?.collect());
     let ids = match ids {
         Ok(ids) => ids,
-        Err(_) => return json!({"error": "暂时无法读取会话列表，请稍后重试"}),
+        Err(_) => {
+            return json!({"error": text("暂时无法读取会话列表，请稍后重试", "Cannot load conversations right now. Try again later")});
+        }
     };
     let mut items = Vec::new();
     let mut unavailable = Vec::new();
@@ -766,9 +1000,17 @@ pub fn list(root: &Path, overview: Overview) -> Value {
         let reason = if let Some(error) = error {
             error
         } else if state.pending {
-            "有待审回答，请先由主管处理".to_owned()
+            text(
+                "有待审回答，请先由主管处理",
+                "An answer is awaiting review by the Supervisor",
+            )
+            .to_owned()
         } else if !held {
-            "正在被某个宿主使用，请空闲后重试".to_owned()
+            text(
+                "正在被某个宿主使用，请空闲后重试",
+                "A host is using this conversation. Try again when it is idle",
+            )
+            .to_owned()
         } else {
             String::new()
         };

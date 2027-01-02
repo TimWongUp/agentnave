@@ -5,6 +5,7 @@
 //! chosen per command, needs a row. A named Claude account (ADR-0108) has a row of its own too:
 //! its folder is the `CLAUDE_CONFIG_DIR` its connection is read from.
 use super::{Context, Format, Host, Spec};
+use crate::preferences::general::text;
 use std::{
     collections::{BTreeSet, HashSet},
     fs,
@@ -25,6 +26,16 @@ fn interned(text: String) -> &'static str {
     let text: &'static str = Box::leak(text.into_boxed_str());
     seen.insert(text);
     text
+}
+
+fn row_label(name: &str, detail: &str) -> &'static str {
+    interned(
+        text(
+            &format!("{name}（{detail}）"),
+            &format!("{name} ({detail})"),
+        )
+        .to_owned(),
+    )
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -191,7 +202,7 @@ pub(super) fn rows(
     {
         rows.push((
             CLAUDE_DESKTOP,
-            "Claude 桌面",
+            text("Claude 桌面", "Claude Desktop"),
             "claude",
             None,
             default,
@@ -208,7 +219,7 @@ pub(super) fn rows(
         let folder = dir.strip_prefix(home).unwrap_or(dir).display().to_string();
         rows.push((
             interned(format!("codex@{folder}")),
-            interned(format!("{codex_label}（{folder}）")),
+            row_label(codex_label, &folder),
             "codex",
             None,
             dir.clone(),
@@ -224,9 +235,9 @@ pub(super) fn rows(
     let slugs = t3_antigravity_slugs(t3_antigravity_homes);
     for (dir, slug) in t3_antigravity_homes.iter().zip(slugs) {
         let label = if t3_antigravity_homes.len() == 1 {
-            interned(format!("{agy_label}（T3 Code）"))
+            row_label(agy_label, "T3 Code")
         } else {
-            interned(format!("{agy_label}（T3 Code · {slug}）"))
+            row_label(agy_label, &format!("T3 Code · {slug}"))
         };
         rows.push((
             interned(format!("{T3_ANTIGRAVITY_PREFIX}{slug}")),
@@ -244,7 +255,7 @@ pub(super) fn rows(
     for account in crate::accounts::named(&context.data).unwrap_or_default() {
         rows.push((
             interned(format!("claude@{}", account.id)),
-            interned(format!("{claude_label}（{}）", account.label)),
+            row_label(claude_label, &account.label),
             "claude",
             None,
             account.dir,

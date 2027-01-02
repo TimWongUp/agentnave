@@ -73,7 +73,7 @@ impl Hosts {
             ),
             (
                 "workbuddy",
-                "WorkBuddy 桌面",
+                text("WorkBuddy 桌面", "WorkBuddy Desktop"),
                 "workbuddy",
                 Some("WORKBUDDY_CONFIG_DIR"),
                 h.join(".workbuddy"),

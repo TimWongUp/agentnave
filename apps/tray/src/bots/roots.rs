@@ -14,6 +14,7 @@ use super::store::{
 use super::{BotsFile, absolute};
 use crate::data_files::{create_private_dir, write_atomic};
 use crate::memory::relocate::copy_verified;
+use crate::preferences::general::text;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,13 +72,30 @@ fn open_assets_lock(path: &Path) -> std::io::Result<fs::File> {
 /// One attempt: `Ok(None)` when another holder has it.
 fn try_assets_lock(path: &Path) -> Result<Option<fs::File>, String> {
     for _ in 0..5 {
-        let mut file =
-            open_assets_lock(path).map_err(|err| format!("无法打开员工资产锁：{err}"))?;
-        let opened = file
-            .metadata()
-            .map_err(|err| format!("无法检查员工资产锁：{err}"))?;
+        let mut file = open_assets_lock(path).map_err(|err| {
+            format!(
+                "{}{err}",
+                text(
+                    "无法打开员工资产锁：",
+                    "Cannot open the Specialist asset lock: "
+                )
+            )
+        })?;
+        let opened = file.metadata().map_err(|err| {
+            format!(
+                "{}{err}",
+                text(
+                    "无法检查员工资产锁：",
+                    "Cannot inspect the Specialist asset lock: "
+                )
+            )
+        })?;
         if !opened.is_file() || !store::plain_entry(&opened) {
-            return Err("员工资产锁不是普通文件".into());
+            return Err(text(
+                "员工资产锁不是普通文件",
+                "The Specialist asset lock is not a regular file",
+            )
+            .into());
         }
         // The service's Windows lock needs a byte to lock; seed it as the service does.
         if opened.len() == 0 {
@@ -88,14 +106,24 @@ fn try_assets_lock(path: &Path) -> Result<Option<fs::File>, String> {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => return Ok(None),
             Err(fs::TryLockError::Error(err)) => {
-                return Err(format!("无法获取员工资产锁：{err}"));
+                return Err(format!(
+                    "{}{err}",
+                    text(
+                        "无法获取员工资产锁：",
+                        "Cannot acquire the Specialist asset lock: "
+                    )
+                ));
             }
         }
         let Ok(current) = fs::symlink_metadata(path) else {
             continue;
         };
         if !current.is_file() || !store::plain_entry(&current) {
-            return Err("员工资产锁不是普通文件".into());
+            return Err(text(
+                "员工资产锁不是普通文件",
+                "The Specialist asset lock is not a regular file",
+            )
+            .into());
         }
         #[cfg(unix)]
         {
@@ -117,20 +145,28 @@ impl AssetsLock {
         let dir = path.parent().unwrap_or(data_root);
         for part in [data_root.join("locks"), dir.to_path_buf()] {
             if fs::symlink_metadata(&part).is_ok_and(|meta| !store::plain_entry(&meta)) {
-                return Err(conflict("锁目录不能是符号链接"));
+                return Err(conflict(text(
+                    "锁目录不能是符号链接",
+                    "The lock directory cannot be a symlink",
+                )));
             }
         }
-        create_private_dir(dir)
-            .map_err(|err| StoreError::internal(format!("无法创建锁目录：{err}")))?;
+        create_private_dir(dir).map_err(|err| {
+            StoreError::internal(format!(
+                "{}{err}",
+                text("无法创建锁目录：", "Cannot create the lock directory: ")
+            ))
+        })?;
         let deadline = Instant::now() + wait;
         loop {
             match try_assets_lock(&path) {
                 Ok(Some(file)) => return Ok(Self { _file: file }),
                 Ok(None) if Instant::now() < deadline => thread::sleep(ASSETS_LOCK_POLL),
                 Ok(None) => {
-                    return Err(conflict(
+                    return Err(conflict(text(
                         "员工资产仍有在途写入，未能确认静止，本次未做任何改动；请稍后重试",
-                    ));
+                        "Specialist assets may still be in use. No changes were made. Try again later",
+                    )));
                 }
                 Err(error) => return Err(conflict(error)),
             }
@@ -168,7 +204,10 @@ pub(crate) fn marker_present(data_root: &Path) -> bool {
 /// Why Bot writes and new Bot work stay paused, while a move marker exists.
 pub(crate) fn blocking_message(data_root: &Path) -> Option<String> {
     marker_present(data_root).then(|| {
-        "专业员工根目录正在迁移或上次迁移未核验完成，已暂停员工资产写入与新的员工任务；托盘核验后自动恢复".to_owned()
+        text(
+            "专业员工根目录正在迁移或上次迁移未核验完成，已暂停员工资产写入与新的员工任务；托盘核验后自动恢复",
+            "The Specialist root is being moved or a previous move is awaiting verification. Asset writes and new Specialist tasks will resume automatically after the tray app verifies the move",
+        ).to_owned()
     })
 }
 
@@ -195,7 +234,11 @@ pub(crate) fn check_clear_of_specialists(
     }
     let file = store::read_bots(data_root).map_err(|err| {
         format!(
-            "无法确认专业员工根目录，暂不能更改通用记忆根：{}",
+            "{}{}",
+            text(
+                "无法确认专业员工根目录，暂不能更改通用记忆根：",
+                "Cannot change the General memory root until the Specialist root can be verified: "
+            ),
             err.message
         )
     })?;
@@ -208,7 +251,10 @@ pub(crate) fn check_clear_of_specialists(
             .filter(|dir| dir.is_absolute()),
     );
     if homes.iter().any(|dir| dirs_overlap(candidate, dir)) {
-        return Err("通用记忆根不能与专业员工根目录或员工目录相同或互相包含".into());
+        return Err(text(
+            "通用记忆根不能与专业员工根目录或员工目录相同或互相包含",
+            "The General memory root must not overlap the Specialist root or any Specialist directory",
+        ).into());
     }
     Ok(())
 }
@@ -250,35 +296,61 @@ pub(crate) fn recover(data_root: &Path) -> Result<Option<String>, String> {
         return Ok(None);
     };
     if !meta.is_file() || !store::plain_entry(&meta) {
-        return Err(format!(
-            "{MIGRATION_FILE} 不是普通文件，无法核验，请人工检查"
-        ));
+        return Err(text(
+            &format!("{MIGRATION_FILE} 不是普通文件，无法核验，请人工检查"),
+            &format!(
+                "Cannot verify {MIGRATION_FILE} because it is not a regular file. Check it manually"
+            ),
+        )
+        .to_owned());
     }
     let marker: Marker = fs::read_to_string(&path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .filter(|marker: &Marker| marker.version == MARKER_VERSION)
-        .ok_or_else(|| format!("{MIGRATION_FILE} 格式不明，无法核验，请人工检查"))?;
+        .ok_or_else(|| {
+            text(
+                &format!("{MIGRATION_FILE} 格式不明，无法核验，请人工检查"),
+                &format!("Unknown format in {MIGRATION_FILE}. Check the file manually"),
+            )
+            .to_owned()
+        })?;
     if other_live_pid(marker.pid) {
-        return Err("另一进程仍在迁移专业员工根目录".into());
+        return Err(text(
+            "另一进程仍在迁移专业员工根目录",
+            "Another process is still moving the Specialist root",
+        )
+        .into());
     }
     let _lock = AssetsLock::acquire(data_root, ASSETS_LOCK_WAIT).map_err(|err| err.message)?;
     let file = store::read_bots(data_root).map_err(|err| {
-        format!(
-            "无法核验未完成的员工根目录迁移：{}；原目录 {} 保留",
-            err.message, marker.source_root
-        )
+        text(
+            &format!(
+                "无法核验未完成的员工根目录迁移：{}；原目录 {} 保留",
+                err.message, marker.source_root
+            ),
+            &format!(
+                "Cannot verify the interrupted Specialist root migration: {}. The original directory {} was kept",
+                err.message, marker.source_root
+            ),
+        ).to_owned()
     })?;
     let committed = committed_to(&file, &marker.target_root);
     if !committed {
         remove_created(&marker.target_root, &marker.created);
     }
-    fs::remove_file(&path).map_err(|err| format!("无法清除 {MIGRATION_FILE}：{err}"))?;
+    fs::remove_file(&path).map_err(|err| {
+        text(
+            &format!("无法清除 {MIGRATION_FILE}：{err}"),
+            &format!("Cannot remove {MIGRATION_FILE}: {err}"),
+        )
+        .to_owned()
+    })?;
     Ok(Some(if committed {
-        format!("员工根目录已切换到 {}", marker.target_root)
+        format!("Specialist root switched to {}", marker.target_root)
     } else {
         format!(
-            "上次员工根目录迁移未完成，已撤回复制内容，继续使用原目录 {}",
+            "Rolled back the incomplete Specialist root migration. The original directory {} is still in use",
             marker.source_root
         )
     }))
@@ -295,7 +367,7 @@ pub(crate) fn run(data_root: &Path) {
     match recover(data_root) {
         Ok(Some(note)) => eprintln!("{note}"),
         Ok(None) => {}
-        Err(error) => eprintln!("员工根目录迁移标记保留：{error}"),
+        Err(error) => eprintln!("Retained Specialist root migration marker: {error}"),
     }
 }
 
@@ -316,7 +388,7 @@ impl Switch<'_> {
         self.done = true;
         if let Err(error) = fs::remove_file(marker_path(self.data_root)) {
             // The marker stays and blocks until the next start verifies the committed file.
-            eprintln!("无法清除 {MIGRATION_FILE}：{error}");
+            eprintln!("Failed to remove {MIGRATION_FILE}: {error}");
         }
     }
 }
@@ -336,7 +408,10 @@ impl Drop for Switch<'_> {
                 }
                 let _ = fs::remove_file(marker_path(self.data_root));
             }
-            Err(error) => eprintln!("员工根目录迁移标记保留，待下次启动核验：{}", error.message),
+            Err(error) => eprintln!(
+                "Retained Specialist root migration marker for verification at next startup: {}",
+                error.message
+            ),
         }
     }
 }
@@ -355,26 +430,48 @@ fn check_target(
 ) -> Result<PathBuf, StoreError> {
     let bad = |message: String| StoreError::bad_request(message);
     if !crate::settings::valid_dir_syntax(raw) || !absolute(raw) {
-        return Err(bad("员工根目录必须是绝对路径，且不含 `.` 或 `..`".into()));
+        return Err(bad(text(
+            "员工根目录必须是绝对路径，且不含 `.` 或 `..`",
+            "The Specialist root must be an absolute path without `.` or `..` components",
+        )
+        .into()));
     }
     let target = PathBuf::from(raw);
     check_root_clear(data_root, home, &target, raw).map_err(bad)?;
     if !plain_dir(&target) {
-        return Err(bad(
-            "员工根目录必须是已存在、不经过符号链接的普通目录".into()
-        ));
+        return Err(bad(text(
+            "员工根目录必须是已存在、不经过符号链接的普通目录",
+            "Choose an existing directory with no symlinks in its path for the Specialist root",
+        )
+        .into()));
     }
     check_no_escaping_symlinks(&target, home, &target).map_err(bad)?;
     if fs::read_dir(&target)
-        .map_err(|err| bad(format!("无法读取目标目录：{err}")))?
+        .map_err(|err| {
+            bad(format!(
+                "{}{err}",
+                text(
+                    "无法读取目标目录：",
+                    "Cannot read the destination directory: "
+                )
+            ))
+        })?
         .next()
         .is_some()
     {
-        return Err(bad("目标目录非空，请选择空目录".into()));
+        return Err(bad(text(
+            "目标目录非空，请选择空目录",
+            "The destination is not empty. Choose an empty directory",
+        )
+        .into()));
     }
     let source = file.bots_root(home);
     if dirs_overlap(&target, &source) {
-        return Err(bad("目标目录不能与当前员工根目录相同或互相包含".into()));
+        return Err(bad(text(
+            "目标目录不能与当前员工根目录相同或互相包含",
+            "The destination must not overlap the current Specialist root",
+        )
+        .into()));
     }
     if file
         .bots
@@ -382,7 +479,11 @@ fn check_target(
         .filter_map(|bot| bot.legacy_dir.as_deref())
         .any(|dir| Path::new(dir).is_absolute() && dirs_overlap(&target, Path::new(dir)))
     {
-        return Err(bad("目标目录不能与员工的旧目录相同或互相包含".into()));
+        return Err(bad(text(
+            "目标目录不能与员工的旧目录相同或互相包含",
+            "The destination must not overlap a previous Specialist directory",
+        )
+        .into()));
     }
     Ok(target)
 }
@@ -392,14 +493,25 @@ fn check_target(
 fn check_root_clear(data_root: &Path, home: &Path, root: &Path, raw: &str) -> Result<(), String> {
     if crate::settings::too_broad_dir(raw, Some(home)) {
         return Err(
-            "员工根目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
+            text(
+                "员工根目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根",
+                "Choose a narrower Specialist root. You cannot use the filesystem root, your home directory or its ancestors, a drive root or a UNC root",
+            ).into(),
         );
     }
     if dirs_overlap(root, data_root) {
-        return Err("员工根目录不能与 AgentNave 数据目录相同或互相包含".into());
+        return Err(text(
+            "员工根目录不能与 AgentNave 数据目录相同或互相包含",
+            "The Specialist root must not overlap the AgentNave data directory",
+        )
+        .into());
     }
     if dirs_overlap(root, &crate::memory::effective_root(data_root, home)) {
-        return Err("员工根目录不能与通用记忆根相同或互相包含".into());
+        return Err(text(
+            "员工根目录不能与通用记忆根相同或互相包含",
+            "The Specialist root must not overlap the General memory root",
+        )
+        .into());
     }
     Ok(())
 }
@@ -412,10 +524,16 @@ pub(super) fn check_root_in_use(
     root: &Path,
 ) -> Result<(), StoreError> {
     if dirs_overlap(root, &crate::memory::effective_root(data_root, home)) {
-        return Err(conflict(format!(
-            "员工根目录 {} 与通用记忆根相同或互相包含；请在托盘把两者分开",
-            root.display()
-        )));
+        return Err(conflict(text(
+            &format!(
+                "员工根目录 {} 与通用记忆根相同或互相包含；请在托盘把两者分开",
+                root.display()
+            ),
+            &format!(
+                "The Specialist root {} overlaps the General memory root. Choose separate directories in the tray app",
+                root.display()
+            ),
+        ).to_owned()));
     }
     check_no_escaping_symlinks(root, home, root).map_err(StoreError::bad_request)
 }
@@ -428,8 +546,16 @@ pub(super) fn check_current_root(
 ) -> Result<(), StoreError> {
     let root = file.bots_root(home);
     let raw = root.to_str().unwrap_or_default();
-    check_root_clear(data_root, home, &root, raw)
-        .map_err(|err| conflict(format!("{err}；请在托盘把员工根目录切换到合适的空目录")))
+    check_root_clear(data_root, home, &root, raw).map_err(|err| {
+        conflict(text(
+            &format!(
+                "{err}；请在托盘把员工根目录切换到合适的空目录"
+            ),
+            &format!(
+                "{err}. Choose a suitable empty directory for the Specialist root in the tray app"
+            ),
+        ).to_owned())
+    })
 }
 
 /// Whether `bot` lives inside `source`: either it has no explicit absolute `legacy_dir`, or its
@@ -450,27 +576,51 @@ fn bot_in_source(bot: &super::BotConfig, source: &Path) -> bool {
 /// root that still holds employees stops the move, so no asset is left behind.
 fn check_source(home: &Path, file: &BotsFile, source: &Path) -> Result<bool, StoreError> {
     let stop = |why: String| {
-        conflict(format!(
-            "当前员工根目录 {} {why}，无法确认其中的员工资产；请恢复后重试，原配置未改动",
-            source.display()
-        ))
+        conflict(text(
+            &format!(
+                "当前员工根目录 {} {why}，无法确认其中的员工资产；请恢复后重试，原配置未改动",
+                source.display()
+            ),
+            &format!(
+                "Cannot verify the Specialist assets in {}: {why}. Restore the directory and try again. Your settings are unchanged",
+                source.display()
+            ),
+        ).to_owned())
     };
     match fs::symlink_metadata(source) {
         Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {
             check_no_escaping_symlinks(source, home, source).map_err(stop)?;
             Ok(true)
         }
-        Ok(_) => Err(stop("是符号链接或不是普通目录".into())),
+        Ok(_) => Err(stop(
+            text(
+                "是符号链接或不是普通目录",
+                "the path is a symlink or is not a regular directory",
+            )
+            .into(),
+        )),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             match file.bots.iter().find(|bot| bot_in_source(bot, source)) {
-                Some(bot) => Err(stop(format!(
-                    "不存在（可能未挂载），员工 `{}` 在其中",
-                    bot.id
-                ))),
+                Some(bot) => Err(stop(
+                    text(
+                        &format!("不存在（可能未挂载），员工 `{}` 在其中", bot.id),
+                        &format!(
+                            "the directory for Specialist `{}` is missing or unmounted",
+                            bot.id
+                        ),
+                    )
+                    .to_owned(),
+                )),
                 None => Ok(false),
             }
         }
-        Err(err) => Err(stop(format!("无法读取（{err}）"))),
+        Err(err) => Err(stop(
+            text(
+                &format!("无法读取（{err}）"),
+                &format!("the directory cannot be read ({err})"),
+            )
+            .to_owned(),
+        )),
     }
 }
 
@@ -502,9 +652,12 @@ pub(super) fn begin<'a>(
     let (root, root_raw) = match target {
         Some(raw) => (check_target(data_root, home, file, raw.trim())?, raw.trim()),
         None => {
-            let raw = source
-                .to_str()
-                .ok_or_else(|| StoreError::bad_request("员工根目录路径含无法保存的字符"))?;
+            let raw = source.to_str().ok_or_else(|| {
+                StoreError::bad_request(text(
+                    "员工根目录路径含无法保存的字符",
+                    "The Specialist root path contains characters that cannot be saved",
+                ))
+            })?;
             check_root_clear(data_root, home, &source, raw).map_err(conflict)?;
             match fs::symlink_metadata(&source) {
                 Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {}
@@ -515,10 +668,16 @@ pub(super) fn begin<'a>(
                     create_source = true;
                 }
                 _ => {
-                    return Err(conflict(format!(
-                        "员工根目录 {} 不存在或不是普通目录",
-                        source.display()
-                    )));
+                    return Err(conflict(
+                        text(
+                            &format!("员工根目录 {} 不存在或不是普通目录", source.display()),
+                            &format!(
+                                "The Specialist root {} is missing or is not a regular directory",
+                                source.display()
+                            ),
+                        )
+                        .to_owned(),
+                    ));
                 }
             }
             check_no_escaping_symlinks(&source, home, &source).map_err(StoreError::bad_request)?;
@@ -533,10 +692,21 @@ pub(super) fn begin<'a>(
     let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut created: Vec<String> = Vec::new();
     if copy_source {
-        for entry in
-            fs::read_dir(&source).map_err(|err| conflict(format!("无法读取员工根目录：{err}")))?
-        {
-            let entry = entry.map_err(|err| conflict(format!("读取员工根目录失败：{err}")))?;
+        for entry in fs::read_dir(&source).map_err(|err| {
+            conflict(format!(
+                "{}{err}",
+                text("无法读取员工根目录：", "Cannot read the Specialist root: ")
+            ))
+        })? {
+            let entry = entry.map_err(|err| {
+                conflict(format!(
+                    "{}{err}",
+                    text(
+                        "读取员工根目录失败：",
+                        "Failed to read the Specialist root: "
+                    )
+                ))
+            })?;
             created.push(root.join(entry.file_name()).display().to_string());
         }
         copies.push((source.clone(), root.clone()));
@@ -552,21 +722,35 @@ pub(super) fn begin<'a>(
         let in_source = store::bot_home(&source, &bot.id);
         let dest = store::bot_home(&root, &bot.id);
         if !plain_dir(dir) {
-            return Err(conflict(format!(
-                "员工 `{}` 的旧目录 {} 不存在或不是普通目录；请恢复该目录后重试，原配置未改动",
-                bot.id,
-                dir.display()
-            )));
+            return Err(conflict(text(
+                &format!(
+                    "员工 `{}` 的旧目录 {} 不存在或不是普通目录；请恢复该目录后重试，原配置未改动",
+                    bot.id,
+                    dir.display()
+                ),
+                &format!(
+                    "The previous directory for Specialist `{}` at {} is missing or is not a regular directory. Restore it and try again. Your settings are unchanged",
+                    bot.id,
+                    dir.display()
+                ),
+            ).to_owned()));
         }
         if (!switching || copy_source) && dirs_same(dir, &in_source) {
             continue;
         }
         if dirs_overlap(dir, &root) {
-            return Err(conflict(format!(
-                "员工 `{}` 的旧目录 {} 与员工根目录重叠，无法归并",
-                bot.id,
-                dir.display()
-            )));
+            return Err(conflict(text(
+                &format!(
+                    "员工 `{}` 的旧目录 {} 与员工根目录重叠，无法归并",
+                    bot.id,
+                    dir.display()
+                ),
+                &format!(
+                    "Cannot merge the previous directory for Specialist `{}` at {} because it overlaps the Specialist root",
+                    bot.id,
+                    dir.display()
+                ),
+            ).to_owned()));
         }
         let occupied = if switching {
             fs::symlink_metadata(&in_source).is_ok()
@@ -574,12 +758,20 @@ pub(super) fn begin<'a>(
             fs::symlink_metadata(&dest).is_ok()
         };
         if occupied {
-            return Err(conflict(format!(
-                "员工 `{}` 的旧目录 {} 与员工根目录中已有的 `{}` 冲突；请先处理冲突，原配置未改动",
-                bot.id,
-                dir.display(),
-                bot.id
-            )));
+            return Err(conflict(text(
+                &format!(
+                    "员工 `{}` 的旧目录 {} 与员工根目录中已有的 `{}` 冲突；请先处理冲突，原配置未改动",
+                    bot.id,
+                    dir.display(),
+                    bot.id
+                ),
+                &format!(
+                    "The previous directory for Specialist `{}` at {} conflicts with `{}` in the Specialist root. Resolve the conflict first. Your settings are unchanged",
+                    bot.id,
+                    dir.display(),
+                    bot.id
+                ),
+            ).to_owned()));
         }
         created.push(dest.display().to_string());
         copies.push((dir.to_path_buf(), dest));
@@ -616,48 +808,79 @@ pub(super) fn begin<'a>(
     };
     // Under the lock the file must still be the one this move was planned from.
     if store::read_bots(data_root).ok().as_ref() != Some(&*file) {
-        return Err(conflict(
+        return Err(conflict(text(
             "bots.json 在迁移准备期间被改动，本次未做任何改动；请重试",
-        ));
+            "bots.json changed while preparing the migration. No changes were made. Try again",
+        )));
     }
     // The checks of the plan, again under the lock: the source may have been unmounted or swapped
     // for a link, and something may have appeared where this move writes.
     if switching {
         if check_source(home, file, &source)? != copy_source {
-            return Err(conflict(
+            return Err(conflict(text(
                 "当前员工根目录在迁移准备期间发生变化，本次未做任何改动；请重试",
-            ));
+                "The Specialist root changed while preparing the migration. No changes were made. Try again",
+            )));
         }
         if !plain_dir(&root)
             || fs::read_dir(&root).map_or(true, |mut entries| entries.next().is_some())
         {
-            return Err(conflict(format!(
-                "{} 在迁移准备期间被占用或已改变，本次未做任何改动；请重试",
-                root.display()
-            )));
+            return Err(conflict(text(
+                &format!(
+                    "{} 在迁移准备期间被占用或已改变，本次未做任何改动；请重试",
+                    root.display()
+                ),
+                &format!(
+                    "{} was taken or changed while preparing the migration. No changes were made. Try again",
+                    root.display()
+                ),
+            ).to_owned()));
         }
     }
     for (_, to) in &copies {
         if to != &root && fs::symlink_metadata(to).is_ok() {
-            return Err(conflict(format!(
-                "{} 在迁移准备期间被占用，本次未做任何改动；请重试",
-                to.display()
-            )));
+            return Err(conflict(text(
+                &format!(
+                    "{} 在迁移准备期间被占用，本次未做任何改动；请重试",
+                    to.display()
+                ),
+                &format!(
+                    "{} was taken while preparing the migration. No changes were made. Try again",
+                    to.display()
+                ),
+            ).to_owned()));
         }
     }
     // A write that finished just before the lock may have added a top-level entry: record it so
     // a rollback still removes everything this move creates.
     if copy_source {
-        for entry in
-            fs::read_dir(&source).map_err(|err| conflict(format!("无法读取员工根目录：{err}")))?
-        {
-            let entry = entry.map_err(|err| conflict(format!("读取员工根目录失败：{err}")))?;
+        for entry in fs::read_dir(&source).map_err(|err| {
+            conflict(format!(
+                "{}{err}",
+                text("无法读取员工根目录：", "Cannot read the Specialist root: ")
+            ))
+        })? {
+            let entry = entry.map_err(|err| {
+                conflict(format!(
+                    "{}{err}",
+                    text(
+                        "读取员工根目录失败：",
+                        "Failed to read the Specialist root: "
+                    )
+                ))
+            })?;
             let dest = root.join(entry.file_name());
             if copies.iter().any(|(_, to)| to != &root && to == &dest) {
-                return Err(conflict(format!(
-                    "{} 在迁移准备期间出现同名目录冲突，本次未做任何改动；请重试",
-                    dest.display()
-                )));
+                return Err(conflict(text(
+                    &format!(
+                        "{} 在迁移准备期间出现同名目录冲突，本次未做任何改动；请重试",
+                        dest.display()
+                    ),
+                    &format!(
+                        "A directory with the same name appeared at {} while preparing the migration. No changes were made. Try again",
+                        dest.display()
+                    ),
+                ).to_owned()));
             }
             let path = dest.display().to_string();
             if !created.contains(&path) {
@@ -676,25 +899,53 @@ pub(super) fn begin<'a>(
     if create_source {
         match fs::symlink_metadata(&root) {
             Err(ref err) if err.kind() == std::io::ErrorKind::NotFound => {
-                create_private_dir(&root)
-                    .map_err(|err| StoreError::internal(format!("无法创建员工根目录：{err}")))?;
+                create_private_dir(&root).map_err(|err| {
+                    StoreError::internal(format!(
+                        "{}{err}",
+                        text(
+                            "无法创建员工根目录：",
+                            "Cannot create the Specialist root: "
+                        )
+                    ))
+                })?;
             }
             Ok(meta) if meta.is_dir() && store::plain_entry(&meta) => {}
             _ => {
-                return Err(conflict(format!(
-                    "员工根目录 {} 在迁移准备期间发生变化，本次未做任何改动；请重试",
-                    root.display()
-                )));
+                return Err(conflict(text(
+                    &format!(
+                        "员工根目录 {} 在迁移准备期间发生变化，本次未做任何改动；请重试",
+                        root.display()
+                    ),
+                    &format!(
+                        "The Specialist root {} changed while preparing the migration. No changes were made. Try again",
+                        root.display()
+                    ),
+                ).to_owned()));
             }
         }
     }
 
     for (from, to) in &copies {
         if to != &root {
-            create_private_dir(to)
-                .map_err(|err| StoreError::internal(format!("无法创建 {}：{err}", to.display())))?;
+            create_private_dir(to).map_err(|err| {
+                StoreError::internal(
+                    text(
+                        &format!("无法创建 {}：{err}", to.display()),
+                        &format!("Cannot create {}: {err}", to.display()),
+                    )
+                    .to_owned(),
+                )
+            })?;
         }
-        copy_verified(from, to).map_err(|err| conflict(format!("{err}；原目录与原配置保留")))?;
+        copy_verified(from, to).map_err(|err| {
+            conflict(
+                text(
+                    &format!("{err}；原目录与原配置保留"),
+                    &format!("{err}. The original directory and settings were kept"),
+                )
+                .to_owned(),
+            )
+        })?;
     }
 
     file.version = BOTS_VERSION;

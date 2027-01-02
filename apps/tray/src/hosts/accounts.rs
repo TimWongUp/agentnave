@@ -2,6 +2,7 @@
 //! folder carries AgentNave's connection, Skills and rules like any other boss row, and nothing of
 //! the user's own configuration.
 use super::Hosts;
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -15,9 +16,16 @@ fn locked<T>(
     run: impl FnOnce(&mut Hosts) -> Result<T, String>,
 ) -> Result<T, String> {
     let mut guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
-    let hosts = guard.as_mut().ok_or("宿主接入尚未初始化")?;
+    let hosts = guard.as_mut().ok_or(text(
+        "宿主接入尚未初始化",
+        "Host integration is not initialized",
+    ))?;
     if hosts.uninstalling {
-        return Err("卸载已开始，请完成卸载或重新打开 App".into());
+        return Err(text(
+            "卸载已开始，请完成卸载或重新打开 App",
+            "Uninstall is in progress. Finish uninstalling or reopen the app",
+        )
+        .into());
     }
     run(hosts)
 }
