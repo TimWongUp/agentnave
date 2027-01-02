@@ -142,6 +142,12 @@ class Host:
         self.writer.write(json.dumps(message).encode() + b"\n")
         self.writer.flush()
 
+    def publish_connection(self) -> None:
+        """Wait for any flushed reply to finish updating relay state, then publish."""
+        with self.relay.out_lock:
+            pass
+        self.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+
     @contextlib.contextmanager
     def activity_parked(self) -> Generator[None]:
         """Hold the relay's periodic activity probe so the connection file's content stays put.
@@ -603,7 +609,7 @@ def test_connection_names_the_boss_chats_it_spoke_for(tmp_path: Path) -> None:
         host.call("tools/list")
         for chat in ("chat-1", "chat-2", "chat-1"):
             host.call("tools/call", {"name": "whoami", "arguments": {"manager_session_id": chat}})
-        host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+        host.publish_connection()
         (path,) = data.glob("connections/*.json")
         bosses = json.loads(path.read_bytes())["bosses"]
     finally:
@@ -622,10 +628,11 @@ def test_connection_counts_calls_that_declare_tasks(tmp_path: Path) -> None:
     without = {**meta, "io.modelcontextprotocol/clientCapabilities": {"secret": "private"}}
 
     def receipt() -> dict[str, Any]:
-        host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+        host.publish_connection()
         (path,) = data.glob("connections/*.json")
-        assert b"private" not in path.read_bytes()
-        return json.loads(path.read_bytes())
+        body = path.read_bytes()
+        assert b"private" not in body
+        return json.loads(body)
 
     try:
         host.call("tools/list", {"_meta": meta})
@@ -651,7 +658,7 @@ def test_connection_boss_falls_back_to_host_env_like_the_service(
             host.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
             host.call("tools/list")
             host.call("tools/call", {"name": "whoami", "arguments": arguments})
-            host.relay._publish_connection()  # pyright: ignore[reportPrivateUsage]
+            host.publish_connection()
             (path,) = data.glob("connections/*.json")
             return json.loads(path.read_bytes())
         finally:

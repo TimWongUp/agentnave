@@ -55,6 +55,12 @@ def mark(text):
         with open(marker, "w") as handle:
             handle.write(text)
 
+def sync():
+    # Round-trip through pi_rpc so prior stdout events (prompt response, compaction_start)
+    # are processed before the test sees the marker and sends a steer on stdin.
+    out(type="extension_ui_request", id="sync", method="confirm", title="sync")
+    take("extension_ui_response")
+
 def state(rid, streaming=False):
     respond("get_state", rid, data={"sessionId": "pi-session-1", "isStreaming": streaming,
             "isCompacting": False, "pendingMessageCount": 0})
@@ -102,6 +108,7 @@ if case in ("normal", "slow", "foreign"):
     settle()
 elif case in ("steer", "reject", "cancel"):
     out(type="tool_execution_start", toolCallId="t1", toolName="bash", args={})
+    sync()
     mark("tool")
     steer = take("prompt")
     if case == "reject":
@@ -138,6 +145,7 @@ elif case in ("compaction", "compaction-race"):
     out(type="tool_execution_start", toolCallId="t1", toolName="bash", args={})
     if case == "compaction":
         out(type="compaction_start", reason="threshold")
+        sync()
         mark("compacting")
         try:
             early = inbox.get(timeout=1.5)
@@ -145,6 +153,7 @@ elif case in ("compaction", "compaction-race"):
             early = None
         assert early is None, ("sent while compacting", early)
     else:
+        sync()
         mark("tool")
         raced = take("prompt")
         out(type="compaction_start", reason="threshold")
