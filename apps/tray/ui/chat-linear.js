@@ -247,17 +247,23 @@ const Linear = (() => {
     // Nobody comes or goes while the reader is on the list.
     held = Boolean(placed) && !AN.isHidden() && (inside || focused()) && JSON.stringify(placed) !== JSON.stringify(next);
     if (!held) placed = next;
-    else for (const u of all) if (u.team && !open(u.d)) placed.teams[u.id] = next.teams[u.id]; // but who is behind a folded row nobody sees: opened now, it has them all
+    else {
+      const { teams } = placed;
+      for (const u of all) if (u.team && !open(u.d)) teams[u.id] = next.teams[u.id]; // but who is behind a folded row nobody sees: opened now, it has them all
+      // Whoever another lead has called stays where they were read until that lead's row is opened, and then is there and here no more.
+      for (const u of all) if (u.team && open(u.d)) {
+        const theirs = new Set((teams[u.id] || []).filter((key) => next.teams[u.id].includes(key)));
+        for (const id of Object.keys(teams)) if (id !== u.id) teams[id] = teams[id].filter((key) => !theirs.has(ctx.aliases.get(key) || key));
+      }
+    }
 
     const boss = drawBoss(c, n, sel?.kind === "boss"), there = (list, of) => list.map((id) => of.get(ctx.aliases.get(id) || id)).filter(Boolean);
     if (boss.row.parentNode !== root) root.prepend(boss.row);
-    // Whoever is another's by now is told so where they were read, until that team is opened.
-    const teamOf = (w) => { const team = ctx.teams.get(w.key); return team?.lead === w ? null : team; };
-    const stays = (w, team) => { const now = teamOf(w); return !now || now === team || !open(now.lead) || !placed.teams[now.lead.key]?.includes(w.key); };
+    const teamOf = (w) => { const team = ctx.teams.get(w.key); return team?.lead === w ? null : team; }; // by now, wherever they are read
     const show = (u) => {
       if (u.r) return drawRoom(u.r, ctx, chosen).el;
       const rec = drawDesk(u.d, ctx, u.team, chosen), isOpen = u.team && open(u.d);
-      const members = isOpen ? there(keysOf(u.d).map((key) => placed.teams[key]).find(Boolean) || [], ctx.desks).filter((w) => stays(w, u.team)).map((w) => drawDesk(w, ctx, teamOf(w), chosen).el) : [];
+      const members = isOpen ? there(keysOf(u.d).map((key) => placed.teams[key]).find(Boolean) || [], ctx.desks).map((w) => drawDesk(w, ctx, teamOf(w), chosen).el) : [];
       reconcile(rec.team, members);
       reconcile(rec.el, members.length ? [rec.row, rec.team] : [rec.row]);
       rec.row.classList.toggle("holds", !isOpen && u.id !== chosen && has(u));

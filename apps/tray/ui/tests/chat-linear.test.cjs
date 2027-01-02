@@ -301,6 +301,12 @@ test("whoever opens a team while on the list sees who is in it by now, and who h
   assert.doesNotMatch(o.read("new"), /由 组 A 派出/);
   o.fold("B").click();
   assert.deepEqual([members("A").includes("new"), members("B").includes("new")], [false, true], "that team opened, they are there, and nowhere twice");
+  o.fold("B").click();
+  assert.deepEqual([members("A"), members("B"), o.fold("A").textContent], [["old"], [], "组长 · 1 人"], "folded again, they do not go back");
+  o.draw(moved(under("new", "B", "running")));
+  assert.deepEqual(members("A"), ["old"], "nor with the next poll");
+  o.fold("B").click();
+  assert.deepEqual([members("A"), members("B").includes("new")], [["old"], true]);
   o.draw(moved({ ...desk("new", "running"), swarm: null }));
   assert.doesNotMatch(o.read("new"), /派出/, "the supervisor's own by now");
   // The same where the row they go to is above the one they were read in.
@@ -312,6 +318,9 @@ test("whoever opens a team while on the list sees who is in it by now, and who h
   assert.deepEqual([members("A"), members("B").includes("new")], [[], true]);
   o.fold("A").click();
   assert.deepEqual([members("A").includes("new"), members("B").includes("new")], [true, false]);
+  o.fold("A").click();
+  assert.deepEqual([members("A"), members("B").includes("new")], [[], false]);
+  o.fold("A").click();
   o.draw(moved({ ...desk("new", "running"), swarm: null }));
   leave();
   assert.deepEqual([o.people(), members("A"), members("B")].map((keys) => keys.filter((key) => key === "new").length), [1, 0, 0]);
