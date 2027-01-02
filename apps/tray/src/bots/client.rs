@@ -707,6 +707,7 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "memory_dream".to_owned(),
                     source: "tray-dream".to_owned(),
+                    count: Some(1),
                     summary: "记忆页的做梦正在运行".to_owned(),
                     action: "请等待做梦结束后再重试".to_owned(),
                 });
@@ -719,6 +720,7 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "bot_import".to_owned(),
                         source: format!("bot:{}", job.bot),
+                        count: Some(1),
                         summary: format!("Bot {} 正在导入记忆", job.bot),
                         action: "请等待记忆导入完成，或取消导入任务".to_owned(),
                     });
@@ -736,6 +738,7 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
+                count: None,
                 summary: "托盘本地私有服务通道正在启动，状态尚未确认".to_owned(),
                 action: "请稍候片刻确认无未结任务后再重试".to_owned(),
             });
@@ -751,6 +754,7 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_probing".to_owned(),
                 source: "tray-private-service".to_owned(),
+                count: None,
                 summary: "正在探测本机 AgentNave 服务的协议能力".to_owned(),
                 action: "请等待当前探测完成后再重试".to_owned(),
             });
@@ -799,6 +803,7 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_busy".to_owned(),
                         source: "tray-private-service".to_owned(),
+                        count: None,
                         summary: "探测期间托盘私有服务通道已启动或有新任务进入".to_owned(),
                         action: "请等待当前任务完成后再重试".to_owned(),
                     });
@@ -862,6 +867,7 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
+                count: None,
                 summary: "预览版只读：不会启动本地服务探测或升级 bots.json".to_owned(),
                 action: "请在正式版中进行该操作".to_owned(),
             });
@@ -871,6 +877,7 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
+                count: None,
                 summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
                 action: "请重新打开应用后再试".to_owned(),
             });
@@ -890,6 +897,7 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_unverified".to_owned(),
                         source: "tray-private-service".to_owned(),
+                        count: None,
                         summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
                         action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
                             .to_owned(),
@@ -904,6 +912,7 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
+                    count: None,
                     summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
                     action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
                         .to_owned(),
@@ -923,6 +932,7 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
+                    count: None,
                     summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
                     action: "请重新打开应用后再试".to_owned(),
                 });
@@ -938,6 +948,7 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
+                count: None,
                 summary: format!("无法初始化本机 AgentNave 服务探测通道：{err}"),
                 action:
                     "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
@@ -1189,6 +1200,7 @@ fn inspect_client_for_preflight(
         blockers.push(crate::update::Blocker {
             kind: "tray_service_busy".to_owned(),
             source: "tray-private-service".to_owned(),
+            count: Some(before_pending as u64),
             summary: format!("托盘私有服务通道仍有 {before_pending} 个在途请求正在处理"),
             action: "请等待当前记忆保存或导入请求返回后再重试".to_owned(),
         });
@@ -1217,6 +1229,7 @@ fn inspect_client_for_preflight(
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_busy".to_owned(),
                         source: "tray-private-service".to_owned(),
+                        count: None,
                         summary: if rpc_traffic {
                             "探测期间托盘私有服务通道有新的在途请求往来".to_owned()
                         } else {
@@ -1232,6 +1245,7 @@ fn inspect_client_for_preflight(
                                 .unwrap_or("tray_service_busy")
                                 .to_owned(),
                             source: "tray-private-service".to_owned(),
+                            count: item["count"].as_u64(),
                             summary: item["summary"]
                                 .as_str()
                                 .unwrap_or("托盘私有服务仍有未结工作")
@@ -1249,6 +1263,7 @@ fn inspect_client_for_preflight(
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unsupported_bots_format".to_owned(),
                     source: "tray-private-service".to_owned(),
+                    count: None,
                     summary: format!(
                         "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"
                     ),
@@ -1260,6 +1275,7 @@ fn inspect_client_for_preflight(
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
+                count: None,
                 summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
                 action: "请确认本机 AgentNave 服务已正常安装、且记忆导入已收尾或取消后再重试"
                     .to_owned(),

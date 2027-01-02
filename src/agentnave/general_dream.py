@@ -558,6 +558,10 @@ class DreamResult:
     changed: tuple[str, ...] = ()
     alerts: tuple[str, ...] = ()
     run_id: str | None = None
+    status_code: str | None = None
+    reason_code: str | None = None
+    stats: dict[str, int] | None = None
+    changed_memory: bool = False
 
 
 @dataclass(slots=True)
@@ -2342,6 +2346,56 @@ def _summary(plan: DreamPlan, status: RunStatus) -> str:
     return text + "。"
 
 
+def _run_stats(plan: DreamPlan, total_sources: int) -> dict[str, int]:
+    added = 0
+    removed = 0
+    splits = 0
+    memory_applied = 0
+    lesson_applied = 0
+    for op in plan.applied:
+        page = op.get("page")
+        if isinstance(page, str) and is_repo_page(page):
+            lesson_applied += 1
+            continue
+        memory_applied += 1
+        action = op.get("action")
+        if action == "add":
+            added += 1
+        elif action == "retire":
+            removed += 1
+        elif action == "replace":
+            added += 1
+            removed += 1
+        elif action == "split":
+            splits += 1
+    adoptable = sum(1 for item in plan.unapplied if item.get("adoptable") is True)
+    return {
+        "sources": total_sources,
+        "applied": len(plan.applied),
+        "memory_applied": memory_applied,
+        "lesson_applied": lesson_applied,
+        "added": added,
+        "removed": removed,
+        "splits": splits,
+        "unapplied": len(plan.unapplied),
+        "adoptable": adoptable,
+        "deferred": plan.deferred,
+        "unsliceable": len(plan.unsliceable),
+    }
+
+
+def _run_codes(plan: DreamPlan, status: RunStatus, stats: dict[str, int]) -> tuple[str, str | None]:
+    if status == "failed":
+        return "failed", "batch_failed"
+    if status == "conflict":
+        return "conflict", "deferred_conflict"
+    if status == "skipped":
+        return "skipped", "no_new_sources"
+    if stats["memory_applied"] == 0 and stats["lesson_applied"] == 0:
+        return "no_changes", None
+    return "completed", None
+
+
 def _run_record(plan: DreamPlan, status: RunStatus, summary: str, at: str) -> dict[str, object]:
     sources = list(plan.source_records)
     sources += [
@@ -2360,7 +2414,9 @@ def _run_record(plan: DreamPlan, status: RunStatus, summary: str, at: str) -> di
         }
         for source, reason in plan.unsliceable
     ]
-    return {
+    stats = _run_stats(plan, len(sources))
+    status_code, reason_code = _run_codes(plan, status, stats)
+    record: dict[str, object] = {
         "run_id": plan.run_id,
         "scope": GENERAL_SCOPE,
         "bot": None,
@@ -2368,6 +2424,8 @@ def _run_record(plan: DreamPlan, status: RunStatus, summary: str, at: str) -> di
         "day": plan.day,
         "at": at,
         "status": status,
+        "status_code": status_code,
+        "stats": stats,
         "summary": summary,
         "sources": sources,
         "digests": plan.digests,
@@ -2376,6 +2434,9 @@ def _run_record(plan: DreamPlan, status: RunStatus, summary: str, at: str) -> di
         "files": [{"file": page, **hashes} for page, hashes in plan.files.items()],
         "undone": False,
     }
+    if reason_code is not None:
+        record["reason_code"] = reason_code
+    return record
 
 
 def _status(plan: DreamPlan, outcome: Literal["completed", "failed"]) -> RunStatus:
@@ -2401,7 +2462,13 @@ def finish(
     try:
         _refuse_preview()
         if plan.state != "ready" or plan.lock is None or plan.lock.closed:
-            return DreamResult(status="skipped", summary=plan.summary, journal_path=None)
+            return DreamResult(
+                status="skipped",
+                summary=plan.summary,
+                journal_path=None,
+                status_code="skipped",
+                reason_code="no_new_sources",
+            )
         with _locked_state(plan):
             for batch in plan.batches:
                 if not batch.settled:
@@ -2413,12 +2480,14 @@ def finish(
                 text = summary
             at = _iso(when)
             _write_state(plan.data_root, plan.store, when)
-            write_run_record(plan.data_root, _run_record(plan, status, text, at))
+            record = _run_record(plan, status, text, at)
+            write_run_record(plan.data_root, record)
             prune_old_records(plan.data_root, when)
             journal: Path | None = None
             if status != "failed":
                 _append_journal(plan.journal_path, _journal_block(plan, status, when), plan.day)
                 journal = plan.journal_path
+            stats = cast(dict[str, int], record["stats"])
             return DreamResult(
                 status=status,
                 summary=text,
@@ -2426,6 +2495,10 @@ def finish(
                 changed=tuple(plan.landed),
                 alerts=tuple(plan.alerts),
                 run_id=plan.run_id,
+                status_code=cast(str, record["status_code"]),
+                reason_code=cast(str | None, record.get("reason_code")),
+                stats=stats,
+                changed_memory=stats["memory_applied"] > 0,
             )
     finally:
         _release(plan.lock)

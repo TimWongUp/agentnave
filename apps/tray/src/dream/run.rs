@@ -164,21 +164,24 @@ fn save(job: &Job, last: &Value) {
     }
 }
 
-fn item_result(outcome: Result<Value, CallFailure>) -> (String, String, bool) {
+fn item_result(outcome: Result<Value, CallFailure>) -> (String, String, Option<Value>, bool) {
     match outcome {
         Ok(value) => {
             let summary = value["summary"].as_str().unwrap_or_default().to_owned();
             match value["status"].as_str() {
-                Some(status) if STATUSES.contains(&status) => (status.to_owned(), summary, false),
+                Some(status) if STATUSES.contains(&status) => {
+                    (status.to_owned(), summary, Some(value), false)
+                }
                 _ => (
                     "unknown".to_owned(),
                     format!("服务返回了无法识别的结果：{value}"),
+                    None,
                     true,
                 ),
             }
         }
-        Err(CallFailure::Rejected(error)) => ("failed".to_owned(), error, false),
-        Err(CallFailure::Unknown(error)) => ("unknown".to_owned(), error, true),
+        Err(CallFailure::Rejected(error)) => ("failed".to_owned(), error, None, false),
+        Err(CallFailure::Unknown(error)) => ("unknown".to_owned(), error, None, true),
     }
 }
 
@@ -245,9 +248,18 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
             run_arguments(job, &day, bot.as_deref(), scope),
             ITEM_TIMEOUT,
         );
-        let (status, summary, unknown) = item_result(outcome);
+        let (status, summary, raw, unknown) = item_result(outcome);
         items[index]["status"] = json!(status);
         items[index]["summary"] = json!(summary);
+        if let Some(value) = raw {
+            for field in ["status_code", "reason_code", "stats", "changed"] {
+                if let Some(v) = value.get(field)
+                    && !v.is_null()
+                {
+                    items[index][field] = v.clone();
+                }
+            }
+        }
         // The service may still be working on this item: starting the next one would no longer
         // be one at a time.
         if unknown {

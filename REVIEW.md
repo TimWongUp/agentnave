@@ -25,7 +25,7 @@
 | 数据根文件、SQLite schema 与迁移 | 字段、版本、迁移、写入方或锁顺序 | 深审 | 契约与兼容、并发与状态 |
 | `apps/tray/src/hosts/`、`apps/tray/src/update/` | 宿主接管写入事务、Skill/规则块正文与替换、更新回滚 | 深审 | 信任与数据、并发与状态、平台、架构与文档 |
 | Adapter 权限/参数映射；MCP schema、回执与 Skill 正文 | CLI 参数映射、公开字段或主管可见指令 | 标准 | 契约与兼容、规格与范围 |
-| `tests/test_architecture_invariants.py`、`scripts/review_checks.py`、`scripts/ci_scope.py`（含 `PLATFORM_CODE`）、`docs/testing/dispatch-baseline.json` | 放宽断言、新增豁免、调宽阈值、缩小扫描或本机补跑范围、修改基准；普通新增测试或重构不自动抬级 | 标准（改变检查机制本身为深审） | 规格与范围、测试 |
+| `tests/test_architecture_invariants.py`、`scripts/review_checks.py`、`scripts/review_cjk.py`、`scripts/ci_scope.py`（含 `PLATFORM_CODE`）、`docs/testing/dispatch-baseline.json` | 放宽断言、新增豁免、调宽阈值、缩小扫描或本机补跑范围、修改基准；普通新增测试或重构不自动抬级 | 标准（改变检查机制本身为深审） | 规格与范围、测试 |
 
 ## 不报
 

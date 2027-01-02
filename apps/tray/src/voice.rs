@@ -61,28 +61,43 @@ fn client() -> Result<reqwest::blocking::Client, String> {
 }
 
 fn http(request: reqwest::blocking::RequestBuilder, key: &str) -> Result<Vec<u8>, String> {
-    let response = request
-        .send()
-        .map_err(|_| "语音请求失败，请检查网络或代理".to_string())?;
+    let response = request.send().map_err(|_| {
+        coded_err(
+            "voice.network_error",
+            "Voice request failed; check network or proxy",
+        )
+    })?;
     let status = response.status();
     let bytes = response
         .bytes()
-        .map_err(|_| "无法读取语音响应".to_string())?;
+        .map_err(|_| coded_err("voice.invalid_response", "Failed to read voice response"))?;
     if !status.is_success() {
         let code = status.as_u16();
         return Err(match code {
-            401 | 403 => {
-                "语音服务密钥无效或无权限，请到「设置 → 语音播报」核对并重新保存 API 密钥".into()
-            }
-            402 => "语音服务余额不足或账单异常，请检查账户余额后再试".into(),
-            429 => "语音服务请求过快或额度已用完，请稍后再试".into(),
-            500..=599 => format!("语音服务暂时不可用（{code}），请稍后重试"),
+            401 | 403 => coded_err(
+                "voice.auth_failed",
+                "Voice API key is invalid or unauthorized",
+            ),
+            402 => coded_err(
+                "voice.insufficient_balance",
+                "Insufficient voice service balance or billing issue",
+            ),
+            429 => coded_err(
+                "voice.rate_limited",
+                "Voice service rate limit or quota reached",
+            ),
+            500..=599 => coded_err_with(
+                "voice.service_unavailable",
+                "status",
+                &code.to_string(),
+                format!("Voice service temporarily unavailable ({code})"),
+            ),
             _ => {
                 let detail = String::from_utf8_lossy(&bytes);
                 let safe = if key.is_empty() {
                     detail.to_string()
                 } else {
-                    detail.replace(key, "[密钥]")
+                    detail.replace(key, "[redacted]")
                 };
                 let brief: String = safe
                     .split_whitespace()
@@ -91,11 +106,12 @@ fn http(request: reqwest::blocking::RequestBuilder, key: &str) -> Result<Vec<u8>
                     .chars()
                     .take(160)
                     .collect();
-                if brief.is_empty() {
-                    format!("语音服务请求失败（{code}），请检查语音设置后重试")
+                let msg = if brief.is_empty() {
+                    format!("Voice service request failed ({code})")
                 } else {
-                    format!("语音服务请求失败（{code}），请检查语音设置后重试：{brief}")
-                }
+                    format!("Voice service request failed ({code}): {brief}")
+                };
+                coded_err_with("voice.request_failed", "status", &code.to_string(), msg)
             }
         });
     }
@@ -144,7 +160,12 @@ fn catalog(settings: &Value, keys: &Value, engine: &str, kind: &str) -> Result<V
     let key = keys[engine]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or("请先保存所选引擎的 API 密钥")?;
+        .ok_or_else(|| {
+            coded_err(
+                "voice.api_key_missing",
+                "Save the API key for the selected voice engine first",
+            )
+        })?;
     let cache_key =
         storage::hash(&json!([engine, kind, settings["minimax_region"], key]).to_string());
     let cached = {
@@ -179,6 +200,36 @@ fn listed(items: &[Voice]) -> Value {
             .map(|v| json!({"id":v.id,"name":v.name}))
             .collect(),
     )
+}
+
+fn coded_err(code: &str, message: impl AsRef<str>) -> String {
+    format!("@{code}@{}", message.as_ref())
+}
+
+fn coded_err_with(code: &str, key: &str, val: &str, message: impl AsRef<str>) -> String {
+    format!("@{code}|{key}={val}@{}", message.as_ref())
+}
+
+fn parse_coded_err(raw: &str) -> Option<(&str, Value, &str)> {
+    let rest = raw.strip_prefix('@')?;
+    let (head, msg) = rest.split_once('@')?;
+    if !head.starts_with("voice.") {
+        return None;
+    }
+    if let Some((code, pair)) = head.split_once('|')
+        && let Some((k, v)) = pair.split_once('=')
+    {
+        return Some((code, json!({k: v}), msg));
+    }
+    Some((head, Value::Null, msg))
+}
+
+fn voice_error_response(status: u16, message: &str) -> Response {
+    if let Some((code, params, clean)) = parse_coded_err(message) {
+        Response::error_code(status, code, params, clean)
+    } else {
+        Response::error(status, message)
+    }
 }
 
 pub fn get(shared: &Path, path: &str) -> Response {
@@ -219,7 +270,7 @@ pub fn get(shared: &Path, path: &str) -> Response {
     })();
     match result {
         Ok(value) => Response::json(&value),
-        Err(error) => Response::error(400, &error),
+        Err(error) => voice_error_response(400, &error),
     }
 }
 
@@ -234,7 +285,12 @@ pub(crate) fn extension_refusal(shared: &Path, path: &str) -> Option<Response> {
 }
 
 fn extension_off() -> Response {
-    Response::error(409, "语音播报扩展未开启，请先在「设置 → 扩展」开启")
+    Response::error_code(
+        409,
+        "voice.extension_off",
+        Value::Null,
+        "Voice playback extension is off",
+    )
 }
 
 pub fn request(
@@ -291,7 +347,7 @@ pub fn request(
     };
     match result {
         Ok(response) => response,
-        Err(error) => Response::error(400, &error),
+        Err(error) => voice_error_response(400, &error),
     }
 }
 
@@ -328,7 +384,12 @@ fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
     let key = keys[engine]
         .as_str()
         .filter(|key| !key.is_empty())
-        .ok_or("请先保存所选引擎的 API 密钥")?;
+        .ok_or_else(|| {
+            coded_err(
+                "voice.api_key_missing",
+                "Save the API key for the selected voice engine first",
+            )
+        })?;
     let scene = scene::Scene::of(payload, boss);
     let text = match to_summarize {
         Some(full_text) => {

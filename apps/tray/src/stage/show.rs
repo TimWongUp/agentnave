@@ -304,9 +304,10 @@ impl Group {
         let manager = matches!(kind, "task" | "host");
         let absent = kind == "absent";
         let host = show.item.host.as_deref();
-        let who = if forwarded {
+        let mut who = if forwarded {
             let mut who = manager_speaker(entry, host, "");
             who["label"] = json!("主管转发");
+            who["label_code"] = json!("stage.manager_forward");
             who
         } else if manager {
             manager_speaker(entry, host, self.manager_label())
@@ -315,6 +316,9 @@ impl Group {
         } else {
             speaker("system", "", "", "系统")
         };
+        if !forwarded && !manager && !has_seat {
+            who["label_code"] = json!("stage.system");
+        }
         let mut msg = Self::message(
             format!("{conversation}:entry:{index}"),
             time,
@@ -337,6 +341,9 @@ impl Group {
                 text(entry, "text")
             },
         );
+        if absent {
+            msg["text_code"] = json!("stage.absent");
+        }
         if kind != "host" && entry["round"].as_u64().is_some_and(|r| r > 0) {
             msg["round"] = entry["round"].clone();
         }
@@ -594,6 +601,9 @@ impl Group {
                 },
             );
             msg["status"] = json!(status);
+            if !answered {
+                msg["text_code"] = json!(format!("stage.status.{status}"));
+            }
             msg["round"] = json!(round);
             msg["detail"] = json!(text(run, "error"));
             msg["focus"] = show.focus(id);

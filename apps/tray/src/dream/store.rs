@@ -18,7 +18,7 @@ const RECENT_ADOPT_WINDOW_US: i64 = 24 * 60 * 60 * 1_000_000;
 const DEFAULT_TIME: (u32, u32) = (23, 30);
 const SEAT_MAX: usize = 128;
 const NAME_MAX: usize = 128;
-const AUDIT_RUN_KEYS: [&str; 15] = [
+const AUDIT_RUN_KEYS: [&str; 18] = [
     "version",
     "run_id",
     "scope",
@@ -26,6 +26,9 @@ const AUDIT_RUN_KEYS: [&str; 15] = [
     "day",
     "at",
     "status",
+    "status_code",
+    "reason_code",
+    "stats",
     "summary",
     "sources",
     "digests",
@@ -412,6 +415,17 @@ pub(crate) fn has_actual_change(record: &Value) -> bool {
     }
     record["items"].as_array().is_some_and(|items| {
         items.iter().any(|item| {
+            if item["status"] == "completed" {
+                if let Some(changed) = item["changed"].as_bool() {
+                    return changed;
+                }
+                if let Some(applied) = item["stats"]["memory_applied"].as_u64() {
+                    return applied > 0;
+                }
+                if item["status_code"].as_str() == Some("no_changes") {
+                    return false;
+                }
+            }
             item["status"] == "completed"
                 && !(item["bot"].is_null()
                     && item["summary"]

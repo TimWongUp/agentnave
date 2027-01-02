@@ -177,6 +177,37 @@ fn notes_keep_the_releases_after_this_app_newest_first() {
 }
 
 #[test]
+fn notes_preserve_bilingual_notes_i18n_and_keep_legacy_string_compatibility() {
+    let body = json!([
+        {
+            "version": "1.23.0",
+            "notes": "- 中文更新说明",
+            "notes_i18n": {"zh": "- 中文更新说明", "en": "- English release notes"}
+        },
+        {
+            "version": "1.22.2",
+            "notes": "- 旧版纯中文说明"
+        },
+        {
+            "version": "1.22.3",
+            "notes_i18n": {"zh": "- 仅中文双语字段"}
+        },
+    ])
+    .to_string();
+    let notes = release_notes(Some(&body), "1.22.1", "1.23.0");
+    let items = notes["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["version"], "1.23.0");
+    assert_eq!(items[0]["notes_i18n"]["en"], "- English release notes");
+    assert_eq!(items[0]["notes"], "- 中文更新说明");
+    assert_eq!(items[1]["version"], "1.22.3");
+    assert_eq!(items[1]["notes_i18n"]["zh"], "- 仅中文双语字段");
+    assert_eq!(items[2]["version"], "1.22.2");
+    assert_eq!(items[2]["notes"], "- 旧版纯中文说明");
+    assert!(items[2]["notes_i18n"].is_null());
+}
+
+#[test]
 fn the_updated_version_is_read_once() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path().join("app-data");

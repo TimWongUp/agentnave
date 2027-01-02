@@ -690,12 +690,12 @@ fn every_message_is_summarized_and_a_failed_summary_stops_with_error() {
         directory.path(),
         &json!({"family":null,"text":"这是一句短话。","full":true}),
     ));
-    assert_eq!(short, "请先保存所选引擎的 API 密钥");
+    assert!(short.starts_with("@voice.api_key_missing@"), "{short}");
     let long = error(speak(
         directory.path(),
         &json!({"family":null,"text":"字".repeat(51),"full":true}),
     ));
-    assert_eq!(long, "请先保存所选引擎的 API 密钥");
+    assert!(long.starts_with("@voice.api_key_missing@"), "{long}");
 
     let server = FakeServer::start(2, |_| Reply {
         status: 500,
@@ -744,19 +744,19 @@ fn summary_limits_and_magpie_config_are_explicit() {
     });
     storage::save_settings(directory.path(), &settings).unwrap();
     // A very long message is no longer refused; it still needs the engine's key.
-    assert_eq!(
+    assert!(
         error(speak(
             directory.path(),
             &json!({"family":null,"text":"字".repeat(30_001),"full":true}),
-        )),
-        "请先保存所选引擎的 API 密钥"
+        ))
+        .starts_with("@voice.api_key_missing@")
     );
-    assert_eq!(
+    assert!(
         error(speak(
             directory.path(),
             &json!({"family":null,"text":"字".repeat(51),"full":true,"preview":true}),
-        )),
-        "请先保存所选引擎的 API 密钥"
+        ))
+        .starts_with("@voice.api_key_missing@")
     );
     assert_eq!(
         super::super::request(
@@ -789,7 +789,10 @@ fn each_platform_keeps_its_own_key_and_needs_one() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let settings = json!({"provider":"deepseek"});
-    assert!(error_of(endpoint_at(&settings, "", None)).contains("DeepSeek"));
+    assert!(
+        error_of(endpoint_at(&settings, "", None))
+            .contains("voice.summary_key_missing|platform=deepseek")
+    );
     let (base, key, magpie) = endpoint_at(&settings, "k", None).unwrap();
     assert_eq!(
         (base.as_str(), key.as_str(), magpie),

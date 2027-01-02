@@ -206,21 +206,7 @@
   }
 
   async function load(path, { timeoutMs = 0 } = {}) {
-    const data = await fetchJson(path, { timeoutMs });
-    return root.lang.startsWith("en") ? englishLabels(data) : data;
-  }
-  // The tray names desktop hosts in Chinese ("Claude 桌面"); the English interface shows "Claude Desktop".
-  function englishLabels(value) {
-    if (Array.isArray(value)) value.forEach(englishLabels);
-    else if (value && typeof value === "object") {
-      for (const [key, item] of Object.entries(value)) {
-        const name = (text) => typeof text === "string" ? text.replace(/ 桌面$/, " Desktop") : text;
-        if (key === "label" || key === "previous_label") value[key] = name(item);
-        else if (key === "labels" && Array.isArray(item)) value[key] = item.map(name);
-        else englishLabels(item);
-      }
-    }
-    return value;
+    return fetchJson(path, { timeoutMs });
   }
   const href = (path) => path;
 
@@ -233,10 +219,15 @@
       },
       body: JSON.stringify(body || {}),
     });
-    if (!response.ok)
-      throw Object.assign(new Error((await response.json().catch(() => ({}))).error || String(response.status)), {
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const msg = window.AN?.i18nCodes?.errorMessage?.(data, String(response.status)) || data.error || String(response.status);
+      throw Object.assign(new Error(msg), {
         status: response.status,
+        code: data.code || null,
+        params: data.params || null,
       });
+    }
     return response.json();
   }
 
@@ -1285,10 +1276,18 @@
     return clean ? L(`${name} · 干净`, `${name} · clean`) : name || L("默认账号", "Default account");
   };
   // A workspace is named by its CLI/app display title or first dispatch's title; where it runs is the boss's CLI and project.
-  const chatName = (g) => [g.display_title, g.title, g.project, g.label].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean) || "";
+  const groupLabel = (g) => {
+    if (!g) return "";
+    if (g.label_code) {
+      const rendered = window.AN?.i18nCodes?.render?.(g.label_code, {}, "");
+      if (rendered) return rendered;
+    }
+    return window.AN?.i18nCodes?.stageBossLabel?.(g.host, g.app, g.label) || g.label || "";
+  };
+  const chatName = (g) => [g.display_title, g.title, g.project, groupLabel(g)].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean) || "";
   // The title a reader sees: a workspace waiting for a new boss says so until one takes it over.
   const shownName = (g) => (g.handoff === "pending" ? L(`「待接手」${chatName(g)}`, `[Handoff] ${chatName(g)}`) : chatName(g));
-  const chatPlace = (g) => [g.label, g.project !== chatName(g) && g.project].filter(Boolean).join(" · ");
+  const chatPlace = (g) => [groupLabel(g), g.project !== chatName(g) && g.project].filter(Boolean).join(" · ");
   // Cut long labels to n characters (by code point) with an ellipsis.
   const clip = (text, n) => { const chars = [...text]; return chars.length > n ? `${chars.slice(0, n - 1).join("")}…` : text; };
   function copyButton(text, cls = "") {

@@ -22,10 +22,7 @@ const EN_CJK_EXCEPTIONS = new Map([
 const BARE_CJK_EXCEPTIONS = new Map([
   ["bots-settings.js|总管", "Legacy default steward name check (P1: remove after steward rename migration)"],
   ["common.js|[^副小大]", "Regex character class string passed to new RegExp() in stripRoleEnds"],
-  ["hosts.js|安装脚本", "Backend install-method label compatibility match (P1: remove when backend emits structured ID)"],
   ["language-settings.js|中文", "Language self-name for Chinese interface language option"],
-  ["member-updates.js|安装脚本", "Backend install-method label compatibility match (P1: remove when backend emits structured ID)"],
-  ["memory-dream.js|没有改动", "Backend summary compatibility match (P1: remove when backend emits structured changed flag)"],
 ]);
 
 const PLACEHOLDER_VAR_EXCEPTIONS = new Map([

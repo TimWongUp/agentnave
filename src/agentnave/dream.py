@@ -463,7 +463,7 @@ async def _run_general_dream(
     since: datetime | None,
     repo_lessons: bool,
     manager_session_id: str | None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     from agentnave.mcp_runtime import _conversations
 
     conversations = _conversations(ctx)
@@ -516,9 +516,21 @@ async def _run_general_dream(
         raise ToolError(str(exc)) from exc
     if plan.state == "no_new_sources":
         res = await _run_shielded_thread(finish_general_dream, plan)
-        return {"status": res.status, "summary": res.summary}
+        return {
+            "status": res.status,
+            "summary": res.summary,
+            "status_code": res.status_code or "skipped",
+            "reason_code": res.reason_code or "no_new_sources",
+            "changed": False,
+        }
     if plan.state == "in_flight":
-        return {"status": "conflict", "summary": plan.summary}
+        return {
+            "status": "conflict",
+            "summary": plan.summary,
+            "status_code": "conflict",
+            "reason_code": "in_flight",
+            "changed": False,
+        }
 
     work_dir: Path | None = None
     finish_started = False
@@ -532,7 +544,18 @@ async def _run_general_dream(
         )
         finish_started = True
         res = await _run_shielded_thread(finish_general_dream, plan)
-        return {"status": res.status, "summary": res.summary}
+        out: dict[str, Any] = {
+            "status": res.status,
+            "summary": res.summary,
+            "changed": res.changed_memory,
+        }
+        if res.status_code is not None:
+            out["status_code"] = res.status_code
+        if res.reason_code is not None:
+            out["reason_code"] = res.reason_code
+        if res.stats is not None:
+            out["stats"] = res.stats
+        return out
     except asyncio.CancelledError:
         if not finish_started:
             await _run_shielded_thread(
@@ -578,7 +601,7 @@ async def _run_specialist_dream(
     scope: str,
     target: _DreamTarget,
     manager_session_id: str | None,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     from agentnave.mcp_runtime import _conversations
 
     data_dir = _conversations(ctx).root
@@ -588,15 +611,25 @@ async def _run_specialist_dream(
             reconcile_specialist_dream, bot_cfg, scope, data_root=data_dir
         )
     except BotAssetsBlocked as exc:
-        return {"status": "conflict", "summary": str(exc)}
+        return {
+            "status": "conflict",
+            "summary": str(exc),
+            "status_code": "conflict",
+            "reason_code": "assets_blocked",
+        }
     except TimeoutError:
-        return {"status": "conflict", "summary": f"员工 {bot_id}（{scope}）目录锁超时，未修改。"}
+        return {
+            "status": "conflict",
+            "summary": f"Specialist {bot_id} ({scope}) directory lock timed out; no changes made.",
+            "status_code": "conflict",
+            "reason_code": "lock_timeout",
+        }
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
 
     if reconciled is not None:
         if reconciled.status == "conflict":
-            return {"status": "conflict", "summary": reconciled.summary}
+            return {"status": "conflict", "summary": reconciled.summary, "status_code": "conflict"}
         await _run_shielded_thread(append_specialist_diary, data_dir, day, reconciled)
 
     try:
@@ -604,16 +637,29 @@ async def _run_specialist_dream(
             prepare_specialist_dream, bot_cfg, scope, day=day, data_root=data_dir
         )
     except BotAssetsBlocked as exc:
-        return {"status": "conflict", "summary": str(exc)}
+        return {
+            "status": "conflict",
+            "summary": str(exc),
+            "status_code": "conflict",
+            "reason_code": "assets_blocked",
+        }
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
 
     if prepared is None:
         if reconciled is not None:
-            return {"status": reconciled.status, "summary": reconciled.summary}
+            return {
+                "status": reconciled.status,
+                "summary": reconciled.summary,
+                "status_code": "recovered"
+                if reconciled.status == "completed"
+                else reconciled.status,
+            }
         return {
             "status": "skipped",
             "summary": f"员工 {bot_id}（{scope}）没有待整理的新观察，已跳过。",
+            "status_code": "skipped",
+            "reason_code": "no_new_observations",
         }
 
     work_dir: Path | None = None
@@ -832,7 +878,7 @@ async def handle_dream_action(
                 target=target,
                 manager_session_id=manager_session_id,
             )
-        return cast(dict[str, Any], result)
+        return result
     finally:
         dreams.end(day_str, cleaned_bot, cleaned_scope, token)
 
@@ -875,7 +921,7 @@ async def handle_dream_adopt(
             run_id=safe_id,
             proposal_index=proposal_index,
         )
-        return cast(dict[str, Any], result)
+        return result
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     finally:
@@ -919,7 +965,7 @@ async def handle_dream_dismiss(
             run_id=safe_id,
             proposal_index=proposal_index,
         )
-        return cast(dict[str, Any], result)
+        return result
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     finally:
@@ -982,7 +1028,7 @@ async def handle_dream_undo(
                 data_root=conversations.root,
                 run_id=safe_id,
             )
-        return cast(dict[str, Any], result)
+        return result
     except ValueError as exc:
         raise ToolError(str(exc)) from exc
     finally:

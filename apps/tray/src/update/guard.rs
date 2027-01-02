@@ -110,6 +110,8 @@ impl Drop for GuardHeartbeat {
 pub(crate) struct Blocker {
     pub kind: String,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
     pub summary: String,
     pub action: String,
 }
@@ -586,6 +588,7 @@ fn preflight_connections_inner(
         return vec![Blocker {
             kind: "invalid_data_root".to_owned(),
             source: "data-root".to_owned(),
+            count: None,
             summary: "数据目录或其 connections 目录为符号链接，已拒绝越界读取".to_owned(),
             action: "请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再重试更新".to_owned(),
         }];
@@ -609,6 +612,7 @@ fn preflight_connections_inner(
             blockers.push(Blocker {
                 kind: "unverified_host".to_owned(),
                 source: host.clone(),
+                count: None,
                 summary: format!("检测到未升级或状态不明的宿主连接（{host}）"),
                 action: format!(
                     "请先在 {host} 中确认没有进行中的任务或未收结果，然后重连或关闭该宿主，再重试更新"
@@ -626,6 +630,7 @@ fn preflight_connections_inner(
                 blockers.push(Blocker {
                     kind: "unsupported_bots_format".to_owned(),
                     source: host.clone(),
+                    count: None,
                     summary: format!(
                         "宿主 {host} 当前连接的是不支持 bots.json v{required} 的旧版或未知版本服务"
                     ),
@@ -645,6 +650,7 @@ fn preflight_connections_inner(
                     "unverified_host".to_owned()
                 },
                 source: host.clone(),
+                count: None,
                 summary: format!("宿主 {host} 仍有未结工作或状态未确认"),
                 action: format!("请先在 {host} 完成答复、收取或取消后再重试更新"),
             });
@@ -654,6 +660,7 @@ fn preflight_connections_inner(
             blockers.push(Blocker {
                 kind: item["kind"].as_str().unwrap_or("host_busy").to_owned(),
                 source: host.clone(),
+                count: item["count"].as_u64(),
                 summary: format!(
                     "{host}：{}",
                     item["summary"].as_str().unwrap_or("存在未结工作")
@@ -672,6 +679,7 @@ pub(crate) fn preflight_error_blocker(error: &str) -> Blocker {
     Blocker {
         kind: "preflight_error".to_owned(),
         source: "tray-preflight".to_owned(),
+        count: None,
         summary: format!("更新前状态核验异常：{error}"),
         action: "请确认所有任务、房间与终端已收尾后重试更新".to_owned(),
     }
@@ -684,6 +692,7 @@ pub(crate) fn preflight(app: &AppHandle, root: &Path, guard_started_ms: u64) -> 
         blockers.push(Blocker {
             kind: "bots_migration".to_owned(),
             source: "tray".to_owned(),
+            count: None,
             summary: message,
             action: "请重启托盘完成核验后再更新".to_owned(),
         });

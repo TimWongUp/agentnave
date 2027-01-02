@@ -149,11 +149,12 @@ impl Group {
             .project
             .as_ref()
             .filter(|p| p.key != crate::projects::OTHER);
-        json!({"group": self.id, "host": host, "app": app, "label": label, "handoff": handoff,
+        json!({"group": self.id, "host": host, "app": app, "label": label, "label_code": boss_label_code(host, self.app), "handoff": handoff,
             "boss_effort": self.boss_effort,
             "cli_session": crate::git_pr::is_cli_boss(host, self.app),
             "took_over": took_over, "previous_host": previous_host,
             "previous_label": previous_host.map(|_| previous),
+            "previous_label_code": previous_host.and_then(|h| boss_label_code(Some(h), None)),
             "handoff_to": self.handoff_to, "handoff_from": self.handoff_from,
             "project": self.project_name, "title": self.title,
             "display_title": self.display_title(),
@@ -522,10 +523,11 @@ impl Group {
         {
             self.typing.insert(typing_key, (at, typing));
         }
+        let (summary_line, line_code, line_detail) = summary::line_parts(status, output, error);
         let member = Member {
             at,
             value: json!({"key": key, "provider": provider, "model": model, "label": cli_label(identity, provider),
-            "status": status, "line": line(status, output, error), "updated": time, "conversation": snapshot.item.id}),
+            "status": status, "line": summary_line, "line_code": line_code, "line_detail": line_detail, "updated": time, "conversation": snapshot.item.id}),
         };
         if self.members.get(&key).is_none_or(|old| at >= old.at) {
             self.members.insert(key, member);

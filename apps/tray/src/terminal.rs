@@ -138,6 +138,7 @@ impl Terminals {
             blockers.push(crate::update::Blocker {
                 kind: "login_terminal".to_owned(),
                 source: format!("login:{}", login.id),
+                count: Some(1),
                 summary: format!("账号登录终端（{}）仍在运行", login.account),
                 action: "请先完成登录或关闭登录终端后再重试更新".to_owned(),
             });

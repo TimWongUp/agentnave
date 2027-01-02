@@ -12,6 +12,7 @@ const CHAT_HTML: &[u8] = include_bytes!("../../ui/chat.html");
 const CHAT_JS: &[u8] = include_bytes!("../../ui/chat.js");
 const CHAT_CSS: &[u8] = include_bytes!("../../ui/chat.css");
 const APPEARANCE_JS: &[u8] = include_bytes!("../../ui/appearance.js");
+const I18N_CODES_JS: &[u8] = include_bytes!("../../ui/i18n-codes.js");
 const COMMON_JS: &[u8] = concat!(
     "\"use strict\";\nconst AGENTNAVE_ART_VERSION = \"",
     env!("CARGO_PKG_VERSION"),
@@ -471,6 +472,7 @@ fn chat_asset(resource: &str) -> Response {
         "chat.css" => Response::ok("text/css; charset=utf-8", CHAT_CSS.to_vec()),
         "appearance.js" => Response::ok("text/javascript; charset=utf-8", APPEARANCE_JS.to_vec()),
         "common.js" => Response::ok("text/javascript; charset=utf-8", COMMON_JS.to_vec()),
+        "i18n-codes.js" => Response::ok("text/javascript; charset=utf-8", I18N_CODES_JS.to_vec()),
         "common-select.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/common-select.js").to_vec(),
@@ -509,6 +511,7 @@ fn panel_asset(resource: &str) -> Response {
         ),
         "appearance.js" => Response::ok("text/javascript; charset=utf-8", APPEARANCE_JS.to_vec()),
         "common.js" => Response::ok("text/javascript; charset=utf-8", COMMON_JS.to_vec()),
+        "i18n-codes.js" => Response::ok("text/javascript; charset=utf-8", I18N_CODES_JS.to_vec()),
 
         _ => Response::not_found(),
     }
