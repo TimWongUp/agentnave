@@ -16,6 +16,18 @@
       "identifier": "agentnave",
       "version": "1.22.1",
       "runtimeHint": "uvx",
+      "runtimeArguments": [
+        {
+          "type": "positional",
+          "value": "--from"
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "agentnave-mcp"
+        }
+      ],
       "transport": {
         "type": "stdio"
       },

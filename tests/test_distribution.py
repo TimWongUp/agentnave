@@ -45,6 +45,8 @@ def test_server_json_matches_mcp_registry_schema_and_version() -> None:
     assert pkg["identifier"] == "agentnave"
     assert pkg["version"] == version
     assert pkg["runtimeHint"] == "uvx"
+    assert pkg["runtimeArguments"] == [{"type": "positional", "value": "--from"}]
+    assert pkg["packageArguments"] == [{"type": "positional", "value": "agentnave-mcp"}]
     assert pkg["transport"] == {"type": "stdio"}
 
     env_vars = cast(list[dict[str, Any]], pkg["environmentVariables"])

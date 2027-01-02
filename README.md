@@ -111,7 +111,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
   uvx --from agentnave agentnave-mcp
   ```
 
-**主流宿主最小 MCP 接入示例**（将 `<agentnave-mcp>` 替换为 `$(uv tool dir --bin)/agentnave-mcp` 的绝对路径；公开发布到 PyPI 后试用也可用 `uvx --from agentnave agentnave-mcp`）：
+**主流宿主最小 MCP 接入示例**（将 `/absolute/path/to/agentnave-mcp` 替换为 `$(uv tool dir --bin)/agentnave-mcp` 的绝对路径；公开发布到 PyPI 后试用也可用 `uvx --from agentnave agentnave-mcp`）：
 
 - **Claude Code**：
   ```bash
