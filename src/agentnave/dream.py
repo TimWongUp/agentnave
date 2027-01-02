@@ -51,7 +51,6 @@ from agentnave.dream_ledger import (
     DEFAULT_DREAM_LANG,
     DreamLang,
     normalize_dream_lang,
-    pick_text,
     read_run_record,
     validate_run_id,
 )
@@ -181,43 +180,43 @@ def _parse_lang(lang: str | None) -> DreamLang:
 def _refuse_preview(lang: DreamLang = DEFAULT_DREAM_LANG) -> None:
     if os.environ.get("AGENTNAVE_PREVIEW"):
         raise ToolError(
-            pick_text(
-                lang,
-                "预览版禁止执行做梦或写入正式数据。",
-                "Preview builds cannot run dreaming or write live data.",
-            )
+            {
+                "zh": "预览版禁止执行做梦或写入正式数据。",
+                "en": "Preview builds cannot run dreaming or write live data.",
+            }[lang]
         )
 
 
 def _require_tray_private(lang: DreamLang = DEFAULT_DREAM_LANG) -> None:
     if not tray_private_client():
         raise ToolError(
-            pick_text(
-                lang,
-                "dream_plan / dream_run / dream_adopt / dream_dismiss / dream_undo 仅限托盘私有通道调用。",
-                "dream_plan / dream_run / dream_adopt / dream_dismiss / dream_undo are restricted to the tray private channel.",
-            )
+            {
+                "zh": (
+                    "dream_plan / dream_run / dream_adopt / dream_dismiss / dream_undo 仅限托盘私有通道调用。"
+                ),
+                "en": (
+                    "dream_plan / dream_run / dream_adopt / dream_dismiss / dream_undo are restricted to the tray private channel."
+                ),
+            }[lang]
         )
 
 
 def _parse_day(day: str | None, *, lang: DreamLang = DEFAULT_DREAM_LANG) -> tuple[str, date]:
     if not isinstance(day, str) or len(day) != 10 or day[4] != "-" or day[7] != "-":
         raise ToolError(
-            pick_text(
-                lang,
-                "day 必须是本地日期 YYYY-MM-DD。",
-                "day must be a local date in YYYY-MM-DD format.",
-            )
+            {
+                "zh": "day 必须是本地日期 YYYY-MM-DD。",
+                "en": "day must be a local date in YYYY-MM-DD format.",
+            }[lang]
         )
     try:
         parsed = date.fromisoformat(day)
     except ValueError as exc:
         raise ToolError(
-            pick_text(
-                lang,
-                "day 必须是有效的本地日期 YYYY-MM-DD。",
-                "day must be a valid local date in YYYY-MM-DD format.",
-            )
+            {
+                "zh": "day 必须是有效的本地日期 YYYY-MM-DD。",
+                "en": "day must be a valid local date in YYYY-MM-DD format.",
+            }[lang]
         ) from exc
     return day, parsed
 
@@ -236,11 +235,10 @@ def load_dream_skill(*, lang: DreamLang = DEFAULT_DREAM_LANG) -> str:
     if repo_skill.is_file():
         return repo_skill.read_text(encoding="utf-8")
     raise ToolError(
-        pick_text(
-            lang,
-            "未找到内置的 agn-dream Skill 文件。",
-            "Built-in agn-dream Skill file not found.",
-        )
+        {
+            "zh": "未找到内置的 agn-dream Skill 文件。",
+            "en": "Built-in agn-dream Skill file not found.",
+        }[lang]
     )
 
 
@@ -263,7 +261,7 @@ def _strip_optional(
     cleaned = value.strip()
     if not cleaned:
         raise ToolError(
-            pick_text(lang, f"{name} 不能为空白；{hint}", f"{name} cannot be blank; {hint}")
+            {"zh": f"{name} 不能为空白；{hint}", "en": f"{name} cannot be blank; {hint}"}[lang]
         )
     return cleaned
 
@@ -282,26 +280,28 @@ def _resolve_dream_target(
     has_direct = any(v is not None for v in (provider, account, model, effort))
     if has_seat and has_direct:
         raise ToolError(
-            pick_text(
-                lang,
-                "dream_run 不能同时指定 seat 与直选字段（provider/account/model/effort）。",
-                "dream_run cannot specify both seat and direct fields (provider/account/model/effort).",
-            )
+            {
+                "zh": "dream_run 不能同时指定 seat 与直选字段（provider/account/model/effort）。",
+                "en": (
+                    "dream_run cannot specify both seat and direct fields (provider/account/model/effort)."
+                ),
+            }[lang]
         )
     if not has_seat and not has_direct:
         raise ToolError(
-            pick_text(
-                lang,
-                "dream_run 未指定执行目标：请直选本机客户端与模型，或提供存量 seat。",
-                "dream_run has no target: choose a local CLI and model directly, or provide a legacy seat.",
-            )
+            {
+                "zh": "dream_run 未指定执行目标：请直选本机客户端与模型，或提供存量 seat。",
+                "en": (
+                    "dream_run has no target: choose a local CLI and model directly, or provide a legacy seat."
+                ),
+            }[lang]
         )
 
     if has_seat:
         assert seat is not None
         cleaned_seat = seat.strip()
         if not cleaned_seat:
-            raise ToolError(pick_text(lang, "seat 不能为空白。", "seat cannot be blank."))
+            raise ToolError({"zh": "seat 不能为空白。", "en": "seat cannot be blank."}[lang])
         chosen = _validate_dream_seat(cleaned_seat)
         return _DreamTarget(
             provider=chosen.provider,
@@ -315,31 +315,28 @@ def _resolve_dream_target(
     cleaned_provider = (provider or "").strip().lower()
     if not cleaned_provider:
         raise ToolError(
-            pick_text(
-                lang,
-                "直选做梦必须指定已配置的本机客户端 provider。",
-                "Direct dreaming requires a configured local CLI provider.",
-            )
+            {
+                "zh": "直选做梦必须指定已配置的本机客户端 provider。",
+                "en": "Direct dreaming requires a configured local CLI provider.",
+            }[lang]
         )
     if cleaned_provider in RETIRED_PROVIDERS:
         raise ToolError(str(retired_provider_error(cleaned_provider)))
     if cleaned_provider not in _VALID_PROVIDERS:
         raise ToolError(
-            pick_text(
-                lang,
-                f"不支持的本机客户端 provider: {cleaned_provider!r}。",
-                f"Unsupported local CLI provider: {cleaned_provider!r}.",
-            )
+            {
+                "zh": f"不支持的本机客户端 provider: {cleaned_provider!r}。",
+                "en": f"Unsupported local CLI provider: {cleaned_provider!r}.",
+            }[lang]
         )
 
     cleaned_model = (model or "").strip()
     if not cleaned_model or cleaned_model == "*":
         raise ToolError(
-            pick_text(
-                lang,
-                "直选做梦必须指定具体文本模型 model（不能留空或使用 '*'）。",
-                "Direct dreaming requires a specific text model (cannot be empty or '*').",
-            )
+            {
+                "zh": "直选做梦必须指定具体文本模型 model（不能留空或使用 '*'）。",
+                "en": "Direct dreaming requires a specific text model (cannot be empty or '*').",
+            }[lang]
         )
 
     return _DreamTarget(
@@ -347,22 +344,20 @@ def _resolve_dream_target(
         account=_strip_optional(
             account,
             name="account",
-            hint=pick_text(
-                lang,
-                "使用默认账号请传 null 或省略。",
-                "pass null or omit to use the default account.",
-            ),
+            hint={
+                "zh": "使用默认账号请传 null 或省略。",
+                "en": "pass null or omit to use the default account.",
+            }[lang],
             lang=lang,
         ),
         model=cleaned_model,
         effort=_strip_optional(
             effort,
             name="effort",
-            hint=pick_text(
-                lang,
-                "沿用原生默认请传 null 或省略。",
-                "pass null or omit to use the CLI default.",
-            ),
+            hint={
+                "zh": "沿用原生默认请传 null 或省略。",
+                "en": "pass null or omit to use the CLI default.",
+            }[lang],
             lang=lang,
         ),
     )
@@ -386,11 +381,10 @@ def _build_dream_request(
     conversations = _conversations(ctx)
     if not get_adapter(target.provider).is_installed():
         raise ToolError(
-            pick_text(
-                lang,
-                f"客户端 {target.provider!r} 未安装或不可用，无法执行做梦。",
-                f"CLI {target.provider!r} is not installed or unavailable for dreaming.",
-            )
+            {
+                "zh": f"客户端 {target.provider!r} 未安装或不可用，无法执行做梦。",
+                "en": f"CLI {target.provider!r} is not installed or unavailable for dreaming.",
+            }[lang]
         )
     try:
         accounts.resolve(target.provider, target.account)
@@ -503,11 +497,12 @@ async def run_dream_target(
     if result is None:
         await manager.cancel(invocation_id, mark_read=True)
         raise TimeoutError(
-            pick_text(
-                lang,
-                f"做梦运行超时（{int(DREAM_ITEM_TIMEOUT_SECONDS)} 秒），已取消且未落盘。",
-                f"Dream run timed out after {int(DREAM_ITEM_TIMEOUT_SECONDS)}s; cancelled without writing.",
-            )
+            {
+                "zh": f"做梦运行超时（{int(DREAM_ITEM_TIMEOUT_SECONDS)} 秒），已取消且未落盘。",
+                "en": (
+                    f"Dream run timed out after {int(DREAM_ITEM_TIMEOUT_SECONDS)}s; cancelled without writing."
+                ),
+            }[lang]
         )
     manager.mark_result_read(invocation_id)
     return result
@@ -531,11 +526,10 @@ async def _run_batches(
                 prompt=prompt,
                 cwd=work_dir,
                 access="read",
-                title=pick_text(
-                    plan.lang,
-                    f"通用记忆整理 · {plan.day}",
-                    f"General memory dream · {plan.day}",
-                ),
+                title={
+                    "zh": f"通用记忆整理 · {plan.day}",
+                    "en": f"General memory dream · {plan.day}",
+                }[plan.lang],
                 manager_session_id=manager_session_id,
                 lang=plan.lang,
             )
@@ -546,11 +540,10 @@ async def _run_batches(
             detail = (
                 invocation.error.message
                 if invocation.error is not None and invocation.error.message
-                else pick_text(
-                    plan.lang,
-                    f"做梦运行未完成（status={invocation.status}）",
-                    f"Dream run did not complete (status={invocation.status})",
-                )
+                else {
+                    "zh": f"做梦运行未完成（status={invocation.status}）",
+                    "en": f"Dream run did not complete (status={invocation.status})",
+                }[plan.lang]
             )
             await _run_shielded_thread(settle_batch, plan, index, None, error=detail)
             continue
@@ -563,21 +556,19 @@ def _parse_since(raw: str | None, *, lang: DreamLang = DEFAULT_DREAM_LANG) -> da
     text = raw.strip()
     if not text:
         raise ToolError(
-            pick_text(
-                lang,
-                "since 必须是有效的 ISO-8601 时间字符串。",
-                "since must be a valid ISO-8601 timestamp string.",
-            )
+            {
+                "zh": "since 必须是有效的 ISO-8601 时间字符串。",
+                "en": "since must be a valid ISO-8601 timestamp string.",
+            }[lang]
         )
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError as exc:
         raise ToolError(
-            pick_text(
-                lang,
-                "since 必须是有效的 ISO-8601 时间字符串。",
-                "since must be a valid ISO-8601 timestamp string.",
-            )
+            {
+                "zh": "since 必须是有效的 ISO-8601 时间字符串。",
+                "en": "since must be a valid ISO-8601 timestamp string.",
+            }[lang]
         ) from exc
     return parsed.astimezone()
 
@@ -694,11 +685,12 @@ async def _run_general_dream(
                 finish_general_dream,
                 plan,
                 outcome="failed",
-                summary=pick_text(
-                    lang,
-                    f"通用记忆 {day}：做梦被中断，未完成的会话不推进水位。",
-                    f"General memory {day}: dream run was interrupted; incomplete sessions did not advance watermarks.",
-                ),
+                summary={
+                    "zh": f"通用记忆 {day}：做梦被中断，未完成的会话不推进水位。",
+                    "en": (
+                        f"General memory {day}: dream run was interrupted; incomplete sessions did not advance watermarks."
+                    ),
+                }[lang],
             )
         raise
     except BaseException:
@@ -707,11 +699,12 @@ async def _run_general_dream(
                 finish_general_dream,
                 plan,
                 outcome="failed",
-                summary=pick_text(
-                    lang,
-                    f"通用记忆 {day}：执行异常，未完成的会话不推进水位。",
-                    f"General memory {day}: execution error; incomplete sessions did not advance watermarks.",
-                ),
+                summary={
+                    "zh": f"通用记忆 {day}：执行异常，未完成的会话不推进水位。",
+                    "en": (
+                        f"General memory {day}: execution error; incomplete sessions did not advance watermarks."
+                    ),
+                }[lang],
             )
         raise
     finally:
@@ -733,11 +726,10 @@ def _lookup_specialist_by_id(
             if entry.id == bot_id:
                 return entry
     raise ToolError(
-        pick_text(
-            lang,
-            f"未找到稳定标识为 {bot_id!r} 的专业员工。",
-            f"No specialist found with ID {bot_id!r}.",
-        )
+        {
+            "zh": f"未找到稳定标识为 {bot_id!r} 的专业员工。",
+            "en": f"No specialist found with ID {bot_id!r}.",
+        }[lang]
     )
 
 
@@ -806,11 +798,12 @@ async def _run_specialist_dream(
             }
         return {
             "status": "skipped",
-            "summary": pick_text(
-                lang,
-                f"员工 {bot_id}（{scope}）没有待整理的新观察，已跳过。",
-                f"Specialist {bot_id} ({scope}) has no new observations to organize; skipped.",
-            ),
+            "summary": {
+                "zh": f"员工 {bot_id}（{scope}）没有待整理的新观察，已跳过。",
+                "en": (
+                    f"Specialist {bot_id} ({scope}) has no new observations to organize; skipped."
+                ),
+            }[lang],
             "status_code": "skipped",
             "reason_code": "no_new_observations",
         }
@@ -825,40 +818,36 @@ async def _run_specialist_dream(
                 prompt=prepared.prompt,
                 cwd=work_dir,
                 access="read",
-                title=pick_text(
-                    lang,
-                    f"员工经验整理 · {bot_cfg.name or bot_cfg.id}",
-                    f"Specialist experience dream · {bot_cfg.name or bot_cfg.id}",
-                ),
+                title={
+                    "zh": f"员工经验整理 · {bot_cfg.name or bot_cfg.id}",
+                    "en": f"Specialist experience dream · {bot_cfg.name or bot_cfg.id}",
+                }[lang],
                 manager_session_id=manager_session_id,
                 lang=lang,
             )
         except TimeoutError as exc:
             return {
                 "status": "failed",
-                "summary": pick_text(
-                    lang,
-                    f"员工 {bot_id}（{scope}）：{exc}",
-                    f"Specialist {bot_id} ({scope}): {exc}",
-                ),
+                "summary": {
+                    "zh": f"员工 {bot_id}（{scope}）：{exc}",
+                    "en": f"Specialist {bot_id} ({scope}): {exc}",
+                }[lang],
             }
         if invocation.status != "succeeded":
             detail = (
                 invocation.error.message
                 if invocation.error is not None and invocation.error.message
-                else pick_text(
-                    lang,
-                    f"做梦运行未完成（status={invocation.status}）",
-                    f"Dream run did not complete (status={invocation.status})",
-                )
+                else {
+                    "zh": f"做梦运行未完成（status={invocation.status}）",
+                    "en": f"Dream run did not complete (status={invocation.status})",
+                }[lang]
             )
             return {
                 "status": "failed",
-                "summary": pick_text(
-                    lang,
-                    f"员工 {bot_id}（{scope}）：{detail}",
-                    f"Specialist {bot_id} ({scope}): {detail}",
-                ),
+                "summary": {
+                    "zh": f"员工 {bot_id}（{scope}）：{detail}",
+                    "en": f"Specialist {bot_id} ({scope}): {detail}",
+                }[lang],
             }
 
         fresh_bot = await asyncio.to_thread(_lookup_specialist_by_id, data_dir, bot_id, lang=lang)
@@ -882,17 +871,18 @@ def _check_extension(
     """General memory and each specialist's methods are organized under their own switch."""
     if bot is None:
         name = "memory_dream"
-        label = pick_text(lang, "通用记忆", "General memory")
+        label = {"zh": "通用记忆", "en": "General memory"}[lang]
     else:
         name = "specialists"
-        label = pick_text(lang, "专业员工", "Specialists")
+        label = {"zh": "专业员工", "en": "Specialists"}[lang]
     if not extension_enabled(name, data_root):
         raise ToolError(
-            pick_text(
-                lang,
-                f"“{label}”扩展未开启，请在「设置 → 扩展」开启后再试。",
-                f'"{label}" extension is disabled; enable it in Settings -> Extensions and try again.',
-            )
+            {
+                "zh": f"“{label}”扩展未开启，请在「设置 → 扩展」开启后再试。",
+                "en": (
+                    f'"{label}" extension is disabled; enable it in Settings -> Extensions and try again.'
+                ),
+            }[lang]
         )
 
 
@@ -979,27 +969,24 @@ async def handle_dream_action(
     day_str, day_date = _parse_day(day, lang=eff_lang)
     if idle_minutes < 0 or idle_minutes > MAX_IDLE_MINUTES:
         raise ToolError(
-            pick_text(
-                eff_lang,
-                f"idle_minutes 必须在 0 到 {MAX_IDLE_MINUTES} 之间。",
-                f"idle_minutes must be between 0 and {MAX_IDLE_MINUTES}.",
-            )
+            {
+                "zh": f"idle_minutes 必须在 0 到 {MAX_IDLE_MINUTES} 之间。",
+                "en": f"idle_minutes must be between 0 and {MAX_IDLE_MINUTES}.",
+            }[eff_lang]
         )
     if lookback_days < 0 or lookback_days > MAX_LOOKBACK_DAYS:
         raise ToolError(
-            pick_text(
-                eff_lang,
-                f"lookback_days 必须在 0 到 {MAX_LOOKBACK_DAYS} 之间。",
-                f"lookback_days must be between 0 and {MAX_LOOKBACK_DAYS}.",
-            )
+            {
+                "zh": f"lookback_days 必须在 0 到 {MAX_LOOKBACK_DAYS} 之间。",
+                "en": f"lookback_days must be between 0 and {MAX_LOOKBACK_DAYS}.",
+            }[eff_lang]
         )
     if min_sessions < 0 or min_sessions > MAX_MIN_SESSIONS:
         raise ToolError(
-            pick_text(
-                eff_lang,
-                f"min_sessions 必须在 0 到 {MAX_MIN_SESSIONS} 之间。",
-                f"min_sessions must be between 0 and {MAX_MIN_SESSIONS}.",
-            )
+            {
+                "zh": f"min_sessions 必须在 0 到 {MAX_MIN_SESSIONS} 之间。",
+                "en": f"min_sessions must be between 0 and {MAX_MIN_SESSIONS}.",
+            }[eff_lang]
         )
     since_dt = _parse_since(since, lang=eff_lang)
     conversations = _conversations(ctx)
@@ -1018,7 +1005,7 @@ async def handle_dream_action(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action=pick_text(eff_lang, "执行记忆整理", "run memory dreaming"),
+            action={"zh": "执行记忆整理", "en": "run memory dreaming"}[eff_lang],
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
@@ -1031,25 +1018,23 @@ async def handle_dream_action(
     if bot is None:
         if cleaned_scope != GENERAL_SCOPE:
             raise ToolError(
-                pick_text(
-                    eff_lang,
-                    f"通用做梦的 scope 必须是 {GENERAL_SCOPE!r}。",
-                    f"General dreaming scope must be {GENERAL_SCOPE!r}.",
-                )
+                {
+                    "zh": f"通用做梦的 scope 必须是 {GENERAL_SCOPE!r}。",
+                    "en": f"General dreaming scope must be {GENERAL_SCOPE!r}.",
+                }[eff_lang]
             )
     else:
         cleaned_bot = bot.strip()
         if not cleaned_bot:
             raise ToolError(
-                pick_text(eff_lang, "员工 id 不能为空。", "Specialist ID cannot be empty.")
+                {"zh": "员工 id 不能为空。", "en": "Specialist ID cannot be empty."}[eff_lang]
             )
         if cleaned_bot == STEWARD_BOT_ID:
             raise ToolError(
-                pick_text(
-                    eff_lang,
-                    "总管已退役，不能执行做梦。",
-                    "The steward has been retired and cannot run dreaming.",
-                )
+                {
+                    "zh": "总管已退役，不能执行做梦。",
+                    "en": "The steward has been retired and cannot run dreaming.",
+                }[eff_lang]
             )
     _check_extension(conversations.root, cleaned_bot, lang=eff_lang)
 
@@ -1077,20 +1062,18 @@ async def handle_dream_action(
     token = dreams.begin(day_str, cleaned_bot, cleaned_scope)
     if token is None:
         if cleaned_bot is None:
-            label = pick_text(eff_lang, f"通用记忆 {day_str}", f"General memory {day_str}")
+            label = {"zh": f"通用记忆 {day_str}", "en": f"General memory {day_str}"}[eff_lang]
         else:
-            label = pick_text(
-                eff_lang,
-                f"员工 {cleaned_bot}（{cleaned_scope}）",
-                f"Specialist {cleaned_bot} ({cleaned_scope})",
-            )
+            label = {
+                "zh": f"员工 {cleaned_bot}（{cleaned_scope}）",
+                "en": f"Specialist {cleaned_bot} ({cleaned_scope})",
+            }[eff_lang]
         return {
             "status": "conflict",
-            "summary": pick_text(
-                eff_lang,
-                f"{label} 已经有梦境在运行，这次按冲突处理，不再启动。",
-                f"{label} already has a dream run in progress; skipped as conflict.",
-            ),
+            "summary": {
+                "zh": f"{label} 已经有梦境在运行，这次按冲突处理，不再启动。",
+                "en": f"{label} already has a dream run in progress; skipped as conflict.",
+            }[eff_lang],
         }
     try:
         if cleaned_bot is None:
@@ -1138,17 +1121,16 @@ async def handle_dream_adopt(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action=pick_text(eff_lang, "采纳常驻页记忆提议", "adopt resident-page proposal"),
+            action={"zh": "采纳常驻页记忆提议", "en": "adopt resident-page proposal"}[eff_lang],
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     if not isinstance(run_id, str) or not run_id.strip():
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_adopt 需要非空的 run_id。",
-                "dream_adopt requires a non-empty run_id.",
-            )
+            {
+                "zh": "dream_adopt 需要非空的 run_id。",
+                "en": "dream_adopt requires a non-empty run_id.",
+            }[eff_lang]
         )
     try:
         safe_id = validate_run_id(run_id.strip(), lang=eff_lang)
@@ -1156,11 +1138,10 @@ async def handle_dream_adopt(
         raise ToolError(str(exc)) from exc
     if proposal_index is None or isinstance(proposal_index, bool) or proposal_index < 0:
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_adopt 需要非负整数 proposal_index。",
-                "dream_adopt requires a non-negative integer proposal_index.",
-            )
+            {
+                "zh": "dream_adopt 需要非负整数 proposal_index。",
+                "en": "dream_adopt requires a non-negative integer proposal_index.",
+            }[eff_lang]
         )
 
     _check_extension(conversations.root, None, lang=eff_lang)
@@ -1169,11 +1150,10 @@ async def handle_dream_adopt(
     if token is None:
         return {
             "status": "conflict",
-            "summary": pick_text(
-                eff_lang,
-                "该条采纳操作正在进行中，请稍后再试。",
-                "This adoption is already in progress; please try again later.",
-            ),
+            "summary": {
+                "zh": "该条采纳操作正在进行中，请稍后再试。",
+                "en": "This adoption is already in progress; please try again later.",
+            }[eff_lang],
         }
     try:
         result = await _run_shielded_thread(
@@ -1208,17 +1188,16 @@ async def handle_dream_dismiss(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action=pick_text(eff_lang, "忽略常驻页记忆提议", "dismiss resident-page proposal"),
+            action={"zh": "忽略常驻页记忆提议", "en": "dismiss resident-page proposal"}[eff_lang],
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     if not isinstance(run_id, str) or not run_id.strip():
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_dismiss 需要非空的 run_id。",
-                "dream_dismiss requires a non-empty run_id.",
-            )
+            {
+                "zh": "dream_dismiss 需要非空的 run_id。",
+                "en": "dream_dismiss requires a non-empty run_id.",
+            }[eff_lang]
         )
     try:
         safe_id = validate_run_id(run_id.strip(), lang=eff_lang)
@@ -1226,11 +1205,10 @@ async def handle_dream_dismiss(
         raise ToolError(str(exc)) from exc
     if proposal_index is None or isinstance(proposal_index, bool) or proposal_index < 0:
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_dismiss 需要非负整数 proposal_index。",
-                "dream_dismiss requires a non-negative integer proposal_index.",
-            )
+            {
+                "zh": "dream_dismiss 需要非负整数 proposal_index。",
+                "en": "dream_dismiss requires a non-negative integer proposal_index.",
+            }[eff_lang]
         )
 
     _check_extension(conversations.root, None, lang=eff_lang)
@@ -1239,11 +1217,10 @@ async def handle_dream_dismiss(
     if token is None:
         return {
             "status": "conflict",
-            "summary": pick_text(
-                eff_lang,
-                "该条忽略操作正在进行中，请稍后再试。",
-                "This dismissal is already in progress; please try again later.",
-            ),
+            "summary": {
+                "zh": "该条忽略操作正在进行中，请稍后再试。",
+                "en": "This dismissal is already in progress; please try again later.",
+            }[eff_lang],
         }
     try:
         result = await _run_shielded_thread(
@@ -1278,41 +1255,37 @@ async def handle_dream_undo(
     try:
         ensure_new_work_allowed(
             conversations.root,
-            action=pick_text(eff_lang, "撤销记忆整理", "undo memory dreaming"),
+            action={"zh": "撤销记忆整理", "en": "undo memory dreaming"}[eff_lang],
         )
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     if not isinstance(run_id, str) or not run_id.strip():
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_undo 需要非空的 run_id。",
-                "dream_undo requires a non-empty run_id.",
-            )
+            {
+                "zh": "dream_undo 需要非空的 run_id。",
+                "en": "dream_undo requires a non-empty run_id.",
+            }[eff_lang]
         )
     if applied_index is not None and proposal_index is not None:
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_undo 不能同时指定 applied_index 和 proposal_index。",
-                "dream_undo cannot specify both applied_index and proposal_index.",
-            )
+            {
+                "zh": "dream_undo 不能同时指定 applied_index 和 proposal_index。",
+                "en": "dream_undo cannot specify both applied_index and proposal_index.",
+            }[eff_lang]
         )
     if applied_index is not None and (isinstance(applied_index, bool) or applied_index < 0):
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_undo 的 applied_index 必须是非负整数。",
-                "dream_undo applied_index must be a non-negative integer.",
-            )
+            {
+                "zh": "dream_undo 的 applied_index 必须是非负整数。",
+                "en": "dream_undo applied_index must be a non-negative integer.",
+            }[eff_lang]
         )
     if proposal_index is not None and (isinstance(proposal_index, bool) or proposal_index < 0):
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "dream_undo 的 proposal_index 必须是非负整数。",
-                "dream_undo proposal_index must be a non-negative integer.",
-            )
+            {
+                "zh": "dream_undo 的 proposal_index 必须是非负整数。",
+                "en": "dream_undo proposal_index must be a non-negative integer.",
+            }[eff_lang]
         )
     try:
         safe_id = validate_run_id(run_id.strip(), lang=eff_lang)
@@ -1326,11 +1299,10 @@ async def handle_dream_undo(
     bot_id = bot_raw if isinstance(bot_raw, str) and bot_raw.strip() else None
     if (applied_index is not None or proposal_index is not None) and bot_id is not None:
         raise ToolError(
-            pick_text(
-                eff_lang,
-                "仅通用记忆整理支持按单条记忆删除。",
-                "Single-entry removal is supported only for general memory dream runs.",
-            )
+            {
+                "zh": "仅通用记忆整理支持按单条记忆删除。",
+                "en": "Single-entry removal is supported only for general memory dream runs.",
+            }[eff_lang]
         )
     _check_extension(conversations.root, bot_id, lang=eff_lang)
     dreams = ctx.request_context.lifespan_context.dreams
@@ -1338,11 +1310,10 @@ async def handle_dream_undo(
     if token is None:
         return {
             "status": "conflict",
-            "summary": pick_text(
-                eff_lang,
-                "该次撤销操作正在进行中，请稍后再试。",
-                "This undo operation is already in progress; please try again later.",
-            ),
+            "summary": {
+                "zh": "该次撤销操作正在进行中，请稍后再试。",
+                "en": "This undo operation is already in progress; please try again later.",
+            }[eff_lang],
         }
     try:
         if bot_id is None:

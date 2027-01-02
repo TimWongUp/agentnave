@@ -3947,7 +3947,9 @@ async def test_mcp_auto_release_wait_true_and_session_id_in_place_rebuild(
         assert wait2["status"] == "succeeded"
         seen2 = json.loads(str(wait2["output"]))
         assert Path(seen2["cwd"]).resolve() == exec_cwd.resolve()
-        assert "isolation" not in wait2 and "未提交改动" in str(wait2["warnings"])
+        assert "isolation" not in wait2 and "uncommitted changes remain in the directory" in str(
+            wait2["warnings"]
+        )
         end_iso2 = _payload(
             _first(
                 await client.call_tool("wait", {"ids": [turn2["invocation_id"]], "detail": "full"})

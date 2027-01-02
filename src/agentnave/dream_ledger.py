@@ -58,7 +58,7 @@ def validate_run_id(run_id: str, *, lang: DreamLang = DEFAULT_DREAM_LANG) -> str
     """Reject empty, oversized or path-escaping run/manifest identifiers."""
     if not _SAFE_ID.fullmatch(run_id) or ".." in run_id:
         raise ValueError(
-            pick_text(lang, f"非法的 run_id：{run_id!r}", f"Invalid run_id: {run_id!r}")
+            {"zh": f"非法的 run_id：{run_id!r}", "en": f"Invalid run_id: {run_id!r}"}[lang]
         )
     return run_id
 
@@ -100,41 +100,40 @@ def read_run_record(
         info = path.lstat()
     except FileNotFoundError as exc:
         raise ValueError(
-            pick_text(
-                lang, f"未找到梦境运行记录：{safe_id}", f"Dream run record not found: {safe_id}"
-            )
+            {
+                "zh": f"未找到梦境运行记录：{safe_id}",
+                "en": f"Dream run record not found: {safe_id}",
+            }[lang]
         ) from exc
     except OSError as exc:
         raise ValueError(
-            pick_text(
-                lang,
-                f"无法读取梦境运行记录：{safe_id}",
-                f"Failed to read dream run record: {safe_id}",
-            )
+            {
+                "zh": f"无法读取梦境运行记录：{safe_id}",
+                "en": f"Failed to read dream run record: {safe_id}",
+            }[lang]
         ) from exc
     if not stat.S_ISREG(info.st_mode):
         raise ValueError(
-            pick_text(
-                lang,
-                f"梦境运行记录不是普通文件：{safe_id}",
-                f"Dream run record is not a regular file: {safe_id}",
-            )
+            {
+                "zh": f"梦境运行记录不是普通文件：{safe_id}",
+                "en": f"Dream run record is not a regular file: {safe_id}",
+            }[lang]
         )
     try:
         raw = cast(object, json.loads(path.read_text(encoding="utf-8")))
     except (OSError, ValueError) as exc:
         raise ValueError(
-            pick_text(
-                lang, f"梦境运行记录损坏：{safe_id}", f"Dream run record is corrupted: {safe_id}"
-            )
+            {
+                "zh": f"梦境运行记录损坏：{safe_id}",
+                "en": f"Dream run record is corrupted: {safe_id}",
+            }[lang]
         ) from exc
     if not isinstance(raw, dict):
         raise ValueError(
-            pick_text(
-                lang,
-                f"梦境运行记录格式不对：{safe_id}",
-                f"Invalid dream run record format: {safe_id}",
-            )
+            {
+                "zh": f"梦境运行记录格式不对：{safe_id}",
+                "en": f"Invalid dream run record format: {safe_id}",
+            }[lang]
         )
     return cast(dict[str, object], raw)
 
@@ -145,7 +144,7 @@ def write_run_record(
     """Write `runs/<run_id>.json` without rewriting record text."""
     raw_id = record.get("run_id")
     if not isinstance(raw_id, str):
-        raise ValueError(pick_text(lang, "运行记录缺少 run_id", "Run record is missing run_id"))
+        raise ValueError({"zh": "运行记录缺少 run_id", "en": "Run record is missing run_id"}[lang])
     safe_id = validate_run_id(raw_id, lang=lang)
     path = _private_dir(data_root, RUNS_DIR) / f"{safe_id}.json"
     _write_json(path, {"version": LEDGER_VERSION, **record})
@@ -270,11 +269,12 @@ def _handle_run_retention(
         eff_lang = rec_lang if rec_lang in ("zh", "en") else lang
         slim_doc: dict[str, object] = {
             **doc,
-            "summary": pick_text(
-                eff_lang,
-                "已超过 90 天保留期，仅保留待采纳的常驻页提议。",
-                "Past the 90-day retention window; keeping only pending resident-page proposals.",
-            ),
+            "summary": {
+                "zh": "已超过 90 天保留期，仅保留待采纳的常驻页提议。",
+                "en": (
+                    "Past the 90-day retention window; keeping only pending resident-page proposals."
+                ),
+            }[eff_lang],
             "sources": [],
             "digests": [],
             "applied": [],

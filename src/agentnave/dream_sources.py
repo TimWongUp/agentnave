@@ -35,9 +35,7 @@ from agentnave.dispatch_prompt import TASK_SEPARATOR
 from agentnave.dream_ledger import (
     DEFAULT_DREAM_LANG,
     DreamLang,
-    is_english,
     normalize_dream_lang,
-    pick_text,
 )
 from agentnave.native_sessions import object_dict, parse_json_object, zcode_database
 from agentnave.store import BOT_ROOM_HOST
@@ -2056,59 +2054,51 @@ _TAG_LIKE_LINE = re.compile(r"^(\[|<|===|---)")
 # are skipped; `<command-args>` stays the user's.
 _SLICE_LANG: ContextVar[DreamLang] = ContextVar("_dream_sources_lang", default=DEFAULT_DREAM_LANG)
 _TASK_SEPARATOR_RE = r"\r?\n".join(re.escape(part) for part in TASK_SEPARATOR.split("\n"))
-_RELAYS: tuple[tuple[re.Pattern[str], str, str], ...] = (
+_RELAYS: tuple[tuple[re.Pattern[str], dict[str, str]], ...] = (
     (
         re.compile(
             r"Delegated task node:delegated-task:\S+(?: \(.*\))?(?: in child thread \S+)?"
             r" \[[a-z_-]+\](?::|\. Use task_status)"
         ),
-        "T3 子任务回执",
-        "T3 delegated task report",
+        {"zh": "T3 子任务回执", "en": "T3 delegated task report"},
     ),
     (
         re.compile(r"Update on pull request #\d+ \(\S+\), which T3 Code is watching for you:"),
-        "T3 PR 动态",
-        "T3 PR update",
+        {"zh": "T3 PR 动态", "en": "T3 PR update"},
     ),
     (
         re.compile(r"Pull request #\d+ \(\S+\) was .*, so T3 Code stopped watching it\."),
-        "T3 PR 动态",
-        "T3 PR update",
+        {"zh": "T3 PR 动态", "en": "T3 PR update"},
     ),
     (
         re.compile(r"<task-notification>.*</task-notification>\s*\Z", re.S),
-        "后台任务通知",
-        "Background task notification",
+        {"zh": "后台任务通知", "en": "Background task notification"},
     ),
-    (re.compile(r"<ci-monitor-event>"), "CI 监视事件", "CI monitor event"),
-    (re.compile(r"<side-sessions-event\b"), "旁路会话动态", "Side session update"),
+    (re.compile(r"<ci-monitor-event>"), {"zh": "CI 监视事件", "en": "CI monitor event"}),
+    (re.compile(r"<side-sessions-event\b"), {"zh": "旁路会话动态", "en": "Side session update"}),
     (
         re.compile(r"Context handoff \((?:full_thread_summary|delta_since_target_last_seen)\):"),
-        "上下文交接摘要",
-        "Context handoff summary",
+        {"zh": "上下文交接摘要", "en": "Context handoff summary"},
     ),
     (
         re.compile(r"(?:Background|Task) \(from the session that started this one\):"),
-        "起始会话转来的背景",
-        "Background relayed from starting session",
+        {"zh": "起始会话转来的背景", "en": "Background relayed from starting session"},
     ),
     (
         re.compile(
             r"You are working inside Orca, a multi-agent IDE\. You are a dispatched worker\."
         ),
-        "Orca 派工说明",
-        "Orca dispatch instructions",
+        {"zh": "Orca 派工说明", "en": "Orca dispatch instructions"},
     ),
     (
         re.compile(rf"[\s\S]*{_TASK_SEPARATOR_RE}[^\r\n]+\r?\n"),
-        "AgentNave 派发简报",
-        "AgentNave dispatch brief",
+        {"zh": "AgentNave 派发简报", "en": "AgentNave dispatch brief"},
     ),
 )
 # Claude `origin.kind` values other than `human` (task notifications, peer sessions, channels).
-_ORIGIN_RELAYS: dict[str, tuple[str, str]] = {
-    "task-notification": ("后台任务通知", "Background task notification"),
-    "peer": ("其他会话转来的消息", "Message relayed from another session"),
+_ORIGIN_RELAYS: dict[str, dict[str, str]] = {
+    "task-notification": {"zh": "后台任务通知", "en": "Background task notification"},
+    "peer": {"zh": "其他会话转来的消息", "en": "Message relayed from another session"},
 }
 _SKIPPED_USER_TEXT = re.compile(
     r"<local-command-(?:stdout|stderr)>|<bash-(?:input|stdout|stderr)>"
@@ -2229,7 +2219,7 @@ def _record_hash(obj: object) -> str:
 
 def _cap(text: str, limit: int, *, lang: DreamLang | None = None) -> str:
     eff = _SLICE_LANG.get() if lang is None else normalize_dream_lang(lang)
-    suffix = "… (truncated)" if is_english(eff) else "…（截断）"
+    suffix = {"zh": "…（截断）", "en": "… (truncated)"}[eff]
     return text if len(text) <= limit else text[:limit].rstrip() + suffix
 
 
@@ -2260,12 +2250,21 @@ def _clean_user_text(text: str, *, lang: DreamLang | None = None) -> tuple[str, 
         if len(body) > _PASTE_CHARS:
             paste_trimmed = True
         capped = _cap(body, _PASTE_CHARS, lang=eff)
-        if is_english(eff):
-            return f"\n[Pasted content, not the user's own words: {capped}]\n"
-        return f"\n〔粘贴内容，不是用户原话：{capped}〕\n"
+        return {
+            "zh": f"\n〔粘贴内容，不是用户原话：{capped}〕\n",
+            "en": f"\n[Pasted content, not the user's own words: {capped}]\n",
+        }[eff]
 
     marked = _PASTED.sub(_replace_paste, cleaned).strip()
     return marked, not own and bool(marked), paste_trimmed
+
+
+def _relay_text(label: str, body: str, lang: DreamLang) -> str:
+    return (
+        f"〔{label}，不是用户原话〕{body}"
+        if lang == "zh"
+        else f"[{label}, not the user's own words] {body}"
+    )
 
 
 def classify_user_text(
@@ -2280,21 +2279,17 @@ def classify_user_text(
     body = _strip_injected(text)
     kind = cast(dict[str, object], origin).get("kind") if isinstance(origin, dict) else None
     if isinstance(kind, str) and kind != "human":
-        zh_label, en_label = _ORIGIN_RELAYS.get(kind, ("非用户消息", "Non-user message"))
-        if is_english(eff):
-            return "relay", f"[{en_label}, not the user's own words] {body}"
-        return "relay", f"〔{zh_label}，不是用户原话〕{body}"
+        label = _ORIGIN_RELAYS.get(kind, {"zh": "非用户消息", "en": "Non-user message"})
+        return "relay", _relay_text(label[eff], body, eff)
     if body.startswith(_T3_AUTOMATED_PREFIXES) or _SKIPPED_USER_TEXT.match(body):
         return "skip", ""
     if _COMMAND_META.match(body):
         args = match[1].strip() if (match := _COMMAND_ARGS.search(body)) else ""
         name = match[1].strip() if (match := _COMMAND_NAME.search(body)) else ""
         return ("user", f"{name} {args}".strip()) if args else ("skip", "")
-    for pattern, zh_label, en_label in _RELAYS:
+    for pattern, labels in _RELAYS:
         if pattern.match(body):
-            if is_english(eff):
-                return "relay", f"[{en_label}, not the user's own words] {body}"
-            return "relay", f"〔{zh_label}，不是用户原话〕{body}"
+            return "relay", _relay_text(labels[eff], body, eff)
     return "user", text
 
 
@@ -2323,7 +2318,7 @@ def _make_turn(
         text, pasted, paste_trimmed = _strip_injected(raw_text), False, False
         limit = _TOOL_TURN_CHARS if tool else _AGENT_TURN_CHARS
         if tool and text:
-            text = f"[Tool output] {text}" if is_english(eff) else f"〔工具输出〕{text}"
+            text = {"zh": f"〔工具输出〕{text}", "en": f"[Tool output] {text}"}[eff]
     if not text:
         return None
     trimmed = role == "USER" and (len(text) > limit or paste_trimmed)
@@ -2986,34 +2981,31 @@ def extract_session_delta(
         read = _read_turns(source, watermark)
         if read is None:
             reason = (
-                pick_text(
-                    eff_lang,
-                    "只有文件修改时间兜底，无法证明增量边界",
-                    "Only file mtime is available; incremental boundary cannot be verified",
-                )
+                {
+                    "zh": "只有文件修改时间兜底，无法证明增量边界",
+                    "en": "Only file mtime is available; incremental boundary cannot be verified",
+                }[eff_lang]
                 if source.get("time_source") == "mtime"
-                else pick_text(
-                    eff_lang,
-                    "会话无法读取或解压",
-                    "Session could not be read or decompressed",
-                )
+                else {
+                    "zh": "会话无法读取或解压",
+                    "en": "Session could not be read or decompressed",
+                }[eff_lang]
             )
             return SessionDelta("unsliceable", reason=reason)
         turns, skipped, blocked = read
         if blocked:
             return SessionDelta(
                 "unsliceable",
-                reason=pick_text(
-                    eff_lang,
-                    "存在损坏或超限行，暂不推进水位",
-                    "Corrupted or oversized lines found; watermark not advanced",
-                ),
+                reason={
+                    "zh": "存在损坏或超限行，暂不推进水位",
+                    "en": "Corrupted or oversized lines found; watermark not advanced",
+                }[eff_lang],
                 skipped_lines=skipped,
             )
         if not turns:
             return SessionDelta(
                 "empty",
-                reason=pick_text(eff_lang, "没有可读消息", "No readable messages"),
+                reason={"zh": "没有可读消息", "en": "No readable messages"}[eff_lang],
                 skipped_lines=skipped,
             )
         times = _effective_times(turns)
@@ -3028,11 +3020,10 @@ def extract_session_delta(
         if cut is None:
             return SessionDelta(
                 "unsliceable",
-                reason=pick_text(
-                    eff_lang,
-                    "水位锚点丢失且缺少逐条时间",
-                    "Watermark anchor missing and per-turn timestamps unavailable",
-                ),
+                reason={
+                    "zh": "水位锚点丢失且缺少逐条时间",
+                    "en": "Watermark anchor missing and per-turn timestamps unavailable",
+                }[eff_lang],
                 skipped_lines=skipped,
             )
         last = turns[-1]
@@ -3043,11 +3034,10 @@ def extract_session_delta(
             if watermark is None or (watermark.index is None and last.index is not None):
                 return SessionDelta(
                     "empty",
-                    reason=pick_text(
-                        eff_lang,
-                        "首次登记水位，不回看旧消息",
-                        "Initial watermark recorded; older messages not re-read",
-                    ),
+                    reason={
+                        "zh": "首次登记水位，不回看旧消息",
+                        "en": "Initial watermark recorded; older messages not re-read",
+                    }[eff_lang],
                     last_time=last_time,
                     last_hash=last.hash,
                     last_index=last.index,
@@ -3056,11 +3046,10 @@ def extract_session_delta(
                 )
             return SessionDelta(
                 "empty",
-                reason=pick_text(
-                    eff_lang,
-                    "水位后没有新的用户消息",
-                    "No new user messages after watermark",
-                ),
+                reason={
+                    "zh": "水位后没有新的用户消息",
+                    "en": "No new user messages after watermark",
+                }[eff_lang],
                 skipped_lines=skipped,
             )
         return SessionDelta(
@@ -3092,30 +3081,32 @@ def render_session_delta(
     `<alias>#1`, `<alias>#2`, ... Lines in message bodies that look like markers are escaped with
     one leading space. Raw session paths are never rendered.
     """
-    en = is_english(lang)
-    if en:
-        lines = [
-            f"=== Session {alias} (CLI {provider}, provenance {provenance}, {len(delta.turns)} new) ==="
-        ]
-    else:
-        lines = [
-            f"=== 会话 {alias}（客户端 {provider}，来源 {provenance}，新增 {len(delta.turns)} 条）==="
-        ]
+    lines = [
+        {
+            "zh": f"=== 会话 {alias}（客户端 {provider}，来源 {provenance}，新增 {len(delta.turns)} 条）===",
+            "en": f"=== Session {alias} (CLI {provider}, provenance {provenance}, {len(delta.turns)} new) ===",
+        }[lang]
+    ]
     if delta.context:
         lines.append(
-            "--- CONTEXT (up to 3 prior exchanges before watermark; for context only, do not cite) ---"
-            if en
-            else "--- CONTEXT（水位前最多三轮对话，只供理解，不可引用）---"
+            {
+                "zh": "--- CONTEXT（水位前最多三轮对话，只供理解，不可引用）---",
+                "en": (
+                    "--- CONTEXT (up to 3 prior exchanges before watermark; for context only, do not cite) ---"
+                ),
+            }[lang]
         )
         for turn in delta.context:
             lines += [f"[CONTEXT {turn.role}]", _escape_tag_lines(turn.text)]
-        lines.append("--- NEW ---" if en else "--- 新增 ---")
+        lines.append({"zh": "--- 新增 ---", "en": "--- NEW ---"}[lang])
     refs: dict[str, RefInfo] = {}
     for number, turn in enumerate(delta.turns, start=1):
         ref = f"{alias}#{number}"
         iso = _utc_iso(turn.time)
         stamp = f" {iso[:16]}Z" if iso is not None else ""
-        note = (" (pasted content only)" if en else "（仅粘贴内容）") if turn.pasted else ""
+        note = (
+            ({"zh": "（仅粘贴内容）", "en": " (pasted content only)"}[lang]) if turn.pasted else ""
+        )
         lines += [f"[{ref} {turn.role}{stamp}]{note}", _escape_tag_lines(turn.text)]
         refs[ref] = RefInfo(
             alias,
@@ -3123,5 +3114,5 @@ def render_session_delta(
             turn.role == "USER" and not turn.pasted and turn.verified_user,
             turn.relayed,
         )
-    lines.append(f"=== End {alias} ===" if en else f"=== {alias} 结束 ===")
+    lines.append({"zh": f"=== {alias} 结束 ===", "en": f"=== End {alias} ==="}[lang])
     return RenderedSession("\n".join(lines), refs)

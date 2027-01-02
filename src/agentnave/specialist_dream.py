@@ -62,7 +62,6 @@ from agentnave.dream_ledger import (
     DreamLang,
     is_english,
     normalize_dream_lang,
-    pick_text,
     prune_old_records,
     read_run_record,
     text_sha,
@@ -98,7 +97,7 @@ _LEGACY_METHOD_LINE = re.compile(
 _TRAILING_DATE = re.compile(r"^(.*?)\s+\[(\d{4}-\d{2}-\d{2})\]$")
 
 _METHOD_INDEX_LINE = re.compile(r"^\s*-\s+methods/[a-z0-9][a-z0-9-]{0,63}\.md(?:\s+—|\s*$)")
-_SUBPAGE_HEADINGS = ("## 子页目录", "## Subpages")
+_SUBPAGE_HEADINGS = {"zh": "## 子页目录", "en": "## Subpages"}
 _MAX_DESCRIPTION_CHARS = 200
 _JSON_FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 _ABS_PATH_HINT = re.compile(
@@ -584,38 +583,47 @@ def _render_prompt(
     split_rule = ""
     split_shape = ""
     if methods_oversized or has_methods_dir:
-        if en:
-            split_rule = (
+        split_rule = {
+            "zh": (
+                "7. `split` 拆页：`methods.md` 已超过 4096 字节（或已启用 `methods/` 子页），"
+                "可用 `split` 把若干已有方法原样搬迁到 `methods/<slug>.md` 一层子页并在 `methods.md` "
+                "维护目录索引（严格只拆一层，绝不拆子页）。\n"
+            ),
+            "en": (
                 "7. `split`: `methods.md` exceeds 4096 bytes (or `methods/` subpages are already "
                 "in use). You may use `split` to move existing methods verbatim into a single-level "
                 "`methods/<slug>.md` subpage and maintain the index in `methods.md` (strictly one "
                 "level; never split a subpage).\n"
-            )
-            split_shape = (
-                '- split: {"action":"split","subpage":"methods/<slug>.md","description":"<topic summary>",'
-                '"targets":[{"target":"M01","old_text":"<exact existing line>"}],"reason":"<natural-language split reason>"}\n'
-            )
-        else:
-            split_rule = (
-                "7. `split` 拆页：`methods.md` 已超过 4096 字节（或已启用 `methods/` 子页），"
-                "可用 `split` 把若干已有方法原样搬迁到 `methods/<slug>.md` 一层子页并在 `methods.md` "
-                "维护目录索引（严格只拆一层，绝不拆子页）。\n"
-            )
-            split_shape = (
+            ),
+        }[lang]
+        split_shape = {
+            "zh": (
                 '- split: {"action":"split","subpage":"methods/<slug>.md","description":"<主题说明>",'
                 '"targets":[{"target":"M01","old_text":"<精确原文>"}],"reason":"<自然语言拆页理由>"}\n'
-            )
+            ),
+            "en": (
+                '- split: {"action":"split","subpage":"methods/<slug>.md","description":"<topic summary>",'
+                '"targets":[{"target":"M01","old_text":"<exact existing line>"}],"reason":"<natural-language split reason>"}\n'
+            ),
+        }[lang]
     alerts_block = ""
     if methods_oversized or subpage_alerts:
         lines: list[str] = []
         if methods_oversized:
             lines.append(
-                "- methods.md exceeds the 4096-byte limit; consider using `split` to group methods into `methods/<slug>.md`."
-                if en
-                else "- methods.md 已超过 4096 字节上限，建议用 `split` 归类到 `methods/<slug>.md`。"
+                {
+                    "zh": (
+                        "- methods.md 已超过 4096 字节上限，建议用 `split` 归类到 `methods/<slug>.md`。"
+                    ),
+                    "en": (
+                        "- methods.md exceeds the 4096-byte limit; consider using `split` to group methods into `methods/<slug>.md`."
+                    ),
+                }[lang]
             )
         lines.extend(f"- {a}" for a in subpage_alerts)
-        alerts_block = ("\n## Size alerts\n" if en else "\n## 长度提醒\n") + "\n".join(lines) + "\n"
+        alerts_block = (
+            ({"zh": "\n## 长度提醒\n", "en": "\n## Size alerts\n"}[lang]) + "\n".join(lines) + "\n"
+        )
     if en:
         return (
             "You are a Specialist experience organizer (output JSON proposals only; never edit "
@@ -738,11 +746,14 @@ def prepare_specialist_dream(
     subpages = _read_subpages(home)
     method_refs = _all_method_refs((methods_bytes or b"").decode("utf-8"), subpages)
     subpage_alerts = [
-        pick_text(
-            eff_lang,
-            f"子页 {page} 共 {len(data)} 字节，超过 {DEFAULT_PROFILE_LIMIT_BYTES}，建议请用户压缩（不可继续拆页）。",
-            f"Subpage {page} is {len(data)} bytes (limit {DEFAULT_PROFILE_LIMIT_BYTES}); ask the user to trim it (subpages cannot be split).",
-        )
+        {
+            "zh": (
+                f"子页 {page} 共 {len(data)} 字节，超过 {DEFAULT_PROFILE_LIMIT_BYTES}，建议请用户压缩（不可继续拆页）。"
+            ),
+            "en": (
+                f"Subpage {page} is {len(data)} bytes (limit {DEFAULT_PROFILE_LIMIT_BYTES}); ask the user to trim it (subpages cannot be split)."
+            ),
+        }[eff_lang]
         for page, data in subpages.items()
         if len(data) > DEFAULT_PROFILE_LIMIT_BYTES
     ]
@@ -946,9 +957,10 @@ def _reconcile_locked(
             page.removeprefix("methods/")
         ):
             raise ValueError(
-                pick_text(
-                    lang, "运行记录包含非法子页路径", "Run record contains an invalid subpage path"
-                )
+                {
+                    "zh": "运行记录包含非法子页路径",
+                    "en": "Run record contains an invalid subpage path",
+                }[lang]
             )
         data = _read_bytes(resolve_within_dir(home, page))
         sha = _sha256(data) if data is not None else None
@@ -971,7 +983,7 @@ def _reconcile_locked(
             else _new_run_id(bot.id, day)
         )
         raw_applied = pending.get("applied")
-        note = pick_text(lang, _DIVERGED_RECONCILE_NOTE, _DIVERGED_RECONCILE_NOTE_EN)
+        note = {"zh": (_DIVERGED_RECONCILE_NOTE), "en": (_DIVERGED_RECONCILE_NOTE_EN)}[lang]
         listed_items: list[dict[str, object]] = [
             {
                 **cast(dict[str, object], entry),
@@ -1180,11 +1192,10 @@ def _parse_digests(
     projects: Sequence[ProjectInfo],
     lang: DreamLang = DEFAULT_DREAM_LANG,
 ) -> list[dict[str, str]]:
-    redacted = pick_text(
-        lang,
-        "（摘要疑似含敏感或项目私有信息，已丢弃）",
-        "(Digest omitted because it may contain sensitive or project-private information.)",
-    )
+    redacted = {
+        "zh": "（摘要疑似含敏感或项目私有信息，已丢弃）",
+        "en": "(Digest omitted because it may contain sensitive or project-private information.)",
+    }[lang]
     out: list[dict[str, str]] = []
     raw_digests = payload.get("digests")
     if isinstance(raw_digests, list):
@@ -1747,7 +1758,7 @@ def _upsert_methods_index(
     index_line = f"- {subpage} — {description}\n"
     pattern = re.compile(rf"^\s*-\s+{re.escape(subpage)}(?:\s+—|\s*$)")
     heading_idx = next(
-        (idx for idx, row in enumerate(lines) if row.strip() in _SUBPAGE_HEADINGS),
+        (idx for idx, row in enumerate(lines) if row.strip() in _SUBPAGE_HEADINGS.values()),
         None,
     )
     if heading_idx is not None:
@@ -1759,11 +1770,7 @@ def _upsert_methods_index(
                 lines[idx] = index_line
                 return index_line.rstrip("\n"), prev, False
             idx += 1
-    heading = (
-        lines[heading_idx].strip()
-        if heading_idx is not None
-        else pick_text(lang, *_SUBPAGE_HEADINGS)
-    )
+    heading = lines[heading_idx].strip() if heading_idx is not None else _SUBPAGE_HEADINGS[lang]
     _created, added_blank = _insert_under_section(lines, heading.removeprefix("## "), index_line)
     return index_line.rstrip("\n"), None, added_blank
 
@@ -2688,7 +2695,7 @@ def _revert_methods_ops(text: str, ops: Sequence[Mapping[str, object]]) -> str |
             lines[idx] = prev_index_line
         else:
             del lines[idx]
-            if idx > 0 and lines[idx - 1].strip() in _SUBPAGE_HEADINGS:
+            if idx > 0 and lines[idx - 1].strip() in _SUBPAGE_HEADINGS.values():
                 has_more = idx < len(lines) and lines[idx].lstrip().startswith("- ")
                 if not has_more:
                     del lines[idx - 1]
@@ -2780,20 +2787,18 @@ def undo_specialist_dream(
     bot_id = record.get("bot")
     if not isinstance(bot_id, str) or not bot_id.strip():
         raise ValueError(
-            pick_text(
-                eff_lang,
-                "该运行记录不是专业员工整理记录",
-                "This run record is not a specialist dream run",
-            )
+            {
+                "zh": "该运行记录不是专业员工整理记录",
+                "en": "This run record is not a specialist dream run",
+            }[eff_lang]
         )
     if record.get("undone") is True:
         return {
             "status": "conflict",
-            "summary": pick_text(
-                eff_lang,
-                "该次员工整理已经撤销过了。",
-                "This specialist dream run has already been undone.",
-            ),
+            "summary": {
+                "zh": "该次员工整理已经撤销过了。",
+                "en": "This specialist dream run has already been undone.",
+            }[eff_lang],
         }
     raw_applied = record.get("applied")
     raw_files = record.get("files")
@@ -2805,11 +2810,10 @@ def undo_specialist_dream(
     ):
         return {
             "status": "conflict",
-            "summary": pick_text(
-                eff_lang,
-                "该次员工整理没有可撤销的改动。",
-                "This specialist dream run has no changes to undo.",
-            ),
+            "summary": {
+                "zh": "该次员工整理没有可撤销的改动。",
+                "en": "This specialist dream run has no changes to undo.",
+            }[eff_lang],
         }
 
     expected_files: dict[str, str] = {}
@@ -2817,39 +2821,36 @@ def undo_specialist_dream(
     for raw_file in cast(list[object], raw_files):
         if not isinstance(raw_file, dict):
             raise ValueError(
-                pick_text(
-                    eff_lang,
-                    "运行记录 files 字段格式不对",
-                    "Invalid files field format in run record",
-                )
+                {
+                    "zh": "运行记录 files 字段格式不对",
+                    "en": "Invalid files field format in run record",
+                }[eff_lang]
             )
         entry = cast(dict[str, object], raw_file)
         rel_path, expected_after = entry.get("file"), entry.get("after")
         before_sha = entry.get("before")
         if not isinstance(rel_path, str) or not isinstance(expected_after, str):
             raise ValueError(
-                pick_text(
-                    eff_lang,
-                    "运行记录 files 字段缺少 file 或 after",
-                    "Run record files entry is missing file or after",
-                )
+                {
+                    "zh": "运行记录 files 字段缺少 file 或 after",
+                    "en": "Run record files entry is missing file or after",
+                }[eff_lang]
             )
         expected_files[rel_path] = expected_after
         expected_before[rel_path] = before_sha if isinstance(before_sha, str) else None
     if METHODS_FILE not in expected_files:
         raise ValueError(
-            pick_text(
-                eff_lang,
-                "运行记录缺少 methods.md 版本摘要",
-                "Run record is missing methods.md version digest",
-            )
+            {
+                "zh": "运行记录缺少 methods.md 版本摘要",
+                "en": "Run record is missing methods.md version digest",
+            }[eff_lang]
         )
 
     doc = read_bots(data_root)
     bot = next((b for b in (doc.bots if doc is not None else ()) if b.id == bot_id), None)
     if bot is None:
         raise ValueError(
-            pick_text(eff_lang, f"未找到专业员工：{bot_id}", f"Specialist not found: {bot_id}")
+            {"zh": f"未找到专业员工：{bot_id}", "en": f"Specialist not found: {bot_id}"}[eff_lang]
         )
 
     when = _now(now)
@@ -2863,11 +2864,10 @@ def undo_specialist_dream(
                     and _is_method_page_name(rel_path.removeprefix("methods/"))
                 ):
                     raise ValueError(
-                        pick_text(
-                            eff_lang,
-                            f"运行记录包含非法路径：{rel_path}",
-                            f"Run record contains an invalid path: {rel_path}",
-                        )
+                        {
+                            "zh": f"运行记录包含非法路径：{rel_path}",
+                            "en": f"Run record contains an invalid path: {rel_path}",
+                        }[eff_lang]
                     )
                 file_path = resolve_within_dir(home, rel_path)
                 cur_bytes = _read_bytes(file_path)
@@ -2877,11 +2877,10 @@ def undo_specialist_dream(
                 ) != expected_after:
                     return {
                         "status": "conflict",
-                        "summary": pick_text(
-                            eff_lang,
-                            f"{rel_path} 在做梦后已被修改，已停止撤销。",
-                            f"{rel_path} was modified after dreaming; undo stopped.",
-                        ),
+                        "summary": {
+                            "zh": f"{rel_path} 在做梦后已被修改，已停止撤销。",
+                            "en": f"{rel_path} was modified after dreaming; undo stopped.",
+                        }[eff_lang],
                     }
                 current_texts[rel_path] = cur_text
 
@@ -2892,22 +2891,20 @@ def undo_specialist_dream(
             ]
             if len(ops) != len(cast(list[object], raw_applied)):
                 raise ValueError(
-                    pick_text(
-                        eff_lang,
-                        "运行记录 applied 字段格式不对",
-                        "Invalid applied field format in run record",
-                    )
+                    {
+                        "zh": "运行记录 applied 字段格式不对",
+                        "en": "Invalid applied field format in run record",
+                    }[eff_lang]
                 )
             by_page: dict[str, list[dict[str, object]]] = {}
             for op in ops:
                 page = op.get("page", METHODS_FILE)
                 if not isinstance(page, str) or page not in expected_files:
                     raise ValueError(
-                        pick_text(
-                            eff_lang,
-                            "运行记录缺少方法页版本摘要",
-                            "Run record is missing method page version digest",
-                        )
+                        {
+                            "zh": "运行记录缺少方法页版本摘要",
+                            "en": "Run record is missing method page version digest",
+                        }[eff_lang]
                     )
                 by_page.setdefault(page, []).append(op)
             restored_methods = _revert_methods_ops(
@@ -2916,11 +2913,10 @@ def undo_specialist_dream(
             if restored_methods is None:
                 return {
                     "status": "conflict",
-                    "summary": pick_text(
-                        eff_lang,
-                        "methods.md 的改动无法精确还原，已停止撤销。",
-                        "Changes in methods.md cannot be restored exactly; undo stopped.",
-                    ),
+                    "summary": {
+                        "zh": "methods.md 的改动无法精确还原，已停止撤销。",
+                        "en": "Changes in methods.md cannot be restored exactly; undo stopped.",
+                    }[eff_lang],
                 }
             exp_methods_before = expected_before.get(METHODS_FILE)
             if exp_methods_before is not None:
@@ -2928,11 +2924,12 @@ def undo_specialist_dream(
                 if matched_methods is None:
                     return {
                         "status": "conflict",
-                        "summary": pick_text(
-                            eff_lang,
-                            "methods.md 还原结果与做梦前版本不一致，已停止撤销。",
-                            "Restored methods.md does not match the pre-dream version; undo stopped.",
-                        ),
+                        "summary": {
+                            "zh": "methods.md 还原结果与做梦前版本不一致，已停止撤销。",
+                            "en": (
+                                "Restored methods.md does not match the pre-dream version; undo stopped."
+                            ),
+                        }[eff_lang],
                     }
                 restored_methods = matched_methods
 
@@ -2943,11 +2940,10 @@ def undo_specialist_dream(
                 if not isinstance(subpage, str) or subpage not in current_texts:
                     return {
                         "status": "conflict",
-                        "summary": pick_text(
-                            eff_lang,
-                            "拆页记录缺少子页版本摘要，已停止撤销。",
-                            "Split record is missing subpage version digest; undo stopped.",
-                        ),
+                        "summary": {
+                            "zh": "拆页记录缺少子页版本摘要，已停止撤销。",
+                            "en": "Split record is missing subpage version digest; undo stopped.",
+                        }[eff_lang],
                     }
                 if subpage not in sub_working:
                     sub_working[subpage] = current_texts[subpage]
@@ -2956,21 +2952,23 @@ def undo_specialist_dream(
                 if cur_sub is None:
                     return {
                         "status": "conflict",
-                        "summary": pick_text(
-                            eff_lang,
-                            f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
-                            f"Moved lines in {subpage} cannot be restored exactly; undo stopped.",
-                        ),
+                        "summary": {
+                            "zh": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
+                            "en": (
+                                f"Moved lines in {subpage} cannot be restored exactly; undo stopped."
+                            ),
+                        }[eff_lang],
                     }
                 sub_reverted = _revert_methods_subpage(cur_sub, op)
                 if sub_reverted is None:
                     return {
                         "status": "conflict",
-                        "summary": pick_text(
-                            eff_lang,
-                            f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
-                            f"Moved lines in {subpage} cannot be restored exactly; undo stopped.",
-                        ),
+                        "summary": {
+                            "zh": f"{subpage} 的搬迁行无法精确还原，已停止撤销。",
+                            "en": (
+                                f"Moved lines in {subpage} cannot be restored exactly; undo stopped."
+                            ),
+                        }[eff_lang],
                     }
                 sub_restored, should_delete = sub_reverted
                 sub_working[subpage] = None if should_delete else sub_restored
@@ -2983,11 +2981,10 @@ def undo_specialist_dream(
                 if restored is None:
                     return {
                         "status": "conflict",
-                        "summary": pick_text(
-                            eff_lang,
-                            f"{page} 无法精确还原，已停止撤销。",
-                            f"{page} cannot be restored exactly; undo stopped.",
-                        ),
+                        "summary": {
+                            "zh": f"{page} 无法精确还原，已停止撤销。",
+                            "en": f"{page} cannot be restored exactly; undo stopped.",
+                        }[eff_lang],
                     }
                 if page not in sub_working:
                     sub_order.append(page)
@@ -3000,22 +2997,24 @@ def undo_specialist_dream(
                 if should_delete and exp_sub_before is not None:
                     return {
                         "status": "conflict",
-                        "summary": pick_text(
-                            eff_lang,
-                            f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
-                            f"Restored {subpage} does not match the pre-dream version; undo stopped.",
-                        ),
+                        "summary": {
+                            "zh": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
+                            "en": (
+                                f"Restored {subpage} does not match the pre-dream version; undo stopped."
+                            ),
+                        }[eff_lang],
                     }
                 if not should_delete and exp_sub_before is not None:
                     matched_sub = _match_before_sha(cast(str, final_sub), exp_sub_before)
                     if matched_sub is None:
                         return {
                             "status": "conflict",
-                            "summary": pick_text(
-                                eff_lang,
-                                f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
-                                f"Restored {subpage} does not match the pre-dream version; undo stopped.",
-                            ),
+                            "summary": {
+                                "zh": f"{subpage} 还原结果与做梦前版本不一致，已停止撤销。",
+                                "en": (
+                                    f"Restored {subpage} does not match the pre-dream version; undo stopped."
+                                ),
+                            }[eff_lang],
                         }
                     final_sub = matched_sub
                 sub_plans.append((subpage, current_texts[subpage], final_sub, should_delete))
@@ -3043,11 +3042,12 @@ def undo_specialist_dream(
                     live_text = (live_bytes or b"").decode("utf-8")
                     if text_sha(live_text) != expected_after:
                         raise _SpecialistUndoConflict(
-                            pick_text(
-                                eff_lang,
-                                f"{rel_path} 在撤销期间已被修改，已中止并回滚本次撤销。",
-                                f"{rel_path} was modified during undo; aborted and rolled back.",
-                            )
+                            {
+                                "zh": f"{rel_path} 在撤销期间已被修改，已中止并回滚本次撤销。",
+                                "en": (
+                                    f"{rel_path} was modified during undo; aborted and rolled back."
+                                ),
+                            }[eff_lang]
                         )
                     written_bytes: bytes | None = (
                         None if should_delete else cast(str, restored).encode("utf-8")
@@ -3094,17 +3094,15 @@ def undo_specialist_dream(
     except TimeoutError:
         return {
             "status": "conflict",
-            "summary": pick_text(
-                eff_lang,
-                f"员工 {bot.id} 目录锁超时，未撤销。",
-                f"Specialist {bot.id} directory lock timed out; undo skipped.",
-            ),
+            "summary": {
+                "zh": f"员工 {bot.id} 目录锁超时，未撤销。",
+                "en": f"Specialist {bot.id} directory lock timed out; undo skipped.",
+            }[eff_lang],
         }
     return {
         "status": "completed",
-        "summary": pick_text(
-            eff_lang,
-            f"已撤销员工 {bot.name or bot.id} 的本次整理。",
-            f"Undid dream run for specialist {bot.name or bot.id}.",
-        ),
+        "summary": {
+            "zh": f"已撤销员工 {bot.name or bot.id} 的本次整理。",
+            "en": f"Undid dream run for specialist {bot.name or bot.id}.",
+        }[eff_lang],
     }

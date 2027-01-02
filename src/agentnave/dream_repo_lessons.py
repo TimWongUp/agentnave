@@ -27,7 +27,7 @@ from typing import cast
 
 from agentnave.bot_projects import ProjectScope, resolve_project
 from agentnave.bots import resolve_within_dir
-from agentnave.dream_ledger import DEFAULT_DREAM_LANG, DreamLang, is_english, pick_text
+from agentnave.dream_ledger import DEFAULT_DREAM_LANG, DreamLang, is_english
 from agentnave.memory_md import join_preserving_eol
 
 REPO_PAGE_PREFIX = "repo:"
@@ -197,54 +197,47 @@ def resolve_batch_projects(
 def repo_lessons_symlink_error(root: Path, *, lang: DreamLang = DEFAULT_DREAM_LANG) -> str | None:
     """Return an error message if `docs` or `docs/lessons.md` is a symlink or unsafe path."""
     if not root.is_dir():
-        return pick_text(
-            lang,
-            "仓库主工作目录不存在，已拒绝写入",
-            "Repository main working directory does not exist; write rejected",
-        )
+        return {
+            "zh": "仓库主工作目录不存在，已拒绝写入",
+            "en": "Repository main working directory does not exist; write rejected",
+        }[lang]
     docs_dir = root / "docs"
     if _is_link(docs_dir):
-        return pick_text(
-            lang,
-            "仓库 docs 目录是符号链接，已拒绝写入",
-            "Repository docs directory is a symlink; write rejected",
-        )
+        return {
+            "zh": "仓库 docs 目录是符号链接，已拒绝写入",
+            "en": "Repository docs directory is a symlink; write rejected",
+        }[lang]
     if docs_dir.exists() and not docs_dir.is_dir():
-        return pick_text(
-            lang,
-            "仓库 docs 不是目录，已拒绝写入",
-            "Repository docs is not a directory; write rejected",
-        )
+        return {
+            "zh": "仓库 docs 不是目录，已拒绝写入",
+            "en": "Repository docs is not a directory; write rejected",
+        }[lang]
     lessons_path = docs_dir / "lessons.md"
     if _is_link(lessons_path):
-        return pick_text(
-            lang,
-            "仓库 docs/lessons.md 是符号链接，已拒绝写入",
-            "Repository docs/lessons.md is a symlink; write rejected",
-        )
+        return {
+            "zh": "仓库 docs/lessons.md 是符号链接，已拒绝写入",
+            "en": "Repository docs/lessons.md is a symlink; write rejected",
+        }[lang]
     try:
         resolve_within_dir(root, "docs", "lessons.md")
     except ValueError:
-        return pick_text(
-            lang,
-            "仓库 docs/lessons.md 路径越界，已拒绝写入",
-            "Repository docs/lessons.md escapes repository root; write rejected",
-        )
+        return {
+            "zh": "仓库 docs/lessons.md 路径越界，已拒绝写入",
+            "en": "Repository docs/lessons.md escapes repository root; write rejected",
+        }[lang]
     if lessons_path.exists():
         try:
             info = lessons_path.lstat()
         except OSError:
-            return pick_text(
-                lang,
-                "仓库 docs/lessons.md 无法读取，已拒绝写入",
-                "Repository docs/lessons.md could not be read; write rejected",
-            )
+            return {
+                "zh": "仓库 docs/lessons.md 无法读取，已拒绝写入",
+                "en": "Repository docs/lessons.md could not be read; write rejected",
+            }[lang]
         if not stat.S_ISREG(info.st_mode):
-            return pick_text(
-                lang,
-                "仓库 docs/lessons.md 不是普通文件，已拒绝写入",
-                "Repository docs/lessons.md is not a regular file; write rejected",
-            )
+            return {
+                "zh": "仓库 docs/lessons.md 不是普通文件，已拒绝写入",
+                "en": "Repository docs/lessons.md is not a regular file; write rejected",
+            }[lang]
     return None
 
 
@@ -264,25 +257,22 @@ def read_repo_lessons(
     except FileNotFoundError:
         return None, None
     except OSError:
-        return None, pick_text(
-            lang,
-            "仓库 docs/lessons.md 无法读取",
-            "Repository docs/lessons.md could not be read",
-        )
+        return None, {
+            "zh": "仓库 docs/lessons.md 无法读取",
+            "en": "Repository docs/lessons.md could not be read",
+        }[lang]
     if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REPO_LESSONS_BYTES:
-        return None, pick_text(
-            lang,
-            "仓库 docs/lessons.md 不是普通文件或超过 1 MiB 上限",
-            "Repository docs/lessons.md is not a regular file or exceeds the 1 MiB limit",
-        )
+        return None, {
+            "zh": "仓库 docs/lessons.md 不是普通文件或超过 1 MiB 上限",
+            "en": "Repository docs/lessons.md is not a regular file or exceeds the 1 MiB limit",
+        }[lang]
     try:
         return lessons_path.read_bytes().decode("utf-8"), None
     except (OSError, UnicodeDecodeError):
-        return None, pick_text(
-            lang,
-            "仓库 docs/lessons.md 无法按 UTF-8 读取",
-            "Repository docs/lessons.md could not be decoded as UTF-8",
-        )
+        return None, {
+            "zh": "仓库 docs/lessons.md 无法按 UTF-8 读取",
+            "en": "Repository docs/lessons.md could not be decoded as UTF-8",
+        }[lang]
 
 
 def _read_safe_ref_file(
@@ -359,23 +349,24 @@ def _render_numbered_lessons(
     alias: str, text: str | None, limit: int, *, lang: DreamLang = DEFAULT_DREAM_LANG
 ) -> str:
     if text is None:
-        return pick_text(
-            lang,
-            "（尚未创建 `docs/lessons.md`；如有需要补记的踩坑经验，用 add 新建）",
-            "(`docs/lessons.md` does not exist yet; use add to create it if there is a lesson to record.)",
-        )
+        return {
+            "zh": "（尚未创建 `docs/lessons.md`；如有需要补记的踩坑经验，用 add 新建）",
+            "en": (
+                "(`docs/lessons.md` does not exist yet; use add to create it if there is a lesson to record.)"
+            ),
+        }[lang]
     raw_lines = text.splitlines()
     if not raw_lines:
-        return pick_text(
-            lang,
-            "（`docs/lessons.md` 当前为空）",
-            "(`docs/lessons.md` is currently empty.)",
-        )
-    note_tpl = pick_text(
-        lang,
-        "（docs/lessons.md 较长，仅展示前 {} 行，其余未展示）",
-        "(docs/lessons.md is long; showing only the first {} lines, remaining lines omitted.)",
-    )
+        return {
+            "zh": "（`docs/lessons.md` 当前为空）",
+            "en": "(`docs/lessons.md` is currently empty.)",
+        }[lang]
+    note_tpl = {
+        "zh": "（docs/lessons.md 较长，仅展示前 {} 行，其余未展示）",
+        "en": (
+            "(docs/lessons.md is long; showing only the first {} lines, remaining lines omitted.)"
+        ),
+    }[lang]
     note_reserve = len(note_tpl.format(len(raw_lines))) + 1
     rendered: list[str] = []
     used = 0
@@ -416,12 +407,10 @@ def render_repo_projects_section(
     """
     if not projects:
         return "", []
-    en = is_english(lang)
-    omit_note = (
-        "(Remaining project contexts exceeded the total length limit and were omitted.)"
-        if en
-        else "（其余项目上下文超出总长度上限，已省略）"
-    )
+    omit_note = {
+        "zh": "（其余项目上下文超出总长度上限，已省略）",
+        "en": "(Remaining project contexts exceeded the total length limit and were omitted.)",
+    }[lang]
     items = list(projects.items())
     count = len(items)
     total_reserve = (len(omit_note) + 2) if count > 1 else 0
@@ -438,14 +427,18 @@ def render_repo_projects_section(
         safe_name = _escape_prompt_tags(repo.name)
         lines = [
             (
-                f"### {alias}: {safe_name} (sessions: {', '.join(repo.sessions)})"
-                if en
-                else f"### {alias}：{safe_name}（所属会话：{', '.join(repo.sessions)}）"
+                {
+                    "zh": f"### {alias}：{safe_name}（所属会话：{', '.join(repo.sessions)}）",
+                    "en": f"### {alias}: {safe_name} (sessions: {', '.join(repo.sessions)})",
+                }[lang]
             ),
             (
-                "#### Existing docs/lessons.md (line numbers valid for this round only)"
-                if en
-                else "#### 现有 docs/lessons.md（行号仅本轮有效）"
+                {
+                    "zh": "#### 现有 docs/lessons.md（行号仅本轮有效）",
+                    "en": (
+                        "#### Existing docs/lessons.md (line numbers valid for this round only)"
+                    ),
+                }[lang]
             ),
             _render_numbered_lessons(alias, snapshots.get(repo.key), lessons_limit, lang=lang),
         ]
@@ -455,15 +448,19 @@ def render_repo_projects_section(
                 _escape_prompt_tags(agents_raw.strip()),
                 agents_limit,
                 (
-                    "(AGENTS.md was long and truncated to the limit; remaining content omitted.)"
-                    if en
-                    else "（AGENTS.md 较长，已按上限截断，其余未展示）"
+                    {
+                        "zh": "（AGENTS.md 较长，已按上限截断，其余未展示）",
+                        "en": (
+                            "(AGENTS.md was long and truncated to the limit; remaining content omitted.)"
+                        ),
+                    }[lang]
                 ),
             )
             lines += [
-                "#### Existing AGENTS.md (read-only dedup)"
-                if en
-                else "#### 现有 AGENTS.md（只读查重）",
+                {
+                    "zh": "#### 现有 AGENTS.md（只读查重）",
+                    "en": "#### Existing AGENTS.md (read-only dedup)",
+                }[lang],
                 agents_clean,
             ]
         adr_titles = _read_adr_titles(repo.root)
@@ -472,15 +469,19 @@ def render_repo_projects_section(
                 "\n".join(adr_titles),
                 adr_limit,
                 (
-                    "(ADR title list was long and truncated to the limit; remaining titles omitted.)"
-                    if en
-                    else "（ADR 标题列表较长，已按上限截断，其余未展示）"
+                    {
+                        "zh": "（ADR 标题列表较长，已按上限截断，其余未展示）",
+                        "en": (
+                            "(ADR title list was long and truncated to the limit; remaining titles omitted.)"
+                        ),
+                    }[lang]
                 ),
             )
             lines += [
-                "#### Existing docs/adr/ titles (read-only dedup)"
-                if en
-                else "#### 现有 docs/adr/ 标题（只读查重）",
+                {
+                    "zh": "#### 现有 docs/adr/ 标题（只读查重）",
+                    "en": "#### Existing docs/adr/ titles (read-only dedup)",
+                }[lang],
                 adr_text,
             ]
         block = "\n".join(lines)
@@ -489,9 +490,12 @@ def render_repo_projects_section(
                 block,
                 per_repo_budget,
                 (
-                    "(Project context truncated to the per-repository limit; remaining content omitted.)"
-                    if en
-                    else "（该项目上下文已按单仓库上限截断，其余未展示）"
+                    {
+                        "zh": "（该项目上下文已按单仓库上限截断，其余未展示）",
+                        "en": (
+                            "(Project context truncated to the per-repository limit; remaining content omitted.)"
+                        ),
+                    }[lang]
                 ),
             )
             if len(block) > per_repo_budget:
@@ -533,14 +537,16 @@ def lesson_sources(
 
     Returns `(labels, None)` such as `["PR #677", "分支 t3/fix-x"]`, or `(None, problem)`.
     """
-    en = is_english(lang)
     items = cast(list[object], raw) if isinstance(raw, list) else []
     values = [item.strip() for item in items if isinstance(item, str) and item.strip()]
     if not values or len(values) != len(items) or len(values) > MAX_LESSON_SOURCES:
         return None, (
-            f"Lesson requires 1-{MAX_LESSON_SOURCES} sources (PR number or branch name)"
-            if en
-            else f"lesson 需要 1～{MAX_LESSON_SOURCES} 个出处（PR 号或分支名）"
+            {
+                "zh": f"lesson 需要 1～{MAX_LESSON_SOURCES} 个出处（PR 号或分支名）",
+                "en": (
+                    f"Lesson requires 1-{MAX_LESSON_SOURCES} sources (PR number or branch name)"
+                ),
+            }[lang]
         )
     prs, branches = _seen_sources(texts)
     labels: list[str] = []
@@ -549,18 +555,25 @@ def lesson_sources(
             number = pr.group(1) or pr.group(2)
             found, label = number in prs, f"PR #{number}"
         elif _BRANCH_SOURCE.fullmatch(value) and len(value) <= 100:
-            found, label = value in branches, (f"branch {value}" if en else f"分支 {value}")
+            found, label = (
+                value in branches,
+                ({"zh": f"分支 {value}", "en": f"branch {value}"}[lang]),
+            )
         else:
             return None, (
-                f"Source must be a PR number or a branch name containing /: {value[:40]}"
-                if en
-                else f"出处只能是 PR 号或含 / 的分支名：{value[:40]}"
+                {
+                    "zh": f"出处只能是 PR 号或含 / 的分支名：{value[:40]}",
+                    "en": (
+                        f"Source must be a PR number or a branch name containing /: {value[:40]}"
+                    ),
+                }[lang]
             )
         if not found:
             return None, (
-                f"Source not found in this project's sessions: {value[:40]}"
-                if en
-                else f"出处在该项目的会话里找不到：{value[:40]}"
+                {
+                    "zh": f"出处在该项目的会话里找不到：{value[:40]}",
+                    "en": f"Source not found in this project's sessions: {value[:40]}",
+                }[lang]
             )
         if label not in labels:
             labels.append(label)
@@ -648,49 +661,44 @@ def _verify_repo_identity(
         try:
             st = root.lstat()
         except OSError:
-            return pick_text(
-                lang,
-                "仓库主工作目录已不存在，已放弃写入",
-                "Repository main working directory no longer exists; write aborted",
-            )
+            return {
+                "zh": "仓库主工作目录已不存在，已放弃写入",
+                "en": "Repository main working directory no longer exists; write aborted",
+            }[lang]
         if st.st_ino != 0 and (st.st_dev, st.st_ino) != expected_root_stat:
-            return pick_text(
-                lang,
-                "仓库身份在整理期间发生变化，已放弃写入",
-                "Repository identity changed during dreaming; write aborted",
-            )
+            return {
+                "zh": "仓库身份在整理期间发生变化，已放弃写入",
+                "en": "Repository identity changed during dreaming; write aborted",
+            }[lang]
     live = resolve_project(root)
     if live is None:
-        return pick_text(
-            lang,
-            "仓库主工作目录已不再是有效 Git 仓库，已放弃写入",
-            "Repository main working directory is no longer a valid Git repository; write aborted",
-        )
+        return {
+            "zh": "仓库主工作目录已不再是有效 Git 仓库，已放弃写入",
+            "en": (
+                "Repository main working directory is no longer a valid Git repository; write aborted"
+            ),
+        }[lang]
     if expected_key is not None and live.key != expected_key:
-        return pick_text(
-            lang,
-            "仓库身份在整理期间发生变化，已放弃写入",
-            "Repository identity changed during dreaming; write aborted",
-        )
+        return {
+            "zh": "仓库身份在整理期间发生变化，已放弃写入",
+            "en": "Repository identity changed during dreaming; write aborted",
+        }[lang]
     if expected_identity is not None and live.identity != expected_identity:
-        return pick_text(
-            lang,
-            "仓库身份在整理期间发生变化，已放弃写入",
-            "Repository identity changed during dreaming; write aborted",
-        )
+        return {
+            "zh": "仓库身份在整理期间发生变化，已放弃写入",
+            "en": "Repository identity changed during dreaming; write aborted",
+        }[lang]
     try:
         if Path(live.root).resolve() != root.resolve():
-            return pick_text(
-                lang,
-                "仓库主工作目录在整理期间发生变化，已放弃写入",
-                "Repository main working directory changed during dreaming; write aborted",
-            )
+            return {
+                "zh": "仓库主工作目录在整理期间发生变化，已放弃写入",
+                "en": "Repository main working directory changed during dreaming; write aborted",
+            }[lang]
     except OSError:
-        return pick_text(
-            lang,
-            "仓库主工作目录无法解析，已放弃写入",
-            "Repository main working directory could not be resolved; write aborted",
-        )
+        return {
+            "zh": "仓库主工作目录无法解析，已放弃写入",
+            "en": "Repository main working directory could not be resolved; write aborted",
+        }[lang]
     return None
 
 
@@ -732,11 +740,10 @@ def write_repo_lessons(
             None,
             [],
             [],
-            pick_text(
-                lang,
-                "仓库 docs/lessons.md 在整理期间被修改，已放弃写入",
-                "Repository docs/lessons.md was modified during dreaming; write aborted",
-            ),
+            {
+                "zh": "仓库 docs/lessons.md 在整理期间被修改，已放弃写入",
+                "en": "Repository docs/lessons.md was modified during dreaming; write aborted",
+            }[lang],
         )
     lessons_path = root / "docs" / "lessons.md"
     orig_mode: int | None = None
@@ -748,11 +755,12 @@ def write_repo_lessons(
                 None,
                 [],
                 [],
-                pick_text(
-                    lang,
-                    f"无法读取仓库 docs/lessons.md 权限：{_os_error_label(exc)}",
-                    f"Failed to read repository docs/lessons.md permissions: {_os_error_label(exc)}",
-                ),
+                {
+                    "zh": f"无法读取仓库 docs/lessons.md 权限：{_os_error_label(exc)}",
+                    "en": (
+                        f"Failed to read repository docs/lessons.md permissions: {_os_error_label(exc)}"
+                    ),
+                }[lang],
             )
     after, added, removed = apply_lesson_ops(current, ops, lang=lang)
     encoded = after.encode("utf-8")
@@ -761,11 +769,10 @@ def write_repo_lessons(
             None,
             [],
             [],
-            pick_text(
-                lang,
-                "写入后将超过 docs/lessons.md 1 MiB 上限",
-                "Writing would exceed the 1 MiB limit for docs/lessons.md",
-            ),
+            {
+                "zh": "写入后将超过 docs/lessons.md 1 MiB 上限",
+                "en": "Writing would exceed the 1 MiB limit for docs/lessons.md",
+            }[lang],
         )
     docs_dir = root / "docs"
     created_docs_dir = False
@@ -780,11 +787,10 @@ def write_repo_lessons(
                 None,
                 [],
                 [],
-                pick_text(
-                    lang,
-                    f"无法创建仓库 docs 目录：{_os_error_label(exc)}",
-                    f"Failed to create repository docs directory: {_os_error_label(exc)}",
-                ),
+                {
+                    "zh": f"无法创建仓库 docs 目录：{_os_error_label(exc)}",
+                    "en": f"Failed to create repository docs directory: {_os_error_label(exc)}",
+                }[lang],
             )
 
     def _cleanup_docs_dir() -> None:
@@ -823,11 +829,12 @@ def write_repo_lessons(
                 None,
                 [],
                 [],
-                pick_text(
-                    lang,
-                    "仓库 docs/lessons.md 在整理期间被修改，已放弃写入",
-                    "Repository docs/lessons.md was modified during dreaming; write aborted",
-                ),
+                {
+                    "zh": "仓库 docs/lessons.md 在整理期间被修改，已放弃写入",
+                    "en": (
+                        "Repository docs/lessons.md was modified during dreaming; write aborted"
+                    ),
+                }[lang],
             )
         except OSError as exc:
             if created_file:
@@ -838,11 +845,10 @@ def write_repo_lessons(
                 None,
                 [],
                 [],
-                pick_text(
-                    lang,
-                    f"写入仓库 docs/lessons.md 失败：{_os_error_label(exc)}",
-                    f"Failed to write repository docs/lessons.md: {_os_error_label(exc)}",
-                ),
+                {
+                    "zh": f"写入仓库 docs/lessons.md 失败：{_os_error_label(exc)}",
+                    "en": f"Failed to write repository docs/lessons.md: {_os_error_label(exc)}",
+                }[lang],
             )
         return after, added, removed, None
 
@@ -867,11 +873,12 @@ def write_repo_lessons(
                 None,
                 [],
                 [],
-                pick_text(
-                    lang,
-                    "仓库 docs/lessons.md 在整理期间被修改，已放弃写入",
-                    "Repository docs/lessons.md was modified during dreaming; write aborted",
-                ),
+                {
+                    "zh": "仓库 docs/lessons.md 在整理期间被修改，已放弃写入",
+                    "en": (
+                        "Repository docs/lessons.md was modified during dreaming; write aborted"
+                    ),
+                }[lang],
             )
         os.replace(tmp_name, lessons_path)
         tmp_name = None
@@ -880,11 +887,10 @@ def write_repo_lessons(
             None,
             [],
             [],
-            pick_text(
-                lang,
-                f"写入仓库 docs/lessons.md 失败：{_os_error_label(exc)}",
-                f"Failed to write repository docs/lessons.md: {_os_error_label(exc)}",
-            ),
+            {
+                "zh": f"写入仓库 docs/lessons.md 失败：{_os_error_label(exc)}",
+                "en": f"Failed to write repository docs/lessons.md: {_os_error_label(exc)}",
+            }[lang],
         )
     finally:
         if tmp_name is not None:
