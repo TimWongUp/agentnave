@@ -397,21 +397,10 @@ function deskHash(s) {
   for (let i = 0; i < s.length; i++) v = Math.imul(v ^ s.charCodeAt(i), 16777619);
   return v >>> 0;
 }
-// The supervisor's furniture: the theme's own where it has any, and else that of the host they work in. One without a desk of its own has
-// the theme's (office-look.js). The laptop is the host's in either.
+// The supervisor's furniture is the theme's own (office-look.js); the laptop is that of the host they work in.
 function dressBossSet(rec, host) {
-  const set = BOSS_SET[host] || "", own = OfficeLook.desk(rec.plain, true, rec.ownChair), suite = own ? "own" : set;
-  if (rec.bossSuite !== suite) {
-    if (!own) rec.chair.src = ART.url(`office/${set ? `boss-chair-${set}` : "chair"}.webp`);
-    if (!own && set) rec.desk.src = ART.url(`office/boss-desk-${set}.webp`);
-    if ((suite === "own") !== (rec.bossSuite === "own")) {
-      const [chair, other] = own ? [rec.ownChair, rec.chair] : [rec.chair, rec.ownChair];
-      rec.scene.insertBefore(chair, other);
-      other.remove();
-    }
-    rec.front?.replaceChildren(own || !set ? rec.plain : rec.desk, rec.laptop);
-    rec.bossSuite = suite;
-  }
+  const set = BOSS_SET[host] || "";
+  OfficeLook.desk(rec.desk, true, rec.chair);
   if (rec.bossSet === set) return;
   rec.bossSet = set;
   rec.laptop.laptop.dress(set);
@@ -460,13 +449,11 @@ function createBoss() {
   if (linearOffice()) {
     rec.scene = h("span.boss-logo");
   } else {
-    rec.chair = img("l-chair", "chair");
-    rec.desk = h("img.l-desk", { alt: "", draggable: "false" });
-    rec.plain = drawnDesk();
-    rec.ownChair = svg("svg", { class: "l-chair", viewBox: "0 0 266 266", "aria-hidden": "true" });
+    rec.chair = svg("svg", { class: "l-chair", viewBox: "0 0 266 266", "aria-hidden": "true" });
+    rec.desk = drawnDesk();
     rec.laptop = Laptop.create(rec.lid);
     rec.arc = arcFrame("boss");
-    rec.front = h("div.front");
+    rec.front = h("div.front", {}, rec.desk, rec.laptop);
     rec.scene = h("div.scene", {}, rec.portrait, rec.chair, rec.front);
   }
   OfficeLook.strip(el.boss);

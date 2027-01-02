@@ -127,7 +127,7 @@ test("office resizing ignores height feedback and still lays out changed desks a
   });
 });
 
-test("takeover changes the furniture and laptop immediately, then changes the person on first dispatch", () => {
+test("takeover changes the laptop immediately and leaves the furniture, then changes the person on first dispatch", () => {
   const app = office();
   app.update({ host: "claude", app: "claude-cli", label: "Claude Code", handoff: "pending", messages: [old, handoff] });
   assert.equal(app.rec.char, old.speaker.model);
@@ -137,8 +137,7 @@ test("takeover changes the furniture and laptop immediately, then changes the pe
   assert.equal(app.rec.char, old.speaker.model);
   assert.equal(app.rec.portrait.hidden, true);
   assert.equal(app.rec.cli.textContent, "Antigravity");
-  assert.equal(app.rec.desk.src, "office/boss-desk-agy.webp");
-  assert.equal(app.rec.chair.src, "office/boss-chair-agy.webp");
+  assert.deepEqual([app.rec.desk.src, app.rec.chair.src], [undefined, undefined], "what they sit at is the theme's own, whatever the host");
   assert.equal(app.rec.laptop.set, "agy");
   assert.equal(app.rec.lid.children[0].host, "antigravity");
   c.messages.push(speech("antigravity", "claude-opus-5-5-medium", "2026-11-04T14:25:03Z"));

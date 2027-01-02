@@ -33,9 +33,9 @@ globalThis.OfficeLook = (() => {
     const c = Math.cos(2 * Math.PI * p), waxing = p < 0.5;
     return `M0 ${-r}A${r} ${r} 0 0 ${waxing ? 1 : 0} 0 ${r}A${(Math.abs(c) * r).toFixed(3)} ${r} 0 0 ${c > 0 === waxing ? 0 : 1} 0 ${-r}Z`;
   }
-  // ---- what people sit at. A desk is drawn in the box of the pictures a supervisor's own furniture is (art/office/boss-desk-*.webp,
-  // 399 by 200) and in the same view: TOP is the plane seen from above, `lip` where its front ends, `foot` and `far` where the legs
-  // stand. What the host has nothing for (`boss`) is a little thicker and has a few things on it. `d`s that look alike are one path: there is a desk for everyone.
+  // ---- what people sit at. A desk is drawn in a box of 399 by 200, in the view the rest of the office is painted in: TOP is the plane
+  // seen from above, `lip` where its front ends, `foot` and `far` where the legs stand. The supervisor's (`boss`) is a little thicker and
+  // has a few things on it. `d`s that look alike are one path: there is a desk for everyone.
   const line = (cls, ...d) => svg("path", { class: cls, d: d.join("") });
   const both = (side) => side((x) => x) + side((x) => 398 - x); // a desk is the same on either side
   const oval = (x, y, rx, ry = rx) => `M${x - rx} ${y}A${rx} ${ry} 0 1 0 ${x + rx} ${y}A${rx} ${ry} 0 1 0 ${x - rx} ${y}Z`;
@@ -498,7 +498,7 @@ globalThis.OfficeLook = (() => {
 
   // ---- a look: `plate` is what the supervisor's dial has on it; `tell` sets that to the time and says in how many ms it has to be
   // told again; `mini` is the sign of whoever is at work beside text, and `live` what is added to it where it moves. `desk` and `table`
-  // are what people sit at, and `chair` the supervisor's, where the theme has a suite of its own for them.
+  // are what people sit at, and `chair` is the supervisor's.
   const LOOKS = {
     // A desk is a bridge on two turned pillars at either end, as plates have always stood apart; a meeting's table is the bridge over a rack.
     clockwork: {
@@ -659,12 +659,10 @@ globalThis.OfficeLook = (() => {
     node.lookKey = key;
     node.replaceChildren(...make(LOOKS[theme()]));
   }
-  // Given the supervisor's `chair` as well, it draws that too where the theme has one of its own, and says whether it has.
+  // Given the supervisor's `chair` as well, it draws that too.
   const desk = (node, boss = false, chair = null) => {
     draw(node, `${theme()}|${boss}`, (art) => art.desk(boss ? BOSS : DESK, boss));
-    const own = Boolean(chair && LOOKS[theme()].chair);
-    if (own) draw(chair, theme(), (art) => art.chair());
-    return own;
+    if (chair) draw(chair, theme(), (art) => art.chair());
   };
   const table = (node, plan) => draw(node, `${theme()}|${plan.key}`, (art) => art.table({ R: plan.R, lip: plan.R + plan.cut.lip, out: plan.R + plan.cut.deep, end: plan.end }));
 
