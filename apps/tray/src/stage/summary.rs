@@ -83,9 +83,51 @@ fn plain(line: &str) -> String {
     inline_text(line).trim().chars().take(120).collect()
 }
 
+pub(super) fn line_parts(
+    status: &str,
+    output: &str,
+    error: &str,
+) -> (String, Option<&'static str>, Option<String>) {
+    let text = line(status, output, error);
+    match status {
+        "review" => (text, Some("stage.review_pending"), None),
+        "running" | "succeeded" => (text, None, None),
+        "cancelled" => (text, Some("stage.status.cancelled"), None),
+        _ => {
+            let code = match error.trim() {
+                "owner_exited; previous invocation cannot resume" => {
+                    Some("stage.error.owner_exited")
+                }
+                "server_restarted; previous invocation cannot resume" => {
+                    Some("stage.error.server_restarted")
+                }
+                _ => Some(match status {
+                    "failed" => "stage.status.failed",
+                    "blocked" => "stage.status.blocked",
+                    "interrupted" => "stage.status.interrupted",
+                    _ => "stage.status.pending",
+                }),
+            };
+            let detail = if matches!(
+                code,
+                Some("stage.error.owner_exited" | "stage.error.server_restarted")
+            ) {
+                None
+            } else {
+                error.lines().map(plain).find(|s| !s.is_empty())
+            };
+            (text, code, detail)
+        }
+    }
+}
+
 pub(super) fn line(status: &str, output: &str, error: &str) -> String {
     if status == "review" {
-        return "待审核：请在主管对话中决定".into();
+        return crate::preferences::general::text(
+            "待审核：请在主管对话中决定",
+            "Awaiting review: decide in the Supervisor conversation",
+        )
+        .into();
     }
     let lines = || output.lines().map(plain).filter(|s| !s.is_empty());
     match status {
@@ -117,10 +159,16 @@ pub(super) fn line(status: &str, output: &str, error: &str) -> String {
 fn human_error(error: &str) -> Option<&'static str> {
     match error.trim() {
         "owner_exited; previous invocation cannot resume" => {
-            Some("负责这次任务的进程已退出，已产出的内容仍保留")
+            Some(crate::preferences::general::text(
+                "负责这次任务的进程已退出，已产出的内容仍保留",
+                "The process handling this task exited; any output already produced is preserved",
+            ))
         }
         "server_restarted; previous invocation cannot resume" => {
-            Some("AgentNave 服务已重启，无法续接，已产出的内容仍保留")
+            Some(crate::preferences::general::text(
+                "AgentNave 服务已重启，无法续接，已产出的内容仍保留",
+                "The AgentNave service restarted and cannot resume; any output already produced is preserved",
+            ))
         }
         _ => None,
     }

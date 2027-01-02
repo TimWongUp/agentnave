@@ -4,6 +4,7 @@ use super::*;
 fn claude_and_codex_memory_permissions_add_preserve_other_fields_and_clean_on_disable_or_uninstall()
 {
     let (_temp, mut hosts) = fixture();
+    crate::settings::switch(&hosts.context.data, json!({"memory_dream": true}));
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
     let mem_root = home.join(".agentnave-memory");
@@ -130,6 +131,7 @@ fn claude_and_codex_memory_permissions_add_preserve_other_fields_and_clean_on_di
 #[test]
 fn codex_full_access_and_parent_coverage_skip_redundant_entries_and_bad_config_reports_error() {
     let (_temp, mut hosts) = fixture();
+    crate::settings::switch(&hosts.context.data, json!({"memory_dream": true}));
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
     let parent_dir = home.join("Vault");
@@ -191,6 +193,7 @@ fn codex_full_access_and_parent_coverage_skip_redundant_entries_and_bad_config_r
 #[test]
 fn memory_permissions_only_remove_entries_agentnave_added() {
     let (_temp, mut hosts) = fixture();
+    crate::settings::switch(&hosts.context.data, json!({"memory_dream": true}));
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
     let mem_root = home.join(".agentnave-memory");
@@ -289,6 +292,7 @@ fn memory_permissions_only_remove_entries_agentnave_added() {
 #[cfg(unix)]
 fn linked_claude_account_settings_shares_real_file_while_external_symlink_stays_blocked() {
     let (_temp, mut hosts) = fixture();
+    crate::settings::switch(&hosts.context.data, json!({"memory_dream": true}));
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
     let mem_root = home.join(".agentnave-memory");
@@ -351,6 +355,7 @@ fn linked_claude_account_settings_shares_real_file_while_external_symlink_stays_
 #[cfg(unix)]
 fn linked_cleanup_only_target_never_gains_permissions_and_multihop_dangling_link_merges() {
     let (_temp, mut hosts) = fixture();
+    crate::settings::switch(&hosts.context.data, json!({"memory_dream": true}));
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
     let mem_root = home.join(".agentnave-memory");
@@ -441,6 +446,7 @@ fn linked_cleanup_only_target_never_gains_permissions_and_multihop_dangling_link
 #[cfg(unix)]
 fn unbinding_shared_symlink_target_cleans_owned_permissions_and_keeps_active_accounts() {
     let (_temp, hosts) = fixture();
+    crate::settings::switch(&hosts.context.data, json!({"memory_dream": true}));
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
     let mem_root = home.join(".agentnave-memory");
@@ -607,4 +613,56 @@ fn unbinding_shared_symlink_target_cleans_owned_permissions_and_keeps_active_acc
         owners_final["added"][default_settings.display().to_string()],
         json!([mem_root.display().to_string()])
     );
+}
+
+/// Off takes back what the App wrote; while the switch is not known yet everything stays (ADR-0181).
+#[test]
+fn turning_general_memory_off_removes_only_what_the_app_added() {
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    save(
+        &home.join(".agentnave-memory/profile.md"),
+        "- [stated] test\n",
+    );
+    executable_file(
+        &hosts.context.search[0].join("claude"),
+        "#!/bin/sh\nexit 0\n",
+    );
+    let settings = home.join(".claude/settings.json");
+    save(
+        &settings,
+        r#"{"permissions":{"additionalDirectories":["/tmp/existing"]}}"#,
+    );
+    hosts.action("connect", &json!({"id": "claude"})).unwrap();
+    crate::settings::switch(&data, json!({"memory_dream": true}));
+    assert!(sync_orchestration(&data, &hosts, &[]).is_empty());
+    let rules = || fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap_or_default();
+    let dirs = || -> usize {
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&settings).unwrap()).unwrap();
+        doc["permissions"]["additionalDirectories"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    assert!(rules().contains(crate::rules::MEMORY_START));
+    assert_eq!(dirs(), 2);
+    let on = fs::read(data.join("settings.json")).unwrap();
+
+    // Not known: the key is missing and what would tell cannot be read.
+    save(&data.join("settings.json"), r#"{"version":1}"#);
+    save(&data.join("dream-schedule.json"), "{");
+    assert!(sync_orchestration(&data, &hosts, &[]).is_empty());
+    assert!(rules().contains(crate::rules::MEMORY_START));
+    assert_eq!(dirs(), 2);
+    let kept: Value =
+        serde_json::from_slice(&fs::read(data.join("settings.json")).unwrap()).unwrap();
+    assert!(kept.get("memory").is_none(), "defaults are no earlier use");
+
+    fs::write(data.join("settings.json"), on).unwrap();
+    crate::settings::switch(&data, json!({"memory_dream": false}));
+    assert!(sync_orchestration(&data, &hosts, &[]).is_empty());
+    assert!(!rules().contains(crate::rules::MEMORY_START));
+    assert_eq!(dirs(), 1);
+    assert!(home.join(".agentnave-memory/profile.md").is_file());
+    assert_eq!(crate::memory::saved_apps(&data)["claude"], true);
 }

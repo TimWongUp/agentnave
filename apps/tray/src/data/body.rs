@@ -109,7 +109,12 @@ fn read(
 }
 
 pub(super) fn respond(root: &Path, path: &str) -> Response {
-    let bad = || Response::error(400, "无效的正文定位");
+    let bad = || {
+        Response::error(
+            400,
+            crate::preferences::general::text("无效的正文定位", "Invalid body reference"),
+        )
+    };
     let Some(parts) = path
         .split('/')
         .map(crate::usage::percent_decode)

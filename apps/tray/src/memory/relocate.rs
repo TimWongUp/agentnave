@@ -1,5 +1,6 @@
 use super::history::{self, Baseline};
 use crate::bots::store::plain_entry;
+use crate::preferences::general::text;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -15,15 +16,24 @@ pub(crate) struct RelocateOutcome {
 }
 
 fn sha256_and_len(path: &Path) -> Result<(u64, [u8; 32]), String> {
-    let mut file =
-        fs::File::open(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
+    let mut file = fs::File::open(path).map_err(|error| {
+        text(
+            &format!("无法读取 {}：{error}", path.display()),
+            &format!("Failed to read {}: {error}", path.display()),
+        )
+        .to_owned()
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
     let mut total = 0u64;
     loop {
-        let read = file
-            .read(&mut buf)
-            .map_err(|error| format!("读取 {} 失败：{error}", path.display()))?;
+        let read = file.read(&mut buf).map_err(|error| {
+            text(
+                &format!("读取 {} 失败：{error}", path.display()),
+                &format!("Failed to read {}: {error}", path.display()),
+            )
+            .to_owned()
+        })?;
         if read == 0 {
             break;
         }
@@ -38,14 +48,27 @@ fn collect_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     let mut files = Vec::new();
     let mut stack = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
-        let entries = fs::read_dir(&dir)
-            .map_err(|error| format!("无法读取目录 {}：{error}", dir.display()))?;
+        let entries = fs::read_dir(&dir).map_err(|error| {
+            text(
+                &format!("无法读取目录 {}：{error}", dir.display()),
+                &format!("Failed to read directory {}: {error}", dir.display()),
+            )
+            .to_owned()
+        })?;
         for entry in entries {
-            let entry = entry.map_err(|error| format!("读取目录项失败：{error}"))?;
+            let entry = entry.map_err(|error| {
+                format!(
+                    "{}{error}",
+                    text("读取目录项失败：", "Failed to read directory entry: ")
+                )
+            })?;
             // `DirEntry::metadata` does not follow links; junctions are refused like symlinks.
-            let kind = entry
-                .metadata()
-                .map_err(|error| format!("检查文件类型失败：{error}"))?;
+            let kind = entry.metadata().map_err(|error| {
+                format!(
+                    "{}{error}",
+                    text("检查文件类型失败：", "Failed to inspect file type: ")
+                )
+            })?;
             let name = entry.file_name().to_string_lossy().into_owned();
             let rel = if prefix.is_empty() {
                 name
@@ -53,7 +76,11 @@ fn collect_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
                 format!("{prefix}/{name}")
             };
             if !plain_entry(&kind) {
-                return Err(format!("目录包含符号链接 {rel}，无法安全迁移"));
+                return Err(text(
+                    &format!("目录包含符号链接 {rel}，无法安全迁移"),
+                    &format!("Directory contains symlink {rel} and cannot be safely relocated"),
+                )
+                .to_owned());
             }
             if kind.is_dir() {
                 dirs.push(rel.clone());
@@ -61,7 +88,13 @@ fn collect_tree(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
             } else if kind.is_file() {
                 files.push(rel);
             } else {
-                return Err(format!("目录包含不支持的文件类型：{rel}"));
+                return Err(format!(
+                    "{}{rel}",
+                    text(
+                        "目录包含不支持的文件类型：",
+                        "Directory contains unsupported file type: ",
+                    )
+                ));
             }
         }
     }
@@ -169,22 +202,40 @@ fn copy_into(source: &Path, target: &Path, copied: &mut Copied) -> Result<usize,
     let (dirs, files) = collect_tree(source)?;
     for rel_dir in &dirs {
         let path = rel_to_path(target, rel_dir);
-        fs::create_dir(&path).map_err(|error| format!("无法创建目录 {rel_dir}：{error}"))?;
+        fs::create_dir(&path).map_err(|error| {
+            text(
+                &format!("无法创建目录 {rel_dir}：{error}"),
+                &format!("Failed to create directory {rel_dir}: {error}"),
+            )
+            .to_owned()
+        })?;
         copied.dirs.push(path);
     }
     for rel_file in &files {
         let src = rel_to_path(source, rel_file);
         let dst = rel_to_path(target, rel_file);
-        copied
-            .copy_file(&src, &dst)
-            .map_err(|error| format!("复制 {rel_file} 失败：{error}"))?;
+        copied.copy_file(&src, &dst).map_err(|error| {
+            text(
+                &format!("复制 {rel_file} 失败：{error}"),
+                &format!("Failed to copy {rel_file}: {error}"),
+            )
+            .to_owned()
+        })?;
     }
     let (actual_dirs, actual_files) = collect_tree(target)?;
     if dirs != actual_dirs {
-        return Err("迁移核对失败：目录结构不一致".into());
+        return Err(text(
+            "迁移核对失败：目录结构不一致",
+            "Relocation verification failed: directory structure mismatch",
+        )
+        .into());
     }
     if actual_files != files {
-        return Err("迁移核对失败：文件列表不一致".into());
+        return Err(text(
+            "迁移核对失败：文件列表不一致",
+            "Relocation verification failed: file list mismatch",
+        )
+        .into());
     }
     for rel_file in &files {
         let dst = rel_to_path(target, rel_file);
@@ -192,7 +243,11 @@ fn copy_into(source: &Path, target: &Path, copied: &mut Copied) -> Result<usize,
         if copied.files[&dst].digest != actual
             || sha256_and_len(&rel_to_path(source, rel_file))? != actual
         {
-            return Err(format!("迁移核对失败：{rel_file} 内容校验不一致"));
+            return Err(text(
+                &format!("迁移核对失败：{rel_file} 内容校验不一致"),
+                &format!("Relocation verification failed: checksum mismatch for {rel_file}"),
+            )
+            .to_owned());
         }
     }
     Ok(files.len())
@@ -234,36 +289,68 @@ pub(crate) fn relocate(
 ) -> Result<RelocateOutcome, String> {
     let target_trimmed = target_raw.trim();
     if !crate::settings::valid_dir_syntax(target_trimmed) {
-        return Err("目标目录必须为绝对路径".into());
+        return Err(text(
+            "目标目录必须为绝对路径",
+            "Target directory must be an absolute path",
+        )
+        .into());
     }
     let target = Path::new(target_trimmed);
     if target
         .components()
         .any(|c| matches!(c, Component::ParentDir))
     {
-        return Err("目标目录不能包含父目录跳转".into());
+        return Err(text(
+            "目标目录不能包含父目录跳转",
+            "Target directory must not contain parent directory traversal",
+        )
+        .into());
     }
     if crate::settings::too_broad_dir(target_trimmed, Some(home)) {
-        return Err(
-            "目标目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根".into(),
-        );
+        return Err(text(
+            "目标目录范围过大：不能使用根目录、主目录、主目录的上级目录、盘符根或 UNC 根",
+            "Target directory is too broad: cannot use root, home, parent of home, drive root, or UNC root",
+        )
+        .into());
     }
-    let target_meta = fs::symlink_metadata(target)
-        .map_err(|_| format!("目标目录不存在：{}", target.display()))?;
+    let target_meta = fs::symlink_metadata(target).map_err(|_| {
+        format!(
+            "{}{}",
+            text("目标目录不存在：", "Target directory does not exist: "),
+            target.display()
+        )
+    })?;
     if !plain_entry(&target_meta) || !target_meta.is_dir() {
-        return Err("目标路径必须是不经过符号链接的普通目录".into());
+        return Err(text(
+            "目标路径必须是不经过符号链接的普通目录",
+            "Target path must be a regular directory without symlinks",
+        )
+        .into());
     }
     if fs::read_dir(target)
-        .map_err(|error| format!("无法读取目标目录：{error}"))?
+        .map_err(|error| {
+            format!(
+                "{}{error}",
+                text("无法读取目标目录：", "Failed to read target directory: ")
+            )
+        })?
         .next()
         .is_some()
     {
-        return Err("目标目录非空，请选择空目录".into());
+        return Err(text(
+            "目标目录非空，请选择空目录",
+            "Target directory is not empty; choose an empty directory",
+        )
+        .into());
     }
 
     let old_root = super::effective_root(data_root, home);
     if paths_overlap(&old_root, target) {
-        return Err("目标目录不能与当前记忆根相同或互相包含".into());
+        return Err(text(
+            "目标目录不能与当前记忆根相同或互相包含",
+            "Target directory cannot be the same as or overlap with the current memory root",
+        )
+        .into());
     }
     crate::bots::roots::check_clear_of_specialists(data_root, home, target)?;
 
@@ -272,27 +359,42 @@ pub(crate) fn relocate(
         Ok(meta) => Some(meta),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => {
-            return Err(format!(
-                "无法检查当前记忆根 {}：{error}",
-                old_root.display()
-            ));
+            return Err(text(
+                &format!("无法检查当前记忆根 {}：{error}", old_root.display()),
+                &format!(
+                    "Failed to inspect current memory root {}: {error}",
+                    old_root.display()
+                ),
+            )
+            .to_owned());
         }
     };
     if old_meta.is_none()
         && history::load_baseline(data_root)
             .is_some_and(|b| b.root == old_root.display().to_string() && !b.files.is_empty())
     {
-        return Err(format!(
-            "当前记忆根 {} 暂时不可访问，请确认目录或磁盘已挂载后再迁移",
-            old_root.display()
-        ));
+        return Err(text(
+            &format!(
+                "当前记忆根 {} 暂时不可访问，请确认目录或磁盘已挂载后再迁移",
+                old_root.display()
+            ),
+            &format!(
+                "Current memory root {} is temporarily inaccessible; confirm the directory or drive is mounted before relocating",
+                old_root.display()
+            ),
+        )
+        .to_owned());
     }
     if let Some(ref old_meta) = old_meta {
         if !plain_entry(old_meta) || !old_meta.is_dir() {
-            return Err(format!(
-                "当前记忆根 {} 不是普通目录，无法迁移",
-                old_root.display()
-            ));
+            return Err(text(
+                &format!("当前记忆根 {} 不是普通目录，无法迁移", old_root.display()),
+                &format!(
+                    "Current memory root {} is not a regular directory and cannot be relocated",
+                    old_root.display()
+                ),
+            )
+            .to_owned());
         }
         copy_into(&old_root, target, &mut copied).inspect_err(|_| copied.cleanup_copied(target))?;
     }

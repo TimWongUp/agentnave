@@ -159,3 +159,25 @@ def test_no_name_based_pairing() -> None:
         [update] = adapter.timeline(event, adapter.activity(event))
         ids.add(task.event(seq, update)["item_id"])
     assert len(ids) == 4
+
+
+@pytest.mark.parametrize(
+    ("name", "field"),
+    [("deepseek", "text"), ("grok", "data"), ("zcode", "text")],
+)
+def test_long_message_keeps_full_text_so_credentials_crossing_cut_are_masked(
+    name: str, field: str
+) -> None:
+    adapter = get_adapter(name)
+    task = Task("c", "t", name)
+    # Place a credential assignment right across the 1000-character preview cut from the end:
+    # if timeline() only saw brief(..., 1000), the key prefix would be cut off and the secret
+    # tail would leak into the office timeline.
+    secret_tail = "supersecretvalue987654321"
+    raw = "prefix " * 50 + f"\nAPI_KEY={secret_tail}\n" + "x" * 990
+    event: dict[str, object] = {"type": "text", field: raw}
+    [update] = adapter.timeline(event, adapter.activity(event))
+    assert update.data["text"] == raw
+    recorded = str(task.event(1, update)["data"]["text"])
+    assert secret_tail not in recorded
+    assert recorded.startswith("prefix ") and recorded.endswith("x" * 990)

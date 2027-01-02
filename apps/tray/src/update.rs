@@ -16,6 +16,7 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::preferences::general::text;
 use crate::tool_dirs::ToolDirs;
 use serde_json::{Map, Value, json};
 use tauri::menu::MenuItem;
@@ -159,7 +160,11 @@ impl Updates {
     pub(crate) fn begin_uninstall(&self) -> Result<(), String> {
         let mut state = self.lock();
         if state.busy() {
-            return Err("正在检查、安装或更新，请结束之后重试".into());
+            return Err(text(
+                "正在检查、安装或更新，请结束之后重试",
+                "An update check, installation, or upgrade is in progress; wait for it to finish and try again",
+            )
+            .into());
         }
         state.uninstalling = true;
         Ok(())
@@ -333,7 +338,7 @@ async fn check_across_endpoints(
             Err(error) => last_error = last_error.or(Some(error.to_string())),
         }
     }
-    Err(last_error.unwrap_or_else(|| "没有可用的更新源".into()))
+    Err(last_error.unwrap_or_else(|| text("没有可用的更新源", "No update source available").into()))
 }
 
 async fn finish_check(app: AppHandle, manual: bool, before: Phase) {
@@ -344,7 +349,10 @@ async fn finish_check(app: AppHandle, manual: bool, before: Phase) {
             .await
         {
             Ok(result) => result,
-            Err(error) => Err(format!("检查更新异常：{error}")),
+            Err(error) => Err(format!(
+                "{}{error}",
+                text("检查更新异常：", "Update check failed: ")
+            )),
         };
     let updates = app.state::<Updates>();
     // A failed silent check still counts as an attempt, so the automatic check waits `RETRY`
@@ -559,9 +567,17 @@ pub(crate) fn new_work_blocked(app: &AppHandle, root: &Path) -> Option<String> {
     }
     let updates = app.try_state::<Updates>()?;
     let fallback = updates.lock().service_upgraded_fallback.clone()?;
-    Some(format!(
-        "本机服务已升级至 v{fallback}，但更新保护状态未能落盘且 App（v{INSTALL_VERSION}）尚未完成升级，已暂停发起新工作；请修复数据目录权限并重试更新。"
-    ))
+    Some(
+        text(
+            &format!(
+                "本机服务已升级至 v{fallback}，但更新保护状态未能落盘且 App（v{INSTALL_VERSION}）尚未完成升级，已暂停发起新工作；请修复数据目录权限并重试更新。"
+            ),
+            &format!(
+                "The local service has upgraded to v{fallback}, but the update guard could not be saved and this app (v{INSTALL_VERSION}) has not finished upgrading. Starting new work is paused; fix data directory permissions and retry the update."
+            ),
+        )
+        .to_owned(),
+    )
 }
 
 fn install(app: &AppHandle, mut update: Update) {
@@ -612,7 +628,18 @@ fn install(app: &AppHandle, mut update: Update) {
                 )
                 .await
                 .map_err(|error| {
-                    (format!("下载失败，App 和本机服务都没有改动：{}", brief(&error.to_string())), Vec::new(), false)
+                    (
+                        format!(
+                            "{}{}",
+                            text(
+                                "下载失败，App 和本机服务都没有改动：",
+                                "Download failed; neither the app nor the local service was changed: ",
+                            ),
+                            brief(&error.to_string())
+                        ),
+                        Vec::new(),
+                        false,
+                    )
                 })?;
             updates.lock().enter("service");
             let recheck_epoch = guard::advance_epoch_owned(&data_root, guard_lease.as_deref())
@@ -627,13 +654,33 @@ fn install(app: &AppHandle, mut update: Update) {
             })
             .await
             .map_err(|error| (error.to_string(), Vec::new(), false))?
-            .map_err(|error| (format!("本机服务升级失败，App 未更新：{error}"), Vec::new(), false))?;
+            .map_err(|error| {
+                (
+                    format!(
+                        "{}{error}",
+                        text(
+                            "本机服务升级失败，App 未更新：",
+                            "Local service upgrade failed; the app was not updated: ",
+                        )
+                    ),
+                    Vec::new(),
+                    false,
+                )
+            })?;
             if let Some(ahead_ver) = svc_outcome.ahead_version() {
                 service_replaced = true;
                 if let Err(err) = guard::mark_service_upgraded(&data_root, ahead_ver, INSTALL_VERSION) {
                     updates.lock().service_upgraded_fallback = Some(ahead_ver.to_owned());
                     return Err((
-                        format!("本机服务已升级至 v{ahead_ver}，但无法保存更新保护状态（{err}）；已停止安装 App，请修复数据目录写入权限后重试更新。"),
+                        text(
+                            &format!(
+                                "本机服务已升级至 v{ahead_ver}，但无法保存更新保护状态（{err}）；已停止安装 App，请修复数据目录写入权限后重试更新。"
+                            ),
+                            &format!(
+                                "The local service upgraded to v{ahead_ver}, but failed to save update guard state ({err}). App installation was stopped; fix write permissions on the data directory and retry the update."
+                            ),
+                        )
+                        .to_owned(),
                         Vec::new(),
                         true,
                     ));
@@ -641,9 +688,15 @@ fn install(app: &AppHandle, mut update: Update) {
             }
             updates.lock().enter("app");
             let app_err_note = if service_replaced {
-                "安装 App 失败（本机服务已升级到新版，已暂停新工作），可直接重试："
+                text(
+                    "安装 App 失败（本机服务已升级到新版，已暂停新工作），可直接重试：",
+                    "Failed to install the app (the local service is already upgraded and new work is paused); you can retry directly: ",
+                )
             } else {
-                "安装 App 失败，可直接重试："
+                text(
+                    "安装 App 失败，可直接重试：",
+                    "Failed to install the app; you can retry directly: ",
+                )
             };
             update.install(bytes).map_err(|error| {
                 (format!("{app_err_note}{}", brief(&error.to_string())), Vec::new(), true)
@@ -714,7 +767,7 @@ fn relaunch(app: &AppHandle) {
     match spawned {
         Ok(_) => app.exit(0),
         Err(error) => {
-            eprintln!("无法在退出后重新打开 App，改用直接重启：{error}");
+            eprintln!("Failed to relaunch app after exit; falling back to direct restart: {error}");
             app.restart();
         }
     }
@@ -744,9 +797,14 @@ fn release_notes(body: Option<&str>, current: &str, target: &str) -> Value {
     let mut items: Vec<Value> = entries
         .into_iter()
         .filter(|entry| {
+            let has_notes = entry["notes"].is_string()
+                || entry["notes_i18n"].as_object().is_some_and(|map| {
+                    map.values()
+                        .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                });
             entry["version"].as_str().is_some_and(|version| {
                 parse(version) > parse(current) && parse(version) <= parse(target)
-            }) && entry["notes"].is_string()
+            }) && has_notes
         })
         .collect();
     items.sort_by(|a, b| {
@@ -834,7 +892,10 @@ pub fn status(app: &AppHandle) -> Value {
                         "state": "service_upgraded",
                         "target_version": target,
                         "app_version": INSTALL_VERSION,
-                        "message": format!("本机服务已升级至 v{target}，但更新保护状态未能落盘，已暂停新工作，请修复数据目录权限并重试更新。"),
+                        "message": text(
+                            &format!("本机服务已升级至 v{target}，但更新保护状态未能落盘，已暂停新工作，请修复数据目录权限并重试更新。"),
+                            &format!("The local service has upgraded to v{target}, but the update guard could not be saved. New work is paused; fix data directory permissions and retry the update."),
+                        ),
                     })
                 })
         })
@@ -904,7 +965,12 @@ pub fn upgrade_service(app: &AppHandle) {
 fn finish_upgrade(app: &AppHandle) {
     let mut blocked = Vec::new();
     let outcome = (|| -> Result<(), String> {
-        let dirs = service_dirs(app).ok_or("宿主目录检测尚未完成，请刷新检测后重试")?;
+        let dirs = service_dirs(app).ok_or_else(|| {
+            text(
+                "宿主目录检测尚未完成，请刷新检测后重试",
+                "Host directory detection has not finished yet; refresh detection and try again",
+            )
+        })?;
         let current = app
             .path()
             .app_data_dir()
@@ -940,8 +1006,18 @@ fn finish_upgrade(app: &AppHandle) {
             None
         };
         let result = (|| -> Result<(), String> {
-            let uv = find_uv().ok_or("未找到 uv，请先安装 uv 后重试")?;
-            let target = version_dirs(app, &dirs, INSTALL_VERSION).ok_or("无法定位应用数据目录")?;
+            let uv = find_uv().ok_or_else(|| {
+                text(
+                    "未找到 uv，请先安装 uv 后重试",
+                    "uv not found; install uv and try again",
+                )
+            })?;
+            let target = version_dirs(app, &dirs, INSTALL_VERSION).ok_or_else(|| {
+                text(
+                    "无法定位应用数据目录",
+                    "Could not locate app data directory",
+                )
+            })?;
             install_service_version(&uv, &target, INSTALL_VERSION, None)?;
             cleanup::register(&target.tools.join("agentnave"));
             write_active(app, INSTALL_VERSION, &target)?;
@@ -978,7 +1054,13 @@ fn proxy_url(env: &std::collections::BTreeMap<String, String>) -> Option<tauri::
 /// Claim before spawning, so POST returns immediately and progress is visible on the next GET.
 pub fn install_service_now(app: &AppHandle) -> Value {
     if crate::DOGFOOD.is_some() {
-        return json!({"ok": false, "message": "请通过本机安装脚本切换试跑服务"});
+        return json!({
+            "ok": false,
+            "message": text(
+                "请通过本机安装脚本切换试跑服务",
+                "Use the local install script to switch the dogfood service",
+            ),
+        });
     }
     let updates = app.state::<Updates>();
     {
@@ -988,14 +1070,23 @@ pub fn install_service_now(app: &AppHandle) -> Value {
             || state.installing()
             || matches!(state.upgrade, Upgrade::Running | Upgrade::Installing)
         {
-            return json!({"ok": false, "message": "已有更新或安装正在进行"});
+            return json!({
+                "ok": false,
+                "message": text(
+                    "已有更新或安装正在进行",
+                    "An update or installation is already in progress",
+                ),
+            });
         }
         state.upgrade = Upgrade::Installing;
         state.started = Some(Instant::now());
     }
     let app = app.clone();
     thread::spawn(move || finish_upgrade(&app));
-    json!({"ok": true, "message": "正在安装本机服务"})
+    json!({
+        "ok": true,
+        "message": text("正在安装本机服务", "Installing local service"),
+    })
 }
 
 #[cfg(test)]

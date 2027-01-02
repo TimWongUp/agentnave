@@ -23,6 +23,7 @@ from typing import Any, cast
 
 import pytest
 from mcp.client import Client
+from mcp_startup import client_after_startup
 
 from agentnave import bot_projects
 from agentnave import dream as dream_mod
@@ -351,6 +352,10 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
             "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30"}
         )
         assert bad_day.is_error
+        english = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30", "lang": "en"}
+        )
+        assert english.is_error and "day must be a valid local date" in str(english.content)
 
         bad_lookback = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 8}
@@ -540,7 +545,7 @@ async def test_dream_run_read_only_happy_path_zero_increment_and_new_turn(
     ]
     _patch_sources(monkeypatch, current_sources)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         res = await client.call_tool("bot_memory_action", _general_args())
         assert not res.is_error
         payload = _payload(res.structured_content)
@@ -867,6 +872,7 @@ async def test_dream_run_retired_prefilter_update_guard_and_scope_validation(
         )
         drained = await client.call_tool("bot_memory_action", _general_args())
         assert drained.is_error
+        assert "running a memory dream is paused" in str(drained.content)
 
 
 def _setup_v3_specialist(tmp_path: Path, data_dir: Path) -> tuple[BotConfig, str, list[str]]:
@@ -921,6 +927,54 @@ def _setup_v3_specialist(tmp_path: Path, data_dir: Path) -> tuple[BotConfig, str
     )
     obs = bot_projects.read_project_observations(bot, scope1.key)
     return bot, scope1.key, [item["fact_id"] for item in obs]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory", [False, True])
+@pytest.mark.parametrize("specialists", [False, True])
+async def test_general_and_specialist_dreams_follow_their_own_extension(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, memory: bool, specialists: bool
+) -> None:
+    data_dir, _mem_dir, trace_file, _mode_file = _setup_dream_env(tmp_path, monkeypatch)
+    _bot, scope_key, _facts = _setup_v3_specialist(tmp_path, data_dir)
+    path = data_dir / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings["extensions"] = {"memory_dream": memory, "specialists": specialists}
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    source = _claude_source(_make_session_file(tmp_path, "s.jsonl", "hello"), "s-1")
+    if memory:
+        _patch_sources(monkeypatch, [source])
+    else:
+
+        def unused(*_args: object, **_kwargs: object) -> None:
+            pytest.fail("sessions are scanned for general memory only")
+
+        monkeypatch.setattr(dream_mod, "dream_sources", unused)
+    from agentnave.dream_ledger import write_run_record
+
+    general = {"bot": None, "scope": "general"}
+    specialist = {"bot": "analyst", "scope": scope_key}
+    async with Client(mcp) as client:
+
+        async def call(**arguments: object) -> Any:
+            return await client.call_tool("bot_memory_action", arguments)
+
+        plan = _payload((await call(action="dream_plan", day=DAY)).structured_content)
+        assert plan["items"] == [general] * memory + [specialist] * specialists
+        run = {**_general_args(), "seat": "missing"}
+        for on, item in ((memory, general), (specialists, specialist)):
+            result = await client.call_tool("bot_memory_action", {**run, **item})
+            assert result.is_error and ("扩展未开启" in str(result.content)) is not on
+            run_id = f"20261214T120000Z-{'a' if item is general else 'b'}bcd1234"
+            write_run_record(data_dir, {"run_id": run_id, "day": DAY, "unapplied": [], **item})
+            actions = ["dream_undo"]
+            if item is general:
+                actions += ["dream_adopt", "dream_dismiss"]
+            for action in actions:
+                index = {} if action == "dream_undo" else {"proposal_index": 0}
+                result = await call(action=action, run_id=run_id, **index)
+                assert ("扩展未开启" in str(result.content)) is not on
+    assert _traces(trace_file) == []
 
 
 @pytest.mark.asyncio
@@ -1089,7 +1143,7 @@ async def test_specialist_dream_stale_snapshot_reconcile_and_timeout(
     data_dir, _mem_dir, trace_file, mode_file = _setup_dream_env(tmp_path, monkeypatch)
     bot, scope_key, fact_ids = _setup_v3_specialist(tmp_path, data_dir)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         # 1. Stale snapshot (wrong methods_sha) is rejected cleanly.
         mode_file.write_text(
             json.dumps(
@@ -1735,7 +1789,7 @@ async def test_bot_memory_action_dream_adopt_and_dream_undo_e2e_and_guards(
             assert res.is_error
         monkeypatch.delenv("AGENTNAVE_PREVIEW", raising=False)
 
-        # 3. Update guard blocks both actions.
+        # 3. Update guard keeps protocol errors in English for all dream actions.
         now_ms = time.time_ns() // 1_000_000
         guard_path = data_dir / GUARD_FILENAME
         guard_path.write_text(
@@ -1752,12 +1806,20 @@ async def test_bot_memory_action_dream_adopt_and_dream_undo_e2e_and_guards(
             ),
             encoding="utf-8",
         )
-        for args in (
-            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
-            {"action": "dream_undo", "run_id": run_id},
-        ):
-            res = await client.call_tool("bot_memory_action", args)
-            assert res.is_error
+        for lang in (None, "zh", "en"):
+            for action, label in (
+                ("dream_adopt", "adopting a resident-page proposal"),
+                ("dream_dismiss", "dismissing a resident-page proposal"),
+                ("dream_undo", "undoing a memory dream"),
+            ):
+                request: dict[str, object] = {"action": action, "run_id": run_id}
+                if action != "dream_undo":
+                    request["proposal_index"] = 0
+                if lang is not None:
+                    request["lang"] = lang
+                res = await client.call_tool("bot_memory_action", request)
+                assert res.is_error
+                assert f"{label} is paused" in str(res.content)
         guard_path.unlink()
 
         # 4. dream_adopt succeeds and writes profile.md.

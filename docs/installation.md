@@ -1,5 +1,7 @@
 # Installation
 
+**English** | [中文](installation.zh.md)
+
 The standard installation pairs the MCP runtime with the `agn-manager` Skill from the
 same release. Check existing installations first, then complete only the missing or explicitly
 requested updates in the five steps below. Provider CLIs are installed
@@ -138,16 +140,54 @@ The tray App reads `AGENTNAVE_DATA_DIR` from its own environment and uses `~/.ag
 variable is not set there. Launched from Finder it does not inherit shell variables; to use another
 directory set in the shell, run the executable inside the App from a terminal.
 
-高级编排的工位表保存在同一数据根的 `seats.json`（默认 `~/.agentnave/seats.json`），决策模型保存在 `decision-model.json`；`orchestration.json` 只保存编排模式等设置。CLI 可用模型与员工确认保存在 `members.json`，评审槽位
-保存在 `review-slots.json`（旧版 `review.json` 只在新文件不存在时只读推导，见 ADR-0140）。在「设置 → 评审」按应用启用评审，并分别设置 AgentNave 和 T3 Code 的三个槽位。两端共用 `review-settings.json`（ADR-0172）。`auto_depth` 未设置时沿用「谁来挑工位」，手动切换后独立生效。`prefer_different_family` 默认开启，关闭后按配置顺序取第一个可用候选。旧版忽略这个文件。若宿主缓存了工具列表，打开自动定深后仍找不到 `recommend_seat`，请刷新工具列表。
+Advanced orchestration seats are stored in `seats.json` under the same data root (default
+`~/.agentnave/seats.json`), and the decision model is stored in `decision-model.json`;
+`orchestration.json` stores only orchestration mode and related settings. Available CLI models and
+worker confirmations are stored in `members.json`, and review slots are stored in
+`review-slots.json` (legacy `review.json` is only derived read-only when the new file is absent;
+see ADR-0140). Enable review per app in **Settings → Review** and configure the three slots
+separately for AgentNave and T3 Code. Both share `review-settings.json` (ADR-0172). When
+`auto_depth` is unset, it follows "Who picks seats"; toggling it manually takes effect
+independently. `prefer_different_family` is enabled by default; when turned off, the first
+available candidate in configured order is chosen. Older versions ignore this file. If a host
+caches its tool list and `recommend_seat` does not appear after enabling auto depth, refresh the
+host's tool list.
 
-App 的「设置 → 编排与工位」负责保存编排配置，并按已接入的主管
-更新其全局规则中的 AgentNave 块。修改后用 `list_members.orchestration` 核对当前宿主的
-有效档位和工位；直接改 JSON 不会替 App 更新宿主规则。
+**Settings → Orchestration & Seats** in the App saves orchestration configuration and updates the
+AgentNave rules block in connected supervisors' global rules. After editing, check
+`list_members.orchestration` to verify the active preset and seats for the current host; editing
+JSON files directly does not trigger the App to update host rules.
 
-开发者新增 Provider CLI 时，需同时接入员工与主管，按 `tests/test_architecture_invariants.py` 核对跨端注册表和默认零注入不变量，并在取得当次授权后完成真实调用验收（边界见 [AGENTS.md](../AGENTS.md)）。
+When developers add a new Provider CLI, wire both worker and supervisor support, verify
+cross-process registry and zero-injection invariants with `tests/test_architecture_invariants.py`,
+and complete a live invocation check after obtaining explicit authorization (see
+[AGENTS.md](../AGENTS.md)).
 
-GitHub Release publication does not publish the package to a package index.
+Releases can also be published to PyPI when repository variable `PUBLISH_PYPI=true` is enabled
+(see [docs/agents/release-process.md](agents/release-process.md)). Once a release is live on PyPI:
+
+- **Long-term use (recommended)**: `uv tool install --python 3.12 agentnave` installs a persistent
+  launcher and preserves the idle hot-update relay path.
+- **Zero-install quick try (no automatic hot-updates)**: `uvx --from agentnave agentnave-mcp` runs
+  the STDIO server directly without creating `~/.agentnave/members.json`.
+
+In releases after `v1.22.1`, when `members.json` is absent, the server falls back to read-only
+`PATH` detection for supported local CLIs (without writing config files or spawning CLIs to verify
+login; `list_members()` reports `providers`, `discovery.source = "path_fallback"`, and
+`login_verified = false`). Explicit `provider` tasks and explicit `members` meetings work
+immediately; use the desktop App or the `agn-setup` Skill to save default models, seats, or
+meeting rosters.
+
+Minimal headless registrations (substitute the absolute launcher path from
+`$(uv tool dir --bin)/agentnave-mcp`, or `uvx --from agentnave agentnave-mcp` for quick PyPI
+trials):
+
+- Claude Code: `claude mcp add agentnave --transport stdio --scope user -- "$AGENTNAVE_MCP"`
+- Codex CLI: `codex mcp add agentnave -- "$AGENTNAVE_MCP"`
+- OpenCode (requires a release after `v1.22.1`; `~/.config/opencode/opencode.json`):
+  `mcp.servers.agentnave` with
+  `{"type": "local", "command": ["/absolute/path/to/agentnave-mcp"], "environment": {"AGENTNAVE_HOST": "opencode"}, "timeout": 360000}`
+- Generic `mcpServers` JSON hosts: `{"command": "/absolute/path/to/agentnave-mcp", "args": []}`
 
 The remaining commands reuse these variables; run them in the same shell or define them again.
 `uv` manages the isolated Python 3.12 runtime. Use a fixed release rather than mutable `main`, and
@@ -214,9 +254,29 @@ feature in the MCP server. AgentNave continues to inherit the configured `PATH` 
 
 ## 2. Host identity and provider exclusions
 
-服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 也属未知值，旧配置的处理见下文升级说明；OpenCode 未经实测，已不再作为宿主接入，`opencode` 同样是未知值，旧的 OpenCode 条目请在其配置中删除 `mcp.agentnave`，App 曾装在 OpenCode 配置目录 `skills/agentnave-manager`（默认 `~/.config/opencode/skills/agentnave-manager`）的 Skill 也需手动删除；两者的历史会话仍可读取；Devin CLI 也已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容，历史同样可读）；无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
+On startup, the server reads `AGENTNAVE_HOST` first; if unset on macOS/Linux, it walks up to 32
+ancestor processes to identify the host. Windows reads only the environment variable. Allowed
+values are `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|opencode|zcode`.
+An unknown value fails startup (`gemini` has been unsupported as a host since v0.46.0 and is
+treated as unknown; see the upgrade notes below for legacy entries. Devin CLI is retired, so
+`devin` is also unknown, and the App removes its previous integration on startup; historical
+sessions from both remain readable). OpenCode supervisor configuration is written to
+`mcp.servers.agentnave` in `$OPENCODE_CONFIG_DIR` (default `$XDG_CONFIG_HOME/opencode` or
+`~/.config/opencode`) under `opencode.json` (or `opencode.jsonc` when `opencode.jsonc` exists and
+`opencode.json` does not), strictly following OpenCode's local MCP schema: `type: "local"`,
+`command: ["<launcher-path>"]`, `environment: {"AGENTNAVE_HOST": "opencode", ...}`, and
+`timeout: 360000` (without `enabled`, `args`, or `env`). When the host cannot be identified, it
+remains unknown and does not exclude itself. Check `host` and `host_source` in `list_members` to
+verify detection.
 
-宿主自身 CLI 的私聊任务由 App 中该主管的「同款 CLI」选择决定：交给宿主自带子代理、由 AgentNave 启动或跳过（默认随宿主能力，Antigravity 由 AgentNave 启动，其他交给宿主自带子代理）。`AGENTNAVE_EXCLUDED_PROVIDERS` 只用来排除其他 Provider，与当前宿主相同的项不起作用；旧版文档让每个宿主写入排除自身的值，App 接入或自检时会自动从条目中去掉这一项，手动接入也无需再写。排除项仅限制 task；discussion 仍按 App 中的组员名单决定。除带 `AGENTNAVE_HOST=gemini` 或 `AGENTNAVE_HOST=opencode` 的旧条目外，已有 MCP 配置无需修改。
+Single tasks targeting the host's own CLI follow that supervisor's "Tasks for its own CLI" setting
+in the App: hand off to the host's built-in subagent, launch via AgentNave, or skip (defaults
+follow host capability: Antigravity launches via AgentNave, others use the host's built-in
+subagent). `AGENTNAVE_EXCLUDED_PROVIDERS` only excludes other providers; entries matching the
+current host have no effect. Older guides instructed each host to exclude itself; the App strips
+that legacy entry automatically on connect or refresh, and manual setups no longer need it.
+Exclusions apply only to single tasks; meetings still follow the roster configured in the App.
+Aside from legacy `AGENTNAVE_HOST=gemini` entries, existing MCP configs need no changes.
 
 Values are comma-separated provider IDs: `codex,claude` excludes both. Whitespace, letter case, and
 duplicates are normalized; empty items are ignored. An unset or empty value excludes nothing.
@@ -275,54 +335,154 @@ example for hosts that document this shape, not a universal MCP configuration st
 unrelated server entries. JSON does not expand shell variables. Codex uses its own configuration
 format; register it with the official CLI command below instead of copying this JSON into Codex.
 
-### 由 App 接入（保留下方手动方式）
+### Connect via the App (manual steps remain below)
 
-托盘顶部导航的“接入”分区同时展示版本更新和宿主接入，管理用户级 `agentnave`：统一使用 `agentnave-mcp`。配置根目录自动检测，App 不提供手填；以前手动指定过的可以“恢复自动”。根目录依次取 App 用户覆盖（`user`）、GUI 环境变量（`env`）、登录 shell 探测（`shell`）、默认值（`default`）。覆盖、首次发现时间及各宿主的重启确认保存在 App 自有数据目录的 `hosts.json`；恢复自动仅移除覆盖，不删除宿主配置。
+The **Apps** tab in the tray manages both version updates and user-level `agentnave` host
+connections using the unified `agentnave-mcp` launcher. Config roots are detected automatically
+(the App does not offer manual path entry; previously saved overrides can be reset to auto). Root
+precedence is: App user override (`user`), GUI environment (`env`), login-shell probe (`shell`),
+and default (`default`). Overrides, first-seen timestamps, and per-host reload confirmations live
+in `hosts.json` under the App's data directory; resetting to auto removes only the override, never
+host configs.
 
-一份 MCP 配置只占一张接入卡；CLI 与桌面端都被发现时，卡片列出两个客户端，配置目录不同才分卡。安装发现不证明客户端已读取配置；“已接入”表示配置中有 AgentNave 条目，实际加载另看连接状态。连接回执按配置行归属；旧回执没有行 ID 时，只有该主管仅有一行才采信。Windows 的 Store 包和常见安装目录、Linux 的已知软件包路径用于补足桌面端发现，未识别的安装可用宿主原生 MCP 设置核对。WSL 是独立的运行与配置环境，应在对应环境接入。
+Each MCP config file occupies one card: when both CLI and desktop clients share a file, the card
+lists both; a separate card appears only when their config directories differ. Detection does not
+prove the client loaded the config: "Connected" means the `agentnave` entry is present in the
+config file, while actual loading is shown by connection status. Connection receipts are matched
+to config rows; legacy receipts without a row ID are accepted only when that supervisor has a
+single row. Windows Store packages / common install directories and known Linux package paths
+supplement desktop discovery; unrecognized installs can be verified in the host's native MCP
+settings. WSL is an independent runtime and config environment and should be connected inside WSL.
 
-更新后宿主卡片只在需要操作时提示“需要重新加载”，没有提示就无需操作：界面更新无需重启宿主。App 每次启动都把服务对齐到配套版本，新版本装进独立目录，宿主重连 AgentNave MCP 或新开会话后才使用它；连接仍在用旧版本时卡片立即提示重连（重连会结束该连接上运行中的任务），必要时才完整退出并重新打开宿主。Skill 更新不提示重新加载，Agent 使用时会读取最新文件；接入配置变化后，只有变化之前就已在运行的连接会提示，重新打开宿主或新开会话后自动消除；当前没有活跃连接时不提示，下次连接自然使用新配置。不报告接口的旧中继无法自动检测，可在操作后手动确认；手动确认不会覆盖仍未同步的真实连接。
+After an update, host cards show "Restart pending" only when action is needed; UI-only updates
+require no host restart. On every start, the App aligns the local service to the matching version
+in a separate slot; hosts pick it up on MCP reconnect or in a new session. Connections still using
+an older service prompt to reconnect immediately (reconnecting ends running tasks on that
+connection), and a full host restart is needed only when required. Skill updates never prompt for
+reload because agents read the latest file on use. Config changes prompt only connections that
+were already running beforehand and clear automatically once reopened or reconnected. Legacy
+relays that do not report their tool interface can be confirmed manually without overriding live
+unsynced connections.
 
-登录 shell 使用固定白名单打印脚本，空 stdin、三秒超时，输出只按变量名和绝对路径解析（同时读取代理与 uv 镜像环境变量），绝不执行；结果缓存至下次“刷新检测”。失败或输出不完整时不自动接管，界面显示 `root_unconfirmed`，可显式接入默认目录或保存根目录。服务定位、安装、升级与版本检查共用缓存的有效 `UV_TOOL_DIR` / `XDG_DATA_HOME`，同一变量优先取 GUI 环境、再取 shell 结果。命令链接目录依次取有效 `UV_TOOL_BIN_DIR`、`XDG_BIN_HOME`、`XDG_DATA_HOME` 的同级 bin、默认目录，并与工具环境目录及探测到的代理／uv 镜像变量一起显式传给 uv；更新检查与下载同样优先使用探测到的代理。App 内置同版本预构建 wheel，安装或升级本机服务（含从已下载的更新包中提取目标版本 wheel）直接由本地 wheel 安装，在已有旧版服务且联网解析失败时自动尝试 `--offline` 复用本机缓存。首次目录探测完成前不安装；重启后的自动升级仅等待三秒超时的 shell 目录探测，目录快照使用独立缓存，完整宿主刷新与接管在后台运行，不阻塞升级。App 不编辑 shell 配置。GET 不写文件、不运行探测。
+The login-shell probe runs a fixed allowlist print script with empty stdin and a 3-second timeout,
+parsing only variable names and absolute paths (including proxy and `uv` mirror variables) without
+executing user code; results are cached until the next **Refresh**. On failure or incomplete
+output, the App does not auto-adopt and displays `root_unconfirmed`, allowing explicit connection
+to the default root or a saved root. Service lookup, install, upgrade, and version checks share
+cached effective `UV_TOOL_DIR` / `XDG_DATA_HOME` (GUI environment takes priority over shell).
+Launcher bin directories check `UV_TOOL_BIN_DIR`, `XDG_BIN_HOME`, sibling `bin` of
+`XDG_DATA_HOME`, then default, and pass both tool directories and detected proxy / `uv` mirror
+variables explicitly to `uv`; update checks and downloads also honor detected proxies. The App
+bundles a prebuilt wheel of the matching version and installs/upgrades the local service directly
+from the local wheel (or the wheel extracted from a downloaded update archive), falling back to
+`--offline` when an older service exists and online dependency resolution fails. First-run
+installation waits until initial directory probing completes; post-restart auto-upgrade waits only
+for the 3-second shell probe while full host refresh runs in the background. The App never edits
+shell profiles, and `GET` endpoints never write files or run probes.
 
-启动、刷新检测及安装成功后只接管已有条目：补宿主标识，去掉 `AGENTNAVE_EXCLUDED_PROVIDERS` 中排除宿主自身的遗留项，统一运行时就绪后修复缺失的统一命令；保留原参数、其他环境、启停与工具过滤。Antigravity、CodeBuddy 和 Pi 的 AgentNave 条目用各宿主原生配置直接加载派发入口。T3 Code 的 Antigravity profile 预载 `recommend_seat`。macOS 与 Linux 上，非 T3 的 Antigravity 条目同时写入 `tools.wait.background: "always"`（保留用户已有值）。完好但未接管的条目为 connected，另标 `has_host_env=false`。裸命令优先按条目自己的 PATH 解析；无法确定为 unknown，不替换。新增宿主需显式接入；接入成功时把它对应的 CLI 加为员工（[ADR-0054](adr/0054-members-need-confirmation.md)），其他 CLI 要在「员工」里确认后才能被派发；孤留条目需显式移除。Codex、Claude Code、CodeBuddy、Grok、Antigravity（agy）、Pi 和 Hermes 已通过 App 接管及宿主真实调用 `describe_provider` 验收，WorkBuddy 桌面 GUI 已通过真实调用 `list_members` 验收，DeepSeek Harness 桌面 App 已通过真实调用 `list_members` 与 `start_agent` 验收，均标为已实测；ZCode Desktop 已用手写条目通过真实调用 `list_members` 验收，尚未经 App 接管验收，仍标为未实测。WorkBuddy 桌面会停用配置改动后的 MCP 条目，接入或接管后须在其“自定义连接器 › MCP 服务管理”里点“信任”，App 的结果提示会注明。接入配置变化时，已在运行的会话需要重开才会生效；需要时宿主卡片会提示具体方式，没有提示就无需操作。接管验收不代表所有模型或宿主版本都可用。
+On startup, refresh, and post-install, the App adopts only existing entries: adding host identity
+variables, stripping legacy self-exclusions from `AGENTNAVE_EXCLUDED_PROVIDERS`, and repairing a
+missing unified launcher command once ready, while preserving original args, unrelated env vars,
+enable flags, and tool filters. Antigravity, CodeBuddy, and Pi entries use each host's native
+config to load dispatch entrypoints directly. T3 Code's Antigravity profile preloads
+`recommend_seat`. On macOS and Linux, non-T3 Antigravity entries also set
+`tools.wait.background: "always"` (preserving any existing user value). Intact but unadopted
+entries show as connected with `has_host_env=false`. Bare commands resolve via the entry's own
+`PATH` first; unresolved commands are marked `unknown` and left untouched. Newly detected hosts
+require explicit connection; connecting adds the corresponding CLI as a worker
+([ADR-0054](adr/0054-members-need-confirmation.md)), while other CLIs must be confirmed under
+**Apps** before dispatch. Orphaned entries require explicit removal. Codex, Claude Code,
+CodeBuddy, Grok, Antigravity (`agy`), Pi, and Hermes have been live-tested through App adoption
+and `describe_provider`; WorkBuddy Desktop GUI has been live-tested with `list_members`; DeepSeek
+Harness Desktop App has been live-tested with `list_members` and `start_agent` (all marked
+tested). ZCode Desktop has been verified with a hand-written entry via `list_members` and remains
+marked untested until App adoption is verified. WorkBuddy Desktop disables modified MCP entries
+until you click **Trust** under its Custom Connectors › MCP Server Management; App notices mention
+this. Live-testing does not guarantee compatibility with every model or host version.
 
-十一个宿主全部由 App 定点编辑文件，不调用宿主 CLI 写配置。接管只编辑变更字段：JSON/JSONC 保留原键序与对象缩进，TOML 保留表的位置和原键序并在表末尾追加新键，Hermes 在块式 env 中按原缩进追加标识，DeepSeek Harness 只增删自己的 `- insert:` 列表项；新建条目采用现有缩进风格的可读块。读取字节与哈希后在内存编辑、暂存；替换前重读比较，变化时基于最新内容重做，最多三次，仍冲突报 conflict。替换前备份至 App 数据目录 backups/，宿主配置文件与 Skill 文件分开计数，各保留最近 30 份。写后重新解析并校验其他语义不变；仅当文件仍等于本次写入字节才回滚，否则保留外部新内容并报 conflict。替换前比对与 rename 之间仍有极短竞态窗口，不能保证跨应用的完整事务。
+All eleven hosts are edited in-place by the App without invoking host CLIs to write config files.
+Adoption modifies only changed fields: JSON/JSONC preserves key order and indentation; TOML
+preserves table position and key order while appending new keys at table end; Hermes appends env
+keys at existing indentation; DeepSeek Harness inserts or removes only its own `- insert:` list
+item. New entries use readable blocks matching existing indentation. Files are hashed on read,
+edited in memory, staged, and re-verified before replacement (retrying up to three times on
+concurrent changes, then reporting `conflict`). Backups are saved under the App data directory's
+`backups/` folder, keeping the latest 30 config backups and 30 Skill backups separately. After
+writing, files are re-parsed to verify unrelated semantics remain intact; rollback occurs only if
+the file bytes still match what was written, otherwise external edits are preserved and `conflict`
+is reported. A tiny race window still exists between pre-replace comparison and `rename`, so full
+cross-app transactions are not guaranteed.
 
-MCP 配置路径的全部祖先（家目录本身除外）及目标都拒绝符号链接，显示 `symlink_path` 并要求手动处理。Skill 所在目录经过符号链接时显示“无法安装”、不写入，不影响宿主接入状态或 MCP 接入、移除。本服务的 Skill 只由 App 管理：Skill 路径上不是 App 副本的内容（包括符号链接）会在接入或刷新时整体移入备份目录再替换，移除宿主时同样整体移走；目录未知返回 manual。接入时自动安装缺失的 App Skill；启动和刷新检测还会为已有 `agentnave` 用户级入口的宿主自动补装，并更新 App 管理的旧版副本。安装失败会在下次刷新检测时继续自动重试。服务缺失时，“安装本机服务”复用 uv 安装逻辑，进度由 `/app/status` 返回，不运行 Provider 会话。
+Symlinks in any ancestor of an MCP config path (except the home directory itself) or at the target
+are rejected with `symlink_path` for manual handling. A Skill directory reached through a symlink
+shows "Cannot install" without writing and does not affect MCP connection or removal. AgentNave
+Skills are App-managed: any non-App copy (including symlinks) at the Skill path is moved whole
+into `backups/` before replacement, and similarly moved away on host removal; an unknown directory
+returns `manual`. Missing App Skills are installed automatically on connect, and startup/refresh
+re-installs or updates App-managed Skills for hosts with existing user-level `agentnave` entries,
+retrying failures on the next refresh. When the service is missing, "Install local service" reuses
+the `uv` install path and reports progress via `/app/status` without starting provider sessions.
 
-| 宿主 ID | App 写入格式 | 默认 MCP 配置 | Skill 根目录 | tested |
+| Host ID | App write format | Default MCP config | Skill root | tested |
 | --- | --- | --- | --- | --- |
-| codex | TOML 定点编辑 | `${CODEX_HOME:-~/.codex}/config.toml` | 同配置根目录的 `skills` | true |
-| claude | JSON 定点编辑 | `~/.claude.json`；设置 `CLAUDE_CONFIG_DIR` 时为该目录的 `.claude.json` | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills` | true |
-| codebuddy | JSON 定点编辑 | `${CODEBUDDY_CONFIG_DIR:-~/.codebuddy}/.mcp.json` | 同配置根目录的 `skills` | true |
-| workbuddy | JSON 定点编辑 | `${WORKBUDDY_CONFIG_DIR:-~/.workbuddy}/mcp.json` | 同配置根目录的 `skills` | true |
-| grok | TOML 定点编辑 | `${GROK_HOME:-~/.grok}/config.toml` | 同配置根目录的 `skills` | true |
-| antigravity | JSON 定点编辑 | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills` | true |
-| pi | JSON 定点编辑 | `${PI_CODING_AGENT_DIR:-~/.pi/agent}/mcp.json` | 同配置根目录的 `skills` | true |
-| deepseek | YAML 补丁列表项 | `${DSH_HOME:-~/.dsh}/cordis.patch.yml`，`- insert:` 插入 `id: agentnave` 的 `@deepseek-ai/dsh-mcp-client` | 同配置根目录的 `skills` | true |
-| hermes | YAML 定点块编辑 | 活动 profile 的 `config.yaml`，未启用 profile 时为 `${HERMES_HOME:-~/.hermes}/config.yaml` | 同活动配置根目录的 `skills` | true |
-| zcode | JSON/JSONC 定点编辑 | `~/.zcode/cli/config.json`，`mcp.servers` | `~/.zcode/skills` | false |
+| codex | Targeted TOML edit | `${CODEX_HOME:-~/.codex}/config.toml` | `skills` under config root | true |
+| claude | Targeted JSON edit | `~/.claude.json` (or `.claude.json` in `CLAUDE_CONFIG_DIR`) | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills` | true |
+| codebuddy | Targeted JSON edit | `${CODEBUDDY_CONFIG_DIR:-~/.codebuddy}/.mcp.json` | `skills` under config root | true |
+| workbuddy | Targeted JSON edit | `${WORKBUDDY_CONFIG_DIR:-~/.workbuddy}/mcp.json` | `skills` under config root | true |
+| grok | Targeted TOML edit | `${GROK_HOME:-~/.grok}/config.toml` | `skills` under config root | true |
+| antigravity | Targeted JSON edit | `~/.gemini/config/mcp_config.json` | `~/.gemini/config/skills` | true |
+| pi | Targeted JSON edit | `${PI_CODING_AGENT_DIR:-~/.pi/agent}/mcp.json` | `skills` under config root | true |
+| deepseek | YAML patch list item | `${DSH_HOME:-~/.dsh}/cordis.patch.yml` (`- insert:` with `id: agentnave` for `@deepseek-ai/dsh-mcp-client`) | `skills` under config root | true |
+| hermes | Targeted YAML block edit | Active profile `config.yaml`, or `${HERMES_HOME:-~/.hermes}/config.yaml` when no profile is active | `skills` under active config root | true |
+| opencode | Targeted JSON/JSONC edit | `${OPENCODE_CONFIG_DIR:-~/.config/opencode}/opencode.json` (or `opencode.jsonc`) | `skills` under config root | false |
+| zcode | Targeted JSON/JSONC edit | `~/.zcode/cli/config.json`, `mcp.servers` | `~/.zcode/skills` | false |
 
-layers 返回用户、覆盖和已知项目层。移除删除所有用户级定义，逐文件备份并在回执列出；不会在移除高层后悄然退回另一用户层。项目级只读检查限于 App 启动目录及其祖先，实际宿主的其他项目目录仍须手动核对。多文件不是原子整体，冲突时保留外部新内容，依据回执重试余下层。
+`layers` reports user, override, and known project layers. Removing a host deletes all user-level
+definitions, backing up each file and listing it in the receipt so removing a higher layer never
+silently falls back to another user layer. Read-only project-layer checks cover only the App's
+working directory and its ancestors; check other project directories manually. Multi-file edits
+are not atomic as a group; on conflict, external changes are preserved and remaining layers can be
+retried from the receipt.
 
-Pi 的 `agentDir/skills` 已从安装包代码核实；Hermes 新条目 `enabled: true` 且省略工具过滤表示启用全部工具，接管保留原 `include/exclude`，尤其 `include: []`。DeepSeek Harness 的家目录级补丁层对桌面 App 与 `dsh` 各 profile 都生效（桌面 App 自己的设置写在 `profiles/desktop/cordis.patch.yml`，App 不碰）；新条目带 `toolCallTimeoutMs: 360000`，否则 dsh 默认 60 秒就截断 `wait`；接入与刷新已有 AgentNave 条目时补足六分钟，已有更长值保留。补丁文件必须是 YAML 列表，移除最后一项时留下 `[]`，空文件会让 dsh 启动失败；dsh 会热重载这一层，改动后自动换新 MCP 连接。其他列表项（含 `!!js` 表达式）不解析、原样保留；以下情况交回手动处理：`agentnave` 行与其他条目合在同一个 `insert` 里；`id: agentnave` 的 `name` 不是 `@deepseek-ai/dsh-mcp-client`；文件不是顶格书写的块式列表，比如整表缩进、带 BOM、以 `---` 开头，或写成 `[{...}]` 流式列表。要恢复自动接入，去掉 BOM 和 `---`，把每个列表项改成从行首 `- ` 开始的块式写法即可。Hermes 流式 MCP 映射、锚点/别名、文档指令等结构仍拒绝自动写入并提示手动处理。真正的 MCP/Skill 发现须按第 5 节验证。
+Pi's `agentDir/skills` path has been verified from its package source; new Hermes entries set
+`enabled: true` and omit tool filters to enable all tools, while adoption preserves existing
+`include`/`exclude` (including `include: []`). DeepSeek Harness's home-level patch layer applies
+to both the desktop App and every `dsh` profile (the App never touches
+`profiles/desktop/cordis.patch.yml`); new and refreshed entries ensure `toolCallTimeoutMs: 360000`
+(preserving longer values) so `dsh`'s default 60-second timeout does not cut off `wait`. The patch
+file must be a YAML block list (removing the last item leaves `[]`, since an empty file prevents
+`dsh` from starting); `dsh` hot-reloads this layer and swaps the MCP connection automatically.
+Unrelated list items (including `!!js` expressions) are preserved verbatim; cases where `agentnave`
+shares an `insert` block with other items, uses a different `name`, or sits in an indented / BOM /
+`---` / flow-style `[{...}]` file are handed back for manual editing. Hermes flow-style MCP
+mappings, anchors/aliases, and YAML directives are also refused for automatic edits. Always verify
+actual MCP and Skill discovery using step 5.
 
-`wait` 省略 `wait_seconds` 时最多等待 270 秒（Claude Code 终端交互会话为 1500 秒），任务结束、阻塞、弹框或待审时提前返回；这不是子任务的总运行时限。`wait_seconds` 接受 `0`、`270`；Claude Code 终端交互会话还接受 `1500`（25 分钟，即省略时的窗口），桌面 App 与 VS Code 省略仍是 270，其他宿主传入 `1500` 会被拒绝。升级后停止传旧值 `240`、`600`；连续等待使用递增的 `seq`（1、2、3……），它只区分调用，不保证所有宿主都停止重复调用警告。
+When `wait_seconds` is omitted, `wait` blocks for up to 270 seconds (1500 seconds in interactive
+Claude Code terminal sessions) and returns early on completion, blocker, prompt, or pending review;
+this is not a total runtime limit for child tasks. `wait_seconds` accepts `0` and `270`;
+interactive Claude Code terminal sessions also accept `1500` (25 minutes), while Claude Desktop
+and VS Code keep 270 and other hosts reject `1500`. Stop passing legacy values `240` and `600`
+after upgrading; consecutive waits use incrementing `seq` (`1, 2, 3...`), which differentiates calls
+without guaranteeing every host suppresses duplicate-call warnings.
 
-App 在接入与刷新已有用户级 AgentNave 条目时，将工具超时补到下列下限；已有更长值保留，Claude Code 和 Antigravity 的 `-1` 无上限也保留。只改 `agentnave` 服务，项目配置和其他服务不动。手动接入时设置相同字段，并在升级后重连宿主：
+On connect and refresh of existing user-level AgentNave entries, the App raises tool timeouts to
+the minimums below while preserving longer limits (and `-1` unlimited on Claude Code and
+Antigravity). Only the `agentnave` server entry is modified; project configs and sibling servers
+are untouched. Manual setups should apply the same fields and reconnect after upgrading:
 
-| 宿主 | AgentNave 服务条目的工具超时 |
+| Host | Tool timeout on the AgentNave server entry |
 | --- | --- |
-| Codex（包括桌面与其他配置目录） | `tool_timeout_sec = 360` |
-| Claude Code／Claude 桌面 Code 页 | `timeout: 1620000`（毫秒，27 分钟） |
-| Antigravity | `timeoutSeconds: 1620`（macOS/Linux 非 T3 且未显式关闭 `tools.wait.background` 时配套，升级旧默认 `360`，保留 `-1`、更长值与用户显式设置的 `> 360` 值；Windows、T3 及显式关闭后台 `wait` 仍为 `360`） |
-| Pi、Hermes | `timeout: 360`（秒） |
+| Codex (including Desktop and extra config dirs) | `tool_timeout_sec = 360` |
+| Claude Code / Claude Desktop Code tab | `timeout: 1620000` (ms, 27 min) |
+| Antigravity | `timeoutSeconds: 1620` (macOS/Linux non-T3 when `tools.wait.background` is not explicitly off; upgrades legacy default `360`, preserves `-1`, longer values, and explicit user values `> 360`; Windows, T3, and explicit background-off stay `360`) |
+| Pi, Hermes | `timeout: 360` (seconds) |
 | DeepSeek Harness | `toolCallTimeoutMs: 360000` |
 | ZCode | `timeoutMs: 360000` |
-| Grok | 原生默认 6000 秒保留；已有较短 `tool_timeout_sec` 和 `wait`／`start_agent`／`run_round` 的 `tool_timeouts` 补至 360 秒 |
-| CodeBuddy | 保留已核实的一小时原生默认值；若用户设置过更短的 `MCP_TOOL_TIMEOUT`，需在宿主进程环境调整，不能写到子服务 `env` 代设 |
-| WorkBuddy | 同样使用 270 秒等待；工具超时配置尚未核实，App 不写猜测字段，遇到超时再单独处理 |
+| OpenCode | `timeout: 360000` (ms) |
+| Grok | Keeps native 6000s default; raises shorter `tool_timeout_sec` and `tool_timeouts` for `wait`/`start_agent`/`run_round` to 360s |
+| CodeBuddy | Keeps verified 1-hour native default; if a shorter `MCP_TOOL_TIMEOUT` is set, adjust it in the host process environment rather than the child server `env` |
+| WorkBuddy | Uses the same 270s `wait` window; tool timeout field is unverified, so the App writes no guessed field |
 
 
 ### Codex
@@ -403,7 +563,7 @@ selection. Restart the host and verify Skill discovery separately.
 
 ### DeepSeek Harness
 
-在 `${DSH_HOME:-~/.dsh}/cordis.patch.yml`（顶层 YAML 列表，不存在时新建）追加：
+Append to `${DSH_HOME:-~/.dsh}/cordis.patch.yml` (top-level YAML list; create it if missing):
 
 ```yaml
 - insert:
@@ -592,9 +752,23 @@ not as part of a release. Keep the installed runtime's stable launcher registrat
 
 ## 5. Verify MCP and Skill discovery
 
-主管先调用 `list_members()` 查看可用平台与紧凑工位/评审/会议总览，按需传 `seat=...` 展开单个工位全部候选，或传 `provider=...`（单平台名或 `"all"`）核对登记模型、默认、账号、权限、允许/冻结冷却与支持参数。App 将默认值存于数据根（`AGENTNAVE_DATA_DIR`，默认 `~/.agentnave`）下的 `members.json`；服务每次调用现读，未传的 model／effort／options 自动补齐（成功启动回执直接返回生效的 `model`/`effort`，`defaults_applied` 仅在自动隔离或兼容提醒等实质变更时出现）。显式参数优先，但超出模式范围会拒绝。未配置字段继续继承 CLI 原生设置，其中档位由服务按 CLI 自身设置显式传入；要请求完全原生的对应字段，须同时移除 App 默认值，单纯省略调用参数并不跳过默认值。
+The supervisor first calls `list_members()` to inspect available providers and a compact overview
+of seats, review slots, and meeting rosters. Pass `seat=...` to expand all candidates of a single
+seat, or `provider=...` (a single provider ID or `"all"`) to inspect registered models, defaults,
+accounts, permissions, allowlists/cooldowns, and supported options. The App saves defaults to
+`members.json` under the data root (`AGENTNAVE_DATA_DIR`, default `~/.agentnave`); the service
+reads it on each call and fills omitted `model`/`effort`/`options` automatically (start receipts
+return the effective `model`/`effort` directly, while `defaults_applied` appears only for
+substantive changes such as auto-isolation, compatibility notices, or resumed effort/`fast`
+inheritance). Explicit parameters take precedence, though out-of-scope values are rejected.
+Unconfigured fields continue to inherit CLI native settings, with effort passed explicitly
+according to the CLI's own setting; to request a completely native field, remove the App default
+rather than merely omitting the call parameter.
 
-配置文件缺失时保留原有行为、不创建目录；损坏时返回明确错误，需在 App 修复。工具为 17 个。已有 PATH 不需改写；排除宿主自身的遗留排除项由 App 自动去掉。
+When the config file is absent, default behavior is preserved without creating directories; when
+corrupted, an explicit error is returned for repair in the App. There are 16 tools in total.
+Existing `PATH` entries do not need to be rewritten, and legacy self-exclusions are removed by the
+App automatically.
 
 After registration or upgrade:
 
@@ -602,7 +776,7 @@ After registration or upgrade:
 2. Restart the server/session and confirm `start_agent`, `wait`, `answer_prompt`, `cancel`, `list`,
    `list_members`, `set_provider_cooldown`, `clear_provider_cooldown`, `run_round`,
    `decide_answers`, `handoff`, `read_conversation`, `isolated_dirs`, `specialist_library`,
-   `send_to_agent`, `workspace_board` and `score` are visible (17 total).
+   `send_to_agent` and `score` are visible (16 total).
    Confirm the host discovers the selected `agn-manager` or `agn-meeting` and
    `agn-handoff` in the intended scope and can read the selected Skill's nine CLI reference
    files. With `agn-manager`, also verify `agn-swarm` when bundled.
@@ -858,24 +1032,34 @@ cannot uninstall AgentNave.
 4. Keep `~/.agentnave/` (or `AGENTNAVE_DATA_DIR`) unless task and meeting history should also be
    deleted. Provider CLIs, authentication, sessions, trust records and user projects remain.
 
-## 中国大陆网络
+## Mainland China networks
 
-本机服务是单独安装的 Python 运行时。首次安装需要从 PyPI 下载依赖（`mcp` 等），这一步在直连 PyPI 很慢或不通的网络里会失败。App 的处理顺序是：
+The local service is a standalone Python runtime. First-time installation downloads dependencies
+(`mcp`, etc.) from PyPI, which can fail where direct PyPI access is slow or blocked. The App
+attempts installation in this order:
 
-1. 直接 `uv tool install`（使用系统代理，若已配置）
-2. 失败则 `--offline`（依赖 wheel 已在 uv 缓存里时可用，常见于升级）
-3. 仍失败且没有显式指定软件源时，用清华镜像重试一次（`UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`）；已有 UV/PIP 软件源环境变量设置时保留原源并报告失败，不自动换源。
+1. Direct `uv tool install` (using the system proxy, if configured).
+2. On failure, `--offline` (succeeds when dependency wheels are already in `uv`'s cache, common
+   during upgrades).
+3. If still failing and no custom package index is set, retry once with the Tsinghua mirror
+   (`UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`). If any `UV`/`PIP` index
+   environment variable is already configured, the App keeps it and reports the failure without
+   switching mirrors.
 
-也可以在启动宿主前自行设置 `UV_DEFAULT_INDEX` 或 `HTTPS_PROXY`，这两种都会被继承。
+You can also set `UV_DEFAULT_INDEX` or `HTTPS_PROXY` before launching your host; both are
+inherited. When dependency wheels are already cached by `uv`, upgrades can finish offline in step
+2; missing caches or newly added dependencies still require network access.
 
-依赖 wheel 已在 uv 缓存里时，升级可通过第 2 步离线完成；缓存缺失或新版本需要尚未缓存的依赖时，仍需联网。
+The App's own auto-updater downloads from GitHub Releases, which typically requires a proxy or
+mirror from mainland China.
 
-App 自身的自动更新从 GitHub Releases 下载，国内通常需要代理。
-### 自动更新源
+### Automatic update sources
 
-App 的自动更新默认先直连 GitHub；直连失败后，依次尝试 `ghfast.top`、`gh-proxy.com`。
-命中镜像时，清单里指向 GitHub 的安装包地址也会经同一前缀改写，所以下载安装包同样不走 GitHub。
-全部失败才报告检查失败。
+The App's auto-updater tries direct GitHub first; if direct access fails, it tries `ghfast.top`
+and `gh-proxy.com` in order. When a mirror responds, the GitHub installer URL inside the manifest
+is rewritten through the same mirror prefix so the download also bypasses GitHub. Only if all
+sources fail does the update check report an error.
 
-用户不需要配置任何东西。高级用法：设置 `AGENTNAVE_UPDATE_ENDPOINT` 可指定自己的清单地址，
-它会排在最前面；清单格式与 Tauri updater 一致，签名必须与 `tauri.conf.json` 的 `pubkey` 配对。
+No configuration is required. Advanced usage: set `AGENTNAVE_UPDATE_ENDPOINT` to specify your own
+manifest URL first in the fallback order; the manifest must follow the Tauri updater format and
+its signature must match the `pubkey` in `tauri.conf.json`.

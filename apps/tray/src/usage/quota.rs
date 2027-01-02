@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const LIMIT: Duration = Duration::from_secs(30);
 const ANTIGRAVITY_LIMIT: Duration = Duration::from_secs(60);
 const ANTIGRAVITY_MAX_STDOUT: usize = 2 * 1024 * 1024;
-const ANTIGRAVITY_PARSE_ERROR: &str = "CLI 没有给出额度（需要 agy 1.5.22 或更新版本）";
+const ANTIGRAVITY_PARSE_ERROR: &str = "CLI returned no quota data (requires agy 1.5.22 or later)";
 /// How long an answer, or a failure, stands before the next look.
 const KEEP_MS: i64 = 5 * 60_000;
 /// The shortest gap a refresh may force between two looks at one account.
@@ -50,12 +50,49 @@ pub(super) struct Entry {
     pub running: bool,
     pub groups: Vec<Value>,
     pub error: Option<String>,
+    pub error_code: Option<String>,
+    pub error_params: Option<Value>,
     /// The account has no subscription quota at all: nothing to show, nothing to keep.
     pub unsupported: bool,
 }
 
+fn error_code_of(error: &str) -> (Option<String>, Option<Value>) {
+    let trimmed = error.trim();
+    if trimmed == NO_SUBSCRIPTION {
+        return (Some("quota.no_subscription".to_owned()), None);
+    }
+    if trimmed == ANTIGRAVITY_PARSE_ERROR {
+        return (Some("quota.antigravity_parse_failed".to_owned()), None);
+    }
+    if let Some(rest) = trimmed.strip_prefix("Grok quota check failed (HTTP ")
+        && let Some(status) = rest.strip_suffix(')')
+    {
+        return (
+            Some("quota.grok_http_error".to_owned()),
+            Some(json!({"status": status})),
+        );
+    }
+    let code = match trimmed {
+        "Could not start quota check" => Some("quota.start_failed"),
+        "Quota check failed" => Some("quota.query_failed"),
+        "CLI returned no quota data" => Some("quota.no_data"),
+        "Could not start CLI" => Some("quota.cli_spawn_failed"),
+        "Could not send request to CLI" => Some("quota.cli_write_failed"),
+        "Quota check timed out" => Some("quota.timeout"),
+        "Not signed in to Grok" => Some("quota.grok_not_logged_in"),
+        "Could not read Grok sign-in file" => Some("quota.grok_auth_unreadable"),
+        "Grok sign-in expired; open grok once to renew it" => Some("quota.grok_expired"),
+        "Grok sign-in is invalid; open grok once to sign in again" => Some("quota.grok_invalid"),
+        "Could not create network connection" => Some("quota.grok_network_failed"),
+        "Could not connect to Grok" => Some("quota.grok_connect_failed"),
+        "Grok returned no quota data" => Some("quota.grok_no_data"),
+        _ => None,
+    };
+    (code.map(str::to_owned), None)
+}
+
 /// What Claude says of an account without a subscription (an API key, say).
-pub(super) const NO_SUBSCRIPTION: &str = "这个账号没有订阅额度";
+pub(super) const NO_SUBSCRIPTION: &str = "This account has no subscription quota";
 
 static CACHE: Mutex<BTreeMap<String, Entry>> = Mutex::new(BTreeMap::new());
 /// Whether the cache has started from the last snapshot yet.
@@ -177,7 +214,9 @@ pub(super) fn report(force: bool) -> Value {
                 if started.is_err() {
                     entry.running = false;
                     entry.checked_at = now;
-                    entry.error = Some("无法开始查询".to_owned());
+                    entry.error = Some("Could not start quota check".to_owned());
+                    entry.error_code = Some("quota.start_failed".to_owned());
+                    entry.error_params = None;
                 }
             }
             json!({
@@ -195,6 +234,8 @@ pub(super) fn report(force: bool) -> Value {
                 "running": entry.running,
                 "groups": entry.groups,
                 "error": entry.error,
+                "error_code": entry.error_code,
+                "error_params": entry.error_params,
                 "unsupported": entry.unsupported,
             })
         })
@@ -215,11 +256,13 @@ pub(super) fn settle(previous: &Entry, answer: Result<Vec<Value>, String>, now: 
         },
         Err(error) if error == NO_SUBSCRIPTION => Entry {
             checked_at: now,
+            error_code: Some("quota.no_subscription".to_owned()),
             error: Some(error),
             unsupported: true,
             ..Entry::default()
         },
         Err(error) => {
+            let (error_code, error_params) = error_code_of(&error);
             let groups = current(&previous.groups, now);
             Entry {
                 checked_at: now,
@@ -230,6 +273,8 @@ pub(super) fn settle(previous: &Entry, answer: Result<Vec<Value>, String>, now: 
                 },
                 groups,
                 error: Some(error),
+                error_code,
+                error_params,
                 ..Entry::default()
             }
         }
@@ -343,7 +388,7 @@ impl Drop for Settled {
         let Some(entry) = cache.get_mut(&self.0) else {
             return;
         };
-        *entry = settle(entry, Err("查询出错".to_owned()), now_ms());
+        *entry = settle(entry, Err("Quota check failed".to_owned()), now_ms());
         let pending = snapshot_of(&cache);
         drop(cache);
         save_snapshot(pending);
@@ -464,7 +509,7 @@ pub(super) fn query(target: &Target) -> Result<Vec<Value>, String> {
     let groups = match target.provider {
         "claude" => claude(&target.program, target.dir.as_deref()),
         "codex" => codex(&target.program),
-        "grok" => grok(target.dir.as_deref().ok_or("没有登录 Grok")?),
+        "grok" => grok(target.dir.as_deref().ok_or("Not signed in to Grok")?),
         _ => antigravity(&target.program),
     }?;
     with_windows(groups)
@@ -478,7 +523,7 @@ pub(super) fn with_windows(groups: Vec<Value>) -> Result<Vec<Value>, String> {
     if any {
         Ok(groups)
     } else {
-        Err("CLI 没有给出额度".to_owned())
+        Err("CLI returned no quota data".to_owned())
     }
 }
 
@@ -511,7 +556,7 @@ fn ask(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "无法启动 CLI".to_owned())?;
+        .map_err(|_| "Could not start CLI".to_owned())?;
     let mut stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let (lines, received) = mpsc::channel();
@@ -531,12 +576,12 @@ fn ask(
     let deadline = Instant::now() + LIMIT;
     let result = loop {
         if !written {
-            break Err("无法向 CLI 写入请求".to_owned());
+            break Err("Could not send request to CLI".to_owned());
         }
         let left = deadline.saturating_duration_since(Instant::now());
         // A CLI that keeps talking past the deadline is still out of time.
         if left.is_zero() {
-            break Err("查询超时".to_owned());
+            break Err("Quota check timed out".to_owned());
         }
         match received.recv_timeout(left) {
             Ok(line) => {
@@ -547,8 +592,10 @@ fn ask(
                     break Ok(found);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => break Err("查询超时".to_owned()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break Err("CLI 没有给出额度".to_owned()),
+            Err(mpsc::RecvTimeoutError::Timeout) => break Err("Quota check timed out".to_owned()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err("CLI returned no quota data".to_owned());
+            }
         }
     };
     drop(stdin);
@@ -595,7 +642,7 @@ fn claude(program: &Path, dir: Option<&Path>) -> Result<Vec<Value>, String> {
 /// all is told apart from an answer without windows.
 pub(super) fn claude_groups(reply: &Value) -> Result<Vec<Value>, String> {
     if reply["subtype"] != "success" {
-        return Err("CLI 没有给出额度".to_owned());
+        return Err("CLI returned no quota data".to_owned());
     }
     let usage = &reply["response"];
     if usage["rate_limits_available"] == false {
@@ -682,7 +729,7 @@ fn codex(program: &Path) -> Result<Vec<Value>, String> {
 pub(super) fn codex_groups(reply: &Value) -> Result<Vec<Value>, String> {
     let result = &reply["result"];
     if !result.is_object() {
-        return Err("CLI 没有给出额度".to_owned());
+        return Err("CLI returned no quota data".to_owned());
     }
     let main = &result["rateLimits"];
     let mut limits: Vec<&Value> = match result["rateLimitsByLimitId"].as_object() {
@@ -832,8 +879,8 @@ pub(super) fn antigravity_with_limit(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let (child, guard) =
-        crate::process::spawn_process_tree(&mut command).map_err(|_| "无法启动 CLI".to_owned())?;
+    let (child, guard) = crate::process::spawn_process_tree(&mut command)
+        .map_err(|_| "Could not start CLI".to_owned())?;
     let mut tree = ChildTree { child, guard };
     let stdout = tree.child.stdout.take();
     let (chunks, received) = mpsc::sync_channel::<Vec<u8>>(64);
@@ -852,14 +899,14 @@ pub(super) fn antigravity_with_limit(
                     }
                 }
             })
-            .map_err(|_| "无法开始查询".to_owned())?;
+            .map_err(|_| "Could not start quota check".to_owned())?;
     }
     let deadline = Instant::now() + limit;
     let mut buffer = Vec::new();
     let reply = loop {
         let left = deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            break Err("查询超时".to_owned());
+            break Err("Quota check timed out".to_owned());
         }
         match received.recv_timeout(left) {
             Ok(chunk) => {
@@ -871,7 +918,7 @@ pub(super) fn antigravity_with_limit(
                     break Ok(value);
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => break Err("查询超时".to_owned()),
+            Err(mpsc::RecvTimeoutError::Timeout) => break Err("Quota check timed out".to_owned()),
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 break take_antigravity_reply(&mut buffer)
                     .ok_or_else(|| ANTIGRAVITY_PARSE_ERROR.to_owned());
@@ -884,7 +931,7 @@ pub(super) fn antigravity_with_limit(
 
 pub(super) fn antigravity_groups(reply: &Value) -> Result<Vec<Value>, String> {
     let Some(groups) = reply["command"]["data"]["groups"].as_array() else {
-        return Err("CLI 没有给出额度".to_owned());
+        return Err("CLI returned no quota data".to_owned());
     };
     Ok(groups
         .iter()
@@ -930,9 +977,9 @@ pub(super) fn grok_session(auth: &Value, now: i64) -> Result<(String, Option<Str
                 && entry["key"].as_str().is_some_and(|key| !key.is_empty())
         })
         .map(|(_, entry)| entry)
-        .ok_or("没有登录 Grok")?;
+        .ok_or("Not signed in to Grok")?;
     if rfc3339(&entry["expires_at"]).is_some_and(|end| end - now < GROK_SKEW_MS) {
-        return Err("Grok 登录已过期，打开一次 grok 就会续期".to_owned());
+        return Err("Grok sign-in expired; open grok once to renew it".to_owned());
     }
     Ok((
         entry["key"].as_str().unwrap_or_default().to_owned(),
@@ -941,15 +988,17 @@ pub(super) fn grok_session(auth: &Value, now: i64) -> Result<(String, Option<Str
 }
 
 fn grok(home: &Path) -> Result<Vec<Value>, String> {
-    let auth = std::fs::read(home.join("auth.json")).map_err(|_| "没有登录 Grok".to_owned())?;
-    let auth = serde_json::from_slice(&auth).map_err(|_| "Grok 登录文件无法读取".to_owned())?;
+    let auth =
+        std::fs::read(home.join("auth.json")).map_err(|_| "Not signed in to Grok".to_owned())?;
+    let auth =
+        serde_json::from_slice(&auth).map_err(|_| "Could not read Grok sign-in file".to_owned())?;
     let (key, user) = grok_session(&auth, now_ms())?;
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::blocking::Client::builder()
         .timeout(LIMIT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| "无法创建网络连接".to_owned())?;
+        .map_err(|_| "Could not create network connection".to_owned())?;
     let mut request = client
         .get(GROK_BILLING)
         .bearer_auth(key)
@@ -961,19 +1010,21 @@ fn grok(home: &Path) -> Result<Vec<Value>, String> {
     // Errors are worded here: reqwest's own text may carry the request's details.
     let response = request.send().map_err(|error| {
         if error.is_timeout() {
-            "查询超时".to_owned()
+            "Quota check timed out".to_owned()
         } else {
-            "无法连接 Grok".to_owned()
+            "Could not connect to Grok".to_owned()
         }
     })?;
     match response.status().as_u16() {
         200..=299 => {}
-        401 | 403 => return Err("Grok 登录已失效，打开一次 grok 重新登录".to_owned()),
-        status => return Err(format!("Grok 查询失败（HTTP {status}）")),
+        401 | 403 => {
+            return Err("Grok sign-in is invalid; open grok once to sign in again".to_owned());
+        }
+        status => return Err(format!("Grok quota check failed (HTTP {status})")),
     }
     let reply = response
         .json::<Value>()
-        .map_err(|_| "Grok 没有给出额度".to_owned())?;
+        .map_err(|_| "Grok returned no quota data".to_owned())?;
     grok_groups(&reply)
 }
 
@@ -1006,7 +1057,7 @@ pub(super) fn grok_groups(reply: &Value) -> Result<Vec<Value>, String> {
             _ => None,
         }
     };
-    let window = found.ok_or("Grok 没有给出额度")?;
+    let window = found.ok_or("Grok returned no quota data")?;
     Ok(vec![group(None, vec![window])])
 }
 

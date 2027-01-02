@@ -5,46 +5,33 @@
 <meta name="color-scheme" content="dark light">
 <title>AgentNave</title>
 <link rel="stylesheet" href="/manage/theme.css">
-<link rel="stylesheet" href="/panel/voice-menu.css">
 <link rel="stylesheet" href="/panel/panel.css">
 <script src="/avatars.js" defer></script>
 <script src="/panel/appearance.js" defer></script>
 <script src="/panel/common.js" defer></script>
+<script src="/panel/i18n-codes.js" defer></script>
 <script src="./provider-health.js" defer></script>
-<script src="/panel/common-select.js" defer></script>
-<script src="/panel/update-dialog.js" defer></script>
-<script src="/panel/common-status.js" defer></script>
-<script src="/panel/voice-menu.js" defer></script>
-<script src="/panel/panel.js" defer></script>
 <script src="/panel/quota-format.js" defer></script>
 <script src="/panel/panel-quota.js" defer></script>
-<script src="/panel/seat-picks-logic.js" defer></script>
-<script src="/panel/panel-decision.js" defer></script>
+<script src="/panel/panel-model.js" defer></script>
+<script src="/panel/panel.js" defer></script>
 </head>
 <body>
-<header class="top">
-  <span class="brand"><span class="mark"><svg viewBox="0 0 44 44" aria-hidden="true"><path class="stem" d="M10 35V10L32 35V20"/><ellipse class="drop" cx="32" cy="10" rx="4" ry="4"/></svg></span>AgentNave</span>
-  <span id="state" class="state-row" aria-live="off"></span>
-  <span class="top-end"></span>
-</header>
-<div id="quota" class="quota" hidden><span class="quota-label" data-en="Left">剩余</span><span id="quota-items" class="quota-items"></span><button id="quota-refresh" class="quota-refresh" type="button" aria-label="刷新额度" data-en-label="Refresh quota" title="刷新额度" data-en-title="Refresh quota"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.5 10a6.5 6.5 0 1 1-2-4.7M16.5 3.5v3.3h-3.3"/></svg></button></div>
-<div id="decision" class="decision" hidden><div id="decision-reel" class="decision-reel"></div></div>
-<div id="provider-health-alert" class="provider-health-alert" hidden><a class="provider-health-lines" href="/settings/#apps"></a><button class="provider-health-close" type="button" aria-label="关闭" data-en-label="Close" title="关闭" data-en-title="Close">×</button></div>
-<div id="notices" class="notices"></div>
-<main id="scroll">
-  <div id="stage" hidden>
-    <div class="sec" id="sec-live" data-en="Working">工作中<span class="r" id="live-count"></span></div>
-    <div id="groups" class="groups"></div>
-    <div class="sec" id="sec-quiet" data-en="Idle">空闲<span class="r" id="quiet-count"></span></div>
-    <div id="quiet" class="quiet"></div>
+<main id="list" class="list" aria-label="办公室" data-en-label="Offices">
+  <div id="content">
+    <div id="offices"></div>
+    <div id="quiets" class="quiets" hidden></div>
+    <div id="none" class="none" hidden></div>
   </div>
-  <div id="calm" class="calm" hidden></div>
 </main>
-<div id="announce" class="sr-only" role="status" aria-live="polite"></div>
-<footer class="foot">
-  <a class="open" href="/chat/" data-en="Open AgentNave">打开 AgentNave</a>
-  <a class="btn ico" href="/settings/" aria-label="设置" data-en-label="Settings" title="设置" data-en-title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></a>
-  <a class="btn" href="/app/quit" data-en="Quit">退出</a>
+<nav id="index" class="index" aria-label="在干活的办公室" data-en-label="Offices at work" hidden></nav>
+<div id="quotas" class="quotas" hidden><span class="label" data-en="Left">剩余</span><span id="quota-items" class="quota-items"></span></div>
+<footer class="bar">
+  <a class="open" href="/chat/"><span class="mark"><svg viewBox="0 0 44 44" aria-hidden="true"><path class="stem" d="M10 35V10L32 35V20"/><ellipse class="drop" cx="32" cy="10" rx="4" ry="4"/></svg></span><span id="open-word" data-en="Open AgentNave">打开 AgentNave</span></a>
+  <span id="system" class="system"></span>
+  <a class="gear" href="/settings/" aria-label="设置" data-en-label="Settings"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.6 2.2h2.8l.45 2.1 1.35.78 2.05-.67 1.4 2.42-1.6 1.45v1.55l1.6 1.45-1.4 2.42-2.05-.67-1.35.78-.45 2.1H8.6l-.45-2.1-1.35-.78-2.05.67-1.4-2.42 1.6-1.45V8.28l-1.6-1.45 1.4-2.42 2.05.67 1.35-.78z" transform="translate(0 .9)"/><circle cx="10" cy="10" r="2.4"/></svg></a>
 </footer>
+<div id="tip" class="tip" aria-hidden="true" hidden></div>
+<div id="announce" class="sr-only" role="status" aria-live="polite"></div>
 </body>
 </html>

@@ -6,10 +6,10 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
-from agentnave.mcp_payloads import InvocationPayload, WaitPayload
+from agentnave.mcp_payloads import InvocationPayload, TokenUsagePayload, WaitPayload
 from agentnave.mcp_projection import compact_json, without_empty_fields
 from agentnave.transport.read_api import reading_scope
-from agentnave.transport.reports import REPORT_NOTICE, resume_fields
+from agentnave.transport.reports import REPORT_NOTICE, observed_facts, resume_fields
 from agentnave.transport.sections import fingerprint
 
 if TYPE_CHECKING:
@@ -30,7 +30,8 @@ _CURSOR = re.compile(
     r"r:([0-9a-f]{32})\.([0-9]{1,9})\.([1-9][0-9]{0,9})\.([0-9]{1,10})~([0-9]{1,10})~([01])~([^~]{0,240})"
 )
 _FALLBACK = (
-    '重启后用 read_conversation(scope="workspace",mode="index") 找消息编号，再按 refs 取全文。'
+    'After restart, use read_conversation(scope="workspace",mode="index") to find message IDs, '
+    "then fetch full text by refs."
 )
 
 
@@ -123,6 +124,14 @@ def _prepare(
     base = row.copy()
     base.pop("output", None)
     limit = cap - PAGE_RESERVE - size(_empty(False)) - max(512, size(base)) - 64
+    if limit < 6 and ("facts" in base or "usage" in base):
+        trimmed = row.copy()
+        trimmed.pop("facts", None)
+        trimmed.pop("usage", None)
+        base = trimmed.copy()
+        base.pop("output", None)
+        limit = cap - PAGE_RESERVE - size(_empty(False)) - max(512, size(base)) - 64
+        row = trimmed
     if limit < 6:
         raise ValueError("Report metadata exceeds the page budget")
     # Tiny explicit character limits need no allocation per character.
@@ -150,7 +159,7 @@ class _Batch:
 
 
 def cursor_next(cursor: str, session: str | None) -> str:
-    return f'wait(cursor="{cursor}")' + ("，沿用 manager_session_id" if session else "")
+    return f'wait(cursor="{cursor}")' + (" (keep manager_session_id)" if session else "")
 
 
 def _fill(
@@ -272,6 +281,14 @@ def _restore(runtime: Runtime, session: str | None, refs: str) -> list[Invocatio
             row["session_id"] = task.session_id
         if task.capture_incomplete:
             row["capture_incomplete"] = True
+        if task.usage:
+            row["usage"] = cast(TokenUsagePayload, dict(task.usage))
+        if task.isolation_facts or task.usage:
+            probe: dict[str, Any] = dict(row)
+            if task.isolation_facts:
+                probe["isolation"] = task.isolation_facts
+            if facts := observed_facts(probe):
+                row["facts"] = cast(Any, facts)
         reports.append(row)
     return reports
 
@@ -314,7 +331,8 @@ def report_page(runtime: Runtime, session: str | None, cursor: str, seq: int | N
         after = (
             None
             if complete == "1"
-            else "临时待办或等待状态已失效。用 wait(wait_seconds=0) 核对收件箱和历史后再交付。"
+            else "Temporary pending or wait state has expired. Run wait(wait_seconds=0) to check "
+            "the inbox and history before delivering."
         )
         batch = _Batch(reports, chars, complete == "1", after, None)
         index = 0

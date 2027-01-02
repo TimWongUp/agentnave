@@ -8,6 +8,24 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::{Duration, Instant};
 
+#[test]
+fn specialist_errors_are_english_in_en_mode() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("bots.json"), "{").unwrap();
+    crate::preferences::general::with_test_language("en", || {
+        let error = store::read_bots(root.path()).unwrap_err();
+        assert_eq!(error.status, 409);
+        assert!(
+            error.message.starts_with("Invalid format in bots.json: "),
+            "{}",
+            error.message
+        );
+        assert!(error.message.is_ascii(), "{}", error.message);
+        let path_error = store::resolve_within_dir(root.path(), &["/outside"]).unwrap_err();
+        assert_eq!(path_error, "The memory path must be relative");
+    });
+}
+
 fn seed_clean_accounts(root: &Path, home: &Path) {
     let claude_dir = home.join(".agentnave-accounts/claude/a1");
     let codex_dir = home.join(".agentnave-accounts/codex/a2");
@@ -205,6 +223,32 @@ fn a_specialist_keeps_its_own_seat_on_any_cli_and_account() {
     }
     assert_eq!(fs::read(root.join("bots.json")).unwrap(), before);
     assert!(!home.join(".agentnave-bots/half").exists());
+}
+
+#[test]
+fn automatic_specialist_id_skips_retained_homes_and_registered_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("data");
+    let home = temp.path().join("home");
+    seed_v3(
+        &root,
+        &home,
+        json!([{"id":"specialist-2","description":"other"}]),
+    );
+    let old = home.join(".agentnave-bots/specialist");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("PERSONA.md"), "old").unwrap();
+    fs::write(old.join("PROFILE.md"), "private").unwrap();
+    let runtime = BotRuntime::default();
+    let ctx = test_ctx(&root, &home, &runtime);
+    let body =
+        json!({"id":"specialist", "auto_id":true, "description":"新员工", "persona_text":"new"});
+    let response = parse_body(&post(&ctx, "/app/bots/save", &body));
+    assert_eq!(response["bot"]["id"], "specialist-3", "{response}");
+    assert_eq!(fs::read_to_string(old.join("PERSONA.md")).unwrap(), "old");
+    let new = home.join(".agentnave-bots/specialist-3");
+    assert_eq!(fs::read_to_string(new.join("PERSONA.md")).unwrap(), "new");
+    assert!(!new.join("PROFILE.md").exists());
 }
 
 #[test]
@@ -4049,4 +4093,14 @@ fn save_new_mcp_clears_stale_keys_and_preserves_existing_mcp_keys() {
         crate::library::read_keys(&root).unwrap().mcps["chatcut"]["KEY_B"],
         stale_b
     );
+}
+
+#[test]
+fn writes_wait_for_the_specialists_extension() {
+    let temp = tempfile::tempdir().unwrap();
+    let refusal = |method| super::request::extension_refusal(temp.path(), method);
+    assert_eq!(refusal("POST").unwrap().status, 409);
+    assert!(refusal("GET").is_none());
+    crate::settings::switch(temp.path(), serde_json::json!({"specialists": true}));
+    assert!(refusal("POST").is_none());
 }

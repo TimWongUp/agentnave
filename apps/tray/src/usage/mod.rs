@@ -128,7 +128,7 @@ fn refresh(force: bool, reader: &Reader) {
     std::thread::spawn(move || {
         let _guard = ScanningGuard;
         match scan::run_with(&crate::data_files::data_root(), &homes, &windows, &bosses) {
-            Err(error) => eprintln!("用量扫描失败：{error}"),
+            Err(error) => eprintln!("Usage scan failed: {error}"),
             Ok(settled_ms) => {
                 if let Some(ts) = settled_ms {
                     SETTLED_AT.store(ts, Ordering::Relaxed);
@@ -159,22 +159,43 @@ fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
 fn parse_usage_query(query: Option<&str>) -> Result<query::QuerySpec<'_>, &'static str> {
     let range = query_param(query, "range").unwrap_or("today");
     if !matches!(range, "24h" | "today" | "7d" | "30d" | "90d" | "custom") {
-        return Err("无效的时间范围");
+        return Err(crate::preferences::general::text(
+            "无效的时间范围",
+            "Invalid time range",
+        ));
     }
     let granularity = match query_param(query, "granularity") {
         None | Some("") => None,
         Some(g @ ("hour" | "day" | "week")) => Some(g),
-        Some(_) => return Err("无效的统计粒度"),
+        Some(_) => {
+            return Err(crate::preferences::general::text(
+                "无效的统计粒度",
+                "Invalid granularity",
+            ));
+        }
     };
     let custom = if range == "custom" {
         let raw_from = query_param(query, "from")
             .and_then(|v| v.parse::<i64>().ok())
-            .ok_or("缺少或无效的起始时间")?;
+            .ok_or_else(|| {
+                crate::preferences::general::text(
+                    "缺少或无效的起始时间",
+                    "Missing or invalid start time",
+                )
+            })?;
         let raw_to = query_param(query, "to")
             .and_then(|v| v.parse::<i64>().ok())
-            .ok_or("缺少或无效的结束时间")?;
+            .ok_or_else(|| {
+                crate::preferences::general::text(
+                    "缺少或无效的结束时间",
+                    "Missing or invalid end time",
+                )
+            })?;
         if raw_from >= raw_to {
-            return Err("结束时间必须晚于起始时间");
+            return Err(crate::preferences::general::text(
+                "结束时间必须晚于起始时间",
+                "End time must be after start time",
+            ));
         }
         let from_ms = buckets::hour_ts_utc(raw_from);
         let to_ms = if raw_to.rem_euclid(buckets::HOUR) == 0 {
@@ -182,11 +203,18 @@ fn parse_usage_query(query: Option<&str>) -> Result<query::QuerySpec<'_>, &'stat
         } else {
             buckets::hour_ts_utc(raw_to)
                 .checked_add(buckets::HOUR)
-                .ok_or("时间范围溢出")?
+                .ok_or_else(|| {
+                    crate::preferences::general::text("时间范围溢出", "Time range overflow")
+                })?
         };
-        let span = to_ms.checked_sub(from_ms).ok_or("时间范围溢出")?;
+        let span = to_ms.checked_sub(from_ms).ok_or_else(|| {
+            crate::preferences::general::text("时间范围溢出", "Time range overflow")
+        })?;
         if span <= 0 || span > buckets::RETENTION_WINDOW_MS {
-            return Err("自定义时间跨度不能超过 92 天");
+            return Err(crate::preferences::general::text(
+                "自定义时间跨度不能超过 92 天",
+                "Custom time range cannot exceed 92 days",
+            ));
         }
         Some((from_ms, to_ms))
     } else {
@@ -216,7 +244,10 @@ pub(crate) fn request(
         });
     }
     if method != "GET" {
-        return Response::error(405, "此路由只接受 GET");
+        return Response::error(
+            405,
+            crate::preferences::general::text("此路由只接受 GET", "This route only accepts GET"),
+        );
     }
     if path == "/app/usage/quota" {
         return Response::json(&quota::report(false));
@@ -236,7 +267,10 @@ pub(crate) fn request(
     }
     if path == "/app/usage/workspace" {
         let Some(group) = query_group(query) else {
-            return Response::error(400, "缺少工作区");
+            return Response::error(
+                400,
+                crate::preferences::general::text("缺少工作区", "Missing workspace"),
+            );
         };
         return match query::workspace(reader, &group) {
             Ok(v) => Response::json(&v),
@@ -245,10 +279,16 @@ pub(crate) fn request(
     }
     if path == "/app/usage/desk" {
         let Some(group) = query_decoded(query, "group") else {
-            return Response::error(400, "缺少工作区");
+            return Response::error(
+                400,
+                crate::preferences::general::text("缺少工作区", "Missing workspace"),
+            );
         };
         let Some(desk) = query_decoded(query, "desk") else {
-            return Response::error(400, "缺少工位");
+            return Response::error(
+                400,
+                crate::preferences::general::text("缺少工位", "Missing seat"),
+            );
         };
         return match query::desk(reader, &group, &desk) {
             Ok(v) => Response::json(&v),

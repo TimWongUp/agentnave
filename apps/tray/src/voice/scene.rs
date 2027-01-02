@@ -54,6 +54,17 @@ impl Person {
             ),
         }
     }
+
+    fn called_en(&self) -> String {
+        match (self.role.is_empty(), self.twin) {
+            (true, _) => self.name.clone(),
+            (false, false) => format!("{} (role: {})", self.name, self.role),
+            (false, true) => format!(
+                "{} (role: {}; another {} is here, include their role when addressing them)",
+                self.name, self.role, self.name
+            ),
+        }
+    }
 }
 
 fn list(people: &[Person]) -> String {
@@ -62,6 +73,14 @@ fn list(people: &[Person]) -> String {
         .map(Person::called)
         .collect::<Vec<_>>()
         .join("、")
+}
+
+fn list_en(people: &[Person]) -> String {
+    people
+        .iter()
+        .map(Person::called_en)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 impl Scene {
@@ -83,7 +102,15 @@ impl Scene {
     }
 
     /// Who the speaker is and who hears it, so the model speaks as itself, to its listeners.
+    #[cfg(test)]
     pub(super) fn identity(&self) -> String {
+        self.identity_for(false)
+    }
+
+    pub(super) fn identity_for(&self, english: bool) -> String {
+        if english {
+            return self.identity_en();
+        }
         let who = if self.boss {
             "你是这个工作区的主管。".to_string()
         } else if self.me.name.is_empty() {
@@ -110,6 +137,49 @@ impl Scene {
             format!(
                 "原话是 {} 说的，你在把它转给大家：要说清楚是在转述谁，那些结论和做法是对方的，不是你的。",
                 from.called()
+            )
+        });
+        format!("{who}{hearing}{relay}")
+    }
+
+    fn identity_en(&self) -> String {
+        let who = if self.boss {
+            "You are the supervisor of this workspace.".to_string()
+        } else if self.me.name.is_empty() {
+            "You are a worker in this workspace.".to_string()
+        } else if self.me.role.is_empty() {
+            format!("You are worker {}.", self.me.name)
+        } else {
+            format!(
+                "You are worker {}, with the role \"{}\".",
+                self.me.name, self.me.role
+            )
+        };
+        let hearing = match (self.boss, self.room, self.private, self.to.is_empty()) {
+            (true, _, true, false) => {
+                format!(
+                    " You are speaking privately to worker {}; no one else can hear.",
+                    list_en(&self.to)
+                )
+            }
+            (true, true, false, false) => format!(
+                " You are addressing {} in a meeting; other participants can also hear.",
+                list_en(&self.to)
+            ),
+            (true, true, _, true) => {
+                " You are speaking to all participants in a meeting.".to_string()
+            }
+            (true, false, _, _) => " You are speaking to a worker.".to_string(),
+            (false, true, false, _) => {
+                " You are speaking in a meeting; the supervisor and other workers can hear."
+                    .to_string()
+            }
+            (false, _, _, _) => " You are replying privately to the supervisor.".to_string(),
+        };
+        let relay = self.forward.as_ref().map_or(String::new(), |from| {
+            format!(
+                " The original words are from {}, and you are relaying them: make clear whose words you are relaying—those conclusions and actions are theirs, not yours.",
+                from.called_en()
             )
         });
         format!("{who}{hearing}{relay}")
@@ -170,5 +240,50 @@ mod tests {
                 .identity()
                 .starts_with("你是这个工作区的一名员工")
         );
+    }
+
+    #[test]
+    fn english_scene_identity_has_no_cjk_and_covers_all_roles() {
+        let has_cjk = |s: &str| s.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
+        let cases = [
+            (
+                json!({"scene":{"name":"boss","room":true,"private":true,"to":[{"name":"Claude","role":"Explorer","twin":true}]}}),
+                true,
+                "speaking privately to worker Claude (role: Explorer; another Claude is here",
+            ),
+            (
+                json!({"scene":{"name":"boss","room":true,"to":[{"name":"Claude"},{"name":"Gemini","role":"Reviewer"}]}}),
+                true,
+                "addressing Claude, Gemini (role: Reviewer) in a meeting",
+            ),
+            (
+                json!({"scene":{"name":"boss","room":true,"to":[]}}),
+                true,
+                "speaking to all participants in a meeting",
+            ),
+            (
+                json!({"scene":{"name":"Gemini","role":"Explorer","room":true}}),
+                false,
+                "You are worker Gemini, with the role \"Explorer\".",
+            ),
+            (
+                json!({"scene":{"name":"Gemini","private":true}}),
+                false,
+                "replying privately to the supervisor",
+            ),
+            (
+                json!({"scene":{"name":"boss","room":true,"forward":{"name":"GPT","role":"Builder"}}}),
+                true,
+                "The original words are from GPT (role: Builder)",
+            ),
+        ];
+        for (payload, boss, needle) in cases {
+            let text = Scene::of(&payload, boss).identity_for(true);
+            assert!(text.contains(needle), "unexpected identity: {text}");
+            assert!(
+                !has_cjk(&text),
+                "unexpected CJK in English identity: {text}"
+            );
+        }
     }
 }

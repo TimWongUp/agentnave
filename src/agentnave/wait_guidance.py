@@ -213,7 +213,7 @@ def blocking_wait_again(text: str) -> bool:
     return stripped in BLOCKING_WAIT_AGAIN
 
 
-type WatchHostName = Literal["antigravity", "grok", "codebuddy", "deepseek"]
+type WatchHostName = Literal["antigravity", "grok", "codebuddy", "deepseek", "claude"]
 
 VERSION_PROBE_TIMEOUT_SECONDS = 2.0
 
@@ -325,6 +325,14 @@ WATCH_CLI_RULES: dict[str, WatchCliRule] = {
             {"acp", "headless", "serve", "daemon", "relay", "bridge"}
         ),
     ),
+    # The Claude desktop app's own sessions only (_started_by_claude_desktop), and only for
+    # requests that do not declare MCP Tasks (ADR-0131).
+    "claude": WatchCliRule(
+        host_name="claude",
+        basename_pattern=re.compile(r"^claude\Z"),
+        min_version=(2, 1, 299),
+        non_interactive_flags=frozenset({"-p", "--print"}),
+    ),
 }
 
 _TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
@@ -346,6 +354,7 @@ _WRAPPER_NAMES = frozenset(
         "dash",
     }
 )
+_SERVICE_LAUNCHERS = frozenset({"agentnave-mcp", "uv", "uvx"})
 _PYTHON_NAME = re.compile(r"python(?:3(?:\.\d+)?)?\Z")
 _WATCH_HOST_CACHE: dict[str, bool] = {}
 
@@ -861,6 +870,38 @@ def _probe_antigravity_desktop_app(
     return version is not None and version >= ANTIGRAVITY_DESKTOP_MIN_VERSION
 
 
+def _started_by_claude_desktop(
+    service_parent: int,
+    host_pid: int,
+    read_parent: Callable[[int], int],
+    read_executable: Callable[[int], str],
+) -> bool:
+    """Whether Claude.app itself started this Claude Code, directly or through its `disclaimer`.
+
+    CLAUDE_CODE_ENTRYPOINT=claude-desktop alone proves nothing: a `claude -p` or SDK run started
+    from a desktop session's shell inherits it, and the app passes its arguments by environment.
+    So neither a shell nor a JS runtime (which may be that run) may sit below the session either.
+    Names are case-sensitive, since Claude Code's own bundle is `claude.app/Contents/MacOS/claude`.
+    """
+    try:
+        pid = service_parent
+        while pid != host_pid:
+            name = Path(read_executable(pid)).name.lower()
+            if name not in _SERVICE_LAUNCHERS and _PYTHON_NAME.fullmatch(name) is None:
+                return False
+            pid = read_parent(pid)
+        pid = read_parent(host_pid)
+        parts = Path(read_executable(pid)).parts
+        if parts[-4:] == ("Claude.app", "Contents", "Helpers", "disclaimer"):
+            bundle = parts[:-3]
+            parts = Path(read_executable(read_parent(pid))).parts
+            if parts[:-3] != bundle:
+                return False
+    except (OSError, ValueError):
+        return False
+    return parts[-4:] == ("Claude.app", "Contents", "MacOS", "Claude")
+
+
 def _has_rejected_pair(args: Sequence[str], pairs: tuple[tuple[str, str], ...]) -> bool:
     for index, arg in enumerate(args):
         for flag, value in pairs:
@@ -910,7 +951,7 @@ def probe_watch_host_cli(
     effective_platform = sys.platform if platform is None else platform
     if effective_platform == "win32":
         return False
-    if host_name == "deepseek" and effective_platform != "darwin":
+    if host_name in ("deepseek", "claude") and effective_platform != "darwin":
         return False
     if host_name == "codebuddy" and (
         _env_truthy("DISABLE_BACKGROUND_TASKS")
@@ -958,6 +999,13 @@ def probe_watch_host_cli(
     )
     if _has_non_interactive_args(args, rule.non_interactive_flags, subcommands):
         return False
+    if host_name == "claude" and not _started_by_claude_desktop(
+        os.getppid() if parent_pid is None else parent_pid,
+        host_pid,
+        read_parent,
+        read_executable,
+    ):
+        return False
     if host_name == "deepseek":
         if not (
             "deepseek harness.app" in parts_lower
@@ -975,7 +1023,11 @@ def probe_watch_host_cli(
     version_reader = (
         read_version
         if read_version is not None
-        else (_read_macos_app_bundle_version if host_name == "deepseek" else _read_cli_version)
+        else (
+            _read_macos_app_bundle_version
+            if host_name in ("deepseek", "claude")
+            else _read_cli_version
+        )
     )
     raw_version = version_reader(executable)
     if not raw_version:
@@ -1053,8 +1105,19 @@ def uses_background_watch(
     *,
     t3_active: bool = False,
     watch_supported: Callable[[str], bool] = watch_host_cli_supported,
+    tasks: bool = False,
 ) -> bool:
-    """Whether this non-T3 host self-wakes via a background `inbox_watch` command (ADR-0114)."""
+    """Whether this non-T3 host self-wakes via a background `inbox_watch` command (ADR-0114).
+
+    The Claude desktop app does so only for a request that does not declare MCP Tasks (`tasks`),
+    as its waits otherwise run as tasks (ADR-0131).
+    """
+    if host.name == "claude" and (
+        tasks
+        or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "claude-desktop"
+        or claude_task_background_disabled()
+    ):
+        return False
     return (
         not t3_active
         and host.name != "antigravity"
@@ -1111,7 +1174,7 @@ def watch_guidance(
             f"cannot run in the background, fall back to {fallback} instead of ending your turn. "
             f"{outcomes}"
         )
-    elif cli == "codebuddy":
+    elif cli in ("codebuddy", "claude"):
         body = (
             "run this command verbatim via Bash with run_in_background=true (do not call a "
             f"blocking wait): {command}. Only end your turn after Bash confirms it started in "
@@ -1205,10 +1268,8 @@ def wait_guidance_mode(
         and (host.name != "antigravity" or t3_watch_supported("antigravity"))
     ):
         return f"t3_watch:{host.name}"
-    if host.name == "claude":
-        if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
-            return "claude_short" if claude_background_disabled() else "claude_long"
-        return "default"
+    if host.name == "claude" and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
+        return "claude_short" if claude_background_disabled() else "claude_long"
     if host.name == "antigravity":
         if uses_agy_background_wait(
             host,
@@ -1309,18 +1370,14 @@ def _host_wait_guidance(
     ):
         cmd = watch_command(root, pid, started_at, boss_key, gather=gather)
         return t3_watch_guidance(cmd, host_name=host.name, again=again, gather=gather)
-    if host.name == "claude":
-        if os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
-            if claude_background_disabled():
-                if not again:
-                    return CLAUDE_SHORT_WAIT_NEXT
-                return CLAUDE_SHORT_WAIT_AGAIN_SHORT if short else CLAUDE_SHORT_WAIT_AGAIN
+    if host.name == "claude" and os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli":
+        if claude_background_disabled():
             if not again:
-                return CLAUDE_LONG_WAIT_NEXT
-            return CLAUDE_LONG_WAIT_AGAIN_SHORT if short else CLAUDE_LONG_WAIT_AGAIN
+                return CLAUDE_SHORT_WAIT_NEXT
+            return CLAUDE_SHORT_WAIT_AGAIN_SHORT if short else CLAUDE_SHORT_WAIT_AGAIN
         if not again:
-            return WAIT_NEXT
-        return WAIT_AGAIN_SHORT if short else WAIT_AGAIN
+            return CLAUDE_LONG_WAIT_NEXT
+        return CLAUDE_LONG_WAIT_AGAIN_SHORT if short else CLAUDE_LONG_WAIT_AGAIN
     if host.name == "antigravity":
         if uses_agy_background_wait(
             host,

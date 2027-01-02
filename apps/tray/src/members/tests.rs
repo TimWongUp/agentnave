@@ -1738,3 +1738,25 @@ fn app_file_samples_agree_with_the_server() {
     }
     assert!(checked > 0);
 }
+
+#[test]
+fn members_validation_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let errors = [
+            validate(&json!({"version": 2, "clis": {}, "modes": {}})).unwrap_err(),
+            validate(&json!({"version": 1, "clis": {}, "modes": {"bad": {}}})).unwrap_err(),
+            validate_orchestration(&json!({"version": 1, "preset": "invalid"})).unwrap_err(),
+            validate_permissions(&json!({"version": 1, "clis": {"pi": "full"}})).unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error: {err}"
+            );
+        }
+    });
+}

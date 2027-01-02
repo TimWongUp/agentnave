@@ -18,16 +18,17 @@ import pytest
 from conftest import write_group_seats
 from fake_cli import write_fake_cli
 from mcp.client import Client
+from mcp_startup import client_after_startup
 
 from agentnave import decision_engine, mcp_runtime, provider_health
 from agentnave.adapters.base import PreparedCommand
 from agentnave.adapters.claude import ClaudeAdapter, print_command
-from agentnave.collab.sidecar import SwarmSpec
-from agentnave.core import TASK_SEPARATOR, InvocationManager
+from agentnave.collab.sidecar import SwarmSpec, WorkerSidecar
+from agentnave.core import TASK_SEPARATOR, InvocationManager, TurnContinuation
 from agentnave.db import Database
-from agentnave.decision_model import Answers, ChoiceAnswer, DecisionRequest, ScoreAnswer
+from agentnave.decision_model import Answers, Choice, ChoiceAnswer, DecisionRequest, ScoreAnswer
 from agentnave.mcp_server import mcp
-from agentnave.models import Host, InvocationRequest
+from agentnave.models import Host, InvocationRequest, InvocationResult
 from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import Conversation, TaskRecord
 from agentnave.swarm import SwarmCoordinator
@@ -180,7 +181,9 @@ if task in ('no-wait','timeout'):
     answer=cli('ask-status',ask['ask_id'])
     assert answer==cli('ask-status',ask['ask_id'])
     done(answer['reply'])
-if task=="lead-hold":
+if task in ('lead-hold','lead-resumable'):
+    if task=='lead-resumable':  # its session is known even when it is stopped
+        emit(type='system',subtype='init',session_id=session)
     Path('lead-ready').touch()
     until('lead-finish')
     done('finished')
@@ -233,6 +236,10 @@ if task.startswith('review-group '):
         done(reply['error'])
     assert reply['seat']==slot and reply['access']=='read' and reply['model']=='opus',reply
     done('sent')
+if task == 'dirty-lead':
+    Path('first-turn').touch()
+    dispatch('ok',seat='worker-easy')
+    done('waiting')
 if task.startswith("boss-"):
     assert 'Team lead' in note or '组长' in note, note
     seats=call('list-seats')
@@ -443,6 +450,39 @@ async def test_report_pages_reach_tail_and_cancel_reports_terminal_status(
         assert result["output"] == "succeeded"
 
 
+async def test_auto_wait_reports_only_current_lead_progress(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    milestone = {"phase": "test", "summary": "x" * 1000, "artifacts": ["private"]}
+    monkeypatch.setattr(WorkerSidecar, "latest_milestone", Mock(return_value=milestone))
+    async with client_after_startup() as client:
+        start = await _start(client, swarm, "boss-guided")
+        await _until((swarm / "ready").exists)
+        args = dict(detail="auto", ids=[start["invocation_id"]])
+        with monkeypatch.context() as clock:
+            clock.setattr("agentnave.mcp_tasks._wait_window", Mock(return_value=0.05))
+            [waiting] = (await _call(client, "wait", **args, wait_seconds=270))["updates"]
+        assert waiting["reason"] == "wait_elapsed" and waiting["swarm_role"] == "sub_boss"
+        assert waiting["swarm"] == {"phase": "waiting_children", "child_counts": {"running": 1}}
+        assert "activity" not in waiting and "progress_heads" not in waiting
+        assert waiting["latest_milestone"] == {"phase": "test", "summary": "x" * 240}
+        [quiet] = (await _call(client, "wait", **args, wait_seconds=0, include_output=False))[
+            "updates"
+        ]
+        assert quiet["swarm"] == waiting["swarm"] and "latest_milestone" not in quiet
+        (swarm / "finish-child").touch()
+        [done] = (await _call(client, "wait", **args))["updates"]
+        assert done["status"] == "succeeded"
+        assert "swarm" not in done and "latest_milestone" not in done
+
+        await _start(client, swarm, "lead-resumable")
+        await _until((swarm / "lead-ready").exists)
+        [active] = (await _call(client, "wait", detail="auto", wait_seconds=0))["updates"]
+        assert active["swarm"] == {"phase": "running"} and active["activity"]
+        (swarm / "lead-finish").touch()
+        assert (await _call(client, "wait"))["all_finished"]
+
+
 async def test_guidance_can_wake_lead_before_child_finishes(swarm: Path) -> None:
     _limit(2)
     async with Client(mcp) as client:
@@ -467,6 +507,48 @@ async def test_guidance_can_wake_lead_before_child_finishes(swarm: Path) -> None
         assert first.session_id == guided.session_id == final.session_id
 
 
+async def test_host_closing_marks_a_sleeping_lead_and_its_child(swarm: Path) -> None:
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
+        await _until((swarm / "ready").exists)
+    first, ending = _saved_turns(start["conversation_id"])
+    assert first.status == "succeeded"
+    assert ending.status == "cancelled" and (ending.error or "").startswith("host_closed: ")
+    assert ending.session_id == first.session_id is not None
+    db = Database(Path(os.environ["AGENTNAVE_DATA_DIR"]))
+    try:
+        states = [db.load(row.id)[0] for row in db.summaries()]
+    finally:
+        db.close()
+    [child] = [s.tasks[-1] for s in states if s.tasks[-1].swarm_role == "worker"]
+    assert child.status == "cancelled" and (child.error or "").startswith("host_closed: ")
+
+
+async def test_host_closing_before_a_lead_sleeps_does_not_report_it_done(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    turn_complete = SwarmCoordinator.turn_complete
+    closing: list[asyncio.Task[None]] = []
+
+    async def host_closes_first(
+        self: SwarmCoordinator, handle: str, result: InvocationResult
+    ) -> TurnContinuation | None:
+        cancel = self.manager.cancel_event_of(handle)
+        assert cancel is not None
+        closing.append(asyncio.create_task(self.manager.shutdown()))
+        await cancel.wait()
+        return await turn_complete(self, handle, result)
+
+    monkeypatch.setattr(SwarmCoordinator, "turn_complete", host_closes_first)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
+        await _until(lambda: bool(closing))
+        await closing[0]
+    [lead] = _saved_turns(start["conversation_id"])
+    assert lead.status == "cancelled" and (lead.error or "").startswith("host_closed: ")
+    assert lead.session_id and lead.output == "not final"
+
+
 @pytest.mark.parametrize("live", [False, True])
 async def test_sleeping_lead_receives_steer_on_wake(
     swarm: Path, monkeypatch: pytest.MonkeyPatch, live: bool
@@ -475,7 +557,7 @@ async def test_sleeping_lead_receives_steer_on_wake(
         return live
 
     monkeypatch.setattr(InvocationManager, "supports_steer", supports_steer)
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-guided", manager_session_id="owner")
         handle, cid = start["invocation_id"], start["conversation_id"]
         await _until((swarm / "ready").exists)
@@ -514,8 +596,158 @@ async def test_sleeping_lead_receives_steer_on_wake(
         assert (await _call(client, "list_invocations"))["restart_safe"]
 
 
-async def test_low_capacity_question_and_resume(swarm: Path) -> None:
+@pytest.mark.parametrize("mode", ["queue", "steer"])
+async def test_continued_lead_can_still_dispatch(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    def supports_steer(self: InvocationManager, handle: str) -> bool:
+        return False
+
+    monkeypatch.setattr(InvocationManager, "supports_steer", supports_steer)
     async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-resumable", manager_session_id="owner")
+        handle, cid = start["invocation_id"], start["conversation_id"]
+        await _until((swarm / "lead-ready").exists)
+        # The fake lead checks its team lead note, then dispatches through its new channel.
+        receipt = await _call(
+            client,
+            "send_to_agent",
+            invocation_id=handle,
+            manager_session_id="owner",
+            mode=mode,
+            message="boss-leaf",
+        )
+        if mode == "queue":
+            assert receipt["delivery_status"] == "queued"
+            (swarm / "lead-finish").touch()
+        else:
+            assert receipt["delivery_status"] == "restarted", receipt
+        [update] = (await _call(client, "wait", ids=[handle], detail="full"))["updates"]
+        assert update["status"] == ("succeeded" if mode == "queue" else "cancelled")
+        following = update["queued_continuation"]["next_invocation_id"]
+        result = await _result(client, following)
+        assert json.loads(result["output"])["events"][0]["output"] == "leaf"
+        [child] = result["swarm"]["children"]
+        assert child["status"] == "succeeded"
+        first, *turns = _saved_turns(cid)
+        assert first.invocation_id == handle and len(turns) == 2
+        for turn in turns:
+            assert turn.swarm_role == "sub_boss" and turn.delegation_depth == 1
+            assert turn.invocation_id == turn.root_invocation_id == following
+            assert turn.access == "read"
+        await _assert_all_released(client)
+
+
+@pytest.mark.parametrize("failure", [OSError("no channel"), asyncio.CancelledError()])
+async def test_queued_lead_leaves_no_group_when_its_channel_fails(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    coordinators: list[SwarmCoordinator] = []
+    init = SwarmCoordinator.__init__
+
+    def remember(self: SwarmCoordinator, conversations: Any) -> None:
+        init(self, conversations)
+        coordinators.append(self)
+
+    async def fail(*args: Any, **kwargs: Any) -> dict[str, str]:
+        raise failure
+
+    monkeypatch.setattr(SwarmCoordinator, "__init__", remember)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-hold", manager_session_id="owner")
+        await _until((swarm / "lead-ready").exists)
+        await _call(
+            client,
+            "send_to_agent",
+            invocation_id=start["invocation_id"],
+            manager_session_id="owner",
+            mode="queue",
+            message="lead-only",
+        )
+        monkeypatch.setattr(WorkerSidecar, "register", fail)
+        (swarm / "lead-finish").touch()
+        result = await _result(client, start["invocation_id"])
+        assert "queued_continuation" not in result
+        [coordinator] = coordinators
+        assert coordinator.restart_safe() and not coordinator.groups
+        await _assert_all_released(client)
+
+
+async def test_queued_turn_saves_the_same_choices_as_the_first(swarm: Path) -> None:
+    """Whatever the first dispatch chose must survive on the queued turn's record: a later resume
+    reads it from there. Add a field below only when it belongs to one turn."""
+    of_one_turn = {"id", "prompt", "time", "elapsed_ms", "output"}
+    of_one_turn |= {"invocation_id", "root_invocation_id", "session_id"}
+    named = {"model": "opus", "effort": "high"}  # the seat itself runs sonnet
+    async with Client(mcp) as client:
+        start = await _call(
+            client,
+            "start_agent",
+            cwd=str(swarm),
+            manager_session_id="owner",
+            manager_model="supervisor-model",
+            tasks=[_task("lead-resumable", role="lead", provider_options=named)],
+        )
+        await _until((swarm / "lead-ready").exists)
+        await _call(
+            client,
+            "send_to_agent",
+            invocation_id=start["invocation_id"],
+            manager_session_id="owner",
+            mode="queue",
+            message="lead-only",
+        )
+        (swarm / "lead-finish").touch()
+        ended = await _result(client, start["invocation_id"])
+        queued = await _result(client, ended["queued_continuation"]["next_invocation_id"])
+        first, second = (
+            turn.model_dump(exclude=of_one_turn) for turn in _saved_turns(start["conversation_id"])
+        )
+        assert first["explicit_model"] and first["manager_model"] == "supervisor-model"
+        assert second == first
+
+        resumed = await _call(
+            client,
+            "start_agent",
+            manager_session_id="owner",
+            tasks=[
+                {
+                    "prompt": "lead-only",
+                    "session_id": queued["session_id"],
+                    "swarm_role": "sub_boss",
+                }
+            ],
+        )
+        await _result(client, resumed["invocation_id"])
+        last = _saved_turns(start["conversation_id"])[-1]
+        assert (last.model, last.effort) == ("opus", "high")
+
+
+async def test_queued_lead_turn_is_voided_after_swarm_is_switched_off(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "lead-resumable", manager_session_id="owner")
+        await _until((swarm / "lead-ready").exists)
+        await _call(
+            client,
+            "send_to_agent",
+            invocation_id=start["invocation_id"],
+            manager_session_id="owner",
+            mode="queue",
+            message="boss-leaf",
+        )
+        (root / "orchestration.json").write_text('{"version":1,"preset":"off"}')
+        (swarm / "lead-finish").touch()
+        result = await _result(client, start["invocation_id"])
+        assert "queued_continuation" not in result
+        [voided] = result["voided_queue"]
+        assert "sub_boss" in voided["reason"]
+        assert len(_saved_turns(start["conversation_id"])) == 1
+        await _assert_all_released(client)
+
+
+async def test_low_capacity_question_and_resume(swarm: Path) -> None:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-ask", role="组长", manager_session_id="test-chat")
         handle = start["invocation_id"]
         waiting = await _call(client, "wait")
@@ -566,6 +798,15 @@ async def test_low_capacity_question_and_resume(swarm: Path) -> None:
         listed = await _call(client, "list_invocations")
         assert all(t["result_read"] for t in listed["invocations"])
         assert listed["restart_safe"], listed
+
+
+async def test_read_lead_keeps_git_warning_across_child_wait(swarm: Path) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=swarm, check=True)
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "dirty-lead")
+        result = await _result(client, start["invocation_id"])
+        assert result["swarm"]["children"][0]["status"] == "succeeded"
+        assert "'first-turn'" in str(result.get("warnings"))
 
 
 async def test_group_end_drops_worker_lineage(swarm: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -631,7 +872,7 @@ async def test_native_prompt_yields_the_only_slot_and_resumes(
     swarm: Path, native_prompts: None, max_running: int, account: int, kind: str
 ) -> None:
     _limit(max_running, account)
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, f"boss-native-{kind}")
         result = await _result(client, start["invocation_id"])
         [event] = json.loads(result["output"])["events"]
@@ -663,7 +904,7 @@ async def test_native_prompt_yields_the_only_slot_and_resumes(
 async def test_only_the_top_boss_can_allow_a_worker_permission(
     swarm: Path, native_prompts: None
 ) -> None:
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(
             client, swarm, "boss-native-escalate", manager_session_id="prompt-chat"
         )
@@ -699,7 +940,7 @@ async def test_only_the_top_boss_can_allow_a_worker_permission(
 async def test_sub_boss_cancels_a_worker_waiting_on_a_prompt(
     swarm: Path, native_prompts: None
 ) -> None:
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-native-cancel")
         result = await _result(client, start["invocation_id"])
         [event] = json.loads(result["output"])["events"]
@@ -714,7 +955,7 @@ async def test_sub_boss_cancels_a_worker_waiting_on_a_prompt(
 async def test_cancelling_the_group_closes_a_pending_prompt(
     swarm: Path, native_prompts: None
 ) -> None:
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "boss-native-hold")
         await _until((swarm / "parent-holds").is_file)
         result = await _call(client, "cancel", id=start["invocation_id"])
@@ -732,7 +973,7 @@ async def test_prompt_closed_by_the_cli_takes_the_slot_back(
 ) -> None:
     """The parent's answer comes too late (closed) or never (ignored): the group goes on and
     the worker is counted again."""
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, f"boss-native-{mode}")
         await _until((swarm / "parent-answered").is_file)
         [before] = (await _call(client, "wait", wait_seconds=0, detail="full"))["updates"]
@@ -804,15 +1045,25 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         session = first["session_id"]
         foreign = await _start(client, swarm, "foreign " + session)
         assert (await _result(client, foreign["invocation_id"]))["output"] == "denied"
-        resumed = await _start(client, swarm, "resume " + session, session_id=result["session_id"])
+        resumed = await _start(
+            client,
+            swarm,
+            "resume " + session,
+            session_id=result["session_id"],
+            swarm_role=None,
+        )
         received = await _result(client, resumed["invocation_id"])
         assert received["swarm"]["children"][0]["session_id"] == session
+        inherited_history = await _call(
+            client, "read_conversation", conversation_id=resumed["conversation_id"]
+        )
+        assert inherited_history["tasks"][-1].get("swarm_role") == "sub_boss"
         ordinary = await _start(
             client,
             swarm,
             "plain sub_boss",
             session_id=result["session_id"],
-            swarm_role=None,
+            swarm_role="worker",
             enable_worker_channel=True,
         )
         final = await _result(client, ordinary["invocation_id"])
@@ -822,6 +1073,121 @@ async def test_rework_group_boundary_and_role_exit(swarm: Path) -> None:
         )
         assert ordinary_history["tasks"][-1].get("swarm_role") is None
         assert "dispatched_by" not in ordinary_history["tasks"][-1]
+
+
+async def test_resumed_sub_boss_rechecks_gates_when_inheriting_role(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+    async with Client(mcp) as client:
+        first = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "lead-only",
+                    "provider": "claude",
+                    "role": "直派组长",
+                    "access": "write",
+                    "swarm_role": "sub_boss",
+                }
+            ],
+            cwd=str(swarm),
+            manager_session_id="swarm-gate",
+        )
+        first_res = await _result(client, first["invocation_id"])
+        session_id = first_res["session_id"]
+        assert session_id
+
+        # Omitting swarm_role inherits sub_boss and still requires access when no seat supplies one.
+        missing_access = await client.call_tool(
+            "start_agent",
+            {
+                "tasks": [{"prompt": "lead-only", "session_id": session_id}],
+                "manager_session_id": "swarm-gate",
+            },
+        )
+        assert missing_access.is_error and "sub_boss requires read or write access" in str(
+            missing_access.content
+        )
+
+        # Turning orchestration off blocks inherited sub_boss, while explicit worker downgrades cleanly.
+        orch_path = root / "orchestration.json"
+        saved_orch = orch_path.read_text(encoding="utf-8")
+        orch_path.write_text(json.dumps({"version": 1, "preset": "off"}), encoding="utf-8")
+        try:
+            blocked = await client.call_tool(
+                "start_agent",
+                {
+                    "tasks": [{"prompt": "lead-only", "session_id": session_id, "access": "write"}],
+                    "manager_session_id": "swarm-gate",
+                },
+            )
+            assert blocked.is_error and "sub_boss requires active non-T3 dispatch" in str(
+                blocked.content
+            )
+
+            downgraded = await _call(
+                client,
+                "start_agent",
+                tasks=[
+                    {
+                        "prompt": "plain downgrade",
+                        "session_id": session_id,
+                        "access": "write",
+                        "swarm_role": "worker",
+                        "enable_worker_channel": True,
+                    }
+                ],
+                manager_session_id="swarm-gate",
+            )
+            final = await _result(client, downgraded["invocation_id"])
+            assert final["output"] == "ordinary" and "swarm" not in final
+        finally:
+            orch_path.write_text(saved_orch, encoding="utf-8")
+
+        # A read-only sub_boss on a writable seat keeps read-only when access is omitted on resume (V3).
+        ro_lead = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "lead-only",
+                    "seat": "worker-easy",
+                    "role": "只读组长",
+                    "access": "read",
+                    "swarm_role": "sub_boss",
+                }
+            ],
+            cwd=str(swarm),
+            manager_session_id="swarm-gate-ro",
+        )
+        ro_res = await _result(client, ro_lead["invocation_id"])
+        ro_resumed = await _call(
+            client,
+            "start_agent",
+            tasks=[{"prompt": "lead-only", "session_id": ro_res["session_id"]}],
+            manager_session_id="swarm-gate-ro",
+        )
+        assert ro_resumed["access"] == "read"
+        assert "access (kept read-only sub_boss)" in ro_resumed.get("defaults_applied", [])
+        await _result(client, ro_resumed["invocation_id"])
+
+        # Explicit downgrade to worker with omitted access also keeps read-only (V3).
+        ro_downgraded = await _call(
+            client,
+            "start_agent",
+            tasks=[
+                {
+                    "prompt": "plain downgrade",
+                    "session_id": ro_res["session_id"],
+                    "swarm_role": "worker",
+                    "enable_worker_channel": True,
+                }
+            ],
+            manager_session_id="swarm-gate-ro",
+        )
+        assert ro_downgraded["access"] == "read"
+        assert "access (kept read-only sub_boss)" in ro_downgraded.get("defaults_applied", [])
+        await _result(client, ro_downgraded["invocation_id"])
 
 
 async def test_cancel_tree_and_reuse_account(swarm: Path) -> None:
@@ -959,14 +1325,133 @@ async def test_auto_leader_skips_blocked_hard_tier_and_records_only_eligible_dir
     assert [c["status"] for c in seats["worker-easy"]] == ["backup"]
 
 
+@pytest.mark.parametrize("access", ["read", "write"])
+async def test_leader_general_group_follows_enablement(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch, access: str
+) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text())
+    base = {**doc["seats"][0], "difficulty": "medium"}
+    worker = {**base, "id": "worker-medium"}
+    explorer = {
+        **base,
+        "id": "explorer-medium",
+        "kind": "explorer",
+        "role": "探索",
+        "access": "read",
+    }
+    doc.update(picker="decision", enabled_roles=["worker", "explorer"], seats=[worker, explorer])
+    file.write_text(json.dumps(doc))
+    monkeypatch.setattr(
+        decision_engine,
+        "client_for_config",
+        Mock(side_effect=AssertionError("unexpected decision")),
+    )
+    args = dict(task="investigate", access=access, swarm_role="sub_boss")
+    async with Client(mcp) as client:
+        result = await _call(client, "recommend_seat", **args)
+        assert result["seat"] == "worker-medium"
+        started = await _start(client, swarm, "lead-only", seat="auto", access=access)
+        assert started["recommendation"]["seat"] == "worker-medium"
+        await _result(client, started["invocation_id"])
+        assert _saved_turns(started["conversation_id"])[-1].access == access
+        worker.update(model="blocked")
+        provider_health.record(file.parent, "claude", "auth", "blocked")
+        file.write_text(json.dumps(doc))
+        blocked = await client.call_tool("recommend_seat", args)
+        assert blocked.is_error and "no_candidates" in str(blocked.content)
+        doc["seats"] = [explorer]
+        file.write_text(json.dumps(doc))
+        empty = await client.call_tool("recommend_seat", args)
+        assert empty.is_error and "no_candidates" in str(empty.content)
+        doc["enabled_roles"] = ["explorer"]
+        file.write_text(json.dumps(doc))
+        fallback = await _call(client, "recommend_seat", **args)
+        assert fallback["seat"] == "explorer-medium" and "disabled" in fallback["note"]
+
+
+async def test_leader_custom_requires_match_when_worker_unavailable(
+    swarm: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text())
+    base = {**doc["seats"][0], "difficulty": "medium"}
+    doc.update(
+        picker="decision",
+        enabled_roles=["worker", "explorer"],
+        seats=[
+            {**base, "kind": "custom", "role": "art", "id": "art"},
+            {**base, "kind": "explorer", "role": "探索", "id": "explorer-medium", "access": "read"},
+            {**base, "id": "worker-medium", "model": "blocked"},
+        ],
+    )
+    file.write_text(json.dumps(doc))
+    provider_health.record(file.parent, "claude", "auth", "blocked")
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            assert isinstance(request.input, str)
+            choice = request.questions["role"]
+            assert isinstance(choice, Choice) and set(choice.options) == {
+                "custom:art",
+                "none:no_match",
+            }
+            return {
+                "role": ChoiceAnswer("custom:art" if "draw" in request.input else "none:no_match")
+            }
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    async with Client(mcp) as client:
+        args = dict(access="read", swarm_role="sub_boss")
+        assert (await _call(client, "recommend_seat", task="draw", **args))["seat"] == "art"
+        blocked = await client.call_tool("recommend_seat", dict(task="inspect", **args))
+        assert blocked.is_error and "no_candidates" in str(blocked.content)
+
+
+async def test_leader_custom_fallback_keeps_general_direction(swarm: Path) -> None:
+    file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
+    doc = json.loads(file.read_text())
+    base = {**doc["seats"][0], "difficulty": "medium"}
+    doc.update(
+        enabled_roles=["worker", "explorer"],
+        seats=[
+            {**base, "kind": "custom", "role": "art", "id": "art", "model": "blocked"},
+            {**base, "kind": "explorer", "role": "探索", "id": "explorer-medium", "access": "read"},
+            {**base, "id": "worker-medium"},
+        ],
+    )
+    file.write_text(json.dumps(doc))
+    provider_health.record(file.parent, "claude", "auth", "blocked")
+    async with Client(mcp) as client:
+        for disabled in (False, True):
+            if disabled:
+                doc["enabled_roles"] = ["explorer"]
+                file.write_text(json.dumps(doc))
+            start = await _start(client, swarm, "lead-only", seat="art", access="read")
+            fallback = start["seat_fallback"]
+            assert fallback["fallback_seat"] == ("explorer-medium" if disabled else "worker-medium")
+            if disabled:
+                assert "disabled" in fallback["note"]
+            await _result(client, start["invocation_id"])
+
+
 async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     file = Path(os.environ["AGENTNAVE_DATA_DIR"]) / "seats.json"
     doc = json.loads(file.read_text(encoding="utf-8"))
     easy = doc["seats"][0]
+    doc["enabled_roles"].append("explorer")
     doc["seats"].extend(
         [
+            {
+                **easy,
+                "id": "explorer-medium",
+                "kind": "explorer",
+                "role": "探索",
+                "access": "read",
+                "difficulty": "medium",
+            },
             {**easy, "id": "worker-hard", "difficulty": "hard", "model": "opus"},
             {**easy, "id": "art", "kind": "custom", "role": "art", "difficulty": "medium"},
         ]
@@ -976,6 +1461,10 @@ async def test_auto_leader_mixed_batch_keeps_specialty_and_worker_grading(
     class Decider:
         def evaluate(self, request: DecisionRequest) -> Answers:
             assert set(request.questions) == {"role2", "role3", "difficulty3"}
+            lead, worker = request.questions["role2"], request.questions["role3"]
+            assert isinstance(lead, Choice) and isinstance(worker, Choice)
+            assert "general:explorer" not in lead.options and "team lead" in lead.instructions
+            assert "general:explorer" in worker.options
             return {
                 "role2": ChoiceAnswer("custom:art"),
                 "role3": ChoiceAnswer("general:worker"),
@@ -1196,7 +1685,7 @@ async def test_swarm_review_rechecks_host_mode_on_dispatch_and_resume(
     def switch_mode() -> None:
         (root / "orchestration.json").write_text(json.dumps({"version": 1, "preset": preset}))
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         results = await _review_after_change(client, swarm, switch_mode, "switched")
         assert results["status"] == "succeeded"
         assert all(not slot["available"] for slot in results["review"].values())
@@ -1208,7 +1697,7 @@ async def test_swarm_review_rechecks_host_mode_on_dispatch_and_resume(
 
 async def test_swarm_running_review_can_be_cancelled_after_switch_off(swarm: Path) -> None:
     root = Path(os.environ["AGENTNAVE_DATA_DIR"])
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         start = await _start(client, swarm, "review-slow")
         await _until((swarm / "ready").is_file)
         (root / "orchestration.json").write_text('{"version":1,"preset":"off"}')
@@ -1234,6 +1723,35 @@ async def test_swarm_review_resume_cooldown_reports_to_parent(swarm: Path) -> No
         assert "provider_options" not in error and "another CLI" not in error
 
 
+async def test_swarm_resume_keeps_the_workers_last_effort(swarm: Path) -> None:
+    root = Path(os.environ["AGENTNAVE_DATA_DIR"])
+
+    def write_defaults(efforts: dict[str, str]) -> None:
+        clis = {"claude": {"model": None, "effort": None, "efforts": efforts}}
+        (root / "cli-defaults.json").write_text(json.dumps({"version": 1, "clis": clis}))
+
+    write_defaults({"opus": "xhigh"})
+    async with Client(mcp) as client:
+        start = await _start(client, swarm, "review-probe", manager_session_id="review-chat")
+        [update] = (await _call(client, "wait", ids=[start["invocation_id"]]))["updates"]
+        [ask] = update["worker_asks"]
+        write_defaults({})
+        await _call(
+            client,
+            "send_to_agent",
+            mode="reply",
+            invocation_id=start["invocation_id"],
+            ask_id=ask["ask_id"],
+            message="blanked",
+            manager_session_id="review-chat",
+        )
+        result = await _result(client, start["invocation_id"])
+    [first, again] = result["swarm"]["children"]
+    assert first["conversation_id"] == again["conversation_id"]
+    efforts = [task.effort for task in _saved_turns(first["conversation_id"])]
+    assert efforts == ["xhigh", "xhigh"]
+
+
 async def test_swarm_frozen_reviewer_is_refused_on_resume_and_when_queued(
     swarm: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1244,7 +1762,7 @@ async def test_swarm_frozen_reviewer_is_refused_on_resume_and_when_queued(
     def freeze() -> None:
         provider_health.freeze(root, "claude", datetime.now(UTC) + timedelta(minutes=10), "opus")
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         result = await _review_after_change(client, swarm, freeze, "cooled")
         error = result["resume"]["error"]
         assert "frozen by the user until" in error and "supervisor" in error
@@ -1404,7 +1922,7 @@ async def test_concurrent_retries_start_only_one_lead(
     from agentnave.collab.service import CollabHub
 
     _limit(3)
-    async with Client(mcp) as client, asyncio.timeout(25):
+    async with client_after_startup() as client, asyncio.timeout(25):
         failed = await _start(client, swarm, "start-failed")
         ended = await _call(client, "wait", ids=[failed["invocation_id"]])
         assert ended["updates"][0]["status"] == "failed"
@@ -1793,7 +2311,7 @@ async def test_swarm_isolated_review_pins_dispatch_head_warns_dirty_and_auto_rel
     subprocess.run([*git, "add", ".gitignore", "app.py"], cwd=repo, check=True, timeout=20)
     subprocess.run([*git, "commit", "-q", "-m", "base"], cwd=repo, check=True, timeout=20)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         # 1. Unborn repo: dispatch --isolation refuses at enqueue time instead of falling back.
         unborn_start = await _start(client, unborn, "UNBORN_ISO", access="write")
         unborn_res = await _result(client, unborn_start["invocation_id"])

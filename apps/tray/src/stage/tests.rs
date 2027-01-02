@@ -1799,3 +1799,317 @@ fn meetings_share_office_slot_limit_by_the_figures_shown_with_overflow_recency_a
         "settled failed meeting does not consume a slot"
     );
 }
+
+#[test]
+fn pending_approvals_follow_their_own_typing_bubble_while_resolved_stay_in_history() {
+    use crate::data::snapshot::{Item, Snapshot};
+    use serde_json::{Value, json};
+    use std::sync::Arc;
+
+    let project_timeline = |snaps: &[Snapshot]| -> Vec<Value> {
+        let mut group = super::Group::new("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned());
+        for (i, snap) in snaps.iter().enumerate() {
+            group.add(snap, i);
+        }
+        group.project(snaps, true);
+        group.timeline(None, false)
+    };
+    let task_snap =
+        |cid: &str, tid: &str, status: &str, updated: &str, prompts: Value| -> Snapshot {
+            Snapshot {
+                item: Item {
+                    id: cid.to_owned(),
+                    title: cid.to_owned(),
+                    mode: "task".to_owned(),
+                    host: Some("claude".to_owned()),
+                    manager_session: Some("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+                    status: status.to_owned(),
+                    updated: updated.to_owned(),
+                },
+                view: Arc::new(json!({
+                    "director": {
+                        "mode": "task",
+                        "created": "2026-12-28T10:00:00Z",
+                        "tasks": [{
+                            "id": tid,
+                            "thread": format!("th-{cid}"),
+                            "provider": "claude",
+                            "model": "claude-opus-5-6",
+                            "status": status,
+                            "time": "2026-12-28T10:00:00Z",
+                            "elapsed_ms": 0,
+                            "prompt": format!("do {cid}"),
+                            "output": if status == "succeeded" { "done" } else { "working..." },
+                            "prompts": prompts,
+                        }]
+                    }
+                })),
+                live: status == "running",
+                live_updated: (status == "running").then(|| updated.to_owned()),
+            }
+        };
+    let ids = |msgs: &[Value]| -> Vec<String> {
+        msgs.iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    // 1. Single worker with a pending approval: approval follows its own typing bubble.
+    let single_pending = vec![task_snap(
+        "c1",
+        "t1",
+        "running",
+        "2026-12-28T10:05:00Z",
+        json!([{
+            "prompt_id": "p1",
+            "invocation_id": "inv-1",
+            "kind": "question",
+            "status": "pending",
+            "created_at": "2026-12-28T10:01:00Z",
+            "questions": [{"question": "continue?"}]
+        }]),
+    )];
+    let list = project_timeline(&single_pending);
+    assert_eq!(
+        ids(&list),
+        vec![
+            "c1:task:t1:prompt",
+            "typing:thread:th-c1:c1:",
+            "c1:task:t1:approval:inv-1:p1",
+        ],
+        "pending approval must sit right after its own typing bubble"
+    );
+
+    // 2. After answered or closed: stays above typing bubble in time order.
+    let single_resolved = vec![task_snap(
+        "c1",
+        "t1",
+        "running",
+        "2026-12-28T10:05:00Z",
+        json!([
+            {
+                "prompt_id": "p1",
+                "invocation_id": "inv-1",
+                "kind": "question",
+                "status": "answered",
+                "created_at": "2026-12-28T10:01:00Z",
+                "answer": {"actor": "boss", "answers": {"continue?": "yes"}, "answered_at": "2026-12-28T10:02:00Z"}
+            },
+            {
+                "prompt_id": "p2",
+                "invocation_id": "inv-1",
+                "kind": "permission",
+                "tool_name": "Bash",
+                "status": "closed",
+                "created_at": "2026-12-28T10:03:00Z",
+                "closed_at": "2026-12-28T10:04:00Z"
+            }
+        ]),
+    )];
+    let list = project_timeline(&single_resolved);
+    assert_eq!(
+        ids(&list),
+        vec![
+            "c1:task:t1:prompt",
+            "c1:task:t1:approval:inv-1:p1",
+            "c1:task:t1:approval:inv-1:p2",
+            "typing:thread:th-c1:c1:",
+        ],
+        "answered and closed approvals stay before typing in time order"
+    );
+
+    // 3. Two workers running concurrently + multiple pending approvals for the first worker:
+    //    worker A's pending approvals follow A's typing bubble (by time), never after B's typing bubble.
+    let two_running = vec![
+        task_snap(
+            "c1",
+            "t1",
+            "running",
+            "2026-12-28T10:05:00Z",
+            json!([
+                {
+                    "prompt_id": "p-late",
+                    "invocation_id": "inv-1",
+                    "kind": "question",
+                    "status": "pending",
+                    "created_at": "2026-12-28T10:03:00Z"
+                },
+                {
+                    "prompt_id": "p-early",
+                    "invocation_id": "inv-1",
+                    "kind": "permission",
+                    "tool_name": "Write",
+                    "status": "pending",
+                    "created_at": "2026-12-28T10:01:00Z"
+                }
+            ]),
+        ),
+        task_snap(
+            "c2",
+            "t2",
+            "running",
+            "2026-12-28T10:06:00Z",
+            json!([{
+                "prompt_id": "p-b",
+                "invocation_id": "inv-2",
+                "kind": "question",
+                "status": "pending",
+                "created_at": "2026-12-28T10:02:00Z"
+            }]),
+        ),
+    ];
+    let list = project_timeline(&two_running);
+    let tail: Vec<_> = ids(&list).into_iter().skip(2).collect();
+    assert_eq!(
+        tail,
+        vec![
+            "typing:thread:th-c1:c1:",
+            "c1:task:t1:approval:inv-1:p-early",
+            "c1:task:t1:approval:inv-1:p-late",
+            "typing:thread:th-c2:c2:",
+            "c2:task:t2:approval:inv-2:p-b",
+        ],
+        "each worker's pending approvals follow its own typing bubble in time order"
+    );
+
+    // 4. Pending approval with no corresponding running/typing bubble stays in time order.
+    let no_typing = vec![
+        task_snap(
+            "c-done",
+            "t1",
+            "succeeded",
+            "2026-12-28T10:02:00Z",
+            json!([{
+                "prompt_id": "p-orphan",
+                "invocation_id": "inv-1",
+                "kind": "question",
+                "status": "pending",
+                "created_at": "2026-12-28T10:01:00Z"
+            }]),
+        ),
+        task_snap("c-live", "t2", "running", "2026-12-28T10:05:00Z", json!([])),
+    ];
+    let list = project_timeline(&no_typing);
+    let pos = |id: &str| list.iter().position(|m| m["id"] == id).unwrap();
+    assert!(
+        pos("c-done:task:t1:approval:inv-1:p-orphan") < pos("typing:thread:th-c-live:c-live:"),
+        "orphan pending approval without a matching typing bubble must stay by time"
+    );
+
+    // 5. Meeting room: each seat's pending approval follows its own seat's typing bubble;
+    //    answered approval stays before typing.
+    let room_snap = Snapshot {
+        item: Item {
+            id: "room-1".to_owned(),
+            title: "Design".to_owned(),
+            mode: "show".to_owned(),
+            host: Some("claude".to_owned()),
+            manager_session: Some("s-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+            status: "running".to_owned(),
+            updated: "2026-12-28T10:05:00Z".to_owned(),
+        },
+        view: Arc::new(json!({
+            "director": {
+                "mode": "show",
+                "created": "2026-12-28T10:00:00Z",
+                "seats": [
+                    {"id": "a", "provider": "claude", "model": "opus"},
+                    {"id": "b", "provider": "codex", "model": "gpt-6"}
+                ],
+                "messages": [
+                    {"kind": "task", "speaker": "@host", "round": 1, "time": "2026-12-28T10:00:00Z", "text": "review"}
+                ],
+                "rounds": [{"number": 1, "seats": [{"seat_id": "a"}, {"seat_id": "b"}]}],
+                "round": {
+                    "number": 1,
+                    "order": "parallel",
+                    "status": "running",
+                    "seats": [
+                        {
+                            "seat_id": "a",
+                            "status": "running",
+                            "output": "checking",
+                            "prompts": [
+                                {
+                                    "prompt_id": "pa-done",
+                                    "invocation_id": "inv-a",
+                                    "kind": "permission",
+                                    "tool_name": "Read",
+                                    "status": "answered",
+                                    "created_at": "2026-12-28T10:01:00Z",
+                                    "answer": {"actor": "boss", "decision": "allow", "answered_at": "2026-12-28T10:01:30Z"}
+                                },
+                                {
+                                    "prompt_id": "pa-wait",
+                                    "invocation_id": "inv-a",
+                                    "kind": "question",
+                                    "status": "pending",
+                                    "created_at": "2026-12-28T10:02:00Z"
+                                }
+                            ]
+                        },
+                        {
+                            "seat_id": "b",
+                            "status": "running",
+                            "output": "checking too",
+                            "prompts": [{
+                                "prompt_id": "pb-wait",
+                                "invocation_id": "inv-b",
+                                "kind": "permission",
+                                "tool_name": "Bash",
+                                "status": "pending",
+                                "created_at": "2026-12-28T10:02:30Z"
+                            }]
+                        }
+                    ]
+                }
+            }
+        })),
+        live: true,
+        live_updated: Some("2026-12-28T10:05:00Z".to_owned()),
+    };
+    let list = project_timeline(&[room_snap]);
+    assert_eq!(
+        ids(&list),
+        vec![
+            "room-1:entry:0",
+            "room-1:round:1:a:approval:inv-a:pa-done",
+            "typing:seat:room-1:a:room-1:a",
+            "room-1:round:1:a:approval:inv-a:pa-wait",
+            "typing:seat:room-1:b:room-1:b",
+            "room-1:round:1:b:approval:inv-b:pb-wait",
+        ],
+        "meeting seat pending approvals follow their own seat typing bubbles"
+    );
+
+    // 6. Over 300 messages: typing bubble and its pending approval survive truncation at the tail.
+    let mut many = vec![task_snap(
+        "c-wait",
+        "t-wait",
+        "running",
+        "2026-12-28T10:59:00Z",
+        json!([{
+            "prompt_id": "p-old-but-pending",
+            "invocation_id": "inv-wait",
+            "kind": "question",
+            "status": "pending",
+            "created_at": "2026-12-28T08:00:00Z"
+        }]),
+    )];
+    for i in 0..160 {
+        let sec = i % 60;
+        let min = i / 60;
+        let ts = format!("2026-12-28T09:{min:02}:{sec:02}Z");
+        many.push(slot_task_snapshot(&format!("h{i:03}"), "succeeded", &ts));
+    }
+    let list = project_timeline(&many);
+    assert_eq!(list.len(), 300);
+    assert_eq!(
+        ids(&list[list.len() - 2..]),
+        vec![
+            "typing:thread:th-c-wait:c-wait:",
+            "c-wait:task:t-wait:approval:inv-wait:p-old-but-pending",
+        ],
+        "pending approval must survive 300-message truncation right after its typing bubble"
+    );
+}

@@ -28,7 +28,7 @@ window.ANAppearance = (() => {
     if (!general) return;
     generation++;
     if (["system", "light", "dark"].includes(general.theme)) theme = general.theme;
-    if (["clockwork", "tide"].includes(general.office_theme)) root.dataset.officeTheme = officeTheme = general.office_theme;
+    if (["clockwork", "tide", "fan"].includes(general.office_theme)) root.dataset.officeTheme = officeTheme = general.office_theme;
     if (["system", "reduce", "full"].includes(general.motion)) root.dataset.motion = general.motion;
     if (typeof general.battery_still === "boolean") root.dataset.batteryStill = String(general.battery_still);
     if (typeof general.pause_unfocused === "boolean") root.dataset.pauseUnfocused = String(general.pause_unfocused);
@@ -70,20 +70,34 @@ window.ANAppearance = (() => {
   }
 
   function themeSwitch(h, L) {
-    const labels = { system: ["◐", L("跟随系统", "System")], light: ["☀", L("浅色", "Light")], dark: ["☾", L("深色", "Dark")] };
-    const group = h("div.theme", { role: "group", "aria-label": L("外观", "Appearance") },
-      ...Object.entries(labels).map(([choice, [icon, title]]) => {
-        const button = h("button", { type: "button", title, "aria-label": title, "data-theme-choice": choice }, icon);
-        button.addEventListener("click", async () => {
-          button.disabled = true;
-          try {
-            if (inApp()) await saveTheme(choice);
-            else { theme = choice; applyTheme(); }
-          } catch { /* A failed write leaves the saved choice selected. */ }
-          finally { button.disabled = false; }
-        });
-        return button;
-      }));
+    const entries = [
+      ["system", "◐", () => L("跟随系统", "System")],
+      ["light", "☀", () => L("浅色", "Light")],
+      ["dark", "☾", () => L("深色", "Dark")],
+    ];
+    const buttons = entries.map(([choice, icon, label]) => {
+      const title = label();
+      const button = h("button", { type: "button", title, "aria-label": title, "data-theme-choice": choice }, icon);
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        try {
+          if (inApp()) await saveTheme(choice);
+          else { theme = choice; applyTheme(); }
+        } catch { /* A failed write leaves the saved choice selected. */ }
+        finally { button.disabled = false; }
+      });
+      return [button, label];
+    });
+    const group = h("div.theme", { role: "group", "aria-label": L("外观", "Appearance") }, ...buttons.map(([b]) => b));
+    const syncLabels = () => {
+      group.setAttribute("aria-label", L("外观", "Appearance"));
+      for (const [button, label] of buttons) {
+        const title = label();
+        button.setAttribute("title", title);
+        button.setAttribute("aria-label", title);
+      }
+    };
+    addEventListener("agentnave:language", syncLabels);
     queueMicrotask(applyTheme);
     return group;
   }

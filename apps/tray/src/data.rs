@@ -623,7 +623,11 @@ impl Reader {
                 overview.unreadable.insert(id.clone());
                 overview.unavailable.push((
                     format!("{}#{id}", crate::db::path(&self.root).display()),
-                    "视图快照无法读取或版本不受支持".to_owned(),
+                    crate::preferences::general::text(
+                        "视图快照无法读取或版本不受支持",
+                        "View snapshot is unreadable or uses an unsupported version",
+                    )
+                    .to_owned(),
                 ));
             }
         }
@@ -640,6 +644,7 @@ impl Reader {
             let (running, review) = call_counts(snapshot);
             overview.running += running;
             overview.review += review;
+            overview.at_work += snapshot::at_work(snapshot);
         }
         (overview, snapshots, has_live, has_unfinished)
     }

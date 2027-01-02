@@ -17,7 +17,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
-from agentnave.agy_acp.connection import Message, obj
+from agentnave.acp_core.connection import Message, obj
 from agentnave.t3_env import t3_injected_env
 
 _MAX_RECORD = 1 << 20

@@ -20,7 +20,6 @@ from agentnave.bots import (
     STEWARD_BOT_ID,
     BotConfig,
     list_discoverable_bots,
-    read_bots_safe,
     resolve_bot_identifier,
 )
 from agentnave.decision_model import DecisionError
@@ -30,6 +29,7 @@ from agentnave.dispatch_prompt import (
     TASK_SEPARATOR,
     chinese_task,
 )
+from agentnave.extensions import disabled_message, extension_enabled, offered_bots
 from agentnave.host import Host
 from agentnave.mcp_payloads import BotSummary
 from agentnave.members import (
@@ -66,7 +66,7 @@ from agentnave.review_slots import (
     resolve_t3_slots,
     review_slot_definition,
 )
-from agentnave.seat_fallbacks import weighted_order
+from agentnave.seat_fallbacks import LEAD_EXPLORER_NOTE, weighted_order
 from agentnave.seat_recommendation import SpecialistOption, specialist_options, specialist_pick
 from agentnave.seats import DecisionModelFileError, read_decision_model, read_seats
 from agentnave.t3_cache import (
@@ -98,18 +98,22 @@ T3_CHILD_ZH = (
 
 T3_SUB_BOSS_SUFFIX = (
     TASK_SEPARATOR + "T3 Code team lead\n"
-    "Own delivery within the parent's brief, orchestration settings and access cap. Implement if "
-    "allowed or use recommend_seat for workers, fresh read-only reviewers (delegate_task) or "
-    "local specialists (start_bot). Arrange required independent review, rework, recheck and verify. "
-    "Return artifacts and review record. Escalate disputes, blockers and permission needs. No sub_boss, image, "
-    "remote, meetings, handoff, scoring, access escalation or shared memory writes. Settle all "
-    "specialists via wait/answer_prompt/cancel before ending your turn."
+    "Own team delivery under the supervisor's brief, settings and access cap. Implement if allowed or "
+    "use recommend_seat for workers, fresh read-only reviewers (delegate_task) or local specialists (start_bot). "
+    "Check your work, return results (for changes, add the candidate SHA and 'pending confirmation, "
+    "unreviewed') and end the turn. Dispatch reviewers only after the supervisor "
+    "confirms the candidate and requests review. Fix issues, recheck and deliver the review record "
+    "(agn-manager/references/collab.md). "
+    "Escalate disputes, blockers and permission needs. No sub_boss, image, remote, meetings, handoff, "
+    "scoring, access escalation or shared memory writes. Settle all specialists via "
+    "wait/answer_prompt/cancel before ending your turn."
 )
 T3_SUB_BOSS_ZH = (
-    TASK_SEPARATOR
-    + "T3 组长\n按主管简报的编排设置、范围和权限负责整组交付。按设置自行实现或经 recommend_seat "
-    "派直属员工、只读新会话评审者（delegate_task）或本机专业员工（start_bot）。按要求独立评审、返工、复核、验收，"
-    "交付产物和评审记录，重大分歧、阻塞或需授权时上报。禁嵌套 sub_boss、生图、跨机、开会、交接、打分、增权或写用户共享记忆。"
+    TASK_SEPARATOR + "T3 组长\n按主管简报和权限负责整组交付。按编排设置自行实现或经 recommend_seat "
+    "派直属员工、只读新会话评审者（delegate_task）或本机专业员工（start_bot）。"
+    "自查后交回成果（有改动时附候选提交号并注明「待确认，未评审」），结束本轮。主管确认候选并要求评审后，"
+    "才派评审，负责整改、复核并交付评审记录（见 agn-manager/references/collab.md）。"
+    "重大分歧、阻塞或需授权时上报。禁嵌套 sub_boss、生图、跨机、开会、交接、打分、增权或写用户共享记忆。"
     "结束本轮前经 wait/answer_prompt/cancel 收齐全部专业员工。"
 )
 
@@ -179,8 +183,14 @@ T3_REMOTE_PEER_BOSS_NEXT = (
     "orchestrator_capabilities(environmentId) model list (user-named model first, then "
     "favorite: true, then a model suited to the task), and call delegate_task with explicit "
     "environmentId, providerInstanceId, model, and the returned clientRequestId verbatim. "
-    "Append item or top-level brief_suffix verbatim after the brief, keeping the separator. Do not pass "
-    'isolation="worktree" (unsupported for cross-machine delegate_task). Remote tasks run '
+    "Append item or top-level brief_suffix verbatim after the brief, keeping the separator. For "
+    'remote writes or tasks needing isolation, pass isolation="worktree" as needed. For '
+    "may_implement=true, pass it on the first delegate_task, because the follow-up edits run in "
+    'the same thread and directory; do not use interactionMode: "plan". The remote '
+    "worktree starts from the target environment's default branch and cannot see unpushed local "
+    "commits. If an older peer rejects cross-machine worktree isolation, stop and report the "
+    "blockage; never fall back to writing in the shared directory. Local rules on "
+    "switching candidates and shared mode do not apply to remote items. Remote tasks run "
     "as the target environment's supervisor with no local seat fallback; report the model used "
     "or the blockage."
 )
@@ -935,6 +945,8 @@ def _resolve_explicit_specialist(
             f"bot cannot be combined with seat; specialist {item.bot!r} runs only on the seat the "
             "user saved with it."
         )
+    if not extension_enabled("specialists"):
+        raise ToolError(disabled_message("specialists", f"Specialist {item.bot!r}"))
     try:
         bot = resolve_bot_identifier(item.bot)
     except ValueError as exc:
@@ -1222,6 +1234,8 @@ def _build_item_payload(
         )
     ):
         notes.append(note)
+    if item.swarm_role == "sub_boss" and item.seat is None and resolved.kind == "explorer":
+        notes.append(LEAD_EXPLORER_NOTE)
     if resolved.filtered.excluded:
         notes.append(
             f"Skipped {len(resolved.filtered.excluded)} unavailable candidate(s): "
@@ -1372,13 +1386,9 @@ async def recommend_t3_seats(
             if item.swarm_role != "sub_boss" and discoverable_bots
             else {}
         )
-        if not usable_t3 and not spec_opts:
-            assert unavailable_t3 is not None
-            resolved[index] = unavailable_t3
-            continue
         if item.swarm_role == "sub_boss":
             eligible = seat_recommendation.sub_boss_seats(
-                {name: seat for name, (seat, _) in usable_t3.items()}
+                seats_by_name, worker_enabled=any(seat.kind == "worker" for seat in doc.seats)
             )
             usable_t3 = {name: pair for name, pair in usable_t3.items() if name in eligible}
             if not usable_t3:
@@ -1387,8 +1397,7 @@ async def recommend_t3_seats(
                     for name, _, _, filtered in considered[index]
                     if not filtered.usable
                     and filtered.earliest_reset is not None
-                    and (seat_def := seats_by_name.get(name)) is not None
-                    and seat_def.difficulty != "easy"
+                    and name in eligible
                 ]
                 reason = (
                     "No usable medium or hard T3 seat can be dispatched for sub_boss "
@@ -1400,10 +1409,21 @@ async def recommend_t3_seats(
                     seats=considered[index],
                 )
                 continue
+        elif not usable_t3 and not spec_opts:
+            assert unavailable_t3 is not None
+            resolved[index] = unavailable_t3
+            continue
         joint: dict[str, _JointOption] = {
             seat_name: _T3OptionEntry(seat_def, filtered)
             for seat_name, (seat_def, filtered) in usable_t3.items()
         }
+        if item.swarm_role == "sub_boss" and all(
+            seat.kind == "custom" for seat, _ in usable_t3.values()
+        ):
+            reason = seat_recommendation.NO_LEAD_MATCH
+            joint[seat_recommendation.NO_SPECIALIST_MATCH_KEY] = _T3NoMatchEntry(
+                reason=f"{reason} {T3_STAGED_NOTE}" if staged else reason
+            )
         joint.update(spec_opts)
         if spec_opts and not usable_t3:
             assert unavailable_t3 is not None
@@ -1727,7 +1747,7 @@ def catalog_t3_seats(
                             resets_at=unavail.resets_at,
                         )
                     )
-    bots_doc, bots_error = read_bots_safe()
+    bots_doc, bots_error = offered_bots()
     listed_bots = [
         BotSummary.from_config(bot)
         for bot in (bots_doc.bots if bots_doc is not None else ())

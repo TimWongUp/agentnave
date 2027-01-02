@@ -3655,7 +3655,7 @@ def test_a_clean_account_is_named_with_its_mark(
     sample = APP_FILES / "accounts" / "valid-clean-accounts.json"
     (tmp_path / "accounts.json").write_bytes(sample.read_bytes())
     assert accounts.label_of("work") == "工作"
-    assert accounts.label_of("clean-claude-work") == "干净 Claude（与工作共用） · 干净"
+    assert accounts.label_of("clean-claude-work") == "干净 Claude（与工作共用） · clean"
     assert accounts.label_of("gone") == "gone"
 
 

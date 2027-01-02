@@ -52,9 +52,10 @@ fn label(host: Option<&str>) -> &'static str {
         Some("devin") => "Devin",
         Some("zcode") => "ZCode",
         Some("opencode") => "OpenCode",
+        Some("acp") => "ACP",
         Some("gemini") => "Gemini CLI",
         Some("hermes") => "Hermes",
-        _ => "未知主管",
+        _ => crate::preferences::general::text("未知主管", "Unknown Supervisor"),
     }
 }
 
@@ -115,12 +116,13 @@ fn member_status(status: &str) -> &str {
 }
 
 fn failure(status: &str) -> &str {
+    use crate::preferences::general::text;
     match status {
-        "failed" => "失败",
-        "blocked" => "受阻",
-        "cancelled" => "已取消",
-        "interrupted" => "已中断",
-        _ => "等待中",
+        "failed" => text("失败", "Failed"),
+        "blocked" => text("受阻", "Blocked"),
+        "cancelled" => text("已取消", "Cancelled"),
+        "interrupted" => text("已中断", "Interrupted"),
+        _ => text("等待中", "Pending"),
     }
 }
 
@@ -189,9 +191,13 @@ fn model(identity: &Value) -> &str {
     if !reported.is_empty() {
         return reported;
     }
-    match text(identity, "model") {
-        "原生设置" | "继承原生设置" => "",
-        value => value,
+    let model = text(identity, "model");
+    if model == crate::preferences::general::text_for("zh", "原生设置", "Default")
+        || model == crate::preferences::general::text_for("zh", "继承原生设置", "Inherit default")
+    {
+        ""
+    } else {
+        model
     }
 }
 
@@ -420,6 +426,23 @@ fn boss_label(host: Option<&str>, app: Option<&str>) -> &'static str {
     boss_name(host, app).1.unwrap_or_else(|| label(host))
 }
 
+fn boss_label_code(host: Option<&str>, app: Option<&str>) -> Option<&'static str> {
+    use crate::data::boss_app::{ANTIGRAVITY_DESKTOP, CLAUDE_DESKTOP, CODEX_DESKTOP};
+    match (host, app) {
+        (Some("claude"), Some(CLAUDE_DESKTOP)) => Some("host.claude_desktop"),
+        (Some("codex"), Some(CODEX_DESKTOP)) => Some("host.codex_desktop"),
+        (Some("antigravity"), Some(ANTIGRAVITY_DESKTOP)) => Some("host.antigravity_desktop"),
+        (
+            Some(
+                "codex" | "claude" | "codebuddy" | "workbuddy" | "grok" | "antigravity" | "pi"
+                | "deepseek" | "devin" | "zcode" | "opencode" | "acp" | "gemini" | "hermes",
+            ),
+            _,
+        ) => None,
+        _ => Some("stage.unknown_supervisor"),
+    }
+}
+
 /// The mark and name of a Claude or Codex boss, by the app its session records name (see
 /// `data::boss_app`); neither name is claimed for a boss whose app is unknown.
 fn boss_name(
@@ -430,14 +453,30 @@ fn boss_name(
         ANTIGRAVITY_CLI, ANTIGRAVITY_DESKTOP, CLAUDE_CLI, CLAUDE_DESKTOP, CODEX_CLI, CODEX_DESKTOP,
     };
     match (host, app) {
-        (Some("claude"), Some(CLAUDE_DESKTOP)) => (Some(CLAUDE_DESKTOP), Some("Claude 桌面")),
+        (Some("claude"), Some(CLAUDE_DESKTOP)) => (
+            Some(CLAUDE_DESKTOP),
+            Some(crate::preferences::general::text(
+                "Claude 桌面",
+                "Claude Desktop",
+            )),
+        ),
         (Some("claude"), Some(CLAUDE_CLI)) => (None, Some("Claude Code")),
         (Some("claude"), _) => (None, Some("Claude")),
-        (Some("codex"), Some(CODEX_DESKTOP)) => (Some(CODEX_DESKTOP), Some("Codex 桌面")),
+        (Some("codex"), Some(CODEX_DESKTOP)) => (
+            Some(CODEX_DESKTOP),
+            Some(crate::preferences::general::text(
+                "Codex 桌面",
+                "Codex Desktop",
+            )),
+        ),
         (Some("codex"), Some(CODEX_CLI)) => (None, Some("Codex CLI")),
-        (Some("antigravity"), Some(ANTIGRAVITY_DESKTOP)) => {
-            (Some(ANTIGRAVITY_DESKTOP), Some("Antigravity 桌面"))
-        }
+        (Some("antigravity"), Some(ANTIGRAVITY_DESKTOP)) => (
+            Some(ANTIGRAVITY_DESKTOP),
+            Some(crate::preferences::general::text(
+                "Antigravity 桌面",
+                "Antigravity Desktop",
+            )),
+        ),
         (Some("antigravity"), Some(ANTIGRAVITY_CLI)) => (None, Some("Antigravity CLI")),
         _ => (None, None),
     }
@@ -478,9 +517,12 @@ static PREVIEWS: LazyLock<Mutex<HashMap<String, Preview>>> = LazyLock::new(Mutex
 
 /// List this many folded roots, plus all teams and any referenced desks.
 const OPTIMIZED_LISTED: usize = 200;
-/// How many desks besides the running ones the panel receives: its cards show four, the idle
-/// rows pick up to eight faces from them.
+/// How many desks besides the running ones the panel receives; it shows the latest few of them.
 const PANEL_IDLE_DESKS: usize = 8;
+/// The panel lists every office at work, and the latest others up to this many offices in all.
+const PANEL_OFFICES: usize = 5;
+/// Offices the panel lists besides those at work, however many those are.
+const PANEL_RECENT: usize = 2;
 
 /// Desks the returned seats and messages name, as speaker, thread or recipient.
 fn referenced_desks(rooms: &[Value], messages: &[Value]) -> BTreeSet<String> {
@@ -512,7 +554,8 @@ pub(crate) fn requested_group(path: &str) -> Option<&str> {
     (valid_id(group) && focus.is_none_or(valid_id)).then_some(group)
 }
 
-/// Top five workspace IDs in stage display order, used to keep single-group cache keys exact.
+/// Top five workspace IDs in display order, whose colours are kept apart; used to keep
+/// single-group cache keys exact.
 /// Computes only each group's `(status, at)` without full `Group::add` projection.
 pub(crate) fn stage_ids_of(
     snapshots: &[Snapshot],
@@ -610,7 +653,7 @@ pub(crate) fn respond(
     if requested.is_some_and(|id| !valid_id(id)) || focus.is_some_and(|id| !valid_id(id)) {
         return Response::error(404, "not found");
     }
-    let (mut groups, stage_ids) = unprojected_groups(&mut snapshots, handoffs, apps, places);
+    let mut groups = unprojected_groups(&mut snapshots, handoffs, apps, places);
     if let Some(id) = requested {
         let Some(index) = groups.iter().position(|g| g.id == id) else {
             return Response::error(404, "not found");
@@ -646,7 +689,7 @@ pub(crate) fn respond(
         return Response::json(&value);
     }
     if path == "/app/stage" {
-        panel_response(groups, &snapshots, &stage_ids, data_exists, places)
+        panel_response(groups, &snapshots, data_exists, places)
     } else {
         list_response(groups, &snapshots, places.manual_projects, places.sidebar)
     }
@@ -657,7 +700,11 @@ fn meaningful_title(title: &str) -> bool {
     let title = title.trim();
     !title.is_empty()
         && !matches!(
-            title.strip_suffix(" 任务"),
+            title
+                .strip_suffix(crate::preferences::general::text_for(
+                    "zh", " 任务", " task",
+                ))
+                .or_else(|| title.strip_suffix(" task")),
             Some(
                 "antigravity"
                     | "claude"
@@ -753,7 +800,7 @@ fn unprojected_groups(
     handoffs: &HashMap<String, Handoff>,
     apps: &HashMap<String, &'static str>,
     places: &Places,
-) -> (Vec<Group>, Vec<String>) {
+) -> Vec<Group> {
     snapshots.sort_by_key(|s| {
         (
             timestamp(&s.item.updated).unwrap_or_default(),
@@ -824,8 +871,7 @@ fn unprojected_groups(
     groups.sort_by(|a, b| {
         (tier(a.status), Reverse(a.at), &a.id).cmp(&(tier(b.status), Reverse(b.at), &b.id))
     });
-    let stage_ids: Vec<_> = groups.iter().take(5).map(|g| g.id.clone()).collect();
-    let mut ids = stage_ids.clone();
+    let mut ids: Vec<_> = groups.iter().take(5).map(|g| g.id.clone()).collect();
     ids.sort();
     let mut used = [false; 8];
     for id in ids {
@@ -837,28 +883,32 @@ fn unprojected_groups(
         used[assigned] = true;
         group.color = assigned as u64;
     }
-    (groups, stage_ids)
+    groups
 }
 
 fn panel_response(
     groups: Vec<Group>,
     snapshots: &[Snapshot],
-    stage_ids: &[String],
     data_exists: bool,
     places: &Places,
 ) -> Response {
+    let working = groups.iter().filter(|g| g.status == "running").count();
+    let mut others = PANEL_OFFICES.saturating_sub(working).max(PANEL_RECENT);
     let managers: Vec<_> = groups
         .into_iter()
-        .filter(|g| stage_ids.contains(&g.id))
+        .filter(|g| {
+            let listed = g.status == "running" || others > 0;
+            if g.status != "running" && listed {
+                others -= 1;
+            }
+            listed
+        })
         .map(|mut g| {
-            g.project(snapshots, true);
+            // The panel shows people and meetings, never what they said.
+            g.project(snapshots, false);
             let mut value = g.header();
-            value["threads"] = json!(g.threads());
-            value["omitted"] = json!(g.omitted(None, false));
-            value["members"] = json!(g.members());
-            value["boss_messages"] = json!(g.boss_messages());
             let rooms = g.rooms();
-            // Running desks and the most recent others; the panel's cards show at most that many.
+            // Running desks and the most recent others.
             let referenced = referenced_desks(&rooms, &[]);
             let (desks, optimized) = g.desks(PANEL_IDLE_DESKS, true, 0, &referenced);
             value["desks"] = json!(desks);
@@ -868,14 +918,7 @@ fn panel_response(
             value
         })
         .collect();
-    let counts = snapshots
-        .iter()
-        .filter(|s| chat_group(&s.item).is_some_and(|id| stage_ids.contains(&id)))
-        .map(crate::data::snapshot::call_counts)
-        .fold((0, 0), |(running, review), (r, v)| {
-            (running + r, review + v)
-        });
-    let (running, review) = counts;
+    let at_work: usize = snapshots.iter().map(crate::data::snapshot::at_work).sum();
     let empty = if !managers.is_empty() {
         None
     } else if !data_exists {
@@ -883,9 +926,7 @@ fn panel_response(
     } else {
         Some("quiet")
     };
-    Response::json(
-        &json!({"version": 1, "counts": {"running": running, "review": review}, "managers": managers, "empty": empty}),
-    )
+    Response::json(&json!({"version": 1, "at_work": at_work, "managers": managers, "empty": empty}))
 }
 
 fn list_response(

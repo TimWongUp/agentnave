@@ -2,6 +2,7 @@
 //! (`dream-schedule.json`) and the last run with the last scheduled day it consumed
 //! (`dream-runs.json`). The service keeps its own dream diaries under `dreams/`.
 
+use crate::preferences::general::{text, text_for};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::{Value, json};
 use std::fs;
@@ -18,7 +19,7 @@ const RECENT_ADOPT_WINDOW_US: i64 = 24 * 60 * 60 * 1_000_000;
 const DEFAULT_TIME: (u32, u32) = (23, 30);
 const SEAT_MAX: usize = 128;
 const NAME_MAX: usize = 128;
-const AUDIT_RUN_KEYS: [&str; 15] = [
+const AUDIT_RUN_KEYS: [&str; 18] = [
     "version",
     "run_id",
     "scope",
@@ -26,6 +27,9 @@ const AUDIT_RUN_KEYS: [&str; 15] = [
     "day",
     "at",
     "status",
+    "status_code",
+    "reason_code",
+    "stats",
     "summary",
     "sources",
     "digests",
@@ -35,6 +39,47 @@ const AUDIT_RUN_KEYS: [&str; 15] = [
     "undone",
     "undone_at",
 ];
+
+const AUDIT_STAT_KEYS: [&str; 14] = [
+    "sources",
+    "applied",
+    "memory_applied",
+    "lesson_applied",
+    "added",
+    "removed",
+    "splits",
+    "unapplied",
+    "adoptable",
+    "deferred",
+    "unsliceable",
+    "promoted",
+    "replaced",
+    "retracted",
+];
+
+fn sanitize_audit_code(val: &Value) -> Option<Value> {
+    let text = val.as_str()?.trim();
+    if text.is_empty()
+        || text.len() > 64
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
+    {
+        return None;
+    }
+    Some(json!(text))
+}
+
+fn sanitize_audit_stats(val: &Value) -> Option<Value> {
+    let map = val.as_object()?;
+    let mut out = serde_json::Map::new();
+    for key in AUDIT_STAT_KEYS {
+        if let Some(n) = map.get(key).and_then(Value::as_u64) {
+            out.insert(key.to_owned(), json!(n));
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
 
 static RUNS_LOCK: Mutex<()> = Mutex::new(());
 
@@ -115,16 +160,24 @@ impl Default for Schedule {
 
 fn read_json(root: &Path, name: &str) -> Result<Option<Value>, String> {
     match fs::read(root.join(name)) {
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|error| format!("{name} 损坏：{error}")),
+        Ok(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+            text(
+                &format!("{name} 损坏：{error}"),
+                &format!("{name} is corrupted: {error}"),
+            )
+            .to_owned()
+        }),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(format!("无法读取 {name}：{error}")),
+        Err(error) => Err(text(
+            &format!("无法读取 {name}：{error}"),
+            &format!("Failed to read {name}: {error}"),
+        )
+        .to_owned()),
     }
 }
 
-fn parse_time(text: &str) -> Option<NaiveTime> {
-    let (h, m) = text.split_once(':')?;
+fn parse_time(raw: &str) -> Option<NaiveTime> {
+    let (h, m) = raw.split_once(':')?;
     if h.len() != 2 || m.len() != 2 {
         return None;
     }
@@ -142,7 +195,11 @@ fn parse_seat(value: &Value) -> Result<Option<String>, String> {
         {
             Ok(Some(seat.clone()))
         }
-        _ => Err("seat 必须是已有工位的 id 或 null".into()),
+        _ => Err(text(
+            "seat 必须是已有工位的 id 或 null",
+            "seat must be an existing seat ID or null",
+        )
+        .into()),
     }
 }
 
@@ -158,7 +215,11 @@ fn parse_name(doc: &serde_json::Map<String, Value>, key: &str) -> Result<Option<
         {
             Ok(Some(name.clone()))
         }
-        Some(_) => Err(format!("{key} 必须是非空字符串或 null")),
+        Some(_) => Err(text(
+            &format!("{key} 必须是非空字符串或 null"),
+            &format!("{key} must be a non-empty string or null"),
+        )
+        .to_owned()),
     }
 }
 
@@ -173,7 +234,11 @@ fn parse_target(doc: &serde_json::Map<String, Value>) -> Result<Option<Target>, 
     let direct = provider.is_some() || account.is_some() || model.is_some() || effort.is_some();
     if let Some(seat) = seat {
         if direct {
-            return Err("直选客户端与模型时不能同时带工位 seat".into());
+            return Err(text(
+                "直选客户端与模型时不能同时带工位 seat",
+                "Cannot specify seat together with a direct CLI and model pick",
+            )
+            .into());
         }
         return Ok(Some(Target::Seat(seat)));
     }
@@ -181,17 +246,32 @@ fn parse_target(doc: &serde_json::Map<String, Value>) -> Result<Option<Target>, 
         return Ok(None);
     }
     let (Some(provider), Some(model)) = (provider, model) else {
-        return Err("做梦要同时选好客户端 provider 和模型 model".into());
+        return Err(text(
+            "做梦要同时选好客户端 provider 和模型 model",
+            "Dreaming requires both a CLI provider and a model",
+        )
+        .into());
     };
     if !crate::providers::PROVIDERS.contains(&provider.as_str()) {
-        return Err(format!("不支持的客户端：{provider}"));
+        return Err(format!(
+            "{}{provider}",
+            text("不支持的客户端：", "Unsupported CLI: ")
+        ));
     }
     if let Some(account) = account.as_deref() {
         if !crate::accounts::valid_id(account) {
-            return Err("account 必须是已登记账号的 id 或 null".into());
+            return Err(text(
+                "account 必须是已登记账号的 id 或 null",
+                "account must be a registered account ID or null",
+            )
+            .into());
         }
         if !crate::accounts::takes_account(&provider) {
-            return Err(format!("{provider} 不支持指定账号"));
+            return Err(text(
+                &format!("{provider} 不支持指定账号"),
+                &format!("{provider} does not support specifying an account"),
+            )
+            .to_owned());
         }
     }
     Ok(Some(Target::Direct {
@@ -219,7 +299,11 @@ fn parse_collect_disabled_apps(
             let mut out = Vec::new();
             for item in items {
                 let Some(raw) = item.as_str() else {
-                    return Err("collect_disabled_apps 必须是字符串数组".into());
+                    return Err(text(
+                        "collect_disabled_apps 必须是字符串数组",
+                        "collect_disabled_apps must be an array of strings",
+                    )
+                    .into());
                 };
                 let normalized = raw.trim().to_ascii_lowercase();
                 if valid_app_key(&normalized) && !out.contains(&normalized) {
@@ -229,7 +313,11 @@ fn parse_collect_disabled_apps(
             out.sort();
             Ok(out)
         }
-        Some(_) => Err("collect_disabled_apps 必须是字符串数组".into()),
+        Some(_) => Err(text(
+            "collect_disabled_apps 必须是字符串数组",
+            "collect_disabled_apps must be an array of strings",
+        )
+        .into()),
     }
 }
 
@@ -237,7 +325,11 @@ fn parse_collect_disabled_apps(
 /// the pick as `provider`/`account`/`model`/`effort`, or the legacy `seat`.
 pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
     let Some(doc) = payload.as_object() else {
-        return Err("做梦设置必须是 JSON 对象".into());
+        return Err(text(
+            "做梦设置必须是 JSON 对象",
+            "Dream settings must be a JSON object",
+        )
+        .into());
     };
     if let Some(key) = doc.keys().find(|k| {
         !matches!(
@@ -255,27 +347,37 @@ pub(crate) fn validate(payload: &Value) -> Result<Schedule, String> {
                 | "effort"
         )
     }) {
-        return Err(format!("未知字段 {key}"));
+        return Err(text(&format!("未知字段 {key}"), &format!("Unknown field {key}")).to_owned());
     }
     if doc.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err("version 必须为 1".into());
+        return Err(text("version 必须为 1", "version must be 1").into());
     }
     let flag = |key: &str| match doc.get(key) {
         None => Ok(false),
         Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => Err(format!("{key} 必须是布尔值")),
+        Some(_) => Err(text(
+            &format!("{key} 必须是布尔值"),
+            &format!("{key} must be a boolean"),
+        )
+        .to_owned()),
     };
     let time = match doc.get("time") {
         None | Some(Value::Null) => {
             NaiveTime::from_hms_opt(DEFAULT_TIME.0, DEFAULT_TIME.1, 0).unwrap_or_default()
         }
-        Some(Value::String(text)) => parse_time(text).ok_or("time 必须是 HH:MM")?,
-        Some(_) => return Err("time 必须是 HH:MM".into()),
+        Some(Value::String(raw)) => {
+            parse_time(raw).ok_or_else(|| text("time 必须是 HH:MM", "time must be HH:MM"))?
+        }
+        Some(_) => return Err(text("time 必须是 HH:MM", "time must be HH:MM").into()),
     };
     let target = parse_target(doc)?;
     let enabled = flag("enabled")?;
     if enabled && target.is_none() {
-        return Err("打开自动整理前先选好客户端和模型".into());
+        return Err(text(
+            "打开自动整理前先选好客户端和模型",
+            "Choose a CLI and model before enabling automatic dreaming",
+        )
+        .into());
     }
     Ok(Schedule {
         enabled,
@@ -331,8 +433,13 @@ pub(crate) fn read_schedule_as(root: &Path, preview: bool) -> Result<Schedule, S
     if let Some(obj) = page.as_object_mut() {
         obj.remove("since");
     }
-    let mut schedule =
-        validate(&page).map_err(|error| format!("{SCHEDULE_FILE} 格式错误：{error}"))?;
+    let mut schedule = validate(&page).map_err(|error| {
+        text(
+            &format!("{SCHEDULE_FILE} 格式错误：{error}"),
+            &format!("{SCHEDULE_FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     schedule.since = doc["since"]
         .as_str()
         .and_then(|s| NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok());
@@ -412,12 +519,21 @@ pub(crate) fn has_actual_change(record: &Value) -> bool {
     }
     record["items"].as_array().is_some_and(|items| {
         items.iter().any(|item| {
-            item["status"] == "completed"
-                && !(item["bot"].is_null()
-                    && item["summary"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .contains("没有改动"))
+            if item["status"] == "completed" {
+                if let Some(changed) = item["changed"].as_bool() {
+                    return changed;
+                }
+                if let Some(applied) = item["stats"]["memory_applied"].as_u64() {
+                    return applied > 0;
+                }
+                if item["status_code"].as_str() == Some("no_changes") {
+                    return false;
+                }
+            }
+            let summary = item["summary"].as_str().unwrap_or_default();
+            let legacy_no_change = summary.contains(text_for("zh", "没有改动", "no changes"))
+                || summary.to_ascii_lowercase().contains("no changes");
+            item["status"] == "completed" && !(item["bot"].is_null() && legacy_no_change)
         })
     })
 }
@@ -477,6 +593,22 @@ pub(crate) fn has_completed_general(record: &Value) -> bool {
     })
 }
 
+/// Whether a finished run left every specialist item done, whatever became of the general one;
+/// with general memory off this gates the automatic cadence instead (ADR-0181).
+fn has_completed_specialists(record: &Value) -> bool {
+    let done = |item: &Value| matches!(item["status"].as_str(), Some("completed" | "skipped"));
+    let mut items = specialist_items(record).peekable();
+    record["state"] == "finished"
+        && record["error"].is_null()
+        && items.peek().is_some()
+        && items.all(done)
+}
+
+fn specialist_items(record: &Value) -> impl Iterator<Item = &Value> {
+    let items = record["items"].as_array().into_iter().flatten();
+    items.filter(|item| !item["bot"].is_null())
+}
+
 /// Last RFC3339 timestamp when a general-memory dream run completed cleanly.
 #[cfg(test)]
 pub(crate) fn last_completed_at(root: &Path) -> Option<String> {
@@ -486,8 +618,18 @@ pub(crate) fn last_completed_at(root: &Path) -> Option<String> {
 
 /// Timestamp used to gate automatic polling: returns `None` (bypassing the 6h shortcut) when
 /// the latest recorded run ended with a problem/conflict or left `not_run` items needing recovery.
-pub(crate) fn auto_gate_timestamp(root: &Path) -> Option<String> {
+/// Without `general` only what became of the specialists counts.
+pub(crate) fn auto_gate_timestamp(root: &Path, general: bool) -> Option<String> {
     let runs = read_runs(root).ok()?;
+    if !general {
+        let last = &runs["last"];
+        if specialist_items(last).next().is_some() && !has_completed_specialists(last) {
+            return None;
+        }
+        return runs["specialists_completed_at"]
+            .as_str()
+            .map(ToOwned::to_owned);
+    }
     if has_problem(&runs["last"]) || has_not_run(&runs["last"]) {
         return None;
     }
@@ -526,6 +668,11 @@ pub(crate) fn write_settled(root: &Path, settled: &Value) -> Result<(), String> 
     {
         runs["last_completed_at"] = json!(finished_at);
     }
+    if has_completed_specialists(settled)
+        && let Some(finished_at) = settled["finished_at"].as_str()
+    {
+        runs["specialists_completed_at"] = json!(finished_at);
+    }
     crate::data_files::write_atomic(root, RUNS_FILE, &runs)
 }
 
@@ -548,7 +695,7 @@ pub(crate) fn settle_interrupted(root: &Path) {
         }
     }
     if let Err(error) = crate::data_files::write_atomic(root, RUNS_FILE, &runs) {
-        eprintln!("无法记下中断的做梦：{error}");
+        eprintln!("Failed to record interrupted dream run: {error}");
     }
 }
 
@@ -588,11 +735,12 @@ fn has_recent_adopted(doc: &Value, now_us: i64) -> bool {
 /// plus any older run that still has an unadopted, undismissed resident-page proposal or an
 /// adopted proposal still within the 24-hour regret window.
 /// Only allowlisted audit fields are projected so no local absolute path ever leaks.
-pub(crate) fn read_audit_runs(root: &Path) -> Vec<Value> {
-    read_audit_runs_at(root, crate::memory::history::now_us())
+/// Only the runs of the extensions that are on are listed (ADR-0181).
+pub(crate) fn read_audit_runs(root: &Path, kinds: super::Kinds) -> Vec<Value> {
+    read_audit_runs_at(root, crate::memory::history::now_us(), kinds)
 }
 
-pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64) -> Vec<Value> {
+pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64, kinds: super::Kinds) -> Vec<Value> {
     let dir = root.join(DREAMS_DIR).join(AUDIT_RUNS_DIR);
     if !crate::bots::store::plain_dir(&dir) {
         return Vec::new();
@@ -637,10 +785,32 @@ pub(crate) fn read_audit_runs_at(root: &Path, now_us: i64) -> Vec<Value> {
         else {
             continue;
         };
+        let general = raw.get("bot").is_none_or(Value::is_null);
+        if !(if general {
+            kinds.general
+        } else {
+            kinds.specialists
+        }) {
+            continue;
+        }
         let mut projected = serde_json::Map::new();
         for key in AUDIT_RUN_KEYS {
             if let Some(val) = raw.get(key) {
-                projected.insert(key.to_owned(), val.clone());
+                match key {
+                    "status_code" | "reason_code" => {
+                        if let Some(clean) = sanitize_audit_code(val) {
+                            projected.insert(key.to_owned(), clean);
+                        }
+                    }
+                    "stats" => {
+                        if let Some(clean) = sanitize_audit_stats(val) {
+                            projected.insert(key.to_owned(), clean);
+                        }
+                    }
+                    _ => {
+                        projected.insert(key.to_owned(), val.clone());
+                    }
+                }
             }
         }
         records.push((at, run_id, Value::Object(projected)));

@@ -22,7 +22,13 @@ pub fn state(app: &AppHandle) -> Value {
     let enabled = match autostart::is_enabled(app) {
         Ok(enabled) => enabled,
         Err(error) => {
-            state["error"] = json!(format!("无法读取开机启动状态：{error}"));
+            state["error"] = json!(format!(
+                "{}{error}",
+                general::text(
+                    "无法读取开机启动状态：",
+                    "Failed to read launch-at-login state: "
+                )
+            ));
             false
         }
     };
@@ -48,14 +54,23 @@ pub fn request(app: &AppHandle, method: &str, action: Option<&str>, body: &[u8])
         return Response::json(&state(app));
     }
     if method != "POST" {
-        return Response::error(405, "此路由只接受 GET 或 POST");
+        return Response::error(
+            405,
+            general::text(
+                "此路由只接受 GET 或 POST",
+                "This route only accepts GET or POST",
+            ),
+        );
     }
     if action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error(
+            403,
+            general::text("缺少操作请求头", "Missing action request header"),
+        );
     }
     let payload: Value = match serde_json::from_slice(body) {
         Ok(value) => value,
-        Err(_) => return Response::error(400, "无效的 JSON"),
+        Err(_) => return Response::error(400, general::text("无效的 JSON", "Invalid JSON")),
     };
     let result = save(app, &payload);
     match result {
@@ -83,18 +98,43 @@ pub fn save(app: &AppHandle, payload: &Value) -> Result<Value, String> {
             if let Some(previous) = previous
                 && let Err(rollback) = autostart::set(app, previous)
             {
-                return Err(format!("{error}；恢复开机启动状态失败：{rollback}"));
+                return Err(general::text(
+                    &format!("{error}；恢复开机启动状态失败：{rollback}"),
+                    &format!("{error}; failed to restore launch-at-login state: {rollback}"),
+                )
+                .to_owned());
             }
             return Err(error);
         }
     };
-    apply(app).map_err(|error| format!("设置已保存，但应用失败：{error}"))?;
+    general::refresh_language_from(&document);
+    apply(app).map_err(|error| {
+        format!(
+            "{}{error}",
+            general::text(
+                "设置已保存，但应用失败：",
+                "Settings saved, but applying failed: "
+            )
+        )
+    })?;
     Ok(document)
+}
+
+pub(super) fn broadcast_payload(mut general: Value, locale: &str) -> Value {
+    let choice = general["language"].as_str().unwrap_or("system");
+    let resolved = if general::is_english_lang(general::resolved_language(choice, locale)) {
+        "en"
+    } else {
+        "zh-CN"
+    };
+    general["resolved_language"] = json!(resolved);
+    general
 }
 
 pub fn apply(app: &AppHandle) -> Result<(), String> {
     let mut general = general::current();
     general["autostart"] = json!(autostart::is_enabled(app)?);
+    let detail = broadcast_payload(general.clone(), &general::system_locale());
     app.set_theme(match general["theme"].as_str() {
         Some("light") => Some(tauri::Theme::Light),
         Some("dark") => Some(tauri::Theme::Dark),
@@ -106,25 +146,27 @@ pub fn apply(app: &AppHandle) -> Result<(), String> {
         *app.state::<Runtime>().scale.lock().unwrap() = general["scale"].as_u64().unwrap_or(100);
     }
     let script = format!(
-        "window.dispatchEvent(new CustomEvent('agentnave:preferences', {{detail: {general}}}));"
+        "window.dispatchEvent(new CustomEvent('agentnave:preferences', {{detail: {detail}}}));"
     );
     for window in app.webview_windows().values() {
         let _ = window.eval(&script);
     }
     let runtime = app.state::<Runtime>();
     for item in runtime.menu.lock().unwrap().iter() {
-        let (zh, en) = match item.id().as_ref() {
-            "open" => ("打开 AgentNave", "Open AgentNave"),
-            "settings" => ("设置…", "Settings…"),
-            "quit" => ("退出 AgentNave", "Quit AgentNave"),
+        let label = match item.id().as_ref() {
+            "open" => general::text("打开 AgentNave", "Open AgentNave"),
+            "settings" => general::text("设置…", "Settings…"),
+            "quit" => general::text("退出 AgentNave", "Quit AgentNave"),
             _ => continue,
         };
-        let _ = item.set_text(general::text(zh, en));
+        let _ = item.set_text(label);
     }
     if let Some(updates) = app.try_state::<crate::Updates>() {
         updates.refresh_label();
     }
-    refresh_working(app, &app.state::<crate::Tray>().reader.overview())
+    let overview = app.state::<crate::Tray>().reader.overview();
+    crate::refresh_tray_chrome(app, &overview);
+    refresh_working(app, &overview)
 }
 
 pub fn zoom(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -197,4 +239,29 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     app.manage(crate::Updates::new(check));
     *app.state::<Runtime>().menu.lock().unwrap() = vec![open, settings, quit];
     Ok(menu)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broadcast_payload_includes_resolved_html_language_for_system_and_explicit_choices() {
+        let system_zh = broadcast_payload(json!({"language": "system", "theme": "dark"}), "zh-CN");
+        assert_eq!(system_zh["language"], "system");
+        assert_eq!(system_zh["resolved_language"], "zh-CN");
+        assert_eq!(system_zh["theme"], "dark");
+
+        let system_en = broadcast_payload(json!({"language": "system"}), "en-US");
+        assert_eq!(system_en["resolved_language"], "en");
+
+        let system_other = broadcast_payload(json!({"language": "system"}), "ja-JP");
+        assert_eq!(system_other["resolved_language"], "en");
+
+        let explicit_en = broadcast_payload(json!({"language": "en"}), "zh-CN");
+        assert_eq!(explicit_en["resolved_language"], "en");
+
+        let explicit_zh = broadcast_payload(json!({"language": "zh"}), "en-US");
+        assert_eq!(explicit_zh["resolved_language"], "zh-CN");
+    }
 }

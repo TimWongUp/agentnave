@@ -1,6 +1,7 @@
-//! The office alone plays voice. The menu bar panel shows what it plays and what it listens to:
-//! the office publishes that, the panel draws it and sends its clicks back to the office.
+//! The office alone plays voice, and starts it. It publishes what it plays and listens to, so that
+//! the menu bar panel can stop it.
 
+use crate::preferences::general::text;
 use crate::response::Response;
 use serde_json::{Value, json};
 use std::sync::Mutex;
@@ -14,14 +15,11 @@ struct Player {
     shown: Option<Value>,
     /// The office numbers what it publishes; an older one arriving late is dropped.
     seq: u64,
-    /// A click that waits for the office to open.
-    waiting: Option<Value>,
 }
 
 static PLAYER: Mutex<Player> = Mutex::new(Player {
     shown: None,
     seq: 0,
-    waiting: None,
 });
 
 pub fn request(
@@ -36,17 +34,30 @@ pub fn request(
         ("GET", "/app/voice/player") => {
             Response::json(&PLAYER.lock().unwrap().shown.clone().unwrap_or(Value::Null))
         }
-        _ if method != "POST" => Response::error(405, "此操作只接受 POST"),
-        _ if action != Some("1") => Response::error(403, "缺少操作请求头"),
+        _ if method != "POST" => {
+            Response::error(405, text("此操作只接受 POST", "This action requires POST"))
+        }
+        _ if action != Some("1") => {
+            Response::error(403, text("缺少操作请求头", "Missing action header"))
+        }
         ("POST", "/app/voice/player") if label == OFFICE => match serde_json::from_slice(body) {
             Ok(shown) => {
                 published(app, shown);
                 Response::json(&json!({"ok": true}))
             }
-            Err(_) => Response::error(400, "播放状态格式不对"),
+            Err(_) => Response::error(
+                400,
+                text("播放状态格式不对", "Invalid playback status format"),
+            ),
         },
-        ("POST", "/app/voice/player/command") if label == PANEL => command(app, body),
-        _ => Response::error(403, "这个窗口不能操作语音播放"),
+        ("POST", "/app/voice/player/command") if label == PANEL => stop(app, body),
+        _ => Response::error(
+            403,
+            text(
+                "这个窗口不能操作语音播放",
+                "This window cannot control voice playback",
+            ),
+        ),
     }
 }
 
@@ -70,9 +81,9 @@ fn office_showing(app: &AppHandle) -> Option<tauri::WebviewWindow> {
 
 fn published(app: &AppHandle, shown: Value) {
     // A page that is leaving the office may still send one; only the office page counts.
-    let Some(office) = office_showing(app) else {
+    if office_showing(app).is_none() {
         return;
-    };
+    }
     let seq = shown["seq"].as_u64().unwrap_or(0);
     let mut player = PLAYER.lock().unwrap();
     if seq <= player.seq {
@@ -80,12 +91,8 @@ fn published(app: &AppHandle, shown: Value) {
     }
     player.seq = seq;
     player.shown = Some(shown.clone());
-    let waiting = player.waiting.take();
     drop(player);
     tell_panel(app, &shown);
-    if let Some(click) = waiting {
-        let _ = office.eval(event("agentnave:voice-command", &click));
-    }
 }
 
 fn tell_panel(app: &AppHandle, shown: &Value) {
@@ -94,57 +101,15 @@ fn tell_panel(app: &AppHandle, shown: &Value) {
     }
 }
 
-fn command(app: &AppHandle, body: &[u8]) -> Response {
-    let Ok(click) = serde_json::from_slice::<Value>(body) else {
-        return Response::error(400, "操作格式不对");
-    };
-    let kind = click["kind"].as_str().unwrap_or_default();
-    if !matches!(
-        kind,
-        "toggle"
-            | "previous"
-            | "next"
-            | "stop_all"
-            | "flip"
-            | "retry"
-            | "settings"
-            | "open"
-            | "locate"
-            | "listen"
-            | "unlisten"
-    ) {
-        return Response::error(400, "未知的语音操作");
+/// The panel's one control: end what plays and what is listened to.
+fn stop(app: &AppHandle, body: &[u8]) -> Response {
+    let click = serde_json::from_slice::<Value>(body).unwrap_or_default();
+    if click["kind"] != "stop_all" {
+        return Response::error(400, text("未知的语音操作", "Unknown voice action"));
     }
-    if kind == "settings" {
-        crate::window::hide_panel(app);
-        crate::window::open(app, OFFICE, "/settings/#voice-settings");
-        return Response::json(&json!({"ok": true}));
+    if let Some(office) = office_showing(app) {
+        let _ = office.eval(event("agentnave:voice-command", &click));
     }
-    // Until the office has published, its page cannot take a click yet.
-    let ready = PLAYER.lock().unwrap().shown.is_some();
-    let Some(office) = office_showing(app).filter(|_| ready) else {
-        // Listening opens the office out of sight and starts once it has published.
-        match kind {
-            "listen" => {
-                PLAYER.lock().unwrap().waiting = Some(click);
-                let opening = crate::window::open_office_hidden(app);
-                return Response::json(&json!({"ok": true, "opening": opening}));
-            }
-            // Stopping before the office opened just forgets the click.
-            "unlisten" | "stop_all" => {
-                PLAYER.lock().unwrap().waiting = None;
-                return Response::json(&json!({"ok": true}));
-            }
-            _ => {}
-        }
-        return Response::error(404, "办公室没有打开");
-    };
-    // Opening a conversation shows it in the office, which goes there in place and keeps playing.
-    if matches!(kind, "open" | "locate") {
-        crate::window::hide_panel(app);
-        crate::window::restore(app);
-    }
-    let _ = office.eval(event("agentnave:voice-command", &click));
     Response::json(&json!({"ok": true}))
 }
 

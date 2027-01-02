@@ -2,6 +2,7 @@
 //! on the user's machine: a browser sign-in registers this app, and the account's own token then
 //! asks `api.openai.com`. Tokens stay in `voice-keys.json`; the page only hears who signed in.
 use super::*;
+use crate::preferences::general::text;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::Digest;
@@ -16,6 +17,13 @@ const TOKEN: &str = "https://auth.openai.com/api/accounts/oauth/token";
 const DYNAMIC_CLIENT: &str = "dynamic_agent_client";
 const AGENT_NAME: &str = "AgentNave";
 const DIRECT_SCOPE: &str = "chatgpt.tokens.use.direct";
+
+fn switched_off_error() -> &'static str {
+    text(
+        "语音播报扩展已关闭，登录未完成",
+        "Voice playback extension is off; sign-in did not complete",
+    )
+}
 const SCOPES: &str =
     "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 /// OpenAI's own apps return here first; only the port of a loopback address may vary.
@@ -89,7 +97,8 @@ fn now() -> u64 {
 
 fn random(bytes: usize) -> Result<String, String> {
     let mut buffer = vec![0; bytes];
-    getrandom::fill(&mut buffer).map_err(|_| "无法生成登录随机数")?;
+    getrandom::fill(&mut buffer)
+        .map_err(|_| text("无法生成登录随机数", "Failed to generate sign-in nonce"))?;
     Ok(URL_SAFE_NO_PAD.encode(buffer))
 }
 
@@ -138,7 +147,8 @@ fn host_id(root: &Path) -> Result<String, String> {
         return Ok(host.to_string());
     }
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|_| "无法生成登录随机数")?;
+    getrandom::fill(&mut bytes)
+        .map_err(|_| text("无法生成登录随机数", "Failed to generate sign-in nonce"))?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -157,13 +167,22 @@ fn host_id(root: &Path) -> Result<String, String> {
     Ok(host)
 }
 
-/// Opens the browser and waits for it in the background; a newer sign-in replaces this one.
-pub(in crate::voice) fn start(root: &Path) -> Result<(), String> {
+/// Opens the browser and waits for it in the background; a newer sign-in replaces this one, and
+/// turning the voice extension off in `shared` ends it.
+pub(in crate::voice) fn start(root: &Path, shared: &Path) -> Result<(), String> {
     let host = host_id(root)?;
     let listener = TcpListener::bind(CALLBACK)
         .or_else(|_| TcpListener::bind("127.0.0.1:0"))
-        .map_err(|_| "无法开始登录：本机端口不可用")?;
-    let port = listener.local_addr().map_err(|_| "无法开始登录")?.port();
+        .map_err(|_| {
+            text(
+                "无法开始登录：本机端口不可用",
+                "Cannot start sign-in: local port is unavailable",
+            )
+        })?;
+    let port = listener
+        .local_addr()
+        .map_err(|_| text("无法开始登录", "Cannot start sign-in"))?
+        .port();
     let sign_in = SignIn {
         redirect: format!("http://127.0.0.1:{port}/auth/callback"),
         state: random(24)?,
@@ -171,6 +190,7 @@ pub(in crate::voice) fn start(root: &Path) -> Result<(), String> {
         verifier: random(48)?,
         host,
         root: root.to_path_buf(),
+        shared: shared.to_path_buf(),
     };
     let url = authorize_url(
         &sign_in.redirect,
@@ -205,20 +225,30 @@ struct SignIn {
     verifier: String,
     host: String,
     root: PathBuf,
+    shared: PathBuf,
 }
 
 impl SignIn {
+    /// Settings that cannot be read for a moment do not end a sign-in the user is in the middle of.
+    fn switched_off(&self) -> bool {
+        crate::settings::extension(&self.shared, "voice") == Some(false)
+    }
+
     fn wait(&self, listener: &TcpListener, generation: u64) -> Result<(), String> {
         listener
             .set_nonblocking(true)
-            .map_err(|_| "无法等待登录结果")?;
+            .map_err(|_| text("无法等待登录结果", "Cannot wait for sign-in result"))?;
         let deadline = std::time::Instant::now() + SIGN_IN_TIMEOUT;
         loop {
-            if flow().generation != generation {
+            if flow().generation != generation || self.switched_off() {
                 return Ok(());
             }
             if std::time::Instant::now() >= deadline {
-                return Err("登录已超时，请重新开始".into());
+                return Err(text(
+                    "登录已超时，请重新开始",
+                    "Sign-in timed out; please start again",
+                )
+                .into());
             }
             let Ok((mut stream, _)) = listener.accept() else {
                 std::thread::sleep(Duration::from_millis(100));
@@ -233,17 +263,26 @@ impl SignIn {
                 answer(
                     &mut stream,
                     "400 Bad Request",
-                    "登录未完成，请回到 AgentNave 重试。",
+                    text(
+                        "登录未完成，请回到 AgentNave 重试。",
+                        "Sign-in did not complete. Return to AgentNave and try again.",
+                    ),
                 );
                 continue;
             }
             let result = self.finish(&query, generation);
-            let text = if result.is_ok() {
-                "已登录，可以关闭这个页面。"
+            let message = if result.is_ok() {
+                text(
+                    "已登录，可以关闭这个页面。",
+                    "Signed in. You can close this page.",
+                )
             } else {
-                "登录未完成，请回到 AgentNave 重试。"
+                text(
+                    "登录未完成，请回到 AgentNave 重试。",
+                    "Sign-in did not complete. Return to AgentNave and try again.",
+                )
             };
-            answer(&mut stream, "200 OK", text);
+            answer(&mut stream, "200 OK", message);
             return result;
         }
     }
@@ -251,12 +290,28 @@ impl SignIn {
     fn finish(&self, query: &str, generation: u64) -> Result<(), String> {
         if let Some(error) = value(query, "error") {
             let detail = value(query, "error_description").unwrap_or(error);
-            return Err(format!("OpenAI 未完成登录：{detail}"));
+            return Err(format!(
+                "{}{detail}",
+                text("OpenAI 未完成登录：", "OpenAI did not complete sign-in: ")
+            ));
         }
-        let code = value(query, "code").ok_or("OpenAI 没有返回登录结果")?;
+        let code = value(query, "code").ok_or_else(|| {
+            text(
+                "OpenAI 没有返回登录结果",
+                "OpenAI did not return a sign-in result",
+            )
+        })?;
         let client = value(query, "client_id")
             .filter(|client| !client.trim().is_empty())
-            .ok_or("OpenAI 没有完成注册，请重新登录")?;
+            .ok_or_else(|| {
+                text(
+                    "OpenAI 没有完成注册，请重新登录",
+                    "OpenAI did not finish client registration; please sign in again",
+                )
+            })?;
+        if self.switched_off() {
+            return Err(switched_off_error().into());
+        }
         let reply = post_token(
             TOKEN,
             &[
@@ -268,12 +323,18 @@ impl SignIn {
                 ("resource", API),
             ],
         )?;
-        let id = reply["id_token"]
-            .as_str()
-            .ok_or("OpenAI 没有返回账号信息")?;
+        let id = reply["id_token"].as_str().ok_or_else(|| {
+            text(
+                "OpenAI 没有返回账号信息",
+                "OpenAI did not return account information",
+            )
+        })?;
         let user = checked_user(id, &client, &self.nonce)?;
         let mut account = account_from(&reply, &client, &self.host, &user)?;
         account["plan"] = json!(plan(&[id, account["access"].as_str().unwrap_or("")]));
+        if self.switched_off() {
+            return Err(switched_off_error().into());
+        }
         save_login(&self.root, generation, account)
     }
 }
@@ -282,7 +343,11 @@ fn save_login(root: &Path, generation: u64, account: Value) -> Result<(), String
     storage::edit_keys(root, |keys| {
         let flow = flow();
         if flow.generation != generation {
-            return Err("请先用 ChatGPT 账号登录".into());
+            return Err(text(
+                "请先用 ChatGPT 账号登录",
+                "Sign in with your ChatGPT account first",
+            )
+            .into());
         }
         keys["chatgpt"] = account;
         Ok(())
@@ -344,23 +409,42 @@ fn checked_user(id_token: &str, client: &str, nonce: &str) -> Result<String, Str
         .nth(1)
         .and_then(|part| URL_SAFE_NO_PAD.decode(part).ok())
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .ok_or("OpenAI 返回的账号信息无法读取")?;
+        .ok_or_else(|| {
+            text(
+                "OpenAI 返回的账号信息无法读取",
+                "Could not read the account information returned by OpenAI",
+            )
+        })?;
     let issuer = claims["iss"].as_str().unwrap_or("").trim_end_matches('/');
     let audience = claims["aud"].as_str() == Some(client)
         || claims["aud"]
             .as_array()
             .is_some_and(|all| all.iter().any(|one| one.as_str() == Some(client)));
     if issuer != ISSUER || !audience || claims["nonce"].as_str() != Some(nonce) {
-        return Err("OpenAI 返回的账号信息与这次登录不符".into());
+        return Err(text(
+            "OpenAI 返回的账号信息与这次登录不符",
+            "Account information returned by OpenAI does not match this sign-in",
+        )
+        .into());
     }
     if claims["exp"].as_u64().is_some_and(|exp| exp + 60 < now()) {
-        return Err("OpenAI 返回的账号信息已过期".into());
+        return Err(text(
+            "OpenAI 返回的账号信息已过期",
+            "Account information returned by OpenAI has expired",
+        )
+        .into());
     }
     claims["email"]
         .as_str()
         .or(claims["sub"].as_str())
         .map(str::to_string)
-        .ok_or("OpenAI 没有说明登录的账号".into())
+        .ok_or_else(|| {
+            text(
+                "OpenAI 没有说明登录的账号",
+                "OpenAI did not identify the signed-in account",
+            )
+            .into()
+        })
 }
 
 /// The ChatGPT plan a token names, "" when none does.
@@ -382,18 +466,27 @@ fn account_from(reply: &Value, client: &str, host: &str, user: &str) -> Result<V
     let access = reply["access_token"].as_str().filter(|t| !t.is_empty());
     let refresh = reply["refresh_token"].as_str().filter(|t| !t.is_empty());
     let (Some(access), Some(refresh)) = (access, refresh) else {
-        return Err("OpenAI 没有返回令牌".into());
+        return Err(text("OpenAI 没有返回令牌", "OpenAI did not return a token").into());
     };
     let lifetime = reply["expires_in"]
         .as_f64()
         .filter(|seconds| *seconds > 0.0);
-    let lifetime = lifetime.ok_or("OpenAI 的令牌没有有效期")?;
+    let lifetime = lifetime.ok_or_else(|| {
+        text(
+            "OpenAI 的令牌没有有效期",
+            "OpenAI token is missing an expiration time",
+        )
+    })?;
     let granted = reply["scope"].as_str().unwrap_or("");
     if !granted
         .split_whitespace()
         .any(|scope| scope == DIRECT_SCOPE)
     {
-        return Err("这个 ChatGPT 账号不能通过 API 使用订阅".into());
+        return Err(text(
+            "这个 ChatGPT 账号不能通过 API 使用订阅",
+            "This ChatGPT account cannot use its subscription via API",
+        )
+        .into());
     }
     Ok(json!({
         "client": client,
@@ -414,7 +507,11 @@ pub(super) fn access_token(root: &Path) -> Result<Account, String> {
         account["refresh"].as_str(),
         account["client"].as_str(),
     ) else {
-        return Err("请先用 ChatGPT 账号登录".into());
+        return Err(text(
+            "请先用 ChatGPT 账号登录",
+            "Sign in with your ChatGPT account first",
+        )
+        .into());
     };
     if account["expires"].as_u64().unwrap_or(0) > now() + MARGIN_SECONDS {
         return Ok(Account::from(&account, access));
@@ -431,16 +528,32 @@ pub(super) fn access_token(root: &Path) -> Result<Account, String> {
     let reply = match reply {
         Ok(reply) => reply,
         Err(error) if DEAD.iter().any(|code| error.contains(code)) => {
-            return Err("ChatGPT 登录已失效，请重新登录".into());
+            return Err(text(
+                "ChatGPT 登录已失效，请重新登录",
+                "ChatGPT sign-in has expired; please sign in again",
+            )
+            .into());
         }
         Err(error) if error.contains("invalid_client") => {
-            return Err("OpenAI 已不认这次登录注册的应用，请重新登录".into());
+            return Err(text(
+                "OpenAI 已不认这次登录注册的应用，请重新登录",
+                "OpenAI no longer recognizes this app registration; please sign in again",
+            )
+            .into());
         }
         // A hiccup: the token in hand still works until it expires.
         Err(_) if account["expires"].as_u64().unwrap_or(0) > now() => {
             return Ok(Account::from(&account, access));
         }
-        Err(error) => return Err(format!("ChatGPT 令牌刷新失败：{error}")),
+        Err(error) => {
+            if parse_coded_err(&error).is_some() {
+                return Err(error);
+            }
+            return Err(coded_err(
+                "voice.auth_failed",
+                format!("ChatGPT token refresh failed: {error}"),
+            ));
+        }
     };
     let host = account["host"].as_str().unwrap_or("");
     let user = account["user"].as_str().unwrap_or("");
@@ -465,7 +578,11 @@ pub(super) fn access_token(root: &Path) -> Result<Account, String> {
 fn save_refresh(root: &Path, refresh: &str, fresh: &Value) -> Result<(), String> {
     storage::edit_keys(root, |keys| {
         if keys["chatgpt"]["refresh"].as_str() != Some(refresh) {
-            return Err("请先用 ChatGPT 账号登录".into());
+            return Err(text(
+                "请先用 ChatGPT 账号登录",
+                "Sign in with your ChatGPT account first",
+            )
+            .into());
         }
         keys["chatgpt"] = fresh.clone();
         Ok(())
@@ -546,7 +663,9 @@ pub(super) fn respond_at(
     }
     let http_client =
         if reqwest::Url::parse(base).is_ok_and(|url| crate::endpoint::is_loopback_url(&url)) {
-            LOCAL_SUMMARY_CLIENT.clone()?
+            LOCAL_SUMMARY_CLIENT
+                .clone()
+                .map_err(|()| summary_client_error())?
         } else {
             client()?
         };
@@ -590,21 +709,41 @@ pub(super) fn conversation_key(instructions: &str, input: &Value) -> String {
 fn explain(error: String) -> String {
     let said = |code: &str| error.contains(code);
     if said("subscription_sharing_usage_limit_exceeded") {
-        "ChatGPT 订阅额度已用完（与 ChatGPT 及其他使用它的应用共用）".into()
+        text(
+            "ChatGPT 订阅额度已用完（与 ChatGPT 及其他使用它的应用共用）",
+            "ChatGPT subscription usage limit reached (shared with ChatGPT and other connected apps)",
+        )
+        .into()
     } else if said("subscription_sharing_usage_unavailable")
         || said("subscription_sharing_user_unavailable")
     {
-        "OpenAI 暂时无法确认这个账号的额度，请稍后再试".into()
+        text(
+            "OpenAI 暂时无法确认这个账号的额度，请稍后再试",
+            "OpenAI could not verify this account's quota right now; please try again later",
+        )
+        .into()
     } else if said("subscription_sharing_user_not_eligible") {
-        "这个 ChatGPT 账号的套餐不能通过 API 使用".into()
+        text(
+            "这个 ChatGPT 账号的套餐不能通过 API 使用",
+            "This ChatGPT account's plan cannot be used via API",
+        )
+        .into()
     } else if said("subscription_sharing_unsupported_capability")
         || said("subscription_sharing_route_not_supported")
     {
-        "ChatGPT 登录不能使用这项请求".into()
+        text(
+            "ChatGPT 登录不能使用这项请求",
+            "ChatGPT sign-in does not support this request",
+        )
+        .into()
     } else if said("subscription_sharing_invalid_user") || said("401") {
-        "ChatGPT 登录已失效，请重新登录".into()
+        text(
+            "ChatGPT 登录已失效，请重新登录",
+            "ChatGPT sign-in has expired; please sign in again",
+        )
+        .into()
     } else if said("chatpass_v2_") {
-        "ChatGPT 拒绝了这个账号".into()
+        text("ChatGPT 拒绝了这个账号", "ChatGPT rejected this account").into()
     } else {
         error
     }
@@ -652,7 +791,11 @@ fn fetch_models(base: &str, token: &str) -> Result<Vec<SummaryModel>, String> {
         }
     }
     if models.is_empty() {
-        return Err("ChatGPT 没有为这个账号列出模型".into());
+        return Err(text(
+            "ChatGPT 没有为这个账号列出模型",
+            "ChatGPT returned no models for this account",
+        )
+        .into());
     }
     Ok(models)
 }
@@ -722,35 +865,75 @@ pub(super) fn effort_with_ttl(
     }
     match levels {
         Some(levels) if levels.iter().any(|level| level == selected) => Ok(Some(selected.into())),
-        _ => Err(format!("所选摘要模型不支持努力程度“{selected}”")),
+        _ => Err(text(
+            &format!("所选摘要模型不支持努力程度“{selected}”"),
+            &format!("The selected summary model does not support effort \"{selected}\""),
+        )
+        .into()),
     }
 }
 
 /// The text of a Responses event stream.
 fn stream_text(stream: &str) -> Result<String, String> {
-    let mut text = String::new();
+    let mut output_text = String::new();
     for data in stream.lines().filter_map(|line| line.strip_prefix("data:")) {
         let Ok(event) = serde_json::from_str::<Value>(data.trim()) else {
             continue;
         };
         match event["type"].as_str().unwrap_or("") {
-            "response.output_text.delta" => text.push_str(event["delta"].as_str().unwrap_or("")),
+            "response.output_text.delta" => {
+                output_text.push_str(event["delta"].as_str().unwrap_or(""))
+            }
             "response.failed" | "error" => {
                 let reason = event["response"]["error"]["message"]
                     .as_str()
                     .or(event["message"].as_str())
-                    .unwrap_or("摘要失败");
-                return Err(format!("ChatGPT 返回错误：{reason}"));
+                    .unwrap_or_else(|| text("摘要失败", "Summary failed"));
+                return Err(format!(
+                    "{}{reason}",
+                    text("ChatGPT 返回错误：", "ChatGPT returned an error: ")
+                ));
             }
             _ => {}
         }
     }
-    Ok(text)
+    Ok(output_text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turning_the_extension_off_ends_a_sign_in_under_way() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::write(
+            root.join("settings.json"),
+            r#"{"version":1,"extensions":{"voice":false}}"#,
+        )
+        .unwrap();
+        let sign_in = SignIn {
+            redirect: String::new(),
+            state: "s".into(),
+            nonce: "n".into(),
+            verifier: "v".into(),
+            host: "h".into(),
+            root: root.to_path_buf(),
+            shared: root.to_path_buf(),
+        };
+        // Refused before the code is sent anywhere.
+        assert_eq!(
+            sign_in.finish("code=c&client_id=i", 0).unwrap_err(),
+            switched_off_error()
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let generation = flow().generation;
+        let started = Instant::now();
+        sign_in.wait(&listener, generation).unwrap();
+        assert!(started.elapsed() < SIGN_IN_TIMEOUT / 2);
+        assert!(!root.join("voice-keys.json").exists());
+    }
 
     #[test]
     fn sign_out_rejects_in_flight_refreshes_and_login_callbacks() {

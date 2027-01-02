@@ -124,7 +124,11 @@ struct Inhibitor;
 impl Inhibitor {
     fn set(&mut self, enabled: bool) -> Result<(), String> {
         if enabled {
-            Err("此系统不支持阻止睡眠".into())
+            Err(super::general::text(
+                "此系统不支持阻止睡眠",
+                "Preventing sleep is not supported on this system",
+            )
+            .into())
         } else {
             Ok(())
         }

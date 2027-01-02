@@ -5,7 +5,7 @@ const PHRASE: &str = "大家好，我先说一下我的看法。";
 
 fn save(engine: &str, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
-        return Err(format!("{engine} 未返回音频"));
+        return Err(format!("{engine} did not return audio"));
     }
     let directory = std::env::var_os("AGENTNAVE_VOICE_LIVE_DIR")
         .map(PathBuf::from)
@@ -18,41 +18,45 @@ fn save(engine: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 #[test]
-#[ignore = "真实 ElevenLabs 合成，消耗额度，需要显式授权"]
+#[ignore = "Live ElevenLabs synthesis consumes quota and requires explicit authorization"]
 fn elevenlabs_live() -> Result<(), String> {
     let Ok(key) = std::env::var("ELEVENLABS_API_KEY") else {
-        eprintln!("ElevenLabs: 跳过（ELEVENLABS_API_KEY 不存在）");
+        eprintln!("ElevenLabs: skipped (ELEVENLABS_API_KEY is not set)");
         return Ok(());
     };
     if key.trim().is_empty() {
-        eprintln!("ElevenLabs: 跳过（ELEVENLABS_API_KEY 为空）");
+        eprintln!("ElevenLabs: skipped (ELEVENLABS_API_KEY is empty)");
         return Ok(());
     }
     let voices = elevenlabs::voices(&key)?;
-    eprintln!("ElevenLabs: {} 个音色", voices.len());
-    let voice = voices.first().ok_or("ElevenLabs 未返回可用音色")?;
+    eprintln!("ElevenLabs: {} voices", voices.len());
+    let voice = voices
+        .first()
+        .ok_or("ElevenLabs did not return any available voices")?;
     let audio = elevenlabs::synthesize(&key, elevenlabs::DEFAULT_MODEL, &voice.id, PHRASE)?;
     save("elevenlabs", &audio)
 }
 
 #[test]
-#[ignore = "真实 MiniMax 合成，消耗额度，需要显式授权"]
+#[ignore = "Live MiniMax synthesis consumes quota and requires explicit authorization"]
 fn minimax_live() -> Result<(), String> {
     let Ok(key) = std::env::var("MINIMAX_API_KEY") else {
-        eprintln!("MiniMax: 跳过（MINIMAX_API_KEY 不存在）");
+        eprintln!("MiniMax: skipped (MINIMAX_API_KEY is not set)");
         return Ok(());
     };
     if key.trim().is_empty() {
-        eprintln!("MiniMax: 跳过（MINIMAX_API_KEY 为空）");
+        eprintln!("MiniMax: skipped (MINIMAX_API_KEY is empty)");
         return Ok(());
     }
     let region = std::env::var("MINIMAX_REGION").unwrap_or_else(|_| "cn".into());
     if !matches!(region.as_str(), "cn" | "global") {
-        return Err("MINIMAX_REGION 必须为 cn 或 global".into());
+        return Err("MINIMAX_REGION must be cn or global".into());
     }
     let voices = minimax::voices(&key, &region)?;
-    eprintln!("MiniMax: {} 个音色（{region}）", voices.len());
-    let voice = voices.first().ok_or("MiniMax 未返回可用音色")?;
+    eprintln!("MiniMax: {} voices ({region})", voices.len());
+    let voice = voices
+        .first()
+        .ok_or("MiniMax did not return any available voices")?;
     let audio = minimax::synthesize(&key, minimax::DEFAULT_MODEL, &voice.id, PHRASE, &region)?;
     save("minimax", &audio)
 }

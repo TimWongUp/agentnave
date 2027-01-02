@@ -1,5 +1,6 @@
 //! Git execution with hooks, filters, and fsmonitor neutralized (ADR-0085, ADR-0098).
 
+use crate::preferences::general::text;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -105,7 +106,15 @@ impl GitRunner {
         let empty_hooks = tempfile::Builder::new()
             .prefix("agentnave-empty-hooks-")
             .tempdir_in(crate::temp_dir::usable())
-            .map_err(|e| format!("无法创建临时 hooks 目录：{e}"))?;
+            .map_err(|e| {
+                format!(
+                    "{}{e}",
+                    text(
+                        "无法创建临时 hooks 目录：",
+                        "Cannot create a temporary hooks directory: "
+                    )
+                )
+            })?;
         Ok(Self { empty_hooks })
     }
 
@@ -229,7 +238,13 @@ impl GitRunner {
             }
             for name in names {
                 if name.contains('=') {
-                    return Err(format!("不支持的 Git filter 驱动名：{name}"));
+                    return Err(format!(
+                        "{}{name}",
+                        text(
+                            "不支持的 Git filter 驱动名：",
+                            "Unsupported Git filter driver name: "
+                        )
+                    ));
                 }
                 for prop in ["clean", "smudge", "process"] {
                     cmd.args(["-c", &format!("filter.{name}.{prop}=")]);
@@ -250,14 +265,26 @@ impl GitRunner {
             Ok(out) => out,
             Err(OutputError::Timeout) => {
                 let op = args.first().copied().unwrap_or_default().to_string_lossy();
-                return Err(format!("git {op} 执行超时"));
+                return Err(text(
+                    &format!("git {op} 执行超时"),
+                    &format!("git {op} timed out"),
+                )
+                .to_owned());
             }
-            Err(OutputError::Io(e)) => return Err(format!("无法执行 git：{e}")),
-            Err(OutputError::Reader) => return Err("读取 git 输出失败".to_owned()),
+            Err(OutputError::Io(e)) => {
+                return Err(format!("{}{e}", text("无法执行 git：", "Cannot run Git: ")));
+            }
+            Err(OutputError::Reader) => {
+                return Err(text("读取 git 输出失败", "Failed to read Git output").to_owned());
+            }
         };
         if out.stdout.len() > MAX_GIT_OUTPUT_BYTES {
             let op = args.first().copied().unwrap_or_default().to_string_lossy();
-            return Err(format!("git {op} 输出超出上限"));
+            return Err(text(
+                &format!("git {op} 输出超出上限"),
+                &format!("git {op} output exceeded the limit"),
+            )
+            .to_owned());
         }
         let code = out.status.code().unwrap_or(-1);
         if !allowed_exit_codes.contains(&code) {
@@ -266,7 +293,7 @@ impl GitRunner {
             let detail = match (stderr.is_empty(), stdout.is_empty()) {
                 (false, _) => stderr,
                 (true, false) => stdout,
-                (true, true) => format!("退出码 {code}"),
+                (true, true) => format!("{}{code}", text("退出码 ", "exit code ")),
             };
             let op = args
                 .iter()
@@ -274,7 +301,11 @@ impl GitRunner {
                 .map(|arg| arg.to_string_lossy())
                 .collect::<Vec<_>>()
                 .join(" ");
-            return Err(format!("git {op} 失败：{detail}"));
+            return Err(text(
+                &format!("git {op} 失败：{detail}"),
+                &format!("git {op} failed: {detail}"),
+            )
+            .to_owned());
         }
         Ok(GitOutput {
             code,
@@ -296,7 +327,10 @@ impl GitRunner {
             }
             let key_bytes = item.split(|&b| b == b'\n').next().unwrap_or_default();
             let key = std::str::from_utf8(key_bytes).map_err(|_| {
-                "Git filter 配置键包含非 UTF-8 字节，无法安全禁用，已拒绝操作".to_owned()
+                text(
+                    "Git filter 配置键包含非 UTF-8 字节，无法安全禁用，已拒绝操作",
+                    "Operation blocked because a Git filter key contains invalid UTF-8 and the filter cannot be disabled safely",
+                ).to_owned()
             })?;
             if let Some(rest) = key.strip_prefix("filter.")
                 && let Some((driver, _prop)) = rest.rsplit_once('.')

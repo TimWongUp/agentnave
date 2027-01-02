@@ -19,12 +19,14 @@ from functools import partial
 from pathlib import Path
 
 from agentnave.accounts import Account, AccountsFile
+from agentnave.dream_ledger import DEFAULT_DREAM_LANG, DreamLang, pick_text
 from agentnave.members import SettingsFileError, read_memory_settings
 from agentnave.read_snapshot import read_utf8, shared
 
 MAX_GLOBAL_RULES_CHARS = 8_000
 _MAX_RULE_FILE_BYTES = 256 * 1024
 TRUNCATION_NOTE = "（全局规则较长，已按上限截断，其余未展示）"
+TRUNCATION_NOTE_EN = "(Global rules were long and truncated to the limit; remaining rules omitted.)"
 
 _MANAGED_MARKER = re.compile(
     r"<!--\s*AGENTNAVE(:MEMORY)?:(START|END)\s*-->",
@@ -56,6 +58,7 @@ _HOST_ORDER = (
     "pi",
     "deepseek",
     "hermes",
+    "opencode",
     "zcode",
 )
 
@@ -184,6 +187,12 @@ def _host_groups(
         return [
             (partial(_fixed, home / ".dsh"), ("AGENTS.md",), False),
             (partial(_env_root, env, "DSH_AGENTS_HOME", home / ".agents"), ("AGENTS.md",), False),
+        ]
+    if boss == "opencode":
+        xdg = env.get("XDG_CONFIG_HOME", "").strip()
+        default_dir = _absolute(xdg) / "opencode" if xdg else home / ".config" / "opencode"
+        return [
+            (partial(_env_root, env, "OPENCODE_CONFIG_DIR", default_dir), ("AGENTS.md",), False)
         ]
     if boss == "zcode":
         return [(partial(_fixed, home / ".zcode"), ("AGENTS.md",), False)]
@@ -347,38 +356,42 @@ def _closing_fence(text: str) -> str | None:
     return open_fence
 
 
-def _render(units: Sequence[str], truncated: bool) -> str:
+def _truncation_note(lang: DreamLang = DEFAULT_DREAM_LANG) -> str:
+    return pick_text(lang, TRUNCATION_NOTE, TRUNCATION_NOTE_EN)
+
+
+def _render(units: Sequence[str], truncated: bool, *, lang: DreamLang = DEFAULT_DREAM_LANG) -> str:
     """Join units, close any code block left open, then append the truncation note."""
     text = "\n".join(units).strip()
     if not text:
         return ""
     if fence := _closing_fence(text):
         text = f"{text}\n{fence}"
-    return f"{text}\n{TRUNCATION_NOTE}" if truncated else text
+    return f"{text}\n{_truncation_note(lang)}" if truncated else text
 
 
-def _fit(units: Sequence[str], max_chars: int) -> str:
+def _fit(units: Sequence[str], max_chars: int, *, lang: DreamLang = DEFAULT_DREAM_LANG) -> str:
     """Render whole units within `max_chars`; the note and any closing fence fit inside it."""
     if sum(len(unit) + 1 for unit in units) - 1 <= max_chars:
-        full = _render(units, False)
+        full = _render(units, False, lang=lang)
         if len(full) <= max_chars:
             return full
     body: list[str] = []
     for unit in units:
-        if len(_render([*body, unit], True)) > max_chars:
+        if len(_render([*body, unit], True, lang=lang)) > max_chars:
             break
         body.append(unit)
     if not body and units:
         # Not even the first unit fits: keep its head, shrinking until the closing fence fits too.
-        budget = max_chars - len(TRUNCATION_NOTE) - 1
+        budget = max_chars - len(_truncation_note(lang)) - 1
         while budget > 0:
             piece = units[0][:budget].rstrip()
-            over = len(_render([piece], True)) - max_chars
+            over = len(_render([piece], True, lang=lang)) - max_chars
             if over <= 0:
                 body = [piece]
                 break
             budget -= over
-    return _render(body, True)
+    return _render(body, True, lang=lang)
 
 
 def read_global_rules_reference(
@@ -387,6 +400,7 @@ def read_global_rules_reference(
     home: Path | None = None,
     env: Mapping[str, str] | None = None,
     max_chars: int = MAX_GLOBAL_RULES_CHARS,
+    lang: DreamLang = DEFAULT_DREAM_LANG,
 ) -> str | None:
     """Collect deduplicated user global rules for hosts enabled in `settings.memory.apps`.
 
@@ -422,4 +436,4 @@ def read_global_rules_reference(
         seen_file_hashes.add(file_hash)
         collected.extend(_extract_unique_units(stripped, seen_units))
 
-    return _fit(collected, max_chars) or None
+    return _fit(collected, max_chars, lang=lang) or None

@@ -32,6 +32,7 @@ from agentnave.adapters.base import (
     parse_json_object,
     parse_steer_ack_event,
     resolve_executable,
+    session_field,
 )
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import claude_reset
@@ -41,6 +42,7 @@ from agentnave.models import (
     InvocationRequest,
     InvocationStatus,
     ProviderActivity,
+    token_usage,
 )
 from agentnave.native_prompts import NativePrompt, encode_answer, prompt_from_event
 from agentnave.native_sessions import assistant_model
@@ -265,6 +267,9 @@ class ClaudeAdapter(AdapterHooks):
 
     def can_answer_questions(self, request: InvocationRequest) -> bool:
         return True
+
+    def terminal_event(self, event: dict[str, object]) -> bool:
+        return event.get("type") == "result"
 
     def prompt_event(self, event: dict[str, object]) -> NativePrompt | None:
         return prompt_from_event(event)
@@ -525,6 +530,9 @@ class ClaudeAdapter(AdapterHooks):
             "channel; unset it for the account's own subscription"
         ]
 
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "session_id")
+
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         stdout_text = stdout.decode(errors="replace").strip()
         events = parse_json_lines(stdout_text)
@@ -564,6 +572,18 @@ class ClaudeAdapter(AdapterHooks):
             else ()
         )
 
+        raw_usage = object_dict(payload.get("usage"))
+        usage = token_usage(
+            input_tokens=raw_usage.get("input_tokens"),
+            output_tokens=raw_usage.get("output_tokens"),
+            cached_input_tokens=raw_usage.get(
+                "cache_read_input_tokens", raw_usage.get("cached_input_tokens")
+            ),
+            reasoning_output_tokens=raw_usage.get("reasoning_output_tokens"),
+            total_tokens=raw_usage.get("total_tokens"),
+            cost_usd=payload.get("total_cost_usd", payload.get("cost_usd")),
+        )
+
         if not isinstance(session_id, str):
             session_id = None
         has_permission_denials = False
@@ -583,7 +603,7 @@ class ClaudeAdapter(AdapterHooks):
             )
             warnings = runtime_warnings + ((self._denials_warning(denials),) if denials else ())
             return ParsedProviderResult(
-                InvocationStatus.SUCCEEDED, output, session_id, warnings=warnings
+                InvocationStatus.SUCCEEDED, output, session_id, warnings=warnings, usage=usage
             )
 
         if refused:
@@ -604,4 +624,6 @@ class ClaudeAdapter(AdapterHooks):
                 if message.lower().startswith("not logged in")
                 else failure_status(message)
             )
-        return ParsedProviderResult(status, output, session_id, message, runtime_warnings)
+        return ParsedProviderResult(
+            status, output, session_id, message, runtime_warnings, usage=usage
+        )

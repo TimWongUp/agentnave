@@ -2,6 +2,7 @@
 //! included, is moved whole into the App's backups and replaced. A version marker alone never proves an App copy; only a
 //! Skill folder reached through a linked parent is left alone, since writing there lands elsewhere.
 use super::{VERSION, backup};
+use crate::preferences::general::text;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -84,16 +85,32 @@ fn collect_files(
     dir: &Path,
     out: &mut BTreeMap<String, (PathBuf, u64, SystemTime)>,
 ) -> Result<(), String> {
-    let read_err = || format!("无法读取 Skill 目录（{}），请检查文件权限", dir.display());
+    let read_err = || {
+        text(
+            &format!("无法读取 Skill 目录（{}），请检查文件权限", dir.display()),
+            &format!(
+                "Cannot read the Skill directory ({}). Check file permissions",
+                dir.display()
+            ),
+        )
+        .to_owned()
+    };
     for item in fs::read_dir(dir).map_err(|_| read_err())? {
         let entry = item.map_err(|_| read_err())?;
         let path = entry.path();
         let kind = entry.file_type().map_err(|_| read_err())?;
         if kind.is_symlink() {
-            return Err(format!(
-                "Skill 目录（{}）包含符号链接（软链接），App 不会自动改动",
-                dir.display()
-            ));
+            return Err(text(
+                &format!(
+                    "Skill 目录（{}）包含符号链接（软链接），App 不会自动改动",
+                    dir.display()
+                ),
+                &format!(
+                    "The Skill directory ({}) contains symlinks. The app will leave it unchanged",
+                    dir.display()
+                ),
+            )
+            .to_owned());
         }
         if kind.is_dir() {
             collect_files(root, &path, out)?;
@@ -109,10 +126,14 @@ fn collect_files(
                 out.insert(name, (path, meta.len(), modified));
             }
         } else {
-            return Err(format!(
-                "Skill 目录（{}）包含无法处理的特殊文件",
-                dir.display()
-            ));
+            return Err(text(
+                &format!("Skill 目录（{}）包含无法处理的特殊文件", dir.display()),
+                &format!(
+                    "The Skill directory ({}) contains an unsupported special file",
+                    dir.display()
+                ),
+            )
+            .to_owned());
         }
     }
     Ok(())
@@ -135,10 +156,17 @@ pub(super) fn fingerprint(path: &Path) -> Result<BTreeMap<String, String>, Strin
     let mut found = BTreeMap::new();
     for (name, (file_path, _, _)) in entries {
         let bytes = fs::read(&file_path).map_err(|_| {
-            format!(
-                "无法读取 Skill 文件（{}），请检查文件权限",
-                file_path.display()
+            text(
+                &format!(
+                    "无法读取 Skill 文件（{}），请检查文件权限",
+                    file_path.display()
+                ),
+                &format!(
+                    "Cannot read the Skill file ({}). Check file permissions",
+                    file_path.display()
+                ),
             )
+            .to_owned()
         })?;
         found.insert(name, hash(&bytes));
     }
@@ -155,12 +183,21 @@ pub(super) fn adopt(former: &Path, path: &Path, home: &Path) -> Result<bool, Str
         return Ok(false);
     }
     safe_parent(path, home)?;
-    fs::rename(former, path).map_err(|_| "无法把旧名 Skill 改为新名，已保留")?;
+    fs::rename(former, path).map_err(|_| {
+        text(
+            "无法把旧名 Skill 改为新名，已保留",
+            "Cannot rename the previous Skill. It was kept",
+        )
+    })?;
     Ok(true)
 }
 /// The folder holding a Skill: it must not be reached through a link; the Skill itself may be one.
 fn safe_parent(path: &Path, home: &Path) -> Result<(), String> {
-    crate::config_paths::safe_path(path.parent().ok_or("Skill 路径无效")?, home)
+    crate::config_paths::safe_path(
+        path.parent()
+            .ok_or(text("Skill 路径无效", "Invalid Skill path"))?,
+        home,
+    )
 }
 /// `missing`, `app` (an intact App copy), `external` (anything else, replaced by the next
 /// install) or `blocked` (reached through a linked folder; never written).
@@ -236,19 +273,25 @@ fn backup_tree(path: &Path, app: &Path, id: &str, home: &Path) -> Result<(), Str
 fn move_to_backups(path: &Path, app: &Path, id: &str, home: &Path) -> Result<PathBuf, String> {
     let dir = app.join("backups");
     crate::config_paths::safe_path(&dir, home)?;
-    fs::create_dir_all(&dir).map_err(|_| "无法创建备份目录")?;
+    fs::create_dir_all(&dir)
+        .map_err(|_| text("无法创建备份目录", "Cannot create the backup directory"))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
     let name = path.file_name().unwrap_or_default();
     let folder = dir.join(format!("{stamp:020}-skill-{id}-{}", name.to_string_lossy()));
-    fs::create_dir(&folder).map_err(|_| "无法创建备份目录")?;
+    fs::create_dir(&folder)
+        .map_err(|_| text("无法创建备份目录", "Cannot create the backup directory"))?;
     let target = folder.join(name);
     safe_parent(path, home)?;
     if fs::rename(path, &target).is_err() {
         let _ = fs::remove_dir(&folder);
-        return Err("无法把原有 Skill 移入备份目录，已保留".to_owned());
+        return Err(text(
+            "无法把原有 Skill 移入备份目录，已保留",
+            "Cannot move the existing Skill to the backup directory. It was kept",
+        )
+        .to_owned());
     }
     Ok(target)
 }
@@ -275,7 +318,11 @@ pub(super) fn install_with(
 ) -> Result<(), String> {
     let current = state(path, home, embedded);
     if current["state"] == "blocked" {
-        return Err("symlink_path:Skill 目录经过符号链接，请手动处理".into());
+        return Err(text(
+            "symlink_path:Skill 目录经过符号链接，请手动处理",
+            "symlink_path:The Skill directory path contains a symlink. Update it manually",
+        )
+        .into());
     }
     if current["state"] == "external" && keep_foreign {
         return Ok(());
@@ -285,15 +332,24 @@ pub(super) fn install_with(
     }
     safe_parent(path, home)?;
     crate::config_paths::safe_path(&app.join("backups"), home)?;
-    let parent = path.parent().ok_or("Skill 路径无效")?;
-    fs::create_dir_all(parent).map_err(|_| "无法创建 Skill 目录")?;
-    let stage = tempfile::tempdir_in(parent).map_err(|_| "无法暂存 Skill")?;
+    let parent = path
+        .parent()
+        .ok_or(text("Skill 路径无效", "Invalid Skill path"))?;
+    fs::create_dir_all(parent)
+        .map_err(|_| text("无法创建 Skill 目录", "Cannot create the Skill directory"))?;
+    let stage = tempfile::tempdir_in(parent)
+        .map_err(|_| text("无法暂存 Skill", "Cannot stage the Skill"))?;
     let next = stage.path().join("next");
-    fs::create_dir(&next).map_err(|_| "无法暂存 Skill")?;
+    fs::create_dir(&next).map_err(|_| text("无法暂存 Skill", "Cannot stage the Skill"))?;
     let mut manifest = BTreeMap::new();
     for (name, bytes) in embedded {
         let target = next.join(name);
-        fs::create_dir_all(target.parent().unwrap()).map_err(|_| "无法创建 Skill 子目录")?;
+        fs::create_dir_all(target.parent().unwrap()).map_err(|_| {
+            text(
+                "无法创建 Skill 子目录",
+                "Cannot create the Skill subdirectory",
+            )
+        })?;
         super::atomic(&target, bytes)?;
         manifest.insert(*name, hash(bytes));
     }
@@ -303,16 +359,25 @@ pub(super) fn install_with(
         &serde_json::to_vec(&json!({"version": VERSION, "files": manifest})).unwrap(),
     )?;
     if state(&next, home, embedded)["state"] != "app" {
-        return Err("Skill 写后校验失败".into());
+        return Err(text(
+            "Skill 写后校验失败",
+            "Failed to verify the Skill after saving",
+        )
+        .into());
     }
     let mut previous = stage.path().join("previous");
     if current["state"] == "app" {
         backup_tree(path, app, id, home)?;
         safe_parent(path, home)?;
         if state(path, home, embedded) != current {
-            return Err("conflict:Skill 在备份期间被其他方式修改，已保留".into());
+            return Err(text(
+                "conflict:Skill 在备份期间被其他方式修改，已保留",
+                "conflict:The Skill changed during backup. It was kept",
+            )
+            .into());
         }
-        fs::rename(path, &previous).map_err(|_| "无法暂存旧 Skill")?;
+        fs::rename(path, &previous)
+            .map_err(|_| text("无法暂存旧 Skill", "Cannot stage the previous Skill"))?;
     } else if present(path) {
         if keep_foreign {
             return Ok(());
@@ -322,9 +387,18 @@ pub(super) fn install_with(
     if fs::rename(&next, path).is_err() {
         if present(&previous) && !present(path) {
             safe_parent(path, home)?;
-            fs::rename(&previous, path).map_err(|_| "Skill 更新失败且回滚失败")?;
+            fs::rename(&previous, path).map_err(|_| {
+                text(
+                    "Skill 更新失败且回滚失败",
+                    "The Skill update and rollback both failed",
+                )
+            })?;
         }
-        return Err("Skill 更新失败，原目录已保留".into());
+        return Err(text(
+            "Skill 更新失败，原目录已保留",
+            "The Skill update failed. The original directory was kept",
+        )
+        .into());
     }
     Ok(())
 }
@@ -360,11 +434,16 @@ pub(super) fn remove_with(
     backup_tree(path, app, id, home)?;
     safe_parent(path, home)?;
     if state(path, home, embedded) != current {
-        return Err("conflict:Skill 在备份期间被其他方式修改，未移除".into());
+        return Err(text(
+            "conflict:Skill 在备份期间被其他方式修改，未移除",
+            "conflict:The Skill changed during backup and was not removed",
+        )
+        .into());
     }
     // A rename makes the directory disappear as one operation.
-    let stage = tempfile::tempdir_in(path.parent().unwrap()).map_err(|_| "无法暂存 Skill")?;
+    let stage = tempfile::tempdir_in(path.parent().unwrap())
+        .map_err(|_| text("无法暂存 Skill", "Cannot stage the Skill"))?;
     let moved: PathBuf = stage.path().join("removed");
-    fs::rename(path, moved).map_err(|_| "无法移除 Skill")?;
+    fs::rename(path, moved).map_err(|_| text("无法移除 Skill", "Cannot remove the Skill"))?;
     Ok(())
 }

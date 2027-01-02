@@ -121,10 +121,14 @@ posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX process livene
 
 
 @pytest.mark.asyncio
-async def test_resume_within_keep_period_reuses_the_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("read_only", [False, True])
+async def test_resume_within_keep_period_reuses_the_process(
+    tmp_path: Path, read_only: bool
+) -> None:
     manager = InvocationManager()
     try:
-        first = await _run(manager, tmp_path)
+        request = InvocationRequest("codex", "work", tmp_path, read_only=read_only)
+        first = await _run_prepared(manager, request, _turn(tmp_path, "work", None))
         assert first.session_id is not None
         # Kept, but no longer a run: nothing counts it against the running limit.
         assert manager.active_ids() == set()

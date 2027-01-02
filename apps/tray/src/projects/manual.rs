@@ -115,8 +115,11 @@ pub(crate) fn add(
     if project.key.is_empty() || project.key == OTHER {
         return Err((
             400,
-            "这个目录不会单独作为项目（如主目录、桌面、下载、临时目录或 AgentNave 数据目录）"
-                .into(),
+            crate::preferences::general::text(
+                "这个目录不会单独作为项目（如主目录、桌面、下载、临时目录或 AgentNave 数据目录）",
+                "This directory cannot be added as a standalone project (such as Home, Desktop, Downloads, temp, or the AgentNave data directory)",
+            )
+            .into(),
         ));
     }
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
@@ -148,7 +151,14 @@ pub(crate) fn add(
 pub(crate) fn remove(dir: &Path, key: &str) -> Result<(bool, Vec<ManualProject>), (u16, String)> {
     let key = key.trim();
     if key.is_empty() || key == OTHER {
-        return Err((400, "需要有效的项目路径".into()));
+        return Err((
+            400,
+            crate::preferences::general::text(
+                "需要有效的项目路径",
+                "A valid project path is required",
+            )
+            .into(),
+        ));
     }
     let _guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let mut entries = read_unlocked(dir);

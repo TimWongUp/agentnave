@@ -26,17 +26,45 @@
     try {
       const d = new Date(iso);
       if (Number.isNaN(d.getTime())) return iso;
-      return d.toLocaleString(L("zh-CN", "en-US"), {
+      const opts = {
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
         hour: "2-digit",
         minute: "2-digit",
         second: "2-digit",
-      });
+      };
+      return AN.formatDateTime ? AN.formatDateTime(d, opts) : d.toLocaleString(L("zh-CN", "en-US"), opts);
     } catch {
       return iso;
     }
+  }
+
+  const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff]/;
+  const isEnglish = () => Boolean(document?.documentElement?.lang?.startsWith("en"));
+  function guardText(guardInfo) {
+    const targetVer = String(guardInfo?.target_version || "").trim();
+    const appVer = String(guardInfo?.app_version || "").trim();
+    const rawMessage = typeof guardInfo?.message === "string" ? guardInfo.message.trim() : "";
+    const fallback = () => targetVer
+      ? (appVer
+        ? L(
+          `本机服务已升级至 v${targetVer}（App 仍为 v${appVer}），App 尚未完成更新，已暂停新工作，请重试更新。`,
+          `Local service is upgraded to v${targetVer} (App is still v${appVer}), so the App update is incomplete. New work is paused; please retry.`,
+        )
+        : L(
+          `本机服务已升级至 v${targetVer}，但 App 尚未完成更新，已暂停新工作，请重试更新。`,
+          `Local service is upgraded to v${targetVer}, but the App update is incomplete. New work is paused; please retry.`,
+        ))
+      : L(
+        "本机服务已升级，但 App 尚未完成更新，已暂停新工作，请重试更新。",
+        "Local service is upgraded, but the App update is incomplete. New work is paused; please retry.",
+      );
+    if (isEnglish()) {
+      if (rawMessage && !CJK_RE.test(rawMessage)) return rawMessage;
+      return fallback();
+    }
+    return rawMessage || fallback();
   }
 
   // Render Updates panel
@@ -159,13 +187,25 @@
     $("btn-retry-update").hidden = isUpdating;
     if (hasError && !isUpdating) {
       errorBox.hidden = false;
-      const blockers = updateInfo?.blockers?.length ? updateInfo.blockers : serviceInfo?.blockers;
+      const updateFailed = updateInfo?.state === "failed" || Boolean(updateInfo?.error);
+      const activeBlockers = updateFailed
+        ? (Array.isArray(updateInfo?.blockers) && updateInfo.blockers.length ? updateInfo.blockers : null)
+        : (Array.isArray(serviceInfo?.blockers) && serviceInfo.blockers.length ? serviceInfo.blockers : null);
+      const hasBlockers = Boolean(activeBlockers?.length);
       const baseText = guardPending
-        ? (guardInfo.message || L(`本机服务已升级至 v${guardInfo.target_version}，但 App 尚未完成更新，已暂停新工作，请重试更新。`, `Local service is upgraded to v${guardInfo.target_version}, but the App update is incomplete. New work is paused; please retry.`))
-        : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Please try again."));
-      errorText.textContent = Array.isArray(blockers) && blockers.length
-        ? `${baseText}（${blockers.map((b) => b.summary).filter(Boolean).join("；")}）`
-        : baseText;
+        ? guardText(guardInfo)
+        : hasBlockers
+          ? L("存在未结工作，已暂缓更新", "Update deferred due to unsettled work")
+          : (updateInfo?.error || serviceInfo?.error || L("操作失败，请重试。", "Operation failed. Try again."));
+      if (hasBlockers) {
+        const summaries = activeBlockers
+          .map((b) => (AN.i18nCodes?.updateBlocker?.(b)?.summary || b.summary || "").trim())
+          .filter(Boolean);
+        const detail = summaries.join(L("；", "; "));
+        errorText.textContent = detail ? `${baseText}${L("（", " (")}${detail}${L("）", ")")}` : baseText;
+      } else {
+        errorText.textContent = baseText;
+      }
     } else {
       errorBox.hidden = true;
     }
@@ -269,11 +309,10 @@
             S.setTab("apps");
           }
         });
-        if (L("zh", "en") === "en") {
-          serviceMsg.replaceChildren("Install the local service in the ", link, ".");
-        } else {
-          serviceMsg.replaceChildren("请在", link, "安装本机服务。");
-        }
+        const parts = AN.LNodes
+          ? AN.LNodes(["请在", link, "安装本机服务。"], ["Install the local service in the ", link, "."])
+          : L(["请在", link, "安装本机服务。"], ["Install the local service in the ", link, "."]);
+        serviceMsg.replaceChildren(...parts);
       } else {
         serviceMsg.textContent = L("请在应用页安装本机服务。", "Install the local service in the Apps section.");
       }
@@ -294,7 +333,7 @@
         serviceBadge.className = "tag failed";
         serviceBadge.textContent = L("升级失败", "Upgrade failed");
         serviceMsg.hidden = false;
-        serviceMsg.textContent = serviceInfo.error || L("升级服务失败，请重试", "Failed to upgrade service; please try again");
+        serviceMsg.textContent = serviceInfo.error || L("升级服务失败，请重试", "Failed to upgrade service; try again");
       } else if (isServiceOutdated) {
         serviceBadge.hidden = false;
         serviceBadge.className = "tag outdated";

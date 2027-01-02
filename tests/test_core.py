@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 
@@ -48,7 +49,7 @@ from agentnave.models import (
     InvocationStatus,
     ProviderActivity,
 )
-from agentnave.native_prompts import NativePrompt, PromptChannel
+from agentnave.native_prompts import NativePrompt, PromptChannel, readable_input
 from agentnave.processes import (
     ProviderCompletion,
     _wait_windows_supervisor_ready,  # pyright: ignore[reportPrivateUsage]
@@ -1840,6 +1841,27 @@ def test_prompt_content_hides_credentials_before_cutting_it(
     assert "pass" not in NativePrompt("f" * 32, "permission", "Bash", tool_input=mixed).tool_input
 
 
+def test_short_prompt_input_is_not_marked_as_cut() -> None:
+    whole = NativePrompt("e" * 32, "permission", "Bash", tool_input="x" * 4000)
+    assert "tool_input_truncated" not in whole.payload() and not whole.full_input
+    assert "tool_input_truncated" not in whole.history()
+
+
+def test_prompt_input_cut_by_the_helper_stays_marked_when_masking_shortens_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SERVICE_TOKEN", "s" * 5000)
+    prompt = NativePrompt("e" * 32, "permission", "Bash", "s" * 5000, input_chars=300_000)
+    assert prompt.truncated == {"shown_chars": 4, "total_chars": 300_000}
+
+
+def test_readable_prompt_input_only_adds_line_breaks() -> None:
+    text = json.dumps({"command": "one\ntwo\\n" + "x" * 5000 + "\nend"})
+    lines = readable_input(text).split("\n")
+    assert "".join(lines) == text and max(map(len, lines)) == 1000
+    assert lines[0] == '{"command": "one\\n'
+
+
 def test_provider_health_cooldown_keeps_deadline_and_clears_success(tmp_path: Path) -> None:
     now = datetime.now(UTC)
     # A quota failure that names no reset time cools the model for an hour; a repeat keeps it.
@@ -2536,6 +2558,57 @@ def test_handed_out_note_and_no_shared_memory_block(
     # The user's shared memory sits in the account's global rules; a run never carries it.
     assert HANDED_OUT_INSTRUCTIONS not in direct and "<user_memory>" not in direct
     assert "<bot_materials>x</bot_materials>" in direct
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider,delay", [("claude", 0.2), ("claude", 60), ("codex", 0.2)])
+async def test_terminal_quota_first_update_is_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, delay: float
+) -> None:
+    message = "usage limit reached"
+    event = (
+        {"type": "result", "is_error": True, "result": message}
+        if provider == "claude"
+        else {"type": "turn.failed", "error": {"message": message}}
+    )
+    script = f"import time; print({json.dumps(event)!r}, flush=True); time.sleep({delay})"
+    manager = InvocationManager()
+    manager.health_root = tmp_path
+    monkeypatch.setattr(ClaudeAdapter, "usage_query", Mock(return_value=None))
+    monkeypatch.setattr(CodexAdapter, "usage_query", Mock(return_value=None))
+    monkeypatch.setattr(provider_health, "same_cli_alternatives", Mock(return_value=["other"]))
+    request = InvocationRequest(provider, "work", tmp_path)
+    prepared = replace(
+        manager.prepare(request), argv=(sys.executable, "-c", script), keep_alive=False
+    )
+    try:
+        handle = manager.start(request, prepared=prepared)
+        update = await manager.wait_for_update(handle, 10)
+        assert isinstance(update, InvocationResult)
+        assert update.status is InvocationStatus.FAILED
+        assert update.error and message in update.error.message
+        assert update.error.message.count(provider_health.QUOTA_RESUME_HINT) == 1
+        assert update.error.message.count("Same-CLI alternatives: other.") == 1
+        assert not manager.unread_blockers(handle)
+    finally:
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["authentication_failed", "insufficient_quota"])
+async def test_claude_retry_wakes_before_exit(tmp_path: Path, code: str) -> None:
+    event = {"type": "system", "subtype": "api_retry", "error": code}
+    script = f"import time; print({json.dumps(event)!r}, flush=True); time.sleep(60)"
+    manager = InvocationManager()
+    request = InvocationRequest("claude", "work", tmp_path)
+    prepared = replace(manager.prepare(request), argv=(sys.executable, "-c", script))
+    try:
+        handle = manager.start(request, prepared=prepared)
+        update = await manager.wait_for_update(handle, 5)
+        assert isinstance(update, InvocationError) and update.code == code
+        assert await manager.wait(handle, 0) is None
+    finally:
+        await manager.shutdown()
 
 
 @pytest.mark.asyncio

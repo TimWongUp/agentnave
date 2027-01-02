@@ -34,7 +34,11 @@ impl Plan {
                 .iter()
                 .any(|dir| resolved(&history).starts_with(resolved(dir)))
         {
-            return Err("记录目录位于 App 数据目录内，无法保留记录；请先移出记录目录".into());
+            return Err(crate::preferences::general::text(
+                "记录目录位于 App 数据目录内，无法保留记录；请先移出记录目录",
+                "History directory is inside the app data directory and cannot be preserved; move it out first",
+            )
+            .into());
         }
         Ok(Self {
             directories,
@@ -69,7 +73,14 @@ fn validate_directory(dir: &Path, home: &Path, executable: &Path) -> Result<(), 
         || self::resolved(home).starts_with(&resolved)
         || self::resolved(executable).starts_with(&resolved)
     {
-        return Err(format!("拒绝删除不安全的数据目录：{}", dir.display()));
+        return Err(format!(
+            "{}{}",
+            crate::preferences::general::text(
+                "拒绝删除不安全的数据目录：",
+                "Refused to delete unsafe data directory: "
+            ),
+            dir.display()
+        ));
     }
     Ok(())
 }
@@ -90,7 +101,15 @@ pub(super) fn spawn(plan: &Plan) -> Result<(), String> {
     command(plan, std::process::id())
         .spawn()
         .map(|_| ())
-        .map_err(|e| format!("无法启动卸载清理：{e}"))
+        .map_err(|e| {
+            format!(
+                "{}{e}",
+                crate::preferences::general::text(
+                    "无法启动卸载清理：",
+                    "Failed to start uninstall cleanup: "
+                )
+            )
+        })
 }
 
 #[cfg(unix)]
@@ -109,7 +128,7 @@ shift
 bundle=$1
 shift
 if [ -n "$bundle" ]; then
-  /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(argv) { var resulting = Ref(); var error = Ref(); if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(argv[0]), resulting, error)) throw Error("无法将 App 移入废纸篓"); }' "$bundle"
+  /usr/bin/osascript -l JavaScript -e 'ObjC.import("Foundation"); function run(argv) { var resulting = Ref(); var error = Ref(); if (!$.NSFileManager.defaultManager.trashItemAtURLResultingItemURLError($.NSURL.fileURLWithPath(argv[0]), resulting, error)) throw Error("Failed to move app to Trash"); }' "$bundle"
 fi
 for directory do
   # Make ordinary directories traversable and writable before unlinking their children.
@@ -184,7 +203,12 @@ function Remove-AgentNaveTree([string]$path) {
     let bytes: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let powershell = std::env::var_os("SystemRoot")
         .map(PathBuf::from)
-        .ok_or("无法定位 Windows 系统目录")?
+        .ok_or_else(|| {
+            crate::preferences::general::text(
+                "无法定位 Windows 系统目录",
+                "Could not locate Windows system directory",
+            )
+        })?
         .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let mut command = Command::new(powershell);
     command
@@ -202,10 +226,15 @@ function Remove-AgentNaveTree([string]$path) {
         .stderr(Stdio::null())
         .current_dir(crate::temp_dir::usable());
     crate::temp_dir::apply_to_command(&mut command);
-    command
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("无法启动卸载清理：{e}"))
+    command.spawn().map(|_| ()).map_err(|e| {
+        format!(
+            "{}{e}",
+            crate::preferences::general::text(
+                "无法启动卸载清理：",
+                "Failed to start uninstall cleanup: "
+            )
+        )
+    })
 }
 
 #[cfg(windows)]

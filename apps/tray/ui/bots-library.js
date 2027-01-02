@@ -15,6 +15,7 @@
 
   const normRoot = (root) => String(root || "").replace(/[\\/]+$/, "").toLowerCase();
   const skillMatchKey = (item) => `${normRoot(item.root)}\0${item.path}`;
+  const skillPath = (skill) => ({ "data-skill-path": `${skill.root.replace(/[\\/]+$/, "")}/${skill.path}` });
   const isNativeMcp = (mcp, nativeNames) => {
     const set = new Set((nativeNames || []).map((n) => String(n).toLowerCase()));
     return set.has(String(mcp.id || "").toLowerCase()) || set.has(String(mcp.name || "").toLowerCase());
@@ -100,7 +101,7 @@
       item.description && h("span.s-muted", {}, item.description),
       extra);
     const skillList = (items) => items.length > 0 && h("div.bot-proposal-group", { "data-kind": "skills" },
-      h("div.bot-proposal-label", {}, L(`技能 ${items.length} 项`, `${items.length} skill(s)`),
+      h("div.bot-proposal-label", {}, AN.plural(items.length, "技能 {count} 项", "{count} Skill", "{count} Skills"),
         ...[...new Set(items.map((item) => item.root).filter(Boolean))].map((root) => h("code", {}, root))),
       h("ul.bot-proposal-list", {}, ...items.map((item) => row(item, oldSkills, null, item.root && `${item.root}/${item.path}`))));
     const mcpList = (items) => items.length > 0 && h("div.bot-proposal-group", { "data-kind": "mcps" },
@@ -327,7 +328,7 @@
         if (!selected.length) throw new Error(L("请至少勾选一项新技能", "Select at least one new skill"));
         await AN.post("/app/bots/library/skills/save", { skills: selected });
         await hooks.reload();
-        hooks.say(L(`已导入 ${selected.length} 项技能`, `Imported ${selected.length} skill(s)`));
+        hooks.say(AN.plural(selected.length, "已导入 {count} 项技能", "Imported {count} Skill", "Imported {count} Skills"));
       },
     });
   }
@@ -350,7 +351,7 @@
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "技能库还是空的。让 agent 从本机 CLI 已有的技能里挑合适的提议进来，或从文件夹添加。",
+            "技能库还是空的。让助手从本机 CLI 已有的技能里挑合适的提议进来，或从文件夹添加。",
             "No skills in library yet. Ask an agent to propose fitting ones your CLIs already have, or add from a folder.",
           ))));
     } else {
@@ -360,16 +361,14 @@
           const ok = st ? Boolean(st.ok) : true;
           const used = usageCount(skill);
           return h("article.bot-row.bot-lib-skill-row", { "data-lib-skill": skill.id },
-            h("div.bot-row-main", {},
+            h("div.bot-row-main", { tabindex: "0", ...skillPath(skill) },
               h("div.bot-name-row", {},
                 h("b.bot-name", {}, skill.name),
                 h("span.bot-id-tag", {}, skill.id),
                 h(`span.bot-skill-badge.${ok ? "is-ok" : "is-warn"}`, {}, ok ? L("可用", "Ready") : L("缺失", "Missing"))),
               skill.description && h("p.bot-desc", { title: skill.description }, skill.description),
-              h("p.bot-meta", {},
-                h("code", { title: `${skill.root}/${skill.path}` }, `${skill.root}/${skill.path}`),
-                used > 0 && h("span.bot-sep", {}, "·"),
-                used > 0 && h("span", {}, L(`${used} 位员工使用`, `Used by ${used}`)))),
+              !ok && st.reason && h("p.bot-skill-reason", {}, st.reason),
+              used > 0 && h("p.bot-meta", {}, L(`${used} 位员工使用`, `Used by ${used}`))),
             h("div.bot-row-actions", {},
               btn(L("编辑", "Edit"), () => openSkillModal(skill, libState, hooks), {}, ".ghost.bot-lib-skill-edit"),
               btn(L("删除", "Delete"), () => hooks.write(async () => {
@@ -503,7 +502,7 @@
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "MCP 库还是空的。让 agent 从本机 CLI 已有的 MCP 里挑合适的提议进来，或手动新增。",
+            "MCP 库还是空的。让助手从本机 CLI 已有的 MCP 里挑合适的提议进来，或手动新增。",
             "No MCP servers yet. Ask an agent to propose fitting ones your CLIs already have, or add one manually.",
           ))));
     } else {
@@ -575,6 +574,7 @@
 
   AN.botsLibrary = {
     skillMatchKey,
+    skillPath,
     isNativeMcp,
     renderProposals,
     renderSkillsTab,

@@ -37,6 +37,8 @@
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
   let customSeed = null; // What the editor was filled with to start from; dropped again if left as it is.
   let customTouched = false; // The editor holds text of its own rather than what is saved.
+  let pendingRulesLanguage = null;
+  let languageBusy = false; // The rules are being rewritten in the language picked.
   const LATER = "later"; // Stands for the bosses connected later, which take the document's `preset`.
   const expandedRoles = new Set();
   const orchestrationShown = () => orchestrationDraft || orchestration?.document;
@@ -61,12 +63,15 @@
   const enabledGroups = (doc) => doc?.enabled_roles ?? roleCatalog().filter((role) => role.legacy_enabled).map((role) => role.group);
   const withCustomText = (doc) => (typeof doc.custom === "string" ? { ...doc, custom: customRoleText(doc.custom) } : doc);
   const orchestrationWanted = () => withCustomText(orchestrationShown());
+  // Our generated lines in the rules language and in the other one: a custom text copied before the
+  // language changed keeps the lines it has, which still follow the seats and the picker.
+  const lineSets = (presets) => [presets, presets.other_language].filter(Boolean);
   // The custom text with the generated role and image lines of the seat table, and our dispatch
   // sentences in the wording of whoever picks the seats; the user's own lines stay as typed.
   function customRoleText(text, doc = seatView(), picker = pickerOf()) {
     const presets = orchestration?.presets || {};
-    const sections = [...Object.values(presets.role_sections || {}), ...Object.values(presets.role_sections_medium || {})];
-    const generated = new Set([...sections, presets.image_generation || ""].flatMap((section) => section.split("\n").filter(Boolean)));
+    const sections = lineSets(presets).flatMap((set) => [...Object.values(set.role_sections || {}), ...Object.values(set.role_sections_medium || {}), set.image_generation || ""]);
+    const generated = new Set(sections.flatMap((section) => section.split("\n").filter(Boolean)));
     const swap = (line) => specialistLines(line, picker);
     const base = text.split("\n").filter((line) => !generated.has(line.replace(/\r$/, ""))).map(swap).join("\n").trimEnd();
     const enabled = enabledGroups(doc);
@@ -117,6 +122,7 @@
       // Only a page that never loaded has no baseline; otherwise the last good one keeps tracking the draft.
       showNotice(AN.L(`无法读取编排设置：${error.message}`, `Failed to load orchestration settings: ${error.message}`), true);
     }
+    window.AgentNaveBotsSettings?.refreshSeat();
     // The seat table draws inside this page, so it is read once the page has its role catalog.
     await seatsModule()?.load();
     renderOrchestration();
@@ -169,13 +175,20 @@
   // in catalog order, then the image line, with T3 sectioning when T3 orchestration is on.
   function specialistLines(text, picker = pickerOf()) {
     const presets = orchestration?.presets || {};
-    const active = presets.has_configured_bots !== false && orchestrationShown()?.auto_specialists !== false;
-    const target = (active ? presets.picker_lines : presets.named_picker_lines)?.[picker];
-    if (!target) return text;
-    for (const variants of [presets.picker_lines, presets.named_picker_lines]) {
-      for (const lines of Object.values(variants || {})) {
-        lines.forEach((line, i) => { if (target[i]) text = text.replaceAll(line, target[i]); });
+    // Same order as apply_specialists in rules/catalog.rs: a text copied while the extension was off
+    // first gets the wording the lines below look for.
+    const active = presets.specialists !== false && presets.has_configured_bots !== false && orchestrationShown()?.auto_specialists !== false;
+    for (const set of lineSets(presets)) {
+      const clauses = set.specialists_off || [];
+      for (const { on, off } of clauses) text = text.replaceAll(off, on);
+      const target = (active ? set.picker_lines : set.named_picker_lines)?.[picker];
+      if (!target) continue;
+      for (const variants of [set.picker_lines, set.named_picker_lines]) {
+        for (const lines of Object.values(variants || {})) {
+          lines.forEach((line, i) => { if (target[i]) text = text.replaceAll(line, target[i]); });
+        }
       }
+      if (presets.specialists === false) for (const { on, off } of clauses) text = text.replaceAll(on, off);
     }
     return text;
   }
@@ -297,16 +310,24 @@
       el("span", { className: "s-label" }, tile, label),
       reviewSelect(`boss/${key}`, AN.L(`${label}的档位`, `Preset for ${label}`), mode,
         Object.entries(ORCHESTRATION_NAMES).map(([value, text]) => [value, text, value === "custom" && !written && mode !== value]), (next) => setBossMode(keys, next)));
-    box.replaceChildren(...orchestration.bosses.map((boss) => row(boss.keys[0], boss.labels.join(AN.L("、", ", ")),
-      AN.hostTile ? AN.hostTile(boss.mark, boss.labels[0]) : null, bossMode(shown, boss), boss.keys)),
+    const bLabels = (boss) => (AN.bossLabels ? AN.bossLabels(boss) : boss.labels || []);
+    box.replaceChildren(...orchestration.bosses.map((boss) => {
+      const labels = bLabels(boss);
+      return row(boss.keys[0], labels.join(AN.L("、", ", ")),
+        AN.hostTile ? AN.hostTile(boss.mark, labels[0]) : null, bossMode(shown, boss), boss.keys);
+    }),
     row(LATER, AN.L("之后新接入的主管", "Supervisors connected later"), null, shown.preset, [LATER]));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
   // The bosses that are not on the mode shown, named beside it.
   function othersText() {
     const shown = orchestrationShown();
+    const bLabels = (boss) => (AN.bossLabels ? AN.bossLabels(boss) : boss.labels || []);
     return orchestration.bosses.filter((boss) => bossMode(shown, boss) !== orchestrationView && orchestrationView !== "custom")
-      .map((boss) => AN.L(`${boss.labels.join("、")}：${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`, `${boss.labels.join(", ")}: ${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`)).join(AN.L("；", "; "));
+      .map((boss) => {
+        const labels = bLabels(boss);
+        return AN.L(`${labels.join("、")}：${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`, `${labels.join(", ")}: ${ORCHESTRATION_NAMES[bossMode(shown, boss)]}`);
+      }).join(AN.L("；", "; "));
   }
 
   // The boss page saves a boss's choice for its own kind of CLI by itself; both the saved document
@@ -346,7 +367,8 @@
   function taskScopeNote() {
     const on = orchestration && !orchestration.error
       ? orchestration.bosses.filter((boss) => usesSeats(bossMode(orchestration.document, boss))) : [];
-    const names = on.flatMap((boss) => boss.labels).join(AN.L("、", ", "));
+    const bLabels = (boss) => (AN.bossLabels ? AN.bossLabels(boss) : boss.labels || []);
+    const names = on.flatMap(bLabels).join(AN.L("、", ", "));
     return on.length ? AN.L(`${names} 已启用编排，用“编排”里的工位派活；单独干活只提供给未启用编排的主管。`, `${names} use orchestration and dispatch through the seats in Orchestration; solo tasks are offered only to supervisors without orchestration.`) : "";
   }
 
@@ -424,11 +446,63 @@
         AN.L("允许同时改多处代码", "Parallel code changes"),
         AN.L("打开后，计划确认后互不依赖的写入任务（含主管自己改文件）由主管决定是否同时进行；关闭时须你对当前任务指明，否则一次只进行一个。", "On: once the plan is confirmed, the supervisor decides whether independent write tasks, its own edits included, run at the same time. Off: they run one at a time unless you say so for the task.")),
       switchRow("split/meetings", splitOptionOn(shown, "meetings"), (on) => setSplitOption("meetings", on), meetingsLabel, meetingsTip),
-      switchRow("auto-specialists", shown.auto_specialists !== false,
+      ...(AN.extensions?.()?.specialists === false ? [] : [switchRow("auto-specialists", shown.auto_specialists !== false,
         (on) => setOption("auto_specialists", on ? undefined : false),
         AN.L("主动使用专业员工", "Auto-use specialists"),
-        AN.L("开启后，自动选位与主管会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the supervisor match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect.")));
+        AN.L("开启后，自动选位与主管会按职责主动匹配已配置的专业员工。关闭后，仅在你明确点名时调用。未配置专业员工时等同关闭。", "When on, automatic selection and the supervisor match configured specialists by responsibility. When off, only specialists you name are used. With no specialists configured, this has no effect."))]));
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  }
+
+  // The language of what the App writes into the supervisors' rules files, apart from the interface
+  // language. Only Sync may change a host file.
+  async function saveRulesLanguage(language) {
+    if (languageBusy || !orchestration) return;
+    languageBusy = true;
+    renderRulesLanguage();
+    try {
+      const data = await postJson("/app/orchestration/language", { language });
+      loadSeq++;
+      pendingRulesLanguage = null;
+      orchestration.rules_language = data.rules_language;
+      takeRules(data);
+      // The page's own copies of the generated lines are in the old language until read again.
+      await loadOrchestration();
+      const failed = (data.failures || []).map((one) => AN.L(`${one.path}（${one.error}）`, `${one.path} (${one.error})`));
+      showNotice(failed.length
+        ? AN.L(`规则语言已保存，但 ${failed.join("、")} 未能写入`, `Rules language saved, but failed to write ${failed.join(", ")}`)
+        : AN.L("规则文件已同步", "Rules files synced"), failed.length > 0);
+    } catch (error) {
+      showNotice(AN.L(`规则语言没有保存：${error.message}`, `The rules language was not saved: ${error.message}`), true);
+    } finally {
+      languageBusy = false;
+      renderRulesLanguage();
+    }
+  }
+
+  window.addEventListener("agentnave:language", renderRulesLanguage);
+  function renderRulesLanguage() {
+    const box = $("orchestration-language");
+    const current = pendingRulesLanguage || orchestration?.rules_language;
+    const languages = [["zh", AN.L("中文", "Chinese")], ["en", "English"]];
+    box.hidden = !current;
+    if (box.hidden) return box.replaceChildren();
+    const focusKey = document.activeElement?.dataset?.focusKey;
+    const label = AN.L("规则语言", "Rules language");
+    box.replaceChildren(el("div", { className: "s-row" },
+      el("span", { className: "s-label" }, label, settingTip(AN.L(
+        "选择语言后点「同步」，更新已接入主管的编排和通用记忆说明。自定义规则和已有记忆保持原文。切换界面语言不会改动规则文件。",
+        "Choose a language and click Sync to update orchestration and general memory instructions for connected supervisors. Custom rules and existing memories stay as written. Changing the interface language leaves host files untouched."))),
+      el("div", { className: "s-control" },
+        el("div", { className: "segment-control", role: "radiogroup", "aria-label": label }, ...languages.map(([value, text]) => el("button", {
+          type: "button", className: `segment-btn${current === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `rules-language/${value}` },
+          "aria-checked": String(current === value), disabled: languageBusy, onClick: () => {
+            pendingRulesLanguage = value === orchestration.rules_language ? null : value;
+            renderRulesLanguage();
+          },
+        }, text))),
+        el("button", { type: "button", dataset: { focusKey: "rules-language/sync" }, disabled: languageBusy, onClick: () => void saveRulesLanguage(current) },
+          languageBusy ? AN.L("同步中…", "Syncing…") : AN.L("同步", "Sync")))));
+    if (focusKey) box.querySelector?.(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
   function roleDescriptor(entry, doc) {
@@ -481,6 +555,7 @@
     renderBossModes();
     renderSplitOptions(preset, editable);
     S.meetings.renderMeetingSettings(preset, editable);
+    renderRulesLanguage();
     $("orchestration-custom").hidden = !editable || !(preset === "custom" || usesCustom(orchestrationShown()));
     renderCustomState();
     const roles = $("orchestration-roles");
@@ -729,14 +804,20 @@
 
   // A seat saves the level it runs at, as a member does; a named account is saved by its id, and
   // the default account by nothing.
-  function seatPick(next, model, scene, account) {
+  function seatPick(next, model, scene, account, acpProfile) {
     const effort = savedEffort(next, model, sceneEffort(scene, next, model));
-    return { provider: next, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}) };
+    return {
+      provider: next,
+      ...(account ? { account } : {}),
+      ...(next === "acp" && acpProfile ? { acp_profile: acpProfile } : {}),
+      model,
+      ...(effort ? { effort } : {}),
+    };
   }
   const withFallbacks = (pick, list) => (list?.length ? { ...pick, fallbacks: list } : pick);
-  // What tells two picks apart: effort does not, an account does.
-  const pairKey = (provider, model, account) => `${provider}\u0000${account || ""}\u0000${modelKey(provider, model)}`;
-  const choiceKey = (pick, scene) => (scene === "discussion" ? S.meetings.choiceKey(pick) : pairKey(pick.provider, pick.model, pick.account));
+  // What tells two picks apart: effort does not, an account or ACP profile does.
+  const pairKey = (provider, model, account, acpProfile) => `${provider}\u0000${account || ""}\u0000${provider === "acp" ? (acpProfile || "") : ""}\u0000${modelKey(provider, model)}`;
+  const choiceKey = (pick, scene) => (scene === "discussion" ? S.meetings.choiceKey(pick) : pairKey(pick.provider, pick.model, pick.account, pick.acp_profile));
   // The accounts a CLI can run as, the default one (null) first: Claude's named accounts and the
   // clean accounts of any CLI.
   const registeredAccounts = () => [...S.accounts, ...(S.clean || [])];
@@ -757,10 +838,11 @@
 
   // The first CLI, account (and model for task seats) no pick of the seat has taken, a CLI other
   // than the seat's own first; a meeting pins a model only once every account is already in the seat.
-  function freshPick(scene, taken, own) {
+  function freshPick(scene, taken, own, installedOnly = false) {
     const usable = cliUsable(scene);
     let pinned = null;
     for (const provider of PROVIDERS.filter(usable).sort((a, b) => (a === own) - (b === own))) {
+      if (installedOnly && !S.detected[provider]?.installed) continue;
       const models = seatModels(provider);
       if (!models.length) continue;
       for (const account of accountsOf(provider)) {
@@ -884,23 +966,46 @@
     const shownModel = seat?.model ? findModel(provider, models, seat.model) ?? seat.model : "";
     const levels = seat?.model ? effortLevels(provider, seat.model) : [];
     if (seat?.effort && !levels.includes(seat.effort)) levels.push(seat.effort);
-    // A new CLI or model stays in the candidate's place, so it keeps the candidate's weight.
-    const seatModel = (next, model, account) => withFallbacks(S.withWeight(seatPick(next, model, scene, account), seat?.weight), seat?.fallbacks);
+    // A new CLI or model stays in the candidate's place, so it keeps the candidate's weight and ACP profile.
+    const seatModel = (next, model, account, acpProfile) => withFallbacks(S.withWeight(seatPick(next, model, scene, account, acpProfile), seat?.weight), seat?.fallbacks);
     const pickCli = (value) => {
       if (!value) return onSet(null);
       const { provider: next, account } = parseCli(value);
       const ids = free(next, account);
       const preferred = slot(scene, next).model || nativeDefault(next).model;
-      onSet(seatModel(next, findModel(next, ids, preferred) ?? ids[0], account));
+      onSet(seatModel(next, findModel(next, ids, preferred) ?? ids[0], account, next === "acp" ? seat?.acp_profile : undefined));
     };
-    const pickModel = (model) => onSet(seatModel(provider, model, seat?.account));
+    const pickModel = (model) => onSet(seatModel(provider, model, seat?.account, seat?.acp_profile));
     const pickEffort = (effort) => onSet({ ...seat, effort });
+    const acpProfiles = provider === "acp" ? (AN.acpProfiles?.getProfiles?.() || []) : [];
+    const pickAcpProfile = (profileId) => {
+      const next = { ...seat };
+      if (profileId) next.acp_profile = profileId;
+      else delete next.acp_profile;
+      onSet(next);
+    };
+    const acpSelect = provider === "acp" && (acpProfiles.length > 0 || seat?.acp_profile)
+      ? [reviewSelect(
+        `${key}/acp-profile`,
+        AN.L(`${name}的 ACP 配置`, `ACP profile for ${name}`),
+        seat?.acp_profile || "",
+        [
+          ["", AN.L("默认配置", "Default profile")],
+          ...acpProfiles.map((p) => [p.id, `${p.label || p.id} (${p.id})`]),
+          ...(seat?.acp_profile && !acpProfiles.some((p) => p.id === seat.acp_profile)
+            ? [[seat.acp_profile, AN.L(`${seat.acp_profile}（未在 acp.json 中）`, `${seat.acp_profile} (missing in acp.json)`), true]]
+            : []),
+        ],
+        pickAcpProfile,
+      )]
+      : [];
     const efforts = !seat || !levels.length ? [["", "—"]]
       : [...(seat.effort ? [] : [["", AN.L("选一个档位", "Choose effort"), true]]), ...levels.map((l) => [l, l])];
     return [
       reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickCli),
+      ...acpSelect,
       reviewSelect(`${key}/model`, modelLabel, shownModel,
-        seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
+        seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account, seat.acp_profile)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),
       fastSwitch(key, name, seat, onSet),
     ];
@@ -1033,7 +1138,8 @@
   Object.assign(S, {
     orchestrationWanted, orchestrationChanged, loadOrchestration, orchestrationPresetText,
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
-    setMode, setBossMode, setShare, setOption, saveCustom, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRules, renderRuleFiles, takeRules, redrawOrchestration,
+    setMode, setBossMode, saveRulesLanguage, renderRulesLanguage, setShare, setOption, saveCustom, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRules, renderRuleFiles, takeRules, redrawOrchestration,
+    freshBotPick: () => freshPick("task", new Set(), null, true),
     seatsShown, seatConflicts, seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatRow, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots, membersReady, readingRow, accountLabel, withFallbacks, orchestrationUnsaved, renderBadge, advancedEdited, discardAdvanced, bindAdvanced, openDecision, revealDecision,
     orchestrationShown, bossMode, roleCatalog, seatPresets, roleName, renderRoleSections, orchestrationSeat, seatModels, customRoleText, autoResidue,

@@ -62,7 +62,10 @@ pub(super) fn yaml_patch(
         };
         changed.replace_range(field.full.clone(), &replacement);
     }
-    for (key, value) in desired.as_object().ok_or("YAML 映射无效")? {
+    for (key, value) in desired
+        .as_object()
+        .ok_or(text("YAML 映射无效", "Invalid YAML mapping"))?
+    {
         if original.get(key).is_none() {
             if !changed.is_empty() && !changed.ends_with('\n') {
                 changed.push_str(eol);
@@ -107,8 +110,15 @@ enum BodyState {
     Indented,
 }
 
-const YAML_UNSUPPORTED: &str = "不支持的 YAML 结构，需手动配置";
-const YAML_MANUAL: &str = "YAML 值需手动确认";
+fn unsupported_yaml() -> &'static str {
+    text(
+        "不支持的 YAML 结构，需手动配置",
+        "Unsupported YAML structure. Configure it manually",
+    )
+}
+fn manual_yaml_value() -> &'static str {
+    text("YAML 值需手动确认", "Check this YAML value manually")
+}
 
 /// An anchor or alias at the start of a line's node, its value, or a sequence item.
 fn yaml_anchored(text: &str) -> bool {
@@ -139,34 +149,36 @@ pub(super) fn yaml_fields(raw: &str, indent: usize) -> Result<Vec<YamlField>, St
     let mut body = BodyState::None;
     let mut offset = 0;
     for line in raw.split_inclusive('\n') {
-        let text = line.trim();
-        if text.is_empty() || text.starts_with('#') {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
             offset += line.len();
             continue;
         }
         let leading = line.len() - line.trim_start_matches(' ').len();
         if yaml_unsupported(line, leading, indent) {
-            return Err(YAML_UNSUPPORTED.into());
+            return Err(unsupported_yaml().into());
         }
         if leading < indent {
-            return Err("YAML 缩进无效".into());
+            return Err(text("YAML 缩进无效", "Invalid YAML indentation").into());
         }
         if leading == indent {
-            if text == "-" || text.starts_with("- ") {
+            if trimmed == "-" || trimmed.starts_with("- ") {
                 if !matches!(body, BodyState::Empty | BodyState::Sequence) {
-                    return Err("YAML 映射无效".into());
+                    return Err(text("YAML 映射无效", "Invalid YAML mapping").into());
                 }
                 body = BodyState::Sequence;
                 offset += line.len();
                 continue;
             }
-            let (key, value) = text.split_once(':').ok_or("YAML 映射无效")?;
+            let (key, value) = trimmed
+                .split_once(':')
+                .ok_or(text("YAML 映射无效", "Invalid YAML mapping"))?;
             let key = key.trim_matches(['\'', '"']);
             if key.is_empty()
                 || key.contains(['{', '}', '[', ']', '&', '*'])
                 || fields.iter().any(|f| f.key == key)
             {
-                return Err("YAML 键无效或重复".into());
+                return Err(text("YAML 键无效或重复", "Invalid or duplicate YAML key").into());
             }
             if let Some(previous) = fields.last_mut() {
                 previous.full.end = offset;
@@ -186,7 +198,7 @@ pub(super) fn yaml_fields(raw: &str, indent: usize) -> Result<Vec<YamlField>, St
                 body: offset + line.len()..raw.len(),
             });
         } else if fields.is_empty() {
-            return Err("YAML 缩进无效".into());
+            return Err(text("YAML 缩进无效", "Invalid YAML indentation").into());
         } else if body == BodyState::Empty {
             body = BodyState::Indented;
         }
@@ -195,12 +207,12 @@ pub(super) fn yaml_fields(raw: &str, indent: usize) -> Result<Vec<YamlField>, St
     Ok(fields)
 }
 
-pub(super) fn yaml_value_text(text: &str) -> Result<&str, String> {
+pub(super) fn yaml_value_text(raw: &str) -> Result<&str, String> {
     let mut single = false;
     let mut double = false;
     let mut escaped = false;
-    let mut end = text.len();
-    for (i, ch) in text.char_indices() {
+    let mut end = raw.len();
+    for (i, ch) in raw.char_indices() {
         if escaped {
             escaped = false;
             continue;
@@ -211,7 +223,7 @@ pub(super) fn yaml_value_text(text: &str) -> Result<&str, String> {
             '"' if !single => double = !double,
             '#' if !single
                 && !double
-                && (i == 0 || text.as_bytes()[i - 1].is_ascii_whitespace()) =>
+                && (i == 0 || raw.as_bytes()[i - 1].is_ascii_whitespace()) =>
             {
                 end = i;
                 break;
@@ -220,9 +232,9 @@ pub(super) fn yaml_value_text(text: &str) -> Result<&str, String> {
         }
     }
     if single || double {
-        return Err("YAML 引号未闭合".into());
+        return Err(text("YAML 引号未闭合", "Unclosed quote in YAML").into());
     }
-    Ok(text[..end].trim())
+    Ok(raw[..end].trim())
 }
 
 pub(super) fn yaml_scalar(text: &str) -> Result<Value, String> {
@@ -234,7 +246,7 @@ pub(super) fn yaml_scalar(text: &str) -> Result<Value, String> {
         return Ok(json!(text[1..text.len() - 1].replace("''", "'")));
     }
     if text.is_empty() || text.starts_with(['"', '[', '{', '&', '*', '|', '>']) {
-        return Err(YAML_MANUAL.into());
+        return Err(manual_yaml_value().into());
     }
     Ok(json!(text))
 }
@@ -242,7 +254,9 @@ pub(super) fn yaml_scalar(text: &str) -> Result<Value, String> {
 /// Byte offset in `raw` where a field's first-line value starts.
 fn yaml_value_start(raw: &str, field: &YamlField) -> Result<usize, String> {
     let header = raw[field.full.clone()].lines().next().unwrap_or_default();
-    let colon = header.find(':').ok_or("YAML 映射无效")?;
+    let colon = header
+        .find(':')
+        .ok_or(text("YAML 映射无效", "Invalid YAML mapping"))?;
     let tail = &header[colon + 1..];
     Ok(field.full.start + colon + 1 + tail.len() - tail.trim_start().len())
 }
@@ -269,14 +283,14 @@ fn yaml_flow(raw: &str, field: &YamlField) -> Result<(Value, usize), String> {
         if let Ok(value @ Value::Object(_)) = serde_json::from_str(&text) {
             let content = |l: &&str| !l.trim().is_empty() && !l.trim_start().starts_with('#');
             if lines.any(|l| content(&l)) {
-                return Err(YAML_MANUAL.into());
+                return Err(manual_yaml_value().into());
             }
             return Ok((value, end));
         }
-        let line = lines.next().ok_or(YAML_MANUAL)?;
-        let part = yaml_value_text(line).map_err(|_| YAML_MANUAL)?;
+        let line = lines.next().ok_or(manual_yaml_value())?;
+        let part = yaml_value_text(line).map_err(|_| manual_yaml_value())?;
         if yaml_anchored(part) {
-            return Err(YAML_MANUAL.into());
+            return Err(manual_yaml_value().into());
         }
         if !part.is_empty() {
             text.push(' ');
@@ -296,7 +310,7 @@ fn yaml_entry_anchored(raw: &str) -> bool {
 
 pub(super) fn yaml_entry(raw: &str, indent: usize) -> Result<Value, String> {
     if yaml_entry_anchored(raw) {
-        return Err(YAML_UNSUPPORTED.into());
+        return Err(unsupported_yaml().into());
     }
     let mut entry = json!({});
     for field in yaml_fields(raw, indent)? {
@@ -364,7 +378,12 @@ pub(super) fn dsh_rest(rest: &Value) -> String {
     lines.join("\n")
 }
 
-pub(super) const DSH_MANUAL: &str = "DeepSeek Harness 补丁需为顶格书写的块式 YAML 列表（不支持 BOM、`---`、缩进或流式列表），需手动配置";
+fn manual_dsh_patch() -> &'static str {
+    text(
+        "DeepSeek Harness 补丁需为顶格书写的块式 YAML 列表（不支持 BOM、`---`、缩进或流式列表），需手动配置",
+        "Configure the DeepSeek Harness patch manually as a top-level YAML block list without a BOM, `---`, indentation or flow lists",
+    )
+}
 
 /// Top-level list items, each up to the next column-0 line. Only block lists are edited: any
 /// other column-0 content than items, comments and an empty `[]` needs manual configuration.
@@ -375,14 +394,14 @@ pub(super) fn dsh_items(raw: &str) -> Result<Vec<Range<usize>>, String> {
         .lines()
         .find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'));
     if first.is_some_and(|l| l.starts_with([' ', '\t'])) {
-        return Err(DSH_MANUAL.into());
+        return Err(manual_dsh_patch().into());
     }
     let lines: Vec<_> = dsh_lines(raw).collect();
     for (i, (offset, line)) in lines.iter().enumerate() {
         if line.starts_with("- ") || line.trim_end() == "-" {
             items.push(*offset..lines.get(i + 1).map_or(raw.len(), |next| next.0));
         } else if !line.starts_with('#') && !dsh_empty(line) {
-            return Err(DSH_MANUAL.into());
+            return Err(manual_dsh_patch().into());
         }
     }
     Ok(items)
@@ -393,14 +412,19 @@ pub(super) fn dsh_items(raw: &str) -> Result<Vec<Range<usize>>, String> {
 pub(super) fn dsh_item(raw: &str) -> Result<Option<DshItem>, String> {
     let mut found = None;
     for item in dsh_items(raw)? {
-        let text = &raw[item.clone()];
-        let (head, body) = text.split_at(text.find('\n').map_or(text.len(), |i| i + 1));
+        let item_text = &raw[item.clone()];
+        let (head, body) =
+            item_text.split_at(item_text.find('\n').map_or(item_text.len(), |i| i + 1));
         if yaml_value_text(head).ok() != Some("- insert:") {
             continue;
         }
         let manual = || {
             if body.contains("agentnave") {
-                Err("DeepSeek Harness 的 agentnave 条目需手动配置".to_string())
+                Err(text(
+                    "DeepSeek Harness 的 agentnave 条目需手动配置",
+                    "Configure the agentnave entry in DeepSeek Harness manually",
+                )
+                .to_string())
             } else {
                 Ok(())
             }
@@ -416,7 +440,7 @@ pub(super) fn dsh_item(raw: &str) -> Result<Option<DshItem>, String> {
                     rows.clear();
                     break;
                 }
-                rows.push(offset..text.len());
+                rows.push(offset..item_text.len());
                 if let Some(previous) = rows.iter_mut().rev().nth(1) {
                     previous.end = offset;
                 }
@@ -428,7 +452,7 @@ pub(super) fn dsh_item(raw: &str) -> Result<Option<DshItem>, String> {
             let masked = format!(
                 "{}  {}",
                 " ".repeat(indent),
-                &text[row.start + indent + 2..row.end]
+                &item_text[row.start + indent + 2..row.end]
             );
             let Ok(fields) = yaml_fields(&masked, indent + 2) else {
                 manual()?;
@@ -446,7 +470,11 @@ pub(super) fn dsh_item(raw: &str) -> Result<Option<DshItem>, String> {
                 .iter()
                 .find(|f| f.key == "config" && f.value.is_empty());
             let (Some(config), true, 1, None) = (config, ours, rows.len(), found.as_ref()) else {
-                return Err("DeepSeek Harness 的 agentnave 条目需手动配置".into());
+                return Err(text(
+                    "DeepSeek Harness 的 agentnave 条目需手动配置",
+                    "Configure the agentnave entry in DeepSeek Harness manually",
+                )
+                .into());
             };
             let start = item.start + row.start;
             found = Some(DshItem {

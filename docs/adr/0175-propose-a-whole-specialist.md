@@ -1,6 +1,6 @@
 # ADR-0175：主管问完后一次提议整位专业员工
 
-- 状态：已接受
+- 状态：部分修订（[ADR-0177](0177-specialist-creation-defaults.md) 修订提问流程与标识生成）
 - 日期：2026-12-25
 - 修订 [ADR-0162](0162-specialist-skill-and-mcp-library.md)、[ADR-0174](0174-list-members-slim-overview-and-on-demand-expansion.md)（按平台展开时附带 `selectable_models`），并部分恢复 [ADR-0153](0153-specialist-identity-and-execution.md) 撤除的「由 Agent 提议新建员工」
 

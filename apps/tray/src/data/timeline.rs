@@ -227,7 +227,12 @@ fn page(root: &Path, cid: &str, tid: &str, after: Option<&Cursor>) -> io::Result
 }
 
 pub(super) fn respond(reader: &Reader, rest: &str) -> Response {
-    let bad = || Response::error(400, "无效的执行过程定位");
+    let bad = || {
+        Response::error(
+            400,
+            crate::preferences::general::text("无效的执行过程定位", "Invalid timeline reference"),
+        )
+    };
     let parts: Vec<_> = rest.split('/').collect();
     let (cid, tid, after) = match parts.as_slice() {
         [cid, "timeline", tid] => (*cid, *tid, None),

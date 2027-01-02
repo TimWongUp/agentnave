@@ -131,14 +131,20 @@ impl Group {
             .previous_host
             .as_deref()
             .map(|host| boss_label(Some(host), None))
-            .unwrap_or("这个工作区");
+            .unwrap_or_else(|| crate::preferences::general::text("这个工作区", "this workspace"));
         let label = boss_label(host, self.app);
         let handoff = if self.handoff.pending {
             Some("pending")
         } else {
             self.handoff.changed.then_some("changed")
         };
-        let took_over = (handoff == Some("changed")).then(|| format!("{label} 接手了 {previous}"));
+        let took_over = (handoff == Some("changed")).then(|| {
+            crate::preferences::general::text(
+                &format!("{label} 接手了 {previous}"),
+                &format!("{label} took over from {previous}"),
+            )
+            .to_owned()
+        });
         // A workspace handed on again keeps its former boss while it waits for the next one.
         let previous_host = self
             .handoff
@@ -149,11 +155,12 @@ impl Group {
             .project
             .as_ref()
             .filter(|p| p.key != crate::projects::OTHER);
-        json!({"group": self.id, "host": host, "app": app, "label": label, "handoff": handoff,
+        json!({"group": self.id, "host": host, "app": app, "label": label, "label_code": boss_label_code(host, self.app), "handoff": handoff,
             "boss_effort": self.boss_effort,
             "cli_session": crate::git_pr::is_cli_boss(host, self.app),
             "took_over": took_over, "previous_host": previous_host,
             "previous_label": previous_host.map(|_| previous),
+            "previous_label_code": previous_host.and_then(|h| boss_label_code(Some(h), None)),
             "handoff_to": self.handoff_to, "handoff_from": self.handoff_from,
             "project": self.project_name, "title": self.title,
             "display_title": self.display_title(),
@@ -179,8 +186,6 @@ impl Group {
         members.into_iter().map(|m| m.value.clone()).collect()
     }
     pub(super) fn timeline(&self, focus: Option<&str>, complete: bool) -> Vec<Value> {
-        let mut messages: Vec<_> = self.messages.iter().collect();
-        messages.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
         let mut typing: Vec<_> = self.typing.values().map(|(_, message)| message).collect();
         typing.sort_by_key(|m| {
             (
@@ -188,7 +193,28 @@ impl Group {
                 text(m, "id"),
             )
         });
-        messages.extend(typing);
+        let typing_keys: BTreeSet<_> = typing.iter().filter_map(|m| typing_anchor(m)).collect();
+        let mut messages = Vec::with_capacity(self.messages.len() + typing.len());
+        let mut attached: BTreeMap<TypingAnchor<'_>, Vec<&Value>> = BTreeMap::new();
+        for message in &self.messages {
+            if is_pending_approval(message)
+                && let Some(anchor) = typing_anchor(message)
+                && typing_keys.contains(&anchor)
+            {
+                attached.entry(anchor).or_default().push(message);
+            } else {
+                messages.push(message);
+            }
+        }
+        messages.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
+        for bubble in typing {
+            let anchor = typing_anchor(bubble);
+            messages.push(bubble);
+            if let Some(mut pending) = anchor.and_then(|key| attached.remove(&key)) {
+                pending.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
+                messages.extend(pending);
+            }
+        }
         let skip = messages.len().saturating_sub(300);
         messages
             .into_iter()
@@ -418,6 +444,7 @@ impl Group {
         let value = |d: &Desk| {
             let mut value = d.value();
             value["swarm"] = swarm.get(&d.key).cloned().unwrap_or_default();
+            value["task"] = d.task();
             value
         };
         let mut folded = Vec::new();
@@ -521,10 +548,11 @@ impl Group {
         {
             self.typing.insert(typing_key, (at, typing));
         }
+        let (summary_line, line_code, line_detail) = summary::line_parts(status, output, error);
         let member = Member {
             at,
             value: json!({"key": key, "provider": provider, "model": model, "label": cli_label(identity, provider),
-            "status": status, "line": line(status, output, error), "updated": time, "conversation": snapshot.item.id}),
+            "status": status, "line": summary_line, "line_code": line_code, "line_detail": line_detail, "updated": time, "conversation": snapshot.item.id}),
         };
         if self.members.get(&key).is_none_or(|old| at >= old.at) {
             self.members.insert(key, member);
@@ -628,11 +656,19 @@ impl Group {
             };
             let to_label = boss_label(self.handoff.host.as_deref(), self.app);
             let text = match self.handoff.previous_host.as_deref() {
-                Some(from) => format!(
-                    "{} 交出工作区，{to_label} 已接手",
-                    boss_label(Some(from), None)
-                ),
-                None => format!("工作区已交出，{to_label} 已接手"),
+                Some(from) => {
+                    let from_label = boss_label(Some(from), None);
+                    crate::preferences::general::text(
+                        &format!("{from_label} 交出工作区，{to_label} 已接手"),
+                        &format!("{from_label} handed off workspace; {to_label} took over"),
+                    )
+                    .to_owned()
+                }
+                None => crate::preferences::general::text(
+                    &format!("工作区已交出，{to_label} 已接手"),
+                    &format!("Workspace handed off; {to_label} took over"),
+                )
+                .to_owned(),
             };
             self.messages.push(handoff_card(
                 format!("{}:handoff:{released}", self.id),
@@ -659,9 +695,20 @@ impl Group {
             .flatten();
         for (index, link) in self.handoff_links.iter().enumerate() {
             let text = if link.target_boss == crate::manage::MARKED_BY_USER {
-                format!("{from_label} 交出工作区，已标为已接手")
+                crate::preferences::general::text(
+                    &format!("{from_label} 交出工作区，已标为已接手"),
+                    &format!("{from_label} handed off workspace (marked as taken over)"),
+                )
+                .to_owned()
             } else {
-                format!("{from_label} 交出工作区，已由 {} 接手", link.label)
+                crate::preferences::general::text(
+                    &format!("{from_label} 交出工作区，已由 {} 接手", link.label),
+                    &format!(
+                        "{from_label} handed off workspace; taken over by {}",
+                        link.label
+                    ),
+                )
+                .to_owned()
             };
             let detail = if latest_claim == Some(index) {
                 json!(self.handoff.note)
@@ -679,7 +726,11 @@ impl Group {
         if self.handoff.pending
             && let Some(released) = self.handoff.released.as_deref()
         {
-            let text = format!("{from_label} 交出工作区，等待接手");
+            let text = crate::preferences::general::text(
+                &format!("{from_label} 交出工作区，等待接手"),
+                &format!("{from_label} handed off workspace, awaiting takeover"),
+            )
+            .to_owned();
             self.messages.push(handoff_card(
                 format!("{}:handoff:pending", self.id),
                 released,
@@ -744,33 +795,6 @@ impl Group {
                 }
             }
         }
-    }
-    pub(super) fn omitted(&self, focus: Option<&str>, complete: bool) -> usize {
-        if complete {
-            return 0;
-        }
-        let total = self.messages.len() + self.typing.len();
-        let Some(focus) = focus else {
-            return total.saturating_sub(300);
-        };
-        if total <= 300 {
-            return 0;
-        }
-        let mut messages: Vec<_> = self.messages.iter().collect();
-        messages.sort_by_key(|m| timestamp(text(m, "time")).unwrap_or_default());
-        let mut typing: Vec<_> = self.typing.values().map(|(_, message)| message).collect();
-        typing.sort_by_key(|m| {
-            (
-                timestamp(text(m, "time")).unwrap_or_default(),
-                text(m, "id"),
-            )
-        });
-        messages.extend(typing);
-        let skip = messages.len().saturating_sub(300);
-        messages[..skip]
-            .iter()
-            .filter(|message| text(message, "conversation") != focus)
-            .count()
     }
     pub(super) fn threads(&self) -> Vec<Value> {
         let mut threads = BTreeMap::<String, Value>::new();
@@ -882,6 +906,49 @@ impl Group {
     }
 }
 
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+enum TypingAnchor<'a> {
+    Room(&'a str, &'a str, Option<u64>),
+    Task(&'a str, &'a str, &'a str),
+}
+
+fn is_pending_approval(message: &Value) -> bool {
+    message["kind"] == "approval" && message["approval"]["status"] == "pending"
+}
+
+fn typing_anchor(message: &Value) -> Option<TypingAnchor<'_>> {
+    let conversation = text(message, "conversation");
+    if conversation.is_empty() {
+        return None;
+    }
+    if message["thread"]["kind"] == "room" {
+        let focus = text(message, "focus");
+        let seat = if focus.is_empty() {
+            text(message, "desk")
+        } else {
+            focus
+        };
+        if seat.is_empty() {
+            return None;
+        }
+        Some(TypingAnchor::Room(
+            conversation,
+            seat,
+            message["round"].as_u64(),
+        ))
+    } else {
+        let reply_to = text(message, "reply_to");
+        if reply_to.is_empty() {
+            return None;
+        }
+        Some(TypingAnchor::Task(
+            conversation,
+            text(message, "desk"),
+            reply_to,
+        ))
+    }
+}
+
 fn finish_message(msg: &mut Value, prompts: &BTreeMap<(String, String), Value>) {
     let conversation = text(msg, "conversation").to_owned();
     // A round that called some seats, an instruction and a private task keep their addressees.
@@ -920,7 +987,10 @@ fn handoff_card(id: String, time: &str, text: &str, detail: Value, status: Optio
         time,
         "",
         "handoff",
-        json!({"role": "system", "label": "工作区交接"}),
+        json!({
+            "role": "system",
+            "label": crate::preferences::general::text("工作区交接", "Workspace handoff"),
+        }),
         text,
     );
     message["detail"] = detail;

@@ -3,6 +3,21 @@ use crate::bots::{BotConfig, BotsFile};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+#[test]
+fn proposal_and_mcp_errors_are_english_in_en_mode() {
+    let root = tempfile::tempdir().unwrap();
+    crate::preferences::general::with_test_language("en", || {
+        let (status, message) = proposals::reject_proposal(root.path(), &json!({})).unwrap_err();
+        assert_eq!(status, 400);
+        assert_eq!(message, "A valid proposal ID is required");
+        let (status, message) =
+            test_mcp::test_stdio_mcp(root.path(), &json!({"id":"unknown"})).unwrap_err();
+        assert_eq!(status, 404);
+        assert_eq!(message, "MCP server not found");
+        assert!(message.is_ascii(), "{message}");
+    });
+}
+
 fn prop_sha(data: &Path, id: &str) -> String {
     sha256_hex(&fs::read(data.join("library-proposals").join(format!("{id}.json"))).unwrap())
 }
@@ -243,6 +258,7 @@ fn proposal_confirm_upserts_validates_conflict_and_reject_deletes() {
             description: "剪辑视频".into(),
             provider: None,
             account: None,
+            acp_profile: None,
             model: None,
             effort: None,
             fast: false,

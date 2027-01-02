@@ -62,11 +62,23 @@ fn content_root(chosen: &Path) -> Result<PathBuf, String> {
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_dir());
-    let first = dirs.next().ok_or("所选文件夹中没有视频包")?.path();
+    let first = dirs
+        .next()
+        .ok_or_else(|| {
+            crate::preferences::general::text(
+                "所选文件夹中没有视频包",
+                "No video pack found in the selected folder",
+            )
+        })?
+        .path();
     if dirs.next().is_none() && first.join(CHARACTERS[0]).is_dir() {
         Ok(first)
     } else {
-        Err("请选择包含 13 个角色文件夹的视频包目录".into())
+        Err(crate::preferences::general::text(
+            "请选择包含 13 个角色文件夹的视频包目录",
+            "Select a video pack folder containing all 13 character directories",
+        )
+        .into())
     }
 }
 
@@ -76,7 +88,11 @@ fn checked_file(path: &Path, tier: &str) -> Result<Vec<u8>, String> {
     let limit = if poster { WEBP_LIMIT } else { CLIP_LIMIT };
     let mut file = fs::File::open(path).map_err(|e| format!("{}：{e}", path.display()))?;
     if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("视频包只允许普通文件".into());
+        return Err(crate::preferences::general::text(
+            "视频包只允许普通文件",
+            "Video packs may only contain regular files",
+        )
+        .into());
     }
     let mut bytes = Vec::new();
     (&mut file)
@@ -84,7 +100,11 @@ fn checked_file(path: &Path, tier: &str) -> Result<Vec<u8>, String> {
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > limit {
-        return Err(format!("{} 超过文件大小限制", path.display()));
+        return Err(crate::preferences::general::text(
+            &format!("{} 超过文件大小限制", path.display()),
+            &format!("{} exceeds the file size limit", path.display()),
+        )
+        .to_owned());
     }
     let size = match ext {
         Some("webp") => crate::characters::webp_size(&bytes),
@@ -95,14 +115,27 @@ fn checked_file(path: &Path, tier: &str) -> Result<Vec<u8>, String> {
     let expected = if poster || tier == "544" { 544 } else { 272 };
     if size != Some((expected, expected)) {
         if !poster && let Some((w, h)) = size {
-            return Err(format!(
-                "所选文件夹中的视频尺寸为 {w}×{h}，请导入 {expected}×{expected} 的视频包"
-            ));
+            return Err(crate::preferences::general::text(
+                &format!(
+                    "所选文件夹中的视频尺寸为 {w}×{h}，请导入 {expected}×{expected} 的视频包"
+                ),
+                &format!(
+                    "Videos in the selected folder are {w}x{h}; import a {expected}x{expected} video pack"
+                ),
+            )
+            .to_owned());
         }
-        return Err(format!(
-            "{} 损坏或尺寸错误，应为 {expected}×{expected}",
-            path.display()
-        ));
+        return Err(crate::preferences::general::text(
+            &format!(
+                "{} 损坏或尺寸错误，应为 {expected}×{expected}",
+                path.display()
+            ),
+            &format!(
+                "{} is corrupted or has the wrong dimensions; expected {expected}x{expected}",
+                path.display()
+            ),
+        )
+        .to_owned());
     }
     Ok(bytes)
 }
@@ -141,10 +174,17 @@ pub(super) fn swap(base: &Path, tier: &str, staged: tempfile::TempDir) -> Result
         {
             // Preserve the previous pack if restoration itself fails.
             let recovery = old.keep();
-            return Err(format!(
-                "{error}；恢复失败：{restore}；旧包保存在 {}",
-                recovery.display()
-            ));
+            return Err(crate::preferences::general::text(
+                &format!(
+                    "{error}；恢复失败：{restore}；旧包保存在 {}",
+                    recovery.display()
+                ),
+                &format!(
+                    "{error}; restore failed: {restore}; previous pack preserved at {}",
+                    recovery.display()
+                ),
+            )
+            .to_owned());
         }
         return Err(error.to_string());
     }
@@ -169,17 +209,28 @@ pub(super) fn extract(
                 std::path::Component::Normal(_) | std::path::Component::CurDir
             )
         }) {
-            return Err("压缩包包含不安全的路径".into());
+            return Err(crate::preferences::general::text(
+                "压缩包包含不安全的路径",
+                "Archive contains an unsafe path",
+            )
+            .into());
         }
         if entry.header().entry_type().is_dir() {
             continue;
         }
         count += 1;
         if count > 221 || !entry.header().entry_type().is_file() || entry.size() > CLIP_LIMIT {
-            return Err("压缩包包含过多文件、超大文件或非普通文件".into());
+            return Err(crate::preferences::general::text(
+                "压缩包包含过多文件、超大文件或非普通文件",
+                "Archive contains too many files, an oversized file, or a non-regular file",
+            )
+            .into());
         }
         let output = destination.join(path);
-        fs::create_dir_all(output.parent().ok_or("无效压缩包路径")?).map_err(|e| e.to_string())?;
+        fs::create_dir_all(output.parent().ok_or_else(|| {
+            crate::preferences::general::text("无效压缩包路径", "Invalid archive path")
+        })?)
+        .map_err(|e| e.to_string())?;
         let mut output = fs::OpenOptions::new()
             .write(true)
             .create_new(true)

@@ -5,6 +5,7 @@
 
 use super::{Account, Kind, auth, link, remove};
 use crate::hosts::Hosts;
+use crate::preferences::general::text;
 use crate::response::{self, Response};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -75,7 +76,7 @@ fn registered(ctx: &Context, id: &str) -> Result<Account, Response> {
     accounts
         .into_iter()
         .find(|account| account.id == id)
-        .ok_or_else(|| Response::error(404, "找不到这个账号"))
+        .ok_or_else(|| Response::error(404, text("找不到这个账号", "Account not found")))
 }
 
 fn status(ctx: &Context, query: &str) -> Response {
@@ -92,7 +93,7 @@ fn status(ctx: &Context, query: &str) -> Response {
             Ok(account) => auth::status(Some(&account.dir)),
             Err(reply) => return reply,
         },
-        None => return Response::error(400, "缺少账号"),
+        None => return Response::error(400, text("缺少账号", "Missing account")),
     };
     Response::json(&state)
 }
@@ -126,7 +127,15 @@ fn create_clean(ctx: &Context, payload: &Value) -> Response {
     let shares = match &payload["shares"] {
         Value::Null => None,
         Value::String(id) => Some(id.as_str()),
-        _ => return Response::error(400, "共用额度的账号需为账号 ID"),
+        _ => {
+            return Response::error(
+                400,
+                text(
+                    "共用额度的账号需为账号 ID",
+                    "The quota-sharing account must be an account ID",
+                ),
+            );
+        }
     };
     match super::create_clean(ctx.root, &ctx.home, provider, label, shares) {
         Ok(account) => {
@@ -141,7 +150,7 @@ fn create_clean(ctx: &Context, payload: &Value) -> Response {
 
 fn log_memory_failures(failures: Vec<Value>) {
     for failure in failures {
-        eprintln!("无法同步干净账号的记忆块：{failure}");
+        eprintln!("Failed to sync memory block for isolated environment: {failure}");
     }
 }
 
@@ -187,7 +196,7 @@ fn rename(ctx: &Context, payload: &Value) -> Response {
 
 fn login(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     let Some(app) = app else {
-        return Response::error(500, "无法打开终端");
+        return Response::error(500, text("无法打开终端", "Failed to open terminal"));
     };
     let id = payload["id"].as_str().unwrap_or_default();
     let account = if id == "default" {
@@ -202,7 +211,7 @@ fn login(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
         .as_ref()
         .map_or(super::PROVIDER, |account| account.provider.as_str());
     let Some(program) = auth::program(provider) else {
-        return Response::error(400, "这个 CLI 没有安装");
+        return Response::error(400, text("这个 CLI 没有安装", "This CLI is not installed"));
     };
     // A clean account's sign-in starts in its own folder, away from the user's files.
     let cwd = match &account {
@@ -237,7 +246,13 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
     });
     match shared {
         Ok(true) => {
-            return Response::error(409, "有干净账号与这个账号共用额度，先删除那些干净账号");
+            return Response::error(
+                409,
+                text(
+                    "有干净账号与这个账号共用额度，先删除那些干净账号",
+                    "Isolated environments share quota with this account; remove them first",
+                ),
+            );
         }
         Ok(false) => {}
         Err(error) => return Response::error(500, &error),
@@ -249,7 +264,13 @@ fn remove(ctx: &Context, app: Option<&AppHandle>, payload: &Value) -> Response {
             return Response::error(409, &error);
         }
         if app.is_some_and(|app| crate::terminal::account_in_use(app, &account.id)) {
-            return Response::error(409, "这个账号还有打开的终端，关闭后才能删除目录");
+            return Response::error(
+                409,
+                text(
+                    "这个账号还有打开的终端，关闭后才能删除目录",
+                    "This account still has an open terminal; close it before deleting the directory",
+                ),
+            );
         }
     }
     // The connection leaves the folder while the account still names it; a folder that cannot be

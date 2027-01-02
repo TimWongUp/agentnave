@@ -11,6 +11,7 @@ mod summary;
 mod tests;
 pub mod text;
 
+use crate::preferences::general::{text, text_for};
 use crate::response::Response;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -46,43 +47,60 @@ fn initialize_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-static HTTP_CLIENT: LazyLock<Result<reqwest::blocking::Client, String>> = LazyLock::new(|| {
+static HTTP_CLIENT: LazyLock<Result<reqwest::blocking::Client, ()>> = LazyLock::new(|| {
     initialize_tls();
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(60))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|_| "无法创建语音网络连接".into())
+        .map_err(|_| ())
 });
 
 /// One shared client, so repeated speech keeps reusing the same connections.
 fn client() -> Result<reqwest::blocking::Client, String> {
-    HTTP_CLIENT.clone()
+    HTTP_CLIENT
+        .clone()
+        .map_err(|()| text("无法创建语音网络连接", "Failed to create voice HTTP client").into())
 }
 
 fn http(request: reqwest::blocking::RequestBuilder, key: &str) -> Result<Vec<u8>, String> {
-    let response = request
-        .send()
-        .map_err(|_| "语音请求失败，请检查网络或代理".to_string())?;
+    let response = request.send().map_err(|_| {
+        coded_err(
+            "voice.network_error",
+            "Voice request failed; check network or proxy",
+        )
+    })?;
     let status = response.status();
     let bytes = response
         .bytes()
-        .map_err(|_| "无法读取语音响应".to_string())?;
+        .map_err(|_| coded_err("voice.invalid_response", "Failed to read voice response"))?;
     if !status.is_success() {
         let code = status.as_u16();
         return Err(match code {
-            401 | 403 => {
-                "语音服务密钥无效或无权限，请到「设置 → 语音」核对并重新保存 API 密钥".into()
-            }
-            402 => "语音服务余额不足或账单异常，请检查账户余额后再试".into(),
-            429 => "语音服务请求过快或额度已用完，请稍后再试".into(),
-            500..=599 => format!("语音服务暂时不可用（{code}），请稍后重试"),
+            401 | 403 => coded_err(
+                "voice.auth_failed",
+                "Voice API key is invalid or unauthorized",
+            ),
+            402 => coded_err(
+                "voice.insufficient_balance",
+                "Insufficient voice service balance or billing issue",
+            ),
+            429 => coded_err(
+                "voice.rate_limited",
+                "Voice service rate limit or quota reached",
+            ),
+            500..=599 => coded_err_with(
+                "voice.service_unavailable",
+                "status",
+                &code.to_string(),
+                format!("Voice service temporarily unavailable ({code})"),
+            ),
             _ => {
                 let detail = String::from_utf8_lossy(&bytes);
                 let safe = if key.is_empty() {
                     detail.to_string()
                 } else {
-                    detail.replace(key, "[密钥]")
+                    detail.replace(key, "[redacted]")
                 };
                 let brief: String = safe
                     .split_whitespace()
@@ -91,11 +109,12 @@ fn http(request: reqwest::blocking::RequestBuilder, key: &str) -> Result<Vec<u8>
                     .chars()
                     .take(160)
                     .collect();
-                if brief.is_empty() {
-                    format!("语音服务请求失败（{code}），请检查语音设置后重试")
+                let msg = if brief.is_empty() {
+                    format!("Voice service request failed ({code})")
                 } else {
-                    format!("语音服务请求失败（{code}），请检查语音设置后重试：{brief}")
-                }
+                    format!("Voice service request failed ({code}): {brief}")
+                };
+                coded_err_with("voice.request_failed", "status", &code.to_string(), msg)
             }
         });
     }
@@ -113,8 +132,13 @@ fn http_json(
             .body(body.to_string()),
         key,
     )?;
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| "语音服务返回了无效 JSON".to_string())?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
+        text(
+            "语音服务返回了无效 JSON",
+            "Voice service returned invalid JSON",
+        )
+        .to_string()
+    })?;
     Ok(value)
 }
 
@@ -144,7 +168,12 @@ fn catalog(settings: &Value, keys: &Value, engine: &str, kind: &str) -> Result<V
     let key = keys[engine]
         .as_str()
         .filter(|s| !s.is_empty())
-        .ok_or("请先保存所选引擎的 API 密钥")?;
+        .ok_or_else(|| {
+            coded_err(
+                "voice.api_key_missing",
+                "Save the API key for the selected voice engine first",
+            )
+        })?;
     let cache_key =
         storage::hash(&json!([engine, kind, settings["minimax_region"], key]).to_string());
     let cached = {
@@ -160,10 +189,14 @@ fn catalog(settings: &Value, keys: &Value, engine: &str, kind: &str) -> Result<V
         ("minimax", _) => {
             minimax::voices(key, settings["minimax_region"].as_str().unwrap_or("cn"))?
         }
-        _ => return Err("未知语音引擎".into()),
+        _ => return Err(text("未知语音引擎", "Unknown voice engine").into()),
     };
     if voices.is_empty() {
-        return Err("语音服务没有返回可用音色".into());
+        return Err(text(
+            "语音服务没有返回可用音色",
+            "Voice service returned no available voices",
+        )
+        .into());
     }
     CATALOGS
         .lock()
@@ -181,10 +214,41 @@ fn listed(items: &[Voice]) -> Value {
     )
 }
 
+fn coded_err(code: &str, message: impl AsRef<str>) -> String {
+    format!("@{code}@{}", message.as_ref())
+}
+
+fn coded_err_with(code: &str, key: &str, val: &str, message: impl AsRef<str>) -> String {
+    format!("@{code}|{key}={val}@{}", message.as_ref())
+}
+
+fn parse_coded_err(raw: &str) -> Option<(&str, Value, &str)> {
+    let rest = raw.strip_prefix('@')?;
+    let (head, msg) = rest.split_once('@')?;
+    if !head.starts_with("voice.") {
+        return None;
+    }
+    if let Some((code, pair)) = head.split_once('|')
+        && let Some((k, v)) = pair.split_once('=')
+    {
+        return Some((code, json!({k: v}), msg));
+    }
+    Some((head, Value::Null, msg))
+}
+
+fn voice_error_response(status: u16, message: &str) -> Response {
+    if let Some((code, params, clean)) = parse_coded_err(message) {
+        Response::error_code(status, code, params, clean)
+    } else {
+        Response::error(status, message)
+    }
+}
+
 pub fn get(shared: &Path, path: &str) -> Response {
     if path == "/app/voice/summary/models" {
-        return Response::error(405, "此操作只接受 POST");
+        return Response::error(405, text("此操作只接受 POST", "This action requires POST"));
     }
+    let extension = crate::settings::extension_on(shared, "voice");
     let root = root(shared);
     let result: Result<Value, String> = (|| {
         if path == "/app/voice/cache" {
@@ -193,7 +257,10 @@ pub fn get(shared: &Path, path: &str) -> Response {
         let settings = storage::read_settings(&root)?;
         let keys = storage::read_keys(&root)?;
         if path == "/app/voice" {
-            return Ok(storage::public_state(settings, &keys));
+            let mut state = storage::public_state(settings, &keys);
+            state["extension"] = json!(extension);
+            state["enabled"] = json!(extension);
+            return Ok(state);
         }
         let (kind, engine) = path
             .strip_prefix("/app/voice/voices/")
@@ -203,20 +270,43 @@ pub fn get(shared: &Path, path: &str) -> Response {
                     .map(|engine| ("models", engine))
             })
             .filter(|(_, engine)| valid_engine(engine))
-            .ok_or("未知语音引擎")?;
+            .ok_or_else(|| text("未知语音引擎", "Unknown voice engine"))?;
         if (kind, engine) == ("models", "minimax") {
             return Ok(listed(&minimax::models()));
         }
-        // Catalogs never contact the network while voice is disabled.
-        if settings["enabled"] != true {
-            return Err("请先开启会议语音再读取音色".into());
+        // Catalogs never contact the network while the voice extension is off.
+        if !extension {
+            return Err(text(
+                "语音播报扩展未开启，请先在「设置 → 扩展」开启",
+                "Voice playback extension is off. Turn it on in Settings → Extensions first.",
+            )
+            .into());
         }
         Ok(listed(&catalog(&settings, &keys, engine, kind)?))
     })();
     match result {
         Ok(value) => Response::json(&value),
-        Err(error) => Response::error(400, &error),
+        Err(error) => voice_error_response(400, &error),
     }
+}
+
+/// With the extension off nothing here reaches a voice service or changes what was set up; the
+/// state still reads (as off) and the audio cache can still be measured and cleared (ADR-0181).
+pub(crate) fn extension_refusal(shared: &Path, path: &str) -> Option<Response> {
+    let open = matches!(
+        path,
+        "/app/voice" | "/app/voice/cache" | "/app/voice/cache/clear"
+    );
+    (!open && !crate::settings::extension_on(shared, "voice")).then(extension_off)
+}
+
+fn extension_off() -> Response {
+    Response::error_code(
+        409,
+        "voice.extension_off",
+        Value::Null,
+        "Voice playback extension is off",
+    )
 }
 
 pub fn request(
@@ -226,54 +316,73 @@ pub fn request(
     action: Option<&str>,
     body: &[u8],
 ) -> Response {
+    if let Some(refused) = extension_refusal(shared, path) {
+        return refused;
+    }
     if method == "GET" {
         return get(shared, path);
     }
     if method != "POST" {
-        return Response::error(405, "此操作只接受 POST");
+        return Response::error(405, text("此操作只接受 POST", "This action requires POST"));
     }
     if action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error(403, text("缺少操作请求头", "Missing action header"));
     }
     if body.len() > 200_000 {
-        return Response::error(400, "语音请求不能超过 200000 字节");
+        return Response::error(
+            400,
+            text(
+                "语音请求不能超过 200000 字节",
+                "Voice request cannot exceed 200,000 bytes",
+            ),
+        );
     }
     let payload: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) if path == "/app/voice/cache/clear" && body.is_empty() => json!({}),
-        Err(_) => return Response::error(400, "语音请求必须为 JSON 对象"),
+        Err(_) => {
+            return Response::error(
+                400,
+                text(
+                    "语音请求必须为 JSON 对象",
+                    "Voice request must be a JSON object",
+                ),
+            );
+        }
     };
     let root = root(shared);
     let result = match path {
-        "/app/voice" => storage::save_settings(&root, &payload).map(|()| get(shared, "/app/voice")),
-        "/app/voice/key" => storage::save_key(&root, &payload).map(|()| {
-            CATALOGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            get(shared, "/app/voice")
-        }),
+        "/app/voice" if !crate::settings::extension_on(shared, "voice") => return extension_off(),
+        "/app/voice" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| storage::save_settings(&root, &payload))
+            .map(|()| get(shared, "/app/voice")),
+        "/app/voice/key" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| storage::save_key(&root, &payload))
+            .map(|()| {
+                CATALOGS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                get(shared, "/app/voice")
+            }),
         "/app/voice/speak" => speak(&root, &payload),
         "/app/voice/cache/clear" => {
             storage::clear_cache(&root).map(|()| Response::json(&json!({"cleared": true})))
         }
         "/app/voice/summary/models" => summary_models(&root),
-        "/app/voice/chatgpt/start" => {
-            summary::chatgpt::start(&root).map(|()| get(shared, "/app/voice"))
-        }
-        "/app/voice/chatgpt/sign-out" => {
-            summary::chatgpt::sign_out(&root).map(|()| get(shared, "/app/voice"))
-        }
-        _ => return Response::error(404, "没有此语音路由"),
+        "/app/voice/chatgpt/start" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| summary::chatgpt::start(&root, shared))
+            .map(|()| get(shared, "/app/voice")),
+        "/app/voice/chatgpt/sign-out" => crate::settings::pin_extension_if_missing(shared, "voice")
+            .and_then(|()| summary::chatgpt::sign_out(&root))
+            .map(|()| get(shared, "/app/voice")),
+        _ => return Response::error(404, text("没有此语音路由", "Unknown voice route")),
     };
     match result {
         Ok(response) => response,
-        Err(error) => Response::error(400, &error),
+        Err(error) => voice_error_response(400, &error),
     }
 }
 
 fn summary_models(root: &Path) -> Result<Response, String> {
     let settings = storage::read_settings(root)?;
-    if settings["enabled"] != true {
-        return Err("请先开启会议语音再读取摘要模型".into());
-    }
     let keys = storage::read_keys(root)?;
     let key = summary::key_of(&keys, &settings["summary"]);
     let models = summary::models(root, &settings["summary"], key)?;
@@ -282,9 +391,6 @@ fn summary_models(root: &Path) -> Result<Response, String> {
 
 fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
     let settings = storage::read_settings(root)?;
-    if settings["enabled"] != true {
-        return Err("语音播报尚未开启".into());
-    }
     let family = match payload.get("family") {
         None | Some(Value::Null) => "default",
         Some(Value::String(s))
@@ -292,12 +398,12 @@ fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
         {
             s.as_str()
         }
-        _ => return Err("未知模型家族".into()),
+        _ => return Err(text("未知模型家族", "Unknown model family").into()),
     };
     let boss = match payload.get("boss") {
         None => false,
         Some(Value::Bool(boss)) => *boss,
-        _ => return Err("boss 必须为布尔值".into()),
+        _ => return Err(text("boss 必须为布尔值", "boss must be a boolean").into()),
     };
     let (text, to_summarize) = source_text(payload, &settings)?;
     if text.is_empty() && to_summarize.is_none() {
@@ -308,19 +414,24 @@ fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
     let key = keys[engine]
         .as_str()
         .filter(|key| !key.is_empty())
-        .ok_or("请先保存所选引擎的 API 密钥")?;
+        .ok_or_else(|| {
+            coded_err(
+                "voice.api_key_missing",
+                "Save the API key for the selected voice engine first",
+            )
+        })?;
     let scene = scene::Scene::of(payload, boss);
     let text = match to_summarize {
         Some(full_text) => {
             let summary_key = summary::key_of(&keys, &settings["summary"]);
+            let prompt_lang = summary::prompt_lang(&settings["summary"], &full_text);
             let mut options = settings["summary"].clone();
-            options["persona"] = json!(persona_for(&settings, family, boss));
-            options["identity"] = json!(scene.identity());
+            options["persona"] = json!(persona_for(&settings, family, boss, prompt_lang));
+            options["identity"] = json!(scene.identity_for(prompt_lang.is_english()));
             options["code"] = settings["code"].clone();
             // A failed summary stops the speech: speaking the opening instead would be a
             // different message from the one the user asked to hear.
-            summary::summarize(root, &full_text, &options, summary_key)
-                .map_err(|error| format!("摘要失败：{error}"))?
+            summary::summarize(root, &full_text, &options, summary_key)?
         }
         None => text,
     };
@@ -339,28 +450,48 @@ fn speak(root: &Path, payload: &Value) -> Result<Response, String> {
             &text,
             settings["minimax_region"].as_str().unwrap_or("cn"),
         ),
-        _ => Err("未知语音引擎".into()),
+        _ => Err(crate::preferences::general::text("未知语音引擎", "Unknown voice engine").into()),
     }?;
     if audio.is_empty() {
-        return Err("语音服务未返回音频".into());
+        return Err(crate::preferences::general::text(
+            "语音服务未返回音频",
+            "Voice service did not return audio",
+        )
+        .into());
     }
     storage::cache(root, &cache_key, &audio, "mp3")?;
     Ok(Response::ok("audio/mpeg", audio).with_notice(None))
 }
 
-fn persona_for(settings: &Value, family: &str, boss: bool) -> String {
-    let character = settings["personas"][family]
+fn resolve_persona<'a>(
+    settings: &'a Value,
+    family: &str,
+    lang: summary::PromptLang,
+) -> Option<&'a str> {
+    let saved = settings["personas"][family]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())?;
+    if storage::is_default_persona(family, saved) {
+        storage::default_persona(family, lang).or(Some(saved))
+    } else {
+        Some(saved)
+    }
+}
+
+fn persona_for(settings: &Value, family: &str, boss: bool, lang: summary::PromptLang) -> String {
+    let character = resolve_persona(settings, family, lang);
     let boss_role = boss
-        .then(|| settings["personas"]["boss"].as_str())
-        .flatten()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+        .then(|| resolve_persona(settings, "boss", lang))
+        .flatten();
     match (character, boss_role) {
         (Some(character), Some(role)) => format!(
-            "{character}\n作为主管时的角色设定补充（只补充当前作为主管的定位，不覆盖上面的角色人设与口吻）：{role}"
+            "{character}\n{}{role}",
+            text_for(
+                lang.as_str(),
+                "作为主管时的角色设定补充（只补充当前作为主管的定位，不覆盖上面的角色人设与口吻）：",
+                "Supervisor role supplement (adds only your current supervisor role without overriding the character persona or tone above): ",
+            )
         ),
         (Some(character), None) => character.to_string(),
         (None, Some(role)) => role.to_string(),
@@ -382,8 +513,12 @@ fn audio_key(settings: &Value, engine: &str, voice: &str, text: &str) -> String 
 }
 
 fn source_text(payload: &Value, settings: &Value) -> Result<(String, Option<String>), String> {
-    let raw = payload["text"].as_str().ok_or("缺少发言文本")?;
-    let full = payload["full"].as_bool().ok_or("full 必须为布尔值")?;
+    let raw = payload["text"]
+        .as_str()
+        .ok_or_else(|| text("缺少发言文本", "Missing speech text"))?;
+    let full = payload["full"]
+        .as_bool()
+        .ok_or_else(|| text("full 必须为布尔值", "full must be a boolean"))?;
     let summary_enabled = settings["summary"]["enabled"] == true;
     let code = settings["code"].as_str().unwrap_or("skip");
     let language = if summary_enabled && !full {
@@ -427,7 +562,7 @@ fn select_voice(
             .as_str()
             .filter(|id| valid_voice(id))
             .map(str::to_string)
-            .ok_or("音色 ID 无效".into());
+            .ok_or_else(|| text("音色 ID 无效", "Invalid voice ID").into());
     }
     let voices = catalog(settings, keys, engine, "voices")?;
     let index = crate::characters::FAMILIES

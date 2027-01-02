@@ -14,7 +14,7 @@ pub(super) fn entry() -> Option<i32> {
         Ok(true) => 0,
         Ok(false) => 1,
         Err(error) => {
-            eprintln!("无法等待卸载确认：{error}");
+            eprintln!("Failed while waiting for uninstall confirmation: {error}");
             2
         }
     })
@@ -22,7 +22,11 @@ pub(super) fn entry() -> Option<i32> {
 
 fn wait_for_confirmation() -> Result<bool, String> {
     if crate::PREVIEW {
-        return Err("预览版不能卸载 AgentNave".into());
+        return Err(crate::preferences::general::text(
+            "预览版不能卸载 AgentNave",
+            "Preview builds cannot uninstall AgentNave",
+        )
+        .into());
     }
     let waiter = channel::Waiter::new().map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -41,7 +45,11 @@ fn wait_for_confirmation() -> Result<bool, String> {
     );
     let confirmed = channel::outcome(&mut stream).map_err(|e| e.to_string())?;
     if confirmed && unsafe { WaitForSingleObject(process.0, u32::MAX) } != WAIT_OBJECT_0 {
-        return Err("无法确认 App 已退出".into());
+        return Err(crate::preferences::general::text(
+            "无法确认 App 已退出",
+            "Could not confirm that the app has exited",
+        )
+        .into());
     }
     // Reap a plugin-forwarding child if it has already exited; never wait for the user's
     // still-running App after cancellation.
@@ -61,10 +69,19 @@ pub(super) fn finish(plan: &cleanup::Plan, external: bool) -> Result<(), String>
         return cleanup::spawn(plan, None);
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let installed = exe.parent().ok_or("无法定位安装目录")?;
+    let installed = exe.parent().ok_or_else(|| {
+        crate::preferences::general::text(
+            "无法定位安装目录",
+            "Could not locate installation directory",
+        )
+    })?;
     let uninstaller = installed.join("uninstall.exe");
     if !uninstaller.is_file() {
-        return Err("找不到 uninstall.exe；请按手动安装的卸载步骤移除程序".into());
+        return Err(crate::preferences::general::text(
+            "找不到 uninstall.exe；请按手动安装的卸载步骤移除程序",
+            "uninstall.exe not found; follow the manual uninstall steps to remove the app",
+        )
+        .into());
     }
     let token = channel::token()?;
     let marker = installed.join(MARKER);

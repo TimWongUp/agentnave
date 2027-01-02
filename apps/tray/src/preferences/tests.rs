@@ -58,10 +58,13 @@ fn pages_open_with_preferences_before_first_paint() {
     );
     // A look that was picked is there again when the page is opened anew.
     let dir = tempfile::tempdir().unwrap();
-    update(dir.path(), &json!({"general": {"office_theme": "tide"}})).unwrap();
-    let tide = general::effective(&Value::Object(read(dir.path()).unwrap()), false);
-    let page = String::from_utf8(localize(html, &tide)).unwrap();
-    assert!(page.contains(r#"data-office-theme="tide""#));
+    for theme in ["tide", "fan"] {
+        update(dir.path(), &json!({"general": {"office_theme": theme}})).unwrap();
+        let picked = general::effective(&Value::Object(read(dir.path()).unwrap()), false);
+        assert_eq!(picked["office_theme"], theme);
+        let page = String::from_utf8(localize(html, &picked)).unwrap();
+        assert!(page.contains(&format!(r#"data-office-theme="{theme}""#)));
+    }
     assert_eq!(localize(b"<html>", &general), b"<html>");
     let office = localize(br#"<html lang="zh-CN" data-idle-blur>"#, &general);
     assert!(
@@ -84,7 +87,10 @@ fn general_validates_all_contract_fields_without_accepting_coercions() {
             "theme",
             vec![json!("system"), json!("light"), json!("dark")],
         ),
-        ("office_theme", vec![json!("clockwork"), json!("tide")]),
+        (
+            "office_theme",
+            vec![json!("clockwork"), json!("tide"), json!("fan")],
+        ),
         (
             "motion",
             vec![json!("system"), json!("reduce"), json!("full")],
@@ -119,6 +125,24 @@ fn general_validates_all_contract_fields_without_accepting_coercions() {
     }
     assert!(general::validate("theme", &json!("auto")).is_err());
     assert!(general::validate("motion", &json!("none")).is_err());
+}
+
+// What a version that knows fewer looks does with a newer one's: it shows the default, and as long as nobody picks another the
+// file keeps the choice, so it is there again after the next update.
+#[test]
+fn an_office_theme_this_version_does_not_know_shows_the_default_and_stays_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = json!({"general": {"office_theme": "later", "theme": "dark"}});
+    std::fs::write(dir.path().join(FILE), saved.to_string()).unwrap();
+    let general = general::effective(&Value::Object(read(dir.path()).unwrap()), false);
+    assert_eq!(general["office_theme"], "clockwork");
+    assert_eq!(general["theme"], "dark");
+    assert!(update(dir.path(), &json!({"general": {"office_theme": "later"}})).is_err());
+    update(dir.path(), &json!({"general": {"theme": "light"}})).unwrap();
+    assert_eq!(
+        read(dir.path()).unwrap()["general"]["office_theme"],
+        "later"
+    );
 }
 
 #[test]
@@ -175,10 +199,98 @@ fn preview_refuses_autostart_even_when_disabling_and_before_writing() {
 
 #[test]
 fn native_menu_and_html_resolve_system_language_consistently() {
-    assert_eq!(general::resolved_language("system", "en-US"), "en");
-    assert_eq!(general::resolved_language("system", "zh-Hant-TW"), "zh");
+    for locale in [
+        "zh",
+        "zh-CN",
+        "zh_CN.UTF-8",
+        "zh-Hant-TW",
+        "ZH-CN",
+        "Zh_Hans",
+        "zh-SG",
+        " zh-HK ",
+    ] {
+        assert_eq!(
+            general::resolved_language("system", locale),
+            "zh",
+            "{locale}"
+        );
+    }
+    for locale in [
+        "en",
+        "en-US",
+        "en_GB.UTF-8",
+        "ja-JP",
+        "fr-FR",
+        "de-DE",
+        "ko-KR",
+        "es-ES",
+        "C",
+        "POSIX",
+        "C.UTF-8",
+        "",
+        "   ",
+    ] {
+        assert_eq!(
+            general::resolved_language("system", locale),
+            "en",
+            "{locale}"
+        );
+    }
     assert_eq!(general::resolved_language("en", "zh-CN"), "en");
+    assert_eq!(general::resolved_language("en", "ZH-Hant-TW"), "en");
     assert_eq!(general::resolved_language("zh", "en-US"), "zh");
+    assert_eq!(general::resolved_language("zh", "ja-JP"), "zh");
+    assert_eq!(general::resolved_language("zh", "C"), "zh");
+    assert_eq!(general::resolved_language("zh", ""), "zh");
+
+    assert!(general::is_english_lang("en"));
+    assert!(general::is_english_lang("EN"));
+    assert!(!general::is_english_lang("zh"));
+    assert!(!general::is_english_lang("system"));
+    assert_eq!(general::text_for("zh", "中文", "English"), "中文");
+    assert_eq!(general::text_for("en", "中文", "English"), "English");
+    assert_eq!(general::text("中文", "English"), "中文");
+}
+
+#[test]
+fn language_cache_reads_once_and_refreshes_on_save_without_affecting_isolated_dirs() {
+    let dir = tempfile::tempdir().unwrap();
+    let isolated = tempfile::tempdir().unwrap();
+    update(dir.path(), &json!({"general": {"language": "en"}})).unwrap();
+    let cache = general::LanguageCache::new();
+    assert_eq!(
+        cache.get_or_init(|| general::resolved_language(&language(dir.path()), "zh-CN")),
+        "en"
+    );
+
+    // Mutating the file on disk does not re-read until an explicit refresh.
+    fs::remove_file(dir.path().join(FILE)).unwrap();
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
+
+    // Saving in an isolated directory leaves this cache untouched.
+    update(isolated.path(), &json!({"general": {"language": "zh"}})).unwrap();
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
+
+    // Synchronous refresh after /app/preferences save updates the cached value immediately.
+    let saved = update(dir.path(), &json!({"general": {"language": "zh"}})).unwrap();
+    assert_eq!(cache.refresh_from_document(&saved, "en-US"), "zh");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "zh"
+    );
+
+    let saved_system = update(dir.path(), &json!({"general": {"language": "system"}})).unwrap();
+    assert_eq!(cache.refresh_from_document(&saved_system, "ja-JP"), "en");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
 }
 
 #[test]
@@ -234,4 +346,31 @@ fn updates_auto_check_is_a_boolean() {
         read(&folder).unwrap()["updates"]["auto_check"],
         json!(false)
     );
+}
+
+#[test]
+fn preferences_validation_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [
+            json!("not-an-object"),
+            json!({"unknown": {"k": 1}}),
+            json!({"updates": {"auto_check": "off"}}),
+            json!({"updates": {"check_hours": 5}}),
+            json!({"alerts": {"threshold": 20}}),
+            json!({"isolated_cleanup": {"idle_days": 10}}),
+            json!({"hints": {"decision_picker": false}}),
+            json!({"onboarding": {"typo": true}}),
+        ] {
+            let err = update(dir.path(), &bad).unwrap_err();
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error for {bad}: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error for {bad}: {err}"
+            );
+        }
+    });
 }

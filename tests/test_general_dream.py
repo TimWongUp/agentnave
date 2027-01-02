@@ -159,6 +159,20 @@ def test_prompt_is_read_only_numbered_and_never_exposes_paths(
     finish(plan, now=WHEN)
 
 
+def test_prompt_limits_taste_to_cross_project_aesthetics_and_explicit_examples(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    plan = _plan(data, memory, [_source(_one_session(tmp_path))])
+    prompt = build_batch_prompt(plan, 0)
+    assert "example：只记跨项目成立的个人审美取向" in prompt
+    assert "用户明确偏爱或排斥的具体作品、设计风格及理由 → 只能 taste.md 及其子页" in prompt
+    assert "只有用户明确表达了通用审美原则，才从部件反馈中提取品味" in prompt
+    assert "不把单个项目中具体组件或控件的一次性评审意见、修改细节或原型取舍写成品味" in prompt
+    assert "必须抽象为跨项目成立的审美表达" in prompt
+    assert "具体部件最多在括号里作简短举例" in prompt
+    finish(plan, now=WHEN)
+
+
 def test_page_text_cannot_close_prompt_sections_and_only_lowercase_md_pages_are_read(
     tmp_path: Path, data: Path, memory: Path
 ) -> None:
@@ -506,6 +520,8 @@ def test_run_record_manifest_and_journal_shapes(tmp_path: Path, data: Path, memo
         "day",
         "at",
         "status",
+        "status_code",
+        "stats",
         "summary",
         "sources",
         "digests",
@@ -513,6 +529,20 @@ def test_run_record_manifest_and_journal_shapes(tmp_path: Path, data: Path, memo
         "unapplied",
         "files",
         "undone",
+    }
+    assert record["status_code"] == "completed"
+    assert record["stats"] == {
+        "sources": 1,
+        "applied": 1,
+        "memory_applied": 1,
+        "lesson_applied": 0,
+        "added": 1,
+        "removed": 0,
+        "splits": 0,
+        "unapplied": 0,
+        "adoptable": 0,
+        "deferred": 0,
+        "unsliceable": 0,
     }
     assert (record["version"], record["scope"], record["bot"], record["undone"]) == (
         1,
@@ -573,6 +603,15 @@ def test_journal_only_counts_dream_changes_not_outside_edits(
     result = finish(plan, now=WHEN)
     assert result.changed == ("environment.md",)
     assert "work.md" not in journal_path(data, DAY).read_text(encoding="utf-8")
+
+
+def test_unreadable_state_stops_english_dream_plan_without_resetting(data: Path) -> None:
+    state = data / "dreams" / "general-state.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("{broken", encoding="utf-8")
+    with pytest.raises(ValueError, match="Cannot read incremental dream state"):
+        has_pending_work(data, [], WINDOW, lang="en")
+    assert state.read_text(encoding="utf-8") == "{broken"
 
 
 def test_v1_state_migrates_conservatively(tmp_path: Path, data: Path, memory: Path) -> None:
@@ -2752,3 +2791,140 @@ def test_over_500_sources_across_seven_days_slices_bounded_without_failing(
     finally:
         if plan.lock is not None and not plan.lock.closed:
             plan.lock.close()
+
+
+def test_general_dream_english_prompt_audit_journal_and_undo(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    import re
+
+    from agentnave.general_dream import adopt_proposal, dismiss_proposal, undo_run
+
+    cjk = re.compile(r"[\u3400-\u9fff：（）「」、。！？]")
+    existing_stated = "- [stated] 用户偏好中文沟通 [2026-12-01]"
+    work_path = memory / "work.md"
+    work_path.write_text(
+        work_path.read_text(encoding="utf-8").rstrip() + f"\n{existing_stated}\n",
+        encoding="utf-8",
+    )
+
+    src = _source(_one_session(tmp_path, name="en-s1", text="I now use uv for Python packaging."))
+    with pytest.raises(ValueError, match="Unsupported dream language"):
+        prepare(
+            data_root=data,
+            day=DAY,
+            memory_root=memory,
+            sources=[src],
+            window_start=WINDOW,
+            lang="fr",  # type: ignore[arg-type]
+            now=WHEN,
+        )
+
+    plan = prepare(
+        data_root=data,
+        day=DAY,
+        memory_root=memory,
+        sources=[src],
+        window_start=WINDOW,
+        lang="en",
+        now=WHEN,
+    )
+    assert plan.state == "ready"
+    assert not cjk.search(plan.summary), f"unexpected CJK in English plan summary: {plan.summary}"
+
+    prompt = build_batch_prompt(plan, 0)
+    assert "You are running AgentNave general memory dreaming." in prompt
+    assert "Do not translate or rewrite existing memory entries or [stated] lines" in prompt
+    assert "=== Session S1" in prompt
+    # Existing user memory stays verbatim; the rest of the prompt must not leak CJK.
+    assert existing_stated in prompt
+    prompt_without_memory = re.sub(r"<memory>.*?</memory>", "", prompt, flags=re.S)
+    assert not cjk.search(prompt_without_memory), "unexpected CJK in English prompt"
+
+    work_lines = work_path.read_text(encoding="utf-8").splitlines()
+    stated_line_no = work_lines.index(existing_stated) + 1
+    settle_batch(
+        plan,
+        0,
+        json.dumps(
+            {
+                "digests": [
+                    {"source": "S1", "summary": "User switched to uv for Python packaging."}
+                ],
+                "ops": [
+                    {
+                        "action": "add",
+                        "kind": "fact",
+                        "page": "work.md",
+                        "new_text": "Uses uv for Python packaging",
+                        "stated": True,
+                        "refs": ["S1#1"],
+                        "reason": "User stated their packaging tool directly",
+                    },
+                    {
+                        "action": "add",
+                        "kind": "preference",
+                        "page": "preferences.md",
+                        "new_text": "Keep replies concise",
+                        "stated": True,
+                        "refs": ["S1#1"],
+                        "reason": "Resident page proposal for adoption",
+                    },
+                    {
+                        "action": "add",
+                        "kind": "rule",
+                        "page": "work.md",
+                        "new_text": "Always run pytest before committing",
+                        "stated": False,
+                        "refs": ["S1#1"],
+                        "reason": "Engineering workflow rule",
+                    },
+                    {
+                        "action": "replace",
+                        "kind": "fact",
+                        "page": "work.md",
+                        "line": stated_line_no,
+                        "old_text": existing_stated,
+                        "new_text": "Prefers English communication",
+                        "stated": False,
+                        "refs": ["S1#1"],
+                        "reason": "Attempt to overwrite stated line without stated=true",
+                    },
+                ],
+            }
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    assert res.status == "completed" and res.run_id is not None and res.journal_path is not None
+    assert not cjk.search(res.summary), f"unexpected CJK in English result summary: {res.summary}"
+    journal_text = res.journal_path.read_text(encoding="utf-8")
+    assert "# General memory dream " in journal_text
+    assert not cjk.search(journal_text), f"unexpected CJK in English journal: {journal_text}"
+
+    # Existing [stated] line was preserved verbatim and never translated or overwritten.
+    updated_work = work_path.read_text(encoding="utf-8")
+    assert existing_stated in updated_work
+    assert "- [stated] Uses uv for Python packaging [2026-12-14]" in updated_work
+
+    rec = json.loads((data / "dreams" / "runs" / f"{res.run_id}.json").read_text(encoding="utf-8"))
+    reject_reasons = [u["reject_reason"] for u in rec["unapplied"]]
+    assert len(reject_reasons) == 3
+    for reason in reject_reasons:
+        assert not cjk.search(reason), f"unexpected CJK in English reject_reason: {reason}"
+
+    adopted = adopt_proposal(
+        data_root=data, memory_root=memory, run_id=res.run_id, proposal_index=0, lang="en", now=WHEN
+    )
+    assert adopted["status"] == "completed"
+    assert not cjk.search(adopted["summary"])
+
+    dismissed = dismiss_proposal(
+        data_root=data, run_id=res.run_id, proposal_index=0, lang="en", now=WHEN
+    )
+    assert dismissed["status"] == "conflict"
+    assert not cjk.search(dismissed["summary"])
+
+    undone = undo_run(data_root=data, memory_root=memory, run_id=res.run_id, lang="en", now=WHEN)
+    assert undone["status"] == "completed"
+    assert not cjk.search(undone["summary"])
+    assert existing_stated in work_path.read_text(encoding="utf-8")

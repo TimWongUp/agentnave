@@ -16,11 +16,11 @@ from agentnave.bots import (
     BotConfig,
     ResolvedBotSkill,
     general_memory_authorized,
-    read_bots_safe,
     resolve_bot_identifier,
     verify_bot_skills,
 )
 from agentnave.collab.sidecar import SidecarError, SwarmSpec
+from agentnave.extensions import disabled_message, extension_enabled, offered_bots
 from agentnave.members import (
     ProviderName,
     apply_permission,
@@ -67,6 +67,7 @@ from agentnave.task_start import (
     check_session_account,
     effective_seat,
     is_image_seat,
+    seat_for_resume_apply,
     uses_random_candidates,
 )
 
@@ -138,7 +139,7 @@ def list_seats(spec: SwarmSpec) -> dict[str, object]:
         for key, card in catalog.candidates().items()
         if card.kind != IMAGE_KIND
     ]
-    bots_doc, _bots_err = read_bots_safe()
+    bots_doc, _bots_err = offered_bots()
     bots = [
         {"bot": b.id, "name": b.name or b.id, "description": b.description}
         for b in (bots_doc.bots if bots_doc is not None else ())
@@ -181,9 +182,15 @@ def check_implementers(req: Dispatch) -> None:
         raise ValueError("implementers needs a review slot as seat, for a new review")
 
 
+def check_specialists_enabled(bot_id: str) -> None:
+    if not extension_enabled("specialists"):
+        raise ValueError(disabled_message("specialists", f"Specialist {bot_id!r}"))
+
+
 async def choose(spec: SwarmSpec, brief: Brief) -> Recommendation:
     check_access(spec, brief)
     if brief.bot is not None:
+        check_specialists_enabled(brief.bot)
         bot = resolve_bot_identifier(brief.bot)
         options = specialist_options([bot], spec.host, spec.excluded_providers, queued=True)
         [(_key, opt)] = options.items()
@@ -298,14 +305,15 @@ def _resolve_bot_swarm_target(
     cwd: Path,
     resumed: TaskRecord | None,
 ) -> Target:
+    check_specialists_enabled(bot_id)
     bot = resolve_bot_identifier(bot_id, root=conversations.root)
-    check_bot_start(bot, conversations.root, action="启动或续接专业员工")
+    check_bot_start(bot, conversations.root, action="starting or resuming a specialist")
     resolved_skills = tuple(verify_bot_skills(bot))
     include_general = general_memory_authorized(spec.host, conversations.root)
     if resumed is not None:
         if resumed.bot != bot.id:
             raise ValueError(f"session_id belongs to another worker, not bot {bot.id!r}")
-        choice = check_session_seat(bot, resumed.provider, resumed.account)
+        choice = check_session_seat(bot, resumed.provider, resumed.account, resumed.acp_profile)
         if not include_general and resumed.bot_general_memory is not False:
             raise ValueError(
                 "session_id may contain general memory that is no longer authorized for this host"
@@ -315,6 +323,7 @@ def _resolve_bot_swarm_target(
         model = resumed.model or choice.model
         effort = (resumed.effort or "").strip() or None
         fast = resumed.fast
+        acp_profile = choice.acp_profile
         fallback: SeatFallback | None = None
     else:
         picked = None
@@ -337,12 +346,20 @@ def _resolve_bot_swarm_target(
         model = picked.model
         effort = picked.effort
         fast = picked.fast
+        acp_profile = picked.acp_profile
         fallback = picked.seat_fallback
     options: dict[str, ProviderOption] = {"model": model}
     if effort:
         options["effort"] = effort
     if fast is not None:
         options["fast"] = fast
+    if acp_profile is not None:
+        options["profile"] = acp_profile
+    elif provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        if (resolved := resolve_acp_profile(None)) is not None:
+            options["profile"] = resolved.id
     applied: list[str] = []
     if (members := read_members()) is not None:
         members.add_model_options("task", provider, model, options, applied)
@@ -393,8 +410,27 @@ def _resumed_reviewer(
     configured: ReviewSeat, resumed: TaskRecord
 ) -> tuple[ReviewSeat, SeatFallback | None]:
     """A recheck keeps its actual reviewer, including an ordered fallback on the same CLI."""
+    default_acp: str | None = None
+    if resumed.provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        try:
+            resolved = resolve_acp_profile(None)
+            default_acp = resolved.id if resolved is not None else None
+        except ValueError:
+            default_acp = None
     for index, choice in enumerate([configured, *configured.fallbacks]):
-        if choice.key() == (resumed.provider, resumed.account, resumed.model):
+        choice_profile = (
+            (choice.acp_profile if choice.acp_profile is not None else default_acp)
+            if choice.provider == "acp"
+            else choice.acp_profile
+        )
+        if (choice.provider, choice.account, choice.model, choice_profile) == (
+            resumed.provider,
+            resumed.account,
+            resumed.model,
+            resumed.acp_profile,
+        ):
             fallback = (
                 SeatFallback(position=index, skipped=[], note="Resumed reviewer") if index else None
             )
@@ -472,11 +508,20 @@ def resolve_target(conversations: Conversations, spec: SwarmSpec, req: Dispatch)
     assert args.provider and args.seat
     accounts.resolve(args.provider, args.account)
     chosen = effective_seat(args, args.seat, spec.host)
-    options, seat_applied = apply_seat(chosen, args.provider, args.keep_fast_off(None, chosen))
+    seat_for_apply = seat_for_resume_apply(chosen, args.provider, args, resumed is not None)
+    options, seat_applied = apply_seat(
+        seat_for_apply, args.provider, args.keep_fast_off(None, chosen)
+    )
+    options = args.apply_history(options, seat_for_apply, spec.host)
+    if args.provider == "acp" and "profile" not in options:
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        if (resolved_profile := resolve_acp_profile(None)) is not None:
+            options["profile"] = resolved_profile.id
     options, _ = apply_task_defaults(
         args.provider,
         args.seat,
-        args.apply_history(options),
+        options,
         seat_applied,
         spec.excluded_providers,
         spec.host,

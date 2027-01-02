@@ -7,6 +7,7 @@ mod locks;
 mod tests;
 
 use super::same_path;
+use crate::preferences::general::text;
 use latest::{Channel, cached, newer};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -93,7 +94,11 @@ pub(crate) fn validate_target(
         Some(Value::String(target)) if provider == "codex" && target == "standalone" => {
             Ok(Some("standalone"))
         }
-        _ => Err("target 仅支持 Codex 的 standalone；桌面内置 CLI 请更新所属桌面应用".into()),
+        _ => Err(text(
+            "target 仅支持 Codex 的 standalone；桌面内置 CLI 请更新所属桌面应用",
+            "target only supports Codex standalone; update bundled desktop CLIs through their desktop app",
+        )
+        .into()),
     }
 }
 
@@ -103,7 +108,7 @@ pub(crate) fn update(
     codex_source: &(impl Fn() -> Option<String> + Sync),
 ) -> Result<Value, String> {
     if crate::PREVIEW {
-        return Err("预览版不执行 CLI 更新".into());
+        return Err(text("预览版不执行 CLI 更新", "Preview builds do not update CLIs").into());
     }
     let path = match (provider, target) {
         ("codex", Some("standalone")) => super::locate::standalone_codex(),
@@ -112,9 +117,20 @@ pub(crate) fn update(
             "antigravity" => "agy",
             other => other,
         }),
-        _ => return Err("target 仅支持 Codex 的 standalone".into()),
+        _ => {
+            return Err(text(
+                "target 仅支持 Codex 的 standalone",
+                "target only supports Codex standalone",
+            )
+            .into());
+        }
     }
-    .ok_or("未找到此 CLI 安装来源")?;
+    .ok_or_else(|| {
+        text(
+            "未找到此 CLI 安装来源",
+            "Could not find this CLI installation",
+        )
+    })?;
     update_at(
         provider,
         &path,
@@ -152,15 +168,21 @@ fn update_at(
     timeout: Duration,
 ) -> Result<String, String> {
     let mut claim = locks.claim(preview, provider)?;
-    let plan = install::identify(provider, path)
-        .ok_or("无法安全更新此 CLI；桌面内置 CLI 请更新所属桌面应用")?;
+    let plan = install::identify(provider, path).ok_or_else(|| {
+        text(
+            "无法安全更新此 CLI；桌面内置 CLI 请更新所属桌面应用",
+            "Cannot safely update this CLI; update bundled desktop CLIs through their desktop app",
+        )
+    })?;
     claim.environment(&plan.environment);
     // Read and verify this installation directly. A parallel global detection refresh may
     // contain another installation or an old version and must never decide update success.
-    let current = read_version_for(provider, path).ok_or("无法读取当前版本")?;
-    let latest = query(&plan.channel).ok_or("无法查询最新版本")?;
+    let current = read_version_for(provider, path)
+        .ok_or_else(|| text("无法读取当前版本", "Failed to read current version"))?;
+    let latest = query(&plan.channel)
+        .ok_or_else(|| text("无法查询最新版本", "Failed to check the latest version"))?;
     if !newer(&latest, &current) {
-        return Err("没有可用的新版".into());
+        return Err(text("没有可用的新版", "No newer version available").into());
     }
     execute(&plan, timeout)?;
     let after = read_version_for(provider, path);
@@ -180,8 +202,16 @@ fn update_at(
 fn verify(command: &str, before: &str, after: Option<&str>, latest: &str) -> Result<(), String> {
     match after {
         Some(after) if after != before || !newer(latest, after) => Ok(()),
-        Some(after) => Err(format!("{command}: 仍是旧版本 {after}（最新 {latest}）")),
-        None => Err(format!("{command}: 更新后无法读取版本")),
+        Some(after) => Err(text(
+            &format!("{command}: 仍是旧版本 {after}（最新 {latest}）"),
+            &format!("{command}: still on older version {after} (latest {latest})"),
+        )
+        .to_owned()),
+        None => Err(text(
+            &format!("{command}: 更新后无法读取版本"),
+            &format!("{command}: failed to read version after update"),
+        )
+        .to_owned()),
     }
 }
 
@@ -192,25 +222,27 @@ fn execute(plan: &Plan, timeout: Duration) -> Result<(), String> {
     let output = crate::process::output(command, timeout).map_err(|error| {
         let detail = match error {
             crate::process::OutputError::Io(e) => e.to_string(),
-            crate::process::OutputError::Timeout => "更新超时".into(),
-            crate::process::OutputError::Reader => "无法读取更新输出".into(),
+            crate::process::OutputError::Timeout => text("更新超时", "Update timed out").into(),
+            crate::process::OutputError::Reader => {
+                text("无法读取更新输出", "Failed to read update output").into()
+            }
         };
         format!("{}: {detail}", plan.command)
     })?;
     if output.status.success() {
         return Ok(());
     }
-    let text = format!(
+    let combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let tail = error_tail(&text);
+    let tail = error_tail(&combined);
     Err(format!(
         "{}: {}",
         plan.command,
         if tail.is_empty() {
-            "更新命令失败"
+            text("更新命令失败", "Update command failed")
         } else {
             &tail
         }
@@ -313,7 +345,7 @@ pub(crate) fn request(
     use crate::response::{Response, post};
     if path == "/app/cli-updates" || path == "/app/cli-install-commands" {
         if method != "GET" {
-            return Response::error(405, "此路由只接受 GET");
+            return Response::error(405, text("此路由只接受 GET", "This route only accepts GET"));
         }
         return Response::json(&if path == "/app/cli-install-commands" {
             crate::detect::update::install_commands()
@@ -326,7 +358,10 @@ pub(crate) fn request(
             .as_str()
             .filter(|p| crate::providers::PROVIDERS.contains(p))
         else {
-            return Response::error(400, "需要有效的 CLI 名称");
+            return Response::error(
+                400,
+                text("需要有效的 CLI 名称", "A valid CLI name is required"),
+            );
         };
         let target = match crate::detect::update::validate_target(provider, payload.get("target")) {
             Ok(target) => target,

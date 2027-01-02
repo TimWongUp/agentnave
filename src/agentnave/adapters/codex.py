@@ -38,10 +38,18 @@ from agentnave.adapters.base import (
     parse_steer_ack_event,
     provider_bin_dirs,
     resolve_executable,
+    session_field,
 )
 from agentnave.adapters.quota_reset import parse_reset
 from agentnave.adapters.usage_reset import CODEX_REQUESTS, codex_answered, codex_output_reset
-from agentnave.models import InvocationRequest, InvocationStatus, ProviderActivity, ProviderOption
+from agentnave.models import (
+    InvocationRequest,
+    InvocationStatus,
+    ProviderActivity,
+    ProviderOption,
+    TokenUsage,
+    token_usage,
+)
 from agentnave.timeline import Update
 
 _DESKTOP_CODEX_PATHS = (
@@ -84,7 +92,7 @@ def _capture_line(line: bytes) -> bytes:
         kept = {"type": kind, "usage": event.get("usage")}
     elif kind in ("turn.failed", "error"):
         # parse() falls back from "error" to "message"; an absent key must stay absent.
-        kept = {key: event[key] for key in ("type", "error", "message") if key in event}
+        kept = {key: event[key] for key in ("type", "error", "message", "usage") if key in event}
     else:
         return b""
     return json.dumps(kept, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
@@ -392,8 +400,10 @@ class CodexAdapter(AdapterHooks):
         source = _source()
         executable = _codex_executable(source)
         if source is not None and executable == "codex":
-            name = "桌面端内置" if source == "desktop" else "独立"
-            raise FileNotFoundError(f"指定的 Codex {name} CLI 不可用；请在员工设置中更换来源")
+            name = "desktop" if source == "desktop" else "standalone"
+            raise FileNotFoundError(
+                f"Selected Codex {name} CLI is unavailable; change the source in AgentNave Settings."
+            )
         options = request.provider_options
         mode = _fixed_permissions(options)
         argv = [sys.executable, "-I", str(Path(__file__).with_name("codex_app_server.py"))]
@@ -626,6 +636,9 @@ class CodexAdapter(AdapterHooks):
             complete=codex_answered,
         )
 
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        return session_field(event, "thread_id") if event.get("type") == "thread.started" else None
+
     def parse(self, returncode: int, stdout: bytes, stderr: bytes) -> ParsedProviderResult:
         events = parse_json_lines(stdout.decode(errors="replace").strip())
         session_id = next(
@@ -658,6 +671,18 @@ class CodexAdapter(AdapterHooks):
             ),
             None,
         )
+        raw_usage = object_dict(terminal.get("usage")) if terminal is not None else {}
+        usage: TokenUsage | None = (
+            token_usage(
+                input_tokens=raw_usage.get("input_tokens"),
+                output_tokens=raw_usage.get("output_tokens"),
+                cached_input_tokens=raw_usage.get("cached_input_tokens"),
+                reasoning_output_tokens=raw_usage.get("reasoning_output_tokens"),
+                total_tokens=raw_usage.get("total_tokens"),
+            )
+            if raw_usage
+            else None
+        )
 
         if returncode == 0 and terminal is not None and terminal.get("type") == "turn.completed":
             if not output.strip():
@@ -666,8 +691,9 @@ class CodexAdapter(AdapterHooks):
                     output,
                     session_id,
                     error_message="codex turn completed without a reply",
+                    usage=usage,
                 )
-            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id)
+            return ParsedProviderResult(InvocationStatus.SUCCEEDED, output, session_id, usage=usage)
 
         error_event = next(
             (event for event in reversed(events) if event.get("type") in ("turn.failed", "error")),
@@ -694,4 +720,4 @@ class CodexAdapter(AdapterHooks):
             if "401 unauthorized" in message.lower()
             else failure_status(message)
         )
-        return ParsedProviderResult(status, output, session_id, error_message=message)
+        return ParsedProviderResult(status, output, session_id, error_message=message, usage=usage)

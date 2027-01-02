@@ -1,4 +1,5 @@
 use super::*;
+use crate::preferences::general::text;
 
 pub(super) const DEFAULT_MODEL: &str = "speech-2.8-turbo";
 const MODELS: [(&str, &str); 6] = [
@@ -28,7 +29,11 @@ fn base(region: &str) -> &'static str {
 }
 fn call(key: &str, region: &str, path: &str, body: Value) -> Result<Value, String> {
     if key.is_empty() {
-        return Err("请先保存 MiniMax API 密钥".into());
+        return Err(text(
+            "请先保存 MiniMax API 密钥",
+            "Save your MiniMax API key first",
+        )
+        .into());
     }
     let value = http_json(
         client()?
@@ -37,36 +42,47 @@ fn call(key: &str, region: &str, path: &str, body: Value) -> Result<Value, Strin
         &body,
         key,
     )?;
-    check(&value).map_err(|error| error.replace(key, "[密钥]"))?;
+    check(&value).map_err(|error| error.replace(key, text("[密钥]", "[redacted]")))?;
     Ok(value)
 }
 pub(super) fn check(value: &Value) -> Result<(), String> {
     match value["base_resp"]["status_code"].as_i64() {
         Some(0) => Ok(()),
-        code => Err(format!(
-            "MiniMax 语音错误（{}）：{}",
-            code.map_or("未知".into(), |n| n.to_string()),
-            value["base_resp"]["status_msg"]
-                .as_str()
-                .unwrap_or("响应格式错误")
-        )),
+        code => {
+            let status_msg = value["base_resp"]["status_msg"].as_str();
+            Err(text(
+                &format!(
+                    "MiniMax 语音错误（{}）：{}",
+                    code.map_or_else(|| "未知".to_string(), |n| n.to_string()),
+                    status_msg.unwrap_or("响应格式错误"),
+                ),
+                &format!(
+                    "MiniMax speech error ({}): {}",
+                    code.map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+                    status_msg.unwrap_or("invalid response format"),
+                ),
+            )
+            .into())
+        }
     }
 }
 pub(super) fn decode(hex: &str) -> Result<Vec<u8>, String> {
+    let invalid_hex = || {
+        text(
+            "MiniMax 音频十六进制格式错误",
+            "Invalid MiniMax hex audio format",
+        )
+    };
     if !hex.len().is_multiple_of(2) || !hex.is_ascii() {
-        return Err("MiniMax 音频十六进制格式错误".into());
+        return Err(invalid_hex().into());
     }
     hex.as_bytes()
         .as_chunks::<2>()
         .0
         .iter()
         .map(|pair| {
-            let hi = (pair[0] as char)
-                .to_digit(16)
-                .ok_or("MiniMax 音频十六进制格式错误")?;
-            let lo = (pair[1] as char)
-                .to_digit(16)
-                .ok_or("MiniMax 音频十六进制格式错误")?;
+            let hi = (pair[0] as char).to_digit(16).ok_or_else(invalid_hex)?;
+            let lo = (pair[1] as char).to_digit(16).ok_or_else(invalid_hex)?;
             Ok((hi * 16 + lo) as u8)
         })
         .collect()
@@ -97,5 +113,7 @@ pub(super) fn synthesize(
         "/v1/t2a_v2",
         json!({"model":model,"text":text,"stream":false,"output_format":"hex","language_boost":"auto","voice_setting":{"voice_id":voice,"vol":1,"pitch":0},"audio_setting":{"sample_rate":32000,"bitrate":128000,"format":"mp3","channel":1}}),
     )?;
-    decode(data["data"]["audio"].as_str().ok_or("MiniMax 未返回音频")?)
+    decode(data["data"]["audio"].as_str().ok_or_else(|| {
+        crate::preferences::general::text("MiniMax 未返回音频", "MiniMax did not return audio")
+    })?)
 }

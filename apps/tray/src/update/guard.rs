@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::{AppHandle, Manager};
 
+use crate::preferences::general::text;
+
 pub(crate) const GUARD_FILENAME: &str = "update-guard.json";
 const GUARD_VERSION: u64 = 1;
 /// Must match `DRAINING_STALE_MS` in `src/agentnave/update_guard.py`.
@@ -110,6 +112,8 @@ impl Drop for GuardHeartbeat {
 pub(crate) struct Blocker {
     pub kind: String,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
     pub summary: String,
     pub action: String,
 }
@@ -136,17 +140,35 @@ impl UpdateGuard {
 
     pub(crate) fn blocking_message(&self) -> String {
         if self.is_service_upgraded() {
-            format!(
-                "本机服务已升级至 v{}，但当前 App（v{}）尚未完成升级，已暂停发起新工作；请重试更新以完成版本匹配。已有任务仍可答复、收取或取消。",
-                self.target_version, self.app_version
+            text(
+                &format!(
+                    "本机服务已升级至 v{}，但当前 App（v{}）尚未完成升级，已暂停发起新工作；请重试更新以完成版本匹配。已有任务仍可答复、收取或取消。",
+                    self.target_version, self.app_version
+                ),
+                &format!(
+                    "The local service has upgraded to v{}, but this app (v{}) has not finished upgrading yet. Starting new work is paused; retry the update to match versions. Existing tasks can still be replied to, collected, or cancelled.",
+                    self.target_version, self.app_version
+                ),
             )
+            .to_owned()
         } else if self.owner.as_deref() == Some("bots_format_upgrade") {
-            "正在升级专业员工配置或切换员工根目录，已暂停发起新工作与更新；请稍候完成，或先完成已有任务的答复、收取或取消。".to_owned()
-        } else {
-            format!(
-                "正在准备更新至 v{}，已暂停发起新工作；请等待更新完成，或先完成已有任务的答复、收取或取消。",
-                self.target_version
+            text(
+                "正在升级专业员工配置或切换员工根目录，已暂停发起新工作与更新；请稍候完成，或先完成已有任务的答复、收取或取消。",
+                "Upgrading Specialist configuration or switching the Specialist root directory. Starting new work and updates is paused; wait for it to finish, or reply to, collect, or cancel existing tasks.",
             )
+            .to_owned()
+        } else {
+            text(
+                &format!(
+                    "正在准备更新至 v{}，已暂停发起新工作；请等待更新完成，或先完成已有任务的答复、收取或取消。",
+                    self.target_version
+                ),
+                &format!(
+                    "Preparing to update to v{}. Starting new work is paused; wait for the update to finish, or reply to, collect, or cancel existing tasks.",
+                    self.target_version
+                ),
+            )
+            .to_owned()
         }
     }
 
@@ -227,24 +249,45 @@ pub(crate) fn blocking_message(root: &Path) -> Option<String> {
 }
 
 fn symlink_error() -> String {
-    "数据目录或更新保护文件为符号链接，已拒绝越界读写；请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再更新".into()
+    text(
+        "数据目录或更新保护文件为符号链接，已拒绝越界读写；请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再更新",
+        "The data directory or update guard file is a symlink, so out-of-bounds access was refused. Point AGENTNAVE_DATA_DIR to a real directory (not a symlink) and retry the update.",
+    )
+    .into()
 }
 
 fn write_guard_locked(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
     if crate::PREVIEW {
-        return Err("预览版只读：不会写入更新保护状态".into());
+        return Err(text(
+            "预览版只读：不会写入更新保护状态",
+            "Preview builds are read-only and do not write update guard state",
+        )
+        .into());
     }
     let Some(path) = guard_path(root) else {
         return Err(symlink_error());
     };
-    fs::create_dir_all(root).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    fs::create_dir_all(root).map_err(|e| {
+        format!(
+            "{}{e}",
+            text("无法创建数据目录：", "Failed to create data directory: ")
+        )
+    })?;
     let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging = root.join(format!(
         ".{GUARD_FILENAME}.{}.{seq}.tmp",
         std::process::id()
     ));
     let body = serde_json::to_vec(guard).map_err(|e| e.to_string())?;
-    fs::write(&staging, body).map_err(|e| format!("无法写入更新保护状态：{e}"))?;
+    fs::write(&staging, body).map_err(|e| {
+        format!(
+            "{}{e}",
+            text(
+                "无法写入更新保护状态：",
+                "Failed to write update guard state: "
+            )
+        )
+    })?;
     let mut last = None;
     for attempt in 0..3 {
         match fs::rename(&staging, &path) {
@@ -259,8 +302,16 @@ fn write_guard_locked(root: &Path, guard: &UpdateGuard) -> Result<(), String> {
     }
     let _ = fs::remove_file(&staging);
     Err(last.map_or_else(
-        || "无法保存更新保护状态".into(),
-        |err| format!("无法保存更新保护状态：{err}"),
+        || text("无法保存更新保护状态", "Failed to save update guard state").into(),
+        |err| {
+            format!(
+                "{}{err}",
+                text(
+                    "无法保存更新保护状态：",
+                    "Failed to save update guard state: "
+                )
+            )
+        },
     ))
 }
 
@@ -428,11 +479,21 @@ pub(crate) fn advance_epoch_owned(
     expected_lease: Option<&str>,
 ) -> Result<u64, String> {
     let _io = GUARD_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let mut guard = read_active(root).ok_or_else(|| "更新保护状态已失效，请重试更新".to_owned())?;
+    let mut guard = read_active(root).ok_or_else(|| {
+        text(
+            "更新保护状态已失效，请重试更新",
+            "Update guard state has expired; please retry the update",
+        )
+        .to_owned()
+    })?;
     if let Some(lease) = expected_lease
         && guard.lease_id.as_deref() != Some(lease)
     {
-        return Err("更新保护状态已被其他操作接管或变更，请重试更新".to_owned());
+        return Err(text(
+            "更新保护状态已被其他操作接管或变更，请重试更新",
+            "Update guard state was taken over or changed by another operation; please retry the update",
+        )
+        .to_owned());
     }
     let ts = now_ms().max(guard.started_ms.saturating_add(1));
     guard.started_ms = ts;
@@ -546,7 +607,7 @@ fn host_label(value: &Value) -> String {
         .as_str()
         .or_else(|| value["host"].as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("未知宿主")
+        .unwrap_or_else(|| text("未知宿主", "Unknown host"))
         .to_owned()
 }
 
@@ -586,8 +647,17 @@ fn preflight_connections_inner(
         return vec![Blocker {
             kind: "invalid_data_root".to_owned(),
             source: "data-root".to_owned(),
-            summary: "数据目录或其 connections 目录为符号链接，已拒绝越界读取".to_owned(),
-            action: "请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再重试更新".to_owned(),
+            count: None,
+            summary: text(
+                "数据目录或其 connections 目录为符号链接，已拒绝越界读取",
+                "The data directory or its connections directory is a symlink, so out-of-bounds reads were refused",
+            )
+            .to_owned(),
+            action: text(
+                "请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）后再重试更新",
+                "Point AGENTNAVE_DATA_DIR to a real directory (not a symlink) and retry the update",
+            )
+            .to_owned(),
         }];
     }
     let deadline = Instant::now() + wait_budget;
@@ -609,10 +679,21 @@ fn preflight_connections_inner(
             blockers.push(Blocker {
                 kind: "unverified_host".to_owned(),
                 source: host.clone(),
-                summary: format!("检测到未升级或状态不明的宿主连接（{host}）"),
-                action: format!(
-                    "请先在 {host} 中确认没有进行中的任务或未收结果，然后重连或关闭该宿主，再重试更新"
-                ),
+                count: None,
+                summary: text(
+                    &format!("检测到未升级或状态不明的宿主连接（{host}）"),
+                    &format!("Detected an unupgraded or unverified host connection ({host})"),
+                )
+                .to_owned(),
+                action: text(
+                    &format!(
+                        "请先在 {host} 中确认没有进行中的任务或未收结果，然后重连或关闭该宿主，再重试更新"
+                    ),
+                    &format!(
+                        "Confirm there are no active tasks or uncollected results in {host}, then reconnect or close the host and retry the update"
+                    ),
+                )
+                .to_owned(),
             });
             continue;
         }
@@ -626,12 +707,25 @@ fn preflight_connections_inner(
                 blockers.push(Blocker {
                     kind: "unsupported_bots_format".to_owned(),
                     source: host.clone(),
-                    summary: format!(
-                        "宿主 {host} 当前连接的是不支持 bots.json v{required} 的旧版或未知版本服务"
-                    ),
-                    action: format!(
-                        "请先升级本机服务并在 {host} 重新连接（或关闭该宿主连接）后再试"
-                    ),
+                    count: None,
+                    summary: text(
+                        &format!(
+                            "宿主 {host} 当前连接的是不支持 bots.json v{required} 的旧版或未知版本服务"
+                        ),
+                        &format!(
+                            "Host {host} is connected to an older or unknown service that does not support bots.json v{required}"
+                        ),
+                    )
+                    .to_owned(),
+                    action: text(
+                        &format!(
+                            "请先升级本机服务并在 {host} 重新连接（或关闭该宿主连接）后再试"
+                        ),
+                        &format!(
+                            "Upgrade the local service first, then reconnect in {host} (or close that host connection) and try again"
+                        ),
+                    )
+                    .to_owned(),
                 });
             }
             continue;
@@ -645,22 +739,40 @@ fn preflight_connections_inner(
                     "unverified_host".to_owned()
                 },
                 source: host.clone(),
-                summary: format!("宿主 {host} 仍有未结工作或状态未确认"),
-                action: format!("请先在 {host} 完成答复、收取或取消后再重试更新"),
+                count: None,
+                summary: text(
+                    &format!("宿主 {host} 仍有未结工作或状态未确认"),
+                    &format!("Host {host} still has unfinished work or an unverified status"),
+                )
+                .to_owned(),
+                action: text(
+                    &format!("请先在 {host} 完成答复、收取或取消后再重试更新"),
+                    &format!(
+                        "Reply to, collect, or cancel pending work in {host}, then retry the update"
+                    ),
+                )
+                .to_owned(),
             });
             continue;
         }
         for item in reported {
+            let detail = item["summary"]
+                .as_str()
+                .unwrap_or_else(|| text("存在未结工作", "Unfinished work in progress"));
             blockers.push(Blocker {
                 kind: item["kind"].as_str().unwrap_or("host_busy").to_owned(),
                 source: host.clone(),
-                summary: format!(
-                    "{host}：{}",
-                    item["summary"].as_str().unwrap_or("存在未结工作")
-                ),
+                count: item["count"].as_u64(),
+                summary: text(&format!("{host}：{detail}"), &format!("{host}: {detail}"))
+                    .to_owned(),
                 action: item["action"]
                     .as_str()
-                    .unwrap_or("请先完成答复、收取或取消后再重试更新")
+                    .unwrap_or_else(|| {
+                        text(
+                            "请先完成答复、收取或取消后再重试更新",
+                            "Reply to, collect, or cancel pending work, then retry the update",
+                        )
+                    })
                     .to_owned(),
             });
         }
@@ -672,8 +784,16 @@ pub(crate) fn preflight_error_blocker(error: &str) -> Blocker {
     Blocker {
         kind: "preflight_error".to_owned(),
         source: "tray-preflight".to_owned(),
-        summary: format!("更新前状态核验异常：{error}"),
-        action: "请确认所有任务、房间与终端已收尾后重试更新".to_owned(),
+        count: None,
+        summary: format!(
+            "{}{error}",
+            text("更新前状态核验异常：", "Pre-update status check failed: ")
+        ),
+        action: text(
+            "请确认所有任务、房间与终端已收尾后重试更新",
+            "Make sure all tasks, meetings, and terminals have finished, then retry the update",
+        )
+        .to_owned(),
     }
 }
 
@@ -684,8 +804,13 @@ pub(crate) fn preflight(app: &AppHandle, root: &Path, guard_started_ms: u64) -> 
         blockers.push(Blocker {
             kind: "bots_migration".to_owned(),
             source: "tray".to_owned(),
+            count: None,
             summary: message,
-            action: "请重启托盘完成核验后再更新".to_owned(),
+            action: text(
+                "请重启托盘完成核验后再更新",
+                "Restart the tray app to finish verification before updating",
+            )
+            .to_owned(),
         });
     }
     if let Some(bots) = app.try_state::<crate::bots::BotRuntime>() {
@@ -723,12 +848,24 @@ pub(crate) fn blockers_summary(blockers: &[Blocker]) -> String {
     }
     let first = &blockers[0];
     if blockers.len() == 1 {
-        format!("更新已暂缓：{}。{}", first.summary, first.action)
-    } else {
-        format!(
-            "更新已暂缓：有 {} 项未结工作（如：{}）。请先完成答复、收取、取消或关闭终端后重试。",
-            blockers.len(),
-            first.summary
+        text(
+            &format!("更新已暂缓：{}。{}", first.summary, first.action),
+            &format!("Update paused: {}. {}", first.summary, first.action),
         )
+        .to_owned()
+    } else {
+        text(
+            &format!(
+                "更新已暂缓：有 {} 项未结工作（如：{}）。请先完成答复、收取、取消或关闭终端后重试。",
+                blockers.len(),
+                first.summary
+            ),
+            &format!(
+                "Update paused: {} unfinished items (for example: {}). Finish replying, collecting, cancelling, or closing terminals, then try again.",
+                blockers.len(),
+                first.summary
+            ),
+        )
+        .to_owned()
     }
 }

@@ -18,7 +18,7 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
     if (location.hash === next) dispatchEvent(new HashChangeEvent("hashchange"));
     else location.hash = next;
   }
-  window.AgentNaveSettingsFrame = { navigate, changed: () => send({ action: "changed" }) };
+  window.AgentNaveSettingsFrame = { navigate, extensions: values => send({ action: "extensions", values }), changed: () => send({ action: "changed" }) };
   document.addEventListener("click", event => {
     const link = event.target.closest("a[href]");
     if (!link || event.button || link.getAttribute("href").startsWith("#")) return;
@@ -32,6 +32,8 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
     if (event.source !== window.parent || event.data?.type !== "agentnave:settings") return;
     const data = event.data;
     if (data.action === "section") section(data.hash);
+    // The office replays the latest values on ready if common.js is still loading.
+    else if (data.action === "extensions") window.AN?.setExtensions(data.values);
     else if (data.action === "uninstall") window.dispatchEvent(new Event("agentnave:uninstall"));
     else if (data.action === "visible") {
       document.documentElement.dataset.artPaused = String(!data.visible);
@@ -49,6 +51,12 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
       AN.setFullModelNames(data.full === true);
       receiving = false;
     }
+    else if (data.action === "language") {
+      receiving = true;
+      if (typeof data.choice === "string") document.documentElement.dataset.lang = data.choice;
+      if (typeof data.language === "string") window.AN?.setLanguage?.(data.language);
+      receiving = false;
+    }
   });
   window.addEventListener("agentnave:preferences", event => {
     if (!receiving) send({ action: "preferences", general: event.detail });
@@ -56,6 +64,9 @@ if (window.parent !== window && new URLSearchParams(location.search).get("embedd
   // The choice also travels by message, so the office needs no working storage event to follow it.
   window.addEventListener("agentnave:model-names", event => {
     if (!receiving) send({ action: "model-names", full: event.detail.full });
+  });
+  window.addEventListener("agentnave:language", event => {
+    if (!receiving) send({ action: "language", language: event.detail?.language || document.documentElement.lang, choice: document.documentElement.dataset.lang });
   });
   window.addEventListener("pagehide", () => send({ action: "loading" }));
   window.addEventListener("DOMContentLoaded", () => {

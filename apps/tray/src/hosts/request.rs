@@ -1,4 +1,5 @@
 use super::Hosts;
+use crate::preferences::general::text;
 use crate::response::{Response, with_payload};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -17,7 +18,7 @@ pub(crate) fn orchestration_request(
             return orchestration(root, host_state);
         }
         if method != "POST" {
-            return Response::error(405, "此路由只接受 GET 或 POST");
+            return Response::error(405, "This route only accepts GET or POST");
         }
         return with_payload(action, body, |payload| {
             save_orchestration(root, host_state, &payload)
@@ -25,10 +26,21 @@ pub(crate) fn orchestration_request(
     }
     if path == "/app/orchestration/host-cli" {
         if method != "POST" {
-            return Response::error(405, "此路由只接受 POST");
+            return Response::error(405, "This route only accepts POST");
         }
         return with_payload(action, body, |payload| {
             save_host_cli(root, host_state, &payload)
+        });
+    }
+    if path == "/app/orchestration/language" {
+        if method != "POST" {
+            return Response::error(
+                405,
+                text("此路由只接受 POST", "This route only accepts POST"),
+            );
+        }
+        return with_payload(action, body, |payload| {
+            save_rules_language(root, host_state, &payload)
         });
     }
     if path == "/app/rules" || path == "/app/rules/open" {
@@ -56,18 +68,74 @@ fn orchestration(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
     } else {
         "boss"
     };
-    let (document, error) = match crate::members::read_orchestration(root) {
-        Ok(mut document) => {
-            crate::rules::migrate_custom(&mut document, picker);
-            (document, Value::Null)
-        }
+    let (mut document, error) = match crate::members::read_orchestration(root) {
+        Ok(document) => (document, Value::Null),
         Err(error) => (json!({"version": 1, "preset": "off"}), json!(error)),
     };
+    let mut effective = {
+        let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+        rules_document(root, guard.as_ref(), &document)
+    };
+    crate::rules::migrate_custom(&mut effective, picker);
+    if let Some(custom) = effective.get("custom") {
+        document["custom"] = custom.clone();
+    }
     let rules = rule_files(root, host_state);
     Response::json(&json!({"document": document, "error": error,
-        "presets": crate::rules::presets(&crate::rules::rules_document(&document, root)), "roles": crate::orchestration_roles::catalog(),
+        "presets": crate::rules::presets(&effective), "roles": crate::orchestration_roles::catalog(),
         "seat_presets": crate::orchestration_roles::presets(),
+        "rules_language": crate::rules::language::of(&effective),
         "files": rules["files"], "bosses": rules["bosses"]}))
+}
+fn rules_document(root: &Path, hosts: Option<&Hosts>, document: &Value) -> Value {
+    hosts.map_or_else(
+        || crate::rules::rules_document(document, root),
+        |hosts| hosts.rules_document(document),
+    )
+}
+/// The language of the hosts' rules, chosen apart from the interface language:
+/// {"language": "zh" | "en"}. Saving it rewrites the blocks of the connected hosts at once; the
+/// user's own text, custom rules and memory pages stay as written. Saving the language already in
+/// use writes the blocks again, which retries files that could not be written.
+fn save_rules_language(
+    root: &Path,
+    host_state: &Mutex<Option<Hosts>>,
+    payload: &Value,
+) -> Response {
+    let language = match crate::rules::language::requested(payload) {
+        Ok(language) => language,
+        Err(error) => return Response::error(400, &error),
+    };
+    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(hosts) = guard.as_ref() else {
+        return Response::error(
+            503,
+            text("宿主接入尚未初始化", "Host integration is not initialized"),
+        );
+    };
+    if let Err(error) = crate::settings::save_rules_language(root, language) {
+        return Response::error(409, &error);
+    }
+    let mut failures = sync_orchestration(root, hosts, &[]);
+    drop(guard);
+    // A sync leaves the orchestration blocks as they are while either file cannot be read, so
+    // those blocks are still in the old language.
+    for (file, error) in [
+        (
+            "orchestration.json",
+            crate::members::read_orchestration(root).err(),
+        ),
+        ("t3-seats.json", crate::t3_seats::read(root).err()),
+    ] {
+        if let Some(error) = error {
+            failures.push(json!({"path": root.join(file), "error": error}));
+        }
+    }
+    let rules = rule_files(root, host_state);
+    Response::json(
+        &json!({"saved": true, "rules_language": language, "failures": failures,
+        "files": rules["files"], "bosses": rules["bosses"]}),
+    )
 }
 /// One boss's choice for its own kind of CLI, set apart from the rest of the file so the boss page
 /// can save it alone: {"keys": [row], "choice": "subagent" | "launch" | "skip"}.
@@ -77,10 +145,10 @@ fn save_host_cli(root: &Path, host_state: &Mutex<Option<Hosts>>, payload: &Value
         .map(|keys| keys.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let Some(choice) = payload["choice"].as_str() else {
-        return Response::error(400, "缺少 choice");
+        return Response::error(400, "Missing choice");
     };
     if keys.is_empty() {
-        return Response::error(400, "缺少 keys");
+        return Response::error(400, "Missing keys");
     }
     // Saves to the file are serialized by the host state, as the whole-file save is.
     let _guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
@@ -225,9 +293,10 @@ pub(crate) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Valu
         .as_ref()
         .map(|hosts| (hosts.rule_apps(), hosts.connected_rule_apps()))
         .unwrap_or_default();
-    let document = crate::rules::rules_document(
-        &crate::members::read_orchestration(root).unwrap_or_else(|_| json!({"preset": "off"})),
+    let document = rules_document(
         root,
+        guard.as_ref(),
+        &crate::members::read_orchestration(root).unwrap_or_else(|_| json!({"preset": "off"})),
     );
     let review_t3 = crate::review_slots::has_t3_candidates_in_root(root);
     let t3 = crate::t3_seats::read(root)
@@ -238,7 +307,7 @@ pub(crate) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Valu
 }
 pub(crate) fn skill_request(method: &str) -> Response {
     if method != "GET" {
-        return Response::error(405, "此路由只接受 GET");
+        return Response::error(405, "This route only accepts GET");
     }
     Response::json(&super::skill_catalog())
 }
@@ -265,20 +334,29 @@ pub(crate) fn request(
                 | "/app/hosts/reveal-backups"
         );
     if !read && !write {
-        return Response::error(404, "未知路由");
+        return Response::error(404, "Unknown route");
     }
     if (read && method != "GET") || (write && method != "POST") {
-        return Response::error(405, "此路由不接受该方法");
+        return Response::error(405, "Method not allowed for this route");
     }
     if write && action != Some("1") {
-        return Response::error(403, "缺少操作请求头");
+        return Response::error(403, "Missing action header");
     }
     let mut guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
     let Some(hosts) = guard.as_mut() else {
-        return Response::error(503, "宿主接入尚未初始化");
+        return Response::error(
+            503,
+            text("宿主接入尚未初始化", "Host integration is not initialized"),
+        );
     };
     if hosts.uninstalling && method != "GET" {
-        return Response::error(409, "卸载已开始，请完成卸载或重新打开 App");
+        return Response::error(
+            409,
+            text(
+                "卸载已开始，请完成卸载或重新打开 App",
+                "Uninstall is in progress. Finish uninstalling or reopen the app",
+            ),
+        );
     }
     match path {
         "/app/hosts" => {
@@ -299,7 +377,7 @@ pub(crate) fn request(
         },
         _ => {
             let Ok(payload) = serde_json::from_slice::<Value>(body) else {
-                return Response::error(400, "请求必须为 JSON");
+                return Response::error(400, "The request must be JSON");
             };
             let operation = path.rsplit('/').next().unwrap();
             // A moved host's old rules files and permission files still carry managed entries;
@@ -350,7 +428,13 @@ fn host_action_response(
         )
     {
         let message = result["message"].as_str().unwrap_or_default();
-        result["message"] = json!(format!("{message}；员工名单未更新：{error}"));
+        result["message"] = json!(
+            text(
+                &format!("{message}；员工名单未更新：{error}"),
+                &format!("{message}. Failed to update the Worker list: {error}")
+            )
+            .to_owned()
+        );
     }
     Response::json(&result)
 }

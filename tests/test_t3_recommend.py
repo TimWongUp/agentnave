@@ -163,6 +163,67 @@ async def test_t3_auto_leader_uses_highest_available_and_respects_named_seat(
 
 
 @pytest.mark.asyncio
+async def test_t3_leader_checks_worker_group_before_availability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
+    (tmp_path / "seats.json").write_text('{"version":1,"picker":"decision"}')
+    doc = _t3_doc()
+    explorer = doc.seats[0].model_copy(
+        update={
+            "id": "e",
+            "kind": "explorer",
+            "difficulty": "medium",
+            "role": "探索",
+            "access": "read",
+        }
+    )
+    doc.seats.append(explorer)
+    task = T3RecommendTask(task="inspect", access="read", swarm_role="sub_boss")
+    named = task.model_copy(update={"seat": "explorer-medium"})
+    monkeypatch.setattr(
+        decision_engine,
+        "client_for_config",
+        Mock(side_effect=AssertionError("unexpected decision")),
+    )
+
+    def probe(instance: str, model: str) -> InstanceAvailability:
+        return InstanceAvailability(available=True)
+
+    result = await recommend_t3_seats([task, named], doc, probe_instance=probe)
+    lead, explicit = result.get("results", [])
+    assert lead.get("seat") == "worker-hard"
+    assert explicit.get("seat") == "explorer-medium" and "disabled" not in explicit.get("note", "")
+    doc.seats[1].candidates.clear()
+    result = await recommend_t3_seats([task], doc, probe_instance=probe)
+    assert result.get("results", [])[0].get("status") == "unavailable"
+    doc.seats = [explorer]
+    result = await recommend_t3_seats([task], doc, probe_instance=probe)
+    [fallback] = result.get("results", [])
+    assert fallback.get("seat") == "explorer-medium" and "disabled" in fallback.get("note", "")
+
+    # Even a single specialty must match when no general candidate is usable.
+    empty_worker = explorer.model_copy(
+        update={"id": "w", "kind": "worker", "access": "write", "candidates": []}
+    )
+    art = explorer.model_copy(update={"id": "art", "kind": "custom", "role": "art"})
+    doc.seats = [explorer, empty_worker, art]
+
+    class Decider:
+        def evaluate(self, request: DecisionRequest) -> Answers:
+            assert set(request.questions) == {"role1", "role2"}
+            return {"role1": ChoiceAnswer("none:no_match"), "role2": ChoiceAnswer("custom:art")}
+
+    monkeypatch.setattr(decision_engine, "client_for_config", Mock(return_value=Decider()))
+    result = await recommend_t3_seats(
+        [task, task.model_copy(update={"task": "draw"})], doc, probe_instance=probe
+    )
+    blocked, matched = result.get("results", [])
+    assert blocked.get("status") == "unavailable"
+    assert matched.get("seat") == "art"
+
+
+@pytest.mark.asyncio
 async def test_t3_mixed_leader_direction_only_and_worker_grading(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -688,7 +749,24 @@ async def test_t3_remote_peer_boss_skips_local_seats_decision_and_validates_fiel
         assert en_write.get("brief_suffix") == T3_REMOTE_PEER_BOSS_SUFFIX
         assert zh_staged.get("brief_suffix") == f"{T3_REMOTE_PEER_BOSS_ZH} {T3_STAGED_ZH}"
         assert "orchestrator_capabilities(environmentId)" in res["next"]
-        assert 'isolation="worktree"' in res["next"]
+        assert (
+            'For remote writes or tasks needing isolation, pass isolation="worktree" as needed.'
+        ) in res["next"]
+        assert "Do not pass" not in res["next"]
+        assert "unsupported" not in res["next"]
+        assert (
+            "starts from the target environment's default branch and "
+            "cannot see unpushed local commits"
+        ) in res["next"]
+        assert (
+            "If an older peer rejects cross-machine worktree isolation, stop and report the "
+            "blockage; never fall back to writing in the shared directory."
+        ) in res["next"]
+        assert "For may_implement=true, pass it on the first delegate_task" in res["next"]
+        assert 'do not use interactionMode: "plan"' in res["next"]
+        assert (
+            "Local rules on switching candidates and shared mode do not apply to remote items."
+        ) in res["next"]
         assert res["next"] == T3_REMOTE_PEER_BOSS_NEXT
         assert T3_RECOMMEND_NEXT not in res["next"]
         assert T3_STAGED_NEXT not in res["next"]

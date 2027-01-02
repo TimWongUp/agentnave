@@ -307,7 +307,7 @@ print("Done ->", out_dir)`;
   function buildGuideDialog() {
     const closeBtn = h("button.primary", { type: "button" }, L("关闭", "Close"));
     const dialog = h("dialog.char-guide-dialog", {},
-      h("h2.upd-title", {}, L("自制与更换 CSS 形象指南", "DIY & replace CSS characters guide")),
+      h("h2.upd-title", {}, L("自制与更换 CSS 形象指南", "Custom CSS character guide")),
       h("div.char-guide-body", {},
         h("section.char-guide-card", {},
           h("h3", {}, L("1. 目录结构与 27 张 WebP 规格", "1. Folder structure & 27-WebP specification")),
@@ -335,7 +335,7 @@ print("Done ->", out_dir)`;
     return dialog;
   }
   const guideDialog = buildGuideDialog();
-  const guideBtn = h("button.char-guide-btn", { type: "button" }, L("自制与更换指南", "DIY & replace guide"));
+  const guideBtn = h("button.char-guide-btn", { type: "button" }, L("自制与更换指南", "Custom character guide"));
   guideBtn.addEventListener("click", () => { guideDialog.showModal?.(); globalThis.ANMotion?.dialogEnter?.(guideDialog); });
   const grid = h("div.avatar-grid");
   const motionGroup = document.getElementById("avatar-motion-group");

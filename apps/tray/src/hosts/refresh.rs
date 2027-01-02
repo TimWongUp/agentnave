@@ -49,7 +49,13 @@ impl Hosts {
             if let Some(error) = &launcher_error {
                 self.record(
                     host.id,
-                    Err(format!("write_failed:无法准备固定启动器：{error}")),
+                    Err(format!(
+                        "{}{error}",
+                        text(
+                            "write_failed:无法准备固定启动器：",
+                            "write_failed:Cannot prepare the pinned launcher: "
+                        )
+                    )),
                     "",
                 );
                 continue;
@@ -81,7 +87,14 @@ impl Hosts {
             match result {
                 Ok((changed, managed_entry)) => match self.ensure_skill(&host, managed_entry) {
                     Ok(skill_changed) if changed || skill_changed => {
-                        let text = format!("已接管条目或更新 Skill{}", trust_hint(host.boss));
+                        let text = format!(
+                            "{}{}",
+                            text(
+                                "已接管条目或更新 Skill",
+                                "Managed the entry or updated the Skill"
+                            ),
+                            trust_hint(host.boss)
+                        );
                         self.record(host.id, Ok(()), &text)
                     }
                     Ok(_) => {
@@ -140,6 +153,7 @@ impl Hosts {
                     let Some(desired) = latest.as_mut() else {
                         return Ok(());
                     };
+                    layer.normalize_entry(desired);
                     set_host_env(desired, host, "takeover_failed")?;
                     timeouts::ensure(desired, host)
                         .map_err(|error| format!("takeover_failed:{error}"))?;

@@ -48,12 +48,14 @@ function dom() {
   return { h, focused };
 }
 
-function loadActions({ post, load, groupsData = [], selected, go = () => {} } = {}) {
+function loadActions({ post, load, groupsData = [], selected, go = () => {}, english = false } = {}) {
   const { h, focused } = dom();
   const body = {};
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: (zh) => zh, at: Date.parse, urgent: (s) => s === "running" || s === "review",
+      h, $: () => null, L: (zh, en) => (english ? en : zh),
+      plural: (n, zh, enOne, enOther) => (english ? (n === 1 ? enOne : enOther) : zh),
+      at: Date.parse, urgent: (s) => s === "running" || s === "review",
       load: load || (async () => ({})), post: post || (async () => ({})), chatName: (g) => g.title || g.group,
     },
     document: { body: { append(...nodes) { for (const node of nodes) body[node.tag] = node; } }, addEventListener() {} },
@@ -65,9 +67,10 @@ function loadActions({ post, load, groupsData = [], selected, go = () => {} } = 
   vm.runInContext(`${source("actions.js")}\nglobalThis.Actions = Actions;`, context);
   const { Actions } = context;
   const dialog = () => body["dialog.act"];
+  const toast = () => body["div.toast"];
   const event = { clientX: 1, clientY: 1, preventDefault() {}, stopPropagation() {} };
   return {
-    Actions, focused, dialog, event, state: context.state,
+    Actions, focused, dialog, toast, event, state: context.state,
     row: () => dialog().children.at(-1),
     error: () => dialog().children.at(-2),
     // right-click an agent row, then choose the menu entry
@@ -175,7 +178,7 @@ test("cleaning up keeps Next off while the chosen days match nothing, and says o
   assert.equal(note.textContent, "进行中和待审核的会保留。");
   const next = () => app.row().children.at(-1);
   const pickDays = (label) => days.children.find((b) => b.textContent === label).listeners.click[0]();
-  assert.match(count.textContent, /有 1 个 agent 超过 30 天/);
+  assert.match(count.textContent, /有 1 个工作区超过 30 天/);
   assert.equal(next().disabled, false);
   pickDays("90 天");
   assert.match(count.textContent, /没有超过 90 天/);
@@ -191,13 +194,69 @@ test("deleting an agent whose conversations are running says why they stay", asy
     groupsData: [{ group: "g", title: "忙碌", title_id: "t1", conversations: 1, status: "running" }],
     load: async () => ({ items: [], workspaces: [] }),
   });
-  app.choose("删除 agent…");
+  app.choose("删除工作区…");
   await tick();
   await tick();
   assert.match(app.dialog().children[1].textContent, /运行|待审核/);
   assert.doesNotMatch(app.dialog().children[1].textContent, /没有可删除/);
   app.row().children[0].listeners.click[0]();
   await tick();
+});
+
+test("delete confirmation and result toast use complete bilingual sentences without extra Chinese spacing", async () => {
+  const old = new Date(Date.now() - 45 * 864e5).toISOString();
+  const oldMs = Date.now() - 45 * 864e5;
+  const runCase = async ({ english, convCount, emptyCount }) => {
+    const items = Array.from({ length: convCount }, (_, i) => ({
+      id: `c${i}`, group: `g${i}`, title: `Conv ${i}`, deletable: true, updated: old,
+    }));
+    const workspaces = Array.from({ length: emptyCount }, (_, i) => ({
+      id: `e${i}`, title: `Empty ${i}`, empty_claimed: true, handoff_ms: oldMs,
+    }));
+    const app = loadActions({
+      english,
+      load: async () => ({ items, workspaces }),
+      post: async (path, body) => path.includes("/conversations/delete")
+        ? { results: body.ids.map((id) => ({ id, status: "deleted" })) }
+        : { status: "deleted" },
+    });
+    const flow = app.Actions.cleanup();
+    await tick();
+    // Click Next on cleanup dialog
+    app.row().children.at(-1).listeners.click[0]();
+    await tick();
+    await tick();
+    const note = app.dialog().children.find((n) => n.cls?.includes("act-note"))?.textContent || "";
+    // Confirm Delete
+    app.row().children.at(-1).listeners.click[0]();
+    await flow;
+    return { note, toast: app.toast().textContent };
+  };
+
+  const zhConv = await runCase({ english: false, convCount: 3, emptyCount: 0 });
+  assert.equal(zhConv.note, "将删除 3 个会话的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。");
+  assert.doesNotMatch(zhConv.note, /个会话 的/);
+  assert.equal(zhConv.toast, "已删除 3 个会话");
+
+  const zhBoth = await runCase({ english: false, convCount: 3, emptyCount: 2 });
+  assert.equal(zhBoth.note, "将删除 3 个会话与 2 个已过期空工作区的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。");
+  assert.equal(zhBoth.toast, "已删除 3 个会话与 2 个工作区");
+
+  const enOne = await runCase({ english: true, convCount: 1, emptyCount: 0 });
+  assert.equal(enOne.note, "Deletes history for 1 conversation. This cannot be undone; each CLI's own session files are not affected.");
+  assert.equal(enOne.toast, "Deleted 1 conversation");
+
+  const enMany = await runCase({ english: true, convCount: 3, emptyCount: 0 });
+  assert.equal(enMany.note, "Deletes history for 3 conversations. This cannot be undone; each CLI's own session files are not affected.");
+  assert.equal(enMany.toast, "Deleted 3 conversations");
+
+  const enBothOne = await runCase({ english: true, convCount: 1, emptyCount: 1 });
+  assert.equal(enBothOne.note, "Deletes history for 1 conversation and 1 expired empty workspace. This cannot be undone; each CLI's own session files are not affected.");
+  assert.equal(enBothOne.toast, "Deleted 1 conversation and 1 workspace");
+
+  const enBothMany = await runCase({ english: true, convCount: 2, emptyCount: 3 });
+  assert.equal(enBothMany.note, "Deletes history for 2 conversations and 3 expired empty workspaces. This cannot be undone; each CLI's own session files are not affected.");
+  assert.equal(enBothMany.toast, "Deleted 2 conversations and 3 workspaces");
 });
 
 test("the usage line names the cache figure and always explains itself", async () => {

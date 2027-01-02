@@ -835,3 +835,27 @@ mod catalog {
         assert_eq!(seen.lock().unwrap().len(), 2);
     }
 }
+
+#[test]
+fn decision_model_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let errors = [
+            validate(&json!({"version": 2})).unwrap_err(),
+            validate(&json!({"version": 1, "decision_provider": "unknown"})).unwrap_err(),
+            validate(&json!({"version": 1, "decision_provider": "custom", "decision_base_url": "http://api.example.com/v1", "decision_model": "m"})).unwrap_err(),
+            save_key(dir.path(), &json!({"provider": "unknown", "key": "k"})).unwrap_err(),
+            save_key(dir.path(), &json!({"provider": "gemini", "key": "bad key with spaces"})).unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error: {err}"
+            );
+        }
+    });
+}

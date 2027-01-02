@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import shutil
 from collections.abc import Callable
@@ -298,6 +299,43 @@ class Conversations(ConversationStore):
             self.adopt(group)
         return super()._group(group_id)
 
+    def _check_meeting_health(self, group_id: str, seat_ids: list[str]) -> None:
+        health = provider_health.active(self.root)
+        seats = {seat.id: seat for seat in self.records[group_id].state.seats}
+        passed: list[str] = []
+        blocked: list[str] = []
+        for seat_id in seat_ids:
+            if (seat := seats.get(seat_id)) is None:
+                continue  # Group validates unknown ids.
+            model = provider_health.model_option(seat.provider_options)
+            match = provider_health.matching(health, seat.provider, model, seat.account)
+            if not match:
+                passed.append(seat_id)
+                continue
+            scope, reason = match
+            cause = (
+                "frozen by the user"
+                if reason["code"] == "frozen"
+                else f"cooling down after {reason['code']}"
+            )
+            blocked.append(
+                f"seat_id={seat_id} ({seat.provider}, account={seat.account or 'default'}"
+                + (f", model={scope}" if scope else "")
+                + f") {cause} until {reason['until'] or 'cleared'}"
+            )
+        if blocked:
+            guidance = (
+                f"To try the seats that passed the health check, use the same group_id with "
+                f"seats={json.dumps(passed)}"
+                if passed
+                else "None of the requested seats passed the health check. Cannot continue with them"
+            )
+            raise ValueError(
+                f"group_id={group_id}. {'. '.join(blocked)}. {guidance}. "
+                "The user can lift a freeze or clear a cooldown in App, "
+                "or ask you to call clear_provider_cooldown"
+            )
+
     def run(
         self,
         group_id: str,
@@ -313,7 +351,6 @@ class Conversations(ConversationStore):
         manager_reported_effort: str | None = None,
         forward: ForwardSpecs | None = None,
         forward_mode: ForwardMode = "auto",
-        board_context: str | None = None,
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
@@ -329,18 +366,7 @@ class Conversations(ConversationStore):
                 raise ValueError("answers are waiting for review; call decide_answers first")
             if group.active is not None:
                 raise ValueError("this group already has a running round; wait for or cancel it")
-            provider_health.check(
-                self.root,
-                (
-                    (
-                        seat.provider,
-                        seat.account,
-                        provider_health.model_option(seat.provider_options),
-                    )
-                    for seat in state.seats
-                    if seat.id in seat_ids
-                ),
-            )
+            self._check_meeting_health(group_id, seat_ids)
             # A parallel round starts every seat at once; a serial one runs a seat at a time.
             self._check_capacity(len(seat_ids) if order == "parallel" else 1)
             reported_model, reported_effort = self._manager_meta(state.manager_session)
@@ -375,7 +401,6 @@ class Conversations(ConversationStore):
                     manager_model=manager_model,
                     manager_reported_model=manager_reported,
                     manager_reported_effort=manager_effort,
-                    board_context=board_context,
                     allow_pass=allow_pass,
                     is_winding_down=is_winding_down,
                     speaker_label=speaker_label,
@@ -558,7 +583,11 @@ class Conversations(ConversationStore):
         return found
 
     def running_writer_cwds(
-        self, manager_session_id: str | None, *, workspace: str | None = None
+        self,
+        manager_session_id: str | None,
+        *,
+        workspace: str | None = None,
+        exclude_session_id: str | None = None,
     ) -> list[Path]:
         """Where this boss's running private write tasks work; every boss's without an identity,
         as with the inbox. workspace names the boss's workspace directly instead."""
@@ -578,7 +607,11 @@ class Conversations(ConversationStore):
             ):
                 continue
             task = next((item for item in record.state.tasks if item.id == location[1]), None)
-            if task is not None and task.access == "write":
+            if task is None:
+                continue
+            if exclude_session_id is not None and task.session_id == exclude_session_id:
+                continue
+            if task.access == "write":
                 found.append(listing.cwd)
         # Write seats of running rounds, such as a bot room seat sleeping on its children. A
         # Bot room seat has no read/write setting and runs on the Bot's own permission tier, so
@@ -846,7 +879,6 @@ class Conversations(ConversationStore):
         isolation_ref: str | None = None,
         hold: IsolationHold | None = None,
         manager_workspace: str | None = None,
-        board_keys: list[str] | None = None,
         reserved_id: str | None = None,
         worker_channel_env: dict[str, str] | None = None,
         bot: str | None = None,
@@ -927,17 +959,6 @@ class Conversations(ConversationStore):
                     manager_session,
                     title,
                 )
-            if board_keys:
-                board_block, board_warnings = self.collab.mount_board(
-                    manager_session, board_keys, zh=chinese_task(request.prompt)
-                )
-                if board_warnings:
-                    startup.transport_warnings = (*startup.transport_warnings, *board_warnings)
-                if board_block is not None:
-                    request = replace(
-                        request,
-                        context_data="\n\n".join(filter(None, (board_block, request.context_data))),
-                    )
             if worker_channel_env and not request.bot_context:
                 # A bot's context already carries the channel usage (build_bot_context).
                 instruction = worker_channel_instruction(
@@ -1155,6 +1176,10 @@ class Conversations(ConversationStore):
             fast=fast_option(request),
             explicit_model=explicit_model,
             account=request.account,
+            acp_profile=str(request.provider_options["profile"])
+            if isinstance(request.provider_options.get("profile"), str)
+            and request.provider_options["profile"]
+            else None,
             account_label=accounts.label_of(request.account),
             reported_model=reported_model,
             cwd=str(request.cwd),
@@ -1208,6 +1233,7 @@ class Conversations(ConversationStore):
                 extra_env=startup.worker_channel_env,
                 on_turn_complete=startup.on_turn_complete,
                 keep_warm=startup.keep_warm,
+                on_session_id=self._save_session_id,
             )
         except Exception:
             if startup.hold is not None and startup.hold.rebuilt:
@@ -1491,7 +1517,7 @@ class Conversations(ConversationStore):
             startup.record = self._create(
                 Conversation(
                     id=conversation_id,
-                    title=title or f"{request.provider} 任务",
+                    title=title or f"{request.provider} task",
                     kind="task",
                 ),
                 manager_session,
@@ -1550,6 +1576,7 @@ class Conversations(ConversationStore):
         task.session_id = result.session_id or task.session_id
         task.elapsed_ms = self._turn_elapsed_ms(invocation_id, result)
         task.reported_model = result.reported_model or task.reported_model
+        task.usage = (result.usage.to_dict() or None) if result.usage is not None else None
         task.error = f"{error.code}: {error.message}" if error else None
         task.prompts = self._prompt_audit(task.prompts, invocation_id)
         try:
@@ -1618,6 +1645,7 @@ class Conversations(ConversationStore):
                 "time": now(),
                 "turn_index": (previous.turn_index or 1) + 1,
                 "isolation_facts": None,
+                "usage": None,
                 "forward": [],
                 "swarm_phase": "processing_updates" if previous.swarm_role == "sub_boss" else None,
                 "swarm_pending_asks": 0,
@@ -1654,9 +1682,17 @@ class Conversations(ConversationStore):
                 task.output = "" if closing else result.output
                 task.capture_incomplete = result.capture_incomplete and not closing
                 task.never_started = True if result.never_started else None
-                task.session_id = result.session_id or task.session_id
+                # Not the task's own value: a failed save may have rolled back a session taken back.
+                task.session_id = result.session_id or (
+                    task.session_id if closing else self.manager.captured_session_id(invocation_id)
+                )
                 task.elapsed_ms = 0 if closing else self._turn_elapsed_ms(invocation_id, result)
                 task.reported_model = result.reported_model or task.reported_model
+                task.usage = (
+                    (result.usage.to_dict() or None)
+                    if result.usage is not None and not closing
+                    else None
+                )
                 task.error = error
                 if task.swarm_role is not None:
                     task.swarm_phase = None

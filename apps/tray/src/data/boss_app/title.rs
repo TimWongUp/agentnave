@@ -44,31 +44,33 @@ static CODEX: LazyLock<Mutex<HashMap<PathBuf, Index>>> = LazyLock::new(Mutex::de
 /// The title in a Claude Code transcript: the user's own when there is one, else Claude's. A
 /// transcript repeats its title entries as it grows, so the last 256 KiB hold the latest ones;
 /// the first 256 KiB are looked at only when those have none.
-pub(crate) fn claude(file: &Path) -> Option<CliTitle> {
-    cached(file, |file, len| windows(file, len, claude_entries))
+pub(crate) fn claude(file: &Path, files: &mut super::SessionFiles) -> Option<CliTitle> {
+    cached(file, files, |file, len| windows(file, len, claude_entries))
 }
 
 /// The name a Pi session was given (`session_info`), by the same windows of the session file.
-pub(super) fn pi(file: &Path) -> Option<CliTitle> {
-    cached(file, |file, len| windows(file, len, pi_entries))
+pub(super) fn pi(file: &Path, files: &mut super::SessionFiles) -> Option<CliTitle> {
+    cached(file, files, |file, len| windows(file, len, pi_entries))
 }
 
 /// What `read` finds in a record, read again only when the record changed and the throttle
 /// window has elapsed.
 pub(super) fn cached(
     file: &Path,
+    files: &mut super::SessionFiles,
     read: impl FnOnce(&Path, u64) -> std::io::Result<Option<CliTitle>>,
 ) -> Option<CliTitle> {
-    cached_with(file, TITLE_READ_TTL, read)
+    cached_with(file, files, TITLE_READ_TTL, read)
 }
 
 pub(super) fn cached_with(
     file: &Path,
+    files: &mut super::SessionFiles,
     ttl: Duration,
     read: impl FnOnce(&Path, u64) -> std::io::Result<Option<CliTitle>>,
 ) -> Option<CliTitle> {
-    let meta = fs::metadata(file).ok()?;
-    let (len, modified) = (meta.len(), meta.modified().ok());
+    let meta = files.stamp(file)?;
+    let (len, modified) = (meta.len, meta.modified);
     let known = CLAUDE
         .lock()
         .unwrap_or_else(|p| p.into_inner())
@@ -172,9 +174,13 @@ fn claude_entries(chunk: &[u8]) -> Option<CliTitle> {
 }
 
 /// The thread name Codex lists for a session in any of its homes.
-pub(crate) fn codex(homes: &[PathBuf], id: &str) -> Option<CliTitle> {
+pub(crate) fn codex(
+    homes: &[PathBuf],
+    id: &str,
+    files: &mut super::SessionFiles,
+) -> Option<CliTitle> {
     homes.iter().find_map(|home| {
-        let names = codex_index(&home.join("session_index.jsonl"))?;
+        let names = codex_index(&home.join("session_index.jsonl"), files)?;
         let text = names.get(id)?.clone();
         Some(CliTitle {
             text,
@@ -185,9 +191,12 @@ pub(crate) fn codex(homes: &[PathBuf], id: &str) -> Option<CliTitle> {
 
 /// Every thread name in an index, the latest line of an id winning; read again only when the
 /// file has changed.
-fn codex_index(path: &Path) -> Option<Arc<HashMap<String, String>>> {
-    let meta = fs::metadata(path).ok()?;
-    let (len, modified) = (meta.len(), meta.modified().ok());
+fn codex_index(
+    path: &Path,
+    files: &mut super::SessionFiles,
+) -> Option<Arc<HashMap<String, String>>> {
+    let meta = files.stamp(path)?;
+    let (len, modified) = (meta.len, meta.modified);
     let mut cache = CODEX.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(index) = cache.get(path)
         && index.len == len

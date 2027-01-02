@@ -280,6 +280,7 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
 
     # Corrupted bots.json must not break discovery, while calling start_bot still fails clearly.
     (data_dir / "bots.json").write_text("{broken json", encoding="utf-8")
+    (data_dir / "settings.json").write_text('{"version":1,"extensions":{"specialists":true}}')
     async with Client(mcp) as client:
         broken_list = await client.list_tools()
         assert "start_bot" not in [tool.name for tool in broken_list.tools]
@@ -515,6 +516,65 @@ async def test_start_bot_conditional_discovery_and_t3_routing(
             {"room_id": "dm-alpha", "prompt": "hi", "manager_session_id": "s"},
         )
         assert gone_room.is_error and "unknown tool" in str(gone_room.content).lower()
+
+
+@pytest.mark.asyncio
+async def test_turning_specialists_off_only_settles_running_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, _, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+    settings = data_dir / "settings.json"
+    document = json.loads(settings.read_text(encoding="utf-8"))
+    base = {"cwd": str(work_dir), "manager_session_id": "boss-1"}
+
+    def switch(**extensions: bool) -> None:
+        settings.write_text(json.dumps({**document, "extensions": extensions}), encoding="utf-8")
+
+    async with Client(mcp) as client:
+        # General memory off: the specialist still runs, without the shared pages.
+        switch(specialists=True, memory_dream=False)
+        started = await client.call_tool(
+            "start_bot", {**base, "bot": "alpha", "prompt": "RECALL_IN_ROOM", "wait": True}
+        )
+        [done] = _payload(started.structured_content)["wait"]["updates"]
+        assert done["status"] == "succeeded" and "看周报" not in json.dumps(
+            done, ensure_ascii=False
+        )
+        running = _payload(
+            (
+                await client.call_tool(
+                    "start_bot", {**base, "bot": "alpha", "prompt": "SLOW_WRITE last"}
+                )
+            ).structured_content
+        )
+        target = {
+            "invocation_id": running["invocation_id"],
+            "manager_session_id": "boss-1",
+        }
+        queued = await client.call_tool(
+            "send_to_agent", {**target, "mode": "queue", "message": "queued while on"}
+        )
+        assert not queued.is_error, queued.content
+        switch(specialists=False, memory_dream=False)
+        refused = await client.call_tool("start_bot", {**base, "bot": "alpha", "prompt": "new"})
+        assert refused.is_error and "Extensions" in str(refused.content)
+        for mode in ("queue", "steer"):
+            result = await client.call_tool(
+                "send_to_agent", {**target, "mode": mode, "message": "more"}
+            )
+            assert result.is_error and "Extensions" in str(result.content)
+        received = await client.call_tool(
+            "wait", {"ids": [running["invocation_id"]], "manager_session_id": "boss-1"}
+        )
+        [update] = _payload(received.structured_content)["updates"]
+        assert update["status"] == "succeeded"
+        # What was queued before the switch does not start another turn after it.
+        assert "Specialists" in json.dumps(update) and "continued" not in update
+        settled = await client.call_tool("send_to_agent", {**target, "mode": "cancel_queue"})
+        assert not settled.is_error, settled.content
+    assert len(trace_file.read_text(encoding="utf-8").splitlines()) == 2
+    assert (data_dir / "bots.json").is_file()
 
 
 @pytest.mark.asyncio
@@ -915,6 +975,43 @@ async def test_queued_continuation_preserves_bot_identity_and_memory(
 
 
 @pytest.mark.asyncio
+async def test_queued_bot_turn_uses_the_mcps_assigned_when_it_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trace_file = _install_bot_fake_claude(tmp_path, monkeypatch)
+    data_dir, _, _, work_dir = _setup_bots_fixture(tmp_path, monkeypatch)
+
+    def assign(mcp_ids: list[str]) -> None:
+        demo = {"id": "demo", "name": "Demo", "command": sys.executable, "args": ["-c", "pass"]}
+        demo |= {"env": {}, "secret_env_keys": []}
+        (data_dir / "library.json").write_text(
+            json.dumps(
+                {"version": 1, "skills": [], "mcps": [demo], "bot_mcps": {"alpha": mcp_ids}}
+            ),
+            encoding="utf-8",
+        )
+
+    assign(["demo"])
+    async with Client(mcp) as client:
+
+        async def call(tool: str, **arguments: Any) -> dict[str, Any]:
+            result = await client.call_tool(tool, {**arguments, "manager_session_id": "boss-mcp"})
+            assert not result.is_error, result.content
+            return _payload(result.structured_content)
+
+        started = await call(
+            "start_bot", bot="alpha", prompt="SLOW_WRITE first", cwd=str(work_dir), wait=False
+        )
+        first_id = started["invocation_id"]
+        await call("send_to_agent", invocation_id=first_id, mode="queue", message="second")
+        assign([])  # the user takes the MCP away while the turn is queued
+        [ended] = (await call("wait", ids=[first_id]))["updates"]
+        await call("wait", ids=[ended["queued_continuation"]["next_invocation_id"]])
+    turns = [json.loads(line) for line in trace_file.read_text(encoding="utf-8").splitlines()]
+    assert [("--mcp-config" in turn["argv"]) for turn in turns] == [True, False]
+
+
+@pytest.mark.asyncio
 async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -955,10 +1052,12 @@ async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
     assert first.count("worker_cli") == 1 and "- `ask " in first
     for unchanged in (second, fourth):
         assert "<bot_materials>" not in unchanged and "ALPHA_PERSONA" not in unchanged
-        assert "worker_cli" not in unchanged and "以下材料已更新" not in unchanged
-    assert third.index("以下材料已更新") < third.index("<bot_materials>")
+        assert (
+            "worker_cli" not in unchanged and "materials below have been updated" not in unchanged
+        )
+    assert third.index("materials below have been updated") < third.index("<bot_materials>")
     assert "改成先列风险" in third and "输出先给结论" not in third
-    assert "<bot_materials>" in fifth and "以下材料已更新" not in fifth
+    assert "<bot_materials>" in fifth and "materials below have been updated" not in fifth
 
 
 @pytest.mark.asyncio

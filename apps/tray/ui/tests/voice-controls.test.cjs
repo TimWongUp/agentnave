@@ -1,7 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { identities } = require("./helpers/common.cjs");
-const { office, panel, settingsFrame, flush, message } = require("./helpers/voice.cjs");
+const { office, settingsFrame, flush, message } = require("./helpers/voice.cjs");
 
 const open = app => {
   const menu = app.nodes.find(node => node.tag === "div.voice-menu");
@@ -98,13 +97,13 @@ test("the chain button in the top bar menu switches continued reading", async ()
   assert.equal(chain.attributes["aria-pressed"], "false");
 });
 
-test("the panel's player has the chain button too, off until the office has told it the setting", async () => {
+test("the player's chain button is off until the office has told it the setting", async () => {
   const app = await office();
-  const clicks = [], panel = app.AN.voicePlayer((...click) => clicks.push(click));
-  const chain = panel.el.children.at(-1).children[0];
-  panel.draw(app.AN.voiceState({ enabled: true, ready: true, jobs: [] }));
+  const clicks = [], player = app.AN.voicePlayer((...click) => clicks.push(click));
+  const chain = player.el.children.at(-1).children[0];
+  player.draw(app.AN.voiceState({ enabled: true, ready: true, jobs: [] }));
   assert.equal(chain.disabled, true);
-  panel.draw(app.AN.voiceState({ enabled: true, ready: true, jobs: [], continue_read: true }));
+  player.draw(app.AN.voiceState({ enabled: true, ready: true, jobs: [], continue_read: true }));
   assert.equal(chain.attributes["aria-pressed"], "true");
   chain.listeners.click();
   assert.deepEqual(clicks, [["flip", "continue_read"]]);
@@ -287,129 +286,6 @@ test("the listen button remains a pure listening control, an icon that says what
   assert.equal(app.nodes.filter(item => /listen|voice-roster|voice-person/.test(`${item.tag} ${item.id || ""}`)).length, 1, "one button, and no row of its own");
 });
 
-const desk = (key, running = false, kind = "task") => ({ key, kind, provider: "codex", model: key, status: running ? "running" : "idle", last_active: "2026-11-01T00:00:01Z", activities: running ? [{ kind: "private", status: "running" }] : [] });
-const room = (id, status = "finished") => ({ id, title: id, status, last_active: id === "old" ? "2026-11-01T00:00:01Z" : "2026-11-01T00:00:02Z", seats: [] });
-const manager = (group, desks = [], rooms = [], extra = {}) => ({ group, label: group, host: "codex", updated: "2026-11-01T00:00:01Z", desks, rooms, status: "idle", ...extra });
-
-test("the panel keeps only the latest idle office as a card and shows four desks unless more than four are working", async () => {
-  const app = await panel([manager("older", [desk("old")], [], { updated: "2026-11-01T00:00:00Z" }), manager("idle", [desk("old")], [], { live: true, status: "failed" })]);
-  assert.equal(app.elements.get("groups").children.length, 1, "the office that worked last stays a card");
-  assert.equal(app.elements.get("quiet").children.length, 1, "live presence and failure do not count as running work");
-  const desks = [desk("running", true), desk("idle"), desk("seat", true, "seat"), ...Array.from({ length: 8 }, (_, n) => desk(`sleep-${n}`))];
-  app.render([manager("busy", desks, [room("meeting", "running")])]);
-  const card = app.elements.get("groups").children[0];
-  const cells = card.children.find(child => child.tag === "div.desks");
-  assert.equal(cells.children.length, 4, "the working desk and the meeting seat, then idle desks up to four");
-  assert.equal(cells.children[0].attributes.href, "/chat/busy#desk:running");
-  assert.equal(card.children[0].children.length, 1, "workspace cards have no listening button");
-  assert.equal(app.elements.get("quiet").children.length, 0);
-  // A resumed early desk leads both idle desks and newer-first_seen workers, and idle seats follow last_prompted too.
-  app.render([manager("busy", [
-    { ...desk("idle-1"), last_prompted: "2026-11-01T00:02:00Z", last_active: "2026-11-01T00:09:00Z" },
-    { ...desk("idle-seat", false, "seat"), last_prompted: "2026-11-01T00:05:00Z", last_active: "2026-11-01T00:05:10Z" },
-    { ...desk("idle-2"), last_prompted: "2026-11-01T00:04:00Z", last_active: "2026-11-01T00:04:10Z" },
-    { ...desk("idle-3"), last_prompted: "2026-11-01T00:03:00Z", last_active: "2026-11-01T00:03:10Z" },
-    { ...desk("idle-drop"), last_prompted: "2026-11-01T00:01:00Z", last_active: "2026-11-01T00:10:00Z" },
-    { ...desk("later-worker", true), first_seen: "2026-11-01T00:06:00Z", last_prompted: "2026-11-01T00:06:00Z", last_active: "2026-11-01T00:08:00Z" },
-    { ...desk("early-reused", true), first_seen: "2026-11-01T00:00:10Z", last_prompted: "2026-11-01T00:07:00Z", last_active: "2026-11-01T00:07:00Z" },
-  ], [room("meeting", "running")])]);
-  assert.deepEqual(
-    Array.from(cells.children, child => child.attributes.href),
-    ["early-reused", "later-worker", "idle-seat", "idle-2"].map(k => `/chat/busy#desk:${k}`),
-  );
-});
-
-test("a meeting waiting for the boss's review keeps its office expanded", async () => {
-  const app = await panel([manager("workspace", [], [room("waiting", "review")])]);
-  app.show(app.snapshot({}));
-  assert.equal(app.elements.get("groups").children.length, 1);
-  assert.equal(app.elements.get("quiet").children.length, 0);
-});
-
-test("a panel listening snapshot pins its office and ended meeting, then returns them to idle", async () => {
-  const app = await panel([manager("workspace", [], [room("old"), room("latest")]), manager("newer", [], [], { updated: "2026-11-02T00:00:00Z" })]);
-  assert.equal(app.elements.get("quiet").children.length, 1, "only the latest office is kept as a card");
-  const snap = app.snapshot({ follow: { group: "workspace", room: "old", title: "old", expires_at: Date.now() + 3600000 } });
-  app.show(snap);
-  assert.equal(app.elements.get("groups").children.length, 2, "listening pins its office beside the latest one");
-  const card = app.elements.get("groups").children[1];
-  const rooms = card.children.find(child => child.tag === "div.rooms");
-  assert.equal(rooms.children.length, 2, "the latest meeting and the one being listened to");
-  assert.equal(rooms.children[1].children[1].textContent, "停止收听");
-  assert.equal(node(app, "div.voice-now").hidden, false);
-  assert.equal(node(app, "p.voice-status").textContent, snap.status);
-  assert.equal(node(app, "button.voice-primary").disabled, false);
-  app.show(app.snapshot({}));
-  assert.equal(app.elements.get("groups").children.length, 1, "the office goes back to idle once listening stops");
-  assert.equal(app.elements.get("quiet").children.length, 1);
-  assert.equal(node(app, "div.voice-now").hidden, true);
-});
-
-test("meeting listen requests show opening and deferred states, and their cancel button stays visible", async () => {
-  const app = await panel([manager("workspace", [], [room("old", "running")])], async () => ({ ok: true, json: async () => ({ opening: false }) }));
-  const listen = node(app, "button.voice-listen");
-  assert.equal(listen.textContent, "收听");
-  listen.listeners.click();
-  assert.equal(listen.textContent, "取消收听");
-  assert.equal(node(app, "p.voice-status").textContent, "正在打开办公室…");
-  await flush();
-  assert.equal(node(app, "p.voice-status").textContent, "等待返回办公室");
-  app.render([manager("workspace", [], [room("old")])]);
-  assert.equal(app.elements.get("groups").children.length, 1);
-  listen.listeners.click(); await flush();
-  assert.equal(app.commands.at(-1).kind, "unlisten");
-  assert.equal(node(app, "div.voice-now").hidden, true);
-});
-
-test("a failed panel listen request has a visible retry action and cancels the waiting command", async () => {
-  let broken = true;
-  const app = await panel([manager("workspace", [], [room("old", "running")])], async () => {
-    if (broken) throw new Error("offline");
-    return { ok: true, json: async () => ({ opening: true }) };
-  });
-  node(app, "button.voice-listen").listeners.click(); await flush(); await flush();
-  assert.equal(node(app, "p.voice-status").textContent, "无法开始收听");
-  assert.equal(node(app, "button.voice-primary").attributes["aria-label"], "重试");
-  assert.equal(node(app, "button.voice-primary").dataset.icon, "retry");
-  assert.equal(app.commands.at(-1).kind, "unlisten");
-  broken = false;
-  node(app, "button.voice-primary").listeners.click(); await flush();
-  assert.equal(app.commands.at(-1).kind, "listen");
-  await app.tick(20000);
-  assert.equal(node(app, "p.voice-status").textContent, "无法开始收听");
-});
-
-test("the panel uses the office snapshot for backlog, controls and retry instead of guessing from one job", async () => {
-  const app = await panel([]);
-  const snap = app.snapshot({ paused: true, backlog: true, can_next: true, can_stop: true, state: "paused", jobs: [{ id: "current", album: { title: "album", link: "conv:room" }, group: "workspace" }] });
-  app.show(snap);
-  assert.equal(node(app, "p.voice-status").textContent, "消息积压，已暂停收听");
-  assert.equal(node(app, "button.voice-next").disabled, false, "the truncated panel snapshot still knows there is a next clip");
-  node(app, "button.voice-next").listeners.click(); await flush();
-  assert.equal(app.commands.at(-1).kind, "next");
-  node(app, "button.voice-stop-all").listeners.click(); await flush();
-  assert.equal(app.commands.at(-1).kind, "stop_all");
-  app.show(app.snapshot({ error: "bad audio", error_source: "playback", halted: true, retryable: true }));
-  assert.equal(node(app, "button.voice-primary").attributes["aria-label"], "重试");
-  assert.equal(node(app, "p.voice-status").textContent, "播放已停下：bad audio");
-  assert.equal(app.nodes.some(item => item.tag === "ol.voice-queue"), false);
-});
-
-test("the panel shows eight running desks and still announces a seat that disappears on completion", async () => {
-  const desks = Array.from({ length: 8 }, (_, n) => desk(`worker-${n}`, true));
-  desks.push({ ...desk("seat", true, "seat"), model: "gpt-x", identity: { ...identities.review, key: "seat" } }, desk("idle"));
-  const app = await panel([manager("workspace", desks)]);
-  const card = app.elements.get("groups").children[0];
-  const cells = card.children.find(child => child.tag === "div.desks");
-  assert.equal(cells.children.length, 8, "past four working desks, at most eight show and no idle one");
-  await app.feed([manager("workspace", desks.map(item => ({ ...item, activities: [], status: "succeeded" })))]);
-  assert.equal(app.elements.get("groups").children.length, 1, "the office that worked last stays a card");
-  assert.match(app.elements.get("announce").textContent, /GPT-X succeeded/,
-    "the completed seat is announced by its service identity even though it was never a visible cell");
-  assert.match(app.elements.get("announce").textContent, /未记录身份 succeeded/,
-    "old desks without identity remain unknown instead of being named from their key or raw model");
-});
-
 test("pausing synthesis keeps that clip selected for next, bubbles and settings changes", async () => {
   const pending = [];
   const app = await office(false, () => new Promise(resolve => pending.push(resolve)));
@@ -583,7 +459,7 @@ test("the response CSP permits only same-origin settings frames", () => {
   assert.deepEqual(directives.get("script-src"), ["'self'"]);
 });
 
-test("panel listening commands work while the retained settings frame remains open", async () => {
+test("listening commands work while the retained settings frame remains open", async () => {
   const app = await office(false);
   app.room(roomMessages());
   app.navigate("/settings/#general");
@@ -619,4 +495,56 @@ test("usage and settings share the office area one at a time and keep their fram
   assert.equal(usage.hidden, true);
   assert.equal(officeLink.attributes["aria-current"], "page");
   assert.equal(app.navigations.length, 0);
+});
+
+test("mounted voice controls update titles, labels and aria attributes on agentnave:language without losing playback state", async () => {
+  const app = await office();
+  await app.feed(roomMessages());
+  open(app);
+  const clip = app.sounds[0];
+  clip.currentTime = 4.25;
+
+  const menu = node(app, "div.voice-menu");
+  const albumTitle = node(app, "button.voice-album-title");
+  const albumWho = node(app, "button.voice-album-who");
+  const controls = node(app, "div.voice-controls").children;
+  const playlist = node(app, "ol.voice-queue");
+  const upNext = node(app, "h3.voice-next-title");
+  const barLabel = node(app, "span.bar-voice-label");
+
+  assert.equal(albumTitle.title || albumTitle.attributes.title, "打开会话");
+  assert.equal(albumWho.title || albumWho.attributes.title, "跳到正在播放的消息");
+  assert.deepEqual(controls.map(b => b.attributes["aria-label"]), ["点读后连播", "上一条", "暂停", "下一条", "停止全部"]);
+  assert.equal(playlist.attributes["aria-label"], "播放列表");
+  assert.equal(upNext.textContent, "接下来");
+  assert.equal(barLabel.textContent, "语音");
+  assert.equal(playlist.children[0].state.textContent, "正在播放");
+
+  app.AN.setLanguage("en");
+  assert.equal(menu.hidden, false, "open menu stays open across language switch");
+  assert.equal(clip.paused, false, "active audio keeps playing");
+  assert.equal(clip.currentTime, 4.25, "playback position is preserved");
+  assert.equal(albumTitle.title, "Open conversation");
+  assert.equal(albumWho.title, "Go to the message playing");
+  assert.equal(albumTitle.textContent, "Conversation");
+  assert.deepEqual(controls.map(b => b.attributes["aria-label"]), ["Continue reading", "Previous", "Pause", "Next", "Stop all"]);
+  assert.deepEqual(controls.map(b => b.title), ["Continue reading", "Previous", "Pause", "Next", "Stop all"]);
+  assert.equal(playlist.attributes["aria-label"], "Playlist");
+  assert.equal(upNext.textContent, "Up next");
+  assert.equal(barLabel.textContent, "Voice");
+  assert.equal(playlist.children[0].state.textContent, "Playing");
+  assert.equal(app.listenHere.attributes["aria-label"], "Stop listening");
+
+  app.AN.setLanguage("zh-CN");
+  assert.equal(menu.hidden, false);
+  assert.equal(clip.paused, false);
+  assert.equal(albumTitle.title, "打开会话");
+  assert.equal(albumWho.title, "跳到正在播放的消息");
+  assert.equal(albumTitle.textContent, "会话");
+  assert.deepEqual(controls.map(b => b.attributes["aria-label"]), ["点读后连播", "上一条", "暂停", "下一条", "停止全部"]);
+  assert.equal(playlist.attributes["aria-label"], "播放列表");
+  assert.equal(upNext.textContent, "接下来");
+  assert.equal(barLabel.textContent, "语音");
+  assert.equal(playlist.children[0].state.textContent, "正在播放");
+  assert.equal(app.listenHere.attributes["aria-label"], "停止收听");
 });

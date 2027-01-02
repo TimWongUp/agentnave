@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
@@ -22,6 +21,7 @@ from pydantic import (
 from agentnave import mcp_runtime as runtime
 from agentnave.bots import general_memory_authorized
 from agentnave.conversations_store import normalize_role
+from agentnave.extensions import disabled_message, extension_enabled
 from agentnave.mcp_bots import (
     _launch_bot_with_reselection,  # pyright: ignore[reportPrivateUsage]
     _resolve_specialist,  # pyright: ignore[reportPrivateUsage]
@@ -35,7 +35,6 @@ from agentnave.mcp_recommend import (
     forwarded_decision_brief,
     recommendation_payload,
 )
-from agentnave.mcp_run_card import RUN_CARD_RESOURCE_URI, build_initial_run_card
 from agentnave.mcp_runtime import (
     ManagerModel,
     ManagerSessionId,
@@ -60,7 +59,12 @@ from agentnave.members import (
     decision_picker,
     orchestration_enabled,
 )
-from agentnave.models import ACCOUNT_ID, InvocationRequest, ProviderOption
+from agentnave.models import (
+    ACCOUNT_ID,
+    InvocationRequest,
+    ProviderOption,
+    validate_invocation_inputs,
+)
 from agentnave.orchestration_roles import AUTO_SEAT, ReviewSlot
 from agentnave.private_naming import naming_batch
 from agentnave.review_family import MAX_IMPLEMENTERS
@@ -92,17 +96,10 @@ def _own_seat(value: Any, handler: ValidatorFunctionWrapHandler) -> Any:
 class StartTask(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    prompt: Annotated[str, Field(min_length=1, description="Self-contained brief.")]
-    access: Literal["read", "write"] | None = None
+    prompt: Annotated[str, Field(min_length=1)]
+    access: Literal["read", "write"] | None = Field(default=None, description=runtime.ACCESS)
     seat: Annotated[OrchestrationRole | ReviewSlot | None, WrapValidator(_own_seat)] = None
-    bot: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            max_length=128,
-            description="Specialist id or name; omit seat.",
-        ),
-    ] = None
+    bot: Annotated[str | None, Field(min_length=1, max_length=128)] = None
     cwd: Annotated[str | None, Field(min_length=1)] = None
     session_id: Annotated[str | None, Field(min_length=1)] = None
     provider: ProviderName | None = None
@@ -118,14 +115,13 @@ class StartTask(BaseModel):
     ] = None
     account: Annotated[str | None, Field(pattern=ACCOUNT_ID)] = None
     conversation_id: str | None = None
-    role: Annotated[str | None, Field(description="New non-bot tasks need a title")] = None
+    role: Annotated[str | None, Field(description="New non-bot task title")] = None
     isolation: IsolationInput | None = None
     forward: Annotated[
         ForwardSpecs | None,
-        Field(description=("Finished wait message_id as data; works with session_id.")),
+        Field(description=("Finished wait message_id as data; session_id ok.")),
     ] = None
     forward_mode: ForwardMode = "auto"
-    board_keys: Annotated[list[str] | None, Field(max_length=64)] = None
     authorized_refs: Annotated[list[str] | None, Field(max_length=32)] = None
     enable_worker_channel: bool = False
     swarm_role: Literal["worker", "sub_boss"] | None = None
@@ -167,10 +163,11 @@ class Dispatch:
             isolation=task.isolation,
             manager_model=self.manager_model,
             manager_session_id=self.manager_session_id,
-            board_keys=task.board_keys,
             authorized_refs=task.authorized_refs,
             enable_worker_channel=task.enable_worker_channel,
             sub_boss=task.swarm_role == "sub_boss",
+            swarm_role=task.swarm_role,
+            explicit_cwd=task.cwd is not None,
             earlier_writers=self.earlier_writers,
             implementers=task.implementers,
         )
@@ -181,7 +178,7 @@ async def start_agent(
     cwd: Annotated[str | None, Field(min_length=1)] = None,
     title: Annotated[
         str | None,
-        Field(description="Short name, <=48 cols (CJK=2)."),
+        Field(description="<=48 cols (CJK=2)."),
         AfterValidator(_short_title),
     ] = None,
     manager_session_id: ManagerSessionId = None,
@@ -190,15 +187,15 @@ async def start_agent(
     *,
     ctx: Context[Runtime],
 ) -> Annotated[CallToolResult, dict[str, Any]]:
-    """1-8 tasks: prompt, abs cwd, access + seat/bot. No secrets.
+    """1-8 tasks: self-contained prompt, abs cwd, access, seat or bot (id/name). No secrets.
     seat="auto" (picker=decision): external model.
-    session_id resumes non-bots; `forward`=data; sub_boss=swarm.
+    session_id resumes non-bots; conversation_id: 1 task only; `forward`=data; sub_boss=swarm.
     isolation:{}/parallel writes isolate. wait=true gathers. See agn-manager.
     """
     from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
     try:
-        ensure_new_work_allowed(_conversations(ctx).root, action="启动或续接派发任务")
+        ensure_new_work_allowed(_conversations(ctx).root, action="starting or resuming a task")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     for index, task in enumerate(tasks):
@@ -238,41 +235,24 @@ async def start_agent(
             )
         else:
             point_at_wait(ctx, payload, manager_session_id)
-            if "next" in payload and any(task.swarm_role == "sub_boss" for task in tasks):
+            if "next" in payload and (
+                any(task.swarm_role == "sub_boss" for task in tasks)
+                or any(h in _conversations(ctx).collab.swarm.groups for h in handles)
+            ):
                 payload["next"] = (
                     "For separate batches use wait(ids=[batch invocation_ids], gather=true). "
                     "For independent leads collect as ready (gather=false) via the inbox: "
                     + payload["next"]
                 )
-    meta: dict[str, Any] | None = None
-    if not wait:
-        try:
-            card = build_initial_run_card(
-                ctx,
-                payload=payload,
-                roles=[task.role for task in tasks],
-                explicit_title=title,
-                manager_session_id=manager_session_id,
-            )
-        except Exception:
-            logging.getLogger(__name__).warning(
-                "Could not build initial run card; returning dispatch receipt without UI metadata",
-                exc_info=True,
-            )
-        else:
-            meta = {
-                "ui": {"resourceUri": RUN_CARD_RESOURCE_URI},
-                "agnRunCard": card,
-            }
-            if manager_session_id and manager_session_id.strip():
-                meta["agnRunCardSessionId"] = manager_session_id.strip()
-    return CallToolResult(content=[], structured_content=dict(payload), _meta=meta)
+    return CallToolResult(content=[], structured_content=dict(payload))
 
 
 def _bot_task_conflict(task: StartTask, *, matched_bot: str | None = None) -> str | None:
     if task.bot is None and matched_bot is None:
         return None
     subject = f"auto-matched specialist {matched_bot!r}" if task.bot is None else "bot"
+    if not extension_enabled("specialists"):
+        return disabled_message("specialists", "Specialist dispatch")
     if (refusal := runtime.meetings_only_refusal("start_agent")) is not None:
         return refusal
     if not orchestration_enabled(runtime.HOST):
@@ -330,7 +310,6 @@ async def _launch_specialist_from_dispatch(
         earlier_writers=dispatch.earlier_writers,
         forward=task.forward,
         forward_mode=task.forward_mode,
-        board_keys=task.board_keys,
         authorized_refs=task.authorized_refs,
     )
 
@@ -400,7 +379,7 @@ def _unusable(index: int, problem: str) -> ToolError:
 
 def _auto(task: StartTask, decision: bool) -> bool:
     """Whether the decision model picks this batch item's seat."""
-    if task.bot is not None:
+    if task.bot is not None or task.session_id is not None:
         return False
     seat = cast(str | None, task.seat)
     return decision and (seat == AUTO_SEAT or (seat is None and task.provider is None))
@@ -416,13 +395,57 @@ def _new_task_problem(task: StartTask, cwd: str) -> str | None:
     return None
 
 
-def _check_batch_tasks(tasks: list[StartTask], cwd: str | None, decision: bool) -> None:
+def _check_batch_tasks(
+    ctx: Context[Runtime], tasks: list[StartTask], cwd: str | None, decision: bool
+) -> None:
     """Reject the whole batch on invalid fields or cwd before making a decision."""
+    seen_sessions: set[str] = set()
     for index, one in enumerate(tasks):
         if conflict := _bot_task_conflict(one):
             raise _unusable(index, conflict)
-        if continued := {"session_id", "conversation_id"} & one.model_fields_set:
-            raise _unusable(index, f"only valid with one task: {', '.join(sorted(continued))}")
+        if one.conversation_id is not None:
+            raise _unusable(index, "only valid with one task: conversation_id")
+        if one.session_id is not None:
+            if one.isolation is not None:
+                raise _unusable(
+                    index,
+                    "isolation cannot be combined with session_id; omit isolation when resuming a thread",
+                )
+            if cast(str | None, one.seat) == AUTO_SEAT:
+                raise _unusable(
+                    index,
+                    "seat='auto' cannot be combined with session_id; omit seat to resume the thread on its own seat",
+                )
+            if _known_invocation(_manager(ctx), one.session_id) or _known_round(
+                ctx, one.session_id
+            ):
+                raise _unusable(
+                    index,
+                    "session_id is an AgentNave handle, not a native session. Use the session_id "
+                    "from the finished wait result or read_conversation",
+                )
+            sid = one.session_id.strip()
+            if not sid:
+                raise _unusable(index, "session_id must not be empty")
+            if sid in seen_sessions:
+                raise _unusable(index, f"duplicate session_id {sid!r} in the same batch")
+            seen_sessions.add(sid)
+            where = one.cwd or cwd
+            try:
+                if where is not None:
+                    validate_invocation_inputs(
+                        "codex",
+                        "-",
+                        Path(where),
+                        one.session_id,
+                        require_cwd_dir=False,
+                    )
+                check_implementers(
+                    one.implementers, cast(str | None, one.seat), one.role, one.session_id
+                )
+            except ValueError as exc:
+                raise _unusable(index, str(exc)) from exc
+            continue
         where = one.cwd or cwd
         if where is None:
             raise _unusable(index, "cwd is required: pass it here or at the top level")
@@ -514,7 +537,7 @@ async def _start_batch(
 ) -> BatchStartPayload:
     decision = decision_picker(runtime.HOST)
     _check_capacity(ctx, len(tasks))
-    _check_batch_tasks(tasks, dispatch.cwd, decision)
+    _check_batch_tasks(ctx, tasks, dispatch.cwd, decision)
     chosen = await _recommended(ctx, tasks, dispatch, decision)
     results: list[TaskStartPayload | NotStartedPayload] = [
         await _started(ctx, one, chosen.get(index), dispatch) for index, one in enumerate(tasks)

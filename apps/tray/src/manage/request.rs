@@ -1,4 +1,5 @@
 use crate::data_files::valid_id;
+use crate::preferences::general::text;
 use crate::response::{Response, post};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -17,7 +18,13 @@ pub(crate) fn request(
                 payload["id"].as_str().filter(|id| valid_id(id)),
                 payload["title"].as_str(),
             ) else {
-                return Response::error(400, "需要有效的会话 ID 与标题");
+                return Response::error(
+                    400,
+                    text(
+                        "需要有效的会话 ID 与标题",
+                        "A valid conversation ID and title are required",
+                    ),
+                );
             };
             let result = crate::manage::rename(root, id, title);
             if result["status"] == "renamed" {
@@ -30,13 +37,24 @@ pub(crate) fn request(
     if path == "/app/workspaces/forget" {
         return post(method, action, body, |payload| {
             let Some(group) = payload["group"].as_str().filter(|id| valid_id(id)) else {
-                return Response::error(400, "需要有效的工作区 ID");
+                return Response::error(
+                    400,
+                    text("需要有效的工作区 ID", "A valid Workspace ID is required"),
+                );
             };
             let cutoff = match payload.get("updated_before") {
                 None => None,
                 Some(value) => match value.as_i64().filter(|cutoff| *cutoff > 0) {
                     Some(cutoff) => Some(cutoff),
-                    None => return Response::error(400, "updated_before 必须是有效的毫秒时间"),
+                    None => {
+                        return Response::error(
+                            400,
+                            text(
+                                "updated_before 必须是有效的毫秒时间",
+                                "updated_before must be a valid timestamp in milliseconds",
+                            ),
+                        );
+                    }
                 },
             };
             Response::json(&match cutoff {
@@ -54,7 +72,10 @@ pub(crate) fn request(
     if let Some(op) = op {
         return post(method, action, body, |payload| {
             let Some(group) = payload["group"].as_str().filter(|id| valid_id(id)) else {
-                return Response::error(400, "需要有效的工作区 ID");
+                return Response::error(
+                    400,
+                    text("需要有效的工作区 ID", "A valid Workspace ID is required"),
+                );
             };
             Response::json(&op(root, group))
         });
@@ -74,13 +95,27 @@ fn delete_conversations(root: &Path, payload: &Value) -> Response {
         .and_then(Value::as_array)
         .filter(|ids| !ids.is_empty() && ids.iter().all(|id| id.as_str().is_some_and(valid_id)))
     else {
-        return Response::error(400, "ids 必须为非空的有效会话 ID 数组");
+        return Response::error(
+            400,
+            text(
+                "ids 必须为非空的有效会话 ID 数组",
+                "ids must be a nonempty array of valid conversation IDs",
+            ),
+        );
     };
     let cutoff = match payload.get("updated_before") {
         None => None,
         Some(value) => match value.as_i64().filter(|cutoff| *cutoff > 0) {
             Some(cutoff) => Some(cutoff),
-            None => return Response::error(400, "updated_before 必须是有效的毫秒时间"),
+            None => {
+                return Response::error(
+                    400,
+                    text(
+                        "updated_before 必须是有效的毫秒时间",
+                        "updated_before must be a valid timestamp in milliseconds",
+                    ),
+                );
+            }
         },
     };
     let results: Vec<Value> = match cutoff {

@@ -114,6 +114,10 @@ fn refresh(reader: &Reader) -> Option<()> {
         return Some(());
     }
     let root = reader.root();
+    // Only the specialist library reads the list.
+    if !crate::settings::extension_on(root, "specialists") {
+        return Some(());
+    }
     let home = dirs::home_dir().unwrap_or_default();
     let mut failures = Vec::new();
     let accounts = crate::accounts::read(root).unwrap_or_else(|error| {
@@ -180,7 +184,7 @@ fn refresh(reader: &Reader) -> Option<()> {
         return Some(());
     }
     if let Err(error) = crate::data_files::write_atomic_bytes(root, FILE, &bytes) {
-        eprintln!("无法写入本机技能与 MCP 清单：{error}");
+        eprintln!("Failed to write local Skill and MCP inventory: {error}");
     }
     Some(())
 }

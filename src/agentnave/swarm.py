@@ -23,6 +23,7 @@ from agentnave.collab.service import worker_cli_command
 from agentnave.collab.sidecar import ENV_PYTHON, AllowedRef, SidecarError, SwarmSpec, WorkerBinding
 from agentnave.conversations_store import normalize_role
 from agentnave.core import TurnContinuation
+from agentnave.dispatch_prompt import chinese_task
 from agentnave.isolated.repo import (
     IsolationError,
     collect_creation_warnings,
@@ -31,7 +32,13 @@ from agentnave.isolated.repo import (
     resolve_target_commit,
 )
 from agentnave.members import CapacityError
-from agentnave.models import InvocationError, InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.models import (
+    HOST_CLOSED,
+    InvocationError,
+    InvocationRequest,
+    InvocationResult,
+    InvocationStatus,
+)
 from agentnave.native_prompts import mask_secrets, validate_answer
 from agentnave.seat_recommendation import RecommendationError
 from agentnave.store import BotProjectRecord, TaskLineage
@@ -116,8 +123,8 @@ class _Group:
 
 def _dispatcher_name(task: TaskRecord | None) -> str:
     if task is None:
-        return "组长"
-    return task.role or task.bot or task.seat or "组长"
+        return "Team lead"
+    return task.role or task.bot or task.seat or "Team lead"
 
 
 def _snapshot_isolation_head(cwd: Path) -> tuple[str, tuple[str, ...]]:
@@ -247,7 +254,7 @@ class SwarmCoordinator:
     async def _dispatch(
         self, group: _Group, binding: WorkerBinding, req: Dispatch
     ) -> dict[str, object]:
-        ensure_new_work_allowed(self.conversations.root, action="派发蜂群模式任务")
+        ensure_new_work_allowed(self.conversations.root, action="dispatching swarm tasks")
         check_implementers(req)
         req.role = normalize_role(req.role, required=req.bot is None and req.session_id is None)
         if req.seat == "auto":
@@ -279,7 +286,7 @@ class SwarmCoordinator:
         receipt: dict[str, object] = {
             "ok": True,
             **self._detail(child),
-            "notice": "完成后会通知，期间不要重复做，也不要猜结果。",
+            "notice": "You will be notified on completion; do not duplicate the work or guess the outcome.",
             "next": "End this turn to release your slot and start queued workers.",
         }
         if warnings:
@@ -507,6 +514,8 @@ class SwarmCoordinator:
         workspace: str | None,
         isolated_root: Path | None,
         session_id: str | None,
+        *,
+        zh: bool,
     ) -> tuple[dict[str, str], str, BotProjectRecord | None]:
         assert target.bot is not None
         bot = target.bot
@@ -547,6 +556,7 @@ class SwarmCoordinator:
             worker_command=worker_cli_command(env.get(ENV_PYTHON)),
             resolved_skills=list(target.resolved_skills),
             project=project.key if project is not None else None,
+            zh=zh,
         )
         return env, bot_context, project
 
@@ -560,7 +570,12 @@ class SwarmCoordinator:
         iso_root = Path(hold.info.path) if hold.info else None
         if child.target.bot is not None:
             env, bot_context, bot_project = await self._prepare_bot_child(
-                child.target, child.id, workspace, iso_root, child.request.session_id
+                child.target,
+                child.id,
+                workspace,
+                iso_root,
+                child.request.session_id,
+                zh=chinese_task(request.prompt),
             )
             return (
                 replace(request, bot_context=bot_context),
@@ -793,6 +808,12 @@ class SwarmCoordinator:
         assert cancel
         if result.status != InvocationStatus.SUCCEEDED or cancel.is_set():
             await self.settle(handle)
+            error = self.manager.cancel_error_of(handle)
+            if result.status == InvocationStatus.SUCCEEDED and error.code == HOST_CLOSED:
+                # Its workers were cut short, so this turn was not the lead's last word.
+                return TurnContinuation(
+                    terminal_result=replace(result, status=InvocationStatus.CANCELLED, error=error)
+                )
             return None
         if not result.session_id:
             await self.settle(handle)
@@ -859,7 +880,9 @@ class SwarmCoordinator:
                 terminal_result=replace(
                     result,
                     status=InvocationStatus.CANCELLED,
-                    error=InvocationError("cancelled", "Cancelled while waiting for workers"),
+                    error=error
+                    if (error := self.manager.cancel_error_of(handle)).code == HOST_CLOSED
+                    else InvocationError("cancelled", "Cancelled while waiting for workers"),
                 )
             )
         group.sleeping = False
@@ -877,8 +900,9 @@ class SwarmCoordinator:
         data = json.dumps(batch, ensure_ascii=False)
         message = (
             REPORT_NOTICE + "\n<swarm_updates>" + escape(data, quote=False) + "</swarm_updates>\n"
-            "答复提问、验收或用 --session-id 返工。权限申请只能拒绝，或用 ask 将两个 ID 报给上级处理。"
-            "待下级完成时结束本轮，全部验收后汇总交付。"
+            "Answer questions, review results, or rework with --session-id. Permission requests "
+            "may only be denied or escalated via ask with both IDs. End this turn while workers "
+            "are running; deliver a summary after all results are verified."
         )
         # Only sleeping steers are at the front, newest first. Leave ordinary queued
         # turns to settlement, and keep supervisor instructions outside untrusted child data.
@@ -891,7 +915,7 @@ class SwarmCoordinator:
         if guidance:
             instructions = json.dumps(guidance[::-1], ensure_ascii=False)
             message += (
-                "\n主管指导（按发送顺序）\n<supervisor_guidance>"
+                "\nSupervisor guidance (in order sent)\n<supervisor_guidance>"
                 + escape(instructions, quote=False)
                 + "</supervisor_guidance>"
             )

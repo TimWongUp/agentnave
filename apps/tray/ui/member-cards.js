@@ -366,8 +366,9 @@
         continue;
       }
       handled.add(provider);
+      const hostDisplay = (h) => (AN.hostLabel ? AN.hostLabel(h) : h?.label || "");
       const onlyWorkbuddy = provider === "codebuddy" && !info.installed && hosts.length > 0 && hosts.every((h) => h.id === "workbuddy");
-      const name = onlyWorkbuddy ? hosts[0].label : (PROVIDER_NAMES[provider] || hosts[0]?.label || provider);
+      const name = onlyWorkbuddy ? hostDisplay(hosts[0]) : (PROVIDER_NAMES[provider] || hostDisplay(hosts[0]) || provider);
       const mark = onlyWorkbuddy ? (hosts[0].mark || "workbuddy") : provider;
       const connectedCount = hosts.filter((h) => h.status === "connected").length;
       const availableHosts = hosts.filter((h) => h.status === "available");
@@ -397,7 +398,7 @@
         executable: false,
         hosts,
         mark: hosts[0]?.mark || key,
-        name: hosts[0]?.label || key,
+        name: (AN.hostLabel ? AN.hostLabel(hosts[0]) : hosts[0]?.label) || key,
         info: { installed: true, models: [], efforts: [] },
         enabled: false,
         connectedCount,
@@ -427,9 +428,9 @@
     const parts = [];
     const hosts = group.hosts;
     if (hosts.length > 1) {
-      if (group.connectedCount === hosts.length) parts.push(L(`已接入 · ${hosts.length} 个入口`, `Connected · ${hosts.length} entries`));
+      if (group.connectedCount === hosts.length) parts.push(AN.plural ? AN.plural(hosts.length, "已接入 · {count} 个入口", "Connected · {count} entry", "Connected · {count} entries") : L(`已接入 · ${hosts.length} 个入口`, hosts.length === 1 ? "Connected · 1 entry" : `Connected · ${hosts.length} entries`));
       else if (group.connectedCount > 0) parts.push(L(`已接入 ${group.connectedCount}/${hosts.length}`, `Connected ${group.connectedCount}/${hosts.length}`));
-      else parts.push(L(`未接入 · ${hosts.length} 个入口`, `Not connected · ${hosts.length} entries`));
+      else parts.push(AN.plural ? AN.plural(hosts.length, "未接入 · {count} 个入口", "Not connected · {count} entry", "Not connected · {count} entries") : L(`未接入 · ${hosts.length} 个入口`, hosts.length === 1 ? "Not connected · 1 entry" : `Not connected · ${hosts.length} entries`));
     } else if (hosts.length === 1) {
       const h = hosts[0];
       if (h.status === "connected") parts.push(L("已接入", "Connected"));
@@ -516,9 +517,10 @@
           const state = AN.hosts?.hostState?.(host) || { text: host.status, tone: "muted" };
           const readers = AN.hosts?.readersText?.(host) || "";
           const actions = AN.hosts?.renderHostConnectButton?.(host, { primary: host.status !== "available" }) || [];
+          const label = AN.hostLabel ? AN.hostLabel(host) : host.label;
           return el("div", { className: "s-row is-compact app-conn-row", dataset: { host: host.id } },
             el("span", { className: "s-label" },
-              el("span", { className: "app-conn-name", title: host.label }, host.label),
+              el("span", { className: "app-conn-name", title: label }, label),
               readers ? el("span", { className: "badge badge-muted" }, readers) : null,
               !host.tested && host.status === "available" ? el("span", { className: "badge badge-muted" }, L("未实测", "Untested")) : null),
             el("div", { className: "s-control app-conn-ctrl" },
@@ -594,7 +596,7 @@
       }
       for (const { host, probe } of cliEntries) {
         if (cliEntries.length > 1) {
-          const labeled = AN.hosts?.renderHostCliRow?.(host, { entryLabel: host.label });
+          const labeled = AN.hosts?.renderHostCliRow?.(host, { entryLabel: AN.hostLabel ? AN.hostLabel(host) : host.label });
           if (labeled) advNodes.push(labeled.node);
         } else {
           advNodes.push(probe.node);
@@ -1062,6 +1064,7 @@
           S.renderErrorBanner();
         }
       }
+      window.AgentNaveBotsSettings?.refreshSeat();
       if (!quiet) showNotice(L("检测结果已刷新", "Detection refreshed"));
       else if (changed && S.currentTab === "apps") showNotice(L("检测到应用或模型列表有变化，已自动刷新", "Detected changes in apps or models; refreshed automatically"));
       if (!quiet || changed || reloaded || tiersChanged) S.renderCards();
@@ -1109,6 +1112,7 @@
       }
 
       S.renderCards();
+      window.AgentNaveBotsSettings?.refreshSeat();
       S.renderOrchestration?.(); // Its seats wait for the models read here.
       void loadCliUpdates();
     } catch (err) {

@@ -7,7 +7,7 @@
 // renderList, openScope) only from event handlers, once both scripts have run.
 const Actions = {};
 {
-  const { h, $, L, load, chatName, urgent } = AN;
+  const { h, $, L, plural, load, chatName, urgent } = AN;
   const picked = new Set(); // workspace ids picked for a batch action
   let anchor = null; // the last workspace clicked, where a Shift range starts
   const DAYS = [7, 30, 90, 180];
@@ -250,16 +250,24 @@ const Actions = {};
       return;
     }
     const note = free.length && emptyIds.length
-      ? L(`将删除 ${free.length} 个会话与 ${emptyIds.length} 个已过期空 agent 的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${free.length} conversation(s) and ${emptyIds.length} expired empty agent(s). This cannot be undone; each CLI's own session files are not affected.`)
+      ? L(
+        `将删除 ${free.length} 个会话与 ${emptyIds.length} 个已过期空工作区的记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`,
+        `Deletes history for ${free.length} ${free.length === 1 ? "conversation" : "conversations"} and ${emptyIds.length} ${emptyIds.length === 1 ? "expired empty workspace" : "expired empty workspaces"}. This cannot be undone; each CLI's own session files are not affected.`,
+      )
       : free.length
-        ? L(`将删除 ${free.length} 个会话的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`, `Deletes history for ${free.length} conversation(s). This cannot be undone; each CLI's own session files are not affected.`)
-        : L("交接文档与 agent 记录会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes and agent records will also be deleted and cannot be recovered; each CLI's own session files are not affected.");
+        ? plural(
+          free.length,
+          `将删除 ${free.length} 个会话的历史记录，删除后不能恢复；各 CLI 自己的会话文件不受影响。`,
+          `Deletes history for ${free.length} conversation. This cannot be undone; each CLI's own session files are not affected.`,
+          `Deletes history for ${free.length} conversations. This cannot be undone; each CLI's own session files are not affected.`,
+        )
+        : L("交接文档和工作区记录会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes and workspace records will also be deleted and cannot be recovered; each CLI's own session files are not affected.");
     const answer = await ask({
       title: L(`删除${what}？`, `Delete ${what}?`),
       body: [
         h("ul.act-list", {}, names.map((n) => h("li", {}, n))),
         h("p.act-note", {}, note),
-        kept.length > 0 && h("p.act-note.warn", {}, L(`${kept.length} 个会话正在运行、待审核或被宿主占用，这次会保留。`, `${kept.length} conversation(s) are running, awaiting review, or in use by a host and will be kept.`)),
+        kept.length > 0 && h("p.act-note.warn", {}, plural(kept.length, `${kept.length} 个会话正在运行、待审核或被宿主占用，这次会保留。`, `${kept.length} conversation is running, awaiting review, or in use by a host and will be kept.`, `${kept.length} conversations are running, awaiting review, or in use by a host and will be kept.`)),
       ].filter(Boolean),
       buttons: [{ label: L("取消", "Cancel") }, { label: L("删除", "Delete"), danger: true, primary: true, value: "delete" }],
     });
@@ -290,10 +298,13 @@ const Actions = {};
         results.push(...forgot);
       }
       const failed = results.filter((r) => !["deleted", "missing"].includes(r.status));
-      if (failed.length) say(L(`${failed.length} 项未删除：${failed[0].message}`, `${failed.length} item(s) not deleted: ${failed[0].message}`), true);
-      else if (free.length && emptyIds.length) say(L(`已删除 ${free.length} 个会话与 ${emptyIds.length} 个 agent`, `Deleted ${free.length} conversation(s) and ${emptyIds.length} agent(s)`));
-      else if (emptyIds.length) say(L(`已删除 ${emptyIds.length} 个 agent`, `Deleted ${emptyIds.length} agent(s)`));
-      else say(L(`已删除 ${free.length} 个会话`, `Deleted ${free.length} conversation(s)`));
+      if (failed.length) say(plural(failed.length, `${failed.length} 项未删除：${failed[0].message}`, `${failed.length} item not deleted: ${failed[0].message}`, `${failed.length} items not deleted: ${failed[0].message}`), true);
+      else if (free.length && emptyIds.length) say(L(
+        `已删除 ${free.length} 个会话与 ${emptyIds.length} 个工作区`,
+        `Deleted ${free.length} ${free.length === 1 ? "conversation" : "conversations"} and ${emptyIds.length} ${emptyIds.length === 1 ? "workspace" : "workspaces"}`,
+      ));
+      else if (emptyIds.length) say(plural(emptyIds.length, `已删除 ${emptyIds.length} 个工作区`, `Deleted ${emptyIds.length} workspace`, `Deleted ${emptyIds.length} workspaces`));
+      else say(plural(free.length, `已删除 ${free.length} 个会话`, `Deleted ${free.length} conversation`, `Deleted ${free.length} conversations`));
     } catch (error) {
       say(L(`删除没有完成：${error.message}。刷新后核对再试。`, `Deletion incomplete: ${error.message}. Refresh and check before trying again.`), true);
     }
@@ -303,7 +314,7 @@ const Actions = {};
   // An agent with no conversation exists only as its handoff, with nothing else to delete.
   async function forgetGroups(ids) {
     const answer = await ask({
-      title: ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的 agent？`, `Delete ${ids.length} agents with only a supervisor?`) : L(`删除 agent“${groupName(ids[0])}”？`, `Delete agent "${groupName(ids[0])}"?`),
+      title: ids.length > 1 ? L(`删除 ${ids.length} 个只有主管的工作区？`, `Delete ${ids.length} workspaces with only a supervisor?`) : L(`删除工作区“${groupName(ids[0])}”？`, `Delete workspace "${groupName(ids[0])}"?`),
       body: [
         ids.length > 1 && h("ul.act-list", {}, ids.map((id) => h("li", {}, groupName(id)))),
         h("p.act-note", {}, L("交接文档会一起删除，删除后不能恢复；各 CLI 自己的会话文件不受影响。", "Handoff notes will also be deleted and cannot be recovered; each CLI's own session files are not affected.")),
@@ -314,8 +325,8 @@ const Actions = {};
     try {
       const results = await Promise.all(ids.map((group) => AN.post("/app/workspaces/forget", { group })));
       const failed = results.filter((r) => r.status !== "deleted");
-      if (failed.length) say(L(`${failed.length} 个 agent 未删除：${failed[0].message}`, `${failed.length} agent(s) not deleted: ${failed[0].message}`), true);
-      else say(L(`已删除 ${ids.length} 个 agent`, `Deleted ${ids.length} agent(s)`));
+      if (failed.length) say(plural(failed.length, `${failed.length} 个工作区未删除：${failed[0].message}`, `${failed.length} workspace not deleted: ${failed[0].message}`, `${failed.length} workspaces not deleted: ${failed[0].message}`), true);
+      else say(plural(ids.length, `已删除 ${ids.length} 个工作区`, `Deleted ${ids.length} workspace`, `Deleted ${ids.length} workspaces`));
     } catch (error) {
       say(L(`删除没有完成：${error.message}。刷新后核对再试。`, `Deletion incomplete: ${error.message}. Refresh and check before trying again.`), true);
     }
@@ -329,7 +340,7 @@ const Actions = {};
       let all;
       try { all = await conversations(); } catch (error) { say(L(`无法读取会话：${error.message}`, `Failed to load conversations: ${error.message}`), true); return; }
       const set = new Set(used);
-      const what = used.length > 1 ? L(` ${used.length} 个 agent`, `${used.length} agents`) : L(`agent“${groupName(used[0])}”`, `agent "${groupName(used[0])}"`);
+      const what = used.length > 1 ? L(` ${used.length} 个工作区`, `${used.length} workspaces`) : L(`工作区“${groupName(used[0])}”`, `workspace "${groupName(used[0])}"`);
       // An agent that is running or awaiting review is kept even when the history lists nothing deletable for it.
       const blocked = used.some((id) => urgent(state.groupsData.find((g) => g.group === id)?.status));
       await remove(used.map(groupName), all.filter((i) => set.has(i.group)), what, null, [], blocked);
@@ -372,7 +383,7 @@ const Actions = {};
       const files = info.uncommitted_files || [];
       const total = info.uncommitted_total || files.length;
       items.push(h("p.act-note.warn", {}, total
-        ? L(`有 ${total} 处未提交的源码改动或未跟踪文件：`, `Contains ${total} uncommitted source change(s) or untracked file(s):`)
+        ? plural(total, `有 ${total} 处未提交的源码改动或未跟踪文件：`, `Contains ${total} uncommitted source change or untracked file:`, `Contains ${total} uncommitted source changes or untracked files:`)
         : L("存在未提交的源码改动或未跟踪文件。", "Contains uncommitted source changes or untracked files.")));
       if (files.length) {
         const list = files.map((f) => h("li", {}, f));
@@ -408,7 +419,7 @@ const Actions = {};
       const commits = info.unmerged_commits || [];
       const total = info.unmerged_total || commits.length;
       items.push(h("p.act-note.warn", {}, total
-        ? L(`受管分支上有 ${total} 个尚未合入其他分支的提交，删除后很难再找回：`, `Managed branch has ${total} commit(s) not merged into any other branch; they will be hard to recover after deletion:`)
+        ? plural(total, `受管分支上有 ${total} 个尚未合入其他分支的提交，删除后很难再找回：`, `Managed branch has ${total} commit not merged into any other branch; it will be hard to recover after deletion:`, `Managed branch has ${total} commits not merged into any other branch; they will be hard to recover after deletion:`)
         : L("受管分支上有尚未合入其他分支的提交，删除后很难再找回。", "Managed branch has commits not merged into any other branch; they will be hard to recover after deletion.")));
       if (commits.length) {
         const list = commits.map((c) => h("li", {}, c));
@@ -481,10 +492,10 @@ const Actions = {};
   // For a boss that can no longer call tools: the workspace waits until a new chat takes it over.
   async function handOff(id) {
     const answer = await ask({
-      title: L(`把 agent“${groupName(id)}”交给其他主管？`, `Hand off agent "${groupName(id)}" to another supervisor?`),
+      title: L(`把工作区“${groupName(id)}”交给其他主管？`, `Hand off workspace "${groupName(id)}" to another supervisor?`),
       body: [
         h("p.act-note", {}, L("主管还能回话时，直接对它说「转交这个会话」，它会写好交接文档；这里用于主管已经用不了的情况。", "When the current supervisor can still reply, tell it \"Hand off this session\" directly so it writes handoff notes; use this when that supervisor can no longer be used.")),
-        h("p.act-note", {}, L("这个 agent 会标为待接手。之后在任意宿主的聊天里请它接手这个 agent：接手会在两个 agent 之间建立关联，新主管可以在自己的 agent 里引用这里的已完成结果，原 agent 和原来的主管仍可继续使用；还在跑的任务会留在原处跑完。", "Marks the agent as awaiting handoff. Ask a chat in any host to take over this agent: claiming links the agents so the new supervisor can forward finished results from here into its own agent, while this agent and its current supervisor remain usable and running tasks finish here.")),
+        h("p.act-note", {}, L("标为待接手后，你可以在任意宿主的聊天中请主管接手。接手后，两个工作区会关联起来，新主管可以引用这里已完成的结果。原工作区和原主管仍可使用，进行中的任务会留在原处跑完。", "Ask a supervisor in any host to take over this workspace. Once linked, the new supervisor can use completed results from here. The original workspace and supervisor stay available, and running tasks finish here.")),
       ],
       buttons: [{ label: L("取消", "Cancel") }, { label: L("交给其他主管", "Hand off"), primary: true, value: "handoff" }],
     });
@@ -517,8 +528,8 @@ const Actions = {};
       if (data.status === "only_boss") {
         // It exists only as this handoff, so cancelling removes it, note included.
         const answer = await ask({
-          title: L(`取消 agent“${groupName(id)}”的交接？`, `Cancel the handoff of agent "${groupName(id)}"?`),
-          body: [h("p.act-note", {}, L("这个 agent 没有会话，取消后会从列表消失，交接文档一起删除，不能恢复。", "This agent has no conversations: cancelling removes it from the list and deletes its handoff notes, which cannot be recovered."))],
+          title: L(`取消工作区“${groupName(id)}”的交接？`, `Cancel the handoff of workspace "${groupName(id)}"?`),
+          body: [h("p.act-note", {}, L("这个工作区没有会话，取消后会从列表消失，交接文档一起删除，不能恢复。", "This workspace has no conversations: cancelling removes it from the list and deletes its handoff notes, which cannot be recovered."))],
           buttons: [{ label: L("返回", "Back") }, { label: L("取消交接", "Cancel handoff"), danger: true, primary: true, value: "cancel" }],
         });
         if (!answer) return;
@@ -587,12 +598,12 @@ const Actions = {};
       for (const b of choices.children) b.setAttribute("aria-checked", String(b.textContent === dayLabel(days)));
       const n = quiet(stateNow).length;
       count.textContent = n
-        ? L(`有 ${n} 个 agent 超过 ${days} 天没有动静。`, `${n} agent(s) have been inactive for over ${days} days.`)
-        : L(`没有超过 ${days} 天没有动静的 agent。`, `No agents have been inactive for over ${days} days.`);
+        ? plural(n, `有 ${n} 个工作区超过 ${days} 天没有动静。`, `${n} workspace has been inactive for over ${days} days.`, `${n} workspaces have been inactive for over ${days} days.`)
+        : L(`没有超过 ${days} 天未活动的工作区。`, `No workspaces have been inactive for over ${days} days.`);
     };
     paint();
     const answer = await ask({
-      title: L("清理没有动静的 agent", "Clean up inactive agents"),
+      title: L("清理没有动静的工作区", "Clean up inactive workspaces"),
       body: [h("p.act-note", {}, L("进行中和待审核的会保留。", "In-progress and awaiting-review ones are kept.")), choices, count],
       bindRefresh: (fn) => { refreshButtons = fn; },
       buttons: [
@@ -626,13 +637,13 @@ const Actions = {};
     let fresh;
     try { fresh = await manageState(); } catch (error) { say(L(`无法重新核对会话：${error.message}`, `Failed to recheck conversations: ${error.message}`), true); return; }
     const eligible = quiet(fresh).filter((e) => selected.has(e.id));
-    if (!eligible.length) { say(L("没有需要清理的 agent，或 agent 已有新活动", "No agents to clean up, or new activity occurred")); return; }
+    if (!eligible.length) { say(L("没有需要清理的工作区，或工作区已有新活动", "No workspaces to clean up, or new activity occurred")); return; }
     const confirmedIds = new Set(all.map((i) => i.id));
     const confirmedEmpty = new Set((stateNow.workspaces || []).filter((w) => w.empty_claimed).map((w) => w.id));
     await remove(
       eligible.map((e) => state.groupsData.some((g) => g.group === e.id) ? groupName(e.id) : e.records[0]?.title || e.ws?.title || e.id),
       eligible.flatMap((e) => e.records.filter((i) => confirmedIds.has(i.id))),
-      L(`这 ${eligible.length} 个 agent`, `these ${eligible.length} agents`),
+      plural(eligible.length, eligible.length === 1 ? "这个工作区" : `这 ${eligible.length} 个工作区`, "this workspace", `these ${eligible.length} workspaces`),
       now - days * 864e5,
       eligible.filter((e) => e.empty && confirmedEmpty.has(e.id)).map((e) => e.id),
     );
@@ -697,7 +708,7 @@ const Actions = {};
     await postSidebar("/app/projects/pin", { key, pinned }, L("未能更新项目置顶状态", "Failed to update project pin"));
   }
   async function pinGroup(group, pinned) {
-    await postSidebar("/app/chats/pin", { group, pinned }, L("未能更新 agent 置顶状态", "Failed to update agent pin"));
+    await postSidebar("/app/chats/pin", { group, pinned }, L("未能更新工作区置顶状态", "Failed to update workspace pin"));
   }
   async function reorderProjects(order) {
     await postSidebar("/app/projects/order", { order }, L("未能保存项目顺序", "Failed to save project order"));
@@ -743,7 +754,7 @@ const Actions = {};
 
   // ---- menus ------------------------------------------------------------------------------
   function workspaceRenameItem(g) {
-    return g?.title_id ? { label: L("改名…", "Rename…"), run: () => rename(g.title_id, chatName(g), L("agent", "agent")) } : null;
+    return g?.title_id ? { label: L("改名…", "Rename…"), run: () => rename(g.title_id, chatName(g), L("工作区", "workspace")) } : null;
   }
   function workspaceLifecycleItems(id, g) {
     if (!g) return [];
@@ -752,7 +763,7 @@ const Actions = {};
       g.handoff === "pending"
         ? { label: g.conversations ? L("取消交接", "Cancel handoff") : L("取消交接…", "Cancel handoff…"), run: () => cancelHandoff(id) }
         : { label: L("交给其他主管接手…", "Hand off to another supervisor…"), run: () => handOff(id) },
-      { label: L("删除 agent…", "Delete agent…"), danger: true, run: () => removeGroups([id]) },
+      { label: L("删除工作区…", "Delete workspace…"), danger: true, run: () => removeGroups([id]) },
     ].filter(Boolean);
   }
   function workspaceManageItems(id, g = state.groupsData.find((x) => x.group === id)) {
@@ -764,7 +775,7 @@ const Actions = {};
     if (picked.size > 1) {
       const ids = [...picked];
       openMenu(e, [
-        { label: L(`删除所选 ${ids.length} 个 agent…`, `Delete ${ids.length} selected agents…`), danger: true, run: () => removeGroups(ids) },
+        { label: L(`删除所选 ${ids.length} 个工作区…`, `Delete ${ids.length} selected workspaces…`), danger: true, run: () => removeGroups(ids) },
         { label: L("取消选择", "Clear selection"), run: clearPicks },
       ]);
       return;

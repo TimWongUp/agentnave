@@ -991,6 +991,55 @@ def test_trial_marker_without_a_valid_recovery_record_stops_install(
     assert tree(layout.app_data) == files
 
 
+@pytest.mark.parametrize("trial", [False, True])
+def test_live_work_after_snapshot_aborts_before_publishing_and_allows_retry(
+    example: tuple[local.Layout, str, str],
+    desktop: list[Path],
+    monkeypatch: pytest.MonkeyPatch,
+    trial: bool,
+) -> None:
+    layout, one, _ = example
+    if trial:
+        current, _, _ = formal_then_trial(layout, one)
+    else:
+        local.install(layout, one, False, False)
+        current = one
+    merged = commit(layout.repo, local.SCHEMA_FILES[0], "merged schema change")
+    git(layout.repo, "update-ref", "refs/remotes/origin/main", merged)
+    journal = layout.journal.read_bytes()
+    backups = {path: tree(path) for path in layout.control.glob("backup-*")}
+    desktop.clear()
+    live = layout.data / "live/task.json"
+
+    def snapshot_then_start_work(root: Path, target: Path) -> None:
+        local_data.snapshot_data(root, target)
+        local.write_json(live, {})
+
+    def stop_running_app(layout: local.Layout) -> bool:
+        return layout.app.exists()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(local, "stop_app", stop_running_app)
+        patch.setattr(local, "snapshot_data", snapshot_then_start_work)
+        with pytest.raises(local.InstallError, match="正在运行的任务"):
+            local.install(layout, merged, False, False)
+
+    assert layout.journal.read_bytes() == journal
+    assert {path: tree(path) for path in layout.control.glob("backup-*")} == backups
+    assert local.active_version(layout) == f"1.17.0+t{current}"
+    assert (layout.app / "Contents/build").read_text() == current
+    assert desktop == [layout.app]
+
+    (layout.data / "new-session.json").write_text("new")
+    live.unlink()
+    local.install(layout, merged, False, True)
+    local.install(layout, merged, False, False)
+    record = local.recovery(layout)
+    assert record and record["phase"] == "installed" and record["target"]["commit"] == merged
+    assert record["schema_changes"] == [local.SCHEMA_FILES[0]]
+    assert (layout.control / record["directory"] / "data/new-session.json").read_text() == "new"
+
+
 def test_interrupted_trial_switch_keeps_the_formal_recovery_point(
     example: tuple[local.Layout, str, str], desktop: list[Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

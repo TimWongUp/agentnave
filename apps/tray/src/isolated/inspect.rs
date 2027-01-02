@@ -1,5 +1,6 @@
 //! Safety inspection and confirmation-digest computation for isolated directories.
 
+use crate::preferences::general::text;
 use std::ffi::{OsStr, OsString};
 
 use std::collections::BTreeSet;
@@ -185,11 +186,22 @@ pub(crate) fn verify_repo_identity_with_base(
     let main_root = PathBuf::from(&record.main_root);
     let common_dir = PathBuf::from(&record.repo_common_dir);
     if is_link(&main_root) || !main_root.is_dir() {
-        return Err(format!("主工作树不存在或不安全：{}", main_root.display()));
+        return Err(format!(
+            "{}{}",
+            text(
+                "主工作树不存在或不安全：",
+                "Main worktree is missing or unsafe: "
+            ),
+            main_root.display()
+        ));
     }
     if is_link(&common_dir) || !common_dir.is_dir() {
         return Err(format!(
-            "Git 公共目录不存在或不安全：{}",
+            "{}{}",
+            text(
+                "Git 公共目录不存在或不安全：",
+                "Git common directory is missing or unsafe: "
+            ),
             common_dir.display()
         ));
     }
@@ -200,7 +212,7 @@ pub(crate) fn verify_repo_identity_with_base(
         &[],
     )?;
     if bare.stdout.trim_ascii() == b"true" {
-        return Err("仓库已成为裸仓库".to_owned());
+        return Err(text("仓库已成为裸仓库", "The repository is now bare").to_owned());
     }
     let actual = git.run(
         &main_root,
@@ -210,7 +222,11 @@ pub(crate) fn verify_repo_identity_with_base(
     )?;
     let actual_common = bytes_to_path(trim_line_end(&actual.stdout));
     if !same_dir(&common_dir, &actual_common) {
-        return Err("主工作树不再属于原登记的仓库".to_owned());
+        return Err(text(
+            "主工作树不再属于原登记的仓库",
+            "The main worktree no longer belongs to the registered repository",
+        )
+        .to_owned());
     }
     if require_base_oid {
         let base_arg = format!("{}^{{commit}}", record.base_oid);
@@ -219,7 +235,11 @@ pub(crate) fn verify_repo_identity_with_base(
     let container = main_root.join(WORKTREES_DIR_NAME);
     if is_link(&container) {
         return Err(format!(
-            "隔离目录容器存在不安全链接：{}",
+            "{}{}",
+            text(
+                "隔离目录容器存在不安全链接：",
+                "Unsafe link in the Isolated directory's parent path: "
+            ),
             container.display()
         ));
     }
@@ -229,10 +249,16 @@ pub(crate) fn verify_repo_identity_with_base(
 pub(crate) fn verify_managed_branch_ref(record: &Record) -> Result<(), String> {
     let expected = format!("{MANAGED_BRANCH_PREFIX}{}", record.id);
     if record.branch_ref != expected {
-        return Err(format!(
-            "受管分支名 {} 不符合约定（应为 {expected}），已拒绝操作",
-            record.branch_ref
-        ));
+        return Err(text(
+            &format!(
+                "受管分支名 {} 不符合约定（应为 {expected}），已拒绝操作",
+                record.branch_ref
+            ),
+            &format!(
+                "Operation blocked because managed branch {} does not match the expected name {expected}",
+                record.branch_ref
+            ),
+        ).to_owned());
     }
     Ok(())
 }
@@ -243,30 +269,52 @@ pub(crate) fn verify_worktree_container(
     isolation_id: &str,
 ) -> Result<(), String> {
     if wt_path.file_name().and_then(|n| n.to_str()) != Some(isolation_id) {
-        return Err(format!(
-            "隔离目录名与登记 ID（{isolation_id}）不符：{}",
-            wt_path.display()
-        ));
+        return Err(text(
+            &format!(
+                "隔离目录名与登记 ID（{isolation_id}）不符：{}",
+                wt_path.display()
+            ),
+            &format!(
+                "Isolated directory name does not match registered ID {isolation_id}: {}",
+                wt_path.display()
+            ),
+        )
+        .to_owned());
     }
     let Some(wt_parent) = wt_path.parent() else {
-        return Err("隔离目录路径无效".to_owned());
+        return Err(text("隔离目录路径无效", "Invalid Isolated directory path").to_owned());
     };
     if wt_parent.file_name().and_then(|n| n.to_str()) != Some(WORKTREES_DIR_NAME) {
-        return Err("隔离目录不在 .agentnave-worktrees 下".to_owned());
+        return Err(text(
+            "隔离目录不在 .agentnave-worktrees 下",
+            "The Isolated directory is outside .agentnave-worktrees",
+        )
+        .to_owned());
     }
     let container = main_root.join(WORKTREES_DIR_NAME);
     if is_link(&container) || is_link(wt_parent) {
         return Err(format!(
-            "隔离目录容器存在不安全链接：{}",
+            "{}{}",
+            text(
+                "隔离目录容器存在不安全链接：",
+                "Unsafe link in the Isolated directory's parent path: "
+            ),
             container.display()
         ));
     }
     if container.exists() || wt_parent.exists() {
         if !same_dir(wt_parent, &container) {
-            return Err("隔离目录不在主工作树的 .agentnave-worktrees 下".to_owned());
+            return Err(text(
+                "隔离目录不在主工作树的 .agentnave-worktrees 下",
+                "The Isolated directory is outside the main worktree's .agentnave-worktrees directory",
+            ).to_owned());
         }
     } else if !wt_parent.parent().is_some_and(|gp| same_dir(gp, main_root)) {
-        return Err("隔离目录不在主工作树的 .agentnave-worktrees 下".to_owned());
+        return Err(text(
+            "隔离目录不在主工作树的 .agentnave-worktrees 下",
+            "The Isolated directory is outside the main worktree's .agentnave-worktrees directory",
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -281,7 +329,10 @@ pub(crate) fn verify_worktree_root(git: &GitRunner, wt_path: &Path) -> Result<()
         &[],
     )?;
     if !same_dir(&bytes_to_path(trim_line_end(&out.stdout)), wt_path) {
-        return Err("隔离目录的 Git 配置（core.worktree）指向了别的工作树，已拒绝操作".to_owned());
+        return Err(text(
+            "隔离目录的 Git 配置（core.worktree）指向了别的工作树，已拒绝操作",
+            "Operation blocked because core.worktree in the Isolated directory points to a different worktree",
+        ).to_owned());
     }
     Ok(())
 }
@@ -334,10 +385,13 @@ pub(super) fn parse_symbolic_ref_excludes(
             arg.push(OsStr::from_bytes(rest));
         }
         #[cfg(not(unix))]
-        arg.push(
-            std::str::from_utf8(rest)
-                .map_err(|_| "符号引用名不是有效 UTF-8，无法安全排除".to_owned())?,
-        );
+        arg.push(std::str::from_utf8(rest).map_err(|_| {
+            text(
+                "符号引用名不是有效 UTF-8，无法安全排除",
+                "Cannot safely exclude a symbolic ref whose name contains invalid UTF-8",
+            )
+            .to_owned()
+        })?);
         destination.push(arg);
     }
     Ok((heads, remotes))
@@ -352,7 +406,14 @@ fn verify_worktree_identity(
 ) -> Result<PathBuf, String> {
     let wt_path = PathBuf::from(&record.worktree_path);
     if is_link(&wt_path) || !wt_path.is_dir() {
-        return Err(format!("隔离目录不存在或不安全：{}", wt_path.display()));
+        return Err(format!(
+            "{}{}",
+            text(
+                "隔离目录不存在或不安全：",
+                "Isolated directory is missing or unsafe: "
+            ),
+            wt_path.display()
+        ));
     }
     verify_worktree_container(&wt_path, main_root, &record.id)?;
     verify_worktree_root(git, &wt_path)?;
@@ -375,19 +436,31 @@ fn verify_worktree_identity(
         .stdout,
     ));
     if !same_dir(&wt_common, common_dir) {
-        return Err("隔离目录指向了另一个 Git 公共目录".to_owned());
+        return Err(text(
+            "隔离目录指向了另一个 Git 公共目录",
+            "The Isolated directory points to a different Git common directory",
+        )
+        .to_owned());
     }
     if record
         .worktree_git_dir
         .as_deref()
         .is_none_or(|dir| !same_dir(&wt_git_dir, Path::new(dir)))
     {
-        return Err("隔离目录的 Git 管理目录与登记不符".to_owned());
+        return Err(text(
+            "隔离目录的 Git 管理目录与登记不符",
+            "The Isolated directory's Git administrative directory does not match its registration",
+        )
+        .to_owned());
     }
     for marker in IN_PROGRESS_MARKERS {
         let marker_path = wt_git_dir.join(marker);
         if marker_path.exists() || is_link(&marker_path) {
-            return Err(format!("目录内有正在进行的 Git 操作（{marker}）"));
+            return Err(text(
+                &format!("目录内有正在进行的 Git 操作（{marker}）"),
+                &format!("A Git operation is in progress in this directory ({marker})"),
+            )
+            .to_owned());
         }
     }
     verify_worktree_list(git, store, record, main_root, &wt_path)?;
@@ -414,32 +487,52 @@ fn verify_worktree_list(
         .first()
         .is_none_or(|first| !same_dir(&first.path, main_root))
     {
-        return Err("git worktree list 中的主工作树身份已变化".to_owned());
+        return Err(text(
+            "git worktree list 中的主工作树身份已变化",
+            "The main worktree in git worktree list has changed",
+        )
+        .to_owned());
     }
     let matches: Vec<_> = worktrees
         .iter()
         .filter(|w| w.path.exists() && same_dir(&w.path, wt_path))
         .collect();
     if matches.len() != 1 {
-        return Err("隔离目录未唯一登记在 Git worktree 中".to_owned());
+        return Err(text(
+            "隔离目录未唯一登记在 Git worktree 中",
+            "The Isolated directory must have exactly one Git worktree registration",
+        )
+        .to_owned());
     }
     for entry in &worktrees {
         if std::ptr::eq(entry, matches[0]) {
             continue;
         }
         if entry.branch_ref.as_deref() == Some(record.branch_ref.as_str()) {
-            return Err("受管分支正在另一个 worktree 中检出".to_owned());
+            return Err(text(
+                "受管分支正在另一个 worktree 中检出",
+                "The managed branch is checked out in another worktree",
+            )
+            .to_owned());
         }
         if is_same_or_subpath(&entry.path, wt_path) {
-            return Err("隔离目录内嵌套了另一个 Git worktree".to_owned());
+            return Err(text(
+                "隔离目录内嵌套了另一个 Git worktree",
+                "The Isolated directory contains another Git worktree",
+            )
+            .to_owned());
         }
     }
     for other in store.all_records()? {
         if other.id != record.id && is_same_or_subpath(Path::new(&other.worktree_path), wt_path) {
-            return Err(format!(
-                "隔离目录内包含另一个已登记的隔离目录（{}）",
-                other.id
-            ));
+            return Err(text(
+                &format!("隔离目录内包含另一个已登记的隔离目录（{}）", other.id),
+                &format!(
+                    "The Isolated directory contains another registered Isolated directory ({})",
+                    other.id
+                ),
+            )
+            .to_owned());
         }
     }
     Ok(())
@@ -454,10 +547,18 @@ pub(crate) fn check_hidden_index_flags(git: &GitRunner, wt_path: &Path) -> Resul
             continue;
         };
         if tag.is_ascii_lowercase() {
-            return Err("工作树包含 assume-unchanged 索引标记".to_owned());
+            return Err(text(
+                "工作树包含 assume-unchanged 索引标记",
+                "The worktree index contains assume-unchanged flags",
+            )
+            .to_owned());
         }
         if tag == b'S' || tag == b's' {
-            return Err("工作树包含 skip-worktree 索引标记".to_owned());
+            return Err(text(
+                "工作树包含 skip-worktree 索引标记",
+                "The worktree index contains skip-worktree flags",
+            )
+            .to_owned());
         }
     }
     Ok(())
@@ -480,10 +581,13 @@ fn is_unique_commit(git: &GitRunner, cwd: &Path, oid: &str) -> Result<bool, Stri
     args.extend(remotes.iter().map(OsString::as_os_str));
     args.push(OsStr::new("--remotes"));
     let out = git.run_os(cwd, &args, &[0], &[])?.stdout;
-    let count: u64 = String::from_utf8_lossy(&out)
-        .trim()
-        .parse()
-        .map_err(|_| "无法判断受管分支是否已合入".to_owned())?;
+    let count: u64 = String::from_utf8_lossy(&out).trim().parse().map_err(|_| {
+        text(
+            "无法判断受管分支是否已合入",
+            "Cannot determine whether the managed branch has been merged",
+        )
+        .to_owned()
+    })?;
     Ok(count > 0)
 }
 
@@ -536,10 +640,17 @@ fn read_verified_head(
         } else {
             &actual_ref
         };
-        return Err(format!(
-            "工作树 HEAD 不在受管分支 {} 上（当前为 {found}）",
-            record.branch()
-        ));
+        return Err(text(
+            &format!(
+                "工作树 HEAD 不在受管分支 {} 上（当前为 {found}）",
+                record.branch()
+            ),
+            &format!(
+                "Worktree HEAD is not on managed branch {} (currently {found})",
+                record.branch()
+            ),
+        )
+        .to_owned());
     }
     let head_oid = String::from_utf8_lossy(
         git.run(
@@ -565,7 +676,11 @@ fn read_verified_head(
     )
     .into_owned();
     if head_oid != branch_oid {
-        return Err("受管分支尖端与工作树 HEAD 不一致".to_owned());
+        return Err(text(
+            "受管分支尖端与工作树 HEAD 不一致",
+            "The managed branch tip differs from the worktree HEAD",
+        )
+        .to_owned());
     }
     Ok((head_oid, branch_oid))
 }
@@ -579,7 +694,11 @@ fn inspect_ready_locked(
     let (main_root, common_dir) = verify_repo_identity(git, record)?;
     let wt_path = verify_worktree_identity(git, store, record, &main_root, &common_dir)?;
     if !worktree_link_valid(&wt_path, record.worktree_git_dir.as_deref(), &common_dir) {
-        return Err("隔离目录不再是该登记的有效 git worktree".to_owned());
+        return Err(text(
+            "隔离目录不再是该登记的有效 git worktree",
+            "The Isolated directory is no longer a valid Git worktree for this registration",
+        )
+        .to_owned());
     }
     let (head_oid, branch_oid) = read_verified_head(git, record, &main_root, &wt_path)?;
     check_hidden_index_flags(git, &wt_path)?;
@@ -727,7 +846,11 @@ fn inspect_collapsed_locked(
     let wt_path = PathBuf::from(&record.worktree_path);
     if wt_path.exists() || is_link(&wt_path) {
         return Err(format!(
-            "已收起的目录在磁盘上仍有路径：{}",
+            "{}{}",
+            text(
+                "已收起的目录在磁盘上仍有路径：",
+                "The collapsed directory still exists on disk: "
+            ),
             wt_path.display()
         ));
     }
@@ -793,7 +916,10 @@ pub(crate) fn inspect_record(
     if matches!(record.state.as_str(), "deleting" | "needs_attention") {
         if record.delete_oid.as_deref().is_none_or(str::is_empty) {
             if record.state == "deleting" {
-                return Err("删除记录缺少预期的分支提交（delete_oid），无法完成删除".to_owned());
+                return Err(text(
+                    "删除记录缺少预期的分支提交（delete_oid），无法完成删除",
+                    "Cannot finish deletion because the record lacks the expected branch commit (delete_oid)",
+                ).to_owned());
             }
             let collapsed_rollback = record.is_rebuilding_collapsed();
             let head_tag = if collapsed_rollback {
@@ -885,7 +1011,14 @@ pub(crate) fn inspect_record(
             ));
         }
     } else if record.state != "ready" {
-        return Err(format!("隔离目录当前状态为 {}，暂不能删除", record.state));
+        return Err(text(
+            &format!("隔离目录当前状态为 {}，暂不能删除", record.state),
+            &format!(
+                "Cannot delete the Isolated directory in its current state: {}",
+                record.state
+            ),
+        )
+        .to_owned());
     }
 
     let (main_root, common_dir) = verify_repo_identity(git, record)?;

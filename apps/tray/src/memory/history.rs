@@ -1,5 +1,6 @@
 use super::l0::write_bytes_atomic;
 use crate::bots::store::{plain_dir, plain_entry, plain_file};
+use crate::preferences::general::text;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -296,11 +297,22 @@ pub(crate) fn load_baseline(data_root: &Path) -> Option<Baseline> {
 
 pub(crate) fn save_baseline(data_root: &Path, baseline: &Baseline) -> Result<(), String> {
     let dir = data_root.join(HISTORY_DIR);
-    crate::data_files::create_private_dir(&dir)
-        .map_err(|error| format!("无法创建历史目录：{error}"))?;
+    crate::data_files::create_private_dir(&dir).map_err(|error| {
+        format!(
+            "{}{error}",
+            text("无法创建历史目录：", "Failed to create history directory: ")
+        )
+    })?;
     let path = dir.join(BASELINE_FILE);
-    let bytes =
-        serde_json::to_vec(baseline).map_err(|error| format!("无法序列化记忆基线：{error}"))?;
+    let bytes = serde_json::to_vec(baseline).map_err(|error| {
+        format!(
+            "{}{error}",
+            text(
+                "无法序列化记忆基线：",
+                "Failed to serialize memory baseline: "
+            )
+        )
+    })?;
     write_bytes_atomic(&path, &bytes)
 }
 
@@ -509,8 +521,12 @@ pub(crate) fn append_entries_and_prune(
         return Ok(());
     }
     let dir = data_root.join(HISTORY_DIR);
-    crate::data_files::create_private_dir(&dir)
-        .map_err(|error| format!("无法创建历史目录：{error}"))?;
+    crate::data_files::create_private_dir(&dir).map_err(|error| {
+        format!(
+            "{}{error}",
+            text("无法创建历史目录：", "Failed to create history directory: ")
+        )
+    })?;
     let path = dir.join(GENERAL_LOG);
     let cutoff = now.saturating_sub(HISTORY_DAYS * 86_400 * 1_000_000);
 

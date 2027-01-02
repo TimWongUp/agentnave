@@ -125,9 +125,11 @@ fn open(root: &Path, flags: OpenFlags) -> Result<Option<Connection>, String> {
         .to_owned());
     }
     if !(1..=SCHEMA_VERSION).contains(&version) {
-        return Err(format!(
-            "会话数据库版本为 {version}，此 App 只支持 {SCHEMA_VERSION}；请更新 App 或服务"
-        ));
+        return Err(crate::preferences::general::text(
+            &format!("会话数据库版本为 {version}，此 App 只支持 {SCHEMA_VERSION}；请更新 App 或服务"),
+            &format!("Session database schema version is {version}, but this app only supports {SCHEMA_VERSION}; update the app or service"),
+        )
+        .to_owned());
     }
     Ok(Some(connection))
 }

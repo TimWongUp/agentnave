@@ -95,7 +95,12 @@ pub(super) fn serve(
     range: Option<&str>,
     head: bool,
 ) -> Response {
-    let not_found = || Response::error(404, "找不到视频");
+    let not_found = || {
+        Response::error(
+            404,
+            crate::preferences::general::text("找不到视频", "Video not found"),
+        )
+    };
     let Some(object) = crate::usage::percent_decode(object)
         .filter(|object| !object.is_empty() && object.chars().count() <= MAX_ID_CHARS)
     else {
@@ -268,10 +273,20 @@ pub(super) fn same_file(meta: &Metadata, recorded: &Recorded) -> bool {
 }
 
 fn play(recorded: &Recorded, range: Option<&str>, head: bool) -> Response {
-    let changed = || Response::error(409, "文件已变动");
+    let changed = || {
+        Response::error(
+            409,
+            crate::preferences::general::text("文件已变动", "File has changed"),
+        )
+    };
     let (mut file, meta) = match open(Path::new(&recorded.path)) {
         Opened::File(file, meta) => (file, meta),
-        Opened::Missing => return Response::error(404, "找不到视频"),
+        Opened::Missing => {
+            return Response::error(
+                404,
+                crate::preferences::general::text("找不到视频", "Video not found"),
+            );
+        }
         Opened::Changed => return changed(),
     };
     if !same_file(&meta, recorded) {

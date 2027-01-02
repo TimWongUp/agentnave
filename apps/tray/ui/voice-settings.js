@@ -225,8 +225,11 @@
     const pending = controller = new AbortController();
     button.disabled = true;
     try {
+      const sample = { zh: "大家好，我先说一下我的看法。", en: "Hi everyone, let me share my thoughts first." };
+      const target = config.summary.enabled ? config.summary.language : "source";
+      const text = target === "en" || target === "zh" ? sample[target] : L(sample.zh, sample.en);
       const response = await fetch("/app/voice/speak", { method: "POST", headers: { "X-AgentNave-Action": "1", "Content-Type": "application/json" }, signal: pending.signal,
-        body: JSON.stringify({ family, text: "大家好，我先说一下我的看法。", full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
+        body: JSON.stringify({ family, text, full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
       if (!response.ok) { const data = await response.json(); throw new Error(data.error || L("试听失败", "Preview failed")); }
       if (response.status === 204) return;
       const blob = await response.blob();
@@ -274,8 +277,10 @@
   }
   const platformIcon = id => h("img.voice-platform-icon", { alt: "", src: art.url(["magpie", "custom"].includes(id) ? "logo-default.svg" : `platform/${id}.svg`) });
   const MANUAL_MODEL = "__manual__";
+  const platformLabel = (p) => AN.i18nCodes?.voicePlatformName?.(p?.id, p?.name) || p?.name || p?.id || "";
   function summarySource() {
-    return picker(L("摘要平台", "Summary platform"), config.summary_platforms, config.summary.provider, async id => {
+    const platforms = (config.summary_platforms || []).map(p => ({ ...p, name: platformLabel(p) }));
+    return picker(L("摘要平台", "Summary platform"), platforms, config.summary.provider, async id => {
       confirmDeleteKey = null;
       if (await summarySave({ provider: id, ...(id === config.summary.provider ? {} : { model: "", effort: "" }) })) {
         drafts.model = null;
@@ -402,7 +407,7 @@
     const provider = config.summary.provider;
     if (provider === "custom") parts.push(summaryConnection(), keyRow("summary", L("摘要", "Summary")));
     if (provider === "chatgpt") parts.push(chatgptAccount());
-    if (summaryPlatform()) parts.push(keyRow(`summary:${provider}`, config.summary_platforms.find(p => p.id === provider)?.name));
+    if (summaryPlatform()) parts.push(keyRow(`summary:${provider}`, platformLabel(config.summary_platforms.find(p => p.id === provider) || { id: provider })));
     const refresh = h("button", { type: "button", disabled: busy || !config.enabled || !config.summary.enabled }, L("刷新", "Refresh"));
     refresh.addEventListener("click", async () => {
       busy = true; render();
@@ -463,11 +468,11 @@
   }
   function persona(family, label) {
     return fold(`persona-${family}`, L("人设", "Persona"),
-      promptEditor(`persona-${family}`, L(`${label}人设`, `${label.trim()} persona`), config.personas[family] || "", 500,
+      promptEditor(`persona-${family}`, L(`${label}人设`, `${label} persona`), config.personas[family] || "", 500,
         value => save({ personas: { ...config.personas, [family]: value } }), true));
   }
   function familySettings() {
-    const rows = [h("div.s-row", {}, h("span.s-label", {}, L("主管", "Supervisor")), persona("boss", L("主管", "Supervisor ")))];
+    const rows = [h("div.s-row", {}, h("span.s-label", {}, L("主管", "Supervisor")), persona("boss", L("主管", "Supervisor")))];
     [...Object.entries(Avatars.families), ["default", [L("新同事", "Newcomer")]]].forEach(([family, [label]], index) => {
       const button = h("button.voice-preview", { type: "button", disabled: busy || !config.enabled || !voices.length, "aria-label": L(`试听${label}音色`, `Preview ${label} voice`) }, L("试听", "Preview"));
       button.addEventListener("click", () => preview(family, button));
@@ -481,8 +486,6 @@
   function render() {
     if (!config) return;
     pendingRender = false;
-    const enabled = h("input.switch-input", { type: "checkbox", checked: config.enabled, disabled: busy, "aria-label": L("语音播报", "Voice playback") });
-    enabled.addEventListener("change", () => save({ enabled: enabled.checked }));
     const chained = h("input.switch-input", { type: "checkbox", checked: config.continue_read, disabled: busy, "aria-label": L("点读后连播", "Continue reading after click") });
     chained.addEventListener("change", () => save({ continue_read: chained.checked }));
     const scopeLabel = L("朗读哪些消息", "Messages to read");
@@ -490,13 +493,7 @@
     const cloud = config.summary.enabled
       ? L("回答内容会发送给所选摘要平台；摘要文本会发送给所选语音引擎。", "Replies are sent to the selected summary platform; summary text is sent to the selected voice engine.")
       : L("回答内容会发送给所选语音引擎。", "Replies are sent to the selected voice engine.");
-    const masterRow = row(h("span.s-label", {}, L("语音播报", "Voice playback"), AN.settings.settingTip(cloud)), enabled);
-    if (!config.enabled) {
-      root.replaceChildren(group(null, masterRow));
-      return;
-    }
     const playback = [
-      masterRow,
       row(L("点读后连播", "Continue reading after click"), chained),
       row(L("收听时长", "Listening duration"), segments(L("收听时长", "Listening duration"), "listen_minutes", [
         [30, L("30 分钟", "30 min")], [60, L("1 小时", "1 hour")], [120, L("2 小时", "2 hours")], [240, L("4 小时", "4 hours")], [480, L("8 小时", "8 hours")],
@@ -509,7 +506,7 @@
       ])),
       row(codeLabel, segments(codeLabel, "code", [
         ["skip", L("跳过不读", "Skip")],
-        ["mention", L("说“这里有一段代码”", "Say “Here is a code block”")],
+        ["mention", L("说“这里有一段代码”", "Say “Here’s a code snippet”")],
       ])),
     ];
     const engine = [
@@ -520,6 +517,7 @@
     engine.push(row(L("语音模型", "Voice model"), picker(L("语音模型", "Voice model"), models, config.model,
       id => save({ models: { ...config.models, [config.engine]: id } }))), cacheRow());
     root.replaceChildren(
+      h("p.s-muted.voice-privacy-note", {}, cloud),
       group(null, ...playback),
       group(null, ...engine),
       modelSettings(),
@@ -559,6 +557,19 @@
     renderWhenIdle();
   }
   addEventListener("agentnave:settings-hidden", stop);
+  addEventListener("agentnave:language", () => {
+    if (!loaded || busy) return;
+    if (hasDrafts()) render();
+    else void load();
+  });
+  addEventListener("agentnave:extensions", ({ detail }) => {
+    if (detail?.voice === false) {
+      stop();
+      if (config) config = { ...config, extension: false, enabled: false };
+    } else if (detail?.voice === true && loaded && config?.extension === false && location.hash === "#voice") {
+      void load();
+    }
+  });
   addEventListener("hashchange", () => { if (location.hash !== "#voice") stop(); });
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
   addEventListener("pagehide", stop);
@@ -566,7 +577,13 @@
   addEventListener("focus", async () => {
     if (!loaded || busy || location.hash !== "#voice") return;
     const next = normalizeConfig(await request("/app/voice").catch(() => null));
-    if (next && JSON.stringify(next) !== JSON.stringify(config)) void load();
+    if (!next) return;
+    if (next.extension === false) {
+      stop();
+      AN.setExtensions?.({ voice: false });
+      return;
+    }
+    if (JSON.stringify(next) !== JSON.stringify(config)) void load();
   });
   function hasDrafts() {
     if (!config) return false;

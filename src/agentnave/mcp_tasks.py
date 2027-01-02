@@ -25,6 +25,7 @@ from agentnave.core import InvocationManager, InvocationUpdate, WorkerAskNotice
 from agentnave.group import Round
 from agentnave.handoff import handoff_dispatch_warning
 from agentnave.inbox_events import review_event_key
+from agentnave.isolated.repo import is_same_or_subpath
 from agentnave.manager_identity import model_warnings
 from agentnave.mcp_followup import settle_follow_up
 from agentnave.mcp_isolated import (
@@ -61,7 +62,6 @@ from agentnave.mcp_runtime import (
     _scores,
     _unknown_handle,
     _unreceived,
-    finished_payload,
     invocation_request_error,
     round_payload,
     started_payload,
@@ -71,6 +71,7 @@ from agentnave.mcp_wait_tasks import WaitArguments, start_wait_task, wait_task_r
 from agentnave.members import (
     ProviderName,
     apply_seat,
+    orchestration_enabled,
     role_seat,
     validate_provider_options,
 )
@@ -93,7 +94,11 @@ from agentnave.score_tasks import ScoreManager
 from agentnave.seat_fallbacks import SeatFallback, compact_seat_fallback
 from agentnave.seat_recommendation import Recommendation
 from agentnave.store import TaskLineage, TaskRecord
-from agentnave.task_isolation import check_resumed_cwd_not_redirected, shares_work_tree
+from agentnave.task_isolation import (
+    check_resumed_cwd_not_redirected,
+    needs_resumed_rebuild,
+    shares_work_tree,
+)
 from agentnave.task_start import (
     NativeSeat,
     StartArguments,
@@ -104,6 +109,7 @@ from agentnave.task_start import (
     resolve_requested_seat,
     resolve_start,
     review_role,
+    seat_for_resume_apply,
     uses_random_candidates,
 )
 from agentnave.transport.artifacts import MAX_WAIT_FILE_CONFLICTS, wait_conflicts
@@ -143,10 +149,11 @@ class TaskLaunch:
     forward_mode: ForwardMode = "auto"
     isolation_auto: bool = False  # isolation the service added itself, not the boss's request
     account: str | None = None  # explicit; the seat's or the resumed thread's otherwise
-    board_keys: list[str] | None = None
     authorized_refs: list[str] | None = None
     enable_worker_channel: bool = False
     sub_boss: bool = False
+    swarm_role: Literal["worker", "sub_boss"] | None = None
+    explicit_cwd: bool = True
     implementers: list[str] | None = None  # who wrote the change a review slot looks at
     # Where earlier write tasks of the same call run; shared by every task of the call.
     earlier_writers: list[Path] = field(default_factory=list[Path])
@@ -161,29 +168,56 @@ async def _auto_isolated(
 ) -> TaskLaunch:
     """A new write task gets its own isolated directory when this boss already has a write task
     in the same checkout: an earlier one of this call, or one still running (ADR-0085). The
-    first stays where it was sent; an explicit isolation or a resumed thread is left as asked."""
-    if (
-        launch.isolation is not None
-        or launch.session_id is not None
-        or arguments.access != "write"
-        or arguments.cwd is None
-    ):
+    first stays where it was sent; any writable resumed thread (access='write' or omitted)
+    refuses to double-write a checkout that another declared write task already owns."""
+    if launch.isolation is not None or arguments.access == "read" or arguments.cwd is None:
+        return launch
+    cwd = Path(arguments.cwd)
+    if launch.session_id is not None:
+        others = [
+            *launch.earlier_writers,
+            *conversations.running_writer_cwds(
+                launch.manager_session_id,
+                exclude_session_id=launch.session_id,
+            ),
+        ]
+        if not others:
+            return launch
+        resumed = arguments.resumed_task
+        if needs_resumed_rebuild(cwd, resumed):
+            assert resumed is not None and resumed.isolation_path is not None
+            wt_root = Path(resumed.isolation_path)
+            conflict = any(is_same_or_subpath(other, wt_root) for other in others)
+        else:
+            conflict = await asyncio.to_thread(shares_work_tree, cwd, others)
+        if conflict:
+            raise ValueError(
+                "Another write task already owns this checkout; wait for it to finish before "
+                "resuming this session here."
+            )
+        return launch
+    if arguments.access != "write":
         return launch
     others = [
         *launch.earlier_writers,
         *conversations.running_writer_cwds(launch.manager_session_id),
     ]
-    if not others or not await asyncio.to_thread(shares_work_tree, Path(arguments.cwd), others):
+    if not others or not await asyncio.to_thread(shares_work_tree, cwd, others):
         return launch
     return replace(launch, isolation=IsolationInput(), isolation_auto=True)
 
 
 def _writer_start(
-    ctx: Context[Runtime], manager_session_id: str | None, access: str | None
+    ctx: Context[Runtime],
+    manager_session_id: str | None,
+    access: str | None,
+    *,
+    is_resume: bool = False,
 ) -> AbstractAsyncContextManager[object]:
-    """One boss's write starts run one at a time from the shared-checkout check until the task
-    is registered, so two concurrent writers cannot both find the checkout free."""
-    if access != "write":
+    """One boss's write starts (and writable resumes) run one at a time from the shared-checkout
+    check until the task is registered, so two concurrent writers cannot both find the checkout
+    free. New tasks with omitted access skip this lock so their launch probes stay concurrent."""
+    if access != "write" and not (is_resume and access != "read"):
         return nullcontext()
     try:
         key = _conversations(ctx).inbox_key(manager_session_id)
@@ -278,7 +312,7 @@ def _select_fallback(
             raise ValueError(problem)
     if (
         not configured.fallbacks
-        and specialist_fallback_seat(seat_name, runtime.HOST, access) is None
+        and specialist_fallback_seat(seat_name, runtime.HOST, access, sub_boss=sub_boss) is None
     ):
         return None, None
     randomize = uses_random_candidates(seat_name, runtime.HOST)
@@ -288,6 +322,7 @@ def _select_fallback(
         runtime.HOST,
         runtime.task_excluded_providers(),
         access=access,
+        sub_boss=sub_boss,
         image=is_image_seat(seat_name),
         randomize=randomize,
         allow_native_subagent=not sub_boss,
@@ -503,7 +538,6 @@ async def _acquire_and_start_task(
                 isolation_ref=isolation.ref if isolation is not None else None,
                 hold=hold,
                 manager_workspace=manager_workspace,
-                board_keys=launch.board_keys,
                 reserved_id=reserved_id,
                 worker_channel_env=worker_env,
                 lineage=TaskLineage(reserved_id, reserved_id, 1, swarm_role="sub_boss")
@@ -540,6 +574,7 @@ async def launch_task(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPay
         seat_key or "",
         runtime.HOST,
         access=launch.access,
+        sub_boss=launch.sub_boss,
         explicit=launch.session_id is not None
         or launch.provider is not None
         or launch.account is not None
@@ -605,8 +640,23 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             manager_session_id,
             provider_options,
             allow_native_subagent=not launch.sub_boss,
+            explicit_cwd=launch.explicit_cwd,
+            swarm_role=launch.swarm_role,
         )
+        effective_sub_boss = launch.sub_boss or (
+            launch.swarm_role is None
+            and arguments.resumed_task is not None
+            and arguments.resumed_task.swarm_role == "sub_boss"
+        )
+        if effective_sub_boss and not launch.sub_boss:
+            launch = replace(launch, sub_boss=True)
         if launch.sub_boss:
+            if runtime.current_t3_mode(runtime.HOST) != "none" or not orchestration_enabled(
+                runtime.HOST
+            ):
+                raise ValueError(
+                    "sub_boss requires active non-T3 dispatch (unavailable when off or meetings-only)"
+                )
             if is_review_slot(arguments.seat):  # inherited from the resumed session
                 raise ValueError(_SUB_BOSS_REVIEW)
             if is_image_seat(arguments.seat):
@@ -639,11 +689,18 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
         seat = effective_seat(arguments, seat_name, runtime.HOST)
         accounts.resolve(provider, arguments.account)
         caller_options = dict(provider_options or {})
+        arguments.explicit_profile = "profile" in caller_options
         if session_id is not None and arguments.explicit_model and "model" not in caller_options:
-            caller_options = arguments.apply_history(caller_options)
+            caller_options = arguments.apply_history(caller_options, seat, runtime.HOST)
         caller_options = arguments.keep_fast_off(caller_options, seat)
-        options, seat_applied = apply_seat(seat, provider, caller_options)
-        options = arguments.apply_history(options)
+        seat_for_apply = seat_for_resume_apply(seat, provider, arguments, session_id is not None)
+        options, seat_applied = apply_seat(seat_for_apply, provider, caller_options)
+        options = arguments.apply_history(options, seat_for_apply, runtime.HOST)
+        if provider == "acp" and "profile" not in options:
+            from agentnave.acp_profiles import resolve_acp_profile
+
+            if (resolved_profile := resolve_acp_profile(None)) is not None:
+                options["profile"] = resolved_profile.id
         options, _defaults_applied = apply_task_defaults(
             provider,
             seat_name,
@@ -660,7 +717,9 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             resume=session_id is not None,
         )
         explicit_model = ("model" in (provider_options or {})) or arguments.explicit_model
-        async with _writer_start(ctx, launch.manager_session_id, access):
+        async with _writer_start(
+            ctx, launch.manager_session_id, access, is_resume=session_id is not None
+        ):
             launch = await _auto_isolated(conversations, launch, arguments)
             request, started = await _acquire_and_start_task(
                 conversations, launch, arguments, options, explicit_model=explicit_model
@@ -689,8 +748,9 @@ async def _launch_once(ctx: Context[Runtime], launch: TaskLaunch) -> TaskStartPa
             "first to confirm the task was not started before dispatching it again."
         ) from exc
     # Successful start_agent receipts keep only substantive changes/compatibility notes
-    # (auto-isolation, review alias/fresh-thread notes) and omit routine internal defaults.
-    substantive_defaults = list(arguments.review_notes)
+    # (auto-isolation, review alias/fresh-thread notes, a resumed thread's kept effort or speed)
+    # and omit routine internal defaults.
+    substantive_defaults = [*arguments.review_notes, *arguments.kept_notes]
     if launch.isolation_auto:
         substantive_defaults.append(AUTO_ISOLATION_APPLIED)
     payload = await _task_start_payload(
@@ -1826,14 +1886,6 @@ async def cancel(
             description="An invocation_id from start_agent, a round_id, or a score_id from score.",
         ),
     ],
-    card_token: Annotated[
-        str | None,
-        Field(
-            min_length=8,
-            max_length=8192,
-            description="Run-card token when triggered from the UI card; keeps supervisor wait receipt unread.",
-        ),
-    ] = None,
     manager_session_id: runtime.ManagerSessionId = None,
     *,
     ctx: Context[Runtime],
@@ -1846,18 +1898,11 @@ async def cancel(
     conversations = _conversations(ctx)
     scores = _scores(ctx)
     state = ctx.request_context.lifespan_context
-    from_card = card_token is not None
-    if card_token is not None:
-        from agentnave.mcp_run_card import verify_card_cancel_scope
-
-        verify_card_cancel_scope(ctx, card_token, id, manager_session_id)
     boss = _handle_boss_key(conversations, id)
     delivered = False
     state.cancelling.add(id)
     state.refresh_inbox()
     try:
-        if from_card and not _known_invocation(manager, id):
-            raise ToolError("Run card cancel only supports active invocations in this card.")
         if scores.known(id):
             payload = await scores.cancel(id)
             delivered = True
@@ -1866,14 +1911,10 @@ async def cancel(
             conversations.collab.revoke_worker_channel(id)
             conversations.collab.queue.cancel_all(id, "cancelled")
             try:
-                result = await manager.cancel(id, mark_read=not from_card)
+                result = await manager.cancel(id)
             except ValueError as exc:
                 raise ToolError(str(exc)) from exc
             await conversations.wait_settled(id)
-            if from_card:
-                # Never call update_payload here: it destructively consumes voided_queue and
-                # queued_continuation, which must stay intact for the supervisor's wait().
-                return {"invocation": finished_payload(id, result)}
             conversations.delivered_tasks.add(id)
             delivered = True
             return {"invocation": update_payload(manager, conversations, id, result)}

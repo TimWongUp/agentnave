@@ -5,6 +5,8 @@
 // (memories written or adopted in the last 24h) or "All records" (full timeline, minus the
 // proposals already on top), so a memory never shows twice. Manual run stays beside the view switch.
 // Repository lessons live apart in a folded "Project lessons" block with their own switch.
+// With general memory off and specialists on (ADR-0181) the block moves to the specialists page and
+// keeps only what organizes their methods: switch, model, manual run, and their records with undo.
 {
   const { h, $, L, load, post, isHidden, onVisibility } = AN;
   const S = AN.settings ||= {};
@@ -38,6 +40,7 @@
   const SPECIALIST_COMPLETED_RE = /^completed: promoted=(\d+) replaced=(\d+) retracted=(\d+) duplicates=(\d+) kept_in_log=(\d+) rejected=(\d+) \(scope=p-[0-9a-f]{24}\)$/;
   const SPECIALIST_RECOVERED_RE = /^completed: recovered_partial_commit \(scope=p-[0-9a-f]{24}\)$/;
   const GENERAL_SUMMARY_RE = /^通用记忆\s+\d{4}-\d{2}-\d{2}：\d+\s*个来源，(.+?)(?:；提醒：.*)?[。.]?$/;
+  const LEGACY_NO_CHANGE_RE = /没有改动/;
   const DIFF_COUNTS_RE = /\+(\d+)\/-(\d+)/g;
   const SCOPE_SUFFIX_RE = /\s*\(scope=p-[0-9a-f]{24}\)/g;
 
@@ -46,6 +49,18 @@
     if (!notice) return;
     notice.textContent = text;
     notice.classList.toggle("error", bad);
+  }
+
+  const methodsOnly = () => {
+    const on = AN.extensions?.();
+    return Boolean(on && on.memory_dream === false && on.specialists === true);
+  };
+  // A run may hold items of both kinds; only those of an extension that is on are shown.
+  const kindShown = (item) => AN.extensions?.()?.[item?.bot == null ? "memory_dream" : "specialists"] !== false;
+  const shownRun = (run) => (Array.isArray(run?.items) ? { ...run, items: run.items.filter(kindShown) } : run);
+  function place() {
+    const home = methodsOnly() ? $("bot-methods") : $("pane-memory");
+    if (home && root.parentElement !== home) home.append?.(root);
   }
 
   const cleanStr = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -84,7 +99,7 @@
     if (!id) return S.defaultLabels?.[p] || "";
     const entry = accountEntry(p, id);
     if (!entry) return null;
-    return entry.kind === "clean" ? L(`${entry.label} · 干净`, `${entry.label} · clean`) : entry.label;
+    return entry.kind === "clean" ? L(`${entry.label} · 干净`, `${entry.label} · isolated`) : entry.label;
   };
   const cliValue = (p, account) => (account ? `${p}@${account}` : p);
   const parseCli = (value) => {
@@ -607,8 +622,11 @@
 
   function isChangedItem(item) {
     if (!item || item.status !== "completed") return false;
+    if (typeof item.changed === "boolean") return item.changed;
+    if (item.stats && typeof item.stats.memory_applied === "number") return item.stats.memory_applied > 0;
+    if (item.status_code === "no_changes") return false;
     const raw = typeof item.summary === "string" ? item.summary : "";
-    if (item.bot == null && raw.includes("没有改动")) return false;
+    if (item.bot == null && LEGACY_NO_CHANGE_RE.test(raw)) return false;
     // A general run that only touched repo lessons changed no memory page.
     if (item.bot == null && GENERAL_SUMMARY_RE.test(raw) && formatGeneralDetail(raw) === null) return false;
     return true;
@@ -643,6 +661,8 @@
   }
 
   function formatItemDetail(item) {
+    const structured = AN.i18nCodes?.dreamItemDetail?.(item);
+    if (structured) return structured;
     const raw = typeof item.summary === "string" ? item.summary.trim() : "";
     if (item.bot == null) {
       const formatted = formatGeneralDetail(raw);
@@ -678,8 +698,9 @@
   }
 
   function effectiveRun() {
-    if (data?.last_effective) return data.last_effective;
-    const last = data?.last;
+    const effective = shownRun(data?.last_effective);
+    if (effective && (!Array.isArray(effective.items) || effective.items.length)) return effective;
+    const last = shownRun(data?.last);
     if (last && last.state === "finished" && !last.error && Array.isArray(last.items) && last.items.some(isChangedItem)) {
       return last;
     }
@@ -725,7 +746,7 @@
   function recentRecords() {
     const list = [];
     const eff = effectiveRun();
-    const last = data?.last || null;
+    const last = shownRun(data?.last) || null;
     const same = last && eff && JSON.stringify(last) === JSON.stringify(eff);
     if (last && !same) list.push(last);
     if (eff) list.push(eff);
@@ -733,7 +754,7 @@
   }
 
   function auditRuns() {
-    return Array.isArray(data?.runs) ? data.runs : [];
+    return Array.isArray(data?.runs) ? data.runs.filter(kindShown) : [];
   }
 
   function runScopeName(run) {
@@ -1005,7 +1026,7 @@
           h(
             "details.dream-split-lines",
             {},
-            h("summary", {}, L(`搬迁的 ${moved.length} 条`, `${moved.length} moved lines`)),
+            h("summary", {}, AN.plural ? AN.plural(moved.length, "搬迁的 {count} 条", "{count} moved line", "{count} moved lines") : L(`搬迁的 ${moved.length} 条`, moved.length === 1 ? "1 moved line" : `${moved.length} moved lines`)),
             h("ul.dream-split-list", {}, ...moved.map((line) => h("li.dream-split-line", {}, line))),
           ),
         );
@@ -1041,7 +1062,7 @@
     const fold = h(
       "details.dream-digests-fold",
       {},
-      h("summary", {}, L(`查看本次扫描的 ${digests.length} 个会话`, `View ${digests.length} scanned sessions`)),
+      h("summary", {}, AN.plural ? AN.plural(digests.length, "查看本次扫描的 {count} 个会话", "View {count} scanned session", "View {count} scanned sessions") : L(`查看本次扫描的 ${digests.length} 个会话`, digests.length === 1 ? "View 1 scanned session" : `View ${digests.length} scanned sessions`)),
       h(
         "div.dream-digests",
         {},
@@ -1091,7 +1112,7 @@
       const when = formatShortTime({ at: entry.at });
       if (when) titleKids.push(h("span.dream-change-time", {}, when));
     }
-    titleKids.push(badge("is-external", L("外部新增原话", "External stated line")));
+    titleKids.push(badge("is-external", L("外部新增原话", "Externally added note")));
     const actions = [
       actionButton("dream-open-btn", L("打开", "Open"), busy, () => openPage(entry.page)),
       actionButton("dream-delete-btn.dream-external-delete-btn.is-danger", L("删除", "Delete"), disabled, () => deleteExternalLine(entry.page, entry.line)),
@@ -1134,7 +1155,7 @@
     const selectedCount = offBosses.filter((boss) => boss.keys.some((k) => selected.has(String(k).toLowerCase()))).length;
     const options = offBosses.map((boss) => {
       const keys = boss.keys.map((k) => String(k).toLowerCase());
-      const labels = Array.isArray(boss.labels) && boss.labels.length ? boss.labels : keys;
+      const labels = AN.bossLabels ? AN.bossLabels(boss) : (Array.isArray(boss.labels) && boss.labels.length ? boss.labels : keys);
       const labelText = labels.join(L("、", ", "));
       const checked = keys.some((k) => selected.has(k));
       const checkbox = h("input.dream-collect-check", {
@@ -1230,11 +1251,12 @@
   }
 
   function auditRecordsPanel(runs, disabled) {
-    const isPageFilter = Boolean(recordsFilter && recordsFilter !== "__specialist__");
+    const filter = methodsOnly() ? "" : recordsFilter;
+    const isPageFilter = Boolean(filter && recordsFilter !== "__specialist__");
     const onFilteredPage = (i) => i?.page === recordsFilter || i?.subpage === recordsFilter;
     const matching = runs.filter((run) => {
-      if (!recordsFilter) return true;
-      if (recordsFilter === "__specialist__") return run.bot != null;
+      if (!filter) return true;
+      if (filter === "__specialist__") return run.bot != null;
       if (run.bot != null) return false;
       const inApplied = Array.isArray(run.applied) && run.applied.some(onFilteredPage);
       const inUnapplied = Array.isArray(run.unapplied) && run.unapplied.some((i) => !i?.expired && !isPendingProposal(run, i) && onFilteredPage(i));
@@ -1365,7 +1387,7 @@
       btn.addEventListener("click", () => setRecordsOpen(open));
       return btn;
     };
-    return h("div.segment-control.dream-view-switch", { role: "group", "aria-label": L("整理动态", "Organize activity") },
+    return h("div.segment-control.dream-view-switch", { role: "group", "aria-label": L("整理动态", "Organization activity") },
       option("dream-view-recent", L("最近", "Recent"), false),
       option("dream-records-btn", L("全部记录", "All records"), true));
   }
@@ -1377,8 +1399,9 @@
     const amount = cost > 0 && cost < 0.01 ? "<$0.01" : `$${cost.toFixed(2)}`;
     const price = unpriced > 0 && unpriced >= tokens ? L("未定价", "Unpriced")
       : unpriced > 0 ? `${amount} · ${L("部分未定价", "Partly unpriced")}` : amount;
-    const title = `${tokens.toLocaleString()} tokens` + (unpriced > 0
-      ? L(`，其中 ${unpriced.toLocaleString()} 未定价`, `, ${unpriced.toLocaleString()} unpriced`) : "");
+    const fmtInt = (v) => (AN.formatNumber ? AN.formatNumber(v) : Number(v).toLocaleString(L("zh-CN", "en-US")));
+    const title = `${fmtInt(tokens)} tokens` + (unpriced > 0
+      ? L(`，其中 ${fmtInt(unpriced)} 未定价`, `, ${fmtInt(unpriced)} unpriced`) : "");
     return h("div.dream-usage-period", { title },
       h("span.s-muted", {}, label),
       h("b", {}, `${compactTokens.format(tokens)} tokens`),
@@ -1420,8 +1443,10 @@
     }, running ? L("正在整理…", "Organizing…") : L("立即整理", "Organize now"));
     runBtn.addEventListener("click", () => void runNow());
     const tools = [runBtn];
-    if (recordsOpen && runs.length) tools.push(recordsFilterSelect(runs));
-    tools.push(viewSwitch());
+    if (!methodsOnly()) {
+      if (recordsOpen && runs.length) tools.push(recordsFilterSelect(runs));
+      tools.push(viewSwitch());
+    }
 
     const rows = [
       h("div.s-row.is-lead.dream-activity-head", {},
@@ -1429,13 +1454,13 @@
         h("div.dream-head-tools", {}, ...tools)),
     ];
 
-    const problem = lastProblem(data?.last);
+    const problem = lastProblem(shownRun(data?.last));
     if (problem) {
       rows.push(h("div.s-row.dream-note-row", {},
         h("span.dream-note.is-bad", { role: "status", title: problem }, problem)));
     }
 
-    rows.push(...(recordsOpen ? [recordsPanel(disabled)] : feedRows(runs, disabled)));
+    rows.push(...(recordsOpen || methodsOnly() ? [recordsPanel(disabled)] : feedRows(runs, disabled)));
     return rows;
   }
 
@@ -1447,8 +1472,9 @@
 
   function renderStatusSection(disabled, target) {
     if (!statusBox) return;
-    pendingSlot?.replaceChildren(...pendingCard(auditRuns(), disabled));
     statusBox.replaceChildren(...statusRows(disabled, target));
+    if (methodsOnly()) return;
+    pendingSlot?.replaceChildren(...pendingCard(auditRuns(), disabled));
     const collectFold = collectExceptionsBlock(disabled);
     collectSlot?.replaceChildren(...(collectFold ? [collectFold] : []));
     lessonsSlot?.replaceChildren(lessonsBlock(disabled));
@@ -1456,6 +1482,7 @@
 
   function render() {
     if (!root || !data) return;
+    place();
     const disabled = busy || Boolean(data.error);
     const target = inspectTarget(schedule());
     if (data.error) say(data.error, true);
@@ -1467,7 +1494,7 @@
     statusBox = h("div.s-wrap.dream-run-section");
     renderStatusSection(disabled, target);
     root.replaceChildren(
-      h("h2.s-title", {}, L("自动整理", "Auto-organize")),
+      h("h2.s-title", {}, methodsOnly() ? L("方法自动整理", "Method organization") : L("自动整理", "Auto-organize")),
       pendingSlot,
       h("div.s-card.dream-main-card", {},
         autoToggleRow(disabled, target),
@@ -1479,7 +1506,7 @@
     );
   }
 
-  const visible = () => !$("pane-memory")?.hidden && !isHidden();
+  const visible = () => !$(methodsOnly() ? "pane-bots" : "pane-memory")?.hidden && !isHidden();
   const shouldPoll = () => visible() && Boolean(data?.running || data?.schedule?.enabled || usage?.scanning);
   const controlsKey = (d) => JSON.stringify({ schedule: d?.schedule || null, seats: d?.seats || null, error: d?.error || null });
 
@@ -1495,6 +1522,8 @@
 
   async function refresh(fromPoll = false) {
     if (!root || busy) return;
+    place();
+    if (!visible()) return watch();
     if (fromPoll && (!visible() || inFlight > 0)) {
       if (!visible()) watch();
       return;
@@ -1547,6 +1576,11 @@
   addEventListener("agentnave:accounts-changed", () => render());
   addEventListener("agentnave:model-names", () => render());
   addEventListener("agentnave:memory-apps-changed", () => render());
+  addEventListener("agentnave:extensions", () => {
+    place();
+    if (visible()) void refresh();
+    else watch();
+  });
   window.AgentNaveMemoryDream = { load: refresh, render, sync: watch };
   if (!$("pane-memory")?.hidden) void refresh();
 }

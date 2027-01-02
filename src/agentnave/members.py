@@ -181,6 +181,14 @@ PERMISSION_TIERS: dict[str, dict[PermissionTier, dict[str, ProviderOption]]] = {
         "auto": {"permission_mode": "danger-full-access"},
         "full": {"permission_mode": "danger-full-access"},
     },
+    "opencode": {
+        "auto": {"permission_mode": "ask"},
+        "full": {"permission_mode": "allow_all"},
+    },
+    "acp": {
+        "auto": {"permission_mode": "ask"},
+        "full": {"permission_mode": "allow_all"},
+    },
 }
 # Options that decide what a CLI may run unasked. A caller passing any of them keeps the
 # CLI's tier out; a tier replaces saved model options among them.
@@ -192,6 +200,8 @@ PERMISSION_KEYS: dict[str, frozenset[str]] = {
     "antigravity": frozenset({"mode", "sandbox", "dangerously_skip_permissions"}),
     "codex": frozenset({"approve_for_me", "dangerously_bypass_approvals_and_sandbox", "sandbox"}),
     "deepseek": frozenset({"permission_mode"}),
+    "opencode": frozenset({"permission_mode"}),
+    "acp": frozenset({"permission_mode"}),
 }
 
 
@@ -576,6 +586,20 @@ def read_account_concurrencies() -> dict[str, int | None]:
     }
 
 
+def _retention_days(settings: dict[str, object]) -> int | None:
+    value = settings.get("history_retention_days")
+    if value is not None and (type(value) is not int or value not in (30, 90, 180)):
+        raise SettingsFileError("invalid history_retention_days")
+    return cast(int | None, value)
+
+
+def read_extension_settings(root: Path | None = None) -> dict[str, object]:
+    """The whole checked file: a missing extension key is derived from the other sections too."""
+    settings = _read_settings(root)
+    _retention_days(settings)
+    return settings
+
+
 def read_memory_settings(root: Path | None = None) -> MemorySettings:
     """The memory root and per-host switches from settings.json under `root` (the process data
     root by default); a broken `memory` section raises here alone and never invalidates the other
@@ -600,10 +624,7 @@ def read_history_retention_days(root: Path | None = None) -> int | None:
     path = (root or data_root()) / "settings.json"
     try:
         settings = _checked_settings(json.loads(path.read_text(encoding="utf-8")))
-        value = settings.get("history_retention_days")
-        if value is not None and (type(value) is not int or value not in (30, 90, 180)):
-            raise ValueError("invalid retention settings")
-        return cast(int | None, value)
+        return _retention_days(settings)
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -690,7 +711,11 @@ def _catalog():
 
 def auto_specialists_enabled() -> bool:
     roles = _read_app_file("orchestration.json", OrchestrationFile, MemberFileError)
-    return roles is None or roles.auto_specialists
+    if roles is not None and not roles.auto_specialists:
+        return False
+    from agentnave.extensions import extension_enabled
+
+    return extension_enabled("specialists")
 
 
 def orchestration_mode(host: Host) -> OrchestrationPreset | None:
@@ -872,6 +897,9 @@ def apply_seat(
     if seat.fast and "fast" not in result and result["model"] == seat.model:
         result["fast"] = True
         applied.append("fast")
+    if seat.acp_profile and "profile" not in result:
+        result["profile"] = seat.acp_profile
+        applied.append("profile")
     return result, applied
 
 
@@ -1002,7 +1030,7 @@ def _member_modes(
                             efforts=[],
                             effort=None,
                             options={},
-                            notes="不限模型",
+                            notes="Any model",
                             permitted=mode == "discussion" or provider not in excluded,
                             error=None if installed(provider) else "CLI is not installed",
                         )
@@ -1516,6 +1544,17 @@ def single_review_status[Role: str](
             reason = "CLI is disabled in the App"
         elif not installed(seat.provider):
             reason = "CLI is not installed"
+        elif seat.provider == "acp":
+            from agentnave.adapters.acp import acp_profile_unavailable_reason
+
+            reason = acp_profile_unavailable_reason(seat.acp_profile)
+            if reason is None and member is not None and member.error is not None:
+                reason = member.error
+            elif reason is None and (limit := full.get((seat.provider, seat.account))) is not None:
+                reason = full_reason(seat.provider, seat.account, limit)
+                blocked_by = "limit"
+            elif reason is None and seat.fast:
+                reason = fast_refusal(seat.provider, seat.account, seat.model, Path.cwd())
         elif member is not None and member.error is not None:
             reason = member.error
         elif (limit := full.get((seat.provider, seat.account))) is not None:
@@ -1551,6 +1590,7 @@ def single_review_status[Role: str](
             effort=seat.effort or None,
             fast=True if seat.fast else None,
             account=seat.account,
+            acp_profile=seat.acp_profile,
             available=False if reason is not None else None,
             reason=reason,
             blocked_by=blocked_by,

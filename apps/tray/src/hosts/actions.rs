@@ -5,7 +5,7 @@ impl Hosts {
         let id = payload["id"]
             .as_str()
             .filter(|id| self.registry().iter().any(|host| host.id == *id))
-            .ok_or("未知宿主 id")?;
+            .ok_or(text("未知宿主 id", "Unknown host ID"))?;
         if operation == "root" {
             return self.set_root(id, payload);
         }
@@ -28,7 +28,7 @@ impl Hosts {
             return self.dismiss_faults(&host);
         }
         if !matches!(operation, "connect" | "remove") {
-            return Err("未知宿主操作".into());
+            return Err("Unknown host action".into());
         }
         let before_reload = self.state(&host)["reload"]["token"].clone();
         let result: Result<String, String> = (|| {
@@ -46,7 +46,7 @@ impl Hosts {
                 self.settings = settings;
             }
         }
-        let mut text = result
+        let mut notice = result
             .as_ref()
             .cloned()
             .unwrap_or_else(|e| message(e).into());
@@ -58,22 +58,32 @@ impl Hosts {
         {
             let reload = self.state(&host)["reload"].clone();
             match reload["state"].as_str() {
-                Some("required") => text.push_str(&format!("；{}后生效", reload_hint(id))),
-                Some("unverified") => {
-                    text.push_str(&format!("；待确认生效，{}后再使用", reload_hint(id)))
-                }
-                Some("idle") => text.push_str("；下次启动宿主时生效"),
+                Some("required") => notice.push_str(text(
+                    &format!("；{}后生效", reload_hint(id)),
+                    &format!(". To apply the changes: {}", reload_hint(id)),
+                )),
+                Some("unverified") => notice.push_str(text(
+                    &format!("；待确认生效，{}后再使用", reload_hint(id)),
+                    &format!(
+                        ". Changes are unconfirmed. Before using this host: {}",
+                        reload_hint(id)
+                    ),
+                )),
+                Some("idle") => notice.push_str(text(
+                    "；下次启动宿主时生效",
+                    ". Changes take effect the next time you start the host",
+                )),
                 _ => {}
             }
         }
         self.failed.remove(id);
-        self.record(id, result.map(|_| ()), &text);
+        self.record(id, result.map(|_| ()), &notice);
         if ok {
             self.manual_roots.insert(id.into());
         }
         let current = self.registry().into_iter().find(|h| h.id == id).unwrap();
         self.cached = self.snapshot();
-        Ok(json!({"host":self.state(&current),"ok":ok,"message":text}))
+        Ok(json!({"host":self.state(&current),"ok":ok,"message":notice}))
     }
     pub(super) fn record(&mut self, id: &str, result: Result<(), String>, success: &str) {
         let ok = result.is_ok();
@@ -107,7 +117,11 @@ impl Hosts {
             |latest| {
                 if let Some(desired) = desired {
                     if latest.is_none() && before.entry.is_some() {
-                        return Err("conflict:条目已被其他进程移除，请刷新".into());
+                        return Err(text(
+                            "conflict:条目已被其他进程移除，请刷新",
+                            "conflict:Another process removed this entry. Refresh the list",
+                        )
+                        .into());
                     }
                     if latest.is_none() {
                         *latest = Some(json!({}));
@@ -245,7 +259,7 @@ impl Hosts {
         skill::remove(&path, app, host.id, home, &[])?;
         Ok(true)
     }
-    /// agn-score follows the decision model: installed while it is ready, the App's own copy
+    /// agn-score follows the extension and model: installed while both are ready, the App's own copy
     /// removed once it is not (a copy the user wrote stays), and while that cannot be told only an
     /// App copy already there is kept up to date. A preview build never reads the keys.
     fn ensure_score(&self, host: &Host, path: &Path, active: bool) -> Result<bool, String> {
@@ -256,7 +270,7 @@ impl Hosts {
         let (app, home) = (&self.context.app, &self.context.home);
         // An unedited App copy, whichever build wrote it.
         let current = skill::state(path, home, &[]);
-        match crate::decision_model::ready(&self.context.data) {
+        match crate::settings::score_skill_ready(&self.context.data) {
             Some(true) => {
                 // Keep a copy the user wrote or edited instead of moving it to backups.
                 if current["state"] == "external" {
@@ -277,11 +291,22 @@ impl Hosts {
                 }
             }
             Some(false) => {
-                if current["state"] != "app" {
-                    return Ok(false);
+                // There is no replacement under the current name for remove_former to detect.
+                let mut changed = false;
+                for (former, name, _) in skill::RENAMED {
+                    if *name == skill::SCORE.0
+                        && let Some(old) = host.optional(former)
+                        && skill::state(&old, home, &[])["state"] == "app"
+                    {
+                        skill::remove_with(&old, app, host.id, home, &[], true)?;
+                        changed = true;
+                    }
                 }
-                skill::remove_with(path, app, host.id, home, &[], true)?;
-                Ok(true)
+                if current["state"] == "app" {
+                    skill::remove_with(path, app, host.id, home, &[], true)?;
+                    changed = true;
+                }
+                Ok(changed)
             }
             None => self.ensure_one(host, path, embedded, false),
         }
@@ -438,11 +463,14 @@ impl Hosts {
         let (name, embedded) = *skill::OPTIONAL
             .iter()
             .find(|(known, _)| *known == name)
-            .ok_or("未知 Skill")?;
+            .ok_or(text("未知 Skill", "Unknown Skill"))?;
         if let Some(error) = &self.settings_error {
             return Err(error.clone());
         }
-        let path = host.optional(name).ok_or("此宿主不支持安装 Skill")?;
+        let path = host.optional(name).ok_or(text(
+            "此宿主不支持安装 Skill",
+            "This host does not support installing Skills",
+        ))?;
         let shared = !enabled && self.shared_wanted(host, name, &path);
         // Off removes before recording, so a failed removal leaves the switch on.
         if !enabled && !shared {
@@ -465,16 +493,23 @@ impl Hosts {
         roots::save(&self.context, &settings)?;
         self.settings = settings;
         if shared {
-            return Ok("已停用；另一宿主共用此目录且仍启用，副本保留".into());
+            return Ok(text(
+                "已停用；另一宿主共用此目录且仍启用，副本保留",
+                "Disabled. The copy was kept because another host still uses it in this shared directory",
+            ).into());
         }
         if !enabled {
-            return Ok("已停用并移除".into());
+            return Ok(text("已停用并移除", "Disabled and removed").into());
         }
         if !self.has_managed_entry(host)? {
-            return Ok("已启用；接入此宿主时自动安装".into());
+            return Ok(text(
+                "已启用；接入此宿主时自动安装",
+                "Enabled. The Skill will be installed when this host connects",
+            )
+            .into());
         }
         self.ensure_one(host, &path, embedded, true)?;
-        Ok("已安装".into())
+        Ok(text("已安装", "Installed").into())
     }
     pub(super) fn has_managed_entry(&self, host: &Host) -> Result<bool, String> {
         for path in &host.user_layers {
@@ -491,7 +526,7 @@ impl Hosts {
     }
 
     fn set_root(&mut self, id: &str, payload: &Value) -> Result<Value, String> {
-        let path = payload.get("path").ok_or("缺少 path")?;
+        let path = payload.get("path").ok_or("Missing path")?;
         if !path.is_null()
             && !path.as_str().is_some_and(|p| {
                 Path::new(p).is_absolute()
@@ -500,7 +535,11 @@ impl Hosts {
                         .any(|c| matches!(c, std::path::Component::ParentDir))
             })
         {
-            return Err("根目录必须为绝对路径或 null".into());
+            return Err(text(
+                "根目录必须为绝对路径或 null",
+                "The root directory must be an absolute path or null",
+            )
+            .into());
         }
         if let Some(error) = &self.settings_error {
             return Err(error.clone());
@@ -530,7 +569,11 @@ impl Hosts {
         }
         self.failed.remove(id);
         self.failures.remove(id);
-        self.record(id, Ok(()), "已更新配置根目录");
+        self.record(
+            id,
+            Ok(()),
+            text("已更新配置根目录", "Configuration root updated"),
+        );
         let host = self.registry().into_iter().find(|h| h.id == id).unwrap();
         let mut settings = self.settings.clone();
         self.note_reload_change(&host, &before, &mut settings);
@@ -539,11 +582,13 @@ impl Hosts {
             self.settings = settings;
         }
         self.cached = self.snapshot();
-        Ok(json!({"host":self.state(&host),"ok":true,"message":"已更新配置根目录"}))
+        Ok(
+            json!({"host":self.state(&host),"ok":true,"message":text("已更新配置根目录", "Configuration root updated")}),
+        )
     }
     fn change_skill(&mut self, id: &str, host: &Host, payload: &Value) -> Result<Value, String> {
-        let name = payload["skill"].as_str().ok_or("缺少 skill")?;
-        let enabled = payload["enabled"].as_bool().ok_or("缺少 enabled")?;
+        let name = payload["skill"].as_str().ok_or("Missing skill")?;
+        let enabled = payload["enabled"].as_bool().ok_or("Missing enabled")?;
         let result = self.set_optional_skill(host, name, enabled);
         let ok = result.is_ok();
         let text = result.unwrap_or_else(|e| message(&e).into());
@@ -558,13 +603,21 @@ impl Hosts {
         }
         let current = self.state(host);
         if current["status"] != "connected" {
-            return Err("请先修复宿主接入，再确认重启".into());
+            return Err(text(
+                "请先修复宿主接入，再确认重启",
+                "Repair the host connection before confirming the restart",
+            )
+            .into());
         }
-        let token = current["reload"]["token"]
-            .as_str()
-            .ok_or("无法确认此宿主，请先修复接入并刷新检测")?;
+        let token = current["reload"]["token"].as_str().ok_or(text(
+            "无法确认此宿主，请先修复接入并刷新检测",
+            "Cannot verify this host. Repair the connection and refresh detection first",
+        ))?;
         if payload["token"].as_str() != Some(token) {
-            return Err("服务或接入配置已变化，请刷新并重新启动宿主后再确认".into());
+            return Err(text(
+                "服务或接入配置已变化，请刷新并重新启动宿主后再确认",
+                "The service or connection settings have changed. Refresh and restart the host before confirming",
+            ).into());
         }
         let mut settings = self.settings.clone();
         if !settings[id].is_object() {
@@ -576,7 +629,7 @@ impl Hosts {
         self.settings = settings;
         self.cached = self.snapshot();
         Ok(
-            json!({"host":self.state(host),"ok":true,"message":"已记录你已重启或重连；未自动验证宿主接口"}),
+            json!({"host":self.state(host),"ok":true,"message":text("已记录你已重启或重连；未自动验证宿主接口", "Restart or reconnection recorded. The host interface was not verified automatically")}),
         )
     }
     pub(super) fn remove_host(&mut self, id: &str, host: &Host) -> Result<String, String> {
@@ -652,9 +705,13 @@ impl Hosts {
             }
         }
         Ok(if removed.is_empty() {
-            "没有用户级条目需要移除".into()
+            text("没有用户级条目需要移除", "No user-level entries to remove").into()
         } else {
-            format!("已移除：{}", removed.join("、"))
+            format!(
+                "{}{}",
+                text("已移除：", "Removed: "),
+                removed.join(text("、", ", "))
+            )
         })
     }
     /// Uninstall deletes the App's backups too, so it removes only the App's own unmodified
@@ -665,14 +722,19 @@ impl Hosts {
     }
     fn connect_host(&mut self, id: &str, host: &Host, operation: &str) -> Result<String, String> {
         if !self.detect(host).0 {
-            return Err("write_failed:宿主未安装".into());
+            return Err(text(
+                "write_failed:宿主未安装",
+                "write_failed:Host is not installed",
+            )
+            .into());
         }
         let before = host.read().map_err(|e| format!("parse_failed:{e}"))?;
         crate::update::ensure_active_launcher(&self.context.app)
             .map_err(|error| format!("write_failed:{error}"))?;
-        let path = self
-            .launcher()
-            .ok_or("write_failed:请先安装或更新本机服务")?;
+        let path = self.launcher().ok_or(text(
+            "write_failed:请先安装或更新本机服务",
+            "write_failed:Install or update the local service first",
+        ))?;
         let mut desired = before.entry.clone();
         match operation {
             "connect" => {
@@ -683,10 +745,16 @@ impl Hosts {
                     if id == "zcode"
                         && let Some(fallback) = zcode_fallback(&self.context.home, &before)
                     {
-                        return Err(format!(
-                            "write_failed:ZCode 只在 ~/.zcode/cli/config.json 没有 MCP 服务时读取 {}，接入后其中的服务将不再加载；请先把它们移到 ~/.zcode/cli/config.json 的 mcp.servers 再接入",
-                            fallback.display()
-                        ));
+                        return Err(text(
+                            &format!(
+                                "write_failed:ZCode 只在 ~/.zcode/cli/config.json 没有 MCP 服务时读取 {}，接入后其中的服务将不再加载；请先把它们移到 ~/.zcode/cli/config.json 的 mcp.servers 再接入",
+                                fallback.display()
+                            ),
+                            &format!(
+                                "write_failed:ZCode only reads {} when ~/.zcode/cli/config.json has no MCP servers. To keep those servers available, move them to mcp.servers in ~/.zcode/cli/config.json before connecting",
+                                fallback.display()
+                            ),
+                        ).to_owned());
                     }
                     desired = Some(if id == "deepseek" {
                         json!({"serverName":"agentnave","transport":"stdio","command":path,"env":host_env(host)})
@@ -694,21 +762,29 @@ impl Hosts {
                         json!({"type":"stdio","command":path,"args":[],"env":host_env(host)})
                     } else if id == "hermes" {
                         json!({"command":path,"args":[],"env":host_env(host),"enabled":true})
+                    } else if id == "opencode" {
+                        json!({"type":"local","command":[path],"environment":host_env(host)})
                     } else {
                         json!({"command":path,"args":[],"env":host_env(host)})
                     });
                 }
             }
-            _ => return Err("未知宿主操作".into()),
+            _ => return Err("Unknown host action".into()),
         }
         self.write(host, &before, desired.as_ref())?;
         // The MCP entry is already connected even if the following Skill write fails.
         self.manual_roots.insert(id.into());
         let skill_changed = operation == "connect" && self.ensure_skill(host, true)?;
         let done = if skill_changed {
-            "已接入并安装或更新 Skill"
+            text(
+                "已接入并安装或更新 Skill",
+                "Connected and installed or updated the Skill",
+            )
         } else {
-            "已接入；Skill 已是最新"
+            text(
+                "已接入；Skill 已是最新",
+                "Connected. The Skill is up to date",
+            )
         };
         Ok(format!("{done}{}", trust_hint(id)))
     }

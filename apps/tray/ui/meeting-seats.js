@@ -119,7 +119,10 @@
       return pinned ? L(`${cli}（${modelText(provider, pinned.model)}）`, `${cli} (${modelText(provider, pinned.model)})`) : cli;
     });
     const rest = named.length === count ? [] : [named.length ? L("其余自动", "others automatic") : L("成员自动挑选", "members picked automatically")];
-    return [L(`${count} 人`, `${count} seats`), ...named, ...rest].join(" · ");
+    const seatCount = AN.plural
+      ? AN.plural(count, "{count} 人", "{count} seat", "{count} seats")
+      : L(`${count} 人`, count === 1 ? "1 seat" : `${count} seats`);
+    return [seatCount, ...named, ...rest].join(" · ");
   }
 
   function bodyRows({ count, seats }) {

@@ -3,18 +3,16 @@
 // The window header's update button: always there as an icon, so nothing beside it moves. It
 // marks an update that is ready, spins while one runs and ticks after one finished. A click with
 // something to show (an update, an upgrade, one running or one that failed) opens the update flow;
-// with nothing known it checks in the background and only the icon answers. The menu bar panel is
-// too narrow for the flow's dialog and opens the main window's instead.
+// with nothing known it checks in the background and only the icon answers.
 (function () {
   const { h, L, load, post } = AN;
-  const end = document.querySelector("header.bar .bar-end, header.top .top-end");
+  const end = document.querySelector("header.bar .bar-end");
   if (!end) return;
   // Glyphs, like the theme switch beside it.
   const GLYPHS = { check: "↻", busy: "↻", available: "↑", updated: "✓", failed: "!" };
   const glyph = h("span", { "aria-hidden": "true" });
   const button = h("button.bar-update", { type: "button" }, glyph);
   end.prepend(button);
-  const short = end.matches(".top-end");
   let status = null;
   // Every status that lands takes the next number; a read that started before it and ends after is stale and dropped.
   let statusSeq = 0;
@@ -36,7 +34,7 @@
     draw(kind);
     button.dataset.state = kind;
     button.title = checking && !busy ? L("正在检查更新…", "Checking for updates…")
-      : told ? note.title
+      : told ? (typeof note.title === "function" ? note.title() : note.title)
       : busy ? L(`更新中${percent(status.update) || "…"}`, `Updating${percent(status.update) || "…"}`)
       : update === "available" ? L(`可更新到 v${status.update.version}`, `Update to v${status.update.version}`)
       : found ? L("可升级本机服务", "Service upgrade available")
@@ -74,19 +72,31 @@
     note = null;
     render();
     let failure = null;
+    let unreachable = false;
     try {
       const answer = await post("/app/update/check");
       status = answer;
       statusSeq++;
       // A silent check this one waited for restores the earlier state when it fails; only this says so.
       if (answer.update?.state === "failed") failure = answer.update.error || "";
-      else if (answer.check_answered === false) failure = L("没有连上更新源", "could not reach the update source");
+      else if (answer.check_answered === false) unreachable = true;
       window.dispatchEvent(new CustomEvent("agentnave:status", { detail: answer }));
     } catch (error) { failure = error.message || ""; }
     checking = false;
-    if (failure !== null) note = { kind: "failed", title: L(`检查更新失败${failure ? `：${failure}` : ""}`, `Update check failed${failure ? `: ${failure}` : ""}`) };
+    if (failure !== null || unreachable) {
+      note = {
+        kind: "failed",
+        title: () => {
+          const msg = unreachable ? L("没有连上更新源", "could not reach the update source") : failure;
+          return L(`检查更新失败${msg ? `：${msg}` : ""}`, `Update check failed${msg ? `: ${msg}` : ""}`);
+        },
+      };
+    }
     // A check still running after the wait has told nothing yet; the regular refresh picks up its result.
-    else if (!actionable() && status.update?.state !== "checking") note = { kind: "updated", title: L(`已是最新版本 v${status.version}`, `Up to date: v${status.version}`) };
+    else if (!actionable() && status.update?.state !== "checking") {
+      const ver = status.version;
+      note = { kind: "updated", title: () => L(`已是最新版本 v${ver}`, `Up to date: v${ver}`) };
+    }
     render();
     const shown = note;
     if (shown) setTimeout(() => { if (note === shown) { note = null; render(); } }, 6000);
@@ -94,7 +104,6 @@
   button.addEventListener("click", () => {
     if (status?.dogfood) return;
     if (!actionable()) checkQuietly();
-    else if (short) location.href = "/app/update";
     else AN.updateFlow();
   });
   // The settings page and the update flow read the status themselves; reuse what they got.
@@ -104,6 +113,7 @@
     statusSeq++;
     render();
   });
+  addEventListener("agentnave:language", render);
   (AN.onVisibility || ((fn) => document.addEventListener("visibilitychange", fn)))(refresh);
   // After every deferred script has initialized.
   addEventListener("DOMContentLoaded", tick);

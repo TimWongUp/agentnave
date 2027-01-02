@@ -1,5 +1,6 @@
 //! Tool-call limits for AgentNave's wait windows and reply time.
 use super::{Host, Value, json, split};
+use crate::preferences::general::text;
 
 const AGY_BASE_TIMEOUT_SECONDS: u64 = 360;
 const AGY_LONG_WAIT_TIMEOUT_SECONDS: u64 = 1620;
@@ -28,6 +29,7 @@ pub(super) fn ensure(entry: &mut Value, host: &Host) -> Result<(), String> {
         "pi" | "hermes" => ("timeout", 360),
         "deepseek" => ("toolCallTimeoutMs", 360_000),
         "zcode" => ("timeoutMs", 360_000),
+        "opencode" => ("timeout", 360_000),
         "grok" => ("tool_timeout_sec", 360),
         // CodeBuddy reads a host-process variable (default one hour), not a server field.
         // WorkBuddy's limit is unverified. Neither belongs in the child service's env.
@@ -41,7 +43,11 @@ pub(super) fn ensure(entry: &mut Value, host: &Host) -> Result<(), String> {
         && let Some(overrides) = entry.get_mut("tool_timeouts")
     {
         if !overrides.is_object() {
-            return Err("配置文件里的超时设置 tool_timeouts 必须为对象，请修复后再试".into());
+            return Err(text(
+                "配置文件里的超时设置 tool_timeouts 必须为对象，请修复后再试",
+                "tool_timeouts must be an object. Fix the configuration file and try again",
+            )
+            .into());
         }
         for tool in ["wait", "start_agent", "run_round"] {
             if overrides.get(tool).is_some() {
@@ -50,6 +56,16 @@ pub(super) fn ensure(entry: &mut Value, host: &Host) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn invalid_timeout(key: &str) -> String {
+    text(
+        &format!("配置文件里的超时设置 {key} 必须为数字，请修复后再试"),
+        &format!(
+            "The timeout setting {key} must be a number. Fix the configuration file and try again"
+        ),
+    )
+    .to_owned()
 }
 
 /// Upgrade missing, too-short, or legacy tray-default (`<= legacy_default`) `timeoutSeconds`
@@ -62,9 +78,7 @@ fn raise_agy_default(
     target: u64,
 ) -> Result<(), String> {
     if let Some(current) = entry.get(key) {
-        let value = current
-            .as_f64()
-            .ok_or_else(|| format!("配置文件里的超时设置 {key} 必须为数字，请修复后再试"))?;
+        let value = current.as_f64().ok_or_else(|| invalid_timeout(key))?;
         if value == -1.0 || value > legacy_default as f64 {
             return Ok(());
         }
@@ -75,9 +89,7 @@ fn raise_agy_default(
 
 fn raise(entry: &mut Value, key: &str, minimum: u64, unlimited: bool) -> Result<(), String> {
     if let Some(current) = entry.get(key) {
-        let value = current
-            .as_f64()
-            .ok_or_else(|| format!("配置文件里的超时设置 {key} 必须为数字，请修复后再试"))?;
+        let value = current.as_f64().ok_or_else(|| invalid_timeout(key))?;
         if (unlimited && value == -1.0) || value >= minimum as f64 {
             return Ok(());
         }

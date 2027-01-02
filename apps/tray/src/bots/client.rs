@@ -1,4 +1,5 @@
 use crate::dream::CallFailure;
+use crate::preferences::general::text;
 use crate::process::{ProcessTreeGuard, spawn_process_tree};
 use crate::tool_dirs::ToolDirs;
 use serde::Serialize;
@@ -135,16 +136,29 @@ impl McpClient {
         if is_non_default_data_root(data_root) {
             cmd.env("AGENTNAVE_DATA_DIR", data_root);
         }
-        let (mut child, tree) =
-            spawn_process_tree(&mut cmd).map_err(|err| format!("无法启动本地服务通道：{err}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "无法打开本地服务标准输入".to_owned())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "无法打开本地服务标准输出".to_owned())?;
+        let (mut child, tree) = spawn_process_tree(&mut cmd).map_err(|err| {
+            format!(
+                "{}{err}",
+                text(
+                    "无法启动本地服务通道：",
+                    "Failed to start the local service: "
+                )
+            )
+        })?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            text(
+                "无法打开本地服务标准输入",
+                "Cannot open the local service's standard input",
+            )
+            .to_owned()
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            text(
+                "无法打开本地服务标准输出",
+                "Cannot open the local service's standard output",
+            )
+            .to_owned()
+        })?;
 
         let pending: PendingReplies = Arc::new(Mutex::new(HashMap::new()));
         let client = Arc::new(Self {
@@ -188,7 +202,11 @@ impl McpClient {
                 .map(|(_, tx)| tx)
                 .collect();
             for tx in waiting {
-                let _ = tx.send(Err("本地服务连接已断开".to_owned()));
+                let _ = tx.send(Err(text(
+                    "本地服务连接已断开",
+                    "The local service disconnected",
+                )
+                .to_owned()));
             }
         });
 
@@ -213,12 +231,16 @@ impl McpClient {
     }
 
     fn send_line(&self, payload: &Value) -> Result<(), String> {
-        let mut line =
-            serde_json::to_string(payload).map_err(|err| format!("序列化 MCP 请求失败：{err}"))?;
+        let mut line = serde_json::to_string(payload)
+            .map_err(|err| format!("Failed to serialize MCP request: {err}"))?;
         line.push('\n');
         let mut guard = self.writer.lock().unwrap_or_else(|p| p.into_inner());
         let Some(stdin) = guard.as_mut() else {
-            return Err("本地服务输入通道已关闭".to_owned());
+            return Err(text(
+                "本地服务输入通道已关闭",
+                "The local service's input stream is closed",
+            )
+            .to_owned());
         };
         if let Err(err) = stdin
             .write_all(line.as_bytes())
@@ -226,7 +248,7 @@ impl McpClient {
         {
             self.alive.store(false, Ordering::SeqCst);
             *guard = None;
-            return Err(format!("发送 MCP 请求失败：{err}"));
+            return Err(format!("Failed to send MCP request: {err}"));
         }
         Ok(())
     }
@@ -237,7 +259,7 @@ impl McpClient {
         {
             let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
             if !self.alive.load(Ordering::SeqCst) {
-                return Err("本地服务连接已断开".to_owned());
+                return Err(text("本地服务连接已断开", "The local service disconnected").to_owned());
             }
             pending.insert(id, tx);
         }
@@ -261,10 +283,17 @@ impl McpClient {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .remove(&id);
-                return Err(format!("本地服务调用超时（{} 秒）", timeout.as_secs()));
+                return Err(text(
+                    &format!("本地服务调用超时（{} 秒）", timeout.as_secs()),
+                    &format!(
+                        "Local service request timed out after {} seconds",
+                        timeout.as_secs()
+                    ),
+                )
+                .to_owned());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("本地服务连接已断开".to_owned());
+                return Err(text("本地服务连接已断开", "The local service disconnected").to_owned());
             }
         };
         if let Some(error) = response.get("error").filter(|v| !v.is_null()) {
@@ -292,7 +321,7 @@ impl McpClient {
         });
         let result = self.request("initialize", params, timeout)?;
         if result.is_null() {
-            return Err("本地服务 initialize 未返回结果".to_owned());
+            return Err("Local service returned no initialize result".to_owned());
         }
         self.send_line(&json!({
             "jsonrpc": "2.0",
@@ -340,7 +369,11 @@ impl McpClient {
             .map(|(_, tx)| tx)
             .collect();
         for tx in waiting {
-            let _ = tx.send(Err("本地服务正在关闭".to_owned()));
+            let _ = tx.send(Err(text(
+                "本地服务正在关闭",
+                "The local service is shutting down",
+            )
+            .to_owned()));
         }
         let mut guard = self.child.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(mut child) = guard.take() {
@@ -383,7 +416,7 @@ fn extract_tool_error(result: &Value) -> String {
         .filter(|text| !text.trim().is_empty())
         .collect();
     if joined.is_empty() {
-        "本地服务调用失败".to_owned()
+        text("本地服务调用失败", "Local service request failed").to_owned()
     } else {
         joined.join("\n")
     }
@@ -432,7 +465,11 @@ pub(crate) fn resolve_launcher(
     tool_dirs: Option<&ToolDirs>,
 ) -> Result<PathBuf, String> {
     if crate::PREVIEW {
-        return Err("预览版只读：不会启动本地服务通道".into());
+        return Err(text(
+            "预览版只读：不会启动本地服务通道",
+            "Preview is read-only: the local service will not start",
+        )
+        .into());
     }
     if let Some(dir) = app_data
         && let Some(path) = crate::update::active_launcher(dir)
@@ -449,7 +486,11 @@ pub(crate) fn resolve_launcher(
     {
         return Ok(path);
     }
-    Err("未找到本机 AgentNave 服务（agentnave-mcp），请先在设置中安装或修复本机服务".into())
+    Err(text(
+        "未找到本机 AgentNave 服务（agentnave-mcp），请先在设置中安装或修复本机服务",
+        "Local AgentNave service (agentnave-mcp) not found. Install or repair it in Settings",
+    )
+    .into())
 }
 
 pub fn shutdown(app: &AppHandle) {
@@ -707,8 +748,17 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "memory_dream".to_owned(),
                     source: "tray-dream".to_owned(),
-                    summary: "记忆页的做梦正在运行".to_owned(),
-                    action: "请等待做梦结束后再重试".to_owned(),
+                    count: Some(1),
+                    summary: text(
+                        "记忆页的做梦正在运行",
+                        "Memory organization (dream) is running",
+                    )
+                    .to_owned(),
+                    action: text(
+                        "请等待做梦结束后再重试",
+                        "Wait for memory organization to finish and try again",
+                    )
+                    .to_owned(),
                 });
             }
             for job in jobs.values() {
@@ -719,8 +769,17 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "bot_import".to_owned(),
                         source: format!("bot:{}", job.bot),
-                        summary: format!("Bot {} 正在导入记忆", job.bot),
-                        action: "请等待记忆导入完成，或取消导入任务".to_owned(),
+                        count: Some(1),
+                        summary: text(
+                            &format!("Bot {} 正在导入记忆", job.bot),
+                            &format!("Specialist {} is importing memories", job.bot),
+                        )
+                        .to_owned(),
+                        action: text(
+                            "请等待记忆导入完成，或取消导入任务",
+                            "Wait for the import to finish or cancel it",
+                        )
+                        .to_owned(),
                     });
                 }
             }
@@ -736,8 +795,12 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
-                summary: "托盘本地私有服务通道正在启动，状态尚未确认".to_owned(),
-                action: "请稍候片刻确认无未结任务后再重试".to_owned(),
+                count: None,
+                summary: text(
+                    "托盘本地私有服务通道正在启动，状态尚未确认",
+                    "The tray app is starting its private service connection. Status is still unknown",
+                ).to_owned(),
+                action: text("请稍候片刻确认无未结任务后再重试", "Wait a moment, then check for unfinished tasks and try again").to_owned(),
             });
             return blockers;
         }
@@ -751,8 +814,17 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_probing".to_owned(),
                 source: "tray-private-service".to_owned(),
-                summary: "正在探测本机 AgentNave 服务的协议能力".to_owned(),
-                action: "请等待当前探测完成后再重试".to_owned(),
+                count: None,
+                summary: text(
+                    "正在探测本机 AgentNave 服务的协议能力",
+                    "Checking which protocol features the local AgentNave service supports",
+                )
+                .to_owned(),
+                action: text(
+                    "请等待当前探测完成后再重试",
+                    "Wait for the check to finish and try again",
+                )
+                .to_owned(),
             });
             return blockers;
         }
@@ -799,8 +871,12 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_busy".to_owned(),
                         source: "tray-private-service".to_owned(),
-                        summary: "探测期间托盘私有服务通道已启动或有新任务进入".to_owned(),
-                        action: "请等待当前任务完成后再重试".to_owned(),
+                        count: None,
+                        summary: text(
+                            "探测期间托盘私有服务通道已启动或有新任务进入",
+                            "The tray app opened a private service connection or received new tasks during the check",
+                        ).to_owned(),
+                        action: text("请等待当前任务完成后再重试", "Wait for the current tasks to finish and try again").to_owned(),
                     });
                 }
             }
@@ -862,8 +938,12 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
-                summary: "预览版只读：不会启动本地服务探测或升级 bots.json".to_owned(),
-                action: "请在正式版中进行该操作".to_owned(),
+                count: None,
+                summary: text(
+                    "预览版只读：不会启动本地服务探测或升级 bots.json",
+                    "Preview is read-only: the local service check and bots.json upgrade are disabled",
+                ).to_owned(),
+                action: text("请在正式版中进行该操作", "Use the installed app for this operation").to_owned(),
             });
             return;
         }
@@ -871,8 +951,13 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
-                summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
-                action: "请重新打开应用后再试".to_owned(),
+                count: None,
+                summary: text(
+                    "应用正在退出，已取消本机服务能力探测",
+                    "The app is quitting. The local service check was canceled",
+                )
+                .to_owned(),
+                action: text("请重新打开应用后再试", "Reopen the app and try again").to_owned(),
             });
             return;
         }
@@ -890,8 +975,15 @@ impl BotRuntime {
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_unverified".to_owned(),
                         source: "tray-private-service".to_owned(),
-                        summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
-                        action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                        count: None,
+                        summary: format!("{}{err}", text(
+                            "无法启动或核实本机 AgentNave 服务的员工配置版本：",
+                            "Failed to start the local AgentNave service or verify its Specialist configuration version: ",
+                        )),
+                        action: text(
+                            "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）",
+                            "Install or update the local AgentNave service in Settings and try again. No client setup or sign-in is required",
+                        )
                             .to_owned(),
                     });
                     return;
@@ -904,8 +996,15 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
-                    summary: format!("无法启动或核实本机 AgentNave 服务的员工配置版本：{err}"),
-                    action: "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                    count: None,
+                    summary: format!("{}{err}", text(
+                        "无法启动或核实本机 AgentNave 服务的员工配置版本：",
+                        "Failed to start the local AgentNave service or verify its Specialist configuration version: ",
+                    )),
+                    action: text(
+                        "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）",
+                        "Install or update the local AgentNave service in Settings and try again. No client setup or sign-in is required",
+                    )
                         .to_owned(),
                 });
                 return;
@@ -923,8 +1022,13 @@ impl BotRuntime {
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unverified".to_owned(),
                     source: "tray-private-service".to_owned(),
-                    summary: "应用正在退出，已取消本机服务能力探测".to_owned(),
-                    action: "请重新打开应用后再试".to_owned(),
+                    count: None,
+                    summary: text(
+                        "应用正在退出，已取消本机服务能力探测",
+                        "The app is quitting. The local service check was canceled",
+                    )
+                    .to_owned(),
+                    action: text("请重新打开应用后再试", "Reopen the app and try again").to_owned(),
                 });
                 return;
             }
@@ -938,9 +1042,16 @@ impl BotRuntime {
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
-                summary: format!("无法初始化本机 AgentNave 服务探测通道：{err}"),
+                count: None,
+                summary: format!("{}{err}", text(
+                    "无法初始化本机 AgentNave 服务探测通道：",
+                    "Failed to initialize the local AgentNave service check: ",
+                )),
                 action:
-                    "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）"
+                    text(
+                        "请先在设置中安装或升级本机 AgentNave 服务后再试（无需绑定客户端或登录账号）",
+                        "Install or update the local AgentNave service in Settings and try again. No client setup or sign-in is required",
+                    )
                         .to_owned(),
             });
             return;
@@ -1005,13 +1116,17 @@ impl BotRuntimeInner {
         tool_dirs: Option<&ToolDirs>,
     ) -> Result<Arc<McpClient>, String> {
         if crate::PREVIEW {
-            return Err("预览版只读：不会启动本地服务通道".into());
+            return Err(text(
+                "预览版只读：不会启动本地服务通道",
+                "Preview is read-only: the local service will not start",
+            )
+            .into());
         }
         let wanted = self.desired_launcher(app_data, tool_dirs).ok();
         {
             let guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
-                return Err("应用正在退出".into());
+                return Err(text("应用正在退出", "The app is quitting").into());
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
@@ -1027,7 +1142,7 @@ impl BotRuntimeInner {
         let dead_or_stale = {
             let mut guard = self.client.lock().unwrap_or_else(|p| p.into_inner());
             if self.stopping.load(Ordering::SeqCst) {
-                return Err("应用正在退出".into());
+                return Err(text("应用正在退出", "The app is quitting").into());
             }
             if let Some(existing) = guard.as_ref()
                 && existing.is_alive()
@@ -1056,7 +1171,7 @@ impl BotRuntimeInner {
             if self.stopping.load(Ordering::SeqCst) {
                 drop(in_flight);
                 spawned.shutdown();
-                return Err("应用正在退出".into());
+                return Err(text("应用正在退出", "The app is quitting").into());
             }
             in_flight.push(Arc::clone(&spawned));
         }
@@ -1080,7 +1195,7 @@ impl BotRuntimeInner {
                 .unwrap_or_else(|p| p.into_inner())
                 .retain(|c| !Arc::ptr_eq(c, &spawned));
             spawned.shutdown();
-            return Err("应用正在退出".into());
+            return Err(text("应用正在退出", "The app is quitting").into());
         }
         let replaced = guard.replace(Arc::clone(&spawned));
         drop(guard);
@@ -1189,8 +1304,19 @@ fn inspect_client_for_preflight(
         blockers.push(crate::update::Blocker {
             kind: "tray_service_busy".to_owned(),
             source: "tray-private-service".to_owned(),
-            summary: format!("托盘私有服务通道仍有 {before_pending} 个在途请求正在处理"),
-            action: "请等待当前记忆保存或导入请求返回后再重试".to_owned(),
+            count: Some(before_pending as u64),
+            summary: text(
+                &format!(
+                    "托盘私有服务通道仍有 {before_pending} 个在途请求正在处理"
+                ),
+                &format!(
+                    "Requests still in progress on the tray app's private connection: {before_pending}"
+                ),
+            ).to_owned(),
+            action: text(
+                "请等待当前记忆保存或导入请求返回后再重试",
+                "Wait for the current memory save or import request to finish and try again",
+            ).to_owned(),
         });
         return;
     }
@@ -1217,12 +1343,22 @@ fn inspect_client_for_preflight(
                     blockers.push(crate::update::Blocker {
                         kind: "tray_service_busy".to_owned(),
                         source: "tray-private-service".to_owned(),
+                        count: None,
                         summary: if rpc_traffic {
-                            "探测期间托盘私有服务通道有新的在途请求往来".to_owned()
+                            text(
+                                "探测期间托盘私有服务通道有新的在途请求往来",
+                                "New requests passed through the tray app's private connection during the check",
+                            ).to_owned()
                         } else {
-                            "托盘私有服务通道仍有未结任务或未收结果".to_owned()
+                            text(
+                                "托盘私有服务通道仍有未结任务或未收结果",
+                                "The tray app's private connection still has unfinished tasks or uncollected results",
+                            ).to_owned()
                         },
-                        action: "请在记忆页等待导入或保存结束、收取结果或取消后再重试".to_owned(),
+                        action: text(
+                            "请在记忆页等待导入或保存结束、收取结果或取消后再重试",
+                            "On the Memory page, wait for imports or saves to finish, collect the results or cancel the task, then try again",
+                        ).to_owned(),
                     });
                 } else if blockers.is_empty() {
                     for item in reported {
@@ -1232,13 +1368,17 @@ fn inspect_client_for_preflight(
                                 .unwrap_or("tray_service_busy")
                                 .to_owned(),
                             source: "tray-private-service".to_owned(),
+                            count: item["count"].as_u64(),
                             summary: item["summary"]
                                 .as_str()
-                                .unwrap_or("托盘私有服务仍有未结工作")
+                                .unwrap_or(text("托盘私有服务仍有未结工作", "The tray app's private service still has unfinished work"))
                                 .to_owned(),
                             action: item["action"]
                                 .as_str()
-                                .unwrap_or("请先完成答复、收取或取消后再重试")
+                                .unwrap_or(text(
+                                    "请先完成答复、收取或取消后再重试",
+                                    "Reply, collect the results or cancel the task before trying again",
+                                ))
                                 .to_owned(),
                         });
                     }
@@ -1249,10 +1389,19 @@ fn inspect_client_for_preflight(
                 blockers.push(crate::update::Blocker {
                     kind: "tray_service_unsupported_bots_format".to_owned(),
                     source: "tray-private-service".to_owned(),
-                    summary: format!(
-                        "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"
-                    ),
-                    action: "请先升级并重启本机服务后再试（无需绑定客户端或登录账号）".to_owned(),
+                    count: None,
+                    summary: text(
+                        &format!(
+                            "托盘私有服务通道不支持 bots.json v{required}（缺少或不满足整数 bots_version == {required}）"
+                        ),
+                        &format!(
+                            "The tray app's private service does not support bots.json v{required} (bots_version must be the integer {required})"
+                        ),
+                    ).to_owned(),
+                    action: text(
+                        "请先升级并重启本机服务后再试（无需绑定客户端或登录账号）",
+                        "Update and restart the local service and try again. No client setup or sign-in is required",
+                    ).to_owned(),
                 });
             }
         }
@@ -1260,8 +1409,15 @@ fn inspect_client_for_preflight(
             blockers.push(crate::update::Blocker {
                 kind: "tray_service_unverified".to_owned(),
                 source: "tray-private-service".to_owned(),
-                summary: "无法核实托盘私有服务通道的当前状态".to_owned(),
-                action: "请确认本机 AgentNave 服务已正常安装、且记忆导入已收尾或取消后再重试"
+                count: None,
+                summary: text(
+                    "无法核实托盘私有服务通道的当前状态",
+                    "Cannot verify the status of the tray app's private service connection",
+                ).to_owned(),
+                action: text(
+                    "请确认本机 AgentNave 服务已正常安装、且记忆导入已收尾或取消后再重试",
+                    "Check that the local AgentNave service is installed and memory imports have finished or been canceled, then try again",
+                )
                     .to_owned(),
             });
         }
@@ -1385,12 +1541,17 @@ fn wait_and_collect_pages(
     let mut pages = 0usize;
     while let Some(cur) = cursor {
         if inner.stopping.load(Ordering::SeqCst) {
-            return Err("应用正在退出".into());
+            return Err(text("应用正在退出", "The app is quitting").into());
         }
         if pages >= MAX_WAIT_PAGES {
-            return Err(format!(
-                "服务返回分页超过上限（{MAX_WAIT_PAGES} 页），结果未完整收齐"
-            ));
+            return Err(text(
+                &format!(
+                    "服务返回分页超过上限（{MAX_WAIT_PAGES} 页），结果未完整收齐"
+                ),
+                &format!(
+                    "The service exceeded the limit of {MAX_WAIT_PAGES} pages. Some results are missing"
+                ),
+            ).to_owned());
         }
         pages += 1;
         let page = inner.call_tool(
@@ -1421,18 +1582,35 @@ fn wait_and_collect_pages(
 fn read_attachment_output(root: &Path, attachment_path: &str) -> Result<String, String> {
     let path = Path::new(attachment_path);
     if !path.is_absolute() || !super::store::plain_file(path) {
-        return Err("附件结果文件不存在或不可安全读取".into());
+        return Err(text(
+            "附件结果文件不存在或不可安全读取",
+            "The result attachment is missing or cannot be read safely",
+        )
+        .into());
     }
     let attach_root = root.join("attachments");
     if !super::store::plain_dir(&attach_root) {
-        return Err("附件根目录不可用".into());
+        return Err(text(
+            "附件根目录不可用",
+            "The attachments directory is unavailable",
+        )
+        .into());
     }
     let base_real = std::fs::canonicalize(&attach_root).unwrap_or(attach_root);
     let file_real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     if !file_real.starts_with(&base_real) {
-        return Err("附件结果路径越界".into());
+        return Err(text(
+            "附件结果路径越界",
+            "The result path is outside the attachments directory",
+        )
+        .into());
     }
-    std::fs::read_to_string(path).map_err(|err| format!("无法读取附件结果：{err}"))
+    std::fs::read_to_string(path).map_err(|err| {
+        format!(
+            "{}{err}",
+            text("无法读取附件结果：", "Cannot read the result attachment: ")
+        )
+    })
 }
 
 fn wait_for_task_output(
@@ -1445,7 +1623,7 @@ fn wait_for_task_output(
 ) -> Result<String, String> {
     loop {
         if inner.stopping.load(Ordering::SeqCst) {
-            return Err("应用正在退出".into());
+            return Err(text("应用正在退出", "The app is quitting").into());
         }
         let val = wait_and_collect_pages(
             inner,
@@ -1479,17 +1657,28 @@ fn wait_for_task_output(
             {
                 return read_attachment_output(root, attach);
             }
-            return Err("任务已完成，但未能读取返回结果".into());
+            return Err(text(
+                "任务已完成，但未能读取返回结果",
+                "The task finished, but its result could not be read",
+            )
+            .into());
         }
         if matches!(status, "failed" | "cancelled" | "blocked") {
             let reason = update["error"]["message"]
                 .as_str()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(status);
-            return Err(format!("后台任务失败：{reason}"));
+            return Err(format!(
+                "{}{reason}",
+                text("后台任务失败：", "Background task failed: ")
+            ));
         }
         if val["all_finished"] == true {
-            return Err("后台任务已结束但未返回成功状态".into());
+            return Err(text(
+                "后台任务已结束但未返回成功状态",
+                "The background task ended without reporting success",
+            )
+            .into());
         }
     }
 }

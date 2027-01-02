@@ -22,6 +22,7 @@ from agentnave.host_choice import host_cli_mode
 from agentnave.members import (
     MemberFile,
     MemberFileError,
+    MemberSnapshot,
     ModeStatus,
     _member_modes,  # pyright: ignore[reportPrivateUsage]
     check_cli_model,
@@ -51,6 +52,7 @@ class SpecialistTarget:
     model: str
     effort: str | None = None
     fast: bool | None = None
+    acp_profile: str | None = None
     seat_fallback: SeatFallback | None = None
     account_kind: Literal["clean"] | None = None
 
@@ -174,6 +176,11 @@ def _unavailable_reason(
         return "CLI is disabled in the App"
     if not installed(choice.provider):
         return "CLI is not installed"
+    if choice.provider == "acp":
+        from agentnave.adapters.acp import acp_profile_unavailable_reason
+
+        if acp_reason := acp_profile_unavailable_reason(choice.acp_profile):
+            return acp_reason
     member = next(
         (
             m
@@ -195,6 +202,46 @@ def _unavailable_reason(
     )
 
 
+def specialist_accounts(
+    provider: ProviderName,
+    models: Sequence[str],
+    snapshot: MemberSnapshot,
+    excluded: frozenset[str],
+    host: Host,
+) -> dict[str, list[str]]:
+    """Eligible accounts for each concrete model, using specialist dispatch rules."""
+    result: dict[str, list[str]] = {}
+    if not models or not snapshot.installed(provider):
+        return result
+    registered = snapshot.registered_accounts.get(provider, ())
+    try:
+        document = accounts.read_accounts() if registered else None
+    except ValueError:
+        document = None
+    root = data_root()
+    for account_id in (None, *registered):
+        choice = SeatChoice(provider=provider, model=models[0], account=account_id)
+        account, _ = _seat_account(choice, document, host, skip_exempt=False)
+        if account is None:
+            continue
+        for model in models:
+            reason = _unavailable_reason(
+                choice.model_copy(update={"model": model}),
+                account,
+                document=snapshot.document,
+                mode=snapshot.task_mode,
+                excluded=excluded,
+                host=host,
+                installed=snapshot.installed,
+                health=snapshot.active_health,
+                root=root,
+                full=snapshot.full,
+            )
+            if reason is None:
+                result.setdefault(model, []).append(account.id or accounts.RESERVED_ACCOUNT_ID)
+    return result
+
+
 def _skipped(choice: SeatChoice, reason: str) -> SkippedChoice:
     entry = SkippedChoice(provider=choice.provider, model=choice.model, reason=reason)
     if choice.account is not None:
@@ -202,16 +249,33 @@ def _skipped(choice: SeatChoice, reason: str) -> SkippedChoice:
     return entry
 
 
-def check_session_seat(bot: BotConfig, provider: str, account: str | None) -> SeatChoice:
+def check_session_seat(
+    bot: BotConfig, provider: str, account: str | None, acp_profile: str | None = None
+) -> SeatChoice:
     """The candidate of the specialist's current seat a session that ran on this CLI and account
     may continue on. Every continuation, typed or queued, passes here (ADR-0159 §6)."""
     seat = bot.seat()
+    default_acp: str | None = None
+    if provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        try:
+            resolved = resolve_acp_profile(None)
+            default_acp = resolved.id if resolved is not None else None
+        except ValueError:
+            default_acp = None
     for choice in [seat, *seat.fallbacks] if seat is not None else []:
-        if (choice.provider, choice.account) == (provider, account):
+        if (choice.provider, choice.account) != (provider, account):
+            continue
+        if provider != "acp":
+            return choice
+        effective_choice = choice.acp_profile if choice.acp_profile is not None else default_acp
+        if effective_choice == acp_profile:
             return choice
     where = f"account={account}" if account is not None else "default account"
+    profile_note = f", profile={acp_profile}" if provider == "acp" and acp_profile else ""
     raise ValueError(
-        f"this session ran on {provider} ({where}), which is not in the seat of specialist "
+        f"this session ran on {provider} ({where}{profile_note}), which is not in the seat of specialist "
         f"{bot.id!r} now; omit session_id to start a new thread"
     )
 
@@ -283,6 +347,7 @@ def resolve_bot_target(
                     model=choice.model,
                     effort=choice.effort.strip() or None,
                     fast=True if choice.fast else None,
+                    acp_profile=choice.acp_profile,
                     seat_fallback=SeatFallback(
                         position=position, skipped=skipped, note=ORDERED_FALLBACK_NOTE
                     )

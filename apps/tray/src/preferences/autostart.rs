@@ -46,7 +46,9 @@ pub fn repair(app: &AppHandle) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        let home = dirs::home_dir().ok_or("无法定位用户目录")?;
+        let home = dirs::home_dir().ok_or_else(|| {
+            super::general::text("无法定位用户目录", "Could not locate home directory")
+        })?;
         let file = home
             .join("Library/LaunchAgents")
             .join(format!("{}.plist", app.package_info().name));
@@ -62,7 +64,12 @@ pub fn repair(app: &AppHandle) -> Result<(), String> {
 
 #[cfg(any(windows, test))]
 fn windows_command(exe: &std::path::Path) -> Result<String, String> {
-    let exe = exe.to_str().ok_or("可执行文件路径无法转换为 Unicode")?;
+    let exe = exe.to_str().ok_or_else(|| {
+        super::general::text(
+            "可执行文件路径无法转换为 Unicode",
+            "Executable path is not valid Unicode",
+        )
+    })?;
     Ok(format!("\"{exe}\""))
 }
 

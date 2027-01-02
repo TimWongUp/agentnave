@@ -3,6 +3,7 @@
 
 use super::CallFailure;
 use super::store::{self, Target};
+use crate::preferences::general::{current_language, text};
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -67,26 +68,46 @@ pub(crate) struct Job<'a> {
 /// Check the plan against the protocol: the general item is `bot: null, scope: "general"`; a
 /// specialist item has a non-empty stable id and an opaque scope; no steward, no duplicates.
 pub(crate) fn plan_items(plan: &Value) -> Result<Vec<(Option<String>, String)>, String> {
-    let items = plan["items"].as_array().ok_or("缺少 items 列表")?;
+    let items = plan["items"]
+        .as_array()
+        .ok_or_else(|| text("缺少 items 列表", "Missing items list"))?;
     let mut out: Vec<(Option<String>, String)> = Vec::new();
     for item in items {
         let scope = item["scope"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
-            .ok_or("每项都要有 scope")?;
+            .ok_or_else(|| text("每项都要有 scope", "Each item must have a scope"))?;
         let bot = match &item["bot"] {
             Value::Null if scope == "general" => None,
-            Value::Null => return Err("通用项的 scope 必须是 general".into()),
-            Value::String(bot) if bot.trim().is_empty() => return Err("员工 id 为空".into()),
+            Value::Null => {
+                return Err(text(
+                    "通用项的 scope 必须是 general",
+                    "General item scope must be general",
+                )
+                .into());
+            }
+            Value::String(bot) if bot.trim().is_empty() => {
+                return Err(text("员工 id 为空", "Specialist ID is empty").into());
+            }
             Value::String(bot) if bot == crate::bots::STEWARD_BOT_ID => {
-                return Err("计划里不能有总管".into());
+                return Err(text(
+                    "计划里不能有总管",
+                    "Dream plan must not include the steward",
+                )
+                .into());
             }
             Value::String(bot) => Some(bot.clone()),
-            _ => return Err("bot 必须是员工 id 或 null".into()),
+            _ => {
+                return Err(text(
+                    "bot 必须是员工 id 或 null",
+                    "bot must be a Specialist ID or null",
+                )
+                .into());
+            }
         };
         let key = (bot, scope.to_owned());
         if out.contains(&key) {
-            return Err("计划里有重复项".into());
+            return Err(text("计划里有重复项", "Dream plan contains duplicate items").into());
         }
         out.push(key);
     }
@@ -109,6 +130,7 @@ fn record(job: &Job, started: &str, state: &str, error: Option<&str>, items: &[V
 fn plan_arguments(job: &Job, day: &str) -> Value {
     let mut arguments = json!({
         "action": "dream_plan",
+        "lang": current_language(),
         "day": day,
     });
     if job.idle_minutes > 0 {
@@ -135,6 +157,7 @@ fn run_arguments(job: &Job, day: &str, bot: Option<&str>, scope: &str) -> Value 
         "bot": bot,
         "scope": scope,
         "prefilter": job.prefilter,
+        "lang": current_language(),
         "manager_session_id": MANAGER_SESSION,
     });
     if job.idle_minutes > 0 {
@@ -160,25 +183,34 @@ fn run_arguments(job: &Job, day: &str, bot: Option<&str>, scope: &str) -> Value 
 
 fn save(job: &Job, last: &Value) {
     if let Err(error) = store::write_last(job.root, last, None) {
-        eprintln!("无法记下做梦进度：{error}");
+        eprintln!("Failed to save dream progress: {error}");
     }
 }
 
-fn item_result(outcome: Result<Value, CallFailure>) -> (String, String, bool) {
+fn item_result(outcome: Result<Value, CallFailure>) -> (String, String, Option<Value>, bool) {
     match outcome {
         Ok(value) => {
             let summary = value["summary"].as_str().unwrap_or_default().to_owned();
             match value["status"].as_str() {
-                Some(status) if STATUSES.contains(&status) => (status.to_owned(), summary, false),
+                Some(status) if STATUSES.contains(&status) => {
+                    (status.to_owned(), summary, Some(value), false)
+                }
                 _ => (
                     "unknown".to_owned(),
-                    format!("服务返回了无法识别的结果：{value}"),
+                    format!(
+                        "{}{value}",
+                        text(
+                            "服务返回了无法识别的结果：",
+                            "Service returned an unrecognized result: ",
+                        )
+                    ),
+                    None,
                     true,
                 ),
             }
         }
-        Err(CallFailure::Rejected(error)) => ("failed".to_owned(), error, false),
-        Err(CallFailure::Unknown(error)) => ("unknown".to_owned(), error, true),
+        Err(CallFailure::Rejected(error)) => ("failed".to_owned(), error, None, false),
+        Err(CallFailure::Unknown(error)) => ("unknown".to_owned(), error, None, true),
     }
 }
 
@@ -191,7 +223,7 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         let mut settled = record(job, &started, state, error, items);
         settled["finished_at"] = json!(backend.now());
         if let Err(error) = store::write_settled(job.root, &settled) {
-            eprintln!("无法记下做梦结果：{error}");
+            eprintln!("Failed to save dream result: {error}");
         }
         settled
     };
@@ -207,7 +239,10 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         Err(CallFailure::Rejected(error) | CallFailure::Unknown(error)) => {
             return finish(
                 "finished",
-                Some(&format!("无法取得做梦计划：{error}")),
+                Some(&format!(
+                    "{}{error}",
+                    text("无法取得做梦计划：", "Failed to get dream plan: ")
+                )),
                 &items,
             );
         }
@@ -217,7 +252,10 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
         Err(error) => {
             return finish(
                 "finished",
-                Some(&format!("做梦计划格式不对：{error}")),
+                Some(&format!(
+                    "{}{error}",
+                    text("做梦计划格式不对：", "Invalid dream plan format: ")
+                )),
                 &items,
             );
         }
@@ -245,17 +283,32 @@ pub(crate) fn run(job: &Job, backend: &dyn Backend) -> Value {
             run_arguments(job, &day, bot.as_deref(), scope),
             ITEM_TIMEOUT,
         );
-        let (status, summary, unknown) = item_result(outcome);
+        let (status, summary, raw, unknown) = item_result(outcome);
         items[index]["status"] = json!(status);
         items[index]["summary"] = json!(summary);
+        if let Some(value) = raw {
+            for field in ["status_code", "reason_code", "stats", "changed"] {
+                if let Some(v) = value.get(field)
+                    && !v.is_null()
+                {
+                    items[index][field] = v.clone();
+                }
+            }
+        }
         // The service may still be working on this item: starting the next one would no longer
         // be one at a time.
         if unknown {
             eprintln!(
-                "整理结果未知，托盘整项等待上限 {} 分钟，服务可能仍在分批处理",
+                "Dream item outcome unknown after {}m tray wait limit; service may still be processing batches",
                 ITEM_TIMEOUT.as_secs() / 60
             );
-            stop = Some("上一项结果未知，本次不再继续".into());
+            stop = Some(
+                text(
+                    "上一项结果未知，本次不再继续",
+                    "Previous item outcome is unknown; stopping remaining items",
+                )
+                .into(),
+            );
         }
     }
     let settled = finish("finished", None, &items);

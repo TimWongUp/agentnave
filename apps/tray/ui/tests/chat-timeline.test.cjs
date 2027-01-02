@@ -628,7 +628,7 @@ test("every running member of a group has its own line and words, and each close
   assert.deepEqual(c.words(c.node(second)), ["另一位"]);
 });
 
-test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in lead group chat, worker chat, and all messages (running & finished)", async () => {
+test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in the row of the lead's list, their own list, and all messages (running & finished)", async () => {
   const pageObj = require("./helpers/dom.cjs").createPage({});
   const { context, add, document } = pageObj;
   const proto = Object.getPrototypeOf(document.body);
@@ -708,11 +708,17 @@ test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in le
     return { ctx, shown };
   };
 
-  // Entry 1 & 2: Lead group chat AND worker's own chat show running layer-3 bubble (even when prompt fell out of window!)
+  // Entry 1: the lead's list has no bubble of theirs, only their face, which says that they are at work.
+  for (const msgs of [[rev1Prompt, rev1Typing], [rev1Typing]]) {
+    const { ctx, shown } = renderScope({ kind: "channel", lead: "thread:lead", key: "thread:lead" }, msgs);
+    assert.deepEqual(shown, []);
+    const [{ topic }] = context.teamPlan(ctx, "thread:lead").entries;
+    assert.deepEqual([...topic.members.values()].map((one) => [one.key, context.memberState(one, ctx).tone]), [["thread:rev1", "run"]]);
+  }
+  // Entry 2: worker's own chat shows running layer-3 bubble (even when prompt fell out of window!)
   for (const [label, scope, msgs] of [
-    ["lead group chat", { kind: "channel", lead: "thread:lead", key: "thread:lead" }, [rev1Prompt, rev1Typing]],
     ["worker own chat", { kind: "channel", lead: "thread:lead", key: "thread:rev1" }, [rev1Prompt, rev1Typing]],
-    ["trimmed window (prompt absent)", { kind: "channel", lead: "thread:lead", key: "thread:lead" }, [rev1Typing]],
+    ["trimmed window (prompt absent)", { kind: "channel", lead: "thread:lead", key: "thread:rev1" }, [rev1Typing]],
   ]) {
     requests.length = 0;
     const { shown } = renderScope(scope, msgs);
@@ -743,11 +749,8 @@ test("layer-3 reviewers (depth=2, role=null, seat=review-main/verify) work in le
   assert.match(runCard.textContent, /进行中/);
   assert.match(runCard.textContent, /检查锁边界/);
 
-  // Finished layer-3 reviewer in both lead group chat and worker's own chat: intermediate text + divider + final result
-  for (const scope of [
-    { kind: "channel", lead: "thread:lead", key: "thread:lead" },
-    { kind: "channel", lead: "thread:lead", key: "thread:rev1" },
-  ]) {
+  // Finished layer-3 reviewer in worker's own chat: intermediate text + divider + final result
+  for (const scope of [{ kind: "channel", lead: "thread:lead", key: "thread:rev1" }]) {
     requests.length = 0;
     renderScope(scope, [rev1Prompt, rev1Reply]);
     assert.equal(requests.length, 1);
@@ -881,7 +884,7 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
   const c = createTimelineEnv();
   c.load("office-look.js");
   const { prompt, typing, reply } = c.message;
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     c.api.clear();
     c.document.documentElement.dataset.officeTheme = theme;
     c.draw(prompt(), typing(undefined, "输出中", { doing: "tool:Read" }));
@@ -903,11 +906,10 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
   assert.match(tlCss, /:root\[data-still\][\s\S]*animation:\s*none;\s*visibility:\s*visible;/);
   assert.match(tlCss, /@media \(prefers-reduced-motion: reduce\)[\s\S]*animation:\s*none;\s*visibility:\s*visible;/);
 
-  // F3: bubble tail uses the same border token & thickness as .bub; borderless bubbles keep --im-edge-w: 0px.
+  // F3: the tail is of the bubble's own fill, and neither has a line around it.
   const chatCss = fs.readFileSync(path.join(__dirname, "../chat.css"), "utf8");
-  assert.match(chatCss, /\.tp-im \.msg \{[^}]*--im-edge-w:\s*0px;/);
-  assert.match(chatCss, /\.tp-im \.m-h::after \{[^}]*border-left:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
-  assert.match(chatCss, /\.tp-im \.msg \.bub \{[^}]*border:\s*var\(--im-edge-w\) var\(--im-edge-style\) var\(--im-edge\)/);
+  assert.match(chatCss, /\.tp-im \.m-h::after, \.tp-im \.msg\[data-cont\]::before \{(?![^}]*(?:border(?!-radius)[\w-]*|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
+  assert.match(chatCss, /\.tp-im :is\(\.msg, \.note\.said\) > \.bub \{(?![^}]*(?:border(?!-radius)[\w-]*|box-shadow|outline):)[^}]*background: var\(--im-bub\);/);
 
   // F4/Item 5: ART.head renders smooth <img> layers from art/m (320px) with explicit full-head framing.
   const headEl = c.context.AN.art.head("codex", "idle");
@@ -917,6 +919,28 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
   assert.match(headImg.style.width, /\d+(\.\d+)?%/);
   assert.match(headImg.style.left, /-?\d+(\.\d+)?%/);
   assert.match(headImg.style.top, /-?\d+(\.\d+)?%/);
+});
+
+test("only what somebody has to answer turns a bubble to asking: waiting for reports and working through them look like work", async () => {
+  const c = createTimelineEnv(), { prompt, typing } = c.message;
+  c.load("office-look.js");
+  for (const theme of ["clockwork", "tide", "fan"]) {
+    c.document.documentElement.dataset.officeTheme = theme;
+    for (const [data, look, text] of [
+      [{ phase: "waiting_children" }, "run", "等待下级回报"],
+      [{ phase: "waiting_children", pending_asks: 0 }, "run", "等待下级回报"],
+      [{ phase: "processing_updates" }, "run", "处理下级回报"],
+      [{ phase: "waiting_children", pending_asks: 1 }, "ask", "等待下级回报 · 1 项待答复"],
+      [{ phase: "waiting_answer" }, "ask", "等待答复"],
+    ]) {
+      c.api.clear();
+      c.draw(prompt(), typing(undefined, ""));
+      await c.answer(page([at(1, "phase", "point", "waiting", "p1", data)]));
+      const { el, bub, sign, roll } = c.node(typing()), state = look === "ask" ? "waiting" : "running";
+      assert.deepEqual([roll.textContent, sign.getAttribute("data-tone"), sign.hasAttribute("data-live"), el.getAttribute("data-state"), bub.getAttribute("data-state")],
+        [text, look, look === "run", state, state], `${theme}: ${JSON.stringify(data)}`);
+    }
+  }
 });
 
 test("F6: segment timestamps keep first-seen at across streaming appends, support same-minute & non-today stamps, and avoid redundant markdown renders", async () => {

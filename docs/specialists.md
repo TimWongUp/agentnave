@@ -1,69 +1,70 @@
-# 专业员工产品方案
+# Specialists product plan
 
-**目标体验**　用户在平时的聊天窗口交代任务。专业员工带着自己的经验进入项目，读项目规则，完成工作。用户换一个项目、客户端或模型，仍能找回同一位员工。
+**English** | [中文](specialists.zh.md)
 
-这里描述分期实施的目标。术语见[协作术语](../GLOSSARY.md)，职责和数据边界见 [ADR-0153](adr/0153-specialist-identity-and-execution.md)。当前可用能力以已安装版本为准。
+**Target experience** — Users assign tasks from their regular chat window. A specialist enters the project carrying their own experience, reads the project rules, and completes the work. Even when the user switches projects, clients, or models, they can still call on the same specialist.
 
-## 从一次真实工作理解产品
+This document describes the phased rollout goals. See [GLOSSARY.md](../GLOSSARY.md) for terminology and [ADR-0153](adr/0153-specialist-identity-and-execution.md) for responsibility and data boundaries. Actual available capabilities depend on your installed version.
 
-用户在 AgentNave 仓库说「给这个版本做一条宣传片」。主管确认可派发，发现视频制作师的职责匹配。制作师读取当前项目的产品说明、版本变化和素材，使用分配给自己的剪辑技能。仓库无需维护一套视频制作教程。
+## Understanding the product through a real task
 
-下一次在另一个项目做演示，制作师仍记得经过验证的录屏方法，但上个项目未发布的内容、素材路径和讨论记录不会跟过去。若用户说「让视频制作师看看这段交互」，即使界面设计工位也能做，仍由点名的员工接手。用户只让主管自己做时，跳过匹配。
+In the AgentNave repository, the user says: "Make a promo video for this release." The supervisor confirms the task can be dispatched and finds that the video producer specialist matches the role. The specialist reads the current project's product notes, release changes, and assets, and uses the editing Skills assigned to them. The repository does not need to maintain a separate video-editing guide.
 
-## Skill 与 MCP 库
+Next time the user creates a demo in another project, the video producer still remembers verified screen-recording methods, while unreleased content, asset paths, and discussion records from the previous project stay behind. If the user says "Have the video producer review this interaction," the named specialist takes over even if a UI design seat could also handle it. When the user tells the supervisor to do the work itself, specialist matching is skipped.
 
-专业员工设置页提供 Specialists、Skills、MCPs 三个标签。服务从数据根只读 `library.json` 与 `library-keys.json`，Agent 通过 `specialist_library` 读取安全快照或提交待用户确认的原子 proposal，也可把新员工的工位、人设、技能与 MCP 放进同一份 proposal，由用户确认一次建好。Skill 绑定仍使用 `bots.json` 的 `bot.skills`，执行前核验路径，并把 `SKILL.md` frontmatter 的 `name` 与 `description` 摘要和绝对路径交给员工，正文由员工按需读取。已绑定本地 stdio MCP 的专业员工在派发时自动通过按任务启动的 `agentnave-lib` stdio bridge 接入八家 CLI，不修改各 CLI 的原生账号配置，并随任务退出回收下游进程树。
+## Skills and MCP library
 
+The Specialists settings page provides three tabs: **Specialists**, **Skills**, and **MCPs**. The service reads `library.json` and `library-keys.json` read-only from the data root. Agents use `specialist_library` to read a safe snapshot or submit an atomic proposal awaiting user confirmation, and can bundle a new specialist's seat, persona, Skills, and MCPs into a single proposal for one-click creation. Skill bindings still live in `bot.skills` inside `bots.json`: paths are verified before execution, and the specialist receives each `SKILL.md` frontmatter `name`, `description` summary, and absolute path, reading the full body on demand. Specialists bound to local stdio MCPs are automatically wired into all eight CLIs at dispatch time through a per-task `agentnave-lib` stdio bridge without modifying each CLI's native account config, and downstream process trees are cleaned up when the task exits.
 
-| 入口 | 用户决定 | AgentNave 负责 |
+| Area | User decides | AgentNave handles |
 | --- | --- | --- |
-| 专业员工 | 名称、职责、人设，从已有技能库选择所需 Skill | 保存身份与技能引用，显示缺失项 |
-| 固定工位 | 这位员工专用的客户端、账号、模型、档位与备选 | 员工只用自己的固定工位，与普通工位互不相通。沿用该账号的额度与并发限制；没设工位或账号已删除时明确阻止 |
-| 客户端 | 原账号、首次启用和必要的登录授权 | 先找已有环境，明确显示可用、待登录、需选择或不支持 |
-| 记忆 | 通用记忆和专业员工两个根目录 | 默认由 AGN 管理，允许分别迁移。无需安装 Obsidian |
+| Specialist | Name, responsibilities, persona, and required Skills from the Skill library | Saves identity and Skill references; surfaces missing items |
+| Dedicated seat | Client, account, model, effort tier, and fallbacks dedicated to this specialist | Keeps the specialist strictly on its own dedicated seat, separate from regular seats. Inherits that account's quota and concurrency limits; blocks dispatch clearly if no seat is set or the account was removed |
+| Clients | Original accounts, initial opt-in, and required sign-in | Detects existing environments first and clearly shows ready, sign-in needed, selection needed, or unsupported |
+| Memory | Two root directories: general memory and specialists | Managed by AGN by default, each independently movable. No Obsidian installation required |
 
-**第一次使用**　用户建员工时选好固定工位就能派活，员工直接用其中已登录的客户端。默认账号会带上用户的全局规则、记忆、MCP 和技能；要隔离，就在客户端设置里添加独立运行环境并登录一次，再把固定工位改到它。客户端未安装、未登录或工位不可用时，指出具体客户端和原因，登录失效才重新授权。员工需要某个 MCP 或工具时，在人设里写明，并把固定工位选到配好它的账号；缺少时员工会停下报告。
+**First-time use** — Once a user creates a specialist and picks a dedicated seat, the specialist can take tasks immediately using the signed-in client in that seat. The default account inherits the user's global rules, memory, MCPs, and Skills; for isolation, add an isolated environment in client settings, sign in once, and point the dedicated seat to it. If a client is missing, signed out, or its seat is unavailable, AGN identifies the exact client and reason and only asks to re-authorize when sign-in has expired. If a specialist needs a specific MCP or tool, note it in the persona and assign its dedicated seat to an account that has it configured; if missing, the specialist stops and reports back.
 
-第二期起，员工 `id` 固定、显示名可改；旧员工绑定的客户端、账号和模型就是它的固定工位，旧目录原样保留。没设固定工位的员工可以保留身份和经验，但不能派活；同一账号可承载多位员工，人设、档案与日志按员工分开，换模型或换环境后经验仍在。通用记忆只在发起宿主开启记忆时只读附带，未开启、来源不明或授权收紧后不附带，也不开放该员工的只读检索。
+Starting in phase 2, a specialist's `id` is fixed while its display name can be changed; an existing specialist's bound client, account, and model become its dedicated seat, and legacy folders stay intact. A specialist without a dedicated seat keeps its identity and experience but cannot be dispatched. One account can host multiple specialists while keeping personas, profiles, and logs separated per specialist, and experience survives model or environment changes. General memory is attached read-only only when the calling host has memory enabled; if disabled, from an unknown source, or tightened in permissions, it is not attached and read-only search is not opened for that specialist.
 
-**办公室**　保留进度、对话记录、用量、选位和异常提示。区分「推荐」「已启动」「已完成」和「结果未知」。仅有 T3 推荐记录时停在推荐状态。能从同一任务看出是哪位员工、实际用了哪个客户端和模型。只有需要用户行动时才突出原因。
+**Office** — Preserves progress, conversation logs, usage, seat selection, and warnings. Distinguishes between **Recommended**, **Started**, **Finished**, and **Unknown result**. Tasks with only a T3 recommendation stay in the recommended state. Each task clearly shows which specialist ran and which client and model were actually used, highlighting reasons only when user action is needed.
 
-## 做梦与混合学习
+## Dreaming and hybrid learning
 
-做梦按空闲增量整理记忆，每次只碰一类范围。用户在「设置 → 记忆」里独立直选已配置的本机客户端、账号（默认账号可留空）、具体文本模型及其支持的推理档（按需选择，默认沿用原生设置），复用已有模型目录与选择器；没有配置任何工位也能设置，且不会改动其他工位。后台空闲自动整理默认关闭，开启后复用托盘周期巡检低频触发（跳过近 2 小时仍活跃的会话；距上次通用成功整理满 6 小时且攒够 3 个新空闲会话触发，满 24 小时有 1 个即兜底触发，最多回看开启后 7 天；失败后进入 1 小时冷却，改动设置或手动成功后重置）；手动「立即整理」收进高级区，与自动整理共用同一份选择。原先仅配置了旧工位（`seat`）的存量设置仍按原权限与原执行来源兼容运行，并在界面明确显示为旧选择；界面不再提供选择工位，重新直选保存时原子移除旧 `seat`。旧选择或当前直选不可用时明确提示，不擅自替换、不随机也不回落。
+Dreaming incrementally organizes memory during idle periods, touching only one scope per run. In **Settings → Memory**, users directly select a configured local client, account (leave blank for the default account), specific text model, and optional supported reasoning effort (reusing the existing model catalog and picker); this works even with no seats configured and does not modify any seats. Background idle auto-dreaming is off by default; when enabled, it piggybacks on the tray's periodic check at low frequency (skipping sessions active within the last 2 hours; triggering general memory after 6 hours since the last successful general run with at least 3 new idle sessions, or as a fallback after 24 hours with at least 1, looking back at most 7 days since enablement; entering a 1-hour cooldown after failure, reset by config changes or a successful manual run). Manual **Organize now** lives in the advanced section and shares the same selection. Legacy configs that only specify an old `seat` keep working under their original permissions and execution source and are clearly labeled as legacy in the UI; the UI no longer lets you pick a seat, and saving a new direct selection atomically removes the old `seat`. When a legacy or current direct selection is unavailable, AGN reports it clearly without substituting, randomizing, or falling back.
 
-每次先由服务给出计划，再按项串行：
+Each run starts with a plan from the service, then executes items serially:
 
-- 通用记忆一项（`bot` 为 `null`，范围是 `general`），仅在存在未处理且满足空闲条件的新来源时列入；无新来源时不列，实现零模型调用。
-- 专业员工按项目范围各列一项，只列有新材料或上次没写完的范围；没有新材料的员工不列，总管不参与。
+- One item for general memory (`bot` is `null`, scope `general`), included only when unprocessed idle sources exist; omitted when there are no new sources, achieving zero model calls.
+- One item per specialist project scope that has new material or unfinished writes from the last run; specialists without new material are skipped, and the legacy steward does not participate.
 
-一项就是一个独立上下文。服务只运行这一项并等它结算完再回答，不排队、不重试；托盘跑完一项再跑下一项，某项结果未知时这一轮就停。未配置执行目标或组合无效时拒绝运行；运行中不换模型、不自选权限、不覆盖路径，继续沿用各家原生权限与健康检查。启动不等于完成，结果以服务结算为准。
+Each item runs in an isolated context. The service runs that single item and waits for it to settle before returning, with no queueing or retries; the tray runs one item after another and stops the batch if any item ends with an unknown result. Runs are refused if no execution target is configured or the combination is invalid; during a run, the service never swaps models, overrides permissions, or redirects paths, preserving each provider's native permissions and health checks. Starting a run does not mean it succeeded; the service's settled result is authoritative.
 
-通用记忆的模型改动先落在临时工作副本里，服务核对 `[stated]` 行有没有被悄悄删掉（原话保护）、页面形态和读取后是否被别处改过，通过才写回记忆根，冲突就不落盘并说明。改动历史仍由托盘记进 `memory-history/general.jsonl`，撤销按那一行反着执行（没有撤销界面）。梦境日记写进数据根的 `dreams/`，只记看过哪些来源、改了哪几行。
+Model edits to general memory land in a temporary working copy first. The service verifies that no `[stated]` lines were silently dropped (user-statement protection), checks page structure, and confirms nothing changed on disk since reading; only then does it write back to the memory root, refusing to write on conflict and explaining why. Change history is still recorded by the tray in `memory-history/general.jsonl`, and undo replays that entry in reverse (with no separate undo UI). Dream journals are written under `dreams/` in the data root, recording only which sources were read and which lines changed.
 
-专业员工的整理只交建议，写文件只有服务能做。建议要带目标员工、项目范围、读到的版本、来源和可核实证据。至少两条不同可信来源、能说清适用条件的方法才进 `methods.md`；无法核实或只成功过一次的观察留在原项目日志，带项目路径、仓库标识、私密内容和凭据的建议直接拒绝。过时或冲突可以撤回。并发改动不覆盖并回报冲突；重跑先核对已落盘的内容和历史，只补缺项。共享日记只记范围、来源标识和结果计数，不抄正文。
+For specialists, dreaming produces proposals only; only the service writes files. Each proposal must include the target specialist, project scope, read version, sources, and verifiable evidence. Only methods backed by at least two distinct trusted sources with clear applicability conditions graduate into `methods.md`; unverifiable or single-success observations stay in the project log, and proposals containing project paths, repository identifiers, private data, or credentials are rejected outright. Outdated or conflicting entries can be retracted. Concurrent modifications are never overwritten and report a conflict; reruns check persisted content and history first and only fill missing items. Shared journals record only scope, source IDs, and result counts, never raw body text.
 
-做梦不改规则、Skill 或员工人设；员工范围不写通用页，通用范围不写员工目录。在途做梦计入 `restart_safe`，服务不会被热切换，托盘升级也会等它结束。中断只留下已经写入的记录，之后从落盘材料重新核对，不恢复旧调用。预览版不跑、不写。这一期只从已落盘的材料整理，不表示任何存量数据已经被整理过。
+Dreaming never modifies rules, Skills, or specialist personas; specialist scopes never write to general pages, and general scope never writes to specialist directories. In-flight dreaming counts toward `restart_safe`, preventing service hot-swaps and making tray upgrades wait for completion. Interruptions leave only already-written records; subsequent runs reconcile from persisted files instead of resuming old invocations. Preview builds do not run or write. This phase organizes only persisted material and does not imply that existing historical data has already been organized.
 
-## 从托盘移走什么
+## What moves out of the tray
 
-- 聊天回到宿主。去掉新开、续接、转交到内嵌聊天终端及 Bot 调教终端。保留必要的账号登录终端、后台执行、进程监督和跨宿主工作区交接。
-- 原 Bot 的人设与经验随员工保留。撤掉总管、建 Bot 提议卡、办公室中全部旧 Bot 房间界面路径（含总管、列表、搜索、旧链接与状态恢复等）、团队名单和多层派活，不开放新入口。本地历史、员工与总管资产、旧房间按天清理豁免及服务收尾兼容仍保留在磁盘与后端，不影响办公室普通任务、会议、工作区和后台派发。
-- 设置页、引导、菜单、快捷入口与宿主工具说明一起调整。历史中的旧称照原记录显示。员工出错仍由主管处理，不增加一个新的对话中心。
+- Chat returns to the host. New chats, continuations, handoffs to embedded chat terminals, and bot-tuning terminals are removed. Necessary account login terminals, background execution, process supervision, and cross-host workspace handoffs remain.
+- Legacy bot personas and experience remain with specialists. The steward, bot-creation proposal cards, all legacy bot-room UI paths in the office (including steward, lists, search, old links, and state restoration), team rosters, and multi-layer delegation are removed with no new entry points. Local history, specialist and steward assets, daily retention exemptions for old rooms, and backend closing compatibility remain on disk and in the service without affecting regular office tasks, meetings, workspaces, or background dispatch.
+- Settings pages, onboarding, menus, shortcuts, and host tool descriptions are updated together. Legacy names in history stay as originally recorded. Specialist errors are still handled by the supervisor rather than adding a new chat center.
 
-## 交付顺序和验收
+## Delivery order and acceptance
 
-每一步只在满足右侧条件后切换对应入口。先保障旧数据能读，再撤入口。各阶段均保留旧数据，不要求用户重新创建员工。
+Each step switches its entry points only after the right-hand criteria are met. Keep legacy data readable first, then retire old entry points. Every stage preserves legacy data without requiring users to recreate specialists.
 
-| 顺序 | 从用户入口验收 |
+| Order | User-facing acceptance |
 | --- | --- |
-| 1 · 收回托盘聊天入口 | 用带旧 Bot、总管、房间及未结任务的数据升级。验证过渡版本在有未处理消息时暂缓更新。收尾后确认旧数据与清理豁免保留在本地、办公室旧 Bot 房间界面路径（含总管、列表/搜索/旧链接/状态恢复）已撤除且旧入口不能发话，跳版中断有提示；登录、后台派活、普通任务、普通会议、工作区和交接仍能完成 |
-| 2 · 解开账号绑定 | 两位员工共用同一环境且各有档案。删除运行环境后员工仍在。换模型保留经验，遇到两个同源环境不会选错账号 |
-| 3 · 发现与执行 | 用同一组任务验证点名、自动匹配、无人匹配、缺技能、缺环境和禁止派发。T3 与普通宿主各验一次，覆盖纯 T3 配置、同类客户端、混合批次和不可读的技能引用。每项只交给一个执行方 |
-| 4 · 分开项目经验 | 同一员工在两个项目及同项目的不同工作树间切换。只带走通用方法。切换存储位置后重启核对；迁移失败可继续用原目录 |
-| 5 · 混合学习与做梦 | 在记忆页独立直选已配置的本机客户端、账号、具体文本模型与可选推理档（无工位也能配置；存量仅 `seat` 配置兼容显示并在重选时原子移除），手动或到点各跑一次。通用记忆与每位有新材料员工的范围分别整理，一项一个独立上下文、按项串行；核对无效/不可用选择拒绝、来源、用户原话保护、并发冲突、重复执行、中断恢复与撤销，只整理有新材料的员工 |
-| 6 · 清理配置路径 | 从新装到第一次交付，再增加第二位员工。已有环境能复用，不重复登录；日常路径无需理解 Bot、旧账号绑定或下级派活 |
+| 1 · Pull chat entry points out of the tray | Upgrade using data with legacy bots, steward, rooms, and unfinished tasks. Verify the transition release holds updates when unprocessed messages exist. After wrap-up, confirm legacy data and cleanup exemptions remain locally, legacy bot-room office UI paths (steward, lists/search/old links/state restoration) are removed and old entry points cannot send messages, and version-skip interruptions show a notice; sign-in, background dispatch, regular tasks, regular meetings, workspaces, and handoffs still work |
+| 2 · Decouple account bindings | Two specialists share one environment with separate profiles. Removing a runtime environment leaves the specialists intact. Changing models keeps experience, and two environments from the same source never mix up accounts |
+| 3 · Discovery and execution | Verify named calls, auto-matching, no-match, missing Skills, missing environments, and disallowed dispatch with the same task set. Test once on T3 and once on a regular host, covering T3-only setups, same-family clients, mixed batches, and unreadable Skill references. Each item goes to exactly one executor |
+| 4 · Separate project experience | Switch the same specialist across two projects and across different worktrees of the same project. Only general methods carry over. Move storage locations and verify after restart; if migration fails, the original directory remains usable |
+| 5 · Hybrid learning and dreaming | In the Memory page, directly select a configured local client, account, text model, and optional reasoning effort (works without seats; legacy `seat`-only configs display with compatibility and remove `seat` atomically on re-save), and run once manually and once on schedule. General memory and each specialist with new material are organized separately in isolated serial contexts; verify rejection of invalid/unavailable selections, sources, user-statement protection, concurrent conflicts, reruns, interrupted recovery, and undo, touching only specialists with new material |
+| 6 · Clean up setup paths | Go from fresh install to first delivery, then add a second specialist. Existing environments are reused without re-signing in; daily flows require no knowledge of bots, legacy account bindings, or sub-delegation |
 
-`bots.json` 严格区分 v1、v2 与 v3：v1 保持客户端、账号与模型必填；v2 允许未绑定员工；v3 顶层新增必填唯一真源 `root`（绝对路径，默认 `~/.agentnave-bots`，v1/v2 不接受 `root`）且不允许保留单员工 `dir`。旧 v1/v2 仍可读历史与资产、不自动升级，但未升级前不能写入新的项目经验或执行历史导入。首次保存员工或切换员工根目录时，由托盘在可核实的停写窗口（`update-guard.json` 与 `bots-migration.json`）内核验本机私有服务与所有已连接端均报告整数 `bots_version: 3`、先复制校验归并遗留 `dir` 后原子提交 `bots.json`；原目录保留、不自动删除。通用记忆根与专业员工根禁止重合或嵌套，切换目标须为已存在的空普通目录。旧版（含 v1.19.1 及只支持 v1/v2 的版本）会拒绝 v3 写入，升级前须收尾旧任务和队列；升至 v3 后回退旧版存在无法无损降级与不能写入的风险，不要把旧目录当作最新副本回填。迁移若中断会保留 `bots-migration.json`，重启托盘后按 `bots.json` 是否已提交自动核验恢复或撤回本次新建复制件。旧版给干净环境写过的目录权限没有逐项归属记录，升级后原样保留并提示，不自动撤销。
+`bots.json` strictly separates v1, v2, and v3: v1 requires client, account, and model; v2 allows unbound specialists; v3 adds a required top-level single source of truth `root` (absolute path, default `~/.agentnave-bots`; rejected in v1/v2) and forbids per-specialist `dir`. Legacy v1/v2 files remain readable for history and assets without automatic migration, but cannot write new project experience or import execution history until upgraded. On the first specialist save or specialist root move, the tray verifies inside a verifiable write-pause window (`update-guard.json` and `bots-migration.json`) that the local private service and all connected clients report integer `bots_version: 3`, copies and verifies any legacy `dir` entries, and atomically commits `bots.json`; original directories are kept and never deleted automatically. General memory root and specialist root must not overlap or nest, and a move target must be an existing empty regular directory. Older versions (including v1.19.1 and v1/v2-only builds) reject v3 writes, so finish legacy tasks and queues before upgrading; rolling back after upgrading to v3 cannot downgrade losslessly and cannot write, so do not backfill old directories as current copies. If migration is interrupted, `bots-migration.json` remains and the next tray launch automatically verifies recovery or rolls back newly created copies based on whether `bots.json` was committed. Directory permissions previously written for clean environments have no per-item ownership log, so they are preserved with a notice on upgrade rather than revoked automatically.
 
-**成效判断**　优先观察新增员工需要的登录次数、点名是否被兑现、推荐之后能确认的实际启动与交付、换项目后是否带入无关经验。没有执行证据的样本单列，不计作完成。
+**Measuring success** — Watch how many sign-ins are needed to add a specialist, whether named calls are honored, whether recommendations lead to verifiable launches and deliveries, and whether switching projects leaks unrelated experience. Samples without execution evidence are listed separately and not counted as complete.

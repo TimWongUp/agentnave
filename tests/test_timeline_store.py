@@ -241,3 +241,59 @@ async def test_disk_error_and_untrusted_path(tmp_path: Path) -> None:
     store.bind("two", Task("../outside", "t", "pi"))
     await store.close()
     assert not (tmp_path / "timelines").exists()
+
+
+async def test_deepseek_standalone_finish_over_line_limit_is_masked_and_chunked(
+    tmp_path: Path,
+) -> None:
+    store = Timelines(tmp_path)
+    writer = store.bind("ds", Task("c", "t", "deepseek"))
+    adapter = get_adapter("deepseek")
+    secret_tail = "supersecretvalue987654321"
+    # Over 16 KiB UTF-8 (> LINE_LIMIT) with a credential crossing the 1000-char tail cut.
+    raw = "中文" * 3500 + f"\nAPI_KEY={secret_tail}\n" + "x" * 990
+    event: dict[str, object] = {"type": "text", "text": raw}
+    for update in adapter.timeline(event, adapter.activity(event)):
+        writer.emit(update)
+    await store.close()
+    rows = read(tmp_path)
+    assert not any(e["kind"] == "gap" for e in rows)
+    body = "".join(str(e["data"].get("text", "")) for e in rows if e["kind"] == "assistant")
+    assert secret_tail not in body
+    assert body.startswith("中文" * 100) and body.endswith("x" * 990)
+    assert "****" in body
+    assert rows[-1]["data"] == {"phase": "finished"}
+
+
+async def test_oversized_standalone_finish_records_gap_without_closing_writer(
+    tmp_path: Path,
+) -> None:
+    store = Timelines(tmp_path)
+    writer = store.bind("ds", Task("c", "t", "deepseek"))
+    adapter = get_adapter("deepseek")
+    huge: dict[str, object] = {"type": "text", "text": "x" * 160_000}
+    for update in adapter.timeline(huge, adapter.activity(huge)):
+        writer.emit(update)
+    writer.emit(Update("tool", "a", "finish", "succeeded"))
+    await store.close()
+    rows = read(tmp_path)
+    assert any(e["kind"] == "gap" and e["data"] == {"reason": "truncated"} for e in rows)
+    assert not any(e["kind"] == "gap" and e["data"] == {"reason": "overflow"} for e in rows)
+    assert rows[-2]["kind"] == "tool"
+    assert rows[-1]["data"] == {"phase": "finished"}
+
+
+async def test_interleaved_phase_or_tool_does_not_duplicate_large_finish(
+    tmp_path: Path,
+) -> None:
+    store = Timelines(tmp_path)
+    writer = store.bind("cx", Task("c", "t", "codex"))
+    text = "a" * 24_000
+    writer.emit(Update("assistant", "m", "append", data={"text": text}))
+    writer.emit(Update("phase", state="running", data={"phase": "processing_updates"}))
+    writer.emit(Update("assistant", "m", "finish", data={"text": text}))
+    await store.close()
+    rows = read(tmp_path)
+    body = "".join(str(e["data"].get("text", "")) for e in rows if e["kind"] == "assistant")
+    assert len(body) == len(text)
+    assert rows[-1]["data"] == {"phase": "finished"}

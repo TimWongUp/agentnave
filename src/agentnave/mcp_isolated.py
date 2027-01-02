@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -109,6 +110,26 @@ def isolated_item_payload(item: IsolatedListItem) -> IsolatedDirItemPayload:
     return payload
 
 
+def isolated_item_payloads(
+    conversations: Conversations, items: list[IsolatedListItem], workspace_id: str
+) -> list[IsolatedDirItemPayload]:
+    """List items, marking those whose latest task was cut short by its host closing. Its
+    session is shown only when that task ran for workspace_id, whoever made the directory."""
+    payloads = [isolated_item_payload(item) for item in items]
+    try:
+        cut = conversations.db.interrupted_isolations(item.id for item in items)
+    except OSError:
+        logging.getLogger(__name__).warning("Could not read interrupted tasks", exc_info=True)
+        return payloads
+    for payload in payloads:
+        if (task := cut.get(payload["id"])) is None:
+            continue
+        payload["interrupted_reason"] = "host_closed"
+        if task.session_id and task.workspace == workspace_id:
+            payload["session_id"] = task.session_id
+    return payloads
+
+
 async def attach_handoff_isolated_dirs(
     result: dict[str, Any],
     conversations: Conversations,
@@ -123,9 +144,11 @@ async def attach_handoff_isolated_dirs(
             f"Could not read isolated directories for workspace {workspace_id}: {exc}"
         )
         return
-    result["isolated_dirs"] = [
-        isolated_item_payload(replace(item, own_workspace=own_workspace)) for item in items
-    ]
+    result["isolated_dirs"] = isolated_item_payloads(
+        conversations,
+        [replace(item, own_workspace=own_workspace) for item in items],
+        workspace_id,
+    )
 
 
 def _release_payload(released: ReleaseResult) -> IsolatedDirsPayload:
@@ -211,7 +234,7 @@ async def isolated_dirs(
                     conversations.isolated.list_for_repo, Path(cwd), workspace_id
                 )
             )
-            return {"items": [isolated_item_payload(item) for item in items]}
+            return {"items": isolated_item_payloads(conversations, items, workspace_id)}
         assert id is not None
         released = await asyncio.to_thread(
             conversations.isolated.release,

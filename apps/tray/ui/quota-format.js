@@ -1,5 +1,5 @@
 "use strict";
-// Subscription quota as the usage page cards and the menu bar strip both read it (ADR-0145): one
+// Subscription quota as the usage page cards and the menu bar panel both read it (ADR-0145): one
 // pool per CLI, the share left, the pace against the window's time, window names and reset times.
 // The reading and the pooling follow T3 Code's (MIT); no code is copied.
 {
@@ -24,8 +24,8 @@
   function windowName(w) {
     const m = Number(w.minutes) || 0;
     const base = m === 300 ? L("5 小时", "5 hours") : m === 10080 ? L("每周", "Weekly")
-      : m % 1440 === 0 ? L(`${m / 1440} 天`, `${m / 1440} days`)
-        : m % 60 === 0 ? L(`${m / 60} 小时`, `${m / 60} hours`) : L(`${m} 分钟`, `${m} min`);
+      : m % 1440 === 0 ? AN.plural(m / 1440, "{count} 天", "{count} day", "{count} days")
+        : m % 60 === 0 ? AN.plural(m / 60, "{count} 小时", "{count} hour", "{count} hours") : L(`${m} 分钟`, `${m} min`);
     return w.model ? `${base} · ${w.model}` : base;
   }
   function resetText(ms, now) {
@@ -36,8 +36,9 @@
     const hours = Math.floor(minutes / 60);
     if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后重置`, `Resets in ${hours}h ${minutes % 60}m`);
     const d = new Date(ms), time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const enDate = AN.formatDate ? AN.formatDate(d, { month: "short", day: "numeric" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
     return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} 重置`,
-      `Resets ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
+      `Resets ${enDate} ${time}`);
   }
   // How long until `ms`, to the minute under a day and to the hour beyond.
   function duration(ms, now) {
@@ -75,10 +76,11 @@
       const answered = members.filter(a => a.groups?.length);
       const many = answered.length > 1;
       const named = a => (members.length > 1 ? accountName(a) : null);
+      const errText = a => AN.i18nCodes?.quotaError?.(a) || a.error || "";
       const notes = members.filter(a => !answered.includes(a)).map(a => ({
-        name: named(a), text: a.error || L("查询中…", "Checking…"),
+        name: named(a), text: errText(a) || L("查询中…", "Checking…"),
       }));
-      const stale = answered.filter(a => a.error).map(a => ({ name: named(a), text: a.error }));
+      const stale = answered.filter(a => a.error || a.error_code).map(a => ({ name: named(a), text: errText(a) }));
       const found = new Map();
       for (const a of answered) for (const g of a.groups) for (const w of g.windows || []) {
         const key = `${w.minutes}|${w.model || ""}|${g.name || ""}`;
@@ -110,7 +112,7 @@
     }).filter(p => p.windows.length || p.notes.length);
   }
   // A note as one line: whose it is, then what it says.
-  const noteText = n => (n.name ? `${n.name}：${n.text}` : n.text);
+  const noteText = n => (n.name ? L(`${n.name}：${n.text}`, `${n.name}: ${n.text}`) : n.text);
   const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
   const amount = item => {
     const cost = Number(item.cost_usd) || 0;

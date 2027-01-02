@@ -8,6 +8,8 @@
     antigravity: "Antigravity CLI",
     pi: "Pi Coding Agent",
     deepseek: "DeepSeek Harness",
+    opencode: "OpenCode",
+    acp: "ACP CLI",
     zcode: "ZCode",
   };
   // The user's freezes of one CLI, by account and model; "*" is every one of them.
@@ -54,8 +56,12 @@
   function recovery(item, L) {
     if (item.code === "auth") return L("重新登录后点“立即恢复”", "Sign in again, then select “Resume now”");
     const date = new Date(item.until), now = new Date();
-    const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-    const day = date.toDateString() === now.toDateString() ? "" : `${date.toLocaleDateString()} `;
+    const time = AN.formatTime
+      ? AN.formatTime(date, { hour: "2-digit", minute: "2-digit", hour12: false })
+      : date.toLocaleTimeString(L("zh-CN", "en-US"), { hour: "2-digit", minute: "2-digit", hour12: false });
+    const day = date.toDateString() === now.toDateString()
+      ? ""
+      : `${AN.formatDate ? AN.formatDate(date) : date.toLocaleDateString(L("zh-CN", "en-US"))} `;
     if (item.code === "frozen") return L(`${day}${time} 自动恢复`, `Resumes automatically at ${day}${time}`);
     if (item.code === "billing")
       return L(`充值或处理账单后点“立即恢复”（否则约 ${day}${time} 自动重试）`, `Top up or settle billing, then select “Resume now” (otherwise retries around ${day}${time})`);
@@ -90,7 +96,14 @@
       const texts = [...grouped.values()].map(group => {
         const first = group[0], models = group.filter(row => row.model).length;
         const scopes = group.filter(row => row.quotaGroup).map(row => row.quotaGroup);
-        const affected = [models ? L(`${models} 个模型暂停派活`, `${models} model${models === 1 ? "" : "s"} paused`) : "", ...scopes.map(name => L(`${name} 暂停派活`, `${name} paused`))];
+        const affected = [
+          models
+            ? (AN.plural
+              ? AN.plural(models, "{count} 个模型暂停派活", "{count} model paused", "{count} models paused")
+              : L(`${models} 个模型暂停派活`, `${models} model${models === 1 ? "" : "s"} paused`))
+            : "",
+          ...scopes.map(name => L(`${name} 暂停派活`, `${name} paused`)),
+        ];
         if (group.some(row => !row.model && !row.quotaGroup)) affected.unshift(L("暂停派活", "Dispatch paused"));
         const comma = L("，", ", ");
         return `${name(first, data.accounts)} ${reason(first.item, L)}${comma}${affected.filter(Boolean).join(L("、", ", "))}${comma}${recovery(first.item, L)}`;

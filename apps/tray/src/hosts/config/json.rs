@@ -32,7 +32,7 @@ pub(super) fn clean_json(raw: &str) -> Result<String, String> {
                     i += 1;
                 }
                 if i + 1 >= bytes.len() {
-                    return Err("JSONC 注释未闭合".into());
+                    return Err(text("JSONC 注释未闭合", "Unclosed JSONC comment").into());
                 }
                 bytes[i] = b' ';
                 bytes[i + 1] = b' ';
@@ -62,7 +62,7 @@ pub(super) fn clean_json(raw: &str) -> Result<String, String> {
         }
         i += 1;
     }
-    String::from_utf8(bytes).map_err(|_| "JSONC 编码无效".into())
+    String::from_utf8(bytes).map_err(|_| text("JSONC 编码无效", "Invalid JSONC encoding").into())
 }
 
 pub(super) type JsonField = (String, Range<usize>, Range<usize>);
@@ -76,9 +76,13 @@ pub(super) fn json_fields_cleaned(clean: &str) -> Result<Vec<JsonField>, String>
     let mut i = b
         .iter()
         .position(|c| !c.is_ascii_whitespace())
-        .ok_or("JSON 对象为空")?;
+        .ok_or(text("JSON 对象为空", "Empty JSON object"))?;
     if b[i] != b'{' {
-        return Err("JSON MCP 配置必须为对象".into());
+        return Err(text(
+            "JSON MCP 配置必须为对象",
+            "The JSON MCP configuration must be an object",
+        )
+        .into());
     }
     i += 1;
     let mut out = Vec::new();
@@ -94,7 +98,7 @@ pub(super) fn json_fields_cleaned(clean: &str) -> Result<Vec<JsonField>, String>
         }
         let start = i;
         if b.get(i) != Some(&b'"') {
-            return Err("JSON 键无效".into());
+            return Err(text("JSON 键无效", "Invalid JSON key").into());
         }
         i += 1;
         while i < b.len() && b[i] != b'"' {
@@ -104,15 +108,20 @@ pub(super) fn json_fields_cleaned(clean: &str) -> Result<Vec<JsonField>, String>
             i += 1;
         }
         i += 1;
-        let key = serde_json::from_str(&clean[start..i]).map_err(|_| "JSON 键无效")?;
+        let key = serde_json::from_str(&clean[start..i])
+            .map_err(|_| text("JSON 键无效", "Invalid JSON key"))?;
         if out.iter().any(|f: &JsonField| f.0 == key) {
-            return Err("JSON 键重复，需手动处理".into());
+            return Err(text(
+                "JSON 键重复，需手动处理",
+                "Duplicate JSON key. Resolve it manually",
+            )
+            .into());
         }
         while b.get(i).is_some_and(u8::is_ascii_whitespace) {
             i += 1;
         }
         if b.get(i) != Some(&b':') {
-            return Err("JSON 缺少冒号".into());
+            return Err(text("JSON 缺少冒号", "Missing colon in JSON").into());
         }
         i += 1;
         while b.get(i).is_some_and(u8::is_ascii_whitespace) {
@@ -123,8 +132,8 @@ pub(super) fn json_fields_cleaned(clean: &str) -> Result<Vec<JsonField>, String>
             serde_json::Deserializer::from_str(&clean[i..]).into_iter::<serde::de::IgnoredAny>();
         stream
             .next()
-            .ok_or("JSON 值缺失")?
-            .map_err(|_| "JSON 值无效")?;
+            .ok_or(text("JSON 值缺失", "Missing JSON value"))?
+            .map_err(|_| text("JSON 值无效", "Invalid JSON value"))?;
         i += stream.byte_offset();
         out.push((key, value_start..i, start..i));
     }
@@ -173,7 +182,8 @@ pub(super) fn json_patch(
     step: &str,
     eol: &str,
 ) -> Result<String, String> {
-    let original: Value = serde_json::from_str(&clean_json(raw)?).map_err(|_| "JSON 解析失败")?;
+    let original: Value = serde_json::from_str(&clean_json(raw)?)
+        .map_err(|_| text("JSON 解析失败", "Failed to parse JSON"))?;
     if original == *desired {
         return Ok(raw.into());
     }
@@ -242,7 +252,9 @@ pub(super) fn json_set(
         }
     } else if let Some(value) = value {
         let clean = clean_json(raw)?;
-        let end = clean.rfind('}').ok_or("JSON 对象未闭合")?;
+        let end = clean
+            .rfind('}')
+            .ok_or(text("JSON 对象未闭合", "Unclosed JSON object"))?;
         let field_indent = fields
             .first()
             .and_then(|f| line_indent(raw, f.2.start))

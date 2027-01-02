@@ -747,6 +747,7 @@ def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[s
         else:
             backup = Path(tempfile.mkdtemp(prefix="backup-", dir=layout.control))
             record = backup_switch(layout, backup, build, schema)
+        refuse_live_work(layout)
         write_json(layout.journal, record)
     except BaseException:
         # An interrupt just after publication must leave the published recovery point intact.
@@ -757,7 +758,6 @@ def prepare_switch(layout: Layout, candidate: Path, build: Build, schema: list[s
             if stopped:
                 open_app(layout)
         raise
-    refuse_live_work(layout)
     run(
         candidate / "Contents/MacOS/agentnave-tray",
         "--activate-embedded-service",

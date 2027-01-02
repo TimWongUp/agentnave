@@ -146,6 +146,12 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// outside the lock; successful updates made during a probe keep their verified versions.
 /// A later probe can still observe external version changes.
 pub fn detected(refresh: bool, codex_source: impl Fn() -> Option<String> + Sync) -> Value {
+    // A test run would start this machine's own CLIs, with the account and settings of whichever
+    // session the developer runs it from.
+    if cfg!(test) {
+        let absent = PROVIDERS.map(|provider| (provider.to_owned(), failure(provider, None, "")));
+        return Value::Object(absent.into_iter().collect());
+    }
     detected_with(
         refresh,
         &CACHE,
@@ -178,7 +184,16 @@ fn detected_with(
         probes
             .into_iter()
             .map(|(provider, probe)| {
-                let failed = || failure(provider, None, "探测异常结束");
+                let failed = || {
+                    failure(
+                        provider,
+                        None,
+                        crate::preferences::general::text(
+                            "探测异常结束",
+                            "Detection exited unexpectedly",
+                        ),
+                    )
+                };
                 (provider, probe.join().unwrap_or_else(|_| failed()))
             })
             .collect()
@@ -719,9 +734,74 @@ fn probe_zcode() -> Value {
         "native":{"model":null,"effort":null},"models":models,"efforts":[]})
 }
 
+pub(crate) fn find_binary(name: &str) -> Option<PathBuf> {
+    find(name)
+}
+
+fn probe_opencode() -> Value {
+    let Some(path) = find("opencode") else {
+        return failure("opencode", None, "");
+    };
+    json!({
+        "installed": true,
+        "path": path,
+        "source": "opencode-binary",
+        "error": null,
+        "native": {"model": null, "effort": null},
+        "models": [],
+        "efforts": []
+    })
+}
+
+fn probe_acp() -> Value {
+    let root = crate::data_files::data_root();
+    let doc = crate::acp_profiles::read(&root)
+        .unwrap_or_else(|_| crate::acp_profiles::default_document());
+    let mut models: Vec<Value> = Vec::new();
+    let mut first_path: Option<PathBuf> = None;
+    if let Some(profiles) = doc["profiles"].as_object() {
+        for profile in profiles.values() {
+            if first_path.is_none()
+                && let Some(exe) = profile["command"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(Value::as_str)
+            {
+                first_path = crate::acp_profiles::probe_executable(exe);
+            }
+            if let Some(list) = profile["models"].as_array() {
+                for item in list {
+                    if let Some(id) = item.as_str() {
+                        models.push(json!({"id": id, "label": id}));
+                    }
+                }
+            }
+        }
+    }
+    let path = first_path.or_else(|| find("acp"));
+    let Some(path) = path else {
+        return failure("acp", None, "");
+    };
+    json!({
+        "installed": true,
+        "path": path,
+        "source": "acp-profiles",
+        "error": null,
+        "native": {"model": null, "effort": null},
+        "models": models,
+        "efforts": []
+    })
+}
+
 fn probe(provider: &str, codex_source: &impl Fn() -> Option<String>) -> Value {
     if provider == "zcode" {
         return probe_zcode();
+    }
+    if provider == "opencode" {
+        return probe_opencode();
+    }
+    if provider == "acp" {
+        return probe_acp();
     }
     let binary = match provider {
         "antigravity" => "agy",
@@ -889,7 +969,11 @@ fn listed_models(
             })
             .and_then(|(source, models)| {
                 if models.is_empty() {
-                    Err("Pi 没有列出可用模型，请先运行 pi /login 或配置 auth.json".to_owned())
+                    Err(crate::preferences::general::text(
+                        "Pi 没有列出可用模型，请先运行 pi /login 或配置 auth.json",
+                        "Pi did not list any available models; run `pi /login` or configure auth.json first",
+                    )
+                    .to_owned())
                 } else {
                     Ok((source, models))
                 }
@@ -914,7 +998,7 @@ fn listed_models(
             }
             ("help", models)
         }),
-        _ => Err("未知 CLI".to_owned()),
+        _ => Err(crate::preferences::general::text("未知 CLI", "Unknown CLI").to_owned()),
     }
 }
 

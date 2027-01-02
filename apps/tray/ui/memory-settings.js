@@ -1,6 +1,6 @@
 "use strict";
 {
-  const { h, $, L, load, post } = AN;
+  const { h, $, L, plural, load, post } = AN;
   const root = $("memory-settings");
 
   let memoryData = null;
@@ -150,12 +150,12 @@
     });
     const preview = h("pre.memory-l0", { id: "memory-l0", hidden: true });
     const toggle = h("button", { type: "button", disabled, id: "memory-preview", "aria-controls": "memory-l0", "aria-expanded": "false" },
-      L("预览常驻块（L0）", "Preview resident block (L0)"));
+      L("预览常驻块（L0）", "Preview always-loaded summary (L0)"));
     toggle.addEventListener("click", async () => {
       if (preview.hidden) {
         toggle.disabled = true;
         try { preview.textContent = (await load("/app/memory/l0")).text; }
-        catch (err) { say(err.message || L("无法读取常驻块", "Cannot load resident block"), true); return; }
+        catch (err) { say(err.message || L("无法读取常驻块", "Cannot load always-loaded summary"), true); return; }
         finally { toggle.disabled = false; }
       }
       preview.hidden = !preview.hidden;
@@ -163,6 +163,8 @@
     });
     return h("div.s-row.is-stack", {}, h("div.s-control", {}, open, toggle), preview);
   }
+
+  const specialistsOn = () => AN.extensions?.()?.specialists !== false;
 
   function renderRootRows(disabled) {
     const memoryPath = typeof memoryData?.root === "string" ? memoryData.root : "";
@@ -177,20 +179,20 @@
         onPick: pickAndRelocate,
       }),
       memoryTools(disabled),
-      renderRootRow({
+      ...(specialistsOn() ? [renderRootRow({
         id: "specialist",
         label: L("专业员工", "Specialists"),
         path: botsPath,
         disabled: disabled || botsBlocked,
         onPick: pickAndSwitchSpecialists,
-      }),
+      })] : []),
     ];
   }
 
   // A migration under way or a damaged file blocks writes, so it stays in plain sight.
   function renderSpecialistNotes() {
     const blocked = memoryData?.bots_migration || memoryData?.bots_error;
-    return typeof blocked === "string" && blocked
+    return specialistsOn() && typeof blocked === "string" && blocked
       ? [h("div.s-alert.is-warn.specialist-root-note", {}, h("div.s-alert-body", {}, blocked))]
       : [];
   }
@@ -211,8 +213,10 @@
     return [
       h("div.s-alert.is-warn.memory-conflict-note", {},
         h("div.s-alert-body", {},
-          h("span", {}, L(
+          h("span", {}, plural(
+            copies.length,
             `检测到 ${copies.length} 个云同步冲突副本，建议打开目录合并清理：`,
+            `Found ${copies.length} cloud sync conflict copy. Open the folder to merge and clean up: `,
             `Found ${copies.length} cloud sync conflict copies. Open the folder to merge and clean up: `,
           )),
           h("code.is-mono.memory-conflict-list", {}, listText)),
@@ -223,7 +227,7 @@
   // Switching the specialist folder upgrades a v1/v2 file: say so beside that button.
   function renderUpgradeRow() {
     const version = memoryData?.bots_version;
-    if (renderSpecialistNotes().length || !Number.isInteger(version) || version >= 3) return [];
+    if (!specialistsOn() || renderSpecialistNotes().length || !Number.isInteger(version) || version >= 3) return [];
     return [h("div.s-row.specialist-upgrade-note", {}, h("span.s-muted", {}, L(
       "更换专业员工目录后，旧版应用不能再写入员工经验。",
       "After changing the specialists folder, older app versions can no longer write specialist experience.",
@@ -324,7 +328,7 @@
     const stem = pageStem(name);
     if (page.fixed) {
       return h("div.s-row.is-compact", { "data-page": name }, h("span.s-label.memory-page-name", { title: name }, stem),
-        h("span.s-muted.memory-page-desc", {}, L("常驻页", "Resident page")));
+        h("span.s-muted.memory-page-desc", {}, L("常驻页", "Always-loaded page")));
     }
     const description = descDrafts.get(name) ?? (page.description || "");
     const input = descField(`page/${name}/description`, description, L("说明", "Description"), disabled,
@@ -389,7 +393,7 @@
     return h("div.s-group", {},
       h("h2.s-title", {},
         L("页面", "Pages"),
-        h("span.s-title-aside", {}, L("说明会给做梦模型看，也列在各 Agent 的记忆目录里", "Descriptions guide auto-organize and list in every Agent's memory index")),
+        h("span.s-title-aside", {}, L("说明会给做梦模型看，也列在各 Agent 的记忆目录里", "Descriptions guide auto-organize and appear in each agent's memory index")),
       ),
       h("div.s-card.memory-pages", {}, ...pages.flatMap((page) => renderPageRow(page, disabled)), renderAddRow(disabled)),
     );
@@ -405,7 +409,7 @@
       ];
     }
     const chips = bosses.map((boss, index) => {
-      const labels = Array.isArray(boss.labels) ? boss.labels : [];
+      const labels = AN.bossLabels ? AN.bossLabels(boss) : (Array.isArray(boss.labels) ? boss.labels : []);
       const keys = Array.isArray(boss.keys) ? boss.keys : [];
       const labelText = labels.join(L("、", ", "));
       const tile = AN.hostTile ? AN.hostTile(boss.mark, labels[0] || "") : null;
@@ -509,6 +513,7 @@
   const visible = () => !$("pane-memory")?.hidden && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
+  addEventListener("agentnave:extensions", () => { if (memoryData && !busy) render(); });
   window.AgentNaveMemorySettings = { load: refresh };
   if (!$("pane-memory")?.hidden) void refresh();
 }

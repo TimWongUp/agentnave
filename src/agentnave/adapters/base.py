@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
@@ -18,6 +18,7 @@ from agentnave.models import (
     InvocationStatus,
     ProviderActivity,
     ProviderOption,
+    TokenUsage,
 )
 from agentnave.native_prompts import NativePrompt
 from agentnave.native_sessions import clean_model as clean_model
@@ -184,6 +185,7 @@ class ParsedProviderResult:
     session_id: str | None = None
     error_message: str | None = None
     warnings: tuple[str, ...] = ()
+    usage: TokenUsage | None = None
 
 
 class ProviderAdapter(Protocol):
@@ -249,6 +251,8 @@ class ProviderAdapter(Protocol):
     def event_model(self, event: dict[str, object]) -> str | None: ...
 
     def event_effort(self, event: dict[str, object]) -> str | None: ...
+
+    def event_session_id(self, event: dict[str, object]) -> str | None: ...
 
     def session_model(
         self, session_id: str | None, *, since: datetime, home: Path | None = None
@@ -323,6 +327,13 @@ class AdapterHooks:
     def timeline(
         self, event: dict[str, object], activity: ProviderActivity | None
     ) -> Iterable[Update]:
+        # The activity feed carries only the end of a long text, which may start inside a
+        # credential: the message itself is taken whole from its event.
+        if activity is not None and (end := activity.public_output):
+            for text in (event.get("text"), event.get("data")):
+                if isinstance(text, str) and len(text) > len(end) and text.endswith(end):
+                    activity = replace(activity, public_output=text)
+                    break
         return from_activity(activity)
 
     def terminal_event(self, event: dict[str, object]) -> bool:
@@ -332,8 +343,9 @@ class AdapterHooks:
         period and parses with exit status 0. Execution blockers observed on or after this event
         still record provider cooldown, but are suppressed from running-time ``execution_blocked``
         alerts so the caller is notified once at terminal settlement (ADR-0039 / ADR-0104). Only
-        declare it for single-turn runs: never for multi-turn or stdin-kept interactive runtimes,
-        where a turn's end is not the process's. A ``keep_alive`` command is the exception: there
+        declare it when the turn ends the invocation. A single-turn wrapper like ``claude_tui``
+        may keep stdin open if it emits exactly one final ``result`` after cleanup.
+        A ``keep_alive`` command is the exception: there
         it ends one turn, which is settled at once with no grace, and the process may be kept for
         the next one (ADR-0120).
         """
@@ -357,6 +369,11 @@ class AdapterHooks:
 
     def event_effort(self, event: dict[str, object]) -> str | None:
         """The confirmed reasoning effort named by one native stream event."""
+        return None
+
+    def event_session_id(self, event: dict[str, object]) -> str | None:
+        """The run's own native session named by one stream event, read as ``parse`` reads it,
+        so it can be saved before the run ends."""
         return None
 
     def session_model(
@@ -411,6 +428,11 @@ def listed_spelling(adapter: ProviderAdapter, model: str, listed: Collection[str
     if not listed or model in listed:
         return model
     return next((name for name in adapter.model_spellings(model) if name in listed), model)
+
+
+def session_field(event: dict[str, object], key: str) -> str | None:
+    value = event.get(key)
+    return value if isinstance(value, str) and value.strip() else None
 
 
 def brief(value: object, limit: int = 512) -> str | None:

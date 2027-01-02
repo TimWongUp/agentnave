@@ -74,7 +74,7 @@ test("on battery characters stand still only when the switch is turned on", () =
   assert.equal(app.api.reducedMotion.matches, false);
 });
 
-test("the panel and header switches persist preferences and keep the choice on failure", async () => {
+test("the header switches persist preferences and keep the choice on failure", async () => {
   const app = appearance();
   app.api.themeSwitch(app.h, (zh, en) => en);
   await app.buttons[1].listeners.click();
@@ -104,6 +104,21 @@ test("settings follow a shortcut and let the previous theme be selected again", 
   await app.emit("focus");
   choices = settings.children[0].children[1].children;
   assert.equal(choices[1].attributes["aria-checked"], "true");
+});
+
+test("every office theme can be picked in the settings, is saved and worn at once, and one that is not known changes nothing", async () => {
+  const app = appearance(), settings = app.settings(), names = () => settings.children[1].children[1].children.filter((node) => node.attributes.role === "radio");
+  await flush();
+  assert.deepEqual(names().map((node) => node.children.join("")), ["Clockwork", "Tide", "Fan"]);
+  for (const [i, theme] of [[2, "fan"], [1, "tide"], [2, "fan"]]) {
+    await names()[i].listeners.click();
+    await flush();
+    assert.deepEqual([app.saved.office_theme, app.root.dataset.officeTheme], [theme, theme]);
+  }
+  assert.equal(names()[2].attributes["aria-checked"], "true");
+  app.api.applyPreferences({ office_theme: "later" });
+  assert.equal(app.root.dataset.officeTheme, "fan");
+  assert.equal(app.api.preferences().office_theme, "fan");
 });
 
 test("a stale GET cannot overwrite preferences broadcast from another window", async () => {
@@ -297,6 +312,8 @@ test("settings.html scripts load in declared order and language switch respects 
 
   // Click "English" in #general-language while Advanced has unsaved edits.
   const langRow = getEl("general-language").children[0];
+  await context.AgentNaveLanguageSettings.load();
+  assert.equal(getEl("general-language").children[0], langRow, "focus refresh keeps the pressed language button mounted");
   const langButtons = langRow.children[1].children;
   const enBtn = langButtons.find(b => b.children.includes("English"));
   await enBtn.listeners.click[0]();
@@ -324,11 +341,15 @@ test("settings.html scripts load in declared order and language switch respects 
   assert.deepEqual(posts.find(p => p.path === "/app/preferences").body, { general: { language: "en" } });
   assert.equal(reloaded, 1);
   const translated = makeNode("span");
+  translated.dataset.en = "Resume";
   translated.childNodes = [{ nodeType: 3, nodeValue: context.AN.L("继续", "Resume") }];
   const message = makeNode("p");
   message.childNodes = [{ nodeType: 3, nodeValue: "继续" }];
   message.closest = () => true;
-  document.querySelectorAll = selector => selector === "*" ? [translated, message] : [];
+  document.querySelectorAll = selector => {
+    assert.notEqual(selector, "*", "never scan the entire workspace for translations");
+    return selector === "[data-en]" ? [translated] : [];
+  };
   context.AN.setLanguage("en");
   assert.equal(translated.childNodes[0].nodeValue, "Resume");
   assert.equal(message.childNodes[0].nodeValue, "继续", "language changes never translate conversation text");

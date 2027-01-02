@@ -103,19 +103,19 @@ async def test_guard_blocks_new_work_and_preserves_reply_and_cancel_queue(tmp_pa
     collab = _FakeCollab()
     ctx = _fake_ctx(tmp_path, collab)
 
-    with pytest.raises(ToolError, match="暂停启动或续接派发任务"):
+    with pytest.raises(ToolError, match="starting or resuming a task is paused"):
         await mcp_dispatch.start_agent(
             tasks=[StartTask(prompt="hi", cwd=str(tmp_path))],
             ctx=ctx,
         )
 
-    with pytest.raises(ToolError, match="暂停启动或续接 Bot"):
+    with pytest.raises(ToolError, match="starting or resuming a specialist is paused"):
         await mcp_bots.start_bot(bot="editor", prompt="hi", cwd=str(tmp_path), ctx=ctx)
 
-    with pytest.raises(ToolError, match="暂停发起或继续会议"):
+    with pytest.raises(ToolError, match="starting or continuing a meeting is paused"):
         await mcp_rounds.run_round(prompt="hi", title="t", ctx=ctx)
 
-    with pytest.raises(ToolError, match="暂停发起批量打分"):
+    with pytest.raises(ToolError, match="starting batch scoring is paused"):
         await mcp_score.score(
             title="check",
             items=[],
@@ -124,7 +124,7 @@ async def test_guard_blocks_new_work_and_preserves_reply_and_cancel_queue(tmp_pa
             ctx=ctx,
         )
 
-    with pytest.raises(ToolError, match="暂停发送新的排队或引导消息"):
+    with pytest.raises(ToolError, match="sending queued or steer messages is paused"):
         await mcp_collab.send_to_agent(
             invocation_id="inv-1",
             mode="queue",
@@ -133,7 +133,7 @@ async def test_guard_blocks_new_work_and_preserves_reply_and_cancel_queue(tmp_pa
             ctx=ctx,
         )
 
-    with pytest.raises(ToolError, match="暂停发送新的排队或引导消息"):
+    with pytest.raises(ToolError, match="sending queued or steer messages is paused"):
         await mcp_collab.send_to_agent(
             invocation_id="inv-1",
             mode="steer",
@@ -242,6 +242,7 @@ def test_relay_probe_activity_publishes_verified_state(tmp_path: Path) -> None:
     r.follow = None
     r.update_failed = False
     r.host_tools_hash = "abc"
+    r.tasks_declared = {"yes": 0, "no": 0}
     r.runtime_version = "1.19.0"
     r.runtime_tools_hash = "abc"
     r.dispatched = False
@@ -333,9 +334,9 @@ def test_guard_allow_draining_and_symlink_rejection(tmp_path: Path) -> None:
     update_guard.ensure_new_work_allowed(tmp_path, action="发起 Bot 房间发言", allow_draining=True)
 
     _write_guard(tmp_path, state="service_upgraded", target_version="1.20.0")
-    with pytest.raises(update_guard.UpdateGuardError, match="本机服务已升级"):
+    with pytest.raises(update_guard.UpdateGuardError, match="local service upgraded"):
         update_guard.ensure_new_work_allowed(
-            tmp_path, action="发起 Bot 房间发言", allow_draining=True
+            tmp_path, action="posting in a bot room", allow_draining=True
         )
 
     # Symlink update-guard.json is refused with clear guidance instead of silently bypassed.
@@ -346,8 +347,8 @@ def test_guard_allow_draining_and_symlink_rejection(tmp_path: Path) -> None:
         (tmp_path / update_guard.GUARD_FILENAME).symlink_to(outside)
     except OSError:
         return
-    with pytest.raises(update_guard.UpdateGuardError, match="符号链接"):
-        update_guard.ensure_new_work_allowed(tmp_path, action="启动子代理")
+    with pytest.raises(update_guard.UpdateGuardError, match="symlink"):
+        update_guard.ensure_new_work_allowed(tmp_path, action="starting a worker")
 
     # Symlink data_root itself is also refused consistently with the tray.
     real_root = tmp_path / "real_root"
@@ -357,8 +358,8 @@ def test_guard_allow_draining_and_symlink_rejection(tmp_path: Path) -> None:
         link_root.symlink_to(real_root, target_is_directory=True)
     except OSError:
         return
-    with pytest.raises(update_guard.UpdateGuardError, match="符号链接"):
-        update_guard.ensure_new_work_allowed(link_root, action="启动子代理")
+    with pytest.raises(update_guard.UpdateGuardError, match="symlink"):
+        update_guard.ensure_new_work_allowed(link_root, action="starting a worker")
 
 
 @pytest.mark.asyncio
@@ -417,7 +418,7 @@ async def test_guard_blocks_save_profile_while_allowing_memory_reads(
 
     # Active draining guard blocks save_profile without modifying PROFILE.md.
     _write_guard(data_dir, state="draining", target_version="1.20.0")
-    with pytest.raises(ToolError, match="暂停保存 Bot 档案"):
+    with pytest.raises(ToolError, match="saving specialist profile is paused"):
         await mcp_bots.bot_memory_action(
             "save_profile",
             bot="editor",
@@ -429,7 +430,7 @@ async def test_guard_blocks_save_profile_while_allowing_memory_reads(
 
     # Active service_upgraded guard also blocks save_profile.
     _write_guard(data_dir, state="service_upgraded", target_version="1.20.0")
-    with pytest.raises(ToolError, match="本机服务已升级"):
+    with pytest.raises(ToolError, match="local service upgraded"):
         await mcp_bots.bot_memory_action(
             "save_profile",
             bot="editor",

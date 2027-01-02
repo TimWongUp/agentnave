@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from collections.abc import Mapping
@@ -27,6 +28,7 @@ type HostName = Literal[
     "pi",
     "deepseek",
     "hermes",
+    "opencode",
     "zcode",
 ]
 # Hosts no longer connected or detected; saved history may still name them.
@@ -41,7 +43,7 @@ def retired_provider_error(provider: str) -> ValueError:
     )
 
 
-type RetiredHostName = Literal["gemini", "opencode", "devin"]
+type RetiredHostName = Literal["gemini", "devin"]
 type HostSource = Literal["env", "parent", "unknown"]
 
 
@@ -62,6 +64,11 @@ class Host:
 
 type ProviderOption = bool | int | float | str
 type RoundOrder = Literal["parallel", "serial"]
+
+
+# Error code of a run the service stopped because its host closed or the service itself was
+# shutting down, unlike "cancelled", which someone asked for. The status is CANCELLED for both.
+HOST_CLOSED = "host_closed"
 
 
 class InvocationStatus(StrEnum):
@@ -89,7 +96,10 @@ def validate_invocation_inputs(
     normalized_provider = provider.strip().lower()
     if not cwd.is_absolute():
         raise ValueError("cwd must be an absolute path")
-    resolved_cwd = cwd.resolve()
+    try:
+        resolved_cwd = cwd.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"cwd cannot be resolved: {cwd} ({exc})") from exc
     if not normalized_provider:
         raise ValueError("provider must not be empty")
     if not prompt.strip():
@@ -138,7 +148,7 @@ class InvocationRequest:
     cwd: Path
     session_id: str | None = None
     provider_options: Mapping[str, ProviderOption] = field(default_factory=lambda: {})
-    read_only: bool = False  # Adds the read-only instruction; native permissions stay as they are.
+    read_only: bool = False  # Instruction + Git warnings. No native permission change.
     extra_instructions: str | None = None  # Appended after the shared instructions.
     # A registered named account of the provider; None runs the default account (ADR-0108).
     account: str | None = None
@@ -151,7 +161,7 @@ class InvocationRequest:
         None  # Task-scoped swarm authority (ADR-0160).
     )
     worker_channel: str | None = None  # Current turn only, never inherited by a queued turn.
-    context_data: str = ""  # Labelled forwarding and board data, separate from the brief.
+    context_data: str = ""  # Labelled forwarding data, separate from the brief.
     mcp_bridge: BotMcpBridgeSpec | None = None  # Per-task local stdio MCP bridge (ADR-0162).
     # What the adapter's launch_probe() returned for this one launch; None: prepare asks itself.
     launch_probe: object = None
@@ -216,6 +226,76 @@ class InvocationListing:
 
 
 @dataclass(frozen=True, slots=True)
+class TokenUsage:
+    """Observed token usage and cost reported by a provider CLI; omitted when all fields are None.
+
+    Values follow each provider's native reporting semantics without cross-provider conversion
+    (e.g., Codex `input_tokens` includes cached tokens; Claude `input_tokens` excludes cache reads).
+    """
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    reasoning_output_tokens: int | None = None
+    total_tokens: int | None = None
+    cost_usd: float | None = None
+
+    def to_dict(self) -> dict[str, int | float]:
+        data: dict[str, int | float] = {}
+        if self.input_tokens is not None:
+            data["input_tokens"] = self.input_tokens
+        if self.output_tokens is not None:
+            data["output_tokens"] = self.output_tokens
+        if self.cached_input_tokens is not None:
+            data["cached_input_tokens"] = self.cached_input_tokens
+        if self.reasoning_output_tokens is not None:
+            data["reasoning_output_tokens"] = self.reasoning_output_tokens
+        if self.total_tokens is not None:
+            data["total_tokens"] = self.total_tokens
+        if self.cost_usd is not None:
+            data["cost_usd"] = self.cost_usd
+        return data
+
+
+def _non_negative_int(value: object) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def _non_negative_float(value: object) -> float | None:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value >= 0
+    ):
+        return float(value)
+    return None
+
+
+def token_usage(
+    *,
+    input_tokens: object = None,
+    output_tokens: object = None,
+    cached_input_tokens: object = None,
+    reasoning_output_tokens: object = None,
+    total_tokens: object = None,
+    cost_usd: object = None,
+) -> TokenUsage | None:
+    """Build a TokenUsage from observed provider fields, returning None when nothing valid exists."""
+    usage = TokenUsage(
+        input_tokens=_non_negative_int(input_tokens),
+        output_tokens=_non_negative_int(output_tokens),
+        cached_input_tokens=_non_negative_int(cached_input_tokens),
+        reasoning_output_tokens=_non_negative_int(reasoning_output_tokens),
+        total_tokens=_non_negative_int(total_tokens),
+        cost_usd=_non_negative_float(cost_usd),
+    )
+    return usage if usage.to_dict() else None
+
+
+@dataclass(frozen=True, slots=True)
 class InvocationResult:
     status: InvocationStatus
     provider: str
@@ -229,3 +309,4 @@ class InvocationResult:
     capture_incomplete: bool = False
     progress_heads: tuple[str, ...] = ()
     never_started: bool = False  # The provider process certainly never ran.
+    usage: TokenUsage | None = None

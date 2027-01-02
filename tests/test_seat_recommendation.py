@@ -108,7 +108,7 @@ def test_fallback_uses_task_access_and_only_enabled_same_level_groups(
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     host = Host("codex", "env")
 
-    def write(groups: list[str]) -> None:
+    def write(groups: list[str], *, omit_worker: bool = False) -> None:
         seats = [
             {
                 "kind": kind,
@@ -125,6 +125,7 @@ def test_fallback_uses_task_access_and_only_enabled_same_level_groups(
                 ("worker", "worker-easy", "write"),
                 ("explorer", "explorer-easy", "read"),
             )
+            if not omit_worker or kind != "worker"
         ]
         (tmp_path / "seats.json").write_text(
             json.dumps({"version": 1, "enabled_roles": groups, "seats": seats})
@@ -139,6 +140,8 @@ def test_fallback_uses_task_access_and_only_enabled_same_level_groups(
     for access, expected in cases:
         fallback = specialist_fallback_seat("logs", host, access)
         assert fallback and fallback[0] == expected
+    write(["explorer", "worker"], omit_worker=True)
+    assert specialist_fallback_seat("logs", host, "read", sub_boss=True) is None
     write(["worker"])
     fallback = specialist_fallback_seat("logs", host, "read")
     assert fallback and fallback[0] == "worker-easy"
@@ -185,8 +188,8 @@ async def test_sub_boss_seats_excludes_easy_and_grades_medium_vs_hard(
             difficulty="easy",
         ),
     }
-    assert sub_boss_seats(catalog) == {"worker-medium", "worker-hard"}
-    assert sub_boss_seats({"worker-easy": catalog["worker-easy"]}) == set()
+    assert sub_boss_seats(catalog, worker_enabled=True) == {"worker-medium", "worker-hard"}
+    assert sub_boss_seats({"worker-easy": catalog["worker-easy"]}, worker_enabled=True) == set()
     assert sub_boss_note("medium", {"medium", "hard"}) is None
     assert sub_boss_note("hard", {"medium", "hard"}) is None
     assert sub_boss_note("medium", {"medium"}) == (

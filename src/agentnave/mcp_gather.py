@@ -176,7 +176,9 @@ async def wait_for_handles(
                 score_ids = ctx.request_context.lifespan_context.scores.inbox(inbox_key)
                 pending = {*handles, *invocation_ids, *round_ids, *score_ids}
                 batch_only = bool(handles) and pending <= set(handles)
-            payload["notice"] = "完成后会通知，期间不要重复做，也不要猜结果。"
+            payload["notice"] = (
+                "You will be notified on completion; do not duplicate the work or guess the outcome."
+            )
             payload["next"] = runtime.wait_guidance(
                 ctx=ctx,
                 boss_key=boss_key,
@@ -202,8 +204,8 @@ def point_at_wait(
     boss_key = conversations.boss_key_of(manager_session_id)
     payload["next"] = runtime.wait_guidance(ctx=ctx, boss_key=boss_key)
     payload["notice"] = (
-        "完成后会通知，期间不要重复做，也不要猜结果。"
+        "You will be notified on completion; do not duplicate the work or guess the outcome."
         if payload["next"] in (AGY_WAIT_NEXT, CLAUDE_LONG_WAIT_NEXT)
         or "inbox_watch" in payload["next"]
-        else "期间不要重复做，也不要猜结果。"
+        else "Do not duplicate the work or guess the outcome while waiting."
     )

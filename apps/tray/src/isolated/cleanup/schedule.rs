@@ -1,5 +1,6 @@
 //! When passes run: once after the tray starts, then hourly, and on the user's request.
 
+use crate::preferences::general::text;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -104,11 +105,19 @@ pub(crate) fn request(
         "/app/isolated/cleanup" if method == "GET" => Response::json(&state()),
         "/app/isolated/cleanup/run" => response::action(method, action, || {
             if crate::PREVIEW {
-                return Response::error(403, "预览版只读：请在正式版里保存改动");
+                return Response::error(
+                    403,
+                    text(
+                        "预览版只读：请在正式版里保存改动",
+                        "Preview is read-only: use the installed app to save changes",
+                    ),
+                );
             }
             match pass(reader, Trigger::Manual) {
                 Some(_) => Response::json(&state()),
-                None => Response::error(409, "清理正在进行"),
+                None => {
+                    Response::error(409, text("清理正在进行", "Cleanup is already in progress"))
+                }
             }
         }),
         _ => Response::not_found(),

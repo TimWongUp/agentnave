@@ -296,6 +296,7 @@ fn watcher_records_file_diffs_against_baseline_and_prunes_90_days_1000_lines() {
     write_file(&root.join(".obsidian/cache.md"), "ignored\n");
 
     write_file(&data.join(l0::LEGACY_L0_FILE), "left by an earlier version");
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
     assert!(!data.join(l0::LEGACY_L0_FILE).exists());
@@ -411,6 +412,7 @@ fn watcher_keeps_the_baseline_until_the_history_append_succeeds() {
     let home = base.join("home");
     let root = home.join(".agentnave-memory");
     write_file(&root.join("profile.md"), "- [stated] 一\n");
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
     let baseline_before = history::load_baseline(&data).unwrap();
@@ -449,6 +451,7 @@ fn watcher_distinguishes_offline_root_unreadable_page_and_real_deletion() {
     let root = default_root(home);
     let offline = home.join("offline");
     write_file(&root.join("profile.md"), "original");
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     let baseline = || history::load_baseline(&data).unwrap();
@@ -494,6 +497,7 @@ fn pages_over_the_size_cap_stay_out_of_baseline_and_history() {
     write_file(&root.join("profile.md"), "- [stated] 一\n");
     let big = "- 行\n".repeat(usize::try_from(history::MAX_TRACKED_BYTES).unwrap() / 4);
     write_file(&root.join("big.md"), &big);
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
     assert!(
@@ -667,6 +671,7 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     let (_temp, mut hosts) = fixture_hosts();
     let home = hosts.context.home.clone();
     let data = hosts.context.data.clone();
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mem_root = home.join(".agentnave-memory");
     write_file(&mem_root.join("profile.md"), "- [stated] 测试用户\n");
 
@@ -1066,6 +1071,7 @@ fn landed_manifests_attribute_dream_adopt_undo_precisely_without_deleting_manife
     );
     write_file(&root.join("profile.md"), "# Profile\n");
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, &home);
     watcher.startup_sync();
 
@@ -1186,6 +1192,7 @@ fn multi_file_manifest_partial_poll_claims_only_observed_file() {
         }))
         .unwrap(),
     );
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     sync_history_now(&data, &home);
 
     let manifests_dir = data.join("dreams").join("landed-manifests");
@@ -1241,6 +1248,7 @@ fn unreadable_subpage_does_not_block_top_level_l0_refresh_and_unreadable_ondeman
     fs::create_dir_all(root.join("projects")).unwrap();
     fs::write(root.join("projects/broken.md"), [0xff]).unwrap();
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     assert!(l0::try_generate(&root).is_some());
@@ -1282,6 +1290,7 @@ fn oversized_unreadable_top_level_page_retries_l0_after_permissions_restore() {
     );
     write_file(&huge, &body);
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     assert!(l0::try_generate(&root).is_some());
@@ -1325,6 +1334,7 @@ fn legacy_uppercase_md_baseline_entry_is_dropped_without_logging_deletion() {
     )
     .unwrap();
 
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     let mut watcher = Watcher::new(&data, home);
     watcher.startup_sync();
     assert!(
@@ -1624,6 +1634,7 @@ fn delete_line_endpoint_enforces_action_header_and_syncs_history() {
         "- [stated] 保留\n- [stated] 待删除\n",
     );
     // Seed baseline so sync_history_now records the deletion diff
+    crate::settings::switch(&data, json!({"memory_dream": true}));
     sync_history_now(&data, &home);
 
     let host_state = Mutex::new(None);
@@ -1711,4 +1722,178 @@ fn conflict_copies_detects_cloud_patterns_without_false_positives() {
             "work/note (冲突副本).md",
         ]
     );
+}
+
+/// With the extension off a start, a poll and a save create and write nothing; turning it on does
+/// what a start with it on does (ADR-0181).
+#[test]
+fn the_extension_switch_starts_and_stops_general_memory() {
+    let (_temp, hosts) = fixture_hosts();
+    let home = hosts.context.home.clone();
+    let data = hosts.context.data.clone();
+    let reader = Reader::new(data.clone());
+    reader.use_hosts(hosts);
+    let save = |body: Value| {
+        let body = body.to_string();
+        reader.request("POST", "/app/settings", Some("1"), body.as_bytes())
+    };
+    let root = home.join(".agentnave-memory");
+    let mut watcher = Watcher::new(&data, &home);
+    watcher.startup_sync();
+    assert!(!watcher.poll_if_changed());
+    assert_eq!(save(json!({"version": 1, "max_running": 3})).status, 200);
+    let page = json!({"name": "reading", "description": "x"}).to_string();
+    let refused = reader.request(
+        "POST",
+        "/app/memory/pages/create",
+        Some("1"),
+        page.as_bytes(),
+    );
+    assert_eq!(refused.status, 409);
+    assert!(!root.exists() && !data.join(history::HISTORY_DIR).exists());
+
+    let on = json!({"version": 1, "extensions": {"memory_dream": true}});
+    assert_eq!(save(on).status, 200);
+    assert!(root.join("projects.md").is_file());
+    assert!(watcher.poll_if_changed());
+
+    let off = json!({"version": 1, "extensions": {"memory_dream": false}});
+    assert_eq!(save(off).status, 200);
+    write_file(&root.join("projects.md"), "- 关闭后写的\n");
+    assert!(!watcher.poll_if_changed());
+    assert!(root.join("projects.md").is_file());
+}
+
+#[test]
+fn memory_l0_and_relocate_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = dir.path().join("mem");
+        std::fs::create_dir_all(&mem).unwrap();
+        let l0 = l0::generate(&mem);
+        assert!(l0.contains("Memory root:"), "unexpected l0: {l0}");
+        assert!(l0.contains("## Index"), "unexpected l0: {l0}");
+        assert!(
+            !l0.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "unexpected CJK in English L0: {l0}"
+        );
+
+        let err = relocate::relocate(dir.path(), dir.path(), "relative/path").unwrap_err();
+        assert!(err.contains("absolute path"), "unexpected error: {err}");
+        assert!(
+            !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "unexpected CJK in English error: {err}"
+        );
+    });
+}
+
+#[test]
+fn delete_line_missing_page_returns_409_in_both_zh_and_en() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let mem = dir.path().join("mem");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&mem).unwrap();
+    std::fs::write(
+        data.join("settings.json"),
+        json!({
+            "version": 1,
+            "extensions": {"memory_dream": true},
+            "memory": {"root": mem.display().to_string()}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let host_state = Mutex::new(None);
+    let body = json!({"page": "missing.md", "line": "- [stated] test"}).to_string();
+
+    for (lang, expected_prefix) in [("zh", "未找到记忆页"), ("en", "Memory page not found:")]
+    {
+        crate::preferences::general::with_test_language(lang, || {
+            let res = request::request(
+                &data,
+                &host_state,
+                "POST",
+                "/app/memory/delete-line",
+                Some("1"),
+                body.as_bytes(),
+            );
+            assert_eq!(res.status, 409, "lang={lang} expected 409");
+            let parsed: Value = serde_json::from_slice(&res.body).unwrap();
+            let err = parsed["error"].as_str().unwrap();
+            assert!(
+                err.starts_with(expected_prefix),
+                "lang={lang} unexpected error: {err}"
+            );
+        });
+    }
+}
+
+#[test]
+fn l0_first_line_reads_back_in_either_language() {
+    let dir = tempfile::tempdir().unwrap();
+    for lang in crate::rules::language::ALL {
+        let l0 = l0::generate_in(lang, dir.path());
+        let first = l0.lines().next().unwrap();
+        let root = l0::root_display(dir.path());
+        assert_eq!(l0::parse_root_header(first), Some((lang, root.as_str())));
+    }
+    assert_eq!(l0::parse_root_header("- [stated] 记忆根：/x"), None);
+}
+
+/// The full text is in the rules language whatever the interface is in, and the user's own words
+/// are the same in both.
+#[test]
+fn l0_follows_the_rules_language_and_never_translates_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mem = dir.path();
+    write_file(&mem.join("preferences.md"), "- [stated] 用户原话 kept\n");
+    write_file(
+        &mem.join("reading.md"),
+        "---\ndescription: 读书笔记\n---\n- x\n",
+    );
+    for interface in ["zh", "en"] {
+        crate::preferences::general::with_test_language(interface, || {
+            let (zh, en) = (l0::generate_in("zh", mem), l0::generate_in("en", mem));
+            assert!(zh.starts_with("记忆根：") && zh.contains("## 目录"));
+            assert!(en.starts_with("Memory root: ") && en.contains("## Index"));
+            for text in [&zh, &en] {
+                assert!(text.contains("- [stated] 用户原话 kept"), "{text}");
+                assert!(text.contains("读书笔记"), "{text}");
+            }
+        });
+    }
+}
+
+#[test]
+fn a_new_memory_root_starts_in_the_rules_language_and_is_never_rewritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let mem = home.join(".agentnave-memory");
+    crate::preferences::general::with_test_language("zh", || seed_pages("en", &mem, &home, false));
+    let pages = || {
+        let mut pages: Vec<(String, String)> = fs::read_dir(&mem)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .map(|path| {
+                (
+                    path.display().to_string(),
+                    fs::read_to_string(&path).unwrap(),
+                )
+            })
+            .collect();
+        pages.sort();
+        pages
+    };
+    let seeded = pages();
+    assert!(!seeded.is_empty());
+    for (path, text) in &seeded {
+        assert!(
+            !text.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+            "{path}: {text}"
+        );
+    }
+    seed_pages("zh", &mem, &home, false);
+    assert_eq!(pages(), seeded);
 }

@@ -193,7 +193,11 @@ def test_experience_stays_in_its_project_with_source_and_recall_isolates(
     assert "VIDEO_PERSONA" in context and "用 uv 管理环境" in context
     assert "/secret/beta" not in context and "旧档案" not in context and "旧日志" not in context
     unscoped = build_bot_context(bot, project=None)
-    assert "用 uv 管理环境" not in unscoped and "不会记录新的工作观察" in unscoped
+    assert (
+        "用 uv 管理环境" not in unscoped and "no new work observations will be recorded" in unscoped
+    )
+    unscoped_zh = build_bot_context(bot, project=None, zh=True)
+    assert "用 uv 管理环境" not in unscoped_zh and "不会记录新的工作观察" in unscoped_zh
 
 
 def test_no_project_v2_hint_import_and_preview(
@@ -202,9 +206,9 @@ def test_no_project_v2_hint_import_and_preview(
     bot = _v3(env["data"], env["root"])
     alpha = _repo(env["tmp"] / "alpha")
     [no_project] = settle_bot_memory("video", WRITE, env["data"], by="task:x", layout=3)
-    assert "没有可核实的项目归属" in no_project
+    assert "no verifiable project identity" in no_project
     [old_run] = settle_bot_memory("video", WRITE, env["data"], by="task:x", layout=None)
-    assert "升级前" in old_run
+    assert "before bots.json was upgraded" in old_run
     # An import has no project: it keeps the unscoped legacy targets.
     assert (
         settle_bot_memory("video", "记忆：导入的偏好", env["data"], by="import:i", layout=3) == []
@@ -220,7 +224,7 @@ def test_no_project_v2_hint_import_and_preview(
     [hint] = settle_bot_memory(
         "video", WRITE, env["data"], by="task:y", layout=3, project=_record(alpha)
     )
-    assert "托盘" in hint and "v3" in hint
+    assert "AgentNave App" in hint and "v3" in hint
     assert read_project_observations(bot, _record(alpha).key) == []
 
 
@@ -230,12 +234,12 @@ def test_migration_marker_root_switch_and_lock_fence(env: dict[str, Path]) -> No
     project = _record(alpha)
     marker = env["data"] / BOTS_MIGRATION_FILENAME
     marker.write_text("{}", encoding="utf-8")
-    with pytest.raises(BotAssetsBlocked, match="切换员工根目录"):
-        check_bot_start(bot, env["data"], action="启动")
+    with pytest.raises(BotAssetsBlocked, match="switching the specialist root"):
+        check_bot_start(bot, env["data"], action="starting")
     [blocked] = settle_bot_memory(
         "video", WRITE, env["data"], by="task:m", layout=3, project=project
     )
-    assert "切换员工根目录" in blocked
+    assert "switching the specialist root" in blocked
     marker.unlink()
     # A dangling link counts as a marker too.
     marker.symlink_to(env["tmp"] / "missing")
@@ -259,7 +263,7 @@ def test_migration_marker_root_switch_and_lock_fence(env: dict[str, Path]) -> No
     new_root = env["tmp"] / "new-root"
     (new_root / "video").mkdir(parents=True)
     _v3(env["data"], new_root)
-    with pytest.raises(BotAssetsBlocked, match="已切换"):
+    with pytest.raises(BotAssetsBlocked, match="switched to"):
         apply_project_observations(
             bot,
             resolve_project(alpha),  # pyright: ignore[reportArgumentType]
@@ -283,17 +287,17 @@ def test_roots_must_not_overlap_or_escape_through_links(env: dict[str, Path]) ->
     memory.mkdir()
     for root in (memory, memory / "bots", memory.parent):
         bot = _v3(env["data"], root)
-        with pytest.raises(BotAssetsBlocked, match="重合或互相嵌套"):
-            check_bot_start(bot, env["data"], action="启动")
+        with pytest.raises(BotAssetsBlocked, match="overlaps or nests"):
+            check_bot_start(bot, env["data"], action="starting")
     linked = env["tmp"] / "linked-root"
     linked.symlink_to(env["root"], target_is_directory=True)
-    with pytest.raises(BotAssetsBlocked, match="不安全"):
-        check_bot_start(_v3(env["data"], linked), env["data"], action="启动")
+    with pytest.raises(BotAssetsBlocked, match="unsafe"):
+        check_bot_start(_v3(env["data"], linked), env["data"], action="starting")
     (env["data"] / "settings.json").write_text(
         json.dumps({"version": 1, "memory": {"root": str(env["root"] / "video")}}), "utf-8"
     )
-    with pytest.raises(BotAssetsBlocked, match="重合或互相嵌套"):
-        check_bot_start(_v3(env["data"], env["root"]), env["data"], action="启动")
+    with pytest.raises(BotAssetsBlocked, match="overlaps or nests"):
+        check_bot_start(_v3(env["data"], env["root"]), env["data"], action="starting")
 
 
 def test_methods_reach_other_projects_while_observations_stay_scoped(
@@ -343,7 +347,7 @@ def test_resume_and_continuation_keep_layout_and_project(env: dict[str, Path]) -
         asyncio.run(_bot_project_scope(bot, str(alpha), task(None, None), "auto"))
     assert asyncio.run(_bot_project_scope(bot, str(alpha), None, "import")) is None
     check_bot_continuation(bot, 3, env["data"])
-    with pytest.raises(BotAssetsBlocked, match="新开任务"):
+    with pytest.raises(BotAssetsBlocked, match="start a new task"):
         check_bot_continuation(bot, None, env["data"])
     scope = BotMemoryScope(bot.local_dir(), None, scoped=True, project=_record(alpha).key)
     assert scope.project == _record(alpha).key

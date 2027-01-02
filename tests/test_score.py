@@ -20,6 +20,7 @@ import pytest
 from fake_gemini_files import KEY as FILES_KEY
 from fake_gemini_files import FakeGeminiFiles
 from mcp import Client
+from mcp_startup import client_after_startup
 
 from agentnave import decision_engine, mcp_runtime, retention, score_paths, score_tasks, t3
 from agentnave.decision_engine import DecisionModelConfig
@@ -91,6 +92,10 @@ MEDIA_SAMPLES = {"image": PNG_BYTES, "audio": WAV_BYTES, "video": MP4_BYTES, "pd
 @pytest.fixture(autouse=True)
 def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path / "data"))
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/settings.json").write_text(
+        '{"version":1,"extensions":{"score":true}}', encoding="utf-8"
+    )
     monkeypatch.delenv("T3CODE_THREAD_ID", raising=False)
     monkeypatch.delenv("CLAUDE_CODE_ENTRYPOINT", raising=False)
     monkeypatch.delenv("TERM_PROGRAM", raising=False)
@@ -371,7 +376,6 @@ def test_path_boundary_symlinks_denylist_and_size(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     home_dir = tmp_path / "home"
     workspace.mkdir()
-    data_dir.mkdir()
     (home_dir / ".ssh").mkdir(parents=True)
 
     def check(
@@ -756,7 +760,7 @@ async def test_score_inline_small_text_batch_and_jsonl_format(
 
     monkeypatch.setattr(decision_engine, "client_for_config", make_client)
 
-    async with Client(mcp) as client:
+    async with client_after_startup() as client:
         res = await client.call_tool(
             "score",
             {
@@ -879,7 +883,7 @@ async def test_score_rejects_url_and_unsupported_modality_without_switching(
             },
         )
         assert url_res.is_error
-        assert "暂不支持网址" in str(url_res.content)
+        assert "URL items are not supported" in str(url_res.content)
 
         # Custom source supports text only -> image batch rejected before starting, listing supporting sources.
         mod_res = await client.call_tool(
@@ -951,7 +955,10 @@ async def test_score_image_async_wait_restart_safe_and_no_realpath_leak(
         assert started["status"] == "running"
         assert "wait(" in str(started["next"])
 
-        # While running -> restart_safe must be False.
+        (tmp_path / "data/settings.json").write_text(
+            '{"version":1,"extensions":{"score":false}}', encoding="utf-8"
+        )
+        # While running -> restart_safe must be False even after disabling score.
         inv_running = _payload((await client.call_tool("list_invocations", {})).structured_content)
         assert inv_running["restart_safe"] is False
 
@@ -1052,6 +1059,11 @@ async def test_score_cancel_stops_new_requests_and_preserves_written_lines(
                 break
             await asyncio.sleep(0.02)
         first_done.set()
+        (status_path.parent.parent / "settings.json").write_text(
+            '{"version":1,"extensions":{"score":false}}', encoding="utf-8"
+        )
+        refused = await client.call_tool("score", {})
+        assert refused.is_error and "Settings" in str(refused.content)
 
         cancelled_res = await client.call_tool("cancel", {"id": score_id})
         assert not cancelled_res.is_error, cancelled_res.content
@@ -1246,6 +1258,9 @@ async def test_score_t3_main_allowed_and_child_refused_with_identical_tool_list(
         assert refused.is_error
         assert "T3 Code delegated child thread" in str(refused.content)
         assert "score" in str(refused.content)
+        monkeypatch.setattr(mcp_runtime, "enabled_extensions", frozenset)
+        disabled = await client.call_tool("score", {})
+        assert disabled.is_error and "T3 Code delegated child thread" in str(disabled.content)
 
 
 def test_score_retention_cleanup(tmp_path: Path) -> None:
@@ -1777,6 +1792,9 @@ async def test_restart_safe_waits_for_a_cancelled_upload_to_be_deleted(
             if gemini_files.calls("GET", "/v1beta/files/f1"):
                 break
             await asyncio.sleep(0.01)
+        (tmp_path / "data/settings.json").write_text(
+            '{"version":1,"extensions":{}}', encoding="utf-8"
+        )
         await client.call_tool("cancel", {"id": started["score_id"]})
         for _ in range(200):
             if gemini_files.calls("DELETE"):
@@ -1842,7 +1860,11 @@ async def test_score_source_precedence_ignores_legacy_scorer_and_never_falls_bac
     # An older App's scorer section (even an invalid one) no longer steers or breaks scoring.
     (data_dir / "settings.json").write_text(
         json.dumps(
-            {"version": 1, "scorer": {"default_source": "gemini", "allowed_dirs": ["rel", 3]}}
+            {
+                "version": 1,
+                "extensions": {"score": True},
+                "scorer": {"default_source": "gemini", "allowed_dirs": ["rel", 3]},
+            }
         ),
         encoding="utf-8",
     )
@@ -2141,7 +2163,7 @@ def test_parse_items_jsonl_strict_validation_and_no_content_leak(
         ),
         (
             json.dumps({"kind": "url", "url": f"https://example.com/{secret}"}).encode(),
-            "暂不支持网址",
+            "URL items are not supported",
         ),
         (b"\xff\xfeinvalid", "valid UTF-8 JSONL"),
         (b"\xef\xbb\xbf\r\n   \n", "at least one object"),
@@ -2203,7 +2225,7 @@ def test_read_items_file_enforces_path_boundaries(tmp_path: Path) -> None:
     home_dir = tmp_path / "home"
     work_dir = tmp_path / "work"
     ssh_dir = home_dir / ".ssh"
-    for d in (data_dir, ssh_dir, work_dir):
+    for d in (ssh_dir, work_dir):
         d.mkdir(parents=True)
 
     valid = work_dir / "items.jsonl"

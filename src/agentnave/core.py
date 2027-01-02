@@ -14,14 +14,14 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Container, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Container, Coroutine, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Any
 
-from agentnave import accounts, provider_health
+from agentnave import accounts, dirty_check, provider_health
 from agentnave.adapters import ProviderAdapter, get_adapter
 from agentnave.adapters.base import AdapterHooks, PreparedCommand, SteerAck, parse_json_object
 from agentnave.background_tasks import (
@@ -43,6 +43,7 @@ from agentnave.dispatch_prompt import (
 from agentnave.launch_gate import LaunchGateLease, acquire_launch_gate
 from agentnave.locks import lock_file, release_and_remove
 from agentnave.models import (
+    HOST_CLOSED,
     InvocationError,
     InvocationListing,
     InvocationPhase,
@@ -92,6 +93,12 @@ _SENSITIVE_DIAGNOSTIC = re.compile(
     r"(?:token|key)\b[\"']?\s*[:=]|"
     r"[a-z][a-z0-9+.-]*://[^/\s]*@|[A-Za-z0-9+/_=-]{40,}",
     re.IGNORECASE,
+)
+_CANCELLED_ERROR = InvocationError("cancelled", "invocation was cancelled")
+_HOST_CLOSED_ERROR = InvocationError(
+    HOST_CLOSED,
+    "The host closed or the AgentNave service stopped before this run finished; nobody "
+    "cancelled it. If a session_id was saved, resume it from the same supervisor chat.",
 )
 _OUTPUT_LIMIT_ERROR = InvocationError(
     "output_limit_exceeded", "provider output exceeded the AgentNave capture limit"
@@ -200,13 +207,19 @@ class TurnContinuation:
 type TurnCompleteCallback = Callable[[str, InvocationResult], Awaitable[TurnContinuation | None]]
 
 
-def _extract_private_secrets(extra_env: dict[str, str] | None) -> tuple[str, ...]:
-    return tuple(
-        value
-        for key, value in (extra_env or {}).items()
-        if len(value) >= 8
-        and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", key, re.I)
-    )
+def _extract_private_secrets(extra_env: Mapping[str, str] | None) -> tuple[str, ...]:
+    secrets: list[str] = []
+    for key, value in (extra_env or {}).items():
+        if len(value) >= 6 and re.search(
+            r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH|COOKIE|SESSION|BEARER|PRIVATE|CERT",
+            key,
+            re.I,
+        ):
+            secrets.append(value)
+            collapsed = " ".join(value.split())
+            if collapsed and collapsed != value and len(collapsed) >= 6:
+                secrets.append(collapsed)
+    return tuple(dict.fromkeys(secrets))
 
 
 def _apply_extra_env(
@@ -256,6 +269,7 @@ class _InvocationRecord:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[InvocationResult] | None = None
     cleanup_handle: asyncio.TimerHandle | None = None
+    overlapping_writers: set[Path] | None = None
     process: asyncio.subprocess.Process | None = None
     last_event_at: float | None = None
     last_activity: ProviderActivity | None = None
@@ -286,6 +300,11 @@ class _InvocationRecord:
     start_seq: int = 0
     end_seq: int | None = None
     session_id: str | None = None
+    # The session last reported through on_session_id, or the one this turn resumes.
+    captured_session_id: str | None = None
+    on_session_id: Callable[[str], None] | None = None
+    # Why the run is being stopped; the first cause stands.
+    cancel_error: InvocationError | None = None
     on_inbox_change: Callable[[], None] | None = None
     on_model_change: Callable[[], None] | None = None
     background_wait: BackgroundWaitTracker = field(default_factory=BackgroundWaitTracker)
@@ -335,6 +354,7 @@ class _InvocationRecord:
     ) -> None:
         self.request = request
         self.session_id = session_id or self.session_id
+        self.captured_session_id = request.session_id
         self.reported_model = None
         self.reported_effort = None
         self.turn_started_at = time.monotonic()
@@ -394,7 +414,7 @@ class _InvocationRecord:
 
     def observe_background_tasks(self, state: BackgroundTasksState) -> None:
         if state.session_id:
-            self.session_id = state.session_id
+            self.capture_session(state.session_id)
         before_model = self.reported_model
         if state.model:
             self.reported_model = state.model
@@ -411,6 +431,14 @@ class _InvocationRecord:
             self.background_wait_changed.set()
         if was_waiting != self.background_wait.waiting:
             self.progress.hold()
+
+    def capture_session(self, session_id: str) -> None:
+        if session_id == self.captured_session_id:
+            return
+        if self.on_session_id is None:
+            self.session_id = self.captured_session_id = session_id
+        else:
+            self.on_session_id(session_id)
 
     def finish_steers(self) -> None:
         self.terminal_event.set()
@@ -474,6 +502,9 @@ class _InvocationRecord:
                         on_late_steer_ack(entry)
             return
         self.last_event_at = time.monotonic()
+        # A session named at launch counts once the CLI has shown any event.
+        if session_id := adapter.event_session_id(event) or self.session_id:
+            self.capture_session(session_id)
         if adapter.terminal_event(event):
             self.finish_steers()
         # Once the final outcome is known, the task's end is reported once by its settlement;
@@ -498,14 +529,18 @@ class _InvocationRecord:
             self.observe_background_tasks(bg_state)
         if self.prompts.encode is not None:
             prompt = adapter.prompt_event(event)
-            if prompt is not None and self.prompts.receive(prompt):
-                if self.timeline_sink is not None:
-                    with suppress(Exception):
-                        self.timeline_sink(
-                            Update("phase", state="waiting", data={"phase": "waiting_answer"}), ()
-                        )
-                self.retry_since = self.retry_at = None
-                self.attention_event.set()
+            if prompt is not None:
+                if self.private_secrets:
+                    prompt.scrub_secrets(self.private_secrets)
+                if self.prompts.receive(prompt):
+                    if self.timeline_sink is not None:
+                        with suppress(Exception):
+                            self.timeline_sink(
+                                Update("phase", state="waiting", data={"phase": "waiting_answer"}),
+                                (),
+                            )
+                    self.retry_since = self.retry_at = None
+                    self.attention_event.set()
         activity = adapter.activity(event)
         self._observe_timeline(adapter, event, activity)
         if adapter.is_progress(event, activity):
@@ -526,19 +561,15 @@ class _InvocationRecord:
                         adapter.quota_reset(line, b"", datetime.now(UTC)),
                         account=self.request.account,
                     )
-                message = "CLI reported an execution blocker; inspect or cancel the invocation."
-                if category == "quota":
-                    message += " " + provider_health.QUOTA_RESUME_HINT
-                    if self.health_root is not None:
-                        alts = provider_health.same_cli_alternatives(
+                if not finished:
+                    message = "CLI reported an execution blocker; inspect or cancel the invocation."
+                    if category == "quota":
+                        message += provider_health.quota_hint(
                             self.health_root,
-                            self.request.provider,
+                            self.request.provider if self.health_root else None,
                             self.request.account,
                             provider_health.model_option(self.request.provider_options),
                         )
-                        if alts:
-                            message += f" Same-CLI alternatives: {', '.join(alts)}."
-                if not finished:
                     self.raise_attention(InvocationError(code, message))
             if activity.kind == "message" and activity.public_output:
                 self._note_output(activity)
@@ -936,7 +967,7 @@ def _run_outcome(
         error = _OUTPUT_LIMIT_ERROR
     elif io.cancel_task in done and record.cancel_event.is_set():
         terminal = InvocationStatus.CANCELLED
-        error = InvocationError("cancelled", "invocation was cancelled")
+        error = record.cancel_error or _CANCELLED_ERROR
     elif io.completion_task in done:
         completion = io.completion_task.result()
         if completion.kind == "exit" and completion.returncode is not None:
@@ -990,15 +1021,19 @@ SUBAGENT_INSTRUCTIONS = (
     "or before a hard-to-undo action that was not authorized."
 )
 SUB_BOSS_INSTRUCTIONS = (
-    "Own delivery under the parent's brief, orchestration settings and permissions. Implement if allowed "
-    "or delegate only via this turn's controlled channel. End your turn after dispatch to wake "
-    "on updates. Arrange required independent review (fresh read-only review slots), rework, "
-    "recheck and verify. Return artifacts and review record. Escalate disputes, blockers and "
-    "authorization needs via ask. No main MCP, native subagents, meetings or handoff."
+    "Own team delivery under the supervisor's brief, settings and permissions. Implement if allowed "
+    "or delegate only via this turn's controlled channel, then end the turn to await updates. "
+    "Check your work, return results (for changes, add the candidate SHA and 'pending confirmation, "
+    "unreviewed') and end the turn. Use fresh read-only review slots only after the supervisor "
+    "confirms the candidate and requests review. Fix issues, recheck and deliver the review record "
+    "(agn-manager/references/collab.md). "
+    "Escalate disputes, blockers and permission needs via ask. No main MCP, native subagents, meetings or handoff."
 )
 SUB_BOSS_INSTRUCTIONS_ZH = (
-    "按主管简报的编排设置、范围和权限负责整组交付。按设置自行实现或仅经本轮受控通道派发，派出后结束本轮等待唤醒。"
-    "按要求另派只读评审槽位新会话独立评审，返工、复核、验收，交付产物和评审记录。重大分歧、阻塞或需授权时用 ask 上报。"
+    "按主管简报和权限负责整组交付。按编排设置自行实现或仅经本轮受控通道派发，派后结束本轮等唤醒。"
+    "自查后交回成果（有改动时附候选提交号并注明「待确认，未评审」），结束本轮。主管确认候选并要求评审后，"
+    "才派只读评审槽位新会话，负责整改、复核并交付评审记录（见 agn-manager/references/collab.md）。"
+    "重大分歧、阻塞或需授权时用 ask 上报。"
     "禁用主 MCP 和宿主原生子代理，不开会、不交接。"
 )
 QUESTIONS_ALLOWED_INSTRUCTIONS = "Native questions available."
@@ -1068,7 +1103,6 @@ def _dispatch_note(
     return ("" if zh else " ").join(parts)
 
 
-BOT_CONTEXT_UPDATED = "以下材料已更新，整体替换之前的版本。"
 _MAX_DELIVERED_BOT_CONTEXTS = 256
 
 
@@ -1099,6 +1133,7 @@ class InvocationManager:
         self._pool = WarmPool(self.keep_seconds, self.max_kept, self.max_memory_bytes)
         self._seq = 0
         self._closed = False
+        self._closing = False
         self.on_forget: Callable[[str], None] | None = None
         self.on_prompt_change: Callable[[str], None] | None = None
         self.on_model_change: Callable[[str], None] | None = None
@@ -1162,15 +1197,20 @@ class InvocationManager:
             adapter.extra_task_instructions(request),
             request.worker_channel,
         ]
+        zh = chinese_task(request.prompt)
         bot_context_sent = bool(carried and delivered != digest)
         if bot_context_sent:
             if isinstance(delivered, str):
-                parts.append(BOT_CONTEXT_UPDATED)
+                parts.append(
+                    "以下材料已更新，整体替换之前的版本。"
+                    if zh
+                    else "The materials below have been updated and replace the earlier version in full."
+                )
             parts.append(carried)
         parts.append(request.context_data)
         note = "\n".join(filter(None, parts))
         if note:
-            if chinese_task(request.prompt):
+            if zh:
                 role = (
                     "用户直聊"
                     if request.user_direct
@@ -1275,11 +1315,13 @@ class InvocationManager:
         extra_env: dict[str, str] | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
         keep_warm: bool = True,
+        on_session_id: Callable[[str, str | None], None] | None = None,
     ) -> str:
         """Start one run; it owns claim (a reserve() result, taken here when omitted) from this
         call on and releases it once its process tree has ended. An isolated run (in an
         isolated dir) or one started with keep_warm=False never keeps its process (ADR-0120,
-        ADR-0146)."""
+        ADR-0146). on_session_id is told, on the event loop, whenever the run's native session
+        becomes known or changes, and what to go back to if that session proves foreign."""
         if claim is None:
             claim = self.reserve(request)
         try:
@@ -1291,18 +1333,22 @@ class InvocationManager:
             if supports_steer:
                 prepared = _keep_steer_stdin_open(prepared)
             invocation_id = reserved_id or str(uuid.uuid4())
-            private_secrets = _extract_private_secrets(extra_env)
+            private_secrets = _extract_private_secrets(prepared.extra_env)
             record = _InvocationRecord(
                 request,
                 health_root=self.health_root,
                 start_seq=self._next_seq(),
                 session_id=request.session_id or prepared.session_id,
+                captured_session_id=request.session_id,
                 on_inbox_change=self.on_inbox_change,
                 on_model_change=lambda: self._model_changed(invocation_id),
                 isolated=isolated,
                 keep_warm=keep_warm,
                 supports_steer=supports_steer,
                 private_secrets=private_secrets,
+            )
+            record.on_session_id = lambda session_id: self._capture_session(
+                invocation_id, record, session_id, on_session_id
             )
             if prepared.keep_stdin_open:
                 record.prompts.encode = adapter.encode_prompt_answer
@@ -1317,6 +1363,7 @@ class InvocationManager:
                     on_settled,
                     initial_claim=claim,
                     on_turn_complete=on_turn_complete,
+                    on_session_id=on_session_id,
                 )
             )
         except BaseException:
@@ -1408,6 +1455,21 @@ class InvocationManager:
     def cancel_event_of(self, invocation_id: str) -> asyncio.Event | None:
         record = self._records.get(invocation_id)
         return record.cancel_event if record is not None else None
+
+    @property
+    def closing(self) -> bool:
+        """The service is shutting down: nothing new should start."""
+        return self._closing
+
+    def captured_session_id(self, invocation_id: str) -> str | None:
+        """The native session this run is known by, as last given to on_session_id."""
+        record = self._records.get(invocation_id)
+        return record.captured_session_id if record is not None else None
+
+    def cancel_error_of(self, invocation_id: str) -> InvocationError:
+        """Why this run is being stopped: its host closed, or someone cancelled it."""
+        record = self._records.get(invocation_id)
+        return (record.cancel_error if record is not None else None) or _CANCELLED_ERROR
 
     def check_start(
         self, request: InvocationRequest, *, ignore_invocation_id: str | None = None
@@ -1666,17 +1728,6 @@ class InvocationManager:
         record = self._records.get(invocation_id)
         return record.reported_effort if record is not None else None
 
-    def started_wall_ms(self, invocation_id: str) -> int | None:
-        record = self._records.get(invocation_id)
-        return int(record.started_wall_at.timestamp() * 1000) if record is not None else None
-
-    def sanitize_text(self, invocation_id: str, text: str) -> str:
-        from agentnave.timeline import public_text
-
-        record = self._records.get(invocation_id)
-        secrets = record.private_secrets if record is not None else ()
-        return public_text(text, secrets)
-
     def _model_changed(self, invocation_id: str) -> None:
         if self.on_model_change is not None:
             self.on_model_change(invocation_id)
@@ -1882,6 +1933,8 @@ class InvocationManager:
 
     async def cancel(self, invocation_id: str, *, mark_read: bool = True) -> InvocationResult:
         record = self._record(invocation_id)
+        if record.cancel_error is None:
+            record.cancel_error = _HOST_CLOSED_ERROR if self._closing else _CANCELLED_ERROR
         record.phase = InvocationPhase.STOPPING
         for prompt in record.prompts.pending():
             try:
@@ -1901,9 +1954,15 @@ class InvocationManager:
             record.result_read = True
         return result
 
+    def begin_shutdown(self) -> None:
+        """From here on, whatever stops a run is the service closing, not a cancel request.
+        Called before meetings shut down, since they cancel their own seats."""
+        self._closing = True
+
     async def shutdown(self) -> None:
         if self._closed:
             return
+        self.begin_shutdown()
         self._closed = True
         for record in self._records.values():
             if record.cleanup_handle is not None:
@@ -1946,6 +2005,23 @@ class InvocationManager:
                 return True
         return False
 
+    def _capture_session(
+        self,
+        invocation_id: str,
+        record: _InvocationRecord,
+        session_id: str,
+        save: Callable[[str, str | None], None] | None,
+    ) -> None:
+        """Take a session a running CLI reported, unless another run of this server holds it;
+        settlement then rejects this run as before."""
+        if session_id != record.request.session_id and self._has_overlapping_session(
+            record, session_id
+        ):
+            return
+        record.session_id = record.captured_session_id = session_id
+        if save is not None:
+            save(invocation_id, session_id)
+
     def _settle_session(
         self, record: _InvocationRecord, result: InvocationResult
     ) -> InvocationResult:
@@ -1970,6 +2046,19 @@ class InvocationManager:
             record.session_id = session_id or record.request.session_id
         return result
 
+    def _track_writers(self, record: _InvocationRecord) -> None:
+        # Register before the first await. A writer can start and finish between snapshots.
+        if record.request.read_only:
+            record.overlapping_writers = {
+                self._records[key].request.cwd
+                for key in self.running_cli_ids()
+                if not self._records[key].request.read_only
+            }
+        else:
+            for reader in self._records.values():
+                if reader.overlapping_writers is not None:
+                    reader.overlapping_writers.add(record.request.cwd)
+
     async def _execute(
         self,
         record: _InvocationRecord,
@@ -1980,14 +2069,22 @@ class InvocationManager:
         *,
         initial_claim: IO[bytes] | None = None,
         on_turn_complete: TurnCompleteCallback | None = None,
+        on_session_id: Callable[[str, str | None], None] | None = None,
     ) -> InvocationResult:
         outcome = InvocationStatus.FAILED
         current_prepared = prepared
         turn_wall_at = record.started_wall_at
+        changes = dirty_check.Changes()
         held_claim = initial_claim
         locked_session = record.request.session_id if held_claim is not None else None
         try:
             while True:
+                self._track_writers(record)
+                before = (
+                    await asyncio.to_thread(dirty_check.snapshot, record.request.cwd)
+                    if record.request.read_only
+                    else None
+                )
                 result = await self._run(record, adapter, current_prepared, invocation_id)
                 # Close the worker channel immediately when the turn finishes — before async
                 # WarmPool memory sampling or session_model I/O — so an idle process never keeps
@@ -2000,6 +2097,15 @@ class InvocationManager:
                 if record.turn_started_at is not None:
                     record.turn_ms = _duration_ms(record.turn_started_at)
                 result = self._settle_session(record, result)
+                if (
+                    result.session_id is None
+                    and record.captured_session_id != record.request.session_id
+                ):
+                    # Reported while running, but the ended run has none to resume: another
+                    # run's, or an empty one its CLI dropped. Take it back.
+                    record.captured_session_id = record.request.session_id
+                    if on_session_id is not None:
+                        on_session_id(invocation_id, record.request.session_id)
                 outcome = result.status
                 self._remember_bot_context(
                     record.request,
@@ -2009,6 +2115,16 @@ class InvocationManager:
                     dispatch_state=current_prepared.dispatch_state,
                 )
                 await self._keep_or_end(record, result)
+                after = (
+                    await asyncio.to_thread(dirty_check.snapshot, before.root)
+                    if before is not None and not result.never_started
+                    else None
+                )
+                writers, record.overlapping_writers = record.overlapping_writers, None
+                if before is not None and after is not None:
+                    await asyncio.to_thread(changes.observe, before, after, writers or set())
+                if warning := changes.warning():
+                    result = replace(result, warnings=(*result.warnings, warning))
                 reported = record.reported_model
                 if (
                     not reported
@@ -2101,6 +2217,7 @@ class InvocationManager:
         finally:
             if self.on_turn_channel_pause is not None:
                 self.on_turn_channel_pause(invocation_id)
+            record.overlapping_writers = None
             record.awaiting_delegates = False
             await self._keep_or_end(record, None)
             if (
@@ -2517,7 +2634,11 @@ class InvocationManager:
 
         # Without a final answer, an interrupted run keeps the reply text seen so far.
         partial = parsed.output or record.output_tail
-        if terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
+        host_closed = error is not None and error.code == HOST_CLOSED
+        if host_closed:
+            # Nobody accepted the reply as final, so the run stays interrupted (ADR-0114 §4).
+            partial = parsed.output or bg_cancel_reply or record.output_tail
+        elif terminal is InvocationStatus.CANCELLED and bg_cancel_reply is not None:
             # Only background tasks remained: settle directly with the reply already written,
             # noting that the helper process group was terminated (ADR-0114 section 4).
             result = InvocationResult(
@@ -2531,6 +2652,7 @@ class InvocationManager:
                 _duration_ms(started),
                 warnings=(*parsed.warnings, background_cancel_warning(bg_cancel_tasks)),
                 capture_incomplete=capture_incomplete,
+                usage=parsed.usage,
             )
             return _scrub(
                 await self._observe(record, adapter, result, None, stdout.data, stderr.data)
@@ -2551,6 +2673,7 @@ class InvocationManager:
                 progress_heads=tuple(record.progress_heads),
                 # Only the supervisor reports this code here: it could not start the provider.
                 never_started=error is not None and error.code == "launch_error",
+                usage=parsed.usage,
             )
             return _scrub(
                 await self._observe(
@@ -2577,6 +2700,7 @@ class InvocationManager:
             progress_heads=tuple(record.progress_heads)
             if parsed.status is not InvocationStatus.SUCCEEDED
             else (),
+            usage=parsed.usage,
         )
         return _scrub(
             await self._observe(
@@ -2628,13 +2752,16 @@ class InvocationManager:
 def _cancelled_before_spawn(
     record: _InvocationRecord, prepared: PreparedCommand
 ) -> InvocationResult:
+    error = record.cancel_error or _CANCELLED_ERROR
+    # A session only named for the launch does not exist: never offer it for picking work up.
+    named = None if error.code == HOST_CLOSED else prepared.session_id
     return InvocationResult(
         InvocationStatus.CANCELLED,
         record.request.provider,
         "",
-        prepared.session_id or record.request.session_id,
+        named or record.request.session_id,
         _duration_ms(record.started_at),
-        InvocationError("cancelled", "invocation was cancelled"),
+        error,
         never_started=True,
     )
 

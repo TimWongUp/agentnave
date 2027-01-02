@@ -211,15 +211,13 @@ fn settings_and_keys_validate_and_never_echo_secrets() {
     enabled["enabled"] = json!(true);
     storage::save_settings(root, &enabled).unwrap();
     // Even an explicit voice cannot synthesize without the selected engine's key.
-    assert_eq!(
-        speak(
-            root,
-            &json!({"family":null,"text":"大家好。","full":true,"voice":"test-voice"})
-        )
-        .err()
-        .unwrap(),
-        "请先保存所选引擎的 API 密钥"
-    );
+    let err = speak(
+        root,
+        &json!({"family":null,"text":"大家好。","full":true,"voice":"test-voice"}),
+    )
+    .err()
+    .unwrap();
+    assert!(err.starts_with("@voice.api_key_missing@"), "{err}");
     assert_eq!(
         speak(
             root,
@@ -350,10 +348,22 @@ fn speech_options_default_validate_and_enter_the_effective_prompt() {
     assert_eq!(settings["summary"]["language"], "source");
     let mut summary = settings["summary"].clone();
     let mut keys = std::collections::HashSet::new();
-    for (level, length) in [
-        ("short", "不超过 40 字，一句话"),
-        ("standard", "不超过 150 字，三句以内"),
-        ("detailed", "不超过 300 字，六句以内"),
+    for (level, zh_length, en_length) in [
+        (
+            "short",
+            "不超过 40 字，一句话",
+            "at most 40 characters, one sentence",
+        ),
+        (
+            "standard",
+            "不超过 150 字，三句以内",
+            "at most 150 characters, three sentences or fewer",
+        ),
+        (
+            "detailed",
+            "不超过 300 字，六句以内",
+            "at most 300 characters, six sentences or fewer",
+        ),
     ] {
         summary["level"] = json!(level);
         let language_rules = [
@@ -364,7 +374,12 @@ fn speech_options_default_validate_and_enter_the_effective_prompt() {
         for (language, rule) in language_rules {
             summary["language"] = json!(language);
             let prompt = summary::fixed_prompt("保留费用分歧。", &summary);
-            assert!(prompt.contains(length));
+            let expected_length = if language == "en" {
+                en_length
+            } else {
+                zh_length
+            };
+            assert!(prompt.contains(expected_length));
             assert!(prompt.contains(&format!("summary.language={language}")));
             assert!(prompt.contains(rule));
             for (other, other_rule) in language_rules {
@@ -493,4 +508,147 @@ fn cache_evicts_to_the_selected_limit() {
     storage::cache(root, "new", b"new", "txt").unwrap();
     assert!(storage::cache_bytes(root).unwrap() <= 100 * 1024 * 1024);
     assert_eq!(storage::cached(root, "new", "txt").unwrap(), b"new");
+}
+
+/// Off refuses everything that would reach a voice service or change what was set up, and keeps it
+/// all for later (ADR-0181).
+#[test]
+fn the_extension_switch_closes_the_voice_routes() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let mut settings = storage::read_settings(root).unwrap();
+    settings["enabled"] = json!(true);
+    storage::save_settings(root, &settings).unwrap();
+    let files = || std::fs::read(root.join("voice.json")).unwrap();
+    let before = files();
+    let state = || -> Value {
+        serde_json::from_slice(&request(root, "/app/voice", "GET", None, b"").body).unwrap()
+    };
+    crate::settings::switch(root, json!({"voice": false}));
+    assert_eq!(
+        (&state()["enabled"], &state()["extension"]),
+        (&json!(false), &json!(false))
+    );
+    let body = settings.to_string();
+    for path in [
+        "/app/voice",
+        "/app/voice/key",
+        "/app/voice/speak",
+        "/app/voice/summary/models",
+        "/app/voice/chatgpt/start",
+    ] {
+        let reply = request(root, path, "POST", Some("1"), body.as_bytes());
+        assert_eq!(reply.status, 409, "{path}");
+        let parsed: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(parsed["code"], "voice.extension_off");
+    }
+    let voices = request(root, "/app/voice/voices/elevenlabs", "GET", None, b"");
+    assert_eq!(voices.status, 409);
+    assert!(extension_refusal(root, "/app/voice/player/command").is_some());
+    assert_eq!(files(), before);
+    crate::settings::switch(root, json!({"voice": true}));
+    if !crate::PREVIEW {
+        assert_eq!(
+            (&state()["enabled"], &state()["extension"]),
+            (&json!(true), &json!(true))
+        );
+        // Legacy voice.json#enabled=false must not lock out voice once the extension switch is on.
+        let mut legacy_off = settings.clone();
+        legacy_off["enabled"] = json!(false);
+        storage::save_settings(root, &legacy_off).unwrap();
+        assert_eq!(
+            (&state()["enabled"], &state()["extension"]),
+            (&json!(true), &json!(true))
+        );
+        let speak_reply = request(
+            root,
+            "/app/voice/speak",
+            "POST",
+            Some("1"),
+            json!({"family": null, "text": "大家好。", "full": true})
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(speak_reply.status, 400);
+        let speak_body: Value = serde_json::from_slice(&speak_reply.body).unwrap();
+        assert_eq!(speak_body["code"], "voice.api_key_missing");
+        let voices_reply = request(root, "/app/voice/voices/elevenlabs", "GET", None, b"");
+        assert_eq!(voices_reply.status, 400);
+        let voices_body: Value = serde_json::from_slice(&voices_reply.body).unwrap();
+        assert_eq!(voices_body["code"], "voice.api_key_missing");
+    }
+}
+
+#[test]
+fn legacy_off_with_key_stays_off_and_deleting_last_key_pins_inferred_extension() {
+    if crate::PREVIEW {
+        return;
+    }
+    // Finding 1: explicit voice.json#enabled=false with saved key stays off on upgrade.
+    let dir_off = tempfile::tempdir().unwrap();
+    let root_off = dir_off.path();
+    let mut off_settings = storage::read_settings(root_off).unwrap();
+    off_settings["enabled"] = json!(false);
+    storage::save_settings(root_off, &off_settings).unwrap();
+    storage::save_key(root_off, &json!({"engine": "elevenlabs", "key": "old-key"})).unwrap();
+    let state_off: Value =
+        serde_json::from_slice(&request(root_off, "/app/voice", "GET", None, b"").body).unwrap();
+    assert_eq!(
+        (&state_off["enabled"], &state_off["extension"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(
+        request(
+            root_off,
+            "/app/voice/speak",
+            "POST",
+            Some("1"),
+            json!({"family": null, "text": "大家好。", "full": true})
+                .to_string()
+                .as_bytes()
+        )
+        .status,
+        409
+    );
+    assert_eq!(
+        request(root_off, "/app/voice/voices/elevenlabs", "GET", None, b"").status,
+        409
+    );
+
+    // Finding 2: deleting the last key when voice was inferred on pins extensions.voice=true,
+    // so the user can immediately paste a replacement key without getting 409.
+    let dir_pin = tempfile::tempdir().unwrap();
+    let root_pin = dir_pin.path();
+    storage::save_key(root_pin, &json!({"engine": "elevenlabs", "key": "old-key"})).unwrap();
+    let del_reply = request(
+        root_pin,
+        "/app/voice/key",
+        "POST",
+        Some("1"),
+        json!({"engine": "elevenlabs", "key": ""})
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(del_reply.status, 200);
+    let after_del: Value = serde_json::from_slice(&del_reply.body).unwrap();
+    assert_eq!(
+        (
+            &after_del["enabled"],
+            &after_del["extension"],
+            &after_del["keys"]["elevenlabs"]
+        ),
+        (&json!(true), &json!(true), &json!(false))
+    );
+    let put_reply = request(
+        root_pin,
+        "/app/voice/key",
+        "POST",
+        Some("1"),
+        json!({"engine": "elevenlabs", "key": "new-key"})
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(put_reply.status, 200);
+    let after_put: Value = serde_json::from_slice(&put_reply.body).unwrap();
+    assert_eq!(after_put["keys"]["elevenlabs"], json!(true));
 }

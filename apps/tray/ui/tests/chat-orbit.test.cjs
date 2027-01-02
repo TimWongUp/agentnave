@@ -3,7 +3,7 @@
 // layout engine, so every block's size is given here; where it goes and what the camera does is the code's.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { readFileSync } = require("node:fs");
+const { readFileSync, readdirSync } = require("node:fs");
 const vm = require("node:vm");
 const { createPage } = require("./helpers/dom.cjs");
 
@@ -70,19 +70,21 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   cam.setAttribute("id", "cam");
   for (const name of ["out", "fit", "in"]) page.add("button", { "data-cam": name }, cam);
   const peek = page.add("div", { id: "peek", hidden: "" }, stage);
+  page.add("div", { id: "roster" }, floor);
   const switcher = page.add("div", { id: "floor-layout" });
   for (const layout of ["orbit", "linear"]) page.add("button", { "data-layout": layout }, switcher);
   const el = { office: stage, floor, corner, boss: zone("section", "zone boss", floor), direct, desks: zone("div", "desks", floor), rooms: zone("div", "rooms", floor),
-    wires: zone("div", "", floor), deskCount: zone("span", ""), head: zone("header", ""), drawer: zone("aside", "conv") };
+    wires: zone("div", "", floor), head: zone("header", ""), drawer: zone("aside", "conv") };
   const state = { groupsData: [], drawer: { kind: "all" }, ready: true, resumeQuiet: false, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), away: new Map(), closing: new Map(), known: new Set() };
   const figure = () => document.createElement("span");
-  const opened = [], resized = [];
+  const opened = [], resized = [], watching = new Set();
+  const watcher = () => class { constructor(fn) { this.fn = fn; this.on = new Set(); watching.add(this); } observe(node) { this.on.add(node); if (node === stage) resized.push(this.fn); } unobserve(node) { this.on.delete(node); } disconnect() { this.on.clear(); } };
   Object.assign(context, context.AN, {
     el, state, FIG: 100, DONE_FOR: 8000, HOLD_MS: 0, FOLD_MS: 500, LEAVE_MS: 500, UNKNOWN_MODEL_NOTE: "", deskChar: () => "codex", reduceMotion: { matches: true }, overlay: { matches: false },
     stored: () => null, store() {}, requestAnimationFrame: (fn) => fn(), cancelAnimationFrame() {},
     ART: { ...context.AN.art, character: () => "codex", figure, head: figure, roundHead: figure, lid: figure, url: (p) => p, version: () => 1 },
     Laptop: { create: () => Object.assign(document.createElement("i"), { laptop: { dress() {} } }) },
-    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(node) { if (node === stage) resized.push(this.fn); } unobserve() {} },
+    ResizeObserver: watcher(), MutationObserver: watcher(),
     getComputedStyle: () => ({ transform: "none", getPropertyValue: () => "", columnGap: "0", gridTemplateColumns: "1fr" }),
   });
   context.setTimeout = (fn, ms) => { const id = setTimeout(fn, ms); id.unref?.(); return id; }; // the clock on the wall would keep the test going
@@ -93,7 +95,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     context.reduceMotion.matches = false;
     context.AN.isHidden = () => false;
     context.Element = { prototype: { animate() {} } };
-    proto.animate = function (frames, timing) { const run = { node: this, frames, timing, currentTime: 0, finished: Promise.resolve(), cancel() {} }; runs.push(run); return run; };
+    proto.animate = function (frames, timing) { const run = { node: this, frames, timing, currentTime: 0, playState: "running", finished: Promise.resolve(), play() { run.playState = "running"; }, pause() { run.playState = "paused"; }, cancel() {} }; runs.push(run); return run; };
     proto.cloneNode = function (deep) {
       const copy = document.createElement(this.tagName || "div");
       if (this.className) copy.className = this.className;
@@ -121,17 +123,18 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   };
   context.renderAll = draw;
   // chat.js resolves a member to its team's conversation, draws, and then lets the camera follow.
-  context.openScope = (scope) => {
+  context.openScope = (scope, opener) => {
     const lead = state.ctx.desks.get(scope.key)?.swarm?.lead ?? (scope.lead || (state.ctx.desks.get(scope.key)?.swarm ? scope.key : null));
     state.drawer = scope.kind === "desk" ? { kind: "channel", lead, key: scope.key } : scope;
     opened.push(state.drawer);
     draw();
-    page.run("Orbit").follow(state.drawer);
+    page.run("Orbit").follow(state.drawer, opener);
   };
   page.load("office-gears.js");
   page.load("office-look.js");
   page.load("chat-swarm.js");
   page.load("chat-office.js");
+  page.load("chat-linear.js");
   const orbit = page.run("Orbit");
   const fire = (node, type, props = {}) => {
     const event = { type, target: node, button: 0, pointerId: 1, detail: 1, clientX: 0, clientY: 0, stopped: false, defaultPrevented: false,
@@ -159,7 +162,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   };
   // Another look, chosen in the settings.
   const look = (name) => { document.documentElement.dataset.officeTheme = name; fire(null, "agentnave:preferences"); };
-  return { page, context, el, state, orbit, look, arrive, resize, rest, run, queue, runs, draw, fire, heard, take, drag, escape, node, seen, opened, room, peek, overlay: context.overlay,
+  return { watching, page, context, el, state, orbit, look, arrive, resize, rest, run, queue, runs, draw, fire, heard, take, drag, escape, node, seen, opened, room, peek, overlay: context.overlay,
     pod: (key) => node(key).closest(".pod"), button: (name) => fire(cam.querySelector(`[data-cam="${name}"]`), "click") };
 }
 const at = "2026-12-24T00:00:00Z";
@@ -214,19 +217,25 @@ function standing(o) {
   });
 }
 const supervisor = (o) => [disc(RING.boss + RING.case, 0, 0), quad(-250, RING.boss, 500, 110)];
-// The latest at twelve, the others clockwise, nobody on anybody else, and one straight line to each that touches no one else.
+// Desks clockwise in their reserved places, tables above. Check every outline and straight line independently.
 function checkFloor(o, what) {
   const all = standing(o).map((one) => ({ ...one, sized: sized(one.shapes) })), boss = sized(supervisor(o)), turn = ([x, y]) => { const a = Math.atan2(x, -y); return a < -1e-6 ? a + 2 * Math.PI : a; };
   all.forEach((one, i) => {
     assert.ok(clear(one.sized, boss, 30), `${what}: ${one.id} keeps clear of the supervisor`);
     for (const other of all.slice(i + 1)) assert.ok(clear(one.sized, other.sized, 18), `${what}: ${one.id} and ${other.id}`);
-    // A room is as wide as its table, and its hour is somewhere from its middle to its pinion.
-    const hours = ({ at, middle = at }) => [0, 0.25, 0.5, 0.75, 1].map((by) => turn(at.map((v, k) => v + (middle[k] - v) * by)));
-    if (i) assert.ok(Math.max(...hours(one)) > (i > 1 ? Math.min(...hours(all[i - 1])) : 0), `${what}: ${one.id} comes after ${all[i - 1].id}, clockwise`);
     // Seven wheels need a little more than half of the way round a lead: the two at the ends stand up to 10 degrees past its middle.
     for (const face of one.faces) assert.ok(Math.hypot(...face) > Math.hypot(...one.at) - 36, `${what}: the lead of ${one.id} is nearer to the supervisor than any member`);
   });
-  if (all.length) assert.ok(Math.abs(all[0].at[0]) < 1 && all[0].at[1] < 0, `${what}: the latest is right above`);
+  const { desks, rooms } = o.state.ctx.positions;
+  const spot = (key) => all.find((one) => one.id === key).at;
+  const angles = desks.filter(Boolean).map((id) => turn(spot(id)));
+  angles.forEach((angle, i) => { if (i) assert.ok(angle > angles[i - 1], `${what}: desks clockwise`); });
+  if (!rooms.length && desks[0]) near(angles[0], 0, what, 0.01);
+  rooms.forEach((id, i) => {
+    const [x, y] = spot(id);
+    assert.ok(y < 0 && (!i || x > spot(rooms[i - 1])[0]), what);
+    near(x, -spot(rooms.at(-1 - i))[0], what, 1);
+  });
   const routes = o.page.run("routes"), drawn = o.el.wires.querySelectorAll(".strand").map(lineEnds);
   for (const one of all) {
     // It is drawn from behind the supervisor's dial to the middle of the wheel; what is seen of it lies between the two rims.
@@ -236,8 +245,8 @@ function checkFloor(o, what) {
     assert.ok(long - rim - RING.boss - RING.case > 20, `${what}: and there is some of it to see`);
     const dot = (x, y) => quad(x - 1, y - 1, 2, 2);
     const line = sized(Array.from({ length: 41 }, (_, i) => dot(x1 + ((x2 - x1) * i) / 40, y1 + ((y2 - y1) * i) / 40)));
-    // What is in the way of the line to a meeting is the meeting's own: there it runs behind (the lowest layer, see below).
-    for (const other of all) assert.ok(clear(line, other !== one ? other.sized : one.middle ? [] : one.sized.slice(1), 0), `${what}: the line to ${one.id} runs through ${other.id}`);
+    // The line reaches the pinion from below or from the side, clear of the table and its occupants.
+    for (const other of all) assert.ok(clear(line, other !== one ? other.sized : one.sized.slice(1), 0), `${what}: the line to ${one.id} runs through ${other.id}`);
   }
   assert.equal(o.el.wires.querySelectorAll(".strand").length, all.length, `${what}: one line to each`);
   return all;
@@ -252,9 +261,37 @@ const crew = (lead, n) => team(lead, ...Array.from({ length: n }, (_, i) => `${l
 
 const talk = (id, n, extra = {}) => ({ id, title: "评审", status: "running", seats: Array.from({ length: n }, (_, i) => ({ seat: `s${i}`, desk: `${id}-${i}` })), round: null, ...extra });
 
+test("meetings hold the north side and a fresh dispatch leaves occupied places alone", () => {
+  const o = office(), a = later(4, crew("a", 4)), b = later(3, [desk("b")]), c = later(2, [desk("c")]);
+  const ended = talk("done", 3, { shown: true, status: "idle" });
+  const draw = (people, rooms) => {
+    o.draw({ ...chat(...people), rooms });
+    return Object.fromEntries(standing(o).map(({ id, at }) => [id, at]));
+  };
+  const first = draw([a, b, c], [ended]);
+  assert.equal(first["room:done"][0], 0);
+  assert.ok(first["room:done"][1] < 0);
+  const again = later(20, c);
+  assert.deepEqual(draw([again, a, b], [ended]), first);
+  const vacant = draw([again, a], [ended]);
+  assert.deepEqual([vacant.a, vacant.c], [first.a, first.c]);
+  const next = draw([again, a, later(30, [desk("d")])], [ended]);
+  assert.deepEqual([next.a, next.d, next.c], [first.a, first.b, first.c]);
+  const active = talk("live", 3, { shown: true }), other = { ...ended, id: "other" };
+  const three = draw([a, b, c], [ended, active, other]);
+  assert.equal(three["room:live"][0], 0);
+  checkFloor(o, "three meetings and a team");
+  assert.ok(three["room:live"][1] < three["room:done"][1]);
+  assert.ok(three["room:done"][0] && three["room:done"][0] === -three["room:other"][0]);
+  assert.deepEqual(draw([a, b, c], [ended, { ...active, status: "idle" }, other]), three);
+  const two = draw([a, b, c], [ended, active]);
+  assert.ok(two["room:done"][0] && two["room:done"][0] === -two["room:live"][0]);
+  checkFloor(o, "two meetings and a team");
+});
+
 test("no one covers another and no line runs through anyone, however many teams, meetings and desks there are", () => {
   const random = dice(7);
-  for (const theme of ["clockwork", "tide"]) for (const [width, height] of [[1020, 1080], [1460, 1080], [640, 780], [2240, 960]]) for (const teams of [0, 1, 2, 3, 5, 8]) for (const direct of [0, 1, 4, 9]) {
+  for (const theme of ["clockwork", "tide", "fan"]) for (const [width, height] of [[1020, 1080], [1460, 1080], [640, 780], [2240, 960]]) for (const teams of [0, 1, 2, 3, 5, 8]) for (const direct of [0, 1, 4, 9]) {
     if (teams + direct > 12 && width !== 1020) continue; // so many take a while to place; once is enough
     const o = office({ width, height, theme });
     const desks = [...Array.from({ length: teams }, (_, i) => later(random(0, 90), crew(`team${i}`, random(0, 9)))), ...Array.from({ length: direct }, (_, i) => later(random(0, 90), [desk(`solo${i}`)]))];
@@ -264,8 +301,8 @@ test("no one covers another and no line runs through anyone, however many teams,
 });
 
 test("the same holds as teams and desks come and go, whether or not the reader is looking at something", () => {
-  for (let run = 1; run <= 12; run++) {
-    const random = dice(run * 7919), theme = run % 3 ? "clockwork" : "tide", o = office({ theme, width: random(640, 2000), height: random(640, 1100), theme: run % 3 ? "clockwork" : "tide" });
+  for (let run = 1; run <= 16; run++) {
+    const random = dice(run * 7919), theme = run > 12 ? "fan" : run % 3 ? "clockwork" : "tide", o = office({ theme, width: random(640, 2000), height: random(640, 1100) });
     let teams = [], direct = [], next = 0;
     for (let step = 0; step < 12; step++) {
       const what = random(0, 6);
@@ -297,8 +334,11 @@ test("the office opens on the whole floor, centred, and shows it larger when the
   assert.equal(o.el.wires.children.length, 3, "one line to each team and direct report");
 });
 
-test("the latest given work is at twelve, the others follow clockwise at even hours, and new work moves someone to the top", () => {
-  const order = (o) => Array.from(standing(o), (one) => one.id);
+test("without meetings the first dispatch order sets the hours, then assignments keep their places", () => {
+  const order = (o) => standing(o).sort((a, b) => {
+    const angle = ([x, y]) => (Math.atan2(x, -y) + 2 * Math.PI) % (2 * Math.PI);
+    return angle(a.at) - angle(b.at);
+  }).map((one) => one.id);
   // Twelve; twelve and six; twelve, four and eight; twelve, three, six and nine; ...
   for (const n of [1, 2, 3, 4, 5, 6, 8]) {
     const o = office(), names = Array.from({ length: n }, (_, i) => `m${i}`);
@@ -323,16 +363,43 @@ test("the latest given work is at twelve, the others follow clockwise at even ho
   o.draw(chat(...desks()), true);
   assert.deepEqual(order(o), ["a", "b", "c"]);
   o.draw(chat(...desks(), later(40, [desk("d")])));
-  assert.deepEqual(order(o), ["d", "a", "b", "c"], "a newcomer takes twelve");
+  assert.deepEqual(order(o), ["a", "b", "c", "d"], "a newcomer takes the next place");
   const again = desks();
   again[2][1].last_prompted = when(50); // one member of c's team
   o.draw(chat(...again, later(40, [desk("d")])));
-  assert.deepEqual(order(o), ["c", "d", "a", "b"], "work for a member brings the whole team up");
+  assert.deepEqual(order(o), ["a", "b", "c", "d"], "work for a member leaves the team in place");
+  assert.deepEqual(Array.from(o.page.run("ChatSwarm").clock(o.state.ctx)), ["c", "d", "a", "b"], "reading order remains recent first");
   checkFloor(o, "after new work");
   // Words that keep streaming in are not new work: nobody changes places for them.
   const busy = again.map((list) => list.map((one, i) => ({ ...one, last_active: when(60 + i + list.length) })));
   o.draw(chat(...busy, later(40, [desk("d")])));
-  assert.deepEqual(order(o), ["c", "d", "a", "b"]);
+  assert.deepEqual(order(o), ["a", "b", "c", "d"]);
+});
+
+test("a few empty places wait for whoever comes next, but once most have gone those who are left close up", () => {
+  const crews = (keys) => chat(...keys.map((key) => later(100 - Number(key.slice(1)), crew(key, 2))));
+  const names = (n) => Array.from({ length: n }, (_, i) => `m${i}`), places = (o) => Array.from(o.state.ctx.positions.desks);
+  const o = office();
+  o.draw(crews(names(12)), true);
+  const before = new Map(standing(o).map(({ id, at }) => [id, at]));
+  // Four of twelve go: everyone else stays where they are, and the next one takes the first empty place.
+  const left = names(12).filter((_, i) => i % 3 !== 1);
+  o.draw(crews(left), true);
+  assert.deepEqual(places(o), names(12).map((key) => (left.includes(key) ? key : null)));
+  for (const { id, at } of standing(o)) assert.deepEqual(at, before.get(id), `${id} stays`);
+  o.draw(crews([...left, "m12"]), true);
+  assert.equal(places(o)[1], "m12");
+  // Down to three no place is empty, and they are as large as if there had never been more, but for the 8% an oval once chosen is kept for.
+  for (const [n, meetings] of [[3, 0], [1, 0], [6, 0], [4, 1]]) {
+    const some = names(12).filter((_, i) => i % Math.floor(12 / n) === 0).slice(0, n), room = { rooms: meetings ? [talk("r", 3)] : [] };
+    const [was, fresh] = [office(), office()];
+    was.draw({ ...crews(names(12)), ...room }, true);
+    was.draw({ ...crews(some), ...room }, true);
+    fresh.draw({ ...crews(some), ...room }, true);
+    assert.deepEqual(places(was), some, `${n} left of twelve`);
+    assert.ok(1.08 * was.orbit.camera().k >= fresh.orbit.camera().k, `${n} left of twelve: ${was.orbit.camera().k} for ${fresh.orbit.camera().k}`);
+    checkFloor(was, `${n} left of twelve`);
+  }
 });
 
 test("a team is one figure of circles: the members stand around the lead's far side at even steps, seven at most", () => {
@@ -443,32 +510,53 @@ test("colour is state and form is identity, on both levels, and nothing carries 
   for (const [key] of people) {
     const memberTone = key === "bad" || key === "off" ? "done" : key;
     assert.deepEqual([o.node(key).dataset.tone, o.node(`solo-${key}`).dataset.tone], [memberTone, key]);
-    // Both have a rim, a line with the rings of water around it; a direct report's lies around the whole figure, a member's around the face.
+    // Both have a shore, all of it from the first moment on; a direct report's lies around the whole figure, a member's around the face.
     // Only those who are folded into the number have none.
     const shown = o.node(key).isConnected;
     assert.equal(shown, memberTone === key, key);
     assert.deepEqual([own(`solo-${key}`, "frame").length, own(`solo-${key}`, "gear").length, own(key, "frame").length, own(key, "gear gear-outline").length], [1, 1, 0, shown ? 1 : 0]);
-    const drawn = (id) => { const { b } = o.node(id).gear; return [b.querySelectorAll("circle").map((n) => n.getAttribute("class")), b.querySelectorAll(".wave").length, b.querySelectorAll("path").length]; };
-    assert.deepEqual(drawn(`solo-${key}`), [["edge", "held h0", "held h1"], 3, 0]);
-    if (shown) assert.deepEqual(drawn(key), [["edge", "held h0"], 2, 0]);
+    const drawn = (id) => { const { b } = o.node(id).gear; return ["circle", "path"].map((tag) => b.querySelectorAll(tag).map((n) => n.getAttribute("class"))); };
+    const SHORE = (small) => [["edge", "pool", "brim"], ["sand", "grains", "reef", `sw-moat${small}`, "swell s0", "swell s1", "sw-froth", "sky"]];
+    assert.deepEqual(drawn(`solo-${key}`), SHORE(""));
+    if (shown) assert.deepEqual(drawn(key), SHORE(" small"));
+    // There is water round whoever is at work, and round whoever asks as well, but there it lies still.
+    const water = (id) => ["data-water", "data-lull"].map((name) => o.node(id).gear.el.hasAttribute(name)), has = { run: [true, false], ask: [true, true] };
+    assert.deepEqual(water(`solo-${key}`), has[key] || [false, false], key);
+    if (shown) assert.deepEqual(water(key), has[key] || [false, false], key);
     assert.equal(o.node(key).querySelector(".frame").parentNode, o.node(key).querySelector(".finished-face"));
   }
   assert.deepEqual([o.el.boss.querySelectorAll(".boss-ring").length, o.el.boss.querySelectorAll(".frame").length], [1, 0], "the supervisor has one ring, the largest");
   const read = (name) => readFileSync(`${__dirname}/../${name}`, "utf8"), css = read("chat.css");
   assert.equal(o.el.office.textContent.includes("✓"), false);
   for (const name of ["chat.css", "chat-office.js", "chat-swarm.js", "chat.html"]) assert.equal(read(name).includes("✓"), false, name);
-  for (const [tone, token] of [["run", "--office-run-line"], ["ask", "--office-ask"], ["bad", "--office-bad-line"]]) assert.ok(css.includes(`.stage [data-tone="${tone}"] { --state: var(${token}); }`), tone);
-  assert.match(css, /\.frame circle \{ fill: none; stroke: var\(--state, var\(--office-cell\)\);/, "a quiet grey for everyone else");
-  // In tide a failure breaks the rim, in clockwork's folded list the ring; being stopped dashes that.
-  assert.match(read("office-look.css"), /\[data-tone="bad"\] > \.gear :is\(\.edge, \.h0\) \{ stroke-dasharray/);
+  for (const [tone, token] of [["run", "--run"], ["ask", "--ask"], ["bad", "--bad"]]) assert.ok(css.includes(`.stage [data-tone="${tone}"] { --state: var(${token}); }`), tone);
+  assert.match(css, /\.frame circle \{ fill: none; stroke: var\(--state, var\(--line-strong\)\);/, "a quiet grey for everyone else");
+  // In tide a failure lays bare a reef, in clockwork's folded list it breaks the ring; being stopped dashes that.
+  const shore = read("office-look.css");
+  assert.match(shore, /^\.ground \.reef, \.shore \.reef \{ visibility: hidden; \}$/m);
+  assert.match(shore, /^\[data-tone="bad"\] > \.gear \.ground \.reef, \.room\[data-tone="bad"\] \.shore \.reef \{ visibility: visible; fill: var\(--coral\)/m);
+  assert.match(shore, /^\[data-tone="bad"\] > \.gear \.ground :is\(\.sand, \.grains\) \{ visibility: hidden; \}$/m);
+  // Who is through has a beach, with its outline and its ground; who has not begun, or is away, only dry grains.
+  assert.match(shore, /^\.ground \.sand \{ fill: var\(--ebb\); stroke: var\(--ebb-line\)/m);
+  assert.match(shore, /^:is\(\[data-tone="off"\], \[data-tone="wait"\], \[data-tone="none"\]\) > \.gear \.ground :is\(\.sand, \.edge\) \{ stroke: none; \}$/m);
+  assert.match(shore, /^:is\(\[data-tone="off"\], \[data-tone="wait"\], \[data-tone="none"\]\) > \.gear \.ground \.sand \{ fill: none; \}$/m);
   assert.match(css, /\[data-tone="bad"\] > \.frame \.line \{ stroke-dasharray/);
   assert.match(css, /\[data-tone="off"\] > \.frame \.line \{ stroke-dasharray/);
-  // The supervisor's ring has the light of their character in it, and rings of its own around it.
-  assert.match(css, /\.boss-ring \{[^}]*radial-gradient\([^}]*var\(--office-aura\)/);
-  assert.match(read("office-look.css"), /^:root:root \.stage \.boss-ring \{ box-shadow:[^}]*var\(--halo\)[^}]*var\(--dial\)[^}]*var\(--bezel\)/m, "in either theme");
-  const look = read("office-look.css");
+  // The supervisor's ring is a place and paints nothing: what is seen there is the theme's. In tide the light of their character lies on the
+  // sand of their island, whose rim is a line of its own at rest and two swells while they are at work.
+  assert.match(css, /^\.stage \.boss-ring \{(?![^}]*(?:background|box-shadow))[^}]*border: 3\.5px solid transparent;/m);
+  const look = read("office-look.css"), island = o.el.boss.querySelector(".trim");
+  assert.deepEqual([".td-glow", ".td-brim", ".td-swell", ".td-rest"].map((one) => island.querySelectorAll(one).length), [1, 2, 2, 1]);
+  const aura = island.querySelectorAll("radialGradient").find((n) => n.getAttribute("id") === "td-aura");
+  assert.ok(island.querySelector(".td-glow").getAttribute("fill") === "url(#td-aura)" && aura.children.every((n) => n.getAttribute("class") === "mv-disc"));
+  assert.match(look, /^\.td-swell \{ opacity: 0;/m);
+  assert.match(look, /^\.boss-zone\[data-mood="working"\] \.td-swell \{ opacity: 1; \} \.boss-zone\[data-mood="working"\] \.td-rest \{ opacity: 0; \}$/m);
+  // In clockwork it is the line of enamel around the glass they sit on: green at work and no state's colour otherwise, with their light on the glass.
+  assert.match(look, /^\.boss-zone \{ --mood: var\(--idle-line\); \}\n\.boss-zone\[data-mood="working"\] \{ --mood: var\(--run\); \}$/m);
+  assert.match(look, /\.mv-enamel \{ stroke: var\(--mood\);/);
+  assert.match(look, /\.mv-disc \{ stop-color: color-mix\(in srgb, var\(--disc\) /);
   // Being done is told apart from never having begun, by each theme's own quiet metal and no state's colour.
-  assert.ok(css.includes('.stage [data-tone="done"] { --state: var(--office-done); }'));
+  assert.ok(css.includes('.stage [data-tone="done"] { --state: var(--faint); }'));
   assert.doesNotMatch(css, /\[data-tone="off"\] \{ --state/);
   // Who someone is never takes the colour of a state: a form of the inner ring, and one violet.
   o.draw(chat(team("ui"), as("run", "running"), { ...as("pro", "running"), bot: "x" }, desk("rev", { lead: "ui", status: "succeeded", asking: 0, review: true }), desk("plain"), { ...desk("artist"), bot: "y" }));
@@ -527,13 +615,13 @@ test("the finished wait in the corner, off the canvas: opening, using and closin
   assert.deepEqual([list(), o.orbit.camera().view], [null, "focus"]);
   o.escape();
   assert.equal(world(), still);
-  // Linear lists them under its tree instead.
+  // Linear lists them below the others instead.
   const [orbit, linear] = o.page.document.getElementById("floor-layout").children;
   linear.onclick();
   assert.equal(o.el.corner.children.length, 0);
-  assert.ok(o.el.desks.querySelector(".optimized-h"));
+  assert.match(o.page.document.getElementById("roster").querySelector(".ln-h").textContent, /^更早的 \d+ 人$/);
   orbit.onclick();
-  assert.ok(button() && !o.el.desks.querySelector(".optimized-h"));
+  assert.ok(button() && !o.page.document.getElementById("roster").children.length);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8"), html = readFileSync(`${__dirname}/../chat.html`, "utf8");
   assert.ok(html.indexOf('id="corner"') > html.indexOf('id="wires"') && html.indexOf('id="corner"') < html.indexOf('id="peek"'), "beside the world, not in it");
   assert.match(css, /\.stage > \.corner \{ --u: 1px; position: absolute;[^}]*left: 16px; bottom: 14px;/);
@@ -627,7 +715,7 @@ test("a layout that comes up while the camera is on its way waits until it has a
   } finally { SIZE.boss = [500, 574]; }
 });
 
-test("every line is one piece in one colour, its state's, in either theme", () => {
+test("every line is one piece in one colour, its state's, in every theme; in tide it is a channel, and the water in it tells the state", () => {
   const o = office();
   const busy = { status: "running" };
   o.draw(chat(team("rest", "r"), desk("run", { lead: null, status: "succeeded", asking: 0 }), desk("w", { lead: "run", status: "running", asking: 0 }, busy),
@@ -639,29 +727,60 @@ test("every line is one piece in one colour, its state's, in either theme", () =
   // Clockwork's is a chain of two runs in one colour: green at work, amber while someone asks, whoever else is at work there,
   // grey at rest and red, whole and at a standstill, where someone failed. It runs exactly while the wheel it drives turns.
   for (const strand of o.el.wires.children) {
-    const [box] = strand.children;
-    assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.tagName)], [1, "chain", ["goes", "comes"]]);
+    // It lies in the channel of a bridge, which is metal and never a state's colour, and where the way is long under a strap.
+    const [arm, box, strap, ...more] = strand.children;
+    assert.deepEqual([arm.getAttribute("class"), box.className, box.children.map((n) => n.className || n.tagName), more.length], ["bridge", "chain", ["goes", "comes"], 0]);
+    assert.ok(!strap || strap.getAttribute("class") === "strap");
+    assert.equal(strand.querySelectorAll(".chain").length, 1);
+    for (const run of box.children) assert.deepEqual(run.querySelectorAll("path").map((n) => n.getAttribute("class")), ["inner", "plate-link", "bead", "rivet"], "links of a chain, and nothing else");
     assert.equal(strand.belt.on, /run/.test(strand.className), strand.className);
   }
-  assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, color-mix\(in srgb, var\(--part\) var\(--hue\), var\(--office-rest\)\) var\(--links\), var\(--bg\)\)/);
-  const parts = [["", "wire"], [".run", "run-line"], [".bad", "bad-line"], [".ask", "ask"]].map(([state, tone]) => { const line = `.strand${state} { --part: var(--office-${tone}); }`; assert.ok(css.includes(line), line); return css.indexOf(line); });
+  assert.match(rule(".chain path"), /stroke: color-mix\(in srgb, var\(--part\) var\(--links\), var\(--bg\)\)/);
+  for (const line of css.split("\n")) if (/\.(bridge|strap|strand-foot)\b/.test(line)) assert.doesNotMatch(line, /--(part|state|run|ask|bad)\b/, line);
+  const feet = () => o.el.floor.querySelector(".strand-feet").children;
+  assert.deepEqual(feet().map((n) => [n.className, n.children.length]), o.el.wires.children.map(() => ["strand-foot", 1]), "and each is clamped to the supervisor's dial");
+  const parts = [["", "idle-line"], [".run", "run"], [".bad", "bad"], [".ask", "ask"]].map(([state, tone]) => { const line = `.strand${state} { --part: var(--${tone}); }`; assert.ok(css.includes(line), line); return css.indexOf(line); });
   assert.deepEqual(parts, [...parts].sort((x, y) => x - y), "a question comes first");
-  // Tide's is one thin stream of the same colours, with drops in it that run exactly while there is work.
-  const before = o.el.wires.children.map((n) => [n.className, n.belt.on, n.belt.long]);
+  // Tide's is a channel between two banks, dry but for whoever there is water for, and that runs exactly while there is work.
+  const before = o.el.wires.children.map((n) => [n.className, n.belt.on, n.belt.long]), mouths = () => o.el.boss.querySelector(".strand-mouths")?.children ?? [];
+  assert.equal(mouths().length, 0);
   o.page.document.documentElement.dataset.officeTheme = "tide";
   o.draw();
-  assert.deepEqual(o.el.wires.children.map((n) => [n.className, n.belt.on, n.belt.long]), before, "the same lines");
+  assert.deepEqual(o.el.wires.children.map((n) => [n.className.replace(/ flows$/, ""), n.belt.on, n.belt.long]), before, "the same lines");
   for (const strand of o.el.wires.children) {
-    const [box] = strand.children, dash = (n) => n.getAttribute("stroke-dasharray");
-    assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.getAttribute("class"))], [1, "chain stream", ["line", "goes", "comes"]]);
-    assert.equal(box.querySelector(".line path").getAttribute("d"), `M0 0H${strand.belt.long}`);
-    assert.ok(box.querySelectorAll(".pins, .links").every((n) => /^0\.010 \d/.test(dash(n))), "drops, not links");
+    const [box] = strand.children, { className: what } = strand, wet = /run|ask/.test(what), [stream] = box.querySelectorAll(".goes");
+    assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.getAttribute("class"))], [1, "chain stream", ["line", "goes"]], "it runs one way");
+    assert.deepEqual(box.querySelectorAll(".line path").map((n) => n.getAttribute("d")), [1, 2].map(() => `M0 0H${strand.belt.long}`), "a bank on either side");
+    assert.deepEqual(stream.querySelectorAll("path").map((n) => n.getAttribute("class")), ["sw-back", "sw-fill", "sw-core", "sw-glint", "sw-froth"], "water, and no links");
+    assert.deepEqual([box.hasAttribute("data-water"), / flows$/.test(what)], [wet, strand.belt.on], what);
   }
+  assert.equal(feet().length, 0, "water is clamped to nothing");
+  assert.deepEqual(mouths().map((n) => [n.className.split(" ")[0], n.children.map((one) => one.className)]), o.el.wires.children.map(() => ["strand-foot", ["sw-mouth"]]), "but each leaves the supervisor's sea by a mouth of its own");
+  assert.match(rule('[data-office-theme="tide"] .strand'), /--part: var\(--ebb-line\)/, "sand, whoever it leads to");
   assert.match(rule(".stream .line path"), /stroke: color-mix\(in srgb, var\(--part\) 62%, var\(--bg\)\)/);
-  assert.match(rule(".stream .links, .stream .pins"), /opacity: 0;/);
-  assert.match(rule(".strand.run .stream .goes .links"), /opacity: 1/);
-  assert.match(rule(".stream .comes > b:not(.ride)"), /display: none/, "it runs one way");
-  assert.match(rule('[data-office-theme="tide"] .strand.run'), /--part: var\(--office-run-line\)/, "the supervisor's green");
+  assert.match(rule(".sw-tide"), /visibility: hidden/);
+  assert.match(rule(".stream[data-water] .sw-tide"), /visibility: visible/);
+  // Water that runs and water that stands are not of one colour.
+  assert.match(rule('[data-office-theme="tide"] .strand:not(.flows)'), /--sw-body: var\(--lull\)/);
+  // Fan's is a straight line, dotted at rest and whole while there is work or a question, when dots go along it one way.
+  o.look("fan");
+  assert.equal(mouths().length, 0);
+  assert.deepEqual(o.el.wires.children.map((n) => [n.className, n.belt.on, n.belt.long]), before, "and again the same lines");
+  for (const strand of o.el.wires.children) {
+    const [box] = strand.children;
+    assert.deepEqual([strand.children.length, box.className, box.children.map((n) => n.className || n.getAttribute("class"))], [1, "chain fn-wire", ["line", "goes", "comes"]]);
+    assert.ok(feet().every((n) => !n.children.length), "it comes out from behind the dial, which is solid");
+    assert.match(box.querySelector(".line path").getAttribute("d"), new RegExp(`^M0\\.0 0H${strand.belt.long}$`));
+    assert.ok(box.querySelectorAll(".pins, .links").every((n) => /^0\.010 \d/.test(n.getAttribute("stroke-dasharray"))), "dots, not links");
+  }
+  for (const tone of ["run", "ask", "bad"]) assert.match(rule(`[data-office-theme="fan"] .strand.${tone}`), new RegExp(`--part: var\\(--${tone}\\)`));
+  assert.match(rule(".fn-wire .line path"), /stroke: var\(--part\);.*stroke-dasharray: calc/);
+  assert.match(rule(".strand:is(.run, .ask) .fn-wire .line path"), /stroke-dasharray: none/);
+  assert.match(rule(".fn-wire .links, .fn-wire .pins"), /stroke: var\(--part\);.*opacity: 0;/);
+  assert.match(rule(".fn-wire .comes > b:not(.ride)"), /display: none/, "one way");
+  o.page.document.documentElement.dataset.officeTheme = "clockwork";
+  o.draw();
+  assert.deepEqual([mouths().length, feet().length], [0, o.el.wires.children.length], "and back");
 });
 
 test("dragging bare floor past 5px pans it and swallows the click it ends with; less is a click", () => {
@@ -700,7 +819,7 @@ function holds(node, boss, block, what) {
   assert.ok(off(from, boss) <= RING.boss + 0.1, `${what}: and begins behind the supervisor's dial`);
   if (off(from, boss) < RING.boss - 1) assert.equal(by, 1, `${what}: no longer and no shorter than it is`);
 }
-for (const theme of ["clockwork", "tide"]) test(`a team drawn aside pulls its neighbours a little, keeps its line, swings back to its hour, and then no frame is asked for (${theme})`, () => {
+for (const theme of ["clockwork", "tide", "fan"]) test(`a team drawn aside pulls its neighbours a little, keeps its line, swings back to its hour, and then no frame is asked for (${theme})`, () => {
   const o = office({ motion: true, theme });
   const names = ["a", "b", "c", "d", "e", "f", "g"];
   o.draw(chat(...names.map((key, i) => later(50 - i, crew(key, i % 3)))), true);
@@ -742,7 +861,7 @@ for (const theme of ["clockwork", "tide"]) test(`a team drawn aside pulls its ne
   o.escape();
 });
 
-for (const theme of ["clockwork", "tide"]) test(`the supervisor hangs in the middle on a spring of its own: drawn by the ring it takes everyone along a little, and every line keeps to both ends (${theme})`, () => {
+for (const theme of ["clockwork", "tide", "fan"]) test(`the supervisor hangs in the middle on a spring of its own: drawn by the ring it takes everyone along a little, and every line keeps to both ends (${theme})`, () => {
   const o = office({ motion: true, theme }), names = ["a", "b", "c", "d", "e"];
   o.draw(chat(...names.map((key, i) => later(50 - i, crew(key, i % 3)))), true);
   const all = standing(o), camera = o.orbit.camera(), pods = names.map(o.pod);
@@ -767,7 +886,7 @@ for (const theme of ["clockwork", "tide"]) test(`the supervisor hangs in the mid
   assert.equal(o.run(1000), 0);
   assert.deepEqual([o.orbit.camera(), o.opened.length, o.el.boss.classList.contains("held")], [camera, 0, false], "the camera stood still and nothing was opened");
   // Nothing hangs under the ring: the meetings are listed in the corner. So the floor there is the floor's.
-  assert.equal(o.el.boss.querySelector(".boss-side").hidden, true);
+  assert.equal(o.el.boss.querySelector(".boss-side"), null);
   o.drag(o.el.office, 60, 30);
   assert.ok(shift(o.el.boss).every((v) => v === 0));
   near(o.orbit.camera().x - camera.x, 60, "a hand on the floor moves the floor");
@@ -784,6 +903,30 @@ test("with less motion wanted, the supervisor still comes along with the hand an
   o.fire(ring, "pointerup", {});
   o.run(40);
   assert.deepEqual(shift(o.el.boss), [0, 0]);
+});
+
+test("a bridge stays clamped to the supervisor's dial whoever is drawn aside, and slides: neither part of it gets longer or shorter", () => {
+  const o = office({ motion: true }), names = ["a", "b", "c", "d", "e"];
+  o.draw(chat(...names.map((key, i) => later(50 - i, crew(key, i % 3)))), true);
+  const strands = o.el.wires.children, feet = o.el.floor.querySelector(".strand-feet").children, drawn = () => [...strands, ...feet].map((n) => n.querySelectorAll("path").map((one) => one.getAttribute("d")).join()).join("\n"), made = drawn();
+  const rest = strands.map((n) => lineEnds(n)), turned = (n) => { const [, x, y, turn] = /^translate3d\((\S+)px, (\S+)px, 0px\) rotate\((\S+)rad\)$/.exec(n.style.transform).map(Number); return { at: [x, y], turn }; };
+  const check = (what) => strands.forEach((strand, i) => {
+    const line = turned(strand), foot = turned(feet[i]), boss = shift(o.el.boss), keep = o.node(names[i]).gear.el.keep, way = Math.atan2(rest[i].to[1], rest[i].to[0]);
+    near(off(foot.at, boss), 0, `${what}: the foot of ${names[i]} is on the dial`, 0.02);
+    assert.equal(foot.turn, line.turn, `${what}: and points the way the arm comes out of it`);
+    near(Number(/rotate\((\S+)rad\)/.exec(keep.style.transform)?.[1] || 0), line.turn - way, `${what}: what holds the chain on the wheel goes round with it`, 0.002);
+    assert.deepEqual([strand.style.opacity || "", feet[i].style.opacity || ""], ["", ""], `${what}: all of it is there`);
+  });
+  check("at rest");
+  const { k } = o.orbit.camera(), ring = o.el.boss.querySelector(".boss-ring");
+  for (const [grip, x, y] of [[ring, 90, -60], [ring, -120, 80], [o.node("b"), 130, 90], [o.node("d"), -4000, 0]]) {
+    o.take(grip, x * k, y * k);
+    for (let i = 0; i < 30; i++) { o.run(1000 / 60 - 0.01); check(`in the hand, frame ${i}`); }
+    o.fire(grip, "pointerup", {});
+    o.fire(grip, "click");
+    for (let i = 0; i < 90; i++) { o.run(1000 / 60 - 0.01); check(`on the way back, frame ${i}`); }
+  }
+  assert.equal(drawn(), made, "nothing of it is drawn anew for that");
 });
 
 test("while a border is dragged the picture only slides along; it is arranged and aimed again once, when the size rests", () => {
@@ -916,6 +1059,42 @@ test("opening a team, a lead, a member, a direct report or a meeting brings it l
   assert.equal(o.orbit.camera().view, "all");
 });
 
+for (const theme of ["clockwork", "tide", "fan"]) test(`clicking the supervisor brings their dial large to the middle, and every way back leads to the whole floor (${theme})`, () => {
+  const o = office({ theme }), RIM = RING.boss + RING.case;
+  o.draw(chat(team("ui", "a", "b"), team("win", "c"), desk("solo")), true);
+  const all = o.orbit.camera();
+  const large = () => {
+    const c = o.orbit.camera();
+    assert.equal(c.view, "focus");
+    assert.ok(c.k > 1.4 * all.k, `${c.k} ${all.k}`);
+    near(c.x, 510, "the middle of the dial is the middle of the stage");
+    near(c.y, 540, "from above as well");
+    assert.ok(RIM * c.k <= 510, "and all of it is seen");
+  };
+  for (const back of [() => o.escape(), () => o.button("fit"), () => o.fire(o.el.office, "click"), () => o.context.openScope({ kind: "all" })]) {
+    o.el.boss.onclick();
+    assert.equal(o.opened.at(-1).kind, "all", "with all messages beside it");
+    large();
+    o.draw();
+    large();
+    back();
+    assert.deepEqual(o.orbit.camera(), all);
+  }
+  // On to someone else and back, and larger still by hand.
+  o.el.boss.onclick();
+  o.fire(o.node("ui"), "click");
+  assert.ok(Math.abs(o.orbit.camera().x - 510) > 50);
+  o.el.boss.onclick();
+  large();
+  // By the keyboard as anyone else on the canvas.
+  o.escape();
+  const key = (name) => { const e = { key: name, target: o.el.boss, preventDefault() { this.stopped = true; } }; o.el.boss.onkeydown(e); return e.stopped; };
+  o.el.boss.click = () => o.el.boss.onclick();
+  assert.deepEqual([o.el.boss.getAttribute("tabindex"), o.el.boss.getAttribute("role")], ["0", "button"]);
+  assert.equal(key("a"), undefined);
+  for (const name of ["Enter", " "]) { assert.equal(key(name), true); large(); o.escape(); }
+});
+
 test("Esc, the overview button and a click on bare floor all go back to the whole floor", () => {
   const o = office();
   o.draw(chat(team("ui", "a"), team("win", "c")), true);
@@ -989,10 +1168,12 @@ test("on the canvas a team is always open: there is nothing to fold it with, and
     assert.deepEqual({ ...o.opened.at(-1) }, { kind: "channel", lead: "ui", key: "ui" });
   }
   assert.equal(o.opened.length, 2);
-  // Linear still folds, and that stays there.
+  // Linear folds, and that stays there.
   linear.onclick();
-  o.fire(toggle(), "click");
-  assert.deepEqual([o.pod("ui").querySelector(".pod-grid").hidden, toggle().getAttribute("aria-expanded")], [true, "false"]);
+  const fold = () => o.page.document.getElementById("roster").querySelectorAll(".ln-fold").find((n) => !n.hidden);
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  o.fire(fold(), "click");
+  assert.equal(fold().getAttribute("aria-expanded"), "true");
   orbit.onclick();
   open();
 });
@@ -1047,11 +1228,22 @@ test("a desk always covers its figure, and the world is made of small layers: it
   const table = [".stage .bench"];
   assert.match(body(".seat > .fig"), /z-index: var\(--near, 1\)/);
   for (const one of table) assert.ok(level(one) > 20 && /will-change: transform/.test(body(one)), `${one} lies over every figure: --near is 20 at most`);
-  const mark = ".stage .desk > .say, .stage .pod .pod-ask", moving = [".trim b", ".gear b", ".table b"], bubble = '.trim[data-kind="bub"] b', wave = ':root:not([data-still]) :is([data-tone="run"] > .gear, .room[data-busy] .table) .wave';
-  for (const one of [mark, ...moving]) assert.match(body(one), /will-change: transform/, one);
-  assert.match(body(".trim"), /will-change: opacity/, "it fades without becoming a layer first");
-  assert.match(body(bubble), /will-change: auto/, "a bubble's edge never moves");
-  assert.ok(level(mark) > level(".trim") && level(".trim") > level(".stage > .floor :is(.scene, .mscene)"));
+  const mark = ".stage .desk > .say, .stage .pod .pod-ask", moving = [".mv-part:is(.mv-sun, .mv-carrier, .mv-planet, .mv-hero, .mv-cage, .mv-escape, .mv-lever, .mv-balance, .mv-hair)", ".gear b", ".gear > .keep", ".table b", ".strand-foot"];
+  // In tide what goes round on a ring, what of the water is there only on its way, and what the moon takes along on the supervisor's island.
+  const sea = [".waves .swells", ".sw-turn", ".sw-tide.cut", ".cut .sw-hold", ".sw-head", ".td-dial > :is(.td-light, .td-gone, .td-surge, .td-moon, .td-swell), .td-come"];
+  const sweeps = [".fn-sweep", ':root:not([data-still]) [data-tone="run"] > .gear .fn-run-sweep']; // fan's arcs: the supervisor's, and that of a lead or a direct report
+  for (const one of [mark, ...moving, ...sea, ...sweeps]) assert.match(body(one), /will-change: transform/, one);
+  // The ground of a small wheel and the front of a table are solid, and layers. A face, a name or a number over them that is a layer only
+  // while WebKit notices the overlap is painted under them for as long as the camera moves on its own.
+  const over = ".stage > .floor :is(.worker > :is(.finished-face, .label), .seat > :is(.card, .say), .room-more)";
+  assert.match(body(over), /^ will-change: transform; $/);
+  assert.match(body(":is(.gear, .pinion) .ground"), /fill: var\(--bg\)/, "solid: whatever is under it is gone");
+  assert.ok(o.el.floor.querySelectorAll(".worker").every((one) => one.querySelector(".gear .bay .ground") && !one.querySelector(".gear b .ground")), "and every small wheel has that ground");
+  const member = o.el.floor.querySelector(".worker");
+  for (const name of ["finished-face", "label"]) assert.ok([...member.children].some((node) => node.classList.contains(name)), `the rule reaches a member's ${name}`);
+  assert.ok(level(mark) > level(".stage > .floor :is(.scene, .mscene)"));
+  assert.match(body(".trim"), /z-index: -1;/, "whoever sits on the dial is over it, in either theme");
+  assert.doesNotMatch(body(".trim"), /will-change/, "and it is no layer itself: what moves on it is");
   assert.match(body(".scene"), /isolation: isolate/);
   assert.match(body(".stage > .floor :is(.scene, .mscene)"), /z-index: 6; isolation: isolate/);
   assert.match(body(".stage > .floor .pod .desk"), /isolation: auto; transform: none/);
@@ -1063,22 +1255,26 @@ test("a desk always covers its figure, and the world is made of small layers: it
   assert.doesNotMatch(body(".stage > .floor"), /background|border|shadow/);
   assert.match(body(".stage > .floor"), /width: 0; height: 0/);
   assert.match(body(".stage #wires"), /width: 0; height: 0/);
-  for (const child of o.el.floor.children) assert.ok(["boss", "zone", "desks", "rooms", ""].some((name) => child.className.split(" ").includes(name)), child.className);
+  assert.match(body(".strand-feet"), /width: 0; height: 0/);
+  for (const child of o.el.floor.children) assert.ok(["boss", "zone", "desks", "rooms", "strand-feet", ""].some((name) => child.className.split(" ").includes(name)), child.className);
   // However large a team and however many teams, no block comes near that size.
   const crowded = office();
   crowded.draw(chat(...Array.from({ length: 8 }, (_, i) => later(i, crew(`t${i}`, 3 * i)))), true);
   for (const { node } of standing(crowded)) assert.ok(parseFloat(node.style.width) < 1000 && parseFloat(node.style.height) < 1000, `${node.style.width} ${node.style.height}`);
+  // One thing is cut to a shape: the stone a failure's mark is written on, as small as that and never moved.
+  const stone = '[data-office-theme="tide"] .floor[data-layout="orbit"] :is([data-tone="bad"] > .say, [data-tone="bad"] .room-n):not(:empty)::before';
+  assert.match(body(stone), /clip-path: polygon/);
   for (const [selector, text] of rules) {
-    if (!/\.stage|\.cam\b|\.corner|\.strand|\.frame|\.trim|\.gear|\.wave|\.stream|\.chain|\.ride|\.pod-more/.test(selector)) continue;
-    assert.doesNotMatch(text, /backdrop-filter|clip-path/, selector);
+    if (!/\.stage|\.cam\b|\.corner|\.strand|\.frame|\.trim|\.gear|\.wave|\.stream|\.chain|\.ride|\.pod-more|\.mv-|\.keep|\.strap|\.bridge|\.td-|\.sw-|\.swell|\.cut|\.spout|\.pond|\.fn-|\[data-gone\]|\[data-layout="orbit"\]/.test(selector)) continue;
+    assert.doesNotMatch(text, /backdrop-filter/, selector);
+    if (selector !== stone) assert.doesNotMatch(text, /clip-path/, selector);
     if (!selector.includes(".corner")) assert.doesNotMatch(text, /(?<![-\w])filter:/, selector);
-    if (/will-change/.test(text)) assert.ok([".stage > .floor", layers, mark, ".trim", bubble, wave, ...table, ...moving].includes(selector), selector);
+    if (/will-change: (?!auto)/.test(text)) assert.ok([".stage > .floor", layers, mark, over, ".strap", ...table, ...moving, ...sea, ...sweeps].includes(selector), selector);
   }
 });
 
 test("a meeting's wheel is right under its table and has the supervisor's line, whatever the way to it, and every line runs under all else", () => {
-  for (const theme of ["clockwork", "tide"]) {
-    const ways = new Set();
+  for (const theme of ["clockwork", "tide", "fan"]) {
     for (const others of [1, 2, 3]) for (let before = 0; before <= others; before++) {
       const o = office({ theme }), seats = Array.from({ length: 3 }, (_, i) => desk(`s${i}`, null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: "running" }] }));
       const solo = Array.from({ length: others }, (_, i) => desk(`d${i}`, null, { last_active: `2026-12-24T00:0${i < before ? 9 - i : 3 - i}:00Z` }));
@@ -1086,21 +1282,21 @@ test("a meeting's wheel is right under its table and has the supervisor's line, 
       o.draw({ ...chat(...solo.slice(0, before), ...sat, ...solo.slice(before)), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: sat.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
       const node = o.el.rooms.querySelector(".room"), { bench } = node.querySelector(".table"), { plan } = bench, G = o.page.run("OfficeGears");
       const x = node.offsetLeft + parseFloat(node.style.getPropertyValue("--lx")), y = node.offsetTop + parseFloat(node.style.getPropertyValue("--ly")) + plan.pin[1];
-      ways.add(Math.round(Math.atan2(y, x) / (Math.PI / 2)));
+      assert.ok(x === 0 && y < 0, `${theme}: meeting stays due north regardless of dispatch order`);
       assert.equal(plan.pin[0], 0, `${theme}: right under the middle`);
       assert.ok(plan.pin[1] > plan.R + plan.cut.deep, `${theme}: below the table`);
       // One of the lines goes from behind the supervisor's dial to the middle of that wheel.
       const line = o.el.wires.querySelectorAll(".strand").map(lineEnds).find(({ to }) => off(to, [x, y]) < 1);
       assert.ok(line && off(line.from, [0, 0]) <= RING.boss, `${theme}: the line ends at the wheel`);
     }
-    assert.ok(ways.size >= 3, `${theme}: seen from ${ways.size} sides`);
+
   }
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(css, /#wires \{[^}]*z-index: -1/);
 });
 
 test("three at a meeting are all there; from four on it is three and a number on the wheel under the table, and either way it goes without a jump", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ theme, motion: true }), G = o.page.run("OfficeGears");
     const draw = (n, busy = [0, 1, 2], first = false) => {
       const seats = Array.from({ length: n }, (_, i) => desk(`s${i}`, null, { room: "r", role: `席${i}`, status: busy.includes(i) ? "running" : "idle", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: busy.includes(i) ? "running" : "succeeded" }] }));
@@ -1109,7 +1305,7 @@ test("three at a meeting are all there; from four on it is three and a number on
     const room = () => o.el.rooms.querySelector(".room"), more = () => o.state.roomRecs.get("r").more, at = (name) => parseFloat(room().style.getPropertyValue(name));
     const seated = () => [...room().querySelectorAll(".seat:not(.seat-ghost)")], who = () => seated().map((n) => n.dataset.desk), tilts = () => seated().map((n) => -parseFloat(n.style.getPropertyValue("--tilt")));
     const where = () => { const { bench } = room().querySelector(".table"); return { bench, at: [room().offsetLeft + at("--lx"), room().offsetTop + at("--ly")].map(Math.round), pin: bench.plan.pin.join(), k: o.orbit.camera().k }; };
-    const stand = () => seated().map((n) => [n.style.left, n.style.top, n.style.getPropertyValue("--tilt")].join()), drawn = () => ["top", "front", "edge"].map((part) => room().querySelector(`.bench .${part}`).getAttribute("d")).join();
+    const stand = () => seated().map((n) => [n.style.left, n.style.top, n.style.getPropertyValue("--tilt")].join()), drawn = () => { const shapes = [...room().querySelectorAll(".bench path")]; assert.ok(shapes.length > 3); return shapes.map((path) => path.getAttribute("d")).join(); };
     const base = () => ["left", "top"].map((k, i) => at(["--lx", "--pin-y"][i])).concat(at("--pin-r")); // where the number stands (chat.css, .room-more)
     const even = (places) => { const list = tilts(); assert.equal(list.length, places); assert.ok(Math.abs(list.reduce((sum, a) => sum + a, 0)) < 1e-3, "the same to both sides"); for (let i = 1; i < places; i++) assert.ok(Math.abs(list[i] - list[i - 1] - room().querySelector(".table").bench.plan.cut.seat / room().querySelector(".table").bench.plan.R) < 1e-3, "each as far from the next"); };
     draw(3, [0, 1, 2], true);
@@ -1169,17 +1365,17 @@ test("whoever is at a meeting is as large as a lead in their wheel, in any windo
   assert.match(css, /\n\.seat > \.fig \{[^}]* width: 100%; aspect-ratio: 1;/);
   assert.doesNotMatch(css, /\.(?:seat|mscene)[^{}]*\{[^}]*(?:[^-]scale: |scale\(|zoom: |--scene:)/, "and nothing makes it another size after that");
   const sizes = new Set();
-  for (const theme of ["clockwork", "tide"]) for (const window of [[1920, 1080], [1440, 900], [1280, 800], [1100, 700]]) for (const groups of [1, 3, 6, 9, 11]) for (const n of theme === "tide" ? [4] : [2, 12]) {
+  for (const theme of ["clockwork", "tide", "fan"]) for (const window of [[1920, 1080], [1440, 900], [1280, 800], [1100, 700]]) for (const groups of [1, 3, 6, 9, 11]) for (const n of theme === "clockwork" ? [2, 12] : [4]) {
     const what = `${theme}, ${window.join("x")}, ${groups} groups and ${n} at a meeting`, o = beside(theme, window, groups, n), { style } = o.el.floor, scene = parseFloat(style.getPropertyValue("--scene"));
     const room = o.el.rooms.querySelector(".room"), { plan } = room.querySelector(".table").bench, seats = room.querySelectorAll(".seat");
     sizes.add(scene);
     assert.equal(seats.length, Math.min(n, 3), what);
     near(plan.cut.size, scene * lead, `${what}: their places are made for that size`, 0.1);
     // On the edge of the table with the same part of them wherever they sit.
-    seats.forEach((one, i) => near(parseFloat(one.style.top) + 0.75 * scene * lead, parseFloat(room.style.getPropertyValue("--ly")) + plan.seats[i].y, `${what}: at the edge`, 0.2));
+    seats.forEach((one, i) => near(parseFloat(one.style.top) + 0.65 * scene * lead, parseFloat(room.style.getPropertyValue("--ly")) + plan.seats[i].y, `${what}: at the edge`, 0.2));
     // The title is where its room is, so neither it nor any of the rest is under or over another wheel.
     near(parseFloat(room.style.getPropertyValue("--title-y")), parseFloat(room.style.getPropertyValue("--ly")) + plan.title.y, `${what}: the title`, 0.11);
-    assert.ok(plan.title.h >= (17 + 15) * parseFloat(style.getPropertyValue("--tu")), `${what}: two lines have room`);
+    assert.ok(plan.title.h >= (17 + 15) * parseFloat(style.getPropertyValue("--u")), `${what}: two lines have room`);
     const all = standing(o), own = sized(all.find((one) => one.id === "room:r").shapes);
     assert.equal(all.length, groups + 1);
     for (const other of all) if (other.id !== "room:r") assert.ok(clear(own, sized(other.shapes), 4), `${what}: clear of ${other.id}`);
@@ -1188,11 +1384,175 @@ test("whoever is at a meeting is as large as a lead in their wheel, in any windo
   assert.ok(sizes.size >= 8, `seen at ${sizes.size} sizes`);
 });
 
-test("a long name at a meeting goes on in the next line between its words", () => {
+// A meeting of whoever is named: the first `at` of them have been heard, so the others are the ones to be seen.
+const meetingOf = (o, people, units = 2) => {
+  const seats = people.map(([model, role], i) => desk(`m${i}`, null, { room: "r", role, model, identity: { handle: `@m${i}`, handle_short: `@m${i}`, model_short: model, cli: "Codex" }, status: "running", activities: [{ kind: "meeting", room: "r", seat: `m${i}`, status: i < people.length - 1 ? "running" : "succeeded" }] }));
+  o.draw({ ...chat(...Array.from({ length: units }, (_, i) => desk(`u${i}`)), ...seats), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] });
+  return o.el.rooms.querySelector(".room");
+};
+test("a meeting's table is as deep as everyone in it needs, seen or not, and stays so as people come and go", () => {
+  const LONG = "Gemini 4 Hydrogen Extended Preview Edition", o = office(), cut = () => o.el.rooms.querySelector(".table").bench.plan.cut;
+  const places = (room) => [...room.querySelectorAll(".seat")].map((seat) => [room.offsetLeft + parseFloat(seat.style.left), room.offsetTop + parseFloat(seat.style.top)]);
+  const [short, part] = ["", "工程"].map((role) => [["GPT-5.4", role], ["Opus 4.6", ""], ["Kimi K3", ""]]);
+  let room = meetingOf(o, short, 8);
+  const thin = cut(), before = places(room), { x, y } = o.seen(room);
+  assert.equal(thin.lines, 1, "names of one line and no parts");
+  room = meetingOf(o, part, 8);
+  const deep = cut();
+  assert.equal(deep.lines, 2, "somebody has a part");
+  assert.ok(deep.deep > thin.deep && deep.size === thin.size, "a deeper table for the same people");
+  places(room).forEach((at, i) => at.forEach((v, k) => near(v, before[i][k], "whoever sits there stays where they were", 0.11)));
+  assert.deepEqual([o.seen(room).x, o.seen(room).y], [x, y], "and so does the meeting");
+  meetingOf(o, short, 8);
+  assert.equal(cut(), deep, "it does not change to and fro");
+  // Four or more: three are seen, and the others count as well, so it is the same whoever's turn it is.
+  const all = office(), folded = meetingOf(all, [["GPT-5.4", ""], ["Opus 4.6", ""], ["Kimi K3", ""], [LONG, ""]]);
+  assert.ok([...folded.querySelectorAll(".seat")].every((seat) => !seat.querySelector(".seat-next").textContent), "nobody seen has a name of two lines");
+  assert.equal(all.el.rooms.querySelector(".table").bench.plan.cut.lines, 2);
+  // A name of two lines and a part: three, where there is room for them, and every line is written.
+  const most = office(), three = meetingOf(most, [[LONG, "工程"], ["Opus 4.6", "体验"]]), at = most.el.rooms.querySelector(".table").bench.plan.cut;
+  assert.equal(at.lines, 3);
+  assert.equal(three.querySelector(".seat").hasAttribute("data-hide-plate"), false);
+  assert.deepEqual([...three.querySelector(".seat").querySelectorAll(".card textPath")].map((line) => Boolean(line.textContent)), [true, true, true]);
+});
+
+test("a meeting stands as far from the supervisor whatever its table is like, and the line goes on to its small wheel", () => {
+  const at = [[["GPT-5.4", ""]], [["GPT-5.4", "工程"]]].map((people) => {
+    const o = office(), room = meetingOf(o, people, 8), { plan } = room.querySelector(".table").bench, strand = o.el.wires.children.at(-1);
+    return { edge: room.offsetTop + parseFloat(room.style.getPropertyValue("--ly")) + plan.R, wheel: room.offsetTop + parseFloat(room.style.getPropertyValue("--ly")) + plan.pin[1], spare: plan.spare, strand };
+  });
+  near(at[0].edge, at[1].edge, "the edge they sit at", 1);
+  assert.ok(at[0].spare > 0 && at[0].wheel <= at[1].wheel + 1, "a thinner table has its wheel higher up");
+  const ring = office().page.run("ChatSwarm").ring, unit = { parts: [[0, 0, 0, 0, 50]], hook: [0, 60] }, solve = (one) => ring([one], [[0, 0, 0, 0, 100]], { w: 800, h: 600 }, { gap: 20, clear: 30 }).spots[0][1];
+  near(solve({ ...unit, hook: [0, 40], spare: 20 }), solve(unit), "it is the kept place of the wheel that says how far", 1e-6);
+});
+
+test("what people sit at is drawn by the theme: desks, the supervisor's whatever the host, and a meeting's table", () => {
+  const o = office(), people = [["GPT-5.4", "工程"], ["Opus 4.6", ""]];
+  const kinds = (node) => new Set([...node.querySelectorAll("path")].map((path) => path.getAttribute("class").split(" ")[0]));
+  const OWN = { clockwork: ["plate-top", "plate-top"], tide: ["foam", "foam"], fan: ["fn-top", "fn-table-top"] }, FRONT = { clockwork: ["plate-face", "board"], tide: ["board", "board"], fan: ["fn-apron", "board"] }, FEW = { clockwork: 13, tide: 9, fan: 6 }; // a pillar, a bevel and a screw are each in three metals
+  for (const theme of ["clockwork", "tide", "fan", "clockwork", "fan", "tide", "clockwork"]) {
+    o.look(theme);
+    const room = meetingOf(o, people), own = o.node("u0").querySelector(".l-desk"), bench = room.querySelector(".bench");
+    for (const [what, node] of [["a desk", own], ["a table", bench]]) {
+      const at = node === own ? 0 : 1;
+      assert.ok(kinds(node).has(FRONT[theme][at]) && kinds(node).has(OWN[theme][at]), `${theme}: ${what}`);
+      for (const other of Object.keys(OWN)) if (other !== theme) assert.ok(!kinds(node).has(OWN[other][at]), `${theme}: nothing of ${other}'s is left on ${what}`);
+      assert.ok(node.querySelectorAll("path").length <= (node === own ? FEW[theme] : 9), `${theme}: ${what} takes few shapes`);
+    }
+    // Asked again and again it is not drawn anew.
+    const [desk1, table1] = [own.children[0], bench.children[0]];
+    meetingOf(o, people);
+    assert.ok(o.node("u0").querySelector(".l-desk").children[0] === desk1 && room.querySelector(".bench").children[0] === table1, theme);
+  }
+  // The supervisor has the theme's, whatever the host.
+  const desk1 = () => o.el.boss.querySelector(".l-desk"), chair1 = () => o.el.boss.querySelector(".l-chair"), SUITE = { clockwork: ["b-plane", "b-hide"], tide: ["t-slab-top", "t-throne"], fan: ["fn-pad", "fn-chair-pad"] };
+  for (const theme of ["clockwork", "tide", "fan"]) {
+    const others = Object.keys(SUITE).filter((other) => other !== theme);
+    o.look(theme);
+    for (const host of ["pi", "someone", "codex"]) {
+      o.draw({ ...chat(desk("u0")), host });
+      const has = [desk1(), chair1()].map(kinds), what = `${theme}, ${host}`;
+      assert.deepEqual([desk1().src, chair1().src], [undefined, undefined], what);
+      for (const i of [0, 1]) assert.ok(has[i].has(SUITE[theme][i]) && !others.some((other) => has[i].has(SUITE[other][i])), `${what}: ${SUITE[theme][i]}`);
+      assert.ok(desk1().querySelectorAll("path").length > o.node("u0").querySelectorAll(".l-desk path").length, `${what}: with a few things on it`);
+    }
+  }
+  assert.ok(![...o.el.floor.querySelectorAll("img")].some(({ src }) => /office\/(?:boss-)?(?:desk|chair)/.test(src)));
+});
+
+test("whatever the host, the supervisor sits at the theme's own desk, each time with the host's laptop", () => {
+  const o = office(), SETS = o.page.run("BOSS_SET"), worn = [], { create } = o.context.Laptop;
+  o.context.Laptop.create = (lid) => { const node = create(lid); node.laptop.dress = (set) => worn.push(set); return node; };
+  assert.equal(new Set(Object.values(SETS)).size, 9);
+  const scene = () => o.el.boss.querySelector(".scene"), parts = () => [".l-chair", ".l-desk"].map((name) => { const all = scene().querySelectorAll(name); assert.equal(all.length, 1, `one ${name}`); return all[0]; });
+  const check = (host, theme) => {
+    const [chair, table] = parts(), set = SETS[host], what = `${host}, ${theme}`;
+    assert.ok(scene().children.indexOf(chair) < scene().children.indexOf(scene().querySelector(".front")) && table.parentNode.className === "front", `${what}: the chair behind them and the desk before`);
+    assert.equal(scene().querySelectorAll(".front").length, 1);
+    const [hide, plane] = { clockwork: [".b-hide", ".b-plane"], tide: [".t-throne", ".t-slab-top"], fan: [".fn-chair-pad", ".fn-pad"] }[theme];
+    assert.ok(!chair.src && !table.src && chair.querySelector(hide) && table.querySelector(plane), what);
+    assert.equal(worn.at(-1), set, `${what}: their laptop`);
+  };
+  for (const host of Object.keys(SETS)) {
+    o.look("clockwork");
+    o.draw({ ...chat(desk("u0")), host }, true);
+    check(host, "clockwork");
+    for (const theme of ["tide", "fan", "clockwork", "fan", "tide"]) { o.look(theme); check(host, theme); }
+    // Another host while in tide.
+    o.draw({ ...chat(desk("u0")), host: "someone" });
+    assert.ok(parts()[0].querySelector(".t-throne") && parts()[1].querySelector(".t-slab-top") && worn.at(-1) === "", "who has nothing of their own, and no laptop either");
+  }
+});
+
+test("meeting names balance on concentric arcs, keeping words intact and eliding only the last line", () => {
   const o = office();
-  const seats = ["DeepSeek V4", "Opus 5.6"].map((model, i) => desk(`s${i}`, null, { room: "r", identity: { handle: `@s${i}`, handle_short: `@s${i}`, model_short: model, cli: "Codex" }, model, status: "running" }));
+  const seats = ["DeepSeek V4", "Gemini 4 Hydrogen " + "Extended ".repeat(8), "W".repeat(60)].map((model, i) => desk(`s${i}`, null, { room: "r", role: i ? "" : "工程", identity: { handle: `@s${i}`, handle_short: `@s${i}`, model_short: model, cli: "Codex" }, model, status: "running" }));
   o.draw({ ...chat(...seats), rooms: [{ id: "r", title: "评审", status: "running", round: null, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
-  for (const { textContent } of o.el.rooms.querySelectorAll(".seat .seat-nm")) assert.doesNotMatch(textContent, /[a-z][A-Z]/, textContent);
+  const names = [...o.el.rooms.querySelectorAll(".seat .seat-nm")];
+  assert.equal(names.length, 3);
+  const paths = names.map((t) => t.closest(".seat").querySelector(".card path"));
+  const lines = [...o.el.rooms.querySelectorAll(".seat .seat-next")];
+  assert.equal(lines.length, 3);
+  const { R, cut } = o.el.rooms.querySelector(".table").bench.plan;
+  const font = o.page.run("SEAT_FONT") * cut.text;
+  names.forEach((t, i) => {
+    assert.equal(t.getAttribute("href"), "#" + paths[i].getAttribute("id"));
+    assert.equal(t.getAttribute("startOffset"), "50%");
+    assert.match(paths[i].getAttribute("d"), /^M-.*A.* 0 0 0 /);
+    const r = Number(paths[i].getAttribute("d").split("A")[1].split(" ")[0]);
+    assert.ok(o.page.run("measureArcPx")(t.textContent, font) <= r * cut.seat / R);
+  });
+  assert.equal(names[0].textContent, "DeepSeek V4");
+  assert.match(names[1].textContent, /^Gemini( 4( Hydrogen( Extended)*)?)?$/);
+  assert.match(lines[1].textContent, /…$/);
+  assert.equal(lines[0].textContent, "");
+  assert.equal(lines[2].textContent, "");
+  for (const seat of o.el.rooms.querySelectorAll(".seat")) {
+    const arcs = seat.querySelectorAll(".card path");
+    const radii = [];
+    seat.querySelectorAll(".card textPath").forEach((tp, i) => {
+      assert.equal(tp.getAttribute("href"), "#" + arcs[i].getAttribute("id"));
+      assert.equal(tp.getAttribute("startOffset"), "50%");
+      assert.equal(tp.getAttribute("text-anchor"), "middle");
+      if (!tp.textContent || (i === 2 && seat.hasAttribute("data-hide-plate"))) return;
+      const r = Number(arcs[i].getAttribute("d").split("A")[1].split(" ")[0]);
+      assert.ok(o.page.run("seatWidth")(tp.textContent, font) <= r * cut.seat / R);
+      radii.push(r);
+    });
+    near((radii.at(-1) + radii[0]) / 2, R + (cut.lip + cut.deep) / 2 + 0.3 * font, "in the middle of the front, but for what letters have under their line", 0.01);
+    for (let i = 1; i < radii.length; i++) near(radii[i] - radii[i - 1], 12 * cut.text, "one line apart", 0.011);
+  }
+  assert.match(names[2].textContent, /^W+…$/);
+  assert.equal(o.page.run("cutArcModel")("GLM-5.3-Flash-Free", 90, 12, /[ -]/g), "GLM-5.3…");
+});
+
+test("meeting line breaks keep hyphens, respect both arc lengths and never change the layout", () => {
+  const o = office({ width: 821, height: 754 }), split = o.page.run("seatLines");
+  const lines = (model, width, lower = width) => [...split(model, 12, width, width, lower)];
+  assert.deepEqual(lines("Gemini 4 Hydrogen", 80), ["Gemini 4", "Hydrogen"]);
+  assert.deepEqual(lines("GLM-5.3-Flash-Free", 80), ["GLM-5.3-", "Flash-Free"]);
+  assert.deepEqual(lines("GPT-6.3-Astra", 60), ["GPT-6.3-", "Astra"]);
+  assert.deepEqual(lines("GPT-6-Luna", 80), ["GPT-6-Luna"]);
+  assert.deepEqual(lines("Alpha Beta Gamma", 50, 75), ["Alpha", "Beta Gamma"]);
+  const r = talk("r", 3);
+  const draw = (model) => {
+    const seats = r.seats.map(({ desk: key }) => desk(key, null, { room: "r", role: "工程", identity: { model_short: model } }));
+    o.draw({ ...chat(team("a", "b"), desk("c"), desk("d"), desk("e"), ...seats), rooms: [r] });
+    return o.el.rooms.querySelector(".table").bench.plan;
+  };
+  const room = () => o.el.rooms.querySelector(".room"), places = () => [room(), ...room().querySelectorAll(".seat")].flatMap((node) => [parseFloat(node.style.left), parseFloat(node.style.top)]);
+  const base = draw("GPT"), wires = lineUp(o), camera = o.orbit.camera(), stood = places();
+  // A name of two lines over a part makes the table one line deeper, from below: its wheel hangs lower and its own line is that much shorter.
+  for (const [model, lines] of [["GPT-6", 2], ["W".repeat(80), 2], ["GLM-5.3-Flash", 3], ["GLM-5.3-Flash-Free", 3], ["GPT", 3]]) {
+    const plan = draw(model);
+    assert.equal(plan.cut.lines, lines, model);
+    if (lines === base.cut.lines) assert.equal(plan, base);
+    assert.equal(lineUp(o).filter((one, i) => one !== wires[i]).length, lines === base.cut.lines ? 0 : 1, `${model}: no line to anyone else changes`);
+    places().forEach((v, i) => near(v, stood[i], `${model}: everyone stays where they are`, 0.11));
+    assert.deepEqual(o.orbit.camera(), camera);
+  }
+  assert.equal(o.el.rooms.querySelector(".seat-next").textContent, "", "no old second line");
 });
 
 test("back from linear a meeting has its size again, and can be brought to the middle", () => {
@@ -1226,13 +1586,17 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   // And the streaming bubble caret (F2): 1s steps(2, start) infinite, stopped on reduced motion.
   const caret = endless.findIndex(([selector]) => /run-text > \.tail::after/.test(selector));
   assert.match(endless.splice(caret, 1)[0][1], /animation: caret 1s steps\(2, start\) infinite/);
-  // And tide's water, around whoever is at work and under a meeting's table while someone is at their answer: 12s on its way
-  // out, 8s where that is short. Nothing else goes on by itself.
-  assert.deepEqual(endless.map(([selector]) => selector), [':root:not([data-still]) :is([data-tone="run"] > .gear, .room[data-busy] .table) .wave']);
-  assert.match(endless[0][1], /animation: ripple var\(--out\) calc\(var\(--i\) \* -1 \* var\(--out\)\) infinite linear/);
-  assert.deepEqual([...read("office-look.css").matchAll(/--out: (\d+)s/g)].map(([, s]) => Number(s)), [12, 8]);
-  assert.match(read("office-look.css"), /\[data-unseen\] \.wave \{ animation-play-state: paused; \}/);
-  assert.match(read("office-look.css"), /\.waves \{[^}]*visibility: hidden; opacity: 0;/, "where there is no work nothing is drawn");
+  // And in fan the arc on the ring of a lead or a direct report at work, 11s a round. Nothing of the kind is on a member.
+  const sweep = endless.findIndex(([selector]) => selector === ':root:not([data-still]) [data-tone="run"] > .gear .fn-run-sweep');
+  assert.match(endless.splice(sweep, 1)[0][1], /animation: turn 11s infinite linear;/);
+  // Out of sight it stands still, where it is: that rule has to weigh more than the one that sets it going, which says "running" as well.
+  const pause = rules("office-look.css").find(([selector, text]) => /\[data-unseen\].*\.fn-run-sweep$/.test(selector) && /^ ?animation-play-state: paused;? ?$/.test(text))?.[0];
+  const weight = (selector) => selector.match(/\[[^\]]*\]|\.[\w-]+|:(?!not)[\w-]+/g).length;
+  assert.ok(pause && weight(pause) > weight(':root:not([data-still]) [data-tone="run"] > .gear .fn-run-sweep'), pause);
+  // Nothing else of it goes on by itself: tide's water is moved by script (the next test), and seen only where there is some.
+  assert.deepEqual(endless.map(([selector]) => selector), []);
+  assert.match(read("office-look.css"), /^\.waves \{[^}]*visibility: hidden; \}$/m, "where there is no water nothing is drawn");
+  for (const shown of [".gear[data-water] .waves", ".table[data-water] .waves", ".stream[data-water] .sw-tide", ".spout[data-water] .drink"]) assert.ok(read("office-look.css").includes(`${shown} { visibility: visible; }`), shown);
   const look = read("office-look.css");
   assert.deepEqual([...look.matchAll(/@keyframes ([\w-]+)/g)].map(([, name]) => name), ["turn", "ripple"]);
   assert.doesNotMatch(look.split("\n").filter((line) => line.startsWith("@keyframes") && !line.startsWith("@keyframes ripple")).join(), /scale|opacity|steps/);
@@ -1245,9 +1609,10 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   const sat = desk("sat", null, { room: "r", status: "running", activities: [{ kind: "meeting", room: "r", seat: "s", status: "running" }] });
   const said = desk("said", null, { room: "r", activities: [{ kind: "meeting", room: "r", seat: "t", status: "succeeded" }] });
   o.draw({ ...chat(team("ui"), running, desk("solo", null, busy), sat, said), rooms: [room] }, true);
-  const worn = (node) => { const trim = node.children.find((n) => n.classList.contains("trim")); return trim ? [trim.dataset.kind, trim.dataset.tone].filter(Boolean).join(" ") : null; };
+  const worn = (node) => node.children.filter((n) => n.classList.contains("trim")).length;
   const seats = o.el.rooms.querySelectorAll(".seat"), all = () => [o.node("solo"), o.node("ui"), o.el.boss, o.node("a"), o.el.rooms.children[0], ...seats].map(worn);
-  assert.deepEqual(all(), [null, null, "boss run", null, null, null, null], "everyone else in clockwork is a wheel, and a meeting has no walls");
+  assert.deepEqual(all(), [0, 0, 1, 0, 0, 0, 0], "the dial is the supervisor's alone: everyone else in clockwork is a wheel, and a meeting has no walls");
+  const dial = o.el.boss.children.find((n) => n.classList.contains("trim"));
   const turns = () => Object.fromEntries([...o.el.floor.querySelectorAll(".gear")].map((el) => [el.parentNode.dataset.key, el.parentNode.gear.on])), rocks = () => o.el.rooms.querySelector(".table").bench.on;
   assert.deepEqual(turns(), { solo: true, ui: true, a: true }, "whoever is at work turns, and what they are in the mesh of");
   assert.equal(rocks(), true);
@@ -1257,13 +1622,65 @@ test("one loop is all there is besides the figures' own: whoever is at work, slo
   o.draw(chat(team("ui"), desk("solo", { lead: null, status: "running", asking: 1 }, busy), desk("lost", { lead: null, status: "failed", asking: 0 }, { status: "failed" })));
   assert.deepEqual(turns(), { solo: false, ui: false, lost: false }, "whoever waits, is through or failed stands still");
   o.draw(chat(team("ui"), desk("solo")));
-  assert.equal(worn(o.el.boss), "boss rest", "the dial stays as it is");
+  assert.deepEqual([worn(o.el.boss), o.el.boss.children.includes(dial)], [1, true], "the dial stays as it is");
+  for (const name of ["tide", "fan", "clockwork"]) {
+    const before = o.el.boss.children.find((n) => n.classList.contains("trim"));
+    o.look(name);
+    assert.deepEqual([worn(o.el.boss), o.el.boss.children.includes(before)], [1, false], `${name} puts its own dial in the place of the other's`);
+  }
 });
 
-test("brass is for the dial alone, and clockwork comes in one strength", () => {
+test("in tide the sea goes round only where someone is at work, slowly and evenly, by what the compositor does alone", () => {
+  const o = office({ theme: "tide", motion: true }), busy = { status: "running" }, play = o.runs, cancelled = new Set();
+  const proto = Object.getPrototypeOf(o.page.document.body), { animate } = proto;
+  proto.animate = function (...all) { const run = animate.apply(this, all); run.cancel = () => cancelled.add(run); return run; };
+  // What goes on for ever: [what it is, whose, ms], once each.
+  const endless = () => play.filter((run) => !cancelled.has(run) && run.timing.iterations === Infinity).map(({ node, timing }) => {
+    const host = node.closest(".desk, .strand"), what = ["swells", "td-moon", "td-surge", "td-gone", "td-come", "td-light", "td-swell"].find((name) => node.classList.contains(name));
+    return `${what || (host ? "stream" : "?")} ${host?.dataset.key || ""} ${timing.duration}`;
+  }).sort();
+  const island = ["td-come", "td-gone", "td-light", "td-light", "td-moon", "td-surge", "td-swell", "td-swell"], names = () => endless().filter((one) => one.startsWith("td-")).map((one) => one.split(" ")[0]), rest = () => endless().filter((one) => !one.startsWith("td-"));
+  const people = (a, solo, asking = 0) => [...team("ui"), desk("a", { lead: "ui", status: a, asking }, { status: a }), desk("solo", null, { status: solo })];
+  o.draw({ ...chat(...people("idle", "idle")), boss: { working: false } }, true);
+  assert.deepEqual(rest(), [], "nobody is at work, and nothing moves");
+  o.draw(chat(...people("running", "running")));
+  const arrive = () => o.page.run("OfficeGears").refresh(); // everyone is where they were going, and the water with them
+  arrive();
+  // The lead has water for the sake of their member, but is not at work: it stands still round them and only passes by.
+  assert.deepEqual(rest().filter((one) => one.startsWith("swells")), ["swells a 18000", "swells solo 18000"]);
+  assert.equal(o.node("ui").gear.el.hasAttribute("data-lull") && o.node("ui").gear.el.hasAttribute("data-water"), true);
+  assert.deepEqual(rest().filter((one) => one.startsWith("stream")).map((one) => one.split(" ").at(-1)), ["2600", "2600"], "and it runs down to either of them");
+  o.draw(chat(...people("idle", "idle")));
+  arrive();
+  assert.deepEqual(rest(), [], "and when they are through it stands");
+  o.draw(chat(...people("running", "idle", 1)));
+  arrive();
+  assert.deepEqual(rest(), [], "as it does round whoever asks");
+  assert.deepEqual([o.node("a").gear.el.hasAttribute("data-water"), o.node("a").gear.el.hasAttribute("data-lull")], [true, true]);
+  // The supervisor's sea goes by what they are at themselves.
+  assert.deepEqual(names(), []);
+  o.el.boss.dataset.mood = "working";
+  o.page.run("OfficeLook").tell();
+  assert.deepEqual(names(), island);
+  for (const { frames } of play) for (const frame of Array.isArray(frames) ? frames : [frames]) for (const key of Object.keys(frame)) assert.ok(["transform", "opacity", "offset", "easing"].includes(key), key);
+});
+
+test("gilt, rubies and blue are for the movement and what people sit at, and clockwork comes in one strength", () => {
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  // No state, line or wheel has it.
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/stroke[^;]*var\(--brass\)/.test(body)) assert.match(selector.trim(), /^\.minutes, \.hours, \.quarters$/);
+  // No state, line or wheel has any of them. `--stone`: what a pivot turns in; the gradients (.s-) are for those parts.
+  const own = /^(?:\.s-(?:gold|jewel)(?:-\w+)?|(?::root\[data-theme="light"\] )?\.gold-(?:hi|lo)|\.l-desk \.pillar(?:\.far|-shine)?|:is\(\.l-desk, \.l-chair\) \.b-[\w-]+|\.mv-[\w-]+(?:\.\w+)?)$/, has = [];
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) for (const one of body.split(";").map((text) => text.trim())) if (!one.startsWith("--") && /var\(--(?:gold|stone|mv-gilt|mv-ruby|mv-hand|mv-hair|mv-spring|td-[\w-]+)\b/.test(one)) has.push([selector.trim(), one]);
+  assert.ok(has.length > 20);
+  for (const [selector, one] of has) assert.match(selector, /var\(--td-/.test(one) ? /^(?:\.boss-zone:not\(\[data-mood="working"\]\) )?\.td-[\w-]+(?:\.\w+)?(?: path)?$/ : own, one); // what the supervisor's island is made of is as much its own
+  // A jewel is where something turns in it, and nowhere for show: two in a setting in the movement, and one in a meeting's small wheel.
+  const o = office();
+  o.draw({ ...chat(team("ui", "a"), desk("solo")), rooms: [talk("r", 2)] }, true);
+  assert.deepEqual([o.el.boss.querySelectorAll(".mv-chaton").map((n) => n.closest(".mv-part").className), o.el.floor.querySelectorAll(".chaton").map((n) => Boolean(n.closest(".pinion .arbor")))], [["mv-part mv-planet", "mv-part mv-bridge"], [true]]);
+  assert.equal(o.el.boss.querySelectorAll(".l-desk .mv-ruby").length, 1, "on the desk the one of the balance under glass");
+  // And one scale: twelve hours and the minutes between them, all ending on one ring, and no chain but between two wheels.
+  const minutes = o.el.boss.querySelector(".mv-minutes").getAttribute("d"), hours = o.el.boss.querySelectorAll(".gold-hi, .gold-lo").map((n) => n.getAttribute("d")).join(""), ends = (d) => new Set([...d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(([, x, y]) => Math.round(Math.hypot(x, y)))), far = (d) => Math.max(...ends(d));
+  assert.deepEqual([(minutes.match(/M/g) || []).length, (hours.match(/M/g) || []).length, far(minutes), far(hours)], [48, 24, 265, 265]);
+  assert.ok(o.el.floor.querySelectorAll(".chain").every((n) => n.parentNode.classList.contains("strand")));
   for (const name of ["appearance.js", "general-settings.js", "chat.js", "office-look.js", "office-look.css", "preview.js"]) assert.doesNotMatch(readFileSync(`${__dirname}/../${name}`, "utf8"), /officeTone|office-tone/, name);
 });
 
@@ -1290,42 +1707,85 @@ test("in a wheel model+effort sit on the top inner arc a name of its own stands 
       if (who === "boss") assert.ok(wide >= [7.5, 4.5][i] * 10 * u, `${what}: and has room: ${wide}`);
     });
   }
-  // Top arc fits model · effort · fast when room allows, drops fast first, then drops effort, and hides bare model rather than clipping SVG textPath.
+  // The rim says model · effort · fast. Where that is too long fast goes first, then the end of the model, and never the effort.
+  const width = page.run("seatWidth");
   assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 400, 12), "Opus 5.6 · xhigh · fast");
   assert.equal(fitArcMeta("Opus 5.6", "xhigh · fast", 125, 12), "Opus 5.6 · xhigh");
-  assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 105, 12), "Gemini 4 Neon");
-  assert.equal(fitArcMeta("Gemini 3.1 Pro Preview", "high", 105, 12, 110), "", "overlong bare model hides cleanly instead of clipping ends on SVG textPath");
-  for (const [m, e, lim] of [["Opus 5.6", "xhigh · fast", 125], ["Gemini 4 Neon", "medium", 105], ["Gemini 3.1 Pro Preview", "high", 105]]) {
-    const shown = fitArcMeta(m, e, lim, 12, lim);
-    assert.ok(page.run("measureArcPx")(shown, 12) <= lim + 0.01, `arc output "${shown}" never overflows path width ${lim}`);
+  assert.equal(fitArcMeta("Gemini 4 Neon", "medium", 155, 12), "Gemini 4… · medium");
+  assert.equal(fitArcMeta("Gemini 4 Neon", "medium · fast", 155, 12), "Gemini 4… · medium");
+  assert.equal(fitArcMeta("Gemini 3.1 Pro Preview", "", 130, 12), "Gemini 3.1 Pro…");
+  // It ends at a word. Where there is only one, or what would be left is too little to tell which model it is, it ends at a letter.
+  const roomFor = (text) => width(text, 12) + 0.01;
+  for (const [model, room, said] of [["DeepSeek V4 Terminus Pro Preview", "DeepSeek V4 Terminus P…", "DeepSeek V4 Terminus…"], ["Qwen3 Coder 480b A35b Instruct", "Qwen3 Coder 480b A35…", "Qwen3 Coder 480b…"], ["claude-opus-5.6-thinking-extended", "claude-opus-5.6-thinkin…", "claude-opus-5.6…"],
+    ["Supercalifragilisticexpialidocious", "Supercalifragilist…", "Supercalifragilist…"], ["claude-opus-5.6-thinking-extended", "claude-op…", "claude-op…"], ["Ox Extraordinarily-long", "Ox Extraordin…", "Ox Extraordin…"]])
+    assert.equal(fitArcMeta(model, "xhigh", roomFor(`${room} · xhigh`), 12), `${said} · xhigh`);
+  assert.equal(fitArcMeta("Opus 5.6", "fast", 60, 12), "Opus 5.6");
+  assert.equal(fitArcMeta("Opus 5.6", "medium", 1, 12), "", "not even the effort");
+  for (const [model, effort] of [["Opus 5.6", "xhigh · fast"], ["GPT-6.3-Astra", "medium"], ["Gemini 3.1 Pro Preview", "high"], ["W".repeat(60), "low"]]) for (let most = 90; most < 260; most += 3) {
+    const shown = fitArcMeta(model, effort, most, 12), [said, level] = shown.split(" · ");
+    assert.ok(width(shown, 12) <= most, `"${shown}" is not cut off at its ends on ${most}`);
+    assert.equal(level, effort.split(" · ")[0], `"${shown}" has all of the effort`);
+    assert.ok(said === model || (said.endsWith("…") && model.startsWith(said.slice(0, -1))), shown);
+    assert.ok(!/\d\.?…$/.test(said) || /[ -]/.test(model[said.length - 1]), `"${shown}" is not another version's name`);
   }
+  for (const [kind, u] of [["lead", 2.4], ["boss", 3.5]]) {
+    const arc = page.run("arcFrame")(kind), sync = page.run("syncArc");
+    const says = (model, effort, size) => { Object.assign(arc, { model, effort }); sync([arc], size); return arc.tp.textContent; };
+    assert.equal(says("Opus 5.6", "high · fast", 1), "Opus 5.6 · high · fast");
+    assert.match(says("Gemini 4 Hydrogen Extended", "medium · fast", u), /^Gemini.*… · medium$/, kind);
+    assert.match(says("W".repeat(50), "low", u), /^W+… · low$/, kind);
+    assert.match(says("W".repeat(50), "", u), /^W+…$/, kind);
+    assert.equal(says("Opus 5.6", "", u), "Opus 5.6");
+    assert.equal(says("", "", u), "");
+    assert.equal(arc.node.hasAttribute("data-empty"), true);
+    assert.equal(arc.node.querySelectorAll("text").length, 1);
+    assert.equal(arc.tp.hasAttribute("textLength"), false, "in its own letters");
+  }
+  // On an ordinary floor these are there in full at any size of the text: as wide as Chromium and WebKit have them at the largest.
+  const [ARC_SPEC, arcRadius, arcReach] = ["ARC_SPEC", "arcRadius", "arcReach"].map((name) => page.run(name));
+  for (const [name, wide] of [["Opus 5.6 · low", 177.7], ["GPT-6.3-Astra · medium", 304.8], ["Gemini 4 Neon · medium", 304.4]]) for (const kind of ["", "lead", "review", "pro"])
+    assert.ok(wide <= 2 * arcRadius("lead", 2.35, kind) * arcReach("lead", 2.35), `${name} on the rim of ${kind || "a direct report"}`);
+  // And whatever is there ends before the mark at three or nine o'clock and the ground around it (chat.css: 16 units and 2).
+  assert.match(readFileSync(`${__dirname}/../chat.css`, "utf8"), /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{ --size: calc\(16 \* var\(--u\)\);[^}]*box-shadow: 0 0 0 calc\(2 \* var\(--u\)\) var\(--bg\)/);
+  for (let u = 1; u <= 3.5; u += 0.05) for (const kind of ["", "lead", "review", "pro"]) {
+    const reach = arcReach("lead", u), base = arcRadius("lead", u, kind), at = Math.PI / 2 + 0.06, { R } = ARC_SPEC.lead;
+    for (const r of [base, base + 9.24 * u]) assert.ok(Math.hypot(R * Math.sin(at) - r * Math.sin(reach), -R * Math.cos(at) + r * Math.cos(reach)) >= 10 * u, `${kind} at ${u.toFixed(2)}`);
+  }
+  // Each wheel says its own, however long another's is.
+  const mixed = office(), wheel = (key, model, effort) => desk(key, null, { role: "工作区交付验收", identity: { provider: "claude", model, model_short: model }, effort });
+  const says = (key) => mixed.node(key).querySelector(".arc-meta textPath").textContent;
+  mixed.draw(chat(wheel("opus", "Opus 5.6", "high"), wheel("long", "W".repeat(60), "medium"), wheel("bare", "Opus 5.6", "")), true);
+  assert.equal(says("opus"), "Opus 5.6 · high");
+  assert.match(says("long"), /^W+… · medium$/);
+  assert.equal(says("bare"), "Opus 5.6");
+  assert.equal(mixed.el.floor.querySelector(".desk-effort"), null, "the effort is on the rim and nowhere else");
+  assert.doesNotMatch(readFileSync(`${__dirname}/../chat.css`, "utf8"), /desk-effort/);
   // Static .arc-meta mounts on boss and full layer-2 desks (never inside rotating .gear b), while linear/aria keep full info.
   const o = office(), some = (effort) => desk(`d${effort}`, null, { role: "编排卡点", identity: { provider: "deepseek", model: "m", model_short: "DeepSeek V4" }, effort });
   o.draw(chat(some("xhigh"), some("")), true);
   assert.equal(o.node("dxhigh").querySelector(".arc-meta textPath").textContent, "DeepSeek V4 · xhigh");
   assert.equal(o.node("d").querySelector(".arc-meta textPath").textContent, "DeepSeek V4");
   assert.equal(o.node("dxhigh").querySelector(".gear .arc-meta"), null, "arc text is outside the rotating gear");
-  // The supervisor's linear state still holds model + effort, and its aria-label announces them.
-  const rec = o.state.bossRec, line = rec.state;
-  o.page.run("renderBossState")(rec, "Gemini 3.1 Pro", "high");
-  assert.deepEqual([line.textContent, line.children.at(-1).className], ["Gemini 3.1 Pro · high", "eff"]);
-  o.page.run("renderBossState")(rec, "Opus 4.6");
-  assert.deepEqual([line.textContent, line.querySelectorAll(".eff").length], ["Opus 4.6", 0]);
+  // The supervisor's own arc has model + effort, and their aria-label announces them.
+  const said = (model, effort) => { o.draw({ ...chat(some("xhigh")), host: "claude", messages: [{ id: "p", kind: "prompt", time: at, speaker: { role: "manager", provider: "claude", model, effort } }] }); const { arc } = o.state.bossRec; return [arc.model, arc.effort, /Opus 4\.6( · high)?，/.exec(o.el.boss.getAttribute("aria-label"))?.[0]]; };
+  assert.deepEqual(said("claude-opus-4-6", "high"), ["Opus 4.6", "high", "Opus 4.6 · high，"]);
+  assert.deepEqual(said("claude-opus-4-6", ""), ["Opus 4.6", "", "Opus 4.6，"]);
 });
 
-test("the theme moves nobody: every place, size and text is the same in either, also when it changes under way", () => {
+test("the theme moves nobody: every place, size and text is the same in all of them, also when it changes under way", () => {
   const vars = ["name", "top", "scene", "foot", "line1", "line2", "u", "tu", "su", "au", "R", "face"];
   const placed = (o) => [[o.el.floor, o.el.boss].map((node) => vars.map((name) => node.style.getPropertyValue(`--${name}`))), o.el.floor.querySelectorAll(".desk, .room, .seat, .pod, .pod-more, .bench").map((n) => [n.dataset.key, n.style.left, n.style.top, n.style.width, n.style.height, n.style.getPropertyValue("--name"), n.style.getPropertyValue("--lift"), n.textContent]), o.el.floor.querySelectorAll(".hit path, .arc-meta path").map((n) => n.getAttribute("d")), lineUp(o).map((one) => one.replace(/^[^,]*,/, "")), o.orbit.camera().k];
   const people = () => ({ ...chat(team("ui", ...Array.from({ length: 9 }, (_, i) => `w${i}`)), desk("solo"), team("two", "x")), rooms: [talk("r", 5)] });
-  const fresh = Object.fromEntries(["clockwork", "tide"].map((theme) => { const o = office({ theme }); o.draw(people(), true); return [theme, placed(o)]; }));
+  const fresh = Object.fromEntries(["clockwork", "tide", "fan"].map((theme) => { const o = office({ theme }); o.draw(people(), true); return [theme, placed(o)]; }));
   assert.ok(fresh.clockwork[1].length > 12);
-  assert.deepEqual(fresh.tide, fresh.clockwork);
-  const o = office({ theme: "clockwork" }), rims = () => o.el.floor.querySelectorAll(".gear b, .rack b, .pinion b").map((b) => b.querySelectorAll(".edge, .shore, .drop").length > 0);
+  for (const theme of ["tide", "fan"]) assert.deepEqual(fresh[theme], fresh.clockwork, theme);
+  const made = { clockwork: ".cog, .round", tide: ".edge, .shore, .drop", fan: ".fn-ring, .fn-slice-body, .fn-table-arc, .fn-roller" };
+  const o = office({ theme: "clockwork" }), rims = () => o.el.floor.querySelectorAll(".gear b, .rack b, .pinion b").map((b) => Object.keys(made).filter((theme) => b.querySelectorAll(made[theme]).length));
   o.draw(people(), true);
   const nodes = o.el.floor.querySelectorAll(".gear, .table, .bench");
-  for (const theme of ["tide", "clockwork", "tide"]) {
+  for (const theme of ["tide", "fan", "clockwork", "fan", "tide"]) {
     o.look(theme);
-    assert.ok(rims().length > 8 && rims().every((water) => water === (theme === "tide")), `${theme}: every rim is made of it at once`);
+    assert.ok(rims().length > 8 && rims().every((of) => of.join() === theme), `${theme}: every rim is made of it at once, and of nothing else`);
     assert.deepEqual(o.el.floor.querySelectorAll(".gear, .table, .bench"), nodes, `${theme}: and nobody's is another`);
     o.draw();
     assert.deepEqual(placed(o), fresh.clockwork, theme);
@@ -1340,27 +1800,31 @@ test("the moon on tide's dial is the one in the sky, and the dial has tonight's"
   // It goes on evenly enough to have a place of its own every night, all the way round.
   const nights = Array.from({ length: 30 }, (_, i) => at(new Date(Date.parse("2026-08-12T18:00Z") + i * 864e5)));
   nights.slice(1).forEach((p, i) => { const by = (p - nights[i] + 1) % 1; assert.ok(by > 0.028 && by < 0.044, `${i}: ${by}`); });
-  // On the dial: thirty of them, the new moon at twelve and the full one at six, one of them tonight's, at which the hand points.
+  // Over the island: one, as it is tonight, and told again on another night it has moved on. A day is one of thirty shapes.
+  const RealDate = o.context.Date ?? Date;
+  let now = 0;
+  o.context.Date = class extends RealDate { constructor(...all) { super(...(all.length ? all : [now])); } static now() { return now; } };
+  const NEW = Date.parse("2026-08-12T17:37Z"), night = (i) => NEW + i * 29.530588853 * 864e5 / 30;
+  now = night(0);
   o.draw(chat(desk("solo")), true);
-  const dial = o.el.boss.querySelector(".trim"), moons = dial.querySelectorAll(".moon"), now = Math.round(moon(Date.now()) * 30) % 30;
-  assert.equal(moons.length, 30);
-  const where = (i) => /translate\((\S+) (\S+)\)/.exec(moons[i].getAttribute("transform")).slice(1).map(Number);
-  near(where(0)[0], 0, "new at twelve"); near(where(0)[1], -111.1, "new at twelve"); near(where(15)[1], 111.1, "full at six");
-  assert.deepEqual([moons[0].querySelector(".lit"), moons.findIndex((n) => n.classList.contains("today"))], [null, now]);
-  assert.equal(dial.querySelector(".today-hand").getAttribute("transform"), `rotate(${now * 12})`);
-  // Waxing it is lit on the right, waning on the left; a half moon's inner edge is straight, a full one's is the other half.
-  const lit = (i) => /^M0 -\S+?A\S+ \S+ 0 0 ([01]) 0 \S+?A(\S+) (\S+) 0 0 ([01]) 0/.exec(moons[i].querySelector(".lit").getAttribute("d")).slice(1).map(Number);
+  const dial = o.el.boss.querySelector(".trim"), on = (i) => { now = night(i); tell(); return { at: dial.moon, dark: dial.querySelector(".td-moon-dark").getAttribute("d"), surge: dial.querySelector(".td-surge").style.transform }; };
+  assert.deepEqual([dial.querySelectorAll(".td-moon").length, dial.querySelectorAll(".td-moon-body").length], [1, 1]);
+  // What is dark is all of it but for the lit part. Waxing it is lit on the right, waning on the left; a half moon's inner edge is straight, a full one's is the other half.
+  const whole = /^M11 0A11 11 0 1 1 -11 0A11 11 0 1 1 11 0Z/, lit = (i) => { const { dark } = on(i); assert.match(dark, whole); return /^M0 -\S+?A\S+ \S+ 0 0 ([01]) 0 \S+?A(\S+) (\S+) 0 0 ([01]) 0/.exec(dark.replace(whole, "")).slice(1).map(Number); };
+  assert.deepEqual([on(0).at, on(0).dark.replace(whole, "")], [0, ""], "a new moon is all dark");
+  const nightly = Array.from({ length: 30 }, (_, i) => on(i).at);
+  assert.ok(nightly.every((at, i) => Math.min(Math.abs(at - i), 30 - Math.abs(at - i)) <= 1) && new Set(nightly).size >= 27, nightly.join());
   assert.deepEqual([3, 12, 18, 27].map((i) => { const [side, , , inner] = lit(i); return [side, inner]; }), [[1, 0], [1, 1], [0, 0], [0, 1]], "crescent, gibbous, gibbous, crescent");
-  assert.ok(Math.abs(lit(15)[1] - lit(15)[2]) < 0.01 && lit(7)[1] < 0.12 * lit(7)[2]);
-  // Told again on another night, it has moved on.
-  dial.moon = (now + 29) % 30;
-  tell();
-  assert.deepEqual([dial.moon, dial.querySelectorAll("svg").length, dial.querySelectorAll(".today").length], [now, 1, 1]);
+  const full = nightly.indexOf(15), half = [7, 8].find((i) => lit(i)[1] < 0.12 * lit(i)[2]);
+  assert.ok(Math.abs(lit(full)[1] - lit(full)[2]) < 0.01 && half);
+  // And the sea follows it: it goes furthest at new and full moon, and least halfway between.
+  const far = (i) => Math.hypot(...[...on(i).surge.matchAll(/(-?[\d.]+)%/g)].map(([, v]) => Number(v)));
+  assert.ok(far(half) > 0 && Math.min(far(0), far(full)) > 1.15 * far(half), [far(0), far(half), far(full)].join());
 });
 
 test("clockwork stands on the office's own canvas, and a small wheel is open to it", () => {
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/^:root:root(?!\S*tide)/.test(selector.trim())) assert.doesNotMatch(body, /--(bg|office-ground|muted|office-rest|office-wire|office-run-line|office-bad-line|office-ask):/, selector);
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/^:root:root(?!\S*tide)/.test(selector.trim())) assert.doesNotMatch(body, /--(bg|fill|fill-strong|line|line-strong|ink|muted|faint|run|bad|ask|ask-text):/, selector);
   assert.match(css, /\.floor \.worker \.finished-face \.head \{ background-color: var\(--bg\); \}/);
 });
 
@@ -1378,32 +1842,58 @@ test("what a lead and a member say touches no wheel; between the supervisor and 
 test("what colours a wheel's teeth by state or under the pointer leaves the water at a table alone", () => {
   // The bed under it is as wide as the water: with a line's colour it is a solid band.
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-  const teeth = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /stroke:/.test(body)).flatMap(([, selector]) => selector.trim().split(/,\n/)).filter((one) => /\.table\b.* path/.test(one) && !/^\.table \.shore/.test(one));
-  assert.equal(teeth.length, 3);
-  for (const one of teeth) assert.match(one, / path:not\(\.shore \*, \.glint\)$/, one);
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, , body]) => /stroke:/.test(body)).flatMap(([, selector]) => selector.replace(/\([^()]*(?:\([^()]*\)[^()]*)*\)/g, (all) => all.replaceAll(",", "\0")).split(",").map((one) => one.replaceAll("\0", ",").trim()));
+  const teeth = rules.filter((one) => /\.table\b/.test(one) && !/^\.table(?:\[data-[\w-]+\])* \.(?:shore|waves|sw-pool|drop)\b/.test(one) && !/\.pinion/.test(one));
+  assert.equal(teeth.length, 3, teeth.join("\n"));
+  for (const one of teeth) assert.match(one, / \.cog$/, one);
+  // And no part of tide's table is such a tooth.
+  const o = office({ theme: "tide" });
+  o.draw({ ...chat(desk("solo")), rooms: [talk("r", 2)] }, true);
+  const table = o.el.rooms.querySelector(".table");
+  assert.deepEqual([table.querySelectorAll(".cog").length, table.querySelectorAll(".shore path").length > 2], [0, true]);
+  // The float under it has a seal off its middle, so that it is seen to roll, and the light on it stays where it is.
+  const [float] = table.querySelectorAll(".pinion"), b = float.children.find((n) => n.tagName.toLowerCase() === "b"), all = (node, one) => node.querySelectorAll(one).length;
+  assert.deepEqual([all(b, ".drop"), all(b, ".seal"), all(b, ".shine"), all(float, ".shine")], [1, 2, 0, 1]);
+  assert.match(b.querySelector(".arbor").getAttribute("transform"), /^translate\(0 -\d+\)$/);
+  o.look("clockwork");
+  assert.ok(o.el.rooms.querySelector(".table").querySelectorAll(".cog").length >= 2);
+  // Nor of fan's, where the line is an arc of its own beside the bed.
+  o.look("fan");
+  const arc = o.el.rooms.querySelector(".table");
+  assert.deepEqual([".cog", ".fn-table-bed path", ".fn-table-arc path", ".fn-roller"].map((one) => arc.querySelectorAll(one).length), [0, 1, 1, 1]);
 });
 
 test("a state gives way to the next by one short fade", () => {
   // Someone's rim changes its colour, and stays the same rim.
   const as = (status, asking = 0) => chat(desk("solo", { lead: null, status: "succeeded", asking }, { status }), desk("other")), css = readFileSync(`${__dirname}/../office-look.css`, "utf8");
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ motion: true, theme });
     o.draw(as("running"), true);
     const { gear } = o.node("solo"), [rim] = gear.b.children;
     for (const next of [as("running", 1), as("running"), as("idle")]) { o.draw(next); assert.ok(gear && o.node("solo").gear === gear && gear.b.children[0] === rim, theme); }
   }
-  const [, fill, stroke] = /:is\(\.gear, \.rack, \.pinion\) path \{[^}]*transition: fill (\d+)ms ease-out, stroke (\d+)ms/.exec(css).map(Number);
+  const [, fill, stroke] = /:is\(\.gear, \.rack, \.pinion\) \.cog \{[^}]*transition: fill (\d+)ms ease-out, stroke (\d+)ms/.exec(css).map(Number);
   assert.ok(fill <= 250 && stroke <= 250);
-  const [, water, rings] = /\.gear :is\(\.edge, \.held\) \{[^}]*transition: stroke (\d+)ms ease-out, opacity (\d+)ms/.exec(css).map(Number);
-  assert.ok(water <= 250 && rings <= 400);
-  // In tide the edge of a bubble goes as the next one comes.
-  const o = office({ motion: true, theme: "tide" }), look = o.page.run("OfficeLook"), bubble = o.page.document.createElement("div");
-  o.el.floor.append(bubble);
-  const say = (tone) => { look.wear(bubble, { kind: "bub", tone }); return o.runs.splice(0).filter((r) => r.node.dataset.kind === "bub").map((r) => [r.node.dataset.tone, Array.from(r.frames.opacity), r.timing.duration <= 250]); };
-  assert.deepEqual(say("run"), [], "nothing plays when it is first drawn");
-  assert.deepEqual(say("ask"), [["run", [1, 0], true], ["ask", [0, 1], true]]);
-  assert.deepEqual(say("ask"), [], "a question calls once");
-  assert.deepEqual(say("done"), [["ask", [1, 0], true]], "whoever is through wears nothing");
+  // Tide's ground dries or gets wet as slowly as its rings used to go; what is on it comes and goes as water does (office-gears.test.cjs).
+  const [, sand, mark] = /^\.ground path, \.ground \.edge \{[^}]*transition: fill (\d+)ms ease-out, stroke (\d+)ms ease-out; \}$/m.exec(css).map(Number);
+  assert.ok(sand <= 400 && mark <= 400);
+  for (const [part, prop] of [[".gear .fn-ring", "stroke"], [".gear-outline .fn-slice-body", "fill"], [".gear-outline .fn-slice-arc", "stroke"], [".fn-state-ring", "stroke"]]) {
+    const line = css.split("\n").find((one) => one.startsWith(`${part} {`));
+    assert.ok(Number(new RegExp(`transition:[^}]*\\b${prop} (\\d+)ms ease-out`).exec(line)[1]) <= 250, `fan: ${part}`);
+  }
+  // Only what is tide's alone may take longer than that.
+  const TIDE = /data-office-theme="tide"|\.(?:ground|stream|waves|swells?|drop|pond|spout|sw-[\w-]+|td-[\w-]+|t-[\w-]+)\b/;
+  for (const [, selector, body] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) for (const [, prop, ms] of body.matchAll(/(?<![-\w])(fill|stroke|color|background-color) (\d+)ms/g)) assert.ok(ms <= 250 || (ms <= 400 && TIDE.test(selector)), `${selector.trim()}: ${prop} ${ms}ms`);
+});
+
+test("nothing drawn on the canvas has a style attribute, which the tray's own policy (data.rs, CSP) would throw away", () => {
+  for (const theme of ["clockwork", "tide", "fan"]) for (const host of ["claude", "someone"]) {
+    const o = office({ theme });
+    o.draw({ ...chat(team("ui", "a"), desk("solo", null, { status: "running" })), rooms: [talk("r", 5)], host }, true);
+    const all = [...o.el.floor.querySelectorAll("*"), ...o.page.document.body.querySelectorAll(".paint *")];
+    assert.ok(all.length > 200);
+    assert.deepEqual(all.filter((node) => node.hasAttribute("style")).map((node) => node.getAttribute("class")), [], `${theme}, ${host}`);
+  }
 });
 
 test("envelopes and lines share the world's coordinates, and linear keeps nothing of the canvas", () => {
@@ -1433,7 +1923,7 @@ test("rings say state by colour alone, no word for it on either level; the model
   const o = office();
   o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }),
     desk("pro", { lead: "ui", status: "succeeded", asking: 0 }, { bot: "artist" }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" }), desk("soloBad", null, { status: "failed" })), true);
-  for (const key of ["ui", "ask", "pro", "bad", "soloBad"]) assert.equal(o.node(key).querySelector(".row-state").hidden, true, key);
+  for (const key of ["ui", "ask", "pro", "bad", "soloBad"]) assert.equal(o.node(key).querySelector(".row-state"), null, key);
   assert.deepEqual(["ask", "pro", "bad", "soloBad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "done", "bad"]);
   assert.match(o.node("pro").getAttribute("aria-label"), /已完成/, "it is read out all the same");
   // Without a name of its own a team says so there, and has its model on the rim like everyone; a member shows nothing.
@@ -1453,9 +1943,9 @@ test("rings say state by colour alone, no word for it on either level; the model
   assert.ok(!rules.some(([selector, body]) => /\[data-compact-text\].*\.arc-meta/.test(selector) && /display: none/.test(body)), "compact mode keeps arc model labels visible per disc rather than blanket-hiding them");
   assert.ok(rules.some(([selector, body]) => /\.arc-meta\[data-empty\]/.test(selector) && /display: none/.test(body)), "individual disc hides its own arc only when empty");
   assert.equal(rule(".stage .worker .desk-tags").trim(), "display: none;");
-  // A member's own name stands at the bottom of the round: 16 of its 78px, and 3 below it.
-  assert.match(rule(".stage .worker .label"), /bottom: -3px;/);
-  assert.match(rule(".stage .worker .role:not(:empty)"), /line-height: 16px;/);
+  // A member's own name is one line at one height, under the chin (underChin).
+  assert.match(rule(".stage .worker .label"), /left: 0; right: 0; bottom: calc\(50% - 31\.5px\);/);
+  assert.match(rule(".stage .worker .role:not(:empty)"), /padding: 0;[^}]*white-space: pre; font-size: var\(--text-xs\); line-height: 13px;/);
   // In the corner's list a lead's mark stands beside the name.
   assert.match(rules.find(([selector]) => selector === ".corner .desk:not(.worker) .desk-tags")[1], /position: static/);
   // In a ring every line has its own place, worked out with the ring (inPlate).
@@ -1511,7 +2001,7 @@ test("a head in a round frame is a window onto the whole figure, with the ears i
   // A replacement set has no layers and nobody measured it: more of the figure is shown.
   assert.match(roundHead("@qwen@7").children[0].getAttribute("src"), /^\/character\/qwen\/m\/idle\.webp\?v=7$/);
   // Everywhere the office draws a round face.
-  assert.match(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), /function officeFace\(d\) \{\s*return linearOffice\(\) \? modelLogo\(d\) : ART\.roundHead\(deskChar\(d\)\);/);
+  assert.match(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), /const officeFace = \(d\) => ART\.roundHead\(deskChar\(d\)\);/);
 });
 
 test("the account is told on the card a resting pointer brings up, and nowhere in the picture itself", () => {
@@ -1529,30 +2019,67 @@ test("the account is told on the card a resting pointer brings up, and nowhere i
   linear.onclick();
   assert.equal(o.peek.hidden, true);
   o.draw(chat([desk("ui", { lead: null }, { account }), desk("a", { lead: "ui" }, { account, access: "write", bot: "artist" })]), true);
-  // Ended members sit inside the linear folded row; expanding it makes hover/focus cards work as usual.
-  const endedBtn = o.pod("ui").querySelector(".pod-done");
-  if (endedBtn) endedBtn.click();
-  const row = o.node("a"), matches = row.matches;
-  row.matches = (selector) => (selector === ".desk:focus-visible" ? true : matches.call(row, selector));
-  for (const [type, over] of [["pointerover", "pointerleave"], ["focusin", "focusout"]]) {
-    o.fire(row, type, { pointerType: "mouse", buttons: 0 });
+  const roster = o.page.document.getElementById("roster");
+  o.fire(roster.querySelectorAll(".ln-fold").find((n) => !n.hidden), "click"); // the members are behind their lead's row
+  const row = roster.querySelectorAll(".ln").find((n) => n.dataset.key === "a"), go = row.querySelector(".ln-go");
+  go.closest = (selector) => (selector.includes(".ln[data-key]") ? row : null);
+  for (const [node, type, over] of [[row, "pointerover", "pointerleave"], [go, "focusin", "focusout"]]) {
+    o.fire(node, type, { pointerType: "mouse", buttons: 0 });
     assert.equal(o.peek.hidden, false, type);
     const said = o.peek.querySelectorAll("small").map((n) => n.textContent).join("\n");
     for (const word of ["Hotmail · 干净", "Codex", "专业员工", "可写", "由 ", "首次出现", "最近"]) assert.ok(said.includes(word), `${type}: ${word}`);
     o.fire(o.el.office, over, {});
     assert.equal(o.peek.hidden, true, over);
   }
-  assert.doesNotMatch(row.querySelector(".label").textContent, /Hotmail|可写|专业/);
-  assert.match(row.getAttribute("aria-label"), /Hotmail · 干净.*专业.*可写/);
+  assert.doesNotMatch(row.textContent, /Hotmail|可写|专业/);
+  assert.match(go.getAttribute("aria-label"), /Hotmail · 干净.*专业.*可写/);
+});
+
+test("the supervisor's card is made as anyone else's: who it is, what is known of them in a line, and the last they said", () => {
+  for (const theme of ["clockwork", "tide", "fan"]) {
+    const o = office({ theme }), waits = [], said = (id, role, provider, text, more = {}) => ({ id, kind: "reply", time: at, text, speaker: { role, provider, model: role === "manager" ? "claude-opus-5.6-thinking-extended" : "", effort: role === "manager" ? "high" : "" }, ...more });
+    Object.assign(o.context, { isBoss: (m) => m.speaker?.role === "manager", isReport: (m) => m.report, gistOf: (m) => m.text, plain: (text) => text });
+    const long = "话".repeat(200), one = { ...chat(team("ui"), desk("solo", null, { status: "running" })), host: "claude", label: "Claude Code" };
+    const say = (...messages) => o.draw({ ...one, messages }, true);
+    const { setTimeout: later } = o.context;
+    o.context.setTimeout = (fn, ms) => (/drawPeek/.test(fn) ? (waits.push(ms), fn(), 1) : later(fn, ms));
+    const ring = o.el.boss.querySelector.bind(o.el.boss), over = (node, more = {}) => o.fire(node, "pointerover", { pointerType: "mouse", buttons: 0, ...more }), card = () => o.peek.children.map((n) => [n.tagName.toLowerCase(), n.textContent]);
+    say(said("1", "manager", "claude", long, { kind: "prompt" }), said("2", "member", "codex", "组员说的"), said("3", "manager", "claude", "组员交回的", { report: true }), said("4", "manager", "claude", "", { kind: "typing" }), { ...said("5", "member", "codex", "做完了"), desk: "solo" });
+    over(ring(".boss-ring"));
+    const { arc, st, cli } = o.state.bossRec;
+    assert.equal(o.peek.hidden, false, theme);
+    assert.deepEqual(card(), [["b", cli.textContent], ["small", [arc.model, arc.effort, "主管", st.textContent].filter(Boolean).join(" · ")], ["p", long.slice(0, 160)]], "all of the model's name, whatever of it there is room for on the dial");
+    assert.ok(st.textContent && arc.model && arc.effort);
+    o.fire(o.el.office, "pointerleave", {});
+    assert.equal(o.peek.hidden, true);
+    over(o.node("solo"));
+    assert.deepEqual(card().map(([tag]) => tag), ["b", "small", "p"], "an employee's has the same three parts");
+    assert.deepEqual(waits, [waits[0], waits[0]], "after the same while");
+    // Not while a button is down; and away as soon as one is pressed.
+    o.fire(o.el.office, "pointerleave", {});
+    over(ring(".boss-ring"), { buttons: 1 });
+    assert.equal(o.peek.hidden, true);
+    over(o.node("solo")); over(ring(".boss-ring"));
+    o.fire(ring(".boss-ring"), "pointerdown", { clientX: 1, clientY: 1 });
+    assert.equal(o.peek.hidden, true);
+    o.fire(ring(".boss-ring"), "pointerup", {});
+    // Who has said nothing has no third part, and what another said before them is not theirs.
+    say(said("1", "manager", "codex", "前任说的"));
+    over(ring(".boss-ring"));
+    assert.ok(!card().some(([, text]) => text === "前任说的"));
+    say();
+    o.fire(o.el.office, "pointerleave", {}); over(ring(".boss-ring"));
+    assert.deepEqual(card().map(([tag]) => tag), ["b", "small"]);
+  }
 });
 
 test("a scroll writes nothing to the page while nothing about it changes", () => {
   const take = (file, name) => readFileSync(`${__dirname}/../${file}`, "utf8").match(new RegExp(`^ *function ${name}\\(\\) \\{[\\s\\S]*?^ *\\}`, "m"))[0];
   const writes = [], node = (values) => new Proxy(values, { set: (on, key, value) => { writes.push(key); on[key] = value; return true; } });
-  const { setText, setHidden } = createPage().context.AN, state = { unseen: 0 };
-  const el = { jump: node({ hidden: true, textContent: "0 条新消息 ↓" }) }, menu = node({ hidden: true });
-  const page = vm.createContext({ el, menu, state, setText, setHidden, L: (zh) => zh, nearBottom: () => false });
-  vm.runInContext(`${take("chat.js", "updateJump")}\n${take("actions.js", "closeMenu")}`, page);
+  const { setText, setHidden, setAttr } = createPage().context.AN, state = { unseen: 0 };
+  const el = { jump: node({ hidden: true, textContent: "0 条新消息 ↓", hasAttribute: () => false }) }, menu = node({ hidden: true });
+  const page = vm.createContext({ el, menu, state, setText, setHidden, setAttr, L: (zh) => zh, nearBottom: () => false });
+  vm.runInContext(`${take("chat.js", "askAway")}\n${take("chat.js", "updateJump")}\n${take("actions.js", "closeMenu")}`, page);
   for (let frame = 0; frame < 5; frame++) vm.runInContext("updateJump(); closeMenu();", page);
   assert.deepEqual(writes, []);
   state.unseen = 2; menu.hidden = false; writes.length = 0;
@@ -1610,7 +2137,7 @@ test("whoever is at work or asks comes before whoever is through, the latest giv
 });
 
 test("an ended meeting stays in place calmly until displaced by the backend slot limit, then fades out cleanly", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ motion: true, theme }), people = [later(3, team("ui", "a")), desk("one"), desk("two")], where = () => ["ui", "one", "two"].map((key) => { const n = o.node(key).closest(".pod") || o.node(key); return [n.style.left, n.style.top].join(); });
     o.draw({ ...chat(...people), rooms: [talk("r", 3, { shown: true })] }, true);
     const room = o.state.roomRecs.get("r").el, before = where(), place = [room.style.left, room.style.top].join();
@@ -1631,7 +2158,7 @@ test("an ended meeting stays in place calmly until displaced by the backend slot
     o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle", shown: false, round: { number: 2, order: "parallel", status: "finished" } })] });
     assert.ok(room.classList.contains("closing") && room.parentNode === o.el.rooms, `${theme}: displaced room enters closing`);
     const fades = o.runs.filter(({ timing }) => timing.duration === o.context.FOLD_MS && timing.delay === o.context.HOLD_MS);
-    assert.deepEqual(fades.map(({ node }) => node.classList.contains("strand")).sort(), [false, true], `${theme}: room and strand fade together`);
+    assert.deepEqual(fades.map(({ node }) => ["room", "strand-foot", "strand"].find((name) => node.classList.contains(name))).sort(), theme === "fan" ? ["room", "strand"] : ["room", "strand", "strand-foot"], `${theme}: the room and all of its line fade together`);
     o.state.closing.set("r", 0);
     o.draw({ ...chat(...people), rooms: [talk("r", 3, { status: "idle", shown: false, round: { number: 2, order: "parallel", status: "finished" } })] });
     assert.ok(room.parentNode !== o.el.rooms && where().join() !== before.join(), `${theme}: after fold, others take its place`);
@@ -1640,7 +2167,7 @@ test("an ended meeting stays in place calmly until displaced by the backend slot
 });
 
 test("a seat nobody took is an empty chair that says so, and one whose desk is not in the payload is not called absent", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ theme });
     o.draw({ ...chat(desk("one")), rooms: [talk("r", 0, { seats: [{ seat: "x" }, { seat: "y", desk: "gone" }], status: "review", pending_review: 2 })] }, true);
     const { el, title, state, count } = o.state.roomRecs.get("r");
@@ -1652,7 +2179,7 @@ test("a seat nobody took is an empty chair that says so, and one whose desk is n
 });
 
 test("a meeting appears in place by theme fade without warp or 900ms delay, and a participant's desk fades out and back when it ends", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ motion: true, theme });
     const seated = (status) => ({ activities: [{ kind: "meeting", room: "r", seat: "s0", status }] });
     const room = (status, extra = {}) => ({ ...talk("r", 2, { status, shown: true, ...extra }), seats: [{ seat: "s0", desk: "one" }, { seat: "s1", desk: "guest" }] });
@@ -1727,7 +2254,7 @@ test("a meeting appears in place by theme fade without warp or 900ms delay, and 
 });
 
 test("B1 & B2: non-running rooms entering live canvas never throw in Clockwork/Tide, and returning from background/blur suppresses replayed entrance", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     // B1: folded ended room promoted to shown, brand-new ended/failed/review room entering live canvas.
     const o = office({ motion: true, theme });
     o.draw({ ...chat(desk("one")), rooms: [talk("r-folded", 2, { status: "idle", shown: false })] }, true);
@@ -1795,11 +2322,11 @@ test("B1 & B2: non-running rooms entering live canvas never throw in Clockwork/T
 });
 
 // A run on something without a box more than doubles what the whole page costs in WebKit.
-test("what is said at a meeting is kept level only while it is shown, and is in step with the table as soon as it is", () => {
-  for (const theme of ["clockwork", "tide"]) {
+test("what is said at a meeting is shown and kept level at any distance, in step with the table", () => {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ motion: true, theme, width: 520, height: 420 }), live = new Set();
     Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
-      const run = { node: this, timing, currentTime: 0, finished: { then() {} }, pause() {}, cancel() { live.delete(run); } };
+      const run = { node: this, timing, currentTime: 0, finished: { then() {} }, play() {}, pause() {}, cancel() { live.delete(run); } };
       if (timing.iterations === Infinity) live.add(run);
       return run;
     };
@@ -1808,21 +2335,20 @@ test("what is said at a meeting is kept level only while it is shown, and is in 
     const room = o.el.rooms.querySelector(".room"), of = (name) => [...live].filter(({ node }) => node.classList.contains(name));
     const [table] = of("mscene");
     assert.ok(table && room.querySelectorAll(".say").length === 3, theme);
-    const check = (hidden) => { assert.equal(room.hasAttribute("data-hide-say"), hidden, theme); assert.deepEqual([of("mscene").length, of("say").length], [1, hidden ? 0 : 3], theme); };
-    check(true);
-    o.orbit.zoom(5, 100, 100, true);
-    check(false);
-    for (const { startTime, timing } of of("say")) assert.deepEqual([startTime, timing.duration], [table.startTime, table.timing.duration], theme);
-    o.orbit.zoom(0.1, 100, 100, true);
-    check(true);
+    const check = () => {
+      assert.deepEqual([of("mscene").length, of("say").length], [1, 3], theme);
+      for (const { startTime, timing } of of("say")) assert.deepEqual([startTime, timing.duration], [table.startTime, table.timing.duration], theme);
+    };
+    check();
+    for (const by of [5, 0.1]) { o.orbit.zoom(by, 100, 100, true); check(); }
   }
 });
 
 test("whoever is fading out at a meeting stays level to the last, and once they are gone nothing turns them any more", async () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ motion: true, theme }), live = new Set(), ends = [];
     Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
-      const endless = timing.iterations === Infinity, run = { node: this, timing, currentTime: 0, finished: endless ? { then() {} } : new Promise((done) => ends.push(done)), pause() {}, cancel() { live.delete(run); } };
+      const endless = timing.iterations === Infinity, run = { node: this, timing, currentTime: 0, finished: endless ? { then() {} } : new Promise((done) => ends.push(done)), play() {}, pause() {}, cancel() { live.delete(run); } };
       if (endless) live.add(run);
       return run;
     };
@@ -1842,7 +2368,7 @@ test("whoever is fading out at a meeting stays level to the last, and once they 
   }
 });
 
-test("a meeting that comes while the camera moves has its bubbles hidden or shown right away", () => {
+test("a meeting that comes while the camera moves has its bubbles right away, as level as the table", () => {
   const o = office({ motion: true, width: 520, height: 420 }), others = [team("a", "w1", "w2", "w3"), team("b", "w4", "w5", "w6"), ...["d1", "d2", "d3", "d4", "d5", "d6"].map((key) => desk(key))];
   const seats = (id) => [0, 1, 2].map((i) => desk(`${id}${i}`, null, { room: id, status: "running", activities: [{ kind: "meeting", room: id, seat: `${id}${i}`, status: "running" }] }));
   const room = (id) => ({ id, title: "评审", status: "running", round: { number: 1, order: "parallel" }, seats: seats(id).map((d) => ({ seat: d.key, desk: d.key })) });
@@ -1852,14 +2378,15 @@ test("a meeting that comes while the camera moves has its bubbles hidden or show
   assert.ok(o.runs.some(({ node }) => node === o.el.floor), "the camera is on its way");
   const rooms = [...o.el.rooms.querySelectorAll(".room")];
   assert.equal(rooms.length, 2);
-  for (const one of rooms) assert.equal(one.hasAttribute("data-hide-say"), true, one.dataset.room);
-  assert.ok(!o.runs.some(({ node, timing }) => node.classList.contains("say") && timing.iterations === Infinity), "and nothing keeps level what is not shown");
+  // By the move the table sets out with; its loop follows when that ends.
+  const level = o.runs.filter(({ frames }) => String(frames[0]?.transform).startsWith("rotate(")).map(({ node }) => node);
+  for (const say of rooms[1].querySelectorAll(".seat .say")) assert.ok(level.includes(say), rooms[1].dataset.room);
 });
 
 test("whoever leaves the canvas takes what turned their wheel along", () => {
   const o = office({ motion: true }), live = new Set(), busy = { status: "running", activities: [{ kind: "private", status: "running" }] };
   Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
-    const run = { node: this, timing, currentTime: 0, finished: { then() {} }, pause() {}, cancel() { live.delete(run); } };
+    const run = { node: this, timing, currentTime: 0, finished: { then() {} }, play() {}, pause() {}, cancel() { live.delete(run); } };
     if (timing.iterations === Infinity) live.add(run);
     return run;
   };
@@ -1881,12 +2408,18 @@ test("whoever leaves the canvas takes what turned their wheel along", () => {
   o.draw(chat({ ...desk("solo"), ...busy }));
   assert.equal(stray(), 0, "the team is gone");
   o.draw(full);
-  // In tide no rim turns, only the streams run. In the list nothing does.
+  // In tide no rim turns: only the swells go round on them, and the streams run. In fan only what is on the lines does, and in the list nothing.
   o.look("tide");
   o.arrive(); // nobody is laid out anew while the camera is on its way
-  assert.deepEqual([stray(), [...live].filter(({ node }) => node.closest(".gear")).length], [0, 0], "tide has no wheels");
+  const rings = [...live].filter(({ node }) => node.closest(".gear")), working = [...o.el.floor.querySelectorAll(".gear[data-water]")].filter((n) => !n.hasAttribute("data-lull"));
+  assert.ok(working.length > 3 && rings.every(({ node }) => node.classList.contains("swells")), "tide has no wheels");
+  assert.deepEqual([stray(), rings.length], [0, working.length], "and one sea to each of them");
   assert.ok([...live].some(({ node }) => node.closest(".stream")), "but the streams run on");
-  assert.ok(![...live].some(({ node }) => node.closest(".stream") && node.closest(".comes")), "and only the way that is seen");
+  assert.equal(o.el.floor.querySelectorAll(".comes").length, 0, "and only one way");
+  o.look("fan");
+  o.arrive();
+  assert.deepEqual([stray(), [...live].filter(({ node }) => node.closest(".gear")).length], [0, 0], "nor has fan");
+  assert.ok([...live].some(({ node }) => node.closest(".fn-wire")) && ![...live].some(({ node }) => node.closest(".fn-wire") && node.closest(".comes")), "and its dots go the one way that is seen");
   o.look("clockwork");
   o.draw(full, true);
   assert.equal(live.size, many);
@@ -1895,53 +2428,213 @@ test("whoever leaves the canvas takes what turned their wheel along", () => {
   assert.equal(live.size, 0, "the list has none");
 });
 
+// The supervisor's dial with a clock the test winds: `now` is the time of day, `ran` what the page's own animations go by. They are the
+// same until the machine sleeps or its clock is set.
+function timed() {
+  const o = office(), runs = [], times = { now: 0, ran: 0 }, timers = new Map(), rest = o.page.run("OfficeLook").tell;
+  let id = 0;
+  o.context.Date = class extends Date { constructor(...at) { super(...(at.length ? at : [times.now])); } static now() { return times.now; } };
+  o.context.setTimeout = (fn, ms) => (timers.set(++id, { fn, ms, due: times.ran + ms }), id);
+  o.context.clearTimeout = (one) => timers.delete(one);
+  Object.getPrototypeOf(o.page.document.body).animate = function (frames, timing) {
+    let from = 0, since = times.ran, rate = 1;
+    const run = { node: this, frames, timing, playState: "running", finished: { then() {} }, get currentTime() { return this.playState === "running" ? from + (times.ran - since) * rate : from; }, set currentTime(v) { from = v; since = times.ran; }, get playbackRate() { return rate; }, set playbackRate(v) { from = this.currentTime; since = times.ran; rate = v; },
+      pause() { from = this.currentTime; this.playState = "paused"; }, play() { if (this.playState !== "running") since = times.ran; this.playState = "running"; }, cancel() { if (runs.includes(run)) runs.splice(runs.indexOf(run), 1); } };
+    runs.push(run);
+    return run;
+  };
+  // Time passes, and whatever is due is done.
+  const pass = (ms) => { const end = times.ran + ms; for (let next; (next = [...timers].sort((a, b) => a[1].due - b[1].due)[0]) && next[1].due <= end;) { const [one, { fn, due }] = next; times.now += due - times.ran; times.ran = due; timers.delete(one); fn(); } times.now += end - times.ran; times.ran = end; };
+  const dial = () => o.el.boss.querySelector(".trim"), part = (name) => dial().querySelector(name), train = () => [".mv-carrier", ".mv-sun", ".mv-hero", ".mv-cage"].map(part).concat(dial().querySelectorAll(".mv-planet")).flatMap((node) => runs.filter((run) => run.node === node));
+  // Where the tourbillon is, which is the second hand, in degrees. All of the train has to be at one time, or a wheel is out of its mesh.
+  const second = () => { const all = train(); assert.equal(all.length, 6); assert.equal(new Set(all.map((run) => `${run.currentTime} ${run.playbackRate} ${run.playState}`)).size, 1, "every wheel in mesh"); return ((all[0].currentTime % 60000) * 360) / 60000; };
+  const hands = () => [".hour", ".minute"].map((name) => part(name).getAttribute("transform")), due = () => [...timers.values()].find(({ fn }) => fn === rest)?.ms ?? null;
+  const going = () => runs.filter((run) => run.playState === "running" && run.node.closest?.(".trim")).length;
+  return { o, times, runs, going, pass, rest, dial, train, second, hands, due, beats: () => runs.filter((run) => run.node.closest?.(".trim") && !train().includes(run)), root: o.page.document.documentElement };
+}
+const busy = { status: "running", activities: [{ kind: "private", status: "running" }] };
 test("the supervisor's clock is right: by the second, after the page was hidden, and when the clock itself is changed", () => {
-  const o = office(), root = o.page.document.documentElement, rest = o.page.run("OfficeLook").tell;
-  let wait = null, now = new Date(2026, 0, 5, 10, 9, 36, 250).getTime();
-  o.context.Date = class extends Date { constructor(...at) { super(...(at.length ? at : [now])); } static now() { return now; } };
-  o.context.setTimeout = (fn, ms) => (fn === rest ? ((wait = { fn, ms }), 1) : 0);
-  o.context.clearTimeout = (id) => { if (id === 1) wait = null; };
-  o.draw(chat(desk("one")), true);
-  const dial = o.el.boss.querySelector(".trim"), told = () => [".hour", ".minute"].map((name) => dial.querySelector(name).getAttribute("transform")).concat(dial.querySelector("b").style.transform), tick = () => { const { fn, ms } = wait; now += ms; fn(); return ms; };
-  assert.deepEqual(told(), ["rotate(304.5)", "rotate(54)", "rotate(216deg)"]);
-  assert.equal(tick(), 750, "it goes with the second");
-  assert.deepEqual([tick(), told().at(-1)], [1000, "rotate(228deg)"]);
-  // The machine slept, or it is an hour later all of a sudden.
-  now += 65 * 60e3 + 2000;
-  tick();
-  assert.deepEqual(told(), ["rotate(337)", "rotate(84)", "rotate(246deg)"]);
-  // Out of sight it stops, and is right before it is seen.
+  const { o, times, runs, going, pass, rest, dial, train, second, hands, due, beats, root } = timed(), at = (...time) => new Date(2026, 0, 5, ...time).getTime();
+  times.now = at(10, 9, 36, 250);
+  o.draw(chat(desk("one", null, busy)), true);
+  const worn = dial();
+  assert.deepEqual([hands(), second()], [["rotate(304.5)", "rotate(54)"], 217.5]);
+  assert.equal(due(), 750, "it is told with the second");
+  pass(750);
+  assert.deepEqual([due(), second()], [1000, 222]);
+  pass(1000);
+  assert.equal(second(), 228, "and goes evenly between them");
+  // The machine slept, or it is an hour later all of a sudden: the hands are right the next time it is told, and the wheels are there soon after.
+  times.now += 65 * 60e3 + 2000;
+  pass(1000);
+  assert.deepEqual(hands(), ["rotate(337)", "rotate(84)"]);
+  assert.ok(train()[0].playbackRate > 1, "in mesh all the way, by the shorter way round");
+  pass(2000);
+  assert.deepEqual([second(), train()[0].playbackRate], [(times.now % 60000) * 0.006, 1]);
+  // Out of sight it stops, all of it, and is right before it is seen.
   root.classList.add("paused");
   rest();
-  assert.equal(wait, null);
-  now = new Date(2026, 0, 5, 15, 30, 0).getTime();
+  assert.deepEqual([due(), going()], [null, 0]);
+  times.now = at(15, 30, 0);
   root.classList.remove("paused");
   rest();
-  assert.deepEqual(told(), ["rotate(105)", "rotate(180)", "rotate(0deg)"]);
-  // Without the focus it can still be read: the second hand stops, the others stay right, and the focus sets it going again.
+  assert.deepEqual([hands(), second(), train()[0].playbackRate], [["rotate(105)", "rotate(180)"], 0, 1]);
+  // Without the focus it can still be read: the movement stops, the hands stay right, and the focus sets it going again.
   root.classList.add("blurred");
-  now += 60e3 + 5000;
+  times.now += 60e3 + 5000;
   rest();
-  assert.deepEqual([told(), wait.ms <= 10000], [["rotate(105.5)", "rotate(186)", "rotate(0deg)"], true]);
+  assert.deepEqual([hands(), second(), due() <= 10000, going()], [["rotate(105.5)", "rotate(186)"], 0, true, 0]);
   root.classList.remove("blurred");
   rest();
-  assert.deepEqual([told().at(-1), wait.ms], ["rotate(30deg)", 1000]);
-  now = new Date(2026, 0, 5, 15, 30, 0).getTime();
-  rest();
-  // It is nobody's state: at work or at rest it is the same dial. With less motion wanted only the two slow hands go on.
-  o.draw(chat(desk("one", null, { status: "running", activities: [{ kind: "private", status: "running" }] })));
-  assert.equal(o.el.boss.querySelector(".trim"), dial);
+  assert.equal(due(), 1000);
+  // Left again while it catches up, and back: it has its own pace once it is there.
+  pass(500);
+  root.classList.add("blurred"); rest(); root.classList.remove("blurred"); rest();
+  pass(3000);
+  assert.deepEqual([second(), train()[0].playbackRate], [(times.now % 60000) * 0.006, 1]);
+  // At work it goes, and the balance beats; at rest it stops on the next full second, the balance swings out, and only the hands go on.
+  assert.deepEqual([beats().length, beats().every((run) => run.timing.iterations === Infinity)], [4, true]);
+  pass(400);
+  o.draw(chat(desk("one")));
+  assert.equal(dial(), worn, "it is the same dial");
+  assert.equal(train()[0].playState, "running", "not between two seconds");
+  pass(1000 - (times.now % 1000));
+  const stood = second();
+  assert.deepEqual([train()[0].playState, stood % 6, beats().map((run) => run.timing.iterations)], ["paused", 0, [1, 1]]);
+  pass(60e3);
+  assert.deepEqual([second(), hands(), due() <= 10000], [stood, ["rotate(106)", "rotate(192)"], true]);
+  // Back at work it catches up with the time.
+  o.draw(chat(desk("one", null, busy)));
+  pass(3000);
+  assert.ok(Math.abs(second() - (times.now % 60000) * 0.006) < 0.4);
+  // With less motion wanted nothing of it runs, and the two hands go on.
   root.toggleAttribute("data-still", true);
   rest();
-  now += 60e3;
-  assert.ok(wait.ms <= 10000);
-  rest();
-  assert.deepEqual(told(), ["rotate(105.5)", "rotate(186)", "rotate(0deg)"]);
-  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /:root\[data-still\] \.second \{ visibility: hidden; \}/);
+  assert.ok(!runs.some((run) => run.node.closest?.(".trim")) && /rotate/.test(dial().querySelector(".mv-carrier").style.transform));
+  const before = hands();
+  pass(60e3);
+  assert.notDeepEqual(hands(), before);
+  assert.ok(!runs.some((run) => run.node.closest?.(".trim")));
+});
+
+test("the supervisor's glass is the ground under what is written, below from side to side however long it is, and clear along the rest of its edge, under the model's name too", () => {
+  const o = office(), boss = o.el.boss, flat = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  o.draw(chat(desk("one")), true);
+  const lines = boss.querySelector(".label").children, all = Object.getPrototypeOf(boss).querySelectorAll;
+  boss.querySelectorAll = (what) => (what === ".label > *" ? lines : all.call(boss, what));
+  // The ring is 464 px wide here, so what is measured is in the movement's own px, from its middle.
+  boss.querySelector(".boss-ring").getBoundingClientRect = () => flat(0, 0, 464, 464);
+  const worn = (arc, name, state) => {
+    for (const [i, text, wide, y, high] of [[0, "n", name, 90, 36], [1, state ? "s" : "", state, 134, 24]]) { lines[i].textContent = text; lines[i].getBoundingClientRect = () => flat(232 - wide / 2, 232 + y, wide, high); }
+    boss.querySelector(".arc-meta text").getComputedTextLength = () => arc;
+    o.page.run("OfficeLook").tell();
+    // What lies on the glass and is of the colour of the ground: how much of what is behind it does not show at a place.
+    const num = (node, name) => Number(node.getAttribute(name));
+    const grounds = boss.querySelectorAll("radialGradient").filter((one) => one.querySelectorAll("stop").every((stop) => stop.classList.contains("mv-bg")) && boss.querySelectorAll(".mv-glass").some((node) => node.getAttribute("fill") === `url(#${one.id || one.getAttribute("id")})`));
+    assert.equal(grounds.length, 3);
+    // As it is now: the nodes are drawn anew for the next.
+    const drawn = grounds.map((one) => ({ r: num(one, "r"), cx: num(one, "cx"), cy: num(one, "cy"), stops: one.querySelectorAll("stop").map((stop) => [num(stop, "offset"), num(stop, "stop-opacity")]) }));
+    return (x, y) => 1 - drawn.reduce((through, { r, cx, cy, stops }) => {
+      const at = r ? Math.hypot(x - cx, y - cy) / r : Infinity, next = stops.findIndex(([offset]) => offset > at);
+      if (next <= 0) return through * (1 - stops.at(next).at(1));
+      const [[a, from], [b, to]] = [stops[next - 1], stops[next]];
+      return through * (1 - (from + ((to - from) * (at - a)) / (b - a)));
+    }, 1);
+  };
+  const bare = worn(0, 150, 0), on = (r, deg) => [r * Math.sin((deg * Math.PI) / 180), -r * Math.cos((deg * Math.PI) / 180)];
+  for (const r of [176, 182, 188, 192]) assert.ok(bare(...on(r, 0)) < 0.9 && bare(...on(r, 90)) < 0.9, "without a name the edge is clear above as it is at the sides");
+  for (const arc of [0, 60, 140, 260, 420, 520]) for (const name of [60, 150, 300]) for (const state of [0, 30, 110, 260]) {
+    const ground = worn(arc, name, state), what = `a name of ${arc}, ${name} and ${state} below`;
+    for (let y = 92; y <= 190; y += 7) for (let x = 0; Math.hypot(x, y) < 192; x += 6) for (const way of [1, -1]) assert.ok(ground(way * x, y) > 0.99, `${what}: ${way * x} ${y}`);
+    for (let deg = 0; deg <= (arc / 2 / 208) * (180 / Math.PI); deg += 2) for (let r = arc ? 196 : 999; r < 226; r += 3) for (const way of [1, -1]) assert.ok(ground(...on(r, way * deg)) > 0.98, `${what}: above, ${way * deg} ${r}`);
+    // From one side over the top to the other it is one edge, as clear at every place.
+    for (let deg = -104; deg <= 104; deg += 4) for (const r of [170, 176, 184, 192]) assert.ok(Math.abs(ground(...on(r, deg)) - bare(...on(r, 90))) < 0.01, `${what}: clear along the edge, ${deg} ${r}`);
+  }
+});
+
+test("whenever the work ends, the movement comes to stand on a full second, and what nobody sees is not shown later", () => {
+  const { o, times, going, pass, rest, train, second, due, beats, root } = timed(), at = (...time) => new Date(2026, 0, 5, ...time).getTime();
+  // The page tells the movement at once when what the supervisor is at changes (a MutationObserver), which this one has not.
+  const work = () => { o.draw(chat(desk("one", null, busy))); rest(); }, end = () => { o.draw(chat(desk("one"))); rest(); }, see = (on, how = "paused") => { root.classList.toggle(how, !on); rest(); }, late = () => { const off = Math.abs(second() - (times.now % 60000) * 0.006); return Math.min(off, 360 - off); }, swings = () => beats().filter((run) => run.timing.iterations === 1).length;
+  times.now = at(10, 9, 36, 250);
+  o.draw(chat(desk("one", null, busy)), true);
+  // While it is on its way to the time after a rest: it gets there first.
+  end(); pass(1000); pass(20300);
+  work(); pass(300);
+  assert.ok(train()[0].playbackRate > 1);
+  end(); pass(700);
+  assert.equal(train()[0].playState, "running", "not half way to the time");
+  pass(2000);
+  assert.deepEqual([going() - swings(), second() % 6, swings()], [0, 0, 2]);
+  assert.ok(late() < 18, "it stood when it was right");
+  // While nobody sees it: it stands on the second it is seen in, at once and without a last swing.
+  work(); pass(3000);
+  see(false); end(); times.now += 20345;
+  see(true);
+  assert.deepEqual([going(), swings(), second() % 6, due() <= 10000], [0, 0, 0, true]);
+  assert.ok(late() <= 3);
+  // It has been seen standing since, so at work again it goes to the time and does not jump there.
+  pass(15e3);
+  work();
+  assert.ok(train()[0].playbackRate > 1);
+  pass(3000);
+  assert.ok(late() < 0.4);
+  // Without the focus it stands between two seconds; if that is where the work ends, it goes no further than to the nearest one.
+  pass(437);
+  see(false, "blurred");
+  const stood = second();
+  end(); times.now += 9000;
+  see(true, "blurred");
+  assert.deepEqual([going(), second() % 6], [0, 0]);
+  assert.ok(Math.abs(second() - stood) <= 3);
+  // The focus goes while the balance swings out: that goes on when it is back.
+  work(); pass(3000); end(); pass(1000);
+  assert.equal(swings(), 2);
+  see(false, "blurred");
+  assert.equal(going(), 0);
+  see(true, "blurred");
+  assert.equal(going(), 2);
+});
+
+test("what is taken off the supervisor is let go: by another conversation, in linear, in the other theme", () => {
+  const { o, runs } = timed(), dials = () => o.el.boss.querySelectorAll(".trim"), one = () => chat(desk("one", null, busy)), kept = () => [...o.watching].flatMap(({ on }) => [...on]), gone = (node) => !o.page.document.documentElement.contains(node);
+  o.draw(one(), true);
+  const many = kept().length;
+  assert.ok(many > 2);
+  const clean = (what) => {
+    assert.deepEqual(kept().filter(gone), [], `${what}: nothing that is gone is watched`);
+    assert.deepEqual(runs.filter((run) => run.playState === "running" && gone(run.node)).length, 0, `${what}: nor runs`);
+  };
+  for (let i = 0; i < 3; i++) { o.draw(one(), true); clean(`conversation ${i}`); assert.deepEqual([kept().length, dials().length], [many, 1]); }
+  for (const theme of ["tide", "fan", "clockwork"]) { o.look(theme); clean(theme); assert.equal(dials().length, 1); }
+  const [orbit, linear] = o.page.document.getElementById("floor-layout").children;
+  linear.onclick();
+  clean("linear");
+  assert.deepEqual([dials().length, kept().includes(o.el.boss)], [0, false]);
+  orbit.onclick();
+  clean("and back");
+  assert.deepEqual([kept().length, dials().length, kept().includes(o.el.boss)], [many, 1, true]);
+});
+
+test("the supervisor's movement is one train of wheels: what they turn by fits their teeth, and it comes round to where it began", () => {
+  const { o, times, train } = timed(), TEETH = { ring: 180, sun: 120, planet: 30 };
+  times.now = Date.parse(at);
+  o.draw(chat(desk("one", null, busy)), true);
+  // How far something turns in all while the first planet goes round once, in itself and with what carries it.
+  const turns = (run) => { const [a, b] = run.frames.map(({ transform }) => [...transform.matchAll(/rotate\((\S+)deg\)/g)].reduce((sum, [, v]) => sum + Number(v), 0)); return (b - a) / 360; };
+  const [carrier, sun, hero, cage, ...planets] = train().map(turns);
+  assert.deepEqual([carrier, hero], [1, 0], "the carrier goes round once a minute, and what bears the tourbillon stays upright");
+  for (const planet of [hero + cage, ...planets]) {
+    near((planet - carrier) * TEETH.planet, -carrier * TEETH.ring, "rolls in the ring that stands still", 1e-9);
+    near((planet - carrier) * TEETH.planet, -(sun - carrier) * TEETH.sun, "and is driven by the sun", 1e-9);
+  }
+  assert.equal(TEETH.ring, TEETH.sun + 2 * TEETH.planet, "of one size of tooth");
+  assert.ok(Number.isInteger(sun * 10) && planets.every(Number.isInteger) && Number.isInteger(cage), "no jump where the minute is over");
+  for (const run of train()) for (const frame of run.frames) assert.deepEqual(Object.keys(frame), ["transform"]);
 });
 
 test("failed, blocked or stopped members never occupy the seven faces and fold into +N without a red badge; rerunning brings them back and an all-failed team still lays out cleanly", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ theme });
     // Even with fewer than 7 total members, failed/blocked/cancelled members do not occupy faces.
     o.draw(chat(lead7(), member("ok", 1), member("bad", 5, "failed"), member("blk", 6, "blocked"), member("stop", 7, "cancelled")), true);
@@ -2015,6 +2708,8 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
   const leadStroke = Number(/\[data-kind="lead"\] > \.frame \.mark \{[^}]*stroke-width:\s*([\d.]+)/.exec(chatCssSrc)[1]);
   const [, inset] = /data-office-theme="tide"\] \.stage \.desk:not\(\.compact\) > \.frame \{ inset: (\d+)px; width: calc\(100% - 8px\); height: calc\(100% - 8px\); \}/.exec(lookCssSrc).map(Number);
   const tideMarkR = Number(/data-office-theme="tide"\] \.stage \.desk:not\(\.compact\) > \.frame \.mark \{ r: ([\d.]+)px/.exec(lookCssSrc)[1]);
+  const fanMarkR = Number(/data-office-theme="fan"\] \.stage \.desk:not\(\.compact\) > \.frame \.mark \{ r: ([\d.]+)px/.exec(lookCssSrc)[1]);
+  assert.match(lookCssSrc, new RegExp(`data-office-theme="fan"\\] \\.stage \\.desk:not\\(\\.compact\\) > \\.frame \\{ inset: ${inset}px;`), "fan's frame is as far in as tide's");
   const scaleLead = RINGS.lead / 100, scaleTide = (RINGS.lead - inset) / 100, tideLine = G.wheel(G.TEETH.lead).root - G.RIM - 1;
   const realRims = [
     ["clockwork", "lead", "", 137.0],
@@ -2025,13 +2720,19 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     ["tide", "lead", "pro", (tideMarkR - proStroke / 2) * scaleTide],
     ["clockwork", "boss", "", RINGS.boss - 2.8],
     ["tide", "boss", "", RINGS.boss - 2.8],
+    ["fan", "lead", "pro", (fanMarkR - proStroke / 2) * scaleTide],
   ];
+  // Fan's own circles are further out than a wheel's hole, and the supervisor's has a hairline within it. So there is no upper bound
+  // there: the text keeps 2px from the circle as elsewhere, and does not touch the hairline.
+  for (const [kind, circle, hair] of [["lead", 144 - 2.6 / 2, 140 - 0.9 / 2], ["boss", 232 - 2.3 / 2, 227.5 - 0.9 / 2]]) for (const u of [1, 1.3, 1.6, 1.9, 2.2, 2.35, 2.6, 3, 3.5]) {
+    const top = arcRadius(kind, u, "") + ARC_ASCENDER * 12 * u, k = 1.01 / u;
+    assert.ok((circle - top) * k >= 2 && hair > top, `fan ${kind} u=${u}: ${((circle - top) * k).toFixed(2)}px from the circle, ${((hair - top) * k).toFixed(2)}px from the hairline`);
+  }
   for (const [label, kind, markKind, trueInnerRim] of realRims) {
-    for (const k of [0.30, 0.334, 0.396, 0.436, 0.517, 0.554, 1.05, 1.35, 1.6]) {
-      const au = Math.min(4.2, Math.max(0.55, 1.01 / k));
-      const r = arcRadius(kind, au, k, markKind);
-      const rimGapScreenPx = (trueInnerRim - (r + ARC_ASCENDER * 12 * au)) * k;
-      assert.ok(rimGapScreenPx >= 2.0 && rimGapScreenPx <= 3.0, `${label} ${kind}/${markKind || "plain"} k=${k}: arc-to-rim screen gap ${rimGapScreenPx.toFixed(2)}px must stay within 2-3px`);
+    for (const u of [1, 1.3, 1.6, 1.9, 2.2, 2.35, 2.6, 3, 3.5]) {
+      const k = 1.01 / u; // the overview, where that text is as large as it has to be to read
+      const rimGapScreenPx = (trueInnerRim - (arcRadius(kind, u, markKind) + ARC_ASCENDER * 12 * u)) * k;
+      assert.ok(rimGapScreenPx >= 2.0 && rimGapScreenPx <= 3.0, `${label} ${kind}/${markKind || "plain"} u=${u}: arc-to-rim screen gap ${rimGapScreenPx.toFixed(2)}px must stay within 2-3px`);
     }
   }
   // Layer-2 figure size vs 7aad5f56: normal stays >= 7aad5f56 (no shrink); compact stays identical to dc75822e through u<=3.05,
@@ -2058,9 +2759,9 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     "office-look.css must not override unnamed .nm line-height",
   );
   assert.equal(NAME.row, 14.2);
-  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
-  assert.match(chatCssSrc, /\.stage \.pod-name \{[^}]*line-height:\s*calc\(14\.2 \* var\(--tu, var\(--u\)\)\)/);
-  assert.match(chatCssSrc, /\.stage > \.floor :is\(\.pod-name, \.desk:not\(\.compact\) \.role:not\(:empty\)\) \{ line-height: calc\(var\(--row, 14\.2\) \* var\(--tu, var\(--u\)\)\)/, "a wheel's title has one line height, given a name or not");
+  assert.match(chatCssSrc, /\.stage \.desk:not\(\.compact\) \.role:not\(:empty\) \{[^}]*line-height:\s*calc\(14\.2 \* var\(--u\)\)/);
+  assert.match(chatCssSrc, /\.stage \.pod-name \{[^}]*line-height:\s*calc\(14\.2 \* var\(--u\)\)/);
+  assert.match(chatCssSrc, /\.stage > \.floor :is\(\.pod-name, \.desk:not\(\.compact\) \.role:not\(:empty\)\) \{ line-height: calc\(var\(--row, 14\.2\) \* var\(--u\)\)/, "a wheel's title has one line height, given a name or not");
   const podHRule = /\.stage \.pod-h \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
   const podToggleRule = /\.stage \.pod-toggle \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
   const podAskRule = /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*\}/.exec(chatCssSrc)?.[0] || "";
@@ -2085,6 +2786,10 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
     ["tide", "lead", (tideMarkR - leadStroke / 2) * scaleTide],
     ["tide", "pro", (tideMarkR - proStroke / 2) * scaleTide],
     ["tide", "review", (tideMarkR - leadStroke / 2) * scaleTide],
+    ["fan", "plain", 140 - 0.9 / 2], // its hairline
+    ["fan", "lead", 140 - 0.9 / 2],
+    ["fan", "pro", (fanMarkR - proStroke / 2) * scaleTide],
+    ["fan", "review", (fanMarkR - leadStroke / 2) * scaleTide],
   ];
   // Independent dc75822e baseline scene calculator (never reads current spec fields) so figure shrink is checked against true dc75822e.
   const dc75822eScene = (u) => {
@@ -2134,8 +2839,7 @@ test("supervisor and layer-2 figures exceed 7aad5f56 size while top arc and bott
         }
         prevScene = at.scene;
         // Arc-to-hair clearance (using independent GPT horn coordinates x=0.16*scene, y=top+0.056*scene vs arc bottom incl. descender margin)
-        const au = Math.min(4.2, Math.max(0.55, 1.01 / k));
-        const rArcBot = arcRadius("lead", au, k, discKind === "plain" ? "" : discKind) - 0.08 * 12 * au;
+        const rArcBot = arcRadius("lead", u, discKind === "plain" ? "" : discKind) - 0.08 * 12 * u;
         const xHorn = 0.16 * at.scene;
         const yArcAtHorn = RINGS.lead - Math.sqrt(Math.max(0, rArcBot * rArcBot - xHorn * xHorn));
         const yHorn = at.top + 0.056 * at.scene;
@@ -2180,7 +2884,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     ["1440x900", 1440 - 248 - 432, 900 - 136],
     ["1512x982", 1512 - 248 - 440, 982 - 136],
   ];
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     for (const [win, width, height] of stages) {
       for (const count of [1, 5, 9, 12]) {
         const o = office({ width, height, theme });
@@ -2189,12 +2893,12 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
         o.draw(payload, true);
         const k = o.orbit.camera().k, u = parseFloat(o.el.floor.style.getPropertyValue("--u"));
         const compact = o.el.floor.hasAttribute("data-compact-text");
-        const namePx = 13 * u * k, modelPx = 12 * u * k, statusPx = 12 * u * k, meetBubblePx = 12 * u * k, meetNamePx = 12 * u * k;
+        const namePx = 13 * u * k, modelPx = 12 * u * k, statusPx = 12 * u * k, meetBubblePx = 12 * u * k, meetNamePx = o.page.run("SEAT_FONT") * u * k;
         const tag = `${theme} ${win} n=${count} (k=${k.toFixed(3)}, u=${u}, compact=${compact})`;
         assert.ok(namePx >= 13, `${tag}: name ${namePx.toFixed(2)}px < 13px`);
         assert.ok(statusPx >= 12, `${tag}: boss status ${statusPx.toFixed(2)}px < 12px`);
         assert.ok(meetBubblePx >= 12, `${tag}: meeting bubble ${meetBubblePx.toFixed(2)}px < 12px`);
-        assert.ok(meetNamePx >= 12, `${tag}: meeting name ${meetNamePx.toFixed(2)}px < 12px`);
+        assert.ok(meetNamePx >= 11, `${tag}: meeting name ${meetNamePx.toFixed(2)}px < 11px`);
         assert.ok(compact || modelPx >= 12, `${tag}: arc model/effort ${modelPx.toFixed(2)}px < 12px while visible`);
         if (compact) {
           let uWrites = 0;
@@ -2391,39 +3095,50 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
   const lookCss = readFileSync(`${__dirname}/../office-look.css`, "utf8");
   // One table for both looks: everyone has a place along its edge, and no row of boxes lays them out.
-  assert.match(chatCss, /\.mscene \{ --S: calc\(var\(--scene\) \* 2 \/ 3\); --head: calc\(\.75 \* var\(--S\)\); transform-origin: var\(--lx\) var\(--ly\); \}/);
+  assert.match(chatCss, /\.mscene \{ --S: calc\(var\(--scene\) \* 2 \/ 3\); --head: calc\(\.65 \* var\(--S\)\); transform-origin: var\(--lx\) var\(--ly\); \}/);
   assert.doesNotMatch(chatCss, /\.mscene \{[^}]*(?:gap|flex|grid)/);
   assert.match(chatCss, /\.seat \{ position: absolute; width: var\(--S\); height: var\(--S\); \}/);
-  assert.match(chatCss, /\n\.seat \.card \{[^}]*top: calc\(var\(--head\) \+ var\(--card\)\);[^}]*transform-origin: 50% calc\(-1 \* var\(--card\)\); transform: translateY\(-50%\);/);
-  const cutOf = (o) => o.el.rooms.querySelector(".table").bench.plan.cut, lineOf = (rule) => Number(rule.exec(lookCss)[1]); // of the text, in its units
-  for (const o of [crowded, office_(1440), office_(1920)]) { const { lip, deep, text } = cutOf(o); assert.ok(2 * lineOf(/\.seat-nm \{[^}]*line-height: calc\((\d+) \*/) * text <= deep - lip - 4, "the front of the table has room for a name of two lines"); }
+  assert.match(chatCss, /\n\.seat \.card \{[^}]*top: var\(--head\);[^}]*rotate: var\(--tilt\); transform-origin: 0 0;/);
+  const cutOf = (o) => o.el.rooms.querySelector(".table").bench.plan.cut;
+  for (const o of [crowded, office_(1440), office_(1920)]) {
+    const { lip, deep, text, lines } = cutOf(o), paths = o.el.rooms.querySelectorAll(".seat .card path");
+    assert.ok(paths.length >= 2);
+    const [model, role] = paths.map((p) => Number(p.getAttribute("d").split("A")[1].split(" ")[0]));
+    assert.ok(Math.abs(role - model - 12 * text) < 0.011 && 12 * lines * text <= deep - lip - 4, "as many concentric lines as are written fit the front");
+  }
   assert.doesNotMatch(chatCss, /\.stage \.seat \.say \{[^}]*text-overflow:\s*ellipsis/, "meeting bubbles never truncate to ellipses");
-  assert.match(chatCss, /\.stage \.room\[data-hide-say\] \.seat \.say \{ display: none; \}/);
+  assert.doesNotMatch(chatCss, /data-hide-say|data-hide-arc|data-near|data-far/, "nothing on the canvas comes or goes with the distance");
   assert.doesNotMatch(chatCss, /crowd-face|crowd-strip|crowd-bob/, "old two-row avatar CSS and keyframes are completely removed");
   assert.doesNotMatch(chatCss, /min\(max-content/, "no invalid CSS min(max-content, ...)");
   assert.match(chatCss, /\.stage \.desk > \.say, \.stage \.pod \.pod-ask \{[^}]*left:\s*var\(--mx, 99%\);\s*top:\s*var\(--my, 52%\);/, "second-layer status badges default to 3 o'clock with single 9 o'clock fallback");
   assert.match(chatCss, /\.stage \.seat\[data-hide-plate\] \.plate \{ display: none; \}/, "overflowing role plate can hide cleanly while model stays inside bench");
-  assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su,/, "meeting bubbles use fixed 12px screen unit --su");
+  assert.match(chatCss, /\.stage \.arc-meta text \{[^}]*font-size: calc\(12 \* var\(--u\)\)/);
+  const seatSize = Number(/\.stage \.seat \.card text \{ font-size: calc\((\d+) \* var\(--u\)\)/.exec(chatCss)[1]);
+  assert.equal(seatSize, 11);
+  assert.equal(crowded.page.run("SEAT_FONT"), seatSize, "SVG wrapping and CSS use the same seat font");
+  assert.match(chatCss, /\.stage \.arc-meta text, \.stage \.seat \.card text \{ font-weight: var\(--fw-regular\); letter-spacing: \.01em; text-rendering: geometricPrecision;/);
+  assert.doesNotMatch(chatCss, /data-long-word|\.seat \.seat-nm \{/);
+  assert.match(lookCss, /\[data-compact-text\] \.seat \.plate \{ display: none; \}/);
+  assert.match(chatCss, /\.stage \.seat \.say \{[^}]*font-size:\s*calc\(12 \* var\(--su\)\)/, "meeting bubbles are set in their room's own unit --su");
   assert.match(lookCss, /\.stage \.room \.zone-h \{[^}]*bottom:\s*calc\(100% - var\(--title-y\)\);/, "it stands where its room was made, and is never moved from there onto a neighbour");
-  assert.match(chatCss, /\.stage \.seat \.say \{ --out: calc\(var\(--head\) \+ 17 \* var\(--su,[^}]*top: var\(--head\); translate: calc\(-50% \+ var\(--say-x, 0\) \* var\(--out\)\) calc\(-50% \+ var\(--sy, -1\) \* var\(--out\)\);[^}]*height:\s*calc\(19 \* var\(--su,/, "17*su to its middle less half of 19*su: seat bubbles sit >= 7*su above the figure, so they never touch horns/hair");
+  assert.match(chatCss, /\.stage \.seat \.say \{ --out: calc\(var\(--head\) \+ 17 \* var\(--su\)\)[^}]*top: var\(--head\); translate: calc\(-50% \+ var\(--say-x, 0\) \* var\(--out\)\) calc\(-50% \+ var\(--sy, -1\) \* var\(--out\)\);[^}]*height:\s*calc\(19 \* var\(--su\)\)/, "17*su to its middle less half of 19*su: seat bubbles sit >= 7*su above the figure, so they never touch horns/hair");
   // Compact floor still displays boss and layer-2 arc model labels independently (per disc arc length), never blanket-hiding them.
   assert.equal(crowded.el.floor.hasAttribute("data-compact-text"), true, "12-unit + 12-seat floor enters compact mode");
-  assert.equal(crowded.el.floor.hasAttribute("data-hide-arc"), false, "compact mode does not blanket-hide .arc-meta");
   assert.ok(crowded.el.boss.querySelector(".arc-meta textPath").textContent.length > 0, "boss keeps arc label visible in compact mode");
   const compactLeadArcs = [...crowded.el.direct.querySelectorAll(".desk .arc-meta textPath")].map((tp) => tp.textContent.trim()).filter(Boolean);
   assert.ok(compactLeadArcs.length >= 6, `compact layer-2 discs keep arc labels visible per disc (got ${compactLeadArcs.length})`);
-  // Bubbles keep >= 4px screen spacing even with +8% wider Windows CJK fonts (or hide cleanly), in any window and however full it is.
+  // Bubbles keep >= 4px screen spacing even with +8% wider Windows CJK fonts, in any window and however full it is.
   let said = 0;
   for (const [width, height] of [[1920, 1080], [1440, 900], [1280, 800], [1100, 700]]) for (const units of [0, 1, 2, 3, 6, 9, 11]) {
-    const o = office_(width, height, units), room = o.el.rooms.querySelector(".room"), { say } = room.querySelector(".table").bench.plan, { k } = o.orbit.camera(), su = parseFloat(o.el.floor.style.getPropertyValue("--su"));
-    if (room.hasAttribute("data-hide-say")) continue;
+    const o = office_(width, height, units), room = o.el.rooms.querySelector(".room"), { say } = room.querySelector(".table").bench.plan, { k } = o.orbit.camera(), su = parseFloat(room.style.getPropertyValue("--su"));
+    if (su < parseFloat(o.el.floor.style.getPropertyValue("--u"))) continue; // the fullest floor has room for small ones only, to be read from nearer
     said++;
     const tight = room.hasAttribute("data-tight-say"), gap = (say * 0.94 - (tight ? 38 : 50) * su * 1.08) * k;
     assert.ok(gap >= 4, `${width}x${height}, ${units}: tight=${tight}, Windows +8% bubble gap ${gap.toFixed(1)}px must be >= 4px`);
     assert.ok(12 * su * k >= 10.8, `${width}x${height}, ${units}: what is said is large enough to read`);
   }
   assert.ok(said >= 15, `they are shown wherever there is room: ${said} of 28`);
-  // Tide 1280x800 compact overview never blanket-hides arc labels via data-hide-arc; boss keeps its arc at >= 12px.
+  // Tide 1280x800 compact overview: boss keeps its arc.
   const tide1280 = office({ width: 1280 - 248 - 432, height: 800 - 136, theme: "tide" });
   const t1280Seats = [0, 1, 2].map((i) => desk(`t1280s${i}`, null, { room: "rt1280", role: `席${i}`, status: "running" }));
   tide1280.draw({
@@ -2434,12 +3149,11 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     boss_messages: [{ id: "tb1", kind: "prompt", time: "2026-01-01T00:00:00Z", text: "go", speaker: { role: "manager", provider: "claude", model: "Opus 4.6", effort: "high" } }],
     rooms: [{ id: "rt1280", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: t1280Seats.map((d) => ({ seat: d.key, desk: d.key })) }],
   }, true);
-  assert.equal(tide1280.el.floor.hasAttribute("data-hide-arc"), false, "Tide 1280x800 must not blanket-hide .arc-meta");
   assert.ok(tide1280.el.boss.querySelector(".arc-meta textPath").textContent.includes("Opus 4.6"), "Tide 1280x800 keeps boss arc label visible");
-  const tideAu = parseFloat(tide1280.el.floor.style.getPropertyValue("--au"));
-  assert.ok(12 * tideAu * tide1280.orbit.camera().k >= 12.0, `Tide 1280x800 boss arc screen size ${(12 * tideAu * tide1280.orbit.camera().k).toFixed(2)}px must be >= 12px`);
+  const tideAu = parseFloat(tide1280.el.floor.style.getPropertyValue("--u"));
+  assert.ok(12 * tideAu * tide1280.orbit.camera().k >= 11.5, `Tide 1280x800 boss arc screen size ${(12 * tideAu * tide1280.orbit.camera().k).toFixed(2)}px: the largest text a floor is set in`);
   // Nameless desks (role=null) preserve .nm's [model, effort] children across redraws and Tide resizes without throwing or leaking effort separator.
-  for (const theme of ["tide", "clockwork"]) {
+  for (const theme of ["tide", "fan", "clockwork"]) {
     const nameless = office({ width: 1280 - 248 - 432, height: 800 - 136, theme });
     const d1 = desk("nm1", null, { role: null, identity: { provider: "deepseek", model: "deepseek-v4", model_short: "DeepSeek V4" }, effort: "high" });
     const d2 = desk("nm2", null, { role: "", identity: { provider: "gemini", model: "gemini-3.1-pro", model_short: "Gemini 3.1 Pro" }, effort: "" });
@@ -2469,14 +3183,23 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     assert.equal(lines.map(pieces).join(""), "", `u=${u}: ${lines.join("/")}`);
   }
   // First after a dot, else between two words, 组员 and 办公室 among them, and within one only if nothing else will do.
-  for (const [raw, wide, want] of [["调查·启动耗时", [6, 6], "调查·\n启动耗时"], ["调查·启动耗时", [6, 3], "调查·启动\n耗时"], ["失败组员收起", [5, 5], "失败组员\n收起"], ["评审·办公室标题间距", [7, 5], "评审·办公室\n标题间距"], ["MCP 协议核对员", [9, 9], "MCP\n协议核对员"], ["Provider", [5, 5], "Prov\nider"]])
+  for (const [raw, wide, want] of [["调查·启动耗时", [6, 6], "调查·\n启动耗时"], ["调查·启动耗时", [6, 3], "调查·启动\n耗时"], ["失败组员收起", [5, 5], "失败组员\n收起"], ["评审·办公室标题间距", [7, 5], "评审·办公室\n标题间距"], ["MCP 协议核对员", [9, 9], "MCP\n协议核对员"], ["Provider", [5, 5], "Prov\nider"],
+    ["PR #768", [4, 4], "PR\n#768"], ["复核 PR #768 的修复", [7, 7], "复核 PR #768\n的修复"], ["复核PR #768的缩放修复", [8, 7], "复核PR #768\n的缩放修复"], ["收尾 PR #768", [6, 6], "收尾\nPR #768"]])
     assert.equal(broken(raw, ...wide.map((n) => winMeasure("字".repeat(n)))), want, `${raw} in ${wide}`);
+  // A number stays in one piece: neither parted from its # or within, nor cut short to what would be another's.
+  for (const raw of ["PR #768", "评审#768", "复核 PR #768 与 #1024 的缩放", "合并 PR #830 前核对 issue #12"]) {
+    for (const { lines } of nameBreaks(raw, winMeasure)) assert.deepEqual(lines.join(" ").match(/#\d+/g), raw.match(/#\d+/g), lines.join("|"));
+    for (const u of [1, 1.3, 1.9]) for (let n = 0; n < 24; n++) {
+      const { lines } = stood(`${"字".repeat(n)}${raw}`, u, within(ring.lead, u, spec.lead), "", (s) => [...s].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 13 : 7.5) * u, 0));
+      for (const number of lines.join("\n").match(/#\d*/g) || []) assert.ok(raw.match(/#\d+/g).includes(number), `u=${u} n=${n} ${lines.join("|")}`);
+    }
+  }
   assert.doesNotMatch(lookCss, /\[data-compact-text\] \.desk:not\(\.compact\) \.role/, "compact text mode never widens layer-2 names beyond --line1 chord");
   assert.match(lookCss, /\.stage > \.floor \.worker \.frame \{ display: none; \}/, "Clockwork Layer-3 gears hide inner .frame circle (inside .finished-face) so only the outer gear contour shows");
-  assert.match(lookCss, /\.stage \.seat \.plate \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\)/, "Clockwork seat plate keeps >= 12px floor");
-  for (const o of [crowded, office_(1440), office_(1920, 1080, 6)]) { const { lip, deep, text } = cutOf(o); assert.ok(deep - lip >= 26 * text, `the front of the curved table, ${(deep - lip).toFixed(0)}, holds a name of two lines, or one line and the plate`); }
-  // Verify 3-seat meeting bubbles hold exact 12px screen size in overview, drop dots when tight, hide cleanly at extreme zoom-out,
-  // and wheel/manual zoom re-runs fitSeatCards() so role-plate hiding stays accurate without waiting for a poll.
+  assert.doesNotMatch(lookCss, /\.seat \.plate \{[^}]*font-size/, "roles inherit the 11u seat font");
+  for (const o of [crowded, office_(1440), office_(1920, 1080, 6)]) { const { lip, deep, text, lines } = cutOf(o), compact = o.el.floor.hasAttribute("data-compact-text"); assert.equal(lines, compact ? 1 : 2, "a name, and the part under it where that is shown"); assert.ok(deep - lip >= 12 * lines * text + 4, `the front of the curved table, ${(deep - lip).toFixed(0)}, holds them`); }
+  // Verify 3-seat meeting bubbles are at least 12px on the screen in the overview and drop their dots when tight, and that the camera changes
+  // nothing about a role plate, which is shown where it fits as the floor is arranged.
   const m3vis = office({ width: 1512 - 248 - 432, height: 945 - 136, theme: "clockwork" });
   const m3Seats = [0, 1, 2].map((i) => desk(`ms${i}`, null, {
     room: "rm3v", role: ["体验", "工程", "无障碍"][i], status: i === 0 ? "running" : "idle",
@@ -2485,49 +3208,32 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const m3Units = [team("l1", "w1", "w2", "w3", "w4"), team("l2", "w5", "w6", "w7"), desk("d1"), desk("d2"), desk("d3"), desk("d4"), desk("d5")];
   m3vis.draw({ ...chat(...m3Units, ...m3Seats), rooms: [{ id: "rm3v", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
   const rm3v = m3vis.el.rooms.querySelector(".room");
-  assert.equal(rm3v.hasAttribute("data-hide-say"), false, "3-seat meeting keeps overhead bubbles visible in overview at fixed 12px");
-  const su3 = parseFloat(m3vis.el.floor.style.getPropertyValue("--su"));
+  const su3 = parseFloat(rm3v.style.getPropertyValue("--su"));
   const k3v = m3vis.orbit.camera().k;
-  assert.ok(Math.abs(12 * su3 * k3v - 12) < 0.15, `3-seat bubble screen font size ${(12 * su3 * k3v).toFixed(2)}px must be fixed 12px`);
+  assert.ok(12 * su3 * k3v >= 12, `3-seat bubble screen font size ${(12 * su3 * k3v).toFixed(2)}px must be at least 12px`);
   assert.equal(rm3v.querySelectorAll(".seat")[2].getAttribute("title"), null, "non-crowded seat avoids native title duplicating the hover peek card");
   // Verify Layer-3 .worker .frame actually matches the .frame nested inside .finished-face.
   const sampleWorker = m3vis.el.desks.querySelector(".worker");
   assert.ok(sampleWorker && sampleWorker.querySelector(".frame"), "Layer-3 worker owns a nested .frame matched by descendant selector .worker .frame");
   assert.equal(sampleWorker.children.includes(sampleWorker.querySelector(".frame")), false, ".frame lives inside .finished-face, requiring descendant selector .worker .frame");
-  // Wheel/manual zoom updates fitSeatCards() synchronously (when card grows > 76px on zoom-out, hides plate; when <= 76px on zoom-in, restores it).
+  // Whether the plate fits is measured when its words or their size are others, and never for the camera or a poll with nothing new:
+  // that would lay out and paint every seat, every time.
   const seat2 = rm3v.querySelectorAll(".seat")[2];
-  const card2 = seat2.querySelector(".card");
-  // It is as high as the size its words are set in makes it, and that is what a zoom changes.
-  let read = 0;
-  const size = () => parseFloat(rm3v.closest(".floor").style.getPropertyValue("--tu")), full = size(), height = () => (size() > 0.95 * full ? 86 : 54);
-  Object.defineProperty(card2, "offsetHeight", { get: () => { read++; return height(); }, configurable: true });
-  m3vis.orbit.zoom(1.8, 200, 200, true);
-  assert.equal(height(), 54, "nearer, the words are set smaller");
+  let read = 0, height = 54;
+  Object.defineProperty(seat2.querySelector(".card"), "offsetHeight", { get: () => { read++; return height; }, configurable: true });
   assert.equal(seat2.hasAttribute("data-hide-plate"), false);
-  m3vis.orbit.zoom(0.6, 200, 200, true);
-  assert.equal(height(), 86);
-  assert.equal(seat2.hasAttribute("data-hide-plate"), true, "wheel zoom-out hides overflowing role plate immediately");
-  // Drawn again with nothing new it is neither shown nor measured: that would lay out and paint every seat, every time.
-  const before = read;
-  m3vis.orbit.place(true);
-  assert.deepEqual([read, seat2.hasAttribute("data-hide-plate")], [before, true]);
-  m3vis.orbit.zoom(1.8, 200, 200, true);
-  assert.equal(seat2.hasAttribute("data-hide-plate"), false, "wheel zoom-in restores role plate once it fits");
-  // Extreme zoom-out (k ~ 0.22) triggers real data-hide-say protection instead of tiny unreadable text or overlap.
-  const tiny = office({ width: 520, height: 420, theme: "clockwork" });
-  tiny.draw({ ...chat(...m3Units, ...m3Seats, desk("d6"), desk("d7"), desk("d8"), desk("d9")), rooms: [{ id: "rm3v", title: "配色评审", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
-  assert.equal(tiny.el.rooms.querySelector(".room").hasAttribute("data-hide-say"), true, "extreme zoom-out cleanly activates data-hide-say");
-  // In a small window bubbles never overlap the meeting title: where there is no room for them at their fixed size they are gone,
-  // and below that the title stands off (geometry in office-gears.test.cjs).
+  height = 86;
+  for (const by of [1.8, 0.6, 3, 0.1]) { m3vis.orbit.zoom(by, 200, 200, true); m3vis.orbit.place(true); }
+  assert.deepEqual([read, seat2.hasAttribute("data-hide-plate")], [0, false]);
+  // In a small window bubbles never overlap the meeting title: they are set no larger than there is room for, and below that the title
+  // stands off (geometry in office-gears.test.cjs).
   const tinyTide = office({ width: 1100 - 248 - 320, height: 700 - 136, theme: "tide" });
   tinyTide.draw({ ...chat(...m3Units, ...m3Seats, desk("d6"), desk("d7"), desk("d8"), desk("d9")), rooms: [{ id: "rm3v", title: "深浅色主题与状态配色方案第三次评审会", status: "running", round: { number: 1, order: "parallel" }, seats: m3Seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
-  const tideSu = parseFloat(tinyTide.el.floor.style.getPropertyValue("--su"));
-  const tideCut = cutOf(tinyTide);
-  assert.ok(tideSu > tideCut.aloud * 1.01, `--su is ${tideSu}`);
-  assert.equal(tinyTide.el.rooms.querySelector(".room").hasAttribute("data-hide-say"), true, "Tide small window has no bubbles to cover the title");
+  assert.ok(cutOf(tinyTide).aloud < parseFloat(tinyTide.el.floor.style.getPropertyValue("--u")));
+  near(parseFloat(tinyTide.el.rooms.querySelector(".room").style.getPropertyValue("--su")), cutOf(tinyTide).aloud, "a small window", 1e-6);
   for (const [width, height, units] of [[1920, 1080, 1], [1440, 900, 6], [1440, 900, 11], [1280, 800, 6], [1100, 700, 1]]) {
     const o = office_(width, height, units, "tide"), room = o.el.rooms.querySelector(".room");
-    assert.ok(room.hasAttribute("data-hide-say") || parseFloat(o.el.floor.style.getPropertyValue("--su")) <= cutOf(o).aloud * 1.01, "and any that are shown are no larger than the title makes room for");
+    assert.ok(parseFloat(room.style.getPropertyValue("--su")) <= cutOf(o).aloud * 1.01, "and they are no larger than the title makes room for");
   }
   // Every second-layer badge angle is strictly 3 o'clock (~99.9%) or 9 o'clock (~0.1%), never 7:30.
   for (const node of [...m3vis.el.desks.querySelectorAll(".pod"), ...m3vis.el.direct.querySelectorAll(".desk")]) {
@@ -2544,9 +3250,9 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   const smallU = parseFloat(smallBoss.el.floor.style.getPropertyValue("--u"));
   assert.ok(bossLine2Small >= 12 * smallU * 5.8, `small window boss --line2 (${bossLine2Small.toFixed(1)}) fits 等 14 个回复 without truncation`);
   // Everyone's name stands under their soles with air between, in a crowd as well; whoever has to make room for it goes up, and
-  // down again as soon as there is room: nearer, where the text is smaller for the wheel.
+  // stays there however near the camera is.
   const stands = (o, what) => {
-    const px = (node, name) => parseFloat(node.style.getPropertyValue(name)), u = px(o.el.floor, "--tu"), soles = px(o.el.floor, "--top") + 0.668 * px(o.el.floor, "--scene");
+    const px = (node, name) => parseFloat(node.style.getPropertyValue(name)), u = px(o.el.floor, "--u"), soles = px(o.el.floor, "--top") + 0.668 * px(o.el.floor, "--scene");
     const all = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")];
     assert.ok(all.length > 0);
     for (const node of all) {
@@ -2556,17 +3262,15 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
     }
     return all.filter((node) => node.hasAttribute("data-lifted")).length;
   };
-  assert.ok(stands(crowded, "a crowd") > 0);
+  const lifted = stands(crowded, "a crowd");
+  assert.ok(lifted > 0);
   stands(smallBoss, "a small window");
   const direct0 = crowded.el.direct.querySelector(".desk");
   assert.equal(direct0.querySelector(".role").dataset.shown, direct0.querySelector(".role").textContent, "a direct report's name is .role, not the hidden .nm");
-  // By the fingers, or without animation, there is no end of a move to wait for: they stand right at once, there and back.
   crowded.orbit.zoom(3, 200, 200, true);
-  assert.equal(stands(crowded, "nearer"), 0, "nearer, nobody has to make room");
+  assert.equal(stands(crowded, "nearer"), lifted);
   crowded.orbit.place(true);
-  assert.equal(stands(crowded, "nearer still"), 0);
-  crowded.orbit.zoom(1 / 3, 200, 200, true);
-  assert.ok(stands(crowded, "and back") > 0, "and further away they do again");
+  assert.equal(stands(crowded, "nearer still"), lifted);
   // A team whose lead was given no name has the opening of its brief there, which is broken and stands like any name.
   const anon = office({ width: 1100, height: 700, theme: "clockwork", motion: true });
   anon.draw(chat(...Array.from({ length: 10 }, (_, i) => [desk(`t${i}`, { lead: null }, { role: null, brief: "核对设置页在窄窗口下的排版" }), desk(`t${i}w`, { lead: `t${i}` })])), true);
@@ -2582,8 +3286,7 @@ test("E & 6 & 7: overview screen font sizes meet floors, 3->12 seat meetings kee
   emptyOffice.arrive();
   assert.doesNotThrow(() => { emptyOffice.orbit.zoom(1.2); emptyOffice.arrive(); }, "zooming in an empty office does not throw in standName");
   crowded.orbit.reset();
-  assert.equal(crowded.el.floor.style.getPropertyValue("--k"), "", "reset clears --k");
-  assert.equal(crowded.el.floor.style.getPropertyValue("--tu"), "", "reset clears --tu");
+  assert.equal(crowded.el.floor.style.getPropertyValue("--u"), "", "reset clears --u");
 });
 
 test("the wheels of a floor all show their model or none does, and no name meets the figure over it", () => {
@@ -2597,8 +3300,8 @@ test("the wheels of a floor all show their model or none does, and no name meets
   });
   // What a reader sees, from what is on the page alone: true if every wheel shows its model, false if none does.
   const seen = (o, what) => {
-    const { floor } = o.el, wheels = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")], k = o.orbit.camera().k;
-    const u = px(floor, "--tu"), au = px(floor, "--au"), scene = px(floor, "--scene"), top = px(floor, "--top") - R, off = ["data-hide-models", "data-hide-arc"].some((name) => floor.hasAttribute(name));
+    const { floor } = o.el, wheels = [...o.el.desks.querySelectorAll(".pod"), ...o.el.direct.querySelectorAll(".desk")]; // and as large as in the overview
+    const u = px(floor, "--u"), k = 1.01 / u, scene = px(floor, "--scene"), top = px(floor, "--top") - R, off = floor.hasAttribute("data-hide-models");
     assert.ok(wheels.length > 0, what);
     const shown = wheels.map((node) => {
       const lead = node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node, arc = lead.querySelector(".arc-meta"), label = node === lead ? lead.querySelector(".role") : node.querySelector(".pod-name");
@@ -2612,10 +3315,11 @@ test("the wheels of a floor all show their model or none does, and no name meets
       const said = lines.join("").replace(/\s/g, ""), full = label.dataset.fullName.replace(/\s/g, "");
       assert.ok(said === full || (said.endsWith("…") && full.startsWith(said.slice(0, -1)) && said.length > 3), at);
       const model = arc.querySelector("textPath").textContent;
+      if (!off) assert.match(model, /[^ ] · (xhigh|high)$/, at);
       if (off || !model) return false;
-      const r = Number(/A([\d.]+) /.exec(arc.querySelector("path").getAttribute("d"))[1]) - 0.08 * 12 * au;
+      const r = Number(/A([\d.]+) /.exec(arc.querySelector("path").getAttribute("d"))[1]) - 0.08 * 12 * u;
       for (const [x, h] of [[0.08, 0.028], [0.16, 0.056]]) assert.ok((r - Math.hypot(x * scene, top + h * scene - lift)) * k >= 1.6, `${at}: hair, ears and horns keep clear of ${model}`);
-      assert.ok((R - r - ASCENDER * 12 * au) * k > 2, `${at}: and the model of the rim`);
+      assert.ok((R - r - ASCENDER * 12 * u) * k > 2, `${at}: and the model of the rim`);
       return true;
     });
     assert.ok(shown.every((one) => one === shown[0]), `${what}: all of them or none, not ${shown}`);
@@ -2623,13 +3327,11 @@ test("the wheels of a floor all show their model or none does, and no name meets
   };
   // [the window, the stage in it]
   const windows = [["1920x1080", 1232, 956], ["1512x889", 824, 765], ["1440x900", 760, 776], ["1280x800", 648, 676], ["1100x700", 662, 576]];
-  for (const theme of ["clockwork", "tide"]) for (const n of [6, 11]) for (const [win, width, height] of windows) {
+  for (const theme of ["clockwork", "tide", "fan"]) for (const n of [6, 11]) for (const [win, width, height] of windows) {
     const o = office({ width, height, theme }), what = `${theme} ${win}, ${n}`;
     o.draw(chat(...crew(n)), true);
     assert.equal(seen(o, what), true, `${what}: everyone's model is there to read`);
     assert.equal(o.node("t2").querySelector(".role").textContent.includes("…") || o.node("t2").closest(".pod").querySelector(".pod-name").textContent.includes("…"), false, `${what}: four characters always fit`);
-    // By the fingers as well, further out or nearer, at every step of the way.
-    for (const by of [0.9, 0.9, 1.2, 1.2, 1.2, 1.3]) { o.orbit.zoom(by, width / 2, height / 2, true); seen(o, `${what}, by ${by}`); }
   }
   // Where there really is no room for both, nobody shows it, and the names have that room.
   const small = office({ width: 520, height: 420 });
@@ -2650,7 +3352,7 @@ test("a name has both its lines filled before it is cut short, and they come clo
     assert.equal(o.el.floor.hasAttribute("data-hide-models"), false);
     return [...o.el.desks.querySelectorAll(".pod")].map((pod) => ({ said: pod.querySelector(".pod-name").textContent, row: pod.style.getPropertyValue("--row") }));
   };
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     for (const [width, height] of [[824, 765], [760, 776]]) {
       const all = names(width, height, theme);
       assert.deepEqual(all.slice(0, 3).map((one) => one.said), ["运行卡片最小\n原型交付", "主 AGN 重复\n加载探索", "消息列表收尾"], `${width}x${height}`);
@@ -2710,134 +3412,306 @@ test("every wheel has its model on the rim and a title under the desk, whether i
     if (!alone) assert.ok(node.closest(".pod").querySelector(".pod-toggle").getAttribute("aria-label").includes(full), key);
     o.fire(o.el.office, "pointerleave", {});
   }
-  // On a full floor in a small window the number is in one piece or left out; nearer it is there again.
+  // On a full floor in a small window the number is in one piece or left out, from near as well.
   const full = office({ width: 660, height: 560 }), crowd = Array.from({ length: 10 }, (_, i) => lead(`n${i}`, { role: null, identity: neon(100 + i) }));
   full.draw(chat(...crowd), true);
-  const shown = () => crowd.map(([{ key }]) => full.node(key).closest(".pod").querySelector(".pod-name").textContent.replace("\u200b", ""));
-  assert.ok(shown().includes("未命名"), "there is not always room for it");
-  for (const [i, one] of shown().entries()) assert.ok(one === "未命名" || one.endsWith(`#${100 + i}`), one);
+  const shown = () => crowd.map(([{ key }]) => full.node(key).closest(".pod").querySelector(".pod-name").textContent.replace("\u200b", "")), first = shown();
+  assert.ok(first.includes("未命名"), "there is not always room for it");
+  for (const [i, one] of first.entries()) assert.ok(one === "未命名" || one.endsWith(`#${100 + i}`), one);
   full.orbit.zoom(3, 200, 200, true);
-  for (const [i, one] of shown().entries()) assert.ok(one.endsWith(`#${100 + i}`), one);
-  // Someone whose number is gone while it was left out does not get it back when nearer.
-  full.orbit.zoom(1 / 3, 200, 200, true);
-  const gone = shown().indexOf("未命名");
-  assert.ok(gone >= 0);
+  assert.deepEqual(shown(), first);
+  // Someone whose number is gone while it was left out does not get it back when there is room for it again.
+  const gone = first.indexOf("未命名");
   crowd[gone][0] = { ...crowd[gone][0], identity: neon(1, false) };
-  full.draw(chat(...crowd));
-  full.orbit.zoom(3, 200, 200, true);
-  assert.equal(shown()[gone], "未命名");
-  // A member's face and the rows of linear say what they said before.
+  full.draw(chat(...crowd), true);
+  full.resize(1600, 1300); full.rest(); full.arrive();
+  for (const [i, one] of shown().entries()) assert.ok(i === gone ? one === "未命名" : one.endsWith(`#${100 + i}`), `${i}: ${one}`);
+  // A member's face says what it said before. A row of linear has the title and, in a column of its own, the model with its number.
   o.draw(chat(lead("line", cases.line[0])), true);
   assert.equal(o.node("line-w").querySelector(".role").textContent, "");
   assert.doesNotMatch(o.node("line-w").getAttribute("aria-label"), /简报/);
   o.page.document.getElementById("floor-layout").children[1].onclick();
   o.draw(chat(lead("line", cases.line[0])), true);
-  assert.equal(o.node("line").querySelector(".role").textContent, "");
-  assert.match(o.node("line").querySelector(".nm").textContent, /^Gemini 4 Neon #99/);
+  const row = o.page.document.getElementById("roster").querySelectorAll(".ln").find((n) => n.dataset.key === "line");
+  assert.equal(row.querySelector(".ln-name").children[0].textContent, "核对设置页排版");
+  assert.match(row.querySelector(".ln-side").textContent, /^Gemini 4 Neon #99/);
 });
 
-test("a camera caught on its way has the names and models of where it stopped, not of where it was going", () => {
-  // Nearer by a little, where the text keeps its size in the world, and by much; and caught by a drag of the floor, by one of a block, or by two fingers.
-  const hands = { floor: (o) => o.take(o.el.office, 10, 0), block: (o) => o.take(o.node("t0").closest(".pod"), 10, 0), fingers: (o) => o.fire(o.el.office, "gesturestart") };
-  const appeared = [];
-  for (const by of [1.3, 1.6, 3]) for (const [hand, take] of Object.entries(hands)) {
-    const o = office({ width: 520, height: 420, motion: true }), { floor } = o.el, what = `by ${by}, ${hand}`;
-    o.draw(chat(...Array.from({ length: 11 }, (_, i) => [desk(`t${i}`, { lead: null }, { role: "运行卡片最小原型交付组长" }), desk(`t${i}w`, { lead: `t${i}` })])), true);
-    const look = () => ({ hidden: floor.hasAttribute("data-hide-models"), units: ["--k", "--tu", "--au"].map((name) => floor.style.getPropertyValue(name)),
-      labels: [...o.el.desks.querySelectorAll(".pod")].map((pod) => [pod.querySelector(".pod-name").textContent, pod.style.getPropertyValue("--name"), pod.style.getPropertyValue("--lift")]) });
-    assert.equal(look().hidden, true, `${what}: too small a window for the models`);
-    o.orbit.zoom(by);
-    o.runs.at(-1).currentTime = 400;
-    take(o);
-    const caught = look();
-    if (!caught.hidden) appeared.push(what);
-    // Exactly what the same place looks like when it is reached by hand.
-    o.orbit.zoom(1.05, 0, 0, true);
-    o.orbit.zoom(1 / 1.05, 0, 0, true);
-    assert.deepEqual(caught, look(), what);
+// Everything of the canvas that says how its words are set: how large, broken where, standing where, shown or not.
+const setting = (o) => [o.el.floor, ...o.el.floor.querySelectorAll("*")].map((node) => [node.hidden, node.children.length ? "" : node.textContent, node.getAttribute("d"),
+  ...["--u", "--k", "--tu", "--su", "--au", "--name", "--lift", "--row", "--line1", "--line2", "--title-y"].map((name) => node.style.getPropertyValue(name)),
+  ...["data-hide-models", "data-compact-text", "data-lifted", "data-tight-say", "data-hide-plate"].map((name) => node.hasAttribute(name))].join("|"));
+
+test("the canvas is one picture: however the camera moves, no word is set in another size, broken elsewhere, moved, shown or hidden", () => {
+  for (const [width, height, teams] of [[1232, 956, 2], [824, 765, 6], [520, 420, 11]]) for (const theme of ["clockwork", "tide", "fan"]) {
+    const what = `${theme} ${width}x${height}, ${teams} teams`, o = office({ width, height, theme, motion: true });
+    const seats = [0, 1, 2].map((i) => desk(`s${i}`, null, { room: "r", role: "无障碍评审", status: "running", activities: [{ kind: "meeting", room: "r", seat: `s${i}`, status: "running" }] }));
+    const all = Array.from({ length: teams }, (_, i) => [desk(`t${i}`, { lead: null }, { role: i % 2 ? "运行卡片最小原型交付组长" : "深浅色主题与状态配色方案第三次复核" }), ...["甲", "Accessibility-first contrast", "独立评审"].map((role, n) => desk(`t${i}w${n}`, { lead: `t${i}`, status: "running", asking: 0 }, { role, status: "running" }))]);
+    o.draw({ ...chat(...all, ...seats), rooms: [{ id: "r", title: "深浅色主题与状态配色方案第三次评审会", status: "running", round: { number: 1, order: "parallel" }, seats: seats.map((d) => ({ seat: d.key, desk: d.key })) }] }, true);
+    o.arrive();
+    const still = setting(o), same = (by) => assert.deepEqual(setting(o), still, `${what}: ${by}`), unit = parseFloat(o.el.floor.style.getPropertyValue("--u"));
+    assert.ok(still.length > 60 && unit >= 1);
+    o.runs.length = 0;
+    // The buttons to either end of the range, and further.
+    for (let i = 0; i < 12; i++) { o.button("in"); same("in"); }
+    near(o.orbit.camera().k, 2.4, "as near as it goes", 1e-6);
+    for (let i = 0; i < 16; i++) { o.button("out"); same("out"); }
+    o.button("fit"); same("the overview");
+    // Going to a team, caught halfway, on by the fingers and the wheel, and back.
+    o.fire(o.node("t0"), "click"); same("on the way to a team");
+    o.runs.findLast(({ node }) => node === o.el.floor).currentTime = 300;
+    o.fire(o.el.office, "gesturestart"); same("caught");
+    o.fire(o.el.office, "gesturechange", { scale: 1.7, clientX: 90, clientY: 200 }); same("by the fingers");
+    o.fire(o.el.office, "wheel", { deltaX: 0, deltaY: 40, deltaMode: 0, ctrlKey: true, clientX: 90, clientY: 200 }); same("by the wheel");
+    o.rest(); same("at rest");
+    o.escape(); o.arrive(); same("back");
+    // On its way the transform is all that changes: what else did, a browser would have to lay out in step with the compositor.
+    const flights = o.runs.filter(({ node }) => node === o.el.floor);
+    assert.ok(flights.length > 10);
+    for (const { frames } of flights) for (const frame of frames) assert.deepEqual(Object.keys(frame), ["transform"], what);
   }
-  assert.ok(appeared.length >= 3, `in some of them there is room for the models where it was caught: ${appeared}`);
 });
 
-test("a model too long for the rim is cut short there, never left out or run off its end", () => {
-  const run = office().page.run, [cut, width] = ["cutArcModel", "measureArcPx"].map(run);
-  assert.equal(cut("Gemini 3.1 Pro Preview", 110, 12), "Gemini 3.1 Pro…");
-  assert.equal(cut("Supercalifragilistic", 60, 12), "Superca…");
-  assert.equal(cut("Opus 5.6", 1, 12), "", "not even one letter");
-  for (const room of [40, 60, 80, 110]) assert.ok(width(cut("Gemini 3.1 Pro Preview", room, 12), 12) <= room);
+// Where the chin of each character ends, in percent of art/m/<name>/idle.webp from the top, its outline included. Read off the pictures.
+const CHIN = { claude: 45.9, codex: 47.8, deepseek: 48.7, default: 48.8, doubao: 58.5, gemini: 48.6, glm: 48.5, grok: 49.4, hunyuan: 46.9, kimi: 43, minimax: 45, muse: 46.7, qwen: 48.3 };
+test("a member's name is one line under the chin of every character, all of it within their round, and is only shown where the camera has gone", () => {
+  const o = office(), underChin = o.page.run("underChin"), gears = o.page.run("OfficeGears"), R = gears.wheel(gears.TEETH.member).root - 2.5, face = gears.FACE;
+  const css = readFileSync(`${__dirname}/../chat.css`, "utf8"), one = (pattern) => Number(css.match(pattern)[1]);
+  // The ink ends 1px over the bottom of its line and is 11px high; the outline goes 1.75px further.
+  const low = one(/\.stage \.worker \.label \{[^}]*bottom: calc\(50% - ([\d.]+)px\)/) - 1, over = low - 11 - one(/\.stage \.worker \.role:not\(:empty\) \{[^}]*text-stroke: ([\d.]+)px/) / 2;
+  assert.equal(low, o.page.run("UNDER_CHIN").low, "it is cut for the height it stands at");
+  const [, scale, up] = css.match(/\.stage \.pod \.worker \.head img \{ scale: ([\d.]+); translate: 0 calc\(var\(--face\) \* -([\d.]+)\); \}/).map(Number);
+  assert.doesNotMatch(css, /\[data-detail\][^{]*(?:\.head|\.finished-face)/, "a head is the same near and far");
+  assert.deepEqual(readdirSync(`${__dirname}/../art/m`).filter((name) => !name.startsWith(".")).sort(), Object.keys(CHIN).sort(), "every character is measured");
+  for (const [name, chin] of Object.entries(CHIN)) {
+    const img = o.context.AN.art.roundHead(name).querySelector("img"), size = parseFloat(img.style.width) / 100, top = parseFloat(img.style.top) / 100, middle = parseFloat(img.style.transformOrigin.split(" ")[1]) / 100;
+    near(top + middle * size, 0.5, `${name}: it is made smaller about the middle of the round`, 1e-3);
+    const at = ((chin / 100 - middle) * size * scale - up) * face;
+    assert.ok(at <= over + 0.05, `${name}: the chin ends ${at.toFixed(1)} below the middle, the name begins at ${over}`);
+  }
+  assert.ok(up <= (1 - scale) / 2 + 1e-9, "and nothing of a head that was in the round is moved out of it");
+  const wide = (text) => [...text].reduce((sum, ch) => sum + (ch.charCodeAt(0) > 127 ? 12 : 7), 0);
+  for (const name of ["甲", "评审", "独立评审", "长标题适配", "评审微信样式消息气泡", "复核托盘统一配色与字号", "Accessibility-first contrast palette", "Supercalifragilisticexpialidocious", "修复 Provider reload", "复核 PR #768 的修复"]) {
+    const line = underChin(name, wide);
+    assert.ok(line === name || (line.endsWith("…") && name.startsWith(line.slice(0, -1)) && [...line].length >= 5), `${name}: ${line}`);
+    assert.ok(Math.hypot(wide(line) / 2, low) <= R, `${name}: ${line} reaches ${Math.hypot(wide(line) / 2, low).toFixed(1)} of ${R}`);
+  }
+  assert.notEqual(underChin("评审微信样式消息气泡", wide), underChin("评审托盘统一配色", wide));
+  // It is measured afresh when the name is another, and drawn again it is not cut a second time.
+  const draw = (role) => { o.draw(chat([desk("a", { lead: null }), desk("w", { lead: "a", status: "running", asking: 0 }, { role, status: "running" })]), true); return o.node("w").querySelector(".role"); };
+  const shown = [];
+  for (const role of ["Accessibility-first contrast palette", "Accessibility-first contrast palette", "评审"]) { const label = draw(role); assert.equal(label.dataset.fullName, role); shown.push(label.textContent); }
+  assert.ok(shown[0].endsWith("…"), shown[0]);
+  assert.deepEqual(shown.slice(1), [shown[0], "评审"]);
 });
 
-test("animated focus and return-to-overview flights sync --k/--tu on every WAAPI keyframe so screen font sizes never flash or exceed 20px", () => {
-  const o = office({ width: 760, height: 764, theme: "clockwork", motion: true });
-  const units = Array.from({ length: 8 }, (_, i) => team(`lead${i}`, `m${i}a`, `m${i}b`));
+test("a floor laid out anew while a hand moves it goes on from where it is", () => {
+  const o = office({ motion: true }), rest = [team("win", "c"), team("docs", "d")];
+  o.draw(chat(team("ui", "a", "b"), ...rest), true);
+  o.arrive(); o.rest();
+  o.fire(o.node("ui"), "click"); o.arrive(); o.rest(); // the supervisor never moves, a team does
+  o.take(o.el.office, 40, 30);
+  // The middle of the wheel, not of the block round it, which is as large as its members need.
+  const c = o.orbit.camera(), middle = (node) => { const r = o.seen(node), [x, y] = ["--lx", "--ly"].map((name) => parseFloat(node.style.getPropertyValue(name)) * c.k); return node === o.el.boss ? [r.x + r.w / 2, r.y + r.h / 2] : [r.x + x, r.y + y]; }, off = (node) => Math.hypot(middle(node)[0] - 510, middle(node)[1] - 540);
+  const held = [o.el.boss, ...["ui", "win", "docs"].map(o.pod)].sort((a, b) => off(a) - off(b))[0], before = middle(held), stood = held.style.left + held.style.top;
+  o.draw(chat(team("ui", "a", "b"), ...rest, team("ops", "e"), team("qa", "f")));
+  assert.notEqual(held.style.left + held.style.top, stood, "it has another place on the floor");
+  const now = middle(held);
+  near(now[0], before[0], "across", 0.6); near(now[1], before[1], "down", 0.6);
+  o.fire(o.el.office, "pointermove", { clientX: 550, clientY: 535 });
+  const then = middle(held);
+  near(then[0] - now[0], 10, "the next move is only as far as the hand went", 0.01); near(then[1] - now[1], 5, "and down", 0.01);
+  assert.equal(o.orbit.camera().k, c.k);
+});
+
+test("a block in sight of a near camera is painted as large as it is seen, in the same place, and nothing else is", () => {
+  const o = office({ motion: true });
+  o.draw(chat(team("ui", "a", "b"), team("win", "c"), team("docs", "d"), team("ops", "e")), true);
+  o.arrive(); o.rest();
+  const blocks = [o.el.boss, ...["ui", "win", "docs", "ops"].map(o.pod)], dense = () => blocks.map((node) => Number(node.style.zoom || 1)), k = () => o.orbit.camera().k;
+  assert.deepEqual(dense(), [1, 1, 1, 1, 1], "in the overview nobody is");
+  o.fire(o.node("ui"), "click");
+  assert.ok(k() > 1);
+  near(dense()[1], k(), "before it sets out", 1e-3);
+  o.arrive();
+  near(dense()[1], k(), "and as it stays", 1e-3);
+  // Shown as much smaller again, about where it is itself: it neither grows nor moves.
+  for (const node of blocks) {
+    const by = Number(node.style.zoom || 1);
+    near(by * Number(node.style.scale || 1), 1, "its size", 1e-3);
+    if (by === 1) assert.deepEqual([node.style.scale || "", node.style.translate || ""], ["", ""]);
+    else if (node !== o.el.boss) { const [x, y] = node.style.translate.split(" ").map(parseFloat); near(x, ((node.offsetLeft + node.offsetWidth / 2) * (1 - by)) / by, "across", 0.1); near(y, (node.offsetTop * (1 - by)) / by, "down", 0.1); }
+  }
+  // By the fingers it waits for them to rest; out of sight, or far off again, it is given up.
+  o.fire(o.el.office, "gesturestart");
+  o.fire(o.el.office, "gesturechange", { scale: 1.6, clientX: 400, clientY: 300 });
+  assert.ok(dense()[1] < k() - 0.1);
+  o.rest();
+  const seen = blocks.map((node) => { const r = o.seen(node); return r.x < 1020 && r.x + r.w > 0 && r.y < 1080 && r.y + r.h > 0; });
+  assert.ok(seen.includes(false), "some are out of sight");
+  dense().forEach((by, i) => near(by, seen[i] ? k() : 1, `${i}`, 1e-3));
+  o.button("fit");
+  assert.ok(dense()[1] > 1, "on the way back it stays as it is");
+  o.arrive();
+  assert.deepEqual(dense(), [1, 1, 1, 1, 1]);
+  o.fire(o.node("ui"), "click"); o.arrive();
+  o.orbit.reset();
+  for (const node of blocks) for (const name of ["zoom", "scale", "translate"]) assert.equal(node.style[name] || "", "", name);
+});
+
+test("near by, a block that gets another place is seen there at once", () => {
+  const o = office({ motion: true }), units = [team("ui", "a", "b"), team("win", "c"), team("docs", "d"), team("ops", "e")];
   o.draw(chat(...units), true);
-  o.arrive();
-  o.runs.length = 0;
-  const checkFlight = (what) => {
-    const run = o.runs.findLast((r) => r.node === o.el.floor);
-    assert.ok(run && run.frames.length >= 20, `${what}: flight frames emitted`);
-    for (let i = 0; i < run.frames.length; i++) {
-      const f = run.frames[i];
-      const k = Number(/scale\(([^)]+)\)/.exec(f.transform)[1]);
-      const fk = parseFloat(f["--k"]), ftu = parseFloat(f["--tu"]);
-      assert.ok(Math.abs(fk - k) < 0.002, `${what} frame ${i}: --k (${fk}) matches scale (${k})`);
-      const leadPx = 13 * ftu * k, bossPx = Math.min(15 * ftu, 19.5 / fk) * k;
-      assert.ok(leadPx >= 12.8 && leadPx <= 20.01, `${what} frame ${i}: lead ${leadPx.toFixed(1)}px out of [12.8, 20]`);
-      assert.ok(bossPx >= 14.8 && bossPx <= 20.01, `${what} frame ${i}: boss ${bossPx.toFixed(1)}px out of [14.8, 20]`);
-    }
-  };
-  o.orbit.follow({ kind: "channel", lead: "lead0", key: "lead0" });
-  checkFlight("focus");
-  o.arrive();
-  o.orbit.wide();
-  checkFlight("return");
-  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.match(css, /@property --k \{[^}]*syntax:\s*"<number>"/);
-  assert.match(css, /@property --tu \{[^}]*syntax:\s*"<length>"/);
+  o.arrive(); o.rest();
+  o.button("in"); o.button("in"); o.button("in"); o.arrive(); o.rest();
+  const blocks = ["ui", "win", "docs", "ops"].map(o.pod), was = blocks.map((node) => node.style.left), { k } = o.orbit.camera();
+  o.draw(chat(...units, team("qa", "f"), team("law", "g")));
+  const near1 = blocks.filter((node, i) => Number(node.style.zoom || 1) > 1 && node.style.left !== was[i]);
+  assert.ok(near1.length && o.orbit.camera().k === k, "some are painted large and have moved, and the camera is as near as it was");
+  for (const node of near1) {
+    const by = Number(node.style.zoom), [x, y] = node.style.translate.split(" ").map(parseFloat);
+    near(x, ((node.offsetLeft + node.offsetWidth / 2) * (1 - by)) / by, "across", 0.1); near(y, (node.offsetTop * (1 - by)) / by, "down", 0.1);
+  }
 });
 
-test("zoomed-in text stays capped <= 20px on focus and max manual zoom, while +N (with outline gear) and canvas labels stay >= 12px in overview", () => {
-  for (const theme of ["clockwork", "tide"]) {
-    const o = office({ width: 760, height: 764, theme });
-    const units = Array.from({ length: 6 }, (_, i) =>
-      i === 0 ? team("lead0", "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8", "w9") : team(`lead${i}`, `m${i}a`, `m${i}b`),
-    );
-    const payload = chat(...units);
-    o.draw(payload, true);
+test("someone placed by themselves who becomes a lead leaves nothing of that place, or of its size up close, on the desk in their team", () => {
+  const o = office({ motion: true }), others = [team("win", "c"), team("docs", "d")];
+  o.draw(chat(desk("solo"), ...others), true);
+  o.arrive(); o.rest();
+  o.fire(o.node("solo"), "click"); o.button("in"); o.arrive(); o.rest();
+  const node = o.node("solo"), NAMES = ["left", "top", "width", "height", "transform", "zoom", "scale", "translate", "--lx", "--ly", "--mx", "--my"], left = () => NAMES.map((name) => (name.startsWith("--") ? node.style.getPropertyValue(name) : node.style[name]) || "");
+  assert.ok(!node.closest(".pod") && Number(node.style.zoom) > 1, "it was painted large");
+  o.draw(chat(team("solo", "m"), ...others));
+  o.arrive(); o.rest();
+  assert.equal(o.node("solo"), node);
+  assert.ok(node.closest(".pod"));
+  assert.deepEqual(left(), NAMES.map(() => ""));
+  // And back: they are on their own again, painted for where they stand now.
+  o.draw(chat(desk("solo"), ...others));
+  o.arrive(); o.rest();
+  const { k } = o.orbit.camera(), r = o.seen(node);
+  assert.ok(!node.closest(".pod") && ["left", "top", "width", "height"].every((name) => node.style[name]) && node.style.getPropertyValue("--lx"));
+  near(Number(node.style.zoom || 1), k > 1 && r.x < 1020 && r.x + r.w > 0 && r.y < 1080 && r.y + r.h > 0 ? k : 1, "its size", 1e-3);
+});
 
-    // Overview: +N font size on screen is >= 12px, and it has a static outline of its own.
-    const k0 = o.orbit.camera().k;
-    const tu0 = parseFloat(o.el.floor.style.getPropertyValue("--tu"));
-    assert.ok(12 * tu0 * k0 >= 12, `${theme} overview +N ${(12 * tu0 * k0).toFixed(2)}px must be >= 12px`);
-    const moreBtn = o.pod("lead0").querySelector(".pod-more");
-    assert.ok(moreBtn.querySelector(".gear-more"), theme);
-
-    // Focus on a team lead: names stay <= 20px, model & effort scale proportionally below name.
-    o.orbit.follow({ kind: "channel", lead: "lead0", key: "lead0" });
-    const kf = o.orbit.camera().k;
-    const tuf = parseFloat(o.el.floor.style.getPropertyValue("--tu"));
-    const focusName = 13 * tuf * kf;
-    const focusModel = 12 * tuf * kf;
-    const focusBoss = Math.min(15 * tuf, 19.5 / kf) * kf;
-    assert.ok(focusName <= 20.01, `${theme} focused name ${focusName.toFixed(2)}px must be <= 20px`);
-    assert.ok(focusModel < focusName && focusModel <= 18.5, `${theme} focused model ${focusModel.toFixed(2)}px scales with name`);
-    assert.ok(focusBoss <= 20.01, `${theme} focused boss name ${focusBoss.toFixed(2)}px must be <= 20px`);
-
-    // Manual zoom all the way to ZOOM.max (2.4): still capped <= 20px and worker shoulder name <= 15px.
-    o.orbit.zoom(10);
-    const km = o.orbit.camera().k;
-    const tum = parseFloat(o.el.floor.style.getPropertyValue("--tu"));
-    assert.ok(km >= 2.39, `${theme} reached manual max zoom (${km})`);
-    assert.ok(13 * tum * km <= 20.01, `${theme} max-zoom name ${(13 * tum * km).toFixed(2)}px must be <= 20px`);
-    assert.ok(Math.min(15 * tum, 19.5 / km) * km <= 20.01, `${theme} max-zoom boss ${(Math.min(15 * tum, 19.5 / km) * km).toFixed(2)}px <= 20px`);
-    assert.ok(Math.min(12, 15 / km) * km <= 15.01, `${theme} max-zoom worker shoulder name <= 15px`);
+test("someone placed by themselves who joins a team stands where the team has them, near and far", () => {
+  for (const near of [false, true]) {
+    const o = office({ motion: true }), others = [team("win", "c"), team("docs", "d")];
+    o.draw(chat(desk("solo"), team("ui", "a"), ...others), true);
+    o.arrive(); o.rest();
+    if (near) { o.fire(o.node("solo"), "click"); o.button("in"); o.arrive(); o.rest(); }
+    const node = o.node("solo");
+    o.draw(chat(team("ui", "a", "solo"), ...others));
+    o.arrive(); o.rest();
+    assert.ok(o.node("solo") === node && node.closest(".pod") === o.pod("ui"));
+    for (const { host, th } of o.pod("ui").mesh) {
+      const far = Math.hypot(parseFloat(host.style.left) + 40 - parseFloat(o.pod("ui").style.getPropertyValue("--lx")), parseFloat(host.style.top) + 40 - parseFloat(o.pod("ui").style.getPropertyValue("--ly")));
+      assert.ok(Number.isFinite(far) && far > 100, `${host.dataset.key} at ${th}: ${host.style.left}, ${host.style.top}`);
+    }
+    // A small wheel is moved a little by the one it runs on (office-gears.js), and by nothing else.
+    assert.deepEqual(["zoom", "scale", "translate", "width", "height"].map((name) => node.style[name] || ""), Array(5).fill(""));
+    assert.doesNotMatch(node.style.transform || "", /translate3d/);
   }
+});
 
+test("a hand that takes hold on the way keeps the camera, and the end of its range changes nothing", () => {
+  const o = office({ motion: true }), units = [team("ui", "a", "b"), team("win", "c"), team("docs", "d")];
+  o.draw(chat(...units), true);
+  o.arrive(); o.rest();
+  // At the end of the range another press moves nothing, so the overview is still the overview.
+  o.fire(o.el.office, "wheel", { deltaX: 0, deltaY: 1e4, deltaMode: 0, ctrlKey: true, clientX: 0, clientY: 0 });
+  o.button("fit"); o.arrive();
+  const fit = o.orbit.camera();
+  if (fit.k <= 0.45) { o.button("out"); assert.deepEqual(o.orbit.camera(), fit); }
+  for (let i = 0; i < 12; i++) o.button("in");
+  o.arrive(); o.rest();
+  const most = o.orbit.camera();
+  o.runs.length = 0;
+  o.button("in");
+  assert.deepEqual([o.orbit.camera(), o.runs.length], [most, 0]);
+  // Two fingers laid down on the way: no poll takes the camera on to where it was going.
+  o.button("fit"); o.arrive();
+  o.fire(o.node("ui"), "click");
+  o.runs.findLast(({ node }) => node === o.el.floor).currentTime = 200;
+  o.fire(o.el.office, "gesturestart");
+  const held = o.orbit.camera();
+  assert.equal(held.view, "free");
+  o.draw(chat(...units));
+  assert.deepEqual(o.orbit.camera(), held);
+  // Someone who left while it was on its way: the floor is laid out once the hand rests, without waiting for another poll.
+  o.button("fit"); o.arrive(); o.rest();
+  o.fire(o.node("ui"), "click");
+  const wide = o.pod("ui").offsetWidth;
+  o.draw(chat(team("ui", "a", "b", "e", "f", "g"), ...units.slice(1)));
+  assert.equal(o.pod("ui").offsetWidth, wide, "it waits for the camera");
+  o.fire(o.el.office, "gesturestart");
+  o.rest();
+  assert.ok(o.pod("ui").offsetWidth !== wide || o.pod("ui").querySelectorAll(".worker").every((node) => node.style.left), "and is there when it rests");
+});
+
+test("the list of a team's others lies right beside their number, however near the camera is", () => {
+  const o = office();
+  o.draw(chat(team("ui", ..."123456789"), team("win", "c")), true);
+  const more = o.pod("ui").querySelector(".pod-more"), pod = o.pod("ui"), px = (node, name) => parseFloat(node.style[name]);
+  Object.defineProperties(more, { offsetWidth: { value: 72 }, offsetHeight: { value: 72 } });
+  o.fire(more, "click");
+  const opened = () => Object.defineProperties(o.el.corner.querySelector(".rest"), { offsetWidth: { value: 300 }, offsetHeight: { value: 80 } });
+  let list = opened();
+  for (const by of [1.01, 1.6, 1.4]) {
+    o.orbit.zoom(by, 510, 400, true);
+    // Its place is where its middle is: it is put about that by a transform (chat.css).
+    const { x, y, k } = o.orbit.camera(), at = [(pod.offsetLeft + more.offsetLeft) * k + x, (pod.offsetTop + more.offsetTop) * k + y], half = 36 * k;
+    const gap = (from, size, to) => Math.max(0, from - to - half, to - half - from - size), dx = gap(px(list, "left") + o.el.corner.offsetLeft, 300, at[0]), dy = gap(px(list, "top") + o.el.corner.offsetTop, 80, at[1]);
+    near(Math.hypot(dx, dy), 8, `at ${k.toFixed(2)}`, 1.5);
+  }
+  // The corner it hangs on goes with the lower border of the window: step by step the list stays where the number is.
+  Object.defineProperty(o.el.corner, "offsetTop", { get: () => o.room.height - 46 });
+  o.el.app = o.page.add("div", { class: "app resizing" });
+  for (const view of ["free", "all"]) {
+    if (view === "all") { o.button("fit"); o.fire(more, "click"); list = opened(); }
+    o.resize(1020, 1080);
+    const apart = () => { const { x, y, k } = o.orbit.camera(); return [px(list, "left") + o.el.corner.offsetLeft - (pod.offsetLeft + more.offsetLeft) * k - x, px(list, "top") + o.el.corner.offsetTop - (pod.offsetTop + more.offsetTop) * k - y]; }, was = apart();
+    assert.equal(o.orbit.camera().view, view);
+    for (const high of [1070, 1050, 1020]) { o.resize(1020, high); const [x, y] = apart(), low = px(list, "top") + o.el.corner.offsetTop + 80; near(x, was[0], `${view}: ${high}, across`, 1.1); assert.ok(Math.abs(y - was[1]) <= 1.1 || Math.abs(low - (high - 10)) <= 1, `${view}: ${high}, down, or held by the border`); }
+  }
+});
+
+test("a card that is due while the camera moves waits until it has arrived", () => {
+  const o = office({ motion: true }), due = [], { setTimeout: later } = o.context;
+  o.draw(chat(team("ui", "a"), team("win", "c")), true);
+  o.arrive();
+  // By what it does, not by its delay: the dial tells the time as well, after what is left of the second.
+  o.context.setTimeout = (fn, ms) => (/drawPeek/.test(fn) ? (due.push(fn), 0) : later(fn, ms));
+  o.fire(o.node("win"), "pointerover", { pointerType: "mouse", buttons: 0 });
+  o.orbit.zoom(1.25);
+  // Moving hid it; the pointer comes to rest on another while it is still on its way.
+  o.fire(o.node("ui"), "pointerover", { pointerType: "mouse", buttons: 0 });
+  due.splice(0).at(-1)();
+  assert.equal(o.peek.hidden, true, "not where they were halfway");
+  o.arrive();
+  due.splice(0).at(-1)();
+  assert.equal(o.peek.hidden, false);
+});
+
+test("a model too long for its place at a table is cut short there, at a word if it can be, and never run off its end", () => {
+  const run = office().page.run, [cut, width] = ["cutArcModel", "seatWidth"].map(run);
+  assert.equal(cut("Gemini 3.1 Pro Preview", 114, 12, / /g), "Gemini 3.1 Pro…");
+  assert.equal(cut("Supercalifragilistic", 61, 12, / /g), "Superca…");
+  assert.equal(cut("Opus 5.6", 1, 12, / /g), "", "not even one letter");
+  for (const room of [40, 60, 80, 110]) assert.ok(width(cut("Gemini 3.1 Pro Preview", room, 12, / /g), 12) <= room);
+});
+
+test("the numbers and labels of the canvas are set in the floor's one unit, large enough to read in the overview", () => {
+  for (const theme of ["clockwork", "tide", "fan"]) {
+    const o = office({ width: 760, height: 764, theme });
+    o.draw(chat(...Array.from({ length: 6 }, (_, i) => (i ? team(`lead${i}`, `m${i}a`, `m${i}b`) : team("lead0", ..."123456789")))), true);
+    assert.ok(12 * o.orbit.unit() * o.orbit.camera().k >= 12, theme);
+    assert.equal(o.el.floor.style.getPropertyValue("--u"), `${o.orbit.unit()}px`);
+    assert.ok(o.pod("lead0").querySelector(".pod-more .gear-more"), theme);
+  }
   const chatCss = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.match(chatCss, /\.pod-more \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\);/);
-  assert.doesNotMatch(chatCss, /\.pod-more \{[^}]*20px\)/, "+N must not have the old 20px cap that shrank it to ~8px");
-  assert.match(chatCss, /\.stage \.room \.zone-h \{[^}]*font-size:\s*calc\(13 \* var\(--tu, var\(--u\)\)\);/);
-  assert.match(chatCss, /\.stage \.room-at \{[^}]*font-size:\s*calc\(12 \* var\(--tu, var\(--u\)\)\);/);
+  for (const [selector, size] of [["\\.pod-more", 12], ["\\.stage \\.room \\.zone-h", 13], ["\\.stage \\.room-at", 12]]) assert.match(chatCss, new RegExp(`${selector} \\{[^}]*font-size:\\s*calc\\(${size} \\* var\\(--u\\)\\);`));
+  assert.doesNotMatch(chatCss, /@property --(?:k|u|tu|su|au)\b/, "nothing animates a size of text");
 });
 
 test("boss effort renders from speaker.effort or existing-session boss_effort fallback, and workspace usage lives in the header", () => {
@@ -2845,84 +3719,28 @@ test("boss effort renders from speaker.effort or existing-session boss_effort fa
   const c = { ...chat(desk("solo")), host: "claude", boss_effort: "high" };
   c.messages = [{ id: "p1", kind: "prompt", time: at, speaker: { role: "manager", provider: "claude", model: "claude-opus-4-6" } }];
   o.draw(c, true);
-  assert.equal(o.state.bossRec.state.textContent, "Opus 4.6 · high");
-  assert.equal(o.state.bossRec.state.querySelector(".eff").textContent, " · high");
+  assert.deepEqual([o.state.bossRec.arc.model, o.state.bossRec.arc.effort], ["Opus 4.6", "high"]);
   // Message-level speaker.effort takes precedence over fallback.
   c.messages[0].speaker.effort = "medium";
   o.draw(c);
-  assert.equal(o.state.bossRec.state.textContent, "Opus 4.6 · medium");
+  assert.deepEqual([o.state.bossRec.arc.model, o.state.bossRec.arc.effort], ["Opus 4.6", "medium"]);
   // Usage is no longer mounted inside #boss in either orbit or linear.
   assert.equal(o.el.boss.querySelector(".boss-usage"), null);
   o.el.floor.dataset.layout = "linear";
   o.draw(c);
-  assert.equal(o.el.boss.querySelector(".boss-usage"), null);
+  assert.equal(o.el.floor.querySelector(".boss-usage"), null);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: var\(--text-xs\)/);
   assert.match(css, /@container \(max-width: 720px\) \{\s*\.boss-usage-detail \{ display: none; \}/);
   assert.match(css, /\.fh-sum \.boss-usage \{ display: none; \}/);
 });
 
-test("legacy payloads without shown fall back to live rooms, and linear view lists ended meetings with enlarged balanced logos", () => {
+test("legacy payloads without shown fall back to live rooms", () => {
   const o = office();
   // Legacy payload without `shown`: only urgent (running/review) rooms appear on canvas.
   o.draw({ ...chat(desk("one")), rooms: [talk("r-live", 2, { status: "running" }), talk("r-old", 2, { status: "idle" })] }, true);
   assert.deepEqual(o.el.rooms.children.map((n) => n.querySelector(".zone-title").textContent), ["评审"]);
   assert.equal(o.el.rooms.children.length, 1);
-
-  // Linear view: un-folded ended meetings still show a row with "已结束 · N 轮".
-  const lin = office();
-  lin.el.floor.dataset.layout = "linear";
-  lin.draw({ ...chat(desk("one")), rooms: [talk("r-done", 2, { status: "idle", shown: true, round: { number: 2, order: "parallel", status: "finished" } })] }, true);
-  const rows = lin.state.bossRec.meetsSec.querySelectorAll(".td-row");
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].getAttribute("data-tone"), "done");
-  assert.equal(rows[0].querySelector(".td-sub").textContent, "已结束 · 2 轮");
-
-  // Linear view logo sizing, single shared optical balance, bounding-box containment, and non-overlapping meeting circles.
-  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.match(css, /\.floor\[data-layout="linear"\] \{ --logo-box: 24px; \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.worker \{ --logo-box: 22px; \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.td-head \{ --logo-box: 17px; \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.model-logo, \.floor\[data-layout="linear"\] \.model-logo > :is\(\.avatar, img\) \{ width: var\(--logo-box\); height: var\(--logo-box\);/);
-  assert.doesNotMatch(css, /\.td-head \.model-logo > \.avatar\[data-mono\] \{[^}]*--logo-inset/, "meeting heads share the single per-family optical balance table instead of overriding it");
-  assert.match(css, /\[data-layout="linear"\] \.td-heads \{ --face: 26px; gap: 0; width: 70px;/);
-  assert.match(css, /\[data-layout="linear"\] \.td-heads > \* \+ \* \{ margin-left: -4px; \}/);
-  assert.match(css, /\[data-layout="linear"\] \.td-name \{ min-width: calc\(var\(--name\) - 46px\); \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.pod, \[data-layout="linear"\] \.folded-head \{ display: grid; grid-template-columns: 34px/);
-
-  // Parse the single shared per-family optical table from chat.css and verify containment & meeting overlap geometry for all 12 families.
-  const face = Number(/\[data-layout="linear"\] \.td-heads \{ --face: ([\d.]+)px/.exec(css)[1]);
-  const overlap = Math.abs(Number(/\[data-layout="linear"\] \.td-heads > \* \+ \* \{ margin-left: (-?[\d.]+)px/.exec(css)[1]));
-  const border = Number(/\[data-layout="linear"\] \.td-heads > \* \{[^}]*border: ([\d.]+)px/.exec(css)[1]);
-  const baseInset = Number(/\.floor\[data-layout="linear"\] \.model-logo > \.avatar \{ --logo-inset: ([\d.]+)%;/.exec(css)[1]) / 100;
-  const monoMatch = /\.floor\[data-layout="linear"\] \.model-logo > \.avatar\[data-mono\] \{ --logo-inset: ([\d.]+)%; transform: scale\(([\d.]+)\);/.exec(css);
-  const monoInset = Number(monoMatch[1]) / 100, monoScale = Number(monoMatch[2]);
-  const families = [
-    ["claude", false], ["gpt", true], ["gemini", false], ["grok", true],
-    ["deepseek", false], ["glm", true], ["qwen", false], ["kimi", true],
-    ["minimax", false], ["hunyuan", false], ["doubao", false], ["muse", false],
-  ];
-  for (const [fam, mono] of families) {
-    const famRule = new RegExp(`\\.avatar(?:\\[data-mono\\])?\\[data-family="${fam}"\\][^{]*\\{ --logo-inset: ([\\d.]+)%;`).exec(css);
-    const inset = famRule ? Number(famRule[1]) / 100 : (mono ? monoInset : baseInset);
-    const scale = mono ? monoScale : 1;
-    assert.ok(inset > 0 && inset < 0.35, `${fam}: inset ${inset} stays strictly inside box`);
-    for (const [place, box] of [["direct/lead", 24], ["worker", 22], ["meeting", 17]]) {
-      const avatarSpan = box * scale;
-      const graphicSpan = avatarSpan * (1 - 2 * inset);
-      assert.ok(avatarSpan <= box + 1e-6 && graphicSpan < box, `${fam} in ${place}: graphic ${graphicSpan.toFixed(2)}px fits strictly inside ${box}px box`);
-      if (place === "meeting") {
-        const outerMargin = (face - graphicSpan) / 2;
-        const innerMargin = (face - 2 * border - graphicSpan) / 2;
-        assert.ok(innerMargin >= 3.0, `${fam} in meeting: inner rim margin ${innerMargin.toFixed(2)}px must be >= 3px`);
-        assert.ok(outerMargin >= 3.0, `${fam} in meeting: outer circle margin ${outerMargin.toFixed(2)}px must be >= 3px`);
-        // Next overlapped circle starts at (face - overlap); previous graphic ends at (face / 2 + graphicSpan / 2).
-        const prevRight = face / 2 + Math.max(graphicSpan, mono ? avatarSpan : 0) / 2;
-        const nextLeft = face - overlap;
-        assert.ok(nextLeft > prevRight, `${fam} in meeting: next circle (${nextLeft.toFixed(2)}px) must not overlap previous graphic (${prevRight.toFixed(2)}px)`);
-      }
-    }
-  }
 });
 
 test("compact disc labels stay balanced during camera flight, clear the desk/figure, and meeting chairs fade in lockstep with figures", () => {
@@ -3006,8 +3824,8 @@ function noGaps({ box: [left, top, w, h], has }, what) {
   }
 }
 
-test("each of them has one still shape for the pointer, out to the tips of their teeth and with no gap in it, in both themes", () => {
-  for (const theme of ["clockwork", "tide"]) for (const n of [1, 2, 3, 5, 7, 9]) {
+test("each of them has one still shape for the pointer, out to the tips of their teeth and with no gap in it, in every theme", () => {
+  for (const theme of ["clockwork", "tide", "fan"]) for (const n of [1, 2, 3, 5, 7, 9]) {
     const o = office({ theme }), G = o.page.run("OfficeGears"), what = `${theme}, ${n}`;
     const people = (minute) => [crew("t", n), crew("u", 2), [desk("solo")]].map((list, i) => list.map((d) => ({ ...d, last_prompted: when(i), last_active: when(minute) })));
     o.draw(chat(...people(0)), true);
@@ -3058,13 +3876,12 @@ test("the pointer's shape goes with the theme, and a team of nobody but a number
   o.draw({ ...chat(desk("solo")), rooms: [talk("r", 3)] }, true);
   const table = shape();
   assert.ok(table, "the table's own");
-  root.dataset.officeTheme = "tide";
-  o.draw();
-  assert.equal(shape(), table, "it is the same table in either look");
-  root.dataset.officeTheme = "clockwork";
-  o.draw();
-  assert.equal(shape(), table);
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["tide", "fan", "clockwork"]) {
+    root.dataset.officeTheme = theme;
+    o.draw();
+    assert.equal(shape(), table, `${theme}: it is the same table in every look`);
+  }
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const o = office({ theme });
     o.draw(chat(crew("t", 3).map((d) => (d.key === "t" ? d : { ...d, status: "failed" })), desk("solo")), true);
     const pod = o.pod("t"), more = pod.querySelector(".pod-more"), at = reach(o.node("t").querySelector(".hit"));
@@ -3080,7 +3897,284 @@ test("teeth, water, figures and text let the pointer through; only still shapes 
   for (const selector of takes) assert.doesNotMatch(selector, /path|\.bench|\.gear|\.trim|\.fig|\.part|\.finished-face|\.label|\.st\b|\.cli|\.frame|\.chain|\.stream|\.wave/, `${selector} moves or has no plain edge`);
   assert.ok(takes.includes(".hit :is(.whole, .ends)") && takes.includes(".hit .band"));
   assert.match(css, /\.stage :is\(\.room \.mscene, \.pod-more\) \* \{ pointer-events: none; \}/);
+  // A leaf of the fan goes beyond the round its member stands on, and all of it is theirs: what is beside it would be the lead's, or nobody's.
+  assert.match(readFileSync(`${__dirname}/../office-look.css`, "utf8"), /\n\.gear-outline \.fn-slice-body \{ pointer-events: all; /);
   assert.match(css, /\.stage > \.floor \.desk \{ pointer-events: none; \}/);
   // `*` is no pseudo-element, and seats and numbers are held by theirs: a room on its way out has to say both, and not within :is(), which drops it.
   assert.match(css, /\.stage \.room\.closing \*, \.stage \.room\.closing \*::before \{ pointer-events: none !important; \}/);
+});
+
+// ---- fan: the members of a team are the leaves of one (chat-office.js, leaves). Measured from where they are drawn, not from their springs.
+const FRAME = 1000 / 60;
+// Everyone in a team as they are drawn now, by key: where they point from their lead, half their width, and whether they have left.
+const fanOf = (o, lead) => {
+  const pod = o.pod(lead), [cx, cy] = ["--lx", "--ly"].map((name) => parseFloat(pod.style.getPropertyValue(name))), half = o.page.run("OfficeGears").FACE / 2;
+  return Object.fromEntries(pod.querySelectorAll(".worker").filter((n) => n.gear).map((n) => {
+    const [dx, dy] = (n.style.translate || "0px 0px").split(" ").map(parseFloat);
+    return [n.dataset.key, { a: Math.atan2(parseFloat(n.style.top) + half + dy - cy, parseFloat(n.style.left) + half + dx - cx), half: n.gear.halfStep, size: n.style.scale ? Number(n.style.scale) : 1, hidden: n.style.visibility === "hidden", gone: n.hasAttribute("data-gone"), node: n }];
+  }));
+};
+const swept = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+// What the motion leaves on a node: nothing, once it is over. A desk on its own is a block, which the camera gives a size (translate, scale).
+const traces = (o) => o.el.floor.querySelectorAll(".desk, .pod-more, .gear, .gear b").filter((n) => (!(n.classList.contains("desk") && !n.closest(".pod")) && (n.style.translate || n.style.scale)) || n.style.rotate || n.style.visibility || n.hasAttribute("data-gone") || n.inert);
+const crewed = (keys) => chat(team("t", ...keys).map((d) => ({ ...d, last_prompted: when(d.key === "t" ? 0 : Number(d.key.slice(1))) })), desk("solo"));
+const fanned = (keys) => { const o = office({ theme: "fan", motion: true }); o.draw(crewed(keys), true); o.run(1500); assert.deepEqual(traces(o), []); return o; };
+// Lets a team move frame by frame until it is still, and says how it was in each of them. No one is further from where they were than a
+// quick hand of a fan: a leap of half a place would be 0.15.
+function film(o, { ms = 2000, before = fanOf(o, "t"), what = "" } = {}) {
+  const seen = [before];
+  for (let t = 0; t < ms && o.queue.length; t += FRAME) {
+    o.run(FRAME * 0.9);
+    const now = fanOf(o, "t"), last = seen.at(-1);
+    for (const key of Object.keys(now)) if (last[key] && !now[key].hidden && !last[key].hidden) {
+      assert.ok(swept(now[key].a, last[key].a) < 0.11, `${what}: ${key} leaps by ${swept(now[key].a, last[key].a).toFixed(3)} at ${Math.round(t)}ms`);
+      assert.ok(Math.abs(now[key].half - last[key].half) < 0.09, `${what}: ${key} is ${last[key].half.toFixed(3)} and then ${now[key].half.toFixed(3)} wide at ${Math.round(t)}ms`);
+    }
+    seen.push(now);
+  }
+  assert.equal(o.queue.length, 0, `${what}: and then no frame is asked for`);
+  assert.deepEqual(traces(o).map((n) => n.className), [], `${what}: nothing of it is left`);
+  return seen;
+}
+// They end where a team of the same people stands that never moved. Who of them has which place is decided elsewhere.
+const settled = (o, keys, what) => {
+  const [now, then] = [o, fanned(keys)].map((one) => fanOf(one, "t")), rest = Object.values(now);
+  assert.deepEqual(Object.keys(now).sort(), [...keys].sort(), what);
+  for (const one of Object.values(then)) {
+    const i = rest.findIndex(({ a, half }) => swept(a, one.a) < 1e-3 && Math.abs(half - one.half) < 1e-3);
+    assert.ok(i >= 0, `${what}: somebody at ${one.a.toFixed(3)}, ${one.half.toFixed(3)} wide`);
+    rest.splice(i, 1);
+  }
+};
+
+test("in fan whoever joins opens out of the others like a leaf of a fan, a little too far and back, and they make room as it does", () => {
+  const o = fanned(["w1", "w2", "w3"]), before = fanOf(o, "t");
+  o.draw(crewed(["w1", "w2", "w3", "w4"]));
+  const first = fanOf(o, "t");
+  assert.ok(first.w4.hidden || first.w4.size < 0.1, "not there before it opens");
+  for (const key of ["w1", "w2", "w3"]) assert.ok(swept(first[key].a, before[key].a) < 1e-3, `${key} has not moved yet`);
+  const seen = film(o, { before: first, what: "joins" }), end = seen.at(-1), wide = seen.map(({ w4 }) => w4.half / end.w4.half);
+  assert.ok(seen.length * FRAME > 400 && seen.length * FRAME < 1400, `${Math.round(seen.length * FRAME)}ms`);
+  assert.ok(Math.max(...wide) > 1.04 && Math.max(...wide) < 1.3, `goes ${Math.max(...wide).toFixed(2)} as wide as it is`);
+  assert.ok(wide.findIndex((w) => w > 0.9) * FRAME < 350, "and is nearly open soon");
+  // The gaps are the same at any moment: each is as far from the next as both are wide.
+  for (const frame of seen.slice(1)) {
+    const row = Object.values(frame).filter(({ hidden }) => !hidden).sort((p, q) => p.a - q.a).sort((p, q) => Math.sin(p.a - frame.w2.a) - Math.sin(q.a - frame.w2.a));
+    row.slice(1).forEach((one, i) => assert.ok(Math.abs(swept(one.a, row[i].a) - one.half - row[i].half) < 2e-3, "no gap and no overlap between two of them"));
+  }
+  settled(o, ["w1", "w2", "w3", "w4"], "joined");
+});
+
+test("in fan whoever leaves closes where they stood, out of everyone's reach, and then is gone and the others have closed up", () => {
+  const o = fanned(["w1", "w2", "w3", "w4"]), before = fanOf(o, "t"), left = before.w2.node;
+  o.draw(crewed(["w1", "w3", "w4"]));
+  const first = fanOf(o, "t");
+  assert.ok(first.w2?.node === left && first.w2.gone && left.inert === true, "seen, but neither clicked nor reached by the keyboard or a screen reader");
+  for (const key of Object.keys(before)) assert.ok(swept(first[key].a, before[key].a) < 1e-3, `${key} has not moved yet`);
+  const seen = film(o, { before: first, what: "leaves" }), sizes = seen.map(({ w2 }) => w2?.half ?? 0);
+  assert.ok(sizes.every((half, i) => !i || half <= sizes[i - 1] + 1e-3), "it only closes");
+  assert.ok(!left.parentNode && !left.gear && left.inert === false, "gone, and its wheel with it");
+  settled(o, ["w1", "w3", "w4"], "left");
+  // Whoever is counted instead of seen closes in the same way, as does the number.
+  const many = fanned(Array.from({ length: 9 }, (_, i) => `w${i + 1}`)), more = many.pod("t").querySelector(".pod-more");
+  assert.equal(more.textContent, "+2");
+  many.draw(crewed(Array.from({ length: 7 }, (_, i) => `w${i + 3}`)));
+  assert.ok(more.hasAttribute("data-gone") && more.textContent === "+2", "it says what it said until it has closed");
+  film(many, { what: "number" });
+  assert.ok(more.hidden && !more.hasAttribute("data-gone"));
+});
+
+test("another theme while a team in fan moves and the camera is on its way: what comes and goes is settled at once, and no wheel of the other theme is drawn as a leaf", () => {
+  const drawing = (o) => o.pod("t").querySelectorAll(".worker").map((n) => n.gear.b.querySelectorAll("path").map((path) => path.getAttribute("d")));
+  for (const theme of ["clockwork", "tide"]) for (const away of [false, true]) {
+    const o = fanned(["w1", "w2", "w3", "w4"]), then = office({ theme, motion: true });
+    o.draw(crewed(["w1", "w3", "w4", "w5"]));
+    o.fire(o.node("t"), "click");
+    o.run(FRAME * 2);
+    assert.ok(traces(o).length && o.el.floor.querySelectorAll("[data-gone]").length, `${theme}: on the way`);
+    if (away) Object.defineProperty(o.el.office, "clientWidth", { value: 0, configurable: true }); // another page lies where the floor was
+    o.look(theme);
+    if (away) { o.run(FRAME * 20); delete o.el.office.clientWidth; o.draw(); }
+    assert.deepEqual(traces(o).map((n) => n.className), [], `${theme}: at once`);
+    o.run(FRAME * 20);
+    then.draw(crewed(["w1", "w3", "w4", "w5"]), true);
+    assert.deepEqual(drawing(o).map((paths) => paths.length), drawing(then).map((paths) => paths.length), theme);
+    assert.deepEqual(new Set(drawing(o).flat()), new Set(drawing(then).flat()), `${theme}: everyone's wheel is as on a page that opens in it`);
+  }
+});
+
+test("in fan whoever is still closing has no say any more in what the line to their team tells", () => {
+  const o = office({ theme: "fan", motion: true }), at = (keys, busy) => { const c = crewed(keys); return { ...c, desks: c.desks.map((d) => ({ ...d, asking: 0, status: d.key === busy ? "running" : "idle" })) }; }, line = () => o.el.wires.children.map((n) => n.className).filter((name) => /run/.test(name)).length;
+  o.draw(at(["w1", "w2", "w3"], "w3"), true);
+  o.run(1500);
+  assert.equal(line(), 1);
+  o.draw(at(["w1", "w2"]));
+  assert.ok(fanOf(o, "t").w3.gone && line() === 0, "the one at work has left");
+  o.run(2000);
+  assert.equal(line(), 0);
+});
+
+test("in tide whoever goes is taken back by the water, whether they are only put away behind the number or not in the conversation any more", () => {
+  const keys = (n, from = 1) => Array.from({ length: n }, (_, i) => `w${i + from}`), images = (o) => o.pod("t").querySelectorAll(".gone").length;
+  const o = office({ theme: "tide", motion: true });
+  o.page.document.timeline = { currentTime: 0 };
+  o.draw(crewed(keys(4)), true);
+  o.page.document.timeline.currentTime = 3000;
+  o.draw(crewed(keys(3)));
+  assert.deepEqual([images(o), Boolean(o.state.deskRecs.get("w4"))], [1, false], "not there any more");
+  const many = office({ theme: "tide", motion: true });
+  many.page.document.timeline = { currentTime: 0 };
+  many.draw(crewed(keys(7)), true);
+  many.page.document.timeline.currentTime = 3000;
+  const more = crewed(keys(8));
+  many.draw({ ...more, desks: more.desks.map((d) => (d.key === "w8" ? { ...d, status: "running", last_prompted: when(9) } : d)) });
+  assert.ok(images(many) === 1 && many.state.deskRecs.size > 8, "behind the number");
+});
+
+test("a message that is nobody's on the canvas, while the number of the others goes: it is passed over, and what else came is told", () => {
+  for (const theme of ["clockwork", "tide", "fan"]) {
+    const o = office({ theme, motion: true }), people = crewed(["w1", "w2"]), as = (status) => ({ ...people, desks: people.desks.map((d) => (d.key === "w2" ? { ...d, status, swarm: { ...d.swarm, status }, last_prompted: when(9) } : d)) });
+    o.page.document.timeline = { currentTime: 0 };
+    Object.assign(o.context, { MAX_FLIGHTS: 8, eventText: (m) => ({ text: m.text }), plain: (text) => text, isReport: () => false, isSender: () => false });
+    o.state.ready = true;
+    o.page.add("div", { id: "announce" });
+    o.draw(as("failed"), true);
+    assert.equal(o.pod("t").querySelector(".pod-more").hidden, false, `${theme}: one behind the number`);
+    o.page.document.timeline.currentTime = 3000;
+    o.runs.length = 0;
+    const messages = [{ id: "handoff", kind: "notice", desk: null, text: "交接" }, { id: "other", kind: "reply", desk: "not drawn", text: "别处" }, { id: "said", kind: "reply", desk: "solo", text: "好了" }];
+    const next = { ...as("running"), messages };
+    o.draw(next);
+    assert.equal(o.pod("t").querySelector(".pod-more").hidden, true, theme);
+    if (theme === "tide") assert.equal(o.pod("t").querySelectorAll(".pod-more.gone").length, 1, "its image is on its way out");
+    o.context.ingest(next, o.state.ctx, false); // as chat.js does once all is drawn
+    assert.ok(o.runs.some(({ node }) => /\b(ride|say|cargo)\b/.test(node.className) || node.closest?.(".chain")), `${theme}: what the third of them said is on its way`);
+  }
+});
+
+test("in fan the number of the others has its place at once, also while the camera is on its way", () => {
+  const o = fanned(["w1", "w2", "w3"]), people = crewed(["w1", "w2", "w3", "w4"]), more = () => o.pod("t").querySelector(".pod-more");
+  o.fire(o.node("t"), "click");
+  o.draw({ ...people, desks: people.desks.map((d) => (d.key === "w4" ? { ...d, status: "failed", swarm: { ...d.swarm, status: "failed" } } : d)) });
+  assert.deepEqual([more().hidden, Boolean(more().style.left && more().style.top)], [false, true]);
+  o.run(2000);
+  o.arrive();
+  settled(o, ["w1", "w2", "w3"], "and nobody else has gone anywhere");
+});
+
+test("another theme and less motion in one go: everyone is there in the new theme and stands still", () => {
+  const themes = ["clockwork", "tide", "fan"], people = crewed(["w1", "w2"]), half = { ...people, desks: people.desks.map((d) => (d.key === "w1" ? { ...d, status: "running" } : d)) };
+  for (const from of themes) for (const to of themes.filter((one) => one !== from)) for (const floor of [people, half]) {
+    const o = office({ theme: from, motion: true }), still = o.context.reduceMotion, drawn = (one) => one.pod("t").querySelectorAll(".worker").map((n) => n.gear.b.querySelectorAll("path").length);
+    o.context.ANAppearance = { uiReducedMotion: still };
+    o.draw(floor, true);
+    o.run(1500);
+    still.matches = true;
+    o.look(to);
+    o.run(FRAME * 3);
+    const then = office({ theme: to, motion: true });
+    then.draw(floor, true);
+    assert.deepEqual([traces(o).length, drawn(o), o.page.document.documentElement.hasAttribute("data-still")], [0, drawn(then), true], `${from} to ${to}`);
+    still.matches = false;
+    o.look(from);
+    then.look(from);
+    assert.deepEqual(drawn(o), drawn(then), `${to} back to ${from}`);
+  }
+});
+
+test("in fan several who join open one after the other", () => {
+  const o = fanned(["w1"]);
+  o.draw(crewed(["w1", "w2", "w3", "w4"]));
+  const seen = film(o, { before: fanOf(o, "t"), what: "several" }), open = ["w2", "w3", "w4"].map((key) => seen.findIndex((frame) => frame[key].half > 0.15) * FRAME).sort((a, b) => a - b);
+  assert.ok(open[0] > 0 && open[1] - open[0] >= FRAME && open[2] - open[1] >= FRAME, open.map(Math.round).join());
+  assert.ok(open[2] - open[0] < 250, "only just");
+  settled(o, ["w1", "w2", "w3", "w4"], "several");
+});
+
+test("in fan whoever comes or goes on the way, or a hand that draws the team, goes on from where everyone is and as fast as they are", () => {
+  for (const [what, next] of [["another joins", ["w1", "w2", "w3", "w4", "w5"]], ["another leaves", ["w2", "w3", "w4"]], ["the same leaves again", ["w1", "w2", "w3"]], ["one goes and one comes", ["w1", "w3", "w4", "w5"]]]) for (const ms of [60, 140, 260]) {
+    const o = fanned(["w1", "w2", "w3"]);
+    o.draw(crewed(["w1", "w2", "w3", "w4"]));
+    o.run(ms);
+    const was = fanOf(o, "t");
+    o.run(FRAME * 0.9);
+    const now = fanOf(o, "t");
+    o.draw(crewed(next));
+    const same = fanOf(o, "t");
+    for (const key of Object.keys(now)) assert.ok(swept(same[key].a, now[key].a) < 2e-3 && Math.abs(same[key].half - now[key].half) < 2e-3, `${what} after ${ms}ms: ${key} stays where it is`);
+    o.run(FRAME * 0.9);
+    const then = fanOf(o, "t");
+    for (const key of Object.keys(now)) if (then[key] && !now[key].hidden) assert.ok(Math.abs(swept(then[key].a, same[key].a) - swept(now[key].a, was[key].a)) < 0.03, `${what} after ${ms}ms: ${key} goes on as fast`);
+    film(o, { before: then, what });
+    settled(o, next, what);
+  }
+  const o = fanned(["w1", "w2", "w3"]), pod = o.pod("t");
+  o.draw(crewed(["w1", "w2", "w3", "w4"]));
+  o.run(100);
+  const now = fanOf(o, "t");
+  o.take(o.node("t"), 30, 20);
+  const held = fanOf(o, "t");
+  for (const key of Object.keys(now)) assert.ok(swept(held[key].a, now[key].a) < 1e-3, `${key} is not disturbed by a hand`);
+  o.run(600);
+  assert.ok(pod.style.transform.includes("translate3d(") && !pod.style.transform.startsWith("translate3d(0.00px, 0.00px"), "it is drawn aside");
+  assert.ok(Object.values(fanOf(o, "t")).every(({ hidden, size }) => !hidden && size > 0.9), "and has opened meanwhile");
+  o.fire(o.node("t"), "pointerup", { clientX: 530, clientY: 520 });
+  o.run(4000);
+  assert.deepEqual([traces(o), o.queue.length], [[], 0]);
+  settled(o, ["w1", "w2", "w3", "w4"], "drawn");
+});
+
+test("in fan nothing is played for a page that opens, a poll, another theme or another view", () => {
+  const keys = ["w1", "w2", "w3", "w4"], o = office({ theme: "fan", motion: true }), people = crewed(keys), calm = (what) => { assert.deepEqual(traces(o).map((n) => n.className), [], what); return fanOf(o, "t"); };
+  o.draw(people, true);
+  const first = calm("opened");
+  o.run(FRAME * 2);
+  const same = (what) => { const now = calm(what); for (const key of keys) assert.ok(now[key].a === first[key].a && now[key].half === first[key].half, `${what}: ${key}`); };
+  same("a frame later");
+  for (const status of ["running", "idle"]) { o.draw({ ...people, desks: people.desks.map((d) => ({ ...d, status, last_active: when(9) })) }); same(`polled, ${status}`); }
+  for (const theme of ["clockwork", "fan", "tide", "fan"]) { o.look(theme); if (theme === "fan") same("back in fan"); else calm(theme); }
+  const [orbit, linear] = o.page.document.getElementById("floor-layout").children;
+  linear.onclick();
+  assert.deepEqual(traces(o).map((n) => n.className), [], "linear");
+  orbit.onclick();
+  same("back from linear");
+});
+
+test("with less motion wanted a team in fan is at once as it will be", () => {
+  const o = office({ theme: "fan", motion: true });
+  o.draw(crewed(["w1", "w2", "w3"]), true);
+  o.run(1500);
+  o.context.reduceMotion.matches = true;
+  for (const keys of [["w1", "w2", "w3", "w4", "w5"], ["w2", "w5"], ["w1", "w2", "w3"]]) {
+    o.draw(crewed(keys));
+    assert.deepEqual(traces(o).map((n) => n.className), [], keys.join());
+    settled(o, keys, keys.join());
+  }
+  // Also when it is asked for on the way.
+  o.context.reduceMotion.matches = false;
+  o.draw(crewed(["w1", "w2", "w3", "w4"]));
+  o.run(80);
+  assert.ok(traces(o).length);
+  o.context.reduceMotion.matches = true;
+  o.run(FRAME * 2);
+  assert.deepEqual(traces(o).map((n) => n.className), []);
+  settled(o, ["w1", "w2", "w3", "w4"], "on the way");
+});
+
+test("in fan whoever is still closing is let go by another theme, the list, another conversation or the end of the team", () => {
+  const ways = {
+    clockwork: (o) => o.look("clockwork"), tide: (o) => o.look("tide"),
+    linear: (o) => o.page.document.getElementById("floor-layout").children[1].onclick(),
+    conversation: (o) => o.draw(chat(desk("else")), true), "the team": (o) => o.draw(chat(desk("solo"))),
+  };
+  for (const [what, leave] of Object.entries(ways)) {
+    const o = fanned(["w1", "w2", "w3", "w4"]), { node } = fanOf(o, "t").w2;
+    o.draw(crewed(["w1", "w3", "w4", "w5"]));
+    o.run(70);
+    assert.ok(node.parentNode && traces(o).length, `${what}: on the way`);
+    leave(o);
+    o.run(3000);
+    assert.deepEqual([traces(o).map((n) => n.className), o.queue.length], [[], 0], what);
+    assert.ok(!o.el.floor.contains(node) && !node.gear && !node.inert, `${what}: nobody is kept`);
+  }
 });

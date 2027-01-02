@@ -41,11 +41,11 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 ### 👯 派活和开会
 
-一次可以同时派出 8 件事，也可以请 2–7 位员工坐下来开会。不同公司的 AI 想法不一样，互相挑错比只问一个更靠谱。Claude Code 和 Antigravity 做到一半有疑问，还会先问主管，不用你一直守着。在支持 MCP Apps 卡片渲染的宿主中，异步派发回执还会附带一张交互式运行卡片，可查看进度、展开时轨并在确认后插话、答复或取消；不支持 UI 的宿主仍照常返回纯文本与结构化回执。
+一次可以同时派出 8 件事，也可以请 2–7 位员工坐下来开会。不同公司的 AI 想法不一样，互相挑错比只问一个更靠谱。Claude Code 和 Antigravity 做到一半有疑问，还会先问主管，不用你一直守着。
 
 ### 🐝 蜂群模式
 
-适合又大又杂的任务。主管把任务分给几个组长，每个组长带自己的人做完、检查好再交上来，最后由主管验收。
+组长做完后，主管先确认成果，需要评审时再由组长组织。
 
 ### 🧭 简单的活和难的活，分给不同的 AI
 
@@ -55,11 +55,11 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 ### 🏢 看得见的小办公室
 
-在群聊或选中成员的对话里，可以直接在任务气泡中按轮次看到工具进度、中间输出、最终结果和插话送达状态。不同客户端能提供的细节各有不同。办公室只读，追问和审批仍在原来的助手里完成。
+在任一成员的对话里，可以直接在任务气泡中按轮次看到工具进度、中间输出、最终结果和插话送达状态。不同客户端能提供的细节各有不同。办公室只读，追问和审批仍在原来的助手里完成。
 
-每个 AI 都有自己的卡通形象，在工位上干活、去会议室开会，点开就能看完整对话。形象也可以[换成你自己的](docs/custom-characters.md)。
+每个 AI 都有自己的卡通形象，在工位上干活、去会议室开会，点开就能看完整对话。形象也可以[换成你自己的](docs/custom-characters.zh.md)。
 
-办公室有两套外观，在「设置 → 通用」里换：「机芯」是一座会走的钟，大家站在互相咬合的齿轮上；「潮汐」是夜里的水面，外圈是水波，主管的表盘显示当天的月相。
+办公室有三套外观，在「设置 → 通用」里换：「机芯」是一座会走的钟，大家站在互相咬合的齿轮上；「潮汐」是一片海，主管坐在岛上，海水沿着水道流到正在工作的人身边，岛边是今晚的月亮；「扇形」是细圆环和直线，组员像一把折扇围着组长展开。
 
 <p align="center">
   <img src="docs/assets/readme-cast-zh.webp" alt="办公室里的十三位小人：Claude、GPT、Gemini、Grok、DeepSeek、GLM、Qwen、Kimi、MiniMax、混元、豆包、Muse 和新同事" width="100%">
@@ -71,6 +71,8 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 - **共用记忆**：在设置里打开后，几个 AI 会记住同一份关于你的信息，不用每个都重新交代。
 - **批量打分**：给一批文字、图片打分，帮你挑出合适的；用 Gemini 打分时，音视频和 PDF 也可以。
 - **语音**：把 AI 之间的对话读给你听，需要你自己的 ElevenLabs 或 MiniMax 密钥。
+
+专业员工、通用记忆（即上面的共用记忆）、批量打分和语音播报是内置的可选扩展，新安装默认关闭，在「设置 → 扩展」里按需打开。以前用过的会自动保持开启，已有记录不受影响。
 
 ## 🚀 安装
 
@@ -93,30 +95,85 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 ### Linux，或者不想装小程序
 
-把下面这句话发给你的 AI 助手，它会照着文档装好：
+不装桌面 App 也可以直接以 STDIO MCP 冷启动：在 `v1.22.1` 之后的版本中，缺失 `members.json` 时服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写配置文件，也不假设已登录，`list_members()` 会返回 `providers`、`discovery` 与 `login_verified: false` 标注），你可以直接显式指定 `provider` 派活或显式传 `members` 开会。需要默认模型、分工工位或固定会议席位时，再用桌面 App 或 `agn-setup` Skill 配置。
+
+**安装方式对比：**
+
+- **长期使用（推荐，支持热更新链路）**：通过 `uv tool install` 安装固定启动器（公开发布到 PyPI 后可直接用包名；当前从 GitHub 标签安装）：
+  ```bash
+  # 当前版本从 GitHub 标签安装
+  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+  # 公开发布到 PyPI 后可改用：
+  # uv tool install --python 3.12 agentnave
+  ```
+- **零安装快速试用（无自动热更新，适用于公开发布到 PyPI 后）**：
+  ```bash
+  uvx --from agentnave agentnave-mcp
+  ```
+
+**主流宿主最小 MCP 接入示例**（将 `/absolute/path/to/agentnave-mcp` 替换为 `$(uv tool dir --bin)/agentnave-mcp` 的绝对路径；公开发布到 PyPI 后试用也可用 `uvx --from agentnave agentnave-mcp`）：
+
+- **Claude Code**：
+  ```bash
+  claude mcp add agentnave --transport stdio --scope user -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **Codex CLI**：
+  ```bash
+  codex mcp add agentnave -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **OpenCode**（需要 `v1.22.1` 之后的版本；`~/.config/opencode/opencode.json`）：
+  ```json
+  {
+    "mcp": {
+      "servers": {
+        "agentnave": {
+          "type": "local",
+          "command": ["/absolute/path/to/agentnave-mcp"],
+          "environment": { "AGENTNAVE_HOST": "opencode" },
+          "timeout": 360000
+        }
+      }
+    }
+  }
+  ```
+- **通用 JSON 宿主**（`mcpServers` 格式）：
+  ```json
+  {
+    "mcpServers": {
+      "agentnave": {
+        "command": "/absolute/path/to/agentnave-mcp",
+        "args": []
+      }
+    }
+  }
+  ```
+
+也可以直接把下面这句话发给你的 AI 助手，它会照着文档装好：
 
 ```text
 按照 https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md 帮我安装 AgentNave v1.22.1
 ```
 
-没有桌面的 Linux 服务器，请看[无头 Linux 指引](docs/linux-headless.md)。
+没有桌面的 Linux 服务器，请看[无头 Linux 指引](docs/linux-headless.zh.md)。
 
 ### 更新
 
 在小程序里点「更新」，再按提示重新连接你的 AI 助手。
 
-> **还在用 v1.19.0 或更早的版本？** 不要直接更新到最新版。先把手上的任务做完或停掉，装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，确认里面没有没做完的事，再更新到最新版。跳过这一步可能中断任务、丢失没保存的内容。手动安装的更新步骤见[升级说明](docs/installation.md#upgrade-repair-and-rollback)。
+> **还在用 v1.19.0 或更早的版本？** 不要直接更新到最新版。先把手上的任务做完或停掉，装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，确认里面没有没做完的事，再更新到最新版。跳过这一步可能中断任务、丢失没保存的内容。手动安装的更新步骤见[升级说明](docs/installation.zh.md#升级修复与回滚)。
 
 ## 👀 支持哪些 AI 助手
 
 | 角色 | 支持 |
 | --- | --- |
-| **主管**（跟你聊天的） | Claude 桌面端、Claude Code、Codex CLI、CodeBuddy Code、WorkBuddy 桌面端、Grok CLI、Antigravity、Pi、DeepSeek Harness、ZCode、Hermes、Grok Bot（仅 Linux） |
-| **员工**（帮忙干活的） | Claude Code、Codex CLI、CodeBuddy Code、Grok CLI、Antigravity CLI、Pi Coding Agent、DeepSeek Harness、ZCode |
+| **主管**（跟你聊天的） | Claude 桌面端、Claude Code、Codex CLI、CodeBuddy Code、WorkBuddy 桌面端、Grok CLI、Antigravity、Pi、DeepSeek Harness、ZCode、OpenCode、Hermes、Grok Bot（仅 Linux） |
+| **员工**（帮忙干活的） | Claude Code、Codex CLI、CodeBuddy Code、Grok CLI、Antigravity CLI、Pi Coding Agent、DeepSeek Harness、ZCode、OpenCode、自定义 ACP CLI（`acp.json`） |
 
 ## ❓ 你可能想问
 
 **要另外花钱吗？** AGN 免费开源。员工用的是你自己的账号，会消耗你在各家的额度，派得越多用得越快。
+
+**只读任务会改文件吗？** `access="read"` 要求员工只读，允许运行检查和测试。它不改变原生权限，也不提供操作系统沙箱。AGN 会尽量在结束时对比 Git 工作树和 HEAD，在回执 `warnings` 中提示变化。忽略文件不计，非 Git 目录或本服务有并发写任务的同一工作树会跳过。告警不判定是谁改的，也不改变任务结果。
 
 **安全吗？** 员工默认可以直接改文件、运行命令，不会每一步都问你。不放心的话，可以在小程序里把 Claude Code、Codex、Grok 和 Antigravity 的权限改成「自动」，明显危险的操作会被拦下，或者先问主管（Claude Code 在部分电脑或账号上用不了，仍会完全放开）；其他几家暂时不能调。AGN 不会把员工关在隔离环境里，重要的文件请先备份。
 
@@ -124,7 +181,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 **关掉主管的窗口会怎样？** 还在干活的员工会停下来，已经保存的记录不会丢，之后可以接着聊。
 
-**它是怎么工作的？** AGN 是一个装在你电脑上的 MCP 服务，MCP 是 AI 助手连接外部工具的通用方式。AGN 只负责启动员工、把结果带回来，任务怎么拆、交给谁，由主管决定。技术细节见[架构说明](docs/context/architecture.md)。
+**它是怎么工作的？** AGN 是一个装在你电脑上的 MCP 服务，MCP 是 AI 助手连接外部工具的通用方式。AGN 只负责启动员工、把结果带回来，任务怎么拆、交给谁，由主管决定。MCP 工具见[会话与审核](docs/studio.zh.md)，项目经验的用法见[专业员工](docs/specialists.zh.md)。技术细节见[架构说明](docs/context/architecture.md)。
 
 ## 🤝 参与贡献
 
@@ -141,3 +198,5 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 ## 📄 许可证
 
 AgentNave 以 [MIT 许可证](LICENSE)发布。
+
+<!-- mcp-name: io.github.timwongup/agentnave -->

@@ -4,6 +4,7 @@
 
 use crate::data_files::write_atomic;
 use crate::hosts::{Hosts, rule_files, sync_orchestration};
+use crate::preferences::general::text;
 use crate::response::{Response, with_payload};
 use serde_json::{Map, Value, json};
 use std::fs;
@@ -59,33 +60,61 @@ pub fn empty() -> Value {
 }
 
 pub fn validate(document: &Value) -> Result<(), String> {
-    let top = document
-        .as_object()
-        .ok_or_else(|| format!("{FILE} 必须为对象"))?;
+    let top = document.as_object().ok_or_else(|| {
+        text(
+            &format!("{FILE} 必须为对象"),
+            &format!("{FILE} must be an object"),
+        )
+        .to_owned()
+    })?;
     if let Some(key) = top.keys().find(|key| !TOP_FIELDS.contains(&key.as_str())) {
-        return Err(format!("{FILE} 含未知字段 {key}"));
+        return Err(text(
+            &format!("{FILE} 含未知字段 {key}"),
+            &format!("{FILE} contains unknown field {key}"),
+        )
+        .to_owned());
     }
     if top.get("version").and_then(Value::as_u64) != Some(1) {
-        return Err(format!("{FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{FILE} 的 version 必须为 1"),
+            &format!("{FILE} version must be 1"),
+        )
+        .to_owned());
     }
     if let Some(local) = top.get("local") {
-        let local = local
-            .as_object()
-            .ok_or_else(|| format!("{FILE} 的 local 必须为对象"))?;
+        let local = local.as_object().ok_or_else(|| {
+            text(
+                &format!("{FILE} 的 local 必须为对象"),
+                &format!("{FILE} local must be an object"),
+            )
+            .to_owned()
+        })?;
         for (slot, seat) in local {
             if !is_slot_id(slot) {
-                return Err(format!("local 含未知评审槽位 {slot}"));
+                return Err(text(
+                    &format!("local 含未知评审槽位 {slot}"),
+                    &format!("local contains unknown review slot {slot}"),
+                )
+                .to_owned());
             }
             crate::members::validate_seat(seat, &format!("local.{slot}"))?;
         }
     }
     if let Some(t3) = top.get("t3") {
-        let t3 = t3
-            .as_object()
-            .ok_or_else(|| format!("{FILE} 的 t3 必须为对象"))?;
+        let t3 = t3.as_object().ok_or_else(|| {
+            text(
+                &format!("{FILE} 的 t3 必须为对象"),
+                &format!("{FILE} t3 must be an object"),
+            )
+            .to_owned()
+        })?;
         for (slot, candidates) in t3 {
             if !is_slot_id(slot) {
-                return Err(format!("t3 含未知评审槽位 {slot}"));
+                return Err(text(
+                    &format!("t3 含未知评审槽位 {slot}"),
+                    &format!("t3 contains unknown review slot {slot}"),
+                )
+                .to_owned());
             }
             crate::t3_seats::validate_candidates(candidates, &format!("t3.{slot}"), false)?;
         }
@@ -99,12 +128,29 @@ pub fn read_raw(root: &Path) -> Result<Option<Value>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let mut document =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let mut document = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     crate::retired_providers::review_slots(&mut document);
-    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    validate(&document).map_err(|error| {
+        text(
+            &format!("{FILE} 格式错误：{error}"),
+            &format!("{FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     Ok(Some(document))
 }
 
@@ -277,7 +323,13 @@ pub(crate) fn request(
         }));
     }
     if method != "POST" {
-        return Response::error(405, "此路由只接受 GET 或 POST");
+        return Response::error(
+            405,
+            text(
+                "此路由只接受 GET 或 POST",
+                "This route only accepts GET or POST",
+            ),
+        );
     }
     with_payload(action, body, |payload| {
         save_request(root, host_state, payload)

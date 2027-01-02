@@ -44,6 +44,7 @@ from agentnave.locks import lock_file
 from agentnave.member_names import meeting_members, seat_identity, task_identity
 from agentnave.models import InvocationResult
 from agentnave.naming import MemberIdentity, MemberName
+from agentnave.native_prompts import readable_input
 from agentnave.native_sessions import (
     boss_key,
     session_file,
@@ -66,6 +67,7 @@ from agentnave.store import (
 )
 from agentnave.timeline import Task as TimelineTask
 from agentnave.timeline_store import Timelines
+from agentnave.transport.attachments import result_path, write_result_attachment
 from agentnave.transport.forward import Forwarded
 from agentnave.transport.sections import extract_memory_proposals
 
@@ -100,17 +102,20 @@ def settle_bot_memory(
         return [f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."]
     if not bot.scoped_memory:
         return [
-            f"员工 {bot_id!r} 的经验未写入：bots.json 仍为 v{bot.bots_version}，"
-            f"不能写入按项目区分的新经验。{UPGRADE_HINT}"
+            f"Specialist {bot_id!r} experience not saved: bots.json is still v{bot.bots_version} "
+            f"and cannot store project-scoped experience. {UPGRADE_HINT}"
         ]
     importing = by.startswith("import:")
     if layout != 3:
         return [
-            f"员工 {bot_id!r} 的经验未写入：该任务启动于 bots.json 升级前，"
-            "无法核实项目归属，请重新开始任务。"
+            f"Specialist {bot_id!r} experience not saved: this task started before bots.json was "
+            "upgraded, so project scope cannot be verified. Start a new task."
         ]
     if not importing and project is None:
-        return [f"员工 {bot_id!r} 的经验未写入：任务目录没有可核实的项目归属，不猜测归属。"]
+        return [
+            f"Specialist {bot_id!r} experience not saved: working directory has no verifiable "
+            "project identity and will not be guessed."
+        ]
     try:
         if importing:
             applied = apply_memory_proposals(bot, proposals, by=by, data_root=data_root)
@@ -124,7 +129,7 @@ def settle_bot_memory(
                 data_root=data_root,
             )
     except BotAssetsBlocked as exc:
-        return [f"员工 {bot_id!r} 的经验未写入：{exc}"]
+        return [f"Specialist {bot_id!r} experience not saved: {exc}"]
     except (OSError, TimeoutError, ValueError) as exc:
         return [f"Bot memory update failed ({bot_id}): {exc}"]
     notes: list[str] = []
@@ -243,11 +248,11 @@ def _entry_source(state: Conversation, entry: EntryRecord) -> str:
             state, entry.seat, reported=entry.reported_model, number=entry.round
         )["handle"]
     elif entry.kind == "host":
-        origin = "主持人"
+        origin = "Host"
     elif entry.kind == "task":
-        origin = "本轮任务"
+        origin = "Task"
     else:
-        origin = "转发"
+        origin = "Forwarded"
     return f"{state.title} · {origin} · {entry.time}"
 
 
@@ -833,6 +838,31 @@ class ConversationStore(Groups):
                 "Could not save live model for %s: %s", invocation_id, exc
             )
 
+    def _save_session_id(self, invocation_id: str, session_id: str | None) -> None:
+        """Save a running task's native session at once, so a crash cannot lose it."""
+        located = self.task_invocations.get(invocation_id)
+        if located is None or (record := self.records.get(located[0])) is None:
+            return
+        task = next((item for item in record.state.tasks if item.id == located[1]), None)
+        if (
+            record.lock is None
+            or task is None
+            or task.status != "running"
+            or task.session_id == session_id
+        ):
+            return
+        task.session_id = session_id
+        try:
+            self._persist(record)
+        except OSError as exc:
+            # The failed save rolled the state back: set it again for the next save to write.
+            for item in record.state.tasks:
+                if item.id == task.id:
+                    item.session_id = session_id
+            logging.getLogger(__name__).warning(
+                "Could not save the native session of %s: %s", invocation_id, exc
+            )
+
     def sync_live_models(self, record: Record) -> bool:
         """Persist newly reported models for running work on `record` without duplicate writes."""
         if record.lock is None:
@@ -876,6 +906,16 @@ class ConversationStore(Groups):
                 "Native prompt of invocation %s has no saved task or seat", invocation_id
             )
             return
+        for prompt in self.manager.pending_prompts(invocation_id):
+            if not prompt.full_input:
+                continue
+            path = result_path(self.root, record.state.id, f"prompt-{prompt.prompt_id}")
+            try:
+                write_result_attachment(path, readable_input(prompt.full_input))
+            except (OSError, ValueError):
+                logging.getLogger(__name__).exception("Could not save a long native prompt input")
+            else:
+                prompt.input_saved(str(path))
         item.prompts = self._prompt_audit(item.prompts, invocation_id)
         self._persist(record)
 
@@ -901,7 +941,6 @@ class ConversationStore(Groups):
     def _forget_invocation(self, invocation_id: str) -> None:
         self.collab.swarm.forget(invocation_id)
         self.collab.forget_boss_bot_invocation(invocation_id)
-        self.collab.forget_continuation_link(invocation_id)
         self.task_invocations.pop(invocation_id, None)
         self.delivered_tasks.discard(invocation_id)
         self.isolation_summaries.pop(invocation_id, None)

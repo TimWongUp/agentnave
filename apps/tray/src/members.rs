@@ -3,6 +3,7 @@
 //! structural and referential only; Python Adapters validate option semantics.
 
 use crate::data_files::write_atomic;
+use crate::preferences::general::text;
 use crate::providers::PROVIDERS;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -29,14 +30,22 @@ pub fn empty() -> Value {
 }
 
 fn object<'a>(value: &'a Value, what: &str) -> Result<&'a Map<String, Value>, String> {
-    value
-        .as_object()
-        .ok_or_else(|| format!("{what} 必须为对象"))
+    value.as_object().ok_or_else(|| {
+        text(
+            &format!("{what} 必须为对象"),
+            &format!("{what} must be an object"),
+        )
+        .to_owned()
+    })
 }
 
 fn only(fields: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), String> {
     match fields.keys().find(|key| !allowed.contains(&key.as_str())) {
-        Some(key) => Err(format!("{what} 含未知字段 {key}")),
+        Some(key) => Err(text(
+            &format!("{what} 含未知字段 {key}"),
+            &format!("{what} contains unknown field {key}"),
+        )
+        .to_owned()),
         None => Ok(()),
     }
 }
@@ -46,33 +55,60 @@ fn settings(value: &Value, what: &str) -> Result<(), String> {
     let fields = object(value, what)?;
     only(fields, &["efforts", "effort", "options", "notes"], what)?;
     if let Some(efforts) = fields.get("efforts") {
-        let list = efforts
-            .as_array()
-            .ok_or_else(|| format!("{what} 的 efforts 必须为数组"))?;
+        let list = efforts.as_array().ok_or_else(|| {
+            text(
+                &format!("{what} 的 efforts 必须为数组"),
+                &format!("{what}.efforts must be an array"),
+            )
+            .to_owned()
+        })?;
         if !list.iter().all(Value::is_string) {
-            return Err(format!("{what} 的 efforts 只能含字符串"));
+            return Err(text(
+                &format!("{what} 的 efforts 只能含字符串"),
+                &format!("{what}.efforts must contain only strings"),
+            )
+            .to_owned());
         }
     }
     if fields
         .get("effort")
         .is_some_and(|effort| !effort.is_string())
     {
-        return Err(format!("{what} 的 effort 必须为字符串"));
+        return Err(text(
+            &format!("{what} 的 effort 必须为字符串"),
+            &format!("{what}.effort must be a string"),
+        )
+        .to_owned());
     }
     if let Some(options) = fields.get("options") {
-        let options = object(options, &format!("{what} 的 options"))?;
+        let options = object(
+            options,
+            text(&format!("{what} 的 options"), &format!("{what}.options")),
+        )?;
         if options.contains_key("model") || options.contains_key("effort") {
-            return Err(format!("{what} 的 options 不能含 model 或 effort"));
+            return Err(text(
+                &format!("{what} 的 options 不能含 model 或 effort"),
+                &format!("{what}.options must not contain model or effort"),
+            )
+            .to_owned());
         }
         if options
             .values()
             .any(|value| !(value.is_string() || value.is_number() || value.is_boolean()))
         {
-            return Err(format!("{what} 的参数值只支持字符串、数字或布尔值"));
+            return Err(text(
+                &format!("{what} 的参数值只支持字符串、数字或布尔值"),
+                &format!("{what} option values must be strings, numbers, or booleans"),
+            )
+            .to_owned());
         }
     }
     if fields.get("notes").is_some_and(|notes| !notes.is_string()) {
-        return Err(format!("{what} 的 notes 必须为字符串"));
+        return Err(text(
+            &format!("{what} 的 notes 必须为字符串"),
+            &format!("{what}.notes must be a string"),
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -89,7 +125,11 @@ fn effort_allowed(shared: &Value, modal: Option<&Value>, what: &str) -> Result<(
         && !efforts.is_empty()
         && !efforts.contains(effort)
     {
-        return Err(format!("{what} 的默认 effort 不在允许的 efforts 中"));
+        return Err(text(
+            &format!("{what} 的默认 effort 不在允许的 efforts 中"),
+            &format!("{what} default effort is not in the allowed efforts list"),
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -102,10 +142,18 @@ pub fn validate(document: &Value) -> Result<(), String> {
         "members.json",
     )?;
     if document["version"].as_u64() != Some(1) {
-        return Err("members.json 的 version 必须为 1".into());
+        return Err(text(
+            "members.json 的 version 必须为 1",
+            "members.json version must be 1",
+        )
+        .into());
     }
     let (Some(clis), Some(modes)) = (top.get("clis"), top.get("modes")) else {
-        return Err("members.json 必须含 version、clis 与 modes".into());
+        return Err(text(
+            "members.json 必须含 version、clis 与 modes",
+            "members.json must contain version, clis, and modes",
+        )
+        .into());
     };
     let empty = Map::new();
     let clis = object(clis, "clis")?;
@@ -113,12 +161,15 @@ pub fn validate(document: &Value) -> Result<(), String> {
     let modes = object(modes, "modes")?;
     for (mode, members) in modes {
         if !MODES.contains(&mode.as_str()) {
-            return Err(format!("未知模式：{mode}"));
+            return Err(format!("{}{mode}", text("未知模式：", "Unknown mode: ")));
         }
         for (provider, member) in object(members, &format!("modes.{mode}"))? {
             let what = format!("modes.{mode}.{provider}");
             if !PROVIDERS.contains(&provider.as_str()) {
-                return Err(format!("不支持的 CLI：{provider}"));
+                return Err(format!(
+                    "{}{provider}",
+                    text("不支持的 CLI：", "Unsupported CLI: ")
+                ));
             }
             let fields = object(member, &what)?;
             only(fields, &["models", "default", "overrides"], &what)?;
@@ -131,23 +182,49 @@ pub fn validate(document: &Value) -> Result<(), String> {
             {
                 let models = fields
                     .get("models")
-                    .ok_or_else(|| format!("{what} 缺少 models（空列表表示不限模型）"))?
+                    .ok_or_else(|| {
+                        text(
+                            &format!("{what} 缺少 models（空列表表示不限模型）"),
+                            &format!(
+                                "{what} is missing models (use an empty list for unrestricted)"
+                            ),
+                        )
+                        .to_owned()
+                    })?
                     .as_array()
-                    .ok_or_else(|| format!("{what}.models 必须为数组"))?;
+                    .ok_or_else(|| {
+                        text(
+                            &format!("{what}.models 必须为数组"),
+                            &format!("{what}.models must be an array"),
+                        )
+                        .to_owned()
+                    })?;
                 for model in models {
-                    let model = model
-                        .as_str()
-                        .ok_or_else(|| format!("{what}.models 只能含字符串"))?;
+                    let model = model.as_str().ok_or_else(|| {
+                        text(
+                            &format!("{what}.models 只能含字符串"),
+                            &format!("{what}.models must contain only strings"),
+                        )
+                        .to_owned()
+                    })?;
                     if !known.contains_key(model) {
-                        return Err(format!("{what} 引用了未配置的模型 {model}"));
+                        return Err(text(
+                            &format!("{what} 引用了未配置的模型 {model}"),
+                            &format!("{what} references unconfigured model {model}"),
+                        )
+                        .to_owned());
                     }
                     listed.push(model);
                 }
             }
             if let Some(default) = fields.get("default") {
-                let default = default
-                    .as_str()
-                    .ok_or_else(|| format!("{what}.default 必须为字符串"))?;
+                let default = default.as_str().ok_or_else(|| {
+                    text(
+                        &format!("{what}.default 必须为字符串"),
+                        &format!("{what}.default must be a string"),
+                    )
+                    .to_owned()
+                })?;
                 // A CLI's own list replaces the scene's. A default outside it stays readable: the
                 // App reports it and the server refuses to run it.
                 let pooled = clis
@@ -156,14 +233,22 @@ pub fn validate(document: &Value) -> Result<(), String> {
                 if !known.contains_key(default)
                     || !(pooled || listed.is_empty() || listed.contains(&default))
                 {
-                    return Err(format!("{what} 的默认模型 {default} 不在允许的模型中"));
+                    return Err(text(
+                        &format!("{what} 的默认模型 {default} 不在允许的模型中"),
+                        &format!("{what} default model {default} is not in the allowed models"),
+                    )
+                    .to_owned());
                 }
             }
             if let Some(overrides) = fields.get("overrides") {
                 for (model, modal) in object(overrides, &format!("{what}.overrides"))? {
                     // Like the server, an override only needs a configured model.
                     if !known.contains_key(model) {
-                        return Err(format!("{what} 覆盖了未配置的模型 {model}"));
+                        return Err(text(
+                            &format!("{what} 覆盖了未配置的模型 {model}"),
+                            &format!("{what} overrides unconfigured model {model}"),
+                        )
+                        .to_owned());
                     }
                     let what = format!("{what} / {model}");
                     settings(modal, &what)?;
@@ -176,23 +261,35 @@ pub fn validate(document: &Value) -> Result<(), String> {
     if let Some(defaults) = top.get("defaults") {
         for (mode, members) in object(defaults, "defaults")? {
             if !MODES.contains(&mode.as_str()) {
-                return Err(format!("未知模式：{mode}"));
+                return Err(format!("{}{mode}", text("未知模式：", "Unknown mode: ")));
             }
             if modes.contains_key(mode) {
-                return Err(format!("defaults.{mode} 只用于未自选的场景"));
+                return Err(text(
+                    &format!("defaults.{mode} 只用于未自选的场景"),
+                    &format!("defaults.{mode} is only allowed for modes without custom selection"),
+                )
+                .to_owned());
             }
             for (provider, model) in object(members, &format!("defaults.{mode}"))? {
                 let what = format!("defaults.{mode}.{provider}");
-                let model = model
-                    .as_str()
-                    .ok_or_else(|| format!("{what} 必须为字符串"))?;
+                let model = model.as_str().ok_or_else(|| {
+                    text(
+                        &format!("{what} 必须为字符串"),
+                        &format!("{what} must be a string"),
+                    )
+                    .to_owned()
+                })?;
                 let known = clis
                     .get(provider)
                     .and_then(|cli| cli.get("models"))
                     .and_then(Value::as_object)
                     .unwrap_or(&empty);
                 if !known.contains_key(model) {
-                    return Err(format!("{what} 引用了未配置的模型 {model}"));
+                    return Err(text(
+                        &format!("{what} 引用了未配置的模型 {model}"),
+                        &format!("{what} references unconfigured model {model}"),
+                    )
+                    .to_owned());
                 }
             }
         }
@@ -204,12 +301,29 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 {FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {FILE}：{error}"),
+                &format!("Failed to read {FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let mut document =
-        serde_json::from_slice(&content).map_err(|error| format!("{FILE} 损坏：{error}"))?;
+    let mut document = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{FILE} 损坏：{error}"),
+            &format!("{FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     crate::retired_providers::members(&mut document);
-    validate(&document).map_err(|error| format!("{FILE} 格式错误：{error}"))?;
+    validate(&document).map_err(|error| {
+        text(
+            &format!("{FILE} 格式错误：{error}"),
+            &format!("{FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     Ok(Some(document))
 }
 
@@ -253,7 +367,11 @@ fn validate_disabled(document: &Value) -> Result<(), String> {
         DISABLED_FILE,
     )?;
     if document["version"].as_u64() != Some(1) {
-        return Err(format!("{DISABLED_FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{DISABLED_FILE} 的 version 必须为 1"),
+            &format!("{DISABLED_FILE} version must be 1"),
+        )
+        .to_owned());
     }
     // Validate the same ModeCLI contract without depending on today's shared model catalog.
     let mut scratch = empty();
@@ -261,7 +379,11 @@ fn validate_disabled(document: &Value) -> Result<(), String> {
         let scenes = object(scenes, provider)?;
         only(scenes, &MODES, provider)?;
         if scenes.is_empty() {
-            return Err(format!("{provider} 至少需要一个场景"));
+            return Err(text(
+                &format!("{provider} 至少需要一个场景"),
+                &format!("{provider} requires at least one mode"),
+            )
+            .to_owned());
         }
         restore_scenes(&mut scratch, provider, scenes);
     }
@@ -279,7 +401,15 @@ fn read_disabled_status(root: &Path) -> DisabledRead {
     let content = match fs::read(root.join(DISABLED_FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return DisabledRead::Missing,
-        Err(error) => return DisabledRead::IoError(format!("无法读取 {DISABLED_FILE}：{error}")),
+        Err(error) => {
+            return DisabledRead::IoError(
+                text(
+                    &format!("无法读取 {DISABLED_FILE}：{error}"),
+                    &format!("Failed to read {DISABLED_FILE}: {error}"),
+                )
+                .to_owned(),
+            );
+        }
     };
     let parse = || -> Result<Map<String, Value>, String> {
         let mut document: Value =
@@ -304,7 +434,7 @@ fn read_disabled(root: &Path) -> Map<String, Value> {
         DisabledRead::Missing => Map::new(),
         DisabledRead::Valid(providers) => providers,
         DisabledRead::Corrupt { reason, .. } => {
-            eprintln!("{DISABLED_FILE} 损坏：{reason}");
+            eprintln!("{DISABLED_FILE} is corrupted: {reason}");
             Map::new()
         }
         DisabledRead::IoError(error) => {
@@ -321,8 +451,13 @@ fn read_disabled(root: &Path) -> Map<String, Value> {
 static MEMBERS_LOCK: Mutex<()> = Mutex::new(());
 
 fn backup_corrupt_disabled(root: &Path, raw: &[u8]) -> Result<PathBuf, String> {
-    crate::data_files::create_private_dir(root)
-        .map_err(|error| format!("无法备份损坏的 {DISABLED_FILE}：{error}"))?;
+    crate::data_files::create_private_dir(root).map_err(|error| {
+        text(
+            &format!("无法备份损坏的 {DISABLED_FILE}：{error}"),
+            &format!("Failed to back up corrupted {DISABLED_FILE}: {error}"),
+        )
+        .to_owned()
+    })?;
     for index in 0u32..1000 {
         let name = if index == 0 {
             "members-disabled.corrupt.json".to_owned()
@@ -341,17 +476,29 @@ fn backup_corrupt_disabled(root: &Path, raw: &[u8]) -> Result<PathBuf, String> {
             Ok(mut file) => {
                 if let Err(error) = file.write_all(raw).and_then(|()| file.sync_all()) {
                     let _ = fs::remove_file(&path);
-                    return Err(format!("无法备份损坏的 {DISABLED_FILE}：{error}"));
+                    return Err(text(
+                        &format!("无法备份损坏的 {DISABLED_FILE}：{error}"),
+                        &format!("Failed to back up corrupted {DISABLED_FILE}: {error}"),
+                    )
+                    .to_owned());
                 }
                 return Ok(path);
             }
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(format!("无法备份损坏的 {DISABLED_FILE}：{error}"));
+                return Err(text(
+                    &format!("无法备份损坏的 {DISABLED_FILE}：{error}"),
+                    &format!("Failed to back up corrupted {DISABLED_FILE}: {error}"),
+                )
+                .to_owned());
             }
         }
     }
-    Err(format!("无法备份损坏的 {DISABLED_FILE}：备份文件过多"))
+    Err(text(
+        &format!("无法备份损坏的 {DISABLED_FILE}：备份文件过多"),
+        &format!("Failed to back up corrupted {DISABLED_FILE}: too many backup files"),
+    )
+    .to_owned())
 }
 
 fn save_disabled(root: &Path, providers: &Map<String, Value>) -> Result<(), String> {
@@ -362,7 +509,11 @@ fn save_disabled(root: &Path, providers: &Map<String, Value>) -> Result<(), Stri
         return match fs::remove_file(root.join(DISABLED_FILE)) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("无法删除 {DISABLED_FILE}：{error}")),
+            Err(error) => Err(text(
+                &format!("无法删除 {DISABLED_FILE}：{error}"),
+                &format!("Failed to remove {DISABLED_FILE}: {error}"),
+            )
+            .to_owned()),
         };
     }
     let document = json!({"version": 1, "providers": providers});
@@ -430,7 +581,7 @@ where
     let mut after_phase1 = existing.clone();
     let phase1_written = if !newly_disabled.is_empty() {
         if let Some((raw, reason)) = &corrupt {
-            eprintln!("{DISABLED_FILE} 损坏，写入前先备份：{reason}");
+            eprintln!("{DISABLED_FILE} is corrupted; backing up before writing: {reason}");
             backup_corrupt_disabled(root, raw)?;
         }
         for (provider, scenes) in newly_disabled {
@@ -461,7 +612,7 @@ where
             after_phase3.remove(provider);
         }
         if let Err(error) = write_disabled(root, &after_phase3) {
-            eprintln!("无法清理已重新启用的 {DISABLED_FILE}：{error}");
+            eprintln!("Failed to clean up re-enabled entries in {DISABLED_FILE}: {error}");
         }
     }
     Ok(())
@@ -765,11 +916,36 @@ pub(crate) fn begin_seat_models(
     let path = root.join(FILE);
     let previous = match fs::symlink_metadata(&path) {
         Err(err) if err.kind() == ErrorKind::NotFound => None,
-        Err(err) => return Err((409, format!("无法读取 {FILE}：{err}"))),
-        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
-            return Err((409, format!("{FILE} 必须是普通文件")));
+        Err(err) => {
+            return Err((
+                409,
+                text(
+                    &format!("无法读取 {FILE}：{err}"),
+                    &format!("Failed to read {FILE}: {err}"),
+                )
+                .to_owned(),
+            ));
         }
-        Ok(_) => Some(fs::read(&path).map_err(|err| (409, format!("无法读取 {FILE}：{err}")))?),
+        Ok(meta) if !meta.is_file() || meta.file_type().is_symlink() => {
+            return Err((
+                409,
+                text(
+                    &format!("{FILE} 必须是普通文件"),
+                    &format!("{FILE} must be a regular file"),
+                )
+                .to_owned(),
+            ));
+        }
+        Ok(_) => Some(fs::read(&path).map_err(|err| {
+            (
+                409,
+                text(
+                    &format!("无法读取 {FILE}：{err}"),
+                    &format!("Failed to read {FILE}: {err}"),
+                )
+                .to_owned(),
+            )
+        })?),
     };
     let mut doc = match read(root).map_err(|e| (409, e))? {
         Some(doc) => doc,
@@ -787,7 +963,14 @@ pub(crate) fn begin_seat_models(
                     .is_some_and(|m| same_model_spelling(provider, m, model))
             })
         {
-            return Err((400, format!("{model} 不在 {provider} 的可用模型里")));
+            return Err((
+                400,
+                text(
+                    &format!("{model} 不在 {provider} 的可用模型里"),
+                    &format!("{model} is not in {provider}'s available models"),
+                )
+                .to_owned(),
+            ));
         }
         let already = doc["clis"][provider]["models"]
             .as_object()
@@ -842,10 +1025,13 @@ pub fn save(root: &Path, document: &Value) -> Result<(), String> {
 /// per-scene settings under `MEMBERS_LOCK`, and returns the updated document and disabled map.
 pub fn toggle_provider(root: &Path, provider: &str, enable: bool) -> Result<Value, String> {
     if !PROVIDERS.contains(&provider) {
-        return Err(format!("不支持的 CLI：{provider}"));
+        return Err(format!(
+            "{}{provider}",
+            text("不支持的 CLI：", "Unsupported CLI: ")
+        ));
     }
     if crate::PREVIEW {
-        return Err("预览版不保存设置".into());
+        return Err(text("预览版不保存设置", "Preview builds do not save settings").into());
     }
     // Probe CLIs outside MEMBERS_LOCK if an older file still has open scenes.
     let needs_probe = match read(root)? {
@@ -879,7 +1065,7 @@ pub fn toggle_provider(root: &Path, provider: &str, enable: bool) -> Result<Valu
         DisabledRead::Missing => Map::new(),
         DisabledRead::Valid(providers) => providers,
         DisabledRead::Corrupt { reason, .. } => {
-            eprintln!("{DISABLED_FILE} 损坏：{reason}");
+            eprintln!("{DISABLED_FILE} is corrupted: {reason}");
             Map::new()
         }
         DisabledRead::IoError(error) => return Err(error),
@@ -927,11 +1113,18 @@ pub fn validate_review(document: &Value) -> Result<(), String> {
     let top = object(document, REVIEW_FILE)?;
     only(top, &["version", "seats"], REVIEW_FILE)?;
     if document["version"].as_u64() != Some(1) {
-        return Err(format!("{REVIEW_FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{REVIEW_FILE} 的 version 必须为 1"),
+            &format!("{REVIEW_FILE} version must be 1"),
+        )
+        .to_owned());
     }
     for (role, seat) in object(&document["seats"], "seats")? {
         if !crate::review_slots::is_legacy_role(role) {
-            return Err(format!("未知评审角色：{role}"));
+            return Err(format!(
+                "{}{role}",
+                text("未知评审角色：", "Unknown review role: ")
+            ));
         }
         validate_seat(seat, &format!("seats.{role}"))?;
     }
@@ -947,6 +1140,7 @@ pub(crate) fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
         &[
             "provider",
             "account",
+            "acp_profile",
             "model",
             "effort",
             "fast",
@@ -976,10 +1170,18 @@ pub(crate) fn validate_weight(
         .as_u64()
         .filter(|weight| (1..=MAX_WEIGHT).contains(weight))
     else {
-        return Err(format!("{what} 的权重必须为 1 到 {MAX_WEIGHT} 的整数"));
+        return Err(text(
+            &format!("{what} 的权重必须为 1 到 {MAX_WEIGHT} 的整数"),
+            &format!("{what} weight must be an integer from 1 to {MAX_WEIGHT}"),
+        )
+        .to_owned());
     };
     if weight != 1 && !weighted {
-        return Err(format!("{what} 不按权重抽取，不能设置权重"));
+        return Err(text(
+            &format!("{what} 不按权重抽取，不能设置权重"),
+            &format!("{what} does not use weighted selection and cannot set a weight"),
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -1000,23 +1202,58 @@ fn validate_pick(fields: &Map<String, Value>, what: &str, weighted: bool) -> Res
         .and_then(Value::as_str)
         .is_some_and(|provider| PROVIDERS.contains(&provider))
     {
-        return Err(format!("{what} 的 CLI 不受支持"));
+        return Err(text(
+            &format!("{what} 的 CLI 不受支持"),
+            &format!("{what} uses an unsupported CLI"),
+        )
+        .to_owned());
     }
     if !fields
         .get("model")
         .and_then(Value::as_str)
         .is_some_and(|model| !model.trim().is_empty())
     {
-        return Err(format!("{what} 缺少模型"));
+        return Err(text(
+            &format!("{what} 缺少模型"),
+            &format!("{what} is missing a model"),
+        )
+        .to_owned());
     }
     if fields
         .get("effort")
         .is_some_and(|effort| !effort.is_string())
     {
-        return Err(format!("{what} 的 effort 必须为字符串"));
+        return Err(text(
+            &format!("{what} 的 effort 必须为字符串"),
+            &format!("{what}.effort must be a string"),
+        )
+        .to_owned());
     }
     validate_fast(fields, what)?;
+    validate_acp_profile(fields, what)?;
     validate_account(fields, what)
+}
+
+/// The optional `acp_profile` of a pick: allowed only when `provider == "acp"` (ADR-0183).
+pub(crate) fn validate_acp_profile(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
+    let Some(profile) = fields.get("acp_profile").filter(|value| !value.is_null()) else {
+        return Ok(());
+    };
+    if fields.get("provider").and_then(Value::as_str) != Some("acp") {
+        return Err(text(
+            &format!("{what} 的 acp_profile 仅允许用于 acp"),
+            &format!("{what}.acp_profile is only allowed for acp"),
+        )
+        .to_owned());
+    }
+    if !profile.as_str().is_some_and(crate::acp_profiles::valid_id) {
+        return Err(text(
+            &format!("{what} 的 acp_profile 无效"),
+            &format!("{what}.acp_profile is invalid"),
+        )
+        .to_owned());
+    }
+    Ok(())
 }
 
 /// The optional `fast` of a pick: the CLI's fast mode, off when it is missing. Whether the model
@@ -1024,7 +1261,11 @@ fn validate_pick(fields: &Map<String, Value>, what: &str, weighted: bool) -> Res
 pub(crate) fn validate_fast(fields: &Map<String, Value>, what: &str) -> Result<(), String> {
     match fields.get("fast") {
         None | Some(Value::Bool(_)) => Ok(()),
-        Some(_) => Err(format!("{what} 的 fast 必须为布尔值")),
+        Some(_) => Err(text(
+            &format!("{what} 的 fast 必须为布尔值"),
+            &format!("{what}.fast must be a boolean"),
+        )
+        .to_owned()),
     }
 }
 
@@ -1036,16 +1277,22 @@ pub(crate) fn validate_account(fields: &Map<String, Value>, what: &str) -> Resul
         return Ok(());
     };
     if !account.as_str().is_some_and(crate::accounts::valid_id) {
-        return Err(format!("{what} 的账号无效"));
+        return Err(text(
+            &format!("{what} 的账号无效"),
+            &format!("{what} has an invalid account"),
+        )
+        .to_owned());
     }
     if !fields
         .get("provider")
         .and_then(Value::as_str)
         .is_some_and(crate::accounts::takes_account)
     {
-        return Err(format!(
-            "{what} 的账号只能用于 Claude Code、Codex 或 Antigravity"
-        ));
+        return Err(text(
+            &format!("{what} 的账号只能用于 Claude Code、Codex 或 Antigravity"),
+            &format!("{what} account is only supported for Claude Code, Codex, or Antigravity"),
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -1063,11 +1310,19 @@ pub(crate) fn validate_fallbacks(
     let Some(list) = fields.get("fallbacks") else {
         return Ok(());
     };
-    let list = list
-        .as_array()
-        .ok_or_else(|| format!("{what} 的 fallbacks 必须为数组"))?;
+    let list = list.as_array().ok_or_else(|| {
+        text(
+            &format!("{what} 的 fallbacks 必须为数组"),
+            &format!("{what}.fallbacks must be an array"),
+        )
+        .to_owned()
+    })?;
     if list.len() > MAX_FALLBACKS {
-        return Err(format!("{what} 的备选最多 {MAX_FALLBACKS} 个"));
+        return Err(text(
+            &format!("{what} 的备选最多 {MAX_FALLBACKS} 个"),
+            &format!("{what} allows at most {MAX_FALLBACKS} fallbacks"),
+        )
+        .to_owned());
     }
     let pair = |fields: &Map<String, Value>| {
         let text = |key: &str| {
@@ -1078,7 +1333,12 @@ pub(crate) fn validate_fallbacks(
                 .trim()
                 .to_owned()
         };
-        (text("provider"), text("account"), text("model"))
+        (
+            text("provider"),
+            text("account"),
+            text("model"),
+            text("acp_profile"),
+        )
     };
     let mut taken = vec![pair(fields)];
     for (index, item) in list.iter().enumerate() {
@@ -1086,13 +1346,25 @@ pub(crate) fn validate_fallbacks(
         let item = object(item, &what)?;
         only(
             item,
-            &["provider", "account", "model", "effort", "fast", "weight"],
+            &[
+                "provider",
+                "account",
+                "acp_profile",
+                "model",
+                "effort",
+                "fast",
+                "weight",
+            ],
             &what,
         )?;
         validate_pick(item, &what, weighted)?;
         let picked = pair(item);
         if taken.contains(&picked) {
-            return Err(format!("{what} 与主选或其他备选重复"));
+            return Err(text(
+                &format!("{what} 与主选或其他备选重复"),
+                &format!("{what} duplicates the primary choice or another fallback"),
+            )
+            .to_owned());
         }
         taken.push(picked);
     }
@@ -1107,7 +1379,11 @@ fn validate_options_object<'a>(
     let options = object(value, what)?;
     only(options, allowed, what)?;
     if !options.values().all(Value::is_boolean) {
-        return Err(format!("{what} 的值必须为 true 或 false"));
+        return Err(text(
+            &format!("{what} 的值必须为 true 或 false"),
+            &format!("{what} values must be true or false"),
+        )
+        .to_owned());
     }
     Ok(options)
 }
@@ -1229,12 +1505,22 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
     fields.extend(&groups);
     only(top, &fields, ORCHESTRATION_FILE)?;
     if document["version"].as_u64() != Some(1) {
-        return Err(format!("{ORCHESTRATION_FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{ORCHESTRATION_FILE} 的 version 必须为 1"),
+            &format!("{ORCHESTRATION_FILE} version must be 1"),
+        )
+        .to_owned());
     }
     match top.get("custom") {
         None => {}
-        Some(Value::String(text)) => crate::rules::check_custom(text)?,
-        Some(_) => return Err("自定义编排必须为文本".into()),
+        Some(Value::String(raw)) => crate::rules::check_custom(raw)?,
+        Some(_) => {
+            return Err(text(
+                "自定义编排必须为文本",
+                "Custom orchestration must be a string",
+            )
+            .into());
+        }
     }
     let mut modes = vec![&document["preset"]];
     for key in ["apps", "effective_apps"] {
@@ -1246,28 +1532,40 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
         mode.as_str()
             .is_some_and(|mode| crate::rules::PRESETS.contains(&mode))
     }) {
-        return Err("编排档位无效".into());
+        return Err(text("编排档位无效", "Invalid orchestration preset").into());
     }
     if modes.iter().any(|mode| *mode == "custom")
         && !document["custom"]
             .as_str()
-            .is_some_and(|text| !text.trim().is_empty())
+            .is_some_and(|raw| !raw.trim().is_empty())
     {
-        return Err("自定义编排不能为空".into());
+        return Err(text(
+            "自定义编排不能为空",
+            "Custom orchestration must not be empty",
+        )
+        .into());
     }
     if let Some(choices) = top.get("host_cli")
         && !object(choices, "host_cli")?
             .values()
             .all(|choice| matches!(choice.as_str(), Some("subagent" | "launch" | "skip")))
     {
-        return Err("host_cli 的值必须为 subagent、launch 或 skip".into());
+        return Err(text(
+            "host_cli 的值必须为 subagent、launch 或 skip",
+            "host_cli values must be subagent, launch, or skip",
+        )
+        .into());
     }
     crate::orchestration_roles::checked_groups(document, groups.clone())?;
     for role in groups {
         let Some(seats) = top.get(role) else { continue };
         for (difficulty, seat) in object(seats, role)? {
             if !matches!(difficulty.as_str(), "easy" | "medium" | "hard") {
-                return Err(format!("{role} 只有 easy、medium 与 hard 三档"));
+                return Err(text(
+                    &format!("{role} 只有 easy、medium 与 hard 三档"),
+                    &format!("{role} only allows easy, medium, and hard difficulties"),
+                )
+                .to_owned());
             }
             validate_seat(seat, &format!("{role}.{difficulty}"))?;
         }
@@ -1288,14 +1586,22 @@ pub fn validate_orchestration(document: &Value) -> Result<(), String> {
     }
     for key in ["lead_only", "boss_core", "auto_specialists"] {
         if top.get(key).is_some_and(|on| !on.is_boolean()) {
-            return Err(format!("{key} 必须为 true 或 false"));
+            return Err(text(
+                &format!("{key} 必须为 true 或 false"),
+                &format!("{key} must be true or false"),
+            )
+            .to_owned());
         }
     }
     if ["lead_only", "boss_core"]
         .iter()
         .all(|key| top.get(*key) == Some(&Value::Bool(true)))
     {
-        return Err("lead_only 与 boss_core 不能同时打开".into());
+        return Err(text(
+            "lead_only 与 boss_core 不能同时打开",
+            "lead_only and boss_core cannot both be enabled",
+        )
+        .into());
     }
     Ok(())
 }
@@ -1308,12 +1614,22 @@ fn validate_meeting(meeting: &Value) -> Result<(), String> {
         .and_then(Value::as_u64)
         .filter(|count| (2..=6).contains(count))
     else {
-        return Err("meeting.count 必须为 2–6 的整数".into());
+        return Err(text(
+            "meeting.count 必须为 2–6 的整数",
+            "meeting.count must be an integer from 2 to 6",
+        )
+        .into());
     };
     if let Some(seats) = fields.get("seats") {
-        let list = seats.as_array().ok_or("meeting.seats 必须为数组")?;
+        let list = seats
+            .as_array()
+            .ok_or_else(|| text("meeting.seats 必须为数组", "meeting.seats must be an array"))?;
         if list.len() > count as usize {
-            return Err("meeting.seats 不能超过 meeting.count".into());
+            return Err(text(
+                "meeting.seats 不能超过 meeting.count",
+                "meeting.seats cannot exceed meeting.count",
+            )
+            .into());
         }
         for (index, seat) in list.iter().enumerate() {
             if !seat.is_null() {
@@ -1351,15 +1667,23 @@ fn validate_meeting_choice(fields: &Map<String, Value>, what: &str) -> Result<()
         .and_then(Value::as_str)
         .is_some_and(|provider| PROVIDERS.contains(&provider))
     {
-        return Err(format!("{what} 的 CLI 不受支持"));
+        return Err(text(
+            &format!("{what} 的 CLI 不受支持"),
+            &format!("{what} uses an unsupported CLI"),
+        )
+        .to_owned());
     }
     if let Some(pinned) = fields.get("pinned") {
         let what = format!("{what}.pinned");
         let pinned = object(pinned, &what)?;
         only(pinned, &["model", "effort"], &what)?;
-        let filled = |value: &Value| value.as_str().is_some_and(|text| !text.trim().is_empty());
+        let filled = |value: &Value| value.as_str().is_some_and(|raw| !raw.trim().is_empty());
         if !pinned.get("model").is_some_and(filled) || !pinned.get("effort").is_none_or(filled) {
-            return Err(format!("{what} 的模型和思考档位不能为空"));
+            return Err(text(
+                &format!("{what} 的模型和思考档位不能为空"),
+                &format!("{what} model and reasoning effort must not be empty"),
+            )
+            .to_owned());
         }
     }
     validate_account(fields, what)
@@ -1369,11 +1693,19 @@ fn validate_meeting_fallbacks(fields: &Map<String, Value>, what: &str) -> Result
     let Some(list) = fields.get("fallbacks") else {
         return Ok(());
     };
-    let list = list
-        .as_array()
-        .ok_or_else(|| format!("{what} 的 fallbacks 必须为数组"))?;
+    let list = list.as_array().ok_or_else(|| {
+        text(
+            &format!("{what} 的 fallbacks 必须为数组"),
+            &format!("{what}.fallbacks must be an array"),
+        )
+        .to_owned()
+    })?;
     if list.len() > MAX_FALLBACKS {
-        return Err(format!("{what} 的备选最多 {MAX_FALLBACKS} 个"));
+        return Err(text(
+            &format!("{what} 的备选最多 {MAX_FALLBACKS} 个"),
+            &format!("{what} allows at most {MAX_FALLBACKS} fallbacks"),
+        )
+        .to_owned());
     }
     let pair = |item: &Map<String, Value>| {
         let text = |key: &str| {
@@ -1396,7 +1728,11 @@ fn validate_meeting_fallbacks(fields: &Map<String, Value>, what: &str) -> Result
         validate_meeting_choice(item, &what)?;
         let picked = pair(item);
         if taken.contains(&picked) {
-            return Err(format!("{what} 与主选或其他备选重复"));
+            return Err(text(
+                &format!("{what} 与主选或其他备选重复"),
+                &format!("{what} duplicates the primary choice or another fallback"),
+            )
+            .to_owned());
         }
         taken.push(picked);
     }
@@ -1414,10 +1750,21 @@ pub(crate) fn read_orchestration_as(root: &Path, preview: bool) -> Result<Value,
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Ok(json!({"version": 1, "preset": "off"}));
         }
-        Err(error) => return Err(format!("无法读取 {ORCHESTRATION_FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {ORCHESTRATION_FILE}：{error}"),
+                &format!("Failed to read {ORCHESTRATION_FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let mut document: Value = serde_json::from_slice(&content)
-        .map_err(|error| format!("{ORCHESTRATION_FILE} 损坏：{error}"))?;
+    let mut document: Value = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{ORCHESTRATION_FILE} 损坏：{error}"),
+            &format!("{ORCHESTRATION_FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     move_key(&mut document, PINNED_MEETING, "meeting");
     // A preview build that finds this version never ran here reads what its first run would write.
     if preview && !crate::seats::exists(root) {
@@ -1426,7 +1773,13 @@ pub(crate) fn read_orchestration_as(root: &Path, preview: bool) -> Result<Value,
     crate::retired_providers::orchestration(&mut document);
     normalize_orchestration(&mut document)
         .and_then(|()| validate_orchestration(&document))
-        .map_err(|error| format!("{ORCHESTRATION_FILE} 格式错误：{error}"))?;
+        .map_err(|error| {
+            text(
+                &format!("{ORCHESTRATION_FILE} 格式错误：{error}"),
+                &format!("{ORCHESTRATION_FILE} has an invalid format: {error}"),
+            )
+            .to_owned()
+        })?;
     Ok(document)
 }
 
@@ -1466,12 +1819,29 @@ pub fn read_review(root: &Path) -> Result<Value, String> {
         Err(error) if error.kind() == ErrorKind::NotFound => {
             return Ok(json!({"version": 1, "seats": {}}));
         }
-        Err(error) => return Err(format!("无法读取 {REVIEW_FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {REVIEW_FILE}：{error}"),
+                &format!("Failed to read {REVIEW_FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let mut document =
-        serde_json::from_slice(&content).map_err(|error| format!("{REVIEW_FILE} 损坏：{error}"))?;
+    let mut document = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{REVIEW_FILE} 损坏：{error}"),
+            &format!("{REVIEW_FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     crate::retired_providers::review(&mut document);
-    validate_review(&document).map_err(|error| format!("{REVIEW_FILE} 格式错误：{error}"))?;
+    validate_review(&document).map_err(|error| {
+        text(
+            &format!("{REVIEW_FILE} 格式错误：{error}"),
+            &format!("{REVIEW_FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     Ok(document)
 }
 
@@ -1487,14 +1857,26 @@ pub fn validate_permissions(document: &Value) -> Result<(), String> {
     let top = object(document, PERMISSIONS_FILE)?;
     only(top, &["version", "clis"], PERMISSIONS_FILE)?;
     if document["version"].as_u64() != Some(1) {
-        return Err(format!("{PERMISSIONS_FILE} 的 version 必须为 1"));
+        return Err(text(
+            &format!("{PERMISSIONS_FILE} 的 version 必须为 1"),
+            &format!("{PERMISSIONS_FILE} version must be 1"),
+        )
+        .to_owned());
     }
     for (provider, tier) in object(&document["clis"], "clis")? {
         if !PROVIDERS.contains(&provider.as_str()) || provider == "pi" {
-            return Err(format!("{provider} 不支持权限档位"));
+            return Err(text(
+                &format!("{provider} 不支持权限档位"),
+                &format!("{provider} does not support permission tiers"),
+            )
+            .to_owned());
         }
         if !tier.as_str().is_some_and(|tier| TIERS.contains(&tier)) {
-            return Err(format!("{provider} 的权限档位只能是 auto 或 full"));
+            return Err(text(
+                &format!("{provider} 的权限档位只能是 auto 或 full"),
+                &format!("{provider} permission tier must be auto or full"),
+            )
+            .to_owned());
         }
     }
     Ok(())
@@ -1504,13 +1886,29 @@ pub fn read_permissions(root: &Path) -> Result<Option<Value>, String> {
     let content = match fs::read(root.join(PERMISSIONS_FILE)) {
         Ok(content) => content,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("无法读取 {PERMISSIONS_FILE}：{error}")),
+        Err(error) => {
+            return Err(text(
+                &format!("无法读取 {PERMISSIONS_FILE}：{error}"),
+                &format!("Failed to read {PERMISSIONS_FILE}: {error}"),
+            )
+            .to_owned());
+        }
     };
-    let mut document = serde_json::from_slice(&content)
-        .map_err(|error| format!("{PERMISSIONS_FILE} 损坏：{error}"))?;
+    let mut document = serde_json::from_slice(&content).map_err(|error| {
+        text(
+            &format!("{PERMISSIONS_FILE} 损坏：{error}"),
+            &format!("{PERMISSIONS_FILE} is corrupted: {error}"),
+        )
+        .to_owned()
+    })?;
     crate::retired_providers::permissions(&mut document);
-    validate_permissions(&document)
-        .map_err(|error| format!("{PERMISSIONS_FILE} 格式错误：{error}"))?;
+    validate_permissions(&document).map_err(|error| {
+        text(
+            &format!("{PERMISSIONS_FILE} 格式错误：{error}"),
+            &format!("{PERMISSIONS_FILE} has an invalid format: {error}"),
+        )
+        .to_owned()
+    })?;
     Ok(Some(document))
 }
 
@@ -1601,7 +1999,7 @@ pub fn used_before(root: &Path, hosts: &Value) -> bool {
 /// Run once after host detection, while host actions are locked out of the migration.
 pub fn prepare(root: &Path, hosts: &Value, detected: &Value) {
     if let Err(error) = migrate(root, detected, used_before(root, hosts)) {
-        eprintln!("无法迁移员工名单：{error}");
+        eprintln!("Failed to migrate members list: {error}");
     }
 }
 
@@ -1670,7 +2068,7 @@ pub fn confirm_host(root: &Path, id: &str, used: bool) -> Result<(), String> {
                 DisabledRead::Missing => Map::new(),
                 DisabledRead::Valid(providers) => providers,
                 DisabledRead::Corrupt { reason, .. } => {
-                    eprintln!("{DISABLED_FILE} 损坏：{reason}");
+                    eprintln!("{DISABLED_FILE} is corrupted: {reason}");
                     Map::new()
                 }
                 DisabledRead::IoError(error) => return Err(error),
@@ -1746,6 +2144,8 @@ fn permission_keys() -> Value {
         "antigravity": ["mode", "sandbox", "dangerously_skip_permissions"],
         "codex": ["approve_for_me", "dangerously_bypass_approvals_and_sandbox", "sandbox"],
         "deepseek": ["permission_mode"],
+        "opencode": ["permission_mode"],
+        "acp": ["permission_mode"],
         "pi": [],
     })
 }
@@ -1790,7 +2190,10 @@ pub fn state(root: &Path, refresh: bool) -> Value {
 fn validate_clis(clis: &Map<String, Value>) -> Result<(), String> {
     for (provider, cli) in clis {
         if !PROVIDERS.contains(&provider.as_str()) {
-            return Err(format!("不支持的 CLI：{provider}"));
+            return Err(format!(
+                "{}{provider}",
+                text("不支持的 CLI：", "Unsupported CLI: ")
+            ));
         }
         let fields = object(cli, &format!("clis.{provider}"))?;
         only(
@@ -1801,16 +2204,26 @@ fn validate_clis(clis: &Map<String, Value>) -> Result<(), String> {
         if let Some(source) = fields.get("executable_source")
             && (provider != "codex" || !matches!(source.as_str(), Some("desktop" | "standalone")))
         {
-            return Err(format!(
-                "clis.{provider}.executable_source 只支持 Codex 的 desktop 或 standalone"
-            ));
+            return Err(text(
+                &format!("clis.{provider}.executable_source 只支持 Codex 的 desktop 或 standalone"),
+                &format!("clis.{provider}.executable_source only supports desktop or standalone for Codex"),
+            )
+            .to_owned());
         }
-        let models = fields
-            .get("models")
-            .ok_or_else(|| format!("clis.{provider} 缺少 models"))?;
+        let models = fields.get("models").ok_or_else(|| {
+            text(
+                &format!("clis.{provider} 缺少 models"),
+                &format!("clis.{provider} is missing models"),
+            )
+            .to_owned()
+        })?;
         for (model, shared) in object(models, &format!("clis.{provider}.models"))? {
             if model.trim().is_empty() {
-                return Err(format!("clis.{provider} 的模型 ID 不能为空"));
+                return Err(text(
+                    &format!("clis.{provider} 的模型 ID 不能为空"),
+                    &format!("clis.{provider} model ID must not be empty"),
+                )
+                .to_owned());
             }
             let what = format!("{provider} / {model}");
             settings(shared, &what)?;
@@ -1829,16 +2242,34 @@ fn validate_pool(pool: &Value, models: &Map<String, Value>, provider: &str) -> R
     let pool = pool
         .as_array()
         .filter(|pool| !pool.is_empty())
-        .ok_or_else(|| format!("{what} 必须为非空数组"))?;
+        .ok_or_else(|| {
+            text(
+                &format!("{what} 必须为非空数组"),
+                &format!("{what} must be a non-empty array"),
+            )
+            .to_owned()
+        })?;
     for (index, model) in pool.iter().enumerate() {
-        let name = model
-            .as_str()
-            .ok_or_else(|| format!("{what} 只能含字符串"))?;
+        let name = model.as_str().ok_or_else(|| {
+            text(
+                &format!("{what} 只能含字符串"),
+                &format!("{what} must contain only strings"),
+            )
+            .to_owned()
+        })?;
         if !models.contains_key(name) {
-            return Err(format!("{what} 引用了未配置的模型 {name}"));
+            return Err(text(
+                &format!("{what} 引用了未配置的模型 {name}"),
+                &format!("{what} references unconfigured model {name}"),
+            )
+            .to_owned());
         }
         if pool[..index].contains(model) {
-            return Err(format!("{what} 重复列出模型 {name}"));
+            return Err(text(
+                &format!("{what} 重复列出模型 {name}"),
+                &format!("{what} lists duplicate model {name}"),
+            )
+            .to_owned());
         }
     }
     Ok(())
@@ -1877,14 +2308,21 @@ pub(crate) fn request(
     }
     if path == "/app/members" {
         return post(method, action, body, |payload| {
-            let fields = match object(&payload, "请求体")
-                .and_then(|fields| only(fields, &["base", "document"], "请求体").map(|()| fields))
+            let body_label = text("请求体", "Request body");
+            let fields = match object(&payload, body_label)
+                .and_then(|fields| only(fields, &["base", "document"], body_label).map(|()| fields))
             {
                 Ok(fields) => fields,
                 Err(error) => return crate::response::Response::error(400, &error),
             };
             let (Some(base), Some(document)) = (fields.get("base"), fields.get("document")) else {
-                return crate::response::Response::error(400, "请求体必须含 base 与 document");
+                return crate::response::Response::error(
+                    400,
+                    text(
+                        "请求体必须含 base 与 document",
+                        "Request body must contain base and document",
+                    ),
+                );
             };
             if let Err(error) =
                 crate::members::validate(base).and_then(|()| crate::members::validate(document))
@@ -1906,13 +2344,22 @@ pub(crate) fn request(
     if path == "/app/members/toggle" {
         return post(method, action, body, |payload| {
             let Some(provider) = payload.get("provider").and_then(Value::as_str) else {
-                return crate::response::Response::error(400, "缺少 provider");
+                return crate::response::Response::error(
+                    400,
+                    text("缺少 provider", "Missing provider"),
+                );
             };
             if !PROVIDERS.contains(&provider) {
-                return crate::response::Response::error(400, &format!("不支持的 CLI：{provider}"));
+                return crate::response::Response::error(
+                    400,
+                    &format!("{}{provider}", text("不支持的 CLI：", "Unsupported CLI: ")),
+                );
             }
             let Some(enable) = payload.get("enabled").and_then(Value::as_bool) else {
-                return crate::response::Response::error(400, "缺少 enabled");
+                return crate::response::Response::error(
+                    400,
+                    text("缺少 enabled", "Missing enabled"),
+                );
             };
             match crate::members::toggle_provider(root, provider, enable) {
                 Ok(result) => crate::response::Response::json(&result),

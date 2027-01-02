@@ -11,7 +11,7 @@
   let recent = null, recentTimer = null, published = null, follow = null, leaving = false, posting = false;
   // Numbers start from the clock, so a reloaded page never counts below what the last one sent.
   let sequence = Date.now();
-  // The office owns playback; the menu bar panel sends its clicks here too.
+  // The office owns playback; the menu bar panel can only stop it.
   const menu = AN.voiceMenu(document.querySelector?.("header.bar .bar-end"), command);
   const sameListen = target => Boolean(target && follow && follow.group === target.group
     && follow.room === (target.room || null)
@@ -57,10 +57,14 @@
     if (!response.ok) throw new Error(data.error || L("无法读取语音播报设置", "Failed to load voice settings"));
     return data;
   }
+  // The extension's switch as last announced: an answer asked for before it is out of date.
+  let announced = null;
   async function reload() {
     if (loading) return loading;
     loading = (async () => {
-      const next = await state();
+      let next = await state();
+      if (announced !== null && announced !== (next.extension !== false)) next = await state();
+      announced = null;
       loadedAt = Date.now();
       if (shownError?.source === "load") clearError();
       const previous = config;
@@ -214,7 +218,7 @@
     const id = m.forward?.message_id;
     if (!id) return null;
     const original = ctx.c.messages?.findLast(o => o.message_id === id);
-    if (!original) return { name: "原发言人", role: "" };
+    if (!original) return { name: L("原发言人", "Original speaker"), role: "" };
     if (original.kind === "forward") return source(original, ctx);
     if (original.speaker?.role === "manager") return { name: L("主管", "Supervisor"), role: "" };
     return person(original.speaker || {}, ctx, original);
@@ -307,8 +311,13 @@
     if (response.status === 204) return null;
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      const message = data.error || L("语音播报合成失败", "Voice synthesis failed");
-      throw Object.assign(new Error(message), { configuration: /未配置|尚未开启|密钥|API.?key|401|403|unauthorized|authentication/i.test(message) });
+      const message = AN.i18nCodes?.errorMessage?.(data, L("语音播报合成失败", "Voice synthesis failed"))
+        || data.error
+        || L("语音播报合成失败", "Voice synthesis failed");
+      const configuration = AN.i18nCodes?.isVoiceConfigError
+        ? AN.i18nCodes.isVoiceConfigError(data.code, data.error)
+        : /\b(api.?key|401|403|unauthorized|authentication)\b/i.test(message);
+      throw Object.assign(new Error(message), { code: data.code || null, configuration });
     }
     const notice = response.headers.get("X-AgentNave-Notice");
     if (notice) job.notice = decodeURIComponent(notice);
@@ -587,8 +596,8 @@
   }
   const contextOf = chat => ({ c: chat, desks: new Map([...(chat.desks || []), ...(chat.optimized?.desks || [])].map(d => [d.key, d])),
     rooms: new Map((chat.rooms || []).map(r => [r.id, r])) });
-  // Listening to a workspace, a meeting or a private chat, picked in the office or the menu bar
-  // panel, even while that view or the office is hidden.
+  // Listening to a workspace, a meeting or a private chat, picked in the office, even while that
+  // view or the office is hidden.
   function followedIn(chat, session) {
     const shown = session.shown && new Set(session.shown(chat).map(m => m.id));
     return m => chat.group === session.group && (shown ? shown.has(m.id) : session.desk ? privateMessage(m, session.desk) : !session.room || m.conversation === session.room);
@@ -759,8 +768,7 @@
     channelContext = ctx;
     publish();
   }
-  // What the top bar control draws, here and in the menu bar panel: the clip playing first, then
-  // what is queued.
+  // What the top bar control draws: the clip playing first, then what is queued.
   function snapshot() {
     const jobs = [...(current ? [current] : []), ...queue];
     if (recent && (jobs.length || follow)) { clearTimeout(recentTimer); recent = null; }
@@ -788,9 +796,9 @@
     drawListen();
     const snap = snapshot();
     menu.render(snap);
-    // The panel needs only the album playing; queue changes alone are not sent.
+    // The panel asks only whether something plays or is listened to; queue changes alone are not sent.
     const text = JSON.stringify({ ...snap, jobs: snap.jobs.slice(0, 1) });
-    // Before its settings load the office has nothing to tell; a waiting click needs them.
+    // Before its settings load the office has nothing to tell.
     if (leaving || !config && !shownError || text === published) return;
     published = text;
     // Once per turn, numbered, so a clip ending and the next starting arrive as one, in order.
@@ -823,12 +831,7 @@
     } catch (failure) { error(failure.message, "save"); }
     finally { changed(); }
   }
-  // The panel's click brings the window up as it arrives; a list rebuilt before that stays unpainted.
-  function whenShown(run) {
-    if (document.hidden) document.addEventListener("visibilitychange", () => whenShown(run), { once: true });
-    else run();
-  }
-  // A click on the top bar control, here or in the menu bar panel.
+  // A click on the top bar control; the menu bar panel's only one is to stop everything.
   function command(kind, value) {
     if (kind === "toggle") void (paused ? resume() : pause());
     else if (kind === "next") next();
@@ -840,8 +843,8 @@
       if (AN.navigate) AN.navigate("/settings/#voice-settings");
       else location.href = AN.href ? AN.href("/settings/#voice-settings") : "/settings/#voice-settings";
     }
-    else if (kind === "open") whenShown(() => openAlbum(value));
-    else if (kind === "locate") whenShown(() => { AN.officeSettings?.close(); window.dispatchEvent(new CustomEvent("agentnave:voice-locate", { detail: value })); });
+    else if (kind === "open") openAlbum(value);
+    else if (kind === "locate") { AN.officeSettings?.close(); window.dispatchEvent(new CustomEvent("agentnave:voice-locate", { detail: value })); }
     else if (kind === "listen") void listen(value);
     else if (kind === "unlisten") keepAfterStop(() => unlisten());
     else if (kind === "play") {
@@ -877,7 +880,7 @@
     const reading = (current || paused && queue[0])?.id === m.id;
     const idleLabel = L("读摘要", "Read summary");
     AN.setText(rec.readLabel, reading ? paused ? L("继续", "Resume") : L("暂停", "Pause") : idleLabel);
-    const title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音中开启语音播报并配置音色引擎", "Enable voice readout and configure an engine in Settings → Voice");
+    const title = reading ? paused ? L("继续朗读", "Resume reading") : L("暂停朗读", "Pause reading") : ready() ? idleLabel : L("请在设置 → 语音播报中配置音色引擎和 API 密钥", "Configure a voice engine and API key in Settings → Voice playback");
     AN.setAttr(rec.read, "title", title);
     AN.setAttr(rec.read, "aria-label", title);
     AN.setAttr(rec.read, "aria-pressed", String(Boolean(reading)));
@@ -915,6 +918,25 @@
     }
   }
   document.addEventListener("visibilitychange", expire);
+  // Turning the extension off silences the office at once; the settings read after it hides the controls.
+  window.addEventListener("agentnave:extensions", ({ detail }) => {
+    if (typeof detail?.voice !== "boolean") return;
+    if (loading) announced = detail.voice;
+    if (!config || detail.voice === (config.extension !== false)) return;
+    if (!detail.voice) {
+      config = { ...config, extension: false, enabled: false };
+      unlisten(false);
+      clearTimeout(recentTimer); recent = null;
+      halted = false; failures = 0; clearError();
+      stop();
+    }
+    void AN.voice.refresh();
+  });
+  window.addEventListener("agentnave:language", () => {
+    drawListen();
+    publish();
+    window.dispatchEvent(new Event("agentnave:voice"));
+  });
   // Leaving the page publishes nothing more: the tray has already cleared what it showed.
   window.addEventListener("pagehide", () => { leaving = true; unlisten(false); stop(false); });
   AN.voice = { ingest, decorate, controls, stop, beforeAnswers,

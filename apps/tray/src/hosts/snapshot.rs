@@ -1,5 +1,32 @@
 use super::*;
 
+fn host_display(host: &Host) -> Value {
+    if host.id == "workbuddy" {
+        return json!({"kind": "desktop", "base": "WorkBuddy"});
+    }
+    if host.id == "claude-desktop" {
+        return json!({"kind": "desktop", "base": "Claude"});
+    }
+    if let Some(folder) = host.id.strip_prefix("codex@") {
+        return json!({"kind": "folder", "base": "Codex", "detail": folder});
+    }
+    if split::is_t3_antigravity_row(host.id) {
+        let detail = host
+            .label
+            .split_once("\u{00b7} ")
+            .and_then(|(_, rest)| rest.strip_suffix('\u{ff09}'));
+        return json!({"kind": "t3", "base": "Antigravity", "detail": detail});
+    }
+    if split::is_account_row(host.id) {
+        let detail = host
+            .label
+            .split_once('\u{ff08}')
+            .and_then(|(_, rest)| rest.strip_suffix('\u{ff09}'));
+        return json!({"kind": "account", "base": "Claude", "detail": detail});
+    }
+    json!({"kind": "plain", "base": host.label})
+}
+
 pub(super) fn read_user_layers(host: &Host) -> Vec<Result<Document, String>> {
     host.user_layers.iter().map(|p| host.read_at(p)).collect()
 }
@@ -139,7 +166,7 @@ impl Hosts {
         if path.components().count() != 1 {
             return "unknown";
         }
-        let env = entry.get("env");
+        let env = entry.get(host.env_key());
         let effective = if env.is_some_and(|e| e.get("PATH").is_some()) {
             env.and_then(|e| e["PATH"].as_str())
         } else {
@@ -202,6 +229,7 @@ impl Hosts {
                 "claude" | "codebuddy" | "workbuddy" => &[".mcp.json"],
                 "grok" => &[".grok/config.toml"],
                 "pi" => &[".pi/mcp.json"],
+                "opencode" => &["opencode.json", "opencode.jsonc"],
                 "zcode" => &["zcode.json", ".zcode/config.json"],
                 _ => &[],
             };
@@ -261,7 +289,10 @@ impl Hosts {
         {
             Some(attention(
                 "root_unconfirmed",
-                "还没确认配置目录，暂不自动接入。点「刷新检测」重试，或在「更多信息」里指定根目录",
+                text(
+                    "还没确认配置目录，暂不自动接入。点「刷新检测」重试，或在「更多信息」里指定根目录",
+                    "Automatic connection is paused until the configuration directory is confirmed. Click Refresh to retry or set the root directory under More info",
+                ),
             ))
         } else {
             None
@@ -321,8 +352,9 @@ impl Hosts {
         let command = entry.and_then(|e| host.command(e));
         let kind = command.map(entry_kind);
         let command_state = entry.map(|e| self.command_state(host, e));
+        let env_key = host.env_key();
         let has_env = entry.is_some_and(|e| {
-            e["env"]["AGENTNAVE_HOST"] == host.boss && e["env"]["AGENTNAVE_HOST_APP"] == host.id
+            e[env_key]["AGENTNAVE_HOST"] == host.boss && e[env_key]["AGENTNAVE_HOST_APP"] == host.id
         });
         let layers = self.layers_with(host, layer_docs, document);
         let has_entry = entry.is_some()
@@ -342,7 +374,10 @@ impl Hosts {
                 (command_state == Some("missing")).then(|| {
                     attention(
                         "command_missing",
-                        "配置里的 agentnave 启动命令不存在或不可执行，点「重试接入」可自动修复",
+                        text(
+                            "配置里的 agentnave 启动命令不存在或不可执行，点「重试接入」可自动修复",
+                            "The configured agentnave command is missing or cannot run. Click Retry connection to repair it",
+                        ),
                     )
                 })
             });
@@ -412,10 +447,10 @@ impl Hosts {
         } else {
             json!({"state":"unknown","copies":[]})
         };
-        json!({"id":host.id,"boss":host.boss,"default_host_cli":crate::providers::default_host_cli(host.id),"mark":host.id.split('@').next(),"label":host.label,"installed":installed,"detect_source":source,"app_path":app_path,"clients":clients,"status":status,
+        json!({"id":host.id,"boss":host.boss,"default_host_cli":crate::providers::default_host_cli(host.id),"mark":host.id.split('@').next(),"label":host.label,"display":host_display(host),"installed":installed,"detect_source":source,"app_path":app_path,"clients":clients,"status":status,
             "entry":kind,"command":command,"command_state":command_state,"has_host_env":has_env,"config_path":host.config,"root":{"path":host.root.path,"source":host.root.source},
             "layers":layers,"shadowed_by":shadowed,"tested":matches!(host.boss, "codex" | "claude" | "codebuddy" | "workbuddy" | "grok" | "antigravity" | "pi" | "deepseek" | "hermes"),"skill":skill,"skills":skills,"reload":reload,"fault":self.fault_state_in(rows, host, entry),
-            "reload_hint":reload_hint(host.id),"reopen":reopen::instructions(host),"copy_actions":reopen::copy_actions(host),"cli_copy_stop":cfg!(unix),"trust":trust_hint(host.boss).trim_start_matches('；'),"launcher":self.launcher_note_from(host, layer_docs),"attention":attention,"last_action":self.actions.get(host.id),"first_seen":self.settings[host.id]["first_seen"].as_str().unwrap_or(&self.detected_at)})
+            "reload_hint":reload_hint(host.id),"reopen":reopen::instructions(host),"reopen_codes":reopen::instruction_codes(host),"copy_actions":reopen::copy_actions(host),"cli_copy_stop":cfg!(unix),"trust":trust_hint(host.boss).trim_start_matches(text("；", ". ")),"launcher":self.launcher_note_from(host, layer_docs),"attention":attention,"last_action":self.actions.get(host.id),"first_seen":self.settings[host.id]["first_seen"].as_str().unwrap_or(&self.detected_at)})
     }
     pub fn cached_snapshot(&self) -> &Value {
         &self.cached
@@ -444,7 +479,9 @@ impl Hosts {
                 .iter()
                 .any(|h| h["status"] != "absent" && h["mark"] == state["mark"]);
             if !shown && !absent.iter().any(|h| h["mark"] == state["mark"]) {
-                absent.push(json!({"mark":state["mark"],"label":state["label"]}));
+                absent.push(
+                    json!({"mark":state["mark"],"label":state["label"],"display":state["display"]}),
+                );
             }
         }
         let hosts: Vec<_> = states
@@ -456,7 +493,8 @@ impl Hosts {
     pub fn reveal_backups(&self) -> Result<Value, String> {
         let path = self.context.app.join("backups");
         safe_path(&path, &self.context.home)?;
-        fs::create_dir_all(&path).map_err(|_| "无法创建备份目录")?;
+        fs::create_dir_all(&path)
+            .map_err(|_| text("无法创建备份目录", "Cannot create the backup directory"))?;
         #[cfg(target_os = "macos")]
         let program = "/usr/bin/open";
         #[cfg(target_os = "windows")]
@@ -471,8 +509,10 @@ impl Hosts {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         crate::temp_dir::apply_to_command(&mut command);
-        command.spawn().map_err(|_| "无法打开备份目录")?;
-        Ok(json!({"ok":true,"message":"已打开备份目录"}))
+        command
+            .spawn()
+            .map_err(|_| text("无法打开备份目录", "Cannot open the backup directory"))?;
+        Ok(json!({"ok":true,"message":text("已打开备份目录", "Backup directory opened")}))
     }
     pub fn service(&self) -> Value {
         let env = crate::update::active_tools(&self.context.app)

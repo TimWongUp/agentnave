@@ -1,6 +1,7 @@
 //! Helpers for files that hold secrets, shared by the voice and decision-model settings: writing a
 //! file only the current user can read, and showing a saved key back in masked form.
 
+use crate::preferences::general::text;
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -27,7 +28,13 @@ pub(crate) fn write_private_json(root: &Path, name: &str, value: &Value) -> Resu
         file.persist(root.join(name)).map_err(|e| e.error)?;
         Ok(())
     };
-    save().map_err(|_| format!("无法保存 {name}"))
+    save().map_err(|_| {
+        text(
+            &format!("无法保存 {name}"),
+            &format!("Failed to save {name}"),
+        )
+        .to_owned()
+    })
 }
 
 /// Windows has no file mode to copy: remove inherited access and grant the current user alone
@@ -36,7 +43,10 @@ pub(crate) fn write_private_json(root: &Path, name: &str, value: &Value) -> Resu
 fn restrict_windows_acl(path: &Path) -> std::io::Result<()> {
     let user = std::env::var("USERNAME").unwrap_or_default();
     if user.trim().is_empty() {
-        return Err(std::io::Error::other("无法限制密钥文件权限"));
+        return Err(std::io::Error::other(text(
+            "无法限制密钥文件权限",
+            "Failed to restrict key file permissions",
+        )));
     }
     let icacls = std::env::var_os("SystemRoot")
         .map(|root| std::path::PathBuf::from(root).join(r"System32\icacls.exe"))
@@ -63,7 +73,10 @@ fn restrict_windows_acl(path: &Path) -> std::io::Result<()> {
     if run(&user)?.success() {
         Ok(())
     } else {
-        Err(std::io::Error::other("无法限制密钥文件权限"))
+        Err(std::io::Error::other(text(
+            "无法限制密钥文件权限",
+            "Failed to restrict key file permissions",
+        )))
     }
 }
 

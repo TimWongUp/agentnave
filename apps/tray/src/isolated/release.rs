@@ -1,5 +1,6 @@
 //! Explicit deletion and interrupted-release recovery for isolated directories.
 
+use crate::preferences::general::text;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,7 +59,11 @@ fn remove_managed_branch(
         .iter()
         .any(|w| w.branch_ref.as_deref() == Some(record.branch_ref.as_str()))
     {
-        return Err("受管分支仍在另一个 worktree 中检出".to_owned());
+        return Err(text(
+            "受管分支仍在另一个 worktree 中检出",
+            "The managed branch is still checked out in another worktree",
+        )
+        .to_owned());
     }
     let target = format!("{}^{{commit}}", record.branch_ref);
     let current = String::from_utf8_lossy(
@@ -74,10 +79,19 @@ fn remove_managed_branch(
     .into_owned();
     if current != expected_oid {
         let short = &current[..current.len().min(12)];
-        return Ok(Some(format!(
-            "受管分支 {} 已保留：检查后分支移动到了 {short}，因此未删除。",
-            record.branch()
-        )));
+        return Ok(Some(
+            text(
+                &format!(
+                    "受管分支 {} 已保留：检查后分支移动到了 {short}，因此未删除。",
+                    record.branch()
+                ),
+                &format!(
+                    "Managed branch {} was kept because it moved to {short} after inspection.",
+                    record.branch()
+                ),
+            )
+            .to_owned(),
+        ));
     }
     git.run(
         main_root,
@@ -130,10 +144,21 @@ pub(super) fn remove_registered_worktree(
         if entry.branch_ref.as_deref() != Some(record.branch_ref.as_str())
             || entry.head_oid.as_deref() != Some(expected_oid)
         {
-            return Err("删除过程中 worktree 的分支或 HEAD 发生变化".to_owned());
+            return Err(text(
+                "删除过程中 worktree 的分支或 HEAD 发生变化",
+                "The worktree branch or HEAD changed during deletion",
+            )
+            .to_owned());
         }
         if is_link(&wt_path) || is_link(&main_root.join(WORKTREES_DIR_NAME)) {
-            return Err(format!("删除前发现不安全链接：{}", wt_path.display()));
+            return Err(format!(
+                "{}{}",
+                text(
+                    "删除前发现不安全链接：",
+                    "Unsafe link found before deletion: "
+                ),
+                wt_path.display()
+            ));
         }
         let wt_str = wt_path.to_string_lossy();
         let mut args = vec!["worktree", "remove"];
@@ -143,10 +168,16 @@ pub(super) fn remove_registered_worktree(
         args.extend(["--", wt_str.as_ref()]);
         git.run_filters_from(main_root, &args, &[0], &[wt_path.as_path()])?;
     } else if wt_path.exists() || is_link(&wt_path) {
-        return Err(format!(
-            "路径 {} 仍存在但未在 Git worktree 中登记，拒绝递归删除",
-            wt_path.display()
-        ));
+        return Err(text(
+            &format!(
+                "路径 {} 仍存在但未在 Git worktree 中登记，拒绝递归删除",
+                wt_path.display()
+            ),
+            &format!(
+                "Refusing to recursively delete {} because it exists but is not registered as a Git worktree",
+                wt_path.display()
+            ),
+        ).to_owned());
     }
     Ok(())
 }
@@ -161,7 +192,11 @@ fn complete_deletion_locked(
     remove_orphan: bool,
 ) -> Result<Option<String>, String> {
     if has_active_leases(common_dir, &record.id)? {
-        return Err("存在活跃租约，不能完成删除".to_owned());
+        return Err(text(
+            "存在活跃租约，不能完成删除",
+            "Cannot finish deletion while a lease is active",
+        )
+        .to_owned());
     }
     let wt_path = PathBuf::from(&record.worktree_path);
     verify_worktree_container(&wt_path, main_root, &record.id)?;
@@ -190,12 +225,20 @@ pub(super) fn collapse_locked(
     expected_oid: &str,
 ) -> Result<(), String> {
     if has_active_leases(common_dir, &record.id)? {
-        return Err("存在活跃租约，不能收起".to_owned());
+        return Err(text(
+            "存在活跃租约，不能收起",
+            "Cannot collapse the directory while a lease is active",
+        )
+        .to_owned());
     }
     verify_worktree_container(&PathBuf::from(&record.worktree_path), main_root, &record.id)?;
     remove_registered_worktree(git, record, main_root, expected_oid, false)?;
     if !store.mark_collapsed(&record.id, &now_iso())? {
-        return Err("隔离目录状态已变化，登记未能改为已收起".to_owned());
+        return Err(text(
+            "隔离目录状态已变化，登记未能改为已收起",
+            "The Isolated directory changed and could not be marked as collapsed",
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -225,7 +268,13 @@ pub(super) fn remove_whole_locked(
         "collapsed",
     ) {
         Ok(true) => {}
-        Ok(false) => return Err("隔离目录状态已变化，已收起但未删除分支".to_owned()),
+        Ok(false) => {
+            return Err(text(
+                "隔离目录状态已变化，已收起但未删除分支",
+                "The Isolated directory changed. It was collapsed, but the branch was kept",
+            )
+            .to_owned());
+        }
         Err(e) => return Err(e),
     }
     complete_deletion_locked(git, store, record, main_root, common_dir, head_oid, false)
@@ -262,7 +311,11 @@ fn verify_rollback_worktree(
         if entry.branch_ref.as_deref() != Some(record.branch_ref.as_str())
             || entry.head_oid.as_deref() != Some(expected_head)
         {
-            return Err("未完成的 worktree 分支或 HEAD 已偏离起点".to_owned());
+            return Err(text(
+                "未完成的 worktree 分支或 HEAD 已偏离起点",
+                "The unfinished worktree's branch or HEAD moved from its starting point",
+            )
+            .to_owned());
         }
         if wt_path.is_dir() {
             let linked = if record.worktree_git_dir.is_some() {
@@ -271,7 +324,11 @@ fn verify_rollback_worktree(
                 foreign_link_valid(wt_path)
             };
             if !linked {
-                return Err("未完成的目录不是有效的 git worktree".to_owned());
+                return Err(text(
+                    "未完成的目录不是有效的 git worktree",
+                    "The unfinished directory is not a valid Git worktree",
+                )
+                .to_owned());
             }
             verify_worktree_root(git, wt_path)?;
             if never_checked_out(git, wt_path)? {
@@ -280,29 +337,51 @@ fn verify_rollback_worktree(
                     .flatten()
                     .any(|e| e.file_name() != ".git");
                 if has_other {
-                    return Err("未检出的 worktree 目录里已有额外文件".to_owned());
+                    return Err(text(
+                        "未检出的 worktree 目录里已有额外文件",
+                        "The worktree directory contains extra files before checkout",
+                    )
+                    .to_owned());
                 }
             } else {
                 check_hidden_index_flags(git, wt_path)?;
                 let status_raw = git.run(wt_path, STATUS_ARGS, &[0], &[])?.stdout;
                 if !status_raw.is_empty() {
-                    return Err("未完成的 worktree 包含未提交的源码改动".to_owned());
+                    return Err(text(
+                        "未完成的 worktree 包含未提交的源码改动",
+                        "The unfinished worktree contains uncommitted source changes",
+                    )
+                    .to_owned());
                 }
                 let nested = nested_repositories(git, wt_path, &status_raw)?;
                 if !nested.repos.is_empty() {
-                    return Err(format!(
-                        "未完成的 worktree 包含嵌套仓库（{}）",
-                        nested.repos.join("、")
-                    ));
+                    return Err(text(
+                        &format!(
+                            "未完成的 worktree 包含嵌套仓库（{}）",
+                            nested.repos.join("、")
+                        ),
+                        &format!(
+                            "The unfinished worktree contains nested repositories ({})",
+                            nested.repos.join(", ")
+                        ),
+                    )
+                    .to_owned());
                 }
                 if nested.truncated {
                     return Err(
-                        "未完成的 worktree 目录条目过多，无法确认是否包含嵌套仓库".to_owned()
+                        text(
+                            "未完成的 worktree 目录条目过多，无法确认是否包含嵌套仓库",
+                            "The unfinished worktree has too many entries to check for nested repositories",
+                        ).to_owned()
                     );
                 }
             }
         } else if wt_path.exists() {
-            return Err(format!("路径 {} 不是目录", wt_path.display()));
+            return Err(text(
+                &format!("路径 {} 不是目录", wt_path.display()),
+                &format!("Path {} is not a directory", wt_path.display()),
+            )
+            .to_owned());
         }
         let wt_str = wt_path.to_string_lossy();
         git.run(
@@ -312,7 +391,11 @@ fn verify_rollback_worktree(
             &[],
         )?;
     } else if wt_path.exists() {
-        return Err(format!("路径 {} 存在未登记目录", wt_path.display()));
+        return Err(text(
+            &format!("路径 {} 存在未登记目录", wt_path.display()),
+            &format!("An unregistered directory exists at {}", wt_path.display()),
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -326,11 +409,19 @@ fn rollback_rebuilding_collapsed_locked(
         verify_managed_branch_ref(record)?;
         let (main_root, common_dir) = verify_repo_identity_with_base(git, record, false)?;
         if has_active_leases(&common_dir, &record.id)? {
-            return Err("未完成重建的隔离目录仍有活跃租约".to_owned());
+            return Err(text(
+                "未完成重建的隔离目录仍有活跃租约",
+                "The partially rebuilt Isolated directory still has active leases",
+            )
+            .to_owned());
         }
         let wt_path = PathBuf::from(&record.worktree_path);
         if is_link(&wt_path) {
-            return Err(format!("存在不安全链接：{}", wt_path.display()));
+            return Err(format!(
+                "{}{}",
+                text("存在不安全链接：", "Unsafe link found: "),
+                wt_path.display()
+            ));
         }
         let tip = if ref_exists(git, &main_root, &record.branch_ref)? {
             let target = format!("{}^{{commit}}", record.branch_ref);
@@ -357,7 +448,7 @@ fn rollback_rebuilding_collapsed_locked(
         Ok(()) => json!({
             "id": record.id,
             "status": "collapsed",
-            "message": "已回滚未完成的重建，恢复为已收起状态并保留受管分支",
+            "message": text("已回滚未完成的重建，恢复为已收起状态并保留受管分支", "The incomplete rebuild was rolled back. The directory is collapsed again and the managed branch was kept"),
         }),
         Err(detail) => {
             let _ = store.mark_attention(
@@ -380,11 +471,19 @@ fn rollback_creating_locked(git: &GitRunner, store: &WorktreeStore, record: &Rec
         verify_managed_branch_ref(record)?;
         let (main_root, common_dir) = verify_repo_identity(git, record)?;
         if has_active_leases(&common_dir, &record.id)? {
-            return Err("未完成创建的隔离目录仍有活跃租约".to_owned());
+            return Err(text(
+                "未完成创建的隔离目录仍有活跃租约",
+                "The partially created Isolated directory still has active leases",
+            )
+            .to_owned());
         }
         let wt_path = PathBuf::from(&record.worktree_path);
         if is_link(&wt_path) {
-            return Err(format!("存在不安全链接：{}", wt_path.display()));
+            return Err(format!(
+                "{}{}",
+                text("存在不安全链接：", "Unsafe link found: "),
+                wt_path.display()
+            ));
         }
         verify_rollback_worktree(
             git,
@@ -408,7 +507,11 @@ fn rollback_creating_locked(git: &GitRunner, store: &WorktreeStore, record: &Rec
                 .iter()
                 .any(|w| w.branch_ref.as_deref() == Some(record.branch_ref.as_str()))
             {
-                return Err("受管分支仍在另一个 worktree 中检出".to_owned());
+                return Err(text(
+                    "受管分支仍在另一个 worktree 中检出",
+                    "The managed branch is still checked out in another worktree",
+                )
+                .to_owned());
             }
             git.run(
                 &main_root,
@@ -428,7 +531,9 @@ fn rollback_creating_locked(git: &GitRunner, store: &WorktreeStore, record: &Rec
         Ok(())
     };
     match attempt() {
-        Ok(()) => json!({"id": record.id, "status": "deleted", "message": "已删除隔离目录"}),
+        Ok(()) => {
+            json!({"id": record.id, "status": "deleted", "message": text("已删除隔离目录", "Isolated directory deleted")})
+        }
         Err(detail) => {
             let _ = store.mark_attention(
                 &record.id,
@@ -451,7 +556,16 @@ pub(super) fn with_locked_record(
     let store = WorktreeStore::new(root);
     let initial = match store.get(isolation_id) {
         Ok(Some(rec)) if rec.workspace_id == workspace_id => rec,
-        Ok(_) => return outcome(isolation_id, "not_found", "隔离目录已不存在"),
+        Ok(_) => {
+            return outcome(
+                isolation_id,
+                "not_found",
+                text(
+                    "隔离目录已不存在",
+                    "The Isolated directory no longer exists",
+                ),
+            );
+        }
         Err(e) => return outcome(isolation_id, "blocked", &e),
     };
     let common_dir = PathBuf::from(&initial.repo_common_dir);
@@ -459,7 +573,11 @@ pub(super) fn with_locked_record(
         return outcome(
             isolation_id,
             "blocked",
-            &format!("Git 公共目录不可用：{}", common_dir.display()),
+            &format!(
+                "{}{}",
+                text("Git 公共目录不可用：", "Git common directory unavailable: "),
+                common_dir.display()
+            ),
         );
     }
     let _lock = match acquire_repo_lock(&common_dir, REPO_LOCK_TIMEOUT) {
@@ -468,11 +586,29 @@ pub(super) fn with_locked_record(
     };
     let record = match store.get(isolation_id) {
         Ok(Some(rec)) if rec.workspace_id == workspace_id => rec,
-        Ok(_) => return outcome(isolation_id, "not_found", "隔离目录已不存在"),
+        Ok(_) => {
+            return outcome(
+                isolation_id,
+                "not_found",
+                text(
+                    "隔离目录已不存在",
+                    "The Isolated directory no longer exists",
+                ),
+            );
+        }
         Err(e) => return outcome(isolation_id, "blocked", &e),
     };
     match has_active_leases(&common_dir, isolation_id) {
-        Ok(true) => return outcome(isolation_id, "in_use", "隔离目录正在被任务使用，不能删除"),
+        Ok(true) => {
+            return outcome(
+                isolation_id,
+                "in_use",
+                text(
+                    "隔离目录正在被任务使用，不能删除",
+                    "Cannot delete the Isolated directory while a task is using it",
+                ),
+            );
+        }
         Ok(false) => {}
         Err(e) => return outcome(isolation_id, "blocked", &e),
     }
@@ -551,7 +687,11 @@ fn delete_snapshot_locked(
     snap: &super::inspect::Snapshot,
 ) -> Value {
     let Some((main_root, common_dir)) = repo_dirs else {
-        return outcome(&record.id, "blocked", "缺少仓库上下文");
+        return outcome(
+            &record.id,
+            "blocked",
+            text("缺少仓库上下文", "Repository context is missing"),
+        );
     };
     let delete_oid = if snap.orphan {
         record
@@ -572,7 +712,16 @@ fn delete_snapshot_locked(
         &record.state,
     ) {
         Ok(true) => {}
-        Ok(false) => return outcome(&record.id, "blocked", "隔离目录状态已变化，请重试"),
+        Ok(false) => {
+            return outcome(
+                &record.id,
+                "blocked",
+                text(
+                    "隔离目录状态已变化，请重试",
+                    "The Isolated directory has changed. Try again",
+                ),
+            );
+        }
         Err(e) => return outcome(&record.id, "blocked", &e),
     }
     match complete_deletion_locked(
@@ -588,7 +737,7 @@ fn delete_snapshot_locked(
             "id": record.id,
             "status": "deleted",
             "reason": note,
-            "message": note.unwrap_or_else(|| "已删除隔离目录".to_owned()),
+            "message": note.unwrap_or_else(|| text("已删除隔离目录", "Isolated directory deleted").to_owned()),
         }),
         Err(detail) => {
             let _ =
@@ -628,7 +777,10 @@ pub(crate) fn delete(
             return snap.to_confirm_json(
                 "confirmation_required",
                 record,
-                Some("目录状态已变化或确认已过期，请核对最新情况后再次确认"),
+                Some(text(
+                    "目录状态已变化或确认已过期，请核对最新情况后再次确认",
+                    "The directory changed or confirmation expired. Review its current state and confirm again",
+                )),
             );
         }
         if snap.rollback_only {
@@ -642,13 +794,20 @@ pub(crate) fn delete(
                     return match store.get(&record.id) {
                         Ok(Some(creating)) => rollback_creating_locked(git, store, &creating),
                         Ok(None) => {
-                            json!({"id": record.id, "status": "deleted", "message": "已删除隔离目录"})
+                            json!({"id": record.id, "status": "deleted", "message": text("已删除隔离目录", "Isolated directory deleted")})
                         }
                         Err(e) => outcome(&record.id, "needs_attention", &e),
                     };
                 }
                 Ok(false) => {
-                    return outcome(&record.id, "blocked", "隔离目录状态已变化，请重试");
+                    return outcome(
+                        &record.id,
+                        "blocked",
+                        text(
+                            "隔离目录状态已变化，请重试",
+                            "The Isolated directory has changed. Try again",
+                        ),
+                    );
                 }
                 Err(e) => return outcome(&record.id, "blocked", &e),
             }

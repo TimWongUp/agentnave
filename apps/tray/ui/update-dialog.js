@@ -151,14 +151,30 @@
 
   function blockerList(blockers) {
     if (!Array.isArray(blockers) || !blockers.length) return [];
-    return [h("ul.upd-list", {}, ...blockers.map((item) => h("li", {}, `${item.summary || ""} — ${item.action || ""}`)))];
+    return [h("ul.upd-list", {}, ...blockers.map((item) => {
+      const rendered = AN.i18nCodes?.updateBlocker?.(item) || { summary: item.summary || "", action: item.action || "" };
+      return h("li", {}, `${rendered.summary || ""} — ${rendered.action || ""}`);
+    }))];
+  }
+
+  function localizedNotes(item) {
+    const lang = document.documentElement.lang.startsWith("en") ? "en" : "zh";
+    const i18n = item?.notes_i18n;
+    if (i18n && typeof i18n === "object") {
+      const picked = typeof i18n[lang] === "string" ? i18n[lang].trim() : "";
+      if (picked) return picked;
+    }
+    return typeof item?.notes === "string" ? item.notes : "";
   }
 
   function failure(update) {
     const blocked = Array.isArray(update.blockers) && update.blockers.length > 0;
+    const summaryText = blocked
+      ? L("存在未结工作，已暂缓更新。请先处理以下项目后再重试：", "Update deferred due to unsettled work. Resolve the items below and try again:")
+      : friendlyError(update.error, L("更新失败，请稍后重试。", "Update failed. Please try again later."));
     const body = [
       ...(update.step ? [stepList(update, 0, true)] : []),
-      h("p.upd-p.upd-error", {}, friendlyError(update.error, L("更新失败，请稍后重试。", "Update failed. Please try again later."))),
+      h("p.upd-p.upd-error", {}, summaryText),
       ...blockerList(update.blockers),
     ];
     const retryAction = update.version ? () => apply(update.version, false) : () => run(true);
@@ -188,7 +204,7 @@
             running = false;
             if (service.blockers?.length) {
               return show(L("服务升级已暂缓", "Service upgrade deferred"), [
-                h("p.upd-p.upd-error", {}, friendlyError(service.error, L("存在未结工作，已暂缓升级。", "Unsettled work found; upgrade deferred."))),
+                h("p.upd-p.upd-error", {}, L("存在未结工作，已暂缓升级。请先处理以下项目后再重试：", "Service upgrade deferred due to unsettled work. Resolve the items below and try again:")),
                 ...blockerList(service.blockers),
               ], [[L("关闭", "Close"), close], [L("重试升级", "Retry upgrade"), () => apply(status.version, true), true]]);
             }
@@ -246,8 +262,9 @@
       if (["upgrading", "installing"].includes(status?.service?.state)) return follow(status, true);
       if (update?.state === "failed" && (update.step || update.blockers?.length)) return failure(update);
       if (status?.guard?.state === "service_upgraded") {
+        const targetVer = status.guard.target_version || "";
         return show(L("等待完成 App 更新", "Finish App update"), [
-          h("p.upd-p.upd-error", {}, status.guard.message || L(`本机服务已升级至 v${status.guard.target_version}，但 App 尚未完成更新，已暂停新工作。`, `Local service is upgraded to v${status.guard.target_version}, but the App update is incomplete. New work is paused.`)),
+          h("p.upd-p.upd-error", {}, L(`本机服务已升级至 v${targetVer}，但 App 尚未完成更新，已暂停新工作。`, `Local service is upgraded to v${targetVer}, but the App update is incomplete. New work is paused.`)),
         ], [[L("稍后", "Later"), close], [L("重试更新", "Retry update"), () => run(true), true]]);
       }
     }
@@ -263,7 +280,7 @@
       status = await post(quiet ? "/app/update/check?quiet=1" : "/app/update/check");
     } catch (error) {
       if (check.cancelled) return void load("/app/status").then(done, () => {});
-      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(error.message, L("请检查网络后重试。", "Please check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
+      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(error.message, L("请检查网络后重试。", "Check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
     }
     done(status);
     if (check.cancelled) return;
@@ -271,13 +288,13 @@
     const service = status.service;
     if (update?.state === "installing") return follow(status, false);
     if (update?.state === "failed")
-      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(update.error, L("请检查网络后重试。", "Please check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
+      return show(L("检查更新失败", "Update check failed"), [h("p.upd-p.upd-error", {}, friendlyError(update.error, L("请检查网络后重试。", "Check your network and try again.")))], [[L("关闭", "Close"), close], [L("重试", "Retry"), () => run(true), true]]);
     if (update?.state === "available") {
       const items = update.notes?.items || [];
       const link = update.notes?.link;
       const notes = [
         ...(items.length
-          ? items.map((item) => h("section.upd-ver", {}, h("h3.upd-v", {}, `v${item.version}`), ...notesNode(item.notes)))
+          ? items.map((item) => h("section.upd-ver", {}, h("h3.upd-v", {}, `v${item.version}`), ...notesNode(localizedNotes(item))))
           : [h("p.upd-p", {}, L("这个版本没有附带更新说明。", "No release notes included for this version."))]),
         // With items, the link covers the releases older than those the manifest carries.
         ...(link ? [h("a.upd-link", { href: link, target: "_blank", rel: "noopener" }, items.length ? L("更早版本的更新说明见 GitHub", "Older release notes on GitHub") : L("在 GitHub 查看更新说明", "View release notes on GitHub"))] : []),
@@ -285,13 +302,15 @@
       return show(L(`有新版本 v${update.version}`, `New version v${update.version}`), [
         h("p.upd-sub", {}, L(`当前 v${status.version}`, `Current v${status.version}`)),
         h("div.upd-notes", {}, ...notes),
-        h("p.upd-note", {}, L("更新前仅核验当前数据根内受管任务、审批、队列与终端（其他数据根或外部未受管进程需自行确认收尾）；先升级本机服务，再安装 App 并自动重启。", "Preflight checks managed tasks, approvals, queues, and terminals under the current data root only (wrap up other data roots or unmanaged processes manually); upgrades the local service first, then installs the app and restarts.")),
+        h("p.upd-note", {}, L("更新前仅核验当前数据根内受管任务、审批、队列与终端（其他数据根或外部未受管进程需自行确认收尾）；先升级本机服务，再安装 App 并自动重启。", "Preflight checks managed tasks, approvals, queues, and terminals under the current data root only (wrap up other data roots or unmanaged processes manually); upgrades the local service first, then installs the App and restarts.")),
       ], [[L("稍后", "Later"), close], [L("立即更新", "Update now"), () => apply(update.version, false), true]]);
     }
     if (service?.state === "failed")
       return show(
         service.blockers?.length ? L("服务升级已暂缓", "Service upgrade deferred") : L("升级本机服务失败", "Service upgrade failed"),
-        [h("p.upd-p.upd-error", {}, service.error || L("升级本机服务失败", "Failed to upgrade local service")), ...blockerList(service.blockers)],
+        [h("p.upd-p.upd-error", {}, service.blockers?.length
+          ? L("存在未结工作，已暂缓升级。请先处理以下项目后再重试：", "Service upgrade deferred due to unsettled work. Resolve the items below and try again:")
+          : (service.error || L("升级本机服务失败", "Failed to upgrade local service"))), ...blockerList(service.blockers)],
         [[L("关闭", "Close"), close], [L("重试升级", "Retry upgrade"), () => apply(status.version, true), true]],
       );
     if (service?.state === "outdated")
@@ -302,7 +321,7 @@
   AN.updateFlow = () => {
     if (!window.AgentNaveSettingsFrame?.navigate("/chat/?check-update")) return run();
   };
-  // The menu's "检查更新" and the panel open the main window with ?check-update.
+  // The tray menu's "检查更新" and the panel's retry open the main window with ?check-update.
   addEventListener("DOMContentLoaded", () => {
     const url = new URL(location.href);
     if (!url.searchParams.has("check-update")) return;

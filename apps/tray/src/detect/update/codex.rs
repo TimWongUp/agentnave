@@ -69,8 +69,10 @@ pub(super) fn state(
         entry["id"] = json!(if index == 0 { "desktop" } else { "standalone" });
         entry["label"] = json!(if index == 0 {
             match super::super::locate::codex_desktop_app(path) {
-                Some("ChatGPT") => "ChatGPT 内置 CLI",
-                _ => "Codex 内置 CLI",
+                Some("ChatGPT") => {
+                    crate::preferences::general::text("ChatGPT 内置 CLI", "ChatGPT bundled CLI")
+                }
+                _ => crate::preferences::general::text("Codex 内置 CLI", "Codex bundled CLI"),
             }
         } else {
             "Codex CLI"

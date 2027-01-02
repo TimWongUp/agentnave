@@ -6,7 +6,7 @@ function dom() {
   const nodes = [];
   const matches = (item, selector) => selector === "nav a" ? item.tag.startsWith("a.") : selector === "a[href]" ? item.tag.startsWith("a.") && item.attributes.href != null : selector.startsWith(".") ? item.tag.endsWith(selector) : selector === "a" ? item.tag.startsWith("a.") : item.tag === selector;
   function h(tag, attributes = {}, ...children) {
-    const node = { tag, style: {}, classList: { add() {}, toggle() {} }, attributes: { ...attributes }, dataset: {}, children, textContent: children.filter(c => typeof c === "string").join(""), listeners: {},
+    const node = { tag, style: {}, hidden: Boolean(attributes.hidden), classList: { add() {}, toggle() {} }, attributes: { ...attributes }, dataset: {}, children, textContent: children.filter(c => typeof c === "string").join(""), listeners: {},
       setAttribute(key, value) { this.attributes[key] = value; }, removeAttribute(key) { delete this.attributes[key]; }, get href() { return this.attributes.href; }, getAttribute(key) { return this.attributes[key]; }, before() {},
       prepend(...items) { this.children.unshift(...items); }, contains(item) { return this === item || this.children.some(child => child?.contains?.(item)); },
       querySelector(selector) { return nodes.find(item => matches(item, selector)) || h(`i${selector}`); }, querySelectorAll(selector) { return nodes.filter(item => matches(item, selector)); },
@@ -62,7 +62,13 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     removeAttribute() {}
     load() {}
   }
-  const AN = { ...common(), h, L: (zh, en) => String(document.documentElement.lang || "zh").startsWith("en") ? en : zh, setLanguage: lang => { document.documentElement.lang = lang; }, href: path => path, updateFlow: () => navigations.push("check-update"),
+  const AN = { ...common(), h, L: (zh, en) => String(document.documentElement.lang || "zh").startsWith("en") ? en : zh,
+    setLanguage: lang => {
+      document.documentElement.lang = lang;
+      const ev = { type: "agentnave:language", detail: { language: lang, english: String(lang).startsWith("en") } };
+      for (const fn of windowListeners["agentnave:language"] || []) fn(ev);
+    },
+    href: path => path, updateFlow: () => navigations.push("check-update"),
     art: { character: (provider, model) => model || provider || "default", head: name => h("span.head", { name }), roundHead: name => h("span.head", { name }) },
     reconcile: (root, items) => { root.children = items; },
   };
@@ -74,7 +80,13 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, at: now + delay }); return id; }, clearTimeout: id => timers.delete(id),
     Avatars: { family: (provider, model) => model?.includes("claude") ? "claude" : provider === "codex" ? "gpt" : provider || null },
     Date: class extends Date { static now() { return now; } },
-    window: { dispatchEvent(event) { if (event.type === "agentnave:voice-locate") located.push(event.detail); }, addEventListener(name, fn) { windowListeners[name] = fn; } },
+    window: {
+      dispatchEvent(event) {
+        if (event.type === "agentnave:voice-locate") located.push(event.detail);
+        for (const fn of windowListeners[event.type] || []) fn(event);
+      },
+      addEventListener(name, fn) { (windowListeners[name] ||= []).push(fn); },
+    },
     URL: class extends URL { static createObjectURL(blob) { return `blob:${encodeURIComponent(blob.text)}`; } static revokeObjectURL() {} },
     async fetch(path, options) {
       const response = await transport(path, options);
@@ -99,12 +111,13 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     for (const [id, timer] of due) if (timers.delete(id)) timer.fn();
     await flush(); await flush();
   };
-  const command = async (kind, value) => { windowListeners["agentnave:voice-command"]({ detail: { kind, value } }); await flush(); };
+  const emitWindow = (name, event) => { for (const fn of windowListeners[name] || []) fn(event); };
+  const command = async (kind, value) => { emitWindow("agentnave:voice-command", { detail: { kind, value } }); await flush(); };
   const feed = async messages => {
     ctx.c.messages = messages;
     rooms.set("/app/chats/workspace", { ...ctx.c, messages, desks: [...ctx.desks.values()], rooms: [...ctx.rooms.values()] });
     // Each feed is a poll after the window came back, which reads the settings again.
-    windowListeners["agentnave:focus"]?.();
+    emitWindow("agentnave:focus");
     AN.voice.ingest({ group: "workspace", messages }); await flush();
     await tick();
   };
@@ -115,11 +128,12 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     AN, document, avatars: context.Avatars, voice: AN.voice, listenHere: surface.elements.get("dr-listen"), requests, sounds, playbacks, ctx, feed, nodes, navigations, published, located, rooms, navLinks,
     clickLink(link) { document.listeners.click({ button: 0, target: { closest: () => link }, preventDefault() {} }); },
     tick, advance(ms) { now += ms; },
-    // A click in the menu bar panel's copy of the top bar control.
+    // A click on the top bar control, or on the menu bar panel's stop.
     command,
     navigate: path => AN.navigate(path),
     setConfig: patch => Object.assign(config, patch),
-    settingsMessage(data, source = nodes.find(n => n.tag === "iframe.office-settings")?.contentWindow) { windowListeners.message({ source, data: { type: "agentnave:settings", ...data } }); },
+    settingsMessage(data, source = nodes.find(n => n.tag === "iframe.office-settings")?.contentWindow) { emitWindow("message", { source, data: { type: "agentnave:settings", ...data } }); },
+    extensions(values) { emitWindow("agentnave:extensions", { detail: values }); },
     async settings(patch) { Object.assign(config, patch); await feed(ctx.c.messages); },
     async scope(value) { config.read_scope = value; await feed(ctx.c.messages); await flush(); },
     stop() { if (nodes.find(n => n.tag === "div.voice-menu").hidden) nodes.find(n => n.tag === "button.bar-voice").listeners.click(); nodes.find(n => n.tag === "button.voice-primary").listeners.click(); },
@@ -141,44 +155,13 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
       return starter(messages.filter(m => m.conversation === id));
     },
     async end() { const clip = sounds.find(sound => !sound.paused); if (clip) { clip.paused = true; clip.onended(); } await flush(); },
-    async leave() { windowListeners.pagehide(); await flush(); },
+    async leave() { emitWindow("pagehide"); await flush(); },
     async hide() { document.hidden = true; document.listeners.visibilitychange(); await flush(); },
   };
 }
 
 
 module.exports = { office, dom, flush, message };
-
-async function panel(managers = [], commandReply = async () => ({ ok: true, json: async () => ({ ok: true, opening: true }) })) {
-  const { h, nodes, document, elements } = dom(), events = {}, commands = [], timers = new Map();
-  let timer = 0, now = 0;
-  const data = { managers, counts: { running: 0 }, empty: null };
-  const config = { enabled: true, engine: "elevenlabs", keys: { elevenlabs: true } };
-  const AN = { ...common(), h, $: id => document.getElementById(id), L: zh => zh, href: path => path,
-    art: { character: (_provider, model) => model || "default", head: name => h("span.head", { name }), roundHead: name => h("span.head", { name }) },
-    themeSwitch: () => h("span.theme"), load: async path => path === "/app/voice" ? config : path === "/app/voice/player" ? null : path === "/app/stage" ? data : {},
-    setText: (el, text) => { el.textContent = text; }, setAttr: (el, key, value) => el.setAttribute(key, value), setClass: (el, value) => { el.className = value; },
-    reconcile: (el, children) => { el.children = children; }, stickyOrder: (_old, items) => items.sort((a, b) => a.rank - b.rank).map(item => item.id),
-    activities: d => d.activities || [], dozing: d => d.sleep === true, ongoing: value => value, urgent: value => ["running", "review"].includes(value),
-    pick: (_table, value) => [value, value === "running" ? "run" : "idle"], colorClass: () => "c0", relTime: () => "刚刚", fullTime: value => value,
-    MEMBER: {}, GROUP: {}, hostTile: () => h("span.host-tile"), cliName: value => value, chatName: m => m.group,
-    shownName: m => m.group, chatPlace: () => "project", clip: value => value, at: Date.parse, poll: fn => { queueMicrotask(fn); return fn; } };
-  const context = vm.createContext({ AN, document, URLSearchParams, location: { search: "" }, Date,
-    addEventListener: (name, fn) => { events[name] = fn; },
-    setTimeout: (fn, delay) => { const id = ++timer; timers.set(id, { fn, at: now + delay }); return id; }, clearTimeout: id => timers.delete(id),
-    fetch: async (_path, options) => { const command = JSON.parse(options.body); commands.push(command); return commandReply(command); } });
-  for (const file of ["voice-menu.js", "panel.js"]) vm.runInContext(readFileSync(`${__dirname}/../../${file}`, "utf8"), context);
-  await flush(); await flush();
-  return { nodes, elements, commands, config,
-    snapshot: raw => AN.voiceState({ enabled: true, ready: true, state: "idle", jobs: [], ...raw }),
-    show: raw => { events["agentnave:voice-player"]({ detail: raw }); },
-    render: managers => { data.managers = managers; context.render(data); },
-    async feed(managers) { data.managers = managers; await context.refresh(); },
-    async tick(ms) { now += ms; for (const [id, item] of timers) if (item.at <= now) { timers.delete(id); item.fn(); } await flush(); },
-    async settings() { document.listeners.visibilitychange(); await flush(); },
-  };
-}
-module.exports.panel = panel;
 
 function settingsFrame(embedded = true) {
   const { document } = dom(), listeners = {}, messages = [], emitted = [];

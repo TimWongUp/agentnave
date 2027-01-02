@@ -37,6 +37,7 @@ mod timeouts;
 mod transaction;
 
 use crate::detect::executable;
+use crate::preferences::general::text;
 use crate::tool_dirs::ToolDirs;
 use config::{Document, Format};
 use orchestration::{host_env, set_host_env};
@@ -264,15 +265,58 @@ impl Host {
         let raw = match read_regular(path) {
             Ok(v) => v,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Err(_) => return Err("无法读取宿主配置".into()),
+            Err(_) => {
+                return Err(text("无法读取宿主配置", "Cannot read the host configuration").into());
+            }
         };
         Document::parse(&raw, self.format, self.key)
     }
+    pub(super) fn env_key(&self) -> &'static str {
+        if self.boss == "opencode" {
+            "environment"
+        } else {
+            "env"
+        }
+    }
     fn command<'a>(&self, entry: &'a Value) -> Option<&'a str> {
-        entry["command"].as_str()
+        if self.boss == "opencode" {
+            entry["command"]
+                .as_array()
+                .and_then(|items| items.first())
+                .and_then(Value::as_str)
+        } else {
+            entry["command"].as_str()
+        }
+    }
+    pub(super) fn normalize_entry(&self, entry: &mut Value) {
+        if self.boss != "opencode" {
+            return;
+        }
+        entry["type"] = json!("local");
+        // Strict Mcp.LocalConfigEncoded (additionalProperties: false): migrate any legacy
+        // `env` entries into `environment` and strip forbidden keys (`enabled`, `args`, `env`).
+        if let Some(obj) = entry.as_object_mut() {
+            obj.remove("enabled");
+            obj.remove("args");
+            if let Some(Value::Object(legacy_env)) = obj.remove("env") {
+                let target = obj
+                    .entry("environment")
+                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                if let Some(env_map) = target.as_object_mut() {
+                    for (k, v) in legacy_env {
+                        env_map.entry(k).or_insert(v);
+                    }
+                }
+            }
+        }
     }
     fn set_command(&self, entry: &mut Value, path: &Path) {
-        entry["command"] = json!(path);
+        if self.boss == "opencode" {
+            entry["command"] = json!([path]);
+            self.normalize_entry(entry);
+        } else {
+            entry["command"] = json!(path);
+        }
     }
 }
 type Spec = (
@@ -285,7 +329,7 @@ type Spec = (
     Format,
     &'static str,
 );
-const IDS: [&str; 10] = [
+const IDS: [&str; 11] = [
     "codex",
     "claude",
     "codebuddy",
@@ -295,6 +339,7 @@ const IDS: [&str; 10] = [
     "pi",
     "deepseek",
     "hermes",
+    "opencode",
     "zcode",
 ];
 
@@ -498,6 +543,18 @@ impl Hosts {
     pub fn connected_rule_apps(&self) -> Vec<crate::rules::App> {
         self.rule_apps_where(|rows, host| self.is_connected(rows, host))
     }
+    /// The language of the rules blocks. While the saved choice cannot be read, the one the
+    /// files are in already stays.
+    pub(crate) fn rules_language(&self) -> &'static str {
+        crate::rules::language::resolve(&self.context.data)
+            .unwrap_or_else(|_| crate::rules::language::written_in(&self.rule_paths()))
+    }
+    /// `rules::rules_document` in the language of this machine's rules.
+    pub(crate) fn rules_document(&self, document: &Value) -> Value {
+        let mut document = crate::rules::rules_document(document, &self.context.data);
+        document["rules_language"] = json!(self.rules_language());
+        document
+    }
     /// Write the orchestration block into the connected apps' rules and take it out of the rest,
     /// backing up each file first. Returns the files that could not be written.
     pub fn sync_rules(&self, document: &Value, t3: Option<&Value>, also: &[PathBuf]) -> Vec<Value> {
@@ -507,16 +564,14 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
-        let document = crate::rules::rules_document(document, &self.context.data);
+        let document = self.rules_document(document);
+        let language = crate::rules::language::of(&document);
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
-        let (saved_apps, l0) = if self.uninstalling {
-            (json!({}), None)
-        } else {
-            (
-                crate::memory::saved_apps(&self.context.data),
-                crate::memory::current_l0(&self.context.data, &self.context.home),
-            )
-        };
+        let saved_apps = crate::memory::saved_apps(&self.context.data);
+        let saved_apps = self.memory_switches(&connected, &saved_apps);
+        let l0 = (!self.uninstalling)
+            .then(|| crate::memory::current_l0(&self.context.data, home, language))
+            .flatten();
         let memory_l0 = match l0.as_deref() {
             Some(text) => crate::rules::MemoryL0::Ready(text),
             None => crate::rules::MemoryL0::Unavailable(&memory_root),
@@ -530,8 +585,27 @@ impl Hosts {
             also,
             &self.rules_backup(),
             self.service_behind(),
-            &saved_apps,
-            memory_l0,
+            saved_apps.as_ref().map(|apps| (apps, memory_l0)),
+        )
+    }
+    /// The boss rows that carry general memory: `saved` as chosen, every connected row off with
+    /// the extension, and None to leave the files alone while that is not known (ADR-0181).
+    pub(crate) fn memory_switches(
+        &self,
+        connected: &[crate::rules::App],
+        saved: &Value,
+    ) -> Option<Value> {
+        if self.uninstalling {
+            return Some(json!({}));
+        }
+        if crate::settings::extension(&self.context.data, "memory_dream")? {
+            return Some(saved.clone());
+        }
+        Some(
+            connected
+                .iter()
+                .map(|app| (app.key.to_owned(), json!(false)))
+                .collect(),
         )
     }
     pub fn is_uninstalling(&self) -> bool {
@@ -547,8 +621,11 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
+        let Some(saved_apps) = self.memory_switches(&connected, saved_apps) else {
+            return Vec::new();
+        };
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
-        let l0 = crate::memory::current_l0(&self.context.data, &self.context.home);
+        let l0 = crate::memory::current_l0(&self.context.data, home, self.rules_language());
         let memory_l0 = match l0.as_deref() {
             Some(text) => crate::rules::MemoryL0::Ready(text),
             None => crate::rules::MemoryL0::Unavailable(&memory_root),
@@ -557,7 +634,7 @@ impl Hosts {
             &self.all_rule_apps(),
             &connected,
             home,
-            saved_apps,
+            &saved_apps,
             memory_l0,
             &[],
             &self.rules_backup(),
@@ -605,29 +682,49 @@ fn attention(code: &str, message: &str) -> Value {
 /// Hosts that ask the user to trust an MCP entry again after its config changes.
 fn trust_hint(id: &str) -> &'static str {
     match id {
-        "workbuddy" => {
-            "；WorkBuddy 会把改动后的条目停用，请到“自定义连接器 › MCP 服务管理”点“信任”"
-        }
+        "workbuddy" => text(
+            "；WorkBuddy 会把改动后的条目停用，请到“自定义连接器 › MCP 服务管理”点“信任”",
+            ". WorkBuddy disables modified entries. Click Trust under Custom connectors > MCP service management",
+        ),
         _ => "",
     }
 }
 fn reload_hint(id: &str) -> &'static str {
     if split::is_t3_antigravity_row(id) {
-        return "在 T3 Code 新建线程或重启 T3 Code";
+        return text(
+            "在 T3 Code 新建线程或重启 T3 Code",
+            "Start a new thread in T3 Code or restart T3 Code",
+        );
     }
     match id.split('@').next().unwrap_or(id) {
-        "codex" => "重启 Codex（桌面版需完整退出）",
-        "claude" => "重启 Claude Code",
-        "claude-desktop" => "重启 Claude 桌面",
-        "codebuddy" => "重启 CodeBuddy Code",
-        "workbuddy" => "完整退出并重启 WorkBuddy",
-        "grok" => "重启 Grok CLI",
-        "antigravity" => "重启 Antigravity（桌面版需完整退出）",
-        "pi" => "重启 Pi",
-        "deepseek" => "重启 DeepSeek Harness（桌面版需完整退出）",
-        "hermes" => "重启 Hermes 网关",
-        "zcode" => "在 ZCode 新建会话或重启 ZCode",
-        _ => "重启宿主应用",
+        "codex" => text(
+            "重启 Codex（桌面版需完整退出）",
+            "Restart Codex (quit the desktop app completely first)",
+        ),
+        "claude" => text("重启 Claude Code", "Restart Claude Code"),
+        "claude-desktop" => text("重启 Claude 桌面", "Restart Claude Desktop"),
+        "codebuddy" => text("重启 CodeBuddy Code", "Restart CodeBuddy Code"),
+        "workbuddy" => text(
+            "完整退出并重启 WorkBuddy",
+            "Quit WorkBuddy completely and restart it",
+        ),
+        "grok" => text("重启 Grok CLI", "Restart Grok CLI"),
+        "antigravity" => text(
+            "重启 Antigravity（桌面版需完整退出）",
+            "Restart Antigravity (quit the desktop app completely first)",
+        ),
+        "pi" => text("重启 Pi", "Restart Pi"),
+        "deepseek" => text(
+            "重启 DeepSeek Harness（桌面版需完整退出）",
+            "Restart DeepSeek Harness (quit the desktop app completely first)",
+        ),
+        "hermes" => text("重启 Hermes 网关", "Restart the Hermes gateway"),
+        "opencode" => text("重启 OpenCode", "Restart OpenCode"),
+        "zcode" => text(
+            "在 ZCode 新建会话或重启 ZCode",
+            "Start a new session in ZCode or restart ZCode",
+        ),
+        _ => text("重启宿主应用", "Restart the host app"),
     }
 }
 /// ZCode falls back to `~/.agents/mcp.json` only while its own user config names no MCP server,
@@ -732,18 +829,41 @@ fn timestamp() -> String {
     crate::update::rfc3339(SystemTime::now())
 }
 pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path.parent().ok_or("配置路径无父目录")?;
-    fs::create_dir_all(parent).map_err(|_| "无法创建配置目录")?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法创建临时配置")?;
+    let parent = path.parent().ok_or(text(
+        "配置路径无父目录",
+        "The configuration path has no parent directory",
+    ))?;
+    fs::create_dir_all(parent).map_err(|_| {
+        text(
+            "无法创建配置目录",
+            "Cannot create the configuration directory",
+        )
+    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| {
+        text(
+            "无法创建临时配置",
+            "Cannot create a temporary configuration file",
+        )
+    })?;
     if let Ok(meta) = fs::metadata(path) {
         tmp.as_file()
             .set_permissions(meta.permissions())
-            .map_err(|_| "无法保留文件权限")?;
+            .map_err(|_| text("无法保留文件权限", "Cannot preserve file permissions"))?;
     }
     tmp.write_all(bytes)
         .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|_| "无法写入临时配置")?;
-    tmp.persist(path).map_err(|_| "无法原子替换配置")?;
+        .map_err(|_| {
+            text(
+                "无法写入临时配置",
+                "Cannot write the temporary configuration file",
+            )
+        })?;
+    tmp.persist(path).map_err(|_| {
+        text(
+            "无法原子替换配置",
+            "Cannot replace the configuration file atomically",
+        )
+    })?;
     Ok(())
 }
 /// Host config, Skill and global rules backups are kept apart, so one kind never evicts another.
@@ -778,7 +898,12 @@ fn backup(app: &Path, id: &str, path: &Path, home: &Path) -> Result<(), String> 
     if !path.exists() {
         return Ok(());
     }
-    let bytes = fs::read(path).map_err(|_| "write_failed:无法读取备份源")?;
+    let bytes = fs::read(path).map_err(|_| {
+        text(
+            "write_failed:无法读取备份源",
+            "write_failed:Cannot read the file to back up",
+        )
+    })?;
     backup_bytes(app, SKILL_BACKUP, id, path, &bytes, home)
 }
 pub(super) fn backup_bytes(
@@ -792,7 +917,8 @@ pub(super) fn backup_bytes(
     safe_path(path, home)?;
     let dir = app.join("backups");
     safe_path(&dir, home)?;
-    fs::create_dir_all(&dir).map_err(|_| "无法创建备份目录")?;
+    fs::create_dir_all(&dir)
+        .map_err(|_| text("无法创建备份目录", "Cannot create the backup directory"))?;
     let id = id.replace(['/', '\\', ':'], "_");
     let prefix = format!(
         "{:020}-{kind}-{id}-{}-",
@@ -805,14 +931,15 @@ pub(super) fn backup_bytes(
     let mut file = tempfile::Builder::new()
         .prefix(&prefix)
         .tempfile_in(&dir)
-        .map_err(|_| "无法创建备份")?;
+        .map_err(|_| text("无法创建备份", "Cannot create the backup"))?;
     file.write_all(bytes)
         .and_then(|_| file.as_file().sync_all())
-        .map_err(|_| "无法保存备份")?;
-    file.keep().map_err(|_| "无法保留备份")?;
+        .map_err(|_| text("无法保存备份", "Cannot save the backup"))?;
+    file.keep()
+        .map_err(|_| text("无法保留备份", "Cannot keep the backup file"))?;
     let paths = backup_paths(app, kind);
     for old in paths.iter().take(paths.len().saturating_sub(KEEP_BACKUPS)) {
-        fs::remove_file(old).map_err(|_| "无法清理旧备份")?;
+        fs::remove_file(old).map_err(|_| text("无法清理旧备份", "Cannot remove old backups"))?;
     }
     Ok(())
 }

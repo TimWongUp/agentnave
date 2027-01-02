@@ -234,6 +234,11 @@ def test_adapters_do_not_inject_silent_defaults_or_prompt_additions(
             path.unlink(missing_ok=True)
 
 
+def test_tray_tauri_capabilities_watch_directory_exists() -> None:
+    """A missing tauri-build rerun-if-changed directory invalidates every Cargo build."""
+    assert (TRAY_SRC.parent / "capabilities").is_dir()
+
+
 def test_python_and_tray_package_versions_match() -> None:
     py_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
         "version"
@@ -521,6 +526,7 @@ _AUDITED_INVOCATION_MANAGER_ATTRS = frozenset(
         "_pool",  # kept idle processes: retained only for reuse, safe to cold start
         "_seq",  # per-process event ordering counter
         "_closed",  # shutdown flag
+        "_closing",  # shutdown flag: attributes later stops to the host closing
         "on_forget",  # wiring callback set by the runtime
         "on_prompt_change",  # wiring callback set by the runtime
         "on_model_change",  # wiring callback set by the runtime
@@ -887,23 +893,76 @@ def test_swarm_shortcut_is_user_invoked_and_routes_to_manager() -> None:
     text = (ROOT / "skills/agn-swarm/SKILL.md").read_text(encoding="utf-8")
     _, metadata, body = text.split("---", 2)
     assert "disable-model-invocation: true" in metadata.splitlines()
-    assert "只在用户点选或点名时使用" in metadata
-    assert "agn-manager" in body and "只对当前任务有效，不改设置" in body
+    assert "Use ONLY when explicitly selected or named by the user" in metadata
+    assert (
+        "agn-manager" in body
+        and "Applies to the current task only; does NOT change saved settings." in body
+    )
+
+
+def test_swarm_leads_return_the_candidate_before_supervisor_requests_review() -> None:
+    from agentnave import core, t3_recommend
+
+    for note in (core.SUB_BOSS_INSTRUCTIONS_ZH, t3_recommend.T3_SUB_BOSS_ZH):
+        handback, review = note.split("待确认，未评审")
+        assert "负责整组交付" in handback
+        assert re.search(r"自查.*交回成果.*有改动.*候选提交号", handback)
+        assert re.search(r"结束本轮.*主管确认候选.*要求评审后.*才派", review)
+        assert re.search(r"才派.*整改.*复核.*交付评审记录", review)
+    for note in (core.SUB_BOSS_INSTRUCTIONS, t3_recommend.T3_SUB_BOSS_SUFFIX):
+        handback, review = note.split("pending confirmation, unreviewed")
+        assert "Own team delivery" in handback
+        assert re.search(r"Check your work.*return results.*for changes.*candidate SHA", handback)
+        assert re.search(
+            r"end the turn.*only after the supervisor confirms the candidate.*requests review",
+            review,
+        )
+        assert re.search(r"requests review.*Fix issues.*recheck.*deliver the review record", review)
+
+
+def test_swarm_handback_only_requires_a_commit_for_changes() -> None:
+    text = (ROOT / "skills/agn-manager/references/collab.md").read_text(encoding="utf-8")
+    handback = next(
+        line for line in text.splitlines() if "pending confirmation, unreviewed" in line
+    )
+    assert handback.index("self-check") < handback.index("For changes") < handback.index("commit")
+    assert handback.index("SHA") < handback.index("pending confirmation, unreviewed")
 
 
 def test_agentnave_meeting_skill_excludes_swarm_bots_and_private_title() -> None:
-    """Meetings-only Skill must not leak sub_boss, start_bot, or private-chat title rules."""
-    text = (ROOT / "skills" / "agn-meeting" / "SKILL.md").read_text(encoding="utf-8")
-    for forbidden in ("sub_boss", "start_bot", "私聊可省略", "私聊省略"):
+    """Meetings-only Skill and its references must not leak sub_boss, start_bot, or private-chat rules."""
+    meeting_dir = ROOT / "skills" / "agn-meeting"
+    text = (meeting_dir / "SKILL.md").read_text(encoding="utf-8")
+    for forbidden in (
+        "sub_boss",
+        "start_bot",
+        "omitting `title` in a private chat",
+        "私聊可省略",
+        "私聊省略",
+    ):
         assert forbidden not in text, f"agn-meeting/SKILL.md leaked forbidden term {forbidden!r}"
     assert "review=true" in text and "agn-review" in text
+    for ref in sorted((meeting_dir / "references").glob("*.md")):
+        ref_text = ref.read_text(encoding="utf-8")
+        for forbidden in ("start_agent", "sub_boss", "start_bot"):
+            assert forbidden not in ref_text, (
+                f"agn-meeting/references/{ref.name} leaked forbidden term {forbidden!r}"
+            )
 
 
-def test_score_tool_description_points_to_score_skill() -> None:
+def test_score_tool_description_points_to_score_skill(monkeypatch: pytest.MonkeyPatch) -> None:
     """Published `score` MCP tool description points callers to the independent agn-score Skill."""
+    from agentnave.extensions import EXTENSION_TOOLS, EXTENSIONS
     from agentnave.mcp_server import mcp
 
+    monkeypatch.setattr(mcp, "published_extensions", frozenset[str]())
+    core = {tool.name for tool in asyncio.run(mcp.list_tools())}
+    assert not core.intersection(EXTENSION_TOOLS)
+    assert {"start_agent", "run_round", "decide_answers", "handoff"} <= core
+    monkeypatch.setattr(mcp, "published_extensions", EXTENSIONS)
     tools = {tool.name: tool for tool in asyncio.run(mcp.list_tools())}
+    # start_bot also needs a configured specialist.
+    assert set(tools) == core | (set(EXTENSION_TOOLS) - {"start_bot"})
     desc = tools["score"].description or ""
     assert "agn-score" in desc, f"score tool description missing Skill pointer: {desc!r}"
 

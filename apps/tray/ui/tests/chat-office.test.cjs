@@ -37,7 +37,8 @@ function office(character = (_host, model) => model || "default") {
   });
   context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: "" }); context.deskName ||= (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
-  const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, node()]));
+  const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st"].map(key => [key, node()]));
+  rec.arc = {};
   rec.laptop = { laptop: { dress(set) { rec.laptop.set = set; } } };
   return { rec, boss: context.el.boss, update: (c, n = { running: 0, review: 0 }) => context.updateBoss(rec, c, n) };
 }
@@ -127,7 +128,7 @@ test("office resizing ignores height feedback and still lays out changed desks a
   });
 });
 
-test("takeover changes the furniture and laptop immediately, then changes the person on first dispatch", () => {
+test("takeover changes the laptop immediately and leaves the furniture, then changes the person on first dispatch", () => {
   const app = office();
   app.update({ host: "claude", app: "claude-cli", label: "Claude Code", handoff: "pending", messages: [old, handoff] });
   assert.equal(app.rec.char, old.speaker.model);
@@ -137,8 +138,7 @@ test("takeover changes the furniture and laptop immediately, then changes the pe
   assert.equal(app.rec.char, old.speaker.model);
   assert.equal(app.rec.portrait.hidden, true);
   assert.equal(app.rec.cli.textContent, "Antigravity");
-  assert.equal(app.rec.desk.src, "office/boss-desk-agy.webp");
-  assert.equal(app.rec.chair.src, "office/boss-chair-agy.webp");
+  assert.deepEqual([app.rec.desk.src, app.rec.chair.src], [undefined, undefined], "what they sit at is the theme's own, whatever the host");
   assert.equal(app.rec.laptop.set, "agy");
   assert.equal(app.rec.lid.children[0].host, "antigravity");
   c.messages.push(speech("antigravity", "claude-opus-5-5-medium", "2026-11-04T14:25:03Z"));
@@ -163,11 +163,11 @@ test("a boss that has not dispatched wears its default model's figure and names 
   const app = office(), c = { host: "codex", app: "codex", label: "Codex CLI", boss_art_model: "gpt-6.1-sol", messages: [] };
   app.update(c);
   assert.equal(app.rec.char, "gpt-6.1-sol");
-  assert.equal(app.rec.state.textContent, "");
+  assert.equal(app.rec.arc.model, "");
   c.messages.push(speech("codex", "gpt-6.1-luna", "2026-11-04T14:25:03Z"));
   app.update(c);
   assert.equal(app.rec.char, "gpt-6.1-luna");
-  assert.equal(app.rec.state.textContent, "gpt-6.1-luna");
+  assert.equal(app.rec.arc.model, "gpt-6.1-luna");
 });
 
 test("a default model never dresses a new boss that has yet to speak after a handoff", () => {
@@ -411,6 +411,10 @@ test("unknown model handles localize without changing service role or duplicate 
     const expected = english ? "@Model not recorded·Codex·评审 #2" : who.identity.handle;
     assert.equal(names.handleOf(who), expected);
     assert.equal(names.fullHandle(who), expected);
+    const handle = "@Model not recorded·Codex·评审 #2";
+    const current = { identity: { ...who.identity, model_short: "Model not recorded", handle, handle_short: handle } };
+    assert.equal(names.handleOf(current), expected);
+    assert.equal(names.fullHandle(current), expected);
     names.setFullModelNames(true);
     assert.equal(names.handleOf(who), expected);
   }
@@ -699,7 +703,7 @@ test("a folded column peeks on its button or the window edge and leaves 300ms af
   assert.equal(attrs["data-conv-peek"], false, "a drag in progress does not open the drawer");
 });
 
-test("boss office keeps only the meetings list (including ended meetings) and omits the private chat list", () => {
+test("the boss has no list beside them, and the list of meetings in the corner has the ended ones too", () => {
   const h = (tag, attrs = {}, ...children) => ({
     tag, attrs, children: children.flat(Infinity).filter(x => x != null && x !== false),
     dataset: {}, style: {}, listeners: {}, textContent: "",
@@ -726,7 +730,7 @@ test("boss office keeps only the meetings list (including ended meetings) and om
   assert.deepEqual(all(boss).filter(n => /^button/.test(n.tag)), [], "nothing to press under the boss but the boss");
   boss.onclick();
   assert.deepEqual(opened, [[{ kind: "all" }, boss]], "the boss is every message of the workspace");
-  assert.ok(rec.meets, "meetings side list is kept");
+  assert.equal(rec.meets, undefined, "nor one of the meetings");
   const sides = context.sideItems(
     {
       desks: [{ key: "d1", kind: "task", last_active: "2026-11-14T00:00:00Z" }],
@@ -862,7 +866,7 @@ test("deleteIsolated keeps its button disabled until completion or cancel and ig
   const posts = [];
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: zh => zh, load: async () => ({}), chatName: () => "",
+      h, $: () => null, L: zh => zh, plural: (_n, zh) => zh, load: async () => ({}), chatName: () => "",
       post: (path, body) => {
         posts.push([path, body]);
         if (path === "/app/isolated/inspect") return new Promise(r => { resolveInspect = r; });
@@ -936,7 +940,8 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
     });
     context.OfficeLook = look(); context.deskParts ||= (d) => ({ name: d.identity?.model_short || "", effort: d.effort || "" }); context.deskName ||= (d) => d.identity?.model_short || "";
     vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
-    const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, h("span")]));
+    const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st"].map(key => [key, h("span")]));
+    rec.arc = {};
     rec.laptop = { laptop: { dress() {} } };
     return {
       context,
@@ -960,12 +965,12 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
   assert.equal(app.rec.char, old.speaker.model);
   assert.equal(app.rec.portrait.hidden, true);
   // Model line under boss name has ONLY model (never handoff text); handoff lives in header & aria-label.
-  assert.equal(app.rec.state.textContent, old.speaker.model);
+  assert.equal(app.rec.arc.model, old.speaker.model);
   assert.equal(app.head().sub.textContent, "Claude Code · 已由 Codex 接手");
   assert.match(app.bossEl["aria-label"], /已由 Codex 接手/);
 
   app.update({ ...srcClaimed, handoff_to: [{ status: "marked" }] });
-  assert.equal(app.rec.state.textContent, old.speaker.model);
+  assert.equal(app.rec.arc.model, old.speaker.model);
   assert.equal(app.head().sub.textContent, "Claude Code · 已标为已接手");
 
   app.update({
@@ -1053,8 +1058,8 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
     handoff_from: [{ status: "cleaned" }],
     messages: [],
   });
-  assert.equal(app.rec.state.textContent, "");
-  assert.equal(app.head().sub.textContent, "Codex · 接手自原 agent（已清理）");
+  assert.equal(app.rec.arc.model, "");
+  assert.equal(app.head().sub.textContent, "Codex · 接手自原工作区（已清理）");
 
   const en = linkedOffice(true);
   en.update({
@@ -1062,7 +1067,7 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
     handoff_to: [{ status: "cleaned", host: "codex", label: "Codex" }],
     messages: [],
   });
-  assert.equal(en.rec.state.textContent, "");
+  assert.equal(en.rec.arc.model, "");
   assert.equal(en.head().sub.textContent, "Claude Code · Taken over by Codex (cleaned)");
 });
 
@@ -1091,7 +1096,8 @@ test("review #2: boss model and effort come from the same message and never borr
   context.deskParts = (d) => ({ name: d.identity?.model_short || "", effort: d.effort || "" });
   context.deskName = (d) => d.identity?.model_short || "";
   vm.runInContext(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), context);
-  const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st", "state"].map(key => [key, h("span")]));
+  const rec = Object.fromEntries(["lid", "scene", "desk", "chair", "open", "closed", "portrait", "cli", "st"].map(key => [key, h("span")]));
+  rec.arc = {};
   rec.laptop = { laptop: { dress() {} } };
 
   // Cross-message: older Opus with max effort followed by newer Haiku without effort -> Haiku only, never "Haiku · max".
@@ -1102,7 +1108,7 @@ test("review #2: boss model and effort come from the same message and never borr
       { kind: "prompt", time: "2026-11-04T10:05:00Z", speaker: { role: "manager", provider: "claude", model: "Haiku 4.5" } },
     ],
   }, { running: 0, review: 0 });
-  assert.equal(rec.state.textContent, "Haiku 4.5");
+  assert.deepEqual([rec.arc.model, rec.arc.effort], ["Haiku 4.5", ""]);
 
   // Same-CLI handoff before new boss speaks: still shows former boss (Opus 4.6) without borrowing new session's boss_effort ("low").
   context.updateBoss(rec, {
@@ -1112,7 +1118,7 @@ test("review #2: boss model and effort come from the same message and never borr
       { kind: "handoff", time: "2026-11-04T11:00:00Z", speaker: { role: "system" }, text: "handoff" },
     ],
   }, { running: 0, review: 0 });
-  assert.equal(rec.state.textContent, "Opus 4.6");
+  assert.deepEqual([rec.arc.model, rec.arc.effort], ["Opus 4.6", ""]);
 });
 
 test("cleanup respects handoff_ms, pending state, and expired empty_claimed workspaces", async () => {
@@ -1152,7 +1158,7 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
   };
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: zh => zh,
+      h, $: () => null, L: zh => zh, plural: (_n, zh) => zh,
       at: Date.parse,
       load: async () => statePayload,
       chatName: g => g.title || g.group,
@@ -1169,7 +1175,7 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
   await new Promise(r => setImmediate(r));
   // 30d default: s-recent-claim (10d claim), s-pending, s-empty-pending are excluded; s-old and s-empty-old qualify.
   const countLine = dialogNode.children.find(n => n?.tag === "p.act-note" && String(n.textContent).includes("没有动静。"));
-  assert.match(countLine.textContent, /有 2 个 agent 超过 30 天没有动静/);
+  assert.match(countLine.textContent, /有 2 个工作区超过 30 天没有动静/);
   const nextBtn = dialogNode.children.at(-1).children.at(-1);
   nextBtn.listeners.click();
   await new Promise(r => setImmediate(r));
@@ -1363,9 +1369,17 @@ test("sidebar ignores legacy groupBy storage, renders empty manual projects, rev
   context.state.projects = [{ key: "/w/deep", label: "deep", path: "/w/deep", added_at: Date.parse("2026-10-01T00:00:00Z") }];
   context.state.folded.set("project:/w/deep", true);
   context.renderList();
+  const ends = [];
+  Object.assign(context, { setTimeout: (fn) => ends.push(fn), clearTimeout: (id) => { if (id) ends[id - 1] = null; } });
   context.revealProject("/w/deep");
   assert.equal(storage.has("agentnave.office.fold.project:/w/deep"), false);
-  assert.equal(context.state.heads.get("project:/w/deep").el.classList.contains("flash"), true);
+  const { classList } = context.state.heads.get("project:/w/deep").el;
+  assert.equal(classList.contains("flash"), true);
+  // Shown again before that is over, it is seen for its whole time and not only for what was left of the first.
+  context.revealProject("/w/deep");
+  assert.equal(ends.filter(Boolean).length, 1);
+  ends.find(Boolean)();
+  assert.equal(classList.contains("flash"), false);
 });
 
 test("#add-project and Actions.projectMenu handle pick, add, reveal, errors, and empty manual project removal", async () => {
@@ -1500,7 +1514,7 @@ test("display_title unifies names across sidebar/office/right column, directory 
   ui.context.document = { documentElement: { lang: "zh" } };
   AN.reconcile = ui.AN.reconcile = (parent, nodes) => parent.replaceChildren(...nodes);
   ui.context.state.nodes = new Map();
-  ui.context.el = { drIco: ui.context.h("span"), drTitle: ui.context.h("span"), drSub: ui.context.h("span"), drAll: ui.context.h("button"), jump: ui.context.h("button"), drawer: ui.context.h("aside"), inner: ui.context.h("div"), tl: { scrollTop: 0 } };
+  ui.context.el = { drIco: ui.context.h("span"), drTitle: ui.context.h("span"), drSub: ui.context.h("span"), drAll: ui.context.h("button"), drBack: ui.context.h("button"), jump: ui.context.h("button"), drawer: ui.context.h("aside"), inner: ui.context.h("div"), tl: { scrollTop: 0 } };
   ui.context.hostTile = () => ui.context.h("span");
   ui.context.clock = () => "10:00";
   ui.context.shownName = AN.shownName;
@@ -1516,7 +1530,7 @@ test("display_title unifies names across sidebar/office/right column, directory 
   assert.deepEqual(roomMenus, ["r1"]);
 });
 
-test("removing the last ended meeting recomputes boss office layout", () => {
+test("removing the last ended meeting leaves the boss's scene as large as it was", () => {
   const makeNode = (tag = "div") => {
     const classSet = new Set();
     return {
@@ -1547,7 +1561,6 @@ test("removing the last ended meeting recomputes boss office layout", () => {
     desks: Object.assign(makeNode("div"), { clientWidth: 560 }),
     rooms: makeNode("div"),
     fx: makeNode("div"),
-    deskCount: makeNode("span"),
     office: makeNode("div"),
     floor: makeNode("div"),
   };
@@ -1578,10 +1591,10 @@ test("removing the last ended meeting recomputes boss office layout", () => {
     openScope() {}, go() {}, window: { addEventListener() {} }, document: { createElementNS: (_, tag) => makeNode(tag), documentElement: { classList: { contains: () => false } } },
     ResizeObserver: class { observe() {} },
     reduceMotion: { matches: false },
-    getComputedStyle: target => ({
+    getComputedStyle: () => ({
       getPropertyValue: () => "2",
       columnGap: "10px",
-      gridTemplateColumns: target?.classList?.contains("stack") ? "1fr" : "1fr 225px",
+      gridTemplateColumns: "1fr",
     }),
     Date,
   });
@@ -1597,14 +1610,11 @@ test("removing the last ended meeting recomputes boss office layout", () => {
     messages: [],
   };
   context.renderOffice(chatWithEndedRoom, ctx, { running: 0, review: 0 }, false);
-  assert.equal(state.bossRec.meets.hidden, false);
-  assert.equal(state.bossRec.row.classList.contains("stack"), true);
+  assert.equal(state.bossRec.scene.style.width, "334px", "a meeting takes none of the boss's room");
 
   // Deleting the last ended meeting leaves 0 active and 0 ended rooms, and must recompute boss layout.
   ctx.rooms.clear();
   context.renderOffice({ ...chatWithEndedRoom, rooms: [] }, ctx, { running: 0, review: 0 }, false);
-  assert.equal(state.bossRec.meets.hidden, true);
-  assert.equal(state.bossRec.row.classList.contains("stack"), false);
   assert.equal(state.bossRec.scene.style.width, "334px");
 });
 
@@ -1728,7 +1738,8 @@ test("long/peer/brief bubbles default folded while short bubbles clean up", asyn
   const tl = makeNode("div.tl");
   const inner = makeNode("div.tl-inner");
   const drAll = makeNode("button.dr-all");
-  drawer.append(drAll, tl);
+  const drBack = makeNode("button.dr-back");
+  drawer.append(drBack, drAll, tl);
   tl.append(inner);
   const sideHandle = makeNode("div");
   const convHandle = makeNode("div");
@@ -1753,7 +1764,6 @@ test("long/peer/brief bubbles default folded while short bubbles clean up", asyn
     desks: Object.assign(makeNode("div"), { clientWidth: 600 }),
     rooms: makeNode("div"),
     fx: makeNode("div"),
-    deskCount: makeNode("span"),
     ticker: makeNode("footer"),
     tick: makeNode("span"),
     drawer,
@@ -1763,6 +1773,7 @@ test("long/peer/brief bubbles default folded while short bubbles clean up", asyn
     drTitle: makeNode("span"),
     drSub: makeNode("span"),
     drAll,
+    drBack,
     tl,
     inner,
     blank: makeNode("div"),
@@ -1917,6 +1928,7 @@ test("long/peer/brief bubbles default folded while short bubbles clean up", asyn
   };
   state.chat = chat;
 
+  context.Linear = { reveal() {}, find: () => null }; // the page is in orbit
   foldCalls.length = 0;
   context.openScope({ kind: "desk", key: "d1" });
   assert.equal(foldCalls.length, 1, "applyFolds runs synchronously inside the same renderAll pass");
@@ -2324,7 +2336,7 @@ test("isolatedConfirmBody notes merged PR instead of unmerged-commit warning and
   let inspectReply;
   const context = vm.createContext({
     AN: {
-      h, $: () => null, L: (zh) => zh, load: async () => ({}), chatName: () => "",
+      h, $: () => null, L: (zh) => zh, plural: (_n, zh) => zh, load: async () => ({}), chatName: () => "",
       post: async () => inspectReply,
     },
     document: { body: { append(...nodes) { for (const n of nodes) if (n.tag === "dialog.act") dialogNode = n; } }, addEventListener() {} },
@@ -2957,7 +2969,7 @@ test("nothing on the office page restyles all of it: no inherited width, no size
   for (const name of ["--side-w", "--conv-w", "--side-used", "--conv-track"]) assert.ok(css.includes(`@property ${name} { syntax: "*"; inherits: false; }`), name);
   const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => [selector.trim(), body]);
   const containers = rules.filter(([, body]) => /container-type/.test(body)).map(([selector]) => selector);
-  assert.deepEqual(containers, [".floor-top, .office:not(.stage)"]);
+  assert.deepEqual(containers, [".floor-top"]);
   assert.match(html, /<div class="floor-top"><header id="head"[^>]*><\/header><\/div>\s*<div id="office"/);
   // `hidden` comes and goes with every poll. Asked for inside something else to style a third element, each time costs a pass over the page.
   const wide = css.replace(/@media \(max-width: 680px\) \{[\s\S]*?\n\}/g, "");

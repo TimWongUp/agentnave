@@ -15,7 +15,7 @@ import pytest
 
 from agentnave import specialist_dream
 from agentnave.bots import STEWARD_BOT_ID, BotConfig, read_bots, resolve_within_dir
-from agentnave.dream_ledger import RUNS_DIR, text_sha
+from agentnave.dream_ledger import RUNS_DIR, DreamLang, text_sha
 from agentnave.memory import HISTORY_DIR
 from agentnave.specialist_dream import (
     DREAMS_DIR,
@@ -1162,7 +1162,8 @@ def test_subpage_symlink_is_never_followed(tmp_path: Path) -> None:
     assert external.read_bytes() == b"- Outside method\n"
 
 
-def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_specialist_split_methods_and_safe_undo(tmp_path: Path, lang: DreamLang) -> None:
     from agentnave.specialist_dream import METHODS_FILE, undo_specialist_dream
 
     data_root, _, bots = _make_v3_env(tmp_path)
@@ -1181,7 +1182,7 @@ def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
     methods_path = home / METHODS_FILE
     write_file(methods_path, initial_methods.encode("utf-8"))
 
-    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root)
+    prep = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root, lang=lang)
     assert prep is not None
     assert "methods/<slug>.md" in prep.prompt
     assert "4096" in prep.prompt
@@ -1222,6 +1223,7 @@ def test_specialist_split_methods_and_safe_undo(tmp_path: Path) -> None:
     assert m1 in sub_text and m2 in sub_text
 
     new_methods = methods_path.read_text(encoding="utf-8")
+    assert ("## Subpages" if lang == "en" else "## 子页目录") in new_methods
     assert "- methods/testing.md — 测试与契约校验方法" in new_methods
     assert m1 not in new_methods and m2 not in new_methods
 
@@ -1843,3 +1845,73 @@ def test_reconcile_after_completed_record_written_does_not_overwrite_it(
     assert len(record["applied"]) == 1
     assert methods_path.read_text(encoding="utf-8") == user_text
     assert reconcile_specialist_dream(bot, scope, data_root=data_root, now=NOW) is None
+
+
+def test_specialist_dream_english_prompt_applicability_digest_and_undo(tmp_path: Path) -> None:
+    import re
+
+    from agentnave.specialist_dream import undo_specialist_dream
+
+    cjk = re.compile(r"[\u3400-\u9fff：（）「」、。！？]")
+    data_root, _, bots = _make_v3_env(tmp_path, ("reviewer",))
+    bot = bots["reviewer"]
+    existing_zh_method = "- 保留已有中文方法条目 [2026-12-01]"
+    methods_path = bot.local_dir() / "methods.md"
+    methods_path.write_text(f"# Methods\n\n{existing_zh_method}\n", encoding="utf-8")
+
+    scope = _seed_project(
+        bot,
+        "/repos/alpha/.git",
+        "/repos/alpha",
+        [("2026-12-13", "f-1234abcd", "task:t-en1", "Always isolate pytest temp dirs.")],
+    )
+    prepared = prepare_specialist_dream(bot, scope, day=DAY, data_root=data_root, lang="en")
+    assert prepared is not None
+    assert prepared.lang == "en"
+    assert "You are a Specialist experience organizer" in prepared.prompt
+    assert "Do not translate or rewrite existing methods" in prepared.prompt
+    assert "保留已有中文方法条目" in prepared.prompt
+    assert not cjk.search(prepared.prompt.replace("保留已有中文方法条目", ""))
+
+    payload = {
+        **_envelope(
+            prepared,
+            [
+                {
+                    "action": "promote",
+                    "text": "Isolate nested pytest runs with dedicated cwd and basetemp.",
+                    "applicability": "Python tests",
+                    "sources": [f"{scope}/f-1234abcd"],
+                    "reason": "Avoids shared temp-dir races during parallel test runs",
+                }
+            ],
+        ),
+        "digests": [
+            {
+                "source": f"{scope}/f-1234abcd",
+                "summary": "Leaked secret sk-1234567890abcdefghijklmnop in log",
+            }
+        ],
+    }
+    res = finish_specialist_dream(bot, prepared, payload, data_root=data_root, now=NOW)
+    assert res.status == "completed" and res.run_id is not None
+
+    updated_methods = methods_path.read_text(encoding="utf-8")
+    assert existing_zh_method in updated_methods
+    assert "(applies to: Python tests)" in updated_methods
+    assert "（适用：" not in updated_methods
+
+    record = json.loads(
+        (data_root / "dreams" / "runs" / f"{res.run_id}.json").read_text(encoding="utf-8")
+    )
+    assert len(record["digests"]) == 1
+    assert not cjk.search(record["digests"][0]["summary"])
+
+    undone = undo_specialist_dream(data_root=data_root, run_id=res.run_id, lang="en", now=NOW)
+    assert undone["status"] == "completed"
+    assert not cjk.search(undone["summary"])
+    assert existing_zh_method in methods_path.read_text(encoding="utf-8")
+
+    again = undo_specialist_dream(data_root=data_root, run_id=res.run_id, lang="en", now=NOW)
+    assert again["status"] == "conflict"
+    assert not cjk.search(again["summary"])

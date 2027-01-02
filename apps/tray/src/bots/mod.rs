@@ -13,6 +13,7 @@ mod team;
 #[cfg(test)]
 mod tests;
 
+use crate::preferences::general::text;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -26,17 +27,23 @@ pub(crate) const STEWARD_BOT_ID: &str = "steward";
 pub(crate) const PERSONA_FILENAME: &str = "PERSONA.md";
 /// The answer to a page or caller still reaching for the tray's Bot rooms, steward or tuning
 /// terminal (ADR-0153): chats live in the host; historical records remain on disk.
-pub(crate) const RETIRED: &str =
-    "托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，历史记录仍保留在本地";
+fn retired_message() -> &'static str {
+    text(
+        "托盘内的 Bot 房间、总管与调教终端已移除：请回到宿主聊天窗口交代工作，历史记录仍保留在本地",
+        "Specialist rooms, the steward and the training terminal have been removed from the tray app. Assign tasks in your host chat. History is still stored locally",
+    )
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
+    Acp,
     Claude,
     Codex,
     Antigravity,
     Codebuddy,
     Grok,
+    Opencode,
     Pi,
     Deepseek,
     Zcode,
@@ -45,11 +52,13 @@ pub enum Provider {
 impl Provider {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Acp => "acp",
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
             Self::Codebuddy => "codebuddy",
             Self::Grok => "grok",
+            Self::Opencode => "opencode",
             Self::Pi => "pi",
             Self::Deepseek => "deepseek",
             Self::Zcode => "zcode",
@@ -120,6 +129,8 @@ pub struct BotConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -163,7 +174,11 @@ impl BotConfig {
     pub(crate) fn seat(&self) -> Option<Value> {
         let mut seat =
             serde_json::json!({"provider": self.provider?, "model": self.model.as_ref()?});
-        for (key, value) in [("account", &self.account), ("effort", &self.effort)] {
+        for (key, value) in [
+            ("account", &self.account),
+            ("acp_profile", &self.acp_profile),
+            ("effort", &self.effort),
+        ] {
             if let Some(value) = value {
                 seat[key] = Value::from(value.as_str());
             }
@@ -329,7 +344,14 @@ pub fn validate(raw: &str) -> Result<(), String> {
             return Err("steward bot must not configure a manual team".into());
         }
         if !short(&bot.description, 200) {
-            return Err(format!("{}: description must be 1–200 characters", bot.id));
+            return Err(format!(
+                "{}{}",
+                bot.id,
+                text(
+                    "：简介须为 1–200 个字符",
+                    ": enter a description of 1-200 characters"
+                )
+            ));
         }
         if document.version == 1 {
             if bot.provider.is_none() {
@@ -338,20 +360,38 @@ pub fn validate(raw: &str) -> Result<(), String> {
             if bot.account.as_deref().is_none_or(|s| trim(s).is_empty())
                 || bot.model.as_deref().is_none_or(|s| trim(s).is_empty())
             {
-                return Err(format!("{}: account and model must not be blank", bot.id));
+                return Err(format!(
+                    "{}{}",
+                    bot.id,
+                    text(
+                        "：账号和模型不能为空",
+                        ": the account and model cannot be blank"
+                    )
+                ));
             }
         } else if bot.account.as_deref().is_some_and(|s| trim(s).is_empty())
             || bot.model.as_deref().is_some_and(|s| trim(s).is_empty())
         {
             return Err(format!(
-                "{}: account and model must not be blank when set",
-                bot.id
+                "{}{}",
+                bot.id,
+                text(
+                    "：已填写的账号和模型不能为空",
+                    ": the account and model cannot be blank when specified"
+                )
             ));
         }
         if !bot.fallbacks.is_empty() {
-            let seat = bot
-                .seat()
-                .ok_or_else(|| format!("{}: fallbacks need a provider and model", bot.id))?;
+            let seat = bot.seat().ok_or_else(|| {
+                format!(
+                    "{}{}",
+                    bot.id,
+                    text(
+                        "：使用后备工位时须选择 CLI 和模型",
+                        ": choose a CLI and model to use fallback Seats"
+                    )
+                )
+            })?;
             crate::members::validate_seat(&seat, &bot.id)?;
         }
         if [bot.profile_limit_bytes, bot.log_window_bytes]
@@ -359,10 +399,24 @@ pub fn validate(raw: &str) -> Result<(), String> {
             .flatten()
             .any(|limit| !(512..=65_536).contains(&limit))
         {
-            return Err(format!("{}: memory limits must be 512–65536 bytes", bot.id));
+            return Err(format!(
+                "{}{}",
+                bot.id,
+                text(
+                    "：记忆容量限制须在 512–65536 字节之间",
+                    ": memory limits must be between 512 and 65536 bytes"
+                )
+            ));
         }
         if bot.references.len() > 32 || bot.references.iter().any(|s| trim(s).is_empty()) {
-            return Err(format!("{}: expected up to 32 nonblank references", bot.id));
+            return Err(format!(
+                "{}{}",
+                bot.id,
+                text(
+                    "：最多可填写 32 条引用，每条都不能为空",
+                    ": provide up to 32 nonempty references"
+                )
+            ));
         }
         skills::validate_skills(&bot.id, &bot.skills)?;
         if bot.team.len() > 32 {

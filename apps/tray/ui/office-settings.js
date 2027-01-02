@@ -4,9 +4,13 @@
   const pages = [
     { prefix: "/settings/", cls: "office-settings", zh: "设置", en: "Settings" },
     { prefix: "/usage/", cls: "office-usage", zh: "用量", en: "Usage" },
-    { prefix: "/score/", cls: "office-score", zh: "打分", en: "Scoring" },
+    { prefix: "/score/", cls: "office-score" },
   ].map(page => ({ ...page, frame: null, loaded: false, language: "", pendingSection: null, pendingUninstall: false }));
-  const settings = pages[0];
+  const [settings, , scoring] = pages;
+  function pageTitle(page) {
+    if (page !== scoring) return AN.L(page.zh, page.en);
+    return AN.extensions()?.score === true ? AN.L("打分", "Scoring") : AN.L("选位", "Seat picks");
+  }
   let receiving = false;
   const header = document.querySelector("header.bar");
   const origin = location.origin === "null" ? "*" : location.origin;
@@ -22,7 +26,7 @@
     const url = new URL(path, location.href);
     if (url.protocol !== location.protocol || url.host !== location.host) return null;
     // Static previews carry their page and workspace in the query.
-    if (url.pathname.endsWith("/preview.html") && ["settings", "chat"].includes(url.searchParams.get("page"))) {
+    if (url.pathname.endsWith("/preview.html") && ["settings", "chat", "score"].includes(url.searchParams.get("page"))) {
       url.pathname = `/${url.searchParams.get("page")}/${url.searchParams.get("page") === "chat" ? encodeURIComponent(url.searchParams.get("group") || "") : ""}`;
     }
     return url;
@@ -52,7 +56,7 @@
     if (target.hash) page.pendingSection = target.hash;
     pages.filter(other => other !== page).forEach(hide);
     if (!page.frame) {
-      page.frame = AN.h(`iframe.${page.cls}`, { title: AN.L(page.zh, page.en), hidden: true });
+      page.frame = AN.h(`iframe.${page.cls}`, { hidden: true });
       const source = new URL(AN.href(target.pathname + target.search + target.hash), location.href);
       source.searchParams.set("embedded", "1");
       page.frame.src = source.href;
@@ -67,6 +71,7 @@
         deliverPending(page);
       }
     }
+    page.frame.title = pageTitle(page);
     page.frame.hidden = false;
     if (page.loaded) globalThis.ANMotion?.reveal?.(page.frame, { dy: 0, duration: "--dur-out" });
     document.getElementById("app").inert = true;
@@ -114,15 +119,28 @@
     if (!page || event.data?.type !== "agentnave:settings") return;
     const data = event.data;
     if (data.action === "navigate") navigate(data.path);
+    else if (page === settings && data.action === "extensions") AN.setExtensions(data.values);
     else if (data.action === "changed") { refreshVoice(); AN.art?.loadVideoPacks?.(); }
     else if (data.action === "loading") page.loaded = false;
     else if (data.action === "ready") {
       const firstReady = !page.loaded;
       page.loaded = true;
+      if (page !== settings && AN.extensions?.()) send(page, { action: "extensions", values: AN.extensions() });
       deliverPending(page);
       if (typeof data.language === "string") {
         page.language = data.language;
-        if (page === settings) AN.setLanguage?.(data.language);
+        if (page === settings) {
+          receiving = true;
+          AN.setLanguage?.(data.language);
+          receiving = false;
+          pages.forEach(other => {
+            if (other !== settings && other.frame) other.frame.title = pageTitle(other);
+            if (other !== settings && other.loaded) {
+              other.language = data.language;
+              send(other, { action: "language", language: data.language, choice: data.choice });
+            }
+          });
+        }
       }
       if (typeof data.choice === "string") document.documentElement.dataset.lang = data.choice;
       send(page, { action: "preferences", general: window.ANAppearance?.preferences() });
@@ -139,7 +157,26 @@
       AN.setFullModelNames(data.full === true);
       receiving = false;
       broadcast({ action: "model-names", full: data.full === true }, page);
+    } else if (data.action === "language") {
+      receiving = true;
+      if (typeof data.choice === "string") document.documentElement.dataset.lang = data.choice;
+      if (typeof data.language === "string") {
+        page.language = data.language;
+        AN.setLanguage?.(data.language);
+      }
+      receiving = false;
+      pages.forEach(other => {
+        if (other !== page && other.frame) other.frame.title = pageTitle(other);
+        if (other !== page && other.loaded && typeof data.language === "string") {
+          other.language = data.language;
+          send(other, { action: "language", language: data.language, choice: data.choice });
+        }
+      });
     }
+  });
+  window.addEventListener("agentnave:extensions", event => {
+    if (scoring.frame) scoring.frame.title = pageTitle(scoring);
+    broadcast({ action: "extensions", values: event.detail }, settings);
   });
   document.addEventListener("visibilitychange", syncVisible);
   if (typeof MutationObserver === "function") {
@@ -150,6 +187,16 @@
   });
   window.addEventListener("agentnave:model-names", event => {
     if (!receiving) broadcast({ action: "model-names", full: event.detail.full });
+  });
+  window.addEventListener("agentnave:language", event => {
+    const lang = event.detail?.language || document.documentElement.lang;
+    pages.forEach(page => {
+      if (page.frame) page.frame.title = pageTitle(page);
+      if (!receiving && page.loaded) {
+        page.language = lang;
+        send(page, { action: "language", language: lang, choice: document.documentElement.dataset.lang });
+      }
+    });
   });
   AN.officeSettings = { open, close };
   AN.navigate = navigate;

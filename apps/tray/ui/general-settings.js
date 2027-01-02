@@ -43,6 +43,7 @@
       choices: () => [
         ["clockwork", L("机芯", "Clockwork")],
         ["tide", L("潮汐", "Tide")],
+        ["fan", L("扇形", "Fan")],
       ],
     },
     {

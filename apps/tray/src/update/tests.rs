@@ -177,6 +177,37 @@ fn notes_keep_the_releases_after_this_app_newest_first() {
 }
 
 #[test]
+fn notes_preserve_bilingual_notes_i18n_and_keep_legacy_string_compatibility() {
+    let body = json!([
+        {
+            "version": "1.23.0",
+            "notes": "- 中文更新说明",
+            "notes_i18n": {"zh": "- 中文更新说明", "en": "- English release notes"}
+        },
+        {
+            "version": "1.22.2",
+            "notes": "- 旧版纯中文说明"
+        },
+        {
+            "version": "1.22.3",
+            "notes_i18n": {"zh": "- 仅中文双语字段"}
+        },
+    ])
+    .to_string();
+    let notes = release_notes(Some(&body), "1.22.1", "1.23.0");
+    let items = notes["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["version"], "1.23.0");
+    assert_eq!(items[0]["notes_i18n"]["en"], "- English release notes");
+    assert_eq!(items[0]["notes"], "- 中文更新说明");
+    assert_eq!(items[1]["version"], "1.22.3");
+    assert_eq!(items[1]["notes_i18n"]["zh"], "- 仅中文双语字段");
+    assert_eq!(items[2]["version"], "1.22.2");
+    assert_eq!(items[2]["notes"], "- 旧版纯中文说明");
+    assert!(items[2]["notes_i18n"].is_null());
+}
+
+#[test]
 fn the_updated_version_is_read_once() {
     let directory = tempfile::tempdir().unwrap();
     let dir = directory.path().join("app-data");
@@ -578,4 +609,61 @@ fn format_upgrade_and_update_preflight_are_mutually_exclusive_and_lease_scoped()
     assert!(!guard::clear_owned(root, upgraded.lease_id.as_deref()));
     assert!(guard::read_active(root).is_some_and(|g| g.is_service_upgraded()));
     guard::clear(root);
+}
+
+#[test]
+fn update_guard_messages_and_blockers_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let (draining, _) = guard::enter_preflight(root, "1.20.0", "1.19.1").unwrap();
+        let draining_msg = draining.blocking_message();
+        let draining_status = draining.to_status_value();
+        assert_eq!(
+            draining_status["message"].as_str(),
+            Some(draining_msg.as_str())
+        );
+        assert!(draining_msg.contains("Preparing to update to v1.20.0"));
+
+        let lease_err = guard::advance_epoch_owned(root, Some("wrong-lease")).unwrap_err();
+        guard::clear(root);
+
+        let fmt_guard = guard::enter_format_upgrade(root, "1.19.1").unwrap();
+        let fmt_msg = fmt_guard.blocking_message();
+        assert!(fmt_msg.contains("Specialist"));
+        guard::clear(root);
+
+        let upgraded = guard::mark_service_upgraded(root, "1.20.0", "1.19.1").unwrap();
+        let upgraded_msg = upgraded.blocking_message();
+        assert!(upgraded_msg.contains("v1.20.0"));
+        assert!(upgraded_msg.contains("v1.19.1"));
+        guard::clear(root);
+
+        let expired_err = guard::advance_epoch_owned(root, None).unwrap_err();
+        let err_blocker = guard::preflight_error_blocker("boom");
+        let one_summary = guard::blockers_summary(std::slice::from_ref(&err_blocker));
+        let two_summary = guard::blockers_summary(&[err_blocker.clone(), err_blocker.clone()]);
+
+        for msg in [
+            draining_msg,
+            fmt_msg,
+            upgraded_msg,
+            lease_err,
+            expired_err,
+            err_blocker.summary,
+            err_blocker.action,
+            one_summary,
+            two_summary,
+        ] {
+            assert!(
+                !msg.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English guard message: {msg}"
+            );
+            assert!(
+                !msg.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English guard message: {msg}"
+            );
+        }
+    });
 }

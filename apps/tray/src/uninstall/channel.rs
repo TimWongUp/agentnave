@@ -38,7 +38,13 @@ impl Waiter {
         let started = Instant::now();
         loop {
             if started.elapsed() >= HANDSHAKE {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, "确认页未响应"));
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    crate::preferences::general::text(
+                        "确认页未响应",
+                        "Confirmation page did not respond",
+                    ),
+                ));
             }
             match self.listener.accept() {
                 Ok((mut stream, _)) => {

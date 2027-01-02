@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from agentnave import provider_health
 from agentnave.accounts import AccountListing
-from agentnave.bots import STEWARD_BOT_ID, read_bots_safe
+from agentnave.bots import STEWARD_BOT_ID
+from agentnave.extensions import offered_bots
 from agentnave.host import HostName, HostSource
 from agentnave.mcp_payloads import BotSummary, ProviderDetails
 from agentnave.member_summary import (
@@ -51,7 +52,7 @@ from agentnave.t3_seats import t3_call_state
 from agentnave.t3_seats import t3_state_for_host as t3_state_for_host
 from agentnave.transport.read_api import reading_scope
 
-T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent", "run_card_state"})
+T3_HIDDEN_DISPATCH_TOOLS = frozenset({"start_agent"})
 
 _RECOMMEND_DESC = (
     "Omit tasks to list T3 seats, review slots, and specialists. Pass 1–8 tasks to get "
@@ -209,7 +210,7 @@ async def t3_list_members(
             supported_options="model, effort, " + runtime.PROVIDER_OPTIONS[provider],
             selectable_models=selectable_models(member_doc, provider),
         )
-    bots_doc, bots_error = read_bots_safe()
+    bots_doc, bots_error = offered_bots()
     listed_bots = [
         BotSummary.from_config(bot)
         for bot in (bots_doc.bots if bots_doc is not None else ())

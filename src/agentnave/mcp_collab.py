@@ -1,4 +1,4 @@
-"""MCP tools for controlled worker messaging and workspace fact board (ADR-0143)."""
+"""MCP tool for controlled worker messaging (ADR-0143)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
 from agentnave import mcp_runtime as runtime
-from agentnave.collab.mail_db import FactStatus
 from agentnave.host import host_session_id
 from agentnave.mcp_runtime import ManagerSessionId, Runtime, _conversations
 
@@ -62,7 +61,9 @@ async def send_to_agent(
         from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
         try:
-            ensure_new_work_allowed(_conversations(ctx).root, action="发送新的排队或引导消息")
+            ensure_new_work_allowed(
+                _conversations(ctx).root, action="sending queued or steer messages"
+            )
         except UpdateGuardError as exc:
             raise ToolError(str(exc)) from exc
     if (refusal := runtime.meetings_only_refusal("send_to_agent", mode=mode)) is not None:
@@ -91,60 +92,3 @@ async def send_to_agent(
         raise ToolError(f"send_to_agent failed: {exc}") from exc
     ctx.request_context.lifespan_context.refresh_inbox()
     return result
-
-
-async def workspace_board(
-    action: Annotated[
-        Literal["list", "get", "propose", "confirm", "reject", "invalidate", "delete"],
-        Field(description="Board operation: read (list/get) or supervisor-authorized write."),
-    ],
-    manager_session_id: ManagerSessionId = None,
-    fact_id: Annotated[
-        str | None,
-        Field(
-            min_length=1,
-            max_length=128,
-            description="Fact id for get/confirm/reject/invalidate/delete.",
-        ),
-    ] = None,
-    fact_key: Annotated[
-        str | None,
-        Field(min_length=1, max_length=120, description="Fact key for list filter or propose."),
-    ] = None,
-    value: Annotated[
-        str | None,
-        Field(max_length=4096, description="Fact value (<= 2048 UTF-8 bytes) for propose."),
-    ] = None,
-    evidence_ref: Annotated[
-        str | None,
-        Field(min_length=1, max_length=400, description="Required evidence reference for propose."),
-    ] = None,
-    status: Annotated[
-        FactStatus | None,
-        Field(description="Optional status filter for list."),
-    ] = None,
-    notes: Annotated[
-        str | None,
-        Field(max_length=1000, description="Optional short audit note."),
-    ] = None,
-    *,
-    ctx: Context[Runtime],
-) -> dict[str, object]:
-    """Read or curate tiered workspace facts (proposed vs confirmed vs invalidated) with conflict retention."""
-    if manager_session_id is None:
-        manager_session_id = host_session_id(runtime.HOST)
-    if not manager_session_id or not manager_session_id.strip():
-        raise ToolError("workspace_board requires manager_session_id.")
-    try:
-        return _conversations(ctx).collab.workspace_board(
-            action=action,
-            manager_session_id=manager_session_id,
-            fact_id=fact_id,
-            fact_key=fact_key,
-            value=value,
-            evidence_ref=evidence_ref,
-            status=status,
-            notes=notes,
-        )
-    except (KeyError, ValueError, OSError) as exc:
-        raise ToolError(f"workspace_board failed: {exc}") from exc

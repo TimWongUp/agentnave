@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod acp_profiles;
 mod alerts;
 mod avatars;
 mod badge;
@@ -275,7 +276,7 @@ fn poll(
         }
         let overview = reader.overview();
         if let Err(error) = preferences::runtime::refresh_working(&app, &overview) {
-            eprintln!("无法应用常规设置：{error}");
+            eprintln!("Failed to apply general preferences: {error}");
         }
         if !PREVIEW && !reader.uninstalling() && memory_scanned.elapsed() >= MEMORY_POLL {
             memory_scanned = Instant::now();
@@ -295,19 +296,73 @@ fn poll(
     }
 }
 
-const APP_NAME: &str = if PREVIEW {
-    "AgentNave 预览"
-} else if DOGFOOD.is_some() {
-    "AgentNave 试跑"
-} else {
-    "AgentNave"
-};
+fn app_name_for(lang: &str, preview: bool, dogfood: bool) -> &'static str {
+    if preview {
+        preferences::general::text_for(lang, "AgentNave 预览", "AgentNave Preview")
+    } else if dogfood {
+        preferences::general::text_for(lang, "AgentNave 试跑", "AgentNave Dogfood")
+    } else {
+        "AgentNave"
+    }
+}
+
+pub(crate) fn app_name() -> &'static str {
+    app_name_for(
+        preferences::general::current_language(),
+        PREVIEW,
+        DOGFOOD.is_some(),
+    )
+}
+
+fn tray_title_for(lang: &str, preview: bool, dogfood: bool) -> &'static str {
+    if preview {
+        preferences::general::text_for(lang, "预览", "Preview")
+    } else if dogfood {
+        preferences::general::text_for(lang, "试跑", "Dogfood")
+    } else {
+        ""
+    }
+}
+
+fn tray_title() -> &'static str {
+    tray_title_for(
+        preferences::general::current_language(),
+        PREVIEW,
+        DOGFOOD.is_some(),
+    )
+}
+
+fn headline_for(lang: &str, overview: &Overview, preview: bool, dogfood: bool) -> String {
+    let app_name = app_name_for(lang, preview, dogfood);
+    if overview.missing {
+        return format!(
+            "{app_name} · {}",
+            preferences::general::text_for(lang, "尚未找到工作室数据", "Studio data not found yet")
+        );
+    }
+    format!(
+        "{app_name} · {} {}",
+        preferences::general::text_for(lang, "运行中", "Running"),
+        overview.at_work
+    )
+}
 
 fn headline(overview: &Overview) -> String {
-    if overview.missing {
-        return format!("{APP_NAME} · 尚未找到工作室数据");
-    }
-    format!("{APP_NAME} · 运行中 {}", overview.count("running"))
+    headline_for(
+        preferences::general::current_language(),
+        overview,
+        PREVIEW,
+        DOGFOOD.is_some(),
+    )
+}
+
+pub(crate) fn refresh_tray_chrome(app: &AppHandle, overview: &Overview) {
+    let tooltip = headline(overview);
+    let title = tray_title();
+    with_tray(app, move |tray| {
+        let _ = tray.set_tooltip(Some(tooltip));
+        let _ = tray.set_title(Some(title));
+    });
 }
 
 pub(crate) fn browse_address(address: &str) {
@@ -389,9 +444,12 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Regular);
     let handle = app.handle();
+    preferences::general::refresh_language();
+    // Before anything writes to the data root, which tells a new install from an earlier one.
+    rules::language::ensure_saved(reader.root());
     power::watch(handle.clone());
     if let Err(error) = preferences::autostart::repair(handle) {
-        eprintln!("无法修复开机启动路径：{error}");
+        eprintln!("Failed to repair launch-at-login path: {error}");
     }
     // Before any Bot page or room reads a Bot home (ADR-0152); the preview never moves real data.
     let home = dirs::home_dir().unwrap_or_default();
@@ -399,11 +457,13 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     // Before any rules or seat reads: the first run of the seat table (ADR-0155).
     seats::prepare(reader.root());
     if !PREVIEW {
-        memory::ensure_initialized(reader.root(), &home);
+        if memory::enabled(reader.root()) {
+            memory::ensure_initialized(reader.root(), &home);
+        }
         bots::roots::run(reader.root());
         memory_watcher.startup_sync();
         for failure in memory::clean::sync(reader.root(), &home, &[]) {
-            eprintln!("无法同步干净账号的记忆块：{failure}");
+            eprintln!("Failed to sync isolated environment memory block: {failure}");
         }
     }
     let host_context = hosts::Context::live(handle.path().app_data_dir()?);
@@ -412,7 +472,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     let overview = reader.overview();
     let menu = preferences::runtime::menu(handle)?;
     if let Err(error) = preferences::runtime::apply(handle) {
-        eprintln!("无法应用常规设置：{error}");
+        eprintln!("Failed to apply general preferences: {error}");
     }
     TrayIconBuilder::with_id(TRAY)
         .icon(badge::initial(
@@ -421,13 +481,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         ))
         .icon_as_template(true)
         .tooltip(headline(&overview))
-        .title(if PREVIEW {
-            "预览"
-        } else if DOGFOOD.is_some() {
-            "试跑"
-        } else {
-            ""
-        })
+        .title(tray_title())
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -437,14 +491,18 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
             "quit" => app.exit(0),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Down,
+                ..
+            } => window::press_icon(tray.app_handle()),
+            TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 rect,
                 ..
-            } = event
-            {
+            } => {
                 badge::drip(tray.app_handle(), &preferences::general::current());
                 if preferences::general::current()["tray_click"] == "office" {
                     window::hide_visible_panel(tray.app_handle());
@@ -453,6 +511,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
                     window::toggle_panel(tray.app_handle(), rect);
                 }
             }
+            _ => {}
         })
         .build(app)?;
     let handle = handle.clone();
@@ -527,9 +586,13 @@ impl ProtocolRequest {
             .get("X-AgentNave-Action")
             .and_then(|v| v.to_str().ok());
         match (method, path.as_str()) {
-            _ if preview_refuses(PREVIEW, method, path) => {
-                response::Response::error(403, "预览版只读：请在正式版里保存改动")
-            }
+            _ if preview_refuses(PREVIEW, method, path) => response::Response::error(
+                403,
+                preferences::general::text(
+                    "预览版只读：请在正式版里保存改动",
+                    "Preview builds are read-only; save changes in the release app",
+                ),
+            ),
             ("GET", path) if path.starts_with("/art/video/") => reader.video_asset(
                 path,
                 self.request
@@ -544,7 +607,13 @@ impl ProtocolRequest {
                 uninstall::request(app, reader, method, path, action, self.request.body())
             }
             _ if reader.uninstalling() && method != "GET" && !path.starts_with("/app/window/") => {
-                response::Response::error(409, "卸载已开始，请完成卸载或重新打开 App")
+                response::Response::error(
+                    409,
+                    preferences::general::text(
+                        "卸载已开始，请完成卸载或重新打开 App",
+                        "Uninstall has started; finish uninstalling or reopen the app",
+                    ),
+                )
             }
             _ if !PREVIEW
                 && update_blocks_new_work(method, path)
@@ -613,9 +682,29 @@ impl ProtocolRequest {
                         step.run(&window);
                         response::Response::json(&serde_json::json!({"ok": true}))
                     }
-                    _ => response::Response::error(404, "找不到窗口"),
+                    _ => response::Response::error(
+                        404,
+                        preferences::general::text("找不到窗口", "Window not found"),
+                    ),
                 }
             }),
+            ("POST", "/app/window/panel") if label == window::PANEL => {
+                response::action(method, action, || {
+                    match serde_json::from_slice::<serde_json::Value>(self.request.body())
+                        .ok()
+                        .and_then(|body| body["height"].as_f64())
+                    {
+                        Some(height) => {
+                            window::fit_panel(app, height);
+                            response::Response::json(&serde_json::json!({"ok": true}))
+                        }
+                        None => response::Response::error(
+                            400,
+                            preferences::general::text("高度格式不对", "Invalid height format"),
+                        ),
+                    }
+                })
+            }
             // Native appearance (the panel's glass, window buttons) follows the page's theme.
             (_, "/app/theme/system" | "/app/theme/light" | "/app/theme/dark") => {
                 response::action(method, action, || {
@@ -628,6 +717,11 @@ impl ProtocolRequest {
                         Err(error) => response::Response::error(400, &error),
                     }
                 })
+            }
+            ("POST", "/app/voice/player/command")
+                if let Some(refused) = voice::extension_refusal(reader.root(), path) =>
+            {
+                refused
             }
             (_, "/app/voice/player" | "/app/voice/player/command") => {
                 voice::player::request(app, label, method, path, action, self.request.body())
@@ -844,5 +938,73 @@ mod tests {
             preview_refuses(true, "POST", "/app/hosts/stop-copy"),
             !cfg!(unix)
         );
+    }
+
+    fn has_cjk_or_fullwidth(s: &str) -> bool {
+        s.chars().any(|c| {
+            matches!(
+                c,
+                '\u{3000}'..='\u{303F}'
+                    | '\u{3400}'..='\u{4DBF}'
+                    | '\u{4E00}'..='\u{9FFF}'
+                    | '\u{FF00}'..='\u{FFEF}'
+            )
+        })
+    }
+
+    #[test]
+    fn tray_names_and_headlines_are_bilingual() {
+        assert_eq!(app_name_for("zh", false, false), "AgentNave");
+        assert_eq!(app_name_for("en", false, false), "AgentNave");
+        assert_eq!(app_name_for("zh", true, false), "AgentNave 预览");
+        assert_eq!(app_name_for("en", true, false), "AgentNave Preview");
+        assert_eq!(app_name_for("zh", false, true), "AgentNave 试跑");
+        assert_eq!(app_name_for("en", false, true), "AgentNave Dogfood");
+
+        assert_eq!(tray_title_for("zh", false, false), "");
+        assert_eq!(tray_title_for("en", false, false), "");
+        assert_eq!(tray_title_for("zh", true, false), "预览");
+        assert_eq!(tray_title_for("en", true, false), "Preview");
+        assert_eq!(tray_title_for("zh", false, true), "试跑");
+        assert_eq!(tray_title_for("en", false, true), "Dogfood");
+
+        let mut missing = Overview::default();
+        missing.missing = true;
+        let mut working = Overview::default();
+        working.at_work = 3;
+        assert_eq!(
+            headline_for("zh", &missing, false, false),
+            "AgentNave · 尚未找到工作室数据"
+        );
+        assert_eq!(
+            headline_for("en", &missing, false, false),
+            "AgentNave · Studio data not found yet"
+        );
+        assert_eq!(
+            headline_for("zh", &working, true, false),
+            "AgentNave 预览 · 运行中 3"
+        );
+        assert_eq!(
+            headline_for("en", &working, true, false),
+            "AgentNave Preview · Running 3"
+        );
+        assert_eq!(
+            headline_for("zh", &working, false, true),
+            "AgentNave 试跑 · 运行中 3"
+        );
+        assert_eq!(
+            headline_for("en", &working, false, true),
+            "AgentNave Dogfood · Running 3"
+        );
+        for en in [
+            app_name_for("en", true, false).to_owned(),
+            app_name_for("en", false, true).to_owned(),
+            tray_title_for("en", true, false).to_owned(),
+            tray_title_for("en", false, true).to_owned(),
+            headline_for("en", &missing, true, false),
+            headline_for("en", &working, false, true),
+        ] {
+            assert!(!has_cjk_or_fullwidth(&en), "{en}");
+        }
     }
 }

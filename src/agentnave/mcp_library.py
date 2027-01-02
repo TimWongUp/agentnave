@@ -59,10 +59,18 @@ async def specialist_library(
     account, a remote MCP, or a version or config one CLI needs: ask the user, then install it
     into that CLI and account's own skills folder or MCP config yourself.
 
-    To create a specialist, put it in `new_bots` and its skills and MCPs in `bot_assignments`
-    under the same id: the user confirms the whole specialist once. First ask the user, one
-    question at a time, for its duty, account, model, effort and working habits; recommend the
-    skills and MCPs yourself. Describe each skill and MCP in the user's language.
+    When asked to create a specialist, infer name, unused English id and duty. Ask once only
+    if the duty is unclear. Honor requested settings and habits; report unavailable requests.
+    Check list_members() for host and bots. In list_members(provider="all").providers prefer
+    your CLI, then first usable combination. Use specialist_accounts (model to task-capable
+    accounts, missing means none), not ordinary available_modes. Prefer default (omit account)
+    if task-capable, else first task-capable account. Model order: user pick, task default
+    (default true or includes task), other mode default on that CLI, first selectable_models
+    key. On T3 query each provider instead of "all"; same order via members.default and
+    provider_details.selectable_models. Disclose unverified task accounts/defaults (meeting
+    data only). Explain substitutions. Report if none. Propose directly via new_bots with a
+    fixed seat and recommended skills/MCPs in bot_assignments by same id in the user's language.
+    Wait for the user to click Approve & apply in the App before dispatch.
     """
     del ctx
     root = data_root()

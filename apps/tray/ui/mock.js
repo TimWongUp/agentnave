@@ -3,7 +3,7 @@
 // (/app/stage, /app/chats, /app/chats/<group>) plus the existing /app/status, driven by a
 // small time-based scenario so that tails change, members finish and a manager appears.
 //
-// Loaded only by preview.html?mock&scene=swarm|thread|live|calm|review|failed|six|quiet|empty|error|worst
+// Loaded only by preview.html?mock&scene=swarm|thread|history|churn|live|calm|review|failed|six|quiet|empty|error|worst
 // (thread: one lead's group with two of the supervisor's tasks, returned work, a failure and a question, beside direct reports and a meeting)
 // (worst: the longest names, titles and replies a real user produces, plus empty, one-desk and crowded
 // workspaces, as one dataset for stress-checking layouts; settings data gets the same treatment)
@@ -14,7 +14,7 @@
 // waiting on a reload, one failing, one not connected; &copyfail fails the one-click stop/restart).
 // &theme=light|dark picks the appearance. Settings page: &unlisted adds CLI-unlisted pool models.
 // Bots: &noclean has no clean account; &preview refuses bot writes.
-// Scoring page: preview.html?mock&page=score (a running, three finished — one of video, audio and PDF — and an interrupted task); &scores=empty has none.
+// Scoring page: preview.html?mock&page=score (a running, three finished — one of video, audio and PDF — and an interrupted task); &scores=empty has none, &score=off shows only seat picks.
 // Its seat-pick view reads six picks (rerouted, plain, lone seat, unavailable, failed); &picks=empty has none.
 (function () {
   const q = new URLSearchParams(location.search);
@@ -260,7 +260,11 @@
   };
 
 
+  if (q.has("noseat")) {
+    for (const cli of Object.values(mockMembersData.detected)) cli.installed = false;
+  }
   const mockOrchestration = {
+    rules_language: "zh",
     document: { version: 1, preset: "split", apps: { codex: "off" }, meeting: { count: 4, seats: [{ provider: "codex" }] } },
     error: null,
     bosses: [
@@ -759,23 +763,21 @@ All checks passed!
   // ---- the three endpoints --------------------------------------------------------------
   function stage() {
     const w = world();
-    // Same order as the service: work going on, then failures, then the most recent; at most five.
+    // Same order as the service: work going on, then failures, then the most recent; five, or all at work and two more.
     const TIER = { running: 0, review: 0, failed: 1 };
     const managers = w.groups
       .map((g) => ({ g, ...summaryOf(g, w) }))
       .filter(({ members }) => members.length)
       .sort((a, b) => (TIER[a.status] ?? 2) - (TIER[b.status] ?? 2) || Date.parse(b.updated) - Date.parse(a.updated))
-      .slice(0, 5)
+      .filter((one, i, all) => i < Math.max(5, all.filter(({ status }) => status === "running").length + 2))
       .map(({ g, members, status, updated }) => ({
         group: g.group, host: g.host, app: g.app || null, label: label(g), color: g.color, live: g.live, status, updated, members,
         ...limited(desksOf(g, w), true), rooms: roomsOf(g, w),
       }));
     return {
       version: 1,
-      counts: {
-        running: managers.reduce((n, m) => n + m.members.filter((x) => x.status === "running").length, 0),
-        review: managers.reduce((n, m) => n + m.members.filter((x) => x.status === "review").length, 0),
-      },
+      at_work: managers.reduce((n, m) => n + m.desks.filter((d) => d.kind !== "seat" && d.status === "running").length
+        + m.rooms.filter((r) => r.status === "running").reduce((all, r) => all + r.seats.length, 0), 0),
       managers,
       empty: managers.length ? null : SCENE === "empty" ? "no_data" : "quiet",
     };
@@ -788,6 +790,42 @@ All checks passed!
   const office = (msg, { visibility, thread, desk = null, message_id = null, forward = null }) =>
     Object.assign(msg, { visibility, thread, desk, message_id, forward });
   const recipientOf = (conv, sp) => ({ key: sp.key, provider: sp.provider, model: sp.model, label: sp.label, seat: seatOf(conv, sp), identity: sp.identity });
+
+  // Match Rust `Group::timeline()`: historical messages (including answered/closed approvals) in
+  // time order first, then each typing bubble followed by its own pending approvals in time order.
+  function timelineAnchor(m) {
+    if (!m.conversation) return null;
+    if (m.thread?.kind === "room") {
+      const seat = m.focus || m.desk;
+      return seat ? `room|${m.conversation}|${seat}|${m.round ?? ""}` : null;
+    }
+    return m.reply_to ? `task|${m.conversation}|${m.desk || ""}|${m.reply_to}` : null;
+  }
+  function orderTimeline(list, limit = null) {
+    const typing = [];
+    const others = [];
+    for (const m of list) (m.kind === "typing" ? typing : others).push(m);
+    typing.sort((a, b) => (a._s != null && b._s != null ? a._s - b._s : (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0)) || String(a.id || "").localeCompare(String(b.id || "")));
+    typing.forEach((m) => delete m._s);
+    const liveKeys = new Set(typing.map(timelineAnchor).filter(Boolean));
+    const attached = new Map();
+    const out = [];
+    for (const m of others) {
+      const key = m.kind === "approval" && m.approval?.status === "pending" ? timelineAnchor(m) : null;
+      if (key && liveKeys.has(key)) (attached.get(key) || attached.set(key, []).get(key)).push(m);
+      else out.push(m);
+    }
+    out.sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0));
+    for (const bubble of typing) {
+      out.push(bubble);
+      const key = timelineAnchor(bubble);
+      if (key && attached.has(key)) {
+        out.push(...attached.get(key).sort((a, b) => (Date.parse(a.time) || 0) - (Date.parse(b.time) || 0)));
+        attached.delete(key);
+      }
+    }
+    return limit ? out.slice(-limit) : out;
+  }
 
   function messagesOf(g, w) {
     const manager = { role: "manager", provider: g.host, model: null, label: label(g) };
@@ -850,7 +888,7 @@ All checks passed!
           typing.push(office(
             { ...base, id: `ty:${conv.id}:${e.key}`, time: nowIso(), kind: "typing", ...(g.host === "codex"
               ? { text: "", doing: "tool:Read", doing_since: nowIso(), tools: ["Grep", "Bash", "Edit", "web_search", "command_execution"] }
-              : { text: e.lines.join("\n") }), status: "running", detail: null, _s: sp.start },
+              : { text: e.lines.join("\n") }), status: "running", detail: null, reply_to: show ? null : `p:${conv.id}:${e.key}`, ...(show ? { focus: desk } : {}), _s: sp.start },
             { visibility: "private", thread, desk, message_id: show ? null : mid },
           ));
         else if (e.status === "succeeded")
@@ -877,9 +915,7 @@ All checks passed!
       text: ho === "pending" ? `${label(g)} 交出 agent，等待接手` : ho === "changed" ? `${label(g)} 交出 agent，Codex 已接手` : `${label(g)} 交出 agent，已由 Codex 接手`,
       detail: "下一步：评审三个 PR 后统一发版。\n说明按纯文本显示：<script>alert(1)</script>\n\n" + "保留已有改动，核对 CI 与正式发布产物。\n".repeat(25),
     });
-    out.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
-    typing.sort((a, b) => a._s - b._s).forEach((m) => delete m._s);
-    return [...out, ...typing].slice(-300);
+    return orderTimeline([...out, ...typing], 300);
   }
 
   // Preview pages share the same saved controls, just as the tray's two windows do.
@@ -958,6 +994,7 @@ All checks passed!
         map.set(sp.desk, d);
         d.first = Math.min(d.first, sp.start);
         d.last = Math.max(d.last, e.at);
+        if (conv.mode === "task" && sp.start >= d.prompted) d.title = conv.title;
         d.prompted = Math.max(d.prompted, sp.start);
         if (isActive(e.status)) d.active = true;
         else if (!d.latest || e.at >= d.latest.at) d.latest = { at: e.at, status: e.status };
@@ -973,7 +1010,7 @@ All checks passed!
         first_seen: stamp(w, d.first), last_active: d.active ? nowIso() : stamp(w, d.last), last_prompted: stamp(w, d.prompted),
         status: d.active ? "running" : FAILED.includes(d.latest?.status) ? "failed" : "idle",
         kind: d.threads ? "task" : "seat", room: d.threads ? null : d.meeting?.room || null,
-        private: { tasks: d.threads, running: d.running },
+        private: { tasks: d.threads, running: d.running }, task: { title: d.title || null, result: d.active ? null : d.latest?.status || null },
         meeting: d.meeting ? { room: d.meeting.room, seat: d.meeting.seat, status: d.meeting.status } : { room: null, seat: null, status: null },
       }));
   }
@@ -1055,7 +1092,7 @@ All checks passed!
   const displayTitleOf = (g) => g.convs.find((c) => c.mode === "task")?.title || g.convs[0]?.title || "";
 
   // preview.html?mock&page=chat&scene=swarm&theme=dark&restart
-  // Also &style=clockwork|tide · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
+  // Also &style=clockwork|tide|fan · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
   // work, nobody ends) · &effort (every level at once, under a supervisor whose model names one) · &asks (several questions) ·
   // &long (long names) · &unnamed (leads and direct reports given no name, by what their briefs begin with) · &meet=3,6 (a meeting for each number of seats) with &phase=run|review|idle, or all of them in turn.
   // The first steer is already visible. A second one arrives, then gets a late ACK.
@@ -1124,7 +1161,7 @@ All checks passed!
       return d;
     };
     const office = () => {
-      messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+      const ordered = orderTimeline(messages);
       const hoMode = q.get("handoff");
       const handoff_from = hoMode
         ? [{
@@ -1139,7 +1176,7 @@ All checks passed!
         : [];
       return { group, label: manager.label, host: manager.provider, boss_effort: manager.effort || null, title: "办公室重绘与发布验收", project: "agentnave",
         project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave", status: "running",
-        updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks, false, rooms), delegations, messages,
+        updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], ...limited(desks, false, rooms), delegations, messages: ordered,
         handoff_from, isolated: [], members: [] };
     };
     if (DEMO) {
@@ -1331,9 +1368,54 @@ All checks passed!
     return office();
   }
 
+  // scene=thread&crew=12: the lead's second task with that many members instead, some at work, some back, one failed, one called
+  // off. &asks: two of them wait for an answer. &over: all of it is done. An "agentnave:mock-step" event moves it on: 1 the first
+  // hands in, 2 one more asks, 3 it is over.
+  function crewTask({ B, minute, person, turn, wake, result, messages, said, lead, time }) {
+    const size = Math.max(1, Number(q.get("crew")) || 3), over = q.has("over") || mockStep >= 3;
+    const WHO = [["界面实现", "claude", "claude-opus-5-6", "把消息列表收成两层：组长的列表只留主管与组长，组员改成气泡下的一排头像。", "**已改成两层。**\n\n- 组长的列表只剩主管与组长的往来\n- 组员收成气泡下的一排头像，点开就是组长与该组员的列表\n\n改动集中在 `chat-topics.js`、`chat.js` 和 `chat.css`，界面测试全部通过。"],
+      ["回归测试", "codex", "gpt-6.1-sol", "补用例：头像顺序不跳、返回后停在原处、失败原因仍能看到。", "补了 9 条用例，全部通过。返回后阅读位置与离开前一致。"],
+      ["浅色主题", "deepseek", "deepseek-v4", "核对浅色主题下头像、徽标和气泡的对比度。", "三处偏淡，已逐一加深，深浅两色都达到 3:1。"],
+      ["截图比对", "antigravity", "gemini-4-neon-medium", "两套主题各拍深浅两张，和改动前逐张比对。", "两套主题逐张比对完毕，没有发现差异。"],
+      ["窄窗排版与换行", "claude", "claude-opus-5-6", "核对 390 到 1280 宽度下的换行与截断。", "窄窗下换行正常，长标题可以悬停看全文。"],
+      ["说明文字", "codex", "gpt-6.1-sol", "核对悬停和读屏文字，去掉多余的话。", "读屏文字已逐条核对，中英文一致。"],
+      ["键盘与读屏", "grok", "grok-5-fast", "只用键盘走一遍进入与返回。", "Tab 与回车可以完整走通，返回后焦点回到原来的头像。"],
+      ["英文界面", "claude", "claude-opus-5-6", "核对英文界面的长度与用词。", "英文用词已统一，没有溢出。"],
+      ["动效核对", "deepseek", "deepseek-v4", "核对运行标志、光标与工具滚动行。", "动效与改动前一致。"],
+      ["性能取证", "codex", "gpt-6.1-sol", "测一次刷新的排版耗时。", "单次刷新 3.1 ms，与改动前持平。"],
+      ["独立评审", "antigravity", "gemini-4-neon-high", "只读评审这次改动，给出结论。", "**结论：通过。** 没有阻断问题，另有两条建议。"],
+      ["Windows 实机补跑", "claude", "claude-opus-5-6", "列出需要在 Windows 上补跑的项目。", "清单已列出，共两项。"]];
+    turn(lead, B, -16 * minute, "把办公室右侧的消息列表收成两层：组长的列表只留主管与组长，组员挂在“等待下级回报”的气泡下面，点开再看各自的往来。", size === 1 && !over && mockStep < 1 ? { status: "running", record: true, answer: "已交给界面实现，先等回报。" } : { end: -15 * minute, answer: "已按环节分给各位组员，先等第一批回报。" });
+    const crew = Array.from({ length: size }, (_, i) => {
+      const [role, provider, model, task, answer] = WHO[i % WHO.length], n = Math.floor(i / WHO.length), key = "crew-" + i;
+      const d = person(key, role + (n ? ` ${n + 1}` : ""), provider, model, { effort: ["xhigh", "high", null][i % 3] });
+      d.swarm = { lead: "lead", status: "succeeded", asking: 0 };
+      if (role === "独立评审") d.swarm.review = true;
+      const asks = !over && ((q.has("asks") && [2, 6].includes(i % 12)) || (mockStep >= 2 && i === Math.min(2, size - 1)));
+      const back = over || (!asks && (i ? [1, 5, 7, 8, 10].includes(i % 12) : mockStep >= 1));
+      const lost = i % 12 === 4 && size > 4 ? "failed" : i % 12 === 9 ? "cancelled" : null, at = -15 * minute + i * 9;
+      if (lost) turn(d, key, at, task, { by: B, end: -10 * minute + i * 11, status: lost, detail: lost === "failed" ? "网络中断，连续 3 次重试后仍未连上模型服务。" : "组长已取消：并入窄窗排版一起做。" });
+      else if (back) turn(d, key, at, task, { by: B, end: -9 * minute + i * 11, answer, record: true });
+      else {
+        const run = turn(d, key, at, task, { by: B, status: "running", answer: asks ? "已量完一轮，等一处取舍。" : "第一轮已核对完，正在看第二处。", tools: ["Read", "Grep"], doing: "tool:Grep" });
+        if (asks) {
+          messages.push({ ...run.base, id: run.id + ":approval:ask", kind: "approval", speaker: said(d), text: "", reply_to: run.reply_to, time: time(-4 * minute),
+            approval: { kind: "question", status: "pending", invocation_id: key, prompt_id: "ask-" + i, questions: [{ question: "浅色下头像边缘只有 1.4:1，要加深，还是保持现在的轻线？", options: [{ label: "加深到 3:1" }, { label: "保持轻线" }] }] } });
+          d.swarm.asking = 1;
+        }
+      }
+      return { d, key, task, answer, state: lost || (back ? "succeeded" : "running") };
+    });
+    const ended = crew.filter((one) => one.state !== "running"), events = (over ? crew : ended).map(({ key, task, answer, state: status }, i) => status === "succeeded"
+      ? result(key, task, answer, i === 0 && { warnings: ["有 2 个文件没有提交。"] }) : result(key, task, "", { status, error: status === "failed" ? "网络中断，连续 3 次重试后仍未连上模型服务。" : "组长已取消：并入窄窗排版一起做。" }));
+    const conflicts = size > 2 ? ["apps/tray/ui/chat-topics.js", "apps/tray/ui/chat.css"] : undefined;
+    if (over) wake(B, -3 * minute, events, { conflicts, end: -2 * minute, record: true, answer: "**消息列表已收成两层，独立评审通过。**\n\n- 组长的列表只留主管与组长的往来。\n- 组员挂在气泡下面，点开是组长与该组员的往来。\n- 待答复的组员会直接标出来。\n\n没验证的部分：Windows 实机。" });
+    else if (events.length) wake(B, -5 * minute, events, { conflicts, pending: crew.filter((one) => one.state === "running").map((one) => one.key), status: "running", record: true, answer: "先收到一部分回报，其余组员还在核对。" });
+  }
+
   // preview.html?mock&page=chat&scene=thread, for reading the messages column: what the supervisor asks of a lead twice, what the lead
   // hands on and gets back (a review that fails, then passes; a failure; a question; one called off), direct reports and a meeting.
-  // Everything is said at fixed times before now. &finish: a member hands in while the page is open.
+  // Everything is said at fixed times before now. &finish: a member hands in while the page is open. &crew=12: see crewTask.
   function threadOffice(w) {
     const group = "thread-office", minute = 60, time = (s) => stamp(w, s);
     const manager = { role: "manager", provider: "claude", model: "claude-opus-5-6", effort: "high", label: "Claude Code" };
@@ -1412,6 +1494,8 @@ All checks passed!
       answer: "**消息列表已重做完成，独立评审通过。**\n\n- 主线只有主管和组长，组员往来缩进收起。\n- 组员结果只显示一次，失败原因和冲突文件仍能看到。\n- 界面测试 822 项通过。\n\n没验证的部分：Windows 实机。" });
 
     // The second one is going on.
+    if (q.has("crew")) crewTask({ B, minute, person, turn, wake, result, messages, said, lead, time });
+    else {
     const second = turn(lead, B, -16 * minute, "再核对一遍窄窗和浅色主题，有问题直接改。", { end: -15 * minute, answer: "三个人分头核对：截图、浅色主题、说明文字。" });
     const finished = q.has("finish") && w.s >= 12;
     turn(shots, "shots-1", -15 * minute, "两套主题各拍深浅两张，和改动前逐张比对。", finished ? { by: B, end: 12, answer: "两套主题逐张比对完毕，没有发现差异。" }
@@ -1428,6 +1512,7 @@ All checks passed!
       { event: "child_prompt", invocation_id: "theme-1", prompt_id: "ask", kind: "question", questions: [QUESTION] },
       { event: "child_ask", invocation_id: "shots-1", ask_id: "a1", question: "潮汐主题要不要也拍 1280 宽？", context: "简报里只写了 1440。" },
     ], { pending: ["shots-1", "theme-1"], guidance: "先把浅色收尾，再拍图。", status: "running", answer: "正在回答浅色主题的提问。", tools: ["Read"], doing: "thinking" });
+    }
 
     // Direct reports, with nobody between them and the supervisor.
     turn(notes, "notes-1", -66 * minute, "汇总这次消息列表的调整，写成发布说明。", { end: -58 * minute, answer: "**发布说明初稿**\n\n- 小组对话分成两级，先看主管和组长，再按需展开组员。\n- 同一条结果不再重复出现。\n- 失败原因和待答复会直接留在列表里。\n\n要不要附上改动前后的对比图？" });
@@ -1445,9 +1530,66 @@ All checks passed!
     room(1, -34 * minute, "收起后的组员一行里，最该留下什么？", ["名字、在做什么、现在的状态，别的展开再看。", "失败原因要留，不然每次都得点开。", "状态不能只靠颜色，要有文字。"]);
     room(2, -29 * minute, "缩进线要多明显？", ["能看出归属就够，不要比文字抢眼。", "1 像素即可，靠缩进而不是颜色。", null], true);
     const rooms = [{ id: "colors", title: "收起行留什么", status: "review", round: { number: 2, order: "parallel" }, pending_review: 2, last_active: time(-28 * minute), seats: seats.map((d) => ({ seat: d.key, desk: d.key, identity: d.identity })) }];
-    messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+    const ordered = orderTimeline(messages);
     return { group, label: manager.label, host: manager.provider, boss_effort: manager.effort, title: "消息列表重做", project: "agentnave", project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave",
-      status: "running", updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], desks, optimized: { count: 0, desks: [] }, rooms, delegations, messages, handoff_from: [], isolated: [], members: [] };
+      status: "running", updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], desks, optimized: { count: 0, desks: [] }, rooms, delegations, messages: ordered, handoff_from: [], isolated: [], members: [] };
+  }
+
+  // Both of these draw the same office from a list of who was given what, when and for how long; times are in seconds since the start.
+  const CREW = [["claude", "claude-opus-5-6", "high"], ["codex", "gpt-6.3-astra", "medium"], ["antigravity", "gemini-4-neon-high"], ["deepseek", "deepseek-v4.1-flash"], ["zcode", "glm-5.2"]];
+  function officeOf(group, title, now) {
+    const at = (s) => new Date(T0 + s * 1000).toISOString(), manager = { role: "manager", provider: "claude", model: "claude-opus-5-6", effort: "high", label: "Claude 桌面" };
+    const desks = [], rooms = [], messages = [], delegations = [];
+    // `turns`: when each began and ended, the last of them last; `lead`: whose member, or true for a lead.
+    const person = (key, role, on, joined, turns, { lead = null, room = null, fails = () => false, asks = false, task = "核对这一处改动。", result = "已核对，没有发现问题。" } = {}) => {
+      const [provider, model, effort = null] = CREW[on % CREW.length], [start, end] = turns.at(-1), running = now < end, failed = !running && fails(turns.at(-1)), status = running ? "running" : failed ? "failed" : "idle", identity = identityOf({ desk: key, role, provider, model });
+      desks.push({ key, kind: room ? "seat" : "task", provider, model, role, brief: null, identity, room, status, effort, fast: false, account: null, access: null, aliases: [], activities: running ? [{ kind: room ? "meeting" : "private", room, seat: key, status: "running" }] : [],
+        first_seen: at(joined), last_prompted: at(start), last_active: at(running ? start : end), private: { tasks: turns.length, running: Number(running) }, ...(lead && { swarm: { lead: lead === true ? null : lead, status: failed ? "failed" : running ? "running" : "succeeded", asking: Number(running && asks) } }) });
+      if (!room) for (const turn of turns) {
+        const id = `${key}:${turn[0]}`, over = now >= turn[1], bad = fails(turn), delegation = { invocation_id: id, parent_invocation_id: null, root_invocation_id: id, depth: 1 };
+        const base = { desk: key, conversation: `t-${key}`, thread: { kind: "desk", key }, task_id: id, turn_index: 1, visibility: "private", delegation }, speaker = { role: "member", provider, model, identity, effort };
+        delegations.push({ ...delegation, desk: key, message: `${id}:prompt`, label: role, status: !over ? "running" : bad ? "failed" : "succeeded", swarm_role: lead === true ? "sub_boss" : null });
+        messages.push({ ...base, id: `${id}:prompt`, kind: "prompt", speaker: manager, to: [{ key, identity, effort }], time: at(turn[0]), text: task });
+        messages.push({ ...base, id: over ? `${id}:result` : `typing:${key}`, speaker, time: at(over ? turn[1] : turn[0]), reply_to: `${id}:prompt`, ...(!over ? { kind: "typing", text: "正在核对。" } : bad ? { kind: "notice", status: "failed", text: "失败", detail: "请求超时。" } : { kind: "reply", status: "succeeded", text: result }) });
+      }
+      return { seat: key, desk: key, identity };
+    };
+    const meeting = (id, name, on, number, [start, end]) => {
+      const live = now < end, seats = ["体验", "工程", "反方"].map((role, k) => person(`${id}-${k}`, role, on + k, start, [[start, end]], { room: id }));
+      rooms.push({ id, title: name, status: live ? "running" : "idle", shown: live, round: { number, order: "parallel", status: live ? "running" : "finished" }, pending_review: 0, board: 4, last_active: at(live ? start : end), seats });
+      messages.push({ round: number, conversation: id, thread: { kind: "room", id }, visibility: "public", id: `${id}:${number}`, kind: "prompt", speaker: manager, time: at(start), text: `${name}？各说一条理由。`, to: [{ key: "@all" }] });
+    };
+    const office = (older = []) => ({ group, label: manager.label, host: "claude", app: "claude-desktop", boss_effort: "high", title, project: "agentnave", project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave",
+      status: "running", updated: at(now), color: 0, live: true, conversations: [], ...(older.length ? { desks: desks.filter((d) => !older.includes(d.key)), optimized: { count: older.length, desks: desks.filter((d) => older.includes(d.key)) } } : limited(desks, false, rooms)),
+      rooms, delegations, messages: messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time)), handoff_from: [], members: [], isolated: [], isolated_count: 0 });
+    return { person, meeting, office };
+  }
+  // preview.html?mock&page=chat&scene=history: a supervisor's long day. Two of six leads are at work, six meetings were over long ago, and 83 people are from before that.
+  function historyOffice() {
+    const H = 3600, o = officeOf("history-office", "MCP 卡片功能梳理", (Date.now() - T0) / 1000), older = [];
+    for (const [i, [role, from, to]] of [["潮汐重做设计 A", 4.6, 3.4], ["潮汐重做设计 C", 4.3, 2.8], ["简洁扇形主题 Claude 版", 3.2, 2], ["潮汐与扇形 Neon 版", 1.6, 0.52], ["潮汐与扇形 Carbon 版", 0.79], ["潮汐重做设计 B", 0.2]].entries())
+      o.person(`lead-${i}`, role, i, -from * H, [[-from * H, to ? -to * H : Infinity]], { lead: true });
+    for (let i = 5; i >= 0; i--) o.meeting(`table-${i}`, ["会议桌真机检查", "会议桌字号复查", "会议桌大小复查"][i % 3], i, 1, [-(5.6 + i * 0.4) * H, -(5.5 + i * 0.4) * H]);
+    for (let i = 0; i < 83; i++) {
+      const from = -(10 + i * 0.3) * H, key = `old-${i}`;
+      older.push(key);
+      o.person(key, `${["独立评审", "截图比对", "深色核对", "缩放回归", "键盘焦点", "英文界面"][i % 6]} ${i + 1}`, i, from, [[from, from + 0.4 * H]], { lead: i % 5 === 0 || (i % 5 < 3 && `old-${i - (i % 5)}`), fails: () => i % 9 === 4 });
+    }
+    return o.office(older);
+  }
+  // &scene=churn: everyone keeps starting and stopping. Two leads with four members each, four people on their own, three meetings,
+  // eight from earlier; someone new joins at 18 s and one of the earlier is called again at 26 s.
+  function churnOffice() {
+    const now = (Date.now() - T0) / 1000, MIN = 60, o = officeOf("churn-office", "频繁开工收工", now), third = ([start]) => Math.round(start) % 3 === 0;
+    // At work for `on` seconds of every `every`.
+    const turns = (every, on, phase) => { const last = Math.floor((now + phase) / every); return [last - 2, last - 1, last].map((n) => [n * every - phase, n * every - phase + on]); };
+    for (const [i, [key, role, rhythm, more]] of [["lead-a", "界面组", [17, 7, 3], { lead: true }], ["solo-a", "文档同步", [9, 4, 1]], ["lead-b", "服务组", [23, 5, 9], { lead: true }], ["solo-b", "截图比对", [7, 3, 4], { fails: third }], ["solo-c", "发布说明", [13, 9, 2]], ["solo-d", "依赖检查", [11, 5, 8]]].entries()) o.person(key, role, i, (i * 4 - 52) * MIN, turns(...rhythm), more);
+    for (const [i, role] of ["深色核对", "键盘焦点", "窄窗口", "英文界面"].entries()) o.person(`a-${i}`, role, i, (i - 50) * MIN, turns(6 + i * 2, 3 + i, i * 2), { lead: "lead-a", asks: i === 1 });
+    for (const [i, role] of ["日志排查", "复现脚本", "压力测试", "回归测试"].entries()) o.person(`b-${i}`, role, i + 1, (i - 44) * MIN, turns(8 + i * 3, 4 + i, i * 3), { lead: "lead-b", fails: (turn) => i === 2 && third(turn) });
+    if (now >= 18) o.person("solo-e", "新来的评审", 2, 18, turns(12, 7, -18).filter(([start]) => start >= 18));
+    for (let i = 0; i < 8; i++) { const over = (i * 30 - 380) * MIN; o.person(`old-${i}`, `旧任务 ${i + 1}`, i, over - 20 * MIN, [[over - 300, over], ...(i === 3 && now >= 26 ? [[26, 33]] : [])]); }
+    for (const [i, [name, ...rhythm]] of [["列表该留几行", 15, 8, 2], ["会议放在哪", 19, 6, 10], ["按什么排序", 10, 4, 7]].entries()) { const turn = turns(...rhythm).at(-1); o.meeting(`talk-${i}`, name, i, 4 + Math.round((turn[0] + rhythm[2]) / rhythm[0]), turn); }
+    return o.office();
   }
 
   function chats() {
@@ -1477,6 +1619,10 @@ All checks passed!
       const { desks, rooms, messages, delegations, ...row } = swarmOffice(w);
       rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: DEMO ? plain(messages.at(-1)?.text || "").join(" ") : "Windows 托盘 · 等待答复" });
     }
+    if (["history", "churn"].includes(SCENE)) {
+      const { desks, rooms, messages, delegations, optimized, ...row } = SCENE === "history" ? historyOffice() : churnOffice();
+      rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: "界面组 · 进行中" });
+    }
     if (SCENE === "thread") {
       const { desks, rooms, messages, delegations, ...row } = threadOffice(w);
       rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: "浅色主题 · 等待答复" });
@@ -1487,6 +1633,8 @@ All checks passed!
   function chat(group) {
     const w = world();
     if (SCENE === "swarm" && group === "swarm-office") return swarmOffice(w);
+    if (SCENE === "history" && group === "history-office") return historyOffice();
+    if (SCENE === "churn" && group === "churn-office") return churnOffice();
     if (SCENE === "thread" && group === "thread-office") return threadOffice(w);
     const g = w.groups.find((x) => x.group === group);
     if (!g || !summaryOf(g, w).members.length) throw Object.assign(new Error("404"), { status: 404 });
@@ -1846,7 +1994,7 @@ All checks passed!
     records.unshift({ ...base, id: `live-${cycle}`, at: cycle * 14e3 + (done ? 5e3 : 0), mode: "t3", task: "Add a retry banner to the settings page",
       outcome: !done ? "running" : fails ? "failed" : "picked", picked: done && !fails ? "worker-medium" : null, rerouted: done && !fails,
       error: done && fails ? { code: "network", message: "Gemini did not answer in 20 s" } : null, seats: liveSeats(done && !fails) });
-    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false, decision_mode: true };
+    return { records, counts: { picks: 42, rerouted: 7, failed: 2 }, skipped: 0, truncated: false };
   }
 
   function taskTimeline(cid, tid, cursor) {
@@ -1861,7 +2009,7 @@ All checks passed!
     const second = tid === "2";
     const finished = task.find(m => m.kind === "reply" || m.kind === "notice");
     const end = finished?.kind === "reply" ? finished.text : (key === "ui" && !second ? "已收到员工回报。" : "已核对" + prompt.text.replace(/。$/, "") + "。");
-    const done = !!finished || now >= (second ? 18 : key === "ui" ? 10 : 15);
+    const done = !!finished || !(SCENE === "thread" && key === "lead") && now >= (second ? 18 : key === "ui" ? 10 : 15);
     const time = s => SCENE === "thread" ? new Date(Date.parse(prompt.time) + s * 1000).toISOString() : stamp(w, s + (second ? 10 : 0));
     const events = [], about = prompt.text.includes("<swarm_updates>") ? "回报内容。" : prompt.text;
     function step(t, kind, item_id, op, state, data = {}) {
@@ -1880,9 +2028,13 @@ All checks passed!
     if (q.has("long")) for (let i = 0; i < 48; i++) step(4, "assistant", "log" + i, "finish", "succeeded", { text: "第 " + (i + 1) + " 项 · 两套主题下的文本和图标均已核对。" });
     step(4, "tool", "c", "start", "running", { name: "Grep" });
     step(5, "tool", "c", "finish", "succeeded", { duration_ms: 640 });
-    step(5, "tool", "d", "start", "running", { name: "Bash" });
-    step(7, "tool", "d", "finish", "succeeded", { duration_ms: 1870, exit_code: 0 });
-    step(7, "thinking", "thought2", "start", "running");
+    // A lead rests at waiting for the members, with as many questions as they have for the lead.
+    if (SCENE === "thread" && key === "lead" && !finished) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: q.has("asks") ? 2 : 0 });
+    else {
+      step(5, "tool", "d", "start", "running", { name: "Bash" });
+      step(7, "tool", "d", "finish", "succeeded", { duration_ms: 1870, exit_code: 0 });
+      step(7, "thinking", "thought2", "start", "running");
+    }
     if (key === "ui" && !second) step(6, "phase", "wait", "point", "waiting", { phase: "waiting_children", pending_asks: 1 });
     if (key === "palette") step(6, "tool", "err", "finish", "failed", { name: "Test", exit_code: 1 });
     const steers = task.filter(m => m.kind === "steer").map(m => ({ steer_id: "s", sent_at: m.time, message: m.text, delivery_status: m.status }));
@@ -1917,10 +2069,11 @@ All checks passed!
 
   // Keep every prototype navigation on the static preview entry.
   function href(path) {
-    const match = /^\/(chat|settings|panel)\/?([^/?#]*)(\?[^#]*)?(#.*)?$/.exec(path);
+    const match = /^\/(chat|settings|panel|score)\/?([^/?#]*)(\?[^#]*)?(#.*)?$/.exec(path);
     if (!match) return path;
     const params = new URLSearchParams(location.search);
     params.set("page", match[1]);
+    if (match[1] === "score") params.set("score", AN.extensions()?.score ? "on" : "off");
     for (const key of ["group", "botRoom"]) params.delete(key);
     for (const [key, value] of new URLSearchParams(match[3] || "")) params.set(key, value);
     if (match[1] === "chat" && match[2]) params.set("group", decodeURIComponent(match[2]));
@@ -2048,6 +2201,7 @@ All checks passed!
     autostart_available: !q.has("preview"),
     error: null,
   });
+  const mockExtensions = { score: q.get("score") === "on" || (q.get("page") === "score" && q.get("score") !== "off"), specialists: true, memory_dream: true, voice: true };
   let mockRetentionDays = null;
   let mockMemory = { root: null, apps: { claude: true, grok: true, codex: true } };
   let mockBotsRoot = "/Users/preview/.agentnave-bots";
@@ -2273,7 +2427,11 @@ All checks passed!
     }
     if (path === "/app/provider-health") return { providers: structuredClone(mockHealth), accounts: Object.fromEntries(mockAccounts.map((a) => [a.id, a.label])) };
     if (path.split("?")[0] === "/settings/members") return structuredClone(mockMembersData);
-    if (path === "/app/orchestration") return structuredClone(mockOrchestration);
+    if (path === "/app/orchestration") {
+      // Serve the repository root to preview the same bundled templates as the tray.
+      const presets = await realFetch("../../../src/agentnave/seat_presets.json");
+      return { ...structuredClone(mockOrchestration), seat_presets: presets.ok ? await presets.json() : [] };
+    }
     if (path === "/app/seats") return { ...structuredClone(mockDecision), key_set: mockDecision.keys[mockDecision.model?.decision_provider || "gemini"] === true };
     if (path === "/app/t3-seats") return structuredClone(mockT3Seats);
     if (path === "/app/review-slots") return structuredClone(mockReviewSlots);
@@ -2307,10 +2465,18 @@ All checks passed!
         error: null,
         last,
         last_effective: last,
+        names: { video: "视频剪辑" },
+        // The tray lists only the runs of extensions that are on (ADR-0181).
+        runs: [
+          { run_id: "g-1", bot: null, at: "2026-12-13T02:10:00Z", day: "2026-12-13", status: "completed", undone: false,
+            applied: [{ action: "add", page: "work.md", new_text: "- 每周五下午整理检测报告模板 [2026-12-13]", refs: ["S1"], reason: "两次对话都提到" }], unapplied: [], digests: [] },
+          { run_id: "s-1", bot: "video", at: "2026-12-13T02:14:00Z", day: "2026-12-13", status: "completed", undone: false,
+            applied: [{ action: "promote", page: "methods.md", new_text: "- 先出 10 秒样片给用户确认节奏，再剪整条", refs: ["日志 12-11", "日志 12-12"], reason: "两个项目里都减少了返工" }], unapplied: [], digests: [] },
+        ].filter((run) => mockExtensions[run.bot == null ? "memory_dream" : "specialists"]),
       };
     }
     if (path === "/app/memory/l0") return { root: mockMemory.root || "/Users/preview/.agentnave-memory", text: "# 身份\n- [stated] Tim，无机检测工程师\n\n# 偏好\n- [stated] 默认使用中文回复\n- [stated] 回复先给结论" };
-    if (path === "/app/settings") return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
+    if (path === "/app/settings") return { settings: { version: 1, extensions: { ...mockExtensions }, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
     if (path === "/app/preferences") return preferencesView();
     // &video: the installed 544px clips, if the server behind the preview has them under /art/video.
     if (path === "/app/video-packs") return q.has("video") ? { packs: { 544: { installed: true, stamp: "preview" } }, ext: "mov" } : {};
@@ -2322,7 +2488,7 @@ All checks passed!
       return { workspaces: days <= 30 ? 3 : days <= 90 ? 1 : 0 };
     }
     if (path === "/app/voice/player") return structuredClone(mockPlayer);
-    if (path === "/app/voice") return structuredClone(mockVoice);
+    if (path === "/app/voice") return { ...structuredClone(mockVoice), extension: mockExtensions.voice, enabled: mockExtensions.voice };
     if (path === "/app/voice/cache") return { bytes: mockVoiceCacheBytes };
     if (path.startsWith("/app/voice/models/")) return [{ id: mockVoice.model, name: mockVoice.model }];
     if (path.startsWith("/app/voice/voices/")) return [{ id: "voice-1", name: "默认音色" }];
@@ -2417,7 +2583,7 @@ All checks passed!
     }
     if (path.startsWith("/app/accounts/")) return accountPost(path, body);
     if (path === "/app/voice/player") { mockPlayer = structuredClone(body); window.dispatchEvent(new CustomEvent("agentnave:voice-player", { detail: mockPlayer })); return { ok: true }; }
-    if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true, opening: false }; }
+    if (path === "/app/voice/player/command") { window.dispatchEvent(new CustomEvent("agentnave:voice-command", { detail: body })); return { ok: true }; }
     if (path.split("?")[0] === "/settings/members") return p3Fetch(path);
     if (path === "/app/provider-health/clear") { const entry = mockHealth[body.provider]; if (entry) { if (body.frozen) delete entry.frozen?.[body.account || "*"]?.[body.model || "*"]; else if (body.model) delete entry.models?.[body.model]; else if (body.group) delete entry.groups?.[body.group]; else delete entry.default; } return { cleared: true }; }
     if (path === "/app/members/toggle") {
@@ -2558,6 +2724,10 @@ All checks passed!
       return { saved: true, failures: [], files: structuredClone(mockOrchestration.files || []), bosses: structuredClone(mockOrchestration.bosses || []) };
     }
     if (path === "/app/orchestration") { mockOrchestration.document = structuredClone(body); return { ...structuredClone(mockOrchestration), failures: [] }; }
+    if (path === "/app/orchestration/language") {
+      mockOrchestration.rules_language = body.language;
+      return { saved: true, rules_language: body.language, failures: [], files: structuredClone(mockOrchestration.files), bosses: structuredClone(mockOrchestration.bosses) };
+    }
     if (path === "/app/orchestration/host-cli") {
       const choices = { ...mockOrchestration.document.host_cli };
       for (const key of body.keys) {
@@ -2621,11 +2791,12 @@ All checks passed!
     }
     if (path === "/app/settings") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
+      if (body.extensions) Object.assign(mockExtensions, body.extensions);
       if (Object.hasOwn(body, "history_retention_days")) mockRetentionDays = body.history_retention_days;
       if (body.memory && typeof body.memory === "object") mockMemory = structuredClone(body.memory);
       for (const key of ["office_desk_limit", "max_running"])
         if (Object.hasOwn(body, key)) localStorage.setItem("mock." + key, String(body[key]));
-      return { settings: { version: 1, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
+      return { settings: { version: 1, extensions: { ...mockExtensions }, ...mockLimits(), history_retention_days: mockRetentionDays, account_concurrency: {}, memory: structuredClone(mockMemory) }, limits: { office_desk_limit: { min: 1, max: MAX_OFFICE_DESK_LIMIT, default: DEFAULT_OFFICE_DESK_LIMIT } } };
     }
     if (path === "/app/memory/pick") {
       if (q.has("preview")) throw Object.assign(new Error("预览版不修改正式数据"), { status: 403 });
@@ -2639,13 +2810,13 @@ All checks passed!
     if (path === "/app/voice") {
       Object.assign(mockVoice, body);
       if (body.summary) mockVoice.summary = { ...mockVoice.summary, ...body.summary };
-      return structuredClone(mockVoice);
+      return { ...structuredClone(mockVoice), extension: mockExtensions.voice, enabled: mockExtensions.voice };
     }
     if (path === "/app/voice/key") {
       mockVoice.keys[body.engine] = Boolean(body.key);
       if (body.key) mockVoice.key_previews[body.engine] = maskKey(body.key);
       else delete mockVoice.key_previews[body.engine];
-      return structuredClone(mockVoice);
+      return { ...structuredClone(mockVoice), extension: mockExtensions.voice, enabled: mockExtensions.voice };
     }
     if (path === "/app/voice/summary/models") return [{ id: "gpt-5.4-mini", owned_by: "openai", reasoning_levels: ["low", "medium"] }];
     if (path === "/app/voice/cache/clear") {
@@ -2709,6 +2880,23 @@ All checks passed!
     host.last_action = { ok: true, message: "预览操作完成", at: new Date().toISOString() };
     return { host: structuredClone(host), ok: true, message: host.last_action.message };
   }
+  let mockAcpProfiles = {
+    version: 1,
+    default_profile: "goose",
+    profiles: {
+      goose: {
+        label: "Goose ACP",
+        command: ["goose", "acp"],
+        resume_method: "session/load",
+        models: ["claude-sonnet-4-5"],
+      },
+    },
+  };
+  const mockAcpState = () => ({
+    document: structuredClone(mockAcpProfiles),
+    detected: Object.fromEntries(Object.keys(mockAcpProfiles.profiles).map((id) => [id, { installed: id === "goose", path: id === "goose" ? "/opt/homebrew/bin/goose" : null }])),
+    error: null,
+  });
   const attach = () => Object.assign(AN, { href, onMockTerminalFrame });
   if (typeof AN !== "undefined") attach();
   else document.querySelector('script[src="common.js"]').addEventListener("load", attach, { once: true });
@@ -2716,6 +2904,29 @@ All checks passed!
   window.fetch = async (input, options = {}) => {
     const url = new URL(input, location.href);
     const path = url.pathname + url.search;
+    if (url.pathname === "/api/acp-profiles" || url.pathname.startsWith("/api/acp-profiles/")) {
+      const method = (options.method || "GET").toUpperCase();
+      if (method === "GET") return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      if (method === "POST" && url.pathname === "/api/acp-profiles/delete") {
+        const body = JSON.parse(options.body || "{}");
+        if (body.id) {
+          delete mockAcpProfiles.profiles[body.id];
+          if (mockAcpProfiles.default_profile === body.id) mockAcpProfiles.default_profile = null;
+        }
+        return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      }
+      if (method === "PUT" || method === "POST") {
+        const body = JSON.parse(options.body || "{}");
+        mockAcpProfiles = body.document || body;
+        return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      }
+      if (method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/acp-profiles/".length));
+        delete mockAcpProfiles.profiles[id];
+        if (mockAcpProfiles.default_profile === id) mockAcpProfiles.default_profile = null;
+        return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      }
+    }
     if (!url.pathname.startsWith("/app/") && url.pathname !== "/settings/members" && url.pathname !== "/avatars/avatar-settings") return realFetch(input, options);
     try {
       const isJson = !options.headers || String(options.headers["Content-Type"] || "application/json").includes("json");

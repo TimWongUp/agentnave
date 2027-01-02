@@ -198,7 +198,6 @@ class Round:
     number: int
     order: RoundOrder
     runs: list[SeatRun]
-    board_context: str | None = None
     allow_pass: bool = False
     is_winding_down: bool = False
     speaker_label: str | None = None
@@ -437,7 +436,6 @@ class Groups:
         manager_model: str | None = None,
         manager_reported_model: str | None = None,
         manager_reported_effort: str | None = None,
-        board_context: str | None = None,
         allow_pass: bool = False,
         is_winding_down: bool = False,
         speaker_label: str | None = None,
@@ -464,7 +462,6 @@ class Groups:
             group.rounds,
             order,
             [SeatRun(seat_id, instructions.get(seat_id)) for seat_id in seat_ids],
-            board_context=board_context,
             allow_pass=allow_pass,
             is_winding_down=is_winding_down,
             speaker_label=speaker_label,
@@ -795,8 +792,6 @@ class Groups:
                 is_winding_down=round_.is_winding_down,
                 speaker_label=round_.speaker_label,
             )
-            if round_.board_context:
-                seat_prompt = f"{round_.board_context}\n\n{seat_prompt}"
             req = InvocationRequest(
                 seat.provider,
                 seat_prompt,
@@ -911,9 +906,11 @@ class Groups:
             prompt += "\n\n" + note
         guidance: list[str] = []
         if allow_pass:
-            guidance.append("如果认为本轮无需发言，请只输出 `[PASS]`。")
+            guidance.append("If you have nothing to add this round, output only `[PASS]`.")
         if is_winding_down:
-            guidance.append("本轮是收尾轮，请直接收口总结，不再展开新话题。")
+            guidance.append(
+                "This is the wrap-up round; summarize concisely without opening new topics."
+            )
         if guidance:
             prompt += "\n\n" + "\n".join(guidance)
         if run.instruction:

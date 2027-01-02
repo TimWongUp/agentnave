@@ -48,10 +48,18 @@ impl Reader {
     fn tasks_idle(&self) -> Result<(), String> {
         let overview = self.overview();
         if overview.count("running") + overview.count("review") > 0 {
-            return Err("还有任务在跑，结束之后才能删除账号目录".into());
+            return Err(crate::preferences::general::text(
+                "还有任务在跑，结束之后才能删除账号目录",
+                "Tasks are still running; wait for them to finish before deleting the account directory",
+            )
+            .into());
         }
         if overview.running_uncertain() {
-            return Err("无法确认运行状态，请恢复数据读取后重试".into());
+            return Err(crate::preferences::general::text(
+                "无法确认运行状态，请恢复数据读取后重试",
+                "Unable to verify running status; restore data access and try again",
+            )
+            .into());
         }
         Ok(())
     }
@@ -70,7 +78,13 @@ impl Reader {
             })),
             (_, "/app/projects/pick") => crate::response::action(method, action, || {
                 let Some(app) = app else {
-                    return Response::error(500, "无法打开文件夹选择器");
+                    return Response::error(
+                        500,
+                        crate::preferences::general::text(
+                            "无法打开文件夹选择器",
+                            "Failed to open folder picker",
+                        ),
+                    );
                 };
                 match crate::video_packs::picker::choose(app, true) {
                     Ok(cwd) => {
@@ -106,7 +120,10 @@ impl Reader {
             .trim();
         let dir = Path::new(cwd);
         if !dir.is_absolute() || !dir.is_dir() {
-            return Response::error(400, "文件夹不存在");
+            return Response::error(
+                400,
+                crate::preferences::general::text("文件夹不存在", "Folder does not exist"),
+            );
         }
         let project = crate::projects::classify_dir(dir);
         let database = crate::db::read(&self.root);
@@ -179,7 +196,15 @@ impl Reader {
             None | Some(Value::Null) => "",
             Some(value) => match value.as_str() {
                 Some(text) => text,
-                None => return Response::error(400, "项目别名必须为字符串"),
+                None => {
+                    return Response::error(
+                        400,
+                        crate::preferences::general::text(
+                            "项目别名必须为字符串",
+                            "Project alias must be a string",
+                        ),
+                    );
+                }
             },
         };
         self.update_sidebar(crate::projects::sidebar::rename(
@@ -192,7 +217,13 @@ impl Reader {
     fn pin_project(&self, payload: &Value) -> Response {
         let key = payload["key"].as_str().unwrap_or_default();
         let Some(pinned) = payload["pinned"].as_bool() else {
-            return Response::error(400, "pinned 必须为布尔值");
+            return Response::error(
+                400,
+                crate::preferences::general::text(
+                    "pinned 必须为布尔值",
+                    "pinned must be a boolean",
+                ),
+            );
         };
         self.update_sidebar(crate::projects::sidebar::pin_project(
             &self.projects_dir,
@@ -203,7 +234,10 @@ impl Reader {
 
     fn order_projects(&self, payload: &Value) -> Response {
         let Some(items) = payload.get("order").and_then(Value::as_array) else {
-            return Response::error(400, "order 必须为数组");
+            return Response::error(
+                400,
+                crate::preferences::general::text("order 必须为数组", "order must be an array"),
+            );
         };
         let order: Vec<&str> = items.iter().filter_map(Value::as_str).collect();
         self.update_sidebar(crate::projects::sidebar::set_order(
@@ -215,7 +249,13 @@ impl Reader {
     fn pin_chat(&self, payload: &Value) -> Response {
         let group = payload["group"].as_str().unwrap_or_default();
         let Some(pinned) = payload["pinned"].as_bool() else {
-            return Response::error(400, "pinned 必须为布尔值");
+            return Response::error(
+                400,
+                crate::preferences::general::text(
+                    "pinned 必须为布尔值",
+                    "pinned must be a boolean",
+                ),
+            );
         };
         self.update_sidebar(crate::projects::sidebar::pin_group(
             &self.projects_dir,
@@ -227,9 +267,18 @@ impl Reader {
     /// Writes require an explicit POST and action header; navigation cannot mutate files.
     pub fn request(&self, method: &str, path: &str, action: Option<&str>, body: &[u8]) -> Response {
         if self.uninstalling() && method != "GET" {
-            return Response::error(409, "卸载已开始，请完成卸载或重新打开 App");
+            return Response::error(
+                409,
+                crate::preferences::general::text(
+                    "卸载已开始，请完成卸载或重新打开 App",
+                    "Uninstall has started; finish uninstalling or reopen the app",
+                ),
+            );
         }
         // Live protocol requests pass `Some(app)` for the native picker; headless callers reach here.
+        if path == "/api/acp-profiles" || path.starts_with("/api/acp-profiles/") {
+            return crate::acp_profiles::request(&self.root, method, path, action, body);
+        }
         if path == "/app/video-packs" || path.starts_with("/app/video-packs/") {
             return self.video_packs_request(None, method, path, action, body);
         }
@@ -290,7 +339,13 @@ impl Reader {
                     "accounts": names,
                 }))
             } else {
-                Response::error(405, "此路由只接受 GET")
+                Response::error(
+                    405,
+                    crate::preferences::general::text(
+                        "此路由只接受 GET",
+                        "This route only accepts GET",
+                    ),
+                )
             };
         }
         if path == "/app/provider-health/clear" {
@@ -320,7 +375,10 @@ impl Reader {
                 );
             }
             let old_root = crate::memory::effective_root(&self.root, &home);
+            let had_memory = crate::memory::enabled(&self.root);
+            let mut changes_extensions = false;
             let body_to_save = if let Ok(mut payload) = serde_json::from_slice::<Value>(body) {
+                changes_extensions = payload.get("extensions").is_some();
                 crate::memory::normalize_incoming_settings_payload(&mut payload, &self.hosts);
                 serde_json::to_vec(&payload).unwrap_or_else(|_| body.to_vec())
             } else {
@@ -334,12 +392,23 @@ impl Reader {
                 Some(&home),
             );
             if response.status == 200 && !crate::PREVIEW {
-                let failures = crate::memory::sync_after_settings_save(
+                let mut failures = crate::memory::sync_after_settings_save(
                     &self.root,
                     &home,
                     &old_root,
+                    had_memory,
                     &self.hosts,
                 );
+                if changes_extensions
+                    && let Some(hosts) = self
+                        .hosts
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .as_ref()
+                {
+                    failures.extend(crate::hosts::sync_orchestration(&self.root, hosts, &[]));
+                    crate::library::inventory::nudge();
+                }
                 if !failures.is_empty() {
                     return Response::json(&json!({"saved": true, "failures": failures}));
                 }
@@ -348,7 +417,11 @@ impl Reader {
         }
         if matches!(
             path,
-            "/app/orchestration" | "/app/orchestration/host-cli" | "/app/rules" | "/app/rules/open"
+            "/app/orchestration"
+                | "/app/orchestration/host-cli"
+                | "/app/orchestration/language"
+                | "/app/rules"
+                | "/app/rules/open"
         ) {
             return crate::hosts::orchestration_request(
                 &self.root,
@@ -406,7 +479,13 @@ impl Reader {
             return crate::response::post(method, action, body, |payload| self.pin_chat(&payload));
         }
         if method != "GET" {
-            return Response::error(405, "此路由只接受 GET");
+            return Response::error(
+                405,
+                crate::preferences::general::text(
+                    "此路由只接受 GET",
+                    "This route only accepts GET",
+                ),
+            );
         }
         self.respond(path)
     }
@@ -478,7 +557,7 @@ impl Reader {
                 return;
             }
             for failure in hosts.remove_retired() {
-                eprintln!("无法清理已撤掉 CLI 的接入：{failure}");
+                eprintln!("Failed to remove retired CLI connection: {failure}");
             }
             hosts.refresh_probed();
             crate::hosts::sync_orchestration(&self.root, hosts, &[]);
@@ -495,7 +574,7 @@ impl Reader {
             .map(|hosts| crate::hosts::sync_orchestration(&self.root, hosts, &[]))
             .unwrap_or_default();
         for failure in &failures {
-            eprintln!("无法同步专业员工规则：{failure}");
+            eprintln!("Failed to sync Specialist rules: {failure}");
         }
         failures
     }
@@ -507,13 +586,13 @@ impl Reader {
         let guard = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(hosts) = guard.as_ref() {
             for failure in hosts.sync_memory_rules() {
-                eprintln!("无法同步通用记忆规则块：{failure}");
+                eprintln!("Failed to sync General memory rule block: {failure}");
             }
         }
         drop(guard);
         let home = dirs::home_dir().unwrap_or_default();
         for failure in crate::memory::clean::sync(&self.root, &home, &[]) {
-            eprintln!("无法同步干净账号的记忆块：{failure}");
+            eprintln!("Failed to sync isolated environment memory block: {failure}");
         }
     }
     pub(crate) fn tool_dirs(&self) -> Option<crate::tool_dirs::ToolDirs> {

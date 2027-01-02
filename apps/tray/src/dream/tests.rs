@@ -1,7 +1,7 @@
 use super::run::{self, Backend, Job, Trigger};
 use super::store::{self, Schedule, Target};
 use super::{
-    AUTO_BATCH_MIN_SESSIONS, AUTO_IDLE_MINUTES, AUTO_MAX_LOOKBACK_DAYS, CallFailure,
+    AUTO_BATCH_MIN_SESSIONS, AUTO_IDLE_MINUTES, AUTO_MAX_LOOKBACK_DAYS, CallFailure, Kinds,
     auto_lookback_days, auto_min_sessions,
 };
 use crate::bots::BotRuntime;
@@ -11,6 +11,11 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::time::Duration;
+
+const ALL: Kinds = Kinds {
+    general: true,
+    specialists: true,
+};
 
 fn at(text: &str) -> NaiveDateTime {
     NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").unwrap()
@@ -249,6 +254,7 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         calls[0],
         json!({
             "action": "dream_plan",
+            "lang": "zh",
             "day": "2026-12-14",
             "idle_minutes": 120,
             "lookback_days": 1,
@@ -260,7 +266,7 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         calls[2],
         json!({
             "action": "dream_run", "day": "2026-12-14", "bot": "video", "scope": "p-1",
-            "seat": "seat-a", "prefilter": true, "manager_session_id": "tray-dream",
+            "seat": "seat-a", "prefilter": true, "lang": "zh", "manager_session_id": "tray-dream",
             "idle_minutes": 120, "lookback_days": 1, "since": "2026-12-13T11:00:00",
         })
     );
@@ -270,7 +276,7 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
     assert_eq!(runs["last_effective"], record);
     // Run had a failed/conflict item, so last_completed_at must NOT be updated and auto_gate_timestamp bypasses 6h.
     assert_eq!(store::last_completed_at(temp.path()), None);
-    assert_eq!(store::auto_gate_timestamp(temp.path()), None);
+    assert_eq!(store::auto_gate_timestamp(temp.path(), true), None);
 }
 
 #[test]
@@ -338,7 +344,7 @@ fn empty_plan_and_no_change_runs_preserve_last_useful_result_while_errors_stay_v
     assert_eq!(runs["last"], auto_nochange);
     assert_eq!(runs["last_effective"], effective);
     assert_eq!(
-        store::auto_gate_timestamp(temp.path()).as_deref(),
+        store::auto_gate_timestamp(temp.path(), true).as_deref(),
         Some("2026-12-14T23:30:00Z")
     );
 }
@@ -356,7 +362,7 @@ fn last_completed_at_and_auto_gate_handle_specialist_only_skipped_not_run_confli
     )
     .unwrap();
     assert_eq!(store::last_completed_at(root), None);
-    assert_eq!(store::auto_gate_timestamp(root), None);
+    assert_eq!(store::auto_gate_timestamp(root, true), None);
 
     // Specialist-only completed run must NOT set last_completed_at.
     let specialist_only = Fake::new(vec![
@@ -389,7 +395,7 @@ fn last_completed_at_and_auto_gate_handle_specialist_only_skipped_not_run_confli
     });
     store::write_settled(root, &not_run_rec).unwrap();
     assert_eq!(store::last_completed_at(root), None);
-    assert_eq!(store::auto_gate_timestamp(root), None);
+    assert_eq!(store::auto_gate_timestamp(root, true), None);
 
     // Clean general completed run sets both last_completed_at and auto_gate_timestamp.
     let clean_general = Fake::new(vec![
@@ -402,7 +408,7 @@ fn last_completed_at_and_auto_gate_handle_specialist_only_skipped_not_run_confli
         Some("2026-12-14T23:30:00Z")
     );
     assert_eq!(
-        store::auto_gate_timestamp(root).as_deref(),
+        store::auto_gate_timestamp(root, true).as_deref(),
         Some("2026-12-14T23:30:00Z")
     );
 
@@ -417,7 +423,7 @@ fn last_completed_at_and_auto_gate_handle_specialist_only_skipped_not_run_confli
         store::last_completed_at(root).as_deref(),
         Some("2026-12-14T23:30:00Z")
     );
-    assert_eq!(store::auto_gate_timestamp(root), None);
+    assert_eq!(store::auto_gate_timestamp(root, true), None);
 
     // Subsequent run with a `not_run` item after an existing last_completed_at also bypasses 6h gating
     // without overwriting last_completed_at.
@@ -426,7 +432,7 @@ fn last_completed_at_and_auto_gate_handle_specialist_only_skipped_not_run_confli
         store::last_completed_at(root).as_deref(),
         Some("2026-12-14T23:30:00Z")
     );
-    assert_eq!(store::auto_gate_timestamp(root), None);
+    assert_eq!(store::auto_gate_timestamp(root, true), None);
 }
 
 #[test]
@@ -1002,7 +1008,7 @@ fn dream_run_carries_the_pick_flat_without_a_seat() {
         };
         let record = run::run(&job, &fake);
         let mut want = json!({"action": "dream_run", "day": "2026-12-14", "bot": null,
-            "scope": "general", "prefilter": true, "manager_session_id": "tray-dream"});
+            "scope": "general", "prefilter": true, "lang": "zh", "manager_session_id": "tray-dream"});
         for (key, value) in expected.as_object().unwrap() {
             want[key] = value.clone();
         }
@@ -1169,7 +1175,7 @@ fn read_audit_runs_sorts_newest_first_caps_at_30_skips_bad_and_symlinks_and_stri
         std::os::unix::fs::symlink(&outside, runs_dir.join("linked.json")).unwrap();
     }
 
-    let runs = store::read_audit_runs(temp.path());
+    let runs = store::read_audit_runs(temp.path(), ALL);
     assert_eq!(runs.len(), 30);
     assert_eq!(runs[0]["run_id"], "run-34");
     assert_eq!(runs[29]["run_id"], "run-05");
@@ -1287,7 +1293,7 @@ fn read_audit_runs_retains_older_runs_with_pending_adoptable_proposals() {
     )
     .unwrap();
 
-    let runs = store::read_audit_runs(temp.path());
+    let runs = store::read_audit_runs(temp.path(), ALL);
     assert_eq!(runs.len(), 31);
     assert_eq!(runs[0]["run_id"], "run-35");
     assert_eq!(runs[30]["run_id"], "run-old-pending");
@@ -1342,7 +1348,7 @@ fn read_audit_runs_retains_older_runs_with_pending_adoptable_proposals() {
     )
     .unwrap();
 
-    let runs_at = store::read_audit_runs_at(temp.path(), now_us);
+    let runs_at = store::read_audit_runs_at(temp.path(), now_us, ALL);
     let ids: Vec<&str> = runs_at
         .iter()
         .filter_map(|r| r["run_id"].as_str())
@@ -1397,4 +1403,149 @@ fn collect_disabled_apps_validates_normalizes_omits_when_empty_and_roundtrips() 
         serde_json::from_slice(&std::fs::read(temp.path().join("dream-schedule.json")).unwrap())
             .unwrap();
     assert!(raw.get("collect_disabled_apps").is_none());
+}
+
+/// General memory and specialists dream under their own switch; the automatic cadence of one never
+/// waits for the other (ADR-0181).
+#[test]
+fn specialists_alone_keep_their_own_cadence_and_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let settle = |items: Value, at: &str| {
+        let record = json!({"day": "2026-12-14", "trigger": "auto", "started_at": at,
+            "finished_at": at, "state": "finished", "error": null, "items": items});
+        store::write_settled(root, &record).unwrap();
+    };
+    let item = |bot: Option<&str>, status: &str| json!({"bot": bot, "scope": "s", "status": status, "summary": ""});
+    let gate = || store::auto_gate_timestamp(root, false);
+
+    // General runs, done or failed, neither hold specialists back nor start them again.
+    settle(json!([item(None, "completed")]), "2026-12-14T01:00:00Z");
+    assert_eq!(gate(), None);
+    settle(
+        json!([item(Some("video"), "completed")]),
+        "2026-12-14T02:00:00Z",
+    );
+    assert_eq!(gate().as_deref(), Some("2026-12-14T02:00:00Z"));
+    settle(json!([item(None, "failed")]), "2026-12-14T03:00:00Z");
+    assert_eq!(gate().as_deref(), Some("2026-12-14T02:00:00Z"));
+    settle(
+        json!([item(None, "conflict"), item(Some("video"), "completed")]),
+        "2026-12-14T04:00:00Z",
+    );
+    assert_eq!(gate().as_deref(), Some("2026-12-14T04:00:00Z"));
+    settle(
+        json!([item(Some("video"), "failed")]),
+        "2026-12-14T05:00:00Z",
+    );
+    assert_eq!(gate(), None);
+
+    let dir = root.join("dreams/runs");
+    fs::create_dir_all(&dir).unwrap();
+    for (id, bot) in [("a", Value::Null), ("b", json!("video"))] {
+        let run = json!({"run_id": id, "at": "2026-12-14T01:00:00Z", "bot": bot});
+        fs::write(dir.join(format!("{id}.json")), run.to_string()).unwrap();
+    }
+    for (general, specialists) in [(false, false), (false, true), (true, false), (true, true)] {
+        crate::settings::switch(
+            root,
+            json!({"memory_dream": general, "specialists": specialists}),
+        );
+        let kinds = Kinds::of(root);
+        assert_eq!(
+            kinds,
+            Kinds {
+                general,
+                specialists
+            }
+        );
+        assert_eq!(kinds.any(), general || specialists);
+        assert_eq!(kinds.allows("/app/memory/dream/adopt"), general);
+        assert_eq!(kinds.allows("/app/memory/dream/undo"), kinds.any());
+        let ids: Vec<Value> = store::read_audit_runs(root, kinds)
+            .iter()
+            .map(|run| run["run_id"].clone())
+            .collect();
+        assert_eq!(ids.contains(&json!("a")), general);
+        assert_eq!(ids.contains(&json!("b")), specialists);
+    }
+}
+
+#[test]
+fn audit_run_projection_sanitizes_status_reason_and_stats_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let runs_dir = root.join("dreams/runs");
+    fs::create_dir_all(&runs_dir).unwrap();
+    let run = json!({
+        "run_id": "20261214T010000Z-a1b2c3d4",
+        "at": "2026-12-14T01:00:00Z",
+        "bot": null,
+        "status": "completed",
+        "status_code": "completed",
+        "reason_code": "/Users/secret/private/path.md",
+        "stats": {
+            "sources": 2,
+            "added": 1,
+            "secret_path": "/Users/secret/file.md",
+            "removed": "not-a-number"
+        }
+    });
+    fs::write(runs_dir.join("r1.json"), run.to_string()).unwrap();
+    let items = store::read_audit_runs(
+        root,
+        Kinds {
+            general: true,
+            specialists: true,
+        },
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["status_code"], "completed");
+    assert!(items[0].get("reason_code").is_none());
+    assert_eq!(items[0]["stats"], json!({"sources": 2, "added": 1}));
+}
+
+#[test]
+fn dream_run_passes_resolved_ui_language() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = direct(None, None);
+    for lang in ["zh", "en"] {
+        crate::preferences::general::with_test_language(lang, || {
+            let fake = Fake::new(vec![
+                Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+                Ok(json!({"status": "completed", "summary": ""})),
+            ]);
+            let job = Job {
+                target: &target,
+                ..job(temp.path(), 0, 0)
+            };
+            run::run(&job, &fake);
+            assert_eq!(fake.calls.borrow()[0]["lang"], lang);
+            assert_eq!(fake.calls.borrow()[1]["lang"], lang);
+        });
+    }
+}
+
+#[test]
+fn dream_validation_and_page_errors_are_english_without_cjk_in_en_mode() {
+    crate::preferences::general::with_test_language("en", || {
+        let dir = tempfile::tempdir().unwrap();
+        let errors = [
+            store::validate(&json!({"version": 1, "enabled": true})).unwrap_err(),
+            store::validate(&json!({"version": 1, "time": "bad"})).unwrap_err(),
+            run::plan_items(&json!({})).unwrap_err(),
+            super::resolve_memory_page(dir.path(), "../escape.md").unwrap_err(),
+            super::resolve_memory_page(dir.path(), "missing.md").unwrap_err(),
+        ];
+        for err in errors {
+            assert!(
+                !err.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
+                "unexpected CJK in English error: {err}"
+            );
+            assert!(
+                !err.chars().any(|c| "：（）「」、。！？".contains(c)),
+                "unexpected Chinese punctuation in English error: {err}"
+            );
+        }
+    });
 }

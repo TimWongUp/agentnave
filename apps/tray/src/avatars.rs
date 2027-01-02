@@ -12,39 +12,69 @@ pub fn read(root: &Path) -> Result<Value, String> {
     match fs::metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({})),
         Err(e) => return Err(e.to_string()),
-        Ok(meta) if meta.len() > LIMIT as u64 => return Err("头像配置过大".into()),
+        Ok(meta) if meta.len() > LIMIT as u64 => {
+            return Err(crate::preferences::general::text(
+                "头像配置过大",
+                "Avatar configuration is too large",
+            )
+            .into());
+        }
         _ => {}
     }
     let value: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("头像配置损坏：{e}"))?;
+        .map_err(|e| {
+            format!(
+                "{}{e}",
+                crate::preferences::general::text(
+                    "头像配置损坏：",
+                    "Avatar configuration is corrupted: "
+                )
+            )
+        })?;
     let Some(entries) = value.as_object() else {
-        return Err("头像配置必须为对象".into());
+        return Err(crate::preferences::general::text(
+            "头像配置必须为对象",
+            "Avatar configuration must be an object",
+        )
+        .into());
     };
     for (key, image) in entries {
-        validate(key, image.as_str().ok_or("头像必须为字符串")?)?;
+        validate(
+            key,
+            image.as_str().ok_or_else(|| {
+                crate::preferences::general::text("头像必须为字符串", "Avatar must be a string")
+            })?,
+        )?;
     }
     Ok(value)
 }
 
 fn validate(key: &str, image: &str) -> Result<(), String> {
-    let parts: Vec<String> = serde_json::from_str(key).map_err(|_| "头像标识无效")?;
+    let parts: Vec<String> = serde_json::from_str(key)
+        .map_err(|_| crate::preferences::general::text("头像标识无效", "Invalid avatar key"))?;
     if parts.len() != 3
         || !["family", "host", "model"].contains(&parts[0].as_str())
         || parts[1].is_empty()
         || key.len() > 1024
     {
-        return Err("头像标识无效".into());
+        return Err(crate::preferences::general::text("头像标识无效", "Invalid avatar key").into());
     }
     let encoded = image
         .strip_prefix("data:image/png;base64,")
-        .ok_or("头像必须为 PNG 图片")?;
+        .ok_or_else(|| {
+            crate::preferences::general::text("头像必须为 PNG 图片", "Avatar must be a PNG image")
+        })?;
     if encoded.len() > 100_000
         || !encoded.starts_with("iVBORw0KGgo")
         || !encoded
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || b"+/=".contains(&ch))
     {
-        return Err("头像格式无效或超过大小限制".into());
+        return Err(crate::preferences::general::text(
+            "头像格式无效或超过大小限制",
+            "Avatar format is invalid or exceeds the size limit",
+        )
+        .into());
     }
     Ok(())
 }

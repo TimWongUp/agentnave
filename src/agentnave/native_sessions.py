@@ -19,8 +19,9 @@ from uuid import UUID
 from agentnave.json_text import json_text
 from agentnave.models import Host
 
-_HERMES_SESSIONS = "sessions"
-_ZCODE_SESSIONS = "session"
+_HERMES_SESSIONS = ("sessions",)
+_ZCODE_SESSIONS = ("session",)
+_OPENCODE_SESSIONS = ("session_v2", "session")
 _SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
 
 
@@ -132,13 +133,14 @@ def shared_session_id(host: str | None, key: str) -> str | None:
         handler = _HOSTS.get(host or "")
         if handler is None or handler.database is None:
             return None
-        database, sessions = handler.database(), handler.table
+        database, tables = handler.database(), handler.tables
         if not database.is_file():
             return None
         with closing(_read_only(database)) as db:
-            for (session,) in db.execute(f"SELECT id FROM {sessions}"):  # noqa: S608
-                if isinstance(session, str) and boss_key(host, session) == key:
-                    return session
+            for table in _existing_tables(db, tables):
+                for (session,) in db.execute(f"SELECT id FROM {table}"):  # noqa: S608
+                    if isinstance(session, str) and boss_key(host, session) == key:
+                        return session
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         return None
     return None
@@ -192,15 +194,32 @@ def _antigravity_file(native_id: str) -> Path | None:
     return None
 
 
-def _shared_file(database: Path, sessions: str, session_id: str) -> Path | None:
+def _existing_tables(db: sqlite3.Connection, candidates: tuple[str, ...]) -> tuple[str, ...]:
+    if not candidates:
+        return ()
+    placeholders = ", ".join("?" for _ in candidates)
+    present = {
+        row[0]
+        for row in db.execute(
+            f"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ({placeholders})",  # noqa: S608
+            candidates,
+        )
+    }
+    return tuple(name for name in candidates if name in present)
+
+
+def _shared_file(database: Path, tables: tuple[str, ...], session_id: str) -> Path | None:
     if not database.is_file():
         return None
     with closing(_read_only(database)) as db:
-        found = db.execute(
-            f"SELECT 1 FROM {sessions} WHERE id = ?",  # noqa: S608
-            (session_id,),
-        ).fetchone()
-    return database if found else None
+        for table in _existing_tables(db, tables):
+            found = db.execute(
+                f"SELECT 1 FROM {table} WHERE id = ?",  # noqa: S608
+                (session_id,),
+            ).fetchone()
+            if found:
+                return database
+    return None
 
 
 def session_model(
@@ -265,23 +284,26 @@ class _Transcript:
     effort: Callable[[dict[str, object]], object] | None = None
     timestamped: bool = True
     matches: Callable[[Path, str], bool] = lambda _path, _id: True
+    archive: tuple[str, str] | None = None  # folder and pattern of archived transcripts
 
 
 def _transcript(
     spec: _Transcript, native_id: str, home: Path | None = None
 ) -> tuple[Path, bytes] | None:
     """The session's transcript and the marker of lines that may name its model."""
-    root = (home if home is not None else _home(spec.variable, spec.default)) / spec.folder
-    pattern, marker = spec.pattern.format(id=native_id), spec.marker
+    base = home if home is not None else _home(spec.variable, spec.default)
+    places = [(spec.folder, spec.pattern), *([spec.archive] if spec.archive else [])]
     paths = [
         path
-        for path in root.glob(pattern)
+        for folder, pattern in places
+        for root in [base / folder]
+        for path in root.glob(pattern.format(id=native_id))
         if path.resolve().is_relative_to(root.resolve()) and spec.matches(path, native_id)
     ]
     if not paths:
         return None
     # A chat moved between worktrees leaves a stale copy in the old project's folder.
-    return max(paths, key=lambda path: path.stat().st_mtime_ns), marker
+    return max(paths, key=lambda path: path.stat().st_mtime_ns), spec.marker
 
 
 def _transcript_meta(
@@ -417,6 +439,64 @@ def _zcode_model(session_id: str, since: datetime | None) -> str | None:
     return None
 
 
+def opencode_database() -> Path:
+    override = os.environ.get("OPENCODE_DB", "").strip()
+    if override:
+        return Path(override).expanduser()
+    xdg = os.environ.get("XDG_DATA_HOME", "").strip()
+    base = Path(xdg).expanduser() / "opencode" if xdg else Path.home() / ".local/share/opencode"
+    return base / "opencode.db"
+
+
+def _opencode_message_model(message: dict[str, object]) -> str | None:
+    return clean_model(
+        object_dict(message.get("model")).get("id")
+        or message.get("modelID")
+        or message.get("modelId")
+    )
+
+
+def _opencode_model(session_id: str, since: datetime | None) -> str | None:
+    if not re.fullmatch(r"[\w-]{1,128}", session_id, re.ASCII):
+        return None
+    path = opencode_database()
+    if not path.is_file():
+        return None
+    cutoff = int(since.timestamp() * 1000) if since else 0
+    try:
+        with closing(_read_only(path)) as db:
+            tables = _existing_tables(db, ("session_message", "message"))
+            if "session_message" in tables:
+                rows = db.execute(
+                    "SELECT type, data FROM session_message "
+                    "WHERE session_id = ? AND time_created >= ? "
+                    "ORDER BY time_created DESC, seq DESC",
+                    (session_id, cutoff),
+                )
+                for msg_type, raw in rows:
+                    message = parse_json_object(raw) or {}
+                    if (msg_type == "assistant" or message.get("role") == "assistant") and (
+                        model := _opencode_message_model(message)
+                    ) is not None:
+                        return model
+            if "message" in tables:
+                rows = db.execute(
+                    "SELECT data FROM message WHERE session_id = ? AND time_created >= ? "
+                    "ORDER BY time_created DESC",
+                    (session_id, cutoff),
+                )
+                for (raw,) in rows:
+                    message = parse_json_object(raw) or {}
+                    if (
+                        message.get("role") == "assistant"
+                        and (model := _opencode_message_model(message)) is not None
+                    ):
+                        return model
+    except (OSError, sqlite3.Error):
+        return None
+    return None
+
+
 def zcode_database() -> Path:
     config_path = Path.home() / ".zcode/cli/config.json"
     if config_path.is_file():
@@ -509,7 +589,7 @@ class _HostSessions:
     file: Callable[[str], Path | None]
     model: Callable[[str, datetime | None], str | None]
     database: Callable[[], Path] | None = None
-    table: str = ""
+    tables: tuple[str, ...] = ()
     meta: Callable[[str, datetime | None], tuple[str | None, str | None]] | None = None
 
 
@@ -591,6 +671,8 @@ _CODEX_TRANSCRIPT = _Transcript(
     _codex_model,
     effort=_codex_effort,
     matches=_codex_rollout_matches,
+    # thread/archive moves the rollout here, as the bridge does after every turn (ADR-0120).
+    archive=("archived_sessions", "rollout-*-{id}*.jsonl"),
 )
 
 
@@ -658,6 +740,12 @@ _HOSTS = {
         lambda session_id, _since: _hermes_model(session_id),
         _hermes_database,
         _HERMES_SESSIONS,
+    ),
+    "opencode": _HostSessions(
+        lambda session_id: _shared_file(opencode_database(), _OPENCODE_SESSIONS, session_id),
+        _opencode_model,
+        opencode_database,
+        _OPENCODE_SESSIONS,
     ),
     "zcode": _HostSessions(
         lambda session_id: _shared_file(zcode_database(), _ZCODE_SESSIONS, session_id),

@@ -218,10 +218,14 @@ def test_persona_is_an_instruction_and_memory_stays_data(tmp_path: Path) -> None
     persona, materials = context.split("<bot_materials>", 1)
     assert "剪辑师 &lt;/persona&gt; 人设" in persona
     assert persona.count("</persona>") == 1
-    assert "人设不授予额外权限" in persona
+    assert "persona grants no extra permissions" in persona
     assert "剪辑师" not in materials
     # Stated for every specialist, not only for one with skills.
-    assert "如实报告缺什么" in materials
+    assert "report what is missing" in materials
+    zh_context = build_bot_context(bot, zh=True)
+    zh_persona, zh_materials = zh_context.split("<bot_materials>", 1)
+    assert "人设不授予额外权限" in zh_persona
+    assert "如实报告缺什么" in zh_materials
 
 
 def test_receipt_follows_the_account_that_really_started() -> None:

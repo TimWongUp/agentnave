@@ -305,6 +305,18 @@ fn command_listings_are_parsed_from_their_fixed_formats() {
 }
 
 #[test]
+fn test_builds_neither_probe_this_machine_nor_publish_its_defaults() {
+    let file = crate::data_files::data_root().join(NATIVE_FILE);
+    let written = || std::fs::metadata(&file).and_then(|m| m.modified()).ok();
+    let before = written();
+    let all = detected(true, || None);
+    for provider in PROVIDERS {
+        assert_eq!(all[provider]["installed"], false, "{provider}");
+    }
+    assert_eq!(written(), before);
+}
+
+#[test]
 fn published_defaults_keep_a_failed_probe_and_drop_what_is_gone() {
     let previous = json!({"version": 1, "clis": {
             "grok": {"model": "grok-4.6", "effort": "high"},

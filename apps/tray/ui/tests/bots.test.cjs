@@ -38,7 +38,7 @@ const pick = async (page, key, value) => {
 };
 
 // ---------------------------------------------------------------- settings
-async function settings(routes = {}) {
+async function settings(routes = {}, overrides = {}) {
   const page = createPage({
     "/app/bots": botsView(), "/app/members": { ok: true },
     "/app/bots/library": {
@@ -60,11 +60,13 @@ async function settings(routes = {}) {
   for (const file of ["provider-health.js", "settings-state.js", "member-models.js", "seat-rows.js", "autosave.js", "meeting-seats.js", "advanced.js"]) page.load(file);
   const S = page.context.AN.settings;
   Object.assign(S, {
+    orchestration: { document: { preset: "off" }, seat_presets: JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/seat_presets.json`, "utf8")) },
     detected: { claude: { installed: true }, codex: { installed: true } },
     currentDoc: structuredClone(MEMBERS), savedSnapshot: JSON.stringify(MEMBERS),
     accounts: [{ id: "work", provider: "claude", label: "工作" }],
     clean: [{ id: "c1", provider: "claude", label: "干净 Claude", kind: "clean" }],
     refreshDirty() {},
+    ...overrides,
   });
   page.load("bots-library.js");
   page.load("bots-settings.js");
@@ -80,6 +82,43 @@ async function settings(routes = {}) {
   return { ...page, api, root, $, click };
 }
 
+for (const [failure, loadOrchestration] of [
+  ["rejects", async () => { throw new Error("Incomplete orchestration settings"); }],
+  ["never resolves", () => new Promise(() => {})],
+]) {
+  test(`specialists, pending proposals and creation work when orchestration ${failure}`, async () => {
+    const page = await Promise.race([
+      settings({
+        "/app/bots/library": { proposals: [{ id: "pending", source_host: "claude", summary: "新建员工" }] },
+      }, { orchestration: null, loadOrchestration }),
+      settle().then(settle),
+    ]);
+    assert.ok(page, "Specialist page waited for orchestration");
+    assert.ok(page.$('.bot-card[data-bot="reviewer"]'));
+    assert.ok(page.$('.bot-proposal-card[data-proposal-id="pending"] .bot-proposal-confirm'));
+    await page.click(".bot-new");
+    assert.equal(page.$(".bot-templates").textContent, "空白");
+    assert.equal(shown(page, "cli"), "codex");
+    page.$("dialog [name=name]").type("写作");
+    page.$("dialog [name=description]").type("写报告");
+    assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  });
+}
+
+test("a late member snapshot fills an empty seat without replacing the draft", async () => {
+  const page = await settings({}, { detected: {} });
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("CON");
+  page.$("dialog [name=description]").type("写报告");
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+  page.context.AN.settings.detected = { codex: { installed: true } };
+  page.api.refreshSeat();
+  assert.equal(shown(page, "cli"), "codex");
+  assert.equal(page.$("dialog [name=id]").value, "con-2");
+  assert.equal(page.$("dialog [name=description]").value, "写报告");
+  assert.equal(page.$(".bot-dialog-ok").disabled, false);
+});
+
 test("bots are listed, and a new one is saved with the ID that follows its name", async () => {
   const page = await settings();
   assert.equal(page.root.querySelectorAll(".bot-card").length, 2); // no steward setup card any more
@@ -94,10 +133,84 @@ test("bots are listed, and a new one is saved with the ID that follows its name"
   assert.equal(page.$(".bot-dialog-ok").disabled, false);
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
-    id: "doc-writer", description: "写文档", persona_text: "", name: "Doc Writer",
+    id: "doc-writer", auto_id: true, description: "写文档", persona_text: "", name: "Doc Writer",
+    provider: "codex", account: null, acp_profile: null, model: "o3", effort: null, fast: null, fallbacks: [],
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
   assert.equal(page.api.hasDrafts(), false);
+});
+
+test("templates fill untouched fields only, keep drafts across both libraries and save a unique fixed seat", async () => {
+  const page = await settings({ "/app/bots": botsView({ bots: [bot("specialist", "写手")] }) });
+  page.context.AN.settings.detected.codex.installed = false;
+  await page.click(".bot-new");
+  const buttons = page.$(".bot-templates").querySelectorAll("button");
+  assert.equal(buttons.length, 7);
+  buttons[2].click();
+  assert.equal(page.$("dialog [name=name]").value, "写作");
+  assert.equal(page.$("dialog [name=description]").value, "写、改、翻译给人看的文章、文案和报告。");
+  assert.match(page.context.AN.settings.seatPresets()[1].scope_zh, /归通用执行/);
+  buttons[0].click();
+  assert.equal(page.$("dialog [name=name]").value, "");
+  assert.equal(page.$("dialog [name=description]").value, "");
+  page.$("dialog [name=name]").type("文案");
+  buttons[1].click();
+  assert.equal(page.$("dialog [name=name]").value, "文案");
+  assert.match(page.$("dialog [name=description]").value, /界面/);
+  page.$("dialog [name=description]").type("写文案");
+  buttons[2].click();
+  page.$("dialog [name=persona]").type("简洁");
+  for (const tab of ["skills", "mcps"]) {
+    await page.click(`.bot-open-${tab}-lib`);
+    assert.equal(page.$("dialog"), null);
+    assert.equal(page.api.hasDrafts(), true);
+    await page.click(tab === "skills" ? ".bot-resume" : '[data-library-tab="specialists"]');
+    assert.equal(page.$("dialog [name=id]").value, "specialist-2");
+    assert.equal(page.$("dialog [name=description]").value, "写文案");
+    assert.equal(page.$("dialog [name=persona]").value, "简洁");
+  }
+  await page.click(".bot-dialog-ok");
+  assert.deepEqual(bodies(page, "/app/bots/save"), [{
+    id: "specialist-2", auto_id: true, name: "文案", description: "写文案", persona_text: "简洁",
+    provider: "claude", account: null, acp_profile: null, model: "opus", effort: null, fast: null, fallbacks: [],
+  }]);
+  assert.equal(page.posts("/app/bots/library/bot-mcps").length, 0);
+});
+
+test("new specialists require a usable seat, and manual IDs stay locked to the user's input", async () => {
+  const page = await settings();
+  page.context.AN.settings.detected = {};
+  await page.click(".bot-new");
+  page.$("dialog [name=name]").type("All");
+  page.$("dialog [name=description]").type("写文档");
+  assert.equal(page.$("dialog [name=id]").value, "all-2");
+  page.$("dialog [name=id]").type("reviewer");
+  page.$("dialog [name=name]").type("Other");
+  assert.equal(page.$("dialog [name=id]").value, "reviewer");
+  assert.match(page.$(".bot-id-error").textContent, /已被/);
+  page.$("dialog [name=id]").type("doc");
+  assert.equal(page.$(".bot-dialog-ok").disabled, true);
+  await page.click(".bot-seat-empty button");
+  assert.equal(page.context.location.hash, "apps");
+  assert.equal(page.posts("/app/bots/save").length, 0);
+});
+
+test("library and specialist skills hide paths but keep names, descriptions and errors visible", async () => {
+  const skill = { id: "cut", name: "剪辑", description: "剪掉停顿", root: "/lib", path: "cut/SKILL.md" };
+  const page = await settings({ "/app/bots/library": {
+    library: { skills: [skill] },
+    skill_statuses: [{ id: "cut", ok: false, reason: "文件不存在" }],
+  } });
+  await page.click('[data-library-tab="skills"]');
+  const row = page.$(".bot-lib-skill-row .bot-row-main");
+  assert.equal(row.getAttribute("tabindex"), "0");
+  await page.click('[data-library-tab="specialists"]');
+  await page.click(".bot-new");
+  for (const item of [row, page.$("dialog .bot-lib-check-main")]) {
+    assert.equal(item.getAttribute("data-skill-path"), "/lib/cut/SKILL.md");
+    assert.match(item.textContent, /剪辑.*剪掉停顿.*文件不存在/);
+    assert.doesNotMatch(item.textContent, /\/lib|SKILL.md/);
+  }
 });
 
 test("editing a bot locks its stable ID, allows renaming display name, and keeps hidden settings", async () => {
@@ -121,8 +234,9 @@ test("a specialist's own seat is picked in its form, with fallbacks in order, an
   await page.click(".bot-new");
   page.$("dialog [name=name]").type("Video Maker");
   page.$("dialog [name=description]").type("剪辑");
-  assert.equal(shown(page, "cli"), "");
-  assert.equal(page.$('dialog [data-focus-key="bot-seat/fb-add"]'), null);
+  assert.equal(shown(page, "cli"), "codex");
+  assert.ok(page.$('dialog details [data-focus-key="bot-seat/fb-add"]'));
+  await page.click(".bot-seat-choice");
   await pick(page, "cli", "claude@work");
   await pick(page, "model", "sonnet");
   await page.click('dialog [data-focus-key="bot-seat/fb-add"]');
@@ -472,6 +586,11 @@ test("skills can be added from multiple libraries, relinked when missing, omitte
   // Editing without touching skills omits `skills` from POST /app/bots/save.
   await page.click('.bot-card[data-bot="editor"] .bot-edit');
   assert.equal(page.document.body.querySelectorAll("dialog .bot-skill-item").length, 2);
+  const legacy = page.$("dialog .bot-skill-info");
+  assert.equal(legacy.getAttribute("tabindex"), "0");
+  assert.equal(legacy.getAttribute("data-skill-path"), "/old-mac/skills/video/edit/SKILL.md");
+  assert.match(legacy.textContent, /edit.*技能库目录不存在/);
+  assert.doesNotMatch(legacy.textContent, /old-mac|SKILL.md/);
   page.$("dialog [name=name]").type("资深视频制作师");
   await page.click(".bot-dialog-ok");
   assert.equal("skills" in bodies(page, "/app/bots/save")[0], false);
@@ -578,6 +697,8 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
     "/app/bots/library/mcps/test": () => ({ ok: true, tool_count: 12, tools: ["cut"], warning: null, error: null }),
   });
 
+  const tab = () => page.$('[data-library-tab="specialists"]').textContent;
+  assert.equal(tab(), "员工 · 1 条待确认");
   // Proposal card is visible at top and can be approved in one click.
   assert.ok(page.$('.bot-proposal-card[data-proposal-id="prop-1"]'));
   assert.match(page.$('.bot-card[data-bot="reviewer"] .bot-meta').textContent, /1 个 MCP · ChatCut/);
@@ -585,6 +706,7 @@ test("specialists library 3-tabs: proposals approve/reject, test connection, and
   assert.deepEqual(bodies(page, "/app/bots/library/proposals/confirm"), [{ id: "prop-1", proposal_sha256: "sha-prop-1" }]);
   assert.equal(page.$(".bot-proposal-card"), null);
 
+  assert.equal(tab(), "员工");
   // Edit specialist: toggle MCP checkbox and save -> posts /app/bots/library/bot-mcps.
   await page.click('.bot-card[data-bot="coder"] .bot-edit');
   page.$('dialog input[data-pick-mcp="chatcut"]').check();
@@ -703,6 +825,7 @@ test("switching tab during async MCP test does not overwrite active tab, and fai
       skill_statuses: [], configured_secret_keys: {}, masked_keys: {}, native_mcp_names: [], proposals: [],
     },
     "/app/bots/library/mcps/test": () => new Promise((resolve) => { resolveTest = resolve; }),
+    "/app/bots/save": { ok: true, bot: { id: "new-bot-2" } },
     "/app/bots/library/bot-mcps": () => { throw { status: 409, error: "MCP 已删除" }; },
   });
 
@@ -724,6 +847,7 @@ test("switching tab during async MCP test does not overwrite active tab, and fai
   await settle();
   await page.click(".bot-dialog-ok");
   assert.equal(page.$("dialog"), null);
+  assert.equal(bodies(page, "/app/bots/library/bot-mcps")[0].bot_id, "new-bot-2");
   assert.match(page.$(".bot-toast").textContent, /MCP 绑定失败/);
 });
 
@@ -772,7 +896,7 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   const advanced = page.$("dialog details.bot-form-advanced");
   assert.ok(advanced);
   assert.equal(advanced.hasAttribute("open"), false);
-  assert.equal(advanced.querySelector("[name=id]"), null);
+  assert.ok(advanced.querySelector("[name=id]"));
   assert.ok(advanced.querySelector("[name=dir]"));
 
   // Typing only responsibility without a name surfaces a visible required-name hint.
@@ -781,10 +905,9 @@ test("phase 6 onboarding path: fresh install hides technical fields, routes stra
   assert.equal(page.$("dialog .bot-name-error").hidden, false);
 
   page.$("dialog [name=name]").type("视频剪辑师");
-  // A Chinese name gives no ID, and the ID is permanent: the user is asked for one.
-  assert.equal(page.$("dialog [name=id]").value, "");
-  assert.equal(page.$(".bot-dialog-ok").disabled, true);
-  assert.match(page.$("dialog .bot-id-error").textContent, /英文标识/);
+  assert.equal(page.$("dialog [name=id]").value, "specialist");
+  assert.equal(page.$(".bot-dialog-ok").disabled, false);
+  assert.equal(page.$("dialog .bot-id-error").hidden, true);
   assert.equal(page.$("dialog .bot-name-error").hidden, true);
 
   page.$("dialog [name=id]").type("steward");
@@ -901,4 +1024,17 @@ test("old-format and permission notices never stand on the specialists page, and
   }
   const broken = await settings({ "/app/bots": botsView({ bots_error: "bots.json 损坏", bots: [] }) });
   assert.match(broken.$(".s-alert.is-bad").textContent, /损坏/);
+});
+
+test("with general memory off the specialists page has no general memory tab", async () => {
+  const routes = { "/app/memory/l0": { root: "/m", text: "通用正文" }, "/app/bots/memory": { profile: "档案", profile_sha: "x", facts: [] } };
+  const page = await settings(routes);
+  assert.ok(page.$('[data-target="_general"]'));
+  page.context.AN.extensions = () => ({ memory_dream: false, specialists: true });
+  await page.api.load();
+  await settle();
+  assert.equal(page.$('[data-target="_general"]'), null);
+  assert.equal(page.$('[data-target="reviewer"]').getAttribute("aria-selected"), "true");
+  assert.equal(page.$(".bot-general").hidden, true);
+  assert.ok(page.$(".bot-methods"));
 });

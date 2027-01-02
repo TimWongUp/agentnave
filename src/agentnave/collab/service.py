@@ -1,4 +1,4 @@
-"""Collaboration hub coordinating MailDB, WorkerSidecar, TurnQueue, and board mounting (ADR-0143)."""
+"""Collaboration hub coordinating MailDB, WorkerSidecar, and TurnQueue (ADR-0143)."""
 
 from __future__ import annotations
 
@@ -8,22 +8,14 @@ import os
 import shlex
 import sys
 import uuid
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
 from agentnave import provider_health
-from agentnave.collab.board import (
-    confirm_fact,
-    handoff_board_overview,
-    list_board,
-    mount_confirmed_facts,
-    propose_fact,
-    transition_fact,
-)
-from agentnave.collab.mail_db import FactStatus, MailDB, MailRecord
+from agentnave.collab.mail_db import MailDB, MailRecord
 from agentnave.collab.queue import QueuedTurn, TurnQueue
 from agentnave.collab.sidecar import (
     ENV_AUTH,
@@ -41,8 +33,9 @@ from agentnave.core import (
     SteerUnsupportedError,
     WorkerAskNotice,
 )
-from agentnave.models import InvocationRequest, InvocationResult, InvocationStatus
-from agentnave.transport.read_api import reading_scope
+from agentnave.members import orchestration_enabled
+from agentnave.models import HOST_CLOSED, InvocationRequest, InvocationResult, InvocationStatus
+from agentnave.store import TaskLineage
 from agentnave.transport.references import check_version, extract, parse_reference
 
 if TYPE_CHECKING:
@@ -143,9 +136,6 @@ class CollabHub:
             on_ask_read=self._on_ask_read,
         )
         self.continuations: dict[str, dict[str, object]] = {}
-        # Non-consumed mirror of old_invocation_id -> next_invocation_id for live run-card
-        # tracking after wait() pops `continuations`; cleaned up when invocations are forgotten.
-        self._continuation_links: dict[str, str] = {}
         self.in_flight_steers: dict[str, tuple[int, asyncio.Event]] = {}
         self._restarting_steers: set[str] = set()
         # queue_id -> next invocation, read once by the steer that asked for the restart; wait
@@ -154,7 +144,6 @@ class CollabHub:
         self._boss_bot_invocations: set[str] = set()
 
     def restart_safe(self) -> bool:
-        active = self._conversations.manager.active_ids()
         return (
             self.swarm.restart_safe()
             and self.queue.restart_safe()
@@ -162,30 +151,10 @@ class CollabHub:
             and not self.in_flight_steers
             and not self._restarting_steers
             and not self._restart_outcomes
-            and not self._boss_bot_invocations.intersection(active)
-            and not set(self._continuation_links.values()).intersection(active)
+            and not self._boss_bot_invocations.intersection(
+                self._conversations.manager.active_ids()
+            )
         )
-
-    def continuation_next(self, invocation_id: str) -> str | None:
-        cont = self.continuations.get(invocation_id)
-        if isinstance(cont, dict):
-            nxt = cont.get("next_invocation_id")
-            if isinstance(nxt, str) and nxt:
-                return nxt
-        return self._continuation_links.get(invocation_id)
-
-    def is_continuing(self, invocation_id: str) -> bool:
-        return (
-            invocation_id in self._restarting_steers
-            or self.queue.is_transitioning(invocation_id)
-            or self.queue.pending_count(invocation_id) > 0
-        )
-
-    def forget_continuation_link(self, invocation_id: str) -> None:
-        active = self._conversations.manager.active_ids()
-        for prev, nxt in list(self._continuation_links.items()):
-            if nxt == invocation_id or (prev == invocation_id and nxt not in active):
-                del self._continuation_links[prev]
 
     def register_boss_bot_invocation(self, invocation_id: str) -> None:
         self._boss_bot_invocations.add(invocation_id)
@@ -331,18 +300,6 @@ class CollabHub:
     def revoke_worker_channel(self, invocation_id: str, *, retain_spec: bool = False) -> None:
         self.sidecar.revoke(invocation_id, retain_spec=retain_spec)
 
-    def mount_board(
-        self, workspace_id: str | None, board_keys: Sequence[str] | None, *, zh: bool = False
-    ) -> tuple[str | None, list[str]]:
-        if not workspace_id or not board_keys:
-            return None, []
-        return mount_confirmed_facts(
-            self.mail_db, workspace_id=workspace_id, board_keys=board_keys, zh=zh
-        )
-
-    def handoff_overview(self, source_workspace: str) -> dict[str, object] | None:
-        return handoff_board_overview(self.mail_db, source_workspace)
-
     def _require_task_owner(
         self, invocation_id: str, manager_session_id: str
     ) -> tuple[Record, TaskRecord | None, str, str]:
@@ -437,7 +394,7 @@ class CollabHub:
             from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
             try:
-                ensure_new_work_allowed(self._conversations.root, action="排队送达答复")
+                ensure_new_work_allowed(self._conversations.root, action="queueing reply delivery")
             except UpdateGuardError as uexc:
                 return {**stored_receipt, "fallback_reason": str(uexc)}
             try:
@@ -526,6 +483,14 @@ class CollabHub:
                 self._require_running(invocation_id)
         elif task is not None and task.bot_memory_mode == "import":
             raise ValueError("send_to_agent does not accept private memory import invocations")
+        if task is not None and task.bot is not None and mode in ("queue", "steer"):
+            from agentnave.extensions import disabled_message, extension_enabled
+
+            if not extension_enabled("specialists", self._conversations.root):
+                raise ValueError(
+                    disabled_message("specialists", f"{mode} to a specialist")
+                    + " reply and cancel_queue still settle this task."
+                )
         if mode == "cancel_queue":
             voided = self.queue.cancel_all(invocation_id, "cancelled_by_boss")
             if group := self.swarm.groups.get(invocation_id):
@@ -720,64 +685,6 @@ class CollabHub:
         if invocation_id not in self._conversations.manager.active_ids():
             raise ValueError(f"Invocation {invocation_id} is no longer running")
 
-    def workspace_board(
-        self,
-        *,
-        action: Literal["list", "get", "propose", "confirm", "reject", "invalidate", "delete"],
-        manager_session_id: str,
-        fact_id: str | None = None,
-        fact_key: str | None = None,
-        value: str | None = None,
-        evidence_ref: str | None = None,
-        status: FactStatus | None = None,
-        notes: str | None = None,
-    ) -> dict[str, object]:
-        workspace_id = self._conversations.require_workspace(manager_session_id)
-        if workspace_id is None:
-            raise ValueError("workspace_board requires a valid manager_session_id")
-        boss_key = self._conversations.boss_key_of(manager_session_id) or workspace_id
-        if action == "list":
-            return list_board(
-                self.mail_db, workspace_id=workspace_id, fact_key=fact_key, status=status
-            )
-        if action == "get":
-            if not fact_id:
-                raise ValueError("workspace_board(action='get') requires fact_id")
-            fact = self.mail_db.get_fact(fact_id)
-            scope = reading_scope(self._conversations, manager_session_id)
-            if fact is None or (
-                fact.workspace_id != workspace_id and fact.workspace_id not in scope
-            ):
-                raise KeyError(f"Unknown fact_id {fact_id}")
-            return {"fact": fact.to_dict()}
-        if action == "propose":
-            if not fact_key or value is None or not evidence_ref:
-                raise ValueError(
-                    "workspace_board(action='propose') requires fact_key, value, and evidence_ref"
-                )
-            return propose_fact(
-                self.mail_db,
-                workspace_id=workspace_id,
-                fact_key=fact_key,
-                value=value,
-                evidence_ref=evidence_ref,
-                proposed_by=boss_key,
-                notes=notes,
-            )
-        if not fact_id:
-            raise ValueError(f"workspace_board(action={action!r}) requires fact_id")
-        if action == "confirm":
-            return confirm_fact(
-                self.mail_db,
-                workspace_id=workspace_id,
-                fact_id=fact_id,
-                confirmed_by=boss_key,
-                notes=notes,
-            )
-        return transition_fact(
-            self.mail_db, workspace_id=workspace_id, fact_id=fact_id, action=action, notes=notes
-        )
-
     async def on_task_settled(
         self,
         record: Record,
@@ -789,8 +696,12 @@ class CollabHub:
         await self.wait_for_steers(invocation_id)
         spec = self.sidecar.take_channel_spec(invocation_id)
         self.revoke_worker_channel(invocation_id)
+        lead = spec.swarm if spec is not None else None
         try:
             if self.queue.pending_count(invocation_id) == 0:
+                return
+            if self._conversations.manager.closing:
+                self.queue.cancel_all(invocation_id, HOST_CLOSED)
                 return
             head = self.queue.peek_next(invocation_id)
             can_continue = result.status == InvocationStatus.SUCCEEDED or (
@@ -830,6 +741,13 @@ class CollabHub:
                         provider_health.model_option(next_request.provider_options),
                         resume=True,
                     )
+                    if lead is not None and not orchestration_enabled(lead.host):
+                        raise ValueError("sub_boss is unavailable when off or meetings-only")
+                    if task.bot is not None:
+                        from agentnave.extensions import disabled_message, extension_enabled
+
+                        if not extension_enabled("specialists", self._conversations.root):
+                            raise ValueError(disabled_message("specialists", "a queued turn"))
                 worker_env: dict[str, str] | None = None
                 next_general_memory = task.bot_general_memory
                 bot_config = None
@@ -847,7 +765,9 @@ class CollabHub:
                     check_bot_continuation(
                         bot_config, task.bot_memory_layout, self._conversations.root
                     )
-                    check_session_seat(bot_config, next_request.provider, next_request.account)
+                    check_session_seat(
+                        bot_config, next_request.provider, next_request.account, task.acp_profile
+                    )
                     if task.bot_memory_mode != "import":
                         resolved_skills = tuple(verify_bot_skills(bot_config))
                     authorized = general_memory_authorized(
@@ -883,6 +803,13 @@ class CollabHub:
                             scoped=task.bot_memory_layout == 3,
                             project=task.bot_project.key if task.bot_project is not None else None,
                         )
+                    if lead is not None:
+                        # Same authority, own group: a continued lead still dispatches (ADR-0160).
+                        lead = replace(
+                            lead,
+                            root_invocation_id=reserved_id,
+                            group_conversation_id=record.state.id,
+                        )
                     worker_env = await self.register_worker_channel(
                         invocation_id=reserved_id,
                         workspace_id=ws_id,
@@ -892,11 +819,16 @@ class CollabHub:
                         bot_memory=next_bot_memory,
                         allow_ask=spec.allow_ask,
                         resume_session=(next_request.provider, session_id),
+                        swarm=lead,
                     )
+                    if lead is not None:  # nothing awaits from here to the start
+                        self.swarm.track(lead, iso_root, spec.allowed_refs)
+                        self.swarm.bind(reserved_id, record.state.id, ws_id)
                 if bot_config is not None:
                     from agentnave.adapters import get_adapter
                     from agentnave.bots import build_bot_context, memory_root
                     from agentnave.collab.sidecar import ENV_PYTHON
+                    from agentnave.dispatch_prompt import chinese_task
 
                     legacy_persona = (
                         get_adapter(bot_config.provider).persona_filename
@@ -917,12 +849,14 @@ class CollabHub:
                         resolved_skills=resolved_skills,
                         project=task.bot_project.key if task.bot_project is not None else None,
                         importing=task.bot_memory_mode == "import",
+                        zh=chinese_task(next_request.prompt),
                     )
                     next_request = replace(next_request, bot_context=fresh_context)
                 started = self._conversations.start_task(
                     next_request,
                     None,
                     record.state.id,
+                    manager_model=task.manager_model,
                     manager_session_id=queued.manager_session_id,
                     manager_workspace=record.state.manager_session,
                     role=task.role,
@@ -936,6 +870,11 @@ class CollabHub:
                     bot_general_memory=next_general_memory,
                     bot_memory_layout=task.bot_memory_layout,
                     bot_project=task.bot_project,
+                    lineage=TaskLineage(reserved_id, reserved_id, 1, swarm_role="sub_boss")
+                    if lead is not None and reserved_id is not None
+                    else None,
+                    on_turn_complete=self.swarm.turn_complete if lead is not None else None,
+                    explicit_model=task.explicit_model,
                 )
                 if reserved_id is not None:
                     self.sidecar.bind_conversation(
@@ -954,9 +893,9 @@ class CollabHub:
                     "authorized_by": queued.authorized_by,
                     "source": queued.source,
                 }
-                self._continuation_links[invocation_id] = started.invocation_id
             except Exception as exc:
                 if reserved_id is not None:
+                    self.swarm.forget(reserved_id)
                     self.revoke_worker_channel(reserved_id)
                 _LOG.warning(
                     "Auto-continuation of queued turn failed for %s: %s", invocation_id, exc
@@ -992,13 +931,22 @@ class CollabHub:
                 prompt=message,
                 session_id=session_id,
                 worker_channel=None,
-                swarm_role=None,
                 context_data="",
+                mcp_bridge=None,  # start_task reads what the user assigns now
             )
         return InvocationRequest(
             provider=cast(
                 Literal[
-                    "claude", "codex", "deepseek", "grok", "pi", "zcode", "codebuddy", "antigravity"
+                    "acp",
+                    "claude",
+                    "codex",
+                    "deepseek",
+                    "grok",
+                    "opencode",
+                    "pi",
+                    "zcode",
+                    "codebuddy",
+                    "antigravity",
                 ],
                 task.provider,
             ),
@@ -1007,4 +955,5 @@ class CollabHub:
             session_id=session_id,
             account=task.account,
             read_only=(task.access == "read"),
+            swarm_role=task.swarm_role,
         )

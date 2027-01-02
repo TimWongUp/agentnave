@@ -6,6 +6,9 @@ const vm = require("node:vm");
 // The voice settings page on a DOM just deep enough to read its rows and press its buttons.
 function page(config, models = [], english = false) {
   const posts = [];
+  const winListeners = {};
+  const setExtensionsCalls = [];
+  let voiceGets = 0;
   const node = (tag, attrs = {}) => ({
     tag, attrs: { ...attrs }, children: [], listeners: {}, style: {}, dataset: {}, className: "", open: false, value: "", disabled: false,
     setAttribute(key, value) { this.attrs[key] = value; if (key === "value") this.value = value; if (key === "disabled") this.disabled = true; },
@@ -24,10 +27,18 @@ function page(config, models = [], english = false) {
   const state = { config, models };
   const body = (data) => ({ ok: true, status: 200, json: async () => structuredClone(data) });
   const context = vm.createContext({
-    AN: { h, L: (zh, en) => (english ? en : zh), art: { url: (name) => name, head: () => node("span"), character: () => "" }, settings: { settingTip: () => null } },
+    AN: {
+      h,
+      L: (zh, en) => (english ? en : zh),
+      art: { url: (name) => name, head: () => node("span"), character: () => "" },
+      settings: { settingTip: () => null },
+      setExtensions: (values) => setExtensionsCalls.push({ ...values }),
+    },
     Avatars: { families: { gpt: ["GPT"] } }, structuredClone, setTimeout: () => 0, clearTimeout() {}, Promise, JSON, AbortController, Audio: class {}, URL,
     document: { getElementById: (id) => (id === "voice-settings" ? root : id === "notice" ? notice : node("div")), addEventListener() {}, hidden: false, activeElement: null },
-    location: { hash: "#voice" }, addEventListener() {}, window: {},
+    location: { hash: "#voice" },
+    addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
+    window: {},
     fetch: async (path, options = {}) => {
       if (options.method === "POST") posts.push({ path, body: JSON.parse(options.body) });
       if (path === "/app/voice" && options.method === "POST" && state.failSave) return { ok: false, status: 500, json: async () => ({ error: "保存失败" }) };
@@ -41,8 +52,10 @@ function page(config, models = [], english = false) {
         state.config = { ...state.config, keys: { ...state.config.keys, [engine]: Boolean(key) } };
         return body(state.config);
       }
-      if (path === "/app/voice") return body(state.config);
+      if (path === "/app/voice") { voiceGets++; return body(state.config); }
       if (path === "/app/voice/summary/models") return body(state.models);
+      if (path === "/app/voice/speak") return { ok: true, status: 204 };
+      if (path === "/app/voice/voices/elevenlabs" && state.voices) return body(state.voices);
       if (path === "/app/voice/cache") return body({ bytes: 0 });
       return body([]);
     },
@@ -57,11 +70,15 @@ function page(config, models = [], english = false) {
   const rowOf = (label) => rows().find((row) => text(row.children[0]) === label);
   const labelled = (label) => walk(root).find((item) => item.attrs["aria-label"] === label);
   const open = async () => { await context.window.AgentNaveVoiceSettings.load(); await new Promise(setImmediate); };
-  return { open, rows, rowOf, labelled, walk, text, posts, state, root, api: context.window.AgentNaveVoiceSettings };
+  return {
+    open, rows, rowOf, labelled, walk, text, posts, state, root,
+    api: context.window.AgentNaveVoiceSettings,
+    winListeners, setExtensionsCalls, getVoiceGets: () => voiceGets,
+  };
 }
 
 const provider = (model, extra = {}) => ({
-  enabled: true, listen_minutes: 60, continue_read: false, read_scope: "all", code: "skip", cache_limit_mb: 200, engine: "elevenlabs", minimax_region: "cn",
+  extension: true, enabled: true, listen_minutes: 60, continue_read: false, read_scope: "all", code: "skip", cache_limit_mb: 200, engine: "elevenlabs", minimax_region: "cn",
   model: "", models: {}, voices: {}, personas: {}, chatgpt: { signed_in: false },
   keys: { elevenlabs: true, "summary:openai": true }, key_previews: {},
   summary_platforms: [{ id: "chatgpt", name: "ChatGPT" }, { id: "magpie", name: "Magpie" }, { id: "custom", name: "自定义" }, { id: "openai", name: "OpenAI" }],
@@ -73,6 +90,24 @@ const saves = (app) => app.posts.filter((post) => post.path === "/app/voice");
 const MANUAL = "手动输入模型 ID…";
 const optionsOf = (page, label) => page.walk(page.labelled(label).parent || page.root).filter(() => false);
 const pickerOptions = (app, label) => app.walk(app.root).find((item) => item.attrs.role === "listbox" && item.attrs["aria-label"] === label).children;
+
+test("voice previews follow the active reading language, then the interface for source text", async () => {
+  const zh = "大家好，我先说一下我的看法。", en = "Hi everyone, let me share my thoughts first.";
+  for (const [english, language, enabled, expected] of [
+    [false, "source", true, zh], [true, "source", true, en],
+    [false, "en", true, en], [true, "zh", true, zh], [true, "zh", false, en],
+  ]) {
+    const config = provider("gpt-a");
+    Object.assign(config.summary, { language, enabled });
+    const app = page(config, LISTED, english);
+    app.state.voices = [{ id: "sample", name: "Sample" }];
+    await app.open();
+    const preview = app.labelled(english ? "Preview GPT voice" : "试听GPT音色");
+    assert.equal(preview.disabled, false);
+    await preview.listeners.click();
+    assert.equal(app.posts.find(p => p.path === "/app/voice/speak").body.text, expected);
+  }
+});
 
 test("the summary model is a list, and its id is typed only on demand", async () => {
   const app = page(provider("gpt-a"), LISTED);
@@ -200,19 +235,32 @@ test("failed summary platform switch preserves an open manual model input and ty
   assert.equal(app.labelled("手填摘要模型 ID").value, "my-draft-model");
 });
 
-test("disabled master switch and disabled summary switch hide all dependent controls", async () => {
-  const off = page(provider("gpt-a", { enabled: false }), LISTED);
-  await off.open();
-  assert.equal(off.rows().length, 1);
-  assert.ok(off.labelled("语音播报"));
-  assert.equal(off.labelled("elevenlabs API 密钥"), undefined);
-  assert.equal(off.rowOf("引擎"), undefined);
-  assert.equal(off.rowOf("使用摘要模型"), undefined);
+test("voice settings has no duplicate master switch, keeps privacy notice, and hides summary sub-controls when summary is off", async () => {
+  const on = page(provider("gpt-a", { enabled: true }), LISTED);
+  await on.open();
+  assert.equal(on.labelled("语音播报"), undefined, "no duplicate master toggle in #pane-voice");
+  assert.ok(on.rowOf("点读后连播"));
+  assert.ok(on.rowOf("引擎"));
+  assert.ok(on.labelled("elevenlabs API 密钥"));
+  const note = on.walk(on.root).find((item) => item.className === "s-muted voice-privacy-note");
+  assert.ok(note);
+  assert.match(on.text(note), /摘要平台.*语音引擎/);
+
+  // Even if legacy config had enabled: false, controls render directly instead of a blank page.
+  const legacy = page(provider("gpt-a", { enabled: false }), LISTED);
+  await legacy.open();
+  assert.equal(legacy.labelled("语音播报"), undefined);
+  assert.ok(legacy.rowOf("点读后连播"));
+  assert.ok(legacy.rowOf("引擎"));
+  assert.ok(legacy.rowOf("使用摘要模型"));
 
   const noSummary = page({ ...provider("gpt-a"), summary: { ...provider("gpt-a").summary, enabled: false } }, LISTED);
   await noSummary.open();
   assert.ok(noSummary.labelled("elevenlabs API 密钥"));
   assert.ok(noSummary.rowOf("使用摘要模型"));
+  const noSummaryNote = noSummary.walk(noSummary.root).find((item) => item.className === "s-muted voice-privacy-note");
+  assert.ok(noSummaryNote);
+  assert.match(noSummary.text(noSummaryNote), /回答内容会发送给所选语音引擎/);
   assert.equal(noSummary.rowOf("摘要详细程度"), undefined);
   assert.equal(noSummary.rowOf("朗读语言"), undefined);
   assert.equal(noSummary.rowOf("摘要平台"), undefined);
@@ -273,4 +321,23 @@ test("voice key deletion requires inline confirmation, inputs save on Enter, and
   app.api.discardDrafts();
   assert.equal(app.api.hasDrafts(), false);
   assert.equal(app.labelled("elevenlabs API 密钥").value, "");
+});
+
+test("voice-settings avoids redundant reload on initial extensions broadcast and syncs off on focus", async () => {
+  const app = page(provider("gpt-a", { extension: true, enabled: true }), LISTED);
+  await app.open();
+  const afterOpen = app.getVoiceGets();
+  // Late /app/settings broadcast with voice: true while already on must not reload.
+  for (const fn of app.winListeners["agentnave:extensions"] || []) fn({ detail: { voice: true } });
+  await new Promise(setImmediate);
+  assert.equal(app.getVoiceGets(), afterOpen);
+  // Turning voice off then back on reloads once.
+  for (const fn of app.winListeners["agentnave:extensions"] || []) fn({ detail: { voice: false } });
+  for (const fn of app.winListeners["agentnave:extensions"] || []) fn({ detail: { voice: true } });
+  await new Promise(setImmediate);
+  assert.equal(app.getVoiceGets(), afterOpen + 1);
+  // Refocusing after another window turned voice off propagates extension=false.
+  app.state.config = { ...app.state.config, extension: false, enabled: false };
+  for (const fn of app.winListeners.focus || []) await fn();
+  assert.deepEqual(app.setExtensionsCalls, [{ voice: false }]);
 });

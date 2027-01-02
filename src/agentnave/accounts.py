@@ -405,23 +405,7 @@ def dispatch_warnings(host: Host, targets: Iterable[tuple[str, str | None]]) -> 
     return found
 
 
-CLEAN_MARK = "干净"
-
-
-def default_label_of(provider: str) -> str | None:
-    """The user's display name for a CLI's default account, or None when unset or unreadable."""
-    if provider not in ACCOUNT_PROVIDERS:
-        return None
-    try:
-        document = read_accounts()
-    except ValueError:
-        return None
-    if document is None:
-        return None
-    for key, label in document.default_labels.items():
-        if key == provider:
-            return label
-    return None
+CLEAN_MARK = "clean"
 
 
 def label_of(account: str | None) -> str | None:

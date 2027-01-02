@@ -435,31 +435,3 @@ fn an_unchanged_folder_answers_from_the_last_read_and_an_append_is_seen() {
     assert_eq!(ids(&cached(root.path())), ["two", "one"]);
     assert_eq!(signature(root.path()).len(), 1);
 }
-
-#[test]
-fn the_decision_strip_shows_while_the_decision_model_picks_the_seats() {
-    let root = tempfile::tempdir().unwrap();
-    let table = |picker: &str| {
-        fs::write(
-            root.path().join("seats.json"),
-            json!({"version": 1, "picker": picker, "seats": []}).to_string(),
-        )
-        .unwrap();
-    };
-    // A new user: the boss picks.
-    assert!(!decision_mode(root.path()));
-    // The older decision mode no longer turns it on.
-    fs::write(
-        root.path().join("orchestration.json"),
-        json!({"version": 1, "preset": "decision", "apps": {"claude": "decision"}}).to_string(),
-    )
-    .unwrap();
-    assert!(!decision_mode(root.path()));
-    table("decision");
-    assert!(decision_mode(root.path()));
-    table("boss");
-    assert!(!decision_mode(root.path()));
-    // A damaged table reads as the boss picking.
-    fs::write(root.path().join("seats.json"), "{broken").unwrap();
-    assert!(!decision_mode(root.path()));
-}

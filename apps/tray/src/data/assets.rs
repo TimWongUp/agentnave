@@ -12,6 +12,7 @@ const CHAT_HTML: &[u8] = include_bytes!("../../ui/chat.html");
 const CHAT_JS: &[u8] = include_bytes!("../../ui/chat.js");
 const CHAT_CSS: &[u8] = include_bytes!("../../ui/chat.css");
 const APPEARANCE_JS: &[u8] = include_bytes!("../../ui/appearance.js");
+const I18N_CODES_JS: &[u8] = include_bytes!("../../ui/i18n-codes.js");
 const COMMON_JS: &[u8] = concat!(
     "\"use strict\";\nconst AGENTNAVE_ART_VERSION = \"",
     env!("CARGO_PKG_VERSION"),
@@ -320,6 +321,10 @@ fn settings_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/member-cards.js").to_vec(),
         ),
+        "acp-profiles.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/acp-profiles.js").to_vec(),
+        ),
         "update-settings.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/update-settings.js").to_vec(),
@@ -415,6 +420,10 @@ fn chat_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/chat-swarm.js").to_vec(),
         ),
+        "chat-linear.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/chat-linear.js").to_vec(),
+        ),
         "chat-office.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/chat-office.js").to_vec(),
@@ -467,6 +476,7 @@ fn chat_asset(resource: &str) -> Response {
         "chat.css" => Response::ok("text/css; charset=utf-8", CHAT_CSS.to_vec()),
         "appearance.js" => Response::ok("text/javascript; charset=utf-8", APPEARANCE_JS.to_vec()),
         "common.js" => Response::ok("text/javascript; charset=utf-8", COMMON_JS.to_vec()),
+        "i18n-codes.js" => Response::ok("text/javascript; charset=utf-8", I18N_CODES_JS.to_vec()),
         "common-select.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/common-select.js").to_vec(),
@@ -495,40 +505,17 @@ fn panel_asset(resource: &str) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/quota-format.js").to_vec(),
         ),
+        "panel-model.js" => Response::ok(
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../ui/panel-model.js").to_vec(),
+        ),
         "panel-quota.js" => Response::ok(
             "text/javascript; charset=utf-8",
             include_bytes!("../../ui/panel-quota.js").to_vec(),
         ),
-        "panel-decision.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/panel-decision.js").to_vec(),
-        ),
-        "seat-picks-logic.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/seat-picks-logic.js").to_vec(),
-        ),
-        "voice-menu.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/voice-menu.js").to_vec(),
-        ),
-        "voice-menu.css" => Response::ok(
-            "text/css; charset=utf-8",
-            include_bytes!("../../ui/voice-menu.css").to_vec(),
-        ),
         "appearance.js" => Response::ok("text/javascript; charset=utf-8", APPEARANCE_JS.to_vec()),
         "common.js" => Response::ok("text/javascript; charset=utf-8", COMMON_JS.to_vec()),
-        "common-select.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/common-select.js").to_vec(),
-        ),
-        "update-dialog.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/update-dialog.js").to_vec(),
-        ),
-        "common-status.js" => Response::ok(
-            "text/javascript; charset=utf-8",
-            include_bytes!("../../ui/common-status.js").to_vec(),
-        ),
+        "i18n-codes.js" => Response::ok("text/javascript; charset=utf-8", I18N_CODES_JS.to_vec()),
 
         _ => Response::not_found(),
     }

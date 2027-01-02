@@ -31,7 +31,7 @@
   const { num, compact, money, unpricedAll, costText, pct } = AN.usageFormat;
   const pad = v => String(v).padStart(2, "0");
   const trim = s => s.replace(/\.0+$/, "").replace(/(\.\d*[1-9])0+$/, "$1");
-  const count = v => Math.round(num(v)).toLocaleString("en-US");
+  const count = v => (AN.formatNumber ? AN.formatNumber(Math.round(num(v))) : Math.round(num(v)).toLocaleString("en-US"));
   const fraction = r => Number(r) > 1 ? Number(r) / 100 : Number(r);
   const hitExact = rate => rate == null || !Number.isFinite(Number(rate)) ? "—" : `${(fraction(rate) * 100).toFixed(2)}%`;
   const writes = item => num(item?.cache_write ?? num(item?.cache_write_5m) + num(item?.cache_write_1h));
@@ -232,8 +232,12 @@
     const buckets = slots.map((slot, idx) => {
       const raw = known.get(slot) || {};
       const axis = hourly ? slot : `${pad(Number(slot.split("-")[1]))}/${pad(Number(slot.split("-")[2]))}`;
+      const slotDate = new Date(Date.UTC(2000, Number(slot.split("-")[1]) - 1, Number(slot.split("-")[2])));
+      const enSlot = AN.formatDate
+        ? AN.formatDate(slotDate, { month: "short", day: "numeric", timeZone: "UTC" })
+        : slotDate.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
       const label = hourly ? (Number.isFinite(Number(slot.slice(0, 2))) ? `${pad(Number(slot.slice(0, 2)))}:00–${pad(Number(slot.slice(0, 2)) + 1)}:00` : slot)
-        : L(`${Number(slot.split("-")[1])}/${Number(slot.split("-")[2])}`, new Date(Date.UTC(2000, Number(slot.split("-")[1]) - 1, Number(slot.split("-")[2]))).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }));
+        : L(`${Number(slot.split("-")[1])}/${Number(slot.split("-")[2])}`, enSlot);
       return { date: slot, ...raw, has: !raw.future, hour: hourly ? idx % 24 : null, axis, label };
     });
     return { grain, buckets, nowIdx: null, midnightIdx: null };
@@ -584,7 +588,7 @@
 
   function overall(data) {
     const o = data.overall || {};
-    if (!num(o.total_tokens) && !num(o.total_calls)) return [empty(data.scanning ? L("正在统计，请稍候", "Counting, please wait") : L("这段时间没有用量记录", "No usage in this period"))];
+    if (!num(o.total_tokens) && !num(o.total_calls)) return [empty(data.scanning ? L("正在统计，请稍候", "Counting…") : L("这段时间没有用量记录", "No usage in this period"))];
     const { grain, buckets, nowIdx, midnightIdx } = normalizeBuckets(data), items = buildSeriesItems(data, buckets);
     const totals = buckets.map(b => state.metric === "cost" ? num(b.cost_usd) : tokValue(b)), total = metricValue(o);
 
@@ -704,7 +708,7 @@
   }
   function projects(data) {
     const list = [...(data.projects || [])].sort((a, b) => (a.key === "other") - (b.key === "other") || num(b.total?.cost_usd) - num(a.total?.cost_usd) || num(b.total?.total_tokens) - num(a.total?.total_tokens));
-    if (!list.length) return [empty(data.scanning ? L("正在首次扫描，请稍候", "Scanning for the first time, please wait") : L("还没有项目用量记录", "No project usage yet"))];
+    if (!list.length) return [empty(data.scanning ? L("正在首次扫描，请稍候", "Running first scan…") : L("还没有项目用量记录", "No project usage yet"))];
     const hasAgents = list.some(p => num(p.boss?.total_tokens) > 0 || num(p.workers?.total_tokens) > 0 || num(p.boss?.calls) > 0 || num(p.workers?.calls) > 0);
     const hasNative = list.some(p => p.native != null || (p.by_provider || []).some(bp => bp.native_tokens != null));
     const showAgents = hasAgents || !hasNative, showNative = hasNative, allTotal = list.reduce((a, p) => a + metricValue(p.total), 0);
@@ -841,10 +845,16 @@
     if (state.picker?.isOpen()) { state.picker.close(true); return; }
     if (state.view === "overall") state._escClear?.();
   });
+  const onLanguage = () => {
+    state.sig = "";
+    render();
+    if (state.picker?.isOpen()) state.picker.open();
+  };
+  window.addEventListener("agentnave:language", onLanguage);
   window.addEventListener("message", event => {
     if (window.parent !== window && event.source === window.parent && event.data?.type === "agentnave:settings" && event.data.action === "language") {
-      AN.setLanguage(event.data.language); state.sig = ""; render();
-      if (state.picker?.isOpen()) state.picker.open();
+      if (document.documentElement.lang !== event.data.language) AN.setLanguage(event.data.language);
+      onLanguage();
     }
   });
   if (typeof ResizeObserver === "function") {

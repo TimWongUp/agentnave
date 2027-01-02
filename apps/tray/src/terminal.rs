@@ -120,7 +120,10 @@ impl Terminals {
         let removed = {
             let mut state = self.lock();
             let Some(at) = state.logins.iter().position(|login| Some(login.id) == id) else {
-                return Response::error(404, "找不到这个终端");
+                return Response::error(
+                    404,
+                    crate::preferences::general::text("找不到这个终端", "Terminal not found"),
+                );
             };
             state.logins.remove(at)
         };
@@ -138,8 +141,20 @@ impl Terminals {
             blockers.push(crate::update::Blocker {
                 kind: "login_terminal".to_owned(),
                 source: format!("login:{}", login.id),
-                summary: format!("账号登录终端（{}）仍在运行", login.account),
-                action: "请先完成登录或关闭登录终端后再重试更新".to_owned(),
+                count: Some(1),
+                summary: crate::preferences::general::text(
+                    &format!("账号登录终端（{}）仍在运行", login.account),
+                    &format!(
+                        "Account login terminal ({}) is still running",
+                        login.account
+                    ),
+                )
+                .to_owned(),
+                action: crate::preferences::general::text(
+                    "请先完成登录或关闭登录终端后再重试更新",
+                    "Finish signing in or close the login terminal before retrying the update",
+                )
+                .to_owned(),
             });
         }
         blockers
@@ -164,7 +179,11 @@ impl Terminals {
             cwd,
         } = target;
         if !cwd.is_dir() || dir.is_some_and(|dir| !dir.is_dir()) {
-            return Err("账号目录不存在".into());
+            return Err(crate::preferences::general::text(
+                "账号目录不存在",
+                "Account directory does not exist",
+            )
+            .into());
         }
         let (program, args, env) = account::login_launch(provider, dir, program);
         let session = Session::spawn(&Launch {
@@ -207,7 +226,10 @@ impl Terminals {
         act: impl FnOnce(&Session) -> Result<(), String>,
     ) -> Response {
         let Some(session) = self.session(id) else {
-            return Response::error(404, "找不到这个终端");
+            return Response::error(
+                404,
+                crate::preferences::general::text("找不到这个终端", "Terminal not found"),
+            );
         };
         match act(&session) {
             Ok(()) => Response::json(&json!({"ok": true})),
@@ -218,7 +240,10 @@ impl Terminals {
     /// Output after `from`; the bytes go as they are, with their place in the headers.
     fn output(&self, id: Option<u64>, from: Option<u64>, view: Option<&str>) -> Response {
         let Some(session) = self.session(id) else {
-            return Response::error(404, "找不到这个终端");
+            return Response::error(
+                404,
+                crate::preferences::general::text("找不到这个终端", "Terminal not found"),
+            );
         };
         let chunk = session.read_view(from.unwrap_or(0), POLL, view);
         let mut reply = Response::ok("application/octet-stream", chunk.bytes);
