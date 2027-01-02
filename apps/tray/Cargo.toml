@@ -1,6 +1,6 @@
 [package]
 name = "agentnave-tray"
-version = "1.22.1"
+version = "1.23.0"
 description = "AgentNave (AGN) desktop app: set up your AI coding assistants and watch them work together"
 license = "MIT"
 edition = "2024"

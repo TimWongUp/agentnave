@@ -17,8 +17,8 @@ model options, waiting, cancellation, and session continuation. Neither installs
 sets the calling Agent's planning, review, or retry workflow. Hosts without Skill support can
 use MCP alone, but must supply their own calling guidance.
 
-**Paired release:** `v1.22.1` contains the runtime source, `agn-manager` Skill and all nine
-CLI reference files. Install both components from this tag.
+**Paired release:** `v1.23.0` contains the runtime source, `agn-manager` Skill and all CLI
+reference files. Install both components from this tag.
 
 ## Local macOS builds
 
@@ -93,7 +93,7 @@ not inspect process ancestry to disable tools; host identification remains best-
 
 Current AgentNave source supports Windows, macOS, and Linux. Install `uv` and Git. Set
 `AGENTNAVE_RELEASE` to a chosen published tag that supports the target platform, and use the same
-value for the Skill in step 4. The paired release for this version is `v1.22.1`, which supports
+value for the Skill in step 4. The paired release for this version is `v1.23.0`, which supports
 Windows, macOS, and Linux.
 
 Inspect the current installation before running an install command:
@@ -171,7 +171,7 @@ Releases can also be published to PyPI when repository variable `PUBLISH_PYPI=tr
 - **Zero-install quick try (no automatic hot-updates)**: `uvx --from agentnave agentnave-mcp` runs
   the STDIO server directly without creating `~/.agentnave/members.json`.
 
-In releases after `v1.22.1`, when `members.json` is absent, the server falls back to read-only
+Starting in `v1.23.0`, when `members.json` is absent, the server falls back to read-only
 `PATH` detection for supported local CLIs (without writing config files or spawning CLIs to verify
 login; `list_members()` reports `providers`, `discovery.source = "path_fallback"`, and
 `login_verified = false`). Explicit `provider` tasks and explicit `members` meetings work
@@ -184,7 +184,7 @@ trials):
 
 - Claude Code: `claude mcp add agentnave --transport stdio --scope user -- "$AGENTNAVE_MCP"`
 - Codex CLI: `codex mcp add agentnave -- "$AGENTNAVE_MCP"`
-- OpenCode (requires a release after `v1.22.1`; `~/.config/opencode/opencode.json`):
+- OpenCode (requires `v1.23.0+`; `~/.config/opencode/opencode.json`):
   `mcp.servers.agentnave` with
   `{"type": "local", "command": ["/absolute/path/to/agentnave-mcp"], "environment": {"AGENTNAVE_HOST": "opencode"}, "timeout": 360000}`
 - Generic `mcpServers` JSON hosts: `{"command": "/absolute/path/to/agentnave-mcp", "args": []}`
@@ -891,6 +891,25 @@ Updating the runtime alone does not update the Skill.
 Use this paired procedure for repair and rollback too. Host registrations retain the stable
 launcher path. Recheck configuration and restart after changes. There is no cross-host
 transaction or automatic host configuration update.
+
+### Upgrading to v1.23.0
+
+v1.23.0 unifies all eight built-in Skills under the `agn-*` English single-source prefix
+(`agentnave-fleet` → `agn-swarm`, `agentnave-handover` → `agn-handoff`), renames the `handover`
+MCP tool to `handoff`, removes `workspace_board`, adds `set_provider_cooldown`, adds built-in
+OpenCode and generic custom ACP CLI support, introduces optional built-in extensions
+(Specialists, General Memory, Batch Scoring, Voice), and unifies host rule blocks and L0 memory
+headers in English (silently ignoring any legacy `rules_language` key). From v1.22.1, update in
+the App or replace it, then reconnect each host's MCP so hosts refresh the updated tool list. The
+App replaces its own legacy `agentnave-*` Skill copies automatically without overwriting copies
+you wrote yourself; manual installs should reinstall from `@v1.23.0`, back up and move legacy
+`agentnave-*` folders out of discovery, copy the full `agn-*` folders, and reconnect MCP. Existing
+installs automatically keep extensions they already use enabled. All database and core schemas stay
+unchanged (`agentnave.db` v6, `mail.db` v1 with the empty `workspace_facts` compatibility table
+kept, `worktrees.db` v1, `bots.json` v3, `usage.db` v3, `dreams/general-state.json` v2). Before
+rolling back to v1.22.1, remove any `opencode`/`acp` entries (and `acp_profile`) and any Codex or
+Claude `fast` toggles from config files, and disconnect the OpenCode host. See the
+[v1.23.0 release notes](releases/v1.23.0.md) for the full steps.
 
 ### Upgrading to v1.22.1
 

@@ -95,14 +95,14 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 ### Linux，或者不想装小程序
 
-不装桌面 App 也可以直接以 STDIO MCP 冷启动：在 `v1.22.1` 之后的版本中，缺失 `members.json` 时服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写配置文件，也不假设已登录，`list_members()` 会返回 `providers`、`discovery` 与 `login_verified: false` 标注），你可以直接显式指定 `provider` 派活或显式传 `members` 开会。需要默认模型、分工工位或固定会议席位时，再用桌面 App 或 `agn-setup` Skill 配置。
+不装桌面 App 也可以直接以 STDIO MCP 冷启动：自 `v1.23.0` 起，缺失 `members.json` 时服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写配置文件，也不假设已登录，`list_members()` 会返回 `providers`、`discovery` 与 `login_verified: false` 标注），你可以直接显式指定 `provider` 派活或显式传 `members` 开会。需要默认模型、分工工位或固定会议席位时，再用桌面 App 或 `agn-setup` Skill 配置。
 
 **安装方式对比：**
 
 - **长期使用（推荐，支持热更新链路）**：通过 `uv tool install` 安装固定启动器（公开发布到 PyPI 后可直接用包名；当前从 GitHub 标签安装）：
   ```bash
   # 当前版本从 GitHub 标签安装
-  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.23.0"
   # 公开发布到 PyPI 后可改用：
   # uv tool install --python 3.12 agentnave
   ```
@@ -121,7 +121,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
   ```bash
   codex mcp add agentnave -- "$(uv tool dir --bin)/agentnave-mcp"
   ```
-- **OpenCode**（需要 `v1.22.1` 之后的版本；`~/.config/opencode/opencode.json`）：
+- **OpenCode**（需要 `v1.23.0+`；`~/.config/opencode/opencode.json`）：
   ```json
   {
     "mcp": {
@@ -151,7 +151,7 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 也可以直接把下面这句话发给你的 AI 助手，它会照着文档装好：
 
 ```text
-按照 https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md 帮我安装 AgentNave v1.22.1
+按照 https://github.com/TimWongUp/agentnave/blob/v1.23.0/docs/installation.md 帮我安装 AgentNave v1.23.0
 ```
 
 没有桌面的 Linux 服务器，请看[无头 Linux 指引](docs/linux-headless.zh.md)。

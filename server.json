@@ -3,7 +3,7 @@
   "name": "io.github.timwongup/agentnave",
   "title": "AgentNave",
   "description": "Local STDIO MCP server for delegating tasks, meetings, and Swarm workflows to local coding CLIs.",
-  "version": "1.22.1",
+  "version": "1.23.0",
   "repository": {
     "url": "https://github.com/TimWongUp/agentnave",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "agentnave",
-      "version": "1.22.1",
+      "version": "1.23.0",
       "runtimeHint": "uvx",
       "runtimeArguments": [
         {

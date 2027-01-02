@@ -1,15 +1,15 @@
-# 无头 Linux 宿主接入指引（v1.22.1，bot 作主管）
+# 无头 Linux 宿主接入指引（v1.23.0，bot 作主管）
 
 [English](linux-headless.md) | **中文**
 
 > 草稿。适用对象：跑在无图形界面 Linux 上的 bot（例如 Grok Bot），只能通过 **MCP stdio 连接器** 和 **shell** 接入 AgentNave，没有托盘 App。
-> 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.22.1）。
+> 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.23.0）。
 
 ## 0. 心智模型
 
 - `agentnave-mcp` 是 stdio MCP 服务（`pyproject.toml` → `agentnave-mcp = "agentnave.relay:main"`），由宿主（bot）按需拉起。
 - 数据根目录 `~/.agentnave/`，可用环境变量 `AGENTNAVE_DATA_DIR` 改（`src/agentnave/members.py` `data_root()`）。
-- 服务**只读不写** App 的配置文件（`members.py` 文件头：“never create or modify the data root”）；文件缺失＝未配置（在 `v1.22.1` 之后的版本中，缺 `members.json` 时服务会按本机 `PATH` 只读探测已安装的内置 CLI 回退，不创建任何配置文件、也不启动 CLI 验证登录，`list_members()` 返回 `providers`、`discovery` 与 `login_verified: false`，`list_members(provider=...)` 对已探测 CLI 标注 `login_verified: false`，此时显式传 `provider` 派活、显式传 `members` 开会和 `handoff` 均可直接工作）；文件损坏＝报错并提示 `Repair it in the AgentNave App, or fix or remove <文件完整路径>.`（`<文件完整路径>` 会替换为实际路径），绝不静默回退——在 Linux 上可手动修复 JSON；删除会恢复未配置状态，需先确认影响。
+- 服务**只读不写** App 的配置文件（`members.py` 文件头：“never create or modify the data root”）；文件缺失＝未配置（自 `v1.23.0` 起，缺 `members.json` 时服务会按本机 `PATH` 只读探测已安装的内置 CLI 回退，不创建任何配置文件、也不启动 CLI 验证登录，`list_members()` 返回 `providers`、`discovery` 与 `login_verified: false`，`list_members(provider=...)` 对已探测 CLI 标注 `login_verified: false`，此时显式传 `provider` 派活、显式传 `members` 开会和 `handoff` 均可直接工作）；文件损坏＝报错并提示 `Repair it in the AgentNave App, or fix or remove <文件完整路径>.`（`<文件完整路径>` 会替换为实际路径），绝不静默回退——在 Linux 上可手动修复 JSON；删除会恢复未配置状态，需先确认影响。
 - **重要**：派出的 CLI 进程挂在这个 MCP 会话上。stdio 客户端退出，任务会变成 `cancelled` 或 `interrupted (server_restarted)`。所以 `start_agent` 和 `wait` 必须在同一个连接里完成（Grok Bot 的情况见 §6.7）。
 
 ## 1. 安装
@@ -17,11 +17,11 @@
 ### 1.1 AgentNave
 
 ```bash
-uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.23.0"
 which agentnave-mcp      # 一般是 ~/.local/bin/agentnave-mcp
 ```
 
-无 App 的 Linux 安装没有自动预检，升级前请先结束在途任务，升级后按 §2.2 重连 MCP。v1.19.1 是过渡版本，仍保留旧 Bot、总管和房间入口；v1.20.1 起撤掉房间发话、总管和下级派活，`bots.json` 的旧字段 `team`、`steward_enabled`（以及 `bot-rooms.json` 的 `lead_bot`）只为兼容读取，`start_bot` 照常可用，升级前请先在 v1.19.1 收完下级派活的结果；从 v1.19.0 或更早版本升级，先装 v1.19.1 收尾，从 v1.19.0 之前的版本升级还应先读 v1.19.0 的升级说明。`bots.json` 升到 v3 要由托盘完成，无 App 的安装里 v1 员工仍可派发，但不会写入新经验，详见 [v1.22.1 升级说明](releases/v1.22.1.md)、[v1.21.0 升级说明](releases/v1.21.0.md)、[v1.20.3 升级说明](releases/v1.20.3.md) 与 [v1.20.1 升级说明](releases/v1.20.1.md)。
+无 App 的 Linux 安装没有自动预检，升级前请先结束在途任务，升级后按 §2.2 重连 MCP。v1.19.1 是过渡版本，仍保留旧 Bot、总管和房间入口；v1.20.1 起撤掉房间发话、总管和下级派活，`bots.json` 的旧字段 `team`、`steward_enabled`（以及 `bot-rooms.json` 的 `lead_bot`）只为兼容读取，`start_bot` 照常可用，升级前请先在 v1.19.1 收完下级派活的结果；从 v1.19.0 或更早版本升级，先装 v1.19.1 收尾，从 v1.19.0 之前的版本升级还应先读 v1.19.0 的升级说明。`bots.json` 升到 v3 要由托盘完成，无 App 的安装里 v1 员工仍可派发，但不会写入新经验，详见 [v1.23.0 升级说明](releases/v1.23.0.md)、[v1.22.1 升级说明](releases/v1.22.1.md)、[v1.21.0 升级说明](releases/v1.21.0.md)、[v1.20.3 升级说明](releases/v1.20.3.md) 与 [v1.20.1 升级说明](releases/v1.20.1.md)。
 
 自带的 skill 随包安装在 `~/.local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave/skills/`（`pyproject.toml` 的 force-include 段）。
 
@@ -83,7 +83,7 @@ python3 -c "import uuid;print(uuid.uuid4())"   # 只生成一次
 
 ## 3. 不用 App，手写配置
 
-> 在 `v1.22.1` 之后的版本中，如果只想先冷启动试用，可以暂不写 `members.json`：服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写盘、不验证登录），显式指定 `provider` 派活或显式传 `members` 开会即可运行。需要默认模型、白名单、分工工位或默认会议席位时，推荐通过 `agn-setup` Skill 引导完成，或按本节手写。
+> 自 `v1.23.0` 起，如果只想先冷启动试用，可以暂不写 `members.json`：服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写盘、不验证登录），显式指定 `provider` 派活或显式传 `members` 开会即可运行。需要默认模型、白名单、分工工位或默认会议席位时，推荐通过 `agn-setup` Skill 引导完成，或按本节手写。
 
 下面的配置文件都放在数据根目录（默认 `~/.agentnave/`），均为 `version: 1`。设过 `AGENTNAVE_DATA_DIR` 时，连接器也要传入同一目录。动手前先创建目录并备份：
 
@@ -343,10 +343,10 @@ Grok Bot 的 box 是一台 Linux 机器，同一用户的所有 bot 共用它，
 - `start_agent` 会返回 `Supervisor model unknown` 警告，原因见 §8.4。不想看到它，就同时传 `manager_model`；它不影响执行，也不要因为它重复调用。
 
 ### 6.5 安装 skill
-Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.22.1 标签安装：
+Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.23.0 标签安装：
 
 ```bash
-TAG=v1.22.1; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
+TAG=v1.23.0; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
 git clone -q --depth 1 --branch $TAG https://github.com/TimWongUp/agentnave.git "$TMP/an"
 SRC="$TMP/an/skills"
 MAIN=agn-manager            # 只开会档改成 agn-meeting
@@ -376,7 +376,7 @@ echo "旧版 Skill 备份: $BAK"
 rm -rf "$TMP"
 ```
 
-（已经有本地仓库的话，也可以用 `git -C <repo> archive v1.22.1 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
+（已经有本地仓库的话，也可以用 `git -C <repo> archive v1.23.0 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
 
 ### 6.6 编排
 只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `seats.json` 和 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agn-manager`（§6.5），bot 在看不到规则块时会按 `agn-manager` 的 [`references/headless.md`](../skills/agn-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由主管判断、主动开会、`lead_only`、`boss_core` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。

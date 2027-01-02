@@ -8,7 +8,7 @@
 
 MCP 服务提供参数与生命周期契约；Skill 负责指导 CLI 选择、模型选项、等待、取消与会话续接。两者都不安装 Provider，也不替调用方决定规划、评审或重试策略。不支持 Skill 的宿主可单独使用 MCP，但需自行提供调用指导。
 
-**配套版本**：`v1.22.1` 包含运行时源码、`agn-manager` Skill 以及全部 CLI 参考文件。请从同一版本标签安装两个组件。
+**配套版本**：`v1.23.0` 包含运行时源码、`agn-manager` Skill 以及全部 CLI 参考文件。请从同一版本标签安装两个组件。
 
 ## 本机 macOS 构建安装
 
@@ -35,7 +35,7 @@ scripts/install_local.sh cleanup
 
 ## 1. 检查并复用运行时
 
-当前 AgentNave 源码支持 Windows、macOS 与 Linux。请先安装 `uv` 和 Git，并将 `AGENTNAVE_RELEASE` 设为目标发布标签（本版本对应 `v1.22.1`），第 4 步安装 Skill 时使用同一标签。
+当前 AgentNave 源码支持 Windows、macOS 与 Linux。请先安装 `uv` 和 Git，并将 `AGENTNAVE_RELEASE` 设为目标发布标签（本版本对应 `v1.23.0`），第 4 步安装 Skill 时使用同一标签。
 
 安装前先检查现有环境：
 
@@ -75,13 +75,13 @@ App 的「设置 → 编排与工位」负责保存编排配置，并按已接�
 - **长期使用（推荐）**：`uv tool install --python 3.12 agentnave` 安装持久化启动器，并保留空闲热更新中继能力。
 - **免安装快速体验（无自动热更新）**：`uvx --from agentnave agentnave-mcp` 直接运行 STDIO 服务，不创建 `~/.agentnave/members.json`。
 
-在 `v1.22.1` 之后的版本中，若缺少 `members.json`，服务会自动回退到只读 `PATH` 探测（不写配置文件、不启动 CLI 验证登录；`list_members()` 返回 `providers`、`discovery.source = "path_fallback"`、`login_verified = false`）。显式指定 `provider` 的任务与显式 `members` 的会议可直接运行；如需保存默认模型、工位或会议席位，可使用桌面 App 或 `agn-setup` Skill。
+自 `v1.23.0` 起，若缺少 `members.json`，服务会自动回退到只读 `PATH` 探测（不写配置文件、不启动 CLI 验证登录；`list_members()` 返回 `providers`、`discovery.source = "path_fallback"`、`login_verified = false`）。显式指定 `provider` 的任务与显式 `members` 的会议可直接运行；如需保存默认模型、工位或会议席位，可使用桌面 App 或 `agn-setup` Skill。
 
 最小无头注册示例（将启动器路径替换为 `$(uv tool dir --bin)/agentnave-mcp`，或用 `uvx --from agentnave agentnave-mcp` 快速试用）：
 
 - Claude Code：`claude mcp add agentnave --transport stdio --scope user -- "$AGENTNAVE_MCP"`
 - Codex CLI：`codex mcp add agentnave -- "$AGENTNAVE_MCP"`
-- OpenCode（需 `v1.22.1` 之后版本；`~/.config/opencode/opencode.json`）：`mcp.servers.agentnave` 写为 `{"type": "local", "command": ["/absolute/path/to/agentnave-mcp"], "environment": {"AGENTNAVE_HOST": "opencode"}, "timeout": 360000}`
+- OpenCode（需 `v1.23.0+`；`~/.config/opencode/opencode.json`）：`mcp.servers.agentnave` 写为 `{"type": "local", "command": ["/absolute/path/to/agentnave-mcp"], "environment": {"AGENTNAVE_HOST": "opencode"}, "timeout": 360000}`
 - 通用 `mcpServers` JSON 宿主：`{"command": "/absolute/path/to/agentnave-mcp", "args": []}`
 
 Windows PowerShell 获取启动器路径：
@@ -282,6 +282,10 @@ uv tool install --force --python 3.12 \
 ```
 
 `v1.22.1` 及之前版本曾将 Skill 命名为 `agentnave-*`（如 `agentnave-fleet`、`agentnave-handover`），请先备份并移出发现目录再重连 MCP（App 会自动处理）。启动器中继在空闲时会自动切换到新装运行时；仅当工具接口变化时需要重连 MCP。
+
+### 升级到 v1.23.0
+
+v1.23.0 将 8 个内置 Skill 统一缩短为 `agn-*` 英文单真源（`agentnave-fleet` → `agn-swarm`、`agentnave-handover` → `agn-handoff`），MCP 工具 `handover` 改名为 `handoff`、移除 `workspace_board`、新增 `set_provider_cooldown`，接入内置 OpenCode 与通用自定义 ACP CLI，将专业员工、通用记忆、批量打分与语音播报收口为内置可选扩展，并将宿主规则块与 L0 记忆头统一为英文（遗留 `rules_language` 字段静默忽略）。从 v1.22.1 升级请在 App 内更新或替换后按提示重连各宿主 MCP；桌面 App 会自动替换它安装的旧名 Skill 副本（不覆盖自建副本），手动安装请从 `@v1.23.0` 重装运行时，备份并移走旧 `agentnave-*` 目录后复制新的 `agn-*` 目录再重连 MCP。已有记录的存量用户会自动保持对应扩展开启。全部数据库与核心配置 schema 保持不变（`agentnave.db` v6、`mail.db` v1 保留空的 `workspace_facts` 兼容表、`worktrees.db` v1、`bots.json` v3、`usage.db` v3、`dreams/general-state.json` v2）。如需回滚到 v1.22.1，先移除配置中的 `opencode`/`acp`（含 `acp_profile`）与 Codex/Claude `fast` 开关，并断开 OpenCode 宿主连接。详情见 [v1.23.0 更新说明](releases/v1.23.0.md)。
 
 ### 升级到 v1.22.1
 

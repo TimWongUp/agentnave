@@ -1,15 +1,15 @@
-# Headless Linux host setup guide (v1.22.1, bot as supervisor)
+# Headless Linux host setup guide (v1.23.0, bot as supervisor)
 
 **English** | [中文](linux-headless.zh.md)
 
 > Draft. Target audience: bots running on headless Linux without a desktop environment (such as Grok Bot) that can only connect to AgentNave via an **MCP stdio connector** and **shell**, with no tray App.
-> This guide shows how to hand-write the config files normally managed by the tray App, noting the source of every field (for v1.22.1).
+> This guide shows how to hand-write the config files normally managed by the tray App, noting the source of every field (for v1.23.0).
 
 ## 0. Mental model
 
 - `agentnave-mcp` is a stdio MCP server (`pyproject.toml` → `agentnave-mcp = "agentnave.relay:main"`), launched on demand by the host (bot).
 - The data root defaults to `~/.agentnave/` and can be changed via the `AGENTNAVE_DATA_DIR` environment variable (`src/agentnave/members.py` `data_root()`).
-- The service **reads but never writes** App config files (`members.py` header: "never create or modify the data root"). A missing file means unconfigured (in releases after `v1.22.1`, when `members.json` is absent, the service falls back to read-only `PATH` detection of installed built-in CLIs without creating config files or launching CLIs to verify sign-in; `list_members()` returns `providers`, `discovery`, and `login_verified: false`, and `list_members(provider=...)` marks detected CLIs with `login_verified: false`, allowing explicit `provider` tasks, explicit `members` meetings, and `handoff` to run directly). A corrupted file returns an error with `Repair it in the AgentNave App, or fix or remove <full file path>.` (with `<full file path>` replaced by the actual path) and never falls back silently—on Linux, fix the JSON manually; removing the file restores the unconfigured state, so confirm the impact first.
+- The service **reads but never writes** App config files (`members.py` header: "never create or modify the data root"). A missing file means unconfigured (starting in `v1.23.0`, when `members.json` is absent, the service falls back to read-only `PATH` detection of installed built-in CLIs without creating config files or launching CLIs to verify sign-in; `list_members()` returns `providers`, `discovery`, and `login_verified: false`, and `list_members(provider=...)` marks detected CLIs with `login_verified: false`, allowing explicit `provider` tasks, explicit `members` meetings, and `handoff` to run directly). A corrupted file returns an error with `Repair it in the AgentNave App, or fix or remove <full file path>.` (with `<full file path>` replaced by the actual path) and never falls back silently—on Linux, fix the JSON manually; removing the file restores the unconfigured state, so confirm the impact first.
 - **Important**: Dispatched CLI processes live under this MCP session. When the stdio client exits, running tasks become `cancelled` or `interrupted (server_restarted)`. Therefore `start_agent` and `wait` must run within the same connection (see §6.7 for Grok Bot).
 
 ## 1. Installation
@@ -17,11 +17,11 @@
 ### 1.1 AgentNave
 
 ```bash
-uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.23.0"
 which agentnave-mcp      # usually ~/.local/bin/agentnave-mcp
 ```
 
-Headless Linux installs have no automatic preflight check: finish in-flight tasks before upgrading, then reconnect MCP per §2.2. `v1.19.1` is the transition release that still keeps legacy bots, steward, and room entry points; starting in `v1.20.1`, room posting, steward, and sub-delegation are removed, legacy `bots.json` fields `team` and `steward_enabled` (and `lead_bot` in `bot-rooms.json`) are read only for compatibility, and `start_bot` keeps working—finish collecting sub-delegation results on `v1.19.1` before upgrading. When upgrading from `v1.19.0` or earlier, install `v1.19.1` first to wrap up; from earlier than `v1.19.0`, also read the `v1.19.0` release notes. Upgrading `bots.json` to v3 is handled by the tray app; on headless installs, v1 specialists can still be dispatched but do not write new experience. See [v1.22.1 release notes](releases/v1.22.1.md), [v1.21.0 release notes](releases/v1.21.0.md), [v1.20.3 release notes](releases/v1.20.3.md), and [v1.20.1 release notes](releases/v1.20.1.md).
+Headless Linux installs have no automatic preflight check: finish in-flight tasks before upgrading, then reconnect MCP per §2.2. `v1.19.1` is the transition release that still keeps legacy bots, steward, and room entry points; starting in `v1.20.1`, room posting, steward, and sub-delegation are removed, legacy `bots.json` fields `team` and `steward_enabled` (and `lead_bot` in `bot-rooms.json`) are read only for compatibility, and `start_bot` keeps working—finish collecting sub-delegation results on `v1.19.1` before upgrading. When upgrading from `v1.19.0` or earlier, install `v1.19.1` first to wrap up; from earlier than `v1.19.0`, also read the `v1.19.0` release notes. Upgrading `bots.json` to v3 is handled by the tray app; on headless installs, v1 specialists can still be dispatched but do not write new experience. See [v1.23.0 release notes](releases/v1.23.0.md), [v1.22.1 release notes](releases/v1.22.1.md), [v1.21.0 release notes](releases/v1.21.0.md), [v1.20.3 release notes](releases/v1.20.3.md), and [v1.20.1 release notes](releases/v1.20.1.md).
 
 Bundled Skills are installed with the package under `~/.local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave/skills/` (`pyproject.toml` force-include section).
 
@@ -83,7 +83,7 @@ Save one UUID per chat and reuse it on every call in that chat; never share acro
 
 ## 3. Hand-writing config without the App
 
-> In releases after `v1.22.1`, if you only want a cold-start trial, you can skip writing `members.json`: the service performs read-only `PATH` detection of installed supported CLIs (no writes, no login checks), so dispatching with an explicit `provider` or opening a meeting with explicit `members` works immediately. When you want default models, allowlists, seats, or default meeting rosters, use the `agn-setup` Skill or follow this section.
+> Starting in `v1.23.0`, if you only want a cold-start trial, you can skip writing `members.json`: the service performs read-only `PATH` detection of installed supported CLIs (no writes, no login checks), so dispatching with an explicit `provider` or opening a meeting with explicit `members` works immediately. When you want default models, allowlists, seats, or default meeting rosters, use the `agn-setup` Skill or follow this section.
 
 All config files below live in the data root (default `~/.agentnave/`) with `version: 1`. If `AGENTNAVE_DATA_DIR` is set, pass the same directory to the connector. Create and back up the directory first:
 
@@ -343,10 +343,10 @@ Grok Bot's box is a Linux machine shared by all bots belonging to the same user,
 - `start_agent` returns a `Supervisor model unknown` warning (see §8.4). To silence it, also pass `manager_model`; it does not affect execution, and never repeat the call because of it.
 
 ### 6.5 Install Skills
-Grok Bot's global Skill repository is `/home/box/agent-data/workflows/<name>/SKILL.md`, shared by all bots. Install from tag `v1.22.1`:
+Grok Bot's global Skill repository is `/home/box/agent-data/workflows/<name>/SKILL.md`, shared by all bots. Install from tag `v1.23.0`:
 
 ```bash
-TAG=v1.22.1; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
+TAG=v1.23.0; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
 git clone -q --depth 1 --branch $TAG https://github.com/TimWongUp/agentnave.git "$TMP/an"
 SRC="$TMP/an/skills"
 MAIN=agn-manager            # use agn-meeting for meetings-only preset
@@ -376,7 +376,7 @@ echo "Previous Skill backup: $BAK"
 rm -rf "$TMP"
 ```
 
-(If you already have a local checkout, you can also run `git -C <repo> archive v1.22.1 skills/ | tar -x -C "$TMP"`, or copy directly from the `uv` install path in §4.)
+(If you already have a local checkout, you can also run `git -C <repo> archive v1.23.0 skills/ | tar -x -C "$TMP"`, or copy directly from the `uv` install path in §4.)
 
 ### 6.6 Orchestration
 For default split orchestration, no separate host rules are needed: write `seats.json` and `orchestration.json` per §3.2 (`preset: "split"`, without `apps` or `effective_apps`) and install `agn-manager` (§6.5). Without a rules block, the bot follows `agn-manager`'s [`references/headless.md`](../skills/agn-manager/references/headless.md) and picks seats from `list_members.orchestration`. To enable decision-model picking, meetings-only, supervisor-judged parallel writes, proactive meetings, `lead_only`, `boss_core`, or default meeting seats, confirm with the user and assemble the rules text per `orchestration_rules.json`'s `order` into the bot's instructions entry (§3.2).
