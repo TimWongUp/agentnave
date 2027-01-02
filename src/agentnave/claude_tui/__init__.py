@@ -41,7 +41,9 @@ from agentnave.claude_tui.hooks import (
 from agentnave.claude_tui.screen import (
     ANSI,
     CHOICES,
+    REPOSITORY_QUESTION,
     RULE,
+    TRUST_FOLDER_AND_REPOSITORY,
     TRUST_REPOSITORY,
     Screen,
     bottom_choices,
@@ -216,9 +218,13 @@ class Startup:
         default, move, warning = CHOICES[kind]
         label = label or default
         if not selected(screen, label):
+            if kind == "trust" and screen.splitlines()[0].strip().lower() == label:
+                move = b"\x1b[A"
             return self.press(kind, move)
         warning = warning.format(cwd=os.getcwd())
         if label == TRUST_REPOSITORY:
+            warning = warning.replace("its folder trust prompt", "its repository trust prompt")
+        elif label == TRUST_FOLDER_AND_REPOSITORY:
             warning = warning.replace(
                 "its folder trust prompt", "its folder and repository trust prompt"
             )
@@ -274,22 +280,25 @@ class Startup:
             # Only the dialog's own lines count: the conversation and the input box can quote
             # the same words, and a cursor there is not the menu's.
             choices = "" if in_input_box(screen) else bottom_choices(dialog_region(screen))
-            affirmatives = {CHOICES[kind][0], *((TRUST_REPOSITORY,) if kind == "trust" else ())}
-            negatives = (
-                (
+            affirmatives = {CHOICES[kind][0]}
+            negatives = ("no, disable external imports",)
+            if kind == "trust" and REPOSITORY_QUESTION.search(dialog_region(screen)):
+                affirmatives = {TRUST_REPOSITORY}
+                negatives = ("no, exit",)
+            elif kind == "trust":
+                affirmatives.add(TRUST_FOLDER_AND_REPOSITORY)
+                negatives = (
                     "no, exit",
                     "no, continue without these permissions",
                     "no, continue without this folder's plugins and agent hooks",
                 )
-                if kind == "trust"
-                else ("no, disable external imports",)
-            )
             labels = [line.replace("❯", "").strip() for line in choices.lower().splitlines()]
             affirmative = next((label for label in labels if label in affirmatives), None)
             if (
                 len(labels) != 2
                 or affirmative is None
                 or not set(labels) & set(negatives)
+                or choices.count("❯") != 1
                 or not any(selected(choices, label) for label in labels)
             ):
                 if not settled_end:
