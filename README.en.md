@@ -183,7 +183,7 @@ Click Update in the app, then reconnect your AI assistants when prompted.
 
 **What if I close the supervisor's window?** Workers that are still running stop. Saved records are kept, and you can continue later.
 
-**How does it work?** AGN is an MCP server that runs on your computer; MCP is a common way for AI assistants to connect to outside tools. AGN only starts the workers and brings back their results. The supervisor decides how to split a task and who gets it. For technical details, see the [architecture notes](docs/context/architecture.md) (in Chinese).
+**How does it work?** AGN is an MCP server that runs on your computer; MCP is a common way for AI assistants to connect to outside tools. AGN only starts the workers and brings back their results. The supervisor decides how to split a task and who gets it. See [Conversations and review](docs/studio.md) for the MCP tools and [Specialists](docs/specialists.md) for how specialists use project experience.
 
 ## 🤝 Contributing
 
