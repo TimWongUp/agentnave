@@ -76,13 +76,14 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
     wires: zone("div", "", floor), deskCount: zone("span", ""), head: zone("header", ""), drawer: zone("aside", "conv") };
   const state = { groupsData: [], drawer: { kind: "all" }, ready: true, resumeQuiet: false, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), away: new Map(), closing: new Map(), known: new Set() };
   const figure = () => document.createElement("span");
-  const opened = [], resized = [];
+  const opened = [], resized = [], watching = new Set();
+  const watcher = () => class { constructor(fn) { this.fn = fn; this.on = new Set(); watching.add(this); } observe(node) { this.on.add(node); if (node === stage) resized.push(this.fn); } unobserve(node) { this.on.delete(node); } disconnect() { this.on.clear(); } };
   Object.assign(context, context.AN, {
     el, state, FIG: 100, DONE_FOR: 8000, HOLD_MS: 0, FOLD_MS: 500, LEAVE_MS: 500, UNKNOWN_MODEL_NOTE: "", deskChar: () => "codex", reduceMotion: { matches: true }, overlay: { matches: false },
     stored: () => null, store() {}, requestAnimationFrame: (fn) => fn(), cancelAnimationFrame() {},
     ART: { ...context.AN.art, character: () => "codex", figure, head: figure, roundHead: figure, lid: figure, url: (p) => p, version: () => 1 },
     Laptop: { create: () => Object.assign(document.createElement("i"), { laptop: { dress() {} } }) },
-    ResizeObserver: class { constructor(fn) { this.fn = fn; } observe(node) { if (node === stage) resized.push(this.fn); } unobserve() {} },
+    ResizeObserver: watcher(), MutationObserver: watcher(),
     getComputedStyle: () => ({ transform: "none", getPropertyValue: () => "", columnGap: "0", gridTemplateColumns: "1fr" }),
   });
   context.setTimeout = (fn, ms) => { const id = setTimeout(fn, ms); id.unref?.(); return id; }; // the clock on the wall would keep the test going
@@ -159,7 +160,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   };
   // Another look, chosen in the settings.
   const look = (name) => { document.documentElement.dataset.officeTheme = name; fire(null, "agentnave:preferences"); };
-  return { page, context, el, state, orbit, look, arrive, resize, rest, run, queue, runs, draw, fire, heard, take, drag, escape, node, seen, opened, room, peek, overlay: context.overlay,
+  return { watching, page, context, el, state, orbit, look, arrive, resize, rest, run, queue, runs, draw, fire, heard, take, drag, escape, node, seen, opened, room, peek, overlay: context.overlay,
     pod: (key) => node(key).closest(".pod"), button: (name) => fire(cam.querySelector(`[data-cam="${name}"]`), "click") };
 }
 const at = "2026-12-24T00:00:00Z";
@@ -2397,6 +2398,70 @@ test("the supervisor's clock is right: by the second, after the page was hidden,
   pass(60e3);
   assert.notDeepEqual(hands(), before);
   assert.ok(!runs.some((run) => run.node.closest?.(".trim")));
+});
+
+test("whenever the work ends, the movement comes to stand on a full second, and what nobody sees is not shown later", () => {
+  const { o, times, going, pass, rest, train, second, due, beats, root } = timed(), at = (...time) => new Date(2026, 0, 5, ...time).getTime();
+  // The page tells the movement at once when what the supervisor is at changes (a MutationObserver), which this one has not.
+  const work = () => { o.draw(chat(desk("one", null, busy))); rest(); }, end = () => { o.draw(chat(desk("one"))); rest(); }, see = (on, how = "paused") => { root.classList.toggle(how, !on); rest(); }, late = () => { const off = Math.abs(second() - (times.now % 60000) * 0.006); return Math.min(off, 360 - off); }, swings = () => beats().filter((run) => run.timing.iterations === 1).length;
+  times.now = at(10, 9, 36, 250);
+  o.draw(chat(desk("one", null, busy)), true);
+  // While it is on its way to the time after a rest: it gets there first.
+  end(); pass(1000); pass(20300);
+  work(); pass(300);
+  assert.ok(train()[0].playbackRate > 1);
+  end(); pass(700);
+  assert.equal(train()[0].playState, "running", "not half way to the time");
+  pass(2000);
+  assert.deepEqual([going() - swings(), second() % 6, swings()], [0, 0, 2]);
+  assert.ok(late() < 18, "it stood when it was right");
+  // While nobody sees it: it stands on the second it is seen in, at once and without a last swing.
+  work(); pass(3000);
+  see(false); end(); times.now += 20345;
+  see(true);
+  assert.deepEqual([going(), swings(), second() % 6, due() <= 10000], [0, 0, 0, true]);
+  assert.ok(late() <= 3);
+  // It has been seen standing since, so at work again it goes to the time and does not jump there.
+  pass(15e3);
+  work();
+  assert.ok(train()[0].playbackRate > 1);
+  pass(3000);
+  assert.ok(late() < 0.4);
+  // Without the focus it stands between two seconds; if that is where the work ends, it goes no further than to the nearest one.
+  pass(437);
+  see(false, "blurred");
+  const stood = second();
+  end(); times.now += 9000;
+  see(true, "blurred");
+  assert.deepEqual([going(), second() % 6], [0, 0]);
+  assert.ok(Math.abs(second() - stood) <= 3);
+  // The focus goes while the balance swings out: that goes on when it is back.
+  work(); pass(3000); end(); pass(1000);
+  assert.equal(swings(), 2);
+  see(false, "blurred");
+  assert.equal(going(), 0);
+  see(true, "blurred");
+  assert.equal(going(), 2);
+});
+
+test("what is taken off the supervisor is let go: by another conversation, in linear, in the other theme", () => {
+  const { o, runs } = timed(), dials = () => o.el.boss.querySelectorAll(".trim"), one = () => chat(desk("one", null, busy)), kept = () => [...o.watching].flatMap(({ on }) => [...on]), gone = (node) => !o.page.document.documentElement.contains(node);
+  o.draw(one(), true);
+  const many = kept().length;
+  assert.ok(many > 2);
+  const clean = (what) => {
+    assert.deepEqual(kept().filter(gone), [], `${what}: nothing that is gone is watched`);
+    assert.deepEqual(runs.filter((run) => run.playState === "running" && gone(run.node)).length, 0, `${what}: nor runs`);
+  };
+  for (let i = 0; i < 3; i++) { o.draw(one(), true); clean(`conversation ${i}`); assert.deepEqual([kept().length, dials().length], [many, 1]); }
+  for (const theme of ["tide", "clockwork"]) { o.look(theme); clean(theme); assert.equal(dials().length, 1); }
+  const [orbit, linear] = o.page.document.getElementById("floor-layout").children;
+  linear.onclick();
+  clean("linear");
+  assert.deepEqual([dials().length, kept().includes(o.el.boss)], [0, false]);
+  orbit.onclick();
+  clean("and back");
+  assert.deepEqual([kept().length, dials().length, kept().includes(o.el.boss)], [many, 1, true]);
 });
 
 test("the supervisor's movement is one train of wheels: what they turn by fits their teeth, and it comes round to where it began", () => {

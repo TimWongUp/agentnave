@@ -224,16 +224,26 @@ globalThis.OfficeLook = (() => {
         const at = second(now), fresh = !train.length;
         if (!canMove || still) { this.drop(); stand(222); return false; }
         if (resting) { if (fresh && stood === null) stand(at * 0.006); halt(); return false; }
+        const unseen = away;
+        away = false;
         if (!works) {
           if (fresh) { if (goes === null) { goes = false; stand((stood = at) * 0.006); } return false; } // nothing is made to run before it does
-          if (!goes) return false;
-          if (now.getMilliseconds() >= 90) return true; // on the next full second
-          goes = false;
-          halt(); beat();
+          if (goes && train[0].playState === "running") {
+            if (catching || now.getMilliseconds() >= 90) return true; // on the next full second, and not on the way to it
+            goes = false;
+            halt(); beat();
+            return false;
+          }
+          if (goes) { // it was stopped already when the work ended: it stands on a full second as well, and nothing swings any more
+            goes = false;
+            beats = clear(beats);
+            const t = FAR + 1000 * Math.round((unseen ? at : train[0].currentTime % MINUTE) / 1000);
+            for (const run of train) run.currentTime = t;
+          }
+          for (const run of beats) if (run.playState === "paused") run.play?.();
           return false;
         }
-        const glide = goes !== null && !away; // where it can be seen no wheel jumps
-        away = false;
+        const glide = goes !== null && !unseen; // where it can be seen no wheel jumps
         if (!goes) {
           goes = true;
           if (fresh) { stand(at * 0.006); train = dial.train.map(([node, how]) => node.animate([{ transform: how(0) }, { transform: how(360) }], { duration: MINUTE, iterations: 1e6 })); for (const run of train) run.currentTime = FAR + (stood ?? at); stood = null; }
@@ -281,7 +291,7 @@ globalThis.OfficeLook = (() => {
   // A frame of polished steel, and in it the leather of a strap with its stitches; it stands on five arms, as a wheel has them.
   function strapChair() {
     const back = "M84 176C62 158 58 122 67 98C75 77 102 70.6 133 70.6S191 77 199 98C208 122 204 158 182 176Z", pad = "M90 170C72 154 68 124 75.6 102C82 84.6 106 79 133 79S184 84.6 190.4 102C198 124 194 154 176 170Z";
-    const arm = (x, y, w) => `M133 229L${x - w} ${y}L${x + w} ${y + 0.6}L138 236Z`, legs = [[98, 244.6], [168, 244.6]], near = [[73, 252], [193, 252], [133, 257]];
+    const legs = [[98, 244.6], [168, 244.6]], near = [[73, 252], [193, 252], [133, 257]];
     const castor = ([x, y], r) => [svg("ellipse", { class: "b-castor", cx: x, cy: y + r * 0.6, rx: r * 0.86, ry: r }), circle("b-hub", r * 0.36, { cx: x, cy: y + r * 0.6 })];
     const limb = ([x, y], w) => { const way = Math.sign(x - 133); return way ? `M133 ${y > 250 ? 227 : 226}Q${133 + way * 34} ${y - 19} ${x + way * 2} ${y - 6}V${y + 1}Q${133 + way * 32} ${y - 9} 133 ${y > 250 ? 240 : 236}Z` : `M${133 - w} 228L${133 - w * 0.8} ${y + 1}H${133 + w * 0.8}L${133 + w} 228Z`; };
     return [
@@ -442,6 +452,9 @@ globalThis.OfficeLook = (() => {
     clearTimeout(ticking);
     host.lookTrim.pacing?.drop();
     seen?.unobserve(host.lookTrim);
+    watched?.disconnect();
+    sized?.disconnect();
+    if (clock === host.lookTrim) clock = null;
     host.lookTrim.remove();
     host.lookTrim = null;
   }

@@ -405,7 +405,7 @@ globalThis.OfficeGears = (() => {
   const bow = (r, half) => `M${(-r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}A${r.toFixed(2)} ${r.toFixed(2)} 0 0 0 ${(r * Math.sin(half)).toFixed(2)} ${(r * Math.cos(half)).toFixed(2)}`;
   function edge({ Z, half }) {
     if (!wet()) { // the rack of a striking work: a rim crossed out as the wheels are
-      const { root, step } = wheel(Z), low = root - RIM + 3.1, high = root - 3.2, r = (high - low) / 2, mid = (low + high) / 2, n = Math.max(1, Math.round((2 * (half - step)) / (78 / mid))), to = half - step * 0.8;
+      const { root, step } = wheel(Z), low = root - RIM + 3.1, high = root - 3.2, mid = (low + high) / 2, n = Math.max(1, Math.round((2 * (half - step)) / (78 / mid))), to = half - step * 0.8;
       return [sv("svg", {}, sv("path", { class: "cog", "fill-rule": "evenodd", d: sector(Z, half) + slots(n, low, high, 6, Math.PI / 2 - to, Math.PI / 2 + to) }), sv("path", { class: "groove", d: bow(root - 1.3, half - 1 / root) }))];
     }
     const { pitch, root } = wheel(Z), near = root - RIM + 3, far = pitch - INK / 2;
@@ -417,7 +417,7 @@ globalThis.OfficeGears = (() => {
   function roller({ z }) {
     if (!wet()) { // crossed out, five arms to a hub with a jewel in it; where a number stands in its middle both give way to that
       paint();
-      const { root } = wheel(z), rim = 39.5, hub = 13, arms = Array.from({ length: 5 }, (_, i) => { const a = (i / 5) * TAU, w = 0.5; const wide = 3.6 / rim, thin = 2.2 / hub; return `M${at2(hub - 1, a - thin)}L${at2(rim + 1, a - wide)}L${at2(rim + 1, a + wide)}L${at2(hub - 1, a + thin)}Z`; }).join("");
+      const { root } = wheel(z), rim = 39.5, hub = 13, arms = Array.from({ length: 5 }, (_, i) => { const a = (i / 5) * TAU, wide = 3.6 / rim, thin = 2.2 / hub; return `M${at2(hub - 1, a - thin)}L${at2(rim + 1, a - wide)}L${at2(rim + 1, a + wide)}L${at2(hub - 1, a + thin)}Z`; }).join("");
       const hole = `M${rim} 0A${rim} ${rim} 0 1 0 ${-rim} 0A${rim} ${rim} 0 1 0 ${rim} 0Z`;
       return [sv("svg", {}, ringOf(root + 0.5, "ground"), sv("g", { class: "arbor" }, sv("path", { class: "cog arms", d: arms }), ringOf(hub, "cog hub"), jewel(0, 0, 8)), sv("path", { class: "cog", "fill-rule": "evenodd", d: outerShape(z) + hole }), ringOf(rim + 1.6, "bevel"), ringOf(root - 0.9, "groove"))];
     }
@@ -747,7 +747,6 @@ globalThis.OfficeGears = (() => {
       : own.rides.size ? way : own.way.length ? 2 * step : 0;
     const first = own.base - step * Math.floor(own.base / step) - more + step * Math.round(own.tail / step), whole = Math.round((own.long - first) / step);
     own.box.classList.toggle("hurries", Boolean(more));
-    own.box.style.setProperty("--tail", `${own.tail.toFixed(1)}px`);
     own.box.querySelector(".line path")?.setAttribute("d", `M0 0H${own.long}`);
     if (!own.wet) return own.runs.forEach((run, i) => {
       const paths = run.querySelectorAll("path"), wide = (whole - (i ? 0 : 1)) * step + more;
