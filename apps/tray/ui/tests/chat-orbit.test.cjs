@@ -70,10 +70,11 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   cam.setAttribute("id", "cam");
   for (const name of ["out", "fit", "in"]) page.add("button", { "data-cam": name }, cam);
   const peek = page.add("div", { id: "peek", hidden: "" }, stage);
+  page.add("div", { id: "roster" }, floor);
   const switcher = page.add("div", { id: "floor-layout" });
   for (const layout of ["orbit", "linear"]) page.add("button", { "data-layout": layout }, switcher);
   const el = { office: stage, floor, corner, boss: zone("section", "zone boss", floor), direct, desks: zone("div", "desks", floor), rooms: zone("div", "rooms", floor),
-    wires: zone("div", "", floor), deskCount: zone("span", ""), head: zone("header", ""), drawer: zone("aside", "conv") };
+    wires: zone("div", "", floor), head: zone("header", ""), drawer: zone("aside", "conv") };
   const state = { groupsData: [], drawer: { kind: "all" }, ready: true, resumeQuiet: false, bossRec: null, deskRecs: new Map(), roomRecs: new Map(), seatRecs: new Map(), away: new Map(), closing: new Map(), known: new Set() };
   const figure = () => document.createElement("span");
   const opened = [], resized = [], watching = new Set();
@@ -133,6 +134,7 @@ function office({ width = SIZE.stage[0], height = SIZE.stage[1], text = 0, motio
   page.load("office-look.js");
   page.load("chat-swarm.js");
   page.load("chat-office.js");
+  page.load("chat-linear.js");
   const orbit = page.run("Orbit");
   const fire = (node, type, props = {}) => {
     const event = { type, target: node, button: 0, pointerId: 1, detail: 1, clientX: 0, clientY: 0, stopped: false, defaultPrevented: false,
@@ -596,13 +598,13 @@ test("the finished wait in the corner, off the canvas: opening, using and closin
   assert.deepEqual([list(), o.orbit.camera().view], [null, "focus"]);
   o.escape();
   assert.equal(world(), still);
-  // Linear lists them under its tree instead.
+  // Linear lists them below the others instead.
   const [orbit, linear] = o.page.document.getElementById("floor-layout").children;
   linear.onclick();
   assert.equal(o.el.corner.children.length, 0);
-  assert.ok(o.el.desks.querySelector(".optimized-h"));
+  assert.match(o.page.document.getElementById("roster").querySelector(".ln-h").textContent, /^更早的 \d+ 人$/);
   orbit.onclick();
-  assert.ok(button() && !o.el.desks.querySelector(".optimized-h"));
+  assert.ok(button() && !o.page.document.getElementById("roster").children.length);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8"), html = readFileSync(`${__dirname}/../chat.html`, "utf8");
   assert.ok(html.indexOf('id="corner"') > html.indexOf('id="wires"') && html.indexOf('id="corner"') < html.indexOf('id="peek"'), "beside the world, not in it");
   assert.match(css, /\.stage > \.corner \{ --u: 1px; position: absolute;[^}]*left: 16px; bottom: 14px;/);
@@ -844,7 +846,7 @@ for (const theme of ["clockwork", "tide"]) test(`the supervisor hangs in the mid
   assert.equal(o.run(1000), 0);
   assert.deepEqual([o.orbit.camera(), o.opened.length, o.el.boss.classList.contains("held")], [camera, 0, false], "the camera stood still and nothing was opened");
   // Nothing hangs under the ring: the meetings are listed in the corner. So the floor there is the floor's.
-  assert.equal(o.el.boss.querySelector(".boss-side").hidden, true);
+  assert.equal(o.el.boss.querySelector(".boss-side"), null);
   o.drag(o.el.office, 60, 30);
   assert.ok(shift(o.el.boss).every((v) => v === 0));
   near(o.orbit.camera().x - camera.x, 60, "a hand on the floor moves the floor");
@@ -1044,7 +1046,7 @@ for (const theme of ["clockwork", "tide"]) test(`clicking the supervisor brings 
   assert.ok(Math.abs(o.orbit.camera().x - 510) > 50);
   o.el.boss.onclick();
   large();
-  // By the keyboard as anyone else on the canvas; in linear they are part of the page.
+  // By the keyboard as anyone else on the canvas.
   o.escape();
   const key = (name) => { const e = { key: name, target: o.el.boss, preventDefault() { this.stopped = true; } }; o.el.boss.onkeydown(e); return e.stopped; };
   o.el.boss.click = () => o.el.boss.onclick();
@@ -1126,10 +1128,12 @@ test("on the canvas a team is always open: there is nothing to fold it with, and
     assert.deepEqual({ ...o.opened.at(-1) }, { kind: "channel", lead: "ui", key: "ui" });
   }
   assert.equal(o.opened.length, 2);
-  // Linear still folds, and that stays there.
+  // Linear folds, and that stays there.
   linear.onclick();
-  o.fire(toggle(), "click");
-  assert.deepEqual([o.pod("ui").querySelector(".pod-grid").hidden, toggle().getAttribute("aria-expanded")], [true, "false"]);
+  const fold = () => o.page.document.getElementById("roster").querySelectorAll(".ln-fold").find((n) => !n.hidden);
+  assert.equal(fold().getAttribute("aria-expanded"), "false");
+  o.fire(fold(), "click");
+  assert.equal(fold().getAttribute("aria-expanded"), "true");
   orbit.onclick();
   open();
 });
@@ -1673,12 +1677,10 @@ test("in a wheel model+effort sit on the top inner arc a name of its own stands 
   assert.equal(o.node("dxhigh").querySelector(".arc-meta textPath").textContent, "DeepSeek V4 · xhigh");
   assert.equal(o.node("d").querySelector(".arc-meta textPath").textContent, "DeepSeek V4");
   assert.equal(o.node("dxhigh").querySelector(".gear .arc-meta"), null, "arc text is outside the rotating gear");
-  // The supervisor's linear state still holds model + effort, and its aria-label announces them.
-  const rec = o.state.bossRec, line = rec.state;
-  o.page.run("renderBossState")(rec, "Gemini 3.1 Pro", "high");
-  assert.deepEqual([line.textContent, line.children.at(-1).className], ["Gemini 3.1 Pro · high", "eff"]);
-  o.page.run("renderBossState")(rec, "Opus 4.6");
-  assert.deepEqual([line.textContent, line.querySelectorAll(".eff").length], ["Opus 4.6", 0]);
+  // The supervisor's own arc has model + effort, and their aria-label announces them.
+  const said = (model, effort) => { o.draw({ ...chat(some("xhigh")), host: "claude", messages: [{ id: "p", kind: "prompt", time: at, speaker: { role: "manager", provider: "claude", model, effort } }] }); const { arc } = o.state.bossRec; return [arc.model, arc.effort, /Opus 4\.6( · high)?，/.exec(o.el.boss.getAttribute("aria-label"))?.[0]]; };
+  assert.deepEqual(said("claude-opus-4-6", "high"), ["Opus 4.6", "high", "Opus 4.6 · high，"]);
+  assert.deepEqual(said("claude-opus-4-6", ""), ["Opus 4.6", "", "Opus 4.6，"]);
 });
 
 test("the theme moves nobody: every place, size and text is the same in either, also when it changes under way", () => {
@@ -1811,7 +1813,7 @@ test("rings say state by colour alone, no word for it on either level; the model
   const o = office();
   o.draw(chat(team("ui"), desk("ask", { lead: "ui", status: "running", asking: 1 }, { status: "running" }),
     desk("pro", { lead: "ui", status: "succeeded", asking: 0 }, { bot: "artist" }), desk("bad", { lead: "ui", status: "failed", asking: 0 }, { status: "failed" }), desk("soloBad", null, { status: "failed" })), true);
-  for (const key of ["ui", "ask", "pro", "bad", "soloBad"]) assert.equal(o.node(key).querySelector(".row-state").hidden, true, key);
+  for (const key of ["ui", "ask", "pro", "bad", "soloBad"]) assert.equal(o.node(key).querySelector(".row-state"), null, key);
   assert.deepEqual(["ask", "pro", "bad", "soloBad"].map((key) => o.node(key).dataset.tone), ["ask", "done", "done", "bad"]);
   assert.match(o.node("pro").getAttribute("aria-label"), /已完成/, "it is read out all the same");
   // Without a name of its own a team says so there, and has its model on the rim like everyone; a member shows nothing.
@@ -1889,7 +1891,7 @@ test("a head in a round frame is a window onto the whole figure, with the ears i
   // A replacement set has no layers and nobody measured it: more of the figure is shown.
   assert.match(roundHead("@qwen@7").children[0].getAttribute("src"), /^\/character\/qwen\/m\/idle\.webp\?v=7$/);
   // Everywhere the office draws a round face.
-  assert.match(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), /function officeFace\(d\) \{\s*return linearOffice\(\) \? modelLogo\(d\) : ART\.roundHead\(deskChar\(d\)\);/);
+  assert.match(readFileSync(`${__dirname}/../chat-office.js`, "utf8"), /const officeFace = \(d\) => ART\.roundHead\(deskChar\(d\)\);/);
 });
 
 test("the account is told on the card a resting pointer brings up, and nowhere in the picture itself", () => {
@@ -1907,21 +1909,20 @@ test("the account is told on the card a resting pointer brings up, and nowhere i
   linear.onclick();
   assert.equal(o.peek.hidden, true);
   o.draw(chat([desk("ui", { lead: null }, { account }), desk("a", { lead: "ui" }, { account, access: "write", bot: "artist" })]), true);
-  // Ended members sit inside the linear folded row; expanding it makes hover/focus cards work as usual.
-  const endedBtn = o.pod("ui").querySelector(".pod-done");
-  if (endedBtn) endedBtn.click();
-  const row = o.node("a"), matches = row.matches;
-  row.matches = (selector) => (selector === ".desk:focus-visible" ? true : matches.call(row, selector));
-  for (const [type, over] of [["pointerover", "pointerleave"], ["focusin", "focusout"]]) {
-    o.fire(row, type, { pointerType: "mouse", buttons: 0 });
+  const roster = o.page.document.getElementById("roster");
+  o.fire(roster.querySelectorAll(".ln-fold").find((n) => !n.hidden), "click"); // the members are behind their lead's row
+  const row = roster.querySelectorAll(".ln").find((n) => n.dataset.key === "a"), go = row.querySelector(".ln-go");
+  go.closest = (selector) => (selector.includes(".ln[data-key]") ? row : null);
+  for (const [node, type, over] of [[row, "pointerover", "pointerleave"], [go, "focusin", "focusout"]]) {
+    o.fire(node, type, { pointerType: "mouse", buttons: 0 });
     assert.equal(o.peek.hidden, false, type);
     const said = o.peek.querySelectorAll("small").map((n) => n.textContent).join("\n");
     for (const word of ["Hotmail · 干净", "Codex", "专业员工", "可写", "由 ", "首次出现", "最近"]) assert.ok(said.includes(word), `${type}: ${word}`);
     o.fire(o.el.office, over, {});
     assert.equal(o.peek.hidden, true, over);
   }
-  assert.doesNotMatch(row.querySelector(".label").textContent, /Hotmail|可写|专业/);
-  assert.match(row.getAttribute("aria-label"), /Hotmail · 干净.*专业.*可写/);
+  assert.doesNotMatch(row.textContent, /Hotmail|可写|专业/);
+  assert.match(go.getAttribute("aria-label"), /Hotmail · 干净.*专业.*可写/);
 });
 
 test("the supervisor's card is made as anyone else's: who it is, what is known of them in a line, and the last they said", () => {
@@ -3296,14 +3297,15 @@ test("every wheel has its model on the rim and a title under the desk, whether i
   full.draw(chat(...crowd), true);
   full.resize(1600, 1300); full.rest(); full.arrive();
   for (const [i, one] of shown().entries()) assert.ok(i === gone ? one === "未命名" : one.endsWith(`#${100 + i}`), `${i}: ${one}`);
-  // A member's face and the rows of linear say what they said before.
+  // A member's face says what it said before. A row of linear has the title and, in a column of its own, the model with its number.
   o.draw(chat(lead("line", cases.line[0])), true);
   assert.equal(o.node("line-w").querySelector(".role").textContent, "");
   assert.doesNotMatch(o.node("line-w").getAttribute("aria-label"), /简报/);
   o.page.document.getElementById("floor-layout").children[1].onclick();
   o.draw(chat(lead("line", cases.line[0])), true);
-  assert.equal(o.node("line").querySelector(".role").textContent, "");
-  assert.match(o.node("line").querySelector(".nm").textContent, /^Gemini 4 Neon #99/);
+  const row = o.page.document.getElementById("roster").querySelectorAll(".ln").find((n) => n.dataset.key === "line");
+  assert.equal(row.querySelector(".ln-name").children[0].textContent, "核对设置页排版");
+  assert.match(row.querySelector(".ln-side").textContent, /^Gemini 4 Neon #99/);
 });
 
 // Everything of the canvas that says how its words are set: how large, broken where, standing where, shown or not.
@@ -3588,84 +3590,28 @@ test("boss effort renders from speaker.effort or existing-session boss_effort fa
   const c = { ...chat(desk("solo")), host: "claude", boss_effort: "high" };
   c.messages = [{ id: "p1", kind: "prompt", time: at, speaker: { role: "manager", provider: "claude", model: "claude-opus-4-6" } }];
   o.draw(c, true);
-  assert.equal(o.state.bossRec.state.textContent, "Opus 4.6 · high");
-  assert.equal(o.state.bossRec.state.querySelector(".eff").textContent, " · high");
+  assert.deepEqual([o.state.bossRec.arc.model, o.state.bossRec.arc.effort], ["Opus 4.6", "high"]);
   // Message-level speaker.effort takes precedence over fallback.
   c.messages[0].speaker.effort = "medium";
   o.draw(c);
-  assert.equal(o.state.bossRec.state.textContent, "Opus 4.6 · medium");
+  assert.deepEqual([o.state.bossRec.arc.model, o.state.bossRec.arc.effort], ["Opus 4.6", "medium"]);
   // Usage is no longer mounted inside #boss in either orbit or linear.
   assert.equal(o.el.boss.querySelector(".boss-usage"), null);
   o.el.floor.dataset.layout = "linear";
   o.draw(c);
-  assert.equal(o.el.boss.querySelector(".boss-usage"), null);
+  assert.equal(o.el.floor.querySelector(".boss-usage"), null);
   const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
   assert.match(css, /\.fh-sum \.boss-usage \{[^}]*font-size: var\(--text-xs\)/);
   assert.match(css, /@container \(max-width: 720px\) \{\s*\.boss-usage-detail \{ display: none; \}/);
   assert.match(css, /\.fh-sum \.boss-usage \{ display: none; \}/);
 });
 
-test("legacy payloads without shown fall back to live rooms, and linear view lists ended meetings with enlarged balanced logos", () => {
+test("legacy payloads without shown fall back to live rooms", () => {
   const o = office();
   // Legacy payload without `shown`: only urgent (running/review) rooms appear on canvas.
   o.draw({ ...chat(desk("one")), rooms: [talk("r-live", 2, { status: "running" }), talk("r-old", 2, { status: "idle" })] }, true);
   assert.deepEqual(o.el.rooms.children.map((n) => n.querySelector(".zone-title").textContent), ["评审"]);
   assert.equal(o.el.rooms.children.length, 1);
-
-  // Linear view: un-folded ended meetings still show a row with "已结束 · N 轮".
-  const lin = office();
-  lin.el.floor.dataset.layout = "linear";
-  lin.draw({ ...chat(desk("one")), rooms: [talk("r-done", 2, { status: "idle", shown: true, round: { number: 2, order: "parallel", status: "finished" } })] }, true);
-  const rows = lin.state.bossRec.meetsSec.querySelectorAll(".td-row");
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].getAttribute("data-tone"), "done");
-  assert.equal(rows[0].querySelector(".td-sub").textContent, "已结束 · 2 轮");
-
-  // Linear view logo sizing, single shared optical balance, bounding-box containment, and non-overlapping meeting circles.
-  const css = readFileSync(`${__dirname}/../chat.css`, "utf8");
-  assert.match(css, /\.floor\[data-layout="linear"\] \{ --logo-box: 24px; \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.worker \{ --logo-box: 22px; \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.td-head \{ --logo-box: 17px; \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.model-logo, \.floor\[data-layout="linear"\] \.model-logo > :is\(\.avatar, img\) \{ width: var\(--logo-box\); height: var\(--logo-box\);/);
-  assert.doesNotMatch(css, /\.td-head \.model-logo > \.avatar\[data-mono\] \{[^}]*--logo-inset/, "meeting heads share the single per-family optical balance table instead of overriding it");
-  assert.match(css, /\[data-layout="linear"\] \.td-heads \{ --face: 26px; gap: 0; width: 70px;/);
-  assert.match(css, /\[data-layout="linear"\] \.td-heads > \* \+ \* \{ margin-left: -4px; \}/);
-  assert.match(css, /\[data-layout="linear"\] \.td-name \{ min-width: calc\(var\(--name\) - 46px\); \}/);
-  assert.match(css, /\.floor\[data-layout="linear"\] \.pod, \[data-layout="linear"\] \.folded-head \{ display: grid; grid-template-columns: 34px/);
-
-  // Parse the single shared per-family optical table from chat.css and verify containment & meeting overlap geometry for all 12 families.
-  const face = Number(/\[data-layout="linear"\] \.td-heads \{ --face: ([\d.]+)px/.exec(css)[1]);
-  const overlap = Math.abs(Number(/\[data-layout="linear"\] \.td-heads > \* \+ \* \{ margin-left: (-?[\d.]+)px/.exec(css)[1]));
-  const border = Number(/\[data-layout="linear"\] \.td-heads > \* \{[^}]*border: ([\d.]+)px/.exec(css)[1]);
-  const baseInset = Number(/\.floor\[data-layout="linear"\] \.model-logo > \.avatar \{ --logo-inset: ([\d.]+)%;/.exec(css)[1]) / 100;
-  const monoMatch = /\.floor\[data-layout="linear"\] \.model-logo > \.avatar\[data-mono\] \{ --logo-inset: ([\d.]+)%; transform: scale\(([\d.]+)\);/.exec(css);
-  const monoInset = Number(monoMatch[1]) / 100, monoScale = Number(monoMatch[2]);
-  const families = [
-    ["claude", false], ["gpt", true], ["gemini", false], ["grok", true],
-    ["deepseek", false], ["glm", true], ["qwen", false], ["kimi", true],
-    ["minimax", false], ["hunyuan", false], ["doubao", false], ["muse", false],
-  ];
-  for (const [fam, mono] of families) {
-    const famRule = new RegExp(`\\.avatar(?:\\[data-mono\\])?\\[data-family="${fam}"\\][^{]*\\{ --logo-inset: ([\\d.]+)%;`).exec(css);
-    const inset = famRule ? Number(famRule[1]) / 100 : (mono ? monoInset : baseInset);
-    const scale = mono ? monoScale : 1;
-    assert.ok(inset > 0 && inset < 0.35, `${fam}: inset ${inset} stays strictly inside box`);
-    for (const [place, box] of [["direct/lead", 24], ["worker", 22], ["meeting", 17]]) {
-      const avatarSpan = box * scale;
-      const graphicSpan = avatarSpan * (1 - 2 * inset);
-      assert.ok(avatarSpan <= box + 1e-6 && graphicSpan < box, `${fam} in ${place}: graphic ${graphicSpan.toFixed(2)}px fits strictly inside ${box}px box`);
-      if (place === "meeting") {
-        const outerMargin = (face - graphicSpan) / 2;
-        const innerMargin = (face - 2 * border - graphicSpan) / 2;
-        assert.ok(innerMargin >= 3.0, `${fam} in meeting: inner rim margin ${innerMargin.toFixed(2)}px must be >= 3px`);
-        assert.ok(outerMargin >= 3.0, `${fam} in meeting: outer circle margin ${outerMargin.toFixed(2)}px must be >= 3px`);
-        // Next overlapped circle starts at (face - overlap); previous graphic ends at (face / 2 + graphicSpan / 2).
-        const prevRight = face / 2 + Math.max(graphicSpan, mono ? avatarSpan : 0) / 2;
-        const nextLeft = face - overlap;
-        assert.ok(nextLeft > prevRight, `${fam} in meeting: next circle (${nextLeft.toFixed(2)}px) must not overlap previous graphic (${prevRight.toFixed(2)}px)`);
-      }
-    }
-  }
 });
 
 test("compact disc labels stay balanced during camera flight, clear the desk/figure, and meeting chairs fade in lockstep with figures", () => {

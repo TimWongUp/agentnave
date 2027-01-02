@@ -43,8 +43,8 @@ function list(messages, { calls = {}, lead = "lead", key = lead, routes = {}, na
     reduceMotion: { matches: true }, overlay: { matches: false }, setCollapsed() {}, fullRoom: () => false, ART: { ...context.AN.art, character: () => "boss", head: () => add("span"), version: () => 1 },
     ResizeObserver: class { observe() {} }, Laptop: { create: () => Object.assign(add("i"), { laptop: { dress() {} } }) },
   });
-  add("div", { id: "floor-layout" });
-  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "message-body", "chat-messages", "chat-topics"]) page.load(`${name}.js`);
+  for (const id of ["floor-layout", "roster"]) add("div", { id });
+  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "chat-linear", "message-body", "chat-messages", "chat-topics"]) page.load(`${name}.js`);
   context.AN.voice = { controls() {}, decorate() {} };
   const src = readFileSync(`${__dirname}/../chat.js`, "utf8").replace(/\r\n/g, "\n");
   const part = (from, to) => run(src.slice(src.indexOf(from), src.indexOf(to)));

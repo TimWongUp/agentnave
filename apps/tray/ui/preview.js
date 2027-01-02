@@ -20,6 +20,7 @@
   html.querySelector("script[src]").before(mock);
   html.head.append(document.querySelector("link[rel=icon]")); // the browser asks for a favicon otherwise, and there is none
   if (["light", "dark"].includes(params.get("theme"))) html.documentElement.dataset.theme = params.get("theme");
+  if (["linear", "orbit"].includes(params.get("layout"))) localStorage.setItem("agentnave.office.layout", params.get("layout"));
   const styles = ["clockwork", "tide"], style = params.get("style");
   if (styles.includes(style)) html.documentElement.dataset.officeTheme = style;
   if (params.get("language") === "en") html.documentElement.lang = "en";
@@ -33,13 +34,14 @@
     const bar = document.createElement("div");
     Object.assign(bar.style, { position: "fixed", zIndex: 40, right: "45%", bottom: "54px", display: "flex", gap: "4px", padding: "4px", borderRadius: "10px", background: "var(--bg)", fontFamily: "var(--sans)", fontSize: "var(--text-xs)" });
     bar.id = "preview-style";
+    const FLAT = { border: 0, padding: "4px 8px", background: "none", color: "inherit", font: "inherit", cursor: "pointer" };
     const styleButtons = [
       [styles[0], () => L("机芯", "Clockwork")],
       [styles[1], () => L("潮汐", "Tide")],
     ].map(([themeId, label]) => {
       const button = document.createElement("button");
       button.type = "button";
-      button.className = "pod-talk";
+      Object.assign(button.style, FLAT);
       button.textContent = label();
       button.onclick = () => dispatchEvent(new CustomEvent("agentnave:preferences", { detail: { office_theme: themeId } }));
       bar.append(button);
@@ -52,7 +54,8 @@
     };
     if (params.has("demo")) {
       play = document.createElement("button");
-      Object.assign(play, { type: "button", className: "pod-talk" });
+      play.type = "button";
+      Object.assign(play.style, FLAT);
       syncPlayLabel();
       play.onclick = () => {
         paused = !paused;

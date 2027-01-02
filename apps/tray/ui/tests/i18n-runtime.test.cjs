@@ -356,7 +356,7 @@ test("chat.js language switch prioritizes state.blank over stale state.chat", ()
   assert.equal(renderedAll, 1, "when not blank, state.chat renders on language switch");
 });
 
-test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across language switches", () => {
+test("updateBoss names the office and unknownModelNote stay dynamic across language switches", () => {
   const stateSrc = readFileSync(`${__dirname}/../chat-state.js`, "utf8").replace(/\r\n/g, "\n");
   const noteLine = stateSrc.match(/const unknownModelNote = .*;/);
   assert.ok(noteLine, "chat-state.js exports dynamic unknownModelNote()");
@@ -372,11 +372,11 @@ test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across l
   const officeSrc = readFileSync(`${__dirname}/../chat-office.js`, "utf8").replace(/\r\n/g, "\n");
   const createStart = officeSrc.indexOf("function createBoss() {");
   const createEnd = officeSrc.indexOf("\nfunction drawerVisible()", createStart);
-  const updateStart = officeSrc.indexOf("function updateBoss(rec, c, n) {");
+  const updateStart = officeSrc.indexOf("function bossModel(c) {");
   const updateEnd = officeSrc.indexOf("\n// Once the new boss has spoken", updateStart);
   assert.ok(createStart > 0 && createEnd > createStart && updateStart > 0 && updateEnd > updateStart);
 
-  for (const [linear, zhExpected, enExpected] of [[false, "主管办公室", "Supervisor’s office"], [true, "主管", "Supervisor"]]) {
+  {
     lang = "zh-CN";
     const boss = makeNode("div");
     const officeCtx = {
@@ -395,7 +395,6 @@ test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across l
       arcFrame: () => ({ node: makeNode("div") }),
       OfficeLook: { strip() {}, wear() {} },
       ART: { character: () => "c", head: () => makeNode("span") },
-      linearOffice: () => linear,
       openScope() {},
       seatHolder: () => ({ host: "claude", model: "", former: null, current: true }),
       hostTile: () => makeNode("span"),
@@ -406,7 +405,6 @@ test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across l
       hangPortrait() {},
       recentlyActive: () => false,
       deskParts: () => ({ name: "", effort: "" }),
-      renderBossState() {},
       handoffNotes: () => [],
       activeSelection: () => null,
       setAttr(node, k, v) { if (v == null) node.removeAttribute(k); else node.setAttribute(k, v); },
@@ -415,13 +413,15 @@ test("createBoss/updateBoss zone name and unknownModelNote stay dynamic across l
     vm.runInNewContext(`${officeSrc.slice(createStart, createEnd)}\n${officeSrc.slice(updateStart, updateEnd)}`, officeCtx);
     const rec = officeCtx.createBoss();
     const chat = { host: "claude", label: "Claude Code" };
-    assert.equal(rec.zoneName.textContent, zhExpected);
+    const said = () => boss.getAttribute("aria-label");
+    officeCtx.updateBoss(rec, chat, { running: 0, review: 0, asking: 0 });
+    assert.equal(said(), "主管办公室，空闲，查看全部消息");
     lang = "en";
     officeCtx.updateBoss(rec, chat, { running: 0, review: 0, asking: 0 });
-    assert.equal(rec.zoneName.textContent, enExpected);
+    assert.equal(said(), "Supervisor’s office, Idle, view all messages");
     lang = "zh-CN";
     officeCtx.updateBoss(rec, chat, { running: 0, review: 0, asking: 0 });
-    assert.equal(rec.zoneName.textContent, zhExpected);
+    assert.equal(said(), "主管办公室，空闲，查看全部消息");
   }
 });
 

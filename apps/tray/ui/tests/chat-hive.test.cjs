@@ -24,6 +24,8 @@ function hive({ orbit = false } = {}) {
     channelName: (ctx, lead) => ctx.desks.get(lead)?.role || lead,
     openScope: (scope) => { calls.push(["open", { ...scope }]); state.drawer = scope; },
     ANMotion: { scrollBehavior: () => "smooth" } });
+  // The rows of linear have tests of their own (chat-linear.test.cjs).
+  context.Linear = { find: ({ kind, key }) => (kind === "all" ? el.boss : state.deskRecs.get(key)?.el) };
   if (orbit) context.Orbit = { on: () => true, wide: () => calls.push(["wide"]) };
   page.load("office-gears.js");
   page.load("office-look.js");

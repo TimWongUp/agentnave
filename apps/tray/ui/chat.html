@@ -39,6 +39,7 @@
 <script src="/chat/office-look.js" defer></script>
 <script src="/chat/chat-swarm.js" defer></script>
 <script src="/chat/chat-office.js" defer></script>
+<script src="/chat/chat-linear.js" defer></script>
 <script src="/chat/chat-timeline.js" defer></script>
 <script src="/chat/chat-messages.js" defer></script>
 <script src="/chat/chat-git.js" defer></script>
@@ -81,16 +82,15 @@
         <div class="management">
           <section id="boss" class="zone boss-zone" aria-label="主管办公室" data-en-label="Supervisor’s office"></section>
           <section id="direct" class="zone" hidden>
-            <h2 class="zone-h" data-en="Direct reports">直属员工<span id="direct-count" class="zone-count"></span></h2>
             <div class="pod-grid"></div>
           </section>
         </div>
         <div id="rooms" class="rooms"></div>
-        <section class="zone wide desks-zone" aria-labelledby="desks-title">
-          <h2 class="zone-h" id="desks-title" data-en="Direct teams">直属小组<span id="desks-count" class="zone-count"></span></h2>
+        <section class="zone wide desks-zone" aria-label="直属小组" data-en-label="Direct teams">
           <div id="desks" class="desks"></div>
         </section>
         <div id="wires" aria-hidden="true"></div>
+        <div id="roster" class="roster"></div>
       </div>
       <div id="cam" class="cam" role="group" aria-label="镜头" data-en-label="Camera">
         <button type="button" data-cam="out" aria-label="缩小" data-en-label="Zoom out">−</button>

@@ -1,17 +1,10 @@
 "use strict";
-// Swarm teams in the open desks: which drawn desks stand together, and the frame around them, which
-// folds in linear. Both full and folded rosters use the same desk renderer in chat-office.js.
+// Swarm teams in the open desks: which drawn desks stand together, and the frame around them. Both full and folded rosters use
+// the same desk renderer in chat-office.js; the linear view has rows of its own (chat-linear.js).
 const ChatSwarm = (() => {
   const pods = new WeakMap(); // the lead's desk record -> its frame, gone with the desk
-  // Lead desk keys, in linear alone (on the canvas a team is always open): the teams the reader folded, and those whose
-  // finished members, folded by themselves, the reader opened.
-  const folded = new Set(), unfolded = new Set();
-  let asked = false; // the reader opened, closed or went there: it is so at once, and nothing slides
   const open = (d) => d.status === "running" || d.status === "pending";
   const canvas = () => typeof Orbit !== "undefined" && Boolean(Orbit?.on()); // orbit's camera goes to what is opened
-  const foldKeys = (lead) => [lead.key, ...(lead.aliases || [])];
-  const holds = (set, lead) => foldKeys(lead).some((key) => set.has(key));
-  const put = (set, lead, on) => { for (const key of foldKeys(lead)) set.delete(key); if (on) set.add(lead.key); };
 
   // Index both lists once. A lead owns the entire roster, even on an older split snapshot.
   function teams(ctx) {
@@ -226,9 +219,6 @@ const ChatSwarm = (() => {
 
   const tallied = (list) => list.map(([tone, count, text]) => h(`span.pod-n.${tone}`, {}, h("b", {}, String(count)), h("span", {}, text.slice(String(count).length))));
 
-  // Linear has it as how many of them have ended out of the total.
-  const briefly = (workers) => [h("span.pod-back", {}, `${workers.filter((d) => tone(d) === "done").length}/${workers.length}`)];
-
   // Resolve historical turns by invocation before using the desk's *current* assignment.
   // Steers, native prompts and live tails point back to their dispatch via reply_to.
   function channels(ctx) {
@@ -332,85 +322,55 @@ const ChatSwarm = (() => {
       name: h("span.pod-name"),
       tally: h("span.pod-tally"),
       ask: h("button.tag.pod-ask", { type: "button" }),
-      talk: h("button.pod-talk", { type: "button", title: L("对话", "Conversation") }, talkIcon()),
       grid: h("div.pod-grid"),
-      done: h("button.pod-done", { type: "button" }, h("i.pod-caret", { "aria-hidden": "true" }), h("span")),
-      rest: h("div.pod-rest"),
-      loose: new Set(), // the members that stand in the open
       moreText: h("span"),
       moreMark: h("i"),
     };
     rec.more = h("button.pod-more", { type: "button", hidden: true }, rec.moreText, rec.moreMark);
-    rec.toggle = h("button.pod-toggle", { type: "button" }, linearOffice() ? h("i.pod-caret", { "aria-hidden": "true" }) : null, rec.name, rec.tally);
-    rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask, rec.talk), rec.grid, rec.more);
-    const talk = (opener) => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, opener);
-    rec.talk.addEventListener("click", () => talk(rec.talk));
-    rec.toggle.addEventListener("click", () => {
-      if (!linearOffice()) return talk(rec.toggle);
-      put(folded, rec.team.lead, !isFolded(rec.team.lead));
-      if (state.chat) renderAll(state.chat);
-    });
+    rec.toggle = h("button.pod-toggle", { type: "button" }, rec.name, rec.tally);
+    rec.el = h("section.pod", {}, h("div.pod-h", {}, rec.toggle, rec.ask), rec.grid, rec.more);
+    rec.toggle.addEventListener("click", () => openScope({ kind: "channel", lead: rec.team.lead.key, key: rec.team.lead.key }, rec.toggle));
     rec.more.addEventListener("click", (e) => { e.stopPropagation(); showCorner(state.restOf === rec.team.lead.key ? null : "rest", true, rec.team.lead.key); });
-    rec.done.addEventListener("click", () => {
-      put(unfolded, rec.team.lead, !holds(unfolded, rec.team.lead));
-      asked = true;
-      if (state.chat) renderAll(state.chat);
-    });
-    // Whoever finished with the keyboard on them is put away once it has moved on, and not under a click that is on its way.
-    rec.grid.addEventListener("focusout", () => { if (rec.held) setTimeout(() => state.chat && linearOffice() && renderAll(state.chat), 400); });
     // Each press goes on to the next question, so several are all within reach.
     rec.ask.addEventListener("click", () => {
       const asking = askers(rec.team);
       const at = state.drawer?.key ? asking.findIndex((d) => d.key === state.drawer.key) : -1;
       const next = asking[(at + 1) % asking.length];
       if (!next) return;
-      put(folded, rec.team.lead, false);
-      if (state.chat) renderAll(state.chat);
-      const node = state.deskRecs.get(next.key)?.el;
-      openScope({ kind: "desk", key: next.key }, node);
-      if (!canvas()) node?.scrollIntoView?.({ block: "nearest" });
+      openScope({ kind: "desk", key: next.key }, state.deskRecs.get(next.key)?.el);
     });
     return rec;
   }
-  const isFolded = (lead) => linearOffice() && holds(folded, lead);
-  // Linear says at the end of the lead's own row when it is the lead who asks, so its count is of the members.
-  const askers = (team) => (linearOffice() ? team.workers : [team.lead, ...team.workers]).filter((d) => d.swarm.asking);
+  const askers = (team) => [team.lead, ...team.workers].filter((d) => d.swarm.asking);
 
-  function update(rec, team, selected) {
+  function update(rec, team) {
     rec.team = team;
     const { lead, workers } = team;
-    const shut = isFolded(lead);
-    const name = canvas() ? deskTitle(lead) : lead.role || deskName(lead);
-    const shortName = lead.role && AN.stripRolePrefix ? AN.stripRolePrefix(lead.role, ["组长", "Lead"]) : lead.role || "";
+    const name = deskTitle(lead);
     const onWheel = lead.role && AN.stripRoleEnds ? AN.stripRoleEnds(lead.role, ["组长", "Lead"]) : name; // that it leads is what its place says
     const tally = progress(workers);
     const asking = askers(team).length;
-    const inside = shut && [lead, ...team.workers].some((d) => d.key === selected);
-    setClass(rec.el, `pod${shut ? " shut" : ""}${inside ? " sel" : ""}`);
-    setText(rec.name, canvas() ? onWheel : (shortName || name));
-    setAttr(rec.talk, "aria-label", L(`打开${name}的对话`, `Open the conversation with ${name}`));
+    setClass(rec.el, "pod");
+    setText(rec.name, onWheel);
     const who = AN.plural(workers.length, `组长 ${handleOf(lead)} · ${workers.length} 位员工`, `Team lead ${handleOf(lead)} · ${workers.length} worker`, `Team lead ${handleOf(lead)} · ${workers.length} workers`);
-    setAttr(rec.toggle, "title", [name, who, linearOffice() && tally.map(([, , text]) => text).join(" · ")].filter(Boolean).join("\n"));
-    setAttr(rec.toggle, "aria-expanded", linearOffice() ? String(!shut) : null);
+    setAttr(rec.toggle, "title", [name, who].filter(Boolean).join("\n"));
     setAttr(rec.toggle, "aria-label", [L(`小组 ${name}`, `Team ${name}`), who, ...tally.map(([, , text]) => text)].join(L("，", ", ")));
-    setHidden(rec.grid, shut);
-    setHidden(rec.toggle, linearOffice() && !workers.length); // nobody to count or to fold away yet
-    const short = linearOffice(), key = JSON.stringify([short, tally, workers.length]);
+    const key = JSON.stringify([tally, workers.length]);
     if (rec.key !== key) {
       rec.key = key;
-      rec.tally.replaceChildren(...(short ? briefly(workers) : tallied(tally)));
+      rec.tally.replaceChildren(...tallied(tally));
     }
     if (!asking && globalThis.document?.activeElement === rec.ask) rec.toggle.focus({ preventScroll: true });
     setHidden(rec.ask, !asking);
     setAttr(rec.el, "data-asking", asking ? "" : null);
     // On the canvas it is a small round mark on the lead's ring: what waits is the lead's own question, or so many of the team's.
-    setText(rec.ask, !canvas() ? L(`${asking} 待答复`, `${asking} to answer`) : asking === 1 && lead.swarm.asking ? "?" : String(asking));
-    setAttr(rec.ask, "title", canvas() ? L(`${asking} 个待答复`, `${asking} to answer`) : null);
+    setText(rec.ask, asking === 1 && lead.swarm.asking ? "?" : String(asking));
+    setAttr(rec.ask, "title", L(`${asking} 个待答复`, `${asking} to answer`));
     setAttr(rec.ask, "aria-label", AN.plural(asking, `${asking} 个工位待答复，查看`, `${asking} desk waiting for an answer, view`, `${asking} desks waiting for an answer, view`));
   }
 
-  function arrange(c, ctx, selected) {
-    const nodes = [], changes = [];
+  function arrange(c, ctx) {
+    const nodes = [];
     for (const d of c.desks) {
       const desk = state.deskRecs.get(d.key);
       const team = ctx.teams.get(d.key);
@@ -418,81 +378,12 @@ const ChatSwarm = (() => {
       if (team?.lead.key !== d.key) continue;
       let rec = pods.get(desk);
       if (!rec) pods.set(desk, (rec = create()));
-      update(rec, team, selected);
-      if (!canvas()) setHidden(rec.more, true);
-      if (linearOffice()) {
-        if (desk.el.parentNode !== rec.el) rec.el.insertBefore(desk.el, rec.grid);
-        const plan = sort(rec, team, selected);
-        if (plan) changes.push(plan);
-      } else if (canvas()) stand(rec, team);
-      else reconcile(rec.grid, [desk.el, ...team.workers.map(x => state.deskRecs.get(x.key).el)]);
+      update(rec, team);
+      stand(rec, team);
       nodes.push(rec.el);
     }
-    if (changes.length) settle(changes, selected);
-    asked = false;
     return nodes;
   }
-  // Linear lists the members who have finished behind one row. Whoever has just finished while being read, or with the
-  // keyboard on them, stays where they are until that is over. Says how the rows are to change, or nothing.
-  function sort(rec, team, selected) {
-    const loose = [], done = [], name = team.lead.role || deskName(team.lead), open = holds(unfolded, team.lead);
-    rec.held = false;
-    for (const d of team.workers) {
-      const row = state.deskRecs.get(d.key).el, over = tone(d) === "done";
-      const held = over && rec.loose.has(row) && (d.key === selected || globalThis.document?.activeElement === row);
-      rec.held ||= held;
-      (over && !held ? done : loose).push(row);
-    }
-    setText(rec.done.children[1], L(`已结束 ${done.length}`, `${done.length} ended`));
-    setAttr(rec.done, "aria-label", L(`已结束 ${done.length}，小组 ${name}`, `${done.length} ended, team ${name}`));
-    setAttr(rec.done, "aria-expanded", String(open));
-    rec.done.classList.toggle("sel", !open && done.some((row) => row.dataset.key === selected));
-    const rows = done.length ? [...loose, rec.done, rec.rest] : loose, same = (node, list) => node.children.length === list.length && list.every((row, i) => node.children[i] === row);
-    if (same(rec.grid, rows) && same(rec.rest, done) && rec.rest.hidden === !open) return null;
-    const first = !rec.grid.children.length, moved = new Set([...loose.filter((row) => !rec.loose.has(row)), ...done.filter((row) => rec.loose.has(row))]);
-    rec.loose = new Set(loose);
-    return { rec, first, moved, change() {
-      if (!done.length && globalThis.document?.activeElement === rec.done) rec.toggle.focus({ preventScroll: true });
-      reconcile(rec.rest, done);
-      setHidden(rec.rest, !open);
-      reconcile(rec.grid, rows);
-    } };
-  }
-  // Changes the rows under the reader's eyes: whom they read, or else the first row in view, stays where it is, by
-  // scrolling. What moves on the screen slides there: the rows to their new places, the floor for what it was scrolled.
-  function settle(changes, selected) {
-    const run = () => { for (const { change } of changes) change(); };
-    if (asked || changes.every(({ first }) => first)) return run();
-    const stage = el.office, box = stage.getBoundingClientRect(), before = stage.scrollTop, moved = new Set(changes.flatMap((one) => [...one.moved]));
-    const focus = globalThis.document?.activeElement, rank = (row) => (row.dataset.key === selected ? 0 : row === focus ? 1 : 2);
-    const seen = [...el.floor.querySelectorAll(".desk, .pod-done")].filter((row) => !moved.has(row) && !row.closest("[hidden]"))
-      .map((row) => ({ row, top: row.getBoundingClientRect().top })).filter(({ top }) => top >= box.top && top < box.bottom).sort((a, b) => rank(a.row) - rank(b.row) || a.top - b.top);
-    const turn = () => {
-      run();
-      const eye = seen.find(({ row }) => row.isConnected && !row.closest("[hidden]")), by = eye ? eye.row.getBoundingClientRect().top - eye.top : 0;
-      if (Math.abs(by) >= 1) stage.scrollTop += by;
-      state.officeShift = stage.scrollTop - before;
-    };
-    const motion = globalThis.ANMotion;
-    if (!motion?.flipY) return turn();
-    const timing = { duration: motion.ms("--dur-view", 280), easing: motion.EASE_INOUT };
-    const away = [...moved].filter((row) => row.closest("[hidden]")), slides = !motion.reduced() && motion.visibleAndFocused();
-    motion.flipY([...el.desks.children, ...changes.flatMap(({ rec }) => [...rec.grid.children, ...rec.rest.children].filter((row) => row !== rec.rest))], turn, timing);
-    if (!slides) return;
-    for (const row of away) if (!row.closest("[hidden]")) row.animate({ opacity: [0, 1] }, timing);
-    if (Math.abs(state.officeShift) >= 1)
-      el.floor.animate([{ transform: `translate3d(0, ${state.officeShift}px, 0)` }, { transform: "translate3d(0, 0, 0)" }], timing);
-  }
-  // Someone is to be read who is folded away in linear: opens what they are behind and says where they are.
-  function reveal(key, ctx) {
-    const d = linearOffice() && ctx?.desks.get(ctx.aliases?.get(key) || key), team = d && ctx.teams?.get(d.key), row = d && state.deskRecs.get(d.key)?.el;
-    if (!team || team.lead.key === d.key || !row?.closest("[hidden]")) return null;
-    asked = true;
-    put(folded, team.lead, false);
-    if (row.parentNode?.closest(".pod-rest")) put(unfolded, team.lead, true);
-    return row;
-  }
-
   function foldedGroups(list, ctx) {
     const rows = [], direct = [];
     for (const d of list) {
@@ -504,15 +395,13 @@ const ChatSwarm = (() => {
         direct.push(head.el);
         continue;
       }
-      const all = progress(team.workers), tally = linearOffice() ? briefly(team.workers) : tallied(all);
-      const talk = h("button.pod-talk", { type: "button", title: L("对话", "Conversation"), "aria-label": L(`打开${d.role || deskName(d)}的对话`, `Open the conversation with ${d.role || deskName(d)}`) }, talkIcon());
-      talk.onclick = () => openScope({ kind: "channel", lead: d.key, key: d.key }, talk);
+      const all = progress(team.workers), tally = tallied(all);
       const children = team.workers.map(w => {
         const row = createDesk(w);
         updateDesk(row, w, ctx, true);
         return row.el;
       });
-      const section = h("section.folded-team", {}, h("div.folded-head", {}, head.el, h("span.pod-tally", {}, tally), talk),
+      const section = h("section.folded-team", {}, h("div.folded-head", {}, head.el, h("span.pod-tally", {}, tally)),
         h("div.pod-grid", {}, children));
       rows.push(section);
     }
@@ -708,14 +597,9 @@ const ChatSwarm = (() => {
   }
   // Opens what was clicked and brings it into view: orbit's camera goes there, linear scrolls to it.
   function visit(ctx, id, scope, opener) {
-    const key = scope.key;
     openScope(scope, opener);
-    if (canvas()) {
-      if (id === "@boss") Orbit.wide();
-      return;
-    }
-    const node = scope.id ? state.roomRecs?.get(scope.id)?.el : key ? state.deskRecs?.get(key)?.el : el.boss;
-    (node?.closest?.(".pod") || node)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
+    if (!canvas()) Linear.find(scope)?.scrollIntoView?.({ block: "nearest", behavior: globalThis.ANMotion?.scrollBehavior?.() || "auto" });
+    else if (id === "@boss") Orbit.wide();
   }
-  return { SHOWN, clock, positions, hours, ring, shown, others, teams, ownTone, tone, stateOf, seatTone, mood, arrange, reveal, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
+  return { SHOWN, clock, positions, hours, ring, shown, others, teams, ownTone, tone, stateOf, seatTone, mood, arrange, foldedGroups, channels, deskScope, channelMessages, isLead, drawHive };
 })();

@@ -491,8 +491,10 @@ globalThis.OfficeLook = (() => {
     lock: () => [svg("rect", { x: -5, y: -1.2, width: 10, height: 7.4, rx: 1.6 }), svg("path", { d: "M-2.9-1.2V-3.4a2.9 2.9 0 0 1 5.8 0V-1.2" })], // only some may read it
   };
   // `turns`: that of whoever is at work animates (the gear turns in clockwork, water goes out in tide); it stands still wherever it only explains.
+  // Beside the linear view it is of no theme: whoever is at work has a dot, and nothing moves.
+  const FLAT = { mini: () => [svg("circle", { class: "dot", r: 4.4 })] };
   function sign(node, tone, turns = node.signTurns) {
-    const art = LOOKS[theme()], on = Boolean(turns && tone === "run"), key = `${theme()}|${tone}|${on}`;
+    const flat = typeof linearOffice === "function" && linearOffice(), art = flat ? FLAT : LOOKS[theme()], on = Boolean(turns && tone === "run" && !flat), key = `${flat ? "flat" : theme()}|${tone}|${on}`;
     node.signTurns = turns;
     if (on !== node.hasAttribute("data-live")) {
       node.toggleAttribute("data-live", on);
@@ -508,6 +510,8 @@ globalThis.OfficeLook = (() => {
     return node;
   }
 
+  const resign = () => { for (const node of document.querySelectorAll(".sign")) if (node.signKey) sign(node, node.getAttribute("data-tone")); };
+
   // Another look: everyone changes at once, whatever they are doing.
   let worn = theme();
   listen("agentnave:preferences", () => {
@@ -516,11 +520,11 @@ globalThis.OfficeLook = (() => {
     worn = theme();
     OfficeGears.recut();
     if (clock?.isConnected) wear(clock.parentNode);
-    for (const node of document.querySelectorAll(".sign")) if (node.signKey) sign(node, node.getAttribute("data-tone"));
+    resign();
     if (state.chat) renderAll(state.chat);
   });
   if (typeof MutationObserver === "function") new MutationObserver(rest).observe(root, { attributes: true, attributeFilter: ["class"] });
   globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", still);
   still();
-  return { theme, wear, strip, desk, table, sign, tell, moon };
+  return { theme, wear, strip, desk, table, sign, resign, tell, moon };
 })();

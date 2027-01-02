@@ -62,11 +62,11 @@ test("what the reader is taken to blinks once: no line, nothing while the window
 test("what only some may read, what waits and what came to nothing is told in the bubble, by a sign and in words", () => {
   const page = createPage({}), { context, add } = page;
   const state = { drawer: { kind: "room", id: "r" }, nodes: new Map(), expanded: new Set() };
-  add("div", { id: "floor-layout" });
+  for (const id of ["floor-layout", "roster"]) add("div", { id });
   const el = Object.fromEntries(["floor", "wires", "hive", "drawer", "tl"].map((key) => [key, add("div")]));
   Object.assign(context, context.AN, { el, state, addEventListener() {}, ResizeObserver: class { observe() {} }, stored: () => null, store() {}, measureAll() {}, deskChar: () => "codex",
     ART: { ...context.AN.art, character: () => "codex", head: () => add("span"), version: () => 1 } });
-  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "message-body", "chat-messages"]) page.load(`${name}.js`);
+  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "chat-linear", "message-body", "chat-messages"]) page.load(`${name}.js`);
   const room = { id: "r", title: "r", seats: [] }, one = { key: "a", role: "a", status: "running", provider: "codex", model: "m" };
   const ctx = { c: { group: "g", host: "claude", rooms: [room], messages: [] }, rooms: new Map([["r", room]]), desks: new Map([["a", one]]), delegations: new Map(), aliases: new Map() };
   const draw = (m) => {
