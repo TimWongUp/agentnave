@@ -59,7 +59,7 @@ In any member’s conversation, each task bubble shows tool progress, interim ou
 
 Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md).
 
-The office comes in two looks, which you can switch in Settings → General. Clockwork is a running clock with everyone standing in meshing gears. Tide is water at night, with ripples around everyone and tonight’s moon on the supervisor’s dial.
+The office comes in three looks, which you can switch in Settings → General. Clockwork is a running clock with everyone standing in meshing gears. Tide is the sea: the supervisor sits on an island under tonight’s moon, and water runs out along channels to whoever is at work. Fan is thin circles and straight lines, with each team opening like a folding fan around its lead.
 
 <p align="center">
   <img src="docs/assets/readme-cast-en.webp" alt="The thirteen office characters: Claude, GPT, Gemini, Grok, DeepSeek, GLM, Qwen, Kimi, MiniMax, Hunyuan, Doubao, Muse and the Newcomer" width="100%">

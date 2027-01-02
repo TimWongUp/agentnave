@@ -9,6 +9,7 @@ function office() {
   const proto = Object.getPrototypeOf(document.body);
   Object.assign(proto, { after() {}, before() {} });
   const buttons = add("div", { id: "floor-layout" });
+  add("div", { id: "roster" });
   const orbit = add("button", { "data-layout": "orbit" }, buttons);
   const linear = add("button", { "data-layout": "linear" }, buttons);
   const el = Object.fromEntries(["floor", "wires", "hive", "drawer", "drIco", "drTitle", "drSub", "drAll", "jump", "tl"].map(key => [key, add("div")]));
@@ -17,13 +18,13 @@ function office() {
   const opened = [];
   Object.assign(context, context.AN, {
     el, state, openScope: scope => opened.push(scope), deskChar: d => d.key,
-    store: (key, value) => { assert.equal(key, "agentnave.office.layout"); saved = value; },
+    store: (key, value) => { if (key === "agentnave.office.linear.open") return; assert.equal(key, "agentnave.office.layout"); saved = value; },
     stored: () => saved, addEventListener() {}, measureAll() {},
     ART: { ...context.AN.art, character: () => "boss", head: () => add("span"), version: () => 1 },
     ResizeObserver: class { observe() {} },
     Laptop: { create: () => Object.assign(add("i"), { laptop: { dress() {} } }) },
   });
-  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "message-body", "chat-messages", "chat-topics"]) page.load(name + ".js");
+  for (const name of ["office-gears", "office-look", "chat-swarm", "chat-office", "chat-linear", "message-body", "chat-messages", "chat-topics"]) page.load(name + ".js");
   const swarm = page.run("ChatSwarm");
   const desks = new Map(["a", "b", "x", "y", "solo", "bot", "seat"].map(key => [key, { key, role: key, status: "running" }]));
   desks.get("x").swarm = { lead: "a" };
@@ -260,7 +261,7 @@ test("the column has one header row and nothing under it, the supervisor's block
 });
 
 test("the account a call ran on is told on its card, in its bubble and in the header, and read out with whoever ran it, in no row and never on the canvas", () => {
-  const o = day(), { context, ctx, state, el, orbit, linear } = o;
+  const o = day(), { context, ctx, state, el, orbit } = o;
   const gmail = { name: "Gmail", clean: true };
   const identity = { model: "opus", model_short: "Opus 4.6", model_source: "native", cli: "Claude Code", handle: "@opus", handle_short: "@opus" };
   ctx.desks.set("x", { ...ctx.desks.get("x"), account: gmail, identity, effort: "xhigh" });
@@ -280,15 +281,10 @@ test("the account a call ran on is told on its card, in its bubble and in the he
   el.office = {};
   context.layoutRooms = context.drawWires = () => {};
   const row = context.createDesk(ctx.desks.get("x"));
-  const d = { ...ctx.desks.get("x"), activities: [] };
-  linear.onclick();
-  context.updateDesk(row, d, { ...ctx, layout: "linear" });
-  for (const [layout, at] of [["linear", { ...ctx, layout: "linear" }], ["orbit", ctx]]) {
-    if (layout === "orbit") orbit.onclick();
-    context.updateDesk(row, d, at);
-    assert.doesNotMatch(row.el.textContent, /Gmail/, layout);
-    assert.match(row.el.getAttribute("aria-label"), /Gmail · 干净/, layout);
-  }
+  orbit.onclick();
+  context.updateDesk(row, { ...ctx.desks.get("x"), activities: [] }, ctx);
+  assert.doesNotMatch(row.el.textContent, /Gmail/);
+  assert.match(row.el.getAttribute("aria-label"), /Gmail · 干净/); // linear: chat-linear.test.cjs
 });
 
 test("the hive and the list of the finished open the same views", () => {

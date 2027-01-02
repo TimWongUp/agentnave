@@ -28,7 +28,7 @@ window.ANAppearance = (() => {
     if (!general) return;
     generation++;
     if (["system", "light", "dark"].includes(general.theme)) theme = general.theme;
-    if (["clockwork", "tide"].includes(general.office_theme)) root.dataset.officeTheme = officeTheme = general.office_theme;
+    if (["clockwork", "tide", "fan"].includes(general.office_theme)) root.dataset.officeTheme = officeTheme = general.office_theme;
     if (["system", "reduce", "full"].includes(general.motion)) root.dataset.motion = general.motion;
     if (typeof general.battery_still === "boolean") root.dataset.batteryStill = String(general.battery_still);
     if (typeof general.pause_unfocused === "boolean") root.dataset.pauseUnfocused = String(general.pause_unfocused);

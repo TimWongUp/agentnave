@@ -21,6 +21,8 @@ function gears() {
   const G = page.run("OfficeGears"), host = (name) => page.add("div", { class: name });
   return { page, G, runs, host, root: document.documentElement, at: (ms) => { document.timeline.currentTime = ms; } };
 }
+// What a line is told about tide's water, as chat-office.js does: there is some, and it runs, exactly while there is work.
+const water = (on, more = {}) => ({ level: on ? 2 : 0, still: !on, at: Math.PI, small: [], ...more });
 // How deep the teeth of a small wheel at (x, y), turned by `s`, stand in those of a large one at 0,0, turned by `b`; below 0: clear.
 function depth(G, Z, b, z, x, y, s) {
   const big = G.wheel(Z), small = G.wheel(z), inside = (wheel, at, X, Y) => {
@@ -605,7 +607,7 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
     at(t);
     const plan = G.meeting(n);
     G.bench(table, plan, { on, scene, calm: !t });
-    G.belt(node, { long: 620, from: 254, to: 46, u: 1.3, on, bench: table.bench });
+    G.belt(node, { long: 620, from: 254, to: 46, u: 1.3, on, bench: table.bench, water: water(on, { bench: table.bench }) });
     const pin = runs.find((r) => r.node === table.bench.parts[1].b);
     for (const [i, strip] of node.belt.runs.entries()) {
       const chain = runs.find((r) => r.node === strip.children[0]);
@@ -624,9 +626,15 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
   assert.ok(runs.every((r) => !node.belt.runs.includes(r.node)), "only the message speeds up");
   at(1900);
   const before = table.bench.at(1900).a;
-  root.dataset.officeTheme = "tide";
+  // In fan the dots go one way on a line of their own, and the table does as before.
+  root.dataset.officeTheme = "fan";
   G.recut();
   assert.equal(node.belt.strips.length, 1);
+  near(table.bench.at(1900).a, before, 1e-9, "changing theme during startup keeps the angle");
+  root.dataset.officeTheme = "tide";
+  G.recut();
+  // Water runs one way, whatever it leads to: nothing of it goes to and fro with the table any more, and the table does as before.
+  assert.deepEqual([node.belt.strips, node.belt.runs.length, table.bench.parts.length, node.belt.on], [undefined, 1, 3, true]);
   near(table.bench.at(1900).a, before, 1e-9, "changing theme during startup keeps the angle");
   root.setAttribute("data-still", "");
   G.refresh();
@@ -638,40 +646,51 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
   G.slack(node);
   G.clear(table);
   assert.deepEqual(runs.map((r) => r.timing.duration), [260, 260], "only the two table resize fades remain");
+  assert.ok(!["data-water", "data-met", "data-lull", "data-settles"].some((name) => table.hasAttribute(name)), "and no water under it");
 });
 
 test("a chain that only walks is never cut, as a cut costs a surface on every frame, and yet nothing of it is past the wheel", () => {
-  for (const theme of ["clockwork", "tide"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
-    const { G, host, runs, root, at } = gears(), node = host("strand"), what = `${theme}, ${long} at ${u}`;
+  for (const theme of ["clockwork", "tide", "fan"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
+    const { G, host, runs, root, at } = gears(), node = host("strand"), what = `${theme}, ${long} at ${u}`, tide = theme === "tide";
     root.dataset.officeTheme = theme;
     const spec = { long, from: 254, to: 148.5, u }, cut = () => node.querySelector(".chain").classList.contains("hurries");
-    G.belt(node, { ...spec, on: true, calm: true });
-    const step = 2 * strips(node)[1][1] - strips(node)[0][1] - strips(node)[1][1];
-    assert.ok(step > 4.9 * u && !cut() && seen(node, step, long), what);
+    // In tide there is one run, whose middle is a line as long as all of it, and it goes on for a step under whoever it leads to: whole as far as
+    // that, and never out on the other side of them.
+    const current = () => { const [, x, end] = /^M(\S+) 0\.00H(\S+)$/.exec(node.querySelector(".goes .sw-core").getAttribute("d")).map(Number); return [x, end]; };
+    const flows = (step, far) => [0, step].every((by) => whole(current()[0] + by, current()[1] + by, step, far)) && current()[1] + step <= far + G.wheel(G.TEETH.lead).root - G.RIM && current()[0] >= -232;
+    const shown = (step, far) => (tide ? flows(step, far) : seen(node, step, far));
+    G.belt(node, { ...spec, on: true, calm: true, water: water(true) });
+    const step = tide ? node.belt.plan.step : 2 * strips(node)[1][1] - strips(node)[0][1] - strips(node)[1][1];
+    assert.ok(step > 4.9 * u && !cut() && shown(step, long), what);
     // Losing its speed or finding it again takes it further: longer, and cut off until it is there.
     for (const [on, time] of [[false, 9000], [true, 18000]]) {
       at(time);
       runs.length = 0;
-      G.belt(node, { ...spec, on });
-      const finds = runs.filter((r) => r.timing.duration < 1000 && r.timing.iterations !== Infinity);
+      G.belt(node, { ...spec, on, water: water(on) });
+      const finds = runs.filter((r) => r.timing.duration < 1000 && r.timing.iterations !== Infinity && node.belt.runs.some((run) => run.querySelector("b") === r.node));
       assert.ok(finds.length && cut(), `${what}: ${on}`);
       for (const { node: b, frames } of finds) {
-        const back = b.parentNode.className === "comes", [from, to] = strips(node)[back ? 1 : 0];
+        const back = b.parentNode.className === "comes", [from, to] = tide ? current() : strips(node)[back ? 1 : 0];
         for (const { transform } of frames) { const x = Number(/X\((\S+)px/.exec(transform)[1]); assert.ok(whole(from + x, to + x, step, long), `${what}: whole on its way, ${x}`); }
       }
-      for (const run of finds) run.finish();
-      assert.ok(!cut() && seen(node, step, long), `${what}: ${on}, and then it is not`);
+      // And where the water itself ends somewhere on the way it is cut off there, as long as that moves and no longer.
+      const edge = () => node.querySelector(".sw-tide")?.classList.contains("cut") ?? false;
+      assert.equal(edge(), tide, `${what}: ${on}, on its way`);
+      for (const run of [...runs]) if (run.timing.iterations !== Infinity) run.finish();
+      assert.ok(!cut() && !edge() && shown(step, long), `${what}: ${on}, and then it is not`);
     }
     // Another place of the wheel: it still ends there.
-    G.belt(node, { ...spec, on: true, long: long + 41.7 });
-    assert.ok(seen(node, step, long + 41.7), what);
+    G.belt(node, { ...spec, on: true, long: long + 41.7, water: water(true) });
+    assert.ok(shown(step, long + 41.7), what);
   }
-  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8");
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\.(chain|stream|strand)\b/.test(selector) && /overflow(-x)?: (?!visible)|clip-path|mask/.test(body)) assert.equal(selector.trim(), ".chain.hurries");
+  const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""), cuts = new Set();
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\.(chain|stream|strand|waves|(?:sw|fn)-[\w-]+)\b/.test(selector) && /overflow(-x)?: (?!visible)|clip-path|mask/.test(body)) cuts.add(selector.trim());
+  // Tide's are where its edge is on the way, the two halves it comes round a ring in, which are there only meanwhile, and the mouth in the supervisor's sea, in which nothing moves.
+  assert.deepEqual([...cuts].sort(), [".chain.hurries", ".sw-half", ".sw-neck", ".sw-tide.cut"]);
 });
 
 test("a table that gets shorter and longer again before that is over keeps the edge it has now", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const { G, host, runs, root } = gears(), table = host("table"), scene = host("mscene"), edges = () => [...table.querySelectorAll(".rack b")[0].children];
     root.dataset.officeTheme = theme;
     const seat = (n) => G.bench(table, G.meeting(n), { on: true, scene });
@@ -765,7 +784,7 @@ test("with less motion wanted no message moves and the chain lies still", () => 
 });
 
 test("a table of another size is made anew where it is, goes on as it was, and its wheel is under it", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const { G, host, root } = gears(), table = host("table"), scene = host("mscene");
     root.dataset.officeTheme = theme;
     G.bench(table, G.meeting(3, 175, 1.3), { on: true, scene });
@@ -777,6 +796,261 @@ test("a table of another size is made anew where it is, goes on as it was, and i
     const [, pin] = bench.parts;
     assert.ok(Math.abs(pin.turn(0.05) - G.pinion(small, 0.05)) < 1e-9, `${theme}: and turns as this table takes it along`);
   }
+});
+
+// ---- tide: a lead, whoever is theirs, and the line that brings them their water, as chat-office.js puts them.
+function shore({ leadTone = "run" } = {}) {
+  const page = gears(), { G, runs, root, at } = page, document = page.page.document, proto = Object.getPrototypeOf(document.body);
+  Object.defineProperty(proto, "isConnected", { configurable: true, get() { return root.contains(this); } });
+  proto.contains = function (node) { for (; node; node = node.parentNode) if (node === this) return true; return false; };
+  proto.cloneNode = function () {
+    const copy = document.createElement(this.tagName);
+    for (const [name, value] of Object.entries(this.attributes)) copy.setAttribute(name, value);
+    copy.className = this.className;
+    copy.append(...this.childNodes.map((one) => (one.cloneNode ? one.cloneNode(true) : document.createTextNode(one.text))));
+    return copy;
+  };
+  root.dataset.officeTheme = "tide";
+  const make = (cls, parent, ...kids) => { const node = document.createElement("div"); node.className = cls; node.append(...kids.map((kid) => { const one = document.createElement("i"); one.className = kid; return one; })); parent?.append(node); return node; };
+  const pod = make("pod", document.body), grid = make("pod-grid", pod), strand = make("strand", document.body), dock = make("strand-foot", document.body), all = new Map(), lead = make("desk", grid);
+  lead.dataset.tone = leadTone;
+  const member = (key) => { if (!all.has(key)) { const node = make("desk worker", null, "finished-face", "label", "say"); node.dataset.key = key; node.setAttribute("id", key); node.setAttribute("title", key); all.set(key, node); } return all.get(key); };
+  const button = make("pod-more", pod), number = document.createElement("span");
+  button.append(number);
+  button.hidden = true;
+  // `who`: [key, tone] of each, at even steps round the ring; `more`: how many others there are.
+  const draw = (who, { more = 0, calm = false } = {}) => {
+    const tones = Object.fromEntries(who), keys = Object.keys(tones);
+    for (const [key, node] of all) if (node.parentNode === grid && !(key in tones)) { G.part(node, pod); node.remove(); }
+    for (const key of keys) { member(key).dataset.tone = tones[key]; grid.append(member(key)); }
+    number.textContent = `+${more}`;
+    button.hidden = !more;
+    const small = keys.map((key, i) => ({ host: member(key), th: 0.5 * (i - (keys.length - 1) / 2), on: tones[key] === "run" })), tone = lead.dataset.tone, on = tone === "run" || small.some((one) => one.on);
+    G.set(lead, { Z: G.TEETH.lead, on, turn: 0, small, more: more ? { host: button, th: 1.9, r: 190 } : null, calm });
+    const wet = ["run", "ask"].includes(tone) || keys.some((key) => ["run", "ask"].includes(tones[key]));
+    G.belt(strand, { long: 620, from: 254, to: 148.5, u: 1.6, on, calm, dock, aim: 0, water: { level: wet ? 2 : 0, still: tone !== "run", gear: lead.gear, small, at: Math.PI } });
+  };
+  // What `node` shows at time t: the numbers in its transform, between two frames of what plays on it, or those it stands at.
+  const numbers = (text) => [...(text || "").matchAll(/-?\d+(?:\.\d+)?/g)].map(([v]) => Number(v));
+  const seen = (node, t) => {
+    const run = runs.findLast((one) => one.node === node && one.timing.iterations !== Infinity && one.frames[0].transform !== undefined);
+    if (!run) return numbers(node.style.transform);
+    const k = Math.min(1, Math.max(0, (t - run.from) / run.timing.duration)) * (run.frames.length - 1), i = Math.min(run.frames.length - 2, Math.floor(k)), [a, b] = [run.frames[i], run.frames[i + 1]].map((frame) => numbers(frame.transform));
+    return a.map((v, n) => v + (b[n] - v) * (k - i));
+  };
+  // Lets time pass: whatever is over by then ends, in the order it does, and what starts then as well.
+  const pass = (t) => { for (let next; (next = runs.filter((one) => one.timing.iterations !== Infinity && one.from + one.timing.duration <= t).sort((a, b) => a.from + a.timing.duration - b.from - b.timing.duration)[0]);) { at(Math.max(document.timeline.currentTime, next.from + next.timing.duration)); const before = runs.length; next.finish(); if (runs.includes(next)) runs.splice(runs.indexOf(next), 1); assert.ok(runs.length <= before + 8); } at(t); };
+  const gone = () => pod.querySelectorAll(".gone"), left = () => ["gone", "core", "sw-flood", "sw-head", "sw-soaked", "ride"].filter((name) => document.body.querySelectorAll(`.${name}`).length);
+  return { ...page, pod, grid, lead, strand, button, member, draw, seen, pass, gone, left };
+}
+const moved = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+test("tide: whoever a lead calls in is let out of the water round them, and all of them moves as one", () => {
+  const o = shore(), { G, runs, lead, member, draw, seen, pass, at } = o;
+  draw([["a", "run"]], { calm: true });
+  const a = member("a"), ring = lead.gear.b;
+  assert.deepEqual([runs.filter((r) => r.timing.iterations !== Infinity).length, a.gear.grow(0).g, a.gear.el.hasAttribute("data-water")], [0, 1, true], "who was there to begin with just is, with their water");
+  at(1000);
+  draw([["a", "run"], ["b", "run"]]);
+  const b = member("b"), { gear } = b, mine = () => runs.filter((r) => [b, gear.el, gear.spout, ...b.children.slice(0, 3)].includes(r.node) && r.timing.iterations !== Infinity);
+  // Everything of them by the same clock, in as many frames: where they are, the drop, its neck, and the figure with what belongs to it.
+  const parts = mine();
+  assert.equal(parts.length, 6);
+  assert.equal(new Set(parts.map((r) => [r.from, r.timing.duration, r.frames.length, r.timing.fill].join())).size, 1);
+  for (const { frames } of runs.filter((r) => !r.node.classList.contains("pond"))) for (const frame of frames) assert.ok(Object.keys(frame).every((key) => key === "transform" || key === "easing" || (key === "opacity" || key === "offset") && "opacity" in frame));
+  assert.ok(parts.every((r) => r.frames.every((frame) => !("opacity" in frame))), "nobody fades in");
+  // The ring of the lead is the same one all along, and has its water.
+  assert.ok(lead.gear.b === ring && lead.gear.el.hasAttribute("data-water") && gear.el.querySelector(".core"));
+  const from = gear.born, size = (t) => seen(gear.el, t)[1], face = (t) => seen(b.children[0], t)[0];
+  assert.ok(from >= 1000 && size(from) < 0.01 && face(from + 150) < 0.02, "first only a bulge");
+  assert.ok(size(from + 400) > 0.9 && Math.max(...Array.from({ length: 50 }, (_, i) => size(from + 20 * i))) > 1.02, "then a drop, pulled out a little too far");
+  for (let t = from; t < from + 1100; t += 20) { assert.ok(face(t) <= size(t) + 0.3, `${t - from}: the figure is inside the drop`); assert.ok(moved(seen(b, t), seen(b, t + 20)) < 9 && moved(seen(a, t), seen(a, t + 20)) < 9, `${t - from}: nobody jumps`); }
+  // Who was there has made room along the ring meanwhile, never off it.
+  for (let t = 1000; t < 1700; t += 20) { const [dx, dy] = seen(a, t), far = G.apart(G.TEETH.lead); near(Math.hypot(far * Math.cos(a.gear.th) + dx, far * Math.sin(a.gear.th) + dy), far, 0.3, "on the ring"); }
+  // Asked again while it goes on, and after it, nothing is played again.
+  at(1500);
+  const playing = [...runs];
+  draw([["a", "run"], ["b", "run"]]);
+  assert.deepEqual(runs, playing, "a poll changes nothing");
+  pass(5000);
+  assert.deepEqual([b.style.transform, gear.el.style.transform, b.children[0].style.transform, o.left()], ["", "", "", []], "and at the end nothing is left of it");
+  const still = [...runs];
+  draw([["a", "run"], ["b", "run"]]);
+  assert.deepEqual(runs, still);
+  assert.ok(runs.every((r) => r.timing.iterations === Infinity), "but what goes round for ever");
+});
+
+test("tide: whoever goes is taken back by the water, as an image that nobody can reach, and nothing of it stays", () => {
+  for (const tone of ["run", "done"]) {
+    const o = shore(), { lead, member, draw, seen, pass, at } = o;
+    draw([["a", "run"], ["b", tone]], { calm: true });
+    const b = member("b"), { gear } = b;
+    at(1000);
+    draw([["a", "run"]]);
+    const [ghost] = o.gone();
+    assert.ok(o.gone().length === 1 && !b.parentNode && !b.gear && ghost.gear === gear, `${tone}: with the ring that was theirs`);
+    assert.deepEqual([ghost.inert, ghost.getAttribute("aria-hidden"), ...["data-key", "id", "title", "aria-label"].map((name) => ghost.hasAttribute(name))], [true, "true", false, false, false, false]);
+    assert.deepEqual(b.children.map((one) => one.style.transform || ""), ["", "", ""], "who they are goes on elsewhere as they were");
+    // Who sits on dry ground is reached by the water first.
+    assert.equal(seen(gear.el, 1100)[1] === 1, tone === "done", tone);
+    let last = seen(ghost, 1000);
+    for (let t = 1020; t < 1760; t += 20) { const next = seen(ghost, t); assert.ok(moved(last, next) < 12, `${tone}: ${t}`); last = next; }
+    assert.ok(seen(gear.el, 1000 + (tone === "done" ? 300 : 0) + 440)[1] < 0.35, `${tone}: drawn in`);
+    pass(4000);
+    assert.deepEqual([o.gone().length, lead.gear.gone.size, o.left(), lead.gear.el.querySelectorAll(".spout").length], [0, 0, [], 1], `${tone}: and then there is nothing left`);
+  }
+});
+
+test("tide: called back or sent away on the way, they go on from where they are and as fast, and the water never breaks off", () => {
+  // [when they are sent away, when they are called back], ms after they are called in; and the speed as the numbers that draw them have it.
+  for (const [away, back] of [[260, 420], [700, 860], [3000, 3180]]) {
+    const o = shore(), { lead, member, draw, seen, pass, at } = o, what = `${away}, ${back}`;
+    draw([["a", "run"]], { calm: true });
+    at(1000);
+    draw([["a", "run"], ["b", "run"]]);
+    const b = member("b"), { gear } = b, neck = gear.spout, speed = (t, one) => (gear.grow(t + 0.5)[one] - gear.grow(t - 0.5)[one]);
+    const check = (t, change, now) => {
+      pass(t);
+      const before = [b.gear ? b : o.gone()[0], gear.el, neck].map((node) => seen(node, t)), v = speed(t - 1, "g");
+      change();
+      const after = [now(), gear.el, neck].map((node) => seen(node, t));
+      before.forEach((one, i) => assert.ok(moved(one, after[i]) < 0.35, `${what}: at ${t}, part ${i}: ${one} ${after[i]}`));
+      assert.ok(Math.abs(speed(t + 1, "g") - v) < 7e-4, `${what}: at ${t} ${speed(t + 1, "g")} after ${v}`);
+      assert.ok(gear.spout === neck && neck.parentNode === lead.gear.el && lead.gear.el.hasAttribute("data-water"), `${what}: the same neck, and water in it`);
+    };
+    check(1000 + away, () => draw([["a", "run"]]), () => o.gone()[0]);
+    check(1000 + back, () => draw([["a", "run"], ["b", "run"]]), () => b);
+    assert.ok(b.gear === gear && !o.gone().length, `${what}: it is them again, and no second one`);
+    pass(1000 + back + 3000);
+    assert.deepEqual([gear.grow(6000).g, b.style.transform, o.left(), gear.el.hasAttribute("data-water")], [1, "", [], true], what);
+  }
+});
+
+test("tide: the water comes from the supervisor by way of the lead and leaves the same way, and turns round wherever it is", () => {
+  const o = shore({ leadTone: "done" }), { lead, member, strand, draw, pass, at } = o;
+  draw([["a", "done"]], { calm: true });
+  const a = member("a"), has = (node) => node.gear.el.hasAttribute("data-water");
+  assert.deepEqual([has(lead), has(a), strand.belt.sea.to], [false, false, 0]);
+  at(1000);
+  draw([["a", "run"]]);
+  const { sea } = strand.belt, mine = a.gear.sea, when = (one, p) => { for (let t = 1000; t < 9000; t += 10) if (one.at(t) >= p) return t; return Infinity; };
+  assert.ok(when(sea, 1) < when(sea, 1.9) && when(mine, 0.02) > when(sea, 1), "down the channel, round the lead, and only then on to their member");
+  pass(1400);
+  // They are through already: what has come so far goes back from there.
+  const far = sea.at(1400);
+  assert.ok(far > 0 && far < 2);
+  draw([["a", "done"]]);
+  near(strand.belt.sea.at(1400), far, 1e-6, "from where it is");
+  pass(5000);
+  assert.deepEqual([has(lead), has(a), strand.belt.sea.at(5000), o.left()], [false, false, 0, []]);
+  draw([["a", "run"]]);
+  pass(9000);
+  assert.deepEqual([has(lead), lead.gear.el.hasAttribute("data-lull"), has(a), a.gear.el.hasAttribute("data-lull")], [true, true, true, false], "still round the lead, who only waits, and up round who is at work");
+  draw([["a", "ask"]]);
+  pass(10000);
+  assert.deepEqual([has(a), a.gear.el.hasAttribute("data-lull"), a.gear.el.hasAttribute("data-settles")], [true, true, false], "a question calms it, and it stays");
+  draw([["a", "done"]]);
+  // The member's goes first; the lead's stays until what they report has got to them.
+  const mineGone = a.gear.sea.ends, leads = (() => { for (let t = 10000; t < 20000; t += 10) if (strand.belt.sea.at(t) < 2) return t; return Infinity; })();
+  assert.ok(mineGone > 10000 && leads > mineGone + 800, `${mineGone} ${leads}`);
+  pass(16000);
+  assert.deepEqual([has(a), has(lead), o.left()], [false, false, []]);
+});
+
+test("tide: the number of the others comes out of the ring and goes back into it, and says to the last how many they were", () => {
+  const o = shore(), { lead, button, draw, pass, at, gone } = o;
+  draw([["a", "run"]], { calm: true });
+  at(1000);
+  draw([["a", "run"]], { more: 3 });
+  assert.ok(lead.gear.more && o.runs.some((r) => r.node === button && /scale\(0\.0/.test(r.frames[0].transform)));
+  pass(4000);
+  assert.equal(button.style.transform, "translate(-50%, -50%)");
+  draw([["a", "run"]]);
+  const [ghost] = gone();
+  assert.deepEqual([gone().length, ghost.textContent, ghost.hidden, ghost.inert, lead.gear.more], [1, "+3", false, true, null]);
+  pass(6000);
+  assert.deepEqual([gone().length, o.left(), lead.gear.el.querySelectorAll(".spout").length], [0, [], 1]);
+});
+
+test("tide: what is said floats by, and what it is can be told by its shape", () => {
+  const o = shore(), { G, strand, lead, member, draw, pass, at } = o;
+  draw([["a", "run"]], { calm: true });
+  at(1000);
+  const shape = (node) => ["glass", "shell", "buoy", "wood"].filter((one) => node.querySelectorAll(`.${one}`).length).join();
+  const SHAPES = { dispatch: "glass", forward: "glass", return: "shell", ask: "buoy", failed: "wood" };
+  for (const [i, kind] of Object.keys(SHAPES).entries()) {
+    const t = 1000 + i * 4000, back = i > 1, [ring] = [lead.gear.el];
+    at(t);
+    G.send(strand, kind, back);
+    G.pass(member("a"), kind, back);
+    const [onLine] = strand.belt.mouth.querySelectorAll(".ride"), onRing = ring.children.find((n) => n.classList.contains("ride"));
+    assert.deepEqual([shape(onLine), shape(onRing)], [SHAPES[kind], SHAPES[kind]], kind);
+    // Out of the water where it sets off, and under again where it arrives; the other way round when it comes back.
+    const { frames } = o.runs.find((r) => r.node === onLine), x = (frame) => Number(/X\((\S+)px/.exec(frame.transform)[1]), much = (frame) => Number(/scale\((\S+)\)/.exec(frame.transform)[1]);
+    assert.ok(Math.sign(x(frames.at(-1)) - x(frames[0])) === (back ? -1 : 1) && much(frames[0]) === 0 && much(frames.at(-1)) === 0 && frames.some((frame) => much(frame) === 1), kind);
+    pass(t + 3500);
+    assert.deepEqual([o.left(), strand.belt.rides.size, lead.gear.passes.size], [[], 0, 0], `${kind}: and is gone`);
+  }
+});
+
+test("tide: with less motion wanted everyone is there or gone at once, and the water with them", () => {
+  const o = shore(), { G, runs, root, lead, member, button, draw, pass, at, gone, left, strand } = o;
+  root.setAttribute("data-still", "");
+  draw([["a", "run"]]);
+  at(1000);
+  draw([["a", "run"], ["b", "ask"]], { more: 2 });
+  G.send(strand, "dispatch", false);
+  G.pass(member("b"), "ask", true);
+  const flags = (node) => ["data-water", "data-lull", "data-settles"].map((name) => node.gear.el.hasAttribute(name));
+  assert.deepEqual([runs.length, left(), member("b").style.transform, Object.values(member("b").gear.grow(1000)), button.style.transform].map(String), ["0", "", "", "1,1", "translate(-50%, -50%)"]);
+  assert.deepEqual([flags(lead), flags(member("a")), flags(member("b"))], [[true, false, false], [true, false, false], [true, true, false]]);
+  draw([["a", "done"]]);
+  assert.deepEqual([runs.length, gone().length, left(), flags(member("a"))], [0, 0, [], [false, false, false]]);
+  // Asked for while things are on their way: they are there.
+  root.removeAttribute("data-still");
+  G.refresh();
+  draw([["a", "run"], ["b", "run"], ["c", "run"]], { more: 2 });
+  at(1200);
+  draw([["a", "run"], ["c", "run"]]);
+  assert.ok(gone().length === 2 && runs.length > 10);
+  root.setAttribute("data-still", "");
+  G.refresh();
+  assert.deepEqual([runs.length, gone().length, left(), flags(member("c")), member("c").style.transform], [0, 0, [], [true, false, false], ""]);
+  // The same while the water calms, and while it goes and the ground is still wet.
+  for (const [tone, by, has] of [["ask", 100, [true, true, false]], ["done", 300, [false, false, false]], ["done", 1300, [false, false, false]]]) {
+    root.setAttribute("data-still", "");
+    draw([["a", "run"]]);
+    root.removeAttribute("data-still");
+    G.refresh();
+    at(5000);
+    draw([["a", tone]]);
+    pass(5000 + by);
+    assert.ok(runs.some((r) => r.timing.iterations !== Infinity), `${tone}, ${by}`);
+    root.setAttribute("data-still", "");
+    G.refresh();
+    assert.deepEqual([runs.length, left(), flags(member("a"))], [0, [], has], `${tone}, ${by}`);
+  }
+});
+
+test("tide: another theme, and whoever is out of sight", () => {
+  const o = shore(), { G, runs, root, pod, lead, member, draw, at, gone, left } = o;
+  draw([["a", "run"], ["b", "run"]], { calm: true, more: 2 });
+  at(1000);
+  draw([["a", "run"], ["c", "run"]]);
+  assert.ok(gone().length === 2 && left().length);
+  // In the middle of all that: clockwork has none of it, and nobody is left halfway.
+  root.dataset.officeTheme = "clockwork";
+  G.recut();
+  assert.deepEqual([gone().length, left(), pod.querySelectorAll(".spout").length, pod.querySelectorAll("[data-water], [data-lull]").length], [0, [], 0, 0]);
+  for (const key of ["a", "c"]) assert.deepEqual([member(key).gear.at(5000).mesh, member(key).gear.at(5000).out], [true, 0], key);
+  // There whoever goes is just gone, as before, and nobody comes out of anything.
+  at(2000);
+  draw([["a", "run"]]);
+  assert.equal(gone().length, 0);
+  root.dataset.officeTheme = "tide";
+  G.recut();
+  assert.deepEqual([pod.querySelectorAll(".spout").length, lead.gear.el.hasAttribute("data-water"), member("a").gear.el.hasAttribute("data-water"), left()], [1, true, true, []]);
+  G.prune();
+  assert.deepEqual([pod.querySelectorAll(".gear, .spout").length, runs.filter((r) => pod.contains(r.node)).length], [0, 0], "taken off the canvas they leave nothing");
 });
 
 test("a meeting shows as many as it is counted for in the limit of the office", () => {

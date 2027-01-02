@@ -1,7 +1,8 @@
 "use strict";
-// The office's two looks. They are one office: who stands where, how large, and what is written is the same in both, and only
+// The office's three looks. They are one office: who stands where, how large, and what is written is the same in all, and only
 // what the rims, the lines, the supervisor's dial and the sign of whoever is at work are made of differs. Clockwork has gears
-// and chains (office-gears.js) and the movement they belong to, which tells the time; tide has water, and the moon as it is today.
+// and chains (office-gears.js) and the movement they belong to, which tells the time; tide has an island, and the moon that takes the sea
+// round it; fan has thin circles and straight lines, and the members of a team are the leaves of a fan.
 // What is here is the dial, what people sit at, and the signs beside text; their colours are in office-look.css.
 globalThis.OfficeLook = (() => {
   const root = document.documentElement, listen = globalThis.window?.addEventListener?.bind(window) || (() => {});
@@ -12,14 +13,13 @@ globalThis.OfficeLook = (() => {
     return node;
   };
   const point = (r, a) => `${(r * Math.cos(a)).toFixed(2)} ${(r * Math.sin(a)).toFixed(2)}`;
-  const disc = (...kids) => svg("svg", { viewBox: "-100 -100 200 200" }, ...kids);
   const ring = (r, cls) => svg("circle", { r, class: cls });
   // n strokes across a circle, from one radius to another, the first at twelve; `skip` leaves out every so many.
   const strokes = (n, from, to, skip) => Array.from({ length: n }, (_, i) => (skip && i % skip === 0 ? "" : `M${point(from, (i / n) * 2 * Math.PI - Math.PI / 2)}L${point(to, (i / n) * 2 * Math.PI - Math.PI / 2)}`)).join("");
 
   // ---- the moon. How far it is on its way from one new moon (0) to the next (1), 1/2 being full: how far its longitude is ahead of
   // the sun's, by the mean motion of both and the six largest terms of what the moon strays from that (Meeus, Astronomical
-  // Algorithms, 48.4). That is right to about a degree, or two hours; the dial has a moon to every twelve.
+  // Algorithms, 48.4). That is right to about a degree, or two hours; the moon is drawn anew for every twelve.
   const wave = (deg) => Math.sin((deg * Math.PI) / 180);
   function moon(time) {
     const T = (time / 864e5 + 2440587.5 - 2451545) / 36525;
@@ -34,20 +34,13 @@ globalThis.OfficeLook = (() => {
     const c = Math.cos(2 * Math.PI * p), waxing = p < 0.5;
     return `M0 ${-r}A${r} ${r} 0 0 ${waxing ? 1 : 0} 0 ${r}A${(Math.abs(c) * r).toFixed(3)} ${r} 0 0 ${c > 0 === waxing ? 0 : 1} 0 ${-r}Z`;
   }
-  // All of them around the supervisor, the new moon at twelve; tonight's is larger and has the hand.
-  const moons = (now) => disc(...Array.from({ length: MOONS }, (_, i) => {
-    const a = (i / MOONS) * 2 * Math.PI, r = i === now ? 6.2 : 4.4;
-    return svg("g", { class: i === now ? "moon today" : "moon", transform: `translate(${(111.1 * Math.sin(a)).toFixed(2)} ${(-111.1 * Math.cos(a)).toFixed(2)})` }, ring(r, "dark"), ...(i ? [svg("path", { class: "lit", d: lit(i / MOONS, r) })] : []), ring(r, "limb"));
-  }), svg("path", { class: "today-hand", d: "M0-103.2L2.7-93.4L0-90.6L-2.7-93.4Z", transform: `rotate(${now * (360 / MOONS)})` }));
-
-  // ---- what people sit at. A desk is drawn in the box of the pictures a supervisor's own furniture is (art/office/boss-desk-*.webp,
-  // 399 by 200) and in the same view: TOP is the plane seen from above, `lip` where its front ends, `foot` and `far` where the legs
-  // stand. What the host has nothing for (`boss`) is a little thicker and has a few things on it. `d`s that look alike are one path: there is a desk for everyone.
+  // ---- what people sit at. A desk is drawn in a box of 399 by 200, in the view the rest of the office is painted in: TOP is the plane
+  // seen from above, `lip` where its front ends, `foot` and `far` where the legs stand. The supervisor's (`boss`) is a little thicker and
+  // has a few things on it. `d`s that look alike are one path: there is a desk for everyone.
   const line = (cls, ...d) => svg("path", { class: cls, d: d.join("") });
   const both = (side) => side((x) => x) + side((x) => 398 - x); // a desk is the same on either side
   const oval = (x, y, rx, ry = rx) => `M${x - rx} ${y}A${rx} ${ry} 0 1 0 ${x + rx} ${y}A${rx} ${ry} 0 1 0 ${x - rx} ${y}Z`;
   const TOP = "M39.5 71H358.5L386 96H12Z", front = (lip) => `M12 96H386V${lip - 2}Q386 ${lip} 384 ${lip}H14Q12 ${lip} 12 ${lip - 2}Z`;
-  const MUG = "M90 68.4H109V80Q109 86 103 86H96Q90 86 90 80Z", HANDLE = "M108 71.6Q115 71 114 77T107 81.4";
   // Small waves from one place to another, no two of them alike; `at(x, up)` is where that is.
   const surf = (n, high, at) => `M${at(0, 0)}${Array.from({ length: n }, (_, i) => `Q${at((i + 0.5) / n, high * (1 + 0.45 * Math.sin(i * 2.4)))} ${at((i + 1) / n, 0)}`).join("")}`;
   const row = (from, to, y) => (x, up) => `${(from + (to - from) * x).toFixed(1)} ${(y - up).toFixed(1)}`;
@@ -162,10 +155,11 @@ globalThis.OfficeLook = (() => {
     const rolling = (from) => (t) => `rotate(${(t + from).toFixed(3)}deg) ${away(HALF)} rotate(${(((-(t + from)) * RING) / PLANET).toFixed(3)}deg)`;
     dial.train = [[carrier, (t) => `rotate(${t.toFixed(3)}deg)`], [sun, (t) => `rotate(${(t * (1 + RING / SUN)).toFixed(3)}deg)`], [hero, (t) => `rotate(${t.toFixed(3)}deg) ${away(HALF)} rotate(${(-t).toFixed(3)}deg)`], [cage, (t) => `rotate(${(t * (1 - RING / PLANET)).toFixed(3)}deg)`], [second, rolling(120)], [third, rolling(240)]];
     dial.beats = { balance, spring, lever, escape };
+    dial.fit = (room) => glaze(dial, room);
     for (const node of dial.querySelectorAll(".mv-around")) node.setAttribute("d", round(255) + stage);
     return dial;
   }
-  // The glass goes out to what is written as far as that is long, so as much of the movement is seen as can be. What is below is measured where
+  // The glass, or the island, goes out to what is written as far as that is long, so as much of the movement, or the sea, is seen as can be. What is below is measured where
   // it stands, in parts of the ring, as its place and size go with the window; `AIR`: what is left clear between it and the line of the state.
   const AIR = 13, ROOM = 4; // and the steps in which the glass is cut, so that it does not change with every digit
   const FADE = 36; // the way the glass takes to become clear
@@ -187,6 +181,9 @@ globalThis.OfficeLook = (() => {
     const cut = [top, low, deep, text].join();
     if (dial.cut === cut) return;
     dial.cut = cut;
+    dial.fit({ top, low, deep, text });
+  }
+  function glaze(dial, { top, low, deep, text }) {
     const d = pane({ top, low, deep });
     for (const node of dial.querySelectorAll(".mv-glass")) node.setAttribute("d", (node.classList.contains("mv-around") ? round(255) : "") + d);
     // The glass is clear all along its edge, under the model's name as at the sides; only the part with that on it is the ground. Down where
@@ -269,6 +266,152 @@ globalThis.OfficeLook = (() => {
     };
   }
 
+  // ---- the supervisor in tide: an island, seen from above, and the tide that goes round it, as it does round Iceland: wherever it is high water,
+  // it is low water on the other side. The moon takes it along. So nothing of the shore turns: the water's edge as a whole is moved a little
+  // away from the moon, whichever way that is by now, and that much further up the beach it is under the moon. How much is
+  // tonight's: most at new and full moon (spring tide), least at the quarters (neap tide).
+  // All of it follows the coast, which goes out to what is written and comes in where there is nothing. In px of the supervisor's ring as
+  // above; `d` is how far out from the coast something is.
+  const SEA = 265, MOONWAY = 250, MOONSIZE = 11, HEAD = 228;
+  const chance = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7 + 7.3) * 43758.5453; return v - Math.floor(v); }; // the same every time
+  const ease = (x) => { const v = Math.min(1, Math.max(0, x)); return v * v * (3 - 2 * v); };
+  const turnBy = (a) => Math.abs(((a % 360) + 540) % 360 - 180); // how far from twelve, in degrees
+  // How far out the coast is at each degree: bays and points of its own, and a headland under each text.
+  function coast({ top, low, deep }) {
+    const head = (half, high, a) => (half ? (high - 199) * ease(1 - (turnBy(a) - half) / 24) : 0);
+    return Array.from({ length: 360 }, (_, a) => {
+      const t = rad(a), free = 199 + 2.6 * Math.sin(2 * t + 0.7) + 2.2 * Math.sin(3 * t + 2.1) + 1.6 * Math.sin(5 * t + 0.4) + 0.9 * Math.sin(9 * t + 1.2);
+      const out = Math.hypot(head(top, HEAD, a), head(low, Math.min(deep + 2, 240), a - 180), 0.01);
+      return Math.max(free + out * (1 - (free - 199) / 60), 0);
+    });
+  }
+  // Where the coast goes far out, all that lies before it stands closer, so there is sea left.
+  const along = (shore, d) => (a) => { const i = ((a % 360) + 360) % 360, k = Math.floor(i), by = i - k, r = shore[k] * (1 - by) + shore[(k + 1) % 360] * by; return r + d * narrow(r); };
+  const narrow = (r) => Math.min(1, Math.max(0.3, (SEA - 6 - r) / 60));
+  // A closed line through the middles between points, each of which bends it: no corner of it is sharp.
+  const soft = (points) => { const mid = (i) => { const [a, b] = [points[i % points.length], points[(i + 1) % points.length]]; return `${((a[0] + b[0]) / 2).toFixed(1)} ${((a[1] + b[1]) / 2).toFixed(1)}`; }; return `M${mid(points.length - 1)}${points.map((p, i) => `Q${p[0].toFixed(1)} ${p[1].toFixed(1)} ${mid(i)}`).join("")}Z`; };
+  const place = (at, a) => [at * Math.sin(rad(a)), -at * Math.cos(rad(a))];
+  const loop = (at, n = 180) => soft(Array.from({ length: n }, (_, i) => place(at((i * 360) / n), (i * 360) / n)));
+  // A net of cells with threads between them, thick where three meet: what the sun draws on the ground through water, and what is left of foam.
+  // `n` cells around and `rows` of them, no two alike; `at(a, v)` is where a point is, `v` in rows, and `open(k, chance)` how much of a cell is a hole.
+  function net(n, rows, at, open, seed = 0) {
+    const knot = (x, y) => { const i = ((x % (2 * n)) + 2 * n) % (2 * n), j = Math.round(3 * y) + 40 * seed; return at(((x + 0.95 * (chance(i, j) - 0.5)) * 180) / n, y + 0.62 * (chance(j, i + 9) - 0.5)); };
+    const cells = [];
+    for (let k = 0; k < rows; k++) for (let i = 0; i < n; i++) {
+      const x = 2 * i + (k % 2), at6 = [[0, -2], [1, -1], [1, 1], [0, 2], [-1, 1], [-1, -1]].map(([dx, dy]) => knot(x + dx, k + dy / 3)), c = at6.reduce(([a, b], [u, v]) => [a + u / 6, b + v / 6], [0, 0]), much = open(k, chance(i + 3, k + seed + 5), (x * 180) / n);
+      if (much > 0.12) cells.push(soft(at6.map(([u, v]) => [c[0] + (u - c[0]) * much, c[1] + (v - c[1]) * much]).toReversed()));
+    }
+    const last = rows - 1, edge = Array.from({ length: n }, (_, i) => { const x = 2 * i + (last % 2); return [knot(x - 1, last + 1 / 3), knot(x, last + 2 / 3)]; }).flat();
+    return [cells.join(""), edge];
+  }
+  // The line that a wave has come up to: arcs of all sizes, and a cusp where two of them meet.
+  const wash = (() => {
+    const arcs = []; let from = 0;
+    for (let i = 0; from < 352; i++) { const wide = 9 + 16 * chance(i, 1) ** 1.4; arcs.push([from, Math.min(wide, 360 - from), 0.3 * wide + 2.6 * chance(i, 2)]); from += wide; }
+    return (a) => { const deg = ((a % 360) + 360) % 360, [at, wide, high] = arcs.findLast(([start]) => start <= deg); return high * Math.sqrt(Math.max(0, 1 - ((2 * (deg - at)) / wide - 1) ** 2)) + 0.7 * Math.sin(rad(29 * deg)) * Math.sin(rad(13 * deg)) + 0.4 * Math.sin(rad(53 * deg)); };
+  })();
+  const ragged = (a) => 0.8 + 0.36 * Math.sin(rad(3 * a) + 1) * Math.sin(rad(5 * a)) + 0.24 * Math.sin(rad(11 * a) + 2) + 0.12 * Math.sin(rad(23 * a));
+  const between = (at, to) => loop(at, 360) + loop(to, 360); // with evenodd
+  const evenodd = { "fill-rule": "evenodd" };
+
+  function island() {
+    const from = (cls, half, ...kids) => part(half, SPAN, cls, ...kids);
+    // what stands still, lowest first: the shadow of it all, the sea, which is as deep as it is far from the coast, and the sand under it
+    const shelf = [52, 47, 42, 37.5, 33.5, 29.5, 26, 22.5, 19, 16].map((d, i) => shape(`td-shelf w${i}`, "", { "data-d": d }));
+    const floor = from("td-floor", 300, svg("defs", {}, radial("td-deep", SEA, [[0.72, "td-sea1"], [0.9, "td-sea2"], [1, "td-sea3"]]), radial("td-glint", SEA, [[0.8, "td-light-stop", 0.5], [0.89, "td-light-stop", 1], [0.95, "td-light-stop", 0.55], [1, "td-light-stop", 0.1]]), radial("td-drop", 296, [[0.9, "td-cast", 1], [0.95, "td-cast", 0.42], [1, "td-cast", 0]])),
+      circle("td-shade", 296, { fill: "url(#td-drop)", transform: "translate(3 7)" }), circle("", SEA + 1, { fill: "url(#td-deep)" }), ...shelf);
+    // the light on the ground, in two nets that go past each other
+    const light = (cls, n, seed) => { const [cells, edge] = net(n, 5, (a, v) => place(SEA - 2 - 13.5 * (4.6 - v), a), (k, c) => 0.83 + 0.14 * c, seed); return from(`td-light ${cls}`, SEA, shape("", soft(edge) + cells, evenodd)); };
+    const lights = [light("l0", 64, 1), light("l1", 52, 2)];
+    // the beach, on which that ends
+    const beach = from("td-beach", SEA, ...[49, 46, 43, 40, 37, 33, 29].map((d, i) => shape(`td-sand${i === 6 ? " dry" : ""}`, "", { "data-d": d })));
+    // the wave before, on its way out, and the sand that is wet from it
+    const gone = from("td-gone", 290, ...[44, 39, 34, 28, 21].map((d, i) => shape(`td-wet w${i}`, "", { "data-d": d })), shape("td-lace old", "", evenodd));
+    // the wave that comes in: its water, the shadow of its foam on the ground, and the foam
+    const surge = from("td-surge", SPAN);
+    const come = from("td-come", 290, ...[30, 26, 22.5, 19, 16, 13, 10, 7].map((d, i) => shape(`td-film w${i}`, "", { ...evenodd, "data-d": d })), shape("td-lace-drop far", "", { ...evenodd, transform: "translate(2.6 5.2)" }), shape("td-lace-drop", "", { ...evenodd, transform: "translate(1.2 2.6)" }), shape("td-lace", "", evenodd), shape("td-lip", "", evenodd));
+    surge.append(come);
+    // the island, where it is dry, over all of that; and where the sea ends, over its edge
+    const veil = from("td-veil", SEA, shape("", round(SEA) + round(150, 0), evenodd));
+    const land = from("td-land", 290, svg("defs", {}, radial("td-aura", 172, [[0.1, "mv-disc", 0.9], [1, "mv-disc", 0]], { cy: -28 }), radial("td-spill", 276, [[0.957, "td-sea3"], [1, "sw-body"]]), falls("td-brim", SEA, [[0, "td-hi"], [0.3, "td-mid"], [0.62, "td-mid"], [1, "td-lo"]])),
+      ...[5, 3.6, 2.4, 1.2, 0].map((d, i) => shape(`td-sand${i === 4 ? " dry" : ""}`, "", { "data-d": d })), shape("td-wrack", ""), shape("td-grains", ""), circle("td-glow", 172, { fill: "url(#td-aura)" }),
+      circle("td-brim td-brim-in", SEA - 1.4), circle("td-brim", SEA + 1, { stroke: "url(#td-brim)" }));
+    const pearl = from("td-moon", 30, svg("defs", {}, radial("td-pearl", 15, [[0, "td-pearl0"], [0.55, "td-pearl1"], [1, "td-pearl2"]], { cx: -3.4, cy: -4.4 }), radial("td-halo", 29, [[0.2, "td-halo", 0.85], [0.5, "td-halo", 0.26], [1, "td-halo", 0]])),
+      circle("td-moon-halo", 29, { fill: "url(#td-halo)" }), shape("td-glade", "M-13-13.4H-6M6-14.8H12M-15 12.2H-8M2 14.6H12M-6 16.8H1"), circle("td-moon-drop", MOONSIZE, { transform: "translate(1.4 3)" }), circle("td-moon-body", MOONSIZE, { fill: "url(#td-pearl)" }), svg("path", { class: "td-moon-dark", ...evenodd }), shape("td-maria", "M-6.6-4.6C-2.6-8 2.6-6.6 3.4-3.6C4 -1.4 1-.6-.6 1.2C-2.2 3.2-5 2.8-6.6.6C-7.8-1.2-7.8-3.4-6.6-4.6ZM3.6 3.4C5.6 2.6 7.2 3.6 6 5.4C4.8 7 2.4 7 2.2 5.6C2 4.6 2.6 3.8 3.6 3.4Z"), circle("td-moon-limb", MOONSIZE - 0.3));
+    const ring = (i) => { const n = 28, base = 271.4 + 0.5 * i, points = Array.from({ length: 24 * n }, (_, k) => { const x = k / 24 + i / 2; return polar(base + 2.9 * (Math.cos(2 * Math.PI * x) + 0.29 * Math.cos(4 * Math.PI * x)), (k / 24 / n) * 360); }); return from(`td-swell s${i}`, 278, shape("", `M${points.join("L")}Z${round(SEA - 1, 0)}`, evenodd), ...(i ? [shape("sw-line", `M${points.join("L")}Z`)] : [])); };
+    const swells = [ring(0), ring(1)], rest = from("td-rest", 278, circle("", SEA + 3.4), circle("far", SEA + 8.4));
+    const dial = from("td-dial", SPAN);
+    dial.append(floor, ...lights, beach, gone, surge, veil, land, pearl, rest, ...swells);
+    dial.fit = (room) => shoreline(dial, room);
+    dial.fit({ top: 30, low: 0, deep: CAP });
+    // [what, how it stands at `t` of a tide, how many ms one takes]
+    const ride = (node, half, [x, y], late) => [node, (t) => { const a = rad(360 * t - late), by = (v) => `${((100 * v) / (2 * half)).toFixed(3)}%`; return `translate(${by(-x * Math.sin(a))}, ${by(y * Math.cos(a))})`; }, TIDE, 48];
+    dial.goes = (range) => [ride(pearl, 30, [-MOONWAY, -MOONWAY], 0), ride(surge, SPAN, range, 14), ride(gone, 290, range.map((much) => 0.8 * much), 62), ...lights.map((node, i) => [node, (t) => `rotate(${(i ? -360 : 360) * t}deg)`, [9, 7][i] * TIDE]), ...swells.map((node, i) => [node, (t) => `rotate(${360 * t}deg)`, i ? 46000 : 31000])];
+    dial.comes = come;
+    return dial;
+  }
+  // Lays everything that follows the coast along it.
+  function shoreline(dial, room) {
+    const shore = coast(room), at = (d) => along(shore, d), low = at(MEAN), line = (a) => low(a) - wash(a) * narrow(low(a) - MEAN);
+    // How far it may go, so that high water stays off the coast and low water leaves some sea all round: further to the sides, where nothing
+    // is written, than up and down, so the moon takes it round an ellipse.
+    const free = shore.map((r, a) => Math.min(line(a) - r - 2.5, SEA - 9 - low(a))), wide = (up) => Math.min(SPRING, ...free.map((much, a) => { const x = Math.abs(Math.sin(rad(a))); return x < 0.02 ? SPRING : Math.sqrt(Math.max(0, much ** 2 - (up * Math.cos(rad(a))) ** 2)) / x; }));
+    const ups = Array.from({ length: 2 * SPRING }, (_, i) => i / 2).filter((up) => up <= Math.min(free[0], free[180]));
+    dial.room = ups.map((up) => [wide(up), up]).reduce((a, b) => (b[0] + b[1] / 3 > a[0] + a[1] / 3 ? b : a), [0, 0]);
+    const most = (v) => Math.min(v, SEA - 1 - Math.max(...dial.room));
+    const set = (cls, d) => dial.querySelectorAll(cls).forEach((node, i) => setAttr(node, "d", typeof d === "function" ? d(Number(node.dataset.d), i) : d));
+    set(".td-shelf", (d) => loop(at(d)));
+    set(".td-wet", (d) => loop(at(d)));
+    set(".td-sand", (d) => loop(at(d)));
+    set(".td-film", (d) => between(line, (a) => Math.min(SEA + 3 - Math.max(...dial.room), line(a) + d)));
+    set(".td-lip", between(line, (a) => line(a) + 1.1 + 1.3 * ragged(a + 40)));
+    // dense where the wave breaks, and torn into ever wider holes behind that
+    const lace = (from, n, deep, seed, open) => net(n, deep.length - 1, (a, v) => { const k = Math.min(deep.length - 1.001, Math.max(0, v + 0.5)), i = Math.floor(k); return place(most(from(a) + (deep[i] + (deep[i + 1] - deep[i]) * (k - i)) * ragged(a)), a); }, open, seed);
+    const [cells, edge] = lace(line, 118, [0, 4, 9, 15.5, 23], 3, (k, c) => (c < [0.3, 0.12, 0, 0][k] ? 0 : [0.42, 0.68, 0.84, 0.91][k] + 0.1 * (c - 0.5))), foam = loop(line, 360) + soft(edge) + cells;
+    set(".td-lace:not(.old)", foam);
+    set(".td-lace-drop", foam);
+    const spent = (a) => at(MEAN + 12)(a) + 1.2 * wash(a + 50), [thin, end] = lace(spent, 76, [0, 8, 17], 6, (k, c) => 0.89 + 0.06 * c);
+    set(".td-lace.old", loop((a) => most(spent(a) - 0.8), 240) + soft(end) + thin);
+    // how far the last spring tide came: a line of small things it has left; and the grain of the sand, only near the water
+    const dots = (n, seed, from, deep) => Array.from({ length: n }, (_, i) => { const a = ((i + chance(i, seed)) * 360) / n, [x, y] = place(at(from)(a) - deep * chance(i, seed + 1) ** 2, a); return `M${x.toFixed(1)} ${y.toFixed(1)}h.01`; }).join("");
+    set(".td-wrack", dots(150, 20, 0.5, 2.6));
+    set(".td-grains", dots(420, 30, 5, 9));
+  }
+  const TIDE = 60000, LAPS = 7200, MEAN = 30, SPRING = 24; // ms: once round the island; from one wave to the next. px: how far off the coast the water stands on the whole, and how far it goes up and down at most
+  // What keeps it going while there is work. When there is none, the water comes to rest where it is, as it does between tides, and goes on from there.
+  function tides(dial) {
+    let runs = null, rate = 0, easing = 0, range = null;
+    const canMove = typeof dial.animate === "function";
+    const stand = () => { for (const [node, how] of dial.goes(range)) node.style.transform = how(0.1); };
+    const pace = (to) => { rate = to; for (const run of runs) run.playbackRate = Math.max(to, 0.001); };
+    const halt = () => { clearTimeout(easing); easing = 0; for (const run of runs || []) run.pause(); };
+    const glide = (to, step = 0) => { // in 24 steps, evenly
+      clearTimeout(easing); easing = 0;
+      const from = step || rate, next = Math.abs(to - from) < 0.045 ? to : from + Math.sign(to - from) / 24;
+      pace(next);
+      if (next !== to) easing = setTimeout(() => glide(to), 70);
+      else if (!to) for (const run of runs) run.pause();
+    };
+    return {
+      halt,
+      drop() { halt(); for (const run of runs || []) run.cancel(); runs = null; rate = 0; },
+      keep(works, still, resting, spring) {
+        if (String(range) !== String(spring)) { range = spring; this.drop(); stand(); }
+        if (!canMove || still) return void this.drop();
+        if (resting) return void halt();
+        if (!works) { if (runs && rate) glide(0); return; }
+        if (!runs) {
+          runs = dial.goes(range).map(([node, how, duration, n = 1]) => Object.assign(node.animate(Array.from({ length: n + 1 }, (_, i) => ({ transform: how(i / n) })), { duration, iterations: Infinity }), { currentTime: 0.1 * duration }));
+          // a wave runs up the beach fast and back slowly
+          runs.push(dial.comes.animate([{ transform: "scale(1.008)", easing: "cubic-bezier(.2, .6, .35, 1)" }, { transform: "scale(.99)", offset: 0.36, easing: "cubic-bezier(.45, 0, .6, 1)" }, { transform: "scale(1.008)" }], { duration: LAPS, iterations: Infinity }));
+          pace(0);
+        }
+        for (const run of runs) if (run.playState !== "running") run.play();
+        if (rate !== 1) glide(1);
+      },
+    };
+  }
+
   // ---- what the supervisor sits at, whatever the host: one more bridge of the movement. Its plate stands inside the glass and its two legs come
   // down along the edge of that as the claws outside go round a wheel, each to an eye with a screw in it, so nothing of it is before the movement.
   // In the box of a desk, where the middle of the glass is at CX CY; the chair is in a box of 266 by 266, where only what its sitter leaves free is seen.
@@ -313,9 +456,127 @@ globalThis.OfficeLook = (() => {
     ];
   }
 
+  // ---- and in tide: a thick slab of sea glass on two stacks of limestone, each worn to a waist where the tide reaches it, and a scallop behind it. `fan`: one of `n` ribs, from its hinge at x y to `r`, its middle
+  // `way` degrees from straight up. Each rib is lit on the side towards the light, and ends round.
+  function fan(x, y, r, half, n, { from = 0, bulge = 0.06 } = {}) {
+    const each = (2 * half) / n, on = (deg, by) => `${(x + by * Math.sin(rad(deg))).toFixed(1)} ${(y - by * Math.cos(rad(deg))).toFixed(1)}`, reach = (deg) => r * (1 - 0.1 * (deg / half) ** 2), ribs = Array.from({ length: n }, (_, i) => -half + i * each);
+    const edge = ribs.map((a) => `Q${on(a + each / 2, reach(a + each / 2) * (1 + bulge))} ${on(a + each, reach(a + each))}`).join("");
+    const side = (lit) => ribs.map((a) => { const [p, q] = lit ? [a, a + each * 0.46] : [a + each * 0.62, a + each]; return `M${on(p, from)}L${on(p, reach(p))}Q${on((p + q) / 2, reach((p + q) / 2) * (1 + bulge * 0.45))} ${on(q, reach(q) * (1 + bulge * 0.42))}L${on(q, from)}Z`; }).join("");
+    const growth = (k) => `M${on(-half, reach(half) * k)}${ribs.map((a) => `Q${on(a + each / 2, reach(a + each / 2) * k * (1 + bulge))} ${on(a + each, reach(a + each) * k)}`).join("")}`;
+    return { whole: `M${on(-half, from)}L${on(-half, reach(half))}${edge}L${on(half, from)}Z`, lit: side(true), dark: side(false), growth };
+  }
+  const stops = (...list) => list.map(([offset, cls, opacity]) => svg("stop", { offset, class: cls, ...(opacity !== undefined && { "stop-opacity": opacity }) }));
+  const shell = (one, id, lines) => [shape("t-shell-edge", one.whole), shape(id, one.whole), shape("t-rib-dark", one.dark), shape("t-rib-lit", one.lit), shape("t-growth", lines.map(one.growth).join(""))];
+  function glassDesk() {
+    const top = "M62 65.5H337Q350 65.5 356 72L371.4 90Q377.6 98 368 99.4Q199.5 105.6 31 99.4Q21.4 98 27.6 90L43 72Q49 65.5 62 65.5Z", side = "M24.9 94Q21.4 98.4 23.8 103Q26.4 108 34.6 108.8Q199.5 115.4 364.4 108.8Q372.6 108 375.2 103Q377.6 98.4 374.1 94Q373.6 98.7 368 99.4Q199.5 105.6 31 99.4Q25.4 98.7 24.9 94Z";
+    const stack = "M36.4 106C60 109.6 98 111 131 111.6C113 115 99.6 121 92.4 130.4C87.2 137.4 85.4 143.6 88.6 150C91.6 155.4 97 158.6 98.4 163.4Q99 167.6 91.6 168.2Q66 170.4 44.6 168Q36.6 167 37.8 161.6C40 154.4 47.4 148.6 48 140C48.4 130 40.4 119 36.4 106Z";
+    const beds = ["M30 114.6Q66 121.4 120 115", "M30 123Q60 129.6 106 122.4", "M34 132.4Q66 136.6 98 131", "M40 141.4Q66 144.4 94 141", "M34 150.4Q66 154.6 98 150"], flip = { transform: "translate(399 0) scale(-1 1)" };
+    const leg = (i) => svg("g", i ? flip : {}, shape("t-stone-drop", "M34 166.4Q66 160 102 166.4Q110 172 92 173.6Q66 176 42 173.4Q26 171.6 34 166.4Z"), shape("t-stone-edge", stack), shape(`t-stone s${i}`, stack),
+      svg("g", { "clip-path": "url(#t-stack)" }, shape("t-beds", beds.join("")), shape("t-beds lit", beds.join(""), { transform: "translate(0 1.3)" }), shape("t-damp", "M30 153Q40 149.6 52 152.4T76 151.4T104 153.4V174H30Z"), shape("t-salt", "M30 153Q40 149.6 52 152.4T76 151.4T104 153.4"), shape("t-eaves", "M20 104Q199.5 117 379 104V112Q199.5 126 20 112Z")));
+    const glaze = "M66.1 67.4Q69.6 64.4 73.4 67T80.8 66.6T89.1 66.2L88.5 76.6Q88 82.4 81.8 82.4H73.4Q67.2 82.4 66.7 76.6Z", bottle = "M310.6 79.6V60.4C310.6 53 317.8 52.4 317.8 46V40.4H326.2V46C326.2 52.4 333.4 53 333.4 60.4V79.6Q333.4 83 330 83H314Q310.6 83 310.6 79.6Z";
+    return [
+      svg("defs", {}, svg("clipPath", { id: "t-stack" }, shape("", stack)), svg("clipPath", { id: "t-slab" }, shape("", top)), ...[0, 1].map((i) => svg("linearGradient", { id: `t-stone${i}`, x1: i, y1: 0, x2: 1 - i, y2: 0.3 }, ...[[0, "t-st0"], [0.45, "t-st1"], [1, "t-st2"]].map(([offset, cls]) => svg("stop", { offset, class: cls })))),
+        svg("linearGradient", { id: "t-slab-top", x1: 0, y1: 0, x2: 0.9, y2: 1 }, ...[[0, "t-g0"], [0.4, "t-g1"], [0.72, "t-g2"], [1, "t-g1"]].map(([offset, cls]) => svg("stop", { offset, class: cls }))), svg("linearGradient", { id: "t-slab-side", gradientUnits: "userSpaceOnUse", x1: 0, y1: 98, x2: 0, y2: 114 }, ...[[0, "t-g0"], [0.32, "t-g3"], [0.72, "t-g4"], [1, "t-g2"]].map(([offset, cls]) => svg("stop", { offset, class: cls })))),
+      leg(0), leg(1),
+      // the slab: its thick side is where the colour is, as in any glass, and light gathers along its lower edge
+      shape("t-slab-edge", side), shape("t-slab-side", side), shape("t-gather", "M28 105.6Q32 108 40 108.4Q199.5 114 359 108.4Q367 108 371 105.6"), shape("t-slab-rim", top), shape("t-slab-top", top),
+      svg("g", { "clip-path": "url(#t-slab)" }, shape("t-bend", "M20 92C70 84 96 99 150 92S240 84 292 93S352 88 384 84M30 80C74 73 104 84 148 78S236 71 290 79S340 76 372 71"), shape("t-slab-far", "M44 66.4H356")), shape("t-slab-lit", "M29 97.6Q32 98.6 38 98.9Q199.5 104.6 361 98.9Q367 98.6 370 97.6"),
+      // a stoneware mug with a wave of glaze, and a letter in a bottle: what goes out from here, and what comes in
+      svg("ellipse", { class: "t-cast", cx: 82, cy: 83, rx: 16, ry: 3.8 }), shape("t-loop", "M88 60.4Q98.6 58.6 97.8 66.4T87.4 74.2"), shape("t-loop lit", "M88 60.4Q98.6 58.6 97.8 66.4T87.4 74.2"), shape("t-clay", "M65.6 56H89.6L88.5 76.6Q88 82.4 81.8 82.4H73.4Q67.2 82.4 66.7 76.6Z"), shape("t-glaze", glaze), shape("t-glaze-hi", "M66.1 67.4Q69.6 64.4 73.4 67T80.8 66.6T89.1 66.2"), shape("t-shine", "M69.4 59V75"), svg("ellipse", { class: "t-clay", cx: 77.6, cy: 56, rx: 12, ry: 2.9 }), svg("ellipse", { class: "b-tea", cx: 77.6, cy: 56.4, rx: 10, ry: 2 }),
+      svg("ellipse", { class: "t-cast", cx: 326, cy: 83.2, rx: 17, ry: 3.6 }), shape("t-letter", "M316.4 79.4L319.6 57.4Q323 54.6 327 56.6L325.6 80Q320.6 82 316.4 79.4Z"), shape("t-letter-line", "M319.8 58Q323.2 60 326.8 57.4M317.8 69.6Q322 71.6 326.2 69.8"), shape("t-bottle", bottle), shape("t-shine", "M313.8 77V61.4Q314 57.6 317 55.4"), shape("t-shine thin", "M330.6 76V64"), shape("t-cork", "M318.6 41V36.4Q322 35 325.4 36.4V41Z"), shape("t-bottle-lip", "M317.2 41.4H326.8"),
+    ];
+  }
+  function shellChair() {
+    const back = fan(133, 204, 146, 47, 11, { from: 12, bulge: 0.05 });
+    return [
+      svg("defs", {}, svg("linearGradient", { id: "t-throne", x1: 0.05, y1: 0, x2: 0.95, y2: 1 }, ...stops([0, "t-n0"], [0.34, "t-n1"], [0.66, "t-n2"], [1, "t-n3"]))),
+      svg("ellipse", { class: "t-cast", cx: 137, cy: 257, rx: 66, ry: 7 }),
+      shape("t-stem", "M119 200H147L143 226Q143 240 176 249Q186 256 133 258.6Q80 256 90 249Q123 240 123 226Z"), shape("t-stem-lit", "M126 206L129 228Q128 241 102 250"),
+      ...shell(back, "t-throne", [0.56, 0.74, 0.9]),
+      shape("t-seat", "M72 182Q133 172 194 182Q205 190 197 204Q188 213 133 213T69 204Q61 190 72 182Z"), shape("t-seat-lit", "M74 185Q133 176 192 185"),
+    ];
+  }
+
+  // ---- fan's dial: two circles with air between them. The inner one is the supervisor's own, and the outer one is the state's: while they
+  // are at work an arc goes round on it. It is solid out to there, so a line that is drawn aside comes out from under its edge.
+  const HOOP = 264;
+  function fanDial() {
+    const dial = part(SPAN, SPAN, "fn-dial");
+    dial.sweep = part(276, SPAN, "fn-sweep", shape("fn-sweep-arc", `M${polar(HOOP, -56)}A${HOOP} ${HOOP} 0 0 1 ${polar(HOOP, 0)}`), circle("fn-sweep-dot", 3.2, { cx: 0, cy: -HOOP }));
+    dial.append(part(300, SPAN, "fn-base",
+      svg("defs", {}, radial("fn-aura", 186, [[0.1, "fn-disc", 1], [1, "fn-disc", 0]], { cy: -24 }), radial("fn-halo", HOOP, [[0.86, "fn-mood", 0], [0.955, "fn-mood", 0.2], [1, "fn-mood", 0]])),
+      circle("fn-ground", HOOP), circle("", 220, { fill: "url(#fn-aura)" }), circle("fn-glow", HOOP, { fill: "url(#fn-halo)" }),
+      circle("fn-state-ring", HOOP), ...[0, 90, 180, 270].map((deg) => { const [cx, cy] = polar(248, deg).split(" "); return circle("fn-quad", 1.5, { cx, cy }); }),
+      circle("fn-main-ring", 232), circle("fn-inner-hair", 227.5)), dial.sweep);
+    return dial;
+  }
+  // What keeps the arc going: at work it goes round, and otherwise it stands where it is, unseen.
+  function fanPacing({ sweep }) {
+    let goes = null;
+    const halt = () => { if (goes?.playState === "running") goes.pause?.(); }, drop = () => { goes?.cancel(); goes = null; };
+    return {
+      halt, drop,
+      keep(works, still, resting) {
+        if (typeof sweep.animate !== "function" || still) return drop();
+        if (resting || !works) return halt();
+        goes ||= sweep.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 14000, iterations: Infinity });
+        if (goes.playState === "paused") goes.play?.();
+      },
+    };
+  }
+
+  // ---- what the supervisor sits at in fan, whatever the host: a plain desk on two legs, with a mat for the laptop, a cup and a lamp, and
+  // an office chair. In the same boxes as the bridge and the strap chair, and as large, so whoever sits there and every laptop fit as well.
+  const slope = (id, stops, [x1, y1, x2, y2]) => svg("linearGradient", { id, x1, y1, x2, y2 }, ...stops.map(([offset, cls]) => svg("stop", { offset, class: cls })));
+  const dot = (cls, cx, cy, rx, ry) => svg("ellipse", { class: cls, cx, cy, rx, ry });
+  function fanDesk() {
+    const pair = (side) => [-1, 1].map((way) => side((v) => (way < 0 ? v : 399 - v).toFixed(1))).join("");
+    return [
+      svg("defs", {}, slope("fn-pad", [[0, "fn-p0"], [1, "fn-p1"]], [0, 0, 1, 1]), radial("fn-bulb", 18, [[0, "fn-light", 0.5], [0.55, "fn-light", 0.16], [1, "fn-light", 0]], { cx: 322, cy: 61 })),
+      dot("fn-cast", 54.5, 178, 13.5, 2.6), dot("fn-cast", 344.5, 178, 13.5, 2.6),
+      shape("fn-leg", pair((x) => `M${x(37)} 102Q${x(42)} 138 ${x(48)} 172.5Q${x(49)} 177.2 ${x(53.5)} 177.2H${x(57.5)}Q${x(61)} 177.2 ${x(60)} 172.5Q${x(56)} 138 ${x(53)} 103.6Z`)),
+      shape("fn-ferrule", pair((x) => `M${x(47.2)} 167.2H${x(59.4)}L${x(60)} 172.5Q${x(61)} 177.2 ${x(57.5)} 177.2H${x(53.5)}Q${x(49)} 177.2 ${x(48)} 172.5Z`)),
+      // the plate: its front, its top, and the light along its far and near edge
+      shape("fn-apron", "M25.6 95.8Q199.5 104 373.4 95.8V105.6Q199.5 113.6 25.6 105.6Z"),
+      shape("fn-top", "M52 65.5H347Q353 65.5 356.2 69.4L374 92.2Q377.2 97 371 97.8Q199.5 103.6 28 97.8Q21.8 97 25 92.2L42.8 69.4Q46 65.5 52 65.5Z"),
+      shape("fn-top-hi", "M53 66.5H346"), shape("fn-brink", "M28 97Q199.5 103 371 97"),
+      shape("fn-pad", "M136 68H263Q265.5 68 266.5 70L274 93Q274.8 95.8 271.2 95.8H127.8Q124.2 95.8 125 93L132.5 70Q133.5 68 136 68Z"),
+      // the cup
+      dot("fn-cast", 80, 82.6, 13.5, 3.3), shape("fn-mug-handle", "M88 62Q96.5 61 96 67.6T87.4 74.2"), shape("fn-mug", "M68 57.5H88.6L87.8 77.6Q87.5 82 82.8 82H73.8Q69.1 82 68.8 77.6Z"),
+      dot("fn-mug-lip", 78.3, 57.5, 10.3, 2.5), dot("fn-coffee", 78.3, 57.9, 8.5, 1.8),
+      // the lamp, and its light
+      dot("fn-cast", 322, 82.8, 16.5, 3.8), circle("", 18, { cx: 322, cy: 61, fill: "url(#fn-bulb)" }),
+      shape("fn-lamp-base", "M309.5 78.5V81A12.5 3.2 0 0 0 334.5 81V78.5Z"), dot("fn-lamp-top", 322, 78.5, 12.5, 3),
+      shape("fn-lamp-stem", "M322 78.5V56.5"), shape("fn-lamp-shade", "M308 56.8A14 13.5 0 0 1 336 56.8Z"), shape("fn-lamp-hi", "M312.5 50.8A10.5 10.2 0 0 1 321.5 45.4"),
+    ];
+  }
+  function fanChair() {
+    // one arm of its base, from the column to a castor at x y; the one that points here is straight
+    const limb = (x, y, w) => {
+      const way = Math.sign(x - 133), near = y > 250;
+      return way ? `M133 ${near ? 228 : 227}Q${133 + way * 34} ${y - 18} ${x + way * 2} ${y - 6}V${y + 0.5}Q${133 + way * 32} ${y - 9} 133 ${near ? 239 : 235.5}Z` : `M${133 - w} 228L${133 - w * 0.8} ${y + 0.5}H${133 + w * 0.8}L${133 + w} 228Z`;
+    };
+    const foot = (cls, x, y, w, r) => [shape(cls, limb(x, y, w)), dot("fn-castor", x, y + r * 0.6, r * 0.85, r)];
+    return [
+      svg("defs", {}, slope("fn-seat", [[0, "fn-c0"], [0.55, "fn-c1"], [1, "fn-c2"]], [0.1, 0, 0.9, 1])),
+      dot("fn-cast", 135, 259.6, 70, 5.5),
+      ...[98, 168].flatMap((x) => foot("fn-limb far", x, 244.6, 3.8, 3.8)), ...[[73, 252], [193, 252], [133, 257]].flatMap(([x, y]) => foot("fn-limb", x, y, 4.4, 5.2)),
+      shape("fn-limb", "M126.5 206H139.5V218H137.5V231Q137.5 235.5 133 235.5T128.5 231V218H126.5Z"),
+      // its back
+      shape("fn-chair-frame", "M84 176C63 158 58 123 67 98C75 76.5 102 70.6 133 70.6S191 76.5 199 98C208 123 203 158 182 176Z"),
+      shape("fn-chair-pad", "M91 169.5C73.5 153.5 69.5 124 76.8 102.5C83 84.5 106 79 133 79S183 84.5 189.2 102.5C196.5 124 192.5 153.5 175 169.5Z"),
+      shape("fn-chair-seam", "M110 83Q104 123 108 168M156 83Q162 123 158 168"),
+      // its arms
+      ...[{}, { transform: "translate(266 0) scale(-1 1)" }].map((side) => svg("g", side, shape("fn-limb", "M60 160Q57 181 76 195L81.5 189.5Q66.5 178 68 160Z"), svg("rect", { class: "fn-chair-arm", x: 47, y: 147.5, width: 34, height: 11.5, rx: 5.7 }))),
+      // and its seat
+      shape("fn-chair-frame", "M72 178H194Q205 178 204 192Q203 211 190 211H76Q63 211 62 192Q61 178 72 178Z"),
+      shape("fn-chair-pad", "M74.5 175.5H191.5Q201 175.5 200 190Q199 206 188 206H78Q67 206 66 190Q65 175.5 74.5 175.5Z"),
+    ];
+  }
+
   // ---- a look: `plate` is what the supervisor's dial has on it; `tell` sets that to the time and says in how many ms it has to be
   // told again; `mini` is the sign of whoever is at work beside text, and `live` what is added to it where it moves. `desk` and `table`
-  // are what people sit at, and `chair` the supervisor's, where the theme has a suite of its own for them.
+  // are what people sit at, and `chair` is the supervisor's.
   const LOOKS = {
     // A desk is a bridge on two turned pillars at either end, as plates have always stood apart; a meeting's table is the bridge over a rack.
     clockwork: {
@@ -357,17 +618,24 @@ globalThis.OfficeLook = (() => {
       },
     },
     tide: {
-      plate: () => moons(tonight(Date.now())),
-      tell(dial, now) {
-        const at = tonight(now.getTime());
-        if (dial.moon !== undefined && dial.moon !== at) dial.querySelector("svg").replaceWith(moons(at));
-        dial.moon = at;
+      plate: island,
+      tell(dial, now, still) {
+        const at = tonight(now.getTime()), { plate } = dial;
+        if (dial.moon !== at) { // as much of it is dark as there is tonight
+          dial.moon = at;
+          setAttr(plate.querySelector(".td-moon-dark"), "d", at ? round(MOONSIZE) + lit(at / MOONS, MOONSIZE) : round(MOONSIZE));
+        }
+        cover(plate, dial.parentNode);
+        dial.pacing ||= tides(plate);
+        dial.pacing.keep(dial.parentNode?.dataset?.mood === "working", root.hasAttribute("data-still"), still, plate.room.map((much) => much * (0.8 + 0.2 * Math.abs(Math.cos((2 * Math.PI * at) / MOONS)))));
         return 600000;
       },
       mini: () => [ring(1.7, "dot"), ring(4.4, "held h0"), ring(7.1, "held h1")],
       live: () => [0, 1 / 2].map((i) => { const node = layer("wave"); node.style.setProperty("--i", String(i)); return node; }),
+      chair: shellChair,
       // Where the tide stops: sand, the water that has come up it as far as its foam, and piles that stand in it, wet below.
       desk({ lip, foot, far }, boss) {
+        if (boss) return glassDesk();
         const water = surf(12, 6, row(22.4, 375.6, 86.4));
         return [
           line("pile far", both((x) => `M${x(40)} ${lip - 2}H${x(52)}V${far - 2}Q${x(46)} ${far + 1} ${x(40)} ${far - 2}Z`)), line("pile", both((x) => `M${x(16)} ${lip - 2}H${x(34)}V${foot - 3}Q${x(25)} ${foot + 1.4} ${x(16)} ${foot - 3}Z`)),
@@ -375,15 +643,36 @@ globalThis.OfficeLook = (() => {
           line("sand", TOP), line("sea", water, "L385.4 95.6H12.6Z"),
           line("board", both((x) => `M${x(34)} ${lip}H${x(104)}Q${x(94)} ${lip + 9} ${x(84)} ${lip + 3}Q${x(78)} ${lip + 15} ${x(64)} ${lip + 9}Q${x(58)} ${lip + 23} ${x(44)} ${lip + 17}Q${x(42)} ${lip + 27} ${x(34)} ${lip + 29}Z`), front(lip)),
           line("grain", surf(9, 3.4, row(33, 365, 77.6)), both((x) => `M${x(22)} ${lip + 6}V${foot - 38}M${x(28.4)} ${lip + 14}V${foot - 34}`)), line("foam", water, "M13.6 97.2H384.4", both((x) => `M${x(16.8)} ${foot - 29}Q${x(25)} ${foot - 24} ${x(33.2)} ${foot - 29}`)),
-          // a moon to work by, a mug, a scallop, and a pebble
-          ...(boss ? [line("arm", "M52 77C44 52 50 30 78 30", HANDLE), line("arm lit", "M52 77C44 52 50 30 78 30", HANDLE), line("shell", oval(83, 41, 13.4), "M351 82Q343 81 341 77Q325 68 327.6 53Q332 36 351 35Q370 36 374.4 53Q377 68 361 77Q359 81 351 82Z"),
-            line("metal", "M37 80Q37 75 52 75T67 80Q67 83 52 83T37 80Z", "M75 29Q83 23 91 29L88.6 31.4H77.4Z", MUG, "M341.6 77H360.4L357 84H345Z"), line("soaked", "M90.8 69.2H108.2V72H90.8Z"), line("soaked stone", "M313 80Q313 72.6 322 72.6T331 80Q331 84 322 84T313 80Z"),
-            line("maria", oval(77, 40, 3.6), oval(87.6, 47.1, 2.7), oval(86.4, 34.8, 2)), line("grain", "M351 78V40M348 77Q339 62 338.6 44M354 77Q363 62 363.4 44M345.4 76.4Q334 67 330.6 54.6M356.6 76.4Q368 67 371.4 54.6")] : []),
         ];
       },
       table({ R, lip, out, end }) {
         const deep = lip - R, along = (v) => (x, up) => on(R + v * deep - up, (2 * x - 1) * end), waves = (v, wide) => Math.round((2 * end * (R + v * deep)) / wide), water = surf(waves(0.66, 25), 0.44 * deep, along(0.66));
         return [line("sand", arc(R, end), back(lip, end)), line("grain", surf(waves(0.3, 41), 0.22 * deep, along(0.3))), line("sea", water, back(lip, end)), line("board", arc(lip, end), back(out, end)), line("foam", water, arc(lip, end)), line("brink", arc(R + 0.6, end - 0.8 / R), back(out - 0.6, end - 0.8 / R))];
+      },
+    },
+    fan: {
+      plate: fanDial,
+      tell(dial, now, still) {
+        dial.pacing ||= fanPacing(dial.plate);
+        dial.pacing.keep(dial.parentNode?.dataset?.mood === "working", root.hasAttribute("data-still"), still);
+        return 600000; // it has no time to tell
+      },
+      mini: () => [svg("path", { class: "fn-mini-track", d: "M0-5.8A5.8 5.8 0 1 1-.01-5.8Z" }), svg("path", { class: "fn-mini-arc", d: "M0-5.8A5.8 5.8 0 1 1-5.8 0" })],
+      chair: fanChair,
+      desk({ lip, foot, far }, boss) {
+        if (boss) return fanDesk();
+        const leg = (x0, bottom, w) => `M${(x0 - w).toFixed(1)} ${lip - 2}H${(x0 + w).toFixed(1)}L${(x0 + w * 0.72).toFixed(1)} ${bottom}H${(x0 - w * 0.72).toFixed(1)}Z`;
+        return [
+          line("fn-leg far", both((x) => leg(x(47), far, 3.8))), line("fn-leg", both((x) => leg(x(26), foot, 5.2))),
+          line("fn-apron", front(lip - 1)), line("fn-top", TOP), line("fn-top-hi", "M40.5 72.1H357.5"), line("fn-brink", "M13.5 96H384.5"),
+        ];
+      },
+      table({ R, lip, out, end }) {
+        const to = end - 0.8 / R; // its edge is within it
+        return [
+          line("fn-table-top", arc(R + 0.8, to), back(lip, to)), line("board", arc(lip, to), back(out - 0.8, to)),
+          line("fn-table-edge", arc(R + 0.8, to), back(out - 0.8, to)), line("fn-table-lip", arc(lip, to)),
+        ];
       },
     },
   };
@@ -449,7 +738,7 @@ globalThis.OfficeLook = (() => {
     for (const text of host.querySelectorAll(".label > *, .arc-meta text")) sized?.observe(text);
   }
   // Text of another length or size, and the glass is cut anew before it is seen.
-  const sized = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (clock?.plate?.train) cover(clock.plate, clock.parentNode); }) : null;
+  const sized = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (!clock?.plate?.fit) return; cover(clock.plate, clock.parentNode); if (clock.plate.room) tell(); }) : null;
   // What the supervisor is at sets the pace of the movement, and out of sight it stands.
   const watched = typeof MutationObserver === "function" ? new MutationObserver(tell) : null;
   const seen = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => { for (const { target, isIntersecting } of entries) if (target.unseen !== !isIntersecting) { target.unseen = !isIntersecting; if (target === clock) tell(); } }) : null;
@@ -473,12 +762,10 @@ globalThis.OfficeLook = (() => {
     node.lookKey = key;
     node.replaceChildren(...make(LOOKS[theme()]));
   }
-  // Given the supervisor's `chair` as well, it draws that too where the theme has one of its own, and says whether it has.
+  // Given the supervisor's `chair` as well, it draws that too.
   const desk = (node, boss = false, chair = null) => {
     draw(node, `${theme()}|${boss}`, (art) => art.desk(boss ? BOSS : DESK, boss));
-    const own = Boolean(chair && LOOKS[theme()].chair);
-    if (own) draw(chair, theme(), (art) => art.chair());
-    return own;
+    if (chair) draw(chair, theme(), (art) => art.chair());
   };
   const table = (node, plan) => draw(node, `${theme()}|${plan.key}`, (art) => art.table({ R: plan.R, lip: plan.R + plan.cut.lip, out: plan.R + plan.cut.deep, end: plan.end }));
 
@@ -490,9 +777,11 @@ globalThis.OfficeLook = (() => {
     off: () => [svg("circle", { r: 5.8, "stroke-dasharray": "2.3 2.26" })],
     lock: () => [svg("rect", { x: -5, y: -1.2, width: 10, height: 7.4, rx: 1.6 }), svg("path", { d: "M-2.9-1.2V-3.4a2.9 2.9 0 0 1 5.8 0V-1.2" })], // only some may read it
   };
-  // `turns`: that of whoever is at work animates (the gear turns in clockwork, water goes out in tide); it stands still wherever it only explains.
+  // `turns`: that of whoever is at work animates (the gear turns in clockwork, water goes out in tide, the ring in fan); it stands still wherever it only explains.
+  // Beside the linear view it is of no theme: whoever is at work has a dot, and nothing moves.
+  const FLAT = { mini: () => [svg("circle", { class: "dot", r: 4.4 })] };
   function sign(node, tone, turns = node.signTurns) {
-    const art = LOOKS[theme()], on = Boolean(turns && tone === "run"), key = `${theme()}|${tone}|${on}`;
+    const flat = typeof linearOffice === "function" && linearOffice(), art = flat ? FLAT : LOOKS[theme()], on = Boolean(turns && tone === "run" && !flat), key = `${flat ? "flat" : theme()}|${tone}|${on}`;
     node.signTurns = turns;
     if (on !== node.hasAttribute("data-live")) {
       node.toggleAttribute("data-live", on);
@@ -508,19 +797,23 @@ globalThis.OfficeLook = (() => {
     return node;
   }
 
+  const resign = () => { for (const node of document.querySelectorAll(".sign")) if (node.signKey) sign(node, node.getAttribute("data-tone")); };
+
   // Another look: everyone changes at once, whatever they are doing.
   let worn = theme();
   listen("agentnave:preferences", () => {
+    const other = worn !== theme();
+    if (other) { // first, as whoever is to stand still does so in the theme that is there by now
+      worn = theme();
+      OfficeGears.recut();
+      if (clock?.isConnected) wear(clock.parentNode);
+      resign();
+    }
     still();
-    if (worn === theme()) return;
-    worn = theme();
-    OfficeGears.recut();
-    if (clock?.isConnected) wear(clock.parentNode);
-    for (const node of document.querySelectorAll(".sign")) if (node.signKey) sign(node, node.getAttribute("data-tone"));
-    if (state.chat) renderAll(state.chat);
+    if (other && state.chat) renderAll(state.chat);
   });
   if (typeof MutationObserver === "function") new MutationObserver(rest).observe(root, { attributes: true, attributeFilter: ["class"] });
   globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.addEventListener?.("change", still);
   still();
-  return { theme, wear, strip, desk, table, sign, tell, moon };
+  return { theme, wear, strip, desk, table, sign, resign, tell, moon };
 })();

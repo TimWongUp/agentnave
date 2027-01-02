@@ -61,18 +61,18 @@ function openScope(scope, opener, at, lit) { // `at`: the message to go to in a 
   const before = state.scopeKey;
   state.drawer = scope.kind === "desk" && state.ctx?.channels ? ChatSwarm.deskScope(scope.key, state.ctx) : scope;
   state.convOpen = true;
-  const revealed = state.drawer.kind === "channel" && state.drawer.key ? ChatSwarm.reveal(state.drawer.key, state.ctx) : null;
+  Linear.reveal(state.drawer, state.ctx);
   // picking a desk or room is asking to read it; a click inside the peeking column keeps it folded
   if (!state.convPeek) setCollapsed(false);
   if (state.chat) renderAll(state.chat);
   if (el.office && el.floor) {
     if (el.floor.clientWidth === floorW) {
-      el.office.scrollTop = officeTop + (state.officeShift || 0);
+      el.office.scrollTop = officeTop;
     } else if (anchorTop != null && anchor.isConnected) {
       el.office.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
     }
   }
-  revealed?.scrollIntoView?.({ block: "nearest" });
+  if (!anchor && state.drawer.kind !== "all") Linear.find(state.drawer)?.scrollIntoView?.({ block: "nearest" });
   if (typeof Orbit !== "undefined") Orbit?.follow(state.drawer, opener);
   if (state.drawer.kind === "channel" && state.drawer.key) locateMember(state.drawer.key, state.scopeKey !== before, at, lit);
   if (overlay.matches) el.tl.focus({ preventScroll: true });

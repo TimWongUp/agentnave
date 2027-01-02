@@ -3,7 +3,7 @@
 // (/app/stage, /app/chats, /app/chats/<group>) plus the existing /app/status, driven by a
 // small time-based scenario so that tails change, members finish and a manager appears.
 //
-// Loaded only by preview.html?mock&scene=swarm|thread|live|calm|review|failed|six|quiet|empty|error|worst
+// Loaded only by preview.html?mock&scene=swarm|thread|history|churn|live|calm|review|failed|six|quiet|empty|error|worst
 // (thread: one lead's group with two of the supervisor's tasks, returned work, a failure and a question, beside direct reports and a meeting)
 // (worst: the longest names, titles and replies a real user produces, plus empty, one-desk and crowded
 // workspaces, as one dataset for stress-checking layouts; settings data gets the same treatment)
@@ -1092,7 +1092,7 @@ All checks passed!
   const displayTitleOf = (g) => g.convs.find((c) => c.mode === "task")?.title || g.convs[0]?.title || "";
 
   // preview.html?mock&page=chat&scene=swarm&theme=dark&restart
-  // Also &style=clockwork|tide · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
+  // Also &style=clockwork|tide|fan · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
   // work, nobody ends) · &effort (every level at once, under a supervisor whose model names one) · &asks (several questions) ·
   // &long (long names) · &unnamed (leads and direct reports given no name, by what their briefs begin with) · &meet=3,6 (a meeting for each number of seats) with &phase=run|review|idle, or all of them in turn.
   // The first steer is already visible. A second one arrives, then gets a late ACK.
@@ -1535,6 +1535,63 @@ All checks passed!
       status: "running", updated: time(Math.floor(w.s)), color: 0, live: true, conversations: [], desks, optimized: { count: 0, desks: [] }, rooms, delegations, messages: ordered, handoff_from: [], isolated: [], members: [] };
   }
 
+  // Both of these draw the same office from a list of who was given what, when and for how long; times are in seconds since the start.
+  const CREW = [["claude", "claude-opus-5-6", "high"], ["codex", "gpt-6.3-astra", "medium"], ["antigravity", "gemini-4-neon-high"], ["deepseek", "deepseek-v4.1-flash"], ["zcode", "glm-5.2"]];
+  function officeOf(group, title, now) {
+    const at = (s) => new Date(T0 + s * 1000).toISOString(), manager = { role: "manager", provider: "claude", model: "claude-opus-5-6", effort: "high", label: "Claude 桌面" };
+    const desks = [], rooms = [], messages = [], delegations = [];
+    // `turns`: when each began and ended, the last of them last; `lead`: whose member, or true for a lead.
+    const person = (key, role, on, joined, turns, { lead = null, room = null, fails = () => false, asks = false, task = "核对这一处改动。", result = "已核对，没有发现问题。" } = {}) => {
+      const [provider, model, effort = null] = CREW[on % CREW.length], [start, end] = turns.at(-1), running = now < end, failed = !running && fails(turns.at(-1)), status = running ? "running" : failed ? "failed" : "idle", identity = identityOf({ desk: key, role, provider, model });
+      desks.push({ key, kind: room ? "seat" : "task", provider, model, role, brief: null, identity, room, status, effort, fast: false, account: null, access: null, aliases: [], activities: running ? [{ kind: room ? "meeting" : "private", room, seat: key, status: "running" }] : [],
+        first_seen: at(joined), last_prompted: at(start), last_active: at(running ? start : end), private: { tasks: turns.length, running: Number(running) }, ...(lead && { swarm: { lead: lead === true ? null : lead, status: failed ? "failed" : running ? "running" : "succeeded", asking: Number(running && asks) } }) });
+      if (!room) for (const turn of turns) {
+        const id = `${key}:${turn[0]}`, over = now >= turn[1], bad = fails(turn), delegation = { invocation_id: id, parent_invocation_id: null, root_invocation_id: id, depth: 1 };
+        const base = { desk: key, conversation: `t-${key}`, thread: { kind: "desk", key }, task_id: id, turn_index: 1, visibility: "private", delegation }, speaker = { role: "member", provider, model, identity, effort };
+        delegations.push({ ...delegation, desk: key, message: `${id}:prompt`, label: role, status: !over ? "running" : bad ? "failed" : "succeeded", swarm_role: lead === true ? "sub_boss" : null });
+        messages.push({ ...base, id: `${id}:prompt`, kind: "prompt", speaker: manager, to: [{ key, identity, effort }], time: at(turn[0]), text: task });
+        messages.push({ ...base, id: over ? `${id}:result` : `typing:${key}`, speaker, time: at(over ? turn[1] : turn[0]), reply_to: `${id}:prompt`, ...(!over ? { kind: "typing", text: "正在核对。" } : bad ? { kind: "notice", status: "failed", text: "失败", detail: "请求超时。" } : { kind: "reply", status: "succeeded", text: result }) });
+      }
+      return { seat: key, desk: key, identity };
+    };
+    const meeting = (id, name, on, number, [start, end]) => {
+      const live = now < end, seats = ["体验", "工程", "反方"].map((role, k) => person(`${id}-${k}`, role, on + k, start, [[start, end]], { room: id }));
+      rooms.push({ id, title: name, status: live ? "running" : "idle", shown: live, round: { number, order: "parallel", status: live ? "running" : "finished" }, pending_review: 0, board: 4, last_active: at(live ? start : end), seats });
+      messages.push({ round: number, conversation: id, thread: { kind: "room", id }, visibility: "public", id: `${id}:${number}`, kind: "prompt", speaker: manager, time: at(start), text: `${name}？各说一条理由。`, to: [{ key: "@all" }] });
+    };
+    const office = (older = []) => ({ group, label: manager.label, host: "claude", app: "claude-desktop", boss_effort: "high", title, project: "agentnave", project_key: "/work/agentnave", project_label: "agentnave", project_path: "/work/agentnave",
+      status: "running", updated: at(now), color: 0, live: true, conversations: [], ...(older.length ? { desks: desks.filter((d) => !older.includes(d.key)), optimized: { count: older.length, desks: desks.filter((d) => older.includes(d.key)) } } : limited(desks, false, rooms)),
+      rooms, delegations, messages: messages.sort((a, b) => Date.parse(a.time) - Date.parse(b.time)), handoff_from: [], members: [], isolated: [], isolated_count: 0 });
+    return { person, meeting, office };
+  }
+  // preview.html?mock&page=chat&scene=history: a supervisor's long day. Two of six leads are at work, six meetings were over long ago, and 83 people are from before that.
+  function historyOffice() {
+    const H = 3600, o = officeOf("history-office", "MCP 卡片功能梳理", (Date.now() - T0) / 1000), older = [];
+    for (const [i, [role, from, to]] of [["潮汐重做设计 A", 4.6, 3.4], ["潮汐重做设计 C", 4.3, 2.8], ["简洁扇形主题 Claude 版", 3.2, 2], ["潮汐与扇形 Neon 版", 1.6, 0.52], ["潮汐与扇形 Carbon 版", 0.79], ["潮汐重做设计 B", 0.2]].entries())
+      o.person(`lead-${i}`, role, i, -from * H, [[-from * H, to ? -to * H : Infinity]], { lead: true });
+    for (let i = 5; i >= 0; i--) o.meeting(`table-${i}`, ["会议桌真机检查", "会议桌字号复查", "会议桌大小复查"][i % 3], i, 1, [-(5.6 + i * 0.4) * H, -(5.5 + i * 0.4) * H]);
+    for (let i = 0; i < 83; i++) {
+      const from = -(10 + i * 0.3) * H, key = `old-${i}`;
+      older.push(key);
+      o.person(key, `${["独立评审", "截图比对", "深色核对", "缩放回归", "键盘焦点", "英文界面"][i % 6]} ${i + 1}`, i, from, [[from, from + 0.4 * H]], { lead: i % 5 === 0 || (i % 5 < 3 && `old-${i - (i % 5)}`), fails: () => i % 9 === 4 });
+    }
+    return o.office(older);
+  }
+  // &scene=churn: everyone keeps starting and stopping. Two leads with four members each, four people on their own, three meetings,
+  // eight from earlier; someone new joins at 18 s and one of the earlier is called again at 26 s.
+  function churnOffice() {
+    const now = (Date.now() - T0) / 1000, MIN = 60, o = officeOf("churn-office", "频繁开工收工", now), third = ([start]) => Math.round(start) % 3 === 0;
+    // At work for `on` seconds of every `every`.
+    const turns = (every, on, phase) => { const last = Math.floor((now + phase) / every); return [last - 2, last - 1, last].map((n) => [n * every - phase, n * every - phase + on]); };
+    for (const [i, [key, role, rhythm, more]] of [["lead-a", "界面组", [17, 7, 3], { lead: true }], ["solo-a", "文档同步", [9, 4, 1]], ["lead-b", "服务组", [23, 5, 9], { lead: true }], ["solo-b", "截图比对", [7, 3, 4], { fails: third }], ["solo-c", "发布说明", [13, 9, 2]], ["solo-d", "依赖检查", [11, 5, 8]]].entries()) o.person(key, role, i, (i * 4 - 52) * MIN, turns(...rhythm), more);
+    for (const [i, role] of ["深色核对", "键盘焦点", "窄窗口", "英文界面"].entries()) o.person(`a-${i}`, role, i, (i - 50) * MIN, turns(6 + i * 2, 3 + i, i * 2), { lead: "lead-a", asks: i === 1 });
+    for (const [i, role] of ["日志排查", "复现脚本", "压力测试", "回归测试"].entries()) o.person(`b-${i}`, role, i + 1, (i - 44) * MIN, turns(8 + i * 3, 4 + i, i * 3), { lead: "lead-b", fails: (turn) => i === 2 && third(turn) });
+    if (now >= 18) o.person("solo-e", "新来的评审", 2, 18, turns(12, 7, -18).filter(([start]) => start >= 18));
+    for (let i = 0; i < 8; i++) { const over = (i * 30 - 380) * MIN; o.person(`old-${i}`, `旧任务 ${i + 1}`, i, over - 20 * MIN, [[over - 300, over], ...(i === 3 && now >= 26 ? [[26, 33]] : [])]); }
+    for (const [i, [name, ...rhythm]] of [["列表该留几行", 15, 8, 2], ["会议放在哪", 19, 6, 10], ["按什么排序", 10, 4, 7]].entries()) { const turn = turns(...rhythm).at(-1); o.meeting(`talk-${i}`, name, i, 4 + Math.round((turn[0] + rhythm[2]) / rhythm[0]), turn); }
+    return o.office();
+  }
+
   function chats() {
     const w = world();
     const rows = w.groups
@@ -1562,6 +1619,10 @@ All checks passed!
       const { desks, rooms, messages, delegations, ...row } = swarmOffice(w);
       rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: DEMO ? plain(messages.at(-1)?.text || "").join(" ") : "Windows 托盘 · 等待答复" });
     }
+    if (["history", "churn"].includes(SCENE)) {
+      const { desks, rooms, messages, delegations, optimized, ...row } = SCENE === "history" ? historyOffice() : churnOffice();
+      rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: "界面组 · 进行中" });
+    }
     if (SCENE === "thread") {
       const { desks, rooms, messages, delegations, ...row } = threadOffice(w);
       rows.unshift({ ...row, desks_count: desks.length, rooms_count: rooms.length, conversations: delegations.length + rooms.length, preview: "浅色主题 · 等待答复" });
@@ -1572,6 +1633,8 @@ All checks passed!
   function chat(group) {
     const w = world();
     if (SCENE === "swarm" && group === "swarm-office") return swarmOffice(w);
+    if (SCENE === "history" && group === "history-office") return historyOffice();
+    if (SCENE === "churn" && group === "churn-office") return churnOffice();
     if (SCENE === "thread" && group === "thread-office") return threadOffice(w);
     const g = w.groups.find((x) => x.group === group);
     if (!g || !summaryOf(g, w).members.length) throw Object.assign(new Error("404"), { status: 404 });

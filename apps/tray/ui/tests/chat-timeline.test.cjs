@@ -884,7 +884,7 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
   const c = createTimelineEnv();
   c.load("office-look.js");
   const { prompt, typing, reply } = c.message;
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     c.api.clear();
     c.document.documentElement.dataset.officeTheme = theme;
     c.draw(prompt(), typing(undefined, "输出中", { doing: "tool:Read" }));
@@ -924,7 +924,7 @@ test("F1/F2/F3/F4: running bubble sign carries data-live until waiting/ended, ca
 test("only what somebody has to answer turns a bubble to asking: waiting for reports and working through them look like work", async () => {
   const c = createTimelineEnv(), { prompt, typing } = c.message;
   c.load("office-look.js");
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     c.document.documentElement.dataset.officeTheme = theme;
     for (const [data, look, text] of [
       [{ phase: "waiting_children" }, "run", "等待下级回报"],
