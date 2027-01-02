@@ -1,8 +1,8 @@
-/* The office's two themes (office-look.js): one office, of which only the material differs. First the colours, then what both
-   share, and at the end of each part what is tide's alone. chat.css draws the figure itself. A state has one colour everywhere,
-   that of theme.css, so whoever is at work is the same green as a line or a sign; but for the canvas in tide, where it is the
-   water itself that tells it. Whatever is no state (the supervisor, a role) wears the theme's --metal. appearance.js has settled
-   data-theme to light or dark before anything here is drawn. */
+/* The office's three themes (office-look.js): one office, of which only the material differs. First the colours, then what they share,
+   and at the end of each part what is tide's alone; what is fan's is at the end of the file. chat.css draws the figure itself. A state
+   has one colour everywhere, that of theme.css, so whoever is at work is the same green as a line or a sign; but for the canvas in tide,
+   where it is the water itself that tells it. Whatever is no state (the supervisor, a role) wears the theme's --metal. appearance.js has
+   settled data-theme to light or dark before anything here is drawn. */
 :root:root { /* clockwork: blackened nickel, its bevels bright; steel for what holds, gilt for what runs, blue for the hands, ruby for a pivot */
   --metal: var(--muted); --pro: #bda277;
   /* the lines, the wheels and what people sit at */
@@ -188,7 +188,7 @@
 .stage .room :is(.zone-title, .room-at) { background: var(--bg); box-shadow: 0 0 0 calc(3 * var(--u)) var(--bg); }
 .stage .room .room-at { position: relative; box-shadow: 0 calc(2 * var(--u)) 0 calc(1 * var(--u)) var(--bg); }
 .gear-more :is(.cog, .round) { fill: var(--bg); stroke: var(--idle-line); stroke-width: 2.2; }
-html:not([data-office-theme="tide"]) .gear-more .round, [data-office-theme="tide"] .gear-more :is(path, .groove) { display: none; }
+html:not([data-office-theme="tide"], [data-office-theme="fan"]) .gear-more .round, :is([data-office-theme="tide"], [data-office-theme="fan"]) .gear-more :is(path, .groove) { display: none; }
 .stage .bench { position: absolute; z-index: 21; left: var(--lx); top: var(--ly); display: block; width: 1px; height: 1px; overflow: visible; will-change: transform; }
 .stage .seat .card text { fill: var(--on-board); }
 .stage > .floor[data-compact-text] .seat .plate { display: none; }
@@ -500,3 +500,131 @@ svg.l-chair { overflow: visible; fill: none; stroke-linecap: round; stroke-linej
 /* where the laptop stands on it, which is a little higher or lower with each host: the shadow goes with it */
 .boss-zone .laptop::before { content: ""; position: absolute; left: 17%; right: 17%; top: 65%; height: 9.5%; border-radius: 50%; background: radial-gradient(closest-side, #000000b3, #00000066 62%, transparent); opacity: calc(var(--b-drop) + .25); }
 [data-office-theme="tide"] .boss-zone .laptop::before { opacity: .4; }
+
+/* ---- fan: thin circles and straight lines, and the members of a team as the leaves of a fan around their lead. Its greys are a little to
+   the blue and are its alone, and its desks warm in the light. A leaf has less of its state's colour in it than a wash elsewhere
+   (ui-typography.md): there are up to seven of them side by side, with faces on them. ---- */
+:root:root[data-office-theme="fan"] {
+  --metal: var(--muted); --pro: #bfa477;
+  --board: #222429; --on-board: #e6e6e6;
+  --fn-ink: #b8bcc4; --fn-hair: #2c2f36; --fn-ring-idle: #3f434c; --fn-dot: #585d68; --fn-wire-idle: #454952; --fn-aura: 30%;
+  --fn-slice-bg: #17191d; --fn-slice-hover: #21242a; --fn-slice-line: #2f333c; --fn-slice-idle: #4e535e;
+  /* the desk, its mat and its legs, the chair, the cup and the lamp, a meeting's table */
+  --fn-top: #2f3238; --fn-apron: #22252a; --fn-edge: #535863; --fn-edge-lo: #16181c; --fn-p0: #202328; --fn-p1: #181a1e;
+  --fn-leg: #4a4e57; --fn-leg-far: #30333a; --fn-ferrule: #8b8f99; --fn-c0: #3a3e46; --fn-c1: #2b2e35; --fn-c2: #1f2228; --fn-cframe: #525761;
+  --fn-mug: #cfd3da; --fn-mug-lo: #7a808c; --fn-lamp: #474c56; --fn-lamp-hi: #9aa0ad; --fn-lamp-glow: #f5d89a;
+  --fn-table-top: #2c2f36; --fn-table-line: #434752; --fn-cast: .44;
+}
+:root:root[data-office-theme="fan"][data-theme="light"] {
+  --pro: #94794a;
+  --board: #eaedf0; --on-board: #191919;
+  --fn-ink: #2b2e34; --fn-hair: #e4e7ec; --fn-ring-idle: #cfd4dc; --fn-dot: #9aa1ad; --fn-wire-idle: #b4bac4; --fn-aura: 56%;
+  --fn-slice-bg: #f7f8fa; --fn-slice-hover: #edf0f4; --fn-slice-line: #dce0e6; --fn-slice-idle: #c5cbd4;
+  --fn-top: #eeeae1; --fn-apron: #ded9ce; --fn-edge: #ffffff; --fn-edge-lo: #aba598; --fn-p0: #e3e6eb; --fn-p1: #d4d8e0;
+  --fn-leg: #b4b9c2; --fn-leg-far: #ced2d9; --fn-ferrule: #7e8490; --fn-c0: #e8eaee; --fn-c1: #d9dde4; --fn-c2: #c7ccd6; --fn-cframe: #b5bac4;
+  --fn-mug: #ffffff; --fn-mug-lo: #a6acb8; --fn-lamp: #dcd8ce; --fn-lamp-hi: #ffffff; --fn-lamp-glow: #f3ce7e;
+  --fn-table-top: #f4f5f7; --fn-table-line: #d4d8df; --fn-cast: .18;
+}
+/* where someone sits there is their own colour and no brushed steel */
+:root:root[data-office-theme="fan"] .stage .desk:not(.compact) > .frame { inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--glow-rest), var(--bg)) 12%, var(--bg) 68%); }
+:root:root[data-office-theme="fan"] .stage .desk:not(.compact) > .frame .mark { r: 96.9px; }
+[data-office-theme="fan"] .stage .desk[data-kind="lead"]:not(.compact) > .frame .mark { visibility: hidden; }
+:root:root[data-office-theme="fan"] .stage > .floor .worker .finished-face .head { background-color: color-mix(in srgb, var(--disc) var(--office-disc), var(--bg)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent); }
+
+/* the supervisor's dial (office-look.js, fanDial): the inner circle is theirs, and the outer one the state's */
+.fn-ground { fill: var(--bg); }
+.fn-disc { stop-color: color-mix(in srgb, var(--disc) var(--fn-aura), var(--bg)); }
+.fn-mood { stop-color: var(--mood); }
+.fn-glow { opacity: 0; transition: opacity 420ms ease-out; }
+.fn-state-ring { stroke: var(--fn-ring-idle); stroke-width: 1.7; transition: stroke 220ms ease-out, stroke-width 220ms ease-out; }
+.fn-quad { fill: var(--fn-dot); opacity: .75; }
+.fn-main-ring { stroke: var(--fn-ink); stroke-width: 2.3; }
+.fn-inner-hair { stroke: var(--fn-hair); stroke-width: .9; }
+.fn-sweep { will-change: transform; opacity: 0; transition: opacity 380ms ease-out; }
+.fn-sweep-arc { stroke: var(--run); stroke-width: 3.4; stroke-linecap: round; opacity: .88; }
+.fn-sweep-dot { fill: var(--run); stroke: var(--bg); stroke-width: 1.4; }
+.boss-zone[data-mood="working"] :is(.fn-glow, .fn-sweep) { opacity: 1; }
+.boss-zone[data-mood="working"] .fn-state-ring { stroke: var(--run); stroke-width: 2.3; }
+
+/* a lead and a direct report: a circle, and an arc that goes round on it while they are at work */
+[data-office-theme="fan"] .stage { --fn-tone: var(--fn-ring-idle); }
+[data-office-theme="fan"] .stage :is(.desk, .room)[data-tone="run"] { --fn-tone: var(--run); }
+[data-office-theme="fan"] .stage :is(.desk, .room)[data-tone="ask"] { --fn-tone: var(--ask); }
+[data-office-theme="fan"] .stage :is(.desk, .room)[data-tone="bad"] { --fn-tone: var(--bad); }
+[data-office-theme="fan"] .stage :is(.desk, .room):is([data-tone="done"], [data-tone="off"], [data-tone="wait"], [data-tone="none"]):is(:hover, :focus-visible, .sel) { --fn-tone: var(--muted); }
+.gear .fn-ring { fill: none; stroke: var(--fn-tone); stroke-width: 1.8; transition: stroke 220ms ease-out, stroke-width 220ms ease-out; }
+.gear .fn-ring-in { fill: none; stroke: var(--fn-hair); stroke-width: .9; }
+.gear .fn-ring-glow { fill: none; stroke: var(--run); stroke-width: 7; opacity: 0; transition: opacity 300ms ease-out; }
+[data-tone="run"] > .gear .fn-ring-glow { opacity: .14; }
+:is([data-tone="run"], [data-tone="ask"]) > .gear .fn-ring { stroke-width: 2.4; }
+[data-tone="bad"] > .gear .fn-ring { stroke-width: 2.3; stroke-dasharray: 46 14; stroke-dashoffset: -7; transform: rotate(calc(var(--turn, 0rad) + 30deg)); }
+:is(.desk:hover, .desk:focus-visible, .desk.sel) > .gear .fn-ring { stroke-width: 2.6; }
+.gear .fn-run-sweep { position: absolute; inset: 0; opacity: 0; pointer-events: none; transition: opacity 320ms ease-out; }
+[data-tone="run"] > .gear .fn-run-sweep { opacity: 1; }
+.gear .fn-run-arc { fill: none; stroke: var(--run); stroke-width: 3.3; stroke-linecap: round; }
+.gear .fn-run-dot { fill: var(--run); stroke: var(--bg); stroke-width: 1.3; }
+:root:not([data-still]) [data-tone="run"] > .gear .fn-run-sweep { will-change: transform; animation: turn 11s infinite linear; }
+[data-unseen] .fn-run-sweep { animation-play-state: paused; }
+
+/* a member: a leaf of the fan (office-gears.js, leaf), and its outer edge the state's */
+.gear-outline .fn-slice-body { fill: var(--fn-slice-bg); stroke: var(--fn-slice-line); stroke-width: 1.15; stroke-linejoin: round; transition: fill 200ms ease-out, stroke 200ms ease-out; }
+.gear-outline .fn-slice-arc { fill: none; stroke: var(--fn-slice-idle); stroke-width: 1.7; stroke-linecap: round; transition: stroke 220ms ease-out, stroke-width 360ms cubic-bezier(.34, 1.45, .5, 1); }
+.worker:is([data-tone="ask"], [data-tone="bad"]) > .gear-outline .fn-slice-body { fill: color-mix(in srgb, var(--fn-tone) 10%, var(--bg)); stroke: color-mix(in srgb, var(--fn-tone) 36%, var(--fn-slice-line)); }
+.worker[data-tone="run"] > .gear-outline .fn-slice-body { fill: color-mix(in srgb, var(--run) 11%, var(--bg)); stroke: color-mix(in srgb, var(--run) 36%, var(--fn-slice-line)); }
+.worker[data-tone="run"] > .gear-outline .fn-slice-arc { stroke: var(--run); stroke-width: 3.6; }
+.worker[data-tone="ask"] > .gear-outline .fn-slice-arc { stroke: var(--ask); stroke-width: 3.4; }
+.worker[data-tone="bad"] > .gear-outline .fn-slice-arc { stroke: var(--bad); stroke-width: 3.2; stroke-dasharray: 9 6; }
+.worker[data-kind="pro"]:is([data-tone="done"], [data-tone="off"]) > .gear-outline .fn-slice-arc { stroke: var(--pro); stroke-width: 2.1; }
+.worker[data-kind="review"]:is([data-tone="done"], [data-tone="off"]) > .gear-outline .fn-slice-arc { stroke: var(--muted); stroke-width: 2.1; stroke-dasharray: 4 4; }
+.worker:is(:hover, :focus-visible, .sel) > .gear-outline .fn-slice-body { fill: var(--fn-slice-hover); stroke: var(--muted); }
+.worker:is(:hover, :focus-visible, .sel)[data-tone="run"] > .gear-outline .fn-slice-body { fill: color-mix(in srgb, var(--run) 17%, var(--bg)); stroke: var(--run); }
+/* whoever has left is seen until they have closed (chat-office.js, spread) */
+.stage [data-gone] { pointer-events: none; }
+.stage .pod-more[data-gone] { display: inline-grid; }
+[data-office-theme="fan"] .stage .gear-more .round { fill: var(--fn-slice-bg); stroke: var(--fn-slice-line); stroke-width: 1.5; transition: fill 200ms ease-out, stroke 200ms ease-out; }
+[data-office-theme="fan"] .stage .pod-more:is(:hover, :focus-visible, [aria-expanded="true"]) .gear-more .round { fill: var(--fn-slice-hover); stroke: var(--ink); stroke-width: 1.8; }
+
+/* its lines: dotted, and in one piece with dots that go along it while someone is at work at its end */
+[data-office-theme="fan"] .strand { --part: var(--fn-wire-idle); }
+[data-office-theme="fan"] .strand.run { --part: var(--run); }
+[data-office-theme="fan"] .strand.ask { --part: var(--ask); }
+[data-office-theme="fan"] .strand.bad { --part: var(--bad); }
+.fn-wire .line path { stroke: var(--part); stroke-width: calc(1.3 * var(--u)); stroke-dasharray: calc(2.2 * var(--u)) calc(5.2 * var(--u)); stroke-linecap: round; transition: stroke 220ms ease-out, stroke-width 220ms ease-out; }
+.strand:is(.run, .ask) .fn-wire .line path { stroke-dasharray: none; stroke-width: calc(1.65 * var(--u)); }
+.strand.bad .fn-wire .line path { stroke-dasharray: calc(6 * var(--u)) calc(4.5 * var(--u)); stroke-width: calc(1.6 * var(--u)); }
+.fn-wire .line { left: 0; top: 50%; }
+.fn-wire > i { top: 50%; }
+.fn-wire .links, .fn-wire .pins { stroke: var(--part); stroke-linecap: round; opacity: 0; transition: opacity 280ms ease-out; }
+.fn-wire .links { stroke-width: calc(3.2 * var(--u)); }
+.fn-wire .pins { stroke-width: calc(6.5 * var(--u)); }
+.fn-wire .comes > b:not(.ride) { display: none; } /* what is said comes back beside them */
+.strand.run .fn-wire .goes .links { opacity: .95; }
+.strand.run .fn-wire .goes .pins { opacity: .2; }
+
+/* a meeting's table and the circle under it, and the sign beside text */
+.rack .fn-table-bed path { fill: none; stroke: var(--bg); stroke-width: var(--wide); stroke-linejoin: round; }
+.rack .fn-table-arc path { fill: none; stroke: var(--fn-tone); stroke-width: 2; stroke-linecap: round; transition: stroke 220ms ease-out; }
+.room[data-busy] .rack .fn-table-arc path { stroke-width: 2.5; }
+.pinion .fn-roller { fill: var(--bg); stroke: var(--fn-tone); stroke-width: 1.7; transition: stroke 220ms ease-out; }
+.pinion .fn-roller-tick { fill: none; stroke: var(--fn-tone); stroke-width: 1.4; stroke-linecap: round; opacity: .55; }
+[data-office-theme="fan"] .pinion .arbor { fill: var(--fn-tone); }
+.stage .room-more:is(:hover, :focus-visible, [aria-expanded="true"]) ~ .table .pinion .fn-roller { stroke: var(--ink); stroke-width: 2.2; }
+.bench .fn-table-top { fill: var(--fn-table-top); }
+.bench .fn-table-edge { stroke: var(--fn-table-line); stroke-width: 1.3; }
+.bench .fn-table-lip { stroke: var(--fn-table-line); stroke-width: 1; opacity: .85; }
+.sign .fn-mini-track { stroke-width: 1.3; opacity: .22; }
+.sign .fn-mini-arc { stroke-width: 1.75; }
+
+/* what people sit at (office-look.js, fanDesk, fanChair, and everyone's desk) */
+.fn-p0 { stop-color: var(--fn-p0); } .fn-p1 { stop-color: var(--fn-p1); } .fn-c0 { stop-color: var(--fn-c0); } .fn-c1 { stop-color: var(--fn-c1); } .fn-c2 { stop-color: var(--fn-c2); } .fn-light { stop-color: var(--fn-lamp-glow); }
+:is(.l-desk, .l-chair) .fn-cast { fill: #000; opacity: var(--fn-cast); }
+:is(.l-desk, .l-chair) .fn-leg { fill: var(--fn-leg); stroke: var(--fn-edge-lo); stroke-width: 1.1; } :is(.l-desk, .l-chair) .fn-leg.far { fill: var(--fn-leg-far); opacity: .85; } :is(.l-desk, .l-chair) .fn-ferrule { fill: var(--fn-ferrule); stroke: var(--fn-edge-lo); stroke-width: .9; }
+:is(.l-desk, .l-chair) .fn-apron { fill: var(--fn-apron); stroke: var(--fn-edge-lo); stroke-width: 1.2; } :is(.l-desk, .l-chair) .fn-top { fill: var(--fn-top); stroke: var(--fn-edge-lo); stroke-width: 1.2; }
+:is(.l-desk, .l-chair) .fn-top-hi { stroke: var(--fn-edge); stroke-width: 1.1; opacity: .75; } :is(.l-desk, .l-chair) .fn-brink { stroke: var(--fn-edge); stroke-width: 1.4; opacity: .85; }
+:is(.l-desk, .l-chair) .fn-pad { fill: url(#fn-pad); stroke: var(--fn-edge-lo); stroke-width: .8; opacity: .95; }
+:is(.l-desk, .l-chair) .fn-mug { fill: var(--fn-mug); stroke: var(--fn-mug-lo); stroke-width: 1; } :is(.l-desk, .l-chair) .fn-mug-handle { stroke: var(--fn-mug-lo); stroke-width: 2.4; } :is(.l-desk, .l-chair) .fn-mug-lip { fill: var(--fn-mug); stroke: var(--fn-mug-lo); stroke-width: .8; } :is(.l-desk, .l-chair) .fn-coffee { fill: #4a2e1d; }
+:is(.l-desk, .l-chair) .fn-lamp-base { fill: var(--fn-mug-lo); } :is(.l-desk, .l-chair) .fn-lamp-top { fill: var(--fn-lamp); stroke: var(--fn-edge-lo); stroke-width: .8; } :is(.l-desk, .l-chair) .fn-lamp-stem { stroke: var(--fn-ferrule); stroke-width: 2.1; }
+:is(.l-desk, .l-chair) .fn-lamp-shade { fill: var(--fn-lamp); stroke: var(--fn-edge-lo); stroke-width: 1; } :is(.l-desk, .l-chair) .fn-lamp-hi { stroke: var(--fn-lamp-hi); stroke-width: 1.5; opacity: .75; }
+:is(.l-desk, .l-chair) .fn-limb { fill: var(--fn-leg); stroke: var(--fn-edge-lo); stroke-width: 1; } :is(.l-desk, .l-chair) .fn-limb.far { fill: var(--fn-leg-far); opacity: .82; } :is(.l-desk, .l-chair) .fn-castor { fill: var(--fn-edge-lo); stroke: var(--fn-leg); stroke-width: .9; }
+:is(.l-desk, .l-chair) .fn-chair-frame { fill: var(--fn-cframe); stroke: var(--fn-edge-lo); stroke-width: 1.1; } :is(.l-desk, .l-chair) .fn-chair-arm { fill: var(--fn-cframe); stroke: var(--fn-edge-lo); stroke-width: 1; }
+:is(.l-desk, .l-chair) .fn-chair-pad { fill: url(#fn-seat); stroke: var(--fn-edge-lo); stroke-width: .9; } :is(.l-desk, .l-chair) .fn-chair-seam { stroke: var(--fn-edge-lo); stroke-width: 1; opacity: .38; }

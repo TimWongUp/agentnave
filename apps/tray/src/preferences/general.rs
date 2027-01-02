@@ -59,7 +59,7 @@ pub fn validate(field: &str, value: &Value) -> Result<(), String> {
         "language" => super::one_of(value, &["system", "zh", "en"], &name),
         "theme" => super::one_of(value, &["system", "light", "dark"], &name),
         "motion" => super::one_of(value, &["system", "reduce", "full"], &name),
-        "office_theme" => super::one_of(value, &["clockwork", "tide"], &name),
+        "office_theme" => super::one_of(value, &["clockwork", "tide", "fan"], &name),
         "tray_click" => super::one_of(value, &["panel", "office"], &name),
         "tray_font" => super::one_of(
             value,

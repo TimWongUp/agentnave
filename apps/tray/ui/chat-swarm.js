@@ -301,13 +301,13 @@ const ChatSwarm = (() => {
   function stand(rec, team) {
     const { lead, workers } = team, had = rec.shown, focus = globalThis.document?.activeElement, node = (key) => state.deskRecs.get(key).el;
     ({ places: rec.shown, others: rec.others } = shown(workers, had));
-    const tide = OfficeGears.wet() && Orbit.on(); // there nobody fades in or is just gone (OfficeGears, pose)
-    if (tide && had && canAnimate()) for (const key of had) if (!rec.shown.includes(key) && state.deskRecs.has(key)) OfficeGears.part(node(key), rec.el);
+    // In tide and in fan nobody fades in, nor is just gone (OfficeGears, pose; Orbit, spread).
+    if (OfficeGears.wet() && had && canAnimate()) for (const key of had) if (!rec.shown.includes(key) && state.deskRecs.has(key)) OfficeGears.part(node(key), rec.el);
     reconcile(rec.grid, [node(lead.key), ...rec.shown.map(node)]);
-    if (had && !tide && canAnimate()) for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
+    if (had && !OfficeGears.flat() && canAnimate()) for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
     const ask = rec.others.filter((d) => tone(d) === "ask").length, n = rec.others.length;
     setHidden(rec.more, !n);
-    setText(rec.moreText, `+${n}`);
+    if (n) setText(rec.moreText, `+${n}`); // it is still seen as it goes
     setText(rec.moreMark, ask ? "?" : "");
     setAttr(rec.more, "data-tone", ask ? "ask" : null);
     const say = [L(`另有 ${n} 位成员`, `${n} more members`), ask && L(`${ask} 位待答复`, `${ask} waiting for an answer`)].filter(Boolean).join(L("，", ", "));

@@ -17,6 +17,7 @@ const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "whi
 // Colours written outside theme.css: "file" -> literal -> why it is no token.
 const SHORE = "the sand, water and piles tide's desks and tables are made of", STEEL = "the steel and nickel silver clockwork is made of", GILT = "clockwork's gilt: a wheel, a setting, a pillar, an hour, and the thin line of a specialist", BLUED = "clockwork's blued steel: hands and springs", STONE = "a jewel a pivot of clockwork's turns in", LEATHER = "the leather of the supervisor's chair and pad", GLASS = "the glass over the balance on the supervisor's desk", TEA = "what is in the cup there", SHEEN = "the light on clockwork's metal, and the shadow under it", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
 const SEA = "the sea in tide, one and the same wherever it has come to: its depth, its edge, its foam, and its colour in words", EBB = "what it leaves or lays bare there: slack water, sand, a reef, and a question and a failure in the colours of those", AFLOAT = "what floats there: a buoy, a bottle with a letter, a shell, a piece of a wreck, and the glass float under a table", ISLAND = "the supervisor's island in tide, and the moon over it", SUITE = "the sea glass, limestone, stoneware and shell the supervisor sits at in tide";
+const SLATE = "fan's greys a little to the blue, and its furniture, warm in the light", LAMP = "the light of the lamp on the supervisor's desk in fan", PALE = "the thin line of a specialist in fan";
 const CHARACTERS = Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"]));
 const LITERALS = {
   "chat.css": { "#fff": "the white a brand's logo is drawn on" },
@@ -43,6 +44,7 @@ const LITERALS = {
     "#7a5a2c": AFLOAT, "#f8e6c4": AFLOAT, "#e3b876": AFLOAT, "#35210a": AFLOAT, "#b9e6d8": AFLOAT, "#0a2a33": AFLOAT, "#f4e6bf": AFLOAT, "#f3dccb": AFLOAT, "#7a5148": AFLOAT, "#a87f63": AFLOAT, "#2c1812": AFLOAT, "#2f5a66": AFLOAT, "#1b343d": AFLOAT, "#3f8191": AFLOAT, "#d8f2f6": AFLOAT, "#ecc98f": AFLOAT, "#a8722c": AFLOAT, "#553609": AFLOAT, "#f0cd92": AFLOAT, "#d9f2e6": AFLOAT, "#1d5a62": AFLOAT, "#fbeec6": AFLOAT, "#fff3e8": AFLOAT, "#a06a58": AFLOAT, "#a67655": AFLOAT, "#4f2a1b": AFLOAT, "#f4fbfb": AFLOAT, "#d5ebed": AFLOAT, "#93c6cf": AFLOAT,
     "#0f4257": ISLAND, "#08263b": ISLAND, "#041320": ISLAND, "#1f7f93": ISLAND, "#23211d": ISLAND, "#2b4a52": ISLAND, "#1f88a3": ISLAND, "#a4dcf3": ISLAND, "#effbff": ISLAND, "#020a10": ISLAND, "#7fe0f2": ISLAND, "#8d8674": ISLAND, "#06090b": ISLAND, "#d6f1fa": ISLAND, "#4d7f93": ISLAND, "#1f4152": ISLAND, "#fffdf4": ISLAND, "#f3ecd9": ISLAND, "#b9ad94": ISLAND, "#1b2a36": ISLAND, "#fff3cf": ISLAND, "#4cc3cf": ISLAND, "#1b8fb4": ISLAND, "#d5f1dc": ISLAND, "#fbf4e6": ISLAND, "#a5824e": ISLAND, "#6fd6dc": ISLAND, "#0a5570": ISLAND, "#a98b58": ISLAND, "#dfe8ea": ISLAND, "#bfe6ee": ISLAND, "#3f86a3": ISLAND, "#fbf3e2": ISLAND, "#d3bd95": ISLAND, "#7fa3b8": ISLAND, "#001824": ISLAND, "#00141f": ISLAND,
     "#7fc0d8": SUITE, "#47889f": SUITE, "#2a5f77": SUITE, "#2f8fb4": SUITE, "#14506c": SUITE, "#d6f4ff": SUITE, "#0c2b3b": SUITE, "#a3a7a9": SUITE, "#767b80": SUITE, "#444a51": SUITE, "#1f252b": SUITE, "#33393f": SUITE, "#c3cbd0": SUITE, "#cfd0cc": SUITE, "#2c7ea3": SUITE, "#d9cda9": SUITE, "#a5825a": SUITE, "#10151a": SUITE, "#c9f1ff": SUITE, "#e9e1d8": SUITE, "#b9bcc6": SUITE, "#a793a2": SUITE, "#6f8790": SUITE, "#39434b": SUITE, "#232d38": SUITE, "#e9fdff": SUITE, "#2d7f9c": SUITE, "#f3fcfd": SUITE, "#c3e8ef": SUITE, "#8fcfde": SUITE, "#58b5cf": SUITE, "#1f86a8": SUITE, "#2f7b94": SUITE, "#fffdf7": SUITE, "#ece4d3": SUITE, "#bfb299": SUITE, "#94866b": SUITE, "#c3b595": SUITE, "#fbf7ee": SUITE, "#3d9cc0": SUITE, "#f3e3b8": SUITE, "#b98f5f": SUITE, "#8b6a36": SUITE, "#fffaf1": SUITE, "#f6e3da": SUITE, "#e3d3de": SUITE, "#b9d3d6": SUITE, "#a48f86": SUITE, "#8d6f74": SUITE, "#3f9ab5": SUITE, "#0a1a20": SUITE,
+    "#bfa477": PALE, "#222429": SLATE, "#b8bcc4": SLATE, "#2c2f36": SLATE, "#3f434c": SLATE, "#585d68": SLATE, "#454952": SLATE, "#17191d": SLATE, "#21242a": SLATE, "#2f333c": SLATE, "#4e535e": SLATE, "#2f3238": SLATE, "#22252a": SLATE, "#535863": SLATE, "#16181c": SLATE, "#202328": SLATE, "#181a1e": SLATE, "#4a4e57": SLATE, "#30333a": SLATE, "#8b8f99": SLATE, "#3a3e46": SLATE, "#2b2e35": SLATE, "#1f2228": SLATE, "#525761": SLATE, "#cfd3da": SLATE, "#7a808c": SLATE, "#474c56": SLATE, "#9aa0ad": SLATE, "#f5d89a": LAMP, "#434752": SLATE, "#eaedf0": SLATE, "#191919": SLATE, "#2b2e34": SLATE, "#e4e7ec": SLATE, "#cfd4dc": SLATE, "#9aa1ad": SLATE, "#b4bac4": SLATE, "#f7f8fa": SLATE, "#edf0f4": SLATE, "#dce0e6": SLATE, "#c5cbd4": SLATE, "#eeeae1": SLATE, "#ded9ce": SLATE, "#aba598": SLATE, "#e3e6eb": SLATE, "#d4d8e0": SLATE, "#b4b9c2": SLATE, "#ced2d9": SLATE, "#7e8490": SLATE, "#e8eaee": SLATE, "#d9dde4": SLATE, "#c7ccd6": SLATE, "#b5bac4": SLATE, "#a6acb8": SLATE, "#dcd8ce": SLATE, "#f3ce7e": LAMP, "#f4f5f7": SLATE, "#d4d8df": SLATE, "#4a2e1d": TEA,
   },
   "laptop.js": { "#2a2b30": "the drawn laptop" },
   "chat-office.js": CHARACTERS,
@@ -52,6 +54,7 @@ const LITERALS = {
 const MIXES = {
   "panel.css::body.glass": "the system's own glass is under it",
   "chat.css::.tp-im .msg.boss > :is(.bub, .more)": "a tint of the green bubble, no grey",
+  'office-look.css:::root:root[data-office-theme="fan"] .stage > .floor .worker .finished-face .head': "the edge of a face, over any character's colour",
   "hosts.css::.spin": "the track of a spinner in any text's colour",
   "onboarding.css::.ob-spin": "the track of a spinner in any text's colour",
 };
@@ -110,12 +113,12 @@ test("text and signs can be read on the grounds they stand on", () => {
   }
 });
 
-test("the names at a meeting can be read on its table, in either theme", () => {
+test("the names at a meeting can be read on its table, in every theme", () => {
   const css = rules(read("office-look.css")), own = (selector) => Object.fromEntries(css.filter(([one]) => one === selector).flatMap(([, body]) => declarations(body)));
-  const root = ":root:root", light = ':root[data-theme="light"]', tide = `${root}[data-office-theme="tide"]`;
+  const root = ":root:root", light = ':root[data-theme="light"]', tide = `${root}[data-office-theme="tide"]`, fan = `${root}[data-office-theme="fan"]`;
   assert.equal(own(":is(.l-desk, .bench) .board").fill, "var(--board)");
   assert.equal(own(".stage .seat .card text").fill, "var(--on-board)");
-  for (const [name, palette, blocks] of [["clockwork, dark", DARK, [root]], ["clockwork, light", LIGHT, [root, light]], ["tide, dark", DARK, [root, tide]], ["tide, light", LIGHT, [root, light, tide, `${tide}[data-theme="light"]`]]]) {
+  for (const [name, palette, blocks] of [["clockwork, dark", DARK, [root]], ["clockwork, light", LIGHT, [root, light]], ["tide, dark", DARK, [root, tide]], ["tide, light", LIGHT, [root, light, tide, `${tide}[data-theme="light"]`]], ["fan, dark", DARK, [root, fan]], ["fan, light", LIGHT, [root, light, fan, `${fan}[data-theme="light"]`]]]) {
     const all = Object.assign({}, ...blocks.map(own));
     const hex = (value) => {
       const [, token] = /^var\((--[\w-]+)\)$/.exec(value) || [];

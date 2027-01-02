@@ -1058,7 +1058,7 @@ All checks passed!
   const displayTitleOf = (g) => g.convs.find((c) => c.mode === "task")?.title || g.convs[0]?.title || "";
 
   // preview.html?mock&page=chat&scene=swarm&theme=dark&restart
-  // Also &style=clockwork|tide · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
+  // Also &style=clockwork|tide|fan · &busy (direct reports hand in after 8 s, fail after 11 s, start after 14 s) · &busy=12 (twelve at
   // work, nobody ends) · &effort (every level at once, under a supervisor whose model names one) · &asks (several questions) ·
   // &long (long names) · &unnamed (leads and direct reports given no name, by what their briefs begin with) · &meet=3,6 (a meeting for each number of seats) with &phase=run|review|idle, or all of them in turn.
   // The first steer is already visible. A second one arrives, then gets a late ACK.

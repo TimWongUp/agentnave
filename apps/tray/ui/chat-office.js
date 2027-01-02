@@ -1651,11 +1651,7 @@ const COMPACT_PLATES = {
 // when it sets off, and the blocks, which push and pull one another and are worked out frame by frame.
 const CAMERA = { pull: 160, drag: 21.7, time: 0.68 };
 const HANG = { pull: 170, drag: 18, push: 85, tie: 20, line: 60, near: 34, mass: 5 }; // tie: to the neighbours; line: to the supervisor, who weighs `mass`
-// A spring let go `a` from its rest with speed `v`: where it is after t seconds, and how fast.
-function swing(a, v, t, { pull, drag }) {
-  const z = drag / 2, w = Math.sqrt(pull - z * z), b = (v + z * a) / w, e = Math.exp(-z * t), c = Math.cos(w * t), s = Math.sin(w * t);
-  return [e * (a * c + b * s), e * ((b * w - z * a) * c - (a * w + z * b) * s)];
-}
+const swing = (...how) => OfficeGears.sprung(...how); // in seconds
 // One step of dt seconds for blocks hanging side by side at their places { x, y, reach }, each off by { dx, dy } with a
 // speed { vx, vy }. Neighbours draw each other along a little, and so does the line between each and the supervisor, the
 // one with a `mass`; two that come too near push each other away. One that is `held` goes where the hand puts it. At
@@ -1679,6 +1675,44 @@ function sway(bodies, dt) {
     a.dx += a.vx * dt; a.dy += a.vy * dt;
     if (Math.hypot(a.vx, a.vy) > 2 || Math.hypot(fx, fy) > 20) busy = true;
   });
+  return busy;
+}
+
+// The members of a team in fan are the leaves of one: each is so far open, and where it stands follows from how wide all of them
+// are. So every gap is the same at any moment, whoever opens pushes the others along, and whoever closes draws them in. All of it
+// hangs on springs, which go on from where they are and as fast as they are whenever someone else comes or goes.
+const LEAF = { pull: 150, drag: 13, after: 0.045, all: { pull: 110, drag: 15.5 } }; // after: seconds between two that open together; all: a whole team that turns to another side, which hardly swings
+const poised = (x) => ({ x, v: 0, to: x });
+function spring(s, dt, by = LEAF) {
+  if (s.x === s.to && !s.v) return false;
+  const [off, v] = swing(s.x - s.to, s.v, dt, by), near = Math.abs(off) < 0.0012 && Math.abs(v) < 0.02;
+  Object.assign(s, near ? { x: s.to, v: 0 } : { x: s.to + off, v });
+  return !near;
+}
+// `at` the middle of the members, `half` of a place, `tail` half of the one their number has; `flip` the way they are read.
+// Where everyone is, `ahead` seconds from now if nothing pulled. The first and the last of its way a leaf is narrower than its
+// spring has it, and what that leaves, or how far the spring swings past nothing, is shared by all: so nobody stops with a jerk
+// as the one beside them has closed.
+const slim = (x, by = 0.4) => (x >= by ? x : x <= 0 ? 0 : (x * x * (2 * by - x)) / (by * by));
+function leaves({ at, half, tail, flip, list }, ahead = 0) {
+  const now = (s) => s.x + s.v * ahead, place = now(half), cells = list.filter((one) => !one.count);
+  const all = cells.reduce((sum, one) => sum + now(one.open), 0), seen = cells.reduce((sum, one) => sum + slim(now(one.open)), 0), share = seen > 1e-4 ? Math.max(0, all / seen) : 1;
+  let edge = now(at) - flip * seen * share * place;
+  return list.map((one) => {
+    const open = slim(now(one.open)), own = open * (one.count ? now(tail) : share * place), a = edge + flip * own + now(one.off);
+    edge += 2 * flip * own;
+    return { one, a, half: own, open };
+  });
+}
+function unfold(fan, dt) {
+  let busy = spring(fan.at, dt, LEAF.all);
+  for (const s of [fan.half, fan.tail]) busy = spring(s, dt) || busy;
+  for (const one of fan.list) {
+    const late = Math.min(one.wait, dt);
+    one.wait -= late;
+    busy = spring(one.off, dt, LEAF.all) || busy;
+    busy = (one.wait > 0 || spring(one.open, dt - late)) || busy;
+  }
   return busy;
 }
 
@@ -1903,7 +1937,7 @@ const Orbit = (() => {
 
   // ---- placing the blocks
   const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
-  const crowd = (node) => [...node.querySelectorAll(".worker:not(.gone)")];
+  const crowd = (node) => [...node.querySelectorAll(".worker")].filter((desk) => desk.parentNode !== node); // who has left stands beside them, in tide their image (OfficeGears.part) and in fan they themselves (keep)
   const countOf = (node) => { const more = node.querySelector(".pod-more"); return more && !more.hidden ? more : null; }; // the number of a team's others, if it has any
   const isRoom = (node) => node.classList.contains("room");
   const seatsOf = (node) => [...node.querySelectorAll(".seat:not(.seat-ghost)")];
@@ -2079,10 +2113,116 @@ const Orbit = (() => {
   // Where each small wheel meets the large one.
   function engage(node, { turn, cells, Z }, people, lead, flip) {
     node.mesh = people.map((desk, i) => {
-      const th = turn + flip * cells[i], far = OfficeGears.apart(Z), half = OfficeGears.FACE / 2;
-      Object.assign(desk.style, { left: `${(lead[0] + far * Math.cos(th) - half).toFixed(1)}px`, top: `${(lead[1] + far * Math.sin(th) - half).toFixed(1)}px` });
+      const th = turn + flip * cells[i];
+      stand(desk, lead, th, Z);
       return { host: desk, th };
     });
+  }
+  function stand(desk, lead, th, Z = OfficeGears.TEETH.lead) {
+    const far = OfficeGears.apart(Z), half = OfficeGears.FACE / 2;
+    Object.assign(desk.style, { left: `${(lead[0] + far * Math.cos(th) - half).toFixed(1)}px`, top: `${(lead[1] + far * Math.sin(th) - half).toFixed(1)}px` });
+  }
+  // ---- a team as a fan (`leaves`). Whoever has left is kept beside the team until they have closed.
+  const fans = new Map(); // a team's node -> its fan
+  const turnBy = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const gone = (node, on) => { setAttr(node, "data-gone", on ? "" : null); node.inert = on; };
+  // Whether all who stand in a team are leaves of it already.
+  const mustered = (node) => { const list = fans.get(node)?.list.filter((one) => one.open.to && !one.count) || [], people = crowd(node); return list.length === people.length && people.every((desk) => list.some(({ host }) => host === desk)); };
+  function shed(node, one) {
+    const { host } = one;
+    if (!host) return;
+    OfficeGears.unleaf(host);
+    if (host.hasAttribute("data-gone")) { gone(host, false); if (!one.count && host.parentNode === node) { OfficeGears.bare(host); host.remove(); } }
+    one.host = null;
+  }
+  function furl(node) {
+    for (const one of fans.get(node)?.list || []) shed(node, one);
+    fans.delete(node);
+  }
+  // Whoever was just taken out of a team comes back beside it, before their wheel is taken off them.
+  function keep(spots) {
+    for (const [node, { list }] of fans) if (spots.has(node)) for (const { host, count } of list) if (host && !count && !host.isConnected) { gone(host, true); node.append(host); }
+  }
+  function spread(node, spot, lively, stood) {
+    if (!OfficeGears.fan()) return furl(node);
+    const lead = [spot.fx - spot.x, spot.fy - spot.y], people = node.mesh || [], more = spot.more && countOf(node), ths = people.map(({ th }) => th);
+    const flip = (Math.abs(Math.cos(spot.turn)) > Math.SQRT1_2 ? Math.cos(spot.turn) < 0 : Math.sin(spot.turn) > 0) ? -1 : 1;
+    const half = OfficeGears.fanHalf(ths.length > 1 && Math.abs(turnBy(ths[1] - ths[0])) / 2), tail = more && ths.length ? spot.more[0] - spot.cells.at(-1) - half : half;
+    const was = fans.get(node), opens = lively && (was || !stood), fan = was || { list: [] }, fresh = !was || !lively;
+    const before = was && new Map([0, 0.001].flatMap((ahead, i) => leaves(was, ahead).map(({ one, a }) => [i ? one.off : one, a])));
+    const old = fan.list, known = new Map(old.filter(({ host }) => host).map((one) => [one.host, one]));
+    let late = 0;
+    const enter = (host, th, count, r) => {
+      const one = known.get(host) || { host, count, off: poised(0), open: poised(opens ? 0 : 1), wait: opens ? LEAF.after * late++ : 0 };
+      one.open.to = 1;
+      if (host.hasAttribute("data-gone")) gone(host, false);
+      return Object.assign(one, { th, r });
+    };
+    const list = people.map(({ host, th }) => enter(host, th, false));
+    // Whoever comes back to another place than they are leaving opens there, and does not cross the others to get to it.
+    let last = -1;
+    for (const one of list) {
+      const i = old.indexOf(one), closing = one.closing && one.open.x < 0.5;
+      if (i >= 0 && i < last && closing) { Object.assign(one, { open: { x: 0, v: 0, to: 1 }, off: poised(0) }); before.delete(one); }
+      last = Math.max(last, i);
+      one.closing = false;
+    }
+    if (more) list.push(enter(more, spot.turn + flip * spot.more[0], true, spot.more[1]));
+    // Whoever has left closes where they stood: after the same neighbour as before.
+    old.forEach((one, i) => {
+      if (list.includes(one)) return;
+      if (!lively || !one.open.x) return shed(node, one);
+      one.open.to = one.wait = 0;
+      one.closing = true;
+      if (one.count) gone(one.host, true);
+      else if (one.host && one.host.parentNode !== node) { OfficeGears.unleaf(one.host); gone(one.host, false); one.host = null; } // they stand somewhere else by now
+      list.splice(i ? list.indexOf(old.slice(0, i).findLast((prev) => list.includes(prev))) + 1 : 0, 0, one);
+    });
+    Object.assign(fan, { lead, flip, list });
+    for (const [name, to] of [["at", spot.turn], ["half", half], ["tail", tail]]) fan[name] = fresh ? poised(to) : Object.assign(fan[name], { to });
+    fan.at.x = spot.turn + turnBy(fan.at.x - spot.turn);
+    if (fresh) for (const one of list) Object.assign(one, { off: poised(0) }, !opens && { open: poised(1), wait: 0 });
+    else {
+      // Nobody is anywhere else than a moment ago, nor any faster, even where the row now runs the other way.
+      const now = leaves(fan), soon = leaves(fan, 0.001);
+      now.forEach(({ one, a }, i) => {
+        if (!before.has(one)) return;
+        const off = turnBy(before.get(one) - a), v = turnBy(before.get(one.off) - soon[i].a - off) / 0.001;
+        if (Math.abs(off) > 1e-5 || Math.abs(v) > 1e-3) { one.off.x += off; one.off.v += v; }
+      });
+    }
+    fans.set(node, fan);
+    for (const { one, a } of leaves(fan)) if (!one.count && one.host?.hasAttribute("data-gone")) { one.th = a; stand(one.host, lead, a); }
+    fan.still = [fan.at, fan.half, fan.tail, ...list.flatMap((one) => [one.open, one.off])].every((s) => s.x === s.to && !s.v);
+    if (fresh || list.length !== old.length) fan.young = 3;
+    show(node, fan);
+  }
+  function show(node, fan) {
+    for (const { one, a, half, open } of leaves(fan)) {
+      const { host, th, r } = one;
+      if (!host) continue;
+      const on = Math.abs(a - th) < 1e-9 || Math.abs(turnBy(a - th)) < 1e-6 ? th : a;
+      if (!one.count) OfficeGears.leaf(host, { th, a: on, half, open });
+      else {
+        host.style.translate = on === th ? "" : `${(r * (Math.cos(a) - Math.cos(th))).toFixed(2)}px ${(r * (Math.sin(a) - Math.sin(th))).toFixed(2)}px`;
+        host.style.scale = open === 1 ? "" : open.toFixed(4);
+      }
+    }
+  }
+  // All fans `dt` seconds on, or at once where they belong. Says whether any still moves.
+  function fanning(dt, free) {
+    let busy = false;
+    for (const [node, fan] of fans) {
+      if (fan.still) continue;
+      // A frame that took long, as the one that makes somebody does, is not made up for: that would be a leap.
+      const moves = unfold(fan, free ? Math.min(dt, fan.young-- > 0 ? 1 / 60 : 1 / 30) : 60);
+      for (const one of fan.list) if (!one.open.to && !one.open.x) shed(node, one);
+      fan.list = fan.list.filter((one) => one.open.to || one.open.x);
+      show(node, fan);
+      fan.still = !moves;
+      busy ||= moves;
+    }
+    return busy;
   }
   // The large wheel of a block: around a lead or a direct report.
   const hub = (node) => (node.classList.contains("pod") ? node.querySelector(".desk:not(.worker)") : node);
@@ -2145,6 +2285,7 @@ const Orbit = (() => {
     sizes.unobserve(node);
     roomed.delete(node); // its width and height go as well
     dressed.delete(node);
+    furl(node);
     if (node.classList.contains("pod")) for (const desk of node.querySelectorAll(".desk")) desk.style.left = desk.style.top = "";
     for (const name of ["left", "top", "width", "height", "transform", "zoom", "scale", "translate"]) node.style[name] = "";
     layers.delete(node);
@@ -2168,9 +2309,9 @@ const Orbit = (() => {
     const all = [el.boss, ...blocks, ...(rest ? [rest] : [])];
     // While the camera is on its way only someone who has no place yet is worth laying out for;
     // but its name is put as it stands there again, for updateDesk and ChatSwarm have just written it anew.
-    // In tide that is a member as well, or the number of the others: each comes out of the ring at once, and not when the camera has arrived.
-    const fresh = (node) => node.classList.contains("pod") && (crowd(node).some((desk) => !desk.gear) || Boolean(countOf(node)) !== Boolean(node.rest));
-    owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node)) && !(OfficeGears.wet() && blocks.some(fresh));
+    // In tide and in fan that is whoever joins a team or leaves it as well, or the number of the others: the water and the fan do not wait for the camera.
+    const fresh = (node) => node.classList.contains("pod") && (OfficeGears.fan() ? !mustered(node) : OfficeGears.wet() && (crowd(node).some((desk) => !desk.gear) || Boolean(countOf(node)) !== Boolean(node.rest)));
+    owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node)) && !blocks.some(fresh);
     if (owed) {
       standNames(blocks);
       return settle(quiet);
@@ -2212,11 +2353,13 @@ const Orbit = (() => {
     placed.clear();
     for (const entry of spots) placed.set(...entry);
     world.toggleAttribute("data-many", blocks.length > 5);
+    if (lively && OfficeGears.fan()) keep(spots);
     turnGears(spots, quiet);
+    for (const [node, spot] of spots) if (node.classList.contains("pod")) spread(node, spot, lively, before.has(node));
     wire(blocks, enteringRooms, quiet);
     for (const node of enteringRooms) enterRoom(node);
     for (const body of bodies.values()) hang(body);
-    if ([...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
+    if ([...fans.values()].some((fan) => !fan.still) || [...bodies.values()].some((body) => body.dx || body.dy || body.vx || body.vy)) wake();
     settle(!drawn || quiet);
     standNames(blocks);
     fitSeatCards();
@@ -2302,7 +2445,7 @@ const Orbit = (() => {
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {
     const more = countOf(node)?.dataset.tone;
-    const tones = isRoom(node) ? [node.dataset.tone] : (node.classList.contains("pod") ? [...node.querySelectorAll(".desk:not(.gone)")] : [node]).map((desk) => desk.dataset.tone).concat(more || []);
+    const tones = isRoom(node) ? [node.dataset.tone] : (node.classList.contains("pod") ? [hub(node), ...crowd(node)].filter(Boolean) : [node]).map((desk) => desk.dataset.tone).concat(more || []);
     return ["run", "ask", "bad"].filter((tone) => tones.includes(tone) && (tone !== "bad" || tones[0] === "bad")).join(" ") || "rest";
   };
   // The line to each block, made once and patched after that. It lies on the way between the two middles; wherever the two are
@@ -2325,7 +2468,7 @@ const Orbit = (() => {
       const strand = strands.get(to), gear = isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
       // It goes with the room it leads to (foldRoom).
       const over = to.classList.contains("closing");
-      const parts = () => [strand.node, strand.foot.node];
+      const parts = () => [strand.node, strand.foot.node].filter((part, i) => !i || part.firstChild); // in fan a line has no foot
       if (!over) { for (const run of strand.fold || []) run.cancel(); strand.fold = null; }
       else if (canAnimate()) strand.fold ||= parts().map((part) => part.animate({ opacity: [1, 0] }, { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" }));
       const entering = Boolean(enteringRooms?.has(to));
@@ -2401,6 +2544,7 @@ const Orbit = (() => {
     if (free) for (let i = 0, steps = Math.ceil(dt * 240); i < steps; i++) busy = sway(all, dt / steps);
     if (!busy) for (const body of all) if (!body.held && (!free || !held)) Object.assign(body, { dx: 0, dy: 0, vx: 0, vy: 0 });
     for (const body of all) hang(body);
+    if (fanning(dt, free)) moving = true;
     last = busy || moving ? time : 0; // at rest nothing asks for another frame
     if (!last && !held) for (const { node } of strands.values()) OfficeGears.reach(node);
     if (last) wake();

@@ -626,6 +626,11 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
   assert.ok(runs.every((r) => !node.belt.runs.includes(r.node)), "only the message speeds up");
   at(1900);
   const before = table.bench.at(1900).a;
+  // In fan the dots go one way on a line of their own, and the table does as before.
+  root.dataset.officeTheme = "fan";
+  G.recut();
+  assert.equal(node.belt.strips.length, 1);
+  near(table.bench.at(1900).a, before, 1e-9, "changing theme during startup keeps the angle");
   root.dataset.officeTheme = "tide";
   G.recut();
   // Water runs one way, whatever it leads to: nothing of it goes to and fro with the table any more, and the table does as before.
@@ -645,7 +650,7 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
 });
 
 test("a chain that only walks is never cut, as a cut costs a surface on every frame, and yet nothing of it is past the wheel", () => {
-  for (const theme of ["clockwork", "tide"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
+  for (const theme of ["clockwork", "tide", "fan"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
     const { G, host, runs, root, at } = gears(), node = host("strand"), what = `${theme}, ${long} at ${u}`, tide = theme === "tide";
     root.dataset.officeTheme = theme;
     const spec = { long, from: 254, to: 148.5, u }, cut = () => node.querySelector(".chain").classList.contains("hurries");
@@ -679,13 +684,13 @@ test("a chain that only walks is never cut, as a cut costs a surface on every fr
     assert.ok(shown(step, long + 41.7), what);
   }
   const css = readFileSync(`${__dirname}/../office-look.css`, "utf8").replace(/\/\*[\s\S]*?\*\//g, ""), cuts = new Set();
-  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\.(chain|stream|strand|waves|sw-[\w-]+)\b/.test(selector) && /overflow(-x)?: (?!visible)|clip-path|mask/.test(body)) cuts.add(selector.trim());
+  for (const [, selector, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) if (/\.(chain|stream|strand|waves|(?:sw|fn)-[\w-]+)\b/.test(selector) && /overflow(-x)?: (?!visible)|clip-path|mask/.test(body)) cuts.add(selector.trim());
   // Tide's are where its edge is on the way, the two halves it comes round a ring in, which are there only meanwhile, and the mouth in the supervisor's sea, in which nothing moves.
   assert.deepEqual([...cuts].sort(), [".chain.hurries", ".sw-half", ".sw-neck", ".sw-tide.cut"]);
 });
 
 test("a table that gets shorter and longer again before that is over keeps the edge it has now", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const { G, host, runs, root } = gears(), table = host("table"), scene = host("mscene"), edges = () => [...table.querySelectorAll(".rack b")[0].children];
     root.dataset.officeTheme = theme;
     const seat = (n) => G.bench(table, G.meeting(n), { on: true, scene });
@@ -779,7 +784,7 @@ test("with less motion wanted no message moves and the chain lies still", () => 
 });
 
 test("a table of another size is made anew where it is, goes on as it was, and its wheel is under it", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const { G, host, root } = gears(), table = host("table"), scene = host("mscene");
     root.dataset.officeTheme = theme;
     G.bench(table, G.meeting(3, 175, 1.3), { on: true, scene });
