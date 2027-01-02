@@ -1827,6 +1827,7 @@ const Orbit = (() => {
   const placed = new Map(); // node -> its place
   const feet = h("i.strand-feet", { "aria-hidden": "true" }); // what the lines are clamped to the supervisor's dial with: over all of the lines, and under everyone
   world.insertBefore(feet, el.wires.nextSibling);
+  const mouths = h("i.strand-mouths", { "aria-hidden": "true" }); // and in tide where the water leaves their sea: over the edge of it
   const layers = new WeakMap(); // node -> { dense }: how much larger than in the world it is painted (sharpen)
   const on = () => world.dataset.layout === "orbit";
   const visible = () => on() && stage.clientWidth > 0 && stage.clientHeight > 0;
@@ -2017,7 +2018,7 @@ const Orbit = (() => {
 
   // ---- placing the blocks
   const sizes = new ResizeObserver(() => requestAnimationFrame(() => place()));
-  const crowd = (node) => [...node.querySelectorAll(".worker")];
+  const crowd = (node) => [...node.querySelectorAll(".worker:not(.gone)")];
   const countOf = (node) => { const more = node.querySelector(".pod-more"); return more && !more.hidden ? more : null; }; // the number of a team's others, if it has any
   const isRoom = (node) => node.classList.contains("room");
   const seatsOf = (node) => [...node.querySelectorAll(".seat:not(.seat-ghost)")];
@@ -2178,10 +2179,12 @@ const Orbit = (() => {
     reachOf(node, spot, workerAngles);
     node.style.setProperty("--mx", `${(50 + 50 * Math.cos(mark)).toFixed(1)}%`);
     node.style.setProperty("--my", `${(50 + 50 * Math.sin(mark)).toFixed(1)}%`);
+    node.rest = null;
     if (spot.more) {
       const moreBtn = countOf(node);
       const turn = spot.turn + flip * spot.more[0], r = spot.more[1];
       Object.assign(moreBtn.style, { left: `${(lead[0] + r * Math.cos(turn)).toFixed(1)}px`, top: `${(lead[1] + r * Math.sin(turn)).toFixed(1)}px` });
+      node.rest = { host: moreBtn, th: turn, r };
       OfficeGears.moreGear(moreBtn);
       const labelLen = (moreBtn.querySelector?.("span")?.textContent || moreBtn.textContent || "").trim().length;
       setAttr(moreBtn, "data-plain", labelLen * 9 * (text || TEXT[0]) > 64 ? "" : null);
@@ -2208,7 +2211,7 @@ const Orbit = (() => {
       if (!spot.Z) continue;
       const host = hub(node);
       const small = (spot.cells.length ? node.mesh : []).map(({ host, th }) => ({ host, th, on: host.dataset.tone === "run" }));
-      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), turn: spot.turn, small, calm });
+      OfficeGears.set(host, { Z: spot.Z, on: host.dataset.tone === "run" || small.some(({ on }) => on), turn: spot.turn, small, more: node.rest, calm });
     }
   }
   function enterRoom(node) {
@@ -2280,7 +2283,9 @@ const Orbit = (() => {
     const all = [el.boss, ...blocks, ...(rest ? [rest] : [])];
     // While the camera is on its way only someone who has no place yet is worth laying out for;
     // but its name is put as it stands there again, for updateDesk and ChatSwarm have just written it anew.
-    owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node));
+    // In tide that is a member as well, or the number of the others: each comes out of the ring at once, and not when the camera has arrived.
+    const fresh = (node) => node.classList.contains("pod") && (crowd(node).some((desk) => !desk.gear) || Boolean(countOf(node)) !== Boolean(node.rest));
+    owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node)) && !(OfficeGears.wet() && blocks.some(fresh));
     if (owed) {
       standNames(blocks);
       return settle(quiet);
@@ -2412,7 +2417,7 @@ const Orbit = (() => {
   // A line has two things to say, and each keeps its own place on it: somebody there is at work, and somebody there asks.
   const toneOf = (node) => {
     const more = countOf(node)?.dataset.tone;
-    const tones = isRoom(node) ? [node.dataset.tone] : (node.classList.contains("pod") ? [...node.querySelectorAll(".desk")] : [node]).map((desk) => desk.dataset.tone).concat(more || []);
+    const tones = isRoom(node) ? [node.dataset.tone] : (node.classList.contains("pod") ? [...node.querySelectorAll(".desk:not(.gone)")] : [node]).map((desk) => desk.dataset.tone).concat(more || []);
     return ["run", "ask", "bad"].filter((tone) => tones.includes(tone) && (tone !== "bad" || tones[0] === "bad")).join(" ") || "rest";
   };
   // The line to each block, made once and patched after that. It lies on the way between the two middles; wherever the two are
@@ -2420,30 +2425,38 @@ const Orbit = (() => {
   const strands = new Map();
   function wire(blocks, enteringRooms, quiet = false) {
     routes.clear();
+    if (!OfficeGears.wet()) mouths.remove();
+    else if (mouths.parentNode !== el.boss) el.boss.append(mouths);
     const calm = !drawn || quiet || !canAnimate();
     const ends = new Set(blocks);
     for (const [to, { node }] of strands) if (!ends.has(to)) { OfficeGears.slack(node); node.remove(); strands.get(to).foot.node.remove(); strands.delete(to); }
     for (const to of blocks) {
       routes.set(to, el.boss);
-      if (to.classList.contains("pod")) for (const desk of crowd(to)) routes.set(desk, to.querySelector(".desk:not(.worker)"));
+      if (to.classList.contains("pod")) for (const desk of [...crowd(to), ...[...to.querySelectorAll(":scope > .gone")].map(({ from }) => from)]) routes.set(desk, to.querySelector(".desk:not(.worker)"));
       if (!strands.has(to)) {
         strands.set(to, { node: h("i.strand"), foot: { node: h("i.strand-foot") } });
         el.wires.append(strands.get(to).node);
-        feet.append(strands.get(to).foot.node);
       }
       const strand = strands.get(to), gear = isRoom(to) ? to.querySelector(".table").bench : hub(to).gear;
-      setClass(strand.node, `strand ${toneOf(to)}`);
       // It goes with the room it leads to (foldRoom).
       const over = to.classList.contains("closing");
-      const parts = () => [strand.node, strand.foot.node].filter((part, i) => !i || part.firstChild); // tide's line has no foot
+      const parts = () => [strand.node, strand.foot.node];
       if (!over) { for (const run of strand.fold || []) run.cancel(); strand.fold = null; }
       else if (canAnimate()) strand.fold ||= parts().map((part) => part.animate({ opacity: [1, 0] }, { duration: FOLD_MS, delay: HOLD_MS, easing: motionEaseOut(), fill: "forwards" }));
       const entering = Boolean(enteringRooms?.has(to));
       // From behind the supervisor's dial to behind the wheel it drives: it runs while that turns.
+      const tide = OfficeGears.wet(), home = tide ? mouths : feet, tone = (isRoom(to) ? to : hub(to)).dataset.tone;
+      if (strand.foot.node.parentNode !== home) home.append(strand.foot.node);
+      // In tide there is water round whoever is at work or waits for an answer, and round a lead as long as one of theirs has some: it comes to
+      // them from there. It only moves round who is at work, and runs down the channel for anyone who is.
+      const works = isRoom(to) ? gear.on : tone === "run", small = to.mesh || [], helped = !isRoom(to) && small.some(({ host }) => ["run", "ask"].includes(host.dataset.tone));
+      const water = { level: works || tone === "ask" || helped ? 2 : 0, still: !works, ...(isRoom(to) ? { bench: gear } : { gear, small }) };
+      setClass(strand.node, `strand ${toneOf(to)}${tide && gear.on ? " flows" : ""}`);
+      setClass(strand.foot.node, `strand-foot${tide && !gear.on ? " slack" : ""}`);
       const end = endOf(placed.get(to)), whole = Math.round(Math.hypot(...end));
       strand.aim = Number(Math.atan2(end[1], end[0]).toFixed(4)); // which way it points at rest
       if (strand.long !== whole) strand.node.style.width = `${(strand.long = whole)}px`;
-      OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.case, to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, bench: isRoom(to) ? gear : null, calm, enter: entering, dock: strand.foot.node, aim: strand.aim, tail: tailOf(to, strand) });
+      OfficeGears.belt(strand.node, { long: whole, from: RING.boss + RING.case, to: OfficeGears.wheel(gear.z || gear.plan.z).root, u: text, on: gear.on, bench: isRoom(to) ? gear : null, calm, enter: entering, dock: strand.foot.node, aim: strand.aim, tail: tailOf(to, strand), water: { ...water, at: strand.aim + Math.PI } });
       if (entering && typeof strand.node.animate === "function")
         for (const part of parts()) moves(part.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ROOM_FADE_MS, easing: ROOM_FADE_EASE, fill: "backwards" }));
     }
@@ -2455,10 +2468,13 @@ const Orbit = (() => {
     return over > 0 ? -Math.sign(off) * Math.min(over + 8, REACH) : 0;
   }
 
-  // What the supervisor and a block say goes along the chain between them. A lead and its members have none, and nothing shows it.
+  // What the supervisor and a block say goes along the chain between them. A lead and its members have none, and nothing shows it; in tide
+  // the water round the two is one.
   function carry(kind, from, to, delay) {
     const back = strands.has(from), strand = strands.get(back ? from : to);
     if (strand) OfficeGears.send(strand.node, kind, back, delay);
+    else if (from.classList.contains("worker")) OfficeGears.pass(from, kind, true, delay);
+    else OfficeGears.pass(to, kind, false, delay);
   }
 
   // ---- the blocks hang at their places on springs, the supervisor in the middle as well, only heavier. A block is off its
@@ -2476,9 +2492,9 @@ const Orbit = (() => {
     const { long, foot } = strand, { wet, tail = 0 } = strand.node.belt || {}, boss = bodies.get(el.boss), X = x + hook[0] + dx - boss.dx, Y = y + hook[1] + dy - boss.dy, whole = Math.hypot(X, Y) || 1, aim = Math.atan2(Y, X), turn = `rotate(${aim.toFixed(4)}rad)`;
     const off = whole - long, from = wet ? clamp(off, -RING.boss, RING.boss) : off, tight = (whole - from) / long;
     move(strand.node, `translate3d(${(boss.dx + (X / whole) * from).toFixed(2)}px, ${(boss.dy + (Y / whole) * from).toFixed(2)}px, 0px) ${turn}${Math.abs(tight - 1) > 1e-4 ? ` scaleX(${tight.toFixed(4)})` : ""}`);
-    if (wet) return;
-    const keep = !isRoom(node) && hub(node)?.gear?.el.keep, by = aim - strand.aim; // on the wheel, where the chain goes in
+    const keep = isRoom(node) ? wet && node.querySelector(".table")?.bench?.door : hub(node)?.gear?.el.keep, by = aim - strand.aim; // on the wheel, where the chain goes in
     if (keep) move(keep, Math.abs(by) > 1e-3 ? `rotate(${by.toFixed(4)}rad)` : "");
+    if (wet) { move(foot.node, turn); return OfficeGears.drift(strand.node, from); } // it is on the supervisor, and goes where they go
     // The foot goes round the supervisor's dial and never leaves it. Who is so near that the line is all under them and the dial needs
     // none: it would fly round as they pass the middle. Nor does anyone so far off that its end would show.
     move(foot.node, `translate3d(${boss.dx.toFixed(2)}px, ${boss.dy.toFixed(2)}px, 0px) ${turn}`);
@@ -2522,6 +2538,8 @@ const Orbit = (() => {
     strands.clear();
     el.wires.replaceChildren();
     feet.replaceChildren();
+    mouths.remove();
+    mouths.replaceChildren();
     world.style.transform = shown = "";
     hidePeek();
     for (const node of world.querySelectorAll("[data-detail]")) setAttr(node, "data-detail", null);

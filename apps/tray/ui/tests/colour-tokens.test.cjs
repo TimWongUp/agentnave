@@ -16,6 +16,7 @@ const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "whi
 
 // Colours written outside theme.css: "file" -> literal -> why it is no token.
 const SHORE = "the sand, water and piles tide's desks and tables are made of", STEEL = "the steel and nickel silver clockwork is made of", GILT = "clockwork's gilt: a wheel, a setting, a pillar, an hour, and the thin line of a specialist", BLUED = "clockwork's blued steel: hands and springs", STONE = "a jewel a pivot of clockwork's turns in", LEATHER = "the leather of the supervisor's chair and pad", GLASS = "the glass over the balance on the supervisor's desk", TEA = "what is in the cup there", SHEEN = "the light on clockwork's metal, and the shadow under it", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
+const SEA = "the sea in tide, one and the same wherever it has come to: its depth, its edge, its foam, and its colour in words", EBB = "what it leaves or lays bare there: slack water, sand, a reef, and a question and a failure in the colours of those", AFLOAT = "what floats there: a buoy, a bottle with a letter, a shell, a piece of a wreck, and the glass float under a table", ISLAND = "the supervisor's island in tide, and the moon over it", SUITE = "the sea glass, limestone, stoneware and shell the supervisor sits at in tide";
 const CHARACTERS = Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"]));
 const LITERALS = {
   "chat.css": { "#fff": "the white a brand's logo is drawn on" },
@@ -35,8 +36,13 @@ const LITERALS = {
     "#dfe9f5": GLASS, "#6f87a5": GLASS,
     "#4a2c1b": TEA,
     "#00000066": SHEEN, "#000000b3": SHEEN, "#fff": SHEEN, "#000": SHEEN,
-    "#8ba3ae": TIDE, "#dfe7ea": TIDE, "#0b1215": TIDE, "#b9cdd6": TIDE, "#8fb0bd": TIDE, "#a9c4ce": TIDE, "#738c97": TIDE, "#fffef8": TIDE, "#7d98a4": TIDE, "#3f5b67": TIDE, "#e8f0f3": TIDE, "#a9bfc8": TIDE,
+    "#8ba3ae": TIDE, "#b9cdd6": TIDE, "#738c97": TIDE, "#3f5b67": TIDE,
     "#1f5c74": SHORE, "#f4f8f5": SHORE, "#3b8aa6": SHORE, "#cdbd9a": SHORE, "#7d6e54": SHORE, "#a8977a": SHORE, "#2f6277": SHORE, "#14262d": SHORE, "#7fb8cb": SHORE, "#a8d4e2": SHORE, "#0f3543": SHORE, "#ffffff": SHORE, "#66b2ca": SHORE, "#f3e5c5": SHORE, "#a88f60": SHORE, "#d6c197": SHORE, "#6fb0c4": SHORE, "#42697a": SHORE, "#4b8296": SHORE,
+    "#0d566f": SEA, "#1f87a6": SEA, "#57c3d8": SEA, "#17566b": SEA, "#86dcf0": SEA, "#d9f6ff": SEA, "#6fcbe2": SEA, "#1b4450": SEA, "#126a98": SEA, "#2b9cc2": SEA, "#9fe0e4": SEA, "#a5d6e4": SEA, "#0c628f": SEA, "#0b5c8a": SEA, "#b9cfd3": SEA,
+    "#1c5263": EBB, "#5f9fb0": EBB, "#64a5b6": EBB, "#c99a5b": EBB, "#3a352b": EBB, "#85775a": EBB, "#a8987a": EBB, "#7d7460": EBB, "#7c4e46": EBB, "#c98a7e": EBB, "#6d413a": EBB, "#ffe3dc": EBB, "#cfe6ea": EBB, "#7fb0bd": EBB, "#b07a35": EBB, "#efe3c8": EBB, "#b8a070": EBB, "#a88c58": EBB, "#9f9171": EBB, "#e3b9ae": EBB, "#a5564a": EBB, "#d9b17a": EBB, "#d4968a": EBB, "#85561a": EBB, "#9a4b40": EBB,
+    "#7a5a2c": AFLOAT, "#f8e6c4": AFLOAT, "#e3b876": AFLOAT, "#35210a": AFLOAT, "#b9e6d8": AFLOAT, "#0a2a33": AFLOAT, "#f4e6bf": AFLOAT, "#f3dccb": AFLOAT, "#7a5148": AFLOAT, "#a87f63": AFLOAT, "#2c1812": AFLOAT, "#2f5a66": AFLOAT, "#1b343d": AFLOAT, "#3f8191": AFLOAT, "#d8f2f6": AFLOAT, "#ecc98f": AFLOAT, "#a8722c": AFLOAT, "#553609": AFLOAT, "#f0cd92": AFLOAT, "#d9f2e6": AFLOAT, "#1d5a62": AFLOAT, "#fbeec6": AFLOAT, "#fff3e8": AFLOAT, "#a06a58": AFLOAT, "#a67655": AFLOAT, "#4f2a1b": AFLOAT, "#f4fbfb": AFLOAT, "#d5ebed": AFLOAT, "#93c6cf": AFLOAT,
+    "#0f4257": ISLAND, "#08263b": ISLAND, "#041320": ISLAND, "#1f7f93": ISLAND, "#23211d": ISLAND, "#2b4a52": ISLAND, "#1f88a3": ISLAND, "#a4dcf3": ISLAND, "#effbff": ISLAND, "#020a10": ISLAND, "#7fe0f2": ISLAND, "#8d8674": ISLAND, "#06090b": ISLAND, "#d6f1fa": ISLAND, "#4d7f93": ISLAND, "#1f4152": ISLAND, "#fffdf4": ISLAND, "#f3ecd9": ISLAND, "#b9ad94": ISLAND, "#1b2a36": ISLAND, "#fff3cf": ISLAND, "#4cc3cf": ISLAND, "#1b8fb4": ISLAND, "#d5f1dc": ISLAND, "#fbf4e6": ISLAND, "#a5824e": ISLAND, "#6fd6dc": ISLAND, "#0a5570": ISLAND, "#a98b58": ISLAND, "#dfe8ea": ISLAND, "#bfe6ee": ISLAND, "#3f86a3": ISLAND, "#fbf3e2": ISLAND, "#d3bd95": ISLAND, "#7fa3b8": ISLAND, "#001824": ISLAND, "#00141f": ISLAND,
+    "#7fc0d8": SUITE, "#47889f": SUITE, "#2a5f77": SUITE, "#2f8fb4": SUITE, "#14506c": SUITE, "#d6f4ff": SUITE, "#0c2b3b": SUITE, "#a3a7a9": SUITE, "#767b80": SUITE, "#444a51": SUITE, "#1f252b": SUITE, "#33393f": SUITE, "#c3cbd0": SUITE, "#cfd0cc": SUITE, "#2c7ea3": SUITE, "#d9cda9": SUITE, "#a5825a": SUITE, "#10151a": SUITE, "#c9f1ff": SUITE, "#e9e1d8": SUITE, "#b9bcc6": SUITE, "#a793a2": SUITE, "#6f8790": SUITE, "#39434b": SUITE, "#232d38": SUITE, "#e9fdff": SUITE, "#2d7f9c": SUITE, "#f3fcfd": SUITE, "#c3e8ef": SUITE, "#8fcfde": SUITE, "#58b5cf": SUITE, "#1f86a8": SUITE, "#2f7b94": SUITE, "#fffdf7": SUITE, "#ece4d3": SUITE, "#bfb299": SUITE, "#94866b": SUITE, "#c3b595": SUITE, "#fbf7ee": SUITE, "#3d9cc0": SUITE, "#f3e3b8": SUITE, "#b98f5f": SUITE, "#8b6a36": SUITE, "#fffaf1": SUITE, "#f6e3da": SUITE, "#e3d3de": SUITE, "#b9d3d6": SUITE, "#a48f86": SUITE, "#8d6f74": SUITE, "#3f9ab5": SUITE, "#0a1a20": SUITE,
   },
   "laptop.js": { "#2a2b30": "the drawn laptop" },
   "chat-office.js": CHARACTERS,
@@ -49,8 +55,10 @@ const MIXES = {
   "hosts.css::.spin": "the track of a spinner in any text's colour",
   "onboarding.css::.ob-spin": "the track of a spinner in any text's colour",
 };
-// The one place where a tier is another: what lies on the chat's ground or in a bubble is one step off that.
-const RESCOPED = new Set(["chat.css::.tp-im.tp-chat .tl", "chat.css::.tp-im :is(.msg, .note.said) > .bub", "chat.css::.tp-im .msg.boss > :is(.bub, .more)"]);
+// The one place where a tier is another: what lies on the chat's ground or in a bubble is one step off that. And the one where a state has
+// another colour: on the canvas in tide it is the water itself that tells it, so its words have the colour of that (ADR-0173).
+const CANVAS = ':root:root[data-office-theme="tide"] .stage > .floor[data-layout="orbit"]', THEIRS = `${CANVAS} :is(.desk, .room, .pod, .strand)`, BY_DAY = THEIRS.replace('"tide"]', '"tide"][data-theme="light"]');
+const RESCOPED = new Set([...[CANVAS, THEIRS, BY_DAY].map((one) => `office-look.css::${one}`), "chat.css::.tp-im.tp-chat .tl", "chat.css::.tp-im :is(.msg, .note.said) > .bub", "chat.css::.tp-im .msg.boss > :is(.bub, .more)"]);
 
 const files = (dir, ext) => fs.readdirSync(path.join(UI, dir)).filter((name) => name.endsWith(ext)).map((name) => path.posix.join(dir, name));
 const CSS = files(".", ".css").filter((name) => name !== "theme.css");
@@ -116,6 +124,17 @@ test("the names at a meeting can be read on its table, in either theme", () => {
       return a ? `#${[1, 3, 5].map((i) => Math.round((parseInt(hex(a).slice(i, i + 2), 16) * share + parseInt(hex(b).slice(i, i + 2), 16) * (100 - share)) / 100).toString(16).padStart(2, "0")).join("")}` : value;
     };
     assert.ok(contrast(hex("var(--on-board)"), hex("var(--board)")) >= 4.5, `${name}: ${hex("var(--on-board)")} on ${hex("var(--board)")}`);
+  }
+});
+
+test("on tide's canvas a state has the colours of the water, in which it can be read as well, and nowhere else", () => {
+  const css = rules(read("office-look.css")), own = (selector) => Object.fromEntries(css.filter(([one]) => one === selector).flatMap(([, body]) => declarations(body)));
+  const tide = ':root:root[data-office-theme="tide"]', dark = { ...own(tide), ...own(THEIRS) }, light = { ...dark, ...own(`${tide}[data-theme="light"]`), ...own(BY_DAY) };
+  assert.deepEqual([own(CANVAS), Object.keys(own(THEIRS)), Object.keys(own(BY_DAY))], [{ "--run": "var(--sw-ink)" }, ["--ask", "--ask-text", "--bad"], ["--ask", "--ask-text", "--bad"]]);
+  for (const [name, t, { bg }] of [["dark", dark, DARK], ["light", light, LIGHT]]) {
+    for (const token of ["--sw-ink", "--ask-text", "--bad"]) assert.ok(contrast(t[token], bg) >= 4.5, `${name} ${token} ${contrast(t[token], bg)}`);
+    assert.ok(contrast(t["--ask"], bg) >= 3, `${name} --ask ${contrast(t["--ask"], bg)}`);
+    for (const ground of ["buoy", "rock"]) assert.ok(contrast(t[`--on-${ground}`], t[`--${ground}`]) >= 4.5, `${name}: a mark on --${ground} ${contrast(t[`--on-${ground}`], t[`--${ground}`])}`);
   }
 });
 

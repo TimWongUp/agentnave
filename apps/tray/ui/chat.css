@@ -840,10 +840,7 @@ html[data-on-battery="true"][data-battery-still="true"] :is(.fig, .fig *, .fig *
 .stage .boss-zone :is(.boss-ring, .side-sec, button) { pointer-events: auto; }
 .stage .boss-zone :is(.boss-ring, .scene, .zone-h .r) { position: absolute; left: 0; right: 0; margin: 0 auto; }
 .stage .boss-zone .label { position: absolute; z-index: 2; left: 0; right: 0; top: var(--name); display: flex; flex-direction: column; align-items: center; gap: calc(1.5 * var(--u)); margin: 0 auto; pointer-events: none; }
-.stage .boss-ring { z-index: -1; --halo: var(--line-strong); top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 3.5px solid var(--ink); border-radius: 50%;
-  background: radial-gradient(circle at 50% 44%, color-mix(in srgb, var(--disc) var(--office-aura), var(--bg)) 12%, var(--bg) 68%); }
-.stage [data-mood="working"] .boss-ring { --halo: var(--run); }
-.stage [data-mood="review"] .boss-ring { --halo: var(--ask); }
+.stage .boss-ring { z-index: -1; top: 0; box-sizing: border-box; width: calc(2 * var(--R)); height: calc(2 * var(--R)); border: 3.5px solid transparent; border-radius: 50%; } /* its place alone: what is seen there is the theme's (office-look.css, .trim) */
 .stage .boss-zone :is(.st, .cli, .zone-h .r) { width: max-content; max-width: calc(1.56 * var(--R)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stage .boss-zone .st { --rim: var(--muted); position: static; box-sizing: border-box; max-width: var(--line2, calc(1.36 * var(--R))); height: auto; margin: 0; padding: 0; border-radius: 0; background: none; font-size: calc(12 * var(--u)); font-weight: var(--fw-regular); line-height: calc(16 * var(--u)); color: var(--rim); }
 .stage .boss-zone[data-mood="working"] .st { --rim: var(--run); }

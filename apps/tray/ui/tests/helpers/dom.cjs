@@ -24,6 +24,7 @@ function createDocument() {
     }
     get children() { return this.childNodes.filter((node) => node instanceof Element); }
     get firstChild() { return this.children[0]; }
+    get firstElementChild() { return this.children[0] || null; }
     get lastChild() { return this.children.at(-1); }
     get textContent() { return this.childNodes.map((node) => (node instanceof Element ? node.textContent : node.text)).join(""); }
     set textContent(text) { this.replaceChildren(String(text)); }
@@ -43,15 +44,16 @@ function createDocument() {
       node.parentNode = this;
       return node;
     }
-    append(...nodes) { this.childNodes.push(...nodes.map((node) => this.adopt(node))); }
+    append(...nodes) { const added = nodes.map((node) => this.adopt(node)); this.childNodes.push(...added); } // one that was here already goes to the end
     appendChild(node) { this.append(node); return node; }
-    prepend(...nodes) { this.childNodes.unshift(...nodes.map((node) => this.adopt(node))); }
+    prepend(...nodes) { const added = nodes.map((node) => this.adopt(node)); this.childNodes.unshift(...added); }
     insertBefore(node, before) {
       const child = this.adopt(node);
       const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;
       this.childNodes.splice(at, 0, child);
       return node;
     }
+    after(...nodes) { const added = nodes.map((node) => this.parentNode.adopt(node)), all = this.parentNode.childNodes; all.splice(all.indexOf(this) + 1, 0, ...added); }
     replaceChildren(...nodes) {
       for (const node of this.children) node.parentNode = null;
       this.childNodes = [];

@@ -28,9 +28,8 @@
   --im-raised: var(--fill); /* what lies on the chat's ground: one step off it */
   --im-inner: var(--fill-strong); /* a quote, code or a table's head in the bubble */
   --im-boss: #3eb575;
-  /* How much of a character's colour is in the disc behind it, and in the glow of the supervisor's ring. */
+  /* How much of a character's colour is in the disc behind it. */
   --office-disc: 25%;
-  --office-aura: 34%;
   /* eight manager colours (identity only; status is always a dot plus a word) */
   --m0: #6ea8ff;
   --m1: #a88bff;
@@ -122,7 +121,6 @@
   --im-inner: var(--fill);
   --im-boss: #95ec69;
   --office-disc: 62%;
-  --office-aura: 78%;
   /* eight manager colours (identity only; status is always a dot plus a word) */
   --m0: #2f6fe0;
   --m1: #7a54e0;
@@ -175,7 +173,6 @@
     --im-inner: var(--fill);
     --im-boss: #95ec69;
     --office-disc: 62%;
-    --office-aura: 78%;
     /* eight manager colours (identity only; status is always a dot plus a word) */
     --m0: #2f6fe0;
     --m1: #7a54e0;
