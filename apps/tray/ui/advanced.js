@@ -37,8 +37,6 @@
   let ruleOpenError = null; // { path, message }: why a rules file did not open, shown on its row.
   let customSeed = null; // What the editor was filled with to start from; dropped again if left as it is.
   let customTouched = false; // The editor holds text of its own rather than what is saved.
-  let pendingRulesLanguage = null;
-  let languageBusy = false; // The rules are being rewritten in the language picked.
   const LATER = "later"; // Stands for the bosses connected later, which take the document's `preset`.
   const expandedRoles = new Set();
   const orchestrationShown = () => orchestrationDraft || orchestration?.document;
@@ -63,14 +61,11 @@
   const enabledGroups = (doc) => doc?.enabled_roles ?? roleCatalog().filter((role) => role.legacy_enabled).map((role) => role.group);
   const withCustomText = (doc) => (typeof doc.custom === "string" ? { ...doc, custom: customRoleText(doc.custom) } : doc);
   const orchestrationWanted = () => withCustomText(orchestrationShown());
-  // Our generated lines in the rules language and in the other one: a custom text copied before the
-  // language changed keeps the lines it has, which still follow the seats and the picker.
-  const lineSets = (presets) => [presets, presets.other_language].filter(Boolean);
   // The custom text with the generated role and image lines of the seat table, and our dispatch
   // sentences in the wording of whoever picks the seats; the user's own lines stay as typed.
   function customRoleText(text, doc = seatView(), picker = pickerOf()) {
     const presets = orchestration?.presets || {};
-    const sections = lineSets(presets).flatMap((set) => [...Object.values(set.role_sections || {}), ...Object.values(set.role_sections_medium || {}), set.image_generation || ""]);
+    const sections = [...Object.values(presets.role_sections || {}), ...Object.values(presets.role_sections_medium || {}), presets.image_generation || ""];
     const generated = new Set(sections.flatMap((section) => section.split("\n").filter(Boolean)));
     const swap = (line) => specialistLines(line, picker);
     const base = text.split("\n").filter((line) => !generated.has(line.replace(/\r$/, ""))).map(swap).join("\n").trimEnd();
@@ -178,18 +173,16 @@
     // Same order as apply_specialists in rules/catalog.rs: a text copied while the extension was off
     // first gets the wording the lines below look for.
     const active = presets.specialists !== false && presets.has_configured_bots !== false && orchestrationShown()?.auto_specialists !== false;
-    for (const set of lineSets(presets)) {
-      const clauses = set.specialists_off || [];
-      for (const { on, off } of clauses) text = text.replaceAll(off, on);
-      const target = (active ? set.picker_lines : set.named_picker_lines)?.[picker];
-      if (!target) continue;
-      for (const variants of [set.picker_lines, set.named_picker_lines]) {
-        for (const lines of Object.values(variants || {})) {
-          lines.forEach((line, i) => { if (target[i]) text = text.replaceAll(line, target[i]); });
-        }
+    const clauses = presets.specialists_off || [];
+    for (const { on, off } of clauses) text = text.replaceAll(off, on);
+    const target = (active ? presets.picker_lines : presets.named_picker_lines)?.[picker];
+    if (!target) return text;
+    for (const variants of [presets.picker_lines, presets.named_picker_lines]) {
+      for (const lines of Object.values(variants || {})) {
+        lines.forEach((line, i) => { if (target[i]) text = text.replaceAll(line, target[i]); });
       }
-      if (presets.specialists === false) for (const { on, off } of clauses) text = text.replaceAll(on, off);
     }
+    if (presets.specialists === false) for (const { on, off } of clauses) text = text.replaceAll(on, off);
     return text;
   }
 
@@ -453,58 +446,6 @@
     if (focusKey) box.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
   }
 
-  // The language of what the App writes into the supervisors' rules files, apart from the interface
-  // language. Only Sync may change a host file.
-  async function saveRulesLanguage(language) {
-    if (languageBusy || !orchestration) return;
-    languageBusy = true;
-    renderRulesLanguage();
-    try {
-      const data = await postJson("/app/orchestration/language", { language });
-      loadSeq++;
-      pendingRulesLanguage = null;
-      orchestration.rules_language = data.rules_language;
-      takeRules(data);
-      // The page's own copies of the generated lines are in the old language until read again.
-      await loadOrchestration();
-      const failed = (data.failures || []).map((one) => AN.L(`${one.path}（${one.error}）`, `${one.path} (${one.error})`));
-      showNotice(failed.length
-        ? AN.L(`规则语言已保存，但 ${failed.join("、")} 未能写入`, `Rules language saved, but failed to write ${failed.join(", ")}`)
-        : AN.L("规则文件已同步", "Rules files synced"), failed.length > 0);
-    } catch (error) {
-      showNotice(AN.L(`规则语言没有保存：${error.message}`, `The rules language was not saved: ${error.message}`), true);
-    } finally {
-      languageBusy = false;
-      renderRulesLanguage();
-    }
-  }
-
-  window.addEventListener("agentnave:language", renderRulesLanguage);
-  function renderRulesLanguage() {
-    const box = $("orchestration-language");
-    const current = pendingRulesLanguage || orchestration?.rules_language;
-    const languages = [["zh", AN.L("中文", "Chinese")], ["en", "English"]];
-    box.hidden = !current;
-    if (box.hidden) return box.replaceChildren();
-    const focusKey = document.activeElement?.dataset?.focusKey;
-    const label = AN.L("规则语言", "Rules language");
-    box.replaceChildren(el("div", { className: "s-row" },
-      el("span", { className: "s-label" }, label, settingTip(AN.L(
-        "选择语言后点「同步」，更新已接入主管的编排和通用记忆说明。自定义规则和已有记忆保持原文。切换界面语言不会改动规则文件。",
-        "Choose a language and click Sync to update orchestration and general memory instructions for connected supervisors. Custom rules and existing memories stay as written. Changing the interface language leaves host files untouched."))),
-      el("div", { className: "s-control" },
-        el("div", { className: "segment-control", role: "radiogroup", "aria-label": label }, ...languages.map(([value, text]) => el("button", {
-          type: "button", className: `segment-btn${current === value ? " active" : ""}`, role: "radio", dataset: { focusKey: `rules-language/${value}` },
-          "aria-checked": String(current === value), disabled: languageBusy, onClick: () => {
-            pendingRulesLanguage = value === orchestration.rules_language ? null : value;
-            renderRulesLanguage();
-          },
-        }, text))),
-        el("button", { type: "button", dataset: { focusKey: "rules-language/sync" }, disabled: languageBusy, onClick: () => void saveRulesLanguage(current) },
-          languageBusy ? AN.L("同步中…", "Syncing…") : AN.L("同步", "Sync")))));
-    if (focusKey) box.querySelector?.(`[data-focus-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
-  }
-
   function roleDescriptor(entry, doc) {
     const { group } = entry;
     const name = roleName(entry);
@@ -555,7 +496,6 @@
     renderBossModes();
     renderSplitOptions(preset, editable);
     S.meetings.renderMeetingSettings(preset, editable);
-    renderRulesLanguage();
     $("orchestration-custom").hidden = !editable || !(preset === "custom" || usesCustom(orchestrationShown()));
     renderCustomState();
     const roles = $("orchestration-roles");
@@ -1138,7 +1078,7 @@
   Object.assign(S, {
     orchestrationWanted, orchestrationChanged, loadOrchestration, orchestrationPresetText,
     renderOrchestrationText, orchestrationSupportsT3: () => orchestrationView !== "meetings", // off still gets the T3-only block
-    setMode, setBossMode, saveRulesLanguage, renderRulesLanguage, setShare, setOption, saveCustom, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRules, renderRuleFiles, takeRules, redrawOrchestration,
+    setMode, setBossMode, setShare, setOption, saveCustom, setOrchestrationSeat, taskScopeNote, renderOrchestration, renderRules, renderRuleFiles, takeRules, redrawOrchestration,
     freshBotPick: () => freshPick("task", new Set(), null, true),
     seatsShown, seatConflicts, seatConflictText, memberSaveErrors, listSeatModel, setReviewSeat, seatSelects, seatBlock, seatRow, seatPickIssue, renderReviewSeats,
     loadReviewSlots, reviewSlots, membersReady, readingRow, accountLabel, withFallbacks, orchestrationUnsaved, renderBadge, advancedEdited, discardAdvanced, bindAdvanced, openDecision, revealDecision,

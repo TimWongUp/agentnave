@@ -155,6 +155,7 @@ def test_prompt_is_read_only_numbered_and_never_exposes_paths(
     assert "work.md:L4  - [observed] 在做 AgentNave（来源：abc） [2026-12-01]" in prompt
     assert "[S1#1 USER" in prompt and "我换了一台 ThinkPad" in prompt
     assert "不要读写任何文件" in prompt
+    assert "按用户的语言偏好（lang=zh）用中文写新增条目、摘要和理由" in prompt
     assert "<dream_skill>\n写自然短句。\n</dream_skill>" in prompt
     finish(plan, now=WHEN)
 
@@ -2834,6 +2835,7 @@ def test_general_dream_english_prompt_audit_journal_and_undo(
 
     prompt = build_batch_prompt(plan, 0)
     assert "You are running AgentNave general memory dreaming." in prompt
+    assert "preferred language (lang=en) for new entries, digests and reasons" in prompt
     assert "Do not translate or rewrite existing memory entries or [stated] lines" in prompt
     assert "=== Session S1" in prompt
     # Existing user memory stays verbatim; the rest of the prompt must not leak CJK.

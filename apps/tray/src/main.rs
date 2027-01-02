@@ -445,8 +445,6 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     app.set_activation_policy(tauri::ActivationPolicy::Regular);
     let handle = app.handle();
     preferences::general::refresh_language();
-    // Before anything writes to the data root, which tells a new install from an earlier one.
-    rules::language::ensure_saved(reader.root());
     power::watch(handle.clone());
     if let Err(error) = preferences::autostart::repair(handle) {
         eprintln!("Failed to repair launch-at-login path: {error}");

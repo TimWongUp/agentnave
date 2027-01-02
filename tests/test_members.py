@@ -114,6 +114,7 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     rules = json.loads(
         Path(orchestration_roles.__file__).with_name("orchestration_rules.json").read_text("utf-8")
     )
+    assert "en" not in rules
     assert set(rules["order"]) == {"meetings", "split", "decision"}
     known_steps = (
         set(rules["sections"])
@@ -140,42 +141,56 @@ def test_role_catalog_covers_wire_seats_and_top_level_bindings() -> None:
     for mode, steps in rules["t3_order"].items():
         assert steps and set(steps) <= set(rules["sections"]), mode
         combined = "".join(rules["sections"][step] for step in steps)
-        assert combined.startswith("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n")
+        assert combined.startswith(
+            "\n\n### Inside T3 Code: do not use the dispatch steps or seats above\n\n"
+        )
         assert "`recommend_seat`" in combined and "`delegate_task`" in combined
-        assert "用户点名 CLI、T3 账号或模型时" in combined
-        assert "开会仍用 AgentNave" in combined
+        assert "When the user names a CLI, T3 account or model" in combined
+        assert "Meetings still use AgentNave" in combined
     only = rules["t3_only"]
     assert only["base"] and set(only["base"]) <= known_steps
     assert only["dispatch"] and set(only["dispatch"]) <= set(rules["sections"])
     assert "t3_other" not in rules
-    assert rules["sections"]["t3_non_t3_heading"] == "\n\n### 不在 T3 Code 里时这样派\n"
-    assert "由决策模型选工位" in rules["sections"]["t3_pick_decision"]
-    assert "不带任务先取 T3 工位" in rules["sections"]["t3_pick_boss"]
+    assert rules["sections"]["t3_non_t3_heading"] == "\n\n### Dispatching outside T3 Code\n"
+    assert "the decision model picks the seat" in rules["sections"]["t3_pick_decision"]
+    assert (
+        "first get the T3 seats and specialist descriptions without a task"
+        in rules["sections"]["t3_pick_boss"]
+    )
     entry = rules["sections"]["t3_entry"]
     assert "`recommend_seat`" in entry and "`delegate_task`" in entry
-    assert "`start_bot`" in entry and "只选不启" in entry and "远端不带本机专业员工与记忆" in entry
+    assert (
+        "`start_bot`" in entry
+        and "only picks and starts nothing" in entry
+        and "remote tasks carry no local specialists or memory" in entry
+    )
     assert "orchestrator_capabilities" not in entry
     for steps in [*rules["t3_order"].values(), only["dispatch"]]:
         assert steps[1] == "t3_entry"
-    assert "`auto` 时传 `access`，命中直派" in rules["sections"]["dispatch_decision"]
-    assert "失败或阻塞不回落" in rules["sections"]["dispatch_decision"]
+    assert (
+        "`auto`, pass `access`; a match is dispatched directly"
+        in rules["sections"]["dispatch_decision"]
+    )
+    assert "Do not fall back after a failure or block" in rules["sections"]["dispatch_decision"]
     assert "`start_bot`" in rules["sections"]["dispatch_decision"]
     assert "`start_bot`" in rules["sections"]["dispatch_split"]
-    assert "阻塞不回落" in rules["sections"]["dispatch_split"]
+    assert "no fallback when blocked" in rules["sections"]["dispatch_split"]
     assert "seat='auto' needs access" not in rules["sections"]["dispatch_decision"]
     assert "Codex" in rules["sections"]["codex_entry_insert"]
-    assert "不跳过选位或自行完成" in rules["sections"]["t3_tail"]
-    assert "其他原因不可用时不换" in rules["sections"]["t3_tail"]
-    assert "点名专业员工不增权" in rules["sections"]["t3_tail"]
+    assert (
+        "do not skip seat picking or do the work yourself instead" in rules["sections"]["t3_tail"]
+    )
+    assert "for any other reason, do not switch" in rules["sections"]["t3_tail"]
+    assert "add no permissions for a named specialist" in rules["sections"]["t3_tail"]
     assert "t3_worktree_handoff" in rules["sections"]["t3_tail"]
     assert (
-        "本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停"
+        "On this machine, if it hits a usage limit, get a fallback through `recommend_seat`; stop if there is none or substitution is forbidden"
         in rules["sections"]["t3_tail"]
     )
     assert "agn-manager" in rules["sections"]["shared"]
     assert (
-        "专业员工" in rules["sections"]["shared"]
-        and "不再派发或开会" in rules["sections"]["shared"]
+        "specialists" in rules["sections"]["shared"]
+        and "never dispatch or hold meetings" in rules["sections"]["shared"]
     )
     assert all(not step.startswith("t3_") for steps in rules["order"].values() for step in steps)
     assert set(rules["meeting_defaults"]["provider_names"]) == set(get_args(ProviderName.__value__))

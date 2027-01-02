@@ -3,7 +3,6 @@
 //! One file often serves several apps (Grok also reads Claude's, dsh the shared `~/.agents`), so
 //! the list is by file, each naming every app that reads it.
 mod catalog;
-pub(crate) mod language;
 mod memory;
 mod request;
 mod roles;
@@ -75,9 +74,7 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    let image = catalog::section_in(language::of(document), "image_generation");
-    let image_lines =
-        language::ALL.map(|lang| catalog::section_in(lang, "image_generation").trim_start());
+    let image = catalog::section("image_generation");
     // Strip our generated line (including migrated legacy wording) if copied into custom before clearing.
     let migrated = catalog::swap_picker(
         &roles::migrate_legacy(&catalog::restore_specialists(&text)),
@@ -85,7 +82,7 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
     );
     let without_image: String = migrated
         .split_inclusive('\n')
-        .filter(|line| !image_lines.contains(&line.trim_end_matches(['\r', '\n'])))
+        .filter(|line| image.trim_start() != line.trim_end_matches(['\r', '\n']))
         .collect();
     let mut text = catalog::score_clause(document, &roles::apply(document, without_image));
     if catalog::has_image(document) {
@@ -371,8 +368,6 @@ pub(crate) fn rules_document(document: &Value, data: &Path) -> Value {
     result["has_configured_bots"] = Value::Bool(
         result["extensions"]["specialists"] == true && crate::bots::store::has_specialists(data),
     );
-    // Unreadable settings: `Hosts::rules_document` goes by what the files hold instead.
-    result["rules_language"] = json!(language::resolve(data).unwrap_or("zh"));
     result
 }
 
@@ -517,18 +512,12 @@ fn apply_reader_clauses(text: String, codex_reader: bool) -> String {
     if !codex_reader {
         return text;
     }
-    language::ALL.into_iter().fold(text, |text, lang| {
-        let insert = catalog::section_in(lang, "codex_entry_insert");
-        if text.contains(insert) {
-            return text;
-        }
-        let anchor = general::text_for(
-            lang,
-            "- 派活前必须按当前宿主的规则选位。",
-            "- Before dispatching, always pick a seat by the current host's rules.",
-        );
-        text.replacen(anchor, &format!("{anchor}{insert}"), 1)
-    })
+    let insert = catalog::section("codex_entry_insert");
+    if text.contains(insert) {
+        return text;
+    }
+    let anchor = "- Before dispatching, always pick a seat by the current host's rules.";
+    text.replacen(anchor, &format!("{anchor}{insert}"), 1)
 }
 
 fn append_custom_t3(mut text: String, suffix: &str) -> String {
@@ -540,15 +529,9 @@ fn append_custom_t3(mut text: String, suffix: &str) -> String {
     }) {
         return text;
     }
-    let entries = language::ALL.map(|lang| catalog::section_in(lang, "t3_entry"));
-    if entries
-        .iter()
-        .any(|entry| text.lines().any(|line| line == entry.trim_start()))
-    {
-        let rest = entries
-            .iter()
-            .fold(suffix.to_owned(), |rest, entry| rest.replacen(entry, "", 1));
-        text.push_str(&rest);
+    let entry = catalog::section("t3_entry");
+    if text.lines().any(|line| line == entry.trim_start()) {
+        text.push_str(&suffix.replacen(entry, "", 1));
     } else {
         text.push_str(suffix);
     }
@@ -918,14 +901,14 @@ fn existing_memory_matches_root(path: &Path, root: &Path) -> bool {
         return false;
     };
     let inner = &content[start + MEMORY_START.len()..end - MEMORY_END.len()];
-    // Either language: the block may be from before the rules language changed.
+    // An offline root may still have a legacy Chinese header.
     let expected = crate::memory::l0::root_display(root);
     inner
         .lines()
         .map(|line| line.trim_end_matches('\r'))
         .find(|line| !line.trim().is_empty())
         .and_then(crate::memory::l0::parse_root_header)
-        .is_some_and(|(_, known)| known == expected)
+        .is_some_and(|known| known == expected)
 }
 
 fn sync_blocks(

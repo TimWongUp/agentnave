@@ -11,7 +11,6 @@ mod tests;
 
 pub(crate) use request::request;
 
-use crate::preferences::general::text_for;
 use history::{Baseline, FileSig};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -21,55 +20,31 @@ use std::sync::{Mutex, MutexGuard};
 
 const DEFAULT_MEMORY_DIR: &str = ".agentnave-memory";
 /// The on-demand pages seeded into a memory root that holds no page at all yet (ADR-0152 §2).
-fn default_pages(lang: &str) -> [(&'static str, &'static str); 6] {
+fn default_pages() -> [(&'static str, &'static str); 6] {
     [
         (
             "taste.md",
-            text_for(
-                lang,
-                "品味：跨项目成立的个人审美取向与偏爱的具体作品、风格及理由（特定项目部件反馈仅可作简短举例，不把项目具体部件的评审决策当成品味记）；一句话的偏好或红线写 preferences.md，对 Agent 的做事要求不记",
-                "Taste: cross-project personal aesthetic preferences, favorite works, styles, and reasons (project-specific feedback may be cited briefly as an example, not stored as taste); put one-line preferences or hard rules in preferences.md and omit instructions for how agents work",
-            ),
+            "Taste: cross-project personal aesthetic preferences, favorite works, styles, and reasons (project-specific feedback may be cited briefly as an example, not stored as taste); put one-line preferences or hard rules in preferences.md and omit instructions for how agents work",
         ),
         (
             "people.md",
-            text_for(
-                lang,
-                "人物：家人、朋友、同事的称呼、关系、生日和近况；不记用户本人",
-                "People: names, relationships, birthdays, and updates for family, friends, and colleagues; omit the user",
-            ),
+            "People: names, relationships, birthdays, and updates for family, friends, and colleagues; omit the user",
         ),
         (
             "life.md",
-            text_for(
-                lang,
-                "生活：住处、交通、作息、饮食、爱好、财务、物品存放；不记设备和工作",
-                "Life: home, commute, routine, food, hobbies, finances, and where things are kept; omit devices and work",
-            ),
+            "Life: home, commute, routine, food, hobbies, finances, and where things are kept; omit devices and work",
         ),
         (
             "work.md",
-            text_for(
-                lang,
-                "工作：职业、所在组织、岗位与职责；长期项目写 projects.md",
-                "Work: profession, organization, role, and responsibilities; put long-term projects in projects.md",
-            ),
+            "Work: profession, organization, role, and responsibilities; put long-term projects in projects.md",
         ),
         (
             "projects.md",
-            text_for(
-                lang,
-                "项目：长期项目，每项一行：名称、简介、真源、阶段；不记项目细节、命令和决策，踩坑写进该仓库 docs/lessons.md",
-                "Projects: long-term projects, one per line with name, summary, source of truth, and stage; omit project details, commands, and decisions (put lessons in the repo's docs/lessons.md)",
-            ),
+            "Projects: long-term projects, one per line with name, summary, source of truth, and stage; omit project details, commands, and decisions (put lessons in the repo's docs/lessons.md)",
         ),
         (
             "environment.md",
-            text_for(
-                lang,
-                "环境：在用的设备、操作系统、常用工具和平台；不记密钥、排障经验和 agent 的做事方法",
-                "Environment: devices, operating systems, common tools, and platforms in use; omit secrets, troubleshooting notes, and agent workflow rules",
-            ),
+            "Environment: devices, operating systems, common tools, and platforms in use; omit secrets, troubleshooting notes, and agent workflow rules",
         ),
     ]
 }
@@ -108,27 +83,17 @@ pub(crate) fn saved_apps(data_root: &Path) -> Value {
 /// a root emptied of every page is seeded again on the next start or root change. Each page is
 /// created only where nothing is (never truncated or written through a link). Only the default
 /// root is created when missing: a chosen root that is absent (an unmounted volume, say) is left
-/// alone. The descriptions are in the rules language of that moment; pages already there are never
-/// rewritten when it changes.
-pub(crate) fn seed_default_pages(data_root: &Path, memory_root: &Path, home: &Path) {
-    seed_pages(rules_language(data_root), memory_root, home, crate::PREVIEW);
+/// alone. Existing pages are never rewritten.
+pub(crate) fn seed_default_pages(memory_root: &Path, home: &Path) {
+    seed_pages(memory_root, home, crate::PREVIEW);
 }
 
 #[cfg(test)]
 pub(crate) fn seed_default_pages_with(memory_root: &Path, home: &Path, preview: bool) {
-    seed_pages(
-        crate::preferences::general::current_language(),
-        memory_root,
-        home,
-        preview,
-    );
+    seed_pages(memory_root, home, preview);
 }
 
-fn rules_language(data_root: &Path) -> &'static str {
-    crate::rules::language::resolve(data_root).unwrap_or("zh")
-}
-
-pub(crate) fn seed_pages(lang: &str, memory_root: &Path, home: &Path, preview: bool) {
+fn seed_pages(memory_root: &Path, home: &Path, preview: bool) {
     if preview {
         return;
     }
@@ -144,7 +109,7 @@ pub(crate) fn seed_pages(lang: &str, memory_root: &Path, home: &Path, preview: b
     if !crate::bots::store::plain_dir(memory_root) || has_markdown(memory_root) {
         return;
     }
-    for (name, description) in default_pages(lang)
+    for (name, description) in default_pages()
         .into_iter()
         .chain(l0::FIXED_FILES.map(|name| (name, "")))
     {
@@ -194,9 +159,9 @@ fn has_markdown_in(
 }
 
 /// The L0 block for the current memory root, computed afresh (ADR-0152 §2).
-pub(crate) fn current_l0(data_root: &Path, home: &Path, lang: &str) -> Option<String> {
+pub(crate) fn current_l0(data_root: &Path, home: &Path) -> Option<String> {
     let root = effective_root(data_root, home);
-    l0::try_generate_in(lang, &root)
+    l0::try_generate(&root)
 }
 
 /// First-time memory initialization: when `settings.memory` is absent from `settings.json` on
@@ -294,7 +259,7 @@ pub(crate) fn sync_after_settings_save(
         let _guard = sync_lock();
         let new_root = effective_root(data_root, home);
         if on && (started || new_root != old_root) {
-            seed_default_pages(data_root, &new_root, home);
+            seed_default_pages(&new_root, home);
             // A baseline of this root from before the extension was off still records what changed.
             let known = history::load_baseline(data_root)
                 .is_some_and(|base| base.root == new_root.display().to_string());
@@ -404,7 +369,7 @@ impl Watcher {
             || !history::load_baseline(&self.data_root)
                 .is_some_and(|b| b.root == root.display().to_string())
         {
-            seed_default_pages(&self.data_root, &root, &self.home);
+            seed_default_pages(&root, &self.home);
         }
         if let Some(scan) = history::scan_signatures(&root) {
             self.record_history(root, scan);
