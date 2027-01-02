@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from fake_cli import write_fake_cli
+from fake_cli import fake_cli_launcher, write_fake_cli
 from pydantic import ValidationError
 
 from agentnave.acp_profiles import (
@@ -323,7 +323,7 @@ async def test_opencode_e2e_fake_acp_permission_usage_and_resume(
 ) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    fake_exe = write_fake_cli(fake_bin, "opencode", _FAKE_ACP_SERVER)
+    fake_exe = fake_cli_launcher(write_fake_cli(fake_bin, "opencode", _FAKE_ACP_SERVER))
 
     def _fake_exe(_self: OpenCodeAdapter) -> str:
         return str(fake_exe)
@@ -385,7 +385,7 @@ async def test_generic_acp_e2e_profile_env_and_secret_masking(
 ) -> None:
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
-    fake_exe = write_fake_cli(fake_bin, "my-acp", _FAKE_ACP_SERVER)
+    fake_exe = fake_cli_launcher(write_fake_cli(fake_bin, "my-acp", _FAKE_ACP_SERVER))
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
     (tmp_path / "acp.json").write_text(
         json.dumps(
@@ -447,7 +447,7 @@ def test_tilde_executable_expands_and_surrogate_and_symlink_rejected(
     home = tmp_path / "fake-home"
     home_bin = home / "bin"
     home_bin.mkdir(parents=True)
-    exe = write_fake_cli(home_bin, "tilde-acp", _FAKE_ACP_SERVER)
+    exe = fake_cli_launcher(write_fake_cli(home_bin, "tilde-acp", _FAKE_ACP_SERVER))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("AGENTNAVE_DATA_DIR", str(tmp_path))
