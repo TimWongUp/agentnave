@@ -624,10 +624,12 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
   assert.ok(runs.every((r) => !node.belt.runs.includes(r.node)), "only the message speeds up");
   at(1900);
   const before = table.bench.at(1900).a;
-  root.dataset.officeTheme = "tide";
-  G.recut();
-  assert.equal(node.belt.strips.length, 1);
-  near(table.bench.at(1900).a, before, 1e-9, "changing theme during startup keeps the angle");
+  for (const theme of ["fan", "tide"]) {
+    root.dataset.officeTheme = theme;
+    G.recut();
+    assert.equal(node.belt.strips.length, 1, theme);
+    near(table.bench.at(1900).a, before, 1e-9, `${theme}: changing theme during startup keeps the angle`);
+  }
   root.setAttribute("data-still", "");
   G.refresh();
   at(3500);
@@ -641,7 +643,7 @@ test("both meeting runs follow the pinion pitch circle through a swing, a stop a
 });
 
 test("a chain that only walks is never cut, as a cut costs a surface on every frame, and yet nothing of it is past the wheel", () => {
-  for (const theme of ["clockwork", "tide"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
+  for (const theme of ["clockwork", "tide", "fan"]) for (const u of [1, 1.6, 2.2, 3]) for (const long of [430.5, 600, 733.3]) {
     const { G, host, runs, root, at } = gears(), node = host("strand"), what = `${theme}, ${long} at ${u}`;
     root.dataset.officeTheme = theme;
     const spec = { long, from: 254, to: 148.5, u }, cut = () => node.querySelector(".chain").classList.contains("hurries");
@@ -671,7 +673,7 @@ test("a chain that only walks is never cut, as a cut costs a surface on every fr
 });
 
 test("a table that gets shorter and longer again before that is over keeps the edge it has now", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const { G, host, runs, root } = gears(), table = host("table"), scene = host("mscene"), edges = () => [...table.querySelectorAll(".rack b")[0].children];
     root.dataset.officeTheme = theme;
     const seat = (n) => G.bench(table, G.meeting(n), { on: true, scene });
@@ -765,7 +767,7 @@ test("with less motion wanted no message moves and the chain lies still", () => 
 });
 
 test("a table of another size is made anew where it is, goes on as it was, and its wheel is under it", () => {
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     const { G, host, root } = gears(), table = host("table"), scene = host("mscene");
     root.dataset.officeTheme = theme;
     G.bench(table, G.meeting(3, 175, 1.3), { on: true, scene });

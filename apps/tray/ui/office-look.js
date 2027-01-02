@@ -1,7 +1,8 @@
 "use strict";
-// The office's two looks. They are one office: who stands where, how large, and what is written is the same in both, and only
+// The office's three looks. They are one office: who stands where, how large, and what is written is the same in all, and only
 // what the rims, the lines, the supervisor's dial and the sign of whoever is at work are made of differs. Clockwork has gears
-// and chains (office-gears.js) and the movement they belong to, which tells the time; tide has water, and the moon as it is today.
+// and chains (office-gears.js) and the movement they belong to, which tells the time; tide has water, and the moon as it is today;
+// fan has thin circles and straight lines, and the members of a team are the leaves of a fan.
 // What is here is the dial, what people sit at, and the signs beside text; their colours are in office-look.css.
 globalThis.OfficeLook = (() => {
   const root = document.documentElement, listen = globalThis.window?.addEventListener?.bind(window) || (() => {});
@@ -313,6 +314,83 @@ globalThis.OfficeLook = (() => {
     ];
   }
 
+  // ---- fan's dial: two circles with air between them. The inner one is the supervisor's own, and the outer one is the state's: while they
+  // are at work an arc goes round on it. It is solid out to there, so a line that is drawn aside comes out from under its edge.
+  const HOOP = 264;
+  function fanDial() {
+    const dial = part(SPAN, SPAN, "fn-dial");
+    dial.sweep = part(276, SPAN, "fn-sweep", shape("fn-sweep-arc", `M${polar(HOOP, -56)}A${HOOP} ${HOOP} 0 0 1 ${polar(HOOP, 0)}`), circle("fn-sweep-dot", 3.2, { cx: 0, cy: -HOOP }));
+    dial.append(part(300, SPAN, "fn-base",
+      svg("defs", {}, radial("fn-aura", 186, [[0.1, "fn-disc", 1], [1, "fn-disc", 0]], { cy: -24 }), radial("fn-halo", HOOP, [[0.86, "fn-mood", 0], [0.955, "fn-mood", 0.2], [1, "fn-mood", 0]])),
+      circle("fn-ground", HOOP), circle("", 220, { fill: "url(#fn-aura)" }), circle("fn-glow", HOOP, { fill: "url(#fn-halo)" }),
+      circle("fn-state-ring", HOOP), ...[0, 90, 180, 270].map((deg) => { const [cx, cy] = polar(248, deg).split(" "); return circle("fn-quad", 1.5, { cx, cy }); }),
+      circle("fn-main-ring", 232), circle("fn-inner-hair", 227.5)), dial.sweep);
+    return dial;
+  }
+  // What keeps the arc going: at work it goes round, and otherwise it stands where it is, unseen.
+  function fanPacing({ sweep }) {
+    let goes = null;
+    const halt = () => { if (goes?.playState === "running") goes.pause?.(); }, drop = () => { goes?.cancel(); goes = null; };
+    return {
+      halt, drop,
+      keep(works, still, resting) {
+        if (typeof sweep.animate !== "function" || still) return drop();
+        if (resting || !works) return halt();
+        goes ||= sweep.animate([{ transform: "rotate(0deg)" }, { transform: "rotate(360deg)" }], { duration: 14000, iterations: Infinity });
+        if (goes.playState === "paused") goes.play?.();
+      },
+    };
+  }
+
+  // ---- what the supervisor sits at in fan, whatever the host: a plain desk on two legs, with a mat for the laptop, a cup and a lamp, and
+  // an office chair. In the same boxes as the bridge and the strap chair, and as large, so whoever sits there and every laptop fit as well.
+  const slope = (id, stops, [x1, y1, x2, y2]) => svg("linearGradient", { id, x1, y1, x2, y2 }, ...stops.map(([offset, cls]) => svg("stop", { offset, class: cls })));
+  const dot = (cls, cx, cy, rx, ry) => svg("ellipse", { class: cls, cx, cy, rx, ry });
+  function fanDesk() {
+    const pair = (side) => [-1, 1].map((way) => side((v) => (way < 0 ? v : 399 - v).toFixed(1))).join("");
+    return [
+      svg("defs", {}, slope("fn-pad", [[0, "fn-p0"], [1, "fn-p1"]], [0, 0, 1, 1]), radial("fn-bulb", 18, [[0, "fn-light", 0.5], [0.55, "fn-light", 0.16], [1, "fn-light", 0]], { cx: 322, cy: 61 })),
+      dot("fn-cast", 54.5, 178, 13.5, 2.6), dot("fn-cast", 344.5, 178, 13.5, 2.6),
+      shape("fn-leg", pair((x) => `M${x(37)} 102Q${x(42)} 138 ${x(48)} 172.5Q${x(49)} 177.2 ${x(53.5)} 177.2H${x(57.5)}Q${x(61)} 177.2 ${x(60)} 172.5Q${x(56)} 138 ${x(53)} 103.6Z`)),
+      shape("fn-ferrule", pair((x) => `M${x(47.2)} 167.2H${x(59.4)}L${x(60)} 172.5Q${x(61)} 177.2 ${x(57.5)} 177.2H${x(53.5)}Q${x(49)} 177.2 ${x(48)} 172.5Z`)),
+      // the plate: its front, its top, and the light along its far and near edge
+      shape("fn-apron", "M25.6 95.8Q199.5 104 373.4 95.8V105.6Q199.5 113.6 25.6 105.6Z"),
+      shape("fn-top", "M52 65.5H347Q353 65.5 356.2 69.4L374 92.2Q377.2 97 371 97.8Q199.5 103.6 28 97.8Q21.8 97 25 92.2L42.8 69.4Q46 65.5 52 65.5Z"),
+      shape("fn-top-hi", "M53 66.5H346"), shape("fn-brink", "M28 97Q199.5 103 371 97"),
+      shape("fn-pad", "M136 68H263Q265.5 68 266.5 70L274 93Q274.8 95.8 271.2 95.8H127.8Q124.2 95.8 125 93L132.5 70Q133.5 68 136 68Z"),
+      // the cup
+      dot("fn-cast", 80, 82.6, 13.5, 3.3), shape("fn-mug-handle", "M88 62Q96.5 61 96 67.6T87.4 74.2"), shape("fn-mug", "M68 57.5H88.6L87.8 77.6Q87.5 82 82.8 82H73.8Q69.1 82 68.8 77.6Z"),
+      dot("fn-mug-lip", 78.3, 57.5, 10.3, 2.5), dot("fn-coffee", 78.3, 57.9, 8.5, 1.8),
+      // the lamp, and its light
+      dot("fn-cast", 322, 82.8, 16.5, 3.8), circle("", 18, { cx: 322, cy: 61, fill: "url(#fn-bulb)" }),
+      shape("fn-lamp-base", "M309.5 78.5V81A12.5 3.2 0 0 0 334.5 81V78.5Z"), dot("fn-lamp-top", 322, 78.5, 12.5, 3),
+      shape("fn-lamp-stem", "M322 78.5V56.5"), shape("fn-lamp-shade", "M308 56.8A14 13.5 0 0 1 336 56.8Z"), shape("fn-lamp-hi", "M312.5 50.8A10.5 10.2 0 0 1 321.5 45.4"),
+    ];
+  }
+  function fanChair() {
+    // one arm of its base, from the column to a castor at x y; the one that points here is straight
+    const limb = (x, y, w) => {
+      const way = Math.sign(x - 133), near = y > 250;
+      return way ? `M133 ${near ? 228 : 227}Q${133 + way * 34} ${y - 18} ${x + way * 2} ${y - 6}V${y + 0.5}Q${133 + way * 32} ${y - 9} 133 ${near ? 239 : 235.5}Z` : `M${133 - w} 228L${133 - w * 0.8} ${y + 0.5}H${133 + w * 0.8}L${133 + w} 228Z`;
+    };
+    const foot = (cls, x, y, w, r) => [shape(cls, limb(x, y, w)), dot("fn-castor", x, y + r * 0.6, r * 0.85, r)];
+    return [
+      svg("defs", {}, slope("fn-seat", [[0, "fn-c0"], [0.55, "fn-c1"], [1, "fn-c2"]], [0.1, 0, 0.9, 1])),
+      dot("fn-cast", 135, 259.6, 70, 5.5),
+      ...[98, 168].flatMap((x) => foot("fn-limb far", x, 244.6, 3.8, 3.8)), ...[[73, 252], [193, 252], [133, 257]].flatMap(([x, y]) => foot("fn-limb", x, y, 4.4, 5.2)),
+      shape("fn-limb", "M126.5 206H139.5V218H137.5V231Q137.5 235.5 133 235.5T128.5 231V218H126.5Z"),
+      // its back
+      shape("fn-chair-frame", "M84 176C63 158 58 123 67 98C75 76.5 102 70.6 133 70.6S191 76.5 199 98C208 123 203 158 182 176Z"),
+      shape("fn-chair-pad", "M91 169.5C73.5 153.5 69.5 124 76.8 102.5C83 84.5 106 79 133 79S183 84.5 189.2 102.5C196.5 124 192.5 153.5 175 169.5Z"),
+      shape("fn-chair-seam", "M110 83Q104 123 108 168M156 83Q162 123 158 168"),
+      // its arms
+      ...[{}, { transform: "translate(266 0) scale(-1 1)" }].map((side) => svg("g", side, shape("fn-limb", "M60 160Q57 181 76 195L81.5 189.5Q66.5 178 68 160Z"), svg("rect", { class: "fn-chair-arm", x: 47, y: 147.5, width: 34, height: 11.5, rx: 5.7 }))),
+      // and its seat
+      shape("fn-chair-frame", "M72 178H194Q205 178 204 192Q203 211 190 211H76Q63 211 62 192Q61 178 72 178Z"),
+      shape("fn-chair-pad", "M74.5 175.5H191.5Q201 175.5 200 190Q199 206 188 206H78Q67 206 66 190Q65 175.5 74.5 175.5Z"),
+    ];
+  }
+
   // ---- a look: `plate` is what the supervisor's dial has on it; `tell` sets that to the time and says in how many ms it has to be
   // told again; `mini` is the sign of whoever is at work beside text, and `live` what is added to it where it moves. `desk` and `table`
   // are what people sit at, and `chair` the supervisor's, where the theme has a suite of its own for them.
@@ -384,6 +462,31 @@ globalThis.OfficeLook = (() => {
       table({ R, lip, out, end }) {
         const deep = lip - R, along = (v) => (x, up) => on(R + v * deep - up, (2 * x - 1) * end), waves = (v, wide) => Math.round((2 * end * (R + v * deep)) / wide), water = surf(waves(0.66, 25), 0.44 * deep, along(0.66));
         return [line("sand", arc(R, end), back(lip, end)), line("grain", surf(waves(0.3, 41), 0.22 * deep, along(0.3))), line("sea", water, back(lip, end)), line("board", arc(lip, end), back(out, end)), line("foam", water, arc(lip, end)), line("brink", arc(R + 0.6, end - 0.8 / R), back(out - 0.6, end - 0.8 / R))];
+      },
+    },
+    fan: {
+      plate: fanDial,
+      tell(dial, now, still) {
+        dial.pacing ||= fanPacing(dial.plate);
+        dial.pacing.keep(dial.parentNode?.dataset?.mood === "working", root.hasAttribute("data-still"), still);
+        return 600000; // it has no time to tell
+      },
+      mini: () => [svg("path", { class: "fn-mini-track", d: "M0-5.8A5.8 5.8 0 1 1-.01-5.8Z" }), svg("path", { class: "fn-mini-arc", d: "M0-5.8A5.8 5.8 0 1 1-5.8 0" })],
+      chair: fanChair,
+      desk({ lip, foot, far }, boss) {
+        if (boss) return fanDesk();
+        const leg = (x0, bottom, w) => `M${(x0 - w).toFixed(1)} ${lip - 2}H${(x0 + w).toFixed(1)}L${(x0 + w * 0.72).toFixed(1)} ${bottom}H${(x0 - w * 0.72).toFixed(1)}Z`;
+        return [
+          line("fn-leg far", both((x) => leg(x(47), far, 3.8))), line("fn-leg", both((x) => leg(x(26), foot, 5.2))),
+          line("fn-apron", front(lip - 1)), line("fn-top", TOP), line("fn-top-hi", "M40.5 72.1H357.5"), line("fn-brink", "M13.5 96H384.5"),
+        ];
+      },
+      table({ R, lip, out, end }) {
+        const to = end - 0.8 / R; // its edge is within it
+        return [
+          line("fn-table-top", arc(R + 0.8, to), back(lip, to)), line("board", arc(lip, to), back(out - 0.8, to)),
+          line("fn-table-edge", arc(R + 0.8, to), back(out - 0.8, to)), line("fn-table-lip", arc(lip, to)),
+        ];
       },
     },
   };
@@ -490,7 +593,7 @@ globalThis.OfficeLook = (() => {
     off: () => [svg("circle", { r: 5.8, "stroke-dasharray": "2.3 2.26" })],
     lock: () => [svg("rect", { x: -5, y: -1.2, width: 10, height: 7.4, rx: 1.6 }), svg("path", { d: "M-2.9-1.2V-3.4a2.9 2.9 0 0 1 5.8 0V-1.2" })], // only some may read it
   };
-  // `turns`: that of whoever is at work animates (the gear turns in clockwork, water goes out in tide); it stands still wherever it only explains.
+  // `turns`: that of whoever is at work animates (the gear turns in clockwork, water goes out in tide, the ring in fan); it stands still wherever it only explains.
   function sign(node, tone, turns = node.signTurns) {
     const art = LOOKS[theme()], on = Boolean(turns && tone === "run"), key = `${theme()}|${tone}|${on}`;
     node.signTurns = turns;

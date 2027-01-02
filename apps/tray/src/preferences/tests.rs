@@ -58,10 +58,13 @@ fn pages_open_with_preferences_before_first_paint() {
     );
     // A look that was picked is there again when the page is opened anew.
     let dir = tempfile::tempdir().unwrap();
-    update(dir.path(), &json!({"general": {"office_theme": "tide"}})).unwrap();
-    let tide = general::effective(&Value::Object(read(dir.path()).unwrap()), false);
-    let page = String::from_utf8(localize(html, &tide)).unwrap();
-    assert!(page.contains(r#"data-office-theme="tide""#));
+    for theme in ["tide", "fan"] {
+        update(dir.path(), &json!({"general": {"office_theme": theme}})).unwrap();
+        let picked = general::effective(&Value::Object(read(dir.path()).unwrap()), false);
+        assert_eq!(picked["office_theme"], theme);
+        let page = String::from_utf8(localize(html, &picked)).unwrap();
+        assert!(page.contains(&format!(r#"data-office-theme="{theme}""#)));
+    }
     assert_eq!(localize(b"<html>", &general), b"<html>");
     let office = localize(br#"<html lang="zh-CN" data-idle-blur>"#, &general);
     assert!(
@@ -84,7 +87,10 @@ fn general_validates_all_contract_fields_without_accepting_coercions() {
             "theme",
             vec![json!("system"), json!("light"), json!("dark")],
         ),
-        ("office_theme", vec![json!("clockwork"), json!("tide")]),
+        (
+            "office_theme",
+            vec![json!("clockwork"), json!("tide"), json!("fan")],
+        ),
         (
             "motion",
             vec![json!("system"), json!("reduce"), json!("full")],
@@ -119,6 +125,24 @@ fn general_validates_all_contract_fields_without_accepting_coercions() {
     }
     assert!(general::validate("theme", &json!("auto")).is_err());
     assert!(general::validate("motion", &json!("none")).is_err());
+}
+
+// What a version that knows fewer looks does with a newer one's: it shows the default, and as long as nobody picks another the
+// file keeps the choice, so it is there again after the next update.
+#[test]
+fn an_office_theme_this_version_does_not_know_shows_the_default_and_stays_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let saved = json!({"general": {"office_theme": "later", "theme": "dark"}});
+    std::fs::write(dir.path().join(FILE), saved.to_string()).unwrap();
+    let general = general::effective(&Value::Object(read(dir.path()).unwrap()), false);
+    assert_eq!(general["office_theme"], "clockwork");
+    assert_eq!(general["theme"], "dark");
+    assert!(update(dir.path(), &json!({"general": {"office_theme": "later"}})).is_err());
+    update(dir.path(), &json!({"general": {"theme": "light"}})).unwrap();
+    assert_eq!(
+        read(dir.path()).unwrap()["general"]["office_theme"],
+        "later"
+    );
 }
 
 #[test]

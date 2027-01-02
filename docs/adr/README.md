@@ -164,7 +164,7 @@
 | 0170 | [账号登录弹窗改为原生界面优先、内嵌终端作后备](0170-native-account-login-dialog.md) | 已接受 | — |
 | 0171 | [Codex 与 Claude 共用一个 `fast` 选项，默认不开，只在有依据的模型上可用](0171-one-fast-option-for-codex-and-claude.md) | 已接受 | — |
 | 0172 | [评审独立成页，自动定深与跨系列优先分别设置](0172-review-depth-and-family.md) | 已接受 | — |
-| 0173 | [办公室有机芯与潮汐两套主题，只换画法](0173-office-themes.md) | 已接受 | — |
+| 0173 | [办公室有机芯、潮汐与扇形三套主题，只换画法](0173-office-themes.md) | 已接受 | — |
 | 0174 | [`list_members` 默认总览精简，按工位与平台按需展开](0174-list-members-slim-overview-and-on-demand-expansion.md) | 已接受 | 0175 |
 | 0175 | [主管问完后一次提议整位专业员工](0175-propose-a-whole-specialist.md) | 部分修订 | 0177 |
 | 0176 | [AGN 新派任务必填工作标题](0176-required-task-titles.md) | 已接受 | — |

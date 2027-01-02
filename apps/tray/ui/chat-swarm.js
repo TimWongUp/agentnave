@@ -312,10 +312,10 @@ const ChatSwarm = (() => {
     const { lead, workers } = team, had = rec.shown, focus = globalThis.document?.activeElement, node = (key) => state.deskRecs.get(key).el;
     ({ places: rec.shown, others: rec.others } = shown(workers, had));
     reconcile(rec.grid, [node(lead.key), ...rec.shown.map(node)]);
-    if (had && canAnimate()) for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
+    if (had && canAnimate() && document.documentElement.dataset.officeTheme !== "fan") for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
     const ask = rec.others.filter((d) => tone(d) === "ask").length, n = rec.others.length;
     setHidden(rec.more, !n);
-    setText(rec.moreText, `+${n}`);
+    if (n) setText(rec.moreText, `+${n}`); // in fan it is still seen as it closes
     setText(rec.moreMark, ask ? "?" : "");
     setAttr(rec.more, "data-tone", ask ? "ask" : null);
     const say = [L(`另有 ${n} 位成员`, `${n} more members`), ask && L(`${ask} 位待答复`, `${ask} waiting for an answer`)].filter(Boolean).join(L("，", ", "));

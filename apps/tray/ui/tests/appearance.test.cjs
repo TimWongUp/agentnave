@@ -106,6 +106,21 @@ test("settings follow a shortcut and let the previous theme be selected again", 
   assert.equal(choices[1].attributes["aria-checked"], "true");
 });
 
+test("every office theme can be picked in the settings, is saved and worn at once, and one that is not known changes nothing", async () => {
+  const app = appearance(), settings = app.settings(), names = () => settings.children[1].children[1].children.filter((node) => node.attributes.role === "radio");
+  await flush();
+  assert.deepEqual(names().map((node) => node.children.join("")), ["Clockwork", "Tide", "Fan"]);
+  for (const [i, theme] of [[2, "fan"], [1, "tide"], [2, "fan"]]) {
+    await names()[i].listeners.click();
+    await flush();
+    assert.deepEqual([app.saved.office_theme, app.root.dataset.officeTheme], [theme, theme]);
+  }
+  assert.equal(names()[2].attributes["aria-checked"], "true");
+  app.api.applyPreferences({ office_theme: "later" });
+  assert.equal(app.root.dataset.officeTheme, "fan");
+  assert.equal(app.api.preferences().office_theme, "fan");
+});
+
 test("a stale GET cannot overwrite preferences broadcast from another window", async () => {
   let release, began;
   const started = new Promise(resolve => { began = resolve; });

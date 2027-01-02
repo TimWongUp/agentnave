@@ -15,7 +15,7 @@ const POINTS = ["im-bg", "im-member", "im-raised", "im-inner"];
 const ANSI = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"].flatMap((name) => [`term-${name}`, `term-bright-${name}`]);
 
 // Colours written outside theme.css: "file" -> literal -> why it is no token.
-const SHORE = "the sand, water and piles tide's desks and tables are made of", STEEL = "the steel and nickel silver clockwork is made of", GILT = "clockwork's gilt: a wheel, a setting, a pillar, an hour, and the thin line of a specialist", BLUED = "clockwork's blued steel: hands and springs", STONE = "a jewel a pivot of clockwork's turns in", LEATHER = "the leather of the supervisor's chair and pad", GLASS = "the glass over the balance on the supervisor's desk", TEA = "what is in the cup there", SHEEN = "the light on clockwork's metal, and the shadow under it", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
+const SHORE = "the sand, water and piles tide's desks and tables are made of", STEEL = "the steel and nickel silver clockwork is made of", GILT = "clockwork's gilt: a wheel, a setting, a pillar, an hour, and the thin line of a specialist", BLUED = "clockwork's blued steel: hands and springs", STONE = "a jewel a pivot of clockwork's turns in", LEATHER = "the leather of the supervisor's chair and pad", GLASS = "the glass over the balance on the supervisor's desk", TEA = "what is in the cup there", SHEEN = "the light on clockwork's metal, and the shadow under it", SLATE = "fan's greys a little to the blue, and its furniture, warm in the light", LAMP = "the light of the lamp on the supervisor's desk in fan", PALE = "the thin line of a specialist in fan", TIDE = "tide's water, shore and moon", BRAND = "a brand's own tile";
 const CHARACTERS = Object.fromEntries(["#ffd0bb", "#ded7ff", "#c9e0ff", "#ecd2fb", "#bdd2fb", "#bfeed8", "#dfe3ee", "#ffbfd0", "#dacdfb", "#bfe9fd", "#fde09a", "#ffc8cd"].map((one) => [one, "a character's colour, for the disc behind it"]));
 const LITERALS = {
   "chat.css": { "#fff": "the white a brand's logo is drawn on" },
@@ -37,6 +37,7 @@ const LITERALS = {
     "#00000066": SHEEN, "#000000b3": SHEEN, "#fff": SHEEN, "#000": SHEEN,
     "#8ba3ae": TIDE, "#dfe7ea": TIDE, "#0b1215": TIDE, "#b9cdd6": TIDE, "#8fb0bd": TIDE, "#a9c4ce": TIDE, "#738c97": TIDE, "#fffef8": TIDE, "#7d98a4": TIDE, "#3f5b67": TIDE, "#e8f0f3": TIDE, "#a9bfc8": TIDE,
     "#1f5c74": SHORE, "#f4f8f5": SHORE, "#3b8aa6": SHORE, "#cdbd9a": SHORE, "#7d6e54": SHORE, "#a8977a": SHORE, "#2f6277": SHORE, "#14262d": SHORE, "#7fb8cb": SHORE, "#a8d4e2": SHORE, "#0f3543": SHORE, "#ffffff": SHORE, "#66b2ca": SHORE, "#f3e5c5": SHORE, "#a88f60": SHORE, "#d6c197": SHORE, "#6fb0c4": SHORE, "#42697a": SHORE, "#4b8296": SHORE,
+    "#bfa477": PALE, "#222429": SLATE, "#b8bcc4": SLATE, "#2c2f36": SLATE, "#3f434c": SLATE, "#585d68": SLATE, "#454952": SLATE, "#17191d": SLATE, "#21242a": SLATE, "#2f333c": SLATE, "#4e535e": SLATE, "#2f3238": SLATE, "#22252a": SLATE, "#535863": SLATE, "#16181c": SLATE, "#202328": SLATE, "#181a1e": SLATE, "#4a4e57": SLATE, "#30333a": SLATE, "#8b8f99": SLATE, "#3a3e46": SLATE, "#2b2e35": SLATE, "#1f2228": SLATE, "#525761": SLATE, "#cfd3da": SLATE, "#7a808c": SLATE, "#474c56": SLATE, "#9aa0ad": SLATE, "#f5d89a": LAMP, "#434752": SLATE, "#eaedf0": SLATE, "#191919": SLATE, "#2b2e34": SLATE, "#e4e7ec": SLATE, "#cfd4dc": SLATE, "#9aa1ad": SLATE, "#b4bac4": SLATE, "#f7f8fa": SLATE, "#edf0f4": SLATE, "#dce0e6": SLATE, "#c5cbd4": SLATE, "#eeeae1": SLATE, "#ded9ce": SLATE, "#aba598": SLATE, "#e3e6eb": SLATE, "#d4d8e0": SLATE, "#b4b9c2": SLATE, "#ced2d9": SLATE, "#7e8490": SLATE, "#e8eaee": SLATE, "#d9dde4": SLATE, "#c7ccd6": SLATE, "#b5bac4": SLATE, "#a6acb8": SLATE, "#dcd8ce": SLATE, "#f3ce7e": LAMP, "#f4f5f7": SLATE, "#d4d8df": SLATE, "#4a2e1d": TEA,
   },
   "laptop.js": { "#2a2b30": "the drawn laptop" },
   "chat-office.js": CHARACTERS,
@@ -46,6 +47,7 @@ const LITERALS = {
 const MIXES = {
   "panel.css::body.glass": "the system's own glass is under it",
   "chat.css::.tp-im .msg.boss > :is(.bub, .more)": "a tint of the green bubble, no grey",
+  'office-look.css:::root:root[data-office-theme="fan"] .stage > .floor .worker .finished-face .head': "the edge of a face, over any character's colour",
   "hosts.css::.spin": "the track of a spinner in any text's colour",
   "onboarding.css::.ob-spin": "the track of a spinner in any text's colour",
 };
@@ -102,12 +104,12 @@ test("text and signs can be read on the grounds they stand on", () => {
   }
 });
 
-test("the names at a meeting can be read on its table, in either theme", () => {
+test("the names at a meeting can be read on its table, in every theme", () => {
   const css = rules(read("office-look.css")), own = (selector) => Object.fromEntries(css.filter(([one]) => one === selector).flatMap(([, body]) => declarations(body)));
-  const root = ":root:root", light = ':root[data-theme="light"]', tide = `${root}[data-office-theme="tide"]`;
+  const root = ":root:root", light = ':root[data-theme="light"]', tide = `${root}[data-office-theme="tide"]`, fan = `${root}[data-office-theme="fan"]`;
   assert.equal(own(":is(.l-desk, .bench) .board").fill, "var(--board)");
   assert.equal(own(".stage .seat .card text").fill, "var(--on-board)");
-  for (const [name, palette, blocks] of [["clockwork, dark", DARK, [root]], ["clockwork, light", LIGHT, [root, light]], ["tide, dark", DARK, [root, tide]], ["tide, light", LIGHT, [root, light, tide, `${tide}[data-theme="light"]`]]]) {
+  for (const [name, palette, blocks] of [["clockwork, dark", DARK, [root]], ["clockwork, light", LIGHT, [root, light]], ["tide, dark", DARK, [root, tide]], ["tide, light", LIGHT, [root, light, tide, `${tide}[data-theme="light"]`]], ["fan, dark", DARK, [root, fan]], ["fan, light", LIGHT, [root, light, fan, `${fan}[data-theme="light"]`]]]) {
     const all = Object.assign({}, ...blocks.map(own));
     const hex = (value) => {
       const [, token] = /^var\((--[\w-]+)\)$/.exec(value) || [];

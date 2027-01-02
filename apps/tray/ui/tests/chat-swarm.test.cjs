@@ -547,10 +547,12 @@ test("in linear every row ends with its state: a small wheel goes round for whoe
   assert.match(pod.querySelector(".pod-toggle").getAttribute("aria-label"), /1 进行中，3 已结束/);
   pod.querySelector(".pod-toggle").click();
   assert.equal(o.pods()[0].querySelector(".pod-tally").textContent, "3/5", "with the members folded away a team shows ended/total without alarming on member failures");
-  // Tide's running sign also animates with its own wave motion (F1).
-  root.dataset.officeTheme = "tide";
-  o.draw();
-  assert.deepEqual(state(o.desk("run")), ["", "run", true]);
+  // Tide's running sign also animates with its own wave motion (F1), and fan's ring turns.
+  for (const theme of ["tide", "fan"]) {
+    root.dataset.officeTheme = theme;
+    o.draw();
+    assert.deepEqual(state(o.desk("run")), ["", "run", true], theme);
+  }
   delete root.dataset.officeTheme;
   o.draw();
   assert.deepEqual(state(o.desk("run")), ["", "run", true]);
@@ -565,7 +567,7 @@ test("linear tells who is who: the supervisor heads the page, every part has its
   const seats = (n, id) => Array.from({ length: n }, (_, i) => desk(id + i, "idle", null, { room: id }));
   const people = [...team(), { ...lead(), key: "other", role: "" }, desk("solo", "running"), desk("rest", "idle"), ...seats(3, "r"), ...seats(8, "q")];
   const rooms = ["r", "q"].map((id) => ({ id, status: "running", title: id, round: { number: 2, order: "serial" }, seats: people.filter((d) => d.room === id).map((d) => ({ seat: d.key, desk: d.key })) }));
-  for (const theme of ["clockwork", "tide"]) {
+  for (const theme of ["clockwork", "tide", "fan"]) {
     root.dataset.officeTheme = theme;
     o.draw(chat(people, { rooms }), theme === "clockwork");
     // The head: the mark of the app, not of a model, and what they are, in words.

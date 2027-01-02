@@ -20,7 +20,7 @@
   html.querySelector("script[src]").before(mock);
   html.head.append(document.querySelector("link[rel=icon]")); // the browser asks for a favicon otherwise, and there is none
   if (["light", "dark"].includes(params.get("theme"))) html.documentElement.dataset.theme = params.get("theme");
-  const styles = ["clockwork", "tide"], style = params.get("style");
+  const styles = ["clockwork", "tide", "fan"], style = params.get("style");
   if (styles.includes(style)) html.documentElement.dataset.officeTheme = style;
   if (params.get("language") === "en") html.documentElement.lang = "en";
   document.open();
@@ -36,6 +36,7 @@
     const styleButtons = [
       [styles[0], () => L("机芯", "Clockwork")],
       [styles[1], () => L("潮汐", "Tide")],
+      [styles[2], () => L("扇形", "Fan")],
     ].map(([themeId, label]) => {
       const button = document.createElement("button");
       button.type = "button";
