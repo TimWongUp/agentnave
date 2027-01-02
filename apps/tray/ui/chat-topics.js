@@ -512,7 +512,7 @@ function tpDirectory(c, ctx) {
       id: m.id,
       ...tpWhen(m),
       tag: AN.L("交接", "Handoff"),
-      title: m.speaker?.label || AN.L("agent 交接", "Agent handoff"),
+      title: m.speaker?.label || AN.L("工作区交接", "Workspace handoff"),
       faces: [],
       meta: "",
       line: m.text,

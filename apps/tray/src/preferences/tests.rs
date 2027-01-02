@@ -234,24 +234,39 @@ fn language_cache_reads_once_and_refreshes_on_save_without_affecting_isolated_di
     let isolated = tempfile::tempdir().unwrap();
     update(dir.path(), &json!({"general": {"language": "en"}})).unwrap();
     let cache = general::LanguageCache::new();
-    assert_eq!(cache.get_or_init(dir.path(), "zh-CN"), "en");
+    assert_eq!(
+        cache.get_or_init(|| general::resolved_language(&language(dir.path()), "zh-CN")),
+        "en"
+    );
 
     // Mutating the file on disk does not re-read until an explicit refresh.
     fs::remove_file(dir.path().join(FILE)).unwrap();
-    assert_eq!(cache.get_or_init(dir.path(), "zh-CN"), "en");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
 
     // Saving in an isolated directory leaves this cache untouched.
     update(isolated.path(), &json!({"general": {"language": "zh"}})).unwrap();
-    assert_eq!(cache.get_or_init(dir.path(), "zh-CN"), "en");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
 
     // Synchronous refresh after /app/preferences save updates the cached value immediately.
     let saved = update(dir.path(), &json!({"general": {"language": "zh"}})).unwrap();
     assert_eq!(cache.refresh_from_document(&saved, "en-US"), "zh");
-    assert_eq!(cache.get_or_init(dir.path(), "en-US"), "zh");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "zh"
+    );
 
     let saved_system = update(dir.path(), &json!({"general": {"language": "system"}})).unwrap();
     assert_eq!(cache.refresh_from_document(&saved_system, "ja-JP"), "en");
-    assert_eq!(cache.get_or_init(dir.path(), "ja-JP"), "en");
+    assert_eq!(
+        cache.get_or_init(|| panic!("cache hit must not read preferences or locale")),
+        "en"
+    );
 }
 
 #[test]

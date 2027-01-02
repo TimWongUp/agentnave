@@ -140,7 +140,7 @@
           role: "group",
           "aria-label": title,
         },
-          h("p", {}, plural(n, `将删除 ${n} 个 agent`, `Will delete ${n} agent`, `Will delete ${n} agents`)),
+          h("p", {}, plural(n, `将删除 ${n} 个工作区`, `Will delete ${n} workspace`, `Will delete ${n} workspaces`)),
           h("div.btn-group", {}, cancelBtn, confirmBtn),
         ),
       );

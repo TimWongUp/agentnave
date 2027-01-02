@@ -1,5 +1,4 @@
 //! Validation and defaults shared by the pages and native App integrations.
-use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use serde_json::{Value, json};
@@ -31,16 +30,8 @@ impl LanguageCache {
         }
     }
 
-    pub(super) fn get_or_init(&self, dir: &Path, locale: &str) -> &'static str {
-        if let Some(lang) = Self::decode(self.0.load(Ordering::Acquire)) {
-            return lang;
-        }
-        self.refresh_from_dir(dir, locale)
-    }
-
-    pub(super) fn refresh_from_dir(&self, dir: &Path, locale: &str) -> &'static str {
-        let language = super::language(dir);
-        self.store(resolved_language(&language, locale))
+    pub(super) fn get_or_init(&self, init: impl FnOnce() -> &'static str) -> &'static str {
+        Self::decode(self.0.load(Ordering::Acquire)).unwrap_or_else(|| self.store(init()))
     }
 
     pub(super) fn refresh_from_document(&self, document: &Value, locale: &str) -> &'static str {
@@ -154,11 +145,15 @@ pub(crate) fn system_locale() -> String {
 }
 
 pub fn current_language() -> &'static str {
-    LANGUAGE_CACHE.get_or_init(&super::dir(), &system_locale())
+    LANGUAGE_CACHE.get_or_init(saved_language)
+}
+
+fn saved_language() -> &'static str {
+    resolved_language(&super::language(&super::dir()), &system_locale())
 }
 
 pub fn refresh_language() -> &'static str {
-    LANGUAGE_CACHE.refresh_from_dir(&super::dir(), &system_locale())
+    LANGUAGE_CACHE.store(saved_language())
 }
 
 pub(super) fn refresh_language_from(document: &Value) -> &'static str {

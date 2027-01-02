@@ -897,7 +897,7 @@ function messageRank(m, ctx) {
   if (desk?.swarm?.review || /^review-/.test(m.delegation?.seat || "") || /review|评审/i.test(speakerRole(m))) return L("评审", "Review");
   if (m.thread?.kind === "room") return L("席位", "Seat");
   // Someone the supervisor gave the work to directly is in nobody's team.
-  if (ctx.channels?.owner.get(m.id) === null) return L("员工", "Staff");
+  if (ctx.channels?.owner.get(m.id) === null) return L("员工", "Worker");
   return L("组员", "Member");
 }
 

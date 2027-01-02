@@ -175,7 +175,7 @@ test("cleaning up keeps Next off while the chosen days match nothing, and says o
   assert.equal(note.textContent, "进行中和待审核的会保留。");
   const next = () => app.row().children.at(-1);
   const pickDays = (label) => days.children.find((b) => b.textContent === label).listeners.click[0]();
-  assert.match(count.textContent, /有 1 个 agent 超过 30 天/);
+  assert.match(count.textContent, /有 1 个工作区超过 30 天/);
   assert.equal(next().disabled, false);
   pickDays("90 天");
   assert.match(count.textContent, /没有超过 90 天/);
@@ -191,7 +191,7 @@ test("deleting an agent whose conversations are running says why they stay", asy
     groupsData: [{ group: "g", title: "忙碌", title_id: "t1", conversations: 1, status: "running" }],
     load: async () => ({ items: [], workspaces: [] }),
   });
-  app.choose("删除 agent…");
+  app.choose("删除工作区…");
   await tick();
   await tick();
   assert.match(app.dialog().children[1].textContent, /运行|待审核/);

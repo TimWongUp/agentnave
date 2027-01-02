@@ -497,7 +497,7 @@ function handoffParts(c) {
       const prefix = L(`接手自 ${item.label}「`, `Taken over from ${item.label} "`), suffix = L("」", '"');
       parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent"), at });
+      parts.push({ text: L("接手自原工作区（已清理）", "Taken over from cleaned workspace"), at });
     }
   }
   for (const item of c.handoff_to || []) {

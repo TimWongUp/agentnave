@@ -413,6 +413,7 @@ function checkJsSource(fileName, src) {
     if (FORBIDDEN_EN_AGENT_S_RE.test(val)) {
       errors.push(`${fileName}:${line} [${origin}] Forbidden "agent(s)" in English copy (use AN.plural): ${JSON.stringify(val.slice(0, 80))}`);
     }
+    if (/\bStaff\b/.test(val)) errors.push(`${fileName}:${line} Use Worker for 员工`);
     if (FORBIDDEN_EN_BOSS_RE.test(val)) {
       errors.push(`${fileName}:${line} [${origin}] Forbidden "Boss" in formal English UI copy (use Supervisor): ${JSON.stringify(val.slice(0, 80))}`);
     }
@@ -422,6 +423,9 @@ function checkJsSource(fileName, src) {
     const tk = tokens[i];
     if (!STRING_TOKEN_TYPES.has(tk.type)) continue;
     const role = innermostRole.get(i);
+    if (role === "zh" && /这个\s*agent\b/i.test(tk.value)) {
+      errors.push(`${fileName}:${tk.line} Use 工作区 for the workspace`);
+    }
     if (role === "en") {
       checkEnText(tk.line, tk.value, "i18n en");
     } else if (pairedEn.has(i)) {
@@ -482,7 +486,7 @@ function checkJsSource(fileName, src) {
     const firstTok = first ? tokens[first.start] : null;
     const missingLocale = !first || !firstTok ||
       (firstTok.type === "ident" && (firstTok.value === "undefined" || firstTok.value === "null")) ||
-      (firstTok.type === "punc" && firstTok.value === "{");
+      (firstTok.type === "punc" && (firstTok.value === "{" || (firstTok.value === "[" && tokens[first.start + 1]?.value === "]")));
     if (missingLocale) {
       errors.push(`${fileName}:${tk.line} [locale] ${isIntlDtf ? "Intl.DateTimeFormat" : tk.value} called without explicit locale`);
     }
@@ -498,7 +502,7 @@ function checkHtmlSource(fileName, src) {
 
   const stack = [];
   const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
-  const tokenRe = /<\/?([A-Za-z][A-Za-z0-9-]*)((?:\s+[^>"'/]+(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g;
+  const tokenRe = /<\/?([A-Za-z][A-Za-z0-9-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)\s*(\/?)>|([^<]+)/g;
   const lineAt = (pos) => cleaned.slice(0, pos).split("\n").length;
 
   let m;

@@ -1054,7 +1054,7 @@ test("linked handoff workspaces keep boss model line pure and move handoff links
     messages: [],
   });
   assert.equal(app.rec.state.textContent, "");
-  assert.equal(app.head().sub.textContent, "Codex · 接手自原 agent（已清理）");
+  assert.equal(app.head().sub.textContent, "Codex · 接手自原工作区（已清理）");
 
   const en = linkedOffice(true);
   en.update({
@@ -1169,7 +1169,7 @@ test("cleanup respects handoff_ms, pending state, and expired empty_claimed work
   await new Promise(r => setImmediate(r));
   // 30d default: s-recent-claim (10d claim), s-pending, s-empty-pending are excluded; s-old and s-empty-old qualify.
   const countLine = dialogNode.children.find(n => n?.tag === "p.act-note" && String(n.textContent).includes("没有动静。"));
-  assert.match(countLine.textContent, /有 2 个 agent 超过 30 天没有动静/);
+  assert.match(countLine.textContent, /有 2 个工作区超过 30 天没有动静/);
   const nextBtn = dialogNode.children.at(-1).children.at(-1);
   nextBtn.listeners.click();
   await new Promise(r => setImmediate(r));
