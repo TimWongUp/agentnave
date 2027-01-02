@@ -557,10 +557,14 @@ pub(crate) fn checked_memory_page(memory_root: &Path, page: &str) -> Result<Path
         || trimmed.chars().any(char::is_control)
         || !trimmed.ends_with(".md")
     {
-        return Err(PageError::Invalid(text("页面路径不合法", "Invalid page path").into()));
+        return Err(PageError::Invalid(
+            text("页面路径不合法", "Invalid page path").into(),
+        ));
     }
     if !crate::bots::store::plain_dir(memory_root) {
-        return Err(PageError::Invalid(text("记忆目录不存在", "Memory directory does not exist").into()));
+        return Err(PageError::Invalid(
+            text("记忆目录不存在", "Memory directory does not exist").into(),
+        ));
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.is_empty()
@@ -568,7 +572,9 @@ pub(crate) fn checked_memory_page(memory_root: &Path, page: &str) -> Result<Path
             .iter()
             .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || seg.starts_with('.'))
     {
-        return Err(PageError::Invalid(text("页面路径不合法", "Invalid page path").into()));
+        return Err(PageError::Invalid(
+            text("页面路径不合法", "Invalid page path").into(),
+        ));
     }
     let mut current = memory_root.to_path_buf();
     for (idx, seg) in parts.iter().enumerate() {
@@ -588,8 +594,11 @@ pub(crate) fn checked_memory_page(memory_root: &Path, page: &str) -> Result<Path
             )));
         }
     }
-    let canon_root = std::fs::canonicalize(memory_root)
-        .map_err(|_| PageError::Invalid(text("无法解析记忆目录", "Failed to resolve memory directory").to_owned()))?;
+    let canon_root = std::fs::canonicalize(memory_root).map_err(|_| {
+        PageError::Invalid(
+            text("无法解析记忆目录", "Failed to resolve memory directory").to_owned(),
+        )
+    })?;
     let canon_target = std::fs::canonicalize(&current).map_err(|_| {
         PageError::Missing(format!(
             "{}{trimmed}",
@@ -597,11 +606,13 @@ pub(crate) fn checked_memory_page(memory_root: &Path, page: &str) -> Result<Path
         ))
     })?;
     if !canon_target.starts_with(&canon_root) {
-        return Err(PageError::Invalid(text(
-            "页面路径超出记忆目录",
-            "Page path is outside the memory directory",
-        )
-        .into()));
+        return Err(PageError::Invalid(
+            text(
+                "页面路径超出记忆目录",
+                "Page path is outside the memory directory",
+            )
+            .into(),
+        ));
     }
     #[cfg(windows)]
     let canon_target = PathBuf::from(crate::bots::picker::strip_verbatim_prefix(

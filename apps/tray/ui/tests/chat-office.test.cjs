@@ -411,6 +411,10 @@ test("unknown model handles localize without changing service role or duplicate 
     const expected = english ? "@Model not recorded·Codex·评审 #2" : who.identity.handle;
     assert.equal(names.handleOf(who), expected);
     assert.equal(names.fullHandle(who), expected);
+    const handle = "@Model not recorded·Codex·评审 #2";
+    const current = { identity: { ...who.identity, model_short: "Model not recorded", handle, handle_short: handle } };
+    assert.equal(names.handleOf(current), expected);
+    assert.equal(names.fullHandle(current), expected);
     names.setFullModelNames(true);
     assert.equal(names.handleOf(who), expected);
   }

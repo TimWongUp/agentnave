@@ -1328,7 +1328,7 @@
     return effort ? `${name} · ${effort}` : name;
   };
   const localizedHandle = (identity, handle) => identity?.model_source === "unknown"
-    ? handle?.replace(/^@未记录模型(?=·|$)/, `@${L("未记录模型", "Model not recorded")}`) : handle;
+    ? handle?.replace(/^@(?:未记录模型|Model not recorded)(?=·|$)/, `@${L("未记录模型", "Model not recorded")}`) : handle;
   const handleOf = (who) => localizedHandle(who.identity, fullModelNames() ? who.identity?.handle : who.identity?.handle_short) || deskName(who);
   const fullHandle = (who) => localizedHandle(who.identity, who.identity?.handle) || L("未记录身份，重连宿主后更新", "Identity not recorded; reconnect the host to update");
   const cliOf = (who) => who.identity?.cli || cliName(who.provider);

@@ -1103,9 +1103,6 @@ def _dispatch_note(
     return ("" if zh else " ").join(parts)
 
 
-BOT_CONTEXT_UPDATED = (
-    "The materials below have been updated and replace the earlier version in full."
-)
 _MAX_DELIVERED_BOT_CONTEXTS = 256
 
 
@@ -1207,7 +1204,7 @@ class InvocationManager:
                 parts.append(
                     "以下材料已更新，整体替换之前的版本。"
                     if zh
-                    else BOT_CONTEXT_UPDATED
+                    else "The materials below have been updated and replace the earlier version in full."
                 )
             parts.append(carried)
         parts.append(request.context_data)
