@@ -302,7 +302,8 @@ const ChatSwarm = (() => {
     const { lead, workers } = team, had = rec.shown, focus = globalThis.document?.activeElement, node = (key) => state.deskRecs.get(key).el;
     ({ places: rec.shown, others: rec.others } = shown(workers, had));
     // In tide and in fan nobody fades in, nor is just gone (OfficeGears, pose; Orbit, spread).
-    if (OfficeGears.wet() && had && canAnimate()) for (const key of had) if (!rec.shown.includes(key) && state.deskRecs.has(key)) OfficeGears.part(node(key), rec.el);
+    // Who is not in the conversation at all any more has no record by now, and still stands here.
+    if (OfficeGears.wet() && had && canAnimate()) for (const key of had) if (!rec.shown.includes(key)) OfficeGears.part(state.deskRecs.get(key)?.el || [...rec.grid.children].find((one) => one.dataset.key === key), rec.el);
     reconcile(rec.grid, [node(lead.key), ...rec.shown.map(node)]);
     if (had && !OfficeGears.flat() && canAnimate()) for (const key of rec.shown) if (!had.includes(key)) node(key).animate({ opacity: [0, 1] }, { duration: 220, easing: "ease-out" });
     const ask = rec.others.filter((d) => tone(d) === "ask").length, n = rec.others.length;

@@ -1878,6 +1878,9 @@ test("a state gives way to the next by one short fade", () => {
     const line = css.split("\n").find((one) => one.startsWith(`${part} {`));
     assert.ok(Number(new RegExp(`transition:[^}]*\\b${prop} (\\d+)ms ease-out`).exec(line)[1]) <= 250, `fan: ${part}`);
   }
+  // Only what is tide's alone may take longer than that.
+  const TIDE = /data-office-theme="tide"|\.(?:ground|stream|waves|swells?|drop|pond|spout|sw-[\w-]+|td-[\w-]+|t-[\w-]+)\b/;
+  for (const [, selector, body] of css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g)) for (const [, prop, ms] of body.matchAll(/(?<![-\w])(fill|stroke|color|background-color) (\d+)ms/g)) assert.ok(ms <= 250 || (ms <= 400 && TIDE.test(selector)), `${selector.trim()}: ${prop} ${ms}ms`);
 });
 
 test("nothing drawn on the canvas has a style attribute, which the tray's own policy (data.rs, CSP) would throw away", () => {
@@ -3974,6 +3977,34 @@ test("in fan whoever leaves closes where they stood, out of everyone's reach, an
   assert.ok(more.hasAttribute("data-gone") && more.textContent === "+2", "it says what it said until it has closed");
   film(many, { what: "number" });
   assert.ok(more.hidden && !more.hasAttribute("data-gone"));
+});
+
+test("in fan whoever is still closing has no say any more in what the line to their team tells", () => {
+  const o = office({ theme: "fan", motion: true }), at = (keys, busy) => { const c = crewed(keys); return { ...c, desks: c.desks.map((d) => ({ ...d, asking: 0, status: d.key === busy ? "running" : "idle" })) }; }, line = () => o.el.wires.children.map((n) => n.className).filter((name) => /run/.test(name)).length;
+  o.draw(at(["w1", "w2", "w3"], "w3"), true);
+  o.run(1500);
+  assert.equal(line(), 1);
+  o.draw(at(["w1", "w2"]));
+  assert.ok(fanOf(o, "t").w3.gone && line() === 0, "the one at work has left");
+  o.run(2000);
+  assert.equal(line(), 0);
+});
+
+test("in tide whoever goes is taken back by the water, whether they are only put away behind the number or not in the conversation any more", () => {
+  const keys = (n, from = 1) => Array.from({ length: n }, (_, i) => `w${i + from}`), images = (o) => o.pod("t").querySelectorAll(".gone").length;
+  const o = office({ theme: "tide", motion: true });
+  o.page.document.timeline = { currentTime: 0 };
+  o.draw(crewed(keys(4)), true);
+  o.page.document.timeline.currentTime = 3000;
+  o.draw(crewed(keys(3)));
+  assert.deepEqual([images(o), Boolean(o.state.deskRecs.get("w4"))], [1, false], "not there any more");
+  const many = office({ theme: "tide", motion: true });
+  many.page.document.timeline = { currentTime: 0 };
+  many.draw(crewed(keys(7)), true);
+  many.page.document.timeline.currentTime = 3000;
+  const more = crewed(keys(8));
+  many.draw({ ...more, desks: more.desks.map((d) => (d.key === "w8" ? { ...d, status: "running", last_prompted: when(9) } : d)) });
+  assert.ok(images(many) === 1 && many.state.deskRecs.size > 8, "behind the number");
 });
 
 test("in fan several who join open one after the other", () => {

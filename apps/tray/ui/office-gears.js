@@ -804,7 +804,7 @@ globalThis.OfficeGears = (() => {
   // Someone is taken off the canvas (ChatSwarm.stand): their place in the page is another's by now, so what is taken back is their image, with the
   // water that was theirs. `into`: the team's own element.
   function part(host, into) {
-    const gear = host.gear, big = gear?.lead;
+    const gear = host?.gear, big = gear?.lead;
     if (!wet() || !gear?.small || !big?.el.isConnected || still() || held !== null || typeof host.animate !== "function") return;
     const t = now(), ghost = host.cloneNode(true), key = host.dataset.key, before = gear.grow, was = before(t), v = { g: (before(t + 1).g - before(t - 1).g) / 2, f: (before(t + 1).f - before(t - 1).f) / 2 };
     for (const run of gear.way) drop(run);
