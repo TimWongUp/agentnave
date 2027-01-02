@@ -1017,7 +1017,7 @@ function updateMessage(rec, m, ctx, id) {
   setText(rec.lock, lock);
   rec.mark.hidden = !lock;
   if (lock) globalThis.OfficeLook?.sign(rec.markSign, m.status === "review" && !m.kept_private ? "ask" : "lock");
-  const toKey = JSON.stringify([!!ctx.logo, ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
+  const toKey = JSON.stringify([document.documentElement.lang, !!ctx.logo, ART.version(), ...to.map((t) => [t.kind, t.d?.key, t.kind === "desk" && [AN.deskName(targetWho(t)), AN.fullHandle(targetWho(t))]])]);
   if (rec.toKey !== toKey) {
     rec.toKey = toKey;
     rec.to.replaceChildren(...to.map(t => chip(t, ctx.logo)));
@@ -1099,7 +1099,7 @@ function renderDelegationTree(rec, m, ctx) {
   const separate = state.drawer?.kind === "channel" && root?.swarm_role === "sub_boss";
   const rows = root && !separate && ctx.delegationChildren?.has(root.invocation_id) ? delegationNodes(root, ctx) : [];
   rec.tree.hidden = !rows.length;
-  const key = JSON.stringify([rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);
+  const key = JSON.stringify([document.documentElement.lang, rec.treeShut, ...rows.map(({ node, level }) => [level, node.invocation_id, node.status, node.output_preview, node.turns, ctx.ids?.has(node.message)])]);
   if (rec.treeKey === key) return;
   rec.treeKey = key;
   if (!rows.length) return rec.tree.replaceChildren();

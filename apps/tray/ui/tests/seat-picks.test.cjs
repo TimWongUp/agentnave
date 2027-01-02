@@ -146,6 +146,53 @@ test("seats sharing a role are one kind: tiers, a summed share and each blocked 
   assert.deepEqual([...images.seats.map(each => logic.tier(each, zh))], ["写实风格", "二次元风格"]);
 });
 
+test("built-in seats are named in the page's language whichever one the record was written in", () => {
+  const seat = (id, name, extra = {}) => ({ id, name, probability: 0.25, candidates: [], considered: true, picked: false, ...extra });
+  const seats = [
+    seat("explorer-easy", "通用探索"), seat("explorer-hard", "General exploration"),
+    seat("worker-easy", "通用执行"), seat("worker-medium", "General execution", { picked: true }),
+    seat("worker-hard", "疑难排查"), seat("device", "实机测试"),
+  ];
+  const names = L => [...logic.groups(seats, L).map(group => group.name)];
+  assert.deepEqual(names(en), ["General exploration", "General execution", "疑难排查", "实机测试"]);
+  assert.deepEqual(names(zh), ["通用探索", "通用执行", "疑难排查", "实机测试"]);
+  // Both spellings are one row, with its tiers, share and pick together.
+  const work = logic.groups(seats, en)[1];
+  assert.deepEqual([...work.seats.map(each => each.id)], ["worker-easy", "worker-medium"]);
+  assert.equal(work.probability, 0.5);
+  assert.equal(work.picked.id, "worker-medium");
+
+  const label = (id, name, L) => logic.pickedLabel({ picked: id, seats: [seat(id, name)] }, L);
+  assert.equal(label("worker-medium", "通用执行", en), "General execution · medium");
+  assert.equal(label("worker-medium", "General execution", zh), "通用执行 · 中等");
+  assert.equal(label("explorer-easy", "通用探索", en), "General exploration · easy");
+  assert.equal(label("worker-hard", "疑难排查", en), "疑难排查 · hard");
+  assert.equal(label("x", undefined, en), "x");
+
+  // The review slots, under their earlier names too; one renamed by the user, or a user's own seat
+  // that only shares a slot's name, stays as written.
+  assert.equal(label("review-main", "主评审", en), "Primary");
+  assert.equal(label("review-main", "主审", en), "Primary");
+  assert.equal(label("review-quick", "快审", en), "Quick");
+  assert.equal(label("review-verify", "复核", en), "Verify");
+  assert.equal(label("review-verify", "Verify", zh), "独立验证");
+  assert.equal(label("review-main", "评审", en), "评审");
+  assert.equal(label("t3-1a2b", "复核", en), "复核");
+});
+
+test("the built-in names match the service's own files", () => {
+  const read = name => JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/${name}`, "utf8"));
+  const shown = (id, name, L) => logic.pickedLabel({ picked: id, seats: [{ id, name }] }, L);
+  for (const { id, name_zh, name_en } of [
+    ...read("orchestration_roles.json").map(role => ({ ...role, id: role.seat_prefix })), ...read("review_seats.json").slots,
+  ]) {
+    for (const name of [name_zh, name_en]) {
+      assert.equal(shown(id, name, zh), name_zh);
+      assert.equal(shown(id, name, en), name_en);
+    }
+  }
+});
+
 // ---- page integration -------------------------------------------------------------------
 function mount({ picks = () => ({ records: [], counts: { picks: 0, rerouted: 0, failed: 0 }, skipped: 0, truncated: false }), scores = () => ({ tasks: [] }), storage = new Map(), language = false, score = true, hash = "" } = {}) {
   const log = [], timers = [];
@@ -390,4 +437,31 @@ test("empty state and preview mock render cleanly for seat picks", async () => {
   // The hub still names the decision model, and says this pick did not ask it.
   assert.match(mockPopulated.document.querySelector(".sp-hub.solo").textContent, /^Gemini Decision 1未调用决策模型/);
   assert.equal(mockPopulated.document.querySelector(".sp-cap span").textContent, "所有工位的候选都用不了，这次没有选出工位。");
+});
+
+test("the stage and the latest picks follow a language switch, with a user's seat names as written", async () => {
+  const seat = (id, name, status) => ({ id, name, probability: 0.3, candidates: [cand("claude", "claude-opus-5-5", status)] });
+  const base = { version: 1, host: "claude", mode: "agn", access: "write", decider: null, outcome: "picked", error: null, rerouted: false };
+  const records = [
+    { ...base, id: "p3", at: 3000, task: "c", picked: "worker-medium", seats: [seat("worker-medium", "通用执行", "first"), seat("worker-easy", "General execution", "backup"), seat("worker-hard", "疑难排查", "backup")] },
+    { ...base, id: "p2", at: 2000, task: "b", picked: "explorer-easy", seats: [seat("explorer-easy", "通用探索", "first")] },
+    { ...base, id: "p1", at: 1000, task: "a", picked: "worker-hard", seats: [seat("worker-hard", "疑难排查", "first")] },
+  ];
+  const p = mount({ picks: () => ({ records, counts: { picks: 3, rerouted: 0, failed: 0 }, skipped: 0, truncated: false }), storage: new Map([["agentnave.score.page", "picks"]]) });
+  await settle();
+  const rows = () => p.document.querySelectorAll(".sp-seat-head b").map(node => node.textContent);
+  const latest = () => p.document.querySelectorAll(".sp-picked").map(node => node.textContent);
+  const turn = lang => {
+    p.document.documentElement.lang = lang;
+    p.context.window.dispatchEvent(new Event("agentnave:language"));
+  };
+  const chinese = [["通用执行", "疑难排查", "通用探索"], ["通用执行 · 中等", "通用探索 · 简单", "疑难排查 · 困难"]];
+  assert.deepEqual([rows(), latest()], chinese);
+  turn("en");
+  assert.deepEqual([rows(), latest()], [
+    ["General execution", "疑难排查", "General exploration"],
+    ["General execution · medium", "General exploration · easy", "疑难排查 · hard"],
+  ]);
+  turn("zh");
+  assert.deepEqual([rows(), latest()], chinese);
 });

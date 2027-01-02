@@ -1105,12 +1105,14 @@ for (const link of document.querySelectorAll("a[href]"))
 addEventListener("agentnave:model-names", () => {
   state.listKey = null;
   state.chatKey = null;
+  state.tickId = null;
   refresh();
 });
 addEventListener("agentnave:language", () => {
   state.listKey = null;
   state.chatKey = null;
   state.headKey = "";
+  state.tickId = null;
   renderSideToggle();
   if (state.groupsLoaded) renderList();
   if (state.blank) showBlank(state.blank);

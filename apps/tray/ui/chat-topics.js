@@ -709,8 +709,9 @@ function renderIsolatedDrawer(c, ctx) {
   state.scopeKey = "";
   state.nodes.clear();
   const dirs = c.isolated || [];
-  if (el.drIco.dataset.key !== "isolated") {
-    el.drIco.dataset.key = "isolated";
+  const icoKey = `isolated|${document.documentElement.lang}`;
+  if (el.drIco.dataset.key !== icoKey) {
+    el.drIco.dataset.key = icoKey;
     el.drIco.replaceChildren(h("span", {}, L("隔", "I")));
   }
   setText(el.drTitle, L("隔离目录", "Isolated directories"));
@@ -723,7 +724,7 @@ function renderIsolatedDrawer(c, ctx) {
   const gitVer = typeof ChatGit !== "undefined" ? (ChatGit.version?.() || 0) : 0;
   const cleanup = typeof ChatIsolatedCleanup !== "undefined" ? ChatIsolatedCleanup : null;
   cleanup?.ensureLoaded();
-  const key = JSON.stringify(["isolated", c.group, dirs, [...ctx.desks.values()].map((d) => [d.key, deskName(d)]), gitVer, cleanup?.version() || 0, Math.floor(Date.now() / 30000)]);
+  const key = JSON.stringify(["isolated", document.documentElement.lang, c.group, dirs, [...ctx.desks.values()].map((d) => [d.key, deskName(d)]), gitVer, cleanup?.version() || 0, Math.floor(Date.now() / 30000)]);
   if (tp.key === key && el.inner.querySelector(".iso-clean")) return;
   tp.key = key;
   el.inner.replaceChildren(...(cleanup ? [cleanup.panel(c.group)] : []), ...dirs.map((d) => isolatedCard(d, ctx)));

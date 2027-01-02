@@ -26,8 +26,9 @@ function drawer(chat) {
     globalThis.ctx = { c: chat, desks: new Map([["d1", { key: "d1", provider: "claude", model: "m" }]]), rooms: new Map(), sources: new Set(), ...delegationContext(chat) };
     globalThis.show = (id) => { const m = chat.messages.find((item) => item.id === id); const rec = createMessage(m); updateMessage(rec, m, ctx, id); return rec; };
     globalThis.jumps = jumped;
+    globalThis.redraw = (rec) => updateMessage(rec, rec.message, ctx, rec.id);
   `);
-  return { show: (id) => page.context.show(id), jumps: page.context.jumps };
+  return { show: (id) => page.context.show(id), jumps: page.context.jumps, redraw: (rec) => page.context.redraw(rec), document: page.document };
 }
 
 const node = (id, extra) => ({
@@ -80,6 +81,22 @@ test("a bot's task lists what it dispatched, three levels deep, and each node op
   assert.equal(rec.tree.querySelectorAll(".dlg-node").length, 0);
   rec.tree.querySelector(".dlg-head").click();
   assert.equal(rec.tree.querySelectorAll(".dlg-node").length, 3);
+});
+
+test("the tree and whom a message is for follow a language switch", () => {
+  const office = drawer({ ...chat, messages: [
+    prompt("inv-1", { delegation: { invocation_id: "inv-1", depth: 1 } }),
+    prompt("say", { kind: "instruction", to: [{ key: "@all" }] }),
+  ] });
+  const rec = office.show("c:task:inv-1:prompt"), said = office.show("c:task:say:prompt");
+  assert.equal(rec.tree.querySelector(".dlg-head").textContent, "派活树 · 2");
+  assert.equal(said.to.querySelector(".at").getAttribute("title"), "会议室里的所有人");
+  office.document.documentElement.lang = "en";
+  office.redraw(rec);
+  office.redraw(said);
+  assert.equal(rec.tree.querySelector(".dlg-head").textContent, "Dispatch tree · 2");
+  assert.match(rec.tree.querySelectorAll(".dlg-node")[0].textContent, /2 turns/);
+  assert.equal(said.to.querySelector(".at").getAttribute("title"), "Everyone in the meeting room");
 });
 
 test("a dispatched task names the bot that sent it and sits one level in", () => {
