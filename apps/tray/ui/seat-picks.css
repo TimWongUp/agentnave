@@ -39,7 +39,7 @@
 /* Seats: one row each, its candidates as chips in the order the pick tried them */
 .sp-seats { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .sp-none { padding: 9px 12px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--muted); font-size: var(--text-sm); text-align: center; }
-.sp-seat { display: grid; grid-template-columns: minmax(0, 9em) auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-width: 0; padding: 5px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); transition: opacity .3s, border-color .3s; }
+.sp-seat { display: grid; grid-template-columns: minmax(0, 11.5em) auto minmax(0, 1fr) auto; align-items: center; column-gap: 12px; min-width: 0; padding: 5px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); transition: opacity .3s, border-color .3s; }
 .sp-seat[data-aside="1"] { opacity: .72; }
 .sp-seat[data-blocked="1"] { border-style: dashed; }
 .sp-seat[data-picked="1"] { border-color: var(--run); box-shadow: 0 1px 3px #0000000f; }
@@ -53,7 +53,7 @@
 @keyframes sp-lamp { 0% { transform: scale(1); opacity: 1; } 70%, 100% { transform: scale(2.5); opacity: 0; } }
 .sp-stage.landing .sp-lamp { background: var(--line-strong); }
 .sp-stage.landing .sp-lamp::after { display: none; }
-.sp-seat-head b { flex: 0 0 auto; max-width: 11em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
+.sp-seat-head b { flex: 0 1 auto; max-width: 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: var(--text-sm); font-weight: var(--fw-semibold); }
 .sp-tiers { display: flex; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .sp-tiers:empty { display: none; }
 .sp-tier { padding: 0 7px; border: 1px solid var(--line); border-radius: 99px; color: var(--muted); font-size: var(--text-xs); line-height: 20px; white-space: nowrap; }
@@ -117,13 +117,16 @@
   .sp-wires path.live, .sp-hub.busy::after, .sp-hub.tick, .sp-hub.hit, .sp-cand.hit, .sp-seat.arrive,
   .sp-seat[data-picked="1"] .sp-lamp::after, .sp-mark[data-tone="running"]::after { animation: none; }
 }
+/* Beside the bosses and the hub a seat row runs out of room first: its candidates take a second line */
+@media (max-width: 1180px) {
+  .sp-seat { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 5px; padding: 7px 12px; }
+  .sp-cands { grid-column: 1 / -1; grid-row: 2; }
+  .sp-cands:empty { display: none; }
+}
 @media (max-width: 900px) {
   .sp-stage { grid-template-columns: minmax(0, 1fr); row-gap: 10px; justify-items: stretch; }
   .sp-bosses { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
   .sp-wires, .sp-sky { display: none; }
   .sp-item { grid-template-columns: 8px minmax(0, 1fr) auto; }
   .sp-item .sp-time, .sp-item .sp-picked { display: none; }
-  .sp-seat { grid-template-columns: minmax(0, 1fr) auto auto; row-gap: 5px; padding: 7px 12px; }
-  .sp-cands { grid-column: 1 / -1; grid-row: 2; }
-  .sp-cands:empty { display: none; }
 }
