@@ -1052,10 +1052,12 @@ async def test_resumed_bot_turn_sends_its_context_only_when_new_or_changed(
     assert first.count("worker_cli") == 1 and "- `ask " in first
     for unchanged in (second, fourth):
         assert "<bot_materials>" not in unchanged and "ALPHA_PERSONA" not in unchanged
-        assert "worker_cli" not in unchanged and "以下材料已更新" not in unchanged
-    assert third.index("以下材料已更新") < third.index("<bot_materials>")
+        assert (
+            "worker_cli" not in unchanged and "materials below have been updated" not in unchanged
+        )
+    assert third.index("materials below have been updated") < third.index("<bot_materials>")
     assert "改成先列风险" in third and "输出先给结论" not in third
-    assert "<bot_materials>" in fifth and "以下材料已更新" not in fifth
+    assert "<bot_materials>" in fifth and "materials below have been updated" not in fifth
 
 
 @pytest.mark.asyncio

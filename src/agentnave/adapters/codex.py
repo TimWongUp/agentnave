@@ -400,8 +400,10 @@ class CodexAdapter(AdapterHooks):
         source = _source()
         executable = _codex_executable(source)
         if source is not None and executable == "codex":
-            name = "桌面端内置" if source == "desktop" else "独立"
-            raise FileNotFoundError(f"指定的 Codex {name} CLI 不可用；请在员工设置中更换来源")
+            name = "desktop" if source == "desktop" else "standalone"
+            raise FileNotFoundError(
+                f"Selected Codex {name} CLI is unavailable; change the source in AgentNave Settings."
+            )
         options = request.provider_options
         mode = _fixed_permissions(options)
         argv = [sys.executable, "-I", str(Path(__file__).with_name("codex_app_server.py"))]

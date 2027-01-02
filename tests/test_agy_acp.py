@@ -1670,6 +1670,7 @@ async def test_antigravity_direct_dispatch_syncs_session_model_to_office_and_tim
         assert mid_task["model"] == "gemini-4-neon-high"
         assert mid_task["identity"]["model_source"] == "native"
         assert "未记录模型" not in mid_task["identity"]["handle"]
+        assert "Model not recorded" not in mid_task["identity"]["handle"]
 
         # Repeated reads must NOT trigger duplicate SQLite saves for the same model.
         saves_after_confirm = len(save_calls)

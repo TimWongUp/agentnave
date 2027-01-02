@@ -470,12 +470,12 @@ pub fn read(root: &Path) -> Result<Option<Value>, String> {
     read_parts(root).map(|opt| opt.map(|(document, _)| document))
 }
 
-/// Whether `settings.json` already contains a `"memory"` field on disk. Returns `Err` if the
-/// existing file cannot be read or parsed as a JSON object (so startup never overwrites it).
-pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
+/// `settings.json` as it is on disk, empty when there is none yet. Returns `Err` if the existing
+/// file cannot be read or parsed as a JSON object (so startup never overwrites it).
+fn raw_document(root: &Path) -> Result<Map<String, Value>, String> {
     let content = match fs::read(root.join(FILE)) {
         Ok(content) => content,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Map::new()),
         Err(error) => {
             return Err(text(
                 &format!("无法读取 {FILE}：{error}"),
@@ -491,14 +491,36 @@ pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
         )
         .to_owned()
     })?;
-    let object = document.as_object().ok_or_else(|| {
-        text(
+    match document {
+        Value::Object(fields) => Ok(fields),
+        _ => Err(text(
             &format!("{FILE} 格式错误：设置必须为 JSON 对象"),
             &format!("{FILE} has an invalid format: settings must be a JSON object"),
         )
-        .to_owned()
-    })?;
-    Ok(object.contains_key("memory"))
+        .to_owned()),
+    }
+}
+
+/// Whether `settings.json` already contains a `"memory"` field on disk.
+pub(crate) fn has_raw_memory_section(root: &Path) -> Result<bool, String> {
+    raw_document(root).map(|document| document.contains_key("memory"))
+}
+
+/// The saved language of the hosts' rules (`rules::language`); None when none was saved yet.
+pub(crate) fn rules_language(root: &Path) -> Result<Option<&'static str>, String> {
+    let document = raw_document(root)?;
+    let saved = document.get("rules_language").and_then(Value::as_str);
+    Ok(saved.and_then(crate::rules::language::known))
+}
+
+/// Save only the rules language: every other key, the extensions still to be inferred included,
+/// stays as it is, and a file that cannot be read is not replaced.
+pub(crate) fn save_rules_language(root: &Path, language: &str) -> Result<(), String> {
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut document = raw_document(root)?;
+    document.entry("version").or_insert(json!(1));
+    document.insert("rules_language".into(), json!(language));
+    crate::data_files::write_atomic(root, FILE, &Value::Object(document))
 }
 
 /// The saved memory root, `None` for the default `~/.agentnave-memory` (also when the file or its

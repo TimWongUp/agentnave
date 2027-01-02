@@ -102,17 +102,20 @@ def settle_bot_memory(
         return [f"Bot memory update skipped: bot {bot_id!r} is no longer registered in bots.json."]
     if not bot.scoped_memory:
         return [
-            f"员工 {bot_id!r} 的经验未写入：bots.json 仍为 v{bot.bots_version}，"
-            f"不能写入按项目区分的新经验。{UPGRADE_HINT}"
+            f"Specialist {bot_id!r} experience not saved: bots.json is still v{bot.bots_version} "
+            f"and cannot store project-scoped experience. {UPGRADE_HINT}"
         ]
     importing = by.startswith("import:")
     if layout != 3:
         return [
-            f"员工 {bot_id!r} 的经验未写入：该任务启动于 bots.json 升级前，"
-            "无法核实项目归属，请重新开始任务。"
+            f"Specialist {bot_id!r} experience not saved: this task started before bots.json was "
+            "upgraded, so project scope cannot be verified. Start a new task."
         ]
     if not importing and project is None:
-        return [f"员工 {bot_id!r} 的经验未写入：任务目录没有可核实的项目归属，不猜测归属。"]
+        return [
+            f"Specialist {bot_id!r} experience not saved: working directory has no verifiable "
+            "project identity and will not be guessed."
+        ]
     try:
         if importing:
             applied = apply_memory_proposals(bot, proposals, by=by, data_root=data_root)
@@ -126,7 +129,7 @@ def settle_bot_memory(
                 data_root=data_root,
             )
     except BotAssetsBlocked as exc:
-        return [f"员工 {bot_id!r} 的经验未写入：{exc}"]
+        return [f"Specialist {bot_id!r} experience not saved: {exc}"]
     except (OSError, TimeoutError, ValueError) as exc:
         return [f"Bot memory update failed ({bot_id}): {exc}"]
     notes: list[str] = []
@@ -245,11 +248,11 @@ def _entry_source(state: Conversation, entry: EntryRecord) -> str:
             state, entry.seat, reported=entry.reported_model, number=entry.round
         )["handle"]
     elif entry.kind == "host":
-        origin = "主持人"
+        origin = "Host"
     elif entry.kind == "task":
-        origin = "本轮任务"
+        origin = "Task"
     else:
-        origin = "转发"
+        origin = "Forwarded"
     return f"{state.title} · {origin} · {entry.time}"
 
 

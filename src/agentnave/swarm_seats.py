@@ -307,7 +307,7 @@ def _resolve_bot_swarm_target(
 ) -> Target:
     check_specialists_enabled(bot_id)
     bot = resolve_bot_identifier(bot_id, root=conversations.root)
-    check_bot_start(bot, conversations.root, action="启动或续接专业员工")
+    check_bot_start(bot, conversations.root, action="starting or resuming a specialist")
     resolved_skills = tuple(verify_bot_skills(bot))
     include_general = general_memory_authorized(spec.host, conversations.root)
     if resumed is not None:

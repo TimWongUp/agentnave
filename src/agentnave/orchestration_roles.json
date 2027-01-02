@@ -1,4 +1,4 @@
 [
-  {"group":"explorer","seat_prefix":"explorer","name_zh":"通用探索","name_en":"General exploration","scope_zh":"读代码和材料，查问题、找原因、出计划；没有对应专项的只读任务都归它。","access":"read","legacy_enabled":true},
-  {"group":"worker","seat_prefix":"worker","name_zh":"通用执行","name_en":"General execution","scope_zh":"改代码和其他文件、处理数据；没有对应专项的写入都归它。","access":"write","legacy_enabled":true}
+  {"group":"explorer","seat_prefix":"explorer","name_zh":"通用探索","name_en":"General exploration","scope_zh":"读代码和材料，查问题、找原因、出计划；没有对应专项的只读任务都归它。","scope_en":"Read code and materials, investigate problems, find causes and draft plans; every read-only task without a matching specialty goes here.","access":"read","access_en":"read-only","legacy_enabled":true},
+  {"group":"worker","seat_prefix":"worker","name_zh":"通用执行","name_en":"General execution","scope_zh":"改代码和其他文件、处理数据；没有对应专项的写入都归它。","scope_en":"Change code and other files and process data; every write task without a matching specialty goes here.","access":"write","access_en":"can write","legacy_enabled":true}
 ]

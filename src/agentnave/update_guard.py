@@ -35,13 +35,15 @@ class UpdateGuard:
     def message(self, action: str) -> str:
         if self.state == "service_upgraded":
             return (
-                f"AgentNave 本机服务已升级至 v{self.target_version}，"
-                f"但托盘 App（v{self.app_version}）尚未完成升级，已暂停{action}；"
-                "请打开托盘重试更新以完成版本匹配。现有任务仍可答复、收取或取消。"
+                f"AgentNave local service upgraded to v{self.target_version}, "
+                f"but the tray App (v{self.app_version}) has not finished upgrading; "
+                f"{action} is paused. Open the tray App and retry the update to match versions. "
+                "Existing tasks can still be answered, collected, or cancelled."
             )
         return (
-            f"AgentNave 正在准备更新至 v{self.target_version}，已暂停{action}；"
-            "请等待更新完成，或先完成已有任务的答复、收取或取消。"
+            f"AgentNave is preparing to update to v{self.target_version}; "
+            f"{action} is paused. Wait for the update to finish, or answer, collect, or cancel "
+            "existing tasks first."
         )
 
 
@@ -178,8 +180,9 @@ def ensure_new_work_allowed(
     try:
         if data_root.is_symlink() or path.is_symlink():
             raise UpdateGuardError(
-                "数据目录或更新保护文件 update-guard.json 为符号链接，已拒绝越界读取；"
-                "请将 AGENTNAVE_DATA_DIR 指向真实目录（非符号链接）并检查数据目录后重试。"
+                "Data directory or update-guard.json is a symlink; refusing out-of-bounds read. "
+                "Point AGENTNAVE_DATA_DIR to a real directory (not a symlink) and check the data "
+                "directory before retrying."
             )
     except OSError:
         pass
@@ -222,50 +225,50 @@ def collect_service_blockers(
         (
             pending_prompts,
             "pending_prompt",
-            f"{pending_prompts} 条待处理的权限或提问审批",
-            "请先答复待处理的审批或提问，或取消对应任务",
+            f"{pending_prompts} pending permission or question prompt(s)",
+            "Answer the pending approval or question, or cancel the corresponding task first",
         ),
         (
             pending_asks,
             "pending_ask",
-            f"{pending_asks} 个任务正在等待回复员工提问",
-            "请先答复员工提问，或取消对应任务",
+            f"{pending_asks} task(s) waiting for a reply to a worker question",
+            "Reply to the worker question, or cancel the corresponding task first",
         ),
         (
             int(not conversations.collab.queue.restart_safe()),
             "queued_turn",
-            "存在排队等待执行的后续消息",
-            "请等待排队消息处理完成，或取消排队",
+            "Queued follow-up message(s) waiting to run",
+            "Wait for queued messages to finish, or cancel them",
         ),
         (
             len(running_ids),
             "running_invocation",
-            f"{len(running_ids)} 个后台任务仍在运行中",
-            "请等待运行中的任务结束，或显式取消",
+            f"{len(running_ids)} background task(s) still running",
+            "Wait for running tasks to finish, or explicitly cancel them",
         ),
         (
             unread,
             "unread_result",
-            f"{unread} 条已完成结果尚未收取",
-            "请先收取已完成任务的结果（wait）",
+            f"{unread} completed result(s) not yet collected",
+            "Collect completed task results with wait first",
         ),
         (
             pending_reviews,
             "pending_review",
-            f"{pending_reviews} 个会议有待评审回答",
-            "请先决定公开或私存待评审回答",
+            f"{pending_reviews} meeting(s) have answers awaiting review",
+            "Publish or keep private the pending review answers first",
         ),
         (
             int(not scores.restart_safe()),
             "score_task",
-            "存在运行中的打分任务或待清理的远端媒体文件",
-            "请等待打分任务结束或取消后再试",
+            "Running scoring task or remote media files awaiting cleanup",
+            "Wait for the scoring task to finish or cancel it before retrying",
         ),
         (
             int(dreams is not None and not dreams.restart_safe()),
             "dream_run",
-            "存在运行中的记忆整理（做梦）任务",
-            "请等待当前记忆整理完成后再试",
+            "Running memory dreaming task",
+            "Wait for the current dreaming run to finish before retrying",
         ),
     ]
     blockers = [
@@ -276,8 +279,8 @@ def collect_service_blockers(
             _blocker(
                 "other_busy",
                 1,
-                "服务仍有未落盘回写、会话锁或等待任务未结束",
-                "请等待当前操作结束或收取结果后再试",
+                "Service still has pending writes, session locks, or active waits",
+                "Wait for current operations to finish or collect results before retrying",
             )
         )
     return blockers

@@ -394,7 +394,7 @@ class CollabHub:
             from agentnave.update_guard import UpdateGuardError, ensure_new_work_allowed
 
             try:
-                ensure_new_work_allowed(self._conversations.root, action="排队送达答复")
+                ensure_new_work_allowed(self._conversations.root, action="queueing reply delivery")
             except UpdateGuardError as uexc:
                 return {**stored_receipt, "fallback_reason": str(uexc)}
             try:
@@ -828,6 +828,7 @@ class CollabHub:
                     from agentnave.adapters import get_adapter
                     from agentnave.bots import build_bot_context, memory_root
                     from agentnave.collab.sidecar import ENV_PYTHON
+                    from agentnave.dispatch_prompt import chinese_task
 
                     legacy_persona = (
                         get_adapter(bot_config.provider).persona_filename
@@ -848,6 +849,7 @@ class CollabHub:
                         resolved_skills=resolved_skills,
                         project=task.bot_project.key if task.bot_project is not None else None,
                         importing=task.bot_memory_mode == "import",
+                        zh=chinese_task(next_request.prompt),
                     )
                     next_request = replace(next_request, bot_context=fresh_context)
                 started = self._conversations.start_task(

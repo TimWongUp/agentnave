@@ -3,6 +3,7 @@
 //! One file often serves several apps (Grok also reads Claude's, dsh the shared `~/.agents`), so
 //! the list is by file, each naming every app that reads it.
 mod catalog;
+pub(crate) mod language;
 mod memory;
 mod request;
 mod roles;
@@ -11,6 +12,7 @@ use memory::wanted_memory;
 pub use memory::{memory_bosses, memory_switches, sync_clean_memory};
 pub(crate) use request::request;
 
+use crate::preferences::general;
 use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -73,8 +75,9 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }
-    let image = catalog::section("image_generation");
-    let image_line = image.trim_start_matches('\n');
+    let image = catalog::section_in(language::of(document), "image_generation");
+    let image_lines =
+        language::ALL.map(|lang| catalog::section_in(lang, "image_generation").trim_start());
     // Strip our generated line (including migrated legacy wording) if copied into custom before clearing.
     let migrated = catalog::swap_picker(
         &roles::migrate_legacy(&catalog::restore_specialists(&text)),
@@ -82,12 +85,12 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
     );
     let without_image: String = migrated
         .split_inclusive('\n')
-        .filter(|line| line.trim_end_matches(['\r', '\n']) != image_line)
+        .filter(|line| !image_lines.contains(&line.trim_end_matches(['\r', '\n'])))
         .collect();
     let mut text = catalog::score_clause(document, &roles::apply(document, without_image));
     if catalog::has_image(document) {
         if text.is_empty() {
-            text.push_str(image_line);
+            text.push_str(image.trim_start());
         } else {
             text.push_str(image);
         }
@@ -99,10 +102,18 @@ fn text_of(document: &Value, mode: &str) -> Option<String> {
 /// block early.
 pub fn check_custom(text: &str) -> Result<(), String> {
     if text.chars().count() > CUSTOM_LIMIT {
-        return Err(format!("自定义编排最多 {CUSTOM_LIMIT} 字"));
+        return Err(general::text(
+            &format!("自定义编排最多 {CUSTOM_LIMIT} 字"),
+            &format!("Custom orchestration is limited to {CUSTOM_LIMIT} characters"),
+        )
+        .to_owned());
     }
     if text.contains("<!-- AGENTNAVE:") {
-        return Err("自定义编排不能包含 AgentNave 的标记".into());
+        return Err(general::text(
+            "自定义编排不能包含 AgentNave 的标记",
+            "Custom orchestration cannot contain AgentNave markers",
+        )
+        .to_owned());
     }
     Ok(())
 }
@@ -360,6 +371,8 @@ pub(crate) fn rules_document(document: &Value, data: &Path) -> Value {
     result["has_configured_bots"] = Value::Bool(
         result["extensions"]["specialists"] == true && crate::bots::store::has_specialists(data),
     );
+    // Unreadable settings: `Hosts::rules_document` goes by what the files hold instead.
+    result["rules_language"] = json!(language::resolve(data).unwrap_or("zh"));
     result
 }
 
@@ -504,12 +517,18 @@ fn apply_reader_clauses(text: String, codex_reader: bool) -> String {
     if !codex_reader {
         return text;
     }
-    let insert = catalog::section("codex_entry_insert");
-    if text.contains(insert) {
-        return text;
-    }
-    const ANCHOR: &str = "- 派活前必须按当前宿主的规则选位。";
-    text.replacen(ANCHOR, &format!("{ANCHOR}{insert}"), 1)
+    language::ALL.into_iter().fold(text, |text, lang| {
+        let insert = catalog::section_in(lang, "codex_entry_insert");
+        if text.contains(insert) {
+            return text;
+        }
+        let anchor = general::text_for(
+            lang,
+            "- 派活前必须按当前宿主的规则选位。",
+            "- Before dispatching, always pick a seat by the current host's rules.",
+        );
+        text.replacen(anchor, &format!("{anchor}{insert}"), 1)
+    })
 }
 
 fn append_custom_t3(mut text: String, suffix: &str) -> String {
@@ -521,9 +540,15 @@ fn append_custom_t3(mut text: String, suffix: &str) -> String {
     }) {
         return text;
     }
-    let entry = catalog::section("t3_entry");
-    if text.lines().any(|line| line == entry.trim_start()) {
-        text.push_str(&suffix.replacen(entry, "", 1));
+    let entries = language::ALL.map(|lang| catalog::section_in(lang, "t3_entry"));
+    if entries
+        .iter()
+        .any(|entry| text.lines().any(|line| line == entry.trim_start()))
+    {
+        let rest = entries
+            .iter()
+            .fold(suffix.to_owned(), |rest, entry| rest.replacen(entry, "", 1));
+        text.push_str(&rest);
     } else {
         text.push_str(suffix);
     }
@@ -572,24 +597,28 @@ fn find_pair(
     }
 }
 
-/// Where the block sits: from its start marker to the end of its end marker. A lone or repeated
-/// marker is refused: taking whatever lies between them could swallow the user's own rules.
-fn find(content: &str) -> Result<Option<(usize, usize)>, String> {
-    find_pair(
-        content,
-        START,
-        END,
+fn broken_markers() -> &'static str {
+    general::text(
         "AgentNave 标记不完整或重复，请打开文件手动修复",
+        "AgentNave markers are incomplete or duplicated. Open the file and fix them manually",
     )
 }
 
-fn find_memory(content: &str) -> Result<Option<(usize, usize)>, String> {
-    find_pair(
-        content,
-        MEMORY_START,
-        MEMORY_END,
+fn broken_memory_markers() -> &'static str {
+    general::text(
         "AgentNave 记忆标记不完整或重复，请打开文件手动修复",
+        "AgentNave memory markers are incomplete or duplicated. Open the file and fix them manually",
     )
+}
+
+/// Where the block sits: from its start marker to the end of its end marker. A lone or repeated
+/// marker is refused: taking whatever lies between them could swallow the user's own rules.
+fn find(content: &str) -> Result<Option<(usize, usize)>, String> {
+    find_pair(content, START, END, broken_markers())
+}
+
+fn find_memory(content: &str) -> Result<Option<(usize, usize)>, String> {
+    find_pair(content, MEMORY_START, MEMORY_END, broken_memory_markers())
 }
 
 fn check_all_markers(content: &str) -> Result<(), String> {
@@ -598,7 +627,10 @@ fn check_all_markers(content: &str) -> Result<(), String> {
     if let (Some((os, oe)), Some((ms, me))) = (orch, mem)
         && !(oe <= ms || me <= os)
     {
-        return Err("AgentNave 编排与记忆标记重叠，请打开文件手动修复".into());
+        return Err(general::text(
+            "AgentNave 编排与记忆标记重叠，请打开文件手动修复",
+            "AgentNave orchestration and memory markers overlap. Open the file and fix them manually",
+        ).to_owned());
     }
     Ok(())
 }
@@ -669,13 +701,7 @@ fn splice_pair(
 /// The content with the orchestration block replaced in place, added at the end, or removed with
 /// the blank lines around it.
 fn splice(content: &str, text: Option<&str>) -> Result<String, String> {
-    splice_pair(
-        content,
-        START,
-        END,
-        text,
-        "AgentNave 标记不完整或重复，请打开文件手动修复",
-    )
+    splice_pair(content, START, END, text, broken_markers())
 }
 
 fn splice_memory(content: &str, text: Option<&str>) -> Result<String, String> {
@@ -684,7 +710,7 @@ fn splice_memory(content: &str, text: Option<&str>) -> Result<String, String> {
         MEMORY_START,
         MEMORY_END,
         text,
-        "AgentNave 记忆标记不完整或重复，请打开文件手动修复",
+        broken_memory_markers(),
     )
 }
 
@@ -697,6 +723,14 @@ enum BlockOp<'a> {
 
 /// Saves a copy of a rules file's bytes before it is rewritten.
 pub type Backup<'a> = dyn Fn(&Path, &[u8]) -> Result<(), String> + 'a;
+
+fn changed_meanwhile() -> String {
+    general::text(
+        "文件刚被其他程序改动，未写入",
+        "Another program just changed the file, so it was not written",
+    )
+    .to_owned()
+}
 
 /// Write one rules file, backing up what it held. Like the host config writes this is optimistic:
 /// a change by another app since reading makes it give up rather than overwrite.
@@ -712,10 +746,11 @@ fn write_blocks(
     let original = match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return Err("无法读取".into()),
+        Err(_) => return Err(general::text("无法读取", "Cannot read the file").to_owned()),
     };
     let content = match &original {
-        Some(bytes) => std::str::from_utf8(bytes).map_err(|_| "不是 UTF-8 文本")?,
+        Some(bytes) => std::str::from_utf8(bytes)
+            .map_err(|_| general::text("不是 UTF-8 文本", "The file is not UTF-8 text"))?,
         None if !matches!(orch, BlockOp::Set(_)) && !matches!(memory, BlockOp::Set(_)) => {
             return Ok(false);
         }
@@ -745,29 +780,35 @@ fn write_blocks(
     // Only our blocks were in the file: a file left empty without them goes away.
     if next.is_empty() {
         if !reread(&original) {
-            return Err("文件刚被其他程序改动，未写入".into());
+            return Err(changed_meanwhile());
         }
-        std::fs::remove_file(path).map_err(|_| "无法删除")?;
+        std::fs::remove_file(path)
+            .map_err(|_| general::text("无法删除", "Cannot delete the file"))?;
         return Ok(true);
     }
-    let parent = path.parent().ok_or("路径无父目录")?;
-    std::fs::create_dir_all(parent).map_err(|_| "无法创建目录")?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法暂存")?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| general::text("路径无父目录", "The path has no parent directory"))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|_| general::text("无法创建目录", "Cannot create the directory"))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|_| general::text("无法暂存", "Cannot write a temporary file"))?;
     if let Ok(meta) = std::fs::metadata(path) {
         tmp.as_file()
             .set_permissions(meta.permissions())
-            .map_err(|_| "无法保留文件权限")?;
+            .map_err(|_| general::text("无法保留文件权限", "Cannot keep the file's permissions"))?;
     }
     tmp.write_all(next.as_bytes())
         .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|_| "无法暂存")?;
+        .map_err(|_| general::text("无法暂存", "Cannot write a temporary file"))?;
     if !reread(&original) {
-        return Err("文件刚被其他程序改动，未写入".into());
+        return Err(changed_meanwhile());
     }
     // A folder swapped for a link since the first check would send the rename elsewhere.
     crate::config_paths::safe_path(path, home)
         .map_err(|error| crate::config_paths::message(&error).to_owned())?;
-    tmp.persist(path).map_err(|_| "无法替换文件")?;
+    tmp.persist(path)
+        .map_err(|_| general::text("无法替换文件", "Cannot replace the file"))?;
     Ok(true)
 }
 
@@ -877,12 +918,14 @@ fn existing_memory_matches_root(path: &Path, root: &Path) -> bool {
         return false;
     };
     let inner = &content[start + MEMORY_START.len()..end - MEMORY_END.len()];
-    let expected = crate::memory::l0::root_header_line(root);
+    // Either language: the block may be from before the rules language changed.
+    let expected = crate::memory::l0::root_display(root);
     inner
         .lines()
         .map(|line| line.trim_end_matches('\r'))
         .find(|line| !line.trim().is_empty())
-        .is_some_and(|first| first == expected)
+        .and_then(crate::memory::l0::parse_root_header)
+        .is_some_and(|(_, known)| known == expected)
 }
 
 fn sync_blocks(
@@ -927,7 +970,10 @@ fn sync_blocks(
             if !carries(&content, text) {
                 (
                     BlockOp::Keep,
-                    Some(json!({"path": path, "error": "本机服务升级后才会写入"})),
+                    Some(json!({"path": path, "error": general::text(
+                        "本机服务升级后才会写入",
+                        "It will be written once the local service is upgraded",
+                    )})),
                 )
             } else {
                 (BlockOp::Set(text), None)
@@ -995,9 +1041,18 @@ pub fn open(apps: &[App], home: &Path, path: &str) -> Result<Value, String> {
     let (path, _) = files(apps, home)
         .into_iter()
         .find(|(known, _)| known.as_os_str() == path)
-        .ok_or("不在规则文件列表中")?;
+        .ok_or_else(|| {
+            general::text(
+                "不在规则文件列表中",
+                "The file is not in the rules file list",
+            )
+        })?;
     if !path.is_file() {
-        return Err(format!("未找到 {}", path.display()));
+        return Err(general::text(
+            &format!("未找到 {}", path.display()),
+            &format!("{} was not found", path.display()),
+        )
+        .to_owned());
     }
     #[cfg(target_os = "macos")]
     let mut command = {
@@ -1016,7 +1071,13 @@ pub fn open(apps: &[App], home: &Path, path: &str) -> Result<Value, String> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     crate::temp_dir::apply_to_command(&mut command);
-    let failed = || format!("无法打开 {}", path.display());
+    let failed = || {
+        general::text(
+            &format!("无法打开 {}", path.display()),
+            &format!("Could not open {}", path.display()),
+        )
+        .to_owned()
+    };
     // `open` returns at once and says whether it worked; the others stay until the editor closes.
     #[cfg(target_os = "macos")]
     command
@@ -1026,7 +1087,12 @@ pub fn open(apps: &[App], home: &Path, path: &str) -> Result<Value, String> {
         .ok_or_else(failed)?;
     #[cfg(not(target_os = "macos"))]
     command.spawn().map_err(|_| failed())?;
-    Ok(json!({"ok": true, "message": format!("已打开 {}", path.display())}))
+    let opened = general::text(
+        &format!("已打开 {}", path.display()),
+        &format!("Opened {}", path.display()),
+    )
+    .to_owned();
+    Ok(json!({"ok": true, "message": opened}))
 }
 
 #[cfg(test)]

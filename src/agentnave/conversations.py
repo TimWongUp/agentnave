@@ -1517,7 +1517,7 @@ class Conversations(ConversationStore):
             startup.record = self._create(
                 Conversation(
                     id=conversation_id,
-                    title=title or f"{request.provider} 任务",
+                    title=title or f"{request.provider} task",
                     kind="task",
                 ),
                 manager_session,

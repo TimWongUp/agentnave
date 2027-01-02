@@ -1103,7 +1103,6 @@ def _dispatch_note(
     return ("" if zh else " ").join(parts)
 
 
-BOT_CONTEXT_UPDATED = "以下材料已更新，整体替换之前的版本。"
 _MAX_DELIVERED_BOT_CONTEXTS = 256
 
 
@@ -1198,15 +1197,20 @@ class InvocationManager:
             adapter.extra_task_instructions(request),
             request.worker_channel,
         ]
+        zh = chinese_task(request.prompt)
         bot_context_sent = bool(carried and delivered != digest)
         if bot_context_sent:
             if isinstance(delivered, str):
-                parts.append(BOT_CONTEXT_UPDATED)
+                parts.append(
+                    "以下材料已更新，整体替换之前的版本。"
+                    if zh
+                    else "The materials below have been updated and replace the earlier version in full."
+                )
             parts.append(carried)
         parts.append(request.context_data)
         note = "\n".join(filter(None, parts))
         if note:
-            if chinese_task(request.prompt):
+            if zh:
                 role = (
                     "用户直聊"
                     if request.user_direct

@@ -254,6 +254,7 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         calls[0],
         json!({
             "action": "dream_plan",
+            "lang": "zh",
             "day": "2026-12-14",
             "idle_minutes": 120,
             "lookback_days": 1,
@@ -265,7 +266,7 @@ fn a_run_asks_for_the_plan_then_runs_each_item_once_in_order() {
         calls[2],
         json!({
             "action": "dream_run", "day": "2026-12-14", "bot": "video", "scope": "p-1",
-            "seat": "seat-a", "prefilter": true, "manager_session_id": "tray-dream",
+            "seat": "seat-a", "prefilter": true, "lang": "zh", "manager_session_id": "tray-dream",
             "idle_minutes": 120, "lookback_days": 1, "since": "2026-12-13T11:00:00",
         })
     );
@@ -1007,7 +1008,7 @@ fn dream_run_carries_the_pick_flat_without_a_seat() {
         };
         let record = run::run(&job, &fake);
         let mut want = json!({"action": "dream_run", "day": "2026-12-14", "bot": null,
-            "scope": "general", "prefilter": true, "manager_session_id": "tray-dream"});
+            "scope": "general", "prefilter": true, "lang": "zh", "manager_session_id": "tray-dream"});
         for (key, value) in expected.as_object().unwrap() {
             want[key] = value.clone();
         }
@@ -1502,6 +1503,27 @@ fn audit_run_projection_sanitizes_status_reason_and_stats_fields() {
     assert_eq!(items[0]["status_code"], "completed");
     assert!(items[0].get("reason_code").is_none());
     assert_eq!(items[0]["stats"], json!({"sources": 2, "added": 1}));
+}
+
+#[test]
+fn dream_run_passes_resolved_ui_language() {
+    let temp = tempfile::tempdir().unwrap();
+    let target = direct(None, None);
+    for lang in ["zh", "en"] {
+        crate::preferences::general::with_test_language(lang, || {
+            let fake = Fake::new(vec![
+                Ok(json!({"items": [{"bot": null, "scope": "general"}]})),
+                Ok(json!({"status": "completed", "summary": ""})),
+            ]);
+            let job = Job {
+                target: &target,
+                ..job(temp.path(), 0, 0)
+            };
+            run::run(&job, &fake);
+            assert_eq!(fake.calls.borrow()[0]["lang"], lang);
+            assert_eq!(fake.calls.borrow()[1]["lang"], lang);
+        });
+    }
 }
 
 #[test]

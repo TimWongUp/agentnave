@@ -264,6 +264,7 @@
     for (const cli of Object.values(mockMembersData.detected)) cli.installed = false;
   }
   const mockOrchestration = {
+    rules_language: "zh",
     document: { version: 1, preset: "split", apps: { codex: "off" }, meeting: { count: 4, seats: [{ provider: "codex" }] } },
     error: null,
     bosses: [
@@ -2626,6 +2627,10 @@ All checks passed!
       return { saved: true, failures: [], files: structuredClone(mockOrchestration.files || []), bosses: structuredClone(mockOrchestration.bosses || []) };
     }
     if (path === "/app/orchestration") { mockOrchestration.document = structuredClone(body); return { ...structuredClone(mockOrchestration), failures: [] }; }
+    if (path === "/app/orchestration/language") {
+      mockOrchestration.rules_language = body.language;
+      return { saved: true, rules_language: body.language, failures: [], files: structuredClone(mockOrchestration.files), bosses: structuredClone(mockOrchestration.bosses) };
+    }
     if (path === "/app/orchestration/host-cli") {
       const choices = { ...mockOrchestration.document.host_cli };
       for (const key of body.keys) {

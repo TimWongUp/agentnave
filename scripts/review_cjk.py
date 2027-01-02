@@ -9,6 +9,7 @@ and regex patterns).
 from __future__ import annotations
 
 import ast
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -530,6 +531,38 @@ def _scan_python_cjk_lines(source: str, added_lines: set[int]) -> list[int]:
     )
 
 
+def _only_ascii_fields_added(before: str, after: str) -> bool:
+    """An unchanged JSON record can share a diff line with a new English field."""
+
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("duplicate key")
+        return result
+
+    def unchanged(old: object, new: object) -> bool:
+        if isinstance(old, list) and isinstance(new, list):
+            return len(old) == len(new) and all(
+                unchanged(a, b) for a, b in zip(old, new, strict=True)
+            )
+        if isinstance(old, dict) and isinstance(new, dict):
+            return old.keys() <= new.keys() and all(
+                unchanged(old[k], v)
+                if k in old
+                else k.isascii() and isinstance(v, str) and v.isascii()
+                for k, v in new.items()
+            )
+        return type(old) is type(new) and old == new
+
+    try:
+        return unchanged(
+            json.loads(before, object_pairs_hook=unique),
+            json.loads(after, object_pairs_hook=unique),
+        )
+    except ValueError:
+        return False
+
+
 def check_cjk_diff(root: Path, base: str) -> list[str]:
     """Fail if diff from `base` adds bare CJK strings in `apps/tray/src/` or `src/agentnave/`."""
     merge_base = (_git(root, "merge-base", base, "HEAD") or base).strip()
@@ -577,6 +610,12 @@ def check_cjk_diff(root: Path, base: str) -> list[str]:
                 if path.endswith(".py")
                 else _matching_added_cjk_lines(lines, 1, len(lines), added)
             )
+            if (
+                bad
+                and path.endswith(".json")
+                and _only_ascii_fields_added(_git(root, "show", f"{merge_base}:{path}") or "", src)
+            ):
+                continue
             msg = (
                 "bare CJK string added in src/agentnave/ "
                 "(pair with English via if zh: return ... or {'zh': ..., 'en': ...})"

@@ -215,14 +215,14 @@
           "provider": "retired-cli",
           "cli": "retired-cli",
           "model": "",
-          "model_short": "未记录模型",
+          "model_short": "Model not recorded",
           "model_source": "unknown",
           "role": null,
           "ordinal": 3,
           "numbered": false,
-          "handle": "@未记录模型·retired-cli",
-          "handle_short": "@未记录模型·retired-cli",
-          "spoken_name": "未记录模型"
+          "handle": "@Model not recorded·retired-cli",
+          "handle_short": "@Model not recorded·retired-cli",
+          "spoken_name": "Model not recorded"
         }
       ]
     },
@@ -252,28 +252,28 @@
           "provider": "claude",
           "cli": "Claude Code",
           "model": "",
-          "model_short": "未记录模型",
+          "model_short": "Model not recorded",
           "model_source": "unknown",
           "role": null,
           "ordinal": 1,
           "numbered": true,
-          "handle": "@未记录模型·Claude Code #1",
-          "handle_short": "@未记录模型·Claude Code #1",
-          "spoken_name": "未记录模型 #1"
+          "handle": "@Model not recorded·Claude Code #1",
+          "handle_short": "@Model not recorded·Claude Code #1",
+          "spoken_name": "Model not recorded #1"
         },
         {
           "key": "task:c:b",
           "provider": "claude",
           "cli": "Claude Code",
           "model": "",
-          "model_short": "未记录模型",
+          "model_short": "Model not recorded",
           "model_source": "unknown",
           "role": null,
           "ordinal": 2,
           "numbered": true,
-          "handle": "@未记录模型·Claude Code #2",
-          "handle_short": "@未记录模型·Claude Code #2",
-          "spoken_name": "未记录模型 #2"
+          "handle": "@Model not recorded·Claude Code #2",
+          "handle_short": "@Model not recorded·Claude Code #2",
+          "spoken_name": "Model not recorded #2"
         }
       ]
     },

@@ -30,7 +30,8 @@ _CURSOR = re.compile(
     r"r:([0-9a-f]{32})\.([0-9]{1,9})\.([1-9][0-9]{0,9})\.([0-9]{1,10})~([0-9]{1,10})~([01])~([^~]{0,240})"
 )
 _FALLBACK = (
-    '重启后用 read_conversation(scope="workspace",mode="index") 找消息编号，再按 refs 取全文。'
+    'After restart, use read_conversation(scope="workspace",mode="index") to find message IDs, '
+    "then fetch full text by refs."
 )
 
 
@@ -158,7 +159,7 @@ class _Batch:
 
 
 def cursor_next(cursor: str, session: str | None) -> str:
-    return f'wait(cursor="{cursor}")' + ("，沿用 manager_session_id" if session else "")
+    return f'wait(cursor="{cursor}")' + (" (keep manager_session_id)" if session else "")
 
 
 def _fill(
@@ -330,7 +331,8 @@ def report_page(runtime: Runtime, session: str | None, cursor: str, seq: int | N
         after = (
             None
             if complete == "1"
-            else "临时待办或等待状态已失效。用 wait(wait_seconds=0) 核对收件箱和历史后再交付。"
+            else "Temporary pending or wait state has expired. Run wait(wait_seconds=0) to check "
+            "the inbox and history before delivering."
         )
         batch = _Batch(reports, chars, complete == "1", after, None)
         index = 0

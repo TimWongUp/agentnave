@@ -1,3 +1,5 @@
-# Linux 装完 AgentNave 后
+# After installing AgentNave on Linux
 
-本文已由 Skill [agn-setup](../skills/agn-setup/SKILL.md) 取代，字段细节继续见 [linux-headless.md](linux-headless.md)。
+**English** | [中文](linux-after-install.zh.md)
+
+This guide has been superseded by the [agn-setup](../skills/agn-setup/SKILL.md) Skill. For field-by-field configuration details, see [linux-headless.md](linux-headless.md).

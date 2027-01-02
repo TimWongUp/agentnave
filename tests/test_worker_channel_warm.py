@@ -411,7 +411,7 @@ async def test_meetings_only_refuses_new_work_but_settles_a_running_bot(
                     "manager_session_id": BOSS,
                 },
             )
-            assert guarded.is_error and "更新" in str(guarded.content)
+            assert guarded.is_error and "preparing to update to v1.20.0" in str(guarded.content)
         finally:
             guard_path.unlink(missing_ok=True)
         _assert_channel_ok(_turn(await _finished(rt, first_id)))

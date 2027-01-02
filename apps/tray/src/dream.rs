@@ -539,6 +539,17 @@ fn run_now(app: &AppHandle, reader: &Reader) -> Response {
 /// Validate a relative `.md` page inside `memory_root`, refusing `..`, absolute paths,
 /// hidden segments, symlinks/junctions, and missing files.
 pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<PathBuf, String> {
+    checked_memory_page(memory_root, page).map_err(|err| match err {
+        PageError::Missing(message) | PageError::Invalid(message) => message,
+    })
+}
+
+pub(crate) enum PageError {
+    Missing(String),
+    Invalid(String),
+}
+
+pub(crate) fn checked_memory_page(memory_root: &Path, page: &str) -> Result<PathBuf, PageError> {
     let trimmed = page.trim();
     if trimmed.is_empty()
         || trimmed.starts_with('/')
@@ -546,10 +557,14 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
         || trimmed.chars().any(char::is_control)
         || !trimmed.ends_with(".md")
     {
-        return Err(text("页面路径不合法", "Invalid page path").into());
+        return Err(PageError::Invalid(
+            text("页面路径不合法", "Invalid page path").into(),
+        ));
     }
     if !crate::bots::store::plain_dir(memory_root) {
-        return Err(text("记忆目录不存在", "Memory directory does not exist").into());
+        return Err(PageError::Invalid(
+            text("记忆目录不存在", "Memory directory does not exist").into(),
+        ));
     }
     let parts: Vec<&str> = trimmed.split('/').collect();
     if parts.is_empty()
@@ -557,7 +572,9 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
             .iter()
             .any(|seg| seg.is_empty() || *seg == "." || *seg == ".." || seg.starts_with('.'))
     {
-        return Err(text("页面路径不合法", "Invalid page path").into());
+        return Err(PageError::Invalid(
+            text("页面路径不合法", "Invalid page path").into(),
+        ));
     }
     let mut current = memory_root.to_path_buf();
     for (idx, seg) in parts.iter().enumerate() {
@@ -565,32 +582,37 @@ pub(crate) fn resolve_memory_page(memory_root: &Path, page: &str) -> Result<Path
         let is_last = idx + 1 == parts.len();
         if is_last {
             if !crate::bots::store::plain_file(&current) {
-                return Err(format!(
+                return Err(PageError::Missing(format!(
                     "{}{trimmed}",
                     text("未找到记忆页：", "Memory page not found: ")
-                ));
+                )));
             }
         } else if !crate::bots::store::plain_dir(&current) {
-            return Err(format!(
+            return Err(PageError::Missing(format!(
                 "{}{trimmed}",
                 text("未找到记忆页：", "Memory page not found: ")
-            ));
+            )));
         }
     }
-    let canon_root = std::fs::canonicalize(memory_root)
-        .map_err(|_| text("无法解析记忆目录", "Failed to resolve memory directory").to_owned())?;
-    let canon_target = std::fs::canonicalize(&current).map_err(|_| {
-        format!(
-            "{}{trimmed}",
-            text("未找到记忆页：", "Memory page not found: ")
+    let canon_root = std::fs::canonicalize(memory_root).map_err(|_| {
+        PageError::Invalid(
+            text("无法解析记忆目录", "Failed to resolve memory directory").to_owned(),
         )
     })?;
+    let canon_target = std::fs::canonicalize(&current).map_err(|_| {
+        PageError::Missing(format!(
+            "{}{trimmed}",
+            text("未找到记忆页：", "Memory page not found: ")
+        ))
+    })?;
     if !canon_target.starts_with(&canon_root) {
-        return Err(text(
-            "页面路径超出记忆目录",
-            "Page path is outside the memory directory",
-        )
-        .into());
+        return Err(PageError::Invalid(
+            text(
+                "页面路径超出记忆目录",
+                "Page path is outside the memory directory",
+            )
+            .into(),
+        ));
     }
     #[cfg(windows)]
     let canon_target = PathBuf::from(crate::bots::picker::strip_verbatim_prefix(
@@ -742,6 +764,7 @@ fn adopt_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Response
         "bot_memory_action",
         json!({
             "action": "dream_adopt",
+            "lang": crate::preferences::general::current_language(),
             "run_id": run_id,
             "proposal_index": proposal_index,
         }),
@@ -799,6 +822,7 @@ fn dismiss_proposal(app: &AppHandle, reader: &Reader, payload: &Value) -> Respon
         "bot_memory_action",
         json!({
             "action": "dream_dismiss",
+            "lang": crate::preferences::general::current_language(),
             "run_id": run_id,
             "proposal_index": proposal_index,
         }),
@@ -881,6 +905,7 @@ fn undo_run(app: &AppHandle, reader: &Reader, payload: &Value) -> Response {
     let tool_dirs = reader.tool_dirs();
     let mut args = json!({
         "action": "dream_undo",
+        "lang": crate::preferences::general::current_language(),
         "run_id": run_id,
     });
     if let Some(idx) = applied_index {

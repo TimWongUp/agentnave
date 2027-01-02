@@ -405,7 +405,7 @@ def dispatch_warnings(host: Host, targets: Iterable[tuple[str, str | None]]) -> 
     return found
 
 
-CLEAN_MARK = "干净"
+CLEAN_MARK = "clean"
 
 
 def label_of(account: str | None) -> str | None:

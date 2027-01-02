@@ -57,7 +57,7 @@ In Settings → Review, enable reviews per app and choose reviewers separately f
 
 In any member’s conversation, each task bubble shows tool progress, interim output, the final result and delivery updates by turn. Details vary by CLI. The office is read-only. Send follow-ups and handle approvals in your original assistant.
 
-Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md) (guide in Chinese).
+Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md).
 
 The office comes in two looks, which you can switch in Settings → General. Clockwork is a running clock with everyone standing in meshing gears. Tide is water at night, with ripples around everyone and tonight’s moon on the supervisor’s dial.
 
@@ -156,7 +156,7 @@ Or send this to your AI assistant and it will follow the full guide:
 Follow https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md to install AgentNave v1.22.1 for me
 ```
 
-For a Linux server without a desktop, see the [headless Linux guide](docs/linux-headless.md) (in Chinese).
+For a Linux server without a desktop, see the [headless Linux guide](docs/linux-headless.md).
 
 ### Updating
 
@@ -183,7 +183,7 @@ Click Update in the app, then reconnect your AI assistants when prompted.
 
 **What if I close the supervisor's window?** Workers that are still running stop. Saved records are kept, and you can continue later.
 
-**How does it work?** AGN is an MCP server that runs on your computer; MCP is a common way for AI assistants to connect to outside tools. AGN only starts the workers and brings back their results. The supervisor decides how to split a task and who gets it. For technical details, see the [architecture notes](docs/context/architecture.md) (in Chinese).
+**How does it work?** AGN is an MCP server that runs on your computer; MCP is a common way for AI assistants to connect to outside tools. AGN only starts the workers and brings back their results. The supervisor decides how to split a task and who gets it. See [Conversations and review](docs/studio.md) for the MCP tools and [Specialists](docs/specialists.md) for how specialists use project experience.
 
 ## 🤝 Contributing
 

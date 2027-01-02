@@ -570,6 +570,31 @@ def test_cjk_diff_ratchet_never_blocks_preexisting_cjk_lines(
     assert code == 0, out
 
 
+def test_json_catalog_preserves_existing_cjk_only(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = repo / "src/agentnave/catalog.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[{"zh":"原文"}]\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "old catalog")
+    base = "catalog-base"
+    git(repo, "branch", base)
+    for record, allowed in [
+        ('{"zh":"原文","en":"Original"}', True),
+        ('{"zh":"原文","en":"新增"}', False),
+        ('{"zh":"修改","en":"Original"}', False),
+        ('{"zh":"原文","新增":"Original"}', False),
+        ('{"zh":"新增","zh":"原文"}', False),
+    ]:
+        path.write_text(f"[{record}]\n", encoding="utf-8")
+        git(repo, "commit", "-qam", "add translation")
+        code, out = run(repo, capsys, "--base", base)
+        assert (code == 0) == allowed, out
+        if not allowed:
+            assert "catalog.json:1: bare CJK" in out
+
+
 def test_cjk_diff_rust_cfg_test_field_does_not_skip_subsequent_prod_impl(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

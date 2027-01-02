@@ -269,7 +269,7 @@ done
 {"version": 1, "max_running": 12, "history_retention_days": 90}
 ```
 
-已安装桌面 App 时请直接在 App 中修改，不要手改 `settings.json`。更多无头配置（`seats.json`、`members.json`、`orchestration.json` 等）见 [linux-headless.md](linux-headless.md)。
+已安装桌面 App 时请直接在 App 中修改，不要手改 `settings.json`。更多无头配置（`seats.json`、`members.json`、`orchestration.json` 等）见 [linux-headless.zh.md](linux-headless.zh.md)。
 
 ## 升级、修复与回滚
 

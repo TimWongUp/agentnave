@@ -352,6 +352,10 @@ async def test_dream_plan_and_guards(tmp_path: Path, monkeypatch: pytest.MonkeyP
             "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30"}
         )
         assert bad_day.is_error
+        english = await client.call_tool(
+            "bot_memory_action", {"action": "dream_plan", "day": "2026-02-30", "lang": "en"}
+        )
+        assert english.is_error and "day must be a valid local date" in str(english.content)
 
         bad_lookback = await client.call_tool(
             "bot_memory_action", {"action": "dream_plan", "day": DAY, "lookback_days": 8}
@@ -868,6 +872,7 @@ async def test_dream_run_retired_prefilter_update_guard_and_scope_validation(
         )
         drained = await client.call_tool("bot_memory_action", _general_args())
         assert drained.is_error
+        assert "running a memory dream is paused" in str(drained.content)
 
 
 def _setup_v3_specialist(tmp_path: Path, data_dir: Path) -> tuple[BotConfig, str, list[str]]:
@@ -1784,7 +1789,7 @@ async def test_bot_memory_action_dream_adopt_and_dream_undo_e2e_and_guards(
             assert res.is_error
         monkeypatch.delenv("AGENTNAVE_PREVIEW", raising=False)
 
-        # 3. Update guard blocks both actions.
+        # 3. Update guard keeps protocol errors in English for all dream actions.
         now_ms = time.time_ns() // 1_000_000
         guard_path = data_dir / GUARD_FILENAME
         guard_path.write_text(
@@ -1801,12 +1806,20 @@ async def test_bot_memory_action_dream_adopt_and_dream_undo_e2e_and_guards(
             ),
             encoding="utf-8",
         )
-        for args in (
-            {"action": "dream_adopt", "run_id": run_id, "proposal_index": 0},
-            {"action": "dream_undo", "run_id": run_id},
-        ):
-            res = await client.call_tool("bot_memory_action", args)
-            assert res.is_error
+        for lang in (None, "zh", "en"):
+            for action, label in (
+                ("dream_adopt", "adopting a resident-page proposal"),
+                ("dream_dismiss", "dismissing a resident-page proposal"),
+                ("dream_undo", "undoing a memory dream"),
+            ):
+                request: dict[str, object] = {"action": action, "run_id": run_id}
+                if action != "dream_undo":
+                    request["proposal_index"] = 0
+                if lang is not None:
+                    request["lang"] = lang
+                res = await client.call_tool("bot_memory_action", request)
+                assert res.is_error
+                assert f"{label} is paused" in str(res.content)
         guard_path.unlink()
 
         # 4. dream_adopt succeeds and writes profile.md.

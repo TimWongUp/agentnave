@@ -98,6 +98,8 @@ class CatalogRole(StrictModel):
     name_zh: str
     name_en: str
     scope_zh: str
+    scope_en: str
+    access_en: str
     access: Literal["read", "write"]
     legacy_enabled: bool
 

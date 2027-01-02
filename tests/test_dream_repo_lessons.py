@@ -1281,3 +1281,94 @@ def test_repo_lesson_rejects_source_only_present_in_prior_context(
     rec = _run_record(data, res)
     assert len(rec["unapplied"]) == 1
     assert "出处" in rec["unapplied"][0]["reject_reason"]
+
+
+def test_repo_lessons_english_prompt_creation_and_rejections(
+    tmp_path: Path, data: Path, memory: Path
+) -> None:
+    import re
+
+    from agentnave.dream_repo_lessons import LESSONS_HEADER_EN, strip_lesson_source
+
+    cjk = re.compile(r"[\u3400-\u9fff：（）「」、。！？]")
+    repo = _init_repo(tmp_path / "en-lesson-repo")
+    s1 = _session(
+        tmp_path,
+        "en-l1",
+        [
+            {
+                "type": "user",
+                "timestamp": "2026-12-17T10:00:00+08:00",
+                "message": {
+                    "role": "user",
+                    "content": "PR #677 on branch fix/cache-hit solved stale dist cache in CI.",
+                },
+            }
+        ],
+    )
+    plan = prepare(
+        data_root=data,
+        day=DAY,
+        memory_root=memory,
+        sources=[_source(s1, cwd=repo)],
+        window_start=WINDOW,
+        repo_lessons=True,
+        lang="en",
+        now=WHEN,
+    )
+    prompt = build_batch_prompt(plan, 0)
+    assert "## Git repositories in this batch" in prompt
+    assert "<repo_projects>" in prompt
+    prompt_without_memory = re.sub(r"<memory>.*?</memory>", "", prompt, flags=re.S)
+    assert not cjk.search(prompt_without_memory), "unexpected CJK in English repo lessons prompt"
+
+    settle_batch(
+        plan,
+        0,
+        json.dumps(
+            {
+                "digests": [{"source": "S1", "summary": "Fixed stale dist cache in PR #677."}],
+                "ops": [
+                    {
+                        "action": "add",
+                        "kind": "lesson",
+                        "project": "R1",
+                        "refs": ["S1#1"],
+                        "sources": ["#677", "fix/cache-hit"],
+                        "new_text": "Clean dist before building in CI to avoid stale cache hits.",
+                        "reason": "Verified real CI pitfall",
+                    },
+                    {
+                        "action": "add",
+                        "kind": "lesson",
+                        "project": "R1",
+                        "refs": ["S1#1"],
+                        "sources": ["#999"],
+                        "new_text": "Unverified pitfall citing missing PR.",
+                        "reason": "Should be rejected with English reason",
+                    },
+                ],
+            }
+        ),
+    )
+    res = finish(plan, now=WHEN)
+    assert res.status == "completed"
+    assert not cjk.search(res.summary), f"unexpected CJK in English summary: {res.summary}"
+
+    lessons_text = (repo / "docs" / "lessons.md").read_text(encoding="utf-8")
+    assert lessons_text.startswith(LESSONS_HEADER_EN)
+    assert "(source: PR #677, branch fix/cache-hit)" in lessons_text
+    assert not cjk.search(lessons_text), (
+        f"unexpected CJK in English docs/lessons.md: {lessons_text}"
+    )
+
+    assert (
+        strip_lesson_source("Pitfall body (source: PR #677, branch fix/cache-hit)")
+        == "Pitfall body"
+    )
+    assert strip_lesson_source("坑正文（出处：PR #677）") == "坑正文"
+
+    rec = _run_record(data, res)
+    assert len(rec["unapplied"]) == 1
+    assert "Source not found" in rec["unapplied"][0]["reject_reason"]
+    assert not cjk.search(rec["unapplied"][0]["reject_reason"])

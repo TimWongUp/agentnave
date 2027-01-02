@@ -997,14 +997,14 @@ class _Server(MCPServer[Runtime]):
 # How this host receives results as ready (逐个收) vs gathered (整批等齐);
 # the global rules say how to choose.
 _AGY_DISPATCH_GUIDE = (
-    " Receive as ready (逐个收): start_agent(wait=false), then wait and end your turn "
+    " Receive as ready: start_agent(wait=false), then wait and end your turn "
     "(Antigravity runs wait in the background and wakes you as any is ready). "
-    "Gather batch (整批等齐): start_agent(wait=false), then wait(gather=true) and end your turn."
+    "Gather batch: start_agent(wait=false), then wait(gather=true) and end your turn."
 )
 _WATCH_DISPATCH_GUIDE = (
-    " Receive as ready (逐个收): start_agent(wait=false), then follow receipt `next` to run "
+    " Receive as ready: start_agent(wait=false), then follow receipt `next` to run "
     "the background watch command and end your turn (do not call a blocking wait first). "
-    "Gather batch (整批等齐): one start_agent(wait=true) to get the background watch command "
+    "Gather batch: one start_agent(wait=true) to get the background watch command "
     "right away (--gather when only this batch is pending), or start_agent(wait=false) then "
     "wait(gather=true) when dispatching in steps."
 )
@@ -1013,8 +1013,8 @@ _CLAUDE_DESKTOP_WATCH_NOTE = (
     " When a receipt's `next` gives a background watch command, run that instead of calling wait."
 )
 _DEFAULT_DISPATCH_GUIDE = (
-    " Receive as ready (逐个收): start_agent(wait=false), then wait (returns as any is ready). "
-    "Gather batch (整批等齐): one start_agent(wait=true) to wait for this batch right away, "
+    " Receive as ready: start_agent(wait=false), then wait (returns as any is ready). "
+    "Gather batch: one start_agent(wait=true) to wait for this batch right away, "
     "or start_agent(wait=false) then wait(gather=true) when dispatching in steps or working first."
 )
 

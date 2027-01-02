@@ -2512,3 +2512,221 @@ fn custom_copied_named_t3_section_is_not_duplicated_and_swaps_picker() {
     assert!(swapped.contains(catalog::section("t3_pick_decision_named")));
     assert!(!swapped.contains(catalog::section("t3_pick_boss_named")));
 }
+
+fn has_cjk(text: &str) -> bool {
+    text.chars()
+        .any(|c| matches!(c, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}'))
+}
+
+fn code_spans(text: &str) -> Vec<&str> {
+    let mut spans: Vec<&str> = text.split('`').skip(1).step_by(2).collect();
+    spans.sort_unstable();
+    spans.dedup();
+    spans
+}
+
+/// Each section has its own English text that names the same tools, skills and fields.
+#[test]
+fn english_sections_cover_every_chinese_one_with_the_same_identifiers() {
+    let zh = catalog::catalog_in("zh")["sections"].as_object().unwrap();
+    let en = catalog::catalog_in("en")["sections"].as_object().unwrap();
+    assert!(zh.keys().eq(en.keys()));
+    for (name, text) in zh {
+        let (zh, en) = (text.as_str().unwrap(), en[name].as_str().unwrap());
+        assert!(!has_cjk(en), "{name}: {en}");
+        assert_eq!(code_spans(zh), code_spans(en), "{name}");
+        // The pieces are joined as they are, so the line breaks around them must match too.
+        let breaks = |text: &str| {
+            let start = text.len() - text.trim_start_matches('\n').len();
+            let end = text.len() - text.trim_end_matches('\n').len();
+            (start, end, text.matches("\n- ").count())
+        };
+        assert_eq!(breaks(zh), breaks(en), "{name}");
+    }
+}
+
+/// Every document writes wholly in English, keeps to one language, and every clause that the
+/// switches look for is really in the text.
+#[test]
+fn english_rules_follow_every_switch_without_chinese_left() {
+    for n in 0..64 {
+        let bit = |i: u32| n & (1 << i) != 0;
+        let document = json!({"preset": "split", "rules_language": "en",
+            "picker": if bit(0) { "decision" } else { "boss" },
+            "boss_core": bit(1), "lead_only": bit(2) && !bit(1),
+            "extensions": {"specialists": bit(3), "score": bit(4)},
+            "has_configured_bots": bit(3) && bit(5),
+            "image_generation": [{"provider": "codex", "model": "chat"}],
+            "split_options": {"parallel_writes": bit(4), "meetings": bit(5)}});
+        let suffix = catalog::t3_additions(&document, "split", true).unwrap();
+        for text in [
+            catalog::preset_text_for_t3(&document, "split", &suffix).unwrap(),
+            catalog::t3_only_text(&document, &T3_BOSSES),
+        ] {
+            let text = apply_reader_clauses(catalog::apply_specialists(&document, text), true);
+            assert!(!has_cjk(&text), "{n}: {text}");
+            assert!(text.contains("look up the dispatch entry by its exact tool name"));
+            assert_eq!(
+                text.contains("the supervisor writes the core"),
+                bit(1),
+                "{n}"
+            );
+            if !bit(3) {
+                assert!(
+                    !text.contains("start_bot") && !text.contains("`bot`"),
+                    "{n}: {text}"
+                );
+            }
+            let mut on = document.clone();
+            on["extensions"]["specialists"] = json!(true);
+            let mut off = document.clone();
+            off["extensions"]["specialists"] = json!(false);
+            let shown = catalog::apply_specialists(&on, text);
+            let hidden = catalog::apply_specialists(&off, shown.clone());
+            assert_eq!(catalog::apply_specialists(&on, hidden), shown);
+        }
+    }
+    let meetings = text_of(
+        &json!({"preset": "meetings", "rules_language": "en"}),
+        "meetings",
+    )
+    .unwrap();
+    assert!(!has_cjk(&meetings) && meetings.contains("agn-meeting"));
+}
+
+/// Custom text stays in the user's words; only our own copied lines follow the seats, and never
+/// twice in two languages.
+#[test]
+fn custom_rules_keep_their_language_and_their_copied_lines_still_follow() {
+    let zh_line = catalog::section_in("zh", "image_generation").trim_start();
+    let en_line = catalog::section_in("en", "image_generation").trim_start();
+    for (copied, other) in [(zh_line, en_line), (en_line, zh_line)] {
+        for (lang, kept) in [("zh", zh_line), ("en", en_line)] {
+            let mut document = json!({"preset": "custom", "rules_language": lang,
+                "custom": format!("我的规则 mine\n{copied}"),
+                "image_generation": [{"provider": "codex", "model": "chat"}]});
+            let text = text_of(&document, "custom").unwrap();
+            assert!(
+                text.contains("我的规则 mine") && text.contains(kept),
+                "{text}"
+            );
+            assert_eq!(
+                text.matches(copied).count() + text.matches(other).count(),
+                1
+            );
+            document["image_generation"] = json!([]);
+            let text = text_of(&document, "custom").unwrap();
+            assert!(!text.contains(zh_line) && !text.contains(en_line), "{text}");
+        }
+    }
+}
+
+/// An offline memory root keeps the block it already wrote, in whichever language, and still
+/// loses one that belongs to another root.
+#[test]
+fn custom_rules_keep_the_language_of_generated_lines_when_settings_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("AGENTS.md");
+    for lang in ["en", "zh"] {
+        let roles = roles::sections_in(lang, true);
+        for generated in [
+            roles["worker"].as_str().unwrap(),
+            catalog::section_in(lang, "image_generation"),
+        ] {
+            std::fs::write(&file, format!("{START}\nCustom text{generated}\n{END}\n")).unwrap();
+            assert_eq!(language::written_in(std::slice::from_ref(&file)), lang);
+        }
+    }
+}
+
+#[test]
+fn an_offline_memory_root_keeps_its_block_in_either_language() {
+    let home = tempfile::tempdir().unwrap();
+    let h = &home.path().canonicalize().unwrap();
+    let apps = [App {
+        key: "claude",
+        id: "claude",
+        label: "Claude",
+        root: h.join(".claude"),
+    }];
+    let file = h.join(".claude/CLAUDE.md");
+    std::fs::create_dir_all(h.join(".claude")).unwrap();
+    let (root, moved) = (h.join("offline"), h.join("other"));
+    let backup = |_: &Path, _: &[u8]| Ok(());
+    for interface in ["zh", "en"] {
+        for label in ["记忆根：", "Memory root: "] {
+            general::with_test_language(interface, || {
+                let block = memory_block(&format!("{label}{}\n- [stated] 原话", root.display()));
+                let content = format!("mine\n\n{block}\n");
+                let sync = |root: &Path| {
+                    std::fs::write(&file, &content).unwrap();
+                    let failures = sync_memory(
+                        &apps,
+                        &apps,
+                        h,
+                        &json!({"claude": true}),
+                        MemoryL0::Unavailable(root),
+                        &[],
+                        &backup,
+                    );
+                    assert!(failures.is_empty(), "{failures:?}");
+                    std::fs::read_to_string(&file).unwrap()
+                };
+                assert_eq!(sync(&root), content, "{interface} {label}");
+                assert!(!sync(&moved).contains(MEMORY_START), "{interface} {label}");
+            });
+        }
+    }
+}
+
+#[test]
+fn rules_errors_follow_the_interface_language() {
+    for (interface, chinese) in [("zh", true), ("en", false)] {
+        general::with_test_language(interface, || {
+            for error in [
+                check_custom("<!-- AGENTNAVE:END -->").unwrap_err(),
+                check_custom(&"x".repeat(CUSTOM_LIMIT + 1)).unwrap_err(),
+                splice(START, Some("x")).unwrap_err(),
+                splice_memory(MEMORY_START, Some("x")).unwrap_err(),
+            ] {
+                assert_eq!(has_cjk(&error), chinese, "{error}");
+            }
+        });
+    }
+}
+
+/// English takes more bytes than Chinese for the same words (about the same number of tokens), so
+/// it has its own budget.
+#[test]
+fn english_rule_blocks_stay_within_their_own_byte_budget() {
+    const BLOCK: usize = 4700;
+    const ROLE_LINE: usize = 210;
+    for picker in ["boss", "decision"] {
+        for who in WHO_DOES_IT {
+            for own in [false, true] {
+                let mut document = json!({"preset": "split", "picker": picker,
+                    "rules_language": "en", "enabled_roles": [],
+                    "image_generation": [{"provider": "codex", "model": "chat"}],
+                    "meeting": {"count": 3, "seats": [{"provider": "codex"}]},
+                    "split_options": {"parallel_writes": own, "meetings": own}});
+                if let Some(key) = who {
+                    document[key] = json!(true);
+                }
+                let suffix = catalog::t3_additions(&document, "split", true).unwrap();
+                for text in [
+                    catalog::preset_text_for_t3(&document, "split", &suffix).unwrap(),
+                    catalog::t3_only_text(&document, &T3_BOSSES),
+                ] {
+                    let size = apply_reader_clauses(text, true).len();
+                    assert!(size <= BLOCK, "{picker} {who:?} {own}: {size} > {BLOCK}");
+                }
+            }
+        }
+    }
+    for medium in [false, true] {
+        for (group, line) in roles::sections_in("en", medium).as_object().unwrap() {
+            let size = line.as_str().unwrap().trim_start().len();
+            assert!(size <= ROLE_LINE, "{group}: {size} > {ROLE_LINE}");
+        }
+    }
+}

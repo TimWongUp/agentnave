@@ -53,8 +53,7 @@ class ScoreItemInput(BaseModel):
     def _validate_kind(self) -> ScoreItemInput:
         if self.kind == "url":
             raise ValueError(
-                "暂不支持网址 (URL items are not supported; pass text or a local file path "
-                "inside cwd)"
+                "URL items are not supported; pass text or a local file path inside cwd."
             )
         if self.kind == "text":
             if self.text is None:

@@ -579,7 +579,7 @@ async def run_round(
 
     conversations = _conversations(ctx)
     try:
-        ensure_new_work_allowed(conversations.root, action="发起或继续会议")
+        ensure_new_work_allowed(conversations.root, action="starting or continuing a meeting")
     except UpdateGuardError as exc:
         raise ToolError(str(exc)) from exc
     if retry_seats is not None:

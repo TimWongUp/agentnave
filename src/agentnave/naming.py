@@ -35,7 +35,7 @@ _CLI = {
     "acp": "ACP",
     "zcode": "ZCode",
 }
-UNKNOWN_MODEL = "未记录模型"
+UNKNOWN_MODEL = "Model not recorded"
 MODEL_FAMILIES = {
     "claude": "Claude",
     "gpt": "GPT",

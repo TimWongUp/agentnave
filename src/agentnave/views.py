@@ -12,10 +12,10 @@ from agentnave.transport.preview import slim_director
 from agentnave.transport.round_bodies import published_positions
 
 _ABSENT = {
-    "failed": "失败",
-    "blocked": "受阻",
-    "cancelled": "已取消",
-    "interrupted": "已中断",
+    "failed": "failed",
+    "blocked": "blocked",
+    "cancelled": "cancelled",
+    "interrupted": "interrupted",
 }
 
 
@@ -104,7 +104,7 @@ def _show(state: Conversation) -> dict[str, object]:
                 "kind": entry.kind,
                 "round": entry.round,
                 "text": (
-                    f"（本轮未作答：{_ABSENT.get(entry.text or '', entry.text)}）"
+                    f"(No reply this round: {_ABSENT.get(entry.text or '', entry.text)})"
                     if entry.kind == "absent"
                     else entry.text
                 ),
