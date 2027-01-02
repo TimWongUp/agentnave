@@ -898,18 +898,23 @@ v1.23.0 unifies all eight built-in Skills under the `agn-*` English single-sourc
 (`agentnave-fleet` → `agn-swarm`, `agentnave-handover` → `agn-handoff`), renames the `handover`
 MCP tool to `handoff`, removes `workspace_board`, adds `set_provider_cooldown`, adds built-in
 OpenCode and generic custom ACP CLI support, introduces optional built-in extensions
-(Specialists, General Memory, Batch Scoring, Voice), and unifies host rule blocks and L0 memory
+(Specialists, General Memory, Batch Scoring, Voice), requires each specialist to have its own
+fixed seat (`start_bot`'s `seat` parameter is removed), and unifies host rule blocks and L0 memory
 headers in English (silently ignoring any legacy `rules_language` key). From v1.22.1, update in
 the App or replace it, then reconnect each host's MCP so hosts refresh the updated tool list. The
 App replaces its own legacy `agentnave-*` Skill copies automatically without overwriting copies
 you wrote yourself; manual installs should reinstall from `@v1.23.0`, back up and move legacy
 `agentnave-*` folders out of discovery, copy the full `agn-*` folders, and reconnect MCP. Existing
-installs automatically keep extensions they already use enabled. All database and core schemas stay
-unchanged (`agentnave.db` v6, `mail.db` v1 with the empty `workspace_facts` compatibility table
-kept, `worktrees.db` v1, `bots.json` v3, `usage.db` v3, `dreams/general-state.json` v2). Before
-rolling back to v1.22.1, remove any `opencode`/`acp` entries (and `acp_profile`) and any Codex or
-Claude `fast` toggles from config files, and disconnect the OpenCode host. See the
-[v1.23.0 release notes](releases/v1.23.0.md) for the full steps.
+installs automatically keep extensions they already use enabled; assign a fixed seat under
+**Settings → Specialists** to any specialist that previously had no bound CLI/model before
+dispatching. All database and core schemas stay unchanged (`agentnave.db` v6, `mail.db` v1 with
+the empty `workspace_facts` compatibility table kept, `worktrees.db` v1, `bots.json` v3,
+`usage.db` v3, `dreams/general-state.json` v2). Before rolling back to v1.22.1, remove any
+`opencode`/`acp` entries (including in `permissions.json` and `acp_profile`), disconnect the
+OpenCode host, clear any specialist `fallbacks` and non-`claude`/`codex`/`antigravity` specialist
+providers in `bots.json`, clear pinned meeting models (`meeting_pinned` → `meeting` in
+`orchestration.json`), and turn off any Codex/Claude `fast` toggles on seats, review slots, or
+specialists. See the [v1.23.0 release notes](releases/v1.23.0.md) for the full steps.
 
 ### Upgrading to v1.22.1
 
