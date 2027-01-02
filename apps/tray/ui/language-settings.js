@@ -59,10 +59,12 @@
 
   async function refresh() {
     if (!root || busy) return;
-    render();
     try {
       const data = await load("/app/preferences");
-      current = data?.effective?.general?.language || data?.preferences?.general?.language || "system";
+      const next = data?.effective?.general?.language || data?.preferences?.general?.language || "system";
+      // Focusing the embedded page can run this between pointerdown and click.
+      if (busy || next === current) return;
+      current = next;
       render();
     } catch {
       // Keep the language from <html data-lang>; general-settings.js reports load errors.
