@@ -77,7 +77,7 @@ const LEAVE_MS = HOLD_MS + FOLD_MS;
 // Tags stay short; the full text is in the tooltip.
 const deskChar = (d) => ART.character(d.provider, d.art_model || d.model);
 // How a desk that requested no model got the name it shows.
-const UNKNOWN_MODEL_NOTE = L("\n调用时没有指定模型，CLI 也没有回报，无法确认实际使用的模型", "\nNo model was specified and the CLI did not report one; the model used is unknown");
+const unknownModelNote = () => L("\n调用时没有指定模型，CLI 也没有回报，无法确认实际使用的模型", "\nNo model was specified and the CLI did not report one; the model used is unknown");
 
 const nearBottom = () =>
   el.tl.scrollHeight - el.tl.scrollTop - el.tl.clientHeight < NEAR_BOTTOM;
@@ -345,10 +345,11 @@ function updateItem(rec, g, flat = false) {
   rec.time.hidden = !age;
   setText(rec.time, age);
   setAttr(rec.time, "title", ran || null);
+  const label = AN.groupLabel ? AN.groupLabel(g) : g.label;
   setAttr(
     rec.el,
     "aria-label",
-    L(`${name}，${handoffWord(g)}主管在 ${g.label}，${word}${ran && `，${ran}`}`, `${name}, ${handoffWord(g)}supervisor in ${g.label}, ${word}${ran && `, ${ran}`}`),
+    L(`${name}，${handoffWord(g)}主管在 ${label}，${word}${ran && `，${ran}`}`, `${name}, ${handoffWord(g)}supervisor in ${label}, ${word}${ran && `, ${ran}`}`),
   );
   const place = itemPlace(g);
   setAttr(rec.el, "title", `${name} · ${place}`);
@@ -372,7 +373,7 @@ function updateItem(rec, g, flat = false) {
     const parts = [];
     if (g.status === "review") parts.push(GROUP.review[0]);
     if (g.handoff === "changed") parts.push(L("主管已更换", "Supervisor changed"));
-    if (handoff) parts.push(g.label);
+    if (handoff) parts.push(AN.groupLabel ? AN.groupLabel(g) : g.label);
     if (project) parts.push(project);
     const metaText = parts.filter(Boolean).join(" · ");
     rec.meta.hidden = !metaText;
@@ -390,7 +391,8 @@ function updateItem(rec, g, flat = false) {
 // The boss, then the project when the item is pinned under awaiting handoff.
 function itemPlace(g) {
   const project = g.handoff === "pending" ? projectTitleOf(g) : "";
-  return [g.label, project !== chatName(g) && project].filter(Boolean).join(" · ");
+  const label = AN.groupLabel ? AN.groupLabel(g) : g.label;
+  return [label, project !== chatName(g) && project].filter(Boolean).join(" · ");
 }
 // Isolated directories nobody works in any more still wait for boss to release them.
 function isolatedCount(n) {
@@ -418,7 +420,7 @@ function renderList() {
   // No "no agents yet" before the first load lands, or it flashes and then the list replaces it.
   if (!nodes.length && state.groupsLoaded) {
     const filtered = Boolean(query.trim()) || prefs.filter === "active" || (prefs.hideEmpty && (groups.length || state.projects.length));
-    nodes.push(h("div.gl-empty", {}, filtered ? L("无匹配项", "No matches") : L("还没有 agent", "No agents yet")));
+    nodes.push(h("div.gl-empty", {}, filtered ? L("无匹配项", "No matches") : L("还没有工作区", "No workspaces yet")));
   }
   reconcile(el.list, nodes);
   if (typeof ChatSidebar !== "undefined") {

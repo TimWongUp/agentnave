@@ -245,8 +245,9 @@
   function bossChoices() {
     const choices = new Map();
     for (const boss of S.orchestration?.bosses || []) {
+      const labels = AN.bossLabels ? AN.bossLabels(boss) : boss.labels || [];
       boss.ids.forEach((id, index) => {
-        if (T3_BOSSES.includes(id) && !choices.has(id)) choices.set(id, { id, label: boss.labels[index] });
+        if (T3_BOSSES.includes(id) && !choices.has(id)) choices.set(id, { id, label: labels[index] || boss.labels[index] });
       });
     }
     return [...choices.values()];

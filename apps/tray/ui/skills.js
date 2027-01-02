@@ -23,9 +23,11 @@ const SETTINGS = {
 // The page's own title already names this Skill; any other shows its SKILL.md title and description.
 const PAGE_SKILL = "agn-review";
 
+const hostName = (host) => AN.i18nCodes?.hostLabel?.(host) || host?.label || "";
+
 const why = (host, state) =>
   state.state === "blocked" ? L("Skill 目录是符号链接（软链接），App 不会改动它；请改成普通文件夹", "Skill folder is a symlink, which the App won’t modify; replace it with a regular folder")
-    : !state.enabled ? L(`点选为 ${host.label} 安装`, `Click to install for ${host.label}`)
+    : !state.enabled ? L(`点选为 ${hostName(host)} 安装`, `Click to install for ${hostName(host)}`)
       : state.state === "app" ? L("已安装，点选停用", "Installed; click to disable") : L("已选，接入这个应用时自动安装", "Selected; will install automatically when connected");
 
 // Whether a host offers the Skill, and whether it is switched on there as saved or as picked.
@@ -44,10 +46,11 @@ function chip(skill, host) {
   const found = switched(skill, host);
   if (!found) return null;
   const { state, key, blocked, pending, on } = found;
+  const label = hostName(host);
   const b = h("button.skill-chip", {
     type: "button", "data-focus-key": key, "aria-pressed": String(on), title: why(host, state),
     disabled: blocked,
-  }, AN.hostTile ? AN.hostTile(host.mark || host.id, host.label) : null, host.label,
+  }, AN.hostTile ? AN.hostTile(host.mark || host.id, label) : null, label,
     !pending && on && state.state !== "app" && h("small", {}, L("待接入", "Pending connection")));
   b.addEventListener("click", () => {
     // A click during a save asks for the other state again; the runner's next pass takes it.
@@ -62,19 +65,20 @@ function row(skill) {
   const chips = S.hosts.map((host) => chip(skill, host)).filter(Boolean);
   const installed = S.hosts.filter((host) => host.skills?.[skill.name]?.enabled && host.skills[skill.name].state !== "blocked").length;
   const reading = S.open.has(skill.name);
-  const more = h("button", { type: "button", "aria-expanded": String(reading), "data-focus-key": `${skill.name}/content` }, reading ? L("收起写法", "Hide content") : L("查看写法", "View content"));
+  const meta = AN.i18nCodes?.skillMeta?.(skill) || { title: skill.title, description: skill.description };
+  const more = h("button", { type: "button", "aria-expanded": String(reading), "data-focus-key": `${skill.name}/content` }, reading ? L("收起实际安装内容", "Hide installed file") : L("查看实际安装内容", "View installed file"));
   more.addEventListener("click", () => {
     if (reading) S.open.delete(skill.name);
     else S.open.add(skill.name);
     render();
   });
   const hint = L("点选后立即安装或停用。新接入的应用会自动出现。", "Click to install or disable at once. Newly connected apps appear automatically.");
-  const head = skill.name !== PAGE_SKILL && h("h2.s-title", {}, skill.title, AN.settings.settingTip(skill.description),
+  const head = skill.name !== PAGE_SKILL && h("h2.s-title", {}, meta.title, AN.settings.settingTip(meta.description),
     h("span.s-title-aside", {}, installed ? L(`已装到 ${installed} 个应用`, `Installed in ${installed} ${installed === 1 ? "app" : "apps"}`) : L("未使用", "Not used")));
   const card = h("div.s-card", {},
     h("div.s-row", {}, h("span.s-label", {}, L("安装到", "Install to"), AN.settings.settingTip(hint)),
       chips.length ? h("div.skill-chips", {}, chips) : h("span.s-muted", {}, L("还没有可安装的应用；在「应用」里接入后会出现在这里。", "No apps available yet; connect apps in “Apps” to see them here."))),
-    h("div.s-row", {}, h("span.s-label", {}, L("写法", "Content")), more),
+    h("div.s-row", {}, h("span.s-label", {}, L("安装文件", "Installed file")), more),
     reading && h("div.s-row.is-stack", {}, h("pre.skill-content", {}, skill.content)));
   return [
     h("div.s-group", {}, head, card),
@@ -111,9 +115,11 @@ async function save() {
       try {
         const result = await post("/app/hosts/skill", { id: want.host.id, skill: want.skill, enabled: want.enabled });
         S.hosts = S.hosts.map((x) => (x.id === want.host.id ? result.host : x));
-        if (!result.ok) messages.push(L(`${want.host.label}：${result.message}`, `${want.host.label}: ${result.message}`));
+        const label = hostName(want.host);
+        if (!result.ok) messages.push(L(`${label}：${result.message}`, `${label}: ${result.message}`));
       } catch (e) {
-        messages.push(L(`${want.host.label}：${e.message || "操作没有完成，请刷新核对"}`, `${want.host.label}: ${e.message || "Operation did not complete; refresh to check"}`));
+        const label = hostName(want.host);
+        messages.push(L(`${label}：${e.message || "操作没有完成，请刷新核对"}`, `${label}: ${e.message || "Operation did not complete; refresh to check"}`));
       }
       if (S.want.get(key) === want) S.want.delete(key);
     }

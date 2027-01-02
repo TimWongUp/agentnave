@@ -41,52 +41,125 @@
   // Bilingual text: the page's <html lang> carries the App's interface language. The App sets
   // it when serving the page, including the system language, before any text is built.
   const root = document.documentElement;
-  const translations = new Map(), localizedTables = [];
-  const L = (zh, en) => {
-    if (typeof zh === "string" && typeof en === "string") translations.set(zh, en);
-    return root.lang.startsWith("en") ? en : zh;
-  };
+  const L = (zh, en) => (root.lang.startsWith("en") ? en : zh);
+  function LNodes(zhParts, enParts) {
+    const parts = root.lang.startsWith("en") ? enParts : zhParts;
+    const list = Array.isArray(parts) ? parts : [parts];
+    const out = [];
+    for (const part of list.flat(Infinity)) {
+      if (part == null || part === false) continue;
+      if (typeof part === "object") out.push(part);
+      else out.push(typeof document.createTextNode === "function" ? document.createTextNode(String(part)) : String(part));
+    }
+    return out;
+  }
+  function locale() {
+    if (!root.lang.startsWith("en")) return "zh-CN";
+    const nav = typeof navigator !== "undefined" ? String(navigator.language || "").trim() : "";
+    return /^en-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/i.test(nav) ? nav : "en-US";
+  }
+  const dtFormatters = new Map();
+  const numFormatters = new Map();
+  function dateTimeFormatter(kind, options) {
+    const loc = locale();
+    const optKey = options ? JSON.stringify(options) : "";
+    const key = `${kind}|${loc}|${optKey}`;
+    if (!dtFormatters.has(key)) {
+      if (dtFormatters.size >= 64) dtFormatters.clear();
+      dtFormatters.set(key, new Intl.DateTimeFormat(loc, options));
+    }
+    return dtFormatters.get(key);
+  }
+  function numberFormatter(options) {
+    const loc = locale();
+    const optKey = options ? JSON.stringify(options) : "";
+    const key = `${loc}|${optKey}`;
+    if (!numFormatters.has(key)) {
+      if (numFormatters.size >= 64) numFormatters.clear();
+      numFormatters.set(key, new Intl.NumberFormat(loc, options));
+    }
+    return numFormatters.get(key);
+  }
+  function toDateValue(value) {
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+    if (typeof value === "number") return Number.isFinite(value) ? new Date(value) : null;
+    const ms = Date.parse(value || "");
+    return Number.isNaN(ms) ? null : new Date(ms);
+  }
+  const DEFAULT_DATE_OPTS = { year: "numeric", month: "numeric", day: "numeric" };
+  const DEFAULT_TIME_OPTS = { hour: "2-digit", minute: "2-digit", hour12: false };
+  const DEFAULT_DATETIME_OPTS = { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false };
+  function formatDate(value, options = DEFAULT_DATE_OPTS) {
+    const d = toDateValue(value);
+    return d ? dateTimeFormatter("date", options).format(d) : "";
+  }
+  function formatTime(value, options = DEFAULT_TIME_OPTS) {
+    const d = toDateValue(value);
+    return d ? dateTimeFormatter("time", options).format(d) : "";
+  }
+  function formatDateTime(value, options = DEFAULT_DATETIME_OPTS) {
+    const d = toDateValue(value);
+    return d ? dateTimeFormatter("datetime", options).format(d) : "";
+  }
+  function formatNumber(value, options) {
+    const n = Number(value);
+    return Number.isFinite(n) ? numberFormatter(options).format(n) : String(value ?? "");
+  }
+  const enPluralRules = new Intl.PluralRules("en");
+  function plural(count, zhText, enOne, enOther) {
+    const n = Number(count);
+    const finite = Number.isFinite(n);
+    const template = root.lang.startsWith("en")
+      ? (finite && enPluralRules.select(n) === "one" ? enOne : enOther)
+      : zhText;
+    const text = String(template ?? "");
+    if (!text.includes("{count}")) return text;
+    return text.replaceAll("{count}", finite ? formatNumber(n) : String(count));
+  }
   const scoringLink = document.querySelector('a[id="nav-scoring"]');
   let extensionValues = null;
   function updateScoringLink() {
     if (!scoringLink || !extensionValues) return;
     const enabled = extensionValues.score === true;
+    scoringLink.dataset.zh = enabled ? "打分" : "选位";
     scoringLink.dataset.en = enabled ? "Scoring" : "Picks";
-    scoringLink.textContent = root.lang.startsWith("en") ? scoringLink.dataset.en : enabled ? "打分" : "选位";
+    scoringLink.textContent = root.lang.startsWith("en") ? scoringLink.dataset.en : scoringLink.dataset.zh;
     delete scoringLink.dataset.pending;
   }
-  const labels = [...document.querySelectorAll("[data-en]")].map(node => {
-    const text = [...(node.childNodes || [])].find(n => n.nodeType === 3 && n.nodeValue.trim());
-    return { node, text, zh: text?.nodeValue || node.textContent, en: node.dataset.en };
-  });
-  const attributes = ["title", "label"].flatMap(key => [...document.querySelectorAll(`[data-en-${key}]`)].map(node => ({
-    node, name: key === "label" ? "aria-label" : "title", zh: node.getAttribute(key === "label" ? "aria-label" : "title"), en: node.dataset[key === "label" ? "enLabel" : "enTitle"],
-  })));
+  const ATTR_I18N = [
+    ["data-en-title", "title", "enTitle", "zhTitle"],
+    ["data-en-label", "aria-label", "enLabel", "zhLabel"],
+    ["data-en-placeholder", "placeholder", "enPlaceholder", "zhPlaceholder"],
+  ];
+  let languageInitialized = false;
   function setLanguage(language) {
-    const english = String(language).startsWith("en");
-    const previous = root.lang.startsWith("en");
-    root.lang = language;
-    for (const label of labels) {
-      const text = english ? label.en : label.zh;
-      if (label.text) label.text.nodeValue = text;
-      else if (!label.node.children.length) label.node.textContent = text;
-      if (label.node.tagName === "TITLE") document.title = text;
+    const next = String(language || "zh-CN");
+    const changed = languageInitialized && root.lang !== next;
+    const english = next.startsWith("en");
+    root.lang = next;
+    for (const node of document.querySelectorAll("[data-en]")) {
+      const textNode = [...(node.childNodes || [])].find((n) => n.nodeType === 3 && n.nodeValue.trim());
+      const ds = node.dataset || (node.dataset = {});
+      if (ds.zh === undefined) ds.zh = textNode ? textNode.nodeValue : (node.textContent || "");
+      const enVal = ds.en ?? node.getAttribute?.("data-en") ?? "";
+      const text = english ? enVal : ds.zh;
+      if (textNode) textNode.nodeValue = text;
+      else if (!node.children?.length) node.textContent = text;
+      if (node.tagName === "TITLE") document.title = text;
     }
-    for (const attr of attributes) attr.node.setAttribute(attr.name, english ? attr.en : attr.zh);
-    if (english !== previous) {
-      const lookup = english ? translations : new Map([...translations].map(([zh, en]) => [en, zh]));
-      for (const table of localizedTables) for (const entry of Object.values(table)) if (lookup.has(entry[0])) entry[0] = lookup.get(entry[0]);
-      for (const node of document.querySelectorAll("*")) {
-        // Conversation text and names belong to the workspace, not the interface language.
-        if (node.closest?.("#tl-inner, .zone, .floor-head, .voice-queue-line, .voice-album-title, .voice-album-who, .voice-queue-who, .voice-queue-album, .gi-label, .dr-title, .dr-sub, textarea, input")) continue;
-        for (const text of node.childNodes || []) if (text.nodeType === 3 && lookup.has(text.nodeValue)) text.nodeValue = lookup.get(text.nodeValue);
-        for (const name of ["title", "aria-label", "placeholder"]) {
-          const value = node.getAttribute(name);
-          if (lookup.has(value)) node.setAttribute(name, lookup.get(value));
-        }
+    for (const [dataAttr, targetAttr, enKey, zhKey] of ATTR_I18N) {
+      for (const node of document.querySelectorAll(`[${dataAttr}]`)) {
+        const ds = node.dataset || (node.dataset = {});
+        if (ds[zhKey] === undefined) ds[zhKey] = node.getAttribute?.(targetAttr) ?? "";
+        const enVal = ds[enKey] ?? node.getAttribute?.(dataAttr) ?? "";
+        node.setAttribute?.(targetAttr, english ? enVal : ds[zhKey]);
       }
     }
     updateScoringLink();
+    if (changed && typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+      window.dispatchEvent(new CustomEvent("agentnave:language", { detail: { language: next, english } }));
+    }
+    languageInitialized = true;
   }
   setLanguage(root.lang);
 
@@ -133,21 +206,7 @@
   }
 
   async function load(path, { timeoutMs = 0 } = {}) {
-    const data = await fetchJson(path, { timeoutMs });
-    return root.lang.startsWith("en") ? englishLabels(data) : data;
-  }
-  // The tray names desktop hosts in Chinese ("Claude 桌面"); the English interface shows "Claude Desktop".
-  function englishLabels(value) {
-    if (Array.isArray(value)) value.forEach(englishLabels);
-    else if (value && typeof value === "object") {
-      for (const [key, item] of Object.entries(value)) {
-        const name = (text) => typeof text === "string" ? text.replace(/ 桌面$/, " Desktop") : text;
-        if (key === "label" || key === "previous_label") value[key] = name(item);
-        else if (key === "labels" && Array.isArray(item)) value[key] = item.map(name);
-        else englishLabels(item);
-      }
-    }
-    return value;
+    return fetchJson(path, { timeoutMs });
   }
   const href = (path) => path;
 
@@ -160,10 +219,15 @@
       },
       body: JSON.stringify(body || {}),
     });
-    if (!response.ok)
-      throw Object.assign(new Error((await response.json().catch(() => ({}))).error || String(response.status)), {
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const msg = window.AN?.i18nCodes?.errorMessage?.(data, String(response.status)) || data.error || String(response.status);
+      throw Object.assign(new Error(msg), {
         status: response.status,
+        code: data.code || null,
+        params: data.params || null,
       });
+    }
     return response.json();
   }
 
@@ -185,14 +249,35 @@
 
   // ---- vocabulary ---------------------------------------------------------------------
   // [label, tone]; tone names a .tone-* class, which takes a state's colour from theme.css.
-  const MEMBER = {
-    running: [L("进行中", "Running"), "run"], review: [L("待审核", "Review"), "review"], succeeded: [L("已回复", "Replied"), "done"],
-    failed: [L("失败", "Failed"), "bad"], blocked: [L("受阻", "Blocked"), "bad"], cancelled: [L("已取消", "Cancelled"), "idle"],
-    interrupted: [L("已中断", "Interrupted"), "bad"], pending: [L("等待中", "Pending"), "idle"],
-    unknown: [L("结果未知", "Result unknown"), "idle"],
-  };
-  const GROUP = { running: [L("运行中", "Running"), "run"], review: [L("待审核", "Review"), "review"], waiting: [L("等待确认", "Needs attention"), "review"], failed: [L("有失败", "Failed"), "bad"], idle: [L("空闲", "Idle"), "idle"] };
-  localizedTables.push(MEMBER, GROUP);
+  // Entries evaluate dynamically via getters so language switches never collide or freeze stale text.
+  function liveTable(entries) {
+    const table = {};
+    for (const [key, [zh, en, tone]] of Object.entries(entries)) {
+      Object.defineProperty(table, key, {
+        enumerable: true,
+        get() { return [L(zh, en), tone]; },
+      });
+    }
+    return table;
+  }
+  const MEMBER = liveTable({
+    running: ["进行中", "Running", "run"],
+    review: ["待审核", "Review", "review"],
+    succeeded: ["已回复", "Replied", "done"],
+    failed: ["失败", "Failed", "bad"],
+    blocked: ["受阻", "Blocked", "bad"],
+    cancelled: ["已取消", "Cancelled", "idle"],
+    interrupted: ["已中断", "Interrupted", "bad"],
+    pending: ["等待中", "Pending", "idle"],
+    unknown: ["结果未知", "Result unknown", "idle"],
+  });
+  const GROUP = liveTable({
+    running: ["运行中", "Running", "run"],
+    review: ["待审核", "Review", "review"],
+    waiting: ["等待确认", "Needs attention", "review"],
+    failed: ["有失败", "Failed", "bad"],
+    idle: ["空闲", "Idle", "idle"],
+  });
   const pick = (table, status) => table[status] || [status || "—", "idle"];
   const urgent = (status) => status === "running" || status === "review";
 
@@ -223,20 +308,13 @@
     if (s < 86400) return `${Math.floor(s / 3600)}h`;
     return `${Math.floor(s / 86400)}d`;
   }
-  // Formatters are built once per interface language; a language switch picks another one.
-  const formatters = new Map();
-  const formatter = (kind, options) => {
-    const locale = L("zh-CN", "en-US"), key = `${kind}|${locale}`;
-    if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat(locale, options));
-    return formatters.get(key);
-  };
-  const clock = (iso) => formatter("clock", { hour: "2-digit", minute: "2-digit", hour12: false }).format(at(iso));
-  const fullTime = (iso) => formatter("full", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric", hour12: false }).format(at(iso));
+  const clock = (iso) => formatTime(at(iso), { hour: "2-digit", minute: "2-digit", hour12: false });
+  const fullTime = (iso) => formatDateTime(at(iso), { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric", hour12: false });
   function dayLabel(iso) {
     const d = new Date(at(iso));
     const today = new Date();
     const diff = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
-    return diff === 0 ? L("今天", "Today") : diff === 1 ? L("昨天", "Yesterday") : L(`${d.getMonth() + 1} 月 ${d.getDate()} 日`, d.toLocaleDateString("en-US", { month: "short", day: "numeric" }));
+    return diff === 0 ? L("今天", "Today") : diff === 1 ? L("昨天", "Yesterday") : L(`${d.getMonth() + 1} 月 ${d.getDate()} 日`, formatDate(d, { month: "short", day: "numeric" }));
   }
 
   // ---- in-place DOM updates -----------------------------------------------------------
@@ -353,11 +431,22 @@
     maximize.addEventListener("click", () => act("/app/window/zoom"));
     close.addEventListener("click", () => act("/app/window/close"));
     // The maximize button reads as restore whenever the window is maximized, however it got there.
+    let isMaximized = false;
+    const syncCaptionLabels = () => {
+      const minLabel = L("最小化", "Minimize");
+      const maxLabel = isMaximized ? L("还原", "Restore") : L("最大化", "Maximize");
+      const closeLabel = L("关闭", "Close");
+      minimize.setAttribute("title", minLabel);
+      minimize.setAttribute("aria-label", minLabel);
+      maximize.setAttribute("title", maxLabel);
+      maximize.setAttribute("aria-label", maxLabel);
+      close.setAttribute("title", closeLabel);
+      close.setAttribute("aria-label", closeLabel);
+    };
     const setMaximized = (on) => {
-      document.documentElement.classList.toggle("maximized", on);
-      const label = on ? L("还原", "Restore") : L("最大化", "Maximize");
-      maximize.setAttribute("title", label);
-      maximize.setAttribute("aria-label", label);
+      isMaximized = Boolean(on);
+      document.documentElement.classList.toggle("maximized", isMaximized);
+      syncCaptionLabels();
     };
     let timer = 0;
     const syncMaximized = () => {
@@ -369,6 +458,7 @@
       }, 120);
     };
     addEventListener("resize", syncMaximized);
+    addEventListener("agentnave:language", syncCaptionLabels);
     syncMaximized();
     (topBar.querySelector(".bar-end") || topBar).append(h("div.win-ctl", {}, minimize, maximize, close));
   }
@@ -1080,7 +1170,7 @@
   const head = (name, state = "idle") => headFrame(h("span.head", { "data-char": name, "data-state": state, "aria-hidden": "true" }));
   // A CLI's or host app's own mark (LobeHub icons, art/cli); models never borrow it. The value is its tile, if any;
   // a desktop app's mark takes the colours of its app icon.
-  const CLI_MARK = { claude: "", "claude-desktop": "claude-tile", codex: "", "codex-desktop": "", codebuddy: "", workbuddy: "", antigravity: "dark-tile", "antigravity-desktop": "", deepseek: "", grok: "mono", pi: "mono", hermes: "", zcode: "mono" };
+  const CLI_MARK = { claude: "", "claude-desktop": "claude-tile", codex: "", "codex-desktop": "", codebuddy: "", workbuddy: "", antigravity: "dark-tile", "antigravity-desktop": "", deepseek: "", grok: "mono", pi: "mono", hermes: "", opencode: "mono", acp: "mono", zcode: "mono" };
   function cliMark(provider) {
     if (provider && window.Avatars?.custom("host", provider, "")) return Avatars.create("host", provider, "");
     if (!Object.hasOwn(CLI_MARK, provider)) return null;
@@ -1100,7 +1190,7 @@
     codex: "Codex", claude: "Claude Code", "claude-desktop": "Claude Desktop",
     codebuddy: "CodeBuddy", workbuddy: "WorkBuddy", grok: "Grok",
     antigravity: "Antigravity", pi: "Pi", deepseek: "DeepSeek Harness", zcode: "ZCode",
-    hermes: "Hermes", opencode: "OpenCode", kimi: "Kimi Code", minimax: "MiniMax Code", devin: "Devin",
+    hermes: "Hermes", opencode: "OpenCode", acp: "ACP", kimi: "Kimi Code", minimax: "MiniMax Code", devin: "Devin",
   };
   const cliName = (provider) => CLI[provider] || provider || "";
   // The boss tile and CLI badges show the CLI's mark, or its initial. A boss in a desktop app keeps the
@@ -1186,10 +1276,27 @@
     return clean ? L(`${name} · 干净`, `${name} · clean`) : name || L("默认账号", "Default account");
   };
   // A workspace is named by its CLI/app display title or first dispatch's title; where it runs is the boss's CLI and project.
-  const chatName = (g) => [g.display_title, g.title, g.project, g.label].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean) || "";
+  const groupLabel = (g) => {
+    if (!g) return "";
+    if (g.label_code) {
+      const rendered = window.AN?.i18nCodes?.render?.(g.label_code, {}, "");
+      if (rendered) return rendered;
+    }
+    if (!g.host && !g.app && !g.label) return "";
+    return window.AN?.i18nCodes?.stageBossLabel?.(g.host, g.app, g.label) || g.label || "";
+  };
+  const hostLabel = (host) => window.AN?.i18nCodes?.hostLabel?.(host) || (typeof host === "string" ? host : host?.label || "");
+  const bossLabels = (boss) => {
+    if (!boss || typeof boss !== "object") return [];
+    const labels = Array.isArray(boss.labels) ? boss.labels : [];
+    const keys = Array.isArray(boss.keys) ? boss.keys : Array.isArray(boss.ids) ? boss.ids : [];
+    if (!labels.length) return keys.map((id) => hostLabel({ id }));
+    return labels.map((label, i) => hostLabel({ id: keys[i] || boss.mark || "", label }));
+  };
+  const chatName = (g) => [g.display_title, g.title, g.project, groupLabel(g)].map((v) => (typeof v === "string" ? v.trim() : "")).find(Boolean) || "";
   // The title a reader sees: a workspace waiting for a new boss says so until one takes it over.
   const shownName = (g) => (g.handoff === "pending" ? L(`「待接手」${chatName(g)}`, `[Handoff] ${chatName(g)}`) : chatName(g));
-  const chatPlace = (g) => [g.label, g.project !== chatName(g) && g.project].filter(Boolean).join(" · ");
+  const chatPlace = (g) => [groupLabel(g), g.project !== chatName(g) && g.project].filter(Boolean).join(" · ");
   // Cut long labels to n characters (by code point) with an ellipsis.
   const clip = (text, n) => { const chars = [...text]; return chars.length > n ? `${chars.slice(0, n - 1).join("")}…` : text; };
   function copyButton(text, cls = "") {
@@ -1283,5 +1390,5 @@
     return raw;
   }
   const usageFormat = { num: usageNum, compact: usageCompact, money: usageMoney, unpricedAll: usageUnpricedAll, costText: usageCostText, pct: usagePct };
-  window.AN = { extensions, setExtensions, h, $, L, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
+  window.AN = { extensions, setExtensions, h, $, L, LNodes, plural, locale, formatDate, formatTime, formatDateTime, formatNumber, ROLES, roleTag, setLanguage, fetchJson, load, post, installService, href, shellOS, MEMBER, GROUP, pick, urgent, avatar, stripRolePrefix, stripRoleEnds, colorClass, at, relTime, shortAge, clock, fullTime, dayLabel, setText, setAttr, setClass, setHidden, reconcile, stickyOrder, isHidden, onVisibility, poll, plain, TABLE_RULE, themeSwitch, applyTheme, reducedMotion: window.ANAppearance.reducedMotion, art, cliName, hostTile, deskName, deskParts, handleOf, fullHandle, cliOf, accountOf, groupLabel, hostLabel, bossLabels, chatName, shownName, chatPlace, activities, dozing, SLEEP_AFTER, ongoing, clip, copyButton, modelName, listedModel, modelChoice, fullModelNames, setFullModelNames, isEditableTarget, usageFormat };
 }

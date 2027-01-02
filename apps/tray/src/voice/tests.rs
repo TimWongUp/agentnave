@@ -211,15 +211,13 @@ fn settings_and_keys_validate_and_never_echo_secrets() {
     enabled["enabled"] = json!(true);
     storage::save_settings(root, &enabled).unwrap();
     // Even an explicit voice cannot synthesize without the selected engine's key.
-    assert_eq!(
-        speak(
-            root,
-            &json!({"family":null,"text":"大家好。","full":true,"voice":"test-voice"})
-        )
-        .err()
-        .unwrap(),
-        "请先保存所选引擎的 API 密钥"
-    );
+    let err = speak(
+        root,
+        &json!({"family":null,"text":"大家好。","full":true,"voice":"test-voice"}),
+    )
+    .err()
+    .unwrap();
+    assert!(err.starts_with("@voice.api_key_missing@"), "{err}");
     assert_eq!(
         speak(
             root,
@@ -524,7 +522,8 @@ fn the_extension_switch_closes_the_voice_routes() {
     ] {
         let reply = request(root, path, "POST", Some("1"), body.as_bytes());
         assert_eq!(reply.status, 409, "{path}");
-        assert!(String::from_utf8_lossy(&reply.body).contains("语音播报扩展未开启"));
+        let parsed: Value = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(parsed["code"], "voice.extension_off");
     }
     let voices = request(root, "/app/voice/voices/elevenlabs", "GET", None, b"");
     assert_eq!(voices.status, 409);
@@ -554,12 +553,12 @@ fn the_extension_switch_closes_the_voice_routes() {
                 .as_bytes(),
         );
         assert_eq!(speak_reply.status, 400);
-        assert!(String::from_utf8_lossy(&speak_reply.body).contains("请先保存所选引擎的 API 密钥"));
+        let speak_body: Value = serde_json::from_slice(&speak_reply.body).unwrap();
+        assert_eq!(speak_body["code"], "voice.api_key_missing");
         let voices_reply = request(root, "/app/voice/voices/elevenlabs", "GET", None, b"");
         assert_eq!(voices_reply.status, 400);
-        assert!(
-            String::from_utf8_lossy(&voices_reply.body).contains("请先保存所选引擎的 API 密钥")
-        );
+        let voices_body: Value = serde_json::from_slice(&voices_reply.body).unwrap();
+        assert_eq!(voices_body["code"], "voice.api_key_missing");
     }
 }
 

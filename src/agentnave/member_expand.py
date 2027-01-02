@@ -253,6 +253,7 @@ class ProviderEntry(StrictModel):
         default_factory=dict[str, list[str]], exclude_if=lambda v: not v
     )
     installed: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
+    login_verified: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     permission: PermissionTier | None = Field(default=None, exclude_if=lambda v: v is None)
     any_model: AnyModelFlag | None = Field(default=None, exclude_if=lambda v: v is None)
     supported_options: str
@@ -451,6 +452,7 @@ def build_provider_entry(
         show_permitted=discussion_doc is None or provider in discussion_doc,
         available_modes=avail,
         installed=False if not is_installed else None,
+        login_verified=False if (snapshot.document is None and is_installed) else None,
         permission=snapshot.member_list.permissions.get(provider),
         any_model=any_model,
         supported_options=supported_options,

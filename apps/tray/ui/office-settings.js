@@ -129,7 +129,18 @@
       deliverPending(page);
       if (typeof data.language === "string") {
         page.language = data.language;
-        if (page === settings) AN.setLanguage?.(data.language);
+        if (page === settings) {
+          receiving = true;
+          AN.setLanguage?.(data.language);
+          receiving = false;
+          pages.forEach(other => {
+            if (other !== settings && other.frame) other.frame.title = pageTitle(other);
+            if (other !== settings && other.loaded) {
+              other.language = data.language;
+              send(other, { action: "language", language: data.language, choice: data.choice });
+            }
+          });
+        }
       }
       if (typeof data.choice === "string") document.documentElement.dataset.lang = data.choice;
       send(page, { action: "preferences", general: window.ANAppearance?.preferences() });
@@ -146,6 +157,21 @@
       AN.setFullModelNames(data.full === true);
       receiving = false;
       broadcast({ action: "model-names", full: data.full === true }, page);
+    } else if (data.action === "language") {
+      receiving = true;
+      if (typeof data.choice === "string") document.documentElement.dataset.lang = data.choice;
+      if (typeof data.language === "string") {
+        page.language = data.language;
+        AN.setLanguage?.(data.language);
+      }
+      receiving = false;
+      pages.forEach(other => {
+        if (other !== page && other.frame) other.frame.title = pageTitle(other);
+        if (other !== page && other.loaded && typeof data.language === "string") {
+          other.language = data.language;
+          send(other, { action: "language", language: data.language, choice: data.choice });
+        }
+      });
     }
   });
   window.addEventListener("agentnave:extensions", event => {
@@ -161,6 +187,16 @@
   });
   window.addEventListener("agentnave:model-names", event => {
     if (!receiving) broadcast({ action: "model-names", full: event.detail.full });
+  });
+  window.addEventListener("agentnave:language", event => {
+    const lang = event.detail?.language || document.documentElement.lang;
+    pages.forEach(page => {
+      if (page.frame) page.frame.title = pageTitle(page);
+      if (!receiving && page.loaded) {
+        page.language = lang;
+        send(page, { action: "language", language: lang, choice: document.documentElement.dataset.lang });
+      }
+    });
   });
   AN.officeSettings = { open, close };
   AN.navigate = navigate;

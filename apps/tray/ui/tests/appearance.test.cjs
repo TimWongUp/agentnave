@@ -297,6 +297,8 @@ test("settings.html scripts load in declared order and language switch respects 
 
   // Click "English" in #general-language while Advanced has unsaved edits.
   const langRow = getEl("general-language").children[0];
+  await context.AgentNaveLanguageSettings.load();
+  assert.equal(getEl("general-language").children[0], langRow, "focus refresh keeps the pressed language button mounted");
   const langButtons = langRow.children[1].children;
   const enBtn = langButtons.find(b => b.children.includes("English"));
   await enBtn.listeners.click[0]();
@@ -324,11 +326,15 @@ test("settings.html scripts load in declared order and language switch respects 
   assert.deepEqual(posts.find(p => p.path === "/app/preferences").body, { general: { language: "en" } });
   assert.equal(reloaded, 1);
   const translated = makeNode("span");
+  translated.dataset.en = "Resume";
   translated.childNodes = [{ nodeType: 3, nodeValue: context.AN.L("继续", "Resume") }];
   const message = makeNode("p");
   message.childNodes = [{ nodeType: 3, nodeValue: "继续" }];
   message.closest = () => true;
-  document.querySelectorAll = selector => selector === "*" ? [translated, message] : [];
+  document.querySelectorAll = selector => {
+    assert.notEqual(selector, "*", "never scan the entire workspace for translations");
+    return selector === "[data-en]" ? [translated] : [];
+  };
   context.AN.setLanguage("en");
   assert.equal(translated.childNodes[0].nodeValue, "Resume");
   assert.equal(message.childNodes[0].nodeValue, "继续", "language changes never translate conversation text");

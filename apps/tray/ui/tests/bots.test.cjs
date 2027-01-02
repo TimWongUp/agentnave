@@ -134,7 +134,7 @@ test("bots are listed, and a new one is saved with the ID that follows its name"
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
     id: "doc-writer", auto_id: true, description: "写文档", persona_text: "", name: "Doc Writer",
-    provider: "codex", account: null, model: "o3", effort: null, fast: null, fallbacks: [],
+    provider: "codex", account: null, acp_profile: null, model: "o3", effort: null, fast: null, fallbacks: [],
   }]);
   assert.equal(page.posts("/app/bots/save")[0].action, "1");
   assert.equal(page.api.hasDrafts(), false);
@@ -172,7 +172,7 @@ test("templates fill untouched fields only, keep drafts across both libraries an
   await page.click(".bot-dialog-ok");
   assert.deepEqual(bodies(page, "/app/bots/save"), [{
     id: "specialist-2", auto_id: true, name: "文案", description: "写文案", persona_text: "简洁",
-    provider: "claude", account: null, model: "opus", effort: null, fast: null, fallbacks: [],
+    provider: "claude", account: null, acp_profile: null, model: "opus", effort: null, fast: null, fallbacks: [],
   }]);
   assert.equal(page.posts("/app/bots/library/bot-mcps").length, 0);
 });

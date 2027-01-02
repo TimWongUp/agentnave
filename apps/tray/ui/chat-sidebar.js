@@ -177,7 +177,7 @@
       !flat && popoverRow(L("名称 A–Z", "Name A–Z"), p.projectSort === "name", () => setPrefs({ projectSort: "name" }), "projectSort:name"),
       !flat && popoverRow(L("手动顺序", "Manual order"), p.projectSort === "manual", () => setPrefs({ projectSort: "manual" }), "projectSort:manual"),
       h("div.side-pop-sep"),
-      h("div.side-pop-sec", {}, L("Agent 排序", "Agent order")),
+      h("div.side-pop-sec", {}, L("工作区排序", "Workspace order")),
       popoverRow(L("最近活动", "Recent activity"), p.itemSort === "updated", () => setPrefs({ itemSort: "updated" }), "itemSort:updated"),
       popoverRow(L("创建时间", "Created time"), p.itemSort === "created", () => setPrefs({ itemSort: "created" }), "itemSort:created"),
       h("div.side-pop-sep"),
@@ -499,6 +499,10 @@
     }, true);
     window.addEventListener("blur", () => {
       closePopover();
+    });
+    window.addEventListener("agentnave:language", () => {
+      syncUI();
+      if (popover && !popover.hidden) renderPopover();
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape" && popover && !popover.hidden) {

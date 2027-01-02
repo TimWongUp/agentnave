@@ -83,6 +83,44 @@ fn plain(line: &str) -> String {
     inline_text(line).trim().chars().take(120).collect()
 }
 
+pub(super) fn line_parts(
+    status: &str,
+    output: &str,
+    error: &str,
+) -> (String, Option<&'static str>, Option<String>) {
+    let text = line(status, output, error);
+    match status {
+        "review" => (text, Some("stage.review_pending"), None),
+        "running" | "succeeded" => (text, None, None),
+        "cancelled" => (text, Some("stage.status.cancelled"), None),
+        _ => {
+            let code = match error.trim() {
+                "owner_exited; previous invocation cannot resume" => {
+                    Some("stage.error.owner_exited")
+                }
+                "server_restarted; previous invocation cannot resume" => {
+                    Some("stage.error.server_restarted")
+                }
+                _ => Some(match status {
+                    "failed" => "stage.status.failed",
+                    "blocked" => "stage.status.blocked",
+                    "interrupted" => "stage.status.interrupted",
+                    _ => "stage.status.pending",
+                }),
+            };
+            let detail = if matches!(
+                code,
+                Some("stage.error.owner_exited" | "stage.error.server_restarted")
+            ) {
+                None
+            } else {
+                error.lines().map(plain).find(|s| !s.is_empty())
+            };
+            (text, code, detail)
+        }
+    }
+}
+
 pub(super) fn line(status: &str, output: &str, error: &str) -> String {
     if status == "review" {
         return "待审核：请在主管对话中决定".into();

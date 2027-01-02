@@ -7,7 +7,7 @@
 
 - `agentnave-mcp` 是 stdio MCP 服务（`pyproject.toml` → `agentnave-mcp = "agentnave.relay:main"`），由宿主（bot）按需拉起。
 - 数据根目录 `~/.agentnave/`，可用环境变量 `AGENTNAVE_DATA_DIR` 改（`src/agentnave/members.py` `data_root()`）。
-- 服务**只读不写** App 的配置文件（`members.py` 文件头：“never create or modify the data root”）；文件缺失＝未配置，文件损坏＝报错并提示 `Repair it in the AgentNave App, or fix or remove <文件完整路径>.`（`<文件完整路径>` 会替换为实际路径）——在 Linux 上可手动修复 JSON；删除会恢复未配置状态，需先确认影响。
+- 服务**只读不写** App 的配置文件（`members.py` 文件头：“never create or modify the data root”）；文件缺失＝未配置（在 `v1.22.1` 之后的版本中，缺 `members.json` 时服务会按本机 `PATH` 只读探测已安装的内置 CLI 回退，不创建任何配置文件、也不启动 CLI 验证登录，`list_members()` 返回 `providers`、`discovery` 与 `login_verified: false`，`list_members(provider=...)` 对已探测 CLI 标注 `login_verified: false`，此时显式传 `provider` 派活、显式传 `members` 开会和 `handoff` 均可直接工作）；文件损坏＝报错并提示 `Repair it in the AgentNave App, or fix or remove <文件完整路径>.`（`<文件完整路径>` 会替换为实际路径），绝不静默回退——在 Linux 上可手动修复 JSON；删除会恢复未配置状态，需先确认影响。
 - **重要**：派出的 CLI 进程挂在这个 MCP 会话上。stdio 客户端退出，任务会变成 `cancelled` 或 `interrupted (server_restarted)`。所以 `start_agent` 和 `wait` 必须在同一个连接里完成（Grok Bot 的情况见 §6.7）。
 
 ## 1. 安装
@@ -80,6 +80,8 @@ python3 -c "import uuid;print(uuid.uuid4())"   # 只生成一次
 为每个聊天保存各自的 UUID，并在该聊天的调用中复用；不同聊天不能共用，调用时也不能重新生成，否则收件箱、续接和交接都会对不上。
 
 ## 3. 不用 App，手写配置
+
+> 在 `v1.22.1` 之后的版本中，如果只想先冷启动试用，可以暂不写 `members.json`：服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写盘、不验证登录），显式指定 `provider` 派活或显式传 `members` 开会即可运行。需要默认模型、白名单、分工工位或默认会议席位时，推荐通过 `agn-setup` Skill 引导完成，或按本节手写。
 
 下面的配置文件都放在数据根目录（默认 `~/.agentnave/`），均为 `version: 1`。设过 `AGENTNAVE_DATA_DIR` 时，连接器也要传入同一目录。动手前先创建目录并备份：
 

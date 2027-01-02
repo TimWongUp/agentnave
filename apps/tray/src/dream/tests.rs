@@ -1469,3 +1469,37 @@ fn specialists_alone_keep_their_own_cadence_and_records() {
         assert_eq!(ids.contains(&json!("b")), specialists);
     }
 }
+
+#[test]
+fn audit_run_projection_sanitizes_status_reason_and_stats_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let runs_dir = root.join("dreams/runs");
+    fs::create_dir_all(&runs_dir).unwrap();
+    let run = json!({
+        "run_id": "20261214T010000Z-a1b2c3d4",
+        "at": "2026-12-14T01:00:00Z",
+        "bot": null,
+        "status": "completed",
+        "status_code": "completed",
+        "reason_code": "/Users/secret/private/path.md",
+        "stats": {
+            "sources": 2,
+            "added": 1,
+            "secret_path": "/Users/secret/file.md",
+            "removed": "not-a-number"
+        }
+    });
+    fs::write(runs_dir.join("r1.json"), run.to_string()).unwrap();
+    let items = store::read_audit_runs(
+        root,
+        Kinds {
+            general: true,
+            specialists: true,
+        },
+    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["status_code"], "completed");
+    assert!(items[0].get("reason_code").is_none());
+    assert_eq!(items[0]["stats"], json!({"sources": 2, "added": 1}));
+}

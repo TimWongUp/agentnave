@@ -2778,6 +2778,23 @@ All checks passed!
     host.last_action = { ok: true, message: "预览操作完成", at: new Date().toISOString() };
     return { host: structuredClone(host), ok: true, message: host.last_action.message };
   }
+  let mockAcpProfiles = {
+    version: 1,
+    default_profile: "goose",
+    profiles: {
+      goose: {
+        label: "Goose ACP",
+        command: ["goose", "acp"],
+        resume_method: "session/load",
+        models: ["claude-sonnet-4-5"],
+      },
+    },
+  };
+  const mockAcpState = () => ({
+    document: structuredClone(mockAcpProfiles),
+    detected: Object.fromEntries(Object.keys(mockAcpProfiles.profiles).map((id) => [id, { installed: id === "goose", path: id === "goose" ? "/opt/homebrew/bin/goose" : null }])),
+    error: null,
+  });
   const attach = () => Object.assign(AN, { href, onMockTerminalFrame });
   if (typeof AN !== "undefined") attach();
   else document.querySelector('script[src="common.js"]').addEventListener("load", attach, { once: true });
@@ -2785,6 +2802,29 @@ All checks passed!
   window.fetch = async (input, options = {}) => {
     const url = new URL(input, location.href);
     const path = url.pathname + url.search;
+    if (url.pathname === "/api/acp-profiles" || url.pathname.startsWith("/api/acp-profiles/")) {
+      const method = (options.method || "GET").toUpperCase();
+      if (method === "GET") return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      if (method === "POST" && url.pathname === "/api/acp-profiles/delete") {
+        const body = JSON.parse(options.body || "{}");
+        if (body.id) {
+          delete mockAcpProfiles.profiles[body.id];
+          if (mockAcpProfiles.default_profile === body.id) mockAcpProfiles.default_profile = null;
+        }
+        return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      }
+      if (method === "PUT" || method === "POST") {
+        const body = JSON.parse(options.body || "{}");
+        mockAcpProfiles = body.document || body;
+        return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      }
+      if (method === "DELETE") {
+        const id = decodeURIComponent(url.pathname.slice("/api/acp-profiles/".length));
+        delete mockAcpProfiles.profiles[id];
+        if (mockAcpProfiles.default_profile === id) mockAcpProfiles.default_profile = null;
+        return new Response(JSON.stringify(mockAcpState()), { headers: { "Content-Type": "application/json" } });
+      }
+    }
     if (!url.pathname.startsWith("/app/") && url.pathname !== "/settings/members" && url.pathname !== "/avatars/avatar-settings") return realFetch(input, options);
     try {
       const isJson = !options.headers || String(options.headers["Content-Type"] || "application/json").includes("json");

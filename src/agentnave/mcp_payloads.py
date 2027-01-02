@@ -18,6 +18,7 @@ from agentnave.member_expand import (
 )
 from agentnave.member_summary import (
     AvailableProviders,
+    ColdStartDiscovery,
     CompactMeetingStatus,
     CompactOrchestrationStatus,
     CompactReviewSlotStatus,
@@ -78,6 +79,7 @@ class MemberListPayload(StrictModel):
     providers: AvailableProviders | dict[ProviderName, ProviderEntry] | None = Field(
         default=None, exclude_if=lambda v: v is None
     )
+    discovery: ColdStartDiscovery | None = Field(default=None, exclude_if=lambda v: v is None)
     provider_errors: dict[ProviderName, str] | None = Field(
         default=None, exclude_if=lambda v: not v
     )
@@ -85,6 +87,7 @@ class MemberListPayload(StrictModel):
     provider_details: ProviderDetails | None = Field(default=None, exclude_if=lambda v: v is None)
     available_modes: list[Mode] | None = Field(default=None, exclude_if=lambda v: v is None)
     installed: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
+    login_verified: Literal[False] | None = Field(default=None, exclude_if=lambda v: v is None)
     permission: PermissionTier | None = Field(default=None, exclude_if=lambda v: v is None)
     members: list[ProviderModelRow] | None = Field(default=None, exclude_if=lambda v: v is None)
     accounts: list[ProviderAccount] | None = Field(default=None, exclude_if=lambda v: not v)

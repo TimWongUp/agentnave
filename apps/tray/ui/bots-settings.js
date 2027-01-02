@@ -37,6 +37,7 @@
   const seatOf = (bot) => (bot?.provider && bot?.model ? {
     provider: bot.provider,
     ...(bot.account ? { account: bot.account } : {}),
+    ...(bot.provider === "acp" && bot.acp_profile ? { acp_profile: bot.acp_profile } : {}),
     model: bot.model,
     ...(bot.effort ? { effort: bot.effort } : {}),
     ...(bot.fast ? { fast: true } : {}),
@@ -798,11 +799,12 @@
         controls.replaceChildren(...selects.filter(Boolean));
         seatBox.replaceChildren(S.seatBlock(row, "bot-seat", label, seat, set));
       } else {
-        const [cli, model, effort, fast] = selects;
+        const fast = selects[selects.length - 1];
+        const mainControls = selects.slice(0, -1).filter(Boolean);
         const account = S.accountLabel(seat.account) || S.defaultLabels?.[seat.provider] || L("默认账号", "Default account");
         const text = pickText({ ...seat, account: null, fast: false });
         summary.replaceChildren(h("span", { title: text }, text), h("span", {}, account), L("修改", "Change"));
-        controls.replaceChildren(cli, model, effort);
+        controls.replaceChildren(...mainControls);
         seatBox.replaceChildren(row);
         extras.replaceChildren(S.seatBlock(h("div.s-row", {}, h("div.s-seat", {}, fast)), "bot-seat", label, seat, set));
       }
@@ -855,8 +857,7 @@
         return button(title, () => {
           if (!edited.has(name)) name.value = preset ? title : "";
           if (!edited.has(description)) {
-            const scope = preset?.group === "worker_writing" ? "写、改、翻译给人看的文章、文案和报告。" : preset?.scope_zh;
-            description.value = preset ? L(scope, englishScope(preset)) : "";
+            description.value = preset ? L(preset.group === "worker_writing" ? "写、改、翻译给人看的文章、文案和报告。" : preset.scope_zh, englishScope(preset)) : "";
           }
           buttons.forEach((item, i) => item.setAttribute("aria-pressed", String(i === index)));
           open.dirty = true;
@@ -924,7 +925,7 @@
         }
         if (!bot || seatTouched) {
           if (seat) await S.listSeatModel(seat);
-          for (const key of ["provider", "account", "model", "effort", "fast"]) body[key] = seat?.[key] ?? null;
+          for (const key of ["provider", "account", "acp_profile", "model", "effort", "fast"]) body[key] = seat?.[key] ?? null;
           body.fallbacks = seat?.fallbacks ?? [];
         }
         const res = await AN.post("/app/bots/save", body);

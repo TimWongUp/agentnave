@@ -423,3 +423,311 @@ def test_run_command_check_merges_stderr_and_stdout_in_order(tmp_path: Path) -> 
 def test_xdist_requires_pytest(tmp_path: Path) -> None:
     with pytest.raises(SystemExit):
         review_checks.main(["--root", str(tmp_path), "--xdist", "4"])
+
+
+def test_cjk_diff_blocks_bare_rust_and_allows_bilingual_comments_and_tests(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tray = repo / "apps" / "tray" / "src"
+    (tray / "rules").mkdir(parents=True)
+    (tray / "foo").mkdir(parents=True)
+    (tray / "tests").mkdir(parents=True)
+    # Allowed cases: bilingual single/multiline, comments, inline tests, test files, rules/roles.rs.
+    (tray / "allowed.rs").write_text(
+        "// 中文行注释\n"
+        "/* 中文块注释 */\n"
+        "fn ok(lang: &str, english: bool) {\n"
+        '    let _a = text("保存失败", "Failed to save");\n'
+        "    let _b = crate::preferences::general::text(\n"
+        '        "先重连宿主",\n'
+        '        "Reconnect host first",\n'
+        "    );\n"
+        '    let _c = text(english, "系统通知失败", "Notification failed");\n'
+        "    let _d = text_for(\n"
+        "        lang,\n"
+        '        "读取配置失败",\n'
+        '        "Failed to read config",\n'
+        "    );\n"
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        '    const S: &str = "内联测试中文";\n'
+        "}\n"
+        "#[cfg(test)]\n"
+        "#[test]\n"
+        "fn inline_single_test() {\n"
+        '    let _ = "单个内联测试中文";\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (tray / "rules" / "roles.rs").write_text(
+        'const LEGACY_LINE: &str = "历史迁移表中文";\n', encoding="utf-8"
+    )
+    (tray / "foo" / "tests.rs").write_text('const T: &str = "测试文件中文";\n', encoding="utf-8")
+    (tray / "foo" / "bar_tests.rs").write_text(
+        'const T: &str = "测试文件中文";\n', encoding="utf-8"
+    )
+    (tray / "tests" / "case.rs").write_text('const T: &str = "测试目录中文";\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-allowed")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 0, out
+
+    # Disallowed cases: bare string, single-arg text(), Chinese-Chinese pair, empty en, prod cfg.
+    (tray / "bad.rs").write_text(
+        "fn bad(e: &str) -> String {\n"
+        '    let _a = "裸中文错误";\n'
+        '    let _b = text("单参裸中文");\n'
+        '    let _c = text("中文一", "中文二");\n'
+        '    let _d = text("缺英文", "");\n'
+        '    format!("失败：{e}")\n'
+        "}\n"
+        "#[cfg(any(windows, test))]\n"
+        "fn win_prod() {\n"
+        '    let _ = "生产分支裸中文";\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-bad")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    for line_no in (2, 3, 4, 5, 6, 10):
+        assert f"apps/tray/src/bad.rs:{line_no}: bare CJK string added" in out
+
+
+def test_cjk_diff_blocks_bare_python_and_allows_comments_docstrings_regex_and_excluded(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv = repo / "src" / "agentnave"
+    srv.mkdir(parents=True)
+    (srv / "allowed.py").write_text(
+        '"""模块中文文档字符串。"""\n'
+        "import re\n"
+        "# 中文注释\n"
+        'SECRET_RE = r"(?:密码|口令)"\n'
+        'SECTION_PATTERNS: dict[str, str] = {"conclusion": r"conclusion|结论"}\n'
+        "class Checker:\n"
+        '    """类中文文档字符串。"""\n'
+        "    def run(self, text: str) -> bool:\n"
+        '        """函数中文文档字符串。"""\n'
+        '        pat = re.compile(r"(?:结论|总结)[:：]")\n'
+        '        return bool(pat.search(text) or re.match(pattern=r"阻塞", string=text))\n',
+        encoding="utf-8",
+    )
+    (srv / "wait_task_status.py").write_text('MSG = "等待状态豁免"\n', encoding="utf-8")
+    (srv / "dispatch_prompt.py").write_text('PROMPT = "派发提示词豁免"\n', encoding="utf-8")
+    (srv / "orchestration_rules.json").write_text('{"rule": "编排规则豁免"}\n', encoding="utf-8")
+    (srv / "test_internal.py").write_text('MSG = "测试文件豁免"\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "py-allowed")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 0, out
+
+    (srv / "bad.py").write_text(
+        "import re\n"
+        "def fail(err: str) -> str:\n"
+        '    if err == "x":\n'
+        '        raise ValueError("参数无效")\n'
+        '    cleaned = re.sub(r"旧词", "裸中文替换", err)\n'
+        '    return f"任务失败：{cleaned}"\n',
+        encoding="utf-8",
+    )
+    (srv / "review_seats.json").write_text('{"label": "新增裸中文"}\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "py-bad")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    assert "src/agentnave/bad.py:4: bare CJK string added" in out
+    assert "src/agentnave/bad.py:5: bare CJK string added" in out
+    assert "src/agentnave/bad.py:6: bare CJK string added" in out
+    assert "src/agentnave/review_seats.json:1: bare CJK string added" in out
+
+
+def test_cjk_diff_ratchet_never_blocks_preexisting_cjk_lines(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tray = repo / "apps" / "tray" / "src"
+    srv = repo / "src" / "agentnave"
+    tray.mkdir(parents=True)
+    srv.mkdir(parents=True)
+    (tray / "legacy.rs").write_text('const OLD: &str = "存量中文";\n', encoding="utf-8")
+    (srv / "legacy.py").write_text('OLD_ERR = "存量错误"\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "legacy-base")
+
+    # Touch both files with only English code and Chinese comments; existing bare CJK must pass.
+    (tray / "legacy.rs").write_text(
+        'const OLD: &str = "存量中文";\n// 新增中文注释\nconst NEW: &str = "English only";\n',
+        encoding="utf-8",
+    )
+    (srv / "legacy.py").write_text(
+        'OLD_ERR = "存量错误"\n# 新增中文注释\nNEW_ERR = "English only"\n',
+        encoding="utf-8",
+    )
+    git(repo, "commit", "-qam", "touch-legacy-safely")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 0, out
+
+
+def test_cjk_diff_rust_cfg_test_field_does_not_skip_subsequent_prod_impl(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G2: #[cfg(test)] struct field (with or without trailing comma) must not swallow impl."""
+    tray = repo / "apps" / "tray" / "src"
+    tray.mkdir(parents=True)
+    (tray / "probe.rs").write_text(
+        "struct Probe {\n"
+        "    #[cfg(test)]\n"
+        "    fixed: bool,\n"
+        "}\n"
+        "impl Probe {\n"
+        "    #[cfg(test)]\n"
+        "    fn helper<A, B>() {\n"
+        '        let _ = "泛型测试辅助中文";\n'
+        "    }\n"
+        "    fn refresh(&mut self) -> &'static str {\n"
+        '        "生产实现漏检中文"\n'
+        "    }\n"
+        "}\n"
+        "struct NoComma {\n"
+        "    #[cfg(test)]\n"
+        "    hits: usize\n"
+        "}\n"
+        "impl NoComma {\n"
+        "    fn finish(&mut self) -> &'static str {\n"
+        '        "无尾逗号后生产中文"\n'
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-cfg-test-field")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    assert "apps/tray/src/probe.rs:11: bare CJK string added" in out
+    assert "apps/tray/src/probe.rs:20: bare CJK string added" in out
+    assert "probe.rs:8:" not in out
+
+
+def test_cjk_diff_rust_string_delimiters_do_not_corrupt_brace_or_arg_parsing(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G3 + S3: string literals containing {, }, , do not break parsing; voice/live.rs excluded."""
+    tray = repo / "apps" / "tray" / "src"
+    (tray / "voice").mkdir(parents=True)
+    (tray / "delims.rs").write_text(
+        "fn ok(lang: &str) {\n"
+        '    let _a = text("用逗号分隔：{", "Separate with , {");\n'
+        '    let _b = text_for(lang, "右括号 }", "Closing brace }");\n'
+        '    let _c = text("单字符逗号", ",");\n'
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        '    const CLOSE: &str = "}";\n'
+        '    const MSG: &str = "右大括号字符串后的测试中文";\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (tray / "voice" / "live.rs").write_text(
+        'const PHRASE: &str = "语音真机测试中文";\n', encoding="utf-8"
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "rust-string-delims-and-voice-live")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    # _c has "," (no ASCII letters) so it must still be rejected; _a, _b, tests, voice/live pass.
+    assert "apps/tray/src/delims.rs:4: bare CJK string added" in out
+    for allowed_line in (2, 3, 9):
+        assert f"delims.rs:{allowed_line}:" not in out
+    assert "voice/live.rs" not in out
+
+
+def test_cjk_diff_invalid_base_fails_and_diff_noprefix_is_overridden(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """D4/S2: invalid base must not silently pass; diff.noprefix=true must not bypass check."""
+    code, out = run(repo, capsys, "--base", "nonexistent-base-ref")
+    assert code == 1
+    assert "CJK diff check failed: cannot diff against" in out
+
+    git(repo, "config", "diff.noprefix", "true")
+    tray = repo / "apps" / "tray" / "src"
+    tray.mkdir(parents=True)
+    (tray / "noprefix.rs").write_text('const X: &str = "前缀关闭时仍须拦截";\n', encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "noprefix-bare-cjk")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    assert "apps/tray/src/noprefix.rs:1: bare CJK string added" in out
+
+
+def test_cjk_diff_python_bilingual_pairing_and_strict_non_paired_rejection(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """G1: accept paired if-zh returns & zh/en dicts; still block unpaired raises & prompts."""
+    # Real isolated/prompts.py must have zero false positives when all its lines are scanned.
+    real_prompts = (
+        Path(__file__).resolve().parents[1] / "src" / "agentnave" / "isolated" / "prompts.py"
+    )
+    real_src = real_prompts.read_text(encoding="utf-8")
+    all_lines = set(range(1, len(real_src.splitlines()) + 1))
+    assert review_checks._scan_python_cjk_lines(real_src, all_lines) == []  # pyright: ignore[reportPrivateUsage]
+
+    srv = repo / "src" / "agentnave"
+    srv.mkdir(parents=True)
+    (srv / "paired_ok.py").write_text(
+        'LABELS = {"zh": "保存失败", "en": "Failed to save"}\n'
+        "def prompt(zh: bool, read_only: bool) -> str:\n"
+        "    if zh:\n"
+        '        base = "隔离目录说明。"\n'
+        "        if read_only:\n"
+        "            return base\n"
+        '        return f"{base}请在此提交。"\n'
+        '    header = "Isolated directory instructions."\n'
+        "    if read_only:\n"
+        "        return header\n"
+        '    return f"{header} Commit locally here."\n'
+        "def short(zh: bool) -> str:\n"
+        '    return "中文提示" if zh else "English prompt"\n',
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "py-paired-ok")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 0, out
+
+    (srv / "paired_bad.py").write_text(
+        'EMPTY_EN = {"zh": "空英文", "en": ""}\n'
+        'ZH_EN = {"zh": "中文一", "en": "中文二"}\n'
+        'ONLY_ZH = {"zh": "缺英文"}\n'
+        "def mixed_with_unpaired_raise(zh: bool, bad: bool) -> str:\n"
+        "    if bad:\n"
+        '        raise ValueError("函数前非配对报错")\n'
+        "    if zh:\n"
+        "        if bad:\n"
+        '            raise ValueError("分支内非配对报错")\n'
+        '        return "中文返回"\n'
+        '    return "English return"\n'
+        "def broken_en_branch(zh: bool) -> str:\n"
+        "    if zh:\n"
+        '        return "中文分支"\n'
+        '    return ""\n'
+        "def missing_en_return(zh: bool, flag: bool) -> str:\n"
+        "    if zh:\n"
+        "        if flag:\n"
+        '            return "中文一"\n'
+        '        return "中文二"\n'
+        '    return "Only one English return"\n'
+        "def bare_prompt() -> str:\n"
+        '    return "无双语的提示词"\n',
+        encoding="utf-8",
+    )
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "py-paired-bad")
+    code, out = run(repo, capsys, "--base", "main~1")
+    assert code == 1
+    for ln in (1, 2, 3, 6, 9, 14, 19, 20, 23):
+        assert f"src/agentnave/paired_bad.py:{ln}: bare CJK string added" in out
+    assert "paired_bad.py:10:" not in out
+    assert "pair with English" in out

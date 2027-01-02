@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod acp_profiles;
 mod alerts;
 mod avatars;
 mod badge;
@@ -295,19 +296,73 @@ fn poll(
     }
 }
 
-const APP_NAME: &str = if PREVIEW {
-    "AgentNave 预览"
-} else if DOGFOOD.is_some() {
-    "AgentNave 试跑"
-} else {
-    "AgentNave"
-};
+fn app_name_for(lang: &str, preview: bool, dogfood: bool) -> &'static str {
+    if preview {
+        preferences::general::text_for(lang, "AgentNave 预览", "AgentNave Preview")
+    } else if dogfood {
+        preferences::general::text_for(lang, "AgentNave 试跑", "AgentNave Dogfood")
+    } else {
+        "AgentNave"
+    }
+}
+
+pub(crate) fn app_name() -> &'static str {
+    app_name_for(
+        preferences::general::current_language(),
+        PREVIEW,
+        DOGFOOD.is_some(),
+    )
+}
+
+fn tray_title_for(lang: &str, preview: bool, dogfood: bool) -> &'static str {
+    if preview {
+        preferences::general::text_for(lang, "预览", "Preview")
+    } else if dogfood {
+        preferences::general::text_for(lang, "试跑", "Dogfood")
+    } else {
+        ""
+    }
+}
+
+fn tray_title() -> &'static str {
+    tray_title_for(
+        preferences::general::current_language(),
+        PREVIEW,
+        DOGFOOD.is_some(),
+    )
+}
+
+fn headline_for(lang: &str, overview: &Overview, preview: bool, dogfood: bool) -> String {
+    let app_name = app_name_for(lang, preview, dogfood);
+    if overview.missing {
+        return format!(
+            "{app_name} · {}",
+            preferences::general::text_for(lang, "尚未找到工作室数据", "Studio data not found yet")
+        );
+    }
+    format!(
+        "{app_name} · {} {}",
+        preferences::general::text_for(lang, "运行中", "Running"),
+        overview.at_work
+    )
+}
 
 fn headline(overview: &Overview) -> String {
-    if overview.missing {
-        return format!("{APP_NAME} · 尚未找到工作室数据");
-    }
-    format!("{APP_NAME} · 运行中 {}", overview.at_work)
+    headline_for(
+        preferences::general::current_language(),
+        overview,
+        PREVIEW,
+        DOGFOOD.is_some(),
+    )
+}
+
+pub(crate) fn refresh_tray_chrome(app: &AppHandle, overview: &Overview) {
+    let tooltip = headline(overview);
+    let title = tray_title();
+    with_tray(app, move |tray| {
+        let _ = tray.set_tooltip(Some(tooltip));
+        let _ = tray.set_title(Some(title));
+    });
 }
 
 pub(crate) fn browse_address(address: &str) {
@@ -389,6 +444,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
     #[cfg(target_os = "macos")]
     app.set_activation_policy(tauri::ActivationPolicy::Regular);
     let handle = app.handle();
+    preferences::general::refresh_language();
     power::watch(handle.clone());
     if let Err(error) = preferences::autostart::repair(handle) {
         eprintln!("无法修复开机启动路径：{error}");
@@ -423,13 +479,7 @@ fn setup(app: &mut tauri::App, reader: Arc<Reader>) -> Result<(), Box<dyn std::e
         ))
         .icon_as_template(true)
         .tooltip(headline(&overview))
-        .title(if PREVIEW {
-            "预览"
-        } else if DOGFOOD.is_some() {
-            "试跑"
-        } else {
-            ""
-        })
+        .title(tray_title())
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -870,5 +920,73 @@ mod tests {
             preview_refuses(true, "POST", "/app/hosts/stop-copy"),
             !cfg!(unix)
         );
+    }
+
+    fn has_cjk_or_fullwidth(s: &str) -> bool {
+        s.chars().any(|c| {
+            matches!(
+                c,
+                '\u{3000}'..='\u{303F}'
+                    | '\u{3400}'..='\u{4DBF}'
+                    | '\u{4E00}'..='\u{9FFF}'
+                    | '\u{FF00}'..='\u{FFEF}'
+            )
+        })
+    }
+
+    #[test]
+    fn tray_names_and_headlines_are_bilingual() {
+        assert_eq!(app_name_for("zh", false, false), "AgentNave");
+        assert_eq!(app_name_for("en", false, false), "AgentNave");
+        assert_eq!(app_name_for("zh", true, false), "AgentNave 预览");
+        assert_eq!(app_name_for("en", true, false), "AgentNave Preview");
+        assert_eq!(app_name_for("zh", false, true), "AgentNave 试跑");
+        assert_eq!(app_name_for("en", false, true), "AgentNave Dogfood");
+
+        assert_eq!(tray_title_for("zh", false, false), "");
+        assert_eq!(tray_title_for("en", false, false), "");
+        assert_eq!(tray_title_for("zh", true, false), "预览");
+        assert_eq!(tray_title_for("en", true, false), "Preview");
+        assert_eq!(tray_title_for("zh", false, true), "试跑");
+        assert_eq!(tray_title_for("en", false, true), "Dogfood");
+
+        let mut missing = Overview::default();
+        missing.missing = true;
+        let mut working = Overview::default();
+        working.at_work = 3;
+        assert_eq!(
+            headline_for("zh", &missing, false, false),
+            "AgentNave · 尚未找到工作室数据"
+        );
+        assert_eq!(
+            headline_for("en", &missing, false, false),
+            "AgentNave · Studio data not found yet"
+        );
+        assert_eq!(
+            headline_for("zh", &working, true, false),
+            "AgentNave 预览 · 运行中 3"
+        );
+        assert_eq!(
+            headline_for("en", &working, true, false),
+            "AgentNave Preview · Running 3"
+        );
+        assert_eq!(
+            headline_for("zh", &working, false, true),
+            "AgentNave 试跑 · 运行中 3"
+        );
+        assert_eq!(
+            headline_for("en", &working, false, true),
+            "AgentNave Dogfood · Running 3"
+        );
+        for en in [
+            app_name_for("en", true, false).to_owned(),
+            app_name_for("en", false, true).to_owned(),
+            tray_title_for("en", true, false).to_owned(),
+            tray_title_for("en", false, true).to_owned(),
+            headline_for("en", &missing, true, false),
+            headline_for("en", &working, false, true),
+        ] {
+            assert!(!has_cjk_or_fullwidth(&en), "{en}");
+        }
     }
 }

@@ -50,6 +50,7 @@ FULL_PATHS = (
     "scripts/verify_install.py",
     "tests/test_ci_scope.py",
     "pyproject.toml",
+    "server.json",
     "uv.lock",
     "src/agentnave/__init__.py",
     "tests/conftest.py",

@@ -407,3 +407,56 @@ test("clicking Check now before initial /app/status lands does not write a parti
   assert.equal(nodes.get("service-version").textContent, "v2.0.0");
   assert.equal(nodes.get("btn-check-update").disabled, false);
 });
+
+test("header update button refreshes title and aria-label immediately on agentnave:language without waiting for 60s poll", async () => {
+  let lang = "zh-CN";
+  let button;
+  const listeners = new Map();
+  const end = { prepend(node) { button = node; }, matches: () => false };
+  const document = { hidden: false, querySelector: () => end, querySelectorAll: () => [], addEventListener() {} };
+  const window = { dispatchEvent() {} };
+  const AN = {
+    h: () => ({
+      textContent: "", dataset: {}, title: "", attrs: {}, listeners: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+    }),
+    L: (zh, en) => (lang.startsWith("en") ? en : zh),
+    load: async () => ({ version: "2.0.0", update: { state: "none" }, service: null }),
+    post: async () => ({ version: "2.0.0", update: { state: "none" }, service: null, check_answered: true }),
+    isHidden: () => false,
+    onVisibility() {},
+  };
+  const context = {
+    AN, document, window,
+    CustomEvent: class { constructor(type, { detail }) { this.type = type; this.detail = detail; } },
+    addEventListener(event, fn) { (listeners.get(event) || listeners.set(event, []).get(event)).push(fn); },
+    setTimeout: () => 1,
+  };
+  vm.runInNewContext(readFileSync(`${__dirname}/../common-status.js`, "utf8"), context);
+  const emit = (name, event = {}) => { for (const fn of listeners.get(name) || []) fn(event); };
+
+  assert.equal(button.title, "检查更新");
+  assert.equal(button.attrs["aria-label"], "检查更新");
+  lang = "en";
+  emit("agentnave:language");
+  assert.equal(button.title, "Check for updates");
+  assert.equal(button.attrs["aria-label"], "Check for updates");
+
+  emit("agentnave:status", { detail: { version: "2.0.0", update: { state: "available", version: "2.1.0" }, service: null } });
+  assert.equal(button.title, "Update to v2.1.0");
+  lang = "zh-CN";
+  emit("agentnave:language");
+  assert.equal(button.title, "可更新到 v2.1.0");
+  assert.equal(button.attrs["aria-label"], "可更新到 v2.1.0");
+
+  // Transient check note also updates immediately on language switch.
+  emit("agentnave:status", { detail: { version: "2.0.0", update: { state: "none" }, service: null } });
+  button.listeners.click[0]();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(button.title, "已是最新版本 v2.0.0");
+  lang = "en";
+  emit("agentnave:language");
+  assert.equal(button.title, "Up to date: v2.0.0");
+  assert.equal(button.attrs["aria-label"], "Up to date: v2.0.0");
+});

@@ -84,5 +84,7 @@ description: AgentNave（AGN）开会、多写并行、流水线/择优/反证�
 | Antigravity CLI | `antigravity` | [Antigravity CLI](references/antigravity.md) |
 | Pi Coding Agent | `pi` | [Pi Coding Agent](references/pi.md) |
 | DeepSeek Harness | `deepseek` | [DeepSeek Harness](references/deepseek.md) |
+| OpenCode | `opencode` | [OpenCode](references/opencode.md) |
+| 自定义 ACP CLI | `acp` | [通用自定义 ACP CLI](references/acp.md) |
 | ZCode | `zcode` | [ZCode](references/zcode.md) |
 <!-- /shared:cli-refs -->

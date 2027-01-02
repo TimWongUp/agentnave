@@ -36,6 +36,51 @@ pub(super) fn instructions(host: &Host) -> Value {
     }
 }
 
+pub(super) fn instruction_codes(host: &Host) -> Value {
+    if split::is_t3_antigravity_row(host.id) {
+        return json!({"app": "host.reopen.t3_antigravity.app"});
+    }
+    match host.boss {
+        "claude" => json!({
+            "daemon": "host.reopen.claude.daemon",
+            "desktop": "host.reopen.claude.desktop",
+            "cli": "host.reopen.claude.cli",
+        }),
+        "codex" => json!({
+            "daemon": "host.reopen.codex.daemon",
+            "app": "host.reopen.codex.app",
+            "ide": "host.reopen.codex.ide",
+            "cli": "host.reopen.codex.cli",
+        }),
+        "hermes" => json!({
+            "gateway": "host.reopen.hermes.gateway",
+            "app": "host.reopen.hermes.app",
+            "cli": "host.reopen.hermes.cli",
+        }),
+        "workbuddy" => json!({
+            "app": "host.reopen.workbuddy.app",
+            "cli": "host.reopen.workbuddy.cli",
+        }),
+        "antigravity" => json!({
+            "app": "host.reopen.antigravity.app",
+            "cli": "host.reopen.antigravity.cli",
+        }),
+        "pi" => json!({"cli": "host.reopen.pi.cli"}),
+        "codebuddy" => json!({"cli": "host.reopen.codebuddy.cli"}),
+        "grok" => json!({"cli": "host.reopen.grok.cli"}),
+        "deepseek" => json!({
+            "app": "host.reopen.deepseek.app",
+            "cli": "host.reopen.deepseek.cli",
+        }),
+        "zcode" => json!({
+            "app": "host.reopen.zcode.app",
+            "cli": "host.reopen.zcode.cli",
+        }),
+        "opencode" => json!({"cli": "host.reopen.opencode.cli"}),
+        _ => json!({}),
+    }
+}
+
 /// Arguments, the result message, and the variable naming the host's configuration root.
 type CopyAction = (&'static [&'static str], &'static str, &'static str);
 

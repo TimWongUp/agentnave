@@ -705,6 +705,8 @@ impl Hosts {
                         json!({"type":"stdio","command":path,"args":[],"env":host_env(host)})
                     } else if id == "hermes" {
                         json!({"command":path,"args":[],"env":host_env(host),"enabled":true})
+                    } else if id == "opencode" {
+                        json!({"type":"local","command":[path],"environment":host_env(host)})
                     } else {
                         json!({"command":path,"args":[],"env":host_env(host)})
                     });

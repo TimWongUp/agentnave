@@ -491,3 +491,48 @@ test("the panel speaks English throughout when the App does", async () => {
   assert.match(words, /Grok 5 and 3 more/);
   assert.match(words, /Back \d\d:\d\d/);
 });
+
+test("panel applies resolved_language from agentnave:preferences without reloading or trusting navigator.language", async () => {
+  const app = await panel({
+    stage: { managers: [office("login", "Login rework", [desk("a", "gpt-6.1-sol", { on: true, min: 5, title: "Fix timeout" })])] },
+    ...failedService("uv missing"),
+    quota: { accounts: [account("claude", [40])] },
+  });
+  // Simulate navigator.language being zh-CN while Rust resolved system language to English.
+  app.context.navigator.language = "zh-CN";
+  assert.equal(app.root.lang, "zh-CN");
+  assert.equal(app.$("open-word").textContent, "打开 AgentNave");
+  assert.equal(app.all(".gear")[0].getAttribute("data-tip"), "设置");
+  assert.deepEqual(said(app), ["服务升级没成功"]);
+  assert.match(app.all(".quota")[0].getAttribute("data-tip"), /^Claude Code 剩 60%/);
+
+  app.context.dispatchEvent(new app.context.CustomEvent("agentnave:preferences", {
+    detail: { language: "system", resolved_language: "en" },
+  }));
+  assert.equal(app.root.lang, "en");
+  assert.equal(app.root.dataset.lang, "system");
+  assert.equal(app.$("open-word").textContent, "Open AgentNave");
+  assert.equal(app.all(".gear")[0].getAttribute("data-tip"), "Settings");
+  assert.equal(app.all(".gear")[0].getAttribute("aria-label"), "Settings");
+  assert.deepEqual(said(app), ["Service not upgraded"]);
+  assert.deepEqual(ways(app), ["Retry"]);
+  assert.match(app.all(".quota")[0].getAttribute("data-tip"), /^Claude Code: 60% left/);
+  assert.match(app.all(".seat")[0].getAttribute("aria-label"), /Working/);
+
+  // Empty state also re-renders when language changes.
+  app.live.stage = { managers: [] };
+  await app.tick(2100);
+  assert.match(app.$("none").textContent, /^Nobody at work yet/);
+
+  // Hidden panel receives preferences broadcast and shows the new language once reopened.
+  await app.show(false);
+  app.context.dispatchEvent(new app.context.CustomEvent("agentnave:preferences", {
+    detail: { language: "zh", resolved_language: "zh-CN" },
+  }));
+  assert.equal(app.root.lang, "zh-CN");
+  assert.equal(app.$("open-word").textContent, "打开 AgentNave");
+  await app.show(true);
+  assert.match(app.$("none").textContent, /^还没有人上班/);
+  assert.deepEqual(said(app), ["服务升级没成功"]);
+  assert.equal(app.all(".gear")[0].getAttribute("data-tip"), "设置");
+});

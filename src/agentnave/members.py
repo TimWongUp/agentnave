@@ -181,6 +181,14 @@ PERMISSION_TIERS: dict[str, dict[PermissionTier, dict[str, ProviderOption]]] = {
         "auto": {"permission_mode": "danger-full-access"},
         "full": {"permission_mode": "danger-full-access"},
     },
+    "opencode": {
+        "auto": {"permission_mode": "ask"},
+        "full": {"permission_mode": "allow_all"},
+    },
+    "acp": {
+        "auto": {"permission_mode": "ask"},
+        "full": {"permission_mode": "allow_all"},
+    },
 }
 # Options that decide what a CLI may run unasked. A caller passing any of them keeps the
 # CLI's tier out; a tier replaces saved model options among them.
@@ -192,6 +200,8 @@ PERMISSION_KEYS: dict[str, frozenset[str]] = {
     "antigravity": frozenset({"mode", "sandbox", "dangerously_skip_permissions"}),
     "codex": frozenset({"approve_for_me", "dangerously_bypass_approvals_and_sandbox", "sandbox"}),
     "deepseek": frozenset({"permission_mode"}),
+    "opencode": frozenset({"permission_mode"}),
+    "acp": frozenset({"permission_mode"}),
 }
 
 
@@ -887,6 +897,9 @@ def apply_seat(
     if seat.fast and "fast" not in result and result["model"] == seat.model:
         result["fast"] = True
         applied.append("fast")
+    if seat.acp_profile and "profile" not in result:
+        result["profile"] = seat.acp_profile
+        applied.append("profile")
     return result, applied
 
 
@@ -1531,6 +1544,17 @@ def single_review_status[Role: str](
             reason = "CLI is disabled in the App"
         elif not installed(seat.provider):
             reason = "CLI is not installed"
+        elif seat.provider == "acp":
+            from agentnave.adapters.acp import acp_profile_unavailable_reason
+
+            reason = acp_profile_unavailable_reason(seat.acp_profile)
+            if reason is None and member is not None and member.error is not None:
+                reason = member.error
+            elif reason is None and (limit := full.get((seat.provider, seat.account))) is not None:
+                reason = full_reason(seat.provider, seat.account, limit)
+                blocked_by = "limit"
+            elif reason is None and seat.fast:
+                reason = fast_refusal(seat.provider, seat.account, seat.model, Path.cwd())
         elif member is not None and member.error is not None:
             reason = member.error
         elif (limit := full.get((seat.provider, seat.account))) is not None:
@@ -1566,6 +1590,7 @@ def single_review_status[Role: str](
             effort=seat.effort or None,
             fast=True if seat.fast else None,
             account=seat.account,
+            acp_profile=seat.acp_profile,
             available=False if reason is not None else None,
             reason=reason,
             blocked_by=blocked_by,

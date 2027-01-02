@@ -123,6 +123,13 @@ def _bot_provider_options(target: SpecialistTarget) -> tuple[dict[str, ProviderO
         options["effort"] = target.effort.strip()
     if target.fast is not None:
         options["fast"] = target.fast
+    if target.acp_profile is not None:
+        options["profile"] = target.acp_profile
+    elif target.provider == "acp":
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        if (resolved := resolve_acp_profile(None)) is not None:
+            options["profile"] = resolved.id
     applied: list[str] = [CLEAN_ACCOUNT_APPLIED] if target.account_kind == "clean" else []
     try:
         if (members := read_members()) is not None:
@@ -144,7 +151,7 @@ def _resolve_resumed_target(
     resumed = conversations.resume_task(session_id, None, manager_session_id)
     if resumed is None or resumed.bot != bot.id:
         return None
-    choice = check_session_seat(bot, resumed.provider, resumed.account)
+    choice = check_session_seat(bot, resumed.provider, resumed.account, resumed.acp_profile)
     account = registered_account(resumed.provider, resumed.account, root=conversations.root)
     return SpecialistTarget(
         provider=choice.provider,
@@ -152,6 +159,7 @@ def _resolve_resumed_target(
         model=resumed.model or choice.model,
         effort=(resumed.effort or "").strip() or None,
         fast=resumed.fast,
+        acp_profile=choice.acp_profile,
         account_kind=account.kind if account is not None else None,
     )
 

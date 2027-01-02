@@ -59,10 +59,12 @@
 
   async function refresh() {
     if (!root || busy) return;
-    render();
     try {
       const data = await load("/app/preferences");
-      current = data?.effective?.general?.language || data?.preferences?.general?.language || "system";
+      const next = data?.effective?.general?.language || data?.preferences?.general?.language || "system";
+      // Focusing the embedded page can run this between pointerdown and click.
+      if (busy || next === current) return;
+      current = next;
       render();
     } catch {
       // Keep the language from <html data-lang>; general-settings.js reports load errors.
@@ -72,6 +74,7 @@
   const visible = () => !$("pane-general")?.hidden && !document.hidden;
   document.addEventListener("visibilitychange", () => visible() && refresh());
   addEventListener("focus", () => visible() && refresh());
+  addEventListener("agentnave:language", render);
   window.AgentNaveLanguageSettings = { load: refresh };
   render();
   if (!$("pane-general")?.hidden) void refresh();

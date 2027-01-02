@@ -149,6 +149,7 @@ function createPage(routes, extra = {}) {
   });
   const load = (file) => vm.runInContext(readFileSync(`${__dirname}/../../${file}`, "utf8"), context);
   load("common.js");
+  load("i18n-codes.js");
   context.AN = context.window.AN;
   const add = (tag, attrs = {}, parent = document.body) => {
     const node = document.createElement(tag);

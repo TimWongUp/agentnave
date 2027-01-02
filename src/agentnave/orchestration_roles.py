@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from agentnave.accounts import check_choice
+from agentnave.acp_profiles import validate_profile_id
 from agentnave.decision_sources import (
     BASE_URL_PROVIDERS,
     DECISION_DEFAULT_MODELS,
@@ -40,12 +41,14 @@ from agentnave.host import Host
 from agentnave.models import ACCOUNT_ID, ProviderOption
 
 type ProviderName = Literal[
+    "acp",
     "antigravity",
     "claude",
     "codebuddy",
     "codex",
     "deepseek",
     "grok",
+    "opencode",
     "pi",
     "zcode",
 ]
@@ -147,11 +150,16 @@ class SeatChoice(StrictModel):
     # A registered account of the CLI; None is the default account. Whether it is registered is
     # known only at dispatch, so a file naming a missing one stays valid.
     account: str | None = Field(default=None, pattern=ACCOUNT_ID, exclude_if=lambda v: v is None)
+    acp_profile: str | None = Field(default=None, exclude_if=lambda v: v is None)
     weight: int = weight_field()
 
     @model_validator(mode="after")
     def account_provider(self) -> SeatChoice:
         check_choice(self.provider, self.account)
+        if self.acp_profile is not None:
+            if self.provider != "acp":
+                raise ValueError("acp_profile is only allowed when provider is 'acp'")
+            validate_profile_id(self.acp_profile)
         return self
 
     def alone(self) -> ReviewSeat:
@@ -175,7 +183,10 @@ class ReviewSeat(SeatChoice):
 
     @model_validator(mode="after")
     def unique_choices(self) -> ReviewSeat:
-        choices = [choice.key() for choice in [self, *self.fallbacks]]
+        choices = [
+            (choice.provider, choice.account, choice.model, choice.acp_profile)
+            for choice in [self, *self.fallbacks]
+        ]
         if len(choices) != len(set(choices)):
             raise ValueError(
                 "seat choices must have unique provider, account and model combinations"
@@ -310,6 +321,7 @@ class CustomSeat(SeatMetadata):
     effort: str = ""
     fast: bool = Field(default=False, exclude_if=lambda v: not v)
     account: str | None = Field(default=None, pattern=ACCOUNT_ID, exclude_if=lambda v: v is None)
+    acp_profile: str | None = Field(default=None, exclude_if=lambda v: v is None)
     weight: int = weight_field()
     fallbacks: list[SeatChoice] = Field(
         default_factory=list[SeatChoice], max_length=3, exclude_if=lambda value: not value
@@ -318,6 +330,10 @@ class CustomSeat(SeatMetadata):
     @model_validator(mode="after")
     def group_access(self) -> CustomSeat:
         check_choice(self.provider, self.account)
+        if self.acp_profile is not None:
+            if self.provider != "acp":
+                raise ValueError("acp_profile is only allowed when provider is 'acp'")
+            validate_profile_id(self.acp_profile)
         seat = self.review_seat()  # Validate uniqueness of the configured choices.
         if self.kind == IMAGE_KIND:
             reject_weights(seat.weights(), "an image seat")
@@ -330,6 +346,7 @@ class CustomSeat(SeatMetadata):
             effort=self.effort,
             fast=self.fast,
             account=self.account,
+            acp_profile=self.acp_profile,
             weight=self.weight,
             fallbacks=self.fallbacks,
         )
@@ -613,6 +630,7 @@ class ReviewSeatStatus(StrictModel):
     effort: str | None = None
     fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    acp_profile: str | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = None
     reason: str | None = None
     fallback_position: int | None = None
@@ -639,6 +657,7 @@ class ReviewSlotStatus(StrictModel):
     effort: str | None = None
     fast: Literal[True] | None = Field(default=None, exclude_if=lambda v: v is None)
     account: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    acp_profile: str | None = Field(default=None, exclude_if=lambda v: v is None)
     available: Literal[False] | None = None
     reason: str | None = None
     fallback_position: int | None = None

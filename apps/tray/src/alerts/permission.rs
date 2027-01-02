@@ -5,14 +5,13 @@ fn text<'a>(english: bool, zh: &'a str, en: &'a str) -> &'a str {
 }
 
 fn error(english: bool, detail: impl std::fmt::Display) -> String {
-    format!(
-        "{}：{detail}",
-        text(
-            english,
-            "无法发送系统通知",
-            "Unable to send a system notification"
-        )
-    )
+    let prefix = text(
+        english,
+        "无法发送系统通知",
+        "Unable to send a system notification",
+    );
+    let sep = if english { ": " } else { "：" };
+    format!("{prefix}{sep}{detail}")
 }
 
 #[cfg(any(windows, test))]
@@ -259,9 +258,27 @@ mod tests {
         );
     }
 
+    fn has_cjk_or_fullwidth(s: &str) -> bool {
+        s.chars().any(|c| {
+            matches!(
+                c,
+                '\u{3000}'..='\u{303F}'
+                    | '\u{3400}'..='\u{4DBF}'
+                    | '\u{4E00}'..='\u{9FFF}'
+                    | '\u{FF00}'..='\u{FFEF}'
+            )
+        })
+    }
+
     #[test]
     fn native_errors_keep_details_and_follow_the_interface_language() {
-        assert!(super::error(false, "AUMID not registered").starts_with("无法发送系统通知"));
-        assert!(super::error(true, "AUMID not registered").contains("AUMID not registered"));
+        let zh = super::error(false, "AUMID not registered");
+        let en = super::error(true, "AUMID not registered");
+        assert_eq!(zh, "无法发送系统通知：AUMID not registered");
+        assert_eq!(
+            en,
+            "Unable to send a system notification: AUMID not registered"
+        );
+        assert!(!has_cjk_or_fullwidth(&en), "{en}");
     }
 }

@@ -37,6 +37,8 @@ description: AgentNave（AGN）会议室（仅开会档）：用户要求多 CLI
 | Antigravity CLI | `antigravity` | [Antigravity CLI](references/antigravity.md) |
 | Pi Coding Agent | `pi` | [Pi Coding Agent](references/pi.md) |
 | DeepSeek Harness | `deepseek` | [DeepSeek Harness](references/deepseek.md) |
+| OpenCode | `opencode` | [OpenCode](references/opencode.md) |
+| 自定义 ACP CLI | `acp` | [通用自定义 ACP CLI](references/acp.md) |
 | ZCode | `zcode` | [ZCode](references/zcode.md) |
 <!-- /shared:cli-refs -->
 

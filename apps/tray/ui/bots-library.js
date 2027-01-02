@@ -351,7 +351,7 @@
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "技能库还是空的。让 agent 从本机 CLI 已有的技能里挑合适的提议进来，或从文件夹添加。",
+            "技能库还是空的。让助手从本机 CLI 已有的技能里挑合适的提议进来，或从文件夹添加。",
             "No skills in library yet. Ask an agent to propose fitting ones your CLIs already have, or add from a folder.",
           ))));
     } else {
@@ -502,7 +502,7 @@
       list.replaceChildren(
         h("div.bot-empty", {},
           h("span.s-muted", {}, L(
-            "MCP 库还是空的。让 agent 从本机 CLI 已有的 MCP 里挑合适的提议进来，或手动新增。",
+            "MCP 库还是空的。让助手从本机 CLI 已有的 MCP 里挑合适的提议进来，或手动新增。",
             "No MCP servers yet. Ask an agent to propose fitting ones your CLIs already have, or add one manually.",
           ))));
     } else {

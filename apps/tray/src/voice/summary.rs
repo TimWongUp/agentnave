@@ -244,7 +244,12 @@ fn endpoint_at(
         normalize_base_url(settings["base_url"].as_str().unwrap_or(""))?
     } else if let Some(platform) = platform(provider) {
         if key.is_empty() {
-            return Err(format!("请先保存 {} 的 API 密钥", platform.name));
+            return Err(coded_err_with(
+                "voice.summary_key_missing",
+                "platform",
+                platform.id,
+                format!("Save the API key for {} first", platform.id),
+            ));
         }
         platform.base.to_string()
     } else {
@@ -596,7 +601,10 @@ fn request_summary(
     (session, from_magpie): (&str, bool),
 ) -> Result<String, String> {
     if !valid_summary_model(model) {
-        return Err("请先选择摘要模型".into());
+        return Err(coded_err(
+            "voice.summary_model_missing",
+            "Select a summary model first",
+        ));
     }
     let mut body = request_prompt(model, message, reasoning_effort, system);
     let openai = base == "https://api.openai.com/v1";
@@ -667,7 +675,12 @@ fn summarize_at(
     let model = settings["model"]
         .as_str()
         .filter(|model| valid_summary_model(model))
-        .ok_or("请先选择摘要模型")?;
+        .ok_or_else(|| {
+            coded_err(
+                "voice.summary_model_missing",
+                "Select a summary model first",
+            )
+        })?;
     let selected_effort = settings["effort"].as_str().unwrap_or("");
     let prompt = settings["prompt"]
         .as_str()

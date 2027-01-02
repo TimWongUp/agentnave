@@ -37,13 +37,14 @@ const TOP_FIELDS: [&str; 5] = [
     "enabled_roles",
     "seats",
 ];
-const SEAT_FIELDS: [&str; 13] = [
+const SEAT_FIELDS: [&str; 14] = [
     "id",
     "kind",
     "role",
     "description",
     "provider",
     "account",
+    "acp_profile",
     "model",
     "effort",
     "fast",
@@ -118,6 +119,7 @@ fn validate_seat(seat: &Value, what: &str) -> Result<(), String> {
         return Err(format!("{what} 的 effort 必须为字符串"));
     }
     crate::members::validate_fast(fields, what)?;
+    crate::members::validate_acp_profile(fields, what)?;
     crate::members::validate_account(fields, what)?;
     // An image seat keeps its order even while candidates are drawn at random.
     let weighted = kind != IMAGE_KIND;

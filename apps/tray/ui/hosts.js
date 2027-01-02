@@ -5,6 +5,8 @@
 // Data comes from GET /app/hosts; every write is a POST with X-AgentNave-Action (AN.post).
 const { h, $, load, post, installService, relTime, L } = AN;
 const { copyAct, sameCopy, cliCopyAction, cliCopyCwd, copyConfirmState, stopCopy, shortPath } = AN.hostCopies;
+const hostName = (host) => AN.i18nCodes?.hostLabel?.(host) || host?.label || "";
+const hostReopenText = (host, kind) => AN.i18nCodes?.hostReopen?.(host, kind) || host?.reopen?.[kind] || "";
 
 
 const STATUS = {
@@ -309,7 +311,7 @@ async function refreshAll() {
     };
     const added = next.hosts
       .filter((x) => !before.has(x.id))
-      .map((x) => x.label);
+      .map((x) => hostName(x));
     const touched = next.hosts.filter(
       (x) => before.has(x.id) && x.last_action?.at !== before.get(x.id),
     ).length;
@@ -434,7 +436,7 @@ function renderBanner() {
         )
       : L("主管通过 agentnave-mcp 启动 AgentNave，保存任务与协作历史。旧版服务需要先升级。", "Supervisors start AgentNave via agentnave-mcp to save task and collaboration history. Older services must be upgraded first.");
     const primaryLabel = available.length === 1
-      ? L(`安装服务并接入 ${available[0].label}`, `Install & connect ${available[0].label}`)
+      ? L(`安装服务并接入 ${hostName(available[0])}`, `Install & connect ${hostName(available[0])}`)
       : untested === 0
         ? L("安装服务并全部接入", "Install & connect all")
         : L(`安装服务并接入 ${tested.length} 个已实测应用`, `Install & connect ${tested.length} tested`);
@@ -464,7 +466,7 @@ function renderCallout() {
   if (el.hidden) return;
   const tested = fresh.filter((x) => x.tested);
   const untested = fresh.length - tested.length;
-  const names = fresh.map((x) => x.label).join(L("、", ", "));
+  const names = fresh.map((x) => hostName(x)).join(L("、", ", "));
   const title =
     fresh.length === 1
       ? L(`检测到 ${names}`, `Detected ${names}`)
@@ -477,7 +479,7 @@ function renderCallout() {
       : L(`${names}${untested ? `；其中 ${untested} 个未实测，需在各自详情里单独接入` : ""}`, `${names}${untested ? `; ${untested} untested (connect individually in each detail)` : ""}`);
   const targets = fresh.length === 1 ? fresh : tested;
   const goLabel = fresh.length === 1
-    ? L(`接入 ${fresh[0].label}`, `Connect ${fresh[0].label}`)
+    ? L(`接入 ${hostName(fresh[0])}`, `Connect ${hostName(fresh[0])}`)
     : untested === 0
       ? L("全部接入", "Connect all")
       : L(`接入其中 ${tested.length} 个已实测的`, `Connect ${tested.length} tested`);
@@ -687,15 +689,16 @@ function renderHostDetails(host) {
 
 function confirmBlock(host) {
   const orphan = host.status === "orphaned";
+  const label = hostName(host);
   const skill = ["app", "external"].includes(host.skill?.state) ? L("Skill 会一并删除", "Skill will also be removed") : "";
   const paths = (host.layers || []).filter((l) => l.scope !== "project" && l.has_entry).map((l) => shortPath(l.path));
   const where = L(`${(paths.length ? paths : [shortPath(host.config_path)]).join("、")} 里名为 agentnave 的条目`, `the agentnave entry in ${(paths.length ? paths : [shortPath(host.config_path)]).join(", ")}`);
   const msg = orphan
-    ? L(`将删除 ${where}（写入前会备份），并摘掉不再使用的 AgentNave 规则块${host.id === "antigravity" ? "和交互 hook" : ""}${skill ? `；${skill}` : ""}。${host.label} 本身不会受影响。`, `Removes ${where} (backed up before writing), unused AgentNave rules blocks${host.id === "antigravity" ? " and the interactive hook" : ""}${skill ? `; ${skill}` : ""}. ${host.label} itself is unaffected.`)
+    ? L(`将删除 ${where}（写入前会备份），并摘掉不再使用的 AgentNave 规则块${host.id === "antigravity" ? "和交互 hook" : ""}${skill ? `；${skill}` : ""}。${label} 本身不会受影响。`, `Removes ${where} (backed up before writing), unused AgentNave rules blocks${host.id === "antigravity" ? " and the interactive hook" : ""}${skill ? `; ${skill}` : ""}. ${label} itself is unaffected.`)
     : L(`将删除 ${where}（写入前会备份），并摘掉不再使用的 AgentNave 规则块${host.id === "antigravity" ? "和交互 hook" : ""}${skill ? `；${skill}` : ""}。断开不影响「可执行任务」开关，之后可以随时重新接入。`, `Removes ${where} (backed up before writing), unused AgentNave rules blocks${host.id === "antigravity" ? " and the interactive hook" : ""}${skill ? `; ${skill}` : ""}. Disconnecting does not change “Can run tasks”, and you can reconnect anytime.`);
   return h(
     "div.disable-confirm",
-    { role: "group", "aria-label": L(`确认断开 ${host.label}`, `Confirm disconnecting ${host.label}`) },
+    { role: "group", "aria-label": L(`确认断开 ${label}`, `Confirm disconnecting ${label}`) },
     h(
       "p",
       {},
@@ -703,8 +706,8 @@ function confirmBlock(host) {
         "strong",
         {},
         orphan
-          ? L(`移除 ${host.label} 的残留条目？`, `Remove leftover entry for ${host.label}?`)
-          : L(`断开 ${host.label} 的接入？`, `Disconnect ${host.label}?`),
+          ? L(`移除 ${label} 的残留条目？`, `Remove leftover entry for ${label}?`)
+          : L(`断开 ${label} 的接入？`, `Disconnect ${label}?`),
       ),
       msg,
     ),
@@ -766,7 +769,7 @@ function renderHostAdvancedEntry(host) {
     h(
       "div.s-row.is-compact.host-row.app-adv-host-row",
       {},
-      h("span.s-label", {}, h("span.app-conn-name", { title: host.label }, host.label)),
+      h("span.s-label", {}, h("span.app-conn-name", { title: hostName(host) }, hostName(host))),
       h(
         "div.s-control.app-adv-host-ctrl",
         {},
@@ -835,7 +838,8 @@ function renderHostAlerts(host, multi = false) {
   const id = host.id;
   const busy = S.busy.get(id);
   const orphan = host.status === "orphaned";
-  const prefix = multi ? `${host.label}：` : "";
+  const label = hostName(host);
+  const prefix = multi ? L(`${label}：`, `${label}: `) : "";
   const out = [];
   const local = S.localErr.get(id);
   const last = host.last_action;
@@ -867,7 +871,7 @@ function renderHostAlerts(host, multi = false) {
     out.push(h("div.hc-note.info", { "data-host": id }, `${prefix}${issue.msg}`));
   }
   if (orphan)
-    out.push(h("div.hc-note.info", { "data-host": id }, L(`本机已检测不到 ${host.label}，但它的配置里还留着 agentnave 条目。留着不影响使用；不再需要时可在下方「高级」里移除。`, `${host.label} is no longer detected locally, but its config still has the agentnave entry. Leaving it is harmless; remove it under “Advanced” below if no longer needed.`)));
+    out.push(h("div.hc-note.info", { "data-host": id }, L(`本机已检测不到 ${label}，但它的配置里还留着 agentnave 条目。留着不影响使用；不再需要时可在下方「高级」里移除。`, `${label} is no longer detected locally, but its config still has the agentnave entry. Leaving it is harmless; remove it under “Advanced” below if no longer needed.`)));
   if (host.shadowed_by)
     out.push(h("div.hc-note.info", { "data-host": id }, L(`${prefix}项目级配置 `, `${prefix}Project config `), h("code", {}, shortPath(host.shadowed_by)), L(" 里也有 agentnave 条目，在那个项目里会优先使用它。App 只看不改项目级配置。", " also has an agentnave entry, which takes precedence in that project. The App never modifies project configs.")));
   if (host.launcher?.stale)
@@ -985,7 +989,7 @@ function copyRow(host, copy) {
           since && h("span.hc-since", {}, which ? L(` · ${since}${/\d$/.test(since) ? " " : ""}启动`, ` · started ${since}`) : L(`${since}${/\d$/.test(since) ? " " : ""}启动`, `started ${since}`)),
           pid && h("span.hc-since", {}, `${which || since ? " · " : ""}${pid}`)),
         cliCopyCwd(copy),
-        host.reopen?.[copy.kind] && h("p.host-text.dim", {}, host.reopen[copy.kind])),
+        hostReopenText(host, copy.kind) && h("p.host-text.dim", {}, hostReopenText(host, copy.kind))),
       h("div.hc-copy-act", {}, control)));
 }
 
@@ -1076,7 +1080,7 @@ function renderOthers(missingProviders = []) {
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     const provider = AN.settings?.PROVIDERS?.includes(key) ? key : null;
-    items.push({ key, mark: x.mark, label: x.label, commands: provider ? (installCommands[provider] || []) : [] });
+    items.push({ key, mark: x.mark, label: hostName(x), commands: provider ? (installCommands[provider] || []) : [] });
   }
   for (const provider of missingProviders) {
     if (seenKeys.has(provider) || presentKeys.has(provider)) continue;
@@ -1117,7 +1121,7 @@ function renderOthers(missingProviders = []) {
       const btn = h("button.cli-install-copy", { type: "button" }, L("复制", "Copy"));
       btn.addEventListener("click", () => copyCmd ? copyCmd(entry.command, btn) : navigator.clipboard?.writeText?.(entry.command));
       return h("div.cli-install-command", {},
-        h("span.badge.badge-muted", {}, entry.label === "安装脚本" ? L("安装脚本", "Install script") : entry.label),
+        h("span.badge.badge-muted", {}, AN.i18nCodes?.hostInstallMethod?.(entry) || entry.label),
         h("code", {}, entry.command),
         btn);
     }));

@@ -95,7 +95,60 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 ### Linux，或者不想装小程序
 
-把下面这句话发给你的 AI 助手，它会照着文档装好：
+不装桌面 App 也可以直接以 STDIO MCP 冷启动：在 `v1.22.1` 之后的版本中，缺失 `members.json` 时服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写配置文件，也不假设已登录，`list_members()` 会返回 `providers`、`discovery` 与 `login_verified: false` 标注），你可以直接显式指定 `provider` 派活或显式传 `members` 开会。需要默认模型、分工工位或固定会议席位时，再用桌面 App 或 `agn-setup` Skill 配置。
+
+**安装方式对比：**
+
+- **长期使用（推荐，支持热更新链路）**：通过 `uv tool install` 安装固定启动器（公开发布到 PyPI 后可直接用包名；当前从 GitHub 标签安装）：
+  ```bash
+  # 当前版本从 GitHub 标签安装
+  uv tool install --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
+  # 公开发布到 PyPI 后可改用：
+  # uv tool install --python 3.12 agentnave
+  ```
+- **零安装快速试用（无自动热更新，适用于公开发布到 PyPI 后）**：
+  ```bash
+  uvx --from agentnave agentnave-mcp
+  ```
+
+**主流宿主最小 MCP 接入示例**（将 `/absolute/path/to/agentnave-mcp` 替换为 `$(uv tool dir --bin)/agentnave-mcp` 的绝对路径；公开发布到 PyPI 后试用也可用 `uvx --from agentnave agentnave-mcp`）：
+
+- **Claude Code**：
+  ```bash
+  claude mcp add agentnave --transport stdio --scope user -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **Codex CLI**：
+  ```bash
+  codex mcp add agentnave -- "$(uv tool dir --bin)/agentnave-mcp"
+  ```
+- **OpenCode**（需要 `v1.22.1` 之后的版本；`~/.config/opencode/opencode.json`）：
+  ```json
+  {
+    "mcp": {
+      "servers": {
+        "agentnave": {
+          "type": "local",
+          "command": ["/absolute/path/to/agentnave-mcp"],
+          "environment": { "AGENTNAVE_HOST": "opencode" },
+          "timeout": 360000
+        }
+      }
+    }
+  }
+  ```
+- **通用 JSON 宿主**（`mcpServers` 格式）：
+  ```json
+  {
+    "mcpServers": {
+      "agentnave": {
+        "command": "/absolute/path/to/agentnave-mcp",
+        "args": []
+      }
+    }
+  }
+  ```
+
+也可以直接把下面这句话发给你的 AI 助手，它会照着文档装好：
 
 ```text
 按照 https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md 帮我安装 AgentNave v1.22.1
@@ -107,14 +160,14 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 
 在小程序里点「更新」，再按提示重新连接你的 AI 助手。
 
-> **还在用 v1.19.0 或更早的版本？** 不要直接更新到最新版。先把手上的任务做完或停掉，装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，确认里面没有没做完的事，再更新到最新版。跳过这一步可能中断任务、丢失没保存的内容。手动安装的更新步骤见[升级说明](docs/installation.md#upgrade-repair-and-rollback)。
+> **还在用 v1.19.0 或更早的版本？** 不要直接更新到最新版。先把手上的任务做完或停掉，装 [v1.19.1](https://github.com/TimWongUp/agentnave/releases/tag/v1.19.1) 过渡，确认里面没有没做完的事，再更新到最新版。跳过这一步可能中断任务、丢失没保存的内容。手动安装的更新步骤见[升级说明](docs/installation.zh.md#升级修复与回滚)。
 
 ## 👀 支持哪些 AI 助手
 
 | 角色 | 支持 |
 | --- | --- |
-| **主管**（跟你聊天的） | Claude 桌面端、Claude Code、Codex CLI、CodeBuddy Code、WorkBuddy 桌面端、Grok CLI、Antigravity、Pi、DeepSeek Harness、ZCode、Hermes、Grok Bot（仅 Linux） |
-| **员工**（帮忙干活的） | Claude Code、Codex CLI、CodeBuddy Code、Grok CLI、Antigravity CLI、Pi Coding Agent、DeepSeek Harness、ZCode |
+| **主管**（跟你聊天的） | Claude 桌面端、Claude Code、Codex CLI、CodeBuddy Code、WorkBuddy 桌面端、Grok CLI、Antigravity、Pi、DeepSeek Harness、ZCode、OpenCode、Hermes、Grok Bot（仅 Linux） |
+| **员工**（帮忙干活的） | Claude Code、Codex CLI、CodeBuddy Code、Grok CLI、Antigravity CLI、Pi Coding Agent、DeepSeek Harness、ZCode、OpenCode、自定义 ACP CLI（`acp.json`） |
 
 ## ❓ 你可能想问
 
@@ -145,3 +198,5 @@ AGN 还带一个桌面小程序，像一间小办公室：谁在干活、谁在�
 ## 📄 许可证
 
 AgentNave 以 [MIT 许可证](LICENSE)发布。
+
+<!-- mcp-name: io.github.timwongup/agentnave -->

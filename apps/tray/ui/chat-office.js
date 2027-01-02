@@ -474,8 +474,9 @@ function createBoss() {
   // linear lists the meetings under the supervisor; the canvas has them in its corner
   rec.meetsSec = h("div.side-sec", { hidden: true });
   rec.meets = h("div.boss-side", { hidden: true }, rec.meetsSec);
+  rec.zoneName = h("span.zone-name", {}, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office"));
   el.boss.replaceChildren(
-    h("h2.zone-h", {}, h("span.zone-name", {}, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office")), rec.state),
+    h("h2.zone-h", {}, rec.zoneName, rec.state),
     (rec.row = h(
       "div.boss-row",
       {},
@@ -514,24 +515,26 @@ function handoffParts(c) {
   const parts = [];
   for (const item of c.handoff_from || []) {
     const at = AN.at(item.claimed_at);
+    const itemLabel = typeof AN !== "undefined" && AN.groupLabel ? AN.groupLabel(item) : item.label;
     if (item.status === "linked" && item.group) {
-      const prefix = L(`接手自 ${item.label}「`, `Taken over from ${item.label} "`), suffix = L("」", '"');
+      const prefix = L(`接手自 ${itemLabel}「`, `Taken over from ${itemLabel} "`), suffix = L("」", '"');
       parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L("接手自原 agent（已清理）", "Taken over from cleaned agent"), at });
+      parts.push({ text: L("接手自原工作区（已清理）", "Taken over from cleaned workspace"), at });
     }
   }
   for (const item of c.handoff_to || []) {
     const at = AN.at(item.claimed_at);
+    const itemLabel = typeof AN !== "undefined" && AN.groupLabel ? AN.groupLabel(item) : item.label;
     if (item.status === "marked") {
       parts.push({ text: L("已标为已接手", "Marked as taken over"), at });
     } else if (item.status === "claimed") {
-      parts.push({ text: L(`已由 ${item.label} 接手`, `Taken over by ${item.label}`), at });
+      parts.push({ text: L(`已由 ${itemLabel} 接手`, `Taken over by ${itemLabel}`), at });
     } else if (item.status === "linked" && item.group) {
-      const prefix = L(`已由 ${item.label}「`, `Taken over by ${item.label} "`), suffix = L("」接手", '"');
+      const prefix = L(`已由 ${itemLabel}「`, `Taken over by ${itemLabel} "`), suffix = L("」接手", '"');
       parts.push({ prefix, title: item.title, suffix, text: `${prefix}${item.title}${suffix}`, group: item.group, at });
     } else if (item.status === "cleaned") {
-      parts.push({ text: L(`已由 ${item.label} 接手（已清理）`, `Taken over by ${item.label} (cleaned)`), at });
+      parts.push({ text: L(`已由 ${itemLabel} 接手（已清理）`, `Taken over by ${itemLabel} (cleaned)`), at });
     }
   }
   return parts;
@@ -583,7 +586,7 @@ function renderHeadSub(t, c) {
   t.subKey = key;
   t.hoTitle = null;
   t.hoFitKey = "";
-  const nodes = [h("span.fh-app", {}, c.label || "")];
+  const nodes = [h("span.fh-app", {}, (typeof AN !== "undefined" && AN.groupLabel ? AN.groupLabel(c) : c.label) || "")];
   if (latest) {
     let content;
     if (latest.title != null) {
@@ -676,8 +679,9 @@ function updateBoss(rec, c, n) {
       : n.asking
         ? L(`${n.asking} 个待答复`, `${n.asking} to answer`)
         : L("空闲", "Idle");
+  if (rec.zoneName) setText(rec.zoneName, linearOffice() ? L("主管", "Supervisor") : L("主管办公室", "Supervisor’s office"));
   setAttr(el.boss, "data-mood", mood);
-  setText(rec.cli, c.label);
+  setText(rec.cli, typeof AN !== "undefined" && AN.groupLabel ? AN.groupLabel(c) : c.label);
   setText(rec.st, statusText);
   if (!linearOffice()) OfficeLook.wear(el.boss);
   const effort = holder.effort || (holder.current && holder.host === c.host ? c.boss_effort : "") || "";
@@ -2687,7 +2691,7 @@ const Orbit = (() => {
     const title = node.matches(".desk:not(.compact)") ? deskTitle(d) : d.role;
     tellPeek(node, title || deskName(d), [title && deskName(d), accountOf(d), cliOf(d), KIND[node.dataset.kind]?.(), access, word], last,
       linear && h("small", {}, [rec?.led, L(`首次出现 ${fullTime(d.first_seen)}`, `First seen ${fullTime(d.first_seen)}`), L(`最近 ${fullTime(d.last_active)}`, `Last active ${fullTime(d.last_active)}`)].filter(Boolean).join(" · ")),
-      linear && d.identity?.model_source === "unknown" && h("small", {}, UNKNOWN_MODEL_NOTE.trim()));
+      linear && d.identity?.model_source === "unknown" && h("small", {}, (typeof unknownModelNote === "function" ? unknownModelNote() : UNKNOWN_MODEL_NOTE).trim()));
   }
   if (peek) {
     stage.addEventListener("pointerover", (e) => {

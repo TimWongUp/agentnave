@@ -28,6 +28,7 @@ pub(super) fn ensure(entry: &mut Value, host: &Host) -> Result<(), String> {
         "pi" | "hermes" => ("timeout", 360),
         "deepseek" => ("toolCallTimeoutMs", 360_000),
         "zcode" => ("timeoutMs", 360_000),
+        "opencode" => ("timeout", 360_000),
         "grok" => ("tool_timeout_sec", 360),
         // CodeBuddy reads a host-process variable (default one hour), not a server field.
         // WorkBuddy's limit is unverified. Neither belongs in the child service's env.

@@ -1176,6 +1176,10 @@ class Conversations(ConversationStore):
             fast=fast_option(request),
             explicit_model=explicit_model,
             account=request.account,
+            acp_profile=str(request.provider_options["profile"])
+            if isinstance(request.provider_options.get("profile"), str)
+            and request.provider_options["profile"]
+            else None,
             account_label=accounts.label_of(request.account),
             reported_model=reported_model,
             cwd=str(request.cwd),

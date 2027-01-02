@@ -32,11 +32,13 @@ pub(crate) const RETIRED: &str =
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
+    Acp,
     Claude,
     Codex,
     Antigravity,
     Codebuddy,
     Grok,
+    Opencode,
     Pi,
     Deepseek,
     Zcode,
@@ -45,11 +47,13 @@ pub enum Provider {
 impl Provider {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Acp => "acp",
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Antigravity => "antigravity",
             Self::Codebuddy => "codebuddy",
             Self::Grok => "grok",
+            Self::Opencode => "opencode",
             Self::Pi => "pi",
             Self::Deepseek => "deepseek",
             Self::Zcode => "zcode",
@@ -120,6 +124,8 @@ pub struct BotConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
@@ -163,7 +169,11 @@ impl BotConfig {
     pub(crate) fn seat(&self) -> Option<Value> {
         let mut seat =
             serde_json::json!({"provider": self.provider?, "model": self.model.as_ref()?});
-        for (key, value) in [("account", &self.account), ("effort", &self.effort)] {
+        for (key, value) in [
+            ("account", &self.account),
+            ("acp_profile", &self.acp_profile),
+            ("effort", &self.effort),
+        ] {
             if let Some(value) = value {
                 seat[key] = Value::from(value.as_str());
             }

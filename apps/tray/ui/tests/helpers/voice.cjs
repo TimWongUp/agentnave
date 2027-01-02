@@ -6,7 +6,7 @@ function dom() {
   const nodes = [];
   const matches = (item, selector) => selector === "nav a" ? item.tag.startsWith("a.") : selector === "a[href]" ? item.tag.startsWith("a.") && item.attributes.href != null : selector.startsWith(".") ? item.tag.endsWith(selector) : selector === "a" ? item.tag.startsWith("a.") : item.tag === selector;
   function h(tag, attributes = {}, ...children) {
-    const node = { tag, style: {}, classList: { add() {}, toggle() {} }, attributes: { ...attributes }, dataset: {}, children, textContent: children.filter(c => typeof c === "string").join(""), listeners: {},
+    const node = { tag, style: {}, hidden: Boolean(attributes.hidden), classList: { add() {}, toggle() {} }, attributes: { ...attributes }, dataset: {}, children, textContent: children.filter(c => typeof c === "string").join(""), listeners: {},
       setAttribute(key, value) { this.attributes[key] = value; }, removeAttribute(key) { delete this.attributes[key]; }, get href() { return this.attributes.href; }, getAttribute(key) { return this.attributes[key]; }, before() {},
       prepend(...items) { this.children.unshift(...items); }, contains(item) { return this === item || this.children.some(child => child?.contains?.(item)); },
       querySelector(selector) { return nodes.find(item => matches(item, selector)) || h(`i${selector}`); }, querySelectorAll(selector) { return nodes.filter(item => matches(item, selector)); },
@@ -62,7 +62,13 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     removeAttribute() {}
     load() {}
   }
-  const AN = { ...common(), h, L: (zh, en) => String(document.documentElement.lang || "zh").startsWith("en") ? en : zh, setLanguage: lang => { document.documentElement.lang = lang; }, href: path => path, updateFlow: () => navigations.push("check-update"),
+  const AN = { ...common(), h, L: (zh, en) => String(document.documentElement.lang || "zh").startsWith("en") ? en : zh,
+    setLanguage: lang => {
+      document.documentElement.lang = lang;
+      const ev = { type: "agentnave:language", detail: { language: lang, english: String(lang).startsWith("en") } };
+      for (const fn of windowListeners["agentnave:language"] || []) fn(ev);
+    },
+    href: path => path, updateFlow: () => navigations.push("check-update"),
     art: { character: (provider, model) => model || provider || "default", head: name => h("span.head", { name }), roundHead: name => h("span.head", { name }) },
     reconcile: (root, items) => { root.children = items; },
   };
@@ -74,7 +80,13 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, at: now + delay }); return id; }, clearTimeout: id => timers.delete(id),
     Avatars: { family: (provider, model) => model?.includes("claude") ? "claude" : provider === "codex" ? "gpt" : provider || null },
     Date: class extends Date { static now() { return now; } },
-    window: { dispatchEvent(event) { if (event.type === "agentnave:voice-locate") located.push(event.detail); }, addEventListener(name, fn) { windowListeners[name] = fn; } },
+    window: {
+      dispatchEvent(event) {
+        if (event.type === "agentnave:voice-locate") located.push(event.detail);
+        for (const fn of windowListeners[event.type] || []) fn(event);
+      },
+      addEventListener(name, fn) { (windowListeners[name] ||= []).push(fn); },
+    },
     URL: class extends URL { static createObjectURL(blob) { return `blob:${encodeURIComponent(blob.text)}`; } static revokeObjectURL() {} },
     async fetch(path, options) {
       const response = await transport(path, options);
@@ -99,12 +111,13 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     for (const [id, timer] of due) if (timers.delete(id)) timer.fn();
     await flush(); await flush();
   };
-  const command = async (kind, value) => { windowListeners["agentnave:voice-command"]({ detail: { kind, value } }); await flush(); };
+  const emitWindow = (name, event) => { for (const fn of windowListeners[name] || []) fn(event); };
+  const command = async (kind, value) => { emitWindow("agentnave:voice-command", { detail: { kind, value } }); await flush(); };
   const feed = async messages => {
     ctx.c.messages = messages;
     rooms.set("/app/chats/workspace", { ...ctx.c, messages, desks: [...ctx.desks.values()], rooms: [...ctx.rooms.values()] });
     // Each feed is a poll after the window came back, which reads the settings again.
-    windowListeners["agentnave:focus"]?.();
+    emitWindow("agentnave:focus");
     AN.voice.ingest({ group: "workspace", messages }); await flush();
     await tick();
   };
@@ -119,8 +132,8 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
     command,
     navigate: path => AN.navigate(path),
     setConfig: patch => Object.assign(config, patch),
-    settingsMessage(data, source = nodes.find(n => n.tag === "iframe.office-settings")?.contentWindow) { windowListeners.message({ source, data: { type: "agentnave:settings", ...data } }); },
-    extensions(values) { windowListeners["agentnave:extensions"]({ detail: values }); },
+    settingsMessage(data, source = nodes.find(n => n.tag === "iframe.office-settings")?.contentWindow) { emitWindow("message", { source, data: { type: "agentnave:settings", ...data } }); },
+    extensions(values) { emitWindow("agentnave:extensions", { detail: values }); },
     async settings(patch) { Object.assign(config, patch); await feed(ctx.c.messages); },
     async scope(value) { config.read_scope = value; await feed(ctx.c.messages); await flush(); },
     stop() { if (nodes.find(n => n.tag === "div.voice-menu").hidden) nodes.find(n => n.tag === "button.bar-voice").listeners.click(); nodes.find(n => n.tag === "button.voice-primary").listeners.click(); },
@@ -142,7 +155,7 @@ async function office(listening = true, synthesize = async () => ({}), loadRoom 
       return starter(messages.filter(m => m.conversation === id));
     },
     async end() { const clip = sounds.find(sound => !sound.paused); if (clip) { clip.paused = true; clip.onended(); } await flush(); },
-    async leave() { windowListeners.pagehide(); await flush(); },
+    async leave() { emitWindow("pagehide"); await flush(); },
     async hide() { document.hidden = true; document.listeners.visibilitychange(); await flush(); },
   };
 }

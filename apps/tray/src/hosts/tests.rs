@@ -544,7 +544,7 @@ fn all_host_formats_connect_refresh_and_remove_without_running_host_clis() {
         let original = h.read().unwrap();
         let result = hosts.action("connect", &json!({"id":id})).unwrap();
         assert_eq!(result["ok"], true, "{id}: {result}");
-        let env = h.read().unwrap().entry.unwrap()["env"].clone();
+        let env = h.read().unwrap().entry.unwrap()[h.env_key()].clone();
         assert_eq!(env["AGENTNAVE_HOST_APP"], id, "{id}");
         if id == "deepseek" {
             // dsh would otherwise cut `wait` off after 60 s.
@@ -1323,14 +1323,17 @@ fn missing_commands_are_repaired_across_formats_without_changing_host_policy() {
         h.set_command(&mut entry, &old);
         assert!(!hosts.own_launcher(h.command(&entry).unwrap()));
         assert_eq!(hosts.command_state(&h, &entry), "missing");
-        entry["args"] = json!(["--keep"]);
-        entry["env"]["CUSTOM"] = json!("preserve");
+        let env_key = h.env_key();
+        if h.boss != "opencode" {
+            entry["args"] = json!(["--keep"]);
+        }
+        entry[env_key]["CUSTOM"] = json!("preserve");
         // The manual setup excluded the host's own CLI; only the other providers stay.
         let own = crate::providers::own_provider(h.boss).to_uppercase();
         let other = if own == "PI" { "zcode" } else { "pi" };
-        entry["env"]["AGENTNAVE_EXCLUDED_PROVIDERS"] = json!(format!(" {own} ,{other}"));
+        entry[env_key]["AGENTNAVE_EXCLUDED_PROVIDERS"] = json!(format!(" {own} ,{other}"));
         // A connection made before rows were named lacks the row; refreshing adds it back.
-        entry["env"]
+        entry[env_key]
             .as_object_mut()
             .unwrap()
             .remove("AGENTNAVE_HOST_APP");
@@ -1339,8 +1342,8 @@ fn missing_commands_are_repaired_across_formats_without_changing_host_policy() {
         save(&h.config, &before.render(Some(&entry)).unwrap());
         assert_eq!(hosts.state(&h)["has_host_env"], false, "{id}");
         let mut expected = entry;
-        expected["env"]["AGENTNAVE_HOST_APP"] = json!(id);
-        expected["env"]["AGENTNAVE_EXCLUDED_PROVIDERS"] = json!(other);
+        expected[env_key]["AGENTNAVE_HOST_APP"] = json!(id);
+        expected[env_key]["AGENTNAVE_EXCLUDED_PROVIDERS"] = json!(other);
         h.set_command(&mut expected, &hosts.launcher().unwrap());
         hosts.refresh();
         let after = h.read().unwrap();
@@ -1356,10 +1359,10 @@ fn missing_commands_are_repaired_across_formats_without_changing_host_policy() {
         );
         // A fully taken-over entry whose only leftover is the self-exclusion is still repaired.
         let mut leftover = expected.clone();
-        leftover["env"]["AGENTNAVE_EXCLUDED_PROVIDERS"] = json!(own.to_lowercase());
+        leftover[env_key]["AGENTNAVE_EXCLUDED_PROVIDERS"] = json!(own.to_lowercase());
         save(&h.config, &after.render(Some(&leftover)).unwrap());
         hosts.refresh();
-        expected["env"]
+        expected[env_key]
             .as_object_mut()
             .unwrap()
             .remove("AGENTNAVE_EXCLUDED_PROVIDERS");
@@ -2974,4 +2977,88 @@ fn roots_probe_sanitizes_parent_session_and_broken_tmpdir_in_context_env() {
         text.contains("T3CODE_HOME=/keep/t3\n"),
         "T3CODE_HOME must be preserved"
     );
+}
+
+#[test]
+fn opencode_connect_writes_official_local_schema_preserves_jsonc_and_uninstalls() {
+    let (_temp, mut hosts) = fixture();
+    let home = hosts.context.home.clone();
+    executable_file(
+        &hosts.context.search[0].join("opencode"),
+        "#!/bin/sh\nexit 0\n",
+    );
+    // When opencode.jsonc exists and opencode.json does not, OpenCode prefers opencode.jsonc.
+    let jsonc = home.join(".config/opencode/opencode.jsonc");
+    save(
+        &jsonc,
+        "{\n  // user comment preserved\n  \"theme\": \"dark\",\n  \"mcp\": {\n    \"servers\": {\n      \"other\": { \"type\": \"local\", \"command\": [\"other-mcp\"] }\n    }\n  }\n}\n",
+    );
+
+    let row = host(&hosts, "opencode");
+    assert_eq!(row.config, jsonc);
+
+    let connected = hosts.action("connect", &json!({"id": "opencode"})).unwrap();
+    assert_eq!(connected["ok"], true, "{connected}");
+    assert_eq!(connected["host"]["has_host_env"], true);
+    assert_eq!(connected["host"]["status"], "connected");
+
+    let raw = fs::read_to_string(&jsonc).unwrap();
+    assert!(
+        raw.contains("// user comment preserved"),
+        "JSONC comment lost: {raw}"
+    );
+
+    let doc = row.read().unwrap();
+    let entry = doc.entry.expect("agentnave entry written");
+    assert_eq!(entry["type"], "local");
+    assert!(entry["command"].is_array());
+    assert_eq!(entry["command"].as_array().unwrap().len(), 1);
+    assert_eq!(entry["environment"]["AGENTNAVE_HOST"], "opencode");
+    assert_eq!(entry["environment"]["AGENTNAVE_HOST_APP"], "opencode");
+    assert_eq!(entry["timeout"], 360_000);
+    // Strict Mcp.LocalConfigEncoded schema (additionalProperties: false): forbidden keys!
+    assert!(
+        entry.get("enabled").is_none(),
+        "enabled must not be written: {entry}"
+    );
+    assert!(
+        entry.get("args").is_none(),
+        "args must not be written: {entry}"
+    );
+    assert!(
+        entry.get("env").is_none(),
+        "env must not be written: {entry}"
+    );
+    // Sibling MCP server preserved.
+    assert_eq!(doc.rest["mcp"]["servers"]["other"]["type"], "local");
+    // Skill installed in <opencode_root>/skills/agn-manager.
+    assert!(
+        home.join(".config/opencode/skills/agn-manager/SKILL.md")
+            .is_file()
+    );
+
+    // Disconnect cleanly removes only agentnave and keeps comments + sibling.
+    let removed = hosts.action("remove", &json!({"id": "opencode"})).unwrap();
+    assert_eq!(removed["ok"], true, "{removed}");
+    let after_raw = fs::read_to_string(&jsonc).unwrap();
+    assert!(after_raw.contains("// user comment preserved"));
+    let after_doc = row.read().unwrap();
+    assert!(after_doc.entry.is_none());
+    assert_eq!(after_doc.rest["mcp"]["servers"]["other"]["type"], "local");
+
+    // Takeover of a legacy entry strips forbidden keys (`enabled`, `args`, `env`) and migrates custom env vars.
+    save(
+        &jsonc,
+        "{\n  \"mcp\": {\n    \"servers\": {\n      \"agentnave\": {\n        \"command\": [\"/old/agentnave-mcp\", \"--stale\"],\n        \"args\": [\"--bad\"],\n        \"enabled\": true,\n        \"env\": { \"USER_KEEP\": \"1\" }\n      }\n    }\n  }\n}\n",
+    );
+    let takeover = hosts.action("connect", &json!({"id": "opencode"})).unwrap();
+    assert_eq!(takeover["ok"], true, "{takeover}");
+    let taken = row.read().unwrap().entry.expect("entry after takeover");
+    assert_eq!(taken["type"], "local");
+    assert_eq!(taken["command"].as_array().unwrap().len(), 1);
+    assert_eq!(taken["environment"]["USER_KEEP"], "1");
+    assert_eq!(taken["environment"]["AGENTNAVE_HOST"], "opencode");
+    assert!(taken.get("enabled").is_none());
+    assert!(taken.get("args").is_none());
+    assert!(taken.get("env").is_none());
 }

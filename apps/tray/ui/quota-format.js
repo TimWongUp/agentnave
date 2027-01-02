@@ -36,8 +36,9 @@
     const hours = Math.floor(minutes / 60);
     if (hours < 24) return L(`${hours} 小时 ${minutes % 60} 分后重置`, `Resets in ${hours}h ${minutes % 60}m`);
     const d = new Date(ms), time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const enDate = AN.formatDate ? AN.formatDate(d, { month: "short", day: "numeric" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
     return L(`${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time} 重置`,
-      `Resets ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${time}`);
+      `Resets ${enDate} ${time}`);
   }
   // How long until `ms`, to the minute under a day and to the hour beyond.
   function duration(ms, now) {
@@ -75,10 +76,11 @@
       const answered = members.filter(a => a.groups?.length);
       const many = answered.length > 1;
       const named = a => (members.length > 1 ? accountName(a) : null);
+      const errText = a => AN.i18nCodes?.quotaError?.(a) || a.error || "";
       const notes = members.filter(a => !answered.includes(a)).map(a => ({
-        name: named(a), text: a.error || L("查询中…", "Checking…"),
+        name: named(a), text: errText(a) || L("查询中…", "Checking…"),
       }));
-      const stale = answered.filter(a => a.error).map(a => ({ name: named(a), text: a.error }));
+      const stale = answered.filter(a => a.error || a.error_code).map(a => ({ name: named(a), text: errText(a) }));
       const found = new Map();
       for (const a of answered) for (const g of a.groups) for (const w of g.windows || []) {
         const key = `${w.minutes}|${w.model || ""}|${g.name || ""}`;
@@ -110,7 +112,7 @@
     }).filter(p => p.windows.length || p.notes.length);
   }
   // A note as one line: whose it is, then what it says.
-  const noteText = n => (n.name ? `${n.name}：${n.text}` : n.text);
+  const noteText = n => (n.name ? L(`${n.name}：${n.text}`, `${n.name}: ${n.text}`) : n.text);
   const compactFormat = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 3 });
   const amount = item => {
     const cost = Number(item.cost_usd) || 0;

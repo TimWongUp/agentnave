@@ -225,8 +225,11 @@
     const pending = controller = new AbortController();
     button.disabled = true;
     try {
+      const sample = { zh: "大家好，我先说一下我的看法。", en: "Hi everyone, let me share my thoughts first." };
+      const target = config.summary.enabled ? config.summary.language : "source";
+      const text = target === "en" || target === "zh" ? sample[target] : L(sample.zh, sample.en);
       const response = await fetch("/app/voice/speak", { method: "POST", headers: { "X-AgentNave-Action": "1", "Content-Type": "application/json" }, signal: pending.signal,
-        body: JSON.stringify({ family, text: "大家好，我先说一下我的看法。", full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
+        body: JSON.stringify({ family, text, full: true, ...(config.voices[family] ? { voice: config.voices[family] } : {}) }) });
       if (!response.ok) { const data = await response.json(); throw new Error(data.error || L("试听失败", "Preview failed")); }
       if (response.status === 204) return;
       const blob = await response.blob();
@@ -274,8 +277,10 @@
   }
   const platformIcon = id => h("img.voice-platform-icon", { alt: "", src: art.url(["magpie", "custom"].includes(id) ? "logo-default.svg" : `platform/${id}.svg`) });
   const MANUAL_MODEL = "__manual__";
+  const platformLabel = (p) => AN.i18nCodes?.voicePlatformName?.(p?.id, p?.name) || p?.name || p?.id || "";
   function summarySource() {
-    return picker(L("摘要平台", "Summary platform"), config.summary_platforms, config.summary.provider, async id => {
+    const platforms = (config.summary_platforms || []).map(p => ({ ...p, name: platformLabel(p) }));
+    return picker(L("摘要平台", "Summary platform"), platforms, config.summary.provider, async id => {
       confirmDeleteKey = null;
       if (await summarySave({ provider: id, ...(id === config.summary.provider ? {} : { model: "", effort: "" }) })) {
         drafts.model = null;
@@ -402,7 +407,7 @@
     const provider = config.summary.provider;
     if (provider === "custom") parts.push(summaryConnection(), keyRow("summary", L("摘要", "Summary")));
     if (provider === "chatgpt") parts.push(chatgptAccount());
-    if (summaryPlatform()) parts.push(keyRow(`summary:${provider}`, config.summary_platforms.find(p => p.id === provider)?.name));
+    if (summaryPlatform()) parts.push(keyRow(`summary:${provider}`, platformLabel(config.summary_platforms.find(p => p.id === provider) || { id: provider })));
     const refresh = h("button", { type: "button", disabled: busy || !config.enabled || !config.summary.enabled }, L("刷新", "Refresh"));
     refresh.addEventListener("click", async () => {
       busy = true; render();
@@ -463,11 +468,11 @@
   }
   function persona(family, label) {
     return fold(`persona-${family}`, L("人设", "Persona"),
-      promptEditor(`persona-${family}`, L(`${label}人设`, `${label.trim()} persona`), config.personas[family] || "", 500,
+      promptEditor(`persona-${family}`, L(`${label}人设`, `${label} persona`), config.personas[family] || "", 500,
         value => save({ personas: { ...config.personas, [family]: value } }), true));
   }
   function familySettings() {
-    const rows = [h("div.s-row", {}, h("span.s-label", {}, L("主管", "Supervisor")), persona("boss", L("主管", "Supervisor ")))];
+    const rows = [h("div.s-row", {}, h("span.s-label", {}, L("主管", "Supervisor")), persona("boss", L("主管", "Supervisor")))];
     [...Object.entries(Avatars.families), ["default", [L("新同事", "Newcomer")]]].forEach(([family, [label]], index) => {
       const button = h("button.voice-preview", { type: "button", disabled: busy || !config.enabled || !voices.length, "aria-label": L(`试听${label}音色`, `Preview ${label} voice`) }, L("试听", "Preview"));
       button.addEventListener("click", () => preview(family, button));

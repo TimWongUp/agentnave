@@ -335,10 +335,12 @@ fn system_language_uses_the_same_os_locale_resolution_as_the_interface() {
     );
     assert_eq!(
         opts.english,
-        crate::preferences::general::resolved_language(
-            "system",
-            &sys_locale::get_locale().unwrap_or_default()
-        ) == "en"
+        crate::preferences::general::is_english_lang(
+            crate::preferences::general::resolved_language(
+                "system",
+                &crate::preferences::general::system_locale(),
+            )
+        )
     );
     assert!(!options().english);
 }

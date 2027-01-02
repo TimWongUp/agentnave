@@ -218,7 +218,7 @@
     const id = m.forward?.message_id;
     if (!id) return null;
     const original = ctx.c.messages?.findLast(o => o.message_id === id);
-    if (!original) return { name: "原发言人", role: "" };
+    if (!original) return { name: L("原发言人", "Original speaker"), role: "" };
     if (original.kind === "forward") return source(original, ctx);
     if (original.speaker?.role === "manager") return { name: L("主管", "Supervisor"), role: "" };
     return person(original.speaker || {}, ctx, original);
@@ -311,8 +311,13 @@
     if (response.status === 204) return null;
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
-      const message = data.error || L("语音播报合成失败", "Voice synthesis failed");
-      throw Object.assign(new Error(message), { configuration: /未配置|尚未开启|密钥|API.?key|401|403|unauthorized|authentication/i.test(message) });
+      const message = AN.i18nCodes?.errorMessage?.(data, L("语音播报合成失败", "Voice synthesis failed"))
+        || data.error
+        || L("语音播报合成失败", "Voice synthesis failed");
+      const configuration = AN.i18nCodes?.isVoiceConfigError
+        ? AN.i18nCodes.isVoiceConfigError(data.code, data.error)
+        : /\b(api.?key|401|403|unauthorized|authentication)\b/i.test(message);
+      throw Object.assign(new Error(message), { code: data.code || null, configuration });
     }
     const notice = response.headers.get("X-AgentNave-Notice");
     if (notice) job.notice = decodeURIComponent(notice);
@@ -926,6 +931,11 @@
       stop();
     }
     void AN.voice.refresh();
+  });
+  window.addEventListener("agentnave:language", () => {
+    drawListen();
+    publish();
+    window.dispatchEvent(new Event("agentnave:voice"));
   });
   // Leaving the page publishes nothing more: the tray has already cleared what it showed.
   window.addEventListener("pagehide", () => { leaving = true; unlisten(false); stop(false); });

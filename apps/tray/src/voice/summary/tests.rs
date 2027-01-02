@@ -619,7 +619,10 @@ fn boss_and_member_prompts_only_change_summary_speech_style() {
             payload["voice"] = json!(voice);
         }
         let failed = error(speak(directory.path(), &payload));
-        assert!(failed.contains("摘要失败") && failed.contains("500"));
+        assert!(
+            failed.starts_with("@voice.service_unavailable|status=500@"),
+            "{failed}"
+        );
     }
     let requests = server.finish();
     // Both speakers' summaries are one conversation, so the endpoint can reuse its prompt cache.
@@ -690,12 +693,12 @@ fn every_message_is_summarized_and_a_failed_summary_stops_with_error() {
         directory.path(),
         &json!({"family":null,"text":"这是一句短话。","full":true}),
     ));
-    assert_eq!(short, "请先保存所选引擎的 API 密钥");
+    assert!(short.starts_with("@voice.api_key_missing@"), "{short}");
     let long = error(speak(
         directory.path(),
         &json!({"family":null,"text":"字".repeat(51),"full":true}),
     ));
-    assert_eq!(long, "请先保存所选引擎的 API 密钥");
+    assert!(long.starts_with("@voice.api_key_missing@"), "{long}");
 
     let server = FakeServer::start(2, |_| Reply {
         status: 500,
@@ -721,7 +724,13 @@ fn every_message_is_summarized_and_a_failed_summary_stops_with_error() {
     assert_eq!(failed.status, 400);
     let body: Value = serde_json::from_slice(&failed.body).unwrap();
     let message = body["error"].as_str().unwrap();
-    assert!(message.contains("摘要失败") && message.contains("500"));
+    assert_eq!(body["code"], "voice.service_unavailable");
+    assert_eq!(body["params"]["status"], "500");
+    assert!(message.contains("500"), "{message}");
+    assert!(
+        !message.contains("@voice."),
+        "internal code leaked: {message}"
+    );
     let requests = server.finish();
     assert_eq!(requests.len(), 2);
     assert!(requests[0].path.ends_with("/models"));
@@ -744,19 +753,19 @@ fn summary_limits_and_magpie_config_are_explicit() {
     });
     storage::save_settings(directory.path(), &settings).unwrap();
     // A very long message is no longer refused; it still needs the engine's key.
-    assert_eq!(
+    assert!(
         error(speak(
             directory.path(),
             &json!({"family":null,"text":"字".repeat(30_001),"full":true}),
-        )),
-        "请先保存所选引擎的 API 密钥"
+        ))
+        .starts_with("@voice.api_key_missing@")
     );
-    assert_eq!(
+    assert!(
         error(speak(
             directory.path(),
             &json!({"family":null,"text":"字".repeat(51),"full":true,"preview":true}),
-        )),
-        "请先保存所选引擎的 API 密钥"
+        ))
+        .starts_with("@voice.api_key_missing@")
     );
     assert_eq!(
         super::super::request(
@@ -789,7 +798,10 @@ fn each_platform_keeps_its_own_key_and_needs_one() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let settings = json!({"provider":"deepseek"});
-    assert!(error_of(endpoint_at(&settings, "", None)).contains("DeepSeek"));
+    assert!(
+        error_of(endpoint_at(&settings, "", None))
+            .contains("voice.summary_key_missing|platform=deepseek")
+    );
     let (base, key, magpie) = endpoint_at(&settings, "k", None).unwrap();
     assert_eq!(
         (base.as_str(), key.as_str(), magpie),

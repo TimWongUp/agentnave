@@ -725,9 +725,74 @@ fn probe_zcode() -> Value {
         "native":{"model":null,"effort":null},"models":models,"efforts":[]})
 }
 
+pub(crate) fn find_binary(name: &str) -> Option<PathBuf> {
+    find(name)
+}
+
+fn probe_opencode() -> Value {
+    let Some(path) = find("opencode") else {
+        return failure("opencode", None, "");
+    };
+    json!({
+        "installed": true,
+        "path": path,
+        "source": "opencode-binary",
+        "error": null,
+        "native": {"model": null, "effort": null},
+        "models": [],
+        "efforts": []
+    })
+}
+
+fn probe_acp() -> Value {
+    let root = crate::data_files::data_root();
+    let doc = crate::acp_profiles::read(&root)
+        .unwrap_or_else(|_| crate::acp_profiles::default_document());
+    let mut models: Vec<Value> = Vec::new();
+    let mut first_path: Option<PathBuf> = None;
+    if let Some(profiles) = doc["profiles"].as_object() {
+        for profile in profiles.values() {
+            if first_path.is_none()
+                && let Some(exe) = profile["command"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(Value::as_str)
+            {
+                first_path = crate::acp_profiles::probe_executable(exe);
+            }
+            if let Some(list) = profile["models"].as_array() {
+                for item in list {
+                    if let Some(id) = item.as_str() {
+                        models.push(json!({"id": id, "label": id}));
+                    }
+                }
+            }
+        }
+    }
+    let path = first_path.or_else(|| find("acp"));
+    let Some(path) = path else {
+        return failure("acp", None, "");
+    };
+    json!({
+        "installed": true,
+        "path": path,
+        "source": "acp-profiles",
+        "error": null,
+        "native": {"model": null, "effort": null},
+        "models": models,
+        "efforts": []
+    })
+}
+
 fn probe(provider: &str, codex_source: &impl Fn() -> Option<String>) -> Value {
     if provider == "zcode" {
         return probe_zcode();
+    }
+    if provider == "opencode" {
+        return probe_opencode();
+    }
+    if provider == "acp" {
+        return probe_acp();
     }
     let binary = match provider {
         "antigravity" => "agy",
