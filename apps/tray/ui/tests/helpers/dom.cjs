@@ -118,6 +118,7 @@ function createDocument() {
     querySelector: (selector) => html.querySelector(selector),
     querySelectorAll: (selector) => html.querySelectorAll(selector),
     addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    hasFocus: () => true,
   };
 }
 
