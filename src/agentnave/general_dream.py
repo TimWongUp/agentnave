@@ -1237,6 +1237,10 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
     if plan.repo_lessons:
         _prepare_batch_projects(plan, batch)
     alerts = size_alerts(page_sizes(plan.memory_root), lang=plan.lang)
+    writing_language = {
+        "zh": "- 按用户的语言偏好（lang=zh）用中文写新增条目、摘要和理由。保留已有条目原文。",
+        "en": "- Use the user's preferred language (lang=en) for new entries, digests and reasons.",
+    }[plan.lang]
     sessions = "\n\n".join(piece.rendered.text for piece in batch.slices)
     if en:
         parts = [
@@ -1245,6 +1249,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
             "run commands, and output only one JSON object based on the material below.",
             "",
             "## Purpose and writing style",
+            writing_language,
             "- General memory stores lasting facts about the user: identity, preferences, taste, "
             "people, devices and tools in use, and long-term project stages.",
             "- Write concise, natural single-sentence facts or takeaways that hold now; omit "
@@ -1378,6 +1383,7 @@ def build_batch_prompt(plan: DreamPlan, index: int) -> str:
         "不要读写任何文件、不要运行命令，只根据下面给出的材料输出一份 JSON。",
         "",
         "## 记忆用途与写法",
+        writing_language,
         "- 通用记忆记录用户本人的长期事实：身份、偏好、品味、人物关系、在用的设备与工具、长期项目阶段。",
         "- 写当下成立的事实或踩坑结论，一条一句自然短句；不写流水账、项目细节、命令或文风。",
         "- 工程流程与 Agent 工作规则（如测试策略、静态检查顺序、Git 分支/PR/合并/发版流程、"

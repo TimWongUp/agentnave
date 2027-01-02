@@ -219,7 +219,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     assert_eq!(post(&reader, "/app/settings", &extension(false)), 200);
     let off = block();
     assert!(
-        !off.contains("start_bot") && !off.contains("不主动匹配"),
+        !off.contains("start_bot") && !off.contains("never match"),
         "{off}"
     );
     assert!(root.join("bots.json").is_file());
@@ -239,7 +239,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     assert!(decided.contains(&decision_line), "{decided}");
     assert!(!decided.contains(&boss_line));
     assert!(!decided.contains("`worker-easy/-hard`"));
-    assert!(!decided.contains("生图工位"));
+    assert!(!decided.contains("Image seats"));
     // Back to the boss: the groups turned on, the image line; a custom card never shows.
     picked["picker"] = json!("boss");
     assert_eq!(post(&reader, "/app/seats", &json!({"seats": picked})), 200);
@@ -247,7 +247,7 @@ fn the_rules_follow_whoever_picks_the_seats_once_the_table_is_saved() {
     assert!(boss.contains(&boss_line), "{boss}");
     assert!(boss.contains("`worker-easy/-hard`"));
     assert!(!boss.contains("worker-frontend"));
-    assert!(boss.contains("生图工位按 `list_members`"));
+    assert!(boss.contains("Image seats: name one by its duties in `list_members`"));
     assert!(!boss.contains("s-1a2b3c"));
     // The orchestration page's presets follow the table too.
     let (_, state) = get(&reader, "/app/orchestration");

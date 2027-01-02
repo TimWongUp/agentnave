@@ -32,17 +32,6 @@ pub(crate) fn orchestration_request(
             save_host_cli(root, host_state, &payload)
         });
     }
-    if path == "/app/orchestration/language" {
-        if method != "POST" {
-            return Response::error(
-                405,
-                text("此路由只接受 POST", "This route only accepts POST"),
-            );
-        }
-        return with_payload(action, body, |payload| {
-            save_rules_language(root, host_state, &payload)
-        });
-    }
     if path == "/app/rules" || path == "/app/rules/open" {
         let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
         let home = guard
@@ -72,10 +61,7 @@ fn orchestration(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
         Ok(document) => (document, Value::Null),
         Err(error) => (json!({"version": 1, "preset": "off"}), json!(error)),
     };
-    let mut effective = {
-        let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
-        rules_document(root, guard.as_ref(), &document)
-    };
+    let mut effective = crate::rules::rules_document(&document, root);
     crate::rules::migrate_custom(&mut effective, picker);
     if let Some(custom) = effective.get("custom") {
         document["custom"] = custom.clone();
@@ -84,58 +70,7 @@ fn orchestration(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
     Response::json(&json!({"document": document, "error": error,
         "presets": crate::rules::presets(&effective), "roles": crate::orchestration_roles::catalog(),
         "seat_presets": crate::orchestration_roles::presets(),
-        "rules_language": crate::rules::language::of(&effective),
         "files": rules["files"], "bosses": rules["bosses"]}))
-}
-fn rules_document(root: &Path, hosts: Option<&Hosts>, document: &Value) -> Value {
-    hosts.map_or_else(
-        || crate::rules::rules_document(document, root),
-        |hosts| hosts.rules_document(document),
-    )
-}
-/// The language of the hosts' rules, chosen apart from the interface language:
-/// {"language": "zh" | "en"}. Saving it rewrites the blocks of the connected hosts at once; the
-/// user's own text, custom rules and memory pages stay as written. Saving the language already in
-/// use writes the blocks again, which retries files that could not be written.
-fn save_rules_language(
-    root: &Path,
-    host_state: &Mutex<Option<Hosts>>,
-    payload: &Value,
-) -> Response {
-    let language = match crate::rules::language::requested(payload) {
-        Ok(language) => language,
-        Err(error) => return Response::error(400, &error),
-    };
-    let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
-    let Some(hosts) = guard.as_ref() else {
-        return Response::error(
-            503,
-            text("宿主接入尚未初始化", "Host integration is not initialized"),
-        );
-    };
-    if let Err(error) = crate::settings::save_rules_language(root, language) {
-        return Response::error(409, &error);
-    }
-    let mut failures = sync_orchestration(root, hosts, &[]);
-    drop(guard);
-    // A sync leaves the orchestration blocks as they are while either file cannot be read, so
-    // those blocks are still in the old language.
-    for (file, error) in [
-        (
-            "orchestration.json",
-            crate::members::read_orchestration(root).err(),
-        ),
-        ("t3-seats.json", crate::t3_seats::read(root).err()),
-    ] {
-        if let Some(error) = error {
-            failures.push(json!({"path": root.join(file), "error": error}));
-        }
-    }
-    let rules = rule_files(root, host_state);
-    Response::json(
-        &json!({"saved": true, "rules_language": language, "failures": failures,
-        "files": rules["files"], "bosses": rules["bosses"]}),
-    )
 }
 /// One boss's choice for its own kind of CLI, set apart from the rest of the file so the boss page
 /// can save it alone: {"keys": [row], "choice": "subagent" | "launch" | "skip"}.
@@ -293,10 +228,9 @@ pub(crate) fn rule_files(root: &Path, host_state: &Mutex<Option<Hosts>>) -> Valu
         .as_ref()
         .map(|hosts| (hosts.rule_apps(), hosts.connected_rule_apps()))
         .unwrap_or_default();
-    let document = rules_document(
-        root,
-        guard.as_ref(),
+    let document = crate::rules::rules_document(
         &crate::members::read_orchestration(root).unwrap_or_else(|_| json!({"preset": "off"})),
+        root,
     );
     let review_t3 = crate::review_slots::has_t3_candidates_in_root(root);
     let t3 = crate::t3_seats::read(root)

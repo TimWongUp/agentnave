@@ -575,6 +575,10 @@ def _render_prompt(
     lang: DreamLang = DEFAULT_DREAM_LANG,
 ) -> str:
     en = is_english(lang)
+    writing_language = {
+        "zh": "按用户的语言偏好（lang=zh）用中文写新增方法、摘要和理由。保留已有方法原文。",
+        "en": "Use the user's preferred language (lang=en) for new methods, digests and reasons.",
+    }[lang]
     fmt_m = _render_methods_block(methods)
     fmt_p = (
         "\n".join(
@@ -633,6 +637,7 @@ def _render_prompt(
             f"Target specialist: {bot.id}\nTarget scope: {scope}\nLocal date: {day}\n"
             f"expected_methods_sha: {methods_sha}\nexpected_logs_sha: {logs_sha}\n\n"
             "Organization rules (ADR-0154):\n"
+            f"{writing_language}\n"
             "1. Base decisions strictly on the 'New pending observations' below. Never cite "
             "unprovided sources or speculate across projects. Do not translate or rewrite "
             "existing methods unless updating them with new evidence. Returning `keep_in_log` "
@@ -681,6 +686,7 @@ def _render_prompt(
         f"目标员工: {bot.id}\n目标范围: {scope}\n本地日期: {day}\n"
         f"expected_methods_sha: {methods_sha}\nexpected_logs_sha: {logs_sha}\n\n"
         "整理规则（ADR-0154）：\n"
+        f"{writing_language}\n"
         "1. 仅基于下方「本次新增待处理观察」判断，不得引用未提供来源或跨项目猜想；"
         "没有可跨项目复用的方法时输出 `keep_in_log` 或 `proposals: []` 是正常结果，切勿为了凑数机械提炼。\n"
         "2. 项目日志与跨项目方法分开：项目专有事实或含私料的观察输出 `keep_in_log`；"

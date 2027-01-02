@@ -182,6 +182,7 @@ def test_single_source_promotes_natural_markdown_and_writes_run_record(tmp_path:
     assert "同项目既有观察" not in prepared.prompt
     assert "经多次验证" not in prepared.prompt
     assert "现有跨项目方法" in prepared.prompt
+    assert "按用户的语言偏好（lang=zh）用中文写新增方法、摘要和理由" in prepared.prompt
 
     # Single trusted observation with natural Chinese reason (no ASCII evidence prefix!) promotes.
     model_json = json.dumps(
@@ -1869,6 +1870,7 @@ def test_specialist_dream_english_prompt_applicability_digest_and_undo(tmp_path:
     assert prepared is not None
     assert prepared.lang == "en"
     assert "You are a Specialist experience organizer" in prepared.prompt
+    assert "preferred language (lang=en) for new methods, digests and reasons" in prepared.prompt
     assert "Do not translate or rewrite existing methods" in prepared.prompt
     assert "保留已有中文方法条目" in prepared.prompt
     assert not cjk.search(prepared.prompt.replace("保留已有中文方法条目", ""))

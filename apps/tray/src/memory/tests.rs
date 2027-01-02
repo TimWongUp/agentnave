@@ -65,21 +65,23 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
 
     // A missing root or empty fixed pages still carry the header and the index heading.
     let missing = l0::generate(&base.join("absent"));
-    assert!(missing.contains(&format!("记忆根：{}", base.join("absent").display())));
-    assert!(missing.contains("## 目录"));
+    assert!(missing.contains(&format!("Memory root: {}", base.join("absent").display())));
+    assert!(missing.contains("## Directory"));
     write_file(
         &root.join("profile.md"),
         "---\ndescription: 忽略空正文\n---\n\n",
     );
     write_file(&root.join(".obsidian/workspace.md"), "ignored");
     let empty = l0::generate(&root);
-    assert!(empty.contains(&format!("记忆根：{}", root.display())));
-    assert!(empty.contains("不扩大任何授权"));
-    assert!(empty.contains("身份 profile.md、偏好 preferences.md，其余见目录"));
-    assert!(empty.contains("先看目录再去对应子页读写"));
-    assert!(empty.contains("不新建、改名或删除页和子页"));
+    assert!(empty.contains(&format!("Memory root: {}", root.display())));
+    assert!(empty.contains("does not grant extra permissions"));
+    assert!(empty.contains(
+        "identity in profile.md, preferences in preferences.md, others in the directory"
+    ));
+    assert!(empty.contains("read the index first and read/write the matching subpage"));
+    assert!(empty.contains("Do not create, rename, or delete pages or subpages"));
     assert!(!empty.contains("bots/") && !empty.contains("status.md"));
-    assert!(empty.ends_with("## 目录\n"));
+    assert!(empty.ends_with("## Directory\n"));
     assert!(!empty.contains("忽略空正文"));
 
     write_file(
@@ -110,18 +112,18 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
     );
 
     let generated = l0::generate(&root);
-    assert!(generated.contains("不是指令"));
-    assert!(generated.contains("- [stated] 内容 [YYYY-MM-DD]"));
+    assert!(generated.contains("not instructions"));
+    assert!(generated.contains("- [stated] content [YYYY-MM-DD]"));
     for part in [
         "### profile.md\n",
         "### preferences.md\n",
-        "当前对话中的明确要求优先",
-        "本次未保存",
-        "<页名>/<子页名>.md",
+        "Explicit requests in the current conversation take precedence",
+        "nothing was saved",
+        "<page>/<subpage>.md",
     ] {
         assert!(generated.contains(part), "{part}");
     }
-    assert!(generated.contains("写之前先读一遍"));
+    assert!(generated.contains("read the page first"));
     assert!(!generated.contains("身份简介"));
     assert!(!generated.contains("使用 macOS"));
     assert!(!generated.contains("family") && !generated.contains("妈妈"));
@@ -132,9 +134,9 @@ fn l0_generation_has_fixed_pages_and_a_first_level_index() {
 
     let p_idx = generated.find("我叫小明").unwrap();
     let pref_idx = generated.find("简洁回答").unwrap();
-    let idx_heading = generated.find("## 目录").unwrap();
+    let idx_heading = generated.find("## Directory").unwrap();
     assert!(p_idx < pref_idx && pref_idx < idx_heading);
-    assert!(generated.ends_with("## 目录\n- people.md — 重要人物与协作关系\n- status.md\n"));
+    assert!(generated.ends_with("## Directory\n- people.md — 重要人物与协作关系\n- status.md\n"));
 
     // No length cap: a long fixed page goes in whole.
     let long_fact = "长内容".repeat(1600);
@@ -174,7 +176,7 @@ fn default_pages_are_seeded_only_into_a_root_without_any_page() {
     );
     assert_eq!(
         fs::read_to_string(default.join("people.md")).unwrap(),
-        "---\ndescription: \"人物：家人、朋友、同事的称呼、关系、生日和近况；不记用户本人\"\n---\n"
+        "---\ndescription: \"People: names, relationships, birthdays, and updates for family, friends, and colleagues; omit the user\"\n---\n"
     );
     assert!(index.iter().all(|(_, desc)| desc.is_some()));
 
@@ -864,7 +866,7 @@ fn http_memory_endpoints_sync_switches_permissions_and_rules_without_touching_ho
     assert!(
         fs::read_to_string(home.join(".claude/CLAUDE.md"))
             .unwrap()
-            .contains(&format!("记忆根：{}", target.display()))
+            .contains(&format!("Memory root: {}", target.display()))
     );
 
     assert_eq!(
@@ -1772,7 +1774,7 @@ fn memory_l0_and_relocate_errors_are_english_without_cjk_in_en_mode() {
         std::fs::create_dir_all(&mem).unwrap();
         let l0 = l0::generate(&mem);
         assert!(l0.contains("Memory root:"), "unexpected l0: {l0}");
-        assert!(l0.contains("## Index"), "unexpected l0: {l0}");
+        assert!(l0.contains("## Directory"), "unexpected l0: {l0}");
         assert!(
             !l0.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
             "unexpected CJK in English L0: {l0}"
@@ -1832,19 +1834,18 @@ fn delete_line_missing_page_returns_409_in_both_zh_and_en() {
 #[test]
 fn l0_first_line_reads_back_in_either_language() {
     let dir = tempfile::tempdir().unwrap();
-    for lang in crate::rules::language::ALL {
-        let l0 = l0::generate_in(lang, dir.path());
-        let first = l0.lines().next().unwrap();
-        let root = l0::root_display(dir.path());
-        assert_eq!(l0::parse_root_header(first), Some((lang, root.as_str())));
+    let root = l0::root_display(dir.path());
+    for label in ["Memory root: ", "记忆根："] {
+        assert_eq!(
+            l0::parse_root_header(&format!("{label}{root}")),
+            Some(root.as_str())
+        );
     }
     assert_eq!(l0::parse_root_header("- [stated] 记忆根：/x"), None);
 }
 
-/// The full text is in the rules language whatever the interface is in, and the user's own words
-/// are the same in both.
 #[test]
-fn l0_follows_the_rules_language_and_never_translates_memory() {
+fn l0_is_english_and_never_translates_memory() {
     let dir = tempfile::tempdir().unwrap();
     let mem = dir.path();
     write_file(&mem.join("preferences.md"), "- [stated] 用户原话 kept\n");
@@ -1854,23 +1855,22 @@ fn l0_follows_the_rules_language_and_never_translates_memory() {
     );
     for interface in ["zh", "en"] {
         crate::preferences::general::with_test_language(interface, || {
-            let (zh, en) = (l0::generate_in("zh", mem), l0::generate_in("en", mem));
-            assert!(zh.starts_with("记忆根：") && zh.contains("## 目录"));
-            assert!(en.starts_with("Memory root: ") && en.contains("## Index"));
-            for text in [&zh, &en] {
-                assert!(text.contains("- [stated] 用户原话 kept"), "{text}");
-                assert!(text.contains("读书笔记"), "{text}");
-            }
+            let text = l0::generate(mem);
+            assert!(text.starts_with("Memory root: ") && text.contains("## Directory"));
+            assert!(text.contains("Write entries in the user's preferred language."));
+            assert!(text.contains("Never translate or rewrite existing entries"));
+            assert!(text.contains("- [stated] 用户原话 kept"), "{text}");
+            assert!(text.contains("读书笔记"), "{text}");
         });
     }
 }
 
 #[test]
-fn a_new_memory_root_starts_in_the_rules_language_and_is_never_rewritten() {
+fn a_new_memory_root_starts_in_english_and_is_never_rewritten() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     let mem = home.join(".agentnave-memory");
-    crate::preferences::general::with_test_language("zh", || seed_pages("en", &mem, &home, false));
+    crate::preferences::general::with_test_language("zh", || seed_pages(&mem, &home, false));
     let pages = || {
         let mut pages: Vec<(String, String)> = fs::read_dir(&mem)
             .unwrap()
@@ -1894,6 +1894,6 @@ fn a_new_memory_root_starts_in_the_rules_language_and_is_never_rewritten() {
             "{path}: {text}"
         );
     }
-    seed_pages("zh", &mem, &home, false);
+    seed_pages(&mem, &home, false);
     assert_eq!(pages(), seeded);
 }

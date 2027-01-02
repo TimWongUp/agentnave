@@ -129,10 +129,10 @@ const LEGACY_WAIT_VERIFY: &str = "- 以回执 `next` 为准：未注明 App 会�
 const LEGACY_MEETINGS_WAIT: &str = "- 以回执 `next` 为准：未注明 App 会提示时，结束本轮前用 `wait` 收齐；注明时可直接结束，收到提示后用收件箱 `wait(wait_seconds=0)` 收取。";
 const LEGACY_AUTH_LOAD: &str = "- 本偏好不新增推送、合并 PR、发布、发送的授权，也不追加权限参数；派发、开会、等待和验收前先加载 agentnave-manager Skill 并按它执行。";
 /// Standalone, so migrating a custom text never adds the dispatch authorization of `shared`.
-const CURRENT_AUTH: &str = "- 本偏好不新增推送、合并 PR、发布、发送的授权，也不追加权限参数。";
+const CURRENT_AUTH: &str = "- These preferences grant no new authority to push, merge PRs, publish or send, and add no permission parameters.";
 
-const DISPATCH_LINE_START: &str = "- 谁来做：";
-const BRIEF_LINE_START: &str = "- 简报";
+const DISPATCH_LINE_START: &str = "- Who does it:";
+const BRIEF_LINE_START: &str = "- Make briefs";
 
 /// The current "who does it" sentence of `shared`, without its list marker.
 fn current_dispatch() -> String {
@@ -160,63 +160,59 @@ fn small_tasks() -> String {
     let start = shared.find(DISPATCH_LINE_START).expect("dispatch line");
     let rest = &shared[start..];
     let end = rest
-        .find("其余全部派出。")
+        .find("dispatch everything else.")
         .expect("orchestration-only line")
-        + "其余全部派出。".len();
+        + "dispatch everything else.".len();
     let end = end + rest[end..].find('\n').unwrap_or(rest.len() - end);
     format!(
-        "用户点名 CLI 时也通过 AgentNave 派发，不在终端直接运行它。\n{}",
+        "Dispatch named CLIs through AgentNave too. Do not run them directly in a terminal.\n{}",
         &rest[..end]
     )
 }
 
-/// A group's directory line; with its optional medium seat bound, the line names that seat too.
-/// An English line comes from the English template and the role's own English fields.
-fn format_role_line(template: &str, role: &Value) -> String {
-    let access_map = &super::catalog::catalog()["enabled_roles"]["access_zh"];
-    let english = |field: &str| role[field].as_str().unwrap_or_default();
+const LEGACY_DIRECTORY_LINES: [&str; 2] = [
+    "- {name_zh}（{access_zh}，`{seat_prefix}-easy/-hard`）：{scope_zh}",
+    "- {name_zh}（{access_zh}，`{seat_prefix}-easy/-medium/-hard`）：{scope_zh}",
+];
+
+fn legacy_role_line(template: &str, role: &Value) -> String {
     let prefix = role["seat_prefix"].as_str().expect("seat prefix");
     let name = role["name_zh"].as_str().expect("role name");
     let scope = role["scope_zh"].as_str().expect("role scope");
     let access_key = role["access"].as_str().expect("role access");
-    let access = access_map[access_key]
-        .as_str()
-        .unwrap_or_else(|| panic!("missing access label {access_key}"));
+    let access = match access_key {
+        "read" => "只读",
+        "write" => "可写",
+        _ => panic!("missing access label {access_key}"),
+    };
     template
         .replace("{name_zh}", name)
         .replace("{access_zh}", access)
         .replace("{scope_zh}", scope)
-        .replace("{name_en}", english("name_en"))
-        .replace("{access_en}", english("access_en"))
-        .replace("{scope_en}", english("scope_en"))
         .replace("{seat_prefix}", prefix)
 }
 
 fn directory_line(role: &Value, medium: bool) -> String {
-    directory_line_in("zh", role, medium)
-}
-
-fn directory_line_in(lang: &str, role: &Value, medium: bool) -> String {
-    let template = &super::catalog::catalog_in(lang)["enabled_roles"];
+    let template = &super::catalog::catalog()["enabled_roles"];
     let key = if medium { "line_medium" } else { "line" };
     let pattern = template[key]
         .as_str()
         .unwrap_or_else(|| panic!("missing enabled_roles {key} template"));
-    format_role_line(pattern, role)
-}
-
-#[cfg(test)]
-pub(super) fn sections(medium: bool) -> Value {
-    sections_in("zh", medium)
+    let field = |key: &str| role[key].as_str().expect("English role field");
+    pattern
+        .replace("{name_en}", field("name_en"))
+        .replace("{access_en}", field("access_en"))
+        .replace("{scope_en}", field("scope_en"))
+        .replace("{seat_prefix}", field("seat_prefix"))
 }
 
 /// Each group's line, without or with its medium seat.
-pub(super) fn sections_in(lang: &str, medium: bool) -> Value {
+pub(super) fn sections(medium: bool) -> Value {
     let mut sections = serde_json::Map::new();
     if let Some(catalog) = crate::orchestration_roles::catalog().as_array() {
         for role in catalog {
             let group = role["group"].as_str().expect("role group");
-            sections.insert(group.into(), json!(directory_line_in(lang, role, medium)));
+            sections.insert(group.into(), json!(directory_line(role, medium)));
         }
     }
     Value::Object(sections)
@@ -225,14 +221,13 @@ pub(super) fn sections_in(lang: &str, medium: bool) -> Value {
 pub(super) fn enabled_lines(document: &Value) -> String {
     // Use catalogue order rather than JSON map sorting for a stable, readable directory.
     let enabled = crate::orchestration_roles::enabled_groups(document).unwrap_or_default();
-    let lang = super::language::of(document);
     let mut out = String::new();
     if let Some(catalog) = crate::orchestration_roles::catalog().as_array() {
         for role in catalog {
             let group = role["group"].as_str().expect("role group");
             if enabled.contains(&group) {
                 let medium = document[group]["medium"].is_object();
-                out.push_str(&directory_line_in(lang, role, medium));
+                out.push_str(&directory_line(role, medium));
             }
         }
     }
@@ -253,22 +248,22 @@ fn migrate_current_generation(mut text: String) -> String {
     let t3_tail = super::catalog::section("t3_tail");
     let dispatch = dispatch_split
         .lines()
-        .find(|line| line.contains("同难度优先自定义"))
+        .find(|line| line.contains("At the same difficulty, prefer custom seats"))
         .expect("split dispatch instruction");
     let decision = dispatch_decision
         .lines()
-        .find(|line| line.contains("`seat` 用 `auto`"))
+        .find(|line| line.contains("`seat` is `auto`"))
         .expect("decision dispatch instruction");
     let model_line = dispatch_split
         .lines()
-        .find(|line| line.starts_with("- App 保存的工位模型"))
+        .find(|line| line.starts_with("- Seat models"))
         .expect("dispatch model instruction");
     let wait_verify = shared_checks
         .lines()
-        .find(|line| line.starts_with("- 主管核对子任务"))
+        .find(|line| line.starts_with("- The supervisor checks"))
         .expect("shared verify instruction");
-    let shared_entry = section_line("shared", "- 派活前");
-    let shared_intro = section_line("shared", "- 仅供主管");
+    let shared_entry = section_line("shared", "- Before dispatching");
+    let shared_intro = section_line("shared", "- For supervisors");
     let intro_line = format!("{shared_entry}\n{shared_intro}");
     let t3_pick = |name| {
         format!(
@@ -281,12 +276,12 @@ fn migrate_current_generation(mut text: String) -> String {
     let t3_boss = t3_pick("t3_pick_boss");
     let t3_model = t3_tail
         .lines()
-        .find(|line| line.starts_with("- 用户点名 CLI"))
+        .find(|line| line.starts_with("- When the user names a CLI"))
         .expect("t3 model instruction");
-    let t3_load = section_line("t3_tail", "- 选位工具");
+    let t3_load = section_line("t3_tail", "- If the seat-picking tool");
     let t3_meeting = t3_tail
         .lines()
-        .find(|line| line.starts_with("- 开会仍用 AgentNave"))
+        .find(|line| line.starts_with("- Meetings still use AgentNave"))
         .expect("t3 meeting instruction");
     let pairs = [
         (LEGACY_SHARED_ENTRY_TOOL_SEARCH, shared_entry),
@@ -392,16 +387,252 @@ fn migrate_current_generation(mut text: String) -> String {
     for (old, new) in tail_pairs {
         text = text.replace(old, new);
     }
-    if let Some(catalog) = crate::orchestration_roles::catalog().as_array() {
-        for role in catalog {
-            for (old_tmpl, medium) in [(LEGACY_ROLE_LINE, false), (LEGACY_ROLE_LINE_MEDIUM, true)] {
-                let old_line = format_role_line(old_tmpl, role);
-                let new_line = directory_line(role, medium);
-                text = text.replace(&old_line, new_line.trim_start_matches('\n'));
-            }
+    text
+}
+
+/// Frozen whole-line matches for Chinese presets copied into Custom before the switch to English.
+/// Only the live catalog supplies replacement text. Blank lines do not count toward the index.
+pub(super) const LEGACY_PRESET_LINES: &[(&str, &str, usize)] = &[
+    ("## AgentNave 编排偏好", "shared", 0),
+    (
+        "- 仅供主管（用户开的对话，跨机时为目标机主管）使用。员工、专业员工和会议席位只做自己的任务，不再派发或开会。冲突时以本文件其他规则为准。",
+        "meetings_only_head",
+        1,
+    ),
+    (
+        "- 本档只用 AgentNave 会议室，不通过 AgentNave 私聊派活；用户要让其他 CLI 做事时，请用户在 AgentNave App 切换档位。本偏好不新增推送、合并 PR、发布、发送授权，不追加权限参数；开会前加载 `agn-meeting`（缺失时加载 `agn-manager` 仅用开会部分）。",
+        "meetings_only_head",
+        2,
+    ),
+    (
+        "- 以回执 `next` 和 `follow_up` 为准收齐结果。",
+        "meetings_only_tail",
+        0,
+    ),
+    (
+        "- 派活前必须按当前宿主的规则选位。入口仍不可用时报告。复杂编排按需加载 `agn-manager`，交接用 `agn-handoff`。",
+        "shared",
+        1,
+    ),
+    (
+        "- 仅供主管（用户开的对话，跨机时为目标机主管）使用。员工、专业员工和会议席位只做自己的任务，不再派发或开会。仅明确授权的组长可派直属员工、只读评审者或专业员工。冲突时以本文件其他规则为准。",
+        "shared",
+        2,
+    ),
+    (
+        "- 用户已授权在已确认的任务内主动派发，包括实现；不新增推送、合并 PR、发布、发送的授权，不追加权限参数。",
+        "shared",
+        3,
+    ),
+    (
+        "- 谁来做：按上下文在谁手里决定（独立且不卡下一步或输出大的优先派出，主管已握上下文或一两文件可读懂且卡住下一步时自做；细则见 `agn-manager`）。并发写入按「并行写入」一条。",
+        "shared",
+        4,
+    ),
+    (
+        "- 主管只负责编排：用户对某个任务这样说时，读到能写出简报为止，其余全部派出。",
+        "shared",
+        5,
+    ),
+    (
+        "- 简报要自包含、说清边界，不放密钥和敏感信息（写法、拆分与收法见 `agn-manager`）。",
+        "shared",
+        6,
+    ),
+    (
+        "- 用户或规则要求时，按 `agn-review` 执行独立评审，不交给实现者。无法完成独立评审时如实报告，不得自行放行。",
+        "shared_checks",
+        0,
+    ),
+    (
+        "- 主管核对子任务的结论与产物后统一验收；高风险改动针对具体出错方式补做检查。",
+        "shared_checks",
+        1,
+    ),
+    (
+        "- 并行写入：两个及以上可写任务（含主管自己改文件）同时进行须用户本人对当前任务指明（同意建议也算），且互不依赖、各用隔离目录，做不到就串行；只读可自行并行。",
+        "parallel_writes_when_asked",
+        0,
+    ),
+    (
+        "- 并行写入：两个及以上可写任务（含主管自己改文件）同时进行由主管在计划确认后决定，须互不依赖、各用隔离目录，做不到就串行；只读可自行并行。",
+        "parallel_writes_by_boss",
+        0,
+    ),
+    ("- 开会：只在用户要求时开会。", "meetings_when_asked", 0),
+    (
+        "- 开会：有实质取舍或分歧时，主管可以开 AgentNave 会议室出决定，会上不改代码。",
+        "meetings_on_tradeoffs",
+        0,
+    ),
+    (
+        "- 生图工位按 `list_members` 职责点名，prompt 写需求和产物路径。",
+        "image_generation",
+        0,
+    ),
+    (
+        "- 决策模型只选工位，单项 `seat` 用 `auto` 时传 `access`。专业员工仅用户点名走 `start_bot`，不主动匹配、不增权。点名与范围优先，失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。",
+        "dispatch_decision_named",
+        0,
+    ),
+    (
+        "- AgentNave 按方向难度派发，点名与范围优先。专业员工仅用户点名走 `start_bot`，不主动匹配、不增权、阻塞不回落。同难度优先自定义（list_members），通用兜底，无则自做或报；不跨难度、不静默换模型。",
+        "dispatch_split_named",
+        0,
+    ),
+    (
+        "- 本机决策模型只选工位，专业员工仅用户点名传 `bot`，不主动匹配。失败或阻塞不回落，同 CLI 也按工位派发，评审用槽位。",
+        "t3_pick_decision_named",
+        0,
+    ),
+    (
+        "- 本机先取工位，按方向难度填 `seat`。专业员工仅用户点名传 `bot`，不主动匹配。评审用槽位，同 CLI 也按工位派发。",
+        "t3_pick_boss_named",
+        0,
+    ),
+    (
+        "- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`，命中直派；点名专业员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。",
+        "dispatch_decision",
+        0,
+    ),
+    (
+        "- App 保存的工位模型和推理档视同用户明确选择（含 Claude 原生子代理同系列别名授权），宿主自带子代理也须遵从；替代须用户授权。",
+        "dispatch_split",
+        1,
+    ),
+    (
+        "- AgentNave 按类型难度派发，点名与范围优先。专业员工按简介走 `start_bot`，不增权、阻塞不回落。同难度优先自定义（list_members），通用兜底，无则自做或报；不跨难度、不静默换模型。",
+        "dispatch_split",
+        0,
+    ),
+    ("### 不在 T3 Code 里时这样派", "t3_non_t3_heading", 0),
+    ("### 在 T3 Code 里：不用上面的派法和工位", "t3_head", 0),
+    (
+        "- 本机由决策模型选工位（一次匹配普通与专业员工，点名传 `bot`，失败或阻塞不回落），同 CLI 也按该工位派发。评审用对应槽位。",
+        "t3_pick_decision",
+        0,
+    ),
+    (
+        "- 本机不带任务先取 T3 工位与专业员工简介，按类型难度填 `seat`（专业员工传 `bot`），评审用槽位，同 CLI 也按工位派发。",
+        "t3_pick_boss",
+        0,
+    ),
+    (
+        "- 选位工具没列出时先加载或稍等，不跳过选位或自行完成。",
+        "t3_tail",
+        0,
+    ),
+    (
+        "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名专业员工不增权、冲突报（远端与换候选细则见 `agn-manager`）。",
+        "t3_tail",
+        1,
+    ),
+    (
+        "- 开会仍用 AgentNave，专业员工同走它。不主动调 `t3_worktree_handoff`。",
+        "t3_tail",
+        2,
+    ),
+    ("### 在 T3 Code 里这样派", "t3_only_head", 0),
+    (
+        "- 本机 `recommend_seat` 只选不启，逐项互斥：`target` 传 `delegate_task`，`start_bot` 调 `start_bot`，阻塞即停报；点名与远端按目标机列表，远端不带本机专业员工与记忆。",
+        "t3_entry",
+        0,
+    ),
+];
+
+// Normalize variants only for matching. An unrecognized user line always remains verbatim.
+const LEGACY_VARIANTS: &[(&str, &str)] = &[
+    ("Codex 按确切工具名查派发入口，不整组列出。", ""),
+    (
+        "交接用 `agn-handoff`，批量打分用 `agn-score`。",
+        "交接用 `agn-handoff`。",
+    ),
+    (
+        "- 决策模型只选工位，单项 `seat` 用 `auto` 时传 `access`。点名",
+        "- 决策模型只选工位，单项 `seat` 用 `auto` 时传 `access`。专业员工仅用户点名走 `start_bot`，不主动匹配、不增权。点名",
+    ),
+    (
+        "- AgentNave 按方向难度派发，点名与范围优先。同难度",
+        "- AgentNave 按方向难度派发，点名与范围优先。专业员工仅用户点名走 `start_bot`，不主动匹配、不增权、阻塞不回落。同难度",
+    ),
+    (
+        "- 本机决策模型只选工位。",
+        "- 本机决策模型只选工位，专业员工仅用户点名传 `bot`，不主动匹配。",
+    ),
+    (
+        "- 本机先取工位，按方向难度填 `seat`。评审",
+        "- 本机先取工位，按方向难度填 `seat`。专业员工仅用户点名传 `bot`，不主动匹配。评审",
+    ),
+    (
+        "可派直属员工或只读评审者。",
+        "可派直属员工、只读评审者或专业员工。",
+    ),
+    (
+        "只读调查、独立改动与生图派出",
+        "只读调查、独立改动、专业员工与生图派出",
+    ),
+    (
+        "其他原因不可用时不换（",
+        "其他原因不可用时不换；点名专业员工不增权、冲突报（",
+    ),
+    (
+        "- 开会仍用 AgentNave。",
+        "- 开会仍用 AgentNave，专业员工同走它。",
+    ),
+    (
+        "传 `delegate_task`，阻塞即停报；",
+        "传 `delegate_task`，`start_bot` 调 `start_bot`，阻塞即停报；",
+    ),
+    ("远端不带本机记忆。", "远端不带本机专业员工与记忆。"),
+];
+
+fn legacy_preset_line(body: &str) -> Option<String> {
+    if body.is_ascii() {
+        return None;
+    }
+    let mut normalized = body.to_owned();
+    for &(old, new) in LEGACY_VARIANTS {
+        normalized = normalized.replace(old, new);
+    }
+    for (former, name, _) in crate::hosts::RENAMED_SKILLS {
+        normalized = normalized.replace(&format!("`{former}`"), &format!("`{name}`"));
+    }
+    for (old, key) in [
+        (
+            "- 开会默认按 App 配好的 {count} 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。",
+            "all_named",
+        ),
+        (
+            "- 开会默认 {count} 席（App 已配部分席位），成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。",
+            "some_named",
+        ),
+        (
+            "- 开会默认 {count} 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。",
+            "none_named",
+        ),
+    ] {
+        let (before, after) = old.split_once("{count}")?;
+        if let Some(count) = normalized
+            .strip_prefix(before)
+            .and_then(|s| s.strip_suffix(after))
+            && matches!(count, "2" | "3" | "4" | "5" | "6")
+        {
+            return Some(
+                super::catalog::catalog()["meeting_defaults"][key]
+                    .as_str()?
+                    .trim()
+                    .replace("{count}", count),
+            );
         }
     }
-    text
+    let (_, section, index) = LEGACY_PRESET_LINES
+        .iter()
+        .find(|(old, _, _)| *old == normalized)?;
+    super::catalog::section(section)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .nth(*index)
+        .map(str::to_owned)
 }
 
 /// A generated line that differs from the current one only in the former Skill names, in its
@@ -425,11 +656,11 @@ pub(super) fn migrate_legacy(text: &str) -> String {
     let shared_checks = super::catalog::section("shared_checks");
     let dispatch = super::catalog::section("dispatch_split")
         .lines()
-        .find(|line| line.contains("同难度优先自定义"))
+        .find(|line| line.contains("At the same difficulty, prefer custom seats"))
         .expect("split dispatch instruction");
     let wait_verify = shared_checks
         .lines()
-        .find(|line| line.starts_with("- 主管核对子任务"))
+        .find(|line| line.starts_with("- The supervisor checks"))
         .expect("shared verify instruction");
     let meetings_wait = super::catalog::section("meetings_only_tail").trim();
     let text = text
@@ -488,12 +719,20 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         .replace(LEGACY_MEETINGS_WAIT, meetings_wait)
         .replace(LEGACY_AUTH_LOAD, CURRENT_AUTH);
     let text = migrate_current_generation(text);
-    let review = section_line("shared_checks", "- 用户或规则要求时");
-    let shared_entry = section_line("shared", "- 派活前");
+    let review = section_line("shared_checks", "- When the user or the rules");
+    let shared_entry = section_line("shared", "- Before dispatching");
     let t3_entry = super::catalog::section("t3_entry").trim_start();
     let brief = section_line("shared", BRIEF_LINE_START);
     // Only whole generated lines qualify. Users may quote or extend them in Custom.
     let legacy_lines = [
+        (
+            "- 谁来做（主干保守）：核心设计和主干代码主管自己写；只读调查、独立改动、专业员工与生图派出（细则见 `agn-manager`）。并发写入按「并行写入」一条。",
+            boss_core_line("when_true"),
+        ),
+        (
+            "- 主管只负责编排（已开启）：「谁来做」一条里主管自己做的那块也派出，主管只拆分、写简报、验收和合入。",
+            lead_line("when_true"),
+        ),
         (LEGACY_BRIEF, brief),
         (LEGACY_BRIEF_PREV, brief),
         (LEGACY_BRIEF_PRE_ROUTER, brief),
@@ -504,7 +743,7 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         ),
         (
             "- 决策模型一次匹配工位与专业员工：单项 `seat` 用 `auto` 时传 `access`，命中直派；点名员工走 `start_bot`（不增权、缺失或重名报）。点名与指定范围优先；失败或阻塞不回落，选错或无匹配再改选、自做或报，不静默换模型或顶替生图。",
-            section_line("dispatch_decision", "- 决策模型一次匹配"),
+            section_line("dispatch_decision", "- The decision model matches"),
         ),
         (
             "- 本机不带任务先取 T3 工位与员工简介，按类型难度填 `seat`（员工传 `bot`），评审用槽位，同 CLI 也按工位派发。",
@@ -516,37 +755,49 @@ pub(super) fn migrate_legacy(text: &str) -> String {
         ),
         (
             "- 用户点名 CLI、T3 账号或模型时按 T3 列表直派，本机遇额度上限经 `recommend_seat` 换备选，无备选或禁止替换就停。其他原因不可用时不换；点名员工不增权、冲突报（远端与换候选细则见 `agentnave-manager`）。",
-            section_line("t3_tail", "- 用户点名 CLI"),
+            section_line("t3_tail", "- When the user names a CLI"),
         ),
         (
             "- 开会仍用 AgentNave，员工同走它。不主动调 `t3_worktree_handoff`。",
-            section_line("t3_tail", "- 开会仍用 AgentNave"),
+            section_line("t3_tail", "- Meetings still use AgentNave"),
         ),
         // Later lines start with this one, so only the whole line counts.
         (LEGACY_SHARED_ENTRY_CODEX_INLINE, shared_entry),
     ];
     let unique_lines = [shared_entry, t3_entry, brief];
     let mut seen = unique_lines.map(|_| false);
-    let mut retired = Vec::new();
+    let groups = crate::orchestration_roles::groups();
+    let mut role_lines = Vec::new();
     for role in crate::orchestration_roles::presets()
         .iter()
         .filter(|r| r["group"].is_string())
+        .chain(
+            crate::orchestration_roles::catalog()
+                .as_array()
+                .expect("role catalog"),
+        )
     {
-        for medium in [false, true] {
-            retired.push(directory_line(role, medium).trim_start().to_owned());
-        }
-        for template in [LEGACY_ROLE_LINE, LEGACY_ROLE_LINE_MEDIUM] {
-            retired.push(format_role_line(template, role));
+        let active = groups.contains(&role["group"].as_str().expect("role group"));
+        for (medium, templates) in [
+            (false, [LEGACY_ROLE_LINE, LEGACY_DIRECTORY_LINES[0]]),
+            (true, [LEGACY_ROLE_LINE_MEDIUM, LEGACY_DIRECTORY_LINES[1]]),
+        ] {
+            for template in templates {
+                let replacement = active.then(|| directory_line(role, medium));
+                role_lines.push((legacy_role_line(template, role), replacement));
+            }
         }
     }
     text.split_inclusive('\n')
         .filter_map(|line| {
             let body = line.trim_end_matches(['\r', '\n']);
-            if retired.iter().any(|known| known == body) {
-                return None;
-            }
             let ending = &line[body.len()..];
-            let renamed = renamed_line(body);
+            if let Some((_, replacement)) = role_lines.iter().find(|(old, _)| old == body) {
+                return replacement
+                    .as_ref()
+                    .map(|current| format!("{}{ending}", current.trim_start()));
+            }
+            let renamed = legacy_preset_line(body).or_else(|| renamed_line(body));
             if matches!(
                 body,
                 LEGACY_REVIEW
@@ -594,11 +845,7 @@ pub(super) fn migrate_legacy(text: &str) -> String {
 
 pub(super) fn apply(document: &Value, text: String) -> String {
     let mut text = migrate_legacy(&text);
-    // Lines copied before the rules language changed go too, so no seat is listed twice.
-    let generated: Vec<String> = super::language::ALL
-        .into_iter()
-        .flat_map(|lang| [sections_in(lang, false), sections_in(lang, true)])
-        .collect::<Vec<_>>()
+    let generated: Vec<String> = [sections(false), sections(true)]
         .iter()
         .filter_map(Value::as_object)
         .flat_map(|sections| sections.values())
@@ -626,14 +873,20 @@ fn custom_migration_keeps_dispatch_and_cleans_generated_first_lines() {
         "{LEGACY_DISPATCH}\n{LEGACY_ASSIGNMENT}\n- 计划确认后，互不依赖的写入步骤并行派给多个 Worker，在 Git 仓库里各用独立 worktree；无法隔离时串行。boss 合入当前分支，最后统一验收。\n- 选择本档即授权主动派发；{LEGACY_SMALL_TASKS}\n用户正文"
     );
     let migrated = apply(&document, legacy);
-    assert!(migrated.contains("只负责编排") && !migrated.contains("小事自己做，但"));
-    assert!(migrated.contains("同难度优先自定义"));
-    assert!(migrated.contains("不跨难度、不静默换模型"));
+    assert!(
+        migrated.contains("The supervisor only orchestrates")
+            && !migrated.contains("小事自己做，但")
+    );
+    assert!(migrated.contains("At the same difficulty, prefer custom seats"));
+    assert!(migrated.contains("Never cross difficulty levels or silently switch models"));
     assert!(!migrated.contains("Worker"));
     assert!(migrated.contains("用户正文"));
-    let section = directory_line(&crate::orchestration_roles::presets()[1], false)
-        .trim()
-        .to_owned();
+    let section = legacy_role_line(
+        LEGACY_DIRECTORY_LINES[0],
+        &crate::orchestration_roles::presets()[1],
+    )
+    .trim()
+    .to_owned();
     let first = apply(&document, format!("{section}\n用户正文"));
     assert_eq!(first, "用户正文");
     let last = apply(&document, format!("用户正文\n{section}"));
@@ -691,14 +944,14 @@ fn custom_migration_keeps_dispatch_and_cleans_generated_first_lines() {
     assert_ne!(old_checks, checks);
     assert_eq!(apply(&document, old_checks), checks);
     assert!(!specialist_and_wait.contains("wait(wait_seconds=0)"));
-    assert!(specialist_and_wait.contains("主管核对子任务的结论与产物后统一验收"));
+    assert!(specialist_and_wait.contains("The supervisor checks each subtask's conclusions and artifacts, then accepts the work as a whole"));
     let migrated_auth = apply(
         &document,
         format!("{LEGACY_AUTH_LOAD}\n用户自定义：保留这行。"),
     );
     assert!(!migrated_auth.contains("派发、开会、等待和验收前先加载"));
     assert!(
-        migrated_auth.contains("本偏好不新增推送、合并 PR、发布、发送的授权，也不追加权限参数。")
+        migrated_auth.contains("grant no new authority to push, merge PRs, publish or send, and add no permission parameters.")
     );
     assert!(migrated_auth.contains("用户自定义：保留这行。"));
 }

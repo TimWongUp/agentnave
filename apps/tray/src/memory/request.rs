@@ -126,19 +126,10 @@ fn get_state(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
 
 /// The memory root and the L0 block computed for it now, for the read-only general-memory page.
 fn get_l0(data_root: &Path, host_state: &Mutex<Option<Hosts>>) -> Response {
-    let (home, language) = {
-        let guard = host_state.lock().unwrap_or_else(|p| p.into_inner());
-        match guard.as_ref() {
-            Some(hosts) => (hosts.context.home.clone(), hosts.rules_language()),
-            None => (
-                dirs::home_dir().unwrap_or_default(),
-                super::rules_language(data_root),
-            ),
-        }
-    };
+    let (home, _) = home_and_connected(host_state);
     let root = super::effective_root(data_root, &home);
     Response::json(&json!({
-        "text": super::l0::generate_in(language, &root),
+        "text": super::l0::generate(&root),
         "root": root,
     }))
 }

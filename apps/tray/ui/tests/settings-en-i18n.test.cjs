@@ -327,7 +327,6 @@ function baseRoutes() {
     "/app/cli-install-commands": { commands: {} },
     "/app/skills": { skills: [{ name: "agn-review", installed: true, enabled: true }, { name: "agn-manager", installed: true, enabled: true }] },
     "/app/orchestration": {
-      rules_language: "zh",
       document: { preset: "split", custom: "", split_options: { boss_role: "default" } },
       bosses: [{ keys: ["claude"], labels: ["Claude Code"], mark: "claude" }],
       files: [{ path: "/Users/tim/.claude/CLAUDE.md", readers: ["Claude Code"], exists: true, current: true, blocked: false }],

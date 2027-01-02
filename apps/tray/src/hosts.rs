@@ -543,18 +543,6 @@ impl Hosts {
     pub fn connected_rule_apps(&self) -> Vec<crate::rules::App> {
         self.rule_apps_where(|rows, host| self.is_connected(rows, host))
     }
-    /// The language of the rules blocks. While the saved choice cannot be read, the one the
-    /// files are in already stays.
-    pub(crate) fn rules_language(&self) -> &'static str {
-        crate::rules::language::resolve(&self.context.data)
-            .unwrap_or_else(|_| crate::rules::language::written_in(&self.rule_paths()))
-    }
-    /// `rules::rules_document` in the language of this machine's rules.
-    pub(crate) fn rules_document(&self, document: &Value) -> Value {
-        let mut document = crate::rules::rules_document(document, &self.context.data);
-        document["rules_language"] = json!(self.rules_language());
-        document
-    }
     /// Write the orchestration block into the connected apps' rules and take it out of the rest,
     /// backing up each file first. Returns the files that could not be written.
     pub fn sync_rules(&self, document: &Value, t3: Option<&Value>, also: &[PathBuf]) -> Vec<Value> {
@@ -564,13 +552,12 @@ impl Hosts {
         } else {
             self.connected_rule_apps()
         };
-        let document = self.rules_document(document);
-        let language = crate::rules::language::of(&document);
+        let document = crate::rules::rules_document(document, &self.context.data);
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
         let saved_apps = crate::memory::saved_apps(&self.context.data);
         let saved_apps = self.memory_switches(&connected, &saved_apps);
         let l0 = (!self.uninstalling)
-            .then(|| crate::memory::current_l0(&self.context.data, home, language))
+            .then(|| crate::memory::current_l0(&self.context.data, home))
             .flatten();
         let memory_l0 = match l0.as_deref() {
             Some(text) => crate::rules::MemoryL0::Ready(text),
@@ -625,7 +612,7 @@ impl Hosts {
             return Vec::new();
         };
         let memory_root = crate::memory::effective_root(&self.context.data, &self.context.home);
-        let l0 = crate::memory::current_l0(&self.context.data, home, self.rules_language());
+        let l0 = crate::memory::current_l0(&self.context.data, home);
         let memory_l0 = match l0.as_deref() {
             Some(text) => crate::rules::MemoryL0::Ready(text),
             None => crate::rules::MemoryL0::Unavailable(&memory_root),

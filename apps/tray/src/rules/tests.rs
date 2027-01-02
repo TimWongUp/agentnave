@@ -1,7 +1,7 @@
 use super::*;
 
 /// The image line's own words, to tell whether the rules carry it.
-const IMAGE_LINE: &str = "生图工位按 `list_members`";
+const IMAGE_LINE: &str = "Image seats: name one by its duties in `list_members`";
 
 #[test]
 fn one_row_per_file_names_every_app_that_reads_it() {
@@ -128,13 +128,19 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     let connected = [claude, grok, codex];
     let split = json!({"preset": "split"});
     let text = text_of(&split, "split").unwrap();
-    assert!(text.contains("只在用户要求时开会") && !text.contains("主管可以开 AgentNave 会议室"));
-    assert!(text.contains("须用户本人对当前任务指明") && !text.contains("由主管在计划确认后决定"));
+    assert!(
+        text.contains("hold one only when the user asks")
+            && !text.contains("the supervisor may open an AgentNave meeting room")
+    );
+    assert!(
+        text.contains("requires the user personally to say so for the current task")
+            && !text.contains("is the supervisor's decision once the plan is confirmed")
+    );
     let meetings = json!({"preset": "split", "split_options": {"meetings": true}});
     let meetings = text_of(&meetings, "split").unwrap();
     assert!(
-        meetings.contains("主管可以开 AgentNave 会议室")
-            && !meetings.contains("只在用户要求时开会")
+        meetings.contains("the supervisor may open an AgentNave meeting room")
+            && !meetings.contains("hold one only when the user asks")
     );
     let scoring = json!({"preset":"split","extensions":{"score":true}});
     let scored = text_of(&scoring, "split").unwrap();
@@ -156,8 +162,9 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     let parallel_writes = json!({"preset": "split", "split_options": {"parallel_writes": true}});
     let parallel_writes = text_of(&parallel_writes, "split").unwrap();
     assert!(
-        parallel_writes.contains("由主管在计划确认后决定")
-            && !parallel_writes.contains("须用户本人对当前任务指明")
+        parallel_writes.contains("is the supervisor's decision once the plan is confirmed")
+            && !parallel_writes
+                .contains("requires the user personally to say so for the current task")
     );
     let lead = &catalog::catalog()["switches"]["lead_only"];
     let lead_asked = lead["when_false"].as_str().unwrap();
@@ -218,10 +225,10 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         assert!(
             !text_of(&json!({"preset": mode}), mode)
                 .unwrap()
-                .contains("开会默认")
+                .contains("Meetings default")
         );
     }
-    let partial_seats = "\n- 开会默认 4 席（App 已配部分席位），成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。";
+    let partial_seats = "\n- Meetings default to 4 seats (some are set up in the app). Members and headcount follow what the user names; more than 6 seats only if the user specifies it (parameters in `agn-meeting`/`agn-manager`).";
     let doc_partial = json!({
         "preset": "meetings",
         "custom": "用户自写规则",
@@ -240,7 +247,7 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
         format!("{meetings_head}{split_meetings_asked}{partial_seats}{meetings_tail}")
     );
     assert!(text_of(&doc_partial, "split").unwrap().contains(&format!(
-        "{split_meetings_asked}{partial_seats}{}\n- 通用探索",
+        "{split_meetings_asked}{partial_seats}{}\n- General exploration",
         catalog::section("dispatch_split")
     )));
     assert!(
@@ -254,9 +261,9 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     assert!(
         !text_of(&doc_partial, "custom")
             .unwrap()
-            .contains("开会默认")
+            .contains("Meetings default")
     );
-    let all_seats = "\n- 开会默认按 App 配好的 2 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。";
+    let all_seats = "\n- Meetings default to the 2 seats set up in the app. Members and headcount follow what the user names; more than 6 seats only if the user specifies it (parameters in `agn-meeting`/`agn-manager`).";
     let doc_all = json!({
         "meeting": {
             "count": 2,
@@ -268,9 +275,9 @@ fn the_block_goes_once_into_each_connected_app_and_leaves_the_rest_untouched() {
     });
     for mode in ["meetings", "split", "decision"] {
         let generated = text_of(&doc_all, mode).unwrap();
-        assert!(generated.contains(all_seats) && !generated.contains("App 已配部分席位"));
+        assert!(generated.contains(all_seats) && !generated.contains("some are set up in the app"));
     }
-    let no_seats = "\n- 开会默认 5 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。";
+    let no_seats = "\n- Meetings default to 5 seats. Members and headcount follow what the user names; more than 6 seats only if the user specifies it (parameters in `agn-meeting`/`agn-manager`).";
     for doc_none in [
         json!({"meeting": {"count": 5}}),
         json!({"meeting": {"count": 5, "seats": [null, null]}}),
@@ -535,7 +542,7 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
     assert!(!generated.contains("`worker-hard`"));
     assert!(!generated.contains("worker-frontend"));
     assert!(!generated.contains("explorer-web"));
-    assert!(generated.contains("同难度优先自定义"));
+    assert!(generated.contains("At the same difficulty, prefer custom seats"));
     assert!(!generated.contains("-medium"));
     // A bound medium seat changes its group's line only; the custom text drops it with the seat.
     let line = "`explorer-easy/-medium/-hard`";
@@ -558,8 +565,12 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
     let custom = text_of(&document, "custom").unwrap();
     assert!(!custom.contains("explorer-easy"));
     assert!(!custom.contains("Explorer"));
-    assert!(!custom.contains("Worker"));
-    assert!(custom.contains("不得自行放行"));
+    assert!(
+        !custom
+            .replace("Workers, specialists and meeting seats", "")
+            .contains("Worker")
+    );
+    assert!(custom.contains("never approve it yourself"));
     assert!(!custom.contains("boss 评审"));
     assert!(custom.contains("用户自写要求：保留引用来源。"));
     assert_eq!(document["explorer"]["easy"]["model"], "haiku");
@@ -567,8 +578,7 @@ fn role_switches_remove_generated_seats_without_losing_bindings_or_custom_text()
     assert!(text_of(&document, "custom").unwrap().contains(IMAGE_LINE));
 }
 
-const BRIEF: &str =
-    "- 简报要自包含、说清边界，不放密钥和敏感信息（写法、拆分与收法见 `agn-manager`）。";
+const BRIEF: &str = "- Make briefs self-contained with clear boundaries, and leave out secrets and sensitive information (see `agn-manager` for writing, splitting and collecting).";
 const PREVIOUS_BRIEF: &str =
     "- 简报写清交付、范围与验收，不放密钥和敏感信息（模板、拆分与收法见 `agn-manager`）。";
 const PRE_ROUTER_BRIEF: &str = "- 简报写清交付什么、完成标准、可改范围和不能碰的地方，不放密钥和个人信息；调查写明在哪些来源里找、答到什么就停；独立核查只给问题和原始证据，不写被核查的推断。";
@@ -632,7 +642,13 @@ fn custom_rules_upgrade_the_v117_review_line_once() {
     let old = "- 本偏好不决定何时评审，用户要求或其规则要求时才评审。评审时有 agentnave-review Skill 就按它定级、选工位；没有时选择当前可见的只读工位，不可用时由 boss 自行评审。不交给实现者，尽量换模型。";
     let mut document = json!({"preset":"custom","custom":format!("{old}\n{old} 用户补充")});
     let upgraded = text_of(&document, "custom").unwrap();
-    assert!(upgraded.lines().next().unwrap().contains("不得自行放行"));
+    assert!(
+        upgraded
+            .lines()
+            .next()
+            .unwrap()
+            .contains("never approve it yourself")
+    );
     assert!(upgraded.contains(&format!("{old} 用户补充")));
     document["custom"] = json!(upgraded);
     assert_eq!(text_of(&document, "custom").unwrap(), upgraded);
@@ -651,8 +667,8 @@ fn generated_review_requires_independence_and_only_migrates_exact_legacy_lines()
             .lines()
             .find(|line| line.contains("agn-review"))
             .unwrap();
-        assert!(review.contains("独立评审，不交给实现者"));
-        assert!(review.contains("不得自行放行"));
+        assert!(review.contains("independent review with `agn-review`, never by the implementer"));
+        assert!(review.contains("never approve it yourself"));
         assert!(!text.contains("boss 评审"));
         let migrated = roles::migrate_legacy(&format!("{old}\r\n引用：{old}\n{old} 自定义"));
         assert_eq!(migrated, format!("{review}\r\n引用：{old}\n{old} 自定义"));
@@ -786,7 +802,10 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
         "meeting": {"count": 2, "seats": [{"provider": "claude", "account": "a1"}, {"provider": "claude"}]}
     });
     let line = catalog::meeting_line(&meeting_doc).unwrap();
-    assert!(line.contains("开会默认按 App 配好的 2 席"), "{line}");
+    assert!(
+        line.contains("Meetings default to the 2 seats set up in the app"),
+        "{line}"
+    );
     let fallback_meeting_doc = json!({
         "preset": "meetings",
         "meeting": {
@@ -802,7 +821,7 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     });
     let fallback_line = catalog::meeting_line(&fallback_meeting_doc).unwrap();
     assert!(
-        fallback_line.contains("开会默认按 App 配好的 2 席"),
+        fallback_line.contains("Meetings default to the 2 seats set up in the app"),
         "{fallback_line}"
     );
     let partial_meeting_doc = json!({
@@ -812,7 +831,7 @@ fn image_rule_and_meeting_seats_distinguish_claude_accounts() {
     assert!(
         catalog::meeting_line(&partial_meeting_doc)
             .unwrap()
-            .contains("开会默认 2 席（App 已配部分席位）")
+            .contains("Meetings default to 2 seats (some are set up in the app)")
     );
 
     let home = tempfile::tempdir().unwrap();
@@ -1068,7 +1087,7 @@ fn split_and_decision_share_body_and_switches_with_distinct_dispatch_tails() {
     assert!(text_of(&meeting, "split").unwrap().contains(&format!(
         "{}{}{}",
         section("meetings_when_asked"),
-        "\n- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。",
+        "\n- Meetings default to 4 seats. Members and headcount follow what the user names; more than 6 seats only if the user specifies it (parameters in `agn-meeting`/`agn-manager`).",
         section("dispatch_decision"),
     )));
     // The meetings mode has no picker sentence, whoever picks.
@@ -1185,27 +1204,33 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     let decision_suffix = catalog::t3_suffix("decision").unwrap();
     let custom_suffix = catalog::t3_suffix("custom").unwrap();
     let non_t3_heading = catalog::section("t3_non_t3_heading");
-    assert_eq!(non_t3_heading, "\n\n### 不在 T3 Code 里时这样派\n");
+    assert_eq!(non_t3_heading, "\n\n### Dispatching outside T3 Code\n");
     assert_eq!(boss_suffix, custom_suffix);
-    assert!(boss_suffix.starts_with("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n"));
-    assert!(boss_suffix.contains("不带任务先取 T3 工位"));
+    assert!(
+        boss_suffix.starts_with(
+            "\n\n### Inside T3 Code: do not use the dispatch steps or seats above\n\n"
+        )
+    );
+    assert!(
+        boss_suffix.contains("first get the T3 seats and specialist descriptions without a task")
+    );
     for suffix in [&boss_suffix, &decision_suffix] {
         assert_eq!(
             suffix.lines().find(|line| line.starts_with("- ")),
             Some(catalog::section("t3_entry").trim_start())
         );
     }
-    assert!(decision_suffix.contains("由决策模型选工位"));
-    assert!(boss_suffix.contains("用户点名 CLI、T3 账号或模型时"));
-    assert!(decision_suffix.contains("用户点名 CLI、T3 账号或模型时"));
+    assert!(decision_suffix.contains("the decision model picks the seat"));
+    assert!(boss_suffix.contains("When the user names a CLI, T3 account or model"));
+    assert!(decision_suffix.contains("When the user names a CLI, T3 account or model"));
     for suffix in [&boss_suffix, &decision_suffix] {
-        assert!(suffix.contains("不跳过选位或自行完成"));
-        assert!(suffix.contains("无备选或禁止替换就停"));
-        assert!(suffix.contains("其他原因不可用时不换"));
-        assert!(suffix.contains("不主动调 `t3_worktree_handoff`"));
+        assert!(suffix.contains("do not skip seat picking or do the work yourself instead"));
+        assert!(suffix.contains("stop if there is none or substitution is forbidden"));
+        assert!(suffix.contains("for any other reason, do not switch"));
+        assert!(suffix.contains("Do not call `t3_worktree_handoff` proactively"));
     }
     let decision = text_of(&json!({"preset": "split", "picker": "decision"}), "split").unwrap();
-    assert!(decision.contains("`auto` 时传 `access`，命中直派"));
+    assert!(decision.contains("`auto`, pass `access`; a match is dispatched directly"));
     assert!(!decision.contains("seat='auto' needs access"));
     assert!(catalog::t3_suffix("off").is_none());
     assert!(catalog::t3_suffix("meetings").is_none());
@@ -1247,15 +1272,15 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     // 2. Meetings mode + T3 active: ordinary meetings block without any T3 heading or text.
     let meetings = json!({"preset": "meetings"});
     for (_, text) in wanted(&apps, h, &meetings, Some(&t3)) {
-        assert!(!text.contains("### 不在 T3 Code 里时这样派"));
-        assert!(!text.contains("### 在 T3 Code 里"));
+        assert!(!text.contains("### Dispatching outside T3 Code"));
+        assert!(!text.contains("### Inside T3 Code"));
     }
 
     // 3. Grok alone (Claude not connected) is not selected, so it gets no T3 sectioning in split mode.
     let only_grok = [app("grok", "grok", "Grok", ".grok")];
     let grok_wanted = wanted(&only_grok, h, &json!({"preset": "split"}), Some(&t3));
     assert!(grok_wanted.iter().all(|(_, text)| {
-        !text.contains("### 不在 T3 Code 里时这样派") && !text.contains("### 在 T3 Code 里")
+        !text.contains("### Dispatching outside T3 Code") && !text.contains("### Inside T3 Code")
     }));
 
     // 4. Split and decision modes split dispatch into two h3 sections for Claude/Codex/Antigravity/CodeBuddy only;
@@ -1293,8 +1318,10 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
             !expected_t3.contains("\n\n\n"),
             "{picker} has triple newline"
         );
-        assert!(expected_t3.contains("\n\n### 不在 T3 Code 里时这样派\n\n- "));
-        assert!(expected_t3.contains("\n\n### 在 T3 Code 里：不用上面的派法和工位\n\n- "));
+        assert!(expected_t3.contains("\n\n### Dispatching outside T3 Code\n\n- "));
+        assert!(expected_t3.contains(
+            "\n\n### Inside T3 Code: do not use the dispatch steps or seats above\n\n- "
+        ));
         for (path, text) in wanted(&apps, h, &doc, None) {
             let expected = apply_reader_clauses(plain.clone(), path.starts_with(h.join(".codex")));
             assert_eq!(text, expected, "{picker} with T3 off must match plain");
@@ -1323,11 +1350,11 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     }
     let claude_split = std::fs::read_to_string(h.join(".claude/CLAUDE.md")).unwrap();
     assert!(claude_split.contains(own_claude));
-    assert!(claude_split.contains("### 不在 T3 Code 里时这样派"));
+    assert!(claude_split.contains("### Dispatching outside T3 Code"));
     assert!(claude_split.contains(boss_suffix.as_str()));
     assert_eq!(
         claude_split
-            .matches("### 在 T3 Code 里：不用上面的派法和工位")
+            .matches("### Inside T3 Code: do not use the dispatch steps or seats above")
             .count(),
         1
     );
@@ -1365,7 +1392,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     assert!(
         !text_of(&custom_doc, "custom")
             .unwrap()
-            .contains("### 在 T3 Code 里")
+            .contains("### Inside T3 Code")
     );
     assert_eq!(
         presets(&custom_doc)["t3"]["custom"].as_str(),
@@ -1377,7 +1404,7 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
         .find(|(path, _)| path == &h.join(".codex/AGENTS.md"))
         .unwrap();
     assert_eq!(codex_custom.1, format!("{max_custom}{custom_suffix}"));
-    assert!(!codex_custom.1.contains("### 不在 T3 Code 里时这样派"));
+    assert!(!codex_custom.1.contains("### Dispatching outside T3 Code"));
 
     let empty_custom = json!({"preset": "custom", "custom": "   "});
     assert!(wanted(&apps, h, &empty_custom, Some(&t3)).is_empty());
@@ -1387,8 +1414,8 @@ fn t3_rule_follows_mode_for_claude_codex_antigravity_and_codebuddy_only_and_rest
     assert!(sync(&apps, &apps, h, &split_doc, None, &[], &backup, false).is_empty());
     for file in [".claude/CLAUDE.md", ".codex/AGENTS.md"] {
         let content = std::fs::read_to_string(h.join(file)).unwrap();
-        assert!(!content.contains("### 不在 T3 Code 里时这样派"));
-        assert!(!content.contains("### 在 T3 Code 里"));
+        assert!(!content.contains("### Dispatching outside T3 Code"));
+        assert!(!content.contains("### Inside T3 Code"));
     }
     assert!(sync(&apps, &apps, h, &off, None, &[], &backup, false).is_empty());
     assert_eq!(
@@ -1477,10 +1504,11 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
         codex,
         apply_reader_clauses(catalog::t3_only_text(&off, &["codex"]), true)
     );
-    assert!(codex.contains("以上只对 T3 Code 里的 Codex CLI 适用"));
-    assert!(codex.contains("\n\n### 在 T3 Code 里这样派\n\n- "));
+    assert!(codex.contains("The above applies only to Codex CLI inside T3 Code"));
+    assert!(codex.contains("\n\n### Dispatching inside T3 Code\n\n- "));
     assert!(
-        !codex.contains("不用上面的派法和工位") && !codex.contains("### 不在 T3 Code 里时这样派")
+        !codex.contains("do not use the dispatch steps or seats above")
+            && !codex.contains("### Dispatching outside T3 Code")
     );
 
     // A shared file read by Claude and Grok: only Claude's choice puts T3 sections in it, and the
@@ -1503,7 +1531,7 @@ fn t3_bosses_choose_who_gets_which_t3_section() {
         Some(&json!({"bosses": ["claude", "grok"]})),
     );
     let claude = file(&rows, ".claude/CLAUDE.md").unwrap();
-    assert!(claude.contains("以上只对 T3 Code 里的 Claude Code 适用；"));
+    assert!(claude.contains("The above applies only to Claude Code inside T3 Code."));
     assert!(!claude.contains("Grok"));
 }
 
@@ -1573,19 +1601,16 @@ fn every_line_a_rule_refers_to_is_in_each_switch_combination() {
                 catalog::t3_only_text(&document, &["codex"]),
             ];
             for text in &texts {
-                let names: Vec<&str> = text
-                    .match_indices("」一条")
-                    .filter_map(|(at, _)| text[..at].rsplit_once('「').map(|(_, name)| name))
-                    .collect();
+                let names: Vec<&str> = text.split('"').skip(1).step_by(2).collect();
                 assert!(
-                    names.contains(&"并行写入"),
-                    "{preset}: no reference to 并行写入"
+                    names.contains(&"Parallel writes"),
+                    "{preset}: no reference to Parallel writes"
                 );
                 for name in names {
                     assert!(
                         text.lines()
-                            .any(|line| line.starts_with(&format!("- {name}："))
-                                || line.starts_with(&format!("- {name}（"))),
+                            .any(|line| line.starts_with(&format!("- {name}:"))
+                                || line.starts_with(&format!("- {name} ("))),
                         "{preset} {parallel_writes} {meetings} {who:?}: no line labelled {name}"
                     );
                 }
@@ -1622,7 +1647,10 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
         ])
     );
     let line = catalog::meeting_line(&scoped).unwrap();
-    assert!(line.contains("开会默认 4 席（App 已配部分席位）"), "{line}");
+    assert!(
+        line.contains("Meetings default to 4 seats (some are set up in the app)"),
+        "{line}"
+    );
     let payload = catalog::presets_payload(&scoped);
     let parts = payload["meeting_parts"].as_object().unwrap();
     let mut keys: Vec<&str> = parts.keys().map(String::as_str).collect();
@@ -1630,6 +1658,7 @@ fn rules_leave_a_meeting_seat_of_a_removed_account_to_boss() {
     assert_eq!(keys, ["all", "default_count", "none", "separator", "some"]);
 }
 
+// Frozen Chinese inputs retain their original budgets.
 const RULE_BLOCK_BYTE_LIMIT: usize = 3600;
 const ROLE_LINE_BYTE_LIMIT: usize = 170;
 
@@ -1648,16 +1677,16 @@ fn specialist_matching_requires_both_the_switch_and_a_roster() {
                 let text = catalog::apply_specialists(&doc, mixed);
                 let enabled = configured && switch.unwrap_or(true);
                 assert_eq!(
-                    text.matches("不主动匹配").count(),
+                    text.matches("never match").count(),
                     if enabled { 0 } else { 2 }
                 );
                 assert!(text.contains("start_bot") && text.contains("`bot`"));
                 doc["auto_specialists"] = json!(false);
                 let disabled = catalog::apply_specialists(&doc, text);
-                assert_eq!(disabled.matches("不主动匹配").count(), 2);
+                assert_eq!(disabled.matches("never match").count(), 2);
                 doc["auto_specialists"] = json!(true);
                 assert_eq!(
-                    catalog::apply_specialists(&doc, disabled).contains("不主动匹配"),
+                    catalog::apply_specialists(&doc, disabled).contains("never match"),
                     !configured
                 );
             }
@@ -1682,12 +1711,21 @@ fn the_rules_leave_specialists_out_while_the_extension_is_off() {
             ] {
                 let known = catalog::apply_specialists(&on, text.clone());
                 let without = catalog::apply_specialists(&off, text);
-                for word in ["start_bot", "`bot`", "匹配专业", "专业员工仅", "专业员工同"]
-                {
+                for word in [
+                    "start_bot",
+                    "`bot`",
+                    "match specialists",
+                    "Specialists run only",
+                    "so do specialists",
+                ] {
                     assert!(!without.contains(word), "{word}: {without}");
                 }
                 // Only the line that binds whoever reads it to their own task still names them.
-                assert_eq!(without.matches("专业员工").count(), 1, "{without}");
+                assert_eq!(
+                    without.to_lowercase().matches("specialist").count(),
+                    1,
+                    "{without}"
+                );
                 assert_eq!(catalog::apply_specialists(&off, without.clone()), without);
                 assert_eq!(catalog::apply_specialists(&on, without), known);
             }
@@ -1711,7 +1749,9 @@ fn the_page_gets_the_specialist_clauses_whether_the_extension_is_on_or_off() {
 }
 
 #[test]
-fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
+fn english_rule_blocks_stay_within_their_own_byte_budget() {
+    const BLOCK: usize = 4700;
+    const ROLE_LINE: usize = 210;
     let meetings = [
         None,
         Some(json!({"count": 3})),
@@ -1747,16 +1787,17 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 let named_only = |text: &str| {
                     let mut off = document.clone();
                     off["auto_specialists"] = json!(false);
+                    let size = catalog::apply_specialists(&off, text.to_owned()).len();
                     assert!(
-                        catalog::apply_specialists(&off, text.to_owned()).len()
-                            <= RULE_BLOCK_BYTE_LIMIT
+                        size <= BLOCK,
+                        "{picker} {who:?} {parallel_writes} {meet_switch}: {size}"
                     );
                 };
                 let plain = apply_reader_clauses(text_of(&document, preset).unwrap(), true);
                 named_only(&plain);
                 assert!(
-                    plain.len() <= RULE_BLOCK_BYTE_LIMIT,
-                    "{picker} plain len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    plain.len() <= BLOCK,
+                    "{picker} plain len {} > {BLOCK}",
                     plain.len()
                 );
                 let suffix = catalog::t3_additions(&document, preset, true).unwrap();
@@ -1764,16 +1805,16 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
                 let with_t3 = apply_reader_clauses(with_t3, true);
                 named_only(&with_t3);
                 assert!(
-                    with_t3.len() <= RULE_BLOCK_BYTE_LIMIT,
-                    "{picker} +t3 len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    with_t3.len() <= BLOCK,
+                    "{picker} +t3 len {} > {BLOCK}",
                     with_t3.len()
                 );
                 let t3_only =
                     apply_reader_clauses(catalog::t3_only_text(&document, &T3_BOSSES), true);
                 named_only(&t3_only);
                 assert!(
-                    t3_only.len() <= RULE_BLOCK_BYTE_LIMIT,
-                    "{picker} t3_only len {} > {RULE_BLOCK_BYTE_LIMIT}",
+                    t3_only.len() <= BLOCK,
+                    "{picker} t3_only len {} > {BLOCK}",
                     t3_only.len()
                 );
             }
@@ -1784,8 +1825,8 @@ fn rule_block_fixed_text_and_role_lines_stay_within_byte_budget() {
         for (group, line) in sections.as_object().unwrap() {
             let line = line.as_str().unwrap().trim_start_matches('\n');
             assert!(
-                line.len() <= ROLE_LINE_BYTE_LIMIT,
-                "role {group} (medium={medium}) len {} > {ROLE_LINE_BYTE_LIMIT}: {line}",
+                line.len() <= ROLE_LINE,
+                "role {group} (medium={medium}) len {} > {ROLE_LINE}: {line}",
                 line.len()
             );
         }
@@ -1862,14 +1903,14 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
             catalog::section("parallel_writes_by_boss").trim_start(),
             catalog::section("dispatch_decision")
                 .lines()
-                .find(|line| line.contains("`seat` 用 `auto`"))
+                .find(|line| line.contains("`seat` is `auto`"))
                 .unwrap(),
             catalog::section("t3_entry").trim_start(),
             catalog::section("t3_pick_decision").trim_start(),
             catalog::section("t3_pick_boss").trim_start(),
             catalog::section("t3_tail")
                 .lines()
-                .find(|line| line.starts_with("- 用户点名 CLI"))
+                .find(|line| line.starts_with("- When the user names a CLI"))
                 .unwrap(),
         ]
         .join("\n")
@@ -1906,22 +1947,22 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         [
             catalog::section("dispatch_decision")
                 .lines()
-                .find(|line| line.contains("`seat` 用 `auto`"))
+                .find(|line| line.contains("`seat` is `auto`"))
                 .unwrap(),
             catalog::section("dispatch_split")
                 .lines()
-                .find(|line| line.contains("同难度优先自定义"))
+                .find(|line| line.contains("At the same difficulty, prefer custom seats"))
                 .unwrap(),
             catalog::section("t3_entry").trim_start(),
             catalog::section("t3_pick_decision").trim_start(),
             catalog::section("t3_pick_boss").trim_start(),
             catalog::section("t3_tail")
                 .lines()
-                .find(|line| line.starts_with("- 用户点名 CLI"))
+                .find(|line| line.starts_with("- When the user names a CLI"))
                 .unwrap(),
             catalog::section("t3_tail")
                 .lines()
-                .find(|line| line.starts_with("- 开会仍用 AgentNave"))
+                .find(|line| line.starts_with("- Meetings still use AgentNave"))
                 .unwrap(),
         ]
         .join("\n")
@@ -1940,11 +1981,11 @@ fn legacy_generated_sentences_migrate_verbatim_to_current_wording() {
         [
             catalog::section("dispatch_decision")
                 .lines()
-                .find(|line| line.contains("`seat` 用 `auto`"))
+                .find(|line| line.contains("`seat` is `auto`"))
                 .unwrap(),
             catalog::section("t3_tail")
                 .lines()
-                .find(|line| line.starts_with("- 选位工具"))
+                .find(|line| line.starts_with("- If the seat-picking tool"))
                 .unwrap(),
         ]
         .join("\n")
@@ -1984,11 +2025,11 @@ fn legacy_deliverable_lines_are_removed_idempotently_after_moving_to_router_skil
         [
             catalog::section("shared")
                 .lines()
-                .find(|line| line.starts_with("- 派活前"))
+                .find(|line| line.starts_with("- Before dispatching"))
                 .unwrap(),
             catalog::section("shared")
                 .lines()
-                .find(|line| line.starts_with("- 仅供主管"))
+                .find(|line| line.starts_with("- For supervisors"))
                 .unwrap(),
             catalog::catalog()["switches"]["boss_core"]["when_false"]
                 .as_str()
@@ -2001,7 +2042,7 @@ fn legacy_deliverable_lines_are_removed_idempotently_after_moving_to_router_skil
             catalog::section("parallel_writes_by_boss").trim_start(),
             catalog::section("t3_tail")
                 .lines()
-                .find(|line| line.starts_with("- 用户点名 CLI"))
+                .find(|line| line.starts_with("- When the user names a CLI"))
                 .unwrap(),
         ]
         .join("\n")
@@ -2048,10 +2089,14 @@ fn custom_copied_from_base_preset_has_one_dispatch_entry_and_one_t3_section() {
             text.lines()
                 .find(|line| line.starts_with("- "))
                 .unwrap()
-                .contains("按确切工具名查派发入口"),
+                .contains("look up the dispatch entry by its exact tool name"),
             "{text}"
         );
-        assert_eq!(text.matches("按确切工具名查派发入口").count(), 1);
+        assert_eq!(
+            text.matches("look up the dispatch entry by its exact tool name")
+                .count(),
+            1
+        );
         assert_eq!(text.matches(entry).count(), 1);
         assert_eq!(text.matches(catalog::section("t3_head").trim()).count(), 1);
         assert!(text.contains("- 用户正文。"));
@@ -2062,9 +2107,11 @@ fn custom_copied_from_base_preset_has_one_dispatch_entry_and_one_t3_section() {
 fn t3_named_model_line_without_quota_fallback_migrates_to_current_wording() {
     let current = catalog::section("t3_tail")
         .lines()
-        .find(|line| line.starts_with("- 用户点名 CLI"))
+        .find(|line| line.starts_with("- When the user names a CLI"))
         .unwrap();
-    assert!(current.contains("本机遇额度上限经 `recommend_seat` 换备选"));
+    assert!(current.contains(
+        "On this machine, if it hits a usage limit, get a fallback through `recommend_seat`"
+    ));
     let old = "- 用户点名 CLI、T3 账号或模型时按 T3 的模型列表直接派；派到其他机器时工位不适用，不调 `recommend_seat`，从那台的模型列表依次取点名的、收藏的、按难度合用的，显式填 `providerInstanceId` 和 `model`。都说明用了哪个；点名的用不了就告诉用户，不换别的。";
     let migrated = roles::migrate_legacy(&format!("{old}\n用户正文"));
     assert_eq!(migrated, format!("{current}\n用户正文"));
@@ -2075,7 +2122,9 @@ fn t3_named_model_line_without_quota_fallback_migrates_to_current_wording() {
 fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
     let expected_intro = catalog::section("shared")
         .lines()
-        .filter(|line| line.starts_with("- 派活前") || line.starts_with("- 仅供主管"))
+        .filter(|line| {
+            line.starts_with("- Before dispatching") || line.starts_with("- For supervisors")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     let old_shared = "- 仅供直接与用户对话的主会话（含派生终端会话）使用；被派发的任务、会议席位和子代理只做自己的任务，不再派发或开会。与本文件其他规则冲突时以其他规则为准。";
@@ -2088,7 +2137,7 @@ fn derived_terminal_clause_in_shared_intro_migrates_to_current_intro() {
 fn codex_tool_search_shared_entry_migrates_and_deduplicates() {
     let current = catalog::section("shared")
         .lines()
-        .find(|line| line.starts_with("- 派活前"))
+        .find(|line| line.starts_with("- Before dispatching"))
         .unwrap();
     let old = "- 派活前必须按当前宿主的规则选位。Codex 用 `tool_search` 加载派发入口。入口仍不可用时报告。";
     let migrated = roles::migrate_legacy(&format!("{old}\n用户正文"));
@@ -2370,15 +2419,15 @@ fn codex_lookup_clause_only_appears_in_codex_rule_files() {
         .unwrap()
         .1;
     assert!(
-        codex_text.contains("Codex 按确切工具名查派发入口"),
+        codex_text.contains("Codex: look up the dispatch entry by its exact tool name"),
         "{codex_text}"
     );
     assert!(
-        !claude_text.contains("Codex 按确切工具名查派发入口"),
+        !claude_text.contains("Codex: look up the dispatch entry by its exact tool name"),
         "{claude_text}"
     );
     assert!(
-        !agy_text.contains("Codex 按确切工具名查派发入口"),
+        !agy_text.contains("Codex: look up the dispatch entry by its exact tool name"),
         "{agy_text}"
     );
 }
@@ -2465,7 +2514,7 @@ fn copied_pre_fleet_generated_lines_still_switch_picker_and_keep_one_t3_suffix()
     let current = doc["custom"].as_str().unwrap();
     assert!(current.starts_with(own));
     assert!(current.contains(catalog::section("t3_pick_decision").trim()));
-    assert!(current.contains("点名专业员工走"));
+    assert!(current.contains("Specialists named by the user go through"));
     let suffix = catalog::t3_additions(&doc, "custom", true).unwrap();
     assert_eq!(append_custom_t3(current.into(), &suffix), current);
     assert_eq!(roles::migrate_legacy(current), current);
@@ -2525,23 +2574,21 @@ fn code_spans(text: &str) -> Vec<&str> {
     spans
 }
 
-/// Each section has its own English text that names the same tools, skills and fields.
+/// Retired Chinese lines still identify the same tools, skills and fields.
 #[test]
-fn english_sections_cover_every_chinese_one_with_the_same_identifiers() {
-    let zh = catalog::catalog_in("zh")["sections"].as_object().unwrap();
-    let en = catalog::catalog_in("en")["sections"].as_object().unwrap();
-    assert!(zh.keys().eq(en.keys()));
-    for (name, text) in zh {
-        let (zh, en) = (text.as_str().unwrap(), en[name].as_str().unwrap());
-        assert!(!has_cjk(en), "{name}: {en}");
-        assert_eq!(code_spans(zh), code_spans(en), "{name}");
-        // The pieces are joined as they are, so the line breaks around them must match too.
-        let breaks = |text: &str| {
-            let start = text.len() - text.trim_start_matches('\n').len();
-            let end = text.len() - text.trim_end_matches('\n').len();
-            (start, end, text.matches("\n- ").count())
-        };
-        assert_eq!(breaks(zh), breaks(en), "{name}");
+fn legacy_lines_match_the_english_catalog() {
+    assert!(catalog::catalog().get("en").is_none());
+    for (name, section) in catalog::catalog()["sections"].as_object().unwrap() {
+        assert!(!has_cjk(section.as_str().unwrap()), "{name}");
+    }
+    for &(old, name, index) in roles::LEGACY_PRESET_LINES {
+        let current = catalog::section(name)
+            .lines()
+            .filter(|line| !line.is_empty())
+            .nth(index)
+            .unwrap();
+        assert_eq!(code_spans(old), code_spans(current), "{name}");
+        assert_eq!(roles::migrate_legacy(old), current, "{name}");
     }
 }
 
@@ -2551,7 +2598,7 @@ fn english_sections_cover_every_chinese_one_with_the_same_identifiers() {
 fn english_rules_follow_every_switch_without_chinese_left() {
     for n in 0..64 {
         let bit = |i: u32| n & (1 << i) != 0;
-        let document = json!({"preset": "split", "rules_language": "en",
+        let document = json!({"preset": "split",
             "picker": if bit(0) { "decision" } else { "boss" },
             "boss_core": bit(1), "lead_only": bit(2) && !bit(1),
             "extensions": {"specialists": bit(3), "score": bit(4)},
@@ -2586,11 +2633,7 @@ fn english_rules_follow_every_switch_without_chinese_left() {
             assert_eq!(catalog::apply_specialists(&on, hidden), shown);
         }
     }
-    let meetings = text_of(
-        &json!({"preset": "meetings", "rules_language": "en"}),
-        "meetings",
-    )
-    .unwrap();
+    let meetings = text_of(&json!({"preset": "meetings"}), "meetings").unwrap();
     assert!(!has_cjk(&meetings) && meetings.contains("agn-meeting"));
 }
 
@@ -2598,45 +2641,67 @@ fn english_rules_follow_every_switch_without_chinese_left() {
 /// twice in two languages.
 #[test]
 fn custom_rules_keep_their_language_and_their_copied_lines_still_follow() {
-    let zh_line = catalog::section_in("zh", "image_generation").trim_start();
-    let en_line = catalog::section_in("en", "image_generation").trim_start();
+    let zh_line = "- 生图工位按 `list_members` 职责点名，prompt 写需求和产物路径。";
+    let en_line = catalog::section("image_generation").trim_start();
     for (copied, other) in [(zh_line, en_line), (en_line, zh_line)] {
-        for (lang, kept) in [("zh", zh_line), ("en", en_line)] {
-            let mut document = json!({"preset": "custom", "rules_language": lang,
+        let mut document = json!({"preset": "custom",
                 "custom": format!("我的规则 mine\n{copied}"),
                 "image_generation": [{"provider": "codex", "model": "chat"}]});
-            let text = text_of(&document, "custom").unwrap();
-            assert!(
-                text.contains("我的规则 mine") && text.contains(kept),
-                "{text}"
-            );
-            assert_eq!(
-                text.matches(copied).count() + text.matches(other).count(),
-                1
-            );
-            document["image_generation"] = json!([]);
-            let text = text_of(&document, "custom").unwrap();
-            assert!(!text.contains(zh_line) && !text.contains(en_line), "{text}");
-        }
+        let text = text_of(&document, "custom").unwrap();
+        assert!(
+            text.contains("我的规则 mine") && text.contains(en_line),
+            "{text}"
+        );
+        assert_eq!(
+            text.matches(copied).count() + text.matches(other).count(),
+            1
+        );
+        document["image_generation"] = json!([]);
+        let text = text_of(&document, "custom").unwrap();
+        assert!(!text.contains(zh_line) && !text.contains(en_line), "{text}");
     }
 }
 
-/// An offline memory root keeps the block it already wrote, in whichever language, and still
-/// loses one that belongs to another root.
 #[test]
-fn custom_rules_keep_the_language_of_generated_lines_when_settings_break() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("AGENTS.md");
-    for lang in ["en", "zh"] {
-        let roles = roles::sections_in(lang, true);
-        for generated in [
-            roles["worker"].as_str().unwrap(),
-            catalog::section_in(lang, "image_generation"),
-        ] {
-            std::fs::write(&file, format!("{START}\nCustom text{generated}\n{END}\n")).unwrap();
-            assert_eq!(language::written_in(std::slice::from_ref(&file)), lang);
-        }
-    }
+fn copied_chinese_preset_variants_upgrade_without_touching_user_text() {
+    let entry = "- 派活前必须按当前宿主的规则选位。Codex 按确切工具名查派发入口，不整组列出。入口仍不可用时报告。复杂编排按需加载 `agn-manager`，交接用 `agn-handoff`，批量打分用 `agn-score`。";
+    let old_role = "- 通用探索（只读，`explorer-easy/-hard`）：读代码和材料，查问题、找原因、出计划；没有对应专项的只读任务都归它。";
+    let meeting = "- 开会默认 4 席，成员和人数以用户点名为准，超过 6 席须用户指定（参数见 `agn-meeting`／`agn-manager`）。";
+    assert!(old_role.len() <= ROLE_LINE_BYTE_LIMIT);
+    let quoted = format!("我的规则 {entry}");
+    let old_picker = "- AgentNave 按方向难度派发，点名与范围优先。同难度优先自定义（list_members），通用兜底，无则自做或报；不跨难度、不静默换模型。";
+    let legacy = [
+        "shared",
+        "parallel_writes_when_asked",
+        "shared_checks",
+        "meetings_on_tradeoffs",
+    ]
+    .into_iter()
+    .flat_map(|section| {
+        roles::LEGACY_PRESET_LINES
+            .iter()
+            .filter(move |(_, name, _)| *name == section)
+            .map(move |&(line, _, index)| {
+                if section == "shared" && index == 1 {
+                    entry
+                } else {
+                    line
+                }
+            })
+    })
+    .chain([meeting, old_picker])
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(legacy.len() <= RULE_BLOCK_BYTE_LIMIT);
+    let doc = json!({"preset":"custom", "picker":"decision", "enabled_roles":["explorer"],
+        "custom":format!("{quoted}\n{legacy}\n{old_role}")});
+    let text = text_of(&doc, "custom").unwrap();
+    let generated = text.strip_prefix(&quoted).unwrap();
+    assert!(!has_cjk(generated), "{generated}");
+    assert_eq!(generated.matches("explorer-easy").count(), 1);
+    assert!(generated.contains("Meetings default to 4 seats"));
+    assert!(generated.contains("The decision model picks seats only"));
+    assert!(generated.contains("Before dispatching"));
 }
 
 #[test]
@@ -2692,41 +2757,5 @@ fn rules_errors_follow_the_interface_language() {
                 assert_eq!(has_cjk(&error), chinese, "{error}");
             }
         });
-    }
-}
-
-/// English takes more bytes than Chinese for the same words (about the same number of tokens), so
-/// it has its own budget.
-#[test]
-fn english_rule_blocks_stay_within_their_own_byte_budget() {
-    const BLOCK: usize = 4700;
-    const ROLE_LINE: usize = 210;
-    for picker in ["boss", "decision"] {
-        for who in WHO_DOES_IT {
-            for own in [false, true] {
-                let mut document = json!({"preset": "split", "picker": picker,
-                    "rules_language": "en", "enabled_roles": [],
-                    "image_generation": [{"provider": "codex", "model": "chat"}],
-                    "meeting": {"count": 3, "seats": [{"provider": "codex"}]},
-                    "split_options": {"parallel_writes": own, "meetings": own}});
-                if let Some(key) = who {
-                    document[key] = json!(true);
-                }
-                let suffix = catalog::t3_additions(&document, "split", true).unwrap();
-                for text in [
-                    catalog::preset_text_for_t3(&document, "split", &suffix).unwrap(),
-                    catalog::t3_only_text(&document, &T3_BOSSES),
-                ] {
-                    let size = apply_reader_clauses(text, true).len();
-                    assert!(size <= BLOCK, "{picker} {who:?} {own}: {size} > {BLOCK}");
-                }
-            }
-        }
-    }
-    for medium in [false, true] {
-        for (group, line) in roles::sections_in("en", medium).as_object().unwrap() {
-            let size = line.as_str().unwrap().trim_start().len();
-            assert!(size <= ROLE_LINE, "{group}: {size} > {ROLE_LINE}");
-        }
     }
 }

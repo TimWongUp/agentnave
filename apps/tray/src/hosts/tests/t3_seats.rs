@@ -166,10 +166,10 @@ fn t3_seats_route_validates_reads_t3_cache_and_syncs_rules_on_save_disable_and_d
     assert_eq!(saved_res["saved"], true);
     assert_eq!(saved_res["failures"], json!([]));
 
-    let t3_heading = "### 在 T3 Code 里：不用上面的派法和工位";
+    let t3_heading = "### Inside T3 Code: do not use the dispatch steps or seats above";
     let claude_md = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
     assert!(claude_md.contains("# 我的规则"));
-    assert!(claude_md.contains("### 不在 T3 Code 里时这样派"));
+    assert!(claude_md.contains("### Dispatching outside T3 Code"));
     assert!(claude_md.contains(t3_heading));
     assert_eq!(claude_md.matches(t3_heading).count(), 1);
     let codex_md = fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap();
@@ -205,7 +205,9 @@ fn t3_seats_route_validates_reads_t3_cache_and_syncs_rules_on_save_disable_and_d
     chosen["bosses"] = json!([]);
     assert_eq!(post(&reader, "/app/t3-seats", &chosen).status, 200);
     let none = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
-    assert!(!none.contains("### 不在 T3 Code 里时这样派") && !none.contains("### 在 T3 Code 里"));
+    assert!(
+        !none.contains("### Dispatching outside T3 Code") && !none.contains("### Inside T3 Code")
+    );
     chosen["bosses"] = json!(["claude", "codex"]);
     assert_eq!(post(&reader, "/app/t3-seats", &chosen).status, 200);
 
@@ -214,7 +216,7 @@ fn t3_seats_route_validates_reads_t3_cache_and_syncs_rules_on_save_disable_and_d
     assert_eq!(off.status, 200);
     let claude_off = fs::read_to_string(home.join(".claude/CLAUDE.md")).unwrap();
     assert!(
-        !claude_off.contains(t3_heading) && !claude_off.contains("### 不在 T3 Code 里时这样派")
+        !claude_off.contains(t3_heading) && !claude_off.contains("### Dispatching outside T3 Code")
     );
     assert!(
         !fs::read_to_string(home.join(".codex/AGENTS.md"))
@@ -266,7 +268,7 @@ fn broken_t3_seats_file_leaves_rules_alone_and_uninstall_still_cleans_up() {
         200
     );
     assert_eq!(post(&reader, "/app/t3-seats", &valid_doc(true)).status, 200);
-    let t3_heading = "### 在 T3 Code 里：不用上面的派法和工位";
+    let t3_heading = "### Inside T3 Code: do not use the dispatch steps or seats above";
     let before = fs::read_to_string(home.join(".codex/AGENTS.md")).unwrap();
     assert!(before.contains(t3_heading));
 

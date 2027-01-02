@@ -1520,9 +1520,9 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim under
   const rules = JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/orchestration_rules.json`, "utf8"));
   const roles = JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/orchestration_roles.json`, "utf8"));
   const roleLine = (role, medium) => rules.enabled_roles[medium ? "line_medium" : "line"]
-    .replace("{name_zh}", role.name_zh)
-    .replace("{access_zh}", rules.enabled_roles.access_zh[role.access])
-    .replace("{scope_zh}", role.scope_zh)
+    .replace("{name_en}", role.name_en)
+    .replace("{access_en}", role.access_en)
+    .replace("{scope_en}", role.scope_en)
     .replace("{seat_prefix}", role.seat_prefix);
   const dispatchParts = (tail) => ({
     base: rules.sections.shared,
@@ -1600,10 +1600,10 @@ test("JS preset preview matches orchestration_rules.json assembly verbatim under
   assert.equal(app.run('orchestrationPresetText("split")'), assemble("split", true) + t3Suffix("split"));
   const decisionT3 = asDecision('orchestrationPresetText("split")');
   assert.equal(decisionT3, assemble("decision", true) + t3Suffix("decision"));
-  assert.match(decisionT3, /单项 `seat` 用 `auto` 时传 `access`，命中直派/);
-  assert.match(decisionT3, /不跳过选位或自行完成/);
-  assert.match(decisionT3, /无备选或禁止替换就停。其他原因不可用时不换/);
-  assert.match(decisionT3, /不主动调 `t3_worktree_handoff`/);
+  assert.match(decisionT3, /a single `seat` is `auto`, pass `access`; a match is dispatched directly/);
+  assert.match(decisionT3, /do not skip seat picking or do the work yourself instead/);
+  assert.match(decisionT3, /stop if there is none or substitution is forbidden\. If it is unavailable for any other reason, do not switch/);
+  assert.match(decisionT3, /Do not call `t3_worktree_handoff` proactively/);
   assert.equal(app.run('orchestrationPresetText("split", false)'), assemble("split"));
   assert.equal(app.run('orchestrationPresetText("custom")'), t3Suffix("custom").trim());
   assert.equal(asDecision('orchestrationPresetText("custom")'), t3Suffix("decision").trim());
@@ -3447,7 +3447,7 @@ test("custom rules follow the picker and the specialists extension from either w
   }
 });
 
-test("custom rules copied in one language still follow after the rules language changes", async () => {
+test("copied rules follow the picker and image seat without a language setting", async () => {
   const rules = JSON.parse(readFileSync(`${__dirname}/../../../../src/agentnave/orchestration_rules.json`, "utf8"));
   const set = (source) => {
     const line = (name) => source.sections[name].trim().split("\n")[0];
@@ -3457,66 +3457,15 @@ test("custom rules copied in one language still follow after the rules language 
     });
     return { picker_lines: pair(""), named_picker_lines: pair("_named"), specialists_off: source.specialists_off, image_generation: source.sections.image_generation };
   };
-  const zh = set(rules), en = set(rules.en);
-  for (const [current, other] of [[zh, en], [en, zh]]) {
-    const { app } = tableEditor({ version: 1 }, { presets: { ...current, other_language: other, has_configured_bots: false, specialists: true } });
-    await app.run("loadOrchestration()");
-    const shown = (text) => app.run(`AN.settings.customRoleText(${JSON.stringify(text)}, { enabled_roles: [] }, "decision")`);
-    for (const lines of [current, other]) {
-      lines.named_picker_lines.boss.forEach((line, i) => assert.equal(shown(line), lines.named_picker_lines.decision[i]));
-      assert.equal(shown(`mine${lines.image_generation}`).trim(), "mine", "a copied image line goes with the seat");
-    }
-  }
+  const lines = set(rules);
+  assert.equal(rules.en, undefined);
+  const { app } = tableEditor({ version: 1 }, { presets: { ...lines, has_configured_bots: false, specialists: true } });
+  await app.run("loadOrchestration()");
+  const shown = (text) => app.run(`AN.settings.customRoleText(${JSON.stringify(text)}, { enabled_roles: [] }, "decision")`);
+  lines.named_picker_lines.boss.forEach((line, i) => assert.equal(shown(line), lines.named_picker_lines.decision[i]));
+  assert.equal(shown(`mine${lines.image_generation}`).trim(), "mine", "a copied image line goes with the seat");
 });
 
-test("only Sync writes the selected rules language, independently of the interface", async () => {
-  const posts = [];
-  let language = "zh", failures = [];
-  const { app } = tableEditor({ version: 1 });
-  const inner = app.run("fetch");
-  app.run("(wrap) => { fetch = wrap; }")(async (url, options = {}) => {
-    if (url === "/app/orchestration/language") {
-      const body = JSON.parse(options.body);
-      posts.push(body);
-      language = body.language;
-      return { ok: true, json: async () => ({ saved: true, rules_language: language, failures, files: [], bosses: [] }) };
-    }
-    const response = await inner(url, options);
-    if (url !== "/app/orchestration" || options.body) return response;
-    const data = await response.json();
-    return { ok: true, json: async () => ({ ...data, rules_language: language }) };
-  });
-  const box = () => app.run('$("orchestration-language")');
-  const button = (key) => findKey(box(), `rules-language/${key}`);
-  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(setImmediate); };
-  await app.run("loadOrchestration()");
-  app.run("AN.settings.renderRulesLanguage()");
-  assert.equal(box().hidden, false);
-  assert.equal(button("zh").attrs?.["aria-checked"] ?? button("zh")["aria-checked"], "true");
-  button("zh").listeners.click();
-  await settle();
-  assert.deepEqual(posts, [], "the language in use is not written again by its own button");
-  button("en").listeners.click();
-  await settle();
-  assert.deepEqual(posts, [], "selecting a different language must not touch host files");
-  const oldButton = button("en");
-  app.run('window.dispatchEvent({type:"agentnave:language", detail:{language:"en"}})');
-  assert.notEqual(button("en"), oldButton, "refresh localized control labels");
-  await settle();
-  assert.deepEqual(posts, [], "an interface language event must not sync a pending selection");
-  assert.equal(button("en").attrs?.["aria-checked"] ?? button("en")["aria-checked"], "true");
-  button("zh").listeners.click();
-  await settle();
-  assert.deepEqual(posts, [], "reverting a selection must not write either");
-  button("en").listeners.click();
-  button("sync").listeners.click();
-  await settle();
-  assert.deepEqual(posts, [{ language: "en" }]);
-  assert.equal(button("en").attrs?.["aria-checked"] ?? button("en")["aria-checked"], "true");
-  button("sync").listeners.click();
-  await settle();
-  assert.deepEqual(posts, [{ language: "en" }, { language: "en" }]);
-});
 
 test("both shared samples of seats.json read as saved, and a valid one goes back as it was", async () => {
   const full = JSON.parse(readFileSync(`${FIXTURES}/seats/valid-full.json`, "utf8"));
