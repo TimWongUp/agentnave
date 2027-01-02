@@ -3499,6 +3499,11 @@ test("only Sync writes the selected rules language, independently of the interfa
   button("en").listeners.click();
   await settle();
   assert.deepEqual(posts, [], "selecting a different language must not touch host files");
+  const oldButton = button("en");
+  app.run('window.dispatchEvent({type:"agentnave:language", detail:{language:"en"}})');
+  assert.notEqual(button("en"), oldButton, "refresh localized control labels");
+  await settle();
+  assert.deepEqual(posts, [], "an interface language event must not sync a pending selection");
   assert.equal(button("en").attrs?.["aria-checked"] ?? button("en")["aria-checked"], "true");
   button("zh").listeners.click();
   await settle();

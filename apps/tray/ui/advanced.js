@@ -479,6 +479,7 @@
     }
   }
 
+  window.addEventListener("agentnave:language", renderRulesLanguage);
   function renderRulesLanguage() {
     const box = $("orchestration-language");
     const current = pendingRulesLanguage || orchestration?.rules_language;
