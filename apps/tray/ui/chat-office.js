@@ -2212,6 +2212,7 @@ const Orbit = (() => {
   // All fans `dt` seconds on, or at once where they belong. Says whether any still moves.
   function fanning(dt, free) {
     let busy = false;
+    if (!OfficeGears.fan()) return busy; // another theme while nobody saw the floor: `spread` lets go of them as it is laid out again
     for (const [node, fan] of fans) {
       if (fan.still) continue;
       // A frame that took long, as the one that makes somebody does, is not made up for: that would be a leap.
@@ -2310,7 +2311,8 @@ const Orbit = (() => {
     // While the camera is on its way only someone who has no place yet is worth laying out for;
     // but its name is put as it stands there again, for updateDesk and ChatSwarm have just written it anew.
     // In tide and in fan that is whoever joins a team or leaves it as well, or the number of the others: the water and the fan do not wait for the camera.
-    const fresh = (node) => node.classList.contains("pod") && (OfficeGears.fan() ? !mustered(node) : OfficeGears.wet() && (crowd(node).some((desk) => !desk.gear) || Boolean(countOf(node)) !== Boolean(node.rest)));
+    // And so is a team that was a fan until this moment: its springs would go on drawing leaves into the other theme's wheels.
+    const fresh = (node) => node.classList.contains("pod") && (OfficeGears.fan() ? !mustered(node) : fans.has(node) || OfficeGears.wet() && (crowd(node).some((desk) => !desk.gear) || Boolean(countOf(node)) !== Boolean(node.rest)));
     owed = Boolean(gliding) && all.length === placed.size && all.every((node) => placed.has(node)) && !blocks.some(fresh);
     if (owed) {
       standNames(blocks);

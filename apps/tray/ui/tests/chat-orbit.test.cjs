@@ -3979,6 +3979,25 @@ test("in fan whoever leaves closes where they stood, out of everyone's reach, an
   assert.ok(more.hidden && !more.hasAttribute("data-gone"));
 });
 
+test("another theme while a team in fan moves and the camera is on its way: what comes and goes is settled at once, and no wheel of the other theme is drawn as a leaf", () => {
+  const drawing = (o) => o.pod("t").querySelectorAll(".worker").map((n) => n.gear.b.querySelectorAll("path").map((path) => path.getAttribute("d")));
+  for (const theme of ["clockwork", "tide"]) for (const away of [false, true]) {
+    const o = fanned(["w1", "w2", "w3", "w4"]), then = office({ theme, motion: true });
+    o.draw(crewed(["w1", "w3", "w4", "w5"]));
+    o.fire(o.node("t"), "click");
+    o.run(FRAME * 2);
+    assert.ok(traces(o).length && o.el.floor.querySelectorAll("[data-gone]").length, `${theme}: on the way`);
+    if (away) Object.defineProperty(o.el.office, "clientWidth", { value: 0, configurable: true }); // another page lies where the floor was
+    o.look(theme);
+    if (away) { o.run(FRAME * 20); delete o.el.office.clientWidth; o.draw(); }
+    assert.deepEqual(traces(o).map((n) => n.className), [], `${theme}: at once`);
+    o.run(FRAME * 20);
+    then.draw(crewed(["w1", "w3", "w4", "w5"]), true);
+    assert.deepEqual(drawing(o).map((paths) => paths.length), drawing(then).map((paths) => paths.length), theme);
+    assert.deepEqual(new Set(drawing(o).flat()), new Set(drawing(then).flat()), `${theme}: everyone's wheel is as on a page that opens in it`);
+  }
+});
+
 test("in fan whoever is still closing has no say any more in what the line to their team tells", () => {
   const o = office({ theme: "fan", motion: true }), at = (keys, busy) => { const c = crewed(keys); return { ...c, desks: c.desks.map((d) => ({ ...d, asking: 0, status: d.key === busy ? "running" : "idle" })) }; }, line = () => o.el.wires.children.map((n) => n.className).filter((name) => /run/.test(name)).length;
   o.draw(at(["w1", "w2", "w3"], "w3"), true);
