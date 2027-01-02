@@ -3,7 +3,7 @@
 
 use super::CallFailure;
 use super::store::{self, Target};
-use crate::preferences::general::text;
+use crate::preferences::general::{current_language, text};
 use chrono::NaiveDate;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -156,6 +156,7 @@ fn run_arguments(job: &Job, day: &str, bot: Option<&str>, scope: &str) -> Value 
         "bot": bot,
         "scope": scope,
         "prefilter": job.prefilter,
+        "lang": current_language(),
         "manager_session_id": MANAGER_SESSION,
     });
     if job.idle_minutes > 0 {
