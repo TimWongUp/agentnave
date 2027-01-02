@@ -57,7 +57,7 @@ In Settings → Review, enable reviews per app and choose reviewers separately f
 
 In any member’s conversation, each task bubble shows tool progress, interim output, the final result and delivery updates by turn. Details vary by CLI. The office is read-only. Send follow-ups and handle approvals in your original assistant.
 
-Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md) (guide in Chinese).
+Each AI has its own cartoon character that works at a desk and walks into meetings. Click one to read the full conversation. You can also [use your own characters](docs/custom-characters.md).
 
 The office comes in two looks, which you can switch in Settings → General. Clockwork is a running clock with everyone standing in meshing gears. Tide is water at night, with ripples around everyone and tonight’s moon on the supervisor’s dial.
 
@@ -156,7 +156,7 @@ Or send this to your AI assistant and it will follow the full guide:
 Follow https://github.com/TimWongUp/agentnave/blob/v1.22.1/docs/installation.md to install AgentNave v1.22.1 for me
 ```
 
-For a Linux server without a desktop, see the [headless Linux guide](docs/linux-headless.md) (in Chinese).
+For a Linux server without a desktop, see the [headless Linux guide](docs/linux-headless.md).
 
 ### Updating
 

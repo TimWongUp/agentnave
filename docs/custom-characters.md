@@ -1,25 +1,27 @@
-# 自制与更换办公室 CSS 小人教程
+# Custom CSS characters guide
 
-AgentNave 托盘应用的办公室与菜单栏面板支持在「设置 → 角色形象」切换两种小人渲染方式：
+**English** | [中文](custom-characters.zh.md)
 
-1. **CSS 小人（默认）**：开箱即用，包含 12 个模型家族角色与 1 个「新同事」（`default`），自带眨眼、呼吸、部件摆动与飘出小图标等 CSS 动画；支持按模型家族单独替换为你自制的 27 张 WebP 小人。
-2. **双档选装视频小人包（macOS 约 `180.4 MB` / `525.9 MB`，Windows 与 Linux 约 `105.9 MB` / `308.4 MB`）**：在「设置 → 角色形象」中一键下载安装 `272p` 或 `544p` 官方视频包后，即可在「显示方式」中切换启用。视频小人在办公室窗口打开时会持续解码透明视频，比 CSS 小人多占用约 150–300 MB 内存与一定 GPU/CPU（`544p` 约为 `272p` 的两倍）；关闭或隐藏办公室窗口、滚出屏幕或开启「减少动效」时会自动释放解码器。
+The AgentNave tray app's office and menu bar panel support two character rendering modes under **Settings → Characters**:
 
-**两者的关系**：
-- 「CSS 小人（按模型家族更换）」只替换 **CSS 小人** 方式下对应模型家族的立绘与头像。
-- 当「显示方式」选为 **视频 272p** 或 **高清视频 544p** 时，所有角色统一播放内置视频包；切回 **CSS 小人** 时，已替换的模型家族照常显示你上传的自定义 CSS 小人，点击「恢复默认」则回到内置 CSS 小人。
+1. **CSS characters (default)**: Ready out of the box, with 12 model-family characters plus 1 Newcomer (`default`), built-in CSS animations for blinking, breathing, swaying parts, and floating icons, and per-family replacement with your own 27 WebP sprites.
+2. **Optional video character packs (two tiers: ~`180.4 MB` / `525.9 MB` on macOS, ~`105.9 MB` / `308.4 MB` on Windows and Linux)**: Download and install the `272p` or `544p` official video pack in one click under **Settings → Characters**, then switch **Display mode** to enable it. Video characters continuously decode alpha video while the office window is open, using ~150–300 MB more memory and extra GPU/CPU than CSS characters (`544p` uses roughly twice as much as `272p`). Decoders are released automatically when the office window is closed or hidden, scrolled offscreen, or when **Reduce motion** is enabled.
+
+**How the two modes interact**:
+- **Custom CSS characters (per model family)** only replaces the sprites and avatars used in **CSS** display mode for that model family.
+- When **Display mode** is set to **Video 272p** or **HD video 544p**, every character plays the built-in video pack. Switching back to **CSS** restores any custom CSS sets you imported, and clicking **Restore default** returns that family to its built-in CSS character.
 
 ---
 
-## 一、目录结构与 27 张 WebP 规格
+## 1. Folder structure and 27-WebP specification
 
-在「设置 → 角色形象 → CSS 小人（按模型家族更换）」点击对应家族的 **更换小人**，选择包含 `s/`、`m/`、`h/` 三个子文件夹的目录（或直接包含这三个子文件夹的上一级目录）。应用会在本地解码校验全部 27 张图的尺寸与格式，全部通过后才会原子替换，不会出现半套混用的情况。
+In **Settings → Characters → Custom CSS characters (per model family)**, click **Replace character** on a family and select a folder that contains the `s/`, `m/`, and `h/` subfolders (or a parent folder directly containing those three subfolders). The app decodes and validates the format and dimensions of all 27 images locally before replacing the set atomically, so you will never end up with a half-replaced set.
 
-所选文件夹内必须包含以下 **27 个 `.webp` 文件**（正方形、真透明底、单张文件大小 **≤ 1 MB**）：
+The selected folder must contain the following **27 `.webp` files** (square, true transparent background, **≤ 1 MB** per file):
 
 ```text
 my-character/
-├── s/                  # 工位与会议室立绘（266×266，共 10 张）
+├── s/                  # Office desk and meeting room sprites (266×266, 10 files)
 │   ├── idle.webp
 │   ├── blink.webp
 │   ├── working.webp
@@ -30,10 +32,10 @@ my-character/
 │   ├── sad.webp
 │   ├── walk-1.webp
 │   └── walk-2.webp
-├── m/                  # 中尺寸预览立绘（320×320，共 10 张，状态同 s/）
+├── m/                  # Medium preview sprites (320×320, 10 files, same states as s/)
 │   ├── idle.webp
-│   └── ...（共 10 张）
-└── h/                  # 菜单栏与列表圆形头像（96×96，共 7 张，无 sad/walk）
+│   └── ... (10 files total)
+└── h/                  # Menu bar and list circular avatars (96×96, 7 files, no sad/walk)
     ├── idle.webp
     ├── blink.webp
     ├── working.webp
@@ -43,29 +45,29 @@ my-character/
     └── sleep.webp
 ```
 
-| 子目录 | 分辨率 | 张数 | 状态文件名 | 用途 |
+| Subfolder | Resolution | Count | State filenames | Usage |
 | :--- | :--- | :--- | :--- | :--- |
-| `s/` | `266×266` | 10 | `idle`、`blink`、`working`、`speaking`、`review`、`done`、`sleep`、`sad`、`walk-1`、`walk-2` | 办公室工位与会议室席位 |
-| `m/` | `320×320` | 10 | 同上 10 个状态 | 外观设置页预览与中尺寸立绘 |
-| `h/` | `96×96` | 7 | `idle`、`blink`、`working`、`speaking`、`review`、`done`、`sleep` | 菜单栏面板与头像徽章 |
+| `s/` | `266×266` | 10 | `idle`, `blink`, `working`, `speaking`, `review`, `done`, `sleep`, `sad`, `walk-1`, `walk-2` | Office desks and meeting seats |
+| `m/` | `320×320` | 10 | Same 10 states as above | Settings preview and medium sprites |
+| `h/` | `96×96` | 7 | `idle`, `blink`, `working`, `speaking`, `review`, `done`, `sleep` | Menu bar panel and avatar badges |
 
 ---
 
-## 二、AI 生图规范与提示词模板
+## 2. AI image generation rules and prompt template
 
-### 1. 立绘绘制与舞台对齐规范
+### 1. Sprite drawing and stage alignment rules
 
-- **真透明底 PNG 原图**：生成或绘制原图时直接输出带 Alpha 通道的真透明底正方形 PNG（建议 `1024×1024`），人物之外完全透明，避免白底或色底事后抠图残留白边。
-- **舞台与桌椅对齐**：工位按「椅子 → 角色 → 桌子 → 笔记本」四层叠放：
-  - 头顶（发顶，不含高出的角或耳朵）建议落在画面高度约 `12%` 处，鞋底落在约 `97.8%` 处。
-  - `idle`、`blink`、`sleep` 为安静坐姿，双手揣进口袋或缩进袖口（不露手），避免与桌面合上的笔记本穿插。
-  - `working`、`speaking`、`review`、`done`、`sad` 的手部动作或小道具抬高到桌面高度以上，避免被前方的办公桌挡住。
-  - `walk-1`、`walk-2` 为去会议室时的正面迈步两帧，鞋底高度与坐姿保持一致。
-- **头部头像裁切框（`h/`）**：同一个角色的 7 张 `h/<状态>.webp` 使用**同一个正方形裁切框**裁出头部与面部表情，切换状态时头像不会跳动。
+- **True transparent PNG source**: Output square RGBA PNGs with a true alpha channel directly (`1024×1024` recommended), fully transparent outside the character. Avoid generating on a white or colored background and cutting it out later, which leaves halo fringes.
+- **Stage and desk alignment**: Each desk stacks four layers: chair → character → desk → laptop:
+  - Place the top of the hair (excluding tall horns or ears) at ~`12%` from the top edge, and the shoe soles at ~`97.8%` from the top edge.
+  - `idle`, `blink`, and `sleep` should be quiet seated poses with hands tucked into pockets or sleeves (not visible), so they do not clip through the closed laptop on the desk.
+  - `working`, `speaking`, `review`, `done`, and `sad` should raise hands and props above desk height so the desk in front does not cover them.
+  - `walk-1` and `walk-2` are two front-facing walking frames used when heading to a meeting room; keep the shoe soles at the same height as the seated poses.
+- **Head avatar crop box (`h/`)**: Crop all 7 `h/<state>.webp` avatars for the same character using the **exact same square crop box** around the head and face so the avatar does not jump when switching states.
 
-### 2. 提示词模板
+### 2. Prompt template
 
-可将以下提示词模板交给支持透明底生图的图像模型或 Agent，一次性生成同一角色的 10 张状态原图（`idle.png` … `walk-2.png`）：
+Pass the following prompt template to an image model or Agent that supports transparent-background generation to produce all 10 state source PNGs (`idle.png` … `walk-2.png`) for the same character:
 
 ```text
 2D flat cel-shaded chibi anime character sprite, full body, front-facing, centered in a 1024x1024 square canvas, true transparent background (RGBA PNG).
@@ -85,14 +87,14 @@ Generate 10 state frames for the same character:
 
 ---
 
-## 三、一键裁切导出 27 张 WebP 脚本
+## 3. One-click Python script to export 27 WebPs
 
-准备好 10 张正方形透明底 PNG 原图（命名为 `idle.png`、`blink.png`、`working.png`、`speaking.png`、`review.png`、`done.png`、`sleep.png`、`sad.png`、`walk-1.png`、`walk-2.png`）后，可用以下 Python（Pillow）脚本一次性导出符合校验要求的 `s/`、`m/`、`h/` 文件夹：
+Once your 10 square transparent PNG source files (`idle.png`, `blink.png`, `working.png`, `speaking.png`, `review.png`, `done.png`, `sleep.png`, `sad.png`, `walk-1.png`, `walk-2.png`) are in one folder, run this Python (Pillow) script to export the validated `s/`, `m/`, and `h/` folders in one go:
 
 ```python
 #!/usr/bin/env python3
-"""从 10 张正方形透明底 PNG 原图生成单个模型家族的 27 张 s/m/h WebP。
-用法: python build_css_character.py <原图目录> <输出目录> [头部框 left,top,size 占原图比例，默认 0.22,0.06,0.56]
+"""Generate 27 s/m/h WebP files for one model family from 10 square transparent PNGs.
+Usage: python build_css_character.py <input_png_dir> <output_dir> [head_box: left,top,size as ratios, default 0.22,0.06,0.56]
 """
 
 import sys
@@ -123,5 +125,5 @@ for state in STATES_10:
             out_dir / "h" / f"{state}.webp", "WEBP", quality=92, method=6
         )
 
-print(f"已生成 27 张 WebP -> {out_dir}")
+print(f"Generated 27 WebPs -> {out_dir}")
 ```

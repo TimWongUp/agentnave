@@ -1,47 +1,49 @@
-# 无头 Linux 宿主接入指引（v1.22.1，bot 作主管）
+# Headless Linux host setup guide (v1.22.1, bot as supervisor)
 
-> 草稿。适用对象：跑在无图形界面 Linux 上的 bot（例如 Grok Bot），只能通过 **MCP stdio 连接器** 和 **shell** 接入 AgentNave，没有托盘 App。
-> 托盘 App 平时替你写的配置文件，本文教你手写；每个字段都注明出处（适用于 1.22.1）。
+**English** | [中文](linux-headless.zh.md)
 
-## 0. 心智模型
+> Draft. Target audience: bots running on headless Linux without a desktop environment (such as Grok Bot) that can only connect to AgentNave via an **MCP stdio connector** and **shell**, with no tray App.
+> This guide shows how to hand-write the config files normally managed by the tray App, noting the source of every field (for v1.22.1).
 
-- `agentnave-mcp` 是 stdio MCP 服务（`pyproject.toml` → `agentnave-mcp = "agentnave.relay:main"`），由宿主（bot）按需拉起。
-- 数据根目录 `~/.agentnave/`，可用环境变量 `AGENTNAVE_DATA_DIR` 改（`src/agentnave/members.py` `data_root()`）。
-- 服务**只读不写** App 的配置文件（`members.py` 文件头：“never create or modify the data root”）；文件缺失＝未配置（在 `v1.22.1` 之后的版本中，缺 `members.json` 时服务会按本机 `PATH` 只读探测已安装的内置 CLI 回退，不创建任何配置文件、也不启动 CLI 验证登录，`list_members()` 返回 `providers`、`discovery` 与 `login_verified: false`，`list_members(provider=...)` 对已探测 CLI 标注 `login_verified: false`，此时显式传 `provider` 派活、显式传 `members` 开会和 `handoff` 均可直接工作）；文件损坏＝报错并提示 `Repair it in the AgentNave App, or fix or remove <文件完整路径>.`（`<文件完整路径>` 会替换为实际路径），绝不静默回退——在 Linux 上可手动修复 JSON；删除会恢复未配置状态，需先确认影响。
-- **重要**：派出的 CLI 进程挂在这个 MCP 会话上。stdio 客户端退出，任务会变成 `cancelled` 或 `interrupted (server_restarted)`。所以 `start_agent` 和 `wait` 必须在同一个连接里完成（Grok Bot 的情况见 §6.7）。
+## 0. Mental model
 
-## 1. 安装
+- `agentnave-mcp` is a stdio MCP server (`pyproject.toml` → `agentnave-mcp = "agentnave.relay:main"`), launched on demand by the host (bot).
+- The data root defaults to `~/.agentnave/` and can be changed via the `AGENTNAVE_DATA_DIR` environment variable (`src/agentnave/members.py` `data_root()`).
+- The service **reads but never writes** App config files (`members.py` header: "never create or modify the data root"). A missing file means unconfigured (in releases after `v1.22.1`, when `members.json` is absent, the service falls back to read-only `PATH` detection of installed built-in CLIs without creating config files or launching CLIs to verify sign-in; `list_members()` returns `providers`, `discovery`, and `login_verified: false`, and `list_members(provider=...)` marks detected CLIs with `login_verified: false`, allowing explicit `provider` tasks, explicit `members` meetings, and `handoff` to run directly). A corrupted file returns an error with `Repair it in the AgentNave App, or fix or remove <full file path>.` (with `<full file path>` replaced by the actual path) and never falls back silently—on Linux, fix the JSON manually; removing the file restores the unconfigured state, so confirm the impact first.
+- **Important**: Dispatched CLI processes live under this MCP session. When the stdio client exits, running tasks become `cancelled` or `interrupted (server_restarted)`. Therefore `start_agent` and `wait` must run within the same connection (see §6.7 for Grok Bot).
+
+## 1. Installation
 
 ### 1.1 AgentNave
 
 ```bash
 uv tool install --force --python 3.12 "git+https://github.com/TimWongUp/agentnave.git@v1.22.1"
-which agentnave-mcp      # 一般是 ~/.local/bin/agentnave-mcp
+which agentnave-mcp      # usually ~/.local/bin/agentnave-mcp
 ```
 
-无 App 的 Linux 安装没有自动预检，升级前请先结束在途任务，升级后按 §2.2 重连 MCP。v1.19.1 是过渡版本，仍保留旧 Bot、总管和房间入口；v1.20.1 起撤掉房间发话、总管和下级派活，`bots.json` 的旧字段 `team`、`steward_enabled`（以及 `bot-rooms.json` 的 `lead_bot`）只为兼容读取，`start_bot` 照常可用，升级前请先在 v1.19.1 收完下级派活的结果；从 v1.19.0 或更早版本升级，先装 v1.19.1 收尾，从 v1.19.0 之前的版本升级还应先读 v1.19.0 的升级说明。`bots.json` 升到 v3 要由托盘完成，无 App 的安装里 v1 员工仍可派发，但不会写入新经验，详见 [v1.22.1 升级说明](releases/v1.22.1.md)、[v1.21.0 升级说明](releases/v1.21.0.md)、[v1.20.3 升级说明](releases/v1.20.3.md) 与 [v1.20.1 升级说明](releases/v1.20.1.md)。
+Headless Linux installs have no automatic preflight check: finish in-flight tasks before upgrading, then reconnect MCP per §2.2. `v1.19.1` is the transition release that still keeps legacy bots, steward, and room entry points; starting in `v1.20.1`, room posting, steward, and sub-delegation are removed, legacy `bots.json` fields `team` and `steward_enabled` (and `lead_bot` in `bot-rooms.json`) are read only for compatibility, and `start_bot` keeps working—finish collecting sub-delegation results on `v1.19.1` before upgrading. When upgrading from `v1.19.0` or earlier, install `v1.19.1` first to wrap up; from earlier than `v1.19.0`, also read the `v1.19.0` release notes. Upgrading `bots.json` to v3 is handled by the tray app; on headless installs, v1 specialists can still be dispatched but do not write new experience. See [v1.22.1 release notes](releases/v1.22.1.md), [v1.21.0 release notes](releases/v1.21.0.md), [v1.20.3 release notes](releases/v1.20.3.md), and [v1.20.1 release notes](releases/v1.20.1.md).
 
-自带的 skill 随包安装在 `~/.local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave/skills/`（`pyproject.toml` 的 force-include 段）。
+Bundled Skills are installed with the package under `~/.local/share/uv/tools/agentnave/lib/python3.12/site-packages/agentnave/skills/` (`pyproject.toml` force-include section).
 
-### 1.2 CLI 前置条件（按需装，至少一个）
+### 1.2 CLI prerequisites (install as needed, at least one)
 
-| CLI | 安装 | 登录 / 备注 |
+| CLI | Install | Sign-in / notes |
 |---|---|---|
-| Pi | 按 Pi 官方说明安装 | 模型写成 `provider/model`，例如 `opencode-go/deepseek-v4.1-flash`；Pi 没有审批环节（`members.py` `PERMISSION_TIERS` 注释） |
-| CodeBuddy | `npm i -g @tencent-ai/codebuddy-code` | `codebuddy` 首次登录要用微信扫码，需要有人看屏幕；登录数据在 `~/.codebuddy`。用 `-p/--print` 非交互运行；可用模型见 `codebuddy --help` 的 `--model` 一行 |
-| DeepSeek Harness (dsh) | `npm i -g @deepseek-ai/dsh` | **需要 Node ≥ 22.19**。系统 Node 太旧时，单独装一份到 `~/.local/node`，并把 `node/npm/npx` 软链到 `~/.local/bin`（要排在 PATH 前面）。Key 写到 `$DSH_HOME/.env`（默认 `~/.dsh/.env`）：`DEEPSEEK_API_KEY=...`，`chmod 600`，**不要 echo 出来**。默认模型看 `dsh --profile headless --dump-config` 里的 `agent-default-model` |
-| Codex | `npm i -g @openai/codex` | `codex login`（ChatGPT 账号）；见 §8.2 |
-| Antigravity | 官方安装 | 部分地区不可用，见 §8.3 |
+| Pi | Follow Pi official docs | Models use `provider/model`, e.g., `opencode-go/deepseek-v4.1-flash`; Pi has no approval prompt (`members.py` `PERMISSION_TIERS` comment) |
+| CodeBuddy | `npm i -g @tencent-ai/codebuddy-code` | First-time `codebuddy` sign-in uses WeChat QR scan, requiring someone to view the screen; credentials live in `~/.codebuddy`. Runs non-interactively via `-p/--print`; see `--model` in `codebuddy --help` for available models |
+| DeepSeek Harness (dsh) | `npm i -g @deepseek-ai/dsh` | **Requires Node ≥ 22.19**. If system Node is too old, install a standalone copy in `~/.local/node` and symlink `node`/`npm`/`npx` into `~/.local/bin` (ahead in `PATH`). Write your key to `$DSH_HOME/.env` (default `~/.dsh/.env`): `DEEPSEEK_API_KEY=...`, `chmod 600`, **never echo it**. Check `agent-default-model` in `dsh --profile headless --dump-config` for the default model |
+| Codex | `npm i -g @openai/codex` | `codex login` (ChatGPT account); see §8.2 |
+| Antigravity | Official installer | Unavailable in some regions; see §8.3 |
 
-npm 全局目录若无写权限：`npm config set prefix ~/.local`。
+If the global npm prefix is not writable: `npm config set prefix ~/.local`.
 
-装完先各自在 shell 里直接跑一次，确认 CLI 本身能答，再接 AgentNave。
+After installing each CLI, run it once directly in the shell to confirm it responds before wiring it into AgentNave.
 
-## 2. 把 bot 接成 MCP 宿主
+## 2. Connect the bot as an MCP host
 
-### 2.1 stdio 连接器
+### 2.1 stdio connector
 
-在 bot 的连接器配置里加一个 stdio 服务器：
+Add a stdio server in the bot's connector config:
 
 ```json
 {
@@ -51,84 +53,84 @@ npm 全局目录若无写权限：`npm config set prefix ~/.local`。
 }
 ```
 
-可选环境变量（`src/agentnave/host.py` `detect_host()`、`mcp_runtime.py` `_read_excluded_providers()`）：
+Optional environment variables (`src/agentnave/host.py` `detect_host()`, `mcp_runtime.py` `_read_excluded_providers()`):
 
-- `AGENTNAVE_HOST`：宿主名，只能取 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`。bot 不属于这些，**不要设**；这时 `list_members` 报 `"host_source":"unknown"`，属正常。（`grok` 指 Grok CLI，不是 Grok Bot。）
-- `AGENTNAVE_HOST_SESSION_ID`：当前聊天的会话 ID，优先于宿主原生环境变量；只能按聊天注入，不能给多个聊天共用同一个值。设置后可省略调用中的 `manager_session_id`。
-- `AGENTNAVE_HOST_APP`：App 的接入行身份，没有 App 就不设（见 §3.4）。
-- `AGENTNAVE_EXCLUDED_PROVIDERS=codex,antigravity`：在 task 模式下禁止这些 CLI，是暂停 CLI 的另一种做法；与 `AGENTNAVE_HOST` 相同的项不起作用。
-- `AGENTNAVE_DATA_DIR`：改数据根目录。
+- `AGENTNAVE_HOST`: Host name; only `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode` are valid. A bot is none of these—**do not set it**; `list_members` reporting `"host_source":"unknown"` is expected (`grok` refers to Grok CLI, not Grok Bot).
+- `AGENTNAVE_HOST_SESSION_ID`: Current chat's session ID, taking precedence over host native env vars. Must be injected per chat—never share one value across chats. When set, `manager_session_id` can be omitted from tool calls.
+- `AGENTNAVE_HOST_APP`: App host-row identifier; leave unset when there is no App (see §3.4).
+- `AGENTNAVE_EXCLUDED_PROVIDERS=codex,antigravity`: Disallows these CLIs in `task` mode as an alternative way to pause them; entries matching `AGENTNAVE_HOST` have no effect.
+- `AGENTNAVE_DATA_DIR`: Overrides the data root.
 
-### 2.2 升级与重连
+### 2.2 Upgrading and reconnecting
 
-升级前先等任务结束并收取结果。用 App 安装的新版服务，需让宿主重连 AgentNave MCP 或新开会话才会生效；没有 App、用 §1.1 的 `uv tool install --force` 原地升级时，中继会在空闲时自动切换。工具 schema 有变化时，中继会通知宿主刷新，不按协议版本区分。若宿主仍用旧 schema，先重连，再用 `list_members` 检查；不必例行删除连接器。
+Wait for tasks to finish and collect results before upgrading. When upgrading via the App, reconnect AgentNave MCP or open a new chat in the host for the new service to take effect. Without the App, an in-place `uv tool install --force` (§1.1) lets the relay hot-swap automatically when idle. When tool schemas change, the relay notifies the host to refresh regardless of protocol version. If the host still uses an old schema, reconnect and check with `list_members`; there is no need to routinely remove the connector.
 
-**从 1.0 以前升级：先断开所有使用同一数据目录的旧服务连接，再备份整个数据目录，然后升级、重连。** 新服务首次打开会话库（包括只读调用）时会把它单向迁移到 v3（新增 `workspaces.origin`），迁移会删除旧身份记录及其关联数据和席位目录（没有聊天身份，或聊天身份不以 `s-` 开头的记录），这些记录不会保留展示。若仍有旧版会话被占用，迁移会被阻止，断开旧服务后重连即可重试。迁移期间不要让旧服务继续连接，迁移后的库也不能再供旧服务使用。重连会结束该连接上仍在运行的任务。
+**Upgrading from before 1.0: disconnect all old service connections using the same data directory, back up the entire data directory, then upgrade and reconnect.** The first time the new service opens the database (including read-only calls), it performs a one-way migration to v3 (adding `workspaces.origin`), deleting legacy identity records and their associated data and seat directories (records without a chat identity or whose chat identity does not start with `s-`); these records are not kept for display. If an old session still holds a lock, migration is blocked—disconnect old services and reconnect to retry. Do not keep old services connected during migration, and do not point old services at the migrated database afterward. Reconnecting ends any tasks still running on that connection.
 
-**从 v1.12 升级：** 先断开所有使用同一数据目录的旧服务连接并备份整个数据目录，再升级、重连。新服务首次打开 v2 库（包括只读调用）时同样单向迁移到 v3，之后 v1.12 及更早版本的服务与 App 不能再读写该库；要回退到 v1.12，须先断开所有使用该数据目录的新服务连接并还原升级前的备份。
+**Upgrading from v1.12:** Disconnect all old service connections using the same data directory and back up the entire data directory before upgrading and reconnecting. The first time the new service opens a v2 database (including read-only calls), it likewise performs a one-way migration to v3, after which v1.12 and earlier services and Apps can no longer read or write it. To roll back to v1.12, disconnect all new service connections on that data directory and restore the pre-upgrade backup.
 
 ### 2.3 manager_session_id
 
-`start_agent`、`run_round`，以及交出（`handoff(release=true)`）或接手（`handoff(workspace_id=...)`）工作区时，需要聊天身份：传 `manager_session_id`，或由 §2.1 的环境变量提供。无参 `handoff()` 只查询待接手列表，不需要它。`wait` 指定 `ids` 时会忽略 `manager_session_id`；省略 `ids` 时，它才用于筛选当前服务的收件箱。服务对未知宿主的提示（`manager_identity.py` `session_id_hint`）是：先从宿主上下文或 shell 读取本对话的原生会话 ID；**宿主一个都没提供时，生成一个 UUID，并在这个对话里一直用它**。
+`start_agent`, `run_round`, and workspace handoff release (`handoff(release=true)`) or claim (`handoff(workspace_id=...)`) require a chat identity: pass `manager_session_id` or provide it via the env var in §2.1. Calling `handoff()` with no arguments only lists claimable workspaces and does not need it. `wait` ignores `manager_session_id` when `ids` is passed; only when `ids` is omitted does it filter the current service's inbox. For unknown hosts, the service hint (`manager_identity.py` `session_id_hint`) is: read the native session ID from host context or shell first; **if the host provides none, generate a UUID and reuse it for the entire conversation**.
 
-bot 一般拿不到原生会话 ID，所以：
+Bots typically cannot read a native session ID, so generate one once:
 
 ```bash
-python3 -c "import uuid;print(uuid.uuid4())"   # 只生成一次
+python3 -c "import uuid;print(uuid.uuid4())"   # generate once
 ```
 
-为每个聊天保存各自的 UUID，并在该聊天的调用中复用；不同聊天不能共用，调用时也不能重新生成，否则收件箱、续接和交接都会对不上。
+Save one UUID per chat and reuse it on every call in that chat; never share across chats or regenerate per call, or inbox filtering, continuations, and handoffs will mismatch.
 
-## 3. 不用 App，手写配置
+## 3. Hand-writing config without the App
 
-> 在 `v1.22.1` 之后的版本中，如果只想先冷启动试用，可以暂不写 `members.json`：服务会只读探测本机 `PATH` 中已安装的受支持 CLI（不写盘、不验证登录），显式指定 `provider` 派活或显式传 `members` 开会即可运行。需要默认模型、白名单、分工工位或默认会议席位时，推荐通过 `agn-setup` Skill 引导完成，或按本节手写。
+> In releases after `v1.22.1`, if you only want a cold-start trial, you can skip writing `members.json`: the service performs read-only `PATH` detection of installed supported CLIs (no writes, no login checks), so dispatching with an explicit `provider` or opening a meeting with explicit `members` works immediately. When you want default models, allowlists, seats, or default meeting rosters, use the `agn-setup` Skill or follow this section.
 
-下面的配置文件都放在数据根目录（默认 `~/.agentnave/`），均为 `version: 1`。设过 `AGENTNAVE_DATA_DIR` 时，连接器也要传入同一目录。动手前先创建目录并备份：
+All config files below live in the data root (default `~/.agentnave/`) with `version: 1`. If `AGENTNAVE_DATA_DIR` is set, pass the same directory to the connector. Create and back up the directory first:
 
 ```bash
 mkdir -p "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
 cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +%m%d%H%M)"
 ```
 
-### 3.1 members.json：组员（`members.py` `MemberFile`/`CLIConfig`/`ModeCLI`/`MemberConfig`，严格模式，多写字段会报错）
+### 3.1 members.json: members (`members.py` `MemberFile`/`CLIConfig`/`ModeCLI`/`MemberConfig`, strict schema—extra fields error)
 
 ```jsonc
 {
   "version": 1,
-  "clis": {                         // 各 CLI 已知的模型 → MemberConfig
-    "pi": {"models": {"opencode-go/deepseek-v4.1-flash": {"notes": "评审、小修、测试、读代码"}}},
-    // MemberConfig 可写的字段：efforts[]、effort、options{}（不能放 model/effort）、notes
-    "codebuddy": {"models": {}},    // 空 = 用 CLI 自己的默认模型
+  "clis": {                         // known models per CLI → MemberConfig
+    "pi": {"models": {"opencode-go/deepseek-v4.1-flash": {"notes": "reviews, small edits, tests, reading code"}}},
+    // Allowed MemberConfig fields: efforts[], effort, options{} (cannot contain model/effort), notes
+    "codebuddy": {"models": {}},    // empty = use CLI's own default model
     "deepseek":  {"models": {}}
   },
-  "modes": {                        // 写了某个 mode 就是白名单：没列出的 CLI 在该 mode 下被拒
+  "modes": {                        // listing a mode acts as an allowlist: unlisted CLIs are rejected in that mode
     "task": {
       "pi": {"models": ["opencode-go/deepseek-v4.1-flash"], "default": "opencode-go/deepseek-v4.1-flash"},
-      "codebuddy": {"models": []},  // [] = 不限模型（list_members(provider=...) 显示 any_model）
+      "codebuddy": {"models": []},  // [] = any model (list_members(provider=...) reports any_model)
       "deepseek":  {"models": []}
-      // 不写 codex / antigravity = 暂停它们
+      // omitting codex / antigravity pauses them
     },
-    "discussion": { /* 同上，用于 run_round 会议 */ }
+    "discussion": { /* same structure, used by run_round meetings */ }
   }
-  // "defaults": {mode: {cli: model}} 只用于没写在 modes 里的、不受限的 mode
+  // "defaults": {mode: {cli: model}} applies only to unrestricted modes omitted from modes
 }
 ```
 
-校验规则（`MemberFile.references`）：`models`、`overrides` 和 `default` 里的模型必须先在 `clis.<cli>.models` 里声明。ProviderName 只能取 `antigravity|claude|codebuddy|codex|deepseek|grok|pi|zcode`。
+Validation rules (`MemberFile.references`): every model in `models`, `overrides`, and `default` must first be declared under `clis.<cli>.models`. `ProviderName` accepts only `antigravity|claude|codebuddy|codex|deepseek|grok|pi|zcode`.
 
-`clis.<cli>.allowed_models` 可选，桌面 App 会写：一旦出现就由它决定这个 CLI 能用哪些模型，不再看 `modes.<mode>.<cli>.models`。`null` 表示不限，列表须非空、不重复且都已在 `models` 里声明。
+`clis.<cli>.allowed_models` is optional and written by the desktop App: when present, it controls which models that CLI may use, superseding `modes.<mode>.<cli>.models`. `null` means unrestricted; a list must be non-empty, deduplicated, and contain only models declared in `models`.
 
-### 3.2 编排、工位和决策模型（ADR-0155）
+### 3.2 Orchestration, seats, and decision model (ADR-0155)
 
-无头安装在数据根分别写下面三个文件。升级后重新配置工位，旧 `decision-seats.json` 和 `orchestration.json` 中的工位字段不会被读取。要保留旧决策来源，只把版本和三个 `decision_*` 字段复制到 `decision-model.json`。密钥仍放在 `decision-keys.json`。
+Headless installs write the three files below in the data root. Reconfigure seats after upgrading; legacy `decision-seats.json` and seat fields inside `orchestration.json` are no longer read. To keep an old decision source, copy only `version` and the three `decision_*` fields into `decision-model.json`. Keys still live in `decision-keys.json`.
 
-**orchestration.json** 选择宿主模式，可选 `off`、`meetings`、`split`、`custom`。旧 `parallel` 和 `decision` 按 `split` 处理。可省略会议设置。席位只写 `provider`（可加 `account`）时，模型跟随 `members.json` 的开会设置；要固定模型就加 `"pinned":{"model":"…","effort":"…"}`（`effort` 可省略），备选项同样可写。
+**orchestration.json** chooses the host preset: `off`, `meetings`, `split`, or `custom`. Legacy `parallel` and `decision` are treated as `split`. Meeting settings are optional. When a seat specifies only `provider` (and optional `account`), its model follows the `discussion` config in `members.json`; to pin a model, add `"pinned":{"model":"…","effort":"…"}` (`effort` optional), which is also allowed on fallbacks.
 
 ```json
 {"version":1,"preset":"split","meeting":{"count":3,"seats":[{"provider":"codex"},null]}}
 ```
 
-**seats.json** 决定谁挑工位。默认 `picker=boss`，按 ID 点名。改用 `decision` 后才可传 `seat="auto"` 和 `access`，服务可能把任务简报发送给所选来源。两种选法都能点名。缺少该文件时没有已配工位。
+**seats.json** controls who picks seats. Default is `picker=boss` (named by seat ID). Switching to `decision` enables `seat="auto"` with `access`, in which case the service may send the task prompt to the selected decision provider. Both modes support named seats. When this file is missing, no seats are configured.
 
 ```json
 {
@@ -137,135 +139,135 @@ cp -a "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" "$HOME/agentnave-backup-$(date +
   "random_candidates": false,
   "enabled_roles": ["explorer", "worker"],
   "seats": [
-    {"id":"explorer-easy","kind":"explorer","role":"通用探索","description":"查资料和代码","access":"read","difficulty":"easy","provider":"pi","model":"opencode-go/deepseek-v4.1-flash"},
-    {"id":"worker-hard","kind":"worker","role":"通用执行","description":"改代码和文件","access":"write","difficulty":"hard","provider":"codebuddy","model":"deepseek-v4-pro"},
-    {"id":"s-42","kind":"custom","role":"Rust","description":"修改 Rust 代码","access":"write","difficulty":"hard","provider":"codex","model":"gpt-6.3-astra"}
+    {"id":"explorer-easy","kind":"explorer","role":"General exploration","description":"Search docs and code","access":"read","difficulty":"easy","provider":"pi","model":"opencode-go/deepseek-v4.1-flash"},
+    {"id":"worker-hard","kind":"worker","role":"General execution","description":"Edit code and files","access":"write","difficulty":"hard","provider":"codebuddy","model":"deepseek-v4-pro"},
+    {"id":"s-42","kind":"custom","role":"Rust","description":"Edit Rust code","access":"write","difficulty":"hard","provider":"codex","model":"gpt-6.3-astra"}
   ]
 }
 ```
 
-- 分组卡片的 ID 用目录前缀加难度，例如 `worker-easy`。专项（界面制作、写作、网页调研等）写成 `kind=custom` 的自建卡片，名称、职责与读写自定，同一张卡的各档 `kind`、`role`、`access` 相同。自建工位用唯一 ID，避开分组 ID、`auto`、生图和评审名称。生图卡用 `kind=image`、`access=write`，省略难度，可以有多张、名称各不相同：最早那张的 ID 是 `image-generator`，后加的用随机 ID（避开分组 ID、`auto` 和评审名称），派发时按 ID 点名。
-- `enabled_roles` 只能写 `explorer`、`worker`，省略时两组都开启。旧版的专项分组（`kind` 为 `worker_frontend` 等）新版拒读：有托盘时打开一次新版托盘会自动转成自定义卡片，无托盘环境升级时请把这些卡片的 `kind` 改为 `custom`。`random_candidates` 默认关闭，开启后两种选法与 T3 都在同档可用候选中随机挑选，生图和评审不随机，评审顺序见 §3.3。
-- 工位（`ReviewSeat`）必须有 `provider`、非空的 `model`，`effort` 可选。工位不能写“默认模型”，要填 CLI 实际的模型 ID。
-- 工位可写 `fallbacks`，最多 3 项，每项含 `provider`、`model` 和可选 `effort`；新线程启动前主选不可用时按顺位尝试，显式指定 CLI 或模型、续接及启动后失败不切换。配额硬阻断按 CLI 声明的额度组冷却，无法对应时按模型或 CLI 冷却。
+- Built-in group cards use `<kind>-<difficulty>` IDs such as `worker-easy`. Custom specialties (UI, writing, web research, etc.) use `kind=custom` with custom name, description, and read/write access; all tiers of the same card share `kind`, `role`, and `access`. Give custom seats unique IDs that avoid built-in group IDs, `auto`, image, and review names. Image cards use `kind=image`, `access=write`, and omit `difficulty`; multiple image cards are allowed with distinct names—the first uses ID `image-generator` and additional ones use random IDs (avoiding built-in group IDs, `auto`, and review names), dispatched by ID.
+- `enabled_roles` accepts only `explorer` and `worker`; omitting it enables both. Legacy specialty kinds (such as `worker_frontend`) are rejected by newer builds: opening the new tray app converts them to `custom` cards automatically, while headless upgrades should change their `kind` to `custom`. `random_candidates` is off by default; when on, both picker modes and T3 pick randomly among available candidates in the same tier (image and review seats never randomize; see §3.3 for review order).
+- Every seat (`ReviewSeat`) requires `provider` and a non-empty `model`, with optional `effort`. Seats cannot use "default model"—specify an actual CLI model ID.
+- Seats accept up to 3 `fallbacks`, each with `provider`, `model`, and optional `effort`. When starting a new thread, if the primary candidate is unavailable the service tries fallbacks in order; explicit CLI/model calls, continuations, and post-launch failures do not fall back. Hard quota blocks cool down by the CLI's declared quota group, falling back to model or CLI cooldown if unmapped.
 
-**decision-model.json** 供选位和打分共用。即使由主管点名，也可以配置。示例使用默认来源与模型。
+**decision-model.json** is shared by seat picking and batch scoring. It can be configured even when the supervisor picks seats manually. The example uses the default provider and model:
 
 ```json
 {"version":1,"decision_provider":"gemini","decision_model":"gemini-decision-2"}
 ```
 
-- `decision-model.json` 除版本外只接受 `decision_model`、 `decision_provider`（`gemini`｜`openai`｜`typesafe`｜`openrouter`｜`custom`｜`perplexity`，缺省 `gemini`；已移除的 `ollama` 仍可读取、工位照常可用，但所有决策调用以 `config_error` 拒绝并提示重新选择来源；其他值判为坏文件）与 `decision_base_url`（仅 `custom` 允许且必填；只允许 `https://` 或本机回环地址 `localhost`/`127.0.0.1`/`::1` 上的 `http://`，禁止 userinfo、query 与 fragment，长度不超过 512）。`decision_model` 按来源校验：`gemini` 缺省 `gemini-decision-2`（已保存的 `gemini-decision-1` 照常读取），`openai` 缺省且仅允许 `gpt-6-luna`，`typesafe` 缺省 `jev-1.16.0`（固定版本；已保存的 `jev-1.14.0`、`jev-latest` 照常读取），`openrouter` 缺省 `liquid/d1.3-ultra`（已保存的 `liquid/d1.2-ultra` 照常读取），`perplexity` 缺省 `pplx-decider-v1.3`，`custom` 必填 1–200 位可见 ASCII 模型名。
-- `decision-keys.json`（`{"version": 1, "keys": {"<provider>": "<key>"}}`）：`gemini`、`openai`、`typesafe`、`openrouter`、`perplexity` 必填对应密钥；`custom` 密钥可选（读取 `keys.custom`，缺失时无认证请求，文件损坏仍报 `config_error`）。
-- **无头宿主不要写 `apps` 和 `effective_apps`**：`enabled()` 用 `host.app_id or host.name` 作 key。bot 两者都为空，`apps` 里找不到就回落到 `preset`；但只要文件里有 `effective_apps`，没有 `app_id` 的连接就一律视为关闭（ADR-0041）。
-- 角色键只有通用组 `explorer`、`worker`，专项用 `kind=custom` 的卡片写。每个角色管什么写在 `src/agentnave/orchestration_roles.json` 的 `scope_zh`，`list_members.orchestration.scopes` 会列出开启角色的范围。`worker_code`、`worker_data` 已删除，写了会被 App 拒绝。
-- 每个分组可另写可选的 `medium`，结构同 `easy`/`hard`，派发用连字符形式的工位前缀加 `-medium`（如 `worker-medium`、`explorer-medium`）；没写的分组不提供中等档，派发 `-medium` 会报错。
-- 没有卡片的档位视为未配置。已配置专项所有顺位都不可用时，服务只退到同难度通用工位并返回 `seat_fallback`。自建卡片只读退到探索，可写退到执行。停用分组不能点名。
-- 各档规则文字与拼装顺序随 Python 包发在 `agentnave/orchestration_rules.json`（用 `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'` 查看路径；角色目录数据在同目录 `orchestration_roles.json`）。有 App 时由 App 按其中的 `order.<档位>` 把正文写进宿主的全局规则文件；bot 宿主没有这一步：非只开会档安装 `agn-manager` 后，没有规则块时的默认行为见该 skill 的 [`references/headless.md`](../skills/agn-manager/references/headless.md)；只开会档安装 `agn-meeting`，它没有这个参考文件，须按下述方法手写规则。要让决策模型选位、并行写入由主管判断、有分歧时主动开会、`lead_only`（主管只负责编排）、`boss_core`（主干保守）、「只开会」（`meetings`，对服务算 `orchestration.enabled=false`）或 `meeting`（`count` 为 2–6，`seats` 可选且长度不超过 `count`，每席为 `{"provider": ...}` 或 `null`，模型与档位由服务按开会场景的员工设置补上）默认席位时，须经用户确认后，按 `orchestration_rules.json` 的 `order.<档位>` 从 `sections`、`switches`、`meeting_defaults`、`enabled_roles` 拼出对应文字放进 bot 的指令入口；`orchestration.json` 里的开关字段和 `meeting` 只供 App 生成规则块，bot 不读这些字段，只按指令入口里的文字执行。旧配置里的 `preset: "parallel"` 服务仍可读，行为等同 `split`。只开会档的「主管可主动开会」默认关闭，升级后不再主动开会；要恢复，在 `orchestration.json` 设 `"meetings_options": {"meetings": true}`，并按 `order.meetings` 将对应的开启文字写入 bot 指令入口。
-- 派发：`start_agent(tasks=[{"seat": "explorer-easy", "role": "具体职责", "prompt": ...}], cwd=...)`，不传 `provider`、`access` 和模型，由服务补齐（Explorer 自动 `access=read`）。
+- Besides `version`, `decision-model.json` accepts only `decision_model`, `decision_provider` (`gemini` | `openai` | `typesafe` | `openrouter` | `custom` | `perplexity`, default `gemini`; removed `ollama` remains readable so seats still work, but every decision call fails with `config_error` prompting to pick another provider; other values are rejected as corrupt), and `decision_base_url` (allowed and required only for `custom`; allows only `https://` or `http://` on loopback `localhost`/`127.0.0.1`/`::1`, rejects userinfo/query/fragment, max 512 chars). `decision_model` is validated per provider: `gemini` defaults to `gemini-decision-2` (saved `gemini-decision-1` still reads), `openai` defaults to and only allows `gpt-6-luna`, `typesafe` defaults to `jev-1.16.0` (pinned; saved `jev-1.14.0` and `jev-latest` still read), `openrouter` defaults to `liquid/d1.3-ultra` (saved `liquid/d1.2-ultra` still reads), `perplexity` defaults to `pplx-decider-v1.3`, and `custom` requires a 1–200 char printable ASCII model name.
+- `decision-keys.json` (`{"version": 1, "keys": {"<provider>": "<key>"}}`): required for `gemini`, `openai`, `typesafe`, `openrouter`, and `perplexity`; optional for `custom` (reads `keys.custom`, sending unauthenticated requests when absent; corrupted files still return `config_error`).
+- **Do not write `apps` or `effective_apps` on headless hosts**: `enabled()` keys on `host.app_id or host.name`. A bot leaves both empty and falls back to `preset` when missing from `apps`, but if `effective_apps` is present in the file, any connection without an `app_id` is treated as disabled (ADR-0041).
+- Role keys are only the general groups `explorer` and `worker`; specialties use `kind=custom` cards. Role descriptions live in `scope_zh` of `src/agentnave/orchestration_roles.json`, and `list_members.orchestration.scopes` lists scopes for enabled roles. `worker_code` and `worker_data` were removed and are rejected by the App.
+- Each group may also define an optional `medium` tier (same structure as `easy`/`hard`), dispatched with `<prefix>-medium` (e.g., `worker-medium`, `explorer-medium`); groups without it reject `-medium`.
+- Tiers without cards are unconfigured. When all candidates of a configured specialty are unavailable, the service falls back only to the same-difficulty general seat and returns `seat_fallback` (read-only custom cards fall back to explorer; writable ones fall back to worker). Disabled groups cannot be named.
+- Preset rule texts and assembly order ship inside the Python package at `agentnave/orchestration_rules.json` (find its path with `"$(uv tool dir)/agentnave/bin/python" -c 'from pathlib import Path; import agentnave; print(Path(agentnave.__file__).with_name("orchestration_rules.json"))'`; role catalog data is in `orchestration_roles.json` alongside it). With the App, the App writes the assembled text per `order.<preset>` into each host's global rules file. Bot hosts skip that step: for non-meetings presets with `agn-manager` installed, default behavior without a rules block is defined in [`references/headless.md`](../skills/agn-manager/references/headless.md); the meetings-only preset installs `agn-meeting`, which has no headless reference file and requires writing rules manually as follows. To enable decision-model seat picking, supervisor-judged parallel writes, proactive meetings on disagreement, `lead_only` (supervisor delegates even single-block work), `boss_core` (supervisor keeps core design and mainline code), meetings-only (`meetings`, which sets `orchestration.enabled=false` for the service), or default `meeting` seats (`count` 2–6, optional `seats` up to `count` entries of `{"provider": ...}` or `null`, with models and effort filled from discussion member settings), confirm with the user and assemble the text from `sections`, `switches`, `meeting_defaults`, and `enabled_roles` according to `order.<preset>` in `orchestration_rules.json`, then place it in the bot's instructions entry. Switch fields and `meeting` in `orchestration.json` are only used by the App to generate rules blocks; bots do not read them and follow only their instruction text. Legacy `preset: "parallel"` remains readable and behaves like `split`. In meetings-only mode, proactive supervisor meetings default to off after upgrade; to re-enable, set `"meetings_options": {"meetings": true}` in `orchestration.json` and include the corresponding text per `order.meetings` in the bot's instructions.
+- Dispatching: `start_agent(tasks=[{"seat": "explorer-easy", "role": "specific duty", "prompt": ...}], cwd=...)` without `provider`, `access`, or `model`—the service fills them in (`explorer` sets `access=read` automatically).
 
-### 3.3 review-slots.json：agn-review 评审槽位（ADR-0140）
+### 3.3 review-slots.json: agn-review review slots (ADR-0140)
 
 ```json
 {"version": 1,
  "local": {
    "review-main":   {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
    "review-quick":  {"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"},
-   "review-verify": {"provider": "codebuddy", "model": "<另一个模型>",
+   "review-verify": {"provider": "codebuddy", "model": "<another model>",
                      "fallbacks": [{"provider": "pi", "model": "opencode-go/deepseek-v4.1-flash"}]}
  },
  "t3": {}}
 ```
 
-- 只有 3 个槽位：`review-main`（主审，完整 diff）、`review-quick`（快审，小型局部改动）、`review-verify`（独立验证，高危二意见与整改后反证）。槽位结构与编排工位相同（`provider`、可选 `account`、`model`、`effort`、最多 3 个 `fallbacks`），评审默认优先选择与实现者不同系列的模型，同组按顺位取第一个可用，不随机。
-- 可以只写 `review-main`：没写的 `review-quick`、`review-verify` 由服务继承 `review-main`（`review-verify` 继承时开独立新线程）。已写的槽位全部不可用时服务报错，不退到别的槽位。
-- `review-main` 也没写时，`agn-review` 会从可用组员里自动选一个与作者不同的模型，并在评审记录里注明。
-- `t3` 段只给 T3 Code 用，无头宿主留空对象即可。
-- 旧版的 `review.json`（9 个评审角色）不再写；`review-slots.json` 不存在时服务从旧文件只读推导：`correctness-reviewer` → `review-main`，`correctness-reviewer-easy` → `review-quick`，`adversarial-verifier`／`security-reviewer`／`architecture-reviewer` 中第一个已配的 → `review-verify`。`review-slots.json` 一旦存在就只认它，损坏时报错。
+- There are 3 slots: `review-main` (full diff primary review), `review-quick` (small local changes), and `review-verify` (independent verification, high-risk second opinion, and post-fix verification). Slot structure matches orchestration seats (`provider`, optional `account`, `model`, `effort`, up to 3 `fallbacks`). By default, review prefers a different model family from the author and takes the first available candidate in order without randomization.
+- You may define only `review-main`: omitted `review-quick` and `review-verify` inherit `review-main` (`review-verify` starts an independent fresh thread when inheriting). If all candidates in a configured slot are unavailable, the service errors instead of falling back to another slot.
+- If `review-main` is also omitted, `agn-review` automatically picks an available member from a different model family than the author and notes it in the review record.
+- The `t3` section is only for T3 Code; leave it as an empty object on headless hosts.
+- Legacy `review.json` (9 review roles) is no longer written. When `review-slots.json` does not exist, the service derives slots read-only from the legacy file: `correctness-reviewer` → `review-main`, `correctness-reviewer-easy` → `review-quick`, and the first configured of `adversarial-verifier` / `security-reviewer` / `architecture-reviewer` → `review-verify`. Once `review-slots.json` exists, it is authoritative and errors if corrupted.
 
-可选的 `review-settings.json` 单独保存两个开关，例如 `{"version":1,"auto_depth":true,"prefer_different_family":false}`。开启 `auto_depth` 由决策模型定深，关闭由主管定深，省略则沿用 `seats.json` 的 `picker`。关闭 `prefer_different_family` 后严格按配置顺序选首个可用候选。缺文件等同两个开关都省略，文件损坏时报错。用 `list_members().review_settings` 核对生效值。
+Optional `review-settings.json` stores the two switches separately, e.g., `{"version":1,"auto_depth":true,"prefer_different_family":false}`. Enabling `auto_depth` lets the decision model pick review depth, disabling it lets the supervisor decide, and omitting it follows `picker` in `seats.json`. Disabling `prefer_different_family` strictly picks the first available candidate in configured order. A missing file treats both switches as omitted; a corrupted file errors. Check effective values via `list_members().review_settings`.
 
-### 3.4 permissions.json：权限档位（`members.py` `PermissionFile`/`PERMISSION_TIERS`）
+### 3.4 permissions.json: permission tiers (`members.py` `PermissionFile`/`PERMISSION_TIERS`)
 
 ```json
 {"version": 1, "clis": {"pi": "auto", "codebuddy": "auto", "deepseek": "auto"}}
 ```
 
-- 只有 `auto` 和 `full` 两档，没写的 CLI 按 `full`。用户要求把某个 CLI 改为自动时才写 `auto`。
-- CodeBuddy、DeepSeek、ZCode 的 `auto` 等同完全放开，`list_members` 显示 `full`。Claude、Grok、Codex 和 Antigravity 支持独立的自动档。Antigravity 用 ACP 原生 `auto`，权限请求与原生提问由主管代答。Pi 没有档位。
-- `list_members(provider="all")` 里 7 个有档位的 CLI（claude、grok、codex、codebuddy、deepseek、antigravity、zcode）各带 `permission`，不按已选组员过滤；Pi 无档位、省略该字段。
-- 调用方传了 `PERMISSION_KEYS` 里的任何参数，档位就不再生效，所以 bot 不要自己追加权限参数。
+- Only `auto` and `full` exist; unlisted CLIs default to `full`. Write `auto` only when the user asks to set a CLI to auto.
+- For CodeBuddy, DeepSeek, and ZCode, `auto` is equivalent to full access and `list_members` reports `full`. Claude, Grok, Codex, and Antigravity support a distinct `auto` tier. Antigravity uses native ACP `auto`, forwarding permission prompts and native questions to the supervisor. Pi has no permission tier.
+- In `list_members(provider="all")`, the 7 tiered CLIs (`claude`, `grok`, `codex`, `codebuddy`, `deepseek`, `antigravity`, `zcode`) each include `permission` regardless of selected members; Pi omits the field.
+- Passing any parameter in `PERMISSION_KEYS` overrides the tier, so bots should not append permission flags themselves.
 
-### 3.5 其余可选文件
+### 3.5 Other optional files
 
-- `settings.json`：`{"version":1,"max_running":12}`，同时运行的 CLI 数量上限，取值 1–32，默认 12；`history_retention_days` 取 30、90 或 180，省略或写 `null` 表示永久保留（`read_max_running`、`read_history_retention_days`）；`account_concurrency` 可选，按 CLI 设单账号跨服务进程的并发上限（`{"claude":2,"codex":null}`），取 1–10 或 `null`（不限），未写的 CLI 默认 6（`read_account_concurrencies`）。
-- `cli-defaults.json`：App 检测到的各 CLI 默认模型与可选模型，可以不写。
+- `settings.json`: `{"version":1,"max_running":12}`, maximum concurrent CLI runs (1–32, default 12); `history_retention_days` accepts `30`, `90`, `180`, or omitted/`null` for indefinite retention (`read_max_running`, `read_history_retention_days`); optional `account_concurrency` sets per-CLI single-account concurrency across server processes (`{"claude":2,"codex":null}`, 1–10 or `null` for unlimited, default 6 for unlisted CLIs via `read_account_concurrencies`).
+- `cli-defaults.json`: CLI default and available models detected by the App; optional.
 
-Codex 在非 Git 目录也可直接派发，无需额外配置；1.0 忽略旧的 `cli-options.json`。
+Codex can be dispatched directly in non-Git directories without extra config; 1.0 ignores legacy `cli-options.json`.
 
-配置改完不用重启：派发设置在下次调用时读取，历史清理设置在服务启动或下一轮清理时读取。
+No restart is needed after config edits: dispatch settings are read on the next call, and history retention settings are read at startup or the next cleanup cycle.
 
-## 4. 安装自带 skill
+## 4. Install bundled Skills
 
-按档位安装 `agn-manager`（调用、开会、续接）和 `agn-swarm`（用户点选蜂群模式）或 `agn-meeting`（只开会）；同时安装 `agn-setup`（新装、升级、迁移修复与配置修改指引）；`agn-review`（分级评审）可选。`agn-manager` 与 `agn-meeting` 不同时装（ADR-0091）；切档时先备份并移走另一份。包里还带了 `agn-handoff`（桌面 App 宿主交接工作区用），Linux 上不需要装。复制到 bot 的 skill 仓库读取的目录，每个 skill 一个目录，目录里有 `SKILL.md`（部分还带 `references/`）：
+Install `agn-manager` (dispatch, meetings, continuations) and `agn-swarm` (user-requested Swarm mode) or `agn-meeting` (meetings only) according to your preset, plus `agn-setup` (fresh install, upgrade, migration repair, and config edits); `agn-review` (tiered review) is optional. Do not install `agn-manager` and `agn-meeting` together (ADR-0091); back up and move away the other when switching presets. The package also includes `agn-handoff` (for desktop App workspace handoffs), which is not needed on Linux. Copy them into the directory read by your bot's Skill repository—one folder per Skill containing `SKILL.md` (and `references/` where present):
 
 ```bash
 SRC="$("$(uv tool dir)/agentnave/bin/python" -c 'import agentnave, pathlib; print(pathlib.Path(agentnave.__file__).resolve().parent / "skills")')"
-DEST=<bot 的 skill 目录>          # Grok Bot 见 §6.5
-MAIN=agn-manager            # 只开会档改成 agn-meeting
-EXTRA="agn-review"          # 不装评审时设为空
+DEST=<bot skills directory> # see §6.5 for Grok Bot
+MAIN=agn-manager            # use agn-meeting for meetings-only preset
+EXTRA="agn-review"          # leave empty to skip review
 mkdir -p "$DEST"
-BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
+BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # fresh backup dir each run
 SWARM=""
 [ "$MAIN" = agn-manager ] && SWARM=agn-swarm
 for s in "$MAIN" $SWARM agn-setup $EXTRA; do
-  # 先确认新版存在再动旧版：较早的版本没有随附 agn-setup
-  [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
+  # Verify the new copy exists before moving the old one: older releases did not ship agn-setup
+  [ -f "$SRC/$s/SKILL.md" ] || { echo "Skipping $s: not shipped in this release"; continue; }
   [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
   cp -a "$SRC/$s" "$DEST/$s"
 done
-# Skill 原名 agentnave-*：换上新名后，备份并移走旧名那份
+# Skills were previously named agentnave-*: back up and remove legacy copies once replaced
 for s in manager meeting fleet setup review; do
   now="$MAIN"; case $s in setup|review) now="agn-$s" ;; esac
   [ -d "$DEST/$now" ] && [ -d "$DEST/agentnave-$s" ] && mv "$DEST/agentnave-$s" "$BAK/"
 done
-# agn-manager 与 agn-meeting 互斥：新的装好后，备份并移走另一份
+# agn-manager and agn-meeting are mutually exclusive: back up and remove the other after installing
 OTHER=agn-meeting; [ "$MAIN" = agn-meeting ] && OTHER=agn-manager
 [ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
 if [ "$MAIN" = agn-meeting ] && [ -d "$DEST/$MAIN" ] && [ -d "$DEST/agn-swarm" ]; then
   mv "$DEST/agn-swarm" "$BAK/"
 fi
-echo "旧版 Skill 备份: $BAK"
+echo "Previous Skill backup: $BAK"
 ```
 
-每次升级 AgentNave 都要重新复制一遍，因为 skill 和服务的版本要一致。
+Re-copy the Skills after every AgentNave upgrade so Skill and service versions stay paired.
 
-## 5. 自检
+## 5. Self-check
 
 ### 5.1 list_members
 
-调用 `list_members`（不带参数），检查：
+Call `list_members` (with no arguments) and verify:
 
-- `configured: true`，`providers.task` 与 `providers.discussion` 里包含预期的可用 CLI（如 pi、codebuddy、deepseek）
-- 分工档下 `orchestration.enabled: true`，开启的角色和工位都在，`orchestration.scopes` 列出它们的范围；只开会档为 `false`。核对 `orchestration.picker` 和 `orchestration.custom_seats`
-- `review` 返回三个评审槽位且已写入的槽位不含 `configured: false`；需要核对权限或模型明细时再调用 `list_members(provider="all")` 检查各平台的 `permission` 与 `models`
-- 各 `*_error` 字段与 `provider_errors` 为空
+- `configured: true`, and `providers.task` / `providers.discussion` list the expected available CLIs (e.g., `pi`, `codebuddy`, `deepseek`)
+- Under `split`, `orchestration.enabled: true`, enabled roles and seats appear, and `orchestration.scopes` lists their scopes; under `meetings`, `false`. Check `orchestration.picker` and `orchestration.custom_seats`
+- `review` returns all three review slots and configured slots do not have `configured: false`; to inspect permissions or model details, call `list_members(provider="all")` and check `permission` and `models`
+- All `*_error` fields and `provider_errors` are empty
 
-### 5.2 派一个小任务
+### 5.2 Dispatch a small task
 
-`preset` 为 `off` 或 `meetings` 时不能传 `seat`，把下面的 `seat` 换成 `"provider": "<已启用的 CLI>"`。
+When `preset` is `off` or `meetings`, do not pass `seat`—replace `seat` below with `"provider": "<enabled CLI>"`.
 
 ```
-start_agent(tasks=[{"prompt": "回复：好了", "seat": "explorer-easy", "role": "自检"}],
-            cwd="/workspace", manager_session_id="<本聊天的 UUID>")
+start_agent(tasks=[{"prompt": "Reply: OK", "seat": "explorer-easy", "role": "self-check"}],
+            cwd="/workspace", manager_session_id="<UUID for this chat>")
 wait(ids=["<invocation_id>"], wait_seconds=270, include_output=true)
 ```
 
-此类 bot 的 `wait_seconds` 取 0 或 270；Claude Code 终端交互会话另支持 1500。一直等到 `status` 是 `succeeded`、`failed` 或 `cancelled`，并且 `all_finished: true`。
+For this class of bot, pass `wait_seconds` as `0` or `270` (Claude Code interactive terminal sessions also support `1500`). Keep waiting until `status` is `succeeded`, `failed`, or `cancelled` and `all_finished: true`.
 
-### 5.3 连接器坏了时：独立 stdio 客户端
+### 5.3 When the connector is broken: standalone stdio client
 
-用 AgentNave 自带 venv 里的 `mcp` 包，**在同一个连接里**完成 start 和 wait：
+Use the `mcp` package inside AgentNave's own venv to run `start_agent` and `wait` **over the same connection**:
 
 ```python
 # ~/.local/share/uv/tools/agentnave/bin/python check.py
@@ -273,7 +275,7 @@ import asyncio, json
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-SID = "<本聊天的 UUID>"
+SID = "<UUID for this chat>"
 txt = lambda r: "\n".join(getattr(c, "text", "") for c in r.content)
 
 
@@ -288,7 +290,7 @@ async def main():
                     "start_agent",
                     {
                         "tasks": [
-                            {"prompt": "回复：好了", "seat": "explorer-easy", "role": "自检"}
+                            {"prompt": "Reply: OK", "seat": "explorer-easy", "role": "self-check"}
                         ],
                         "cwd": "/tmp",
                         "manager_session_id": SID,
@@ -317,188 +319,188 @@ async def main():
 asyncio.run(main())
 ```
 
-参考结果（2026-11-03 在本机实测）：`provider: pi`，`defaults_applied` 里有 `explorer-easy seat`、`access (explorer-easy seat)`，约 5 秒后 `succeeded`，输出“好了”。
+Reference output (verified locally on 2026-11-03): `provider: pi`, `defaults_applied` includes `explorer-easy seat` and `access (explorer-easy seat)`, `succeeded` after ~5 seconds with output `"OK"`.
 
-## 6. Grok Bot 接入
+## 6. Grok Bot integration
 
-本节把前面的通用步骤落到 Grok Bot 上。打 ⚠️ 的地方尚未逐项核实。
+This section maps the general steps above onto Grok Bot. Items marked ⚠️ have not been individually verified yet.
 
-### 6.1 安装位置
-Grok Bot 的 box 是一台 Linux 机器，同一用户的所有 bot 共用它，文件、工具和登录状态也都共享。AgentNave 按 §1.1 用 uv 装在 box 上，二进制是 `/home/box/.local/bin/agentnave-mcp`。`~/.agentnave/` 下的配置因此也对所有 bot 生效。
+### 6.1 Install location
+Grok Bot's box is a Linux machine shared by all bots belonging to the same user, along with its files, tools, and sign-in state. Install AgentNave with `uv` per §1.1; the binary is `/home/box/.local/bin/agentnave-mcp`, and config under `~/.agentnave/` applies to all bots.
 
-### 6.2 添加连接器
-- 在聊天里让 bot 用它的 `AddMcpServer` 工具添加连接器：`name` 填连接器名（如 `agentnave`），`command` 填完整路径 `/home/box/.local/bin/agentnave-mcp`，不带参数，传输方式为 stdio。不要只写 `agentnave-mcp`，宿主的 PATH 里不一定有 `~/.local/bin`。
-- 添加以后，宿主会把它显示为 `user-<name>`，例如 `agentnave (server id: user-agentnave) · transport=stdio · tools=9`。
-- 添加用 bot 的 `AddMcpServer`，参数是 `name`、`command`（填完整路径 `/home/box/.local/bin/agentnave-mcp`），需要时再加 `args`、`env`；bot 会先请用户确认。这个命令也会在用户的其他 bot 里运行。新工具要到下一条消息才会出现。
-- 实测（北京时间 2026-11-03 18:46）：`AddMcpServer(name="agentnave", command="/home/box/.local/bin/agentnave-mcp")`，不需要 `args` 和 `env`，加完马上显示 connected、9 个工具，server id 为 `user-agentnave`，同一轮里就能调用。
+### 6.2 Add the connector
+- In chat, ask the bot to add the connector with its `AddMcpServer` tool: set `name` to the connector name (e.g., `agentnave`), `command` to the full path `/home/box/.local/bin/agentnave-mcp`, no args, stdio transport. Do not pass bare `agentnave-mcp`, as `~/.local/bin` may not be on the host's `PATH`.
+- After adding, the host displays it as `user-<name>`, e.g., `agentnave (server id: user-agentnave) · transport=stdio · tools=9`.
+- `AddMcpServer` takes `name`, `command` (full path `/home/box/.local/bin/agentnave-mcp`), and optional `args` / `env`; the bot asks the user to confirm first. This command also runs across the user's other bots. New tools appear on the next message.
+- Verified (2026-11-03 18:46 CST): `AddMcpServer(name="agentnave", command="/home/box/.local/bin/agentnave-mcp")` required no `args` or `env`, immediately showed connected with 9 tools and server ID `user-agentnave`, and was callable in the same turn.
 
-### 6.3 连接器命名与升级
-- 名字固定用 `agentnave`，不加版本后缀。升级与重连按 §2.2；Grok Bot 可用 `RestartMcpServers` 重连，再检查工具是否刷新。
-- 确需移除时，用 bot 的 `UninstallMcpServer`，传 `server_id`（即 `GetMcpServerStatus` 里显示的 id，如 `user-agentnave`）。这一步会删掉连接器，所以 bot 只会在用户亲手打字要求移除时执行；点按钮、回答「是」都不算。这类连接器不属于插件，不适用 `UninstallPlugin`。
+### 6.3 Connector naming and upgrades
+- Always name it `agentnave` without a version suffix. Upgrade and reconnect per §2.2; Grok Bot can reconnect via `RestartMcpServers` and verify tool refresh.
+- If removal is truly needed, use the bot's `UninstallMcpServer` with `server_id` (the ID shown in `GetMcpServerStatus`, e.g., `user-agentnave`). Because this deletes the connector, the bot only runs it when the user explicitly types a removal request (clicking a button or replying "yes" does not count). This connector is not a plugin and does not use `UninstallPlugin`.
 
 ### 6.4 manager_session_id
-- Grok Bot 不在 `AGENTNAVE_HOST` 的取值范围里，也没有原生会话 ID 的环境变量。所以**每个 bot 聊天生成一个 UUID，长期复用**，写进该 bot 的记忆或 skill。
-- `start_agent` 会返回 `Supervisor model unknown` 警告，原因见 §8.4。不想看到它，就同时传 `manager_model`；它不影响执行，也不要因为它重复调用。
+- Grok Bot is not a valid `AGENTNAVE_HOST` value and has no native session ID env var. **Generate one UUID per bot chat and reuse it long-term**, stored in that bot's memory or Skill.
+- `start_agent` returns a `Supervisor model unknown` warning (see §8.4). To silence it, also pass `manager_model`; it does not affect execution, and never repeat the call because of it.
 
-### 6.5 安装 skill
-Grok Bot 的全局 skill 仓库在 `/home/box/agent-data/workflows/<name>/SKILL.md`，所有 bot 共用。从 v1.22.1 标签安装：
+### 6.5 Install Skills
+Grok Bot's global Skill repository is `/home/box/agent-data/workflows/<name>/SKILL.md`, shared by all bots. Install from tag `v1.22.1`:
 
 ```bash
 TAG=v1.22.1; DEST="$HOME/agent-data/workflows"; TMP=$(mktemp -d)
 git clone -q --depth 1 --branch $TAG https://github.com/TimWongUp/agentnave.git "$TMP/an"
 SRC="$TMP/an/skills"
-MAIN=agn-manager            # 只开会档改成 agn-meeting
-EXTRA="agn-review"          # 不装评审时设为空
+MAIN=agn-manager            # use agn-meeting for meetings-only preset
+EXTRA="agn-review"          # leave empty to skip review
 mkdir -p "$DEST"
-BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # 每次一个新目录
+BAK="$(mktemp -d "$HOME/agentnave-skill-backup-$(date +%Y%m%d)-XXXXXX")"   # fresh backup dir each run
 SWARM=""
 [ "$MAIN" = agn-manager ] && SWARM=agn-swarm
 for s in "$MAIN" $SWARM agn-setup $EXTRA; do
-  # 先确认新版存在再动旧版：较早的版本没有随附 agn-setup
-  [ -f "$SRC/$s/SKILL.md" ] || { echo "跳过 $s：这个版本没有随附"; continue; }
+  # Verify the new copy exists before moving the old one: older releases did not ship agn-setup
+  [ -f "$SRC/$s/SKILL.md" ] || { echo "Skipping $s: not shipped in this release"; continue; }
   [ -d "$DEST/$s" ] && mv "$DEST/$s" "$BAK/"
   cp -a "$SRC/$s" "$DEST/$s"
 done
-# Skill 原名 agentnave-*：换上新名后，备份并移走旧名那份
+# Skills were previously named agentnave-*: back up and remove legacy copies once replaced
 for s in manager meeting fleet setup review; do
   now="$MAIN"; case $s in setup|review) now="agn-$s" ;; esac
   [ -d "$DEST/$now" ] && [ -d "$DEST/agentnave-$s" ] && mv "$DEST/agentnave-$s" "$BAK/"
 done
-# agn-manager 与 agn-meeting 互斥：新的装好后，备份并移走另一份
+# agn-manager and agn-meeting are mutually exclusive: back up and remove the other after installing
 OTHER=agn-meeting; [ "$MAIN" = agn-meeting ] && OTHER=agn-manager
 [ -d "$DEST/$MAIN" ] && [ -d "$DEST/$OTHER" ] && mv "$DEST/$OTHER" "$BAK/"
 if [ "$MAIN" = agn-meeting ] && [ -d "$DEST/$MAIN" ] && [ -d "$DEST/agn-swarm" ]; then
   mv "$DEST/agn-swarm" "$BAK/"
 fi
-echo "旧版 Skill 备份: $BAK"
+echo "Previous Skill backup: $BAK"
 rm -rf "$TMP"
 ```
 
-（已经有本地仓库的话，也可以用 `git -C <repo> archive v1.22.1 skills/ | tar -x -C "$TMP"` 导出，或者直接从 §4 的 uv 安装目录复制。）
+(If you already have a local checkout, you can also run `git -C <repo> archive v1.22.1 skills/ | tar -x -C "$TMP"`, or copy directly from the `uv` install path in §4.)
 
-### 6.6 编排
-只用默认的分工协作时，不需要另写宿主规则：按 §3.2 写好 `seats.json` 和 `orchestration.json`（`preset` 设为 `split`，且不写 `apps` 和 `effective_apps`），再装上 `agn-manager`（§6.5），bot 在看不到规则块时会按 `agn-manager` 的 [`references/headless.md`](../skills/agn-manager/references/headless.md) 执行，从 `list_members.orchestration` 选工位传 `seat`。要用决策模型、只开会、并行写入由主管判断、主动开会、`lead_only`、`boss_core` 或开会默认席位时，在用户确认后按 `orchestration_rules.json` 的 `order` 拼出规则文字放进 bot 的指令入口（§3.2）。
+### 6.6 Orchestration
+For default split orchestration, no separate host rules are needed: write `seats.json` and `orchestration.json` per §3.2 (`preset: "split"`, without `apps` or `effective_apps`) and install `agn-manager` (§6.5). Without a rules block, the bot follows `agn-manager`'s [`references/headless.md`](../skills/agn-manager/references/headless.md) and picks seats from `list_members.orchestration`. To enable decision-model picking, meetings-only, supervisor-judged parallel writes, proactive meetings, `lead_only`, `boss_core`, or default meeting seats, confirm with the user and assemble the rules text per `orchestration_rules.json`'s `order` into the bot's instructions entry (§3.2).
 
-### 6.7 一个连接里完成 start 和 wait
-- 派出的 CLI 只在它所属的 MCP 连接里存活（§0、§8.6）。
-- 用 Grok Bot 的连接器调用时，同一个对话轮次里先 `start_agent`、再 `wait` 按理可行。本次实测用的是独立客户端：在同一个连接里，start 和 wait 都顺利完成。实测：通过 Grok Bot 连接器分两次调用，先 `start_agent`、再 `wait`，任务正常 succeeded（约 4.7 秒），说明两次调用之间服务进程保持不变。跨对话轮次能否保持还没测，遇到 `cancelled` 或 `server_restarted` 就说明连接被重启过。
-- 连接器坏了（schema 过期、调用失败）时，改用独立客户端 `/workspace/an-client/client.py`。它在一个进程里完成 `list_members`、`start_agent` 和 `wait`：
+### 6.7 Run start and wait over one connection
+- Dispatched CLIs stay alive only for the lifetime of their MCP connection (§0, §8.6).
+- Calling `start_agent` then `wait` via Grok Bot's connector within the same turn works in practice: verified across two consecutive connector calls (`start_agent` then `wait`), the task succeeded (~4.7 s), confirming the server process stays alive between calls. Persistence across separate user turns is untested; `cancelled` or `server_restarted` indicates the connection restarted.
+- When the connector is broken (stale schema or call failure), fall back to the standalone client `/workspace/an-client/client.py`, which runs `list_members`, `start_agent`, and `wait` in one process:
 
 ```bash
 PY="$HOME/.local/share/uv/tools/agentnave/bin/python"
-$PY /workspace/an-client/client.py list   # 只查组员
-$PY /workspace/an-client/client.py run    # 派 explorer-easy 并等到终态
+$PY /workspace/an-client/client.py list   # inspect members only
+$PY /workspace/an-client/client.py run    # dispatch explorer-easy and wait until terminal state
 ```
 
-### 6.8 可选：Auto-review 放行规则
-Grok Bot 的部分 shell 和 MCP 调用会先经过 Auto-review 检查。按本文配置，权限档位由服务从 `permissions.json` 自动补齐，bot 不需要传危险的权限参数。若你确实要显式传 `dangerously_bypass_approvals_and_sandbox` 这类参数，被拦截后可以在设置里保存一条放行规则（Settings → General → `auto-review-rules`）。⚠️ 规则的具体写法没有核实。规则范围要尽量窄，只放行 `agentnave-mcp` 的调用。
+### 6.8 Optional: Auto-review allow rules
+Some Grok Bot shell and MCP calls go through Auto-review. With this guide's setup, permission tiers are applied by the service from `permissions.json` so the bot does not pass dangerous permission flags. If you genuinely need to pass flags like `dangerously_bypass_approvals_and_sandbox` explicitly and get blocked, you can save an allow rule in settings (Settings → General → `auto-review-rules`). ⚠️ Exact rule syntax is unverified. Keep the rule scope as narrow as possible, allowing only `agentnave-mcp` calls.
 
-## 7. Grok Bot 这边的服务设置（替代 App 设置页）
+## 7. Service settings on Grok Bot (replacing App settings)
 
-托盘 App 设置页里的每一项，在 Linux 上都要靠改 `~/.agentnave/` 下的文件来完成。服务在相关调用时读取派发设置，改完通常不用重启或重连；历史清理等例外见下表。
+Every option in the tray App's settings pages maps to editing files under `~/.agentnave/` on Linux. Dispatch settings are read on the relevant tool call and usually require no restart or reconnect; exceptions such as history cleanup are noted below.
 
-### 7.0 通用做法
+### 7.0 General workflow
 
 ```bash
 mkdir -p "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
 cd "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
-cp -a members.json members.json.bak.$(date +%m%d%H%M)      # 1) 先备份要改的文件
-python3 - <<'PY'                                             # 2) 用 python（或 jq）改
+cp -a members.json members.json.bak.$(date +%m%d%H%M)      # 1) back up the file first
+python3 - <<'PY'                                             # 2) edit with python (or jq)
 import json
 
 p = "members.json"
 d = json.load(open(p))
-# …… 修改 d ……
+# ... modify d ...
 json.dump(d, open(p + ".tmp", "w"), ensure_ascii=False, indent=2)
 PY
-mv members.json.tmp members.json                             # 3) 原子替换
+mv members.json.tmp members.json                             # 3) atomic replace
 ```
 
-然后调用 `list_members` 检查：`configured`、各 `*_error` 字段为空、内容符合预期。文件写坏了，服务会直接报错，不会悄悄回退到别的设置（`_read_app_file`）。这时把备份 `mv` 回去即可。
+Then call `list_members` to verify: `configured`, all `*_error` fields empty, and contents as expected. If a file is malformed, the service errors directly without silently falling back (`_read_app_file`); simply `mv` the backup back in place.
 
-### 7.1 设置对照表
+### 7.1 Settings reference table
 
-| App 设置（页面） | 文件 / 键 | 出处 | 校验 | 重启/重连 |
+| App setting (page) | File / key | Source | Verification | Restart / reconnect |
 |---|---|---|---|---|
-| 员工、各模式白名单、默认模型 | `members.json`：`clis.<cli>.models`、`modes.{task,discussion}.<cli>.{models,default,overrides}`、`defaults` | `members.py` 的 `MemberFile`；`apps/tray/src/members.rs` | `list_members().providers`、`restricted` 与 `list_members(provider=...)` | 不需要 |
-| 某个模型的默认档位和参数 | `members.json`：`clis.<cli>.models.<m>.{efforts,effort,options,notes}` | `MemberConfig`（`options` 里不能放 model/effort） | `list_members(provider=...)` 的 `members`（或 `provider="all"` 的 `models`）里对应 `options`/`effort` | 不需要 |
-| 每个 CLI 的权限档位 | `permissions.json`：`clis.<cli>` = `auto`/`full` | `PermissionFile`、`PERMISSION_TIERS` | `list_members(provider="all")` / `list_members(provider=...)` 的 `permission`（auto 本身就是全权限的 CLI 会显示为 full） | 不需要 |
-| 编排档位（关闭/只开会/分工协作/自定义） | `orchestration.json`：`preset`（旧值 `parallel` 仍可读、等同 `split`）、`custom`（自定义正文）、`split_options`（分工协作的 `parallel_writes` 与 `meetings` 开关，默认都关）、`meetings_options.meetings`（只开会档下主管可主动开会，默认关）、`lead_only`（默认关；打开后主管自己做的那块单块工作也派出）、`boss_core`（默认关；打开后核心设计和主干代码主管自己写，与 `lead_only` 不能同时打开）、`meeting`（开会默认人数与席位）、`apps`/`effective_apps` | `OrchestrationFile`；`orchestration_rules.json`；`members.rs` 的 `validate_orchestration`；ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled`（`off` 与 `meetings` 为 `false`） | 不需要；**不要写 `apps` 和 `effective_apps`**（§3.2）；开关、`meeting` 和 `meetings` 正文只影响 App 写出的规则块，无头宿主按 `orchestration_rules.json` 与 `references/headless.md`（§3.2）写指令入口 |
-| 工位与选位 | `seats.json`、`decision-model.json`、`decision-keys.json`（§3.2） | `SeatsFile`、`DecisionModelFile` | `list_members.orchestration` | 不需要 |
-| 评审槽位（评审设置） | `review-slots.json`：`local` 下的三个槽位（§3.3） | `review_seats.json`（槽位定义）；ADR-0140 | `list_members.review`/`review_error` | 不需要 |
-| 评审开关 | `review-settings.json`（§3.3） | ADR-0172 | `list_members.review_settings` | 不需要 |
-| 评审门（是否启用 agn-review） | **没有对应的服务配置文件**。App 会把这个 skill 按宿主开关（`ui/skills.js`，`/app/hosts/skill`），bot 这边就是装或卸 skill 目录（§6.5） | `apps/tray/src/hosts.rs` | 看 bot 的 skill 列表 | bot 下次读 skill 时生效 |
-| 同时运行上限（默认 12） | `settings.json`：`max_running`，1–32 | `settings.rs`；`members.py` 的 `read_max_running`；`conversations.py` 在每次启动前读取 | 超出时报 `CapacityError`；`version`、`max_running` 或 `account_concurrency` 非法时派发报 `SettingsFileError` 并给出文件路径。`list_members` 不显示这个值 | 不需要 |
-| 单账号并发上限（每个 CLI 默认 6） | `settings.json`：`account_concurrency`，`<cli>` = 1–10 或 `null`（不限） | `settings.rs`；`members.py` 的 `read_account_concurrencies`；`account_limits.py`（跨服务进程按账号计数） | 新线程的工位与 `auto` 选位跳到备选；点名、续接和会议报 `AccountCapacityError` | 不需要 |
-| 历史自动清理 | `settings.json`：`history_retention_days`，取 `null`/30/90/180 | `settings.rs`；`retention.py`（服务启动时执行一次，之后每 24 小时一次） | `version`、`max_running` 或 `account_concurrency` 非法会阻止派发并关闭清理；仅保留天数非法时关闭清理、记录 warning，派发仍可用 | 下一轮清理时生效，最长要等 24 小时；想立刻生效就重启服务 |
-| 手动清理或重命名对话 | 没有对应文件。App 直接改 `agentnave.db`，同时持有对话锁（`manage.rs`，ADR-0012/0026） | — | — | ⚠️ 不建议手改数据库 |
-| CLI 默认模型检测 | `cli-defaults.json`（App 检测到后写入，可以不写） | `detect.rs` 的 `NATIVE_FILE`；`members.py` 的 `cli_default_model` | 启动回执 `model`/`effort` | 不需要 |
-| 主管全局规则文件 | 有 App 时按 `orchestration_rules.json` 写进各宿主的规则文件；无头宿主默认见 `agn-manager` 的 `references/headless.md`，其他档位按 `orchestration_rules.json` 写进 bot 指令入口（§3.2、§6.6） | `orchestration_rules.json` | — | — |
-| 宿主接入（MCP 配置、skill 开关） | App 会改各宿主自己的配置文件（`hosts.rs`）。bot 这边就是 §6.2 和 §6.5 | — | — | 重新添加连接器 |
-| 语言、外观、模型名称显示（简短/完整）、头像、提醒、语音、开机自启 | 只给 App 自己用：`preferences.json`、`avatars.json` 放在 App 的配置目录（`preferences.rs`、`avatars.rs`、`ui/*-settings.js`），**服务不读** | — | — | 无头环境下没有效果 |
-| 版本与更新 | App 自带的更新器（`update.rs`）。bot 这边就是 §1.1 的 `uv tool install --force` | — | `list_members` 能正常调用 | App 安装需重连；uv 原地升级空闲切换；跨 1.0 升级先断开旧服务（§2.2） |
+| Workers, per-mode allowlists, default models | `members.json`: `clis.<cli>.models`, `modes.{task,discussion}.<cli>.{models,default,overrides}`, `defaults` | `members.py` `MemberFile`; `apps/tray/src/members.rs` | `list_members().providers`, `restricted`, and `list_members(provider=...)` | No |
+| Per-model default effort and options | `members.json`: `clis.<cli>.models.<m>.{efforts,effort,options,notes}` | `MemberConfig` (`options` cannot hold `model`/`effort`) | `options`/`effort` in `list_members(provider=...)` `members` (or `provider="all"` `models`) | No |
+| Per-CLI permission tier | `permissions.json`: `clis.<cli>` = `auto`/`full` | `PermissionFile`, `PERMISSION_TIERS` | `permission` in `list_members(provider="all")` / `list_members(provider=...)` (CLIs whose `auto` is full access report `full`) | No |
+| Orchestration preset (off / meetings / split / custom) | `orchestration.json`: `preset` (legacy `parallel` still reads as `split`), `custom` (custom text), `split_options` (`parallel_writes` and `meetings` switches, both default off), `meetings_options.meetings` (proactive supervisor meetings in meetings-only mode, default off), `lead_only` (default off; delegates even single-block work), `boss_core` (default off; keeps core design and mainline code with supervisor, mutually exclusive with `lead_only`), `meeting` (default count and seats), `apps`/`effective_apps` | `OrchestrationFile`; `orchestration_rules.json`; `members.rs` `validate_orchestration`; ADR-0041/0073/0083/0122/0133 | `list_members.orchestration.enabled` (`false` for `off` and `meetings`) | No; **do not write `apps` or `effective_apps`** (§3.2); switches, `meeting`, and `meetings` text only affect App-generated rules blocks—headless hosts write instructions per `orchestration_rules.json` and `references/headless.md` (§3.2) |
+| Seats and seat picker | `seats.json`, `decision-model.json`, `decision-keys.json` (§3.2) | `SeatsFile`, `DecisionModelFile` | `list_members.orchestration` | No |
+| Review slots (Review settings) | `review-slots.json`: three slots under `local` (§3.3) | `review_seats.json` (slot defs); ADR-0140 | `list_members.review` / `review_error` | No |
+| Review switches | `review-settings.json` (§3.3) | ADR-0172 | `list_members.review_settings` | No |
+| Review gate (enabling `agn-review`) | **No service config file**. The App toggles this Skill per host (`ui/skills.js`, `/app/hosts/skill`); on a bot, install or remove the Skill folder (§6.5) | `apps/tray/src/hosts.rs` | Check the bot's Skill list | Effective next time the bot reads Skills |
+| Max concurrent runs (default 12) | `settings.json`: `max_running`, 1–32 | `settings.rs`; `members.py` `read_max_running`; read before each launch in `conversations.py` | Returns `CapacityError` when exceeded; invalid `version`, `max_running`, or `account_concurrency` raises `SettingsFileError` with file path. Not shown in `list_members` | No |
+| Per-account concurrency limit (default 6 per CLI) | `settings.json`: `account_concurrency`, `<cli>` = 1–10 or `null` (unlimited) | `settings.rs`; `members.py` `read_account_concurrencies`; `account_limits.py` (counted across server processes per account) | New-thread seats and `auto` fall back to next candidate; named calls, continuations, and meetings return `AccountCapacityError` | No |
+| Automatic history retention | `settings.json`: `history_retention_days`, `null`/30/90/180 | `settings.rs`; `retention.py` (runs once at startup, then every 24 hours) | Invalid `version`, `max_running`, or `account_concurrency` blocks dispatch and disables cleanup; invalid retention days alone disables cleanup with a warning while dispatch still works | Effective at next cleanup cycle (up to 24 h); restart service for immediate effect |
+| Manual delete or rename of conversations | No config file. The App edits `agentnave.db` directly while holding the conversation lock (`manage.rs`, ADR-0012/0026) | — | — | ⚠️ Manual DB edits not recommended |
+| CLI default model detection | `cli-defaults.json` (written by App after probing; optional) | `detect.rs` `NATIVE_FILE`; `members.py` `cli_default_model` | `model`/`effort` in start receipt | No |
+| Supervisor global rules file | With App, written per `orchestration_rules.json` into host rules files; headless hosts default to `agn-manager`'s `references/headless.md`, and other presets write instructions per `orchestration_rules.json` (§3.2, §6.6) | `orchestration_rules.json` | — | — |
+| Host wiring (MCP config, Skill toggles) | App edits each host's own config files (`hosts.rs`); on a bot, use §6.2 and §6.5 | — | — | Re-add connector |
+| Language, appearance, model name display (short/full), avatars, notifications, voice, launch at login | App-only: `preferences.json` and `avatars.json` in the App config dir (`preferences.rs`, `avatars.rs`, `ui/*-settings.js`), **never read by the service** | — | — | No effect in headless environments |
+| Version and updates | Built-in App updater (`update.rs`); on a bot, use `uv tool install --force` (§1.1) | — | `list_members` succeeds | App install requires reconnect; in-place `uv` hot-swaps when idle; pre-1.0 upgrades disconnect old servers first (§2.2) |
 
-⚠️ 未核实：App 界面每一项和上表的对应关系，是按 `ui/*.js` 文件头注释和 `settings.html` 的标题整理的，没有逐个按钮核对；以 Rust/Python 里的校验函数为准。
+⚠️ Unverified: the mapping between App UI items and the table above was compiled from `ui/*.js` header comments and `settings.html` headings rather than clicking every control; Rust/Python validators are authoritative.
 
-### 7.2 示例
+### 7.2 Examples
 
-把并发上限改成 4：
+Change max concurrent runs to 4:
 ```bash
 mkdir -p "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
 cd "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"; [ -f settings.json ] && cp -a settings.json settings.json.bak.$(date +%m%d%H%M)
 jq -n --argjson old "$(cat settings.json 2>/dev/null || echo '{}')" '$old + {version:1, max_running:4}' > settings.json.tmp && mv settings.json.tmp settings.json
 ```
 
-换掉 `worker-hard` 工位：
+Replace the `worker-hard` seat:
 ```bash
 mkdir -p "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
 cd "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}" || exit 1
 cp -a seats.json seats.json.bak.$(date +%m%d%H%M)
-jq -e 'if any(.seats[]; .id == "worker-hard") then (.seats[] | select(.id == "worker-hard")) |= (del(.account,.effort) + {"provider":"pi","model":"opencode-go/deepseek-v4.1-flash"}) else error("worker-hard 未配置") end' seats.json > s.tmp && mv s.tmp seats.json
+jq -e 'if any(.seats[]; .id == "worker-hard") then (.seats[] | select(.id == "worker-hard")) |= (del(.account,.effort) + {"provider":"pi","model":"opencode-go/deepseek-v4.1-flash"}) else error("worker-hard not configured") end' seats.json > s.tmp && mv s.tmp seats.json
 ```
 
-暂停一个 CLI（从白名单里去掉）：
+Pause a CLI (remove it from allowlists):
 ```bash
 mkdir -p "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"
 cd "${AGENTNAVE_DATA_DIR:-$HOME/.agentnave}"; cp -a members.json members.json.bak.$(date +%m%d%H%M)
 jq 'del(.modes.task.codebuddy, .modes.discussion.codebuddy)' members.json > m.tmp && mv m.tmp members.json
 ```
 
-每改一次都调用一次 `list_members` 检查。
+Call `list_members` after every change to verify.
 
-### 7.3 改之前要先问用户
+### 7.3 Ask the user before changing
 
-- **权限档位**（`permissions.json`，尤其是改成 `full`），以及往调用参数里加任何权限类参数：必须用户明确同意。
-- **启用或恢复 CLI**（往 `modes` 里加回去，或者从 `AGENTNAVE_EXCLUDED_PROVIDERS` 里去掉）：要问。用户暂停过的 CLI（目前是 Codex 和 Antigravity），要等用户说恢复才动。
-- 开启编排（把 `preset` 从 `off` 改成别的），等于授权 bot 主动派活，也要先问。
-- 改历史保留天数会删掉旧记录，同样要先问。
-- 其他像换工位模型、调整并发上限这类小改动，在用户已确认的任务范围内可以直接做，做完告诉用户。
+- **Permission tiers** (`permissions.json`, especially switching to `full`), or adding any permission flags to tool arguments: always require explicit user consent.
+- **Enabling or re-enabling a CLI** (adding back to `modes`, or removing from `AGENTNAVE_EXCLUDED_PROVIDERS`): ask first. Do not re-enable CLIs the user paused (currently Codex and Antigravity) until the user asks.
+- Enabling orchestration (changing `preset` from `off` to another mode) authorizes the bot to dispatch proactively—ask first.
+- Changing history retention days deletes old records—ask first.
+- Minor edits within an already-approved task (such as swapping a seat model or adjusting concurrency limits) can be applied directly and reported back.
 
-## 卸载
+## Uninstall
 
-结束所有 AgentNave 任务后，从各宿主的用户级 MCP 配置中移除 `agentnave` 条目，移除通过部署管理器安装的 AgentNave Skill，并从宿主规则文件中摘除 `<!-- AGENTNAVE:START -->` 到 `<!-- AGENTNAVE:END -->` 的标记块。检查 `~/.gemini/config/hooks.json`，只删除 `agentnave-interactive` 键，保留其他键；文件变成空对象时可删除该文件。
+After finishing all AgentNave tasks, remove the `agentnave` entry from each host's user-level MCP configuration, remove AgentNave Skills installed via your deployment manager, and strip the `<!-- AGENTNAVE:START -->` … `<!-- AGENTNAVE:END -->` block from host rules files. Check `~/.gemini/config/hooks.json` and remove only the `agentnave-interactive` key, keeping other keys intact (delete the file only if it becomes an empty object).
 
-确认所有宿主不再使用服务后执行 `uv tool uninstall agentnave`。`~/.agentnave`（或 `AGENTNAVE_DATA_DIR`）中的任务和会议记录默认保留，项目配置、工作区信任标记和各仓库的 `.agentnave-worktrees` 也保留。
+Once no host uses the service, run `uv tool uninstall agentnave`. Task and meeting records in `~/.agentnave` (or `AGENTNAVE_DATA_DIR`), project configs, workspace trust markers, and per-repo `.agentnave-worktrees` are preserved by default.
 
-## 8. 常见报错
+## 8. Common errors
 
-### 8.1 连接器 schema 过期
-先按 §2.2 确认升级方式并重连宿主，再调用 `list_members` 检查。Grok Bot 的操作见 §6.3；连接器暂时不可用时可用 §5.3 的独立客户端检查。
+### 8.1 Stale connector schema
+Confirm the upgrade path and reconnect the host per §2.2, then verify with `list_members`. See §6.3 for Grok Bot, or use the standalone client in §5.3 if the connector is temporarily unavailable.
 
-### 8.2 Codex：`workspace routing discovery failed`
-Codex 用 ChatGPT 账号登录后，会去后台查询账号所属的工作区，这次请求临时失败了，本地配置没有问题。等一会儿重试即可；一直失败的话重新 `codex login`。
+### 8.2 Codex: `workspace routing discovery failed`
+After signing in with a ChatGPT account, Codex queries the backend for the account's workspace; this request failed transiently and local config is fine. Retry after a moment, or re-run `codex login` if it persists.
 
-### 8.3 Antigravity：`User location is not supported`
-机器出口 IP 所在的地区不在服务范围内，改 AgentNave 配置解决不了。在 `members.json` 的 `modes` 里不写它，或者设置 `AGENTNAVE_EXCLUDED_PROVIDERS=antigravity`。
+### 8.3 Antigravity: `User location is not supported`
+The machine's egress IP region is not supported; AgentNave config cannot work around this. Omit `antigravity` from `modes` in `members.json` or set `AGENTNAVE_EXCLUDED_PROVIDERS=antigravity`.
 
-### 8.4 `Supervisor model unknown` 警告
-`start_agent` 返回 `warnings: ["Supervisor model unknown: ..."]`（`manager_identity.py` `model_warnings`）。这是因为服务从会话记录里推断不出主管用的是什么模型。bot 宿主**即使传了固定的 manager_session_id 也会出现这条警告**（实测）。它只是提醒，任务照常运行；想消掉它就同时传 `manager_model="<bot 名称>"`。**不要因为这条警告重复调用**，提示原文也说了 “Do not repeat this call”。
+### 8.4 `Supervisor model unknown` warning
+`start_agent` returns `warnings: ["Supervisor model unknown: ..."]` (`manager_identity.py` `model_warnings`) because the service cannot infer the supervisor's model from session logs. Bot hosts **see this warning even with a fixed `manager_session_id`** (verified). It is informational only and the task runs normally; pass `manager_model="<bot name>"` to silence it. **Do not repeat the call because of this warning**—the warning itself states "Do not repeat this call".
 
-### 8.5 OpenAI 网络安全过滤
-Codex 会返回 `provider_error`，内容是 cyber-risk 拦截。原因是任务内容（例如复现漏洞、写利用代码）被 OpenAI 判为网络安全风险，和 AgentNave 无关。不要改写 prompt 去绕过拦截，把任务交给别的 CLI（例如 Pi）或者 bot 自己做。
+### 8.5 OpenAI cyber-risk filter
+Codex returns `provider_error` for cyber-risk blocks when task content (such as reproducing a vulnerability or writing exploit code) triggers OpenAI's safety filter; this is unrelated to AgentNave. Do not rewrite prompts to bypass the filter—hand the task to another CLI (such as Pi) or handle it directly in the bot.
 
-### 8.6 任务被 cancelled，或 `server_restarted; previous invocation cannot resume`
-发起任务的 stdio 连接已经退出。start 和 wait 要放在同一个连接里（§0、§5.3）。
+### 8.6 Task `cancelled`, or `server_restarted; previous invocation cannot resume`
+The stdio connection that launched the task exited. Keep `start_agent` and `wait` on the same connection (§0, §5.3).
 
 ### 8.7 `... is not allowed in task; allowed members: ...`
-这个 CLI 不在 `members.json` 的 `modes.task` 白名单里。如果是故意暂停的，这条报错就是预期结果。
+That CLI is not in the `modes.task` allowlist in `members.json`. If you intentionally paused it, this error is expected.
