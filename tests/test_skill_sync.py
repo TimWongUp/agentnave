@@ -79,7 +79,7 @@ def test_all_builtin_skill_frontmatters_are_valid_single_line_yaml() -> None:
             f"{path}: unquoted YAML scalar description contains ': ' or trailing ':'"
         )
         assert " #" not in desc, f"{path}: unquoted YAML scalar description contains ' #'"
-        assert desc[0] not in "-?[{>|*&!%@`", (
+        assert desc[0] not in "-?[]{},>|*&!%@`#", (
             f"{path}: unquoted YAML scalar description starts with indicator {desc[0]!r}"
         )
 

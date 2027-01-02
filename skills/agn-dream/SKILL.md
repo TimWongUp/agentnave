@@ -5,7 +5,7 @@ description: Internal prompt resource for AgentNave General memory Dream consoli
 
 # General Memory Dream Guidelines
 
-Reply to the user in the user's language (unless they ask otherwise); during Dream JSON runs, write memory entries in the language specified by the service prompt.
+Reply to the user in the user's language (unless they ask otherwise); during Dream JSON runs, write memory entries in the same language as the service prompt body.
 
 This file is an internal writing-guideline resource embedded into prompts by the AgentNave service during Dream runs. The service slices session deltas, validates proposals, and writes approved updates to disk; you MUST ONLY read the provided materials and output JSON—NEVER read or write any files directly.
 

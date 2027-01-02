@@ -70,7 +70,7 @@ When `prefer_different_family=true`, the service prefers usable candidates from 
 
 Select the model source using the first applicable tier in order:
 
-1. **Current-turn user override**: CLI, account, model, or effort specified by the user in this conversation (scoped to a specific slot if named). Reused for re-checks in this review.
+1. **User override for this review**: CLI, account, model, or effort specified by the user in this conversation (scoped to a specific slot if named). Reused for re-checks in this review.
 2. **App review slots**: If `review-quick` or `review-verify` is unconfigured, the service explicitly inherits `review-main` (`review-verify` inheritance opens a fresh independent thread and MUST note in the user's language that it used the same model in a fresh context). Receipts noting candidate fallback still belong to this source—record the actual model.
 3. **Automatic** (except non-T3 Team leads): ONLY when the receipt explicitly returns `not_configured` (meaning `review-main` is unconfigured), pick from available members (non-T3) or the T3 model list (T3) and note automatic model selection in the user's language in the record. Broken configs or unavailable candidates do NOT count as `not_configured`.
 

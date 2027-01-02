@@ -168,7 +168,7 @@ After choosing **Split work** or **Custom rules**, continue asking separately (*
 4. **Execution seats** (edits files: coding, bug fixes, docs, data processing; maps to `worker-easy` / `worker-medium` / `worker-hard`):
    - Ask independently from research seats by easy / medium / hard (`medium` optional): easy = small tweaks/docs; medium = routine features and bug fixes; hard = complex refactors/tricky changes.
    - Agent constraint: Seat choices MUST come from enabled CLIs with locally verified concrete model IDs (seats MUST specify a concrete model ID, never "default model"; see §3.2). Do not offer multi-CLI setups if only one CLI is enabled. Ask about custom/image seats (`custom` / `image`), `fallbacks`, or `random_candidates` only if the user needs them.
-5. **Rules block toggles (optional)**: ONLY when the user requests decision-model picking, Supervisor-decided parallel writes, proactive meetings, Supervisor-orchestrates-only (`lead_only`), Write the core (`boss_core`), or default meeting seats, assemble the rules text from `orchestration_rules.json` (using `order.decision` for `split` + `picker="decision"`, otherwise `order.<preset>`; Chinese is at top level and English overrides live under the top-level `en` object, matching `rules_language` in `settings.json`) and place it in the agent's instruction entry point (§3.2). Under default Split work without a rules block, the agent follows `references/headless.md` in `agn-manager`.
+5. **Rules block toggles (optional)**: ONLY when the user requests decision-model picking, Supervisor-decided parallel writes, proactive meetings, Supervisor-orchestrates-only (`lead_only`), Write the core (`boss_core`), or default meeting seats, assemble the rules text from `orchestration_rules.json` (using `order.decision` for `split` + `picker="decision"`, otherwise `order.<preset>`; Chinese is at top level and English overrides live under the top-level `en` object, matching `rules_language` in `settings.json`—or matching the user's language when `rules_language` is absent, which is typical on headless Linux) and place it in the agent's instruction entry point (§3.2). Under default Split work without a rules block, the agent follows `references/headless.md` in `agn-manager`.
 
 During upgrades, if an old `orchestration.json` still contains seat fields or a legacy `decision-seats.json` exists, ask the user to confirm migrating to `seats.json` and `decision-model.json` per §3.2.
 
@@ -197,7 +197,7 @@ After collecting all decisions and **before writing any file**, send a concise p
 - Which tools will be enabled, changed, or paused, plus their model scope, default model, and default reasoning effort (for incremental edits, only what changes);
 - Collaboration mode, seat picker, and research/execution seats by tier;
 - Whether code review is enabled and the primary / quick / independent verifier assignments;
-- Whether Skills will be installed or switched (e.g. switching between Split & Collaborate and Meetings-only swaps the main Skill);
+- Whether Skills will be installed or switched (e.g. switching between Split work and Meetings-only swaps the main Skill);
 - Permissions: "**Permissions stay on default `full`**" if uncustomized; or list current per-tool permissions and confirm they stay unchanged (or state explicitly if the user asked to change one);
 - One sentence covering defaults (max 12 concurrent, 90-day auto-cleanup; secure key storage if a decision provider needs a key).
 
