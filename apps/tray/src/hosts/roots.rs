@@ -19,6 +19,7 @@ pub(super) const VARIABLES: &[&str] = &[
     "PI_CODING_AGENT_DIR",
     "GROK_HOME",
     "HERMES_HOME",
+    "OPENCODE_CONFIG_DIR",
     "DSH_HOME",
     "T3CODE_HOME",
     "UV_TOOL_DIR",

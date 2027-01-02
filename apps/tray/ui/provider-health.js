@@ -8,6 +8,8 @@
     antigravity: "Antigravity CLI",
     pi: "Pi Coding Agent",
     deepseek: "DeepSeek Harness",
+    opencode: "OpenCode",
+    acp: "ACP CLI",
     zcode: "ZCode",
   };
   // The user's freezes of one CLI, by account and model; "*" is every one of them.

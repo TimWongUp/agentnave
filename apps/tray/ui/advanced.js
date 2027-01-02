@@ -735,14 +735,20 @@
 
   // A seat saves the level it runs at, as a member does; a named account is saved by its id, and
   // the default account by nothing.
-  function seatPick(next, model, scene, account) {
+  function seatPick(next, model, scene, account, acpProfile) {
     const effort = savedEffort(next, model, sceneEffort(scene, next, model));
-    return { provider: next, ...(account ? { account } : {}), model, ...(effort ? { effort } : {}) };
+    return {
+      provider: next,
+      ...(account ? { account } : {}),
+      ...(next === "acp" && acpProfile ? { acp_profile: acpProfile } : {}),
+      model,
+      ...(effort ? { effort } : {}),
+    };
   }
   const withFallbacks = (pick, list) => (list?.length ? { ...pick, fallbacks: list } : pick);
-  // What tells two picks apart: effort does not, an account does.
-  const pairKey = (provider, model, account) => `${provider}\u0000${account || ""}\u0000${modelKey(provider, model)}`;
-  const choiceKey = (pick, scene) => (scene === "discussion" ? S.meetings.choiceKey(pick) : pairKey(pick.provider, pick.model, pick.account));
+  // What tells two picks apart: effort does not, an account or ACP profile does.
+  const pairKey = (provider, model, account, acpProfile) => `${provider}\u0000${account || ""}\u0000${provider === "acp" ? (acpProfile || "") : ""}\u0000${modelKey(provider, model)}`;
+  const choiceKey = (pick, scene) => (scene === "discussion" ? S.meetings.choiceKey(pick) : pairKey(pick.provider, pick.model, pick.account, pick.acp_profile));
   // The accounts a CLI can run as, the default one (null) first: Claude's named accounts and the
   // clean accounts of any CLI.
   const registeredAccounts = () => [...S.accounts, ...(S.clean || [])];
@@ -891,23 +897,46 @@
     const shownModel = seat?.model ? findModel(provider, models, seat.model) ?? seat.model : "";
     const levels = seat?.model ? effortLevels(provider, seat.model) : [];
     if (seat?.effort && !levels.includes(seat.effort)) levels.push(seat.effort);
-    // A new CLI or model stays in the candidate's place, so it keeps the candidate's weight.
-    const seatModel = (next, model, account) => withFallbacks(S.withWeight(seatPick(next, model, scene, account), seat?.weight), seat?.fallbacks);
+    // A new CLI or model stays in the candidate's place, so it keeps the candidate's weight and ACP profile.
+    const seatModel = (next, model, account, acpProfile) => withFallbacks(S.withWeight(seatPick(next, model, scene, account, acpProfile), seat?.weight), seat?.fallbacks);
     const pickCli = (value) => {
       if (!value) return onSet(null);
       const { provider: next, account } = parseCli(value);
       const ids = free(next, account);
       const preferred = slot(scene, next).model || nativeDefault(next).model;
-      onSet(seatModel(next, findModel(next, ids, preferred) ?? ids[0], account));
+      onSet(seatModel(next, findModel(next, ids, preferred) ?? ids[0], account, next === "acp" ? seat?.acp_profile : undefined));
     };
-    const pickModel = (model) => onSet(seatModel(provider, model, seat?.account));
+    const pickModel = (model) => onSet(seatModel(provider, model, seat?.account, seat?.acp_profile));
     const pickEffort = (effort) => onSet({ ...seat, effort });
+    const acpProfiles = provider === "acp" ? (AN.acpProfiles?.getProfiles?.() || []) : [];
+    const pickAcpProfile = (profileId) => {
+      const next = { ...seat };
+      if (profileId) next.acp_profile = profileId;
+      else delete next.acp_profile;
+      onSet(next);
+    };
+    const acpSelect = provider === "acp" && (acpProfiles.length > 0 || seat?.acp_profile)
+      ? [reviewSelect(
+        `${key}/acp-profile`,
+        AN.L(`${name}的 ACP 配置`, `ACP profile for ${name}`),
+        seat?.acp_profile || "",
+        [
+          ["", AN.L("默认配置", "Default profile")],
+          ...acpProfiles.map((p) => [p.id, `${p.label || p.id} (${p.id})`]),
+          ...(seat?.acp_profile && !acpProfiles.some((p) => p.id === seat.acp_profile)
+            ? [[seat.acp_profile, AN.L(`${seat.acp_profile}（未在 acp.json 中）`, `${seat.acp_profile} (missing in acp.json)`), true]]
+            : []),
+        ],
+        pickAcpProfile,
+      )]
+      : [];
     const efforts = !seat || !levels.length ? [["", "—"]]
       : [...(seat.effort ? [] : [["", AN.L("选一个档位", "Choose effort"), true]]), ...levels.map((l) => [l, l])];
     return [
       reviewSelect(`${key}/cli`, AN.L(`${name}的 CLI`, `CLI for ${name}`), shownCli, [...(unset === null ? [] : [["", unset]]), ...clis], pickCli),
+      ...acpSelect,
       reviewSelect(`${key}/model`, modelLabel, shownModel,
-        seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
+        seat ? [...(excluded ? [[seat.model, AN.L(`${modelText(provider, seat.model)}（不在可用模型里）`, `${modelText(provider, seat.model)} (not available)`), true]] : []), ...models.map((m) => [m, modelChoice(provider, m), taken.has(pairKey(provider, m, seat.account, seat.acp_profile)) && !sameModel(provider, m, seat.model)])] : [["", "—"]], pickModel, !seat),
       reviewSelect(`${key}/effort`, AN.L(`${name}的思考档位`, `Effort for ${name}`), seat?.effort || "", efforts, pickEffort, !seat || !levels.length),
       fastSwitch(key, name, seat, onSet),
     ];

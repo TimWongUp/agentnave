@@ -43,7 +43,10 @@ impl Hosts {
     }
     /// Whether this row's entry names the row its relays write, as the App's takeover does.
     pub(super) fn labelled_from(entry: Option<&Value>) -> bool {
-        entry.is_some_and(|entry| entry["env"]["AGENTNAVE_HOST_APP"].is_string())
+        entry.is_some_and(|entry| {
+            entry["env"]["AGENTNAVE_HOST_APP"].is_string()
+                || entry["environment"]["AGENTNAVE_HOST_APP"].is_string()
+        })
     }
     fn faults_in(&self, rows: &[Host], host: &Host, entry: Option<&Value>) -> Faults {
         // A labelled row's relays label their records, so an unlabelled one is not its own.

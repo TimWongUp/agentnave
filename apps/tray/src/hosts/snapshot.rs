@@ -139,7 +139,7 @@ impl Hosts {
         if path.components().count() != 1 {
             return "unknown";
         }
-        let env = entry.get("env");
+        let env = entry.get(host.env_key());
         let effective = if env.is_some_and(|e| e.get("PATH").is_some()) {
             env.and_then(|e| e["PATH"].as_str())
         } else {
@@ -202,6 +202,7 @@ impl Hosts {
                 "claude" | "codebuddy" | "workbuddy" => &[".mcp.json"],
                 "grok" => &[".grok/config.toml"],
                 "pi" => &[".pi/mcp.json"],
+                "opencode" => &["opencode.json", "opencode.jsonc"],
                 "zcode" => &["zcode.json", ".zcode/config.json"],
                 _ => &[],
             };
@@ -321,8 +322,9 @@ impl Hosts {
         let command = entry.and_then(|e| host.command(e));
         let kind = command.map(entry_kind);
         let command_state = entry.map(|e| self.command_state(host, e));
+        let env_key = host.env_key();
         let has_env = entry.is_some_and(|e| {
-            e["env"]["AGENTNAVE_HOST"] == host.boss && e["env"]["AGENTNAVE_HOST_APP"] == host.id
+            e[env_key]["AGENTNAVE_HOST"] == host.boss && e[env_key]["AGENTNAVE_HOST_APP"] == host.id
         });
         let layers = self.layers_with(host, layer_docs, document);
         let has_entry = entry.is_some()

@@ -132,6 +132,16 @@ impl Hosts {
                 Format::Yaml,
                 "mcp_servers",
             ),
+            (
+                "opencode",
+                "OpenCode",
+                "opencode",
+                Some("OPENCODE_CONFIG_DIR"),
+                opencode_default(h, &self.context.env, self.shell.as_ref()),
+                "opencode.json",
+                Format::Zcode,
+                "servers",
+            ),
         ];
         let build = |(id, label, binary, var, default, file, format, key): Spec| {
             let boss = crate::providers::boss_of(id);
@@ -156,6 +166,15 @@ impl Hosts {
                 root.confirmed = true;
             }
             let mut paths = vec![root.path.join(file)];
+            if id == "opencode" {
+                let json_path = root.path.join("opencode.json");
+                let jsonc_path = root.path.join("opencode.jsonc");
+                if !json_path.exists() && jsonc_path.exists() {
+                    paths = vec![jsonc_path];
+                } else if jsonc_path.exists() {
+                    paths = vec![jsonc_path, json_path];
+                }
+            }
             if matches!(id, "claude" | "claude-desktop") && root.source == "default" {
                 paths = vec![h.join(".claude.json")];
             }
@@ -205,6 +224,29 @@ impl Hosts {
         hosts.extend(rows.into_iter().map(&build));
         hosts
     }
+}
+
+fn opencode_default(home: &Path, env: &BTreeMap<String, String>, shell: Option<&Shell>) -> PathBuf {
+    let xdg = env
+        .get("XDG_CONFIG_HOME")
+        .or_else(|| {
+            shell
+                .and_then(|res| res.as_ref().ok())
+                .and_then(|map| map.get("XDG_CONFIG_HOME"))
+        })
+        .map(|v| v.trim())
+        .filter(|v| !v.is_empty());
+    if let Some(xdg) = xdg {
+        let base = if let Some(rest) = xdg.strip_prefix("~/") {
+            home.join(rest)
+        } else {
+            PathBuf::from(xdg)
+        };
+        if base.is_absolute() {
+            return base.join("opencode");
+        }
+    }
+    home.join(".config/opencode")
 }
 
 /// T3 Code symlinks `<profile>/config/skills` to `~/.gemini/config/skills`. Resolve a safe link

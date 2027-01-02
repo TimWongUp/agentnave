@@ -765,7 +765,9 @@ class CollabHub:
                     check_bot_continuation(
                         bot_config, task.bot_memory_layout, self._conversations.root
                     )
-                    check_session_seat(bot_config, next_request.provider, next_request.account)
+                    check_session_seat(
+                        bot_config, next_request.provider, next_request.account, task.acp_profile
+                    )
                     if task.bot_memory_mode != "import":
                         resolved_skills = tuple(verify_bot_skills(bot_config))
                     authorized = general_memory_authorized(
@@ -933,7 +935,16 @@ class CollabHub:
         return InvocationRequest(
             provider=cast(
                 Literal[
-                    "claude", "codex", "deepseek", "grok", "pi", "zcode", "codebuddy", "antigravity"
+                    "acp",
+                    "claude",
+                    "codex",
+                    "deepseek",
+                    "grok",
+                    "opencode",
+                    "pi",
+                    "zcode",
+                    "codebuddy",
+                    "antigravity",
                 ],
                 task.provider,
             ),

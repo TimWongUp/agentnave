@@ -268,11 +268,52 @@ impl Host {
         };
         Document::parse(&raw, self.format, self.key)
     }
+    pub(super) fn env_key(&self) -> &'static str {
+        if self.boss == "opencode" {
+            "environment"
+        } else {
+            "env"
+        }
+    }
     fn command<'a>(&self, entry: &'a Value) -> Option<&'a str> {
-        entry["command"].as_str()
+        if self.boss == "opencode" {
+            entry["command"]
+                .as_array()
+                .and_then(|items| items.first())
+                .and_then(Value::as_str)
+        } else {
+            entry["command"].as_str()
+        }
+    }
+    pub(super) fn normalize_entry(&self, entry: &mut Value) {
+        if self.boss != "opencode" {
+            return;
+        }
+        entry["type"] = json!("local");
+        // Strict Mcp.LocalConfigEncoded (additionalProperties: false): migrate any legacy
+        // `env` entries into `environment` and strip forbidden keys (`enabled`, `args`, `env`).
+        if let Some(obj) = entry.as_object_mut() {
+            obj.remove("enabled");
+            obj.remove("args");
+            if let Some(Value::Object(legacy_env)) = obj.remove("env") {
+                let target = obj
+                    .entry("environment")
+                    .or_insert_with(|| Value::Object(serde_json::Map::new()));
+                if let Some(env_map) = target.as_object_mut() {
+                    for (k, v) in legacy_env {
+                        env_map.entry(k).or_insert(v);
+                    }
+                }
+            }
+        }
     }
     fn set_command(&self, entry: &mut Value, path: &Path) {
-        entry["command"] = json!(path);
+        if self.boss == "opencode" {
+            entry["command"] = json!([path]);
+            self.normalize_entry(entry);
+        } else {
+            entry["command"] = json!(path);
+        }
     }
 }
 type Spec = (
@@ -285,7 +326,7 @@ type Spec = (
     Format,
     &'static str,
 );
-const IDS: [&str; 10] = [
+const IDS: [&str; 11] = [
     "codex",
     "claude",
     "codebuddy",
@@ -295,6 +336,7 @@ const IDS: [&str; 10] = [
     "pi",
     "deepseek",
     "hermes",
+    "opencode",
     "zcode",
 ];
 
@@ -645,6 +687,7 @@ fn reload_hint(id: &str) -> &'static str {
         "pi" => "重启 Pi",
         "deepseek" => "重启 DeepSeek Harness（桌面版需完整退出）",
         "hermes" => "重启 Hermes 网关",
+        "opencode" => "重启 OpenCode",
         "zcode" => "在 ZCode 新建会话或重启 ZCode",
         _ => "重启宿主应用",
     }

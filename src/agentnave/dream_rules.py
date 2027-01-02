@@ -56,6 +56,7 @@ _HOST_ORDER = (
     "pi",
     "deepseek",
     "hermes",
+    "opencode",
     "zcode",
 )
 
@@ -184,6 +185,12 @@ def _host_groups(
         return [
             (partial(_fixed, home / ".dsh"), ("AGENTS.md",), False),
             (partial(_env_root, env, "DSH_AGENTS_HOME", home / ".agents"), ("AGENTS.md",), False),
+        ]
+    if boss == "opencode":
+        xdg = env.get("XDG_CONFIG_HOME", "").strip()
+        default_dir = _absolute(xdg) / "opencode" if xdg else home / ".config" / "opencode"
+        return [
+            (partial(_env_root, env, "OPENCODE_CONFIG_DIR", default_dir), ("AGENTS.md",), False)
         ]
     if boss == "zcode":
         return [(partial(_fixed, home / ".zcode"), ("AGENTS.md",), False)]

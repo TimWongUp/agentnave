@@ -1080,7 +1080,7 @@
   const head = (name, state = "idle") => headFrame(h("span.head", { "data-char": name, "data-state": state, "aria-hidden": "true" }));
   // A CLI's or host app's own mark (LobeHub icons, art/cli); models never borrow it. The value is its tile, if any;
   // a desktop app's mark takes the colours of its app icon.
-  const CLI_MARK = { claude: "", "claude-desktop": "claude-tile", codex: "", "codex-desktop": "", codebuddy: "", workbuddy: "", antigravity: "dark-tile", "antigravity-desktop": "", deepseek: "", grok: "mono", pi: "mono", hermes: "", zcode: "mono" };
+  const CLI_MARK = { claude: "", "claude-desktop": "claude-tile", codex: "", "codex-desktop": "", codebuddy: "", workbuddy: "", antigravity: "dark-tile", "antigravity-desktop": "", deepseek: "", grok: "mono", pi: "mono", hermes: "", opencode: "mono", acp: "mono", zcode: "mono" };
   function cliMark(provider) {
     if (provider && window.Avatars?.custom("host", provider, "")) return Avatars.create("host", provider, "");
     if (!Object.hasOwn(CLI_MARK, provider)) return null;
@@ -1100,7 +1100,7 @@
     codex: "Codex", claude: "Claude Code", "claude-desktop": "Claude Desktop",
     codebuddy: "CodeBuddy", workbuddy: "WorkBuddy", grok: "Grok",
     antigravity: "Antigravity", pi: "Pi", deepseek: "DeepSeek Harness", zcode: "ZCode",
-    hermes: "Hermes", opencode: "OpenCode", kimi: "Kimi Code", minimax: "MiniMax Code", devin: "Devin",
+    hermes: "Hermes", opencode: "OpenCode", acp: "ACP", kimi: "Kimi Code", minimax: "MiniMax Code", devin: "Devin",
   };
   const cliName = (provider) => CLI[provider] || provider || "";
   // The boss tile and CLI badges show the CLI's mark, or its initial. A boss in a desktop app keeps the

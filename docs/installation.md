@@ -214,9 +214,9 @@ feature in the MCP server. AgentNave continues to inherit the configured `PATH` 
 
 ## 2. Host identity and provider exclusions
 
-服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 也属未知值，旧配置的处理见下文升级说明；OpenCode 未经实测，已不再作为宿主接入，`opencode` 同样是未知值，旧的 OpenCode 条目请在其配置中删除 `mcp.agentnave`，App 曾装在 OpenCode 配置目录 `skills/agentnave-manager`（默认 `~/.config/opencode/skills/agentnave-manager`）的 Skill 也需手动删除；两者的历史会话仍可读取；Devin CLI 也已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容，历史同样可读）；无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
+服务在启动时先读取 `AGENTNAVE_HOST`，否则在 macOS／Linux 沿祖先进程最多 32 层识别宿主；Windows 只读取该环境变量。允许值为 `codex|claude|codebuddy|workbuddy|grok|antigravity|pi|deepseek|hermes|opencode|zcode`，未知值使启动失败（v0.46.0 起不再支持 Gemini CLI 宿主，`gemini` 属未知值，旧配置的处理见下文升级说明；Devin CLI 已撤掉，`devin` 同为未知值，App 启动时会删除它先前写入的接入内容；两者的历史会话仍可读取）。OpenCode 主管配置写入 `$OPENCODE_CONFIG_DIR`（默认 `$XDG_CONFIG_HOME/opencode` 或 `~/.config/opencode`）下的 `opencode.json`（若已有 `opencode.jsonc` 且无 `opencode.json` 则优先读写 `opencode.jsonc`）中的 `mcp.servers.agentnave`，条目严格遵循 OpenCode 官方 local schema：`type: "local"`、`command: ["<launcher-path>"]`、`environment: {"AGENTNAVE_HOST": "opencode", ...}`、`timeout: 360000`（不写 `enabled`/`args`/`env`）。无法自动识别时保持未知、不自我排除。`list_members` 的 `host`／`host_source` 可核对识别结果。
 
-宿主自身 CLI 的私聊任务由 App 中该主管的「同款 CLI」选择决定：交给宿主自带子代理、由 AgentNave 启动或跳过（默认随宿主能力，Antigravity 由 AgentNave 启动，其他交给宿主自带子代理）。`AGENTNAVE_EXCLUDED_PROVIDERS` 只用来排除其他 Provider，与当前宿主相同的项不起作用；旧版文档让每个宿主写入排除自身的值，App 接入或自检时会自动从条目中去掉这一项，手动接入也无需再写。排除项仅限制 task；discussion 仍按 App 中的组员名单决定。除带 `AGENTNAVE_HOST=gemini` 或 `AGENTNAVE_HOST=opencode` 的旧条目外，已有 MCP 配置无需修改。
+宿主自身 CLI 的私聊任务由 App 中该主管的「同款 CLI」选择决定：交给宿主自带子代理、由 AgentNave 启动或跳过（默认随宿主能力，Antigravity 由 AgentNave 启动，其他交给宿主自带子代理）。`AGENTNAVE_EXCLUDED_PROVIDERS` 只用来排除其他 Provider，与当前宿主相同的项不起作用；旧版文档让每个宿主写入排除自身的值，App 接入或自检时会自动从条目中去掉这一项，手动接入也无需再写。排除项仅限制 task；discussion 仍按 App 中的组员名单决定。除带 `AGENTNAVE_HOST=gemini` 的旧条目外，已有 MCP 配置无需修改。
 
 Values are comma-separated provider IDs: `codex,claude` excludes both. Whitespace, letter case, and
 duplicates are normalized; empty items are ignored. An unset or empty value excludes nothing.

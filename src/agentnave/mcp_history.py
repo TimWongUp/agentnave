@@ -299,12 +299,14 @@ def _boss_invocations(
 
 
 type ProviderQuery = Literal[
+    "acp",
     "antigravity",
     "claude",
     "codebuddy",
     "codex",
     "deepseek",
     "grok",
+    "opencode",
     "pi",
     "zcode",
     "all",

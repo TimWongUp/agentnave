@@ -1,4 +1,5 @@
-pub const PROVIDERS: [&str; 8] = [
+pub const PROVIDERS: [&str; 10] = [
+    "acp",
     "zcode",
     "antigravity",
     "claude",
@@ -6,6 +7,7 @@ pub const PROVIDERS: [&str; 8] = [
     "codex",
     "deepseek",
     "grok",
+    "opencode",
     "pi",
 ];
 /// Providers whose host defaults to `launch` rather than `subagent`, matching

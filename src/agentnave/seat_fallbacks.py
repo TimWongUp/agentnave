@@ -218,6 +218,7 @@ def statuses[Role: str](
                 effort=c.effort,
                 fast=c.fast,
                 account=c.account,
+                acp_profile=c.acp_profile,
                 weight=c.weight,
                 available=item.reason is None,
                 reason=item.reason,

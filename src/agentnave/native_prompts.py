@@ -56,19 +56,28 @@ def unregister_ephemeral_secret(value: str) -> None:
     _EPHEMERAL_SECRETS.discard(value)
 
 
+def _mask_nested(value: object, secrets: tuple[str, ...]) -> object:
+    if isinstance(value, str):
+        return mask_values(value, secrets)
+    if isinstance(value, list):
+        return [_mask_nested(item, secrets) for item in cast(list[object], value)]
+    if isinstance(value, dict):
+        return {k: _mask_nested(v, secrets) for k, v in cast(dict[str, object], value).items()}
+    return value
+
+
 def mask_values(text: str, values: Iterable[str]) -> str:
     """Replace exact and JSON-escaped forms of explicit secret values with MASK."""
-    for value in values:
-        if len(value) >= 8:
-            for form in _encoded_forms(value):
-                text = text.replace(form, MASK)
+    for value in sorted({v for v in values if len(v) >= 6}, key=len, reverse=True):
+        for form in _encoded_forms(value):
+            text = text.replace(form, MASK)
     return text
 
 
 def secret_forms(values: Iterable[str] = ()) -> Iterable[str]:
     """Literal and escaped forms that a stream boundary must not split."""
     for value in values:
-        if len(value) >= 8:
+        if len(value) >= 6:
             yield from _encoded_forms(value)
     for value in tuple(_EPHEMERAL_SECRETS):
         yield from _encoded_forms(value)
@@ -188,6 +197,28 @@ class NativePrompt:
         if total > len(self.tool_input):
             self.full_input = text
             self.truncated = {"shown_chars": len(self.tool_input), "total_chars": total}
+
+    def scrub_secrets(self, secrets: Iterable[str]) -> None:
+        """Mask invocation-scoped private secrets from preview, full attachment text, and questions."""
+        values = tuple(secrets)
+        if not values:
+            return
+        if self.full_input:
+            text = mask_values(self.full_input, values)
+            self.tool_input = text[:PROMPT_PREVIEW_CHARS]
+            total = max(self.input_chars, len(text))
+            if total > len(self.tool_input):
+                self.full_input = text
+                self.truncated = {"shown_chars": len(self.tool_input), "total_chars": total}
+            else:
+                self.full_input = ""
+                self.truncated = None
+        else:
+            self.tool_input = mask_values(self.tool_input, values)
+        if self.questions:
+            self.questions = [
+                cast(dict[str, object], _mask_nested(q, values)) for q in self.questions
+            ]
 
     def input_saved(self, path: str) -> None:
         assert self.truncated is not None

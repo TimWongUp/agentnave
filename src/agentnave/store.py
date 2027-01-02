@@ -199,6 +199,7 @@ class TaskRecord(BaseModel):
     explicit_model: bool = False
     # As on a seat: a resumed thread keeps its account, whose directory holds the session.
     account: str | None = None
+    acp_profile: str | None = Field(default=None, exclude_if=lambda v: v is None)
     account_label: str | None = None
     reported_model: str | None = None
     cwd: str

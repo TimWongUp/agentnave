@@ -423,6 +423,7 @@ class StartArguments:
     resumed_task: TaskRecord | None = None
     account: str | None = None  # a registered account of the provider; None: the default one
     explicit_model: bool = False
+    explicit_profile: bool = False
 
     def inherit(
         self,
@@ -460,6 +461,8 @@ class StartArguments:
         same_seat = explicit_seat_name is None or explicit_seat_name == (task.seat or "").strip()
         if self.seat is not None or role in ("", task.role):
             self.seat = self._inherited(self.seat, task.seat, "seat")
+        if task.acp_profile:
+            self.history["profile"] = task.acp_profile
         if task.model:
             self.history["model"] = task.model
         if task.effort:
@@ -472,15 +475,22 @@ class StartArguments:
     def apply_history(
         self, options: dict[str, ProviderOption], seat: ReviewSeat | None, host: Host
     ) -> dict[str, ProviderOption]:
-        """Keep a resumed thread on its last model, effort and speed unless the caller or a seat
-        chose others.
+        """Keep a resumed thread on its last model, ACP profile, effort and speed unless the caller
+        or a seat chose others.
 
-        Otherwise a resume without options falls back to the App or CLI default model, which
-        may be a different and costlier one than the thread was started with. The effort and
-        speed belong to the model they ran with, so a thread moved to another one drops them;
-        one that never named a model keeps them until something names one.
+        Otherwise a resume without options falls back to the App or CLI default model/profile,
+        which may target a different CLI or costlier model than the thread was started with. The
+        effort and speed belong to the model they ran with, so a thread moved to another one drops
+        them; one that never named a model keeps them until something names one.
         """
         result = dict(options)
+        if (
+            "profile" in self.history
+            and not self.explicit_profile
+            and result.get("profile") != self.history["profile"]
+        ):
+            result["profile"] = self.history["profile"]
+            self.defaults.append("profile (session_id history)")
         last = self.history.get("model")
         named = "model" in result
         if named:
@@ -744,15 +754,66 @@ def effective_seat(
         and "model" in arguments.history
         and uses_random_candidates(seat_name, host)
     ):
+        default_acp: str | None = None
+        if arguments.provider == "acp":
+            from agentnave.acp_profiles import resolve_acp_profile
+
+            try:
+                resolved = resolve_acp_profile(None)
+                default_acp = resolved.id if resolved is not None else None
+            except ValueError:
+                default_acp = None
         return next(
             (
                 c.alone()
                 for c in [configured, *configured.fallbacks]
-                if c.key() == (arguments.provider, arguments.account, arguments.history["model"])
+                if (
+                    c.provider,
+                    c.account,
+                    c.model,
+                    (c.acp_profile if c.acp_profile is not None else default_acp)
+                    if c.provider == "acp"
+                    else c.acp_profile,
+                )
+                == (
+                    arguments.provider,
+                    arguments.account,
+                    arguments.history["model"],
+                    arguments.history.get("profile"),
+                )
             ),
             configured,
         )
     return configured
+
+
+def seat_for_resume_apply(
+    seat: ReviewSeat | None,
+    provider: ProviderName,
+    arguments: StartArguments,
+    resumed: bool,
+) -> ReviewSeat | None:
+    """Skip applying a seat's current model/effort when resuming an ACP thread on another profile."""
+    if (
+        resumed
+        and provider == "acp"
+        and not arguments.explicit_profile
+        and "profile" in arguments.history
+        and seat is not None
+        and seat.provider == "acp"
+    ):
+        from agentnave.acp_profiles import resolve_acp_profile
+
+        seat_profile = seat.acp_profile
+        if seat_profile is None:
+            try:
+                resolved_seat = resolve_acp_profile(None)
+                seat_profile = resolved_seat.id if resolved_seat is not None else None
+            except ValueError:
+                seat_profile = None
+        if seat_profile != arguments.history["profile"]:
+            return None
+    return seat
 
 
 def apply_task_defaults(

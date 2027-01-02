@@ -401,6 +401,7 @@ def test_host_env_priority_validation_and_windows_fallback(monkeypatch: pytest.M
         ("codex", "codex"),
         ("workbuddy", "codebuddy"),
         ("deepseek", "deepseek"),
+        ("opencode", "opencode"),
         ("hermes", None),
     ):
         monkeypatch.setenv("AGENTNAVE_HOST", name)
@@ -410,7 +411,7 @@ def test_host_env_priority_validation_and_windows_fallback(monkeypatch: pytest.M
     monkeypatch.setenv("AGENTNAVE_HOST", "codex")
     monkeypatch.setenv("AGENTNAVE_HOST_APP", "codex@work")
     assert host.detect_host() == host.Host("codex", "env", "codex@work")
-    for value in ("unknown", "", "CODEX", "opencode"):
+    for value in ("unknown", "", "CODEX", "gemini", "devin"):
         monkeypatch.setenv("AGENTNAVE_HOST", value)
         with pytest.raises(ValueError, match="Unknown AGENTNAVE_HOST"):
             host.detect_host()

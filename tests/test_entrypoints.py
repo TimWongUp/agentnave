@@ -2189,7 +2189,7 @@ async def test_stdio_entrypoint_exposes_mcp_tools(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "excluded",
-    [" CODEX, codex, ", "antigravity,claude,codebuddy,codex,deepseek,grok,pi,zcode"],
+    [" CODEX, codex, ", "acp,antigravity,claude,codebuddy,codex,deepseek,grok,opencode,pi,zcode"],
 )
 async def test_stdio_enforces_host_exclusions_before_launch(
     excluded: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2466,7 +2466,9 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
                 "grok",
                 "antigravity",
                 "pi",
+                "acp",
                 "deepseek",
+                "opencode",
                 "zcode",
             ],
             "discussion": [
@@ -2476,7 +2478,9 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
                 "grok",
                 "antigravity",
                 "pi",
+                "acp",
                 "deepseek",
+                "opencode",
                 "zcode",
             ],
         }
@@ -2530,7 +2534,16 @@ async def test_members_read_missing_and_fresh_files_without_preparing_commands(
         assert fresh["configured"] is True
         # discussion is restricted to {}, while omitted modes.task leaves installed non-excluded CLIs confirmed.
         assert fresh["providers"] == {
-            "task": ["antigravity", "codebuddy", "deepseek", "grok", "pi", "zcode"],
+            "task": [
+                "acp",
+                "antigravity",
+                "codebuddy",
+                "deepseek",
+                "grok",
+                "opencode",
+                "pi",
+                "zcode",
+            ],
             "discussion": [],
         }
         assert fresh["restricted"] == ["task", "discussion"]

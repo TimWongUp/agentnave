@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Container, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Container, Coroutine, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -207,13 +207,19 @@ class TurnContinuation:
 type TurnCompleteCallback = Callable[[str, InvocationResult], Awaitable[TurnContinuation | None]]
 
 
-def _extract_private_secrets(extra_env: dict[str, str] | None) -> tuple[str, ...]:
-    return tuple(
-        value
-        for key, value in (extra_env or {}).items()
-        if len(value) >= 8
-        and re.search(r"TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH", key, re.I)
-    )
+def _extract_private_secrets(extra_env: Mapping[str, str] | None) -> tuple[str, ...]:
+    secrets: list[str] = []
+    for key, value in (extra_env or {}).items():
+        if len(value) >= 6 and re.search(
+            r"TOKEN|SECRET|PASSWORD|PASSWD|PASS|KEY|CREDENTIAL|AUTH|COOKIE|SESSION|BEARER|PRIVATE|CERT",
+            key,
+            re.I,
+        ):
+            secrets.append(value)
+            collapsed = " ".join(value.split())
+            if collapsed and collapsed != value and len(collapsed) >= 6:
+                secrets.append(collapsed)
+    return tuple(dict.fromkeys(secrets))
 
 
 def _apply_extra_env(
@@ -523,14 +529,18 @@ class _InvocationRecord:
             self.observe_background_tasks(bg_state)
         if self.prompts.encode is not None:
             prompt = adapter.prompt_event(event)
-            if prompt is not None and self.prompts.receive(prompt):
-                if self.timeline_sink is not None:
-                    with suppress(Exception):
-                        self.timeline_sink(
-                            Update("phase", state="waiting", data={"phase": "waiting_answer"}), ()
-                        )
-                self.retry_since = self.retry_at = None
-                self.attention_event.set()
+            if prompt is not None:
+                if self.private_secrets:
+                    prompt.scrub_secrets(self.private_secrets)
+                if self.prompts.receive(prompt):
+                    if self.timeline_sink is not None:
+                        with suppress(Exception):
+                            self.timeline_sink(
+                                Update("phase", state="waiting", data={"phase": "waiting_answer"}),
+                                (),
+                            )
+                    self.retry_since = self.retry_at = None
+                    self.attention_event.set()
         activity = adapter.activity(event)
         self._observe_timeline(adapter, event, activity)
         if adapter.is_progress(event, activity):
@@ -1319,7 +1329,7 @@ class InvocationManager:
             if supports_steer:
                 prepared = _keep_steer_stdin_open(prepared)
             invocation_id = reserved_id or str(uuid.uuid4())
-            private_secrets = _extract_private_secrets(extra_env)
+            private_secrets = _extract_private_secrets(prepared.extra_env)
             record = _InvocationRecord(
                 request,
                 health_root=self.health_root,
