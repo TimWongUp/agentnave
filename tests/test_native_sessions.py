@@ -72,3 +72,158 @@ def test_codex_archived_rollout_linked_from_outside_is_ignored(
     archived.mkdir(parents=True)
     (archived / f"rollout-1-{_SESSION}.jsonl").symlink_to(outside)
     assert session_model(Host("codex"), _SESSION) is None
+
+
+def test_opencode_v2_only_database_reads_session_and_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from agentnave.native_sessions import boss_key, shared_session_id
+
+    db_path = tmp_path / "opencode.db"
+    monkeypatch.setenv("OPENCODE_DB", str(db_path))
+    with sqlite3.connect(db_path) as db:
+        db.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY)")
+        db.execute(
+            "CREATE TABLE session_message ("
+            "id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, "
+            "time_created INTEGER, data TEXT)"
+        )
+        db.execute("INSERT INTO session_v2 (id) VALUES (?)", ("ses_v2_only",))
+        t1 = int(datetime(2027, 1, 1, 0, 0, 10, tzinfo=UTC).timestamp() * 1000)
+        t2 = int(datetime(2027, 1, 1, 0, 0, 20, tzinfo=UTC).timestamp() * 1000)
+        db.execute(
+            "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "m1",
+                "ses_v2_only",
+                "assistant",
+                1,
+                t1,
+                json.dumps({"model": {"id": "opencode/older-model"}}),
+            ),
+        )
+        db.execute(
+            "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "m2",
+                "ses_v2_only",
+                "assistant",
+                2,
+                t2,
+                json.dumps({"model": {"id": "opencode/mimo-v2.6-flash-free"}}),
+            ),
+        )
+        db.execute(
+            "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "m3",
+                "ses_v2_only",
+                "user",
+                3,
+                t2 + 1000,
+                json.dumps({"model": {"id": "should-ignore-user"}}),
+            ),
+        )
+
+    assert session_file(Host("opencode"), "ses_v2_only") == db_path
+    assert session_file(Host("opencode"), "ses_missing") is None
+    assert shared_session_id("opencode", boss_key("opencode", "ses_v2_only")) == "ses_v2_only"
+    assert session_model(Host("opencode"), "ses_v2_only") == "opencode/mimo-v2.6-flash-free"
+    assert (
+        session_model(
+            Host("opencode"),
+            "ses_v2_only",
+            since=datetime(2027, 1, 1, 0, 0, 20, tzinfo=UTC),
+        )
+        == "opencode/mimo-v2.6-flash-free"
+    )
+    assert (
+        session_model(
+            Host("opencode"),
+            "ses_v2_only",
+            since=datetime(2027, 1, 1, 0, 0, 21, tzinfo=UTC),
+        )
+        is None
+    )
+
+
+def test_opencode_v1_only_and_v1_v2_coexistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3
+
+    from agentnave.native_sessions import boss_key, shared_session_id
+
+    # v1-only database
+    v1_db = tmp_path / "opencode-v1.db"
+    monkeypatch.setenv("OPENCODE_DB", str(v1_db))
+    t1 = int(datetime(2027, 1, 1, 0, 1, 0, tzinfo=UTC).timestamp() * 1000)
+    with sqlite3.connect(v1_db) as db:
+        db.execute("CREATE TABLE session (id TEXT PRIMARY KEY)")
+        db.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)"
+        )
+        db.execute("INSERT INTO session (id) VALUES (?)", ("ses_v1_only",))
+        db.execute(
+            "INSERT INTO message VALUES (?, ?, ?, ?)",
+            ("m1", "ses_v1_only", t1, json.dumps({"role": "assistant", "modelID": "v1-model"})),
+        )
+    assert session_file(Host("opencode"), "ses_v1_only") == v1_db
+    assert shared_session_id("opencode", boss_key("opencode", "ses_v1_only")) == "ses_v1_only"
+    assert session_model(Host("opencode"), "ses_v1_only") == "v1-model"
+
+    # v1 + v2 coexisting database: v2 preferred for shared id, v1 fallback still works
+    both_db = tmp_path / "opencode-both.db"
+    monkeypatch.setenv("OPENCODE_DB", str(both_db))
+    with sqlite3.connect(both_db) as db:
+        db.execute("CREATE TABLE session (id TEXT PRIMARY KEY)")
+        db.execute(
+            "CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)"
+        )
+        db.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY)")
+        db.execute(
+            "CREATE TABLE session_message ("
+            "id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, "
+            "time_created INTEGER, data TEXT)"
+        )
+        db.execute("INSERT INTO session (id) VALUES (?)", ("ses_v1_legacy",))
+        db.execute("INSERT INTO session (id) VALUES (?)", ("ses_shared",))
+        db.execute("INSERT INTO session_v2 (id) VALUES (?)", ("ses_shared",))
+        db.execute(
+            "INSERT INTO message VALUES (?, ?, ?, ?)",
+            (
+                "m_leg",
+                "ses_v1_legacy",
+                t1,
+                json.dumps({"role": "assistant", "modelId": "legacy-model"}),
+            ),
+        )
+        db.execute(
+            "INSERT INTO message VALUES (?, ?, ?, ?)",
+            (
+                "m_old",
+                "ses_shared",
+                t1 + 5000,
+                json.dumps({"role": "assistant", "modelID": "old-v1-model"}),
+            ),
+        )
+        db.execute(
+            "INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                "m_new",
+                "ses_shared",
+                "assistant",
+                1,
+                t1,
+                json.dumps({"model": {"id": "new-v2-model"}}),
+            ),
+        )
+
+    assert session_file(Host("opencode"), "ses_v1_legacy") == both_db
+    assert session_file(Host("opencode"), "ses_shared") == both_db
+    assert shared_session_id("opencode", boss_key("opencode", "ses_v1_legacy")) == "ses_v1_legacy"
+    assert shared_session_id("opencode", boss_key("opencode", "ses_shared")) == "ses_shared"
+    assert session_model(Host("opencode"), "ses_v1_legacy") == "legacy-model"
+    assert session_model(Host("opencode"), "ses_shared") == "new-v2-model"

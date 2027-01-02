@@ -19,8 +19,9 @@ from uuid import UUID
 from agentnave.json_text import json_text
 from agentnave.models import Host
 
-_HERMES_SESSIONS = "sessions"
-_ZCODE_SESSIONS = "session"
+_HERMES_SESSIONS = ("sessions",)
+_ZCODE_SESSIONS = ("session",)
+_OPENCODE_SESSIONS = ("session_v2", "session")
 _SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
 
 
@@ -132,13 +133,14 @@ def shared_session_id(host: str | None, key: str) -> str | None:
         handler = _HOSTS.get(host or "")
         if handler is None or handler.database is None:
             return None
-        database, sessions = handler.database(), handler.table
+        database, tables = handler.database(), handler.tables
         if not database.is_file():
             return None
         with closing(_read_only(database)) as db:
-            for (session,) in db.execute(f"SELECT id FROM {sessions}"):  # noqa: S608
-                if isinstance(session, str) and boss_key(host, session) == key:
-                    return session
+            for table in _existing_tables(db, tables):
+                for (session,) in db.execute(f"SELECT id FROM {table}"):  # noqa: S608
+                    if isinstance(session, str) and boss_key(host, session) == key:
+                        return session
     except (OSError, sqlite3.Error, ValueError, RuntimeError):
         return None
     return None
@@ -192,15 +194,32 @@ def _antigravity_file(native_id: str) -> Path | None:
     return None
 
 
-def _shared_file(database: Path, sessions: str, session_id: str) -> Path | None:
+def _existing_tables(db: sqlite3.Connection, candidates: tuple[str, ...]) -> tuple[str, ...]:
+    if not candidates:
+        return ()
+    placeholders = ", ".join("?" for _ in candidates)
+    present = {
+        row[0]
+        for row in db.execute(
+            f"SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ({placeholders})",  # noqa: S608
+            candidates,
+        )
+    }
+    return tuple(name for name in candidates if name in present)
+
+
+def _shared_file(database: Path, tables: tuple[str, ...], session_id: str) -> Path | None:
     if not database.is_file():
         return None
     with closing(_read_only(database)) as db:
-        found = db.execute(
-            f"SELECT 1 FROM {sessions} WHERE id = ?",  # noqa: S608
-            (session_id,),
-        ).fetchone()
-    return database if found else None
+        for table in _existing_tables(db, tables):
+            found = db.execute(
+                f"SELECT 1 FROM {table} WHERE id = ?",  # noqa: S608
+                (session_id,),
+            ).fetchone()
+            if found:
+                return database
+    return None
 
 
 def session_model(
@@ -429,23 +448,50 @@ def opencode_database() -> Path:
     return base / "opencode.db"
 
 
+def _opencode_message_model(message: dict[str, object]) -> str | None:
+    return clean_model(
+        object_dict(message.get("model")).get("id")
+        or message.get("modelID")
+        or message.get("modelId")
+    )
+
+
 def _opencode_model(session_id: str, since: datetime | None) -> str | None:
     if not re.fullmatch(r"[\w-]{1,128}", session_id, re.ASCII):
         return None
     path = opencode_database()
     if not path.is_file():
         return None
+    cutoff = int(since.timestamp() * 1000) if since else 0
     try:
         with closing(_read_only(path)) as db:
-            rows = db.execute(
-                "SELECT data FROM message WHERE session_id = ? AND time_created >= ? "
-                "ORDER BY time_created DESC",
-                (session_id, int(since.timestamp() * 1000) if since else 0),
-            )
-            for (raw,) in rows:
-                message = parse_json_object(raw) or {}
-                if message.get("role") == "assistant":
-                    return clean_model(message.get("modelID") or message.get("modelId"))
+            tables = _existing_tables(db, ("session_message", "message"))
+            if "session_message" in tables:
+                rows = db.execute(
+                    "SELECT type, data FROM session_message "
+                    "WHERE session_id = ? AND time_created >= ? "
+                    "ORDER BY time_created DESC, seq DESC",
+                    (session_id, cutoff),
+                )
+                for msg_type, raw in rows:
+                    message = parse_json_object(raw) or {}
+                    if (msg_type == "assistant" or message.get("role") == "assistant") and (
+                        model := _opencode_message_model(message)
+                    ) is not None:
+                        return model
+            if "message" in tables:
+                rows = db.execute(
+                    "SELECT data FROM message WHERE session_id = ? AND time_created >= ? "
+                    "ORDER BY time_created DESC",
+                    (session_id, cutoff),
+                )
+                for (raw,) in rows:
+                    message = parse_json_object(raw) or {}
+                    if (
+                        message.get("role") == "assistant"
+                        and (model := _opencode_message_model(message)) is not None
+                    ):
+                        return model
     except (OSError, sqlite3.Error):
         return None
     return None
@@ -543,7 +589,7 @@ class _HostSessions:
     file: Callable[[str], Path | None]
     model: Callable[[str, datetime | None], str | None]
     database: Callable[[], Path] | None = None
-    table: str = ""
+    tables: tuple[str, ...] = ()
     meta: Callable[[str, datetime | None], tuple[str | None, str | None]] | None = None
 
 
@@ -696,10 +742,10 @@ _HOSTS = {
         _HERMES_SESSIONS,
     ),
     "opencode": _HostSessions(
-        lambda session_id: _shared_file(opencode_database(), _ZCODE_SESSIONS, session_id),
+        lambda session_id: _shared_file(opencode_database(), _OPENCODE_SESSIONS, session_id),
         _opencode_model,
         opencode_database,
-        _ZCODE_SESSIONS,
+        _OPENCODE_SESSIONS,
     ),
     "zcode": _HostSessions(
         lambda session_id: _shared_file(zcode_database(), _ZCODE_SESSIONS, session_id),
