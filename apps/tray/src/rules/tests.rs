@@ -1764,8 +1764,8 @@ fn english_rule_blocks_stay_within_their_own_byte_budget() {
     // Both pickers, with the boss's group lines left to the role-line budget below.
     let preset = "split";
     for picker in ["boss", "decision"] {
-        for (parallel_writes, meet_switch, who) in
-            (0..12).map(|n| (n & 1 == 1, n & 2 == 2, WHO_DOES_IT[n / 4]))
+        for (parallel_writes, meet_switch, score, who) in
+            (0..24).map(|n| (n & 1 == 1, n & 2 == 2, n & 4 == 4, WHO_DOES_IT[n / 8]))
         {
             for meeting in &meetings {
                 let mut document = json!({
@@ -1773,6 +1773,7 @@ fn english_rule_blocks_stay_within_their_own_byte_budget() {
                     "picker": picker,
                     "enabled_roles": [],
                     "image_generation": image,
+                    "extensions": {"score": score},
                     "split_options": {
                         "parallel_writes": parallel_writes,
                         "meetings": meet_switch,
@@ -1790,7 +1791,7 @@ fn english_rule_blocks_stay_within_their_own_byte_budget() {
                     let size = catalog::apply_specialists(&off, text.to_owned()).len();
                     assert!(
                         size <= BLOCK,
-                        "{picker} {who:?} {parallel_writes} {meet_switch}: {size}"
+                        "{picker} {who:?} {parallel_writes} {meet_switch} score={score}: {size}"
                     );
                 };
                 let plain = apply_reader_clauses(text_of(&document, preset).unwrap(), true);
